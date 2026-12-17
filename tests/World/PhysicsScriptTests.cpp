@@ -116,13 +116,23 @@ namespace
 		RUN_OK("assert(Physics.ClothStep(clothOwner))", "ClothSingleStep");
 		tick();
 		const auto grabbed = frame->Positions[asset.Indices[tri]];
-		CHECK(glm::distance(grabbed, a.Position + glm::vec3(0.f, 0.f, travel)) < 1.e-4f);
+		// A compliant grip constrains a patch. The picked corner may lead or
+		// lag the cursor, but both the corner and nearby cloth must respond.
+		CHECK(std::abs(grabbed.z - a.Position.z - travel) < .5f * travel);
+		CHECK(frame->Positions[asset.Indices[tri+1]].z > b.Position.z);
+		number("clothSolvedX",grabbed.x);
+		number("clothSolvedY",grabbed.y);
+		number("clothSolvedZ",grabbed.z);
 		tick();
 		CHECK(glm::distance(grabbed, frame->Positions[asset.Indices[tri]]) < 1.e-5f);
 		CHECK(glm::distance(frame->Positions.front(), asset.Vertices.front().Position) < 1.e-5f);
 		RUN_OK(R"lua(
 			local moved = Physics.ClothStats(clothOwner, clothVertex)
-			assert(math.abs(moved.Position.z - clothBefore.Position.z - clothTravel) < 0.0001)
+			assert(math.abs(moved.Position.x - clothSolvedX) < 0.00001)
+			assert(math.abs(moved.Position.y - clothSolvedY) < 0.00001)
+			assert(math.abs(moved.Position.z - clothSolvedZ) < 0.00001)
+			assert(moved.Position.z > clothBefore.Position.z and not moved.GripSlipped)
+			assert(moved.LayerContacts == 0 and moved.TornLength == 0)
 			assert(moved.SolverMs >= 0 and moved.MaxSpeed > 0 and moved.MaxPenetration >= 0)
 			assert(moved.Contacts >= 0 and moved.Contact >= 0 and moved.Stress >= 0 and moved.TornEdges == 0)
 			assert(Physics.ClothRelease(clothOwner) and Physics.ClothReset(clothOwner))

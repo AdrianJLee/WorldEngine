@@ -1,0 +1,204 @@
+// The cursor drives a finite-mass patch through a damped XPBD spring.
+// Keep the relative motion inside the patch free (a point constraint on
+// its weighted centre, not a set of pins imposing the original shape).
+bool State::CanTear() const
+{
+	return Step->Tearing && (Step->LocalTearLimit <= 0.f ||
+		((Grab == Invalid || ArrestedLimit != Step->LocalTearLimit) && Mesh.TornLength + Epsilon < Step->LocalTearLimit));
+}
+
+void State::SetGrip(uint32_t index, const vec3& target)
+{
+	if (Slipped || !std::isfinite(Square(target))) return;
+	const auto& p = Mesh.Particles[index];
+	if (p.Weights.Pin >= 1.f || p.Weights.MaxDistance <= 0.f) return;
+	if (Grab != index)
+	{
+		// An attempted split can be forbidden at a corner even with plenty
+		// of budget left. Only that pull should turn into a slipping grip.
+		// TornLength, not a rejected crack front, persists between grabs.
+		ArrestedLimit = 0.f;
+		GripDirty = true;
+		GripOverload = 0.f;
+		Grab = index;
+	}
+	GrabTarget = target;
+}
+
+void State::ReleaseGrip()
+{
+	// Velocity is the last *solved* displacement. Never infer a release
+	// velocity from the remaining cursor error or a stale spring multiplier.
+	Grab = Invalid;
+	GripPoints.clear();
+	GripLambda = GripTravel = vec3(0);
+	GripDirty = true;
+	GripOverload = 0.f;
+	Slipped = false;
+}
+
+void State::BuildGrip(float radius)
+{
+	GripDirty = false;
+	GripWidth = radius;
+	GripPoints.clear();
+	GripQueue.clear();
+	GripDistance.assign(Nodes.size(), std::numeric_limits<float>::max());
+	GripDistance[Grab] = 0.f;
+	GripQueue.emplace_back(0.f, Grab);
+	// Integrate the radial kernel over each vertex's dual area. The half
+	// cell allowance also handles a footprint smaller than a coarse cell.
+	GripPitch = std::sqrt(std::max(Epsilon, Area[Grab]));
+	const float support = radius + .5f * GripPitch;
+	float sum = 0.f;
+	while (!GripQueue.empty())
+	{
+		std::pop_heap(GripQueue.begin(), GripQueue.end(), std::greater<Path>{});
+		const auto [d, i] = GripQueue.back();
+		GripQueue.pop_back();
+		if (d > GripDistance[i]) continue;
+		const float r = d / support;
+		const float falloff = (1.f - r * r) * (1.f - r * r);
+		if (Nodes[i].InvMass > 0.f)
+		{
+			const float w = Area[i] * falloff;
+			GripPoints.push_back({i, w});
+			sum += w;
+		}
+		for (auto j = NeighbourOffsets[i]; j < NeighbourOffsets[i + 1]; ++j)
+		{
+			const auto [length, next] = Neighbours[j];
+			const float distance = d + length;
+			if (distance >= support || distance >= GripDistance[next]) continue;
+			GripDistance[next] = distance;
+			GripQueue.emplace_back(distance, next);
+			std::push_heap(GripQueue.begin(), GripQueue.end(), std::greater<Path>{});
+		}
+	}
+	GripOffset = vec3(0);
+	for (auto& point : GripPoints)
+	{
+		point.Weight /= sum;
+		GripOffset += (Nodes[point.Id].X - Nodes[Grab].X) * point.Weight;
+	}
+}
+
+void State::PrepareGrip(float dt)
+{
+	if (Grab == Invalid) return;
+	if (Grab >= Nodes.size() || Nodes[Grab].InvMass == 0.f)
+	{
+		ReleaseGrip();
+		Slipped = true;
+		return;
+	}
+	const float radius = std::clamp(Step->GrabRadius, .01f, .3f);
+	if (GripDirty || GripWidth != radius) BuildGrip(radius);
+	GrabStart = vec3(0);
+	for (const auto& point : GripPoints)
+		GrabStart += point.Weight * Nodes[point.Id].X;
+	const auto& p = Mesh.Particles[Grab];
+	const auto tether = Tethers[Grab];
+	const float resistance = std::clamp(Step->GrabResistance, .1f, 5.f);
+	vec3 requested = GrabTarget;
+	const float strain = std::clamp(Step->Material.TearStrain * p.Weights.Strength, .01f, 2.f);
+	const float scale = std::max(radius, GripPitch);
+	// Lifting towards the support gathers slack into folds. A stiff palm
+	// constraint would instead concentrate that shortening in a single
+	// ring and interpret its trial stretch as an impact. Allow the gathered
+	// material to feed through the grip over half a local mesh pitch.
+	const float extension = tether.Anchor == Invalid ? 0.f :
+		glm::length(requested - Mesh.Particles[tether.Anchor].Target) - tether.Length;
+	const float slackFraction = std::clamp(-extension / (.5f * GripPitch), 0.f, 1.f);
+	GripCompliance = resistance * (1.f + 6.f * slackFraction) / 42000.f;
+	// A target beyond the breaking length of the whole loaded path can
+	// supply fracture work even if the support projection wins this step.
+	// Testing the cursor against a single cell instead makes a finer mesh
+	// tear sooner under the same pull. Free pieces have no such support.
+	// Actual strain is still measured after every solve, including impacts.
+	GripTaut = tether.Anchor != Invalid && extension >= strain * tether.Length;
+	float overload = 0.f;
+	auto limit = [&](const vec3& anchor, float reach)
+	{
+		const vec3 chord = requested - anchor;
+		const float distance = glm::length(chord);
+		if (distance <= reach || distance <= Epsilon) return;
+		// A taut sheet opposes further pull progressively. A tearable sheet
+		// must be allowed to reach its failure strain before the hand slips.
+		const float extra = distance - reach;
+		const float slack = (scale + reach * strain) / std::sqrt(resistance);
+		const float allowance = .15f * slack;
+		const float extension = CanTear() ? std::min(extra, slack * 2.f) : extra * allowance / (extra + allowance);
+		requested = anchor + chord * ((reach + extension) / distance);
+		overload = std::max(overload, extra / std::max(scale, slack));
+	};
+	if (tether.Anchor != Invalid) limit(Mesh.Particles[tether.Anchor].Target, tether.Length);
+	if (!Released[Grab]) limit(p.Target, p.Weights.MaxDistance);
+	if (!CanTear() && overload > 1.f)
+	{
+		GripOverload += dt * std::min(4.f, overload);
+		if (GripOverload >= .05f)
+		{
+			ReleaseGrip();
+			Slipped = true;
+			return;
+		}
+	}
+	else GripOverload = 0.f;
+	// Bound the work of a discontinuous pointer sample, independently of
+	// render cadence. A tear does not apply the outstanding error as a kick
+	// to the much lighter fragment on the next tick.
+	const vec3 travel = requested + GripOffset - GrabStart;
+	const float speed = std::clamp((CanTear() ? 115.f : 58.f) * scale / std::sqrt(resistance), 1.f, 8.f);
+	const float len = glm::length(travel);
+	GripTravel = len > speed * dt ? travel * (speed * dt / len) : travel;
+	GripGoal = GrabStart + GripTravel;
+}
+
+void State::ProjectGrip(float h, float fraction, bool predict)
+{
+	if (Grab == Invalid) return;
+	if (predict) GripLambda = GripContactOffset = vec3(0);
+	vec3 x(0), motion(0);
+	float massInv = 0.f;
+	for (const auto& [i, weight] : GripPoints)
+	{
+		const auto& p = Nodes[i];
+		x += p.X * weight;
+		motion += (p.X - p.Start) * weight;
+		massInv += weight * weight * p.InvMass;
+	}
+	if (!(massInv > 0.f)) return;
+	const vec3 target = glm::mix(GrabStart, GripGoal, fraction) + GripContactOffset;
+	const float alpha = massInv * GripCompliance / (h*h);
+	const float drag = .002f / h;
+	const vec3 dv = motion - GripTravel / float(Substeps);
+	vec3 dl = (target - x - alpha * GripLambda - drag * dv) / (massInv * (1.f + drag) + alpha);
+	if (!Step->Colliders.empty())
+	{
+		// Stop the palm at a solid, including its normal displacement on
+		// subsequent iterations. Continuing to drive the rest of the grip
+		// through a blocked centre would twist the patch around the obstacle.
+		auto& centre = Nodes[Grab];
+		const float w = centre.InvMass * GripPoints.front().Weight;
+		const vec3 start = centre.X;
+		centre.X += w * dl;
+		const vec3 requested = centre.X;
+		ConstrainPoint(Grab, true);
+		const vec3 clip = centre.X - requested;
+		centre.X = start;
+		if (w > Epsilon && Square(clip) > 1.e-15f)
+		{
+			dl += clip / w;
+			GripContactOffset += clip * (massInv / w);
+		}
+	}
+	GripLambda += dl;
+	for (const auto& [i, weight] : GripPoints)
+	{
+		Nodes[i].X += dl * (Nodes[i].InvMass * weight);
+		// Clip each sample against the swept rigid surface before measuring
+		// stress. A pointer behind a bone cannot tear fabric through it.
+		if (i != Grab && !Step->Colliders.empty()) ConstrainPoint(i, true);
+	}
+}

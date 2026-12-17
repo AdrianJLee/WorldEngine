@@ -87,6 +87,8 @@ namespace World
 		uint32_t Substeps = 4, Iterations = 2;
 		bool SelfCollision = true, InterCollision = true, TwoWay = false, Tearing = false;
 		uint32_t CollisionGroup = 1;
+		float GrabResistance = 1.0f, GrabRadius = 0.065f;
+		float LocalTearLimit = 0.0f; // zero = unrestricted, metres of rest length otherwise
 		std::vector<ClothCollider> Colliders;
 		std::vector<ClothFeedback> Feedback;
 		std::vector<ClothBodyCorrection> BodyCorrections;
@@ -102,6 +104,10 @@ namespace World
 		ClothSolver& operator=(const ClothSolver&) = delete;
 		bool Initialize(std::vector<ClothParticle> particles, std::vector<uint32_t> indices,
 			const ClothMaterial& material, bool periodicU = false);
+		// A curtain is flat yardage draped on a rail. Its initial folds
+		// define the in-plane metric, not permanent pressed creases.
+		bool Initialize(std::vector<ClothParticle> particles, std::vector<uint32_t> indices,
+			const ClothMaterial& material, bool periodicU, bool flatPattern);
 		// One fixed time step. Update Targets/Wind before calling. Feedback is cleared for each step.
 		static void Advance(ClothSolver* const* solvers, ClothStep* const* inputs, size_t count, float dt);
 		// Cut along the world-space stroke on the specified surface. Returns number of separated segments.
@@ -110,6 +116,7 @@ namespace World
 		uint32_t CutStroke(const std::vector<glm::vec3>& points, float radius);
 		void SetGrab(uint32_t vertex, const glm::vec3& target);
 		void ReleaseGrab();
+		bool GripSlipped() const;
 
 		std::vector<ClothParticle> Particles;
 		std::vector<uint32_t> Indices;
@@ -118,8 +125,15 @@ namespace World
 		float MaxPenetration = 0.0f;
 		uint64_t TopologyRevision = 0;
 		uint32_t TornEdges = 0, CutSegments = 0;
+		float TornLength = 0.0f;
+		uint32_t LayerContacts = 0;
+		// Per triangle edge (i -> next corner), 0 intact/hem, 1 blade, 2 stress.
+		std::vector<uint8_t> EdgeDamage;
 
 	private:
+		friend class ClothSystem;
+		uint32_t CutSamples(const glm::vec3* points, size_t count, float radius,
+			const std::vector<glm::vec3>* displayed);
 		struct Impl;
 		std::unique_ptr<Impl> m_Impl;
 	};

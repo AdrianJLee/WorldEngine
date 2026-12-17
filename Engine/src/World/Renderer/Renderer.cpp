@@ -1,5 +1,6 @@
 #include "wldpch.h"
 #include "World/Renderer/Renderer.h"
+#include "World/Renderer/HostPresentation.h"
 
 #include "World/Asset/ProjectManifest.h"
 #include "World/Core/Application.h"
@@ -259,6 +260,49 @@ namespace World
 			return vulkanDevice && vulkanDevice->IsDeviceLost();
 		}
 
+		// Some WSI implementations block the CPU in vkQueuePresentKHR until
+		// rendering finishes. Keep at most one already submitted main image
+		// until the next frame actually needs the queue. The CPU can then run
+		// animation, physics and extraction while the GPU draws that image.
+		// No worker touches a VkQueue, and no second image is acquired first.
+		struct PresentOverlap
+		{
+			Rhi::Handle<Rhi::Semaphore> Ready;
+			uint64_t Frame = 0;
+			double LastReturn = 0.0;
+			uint32_t Blocking = 0;
+			bool AcquireOnUse = false;
+			bool FlushEditorScene = false;
+		};
+		PresentOverlap s_Overlap;
+		constexpr uint32_t kBlockingPresents = 3;
+
+		void PresentImage(PresentTarget& state, const Rhi::Handle<Rhi::Semaphore>& wait, uint64_t frame, bool deferred)
+		{
+			const double start = TimingNowMs();
+			state.Swapchain->Present(wait);
+			const double end = TimingNowMs();
+			if (Timing().Enabled) Timing().Present += end - start;
+			PresentTrace("[present] presented frame={0} imageIndex={1}", frame, state.ImageIndex);
+			if (&state != &s_MainPresent) return;
+			if (!deferred)
+				s_Overlap.Blocking = end - start > 1.0 ? std::min(kBlockingPresents, s_Overlap.Blocking + 1) : 0;
+			static const bool trace = [] {
+				const char* env = std::getenv("WLD_VK_PRESENT_TIMING");
+				return env && *env && *env != '0';
+			}();
+			if (trace && s_Overlap.LastReturn > 0.0)
+				WLD_CORE_INFO("[present-timing] frame={0} interval_ms={1:.6f} wait_ms={2:.6f} deferred={3}",
+					frame, end - s_Overlap.LastReturn, end - start, int(deferred));
+			s_Overlap.LastReturn = end;
+		}
+
+		void AcquireMainIfNeeded()
+		{
+			if (s_Overlap.AcquireOnUse)
+				Renderer::BeginFramePresent(&s_MainPresent);
+		}
+
 		void WarnDeviceLostSkipOnce(const char* action)
 		{
 			static bool warned = false;
@@ -334,6 +378,8 @@ namespace World
 	void Renderer::Shutdown()
 	{
 		WLD_TRACE_FUNCTION();
+		HostPresentation::Drain();
+		s_Overlap = {};
 		RunDeferredReleases(std::numeric_limits<uint64_t>::max());
 		if (m_Device && !DeviceLost(m_Device))
 			m_Device->WaitIdle();
@@ -572,6 +618,7 @@ namespace World
 
 	void Renderer::WaitForGpu()
 	{
+		HostPresentation::Drain();
 		if (!m_Device || s_BackendName != "vulkan")
 			return;
 		if (DeviceLost(m_Device))
@@ -707,9 +754,34 @@ namespace World
 		state->Dirty = true;
 	}
 
+	void HostPresentation::Drain()
+	{
+		if (!s_Overlap.Ready) return;
+		auto ready = std::move(s_Overlap.Ready);
+		if (s_MainPresent.Swapchain && !DeviceLost(Renderer::GetDevice()))
+			PresentImage(s_MainPresent, ready, s_Overlap.Frame, true);
+	}
+
+	void HostPresentation::Begin()
+	{
+		s_Overlap.FlushEditorScene = s_BackendName == "opengl" && !EngineEnvironment::IsPureGameRuntime();
+		if (s_Overlap.Ready && !s_MainPresent.Dirty && s_AuxPresent.empty())
+		{
+			s_ActivePresent = &s_MainPresent;
+			s_Overlap.AcquireOnUse = true;
+		}
+		else Renderer::BeginFramePresent();
+	}
+
 	bool Renderer::BeginFramePresent(PresentTarget* target)
 	{
 		PresentTarget& state = target ? *static_cast<PresentTarget*>(target) : s_MainPresent;
+		if (&state == &s_MainPresent)
+		{
+			s_Overlap.AcquireOnUse = false;
+			HostPresentation::Drain();
+		}
+		else AcquireMainIfNeeded();
 		s_ActivePresent = &state;
 		if (!m_Device || s_BackendName != "vulkan")
 			return true;
@@ -718,6 +790,7 @@ namespace World
 			return false;
 		if (state.Dirty || !state.Swapchain)
 		{
+			if (&state == &s_MainPresent) s_Overlap.Blocking = 0;
 			TimingScope rebuildScope(Timing().Rebuild);
 			if (Timing().Enabled)
 				++Timing().Rebuilds;
@@ -835,12 +908,13 @@ namespace World
 		return true;
 	}
 
-	void Renderer::EndFramePresent(PresentTarget* target)
+	static void EndPresentTarget(PresentTarget* target, bool hostFrame)
 	{
+		AcquireMainIfNeeded();
 		PresentTarget& state = target ? *static_cast<PresentTarget*>(target) : s_MainPresent;
 		if (state.FrameStartPending && !state.FrameStart.empty() && state.Queue && s_BackendName == "vulkan")
 		{
-			const uint32_t slot = FrameSlot();
+			const uint32_t slot = Renderer::FrameSlot();
 			Rhi::SubmitInfo drain;
 			drain.WaitSemaphores = { state.FrameStart[slot % state.FrameStart.size()] };
 			{
@@ -853,7 +927,8 @@ namespace World
 		}
 		const size_t presentIndex = std::min<size_t>(state.ImageIndex,
 			state.PresentReady.empty() ? 0 : state.PresentReady.size() - 1);
-		if (m_Device && state.Swapchain && !state.PresentReady.empty() && state.PresentReady[presentIndex])
+		if (state.Image && state.Swapchain && !state.PresentReady.empty() && state.PresentReady[presentIndex]
+			&& !DeviceLost(Renderer::GetDevice()))
 		{
 			const auto vulkanSwapchain = std::dynamic_pointer_cast<Rhi::Vulkan::VulkanSwapchain>(state.Swapchain);
 			if (vulkanSwapchain && state.Image && !state.UiSubmitted)
@@ -865,11 +940,13 @@ namespace World
 			}
 			const Rhi::Handle<Rhi::Semaphore> presentWait =
 				state.UiSubmitted ? state.PresentReady[presentIndex] : nullptr;
+			if (hostFrame && presentWait && s_Overlap.Blocking >= kBlockingPresents && !state.Dirty
+				&& s_AuxPresent.empty() && !RenderSettings::Get().VulkanPresentWaitMs)
 			{
-				TimingScope presentScope(Timing().Present);
-				state.Swapchain->Present(presentWait);
+				s_Overlap.Frame = s_FrameNumber;
+				s_Overlap.Ready = presentWait;
 			}
-			PresentTrace("[present] presented frame={0} imageIndex={1}", s_FrameNumber, state.ImageIndex);
+			else PresentImage(state, presentWait, s_FrameNumber, false);
 		}
 		state.Image = nullptr;
 		state.Framebuffer = nullptr;
@@ -877,18 +954,24 @@ namespace World
 			s_ActivePresent = &s_MainPresent;
 	}
 
+	void Renderer::EndFramePresent(PresentTarget* target) { EndPresentTarget(target, false); }
+	void HostPresentation::End() { EndPresentTarget(nullptr, true); }
+
 	Rhi::Handle<Rhi::Framebuffer> Renderer::GetPresentFramebuffer()
 	{
+		AcquireMainIfNeeded();
 		return s_ActivePresent ? s_ActivePresent->Framebuffer : Rhi::Handle<Rhi::Framebuffer>();
 	}
 
 	Rhi::Handle<Rhi::Texture> Renderer::GetPresentTarget()
 	{
+		AcquireMainIfNeeded();
 		return s_ActivePresent ? s_ActivePresent->Image : Rhi::Handle<Rhi::Texture>();
 	}
 
 	void Renderer::SubmitUi(const Rhi::Handle<Rhi::CommandBuffer>& commandBuffer)
 	{
+		AcquireMainIfNeeded();
 		if (!m_Device || !commandBuffer)
 			return;
 		if (s_BackendName != "vulkan")
@@ -932,6 +1015,7 @@ namespace World
 	void Renderer::SubmitScene(const Rhi::Handle<Rhi::CommandBuffer>& commandBuffer,
 		const Rhi::Handle<Rhi::Texture>& colorTexture)
 	{
+		AcquireMainIfNeeded();
 		if (!m_Device || !commandBuffer)
 			return;
 		if (s_BackendName != "vulkan")
@@ -941,6 +1025,14 @@ namespace World
 			Rhi::SubmitInfo submit;
 			submit.CommandBuffers = { commandBuffer };
 			s_GlQueue->Submit(submit);
+			// Start drawing the viewport while the CPU lays out the editor.
+			// Some drivers batch the whole scene until SwapBuffers otherwise.
+			// Flush once, without waiting or moving the window's swap point.
+			if (s_Overlap.FlushEditorScene && colorTexture)
+			{
+				glFlush();
+				s_Overlap.FlushEditorScene = false;
+			}
 			return;
 		}
 		s_FrameHadSubmission = true;
@@ -1106,6 +1198,7 @@ namespace World
 	{
 		if (PendingCaptures().empty() || !m_Device)
 			return;
+		AcquireMainIfNeeded();
 		PresentTarget& active = s_ActivePresent ? *s_ActivePresent : s_MainPresent;
 		const bool mainTarget = (&active == &s_MainPresent);
 		for (size_t i = 0; i < PendingCaptures().size();)

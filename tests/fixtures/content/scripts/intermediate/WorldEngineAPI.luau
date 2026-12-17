@@ -1312,7 +1312,7 @@ function Physics:ClothSetPaused(entity, paused) end
 ---@return boolean
 function Physics:ClothStep(entity) end
 
----Returns Ready, Error, Paused, Sleeping, Revision, TopologyRevision, Vertices, Triangles, Contacts, MaxPenetration (m), MaxSpeed (m/s), SolverMs, TornEdges, CutSegments. A vertex adds Position, Previous, Normal, Pin, Contact and Stress.
+---Returns Ready, Error, Paused, Sleeping, Revision, TopologyRevision, Vertices, Triangles, Contacts, LayerContacts, MaxPenetration (m), MaxSpeed (m/s), SolverMs, TornEdges, TornLength (m), GripSlipped, CutSegments. A vertex adds Position, Previous, Normal, Pin, Contact and Stress.
 ---@param entity Entity|number Cloth owner or numeric handle in the active scene.
 ---@param vertex number? Optional zero-based simulation vertex.
 ---@return table
@@ -2960,6 +2960,13 @@ function ui:trail2D(pointsTable, width, colorHex) end
 ---@field DebugView number
 ---@field AutoLod number
 
+-- Component fields are exposed through Entity:GetComponent("ClothDamageComponent"); there is no runtime global named ClothDamageComponent.
+---@class ClothDamageComponent
+---@field GrabResistance number
+---@field GrabRadius number
+---@field LocalTearLimit number
+---@field LimitedTearing number
+
 -- Component fields are exposed through Entity:GetComponent("ClothInteractionComponent"); there is no runtime global named ClothInteractionComponent.
 ---@class ClothInteractionComponent
 ---@field Density number
@@ -3880,6 +3887,8 @@ function ui:trail2D(pointsTable, width, colorHex) end
 ---@field CircleRenderer string Short alias for "CircleRendererComponent".
 ---@field ClothComponent string Registered component type name "ClothComponent".
 ---@field Cloth string Short alias for "ClothComponent".
+---@field ClothDamageComponent string Registered component type name "ClothDamageComponent".
+---@field ClothDamage string Short alias for "ClothDamageComponent".
 ---@field ClothInteractionComponent string Registered component type name "ClothInteractionComponent".
 ---@field ClothInteraction string Short alias for "ClothInteractionComponent".
 ---@field CompositeCollider2DComponent string Registered component type name "CompositeCollider2DComponent".

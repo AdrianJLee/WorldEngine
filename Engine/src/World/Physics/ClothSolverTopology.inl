@@ -132,17 +132,31 @@ struct Fracture
 {
 	ClothSolver& Mesh;
 	std::vector<ClothParticle> Particles;
+	// Geometry used solely for blade intersections. Every inserted point
+	// receives the same barycentric coordinates in both time samples.
+	std::vector<vec3> Displayed;
+	const vec3& Surface(uint32_t i) const { return Displayed.empty() ? Particles[i].Position : Displayed[i]; }
 	std::vector<float> Stress;
 	std::vector<float> Contact;
 	std::vector<uint32_t> Triangles;
+	std::vector<uint32_t> Parents, ChildParents;
 	std::unordered_set<uint64_t> Seams;
+	// Open edges retain their provenance across another stroke, including
+	// when a crossing inserts a new sample partway along one of the lips.
+	// Store the short boundary fans contiguously. Recreating a hash node for
+	// every old lip on every pointer sample makes a long stroke progressively
+	// more expensive, even when the new segment touches just one cell.
+	struct Lip { uint32_t End, Next; uint8_t Kind; };
+	std::vector<uint32_t> FirstLip;
+	std::vector<Lip> PriorEdges;
 	std::unordered_map<uint64_t, std::vector<EdgeSample>> Samples;
 	bool Valid = true;
 
 	const bool PeriodicU;
 
-	Fracture(ClothSolver& mesh, bool periodicU) : Mesh(mesh), PeriodicU(periodicU)
+	explicit Fracture(State& state) : Mesh(state.Mesh), Parents(state.SurfaceToFace), PeriodicU(state.PeriodicU)
 	{
+		const auto& mesh = Mesh;
 		// Reserve before copying. A single new corner must not copy the whole
 		// deformed cloth twice on the first insertion.
 		const size_t capacity = mesh.Particles.size() + 64;
@@ -152,6 +166,33 @@ struct Fracture
 		Particles.assign(mesh.Particles.begin(), mesh.Particles.end());
 		Stress.assign(mesh.Stress.begin(), mesh.Stress.end());
 		Contact.assign(mesh.Contact.begin(), mesh.Contact.end());
+		if (!mesh.EdgeDamage.empty()) FirstLip.assign(capacity, Invalid);
+		for (size_t i = 0; i < mesh.EdgeDamage.size(); ++i)
+			if (mesh.EdgeDamage[i])
+				AddLip(Key(mesh.Indices[i], mesh.Indices[i % 3 == 2 ? i-2 : i+1]), mesh.EdgeDamage[i]);
+	}
+
+	void AddLip(uint64_t key, uint8_t kind)
+	{
+		const uint32_t start = uint32_t(key >> 32);
+		if (start >= FirstLip.size()) FirstLip.resize(Particles.size(), Invalid);
+		PriorEdges.push_back({uint32_t(key), FirstLip[start], kind});
+		FirstLip[start] = uint32_t(PriorEdges.size() - 1);
+	}
+
+	uint8_t LipKind(uint64_t key, bool remove = false)
+	{
+		const uint32_t start = uint32_t(key >> 32);
+		if (start >= FirstLip.size()) return 0;
+		for (uint32_t i = FirstLip[start]; i != Invalid; i = PriorEdges[i].Next)
+		{
+			auto& edge = PriorEdges[i];
+			if (edge.End != uint32_t(key)) continue;
+			const uint8_t kind = edge.Kind;
+			if (remove) edge.Kind = 0;
+			return kind;
+		}
+		return 0;
 	}
 
 	uint32_t Interpolate(const uvec3& ids, const vec3& weights)
@@ -201,6 +242,8 @@ struct Fracture
 			}
 		}
 		if (PeriodicU) result.UV.x -= std::floor(result.UV.x);
+		if (!Displayed.empty())
+			Displayed.push_back(Displayed[ids.x]*weights.x + Displayed[ids.y]*weights.y + Displayed[ids.z]*weights.z);
 		Particles.push_back(result);
 		Stress.push_back(strain);
 		Contact.push_back(Unit(contact));
@@ -246,6 +289,8 @@ struct Fracture
 		local.reserve(8);
 		output.clear();
 		output.reserve(source.size() + Samples.size() * 6);
+		ChildParents.clear();
+		ChildParents.reserve(Parents.size() + Samples.size() * 2);
 		// Most of a sheet survives a local cut unchanged. Copy those runs
 		// together, preserving face order for the next segment and for picking.
 		size_t unchanged = 0;
@@ -255,6 +300,7 @@ struct Fracture
 			const size_t dest = output.size();
 			output.resize(dest + end - unchanged);
 			std::copy_n(source.data() + unchanged, end - unchanged, output.data() + dest);
+			ChildParents.insert(ChildParents.end(), Parents.begin()+unchanged/3, Parents.begin()+end/3);
 		};
 		for (size_t off = 0; off < source.size(); off += 3)
 		{
@@ -289,9 +335,11 @@ struct Fracture
 				const auto* p = triangle.P;
 				if (Orient(p[0].UV, p[1].UV, p[2].UV) <= 0.0f) return false;
 				for (const auto& point : triangle.P) output.push_back(point.Id);
+				ChildParents.push_back(Parents[off/3]);
 			}
 		}
 		copyThrough(source.size());
+		Parents.swap(ChildParents);
 		return Valid;
 	}
 
@@ -303,15 +351,22 @@ struct Fracture
 	{
 		for (auto& [key, points] : Samples)
 		{
-			if (!Seams.erase(key)) continue;
+			const bool seam = Seams.erase(key) != 0;
+			const uint8_t kind = LipKind(key, true);
+			if (!seam && !kind) continue;
+			auto link = [&](uint32_t a, uint32_t b)
+			{
+				if (seam) Seams.insert(Key(a,b));
+				if (kind) AddLip(Key(a,b), kind);
+			};
 			std::sort(points.begin(), points.end(), [](const EdgeSample& a, const EdgeSample& b) { return a.T < b.T; });
 			uint32_t start = uint32_t(key >> 32);
 			for (const auto& point : points)
 			{
-				Seams.insert(Key(start, point.Id));
+				link(start, point.Id);
 				start = point.Id;
 			}
-			Seams.insert(Key(start, uint32_t(key)));
+			link(start, uint32_t(key));
 		}
 	}
 
@@ -386,6 +441,7 @@ struct Fracture
 				const uint32_t c = Triangles[off + (k + 2) % 3];
 				Triangles[off + (k + 1) % 3] = mid;
 				Triangles.insert(Triangles.end(), {mid, b, c});
+				Parents.push_back(Parents[off/3]);
 				break;
 			}
 		}
@@ -397,11 +453,124 @@ struct Fracture
 		}
 	}
 
+	// Refine the two physical lips, not every face in the cloth. In particular
+	// a loop lying within a single original triangle would otherwise release
+	// a rigid three-point chip. Split the longest severed span on both sides
+	// and use a local fan on small triangular scraps. All interpolation stays
+	// in the original face and preserves its piecewise-linear velocity field.
+	void RefineBlade(float thickness)
+	{
+		const float minEdge = std::max(1.e-5f, 3.f * thickness);
+		std::unordered_map<uint64_t, uint32_t> mid;
+		std::vector<uint8_t> marked(Particles.size(), 0);
+		for (const auto key : Seams) marked[key >> 32] = marked[uint32_t(key)] = 1;
+		const size_t end = Triangles.size();
+		for (size_t off = 0; off < end; off += 3)
+		{
+			const uvec3 v(Triangles[off], Triangles[off+1], Triangles[off+2]);
+			if (marked[v.x] + marked[v.y] + marked[v.z] < 2) continue;
+			int borders = 0;
+			uint32_t ring[6], n = 0;
+			for (int k = 0; k < 3; ++k)
+			{
+				const auto a = v[k], b = v[(k+1)%3];
+				ring[n++] = a;
+				const uint64_t key = Key(a,b);
+				if (!Seams.count(key)) continue;
+				++borders;
+				const float length2 = Square(Particles[b].Rest - Particles[a].Rest);
+				if (length2 < 4.f * minEdge * minEdge) continue;
+				// A shared midpoint is inserted once. Split only edges larger
+				// than the collision skin and the local target spacing.
+				auto [it, fresh] = mid.emplace(key, Invalid);
+				if (fresh) it->second = Interpolate({a,b,b}, {.5f,.5f,0.f});
+				ring[n++] = it->second;
+			}
+			if (n == 3 && borders < 2) continue;
+			const auto a = Particles[v.x].Rest, b = Particles[v.y].Rest, c = Particles[v.z].Rest;
+			const float longest2 = std::max({Square(b-a),Square(c-b),Square(a-c)});
+			const float area2 = Square(glm::cross(b-a,c-a));
+			// Avoid a nearly massless centre in a grazing blade sliver.
+			if (n <= 4 && (borders == 1 || area2 < 4.f * minEdge * minEdge * longest2))
+			{
+				if (n == 3) continue;
+				int i = 0;
+				while (i < 4 && ring[i] < marked.size()) ++i;
+				if (i == 4) { Valid = false; return; }
+				Triangles[off] = ring[(i+3)%4];
+				Triangles[off+1] = ring[i];
+				Triangles[off+2] = ring[(i+2)%4];
+				Triangles.insert(Triangles.end(), {ring[i],ring[(i+1)%4],ring[(i+2)%4]});
+				Parents.push_back(Parents[off/3]);
+				continue;
+			}
+			const uint32_t center = Interpolate(v, vec3(1.f/3.f));
+			Triangles[off] = ring[0];
+			Triangles[off+1] = ring[1];
+			Triangles[off+2] = center;
+			for (uint32_t i = 1; i < n; ++i)
+			{
+				Triangles.insert(Triangles.end(), {ring[i],ring[(i+1)%n],center});
+				Parents.push_back(Parents[off/3]);
+			}
+		}
+		for (const auto& [pair, vertex] : mid)
+		{
+			Seams.erase(pair);
+			Seams.insert(Key(uint32_t(pair >> 32), vertex));
+			Seams.insert(Key(vertex, uint32_t(pair)));
+		}
+	}
+
+	void RefineLooseFaces(std::vector<uint8_t>& damage, float thickness)
+	{
+		// An edge tear may finish removing a triangular tab. With only its
+		// three corners the detached island has no bending degree of freedom.
+		// Use a six-triangle fan only for such loose, physically viable tabs.
+		std::vector<uint8_t> attached(Particles.size(), 0);
+		for (auto i : Triangles) if (attached[i] < 2) ++attached[i];
+		const size_t end = Triangles.size();
+		for (size_t off = 0; off < end; off += 3)
+		{
+			const uvec3 v(Triangles[off], Triangles[off+1], Triangles[off+2]);
+			if (attached[v.x] != 1 || attached[v.y] != 1 || attached[v.z] != 1) continue;
+			if (Particles[v.x].Weights.Pin > 0.f || Particles[v.y].Weights.Pin > 0.f || Particles[v.z].Weights.Pin > 0.f) continue;
+			const vec3 a = Particles[v.x].Rest, b = Particles[v.y].Rest, c = Particles[v.z].Rest;
+			const float minSpan = std::max(1.e-5f, 3.f * thickness);
+			if (Square(glm::cross(b-a,c-a)) <= minSpan * minSpan * std::max({Square(a-b),Square(a-c),Square(b-c)}))
+				continue;
+			const uint32_t center = Interpolate(v, vec3(1.f/3.f));
+			const uint8_t rim[] = {damage[off], damage[off+1], damage[off+2]};
+			for (int k = 0; k < 3; ++k)
+			{
+				const uint32_t i = v[k], j = v[(k+1)%3];
+				const uint32_t mid = Interpolate({i,j,j},{.5f,.5f,0.f});
+				if (k == 0)
+				{
+					Triangles[off+1] = mid;
+					Triangles[off+2] = center;
+					damage[off+1] = damage[off+2] = 0;
+				}
+				else
+				{
+					Triangles.insert(Triangles.end(),{i,mid,center});
+					Parents.push_back(Parents[off/3]);
+					damage.insert(damage.end(),{rim[k],0,0});
+				}
+				Triangles.insert(Triangles.end(),{mid,j,center});
+				Parents.push_back(Parents[off/3]);
+				damage.insert(damage.end(),{rim[k],0,0});
+			}
+		}
+	}
+
 	// Connected components of *corners* around a vertex, traversing only
 	// unbroken edges. This handles branching cracks, boundary exits and loops.
-	bool Commit(State& state)
+	bool Commit(State& state, bool tear = false, bool keepConnected = false)
 	{
 		if (!Valid || Seams.empty()) return false;
+		if (!tear) RefineBlade(state.Thickness);
+		if (!Valid) return false;
 		OpenIsolatedSlits();
 		if (!Valid) return false;
 		std::vector<uint32_t> parent(Triangles.size());
@@ -457,6 +626,15 @@ struct Fracture
 			join(next(i), Triangles[j] == b ? j : next(j));
 		}
 		if (!separated) return false;
+		std::vector<uint8_t> damage(Triangles.size(),0);
+		for (uint32_t i = 0; i < Triangles.size(); ++i)
+		{
+			const uint32_t a = Triangles[i], b = Triangles[next(i)];
+			const auto key = Key(a,b);
+			damage[i] = LipKind(key);
+			if (!damage[i] && affected[a] && affected[b] && Seams.count(key))
+				damage[i] = tear ? 2 : 1;
+		}
 		std::vector<uint32_t> vertex(Triangles.size(), Invalid);
 		std::vector<uint8_t> assigned(Particles.size(), 0);
 		// Keep the handle on the least stretched side of a split corner.
@@ -500,6 +678,7 @@ struct Fracture
 				{
 					output = static_cast<uint32_t>(Particles.size());
 					Particles.push_back(Particles[original]);
+					if (!Displayed.empty()) Displayed.push_back(Displayed[original]);
 					Stress.push_back(Stress[original]);
 					Contact.push_back(Contact[original]);
 				}
@@ -507,6 +686,8 @@ struct Fracture
 			}
 			Triangles[i] = output;
 		}
+		if (tear && !keepConnected) RefineLooseFaces(damage, state.Thickness);
+		if (!Valid || Parents.size()*3 != Triangles.size()) return false;
 		const size_t originalCount = Mesh.Particles.size();
 		std::vector<uint8_t> used(Particles.size() - originalCount, 0);
 		for (size_t off = 0; off < Triangles.size(); off += 3)
@@ -521,12 +702,37 @@ struct Fracture
 			if (!(area2 > 1e-20f) || !std::isfinite(area2)) return false;
 		}
 		if (std::find(used.begin(), used.end(), uint8_t(0)) != used.end()) return false;
+		if (keepConnected)
+		{
+			// A local rip may open the textile, but must not finish cutting
+			// off a patch, including one already surrounded by knife cuts.
+			auto components = [](const std::vector<uint32_t>& faces, size_t size)
+			{
+				std::vector<uint32_t> parent(size);
+				std::iota(parent.begin(), parent.end(), 0u);
+				auto root = [&](uint32_t x)
+				{
+					while (x != parent[x]) { parent[x] = parent[parent[x]]; x = parent[x]; }
+					return x;
+				};
+				for (size_t i = 0; i < faces.size(); i += 3)
+					for (size_t k = 1; k < 3; ++k)
+					{
+						uint32_t a = root(faces[i]), b = root(faces[i+k]);
+						if (a != b) { parent[b] = a; --size; }
+					}
+				return size;
+			};
+			if (components(Triangles,Particles.size()) > components(Mesh.Indices,Mesh.Particles.size())) return false;
+		}
 		// Piecewise-linear velocity integrated with area/3 lumped masses is
 		// exact on each child, so both linear momentum and total mass survive.
 		Mesh.Particles.swap(Particles);
 		Mesh.Indices.swap(Triangles);
 		Mesh.Stress.swap(Stress);
 		Mesh.Contact.swap(Contact);
+		Mesh.EdgeDamage.swap(damage);
+		state.SurfaceToFace.swap(Parents);
 		return true;
 	}
 };
@@ -612,11 +818,13 @@ vec3 LocalAreaNormal(const vec3& a, const vec3& b, const vec3& c, const Bounds& 
 // Propagate each real segment through the locally subdivided triangles
 // from the preceding segment. No constraint, BVH or tether is needed to
 // clip and split the next segment. They are rebuilt once upon publication.
-uint32_t State::CutStroke(const vec3* points, size_t count, float radius)
+uint32_t State::CutStroke(const vec3* points, size_t count, float radius, const std::vector<vec3>* displayed)
 {
+	std::vector<vec3> updatedSurface;
 	auto apply = [&](auto&& recurse, size_t begin, size_t end) -> uint32_t
 	{
-		Fracture edit(Mesh, PeriodicU);
+		Fracture edit(*this);
+		if (displayed) edit.Displayed = *displayed;
 		std::vector<size_t> candidates;
 		StrokeStrip strip;
 		std::vector<CutFace> cuts;
@@ -644,9 +852,9 @@ uint32_t State::CutStroke(const vec3* points, size_t count, float radius)
 			for (size_t off = 0; off < source.size(); off += 3)
 			{
 				const auto* v = source.data() + off;
-				const vec3& a = edit.Particles[v[0]].Position;
-				const vec3& b = edit.Particles[v[1]].Position;
-				const vec3& c = edit.Particles[v[2]].Position;
+				const vec3& a = edit.Surface(v[0]);
+				const vec3& b = edit.Surface(v[1]);
+				const vec3& c = edit.Surface(v[2]);
 				const Bounds triangle {glm::min(a, glm::min(b, c)), glm::max(a, glm::max(b, c))};
 				if (!neighborhood.Overlaps(triangle)) continue;
 				candidates.push_back(off);
@@ -663,9 +871,9 @@ uint32_t State::CutStroke(const vec3* points, size_t count, float radius)
 			for (const size_t off : candidates)
 			{
 				const auto* v = source.data() + off;
-				const auto& a = edit.Particles[v[0]].Position;
-				const auto& b = edit.Particles[v[1]].Position;
-				const auto& c = edit.Particles[v[2]].Position;
+				const auto& a = edit.Surface(v[0]);
+				const auto& b = edit.Surface(v[1]);
+				const auto& c = edit.Surface(v[2]);
 				vec3 first, last;
 				if (!ClipStroke(from, to, axis, reach, Thickness, a, b, c, first, last)) continue;
 				const uint32_t i = static_cast<uint32_t>(strip.Hits.size());
@@ -691,8 +899,8 @@ uint32_t State::CutStroke(const vec3* points, size_t count, float radius)
 				const auto* face = source.data() + 3 * h.Face;
 				const uvec3 v(face[0], face[1], face[2]);
 				if (reach > radius && strip.Hits[strip.Root(i)].Ends != 3
-					&& !ClipStroke(from, to, axis, radius, Thickness, edit.Particles[v.x].Position,
-						edit.Particles[v.y].Position, edit.Particles[v.z].Position, h.First, h.Last)) continue;
+					&& !ClipStroke(from, to, axis, radius, Thickness, edit.Surface(v.x),
+						edit.Surface(v.y), edit.Surface(v.z), h.First, h.Last)) continue;
 				auto& cut = cuts[h.Face];
 				cut.A = edit.Endpoint(v, h.First, Thickness);
 				cut.B = edit.Endpoint(v, h.Last, Thickness);
@@ -702,6 +910,7 @@ uint32_t State::CutStroke(const vec3* points, size_t count, float radius)
 			if (!hit)
 			{
 				edit.Particles.resize(oldSize);
+				if (displayed) edit.Displayed.resize(oldSize);
 				edit.Stress.resize(oldSize);
 				edit.Contact.resize(oldSize);
 				continue;
@@ -714,10 +923,20 @@ uint32_t State::CutStroke(const vec3* points, size_t count, float radius)
 			}
 			edit.Triangles.swap(output);
 		}
-		if (edit.Valid && end - begin > 1 && !edit.Seams.empty()) edit.Valid = edit.KeepInteriorSeams();
+		if (edit.Valid && !edit.Seams.empty()) edit.Valid = edit.KeepInteriorSeams();
 		if (edit.Valid && edit.Seams.empty()) return 0;
 		const uint32_t separated = static_cast<uint32_t>(edit.Seams.size());
-		if (edit.Valid && edit.Commit(*this)) return separated;
+		if (edit.Valid && edit.Commit(*this))
+		{
+			// A degenerate stroke may be retried as two shorter strokes. The
+			// right half must see the left half's new vertices and open lips.
+			if (displayed)
+			{
+				updatedSurface.swap(edit.Displayed);
+				displayed = &updatedSurface;
+			}
+			return separated;
+		}
 		if (end - begin == 1) return 0;
 		// Ambiguous or numerically degenerate subdivisions are retried in
 		// traversal order, down to the original single-segment operation.
@@ -726,21 +945,53 @@ uint32_t State::CutStroke(const vec3* points, size_t count, float radius)
 		return left + recurse(recurse, mid, end);
 	};
 	const uint32_t separated = apply(apply, 0, count - 1);
-	if (separated) Rebuild(Density);
+	if (separated) Rebuild(Density,true);
 	return separated;
 }
 
 void State::Tear()
 {
-	// Start at the most overloaded bonds. Up to two breaks at a vertex
-	// describe one continuous crack. A branching crack can develop on later
-	// ticks, without shredding all the triangles around one pulled corner.
+	if (!CanTear()) return;
+	// Open a connected crack front. Give a loaded warp/weft line precedence
+	// over a triangulation diagonal. An adjacent yarn can fail across a
+	// tensile bond even when the crack itself is perpendicular to the pull.
 	const float threshold = std::max(0.0f, Step->Material.TearStrain);
 	std::vector<std::pair<float, uint32_t>> overloaded;
+	auto direction = [&](uint32_t from, uint32_t to)
+	{
+		vec2 d = Mesh.Particles[to].UV - Mesh.Particles[from].UV;
+		if (PeriodicU) d.x -= std::round(d.x);
+		const float length = glm::length(d);
+		return length > Epsilon ? d / length : vec2(0.f);
+	};
+	auto alignment = [](const vec2& d)
+	{
+		return std::abs(d.x*d.x - d.y*d.y);
+	};
+	const bool local = Step->LocalTearLimit > 0.f;
+	float remaining = local ? Step->LocalTearLimit - Mesh.TornLength : std::numeric_limits<float>::max();
+	bool blocked = false;
+	auto fractureStrain = [&](const Edge& edge)
+	{
+		const float peak = edge.PeakStrain();
+		if (Impact.empty() || !Released[edge.A] || !Impact[LooseIsland[edge.A]]) return peak;
+		// On impact an individual row can be stopped before the next one.
+		// Integrate tensile energy (proportional to strain squared) over the
+		// tick. Compression supplies no fracture energy. A sufficiently hard
+		// impact can still break the textile in a single step.
+		const auto& a = Mesh.Particles[edge.A];
+		const auto& b = Mesh.Particles[edge.B];
+		const float prior = std::clamp(glm::distance(a.Previous,b.Previous)/edge.RestLength-1.f,0.f,std::max(0.f,peak));
+		return peak > 0.f ? std::sqrt(.5f*(prior*prior + peak*peak)) : peak;
+	};
 	for (uint32_t i = 0; i < Edges.size(); ++i)
 	{
 		const auto& e = Edges[i];
-		const float excess = e.PeakStrain() - e.FailureStrain(Strength, threshold);
+		const float failure = e.FailureStrain(Strength,threshold);
+		const float limit = (1.f + failure) * e.RestLength;
+		if (e.PeakLength2 <= limit * limit) continue;
+		const float strain = fractureStrain(e);
+		const float excess = strain - failure;
 		if (excess <= 1e-5f) continue;
 		if (e.Other != Invalid)
 		{
@@ -753,9 +1004,10 @@ void State::Tear()
 			const uint32_t next = freeLeft ? left : right;
 			if (next <= i) continue;
 			const auto& second = Edges[next];
-			const float otherExcess = second.PeakStrain() - second.FailureStrain(Strength, threshold);
-			if (otherExcess > 1e-5f)
+			const float otherExcess = fractureStrain(second) - second.FailureStrain(Strength, threshold);
+			if (otherExcess > 1e-5f && !local)
 				overloaded.emplace_back(std::min(excess, otherExcess), freeLeft ? right : left);
+			else if (otherExcess > 1e-5f) blocked = true;
 			continue;
 		}
 		// Fracture is defined on material bonds. A diagonal inserted only to
@@ -773,24 +1025,104 @@ void State::Tear()
 				if (second == Invalid) second = source;
 				else if (source != second) bond = false;
 			}
-		if (bond && second != Invalid) overloaded.emplace_back(excess, i);
+		if (!bond || second == Invalid || e.RestLength < Thickness) continue;
+		const vec2 axis = direction(e.A,e.B);
+		const float yarn = alignment(axis);
+		const auto before = overloaded.size();
+		// Resolve tension across each of the two yarn families at the
+		// loaded bond. The local strength paint affects the receiving yarn.
+		for (uint32_t anchor : {e.A, e.B})
+			for (auto n = NeighbourOffsets[anchor]; n < NeighbourOffsets[anchor+1]; ++n)
+			{
+				const uint32_t other = Neighbours[n].second;
+				if (other == e.A || other == e.B) continue;
+				const auto index = EdgeSlot(anchor,other);
+				const auto& next = Edges[index];
+				if (next.Other != Invalid || next.RestLength < Thickness ||
+					next.RestLength > 2.5f * e.RestLength) continue;
+				const vec2 along = direction(anchor,other);
+				const float axial = alignment(along);
+				if (axial < .80f) continue;
+				const float cosine = glm::dot(along,axis);
+				const float transverse = strain * (1.f - cosine*cosine);
+				const float strength = next.FailureStrain(Strength,threshold);
+				if (transverse > strength)
+					overloaded.emplace_back(1.15f * axial * (transverse - strength) / std::max(strength,.01f), index);
+			}
+		// A loaded bond pulls the two lips apart *across* the crack. Also
+		// breaking the same bond lengthwise would perforate the grip. Where
+		// no transverse seam is available (e.g. an oblique chart or a hem),
+		// allow a weaker candidate based on the larger of cos² and sin².
+		const float projected = strain * (.5f + .5f * yarn) - failure;
+		if (overloaded.size() == before && projected > 1e-5f)
+			overloaded.emplace_back(.2f * projected / std::max(.01f,failure), i);
 	}
-	if (overloaded.empty()) return;
-	std::sort(overloaded.begin(), overloaded.end(), std::greater<>());
-	std::vector<uint8_t> degree(Nodes.size(), 0);
-	Fracture edit(Mesh,PeriodicU);
-	edit.Triangles = Mesh.Indices;
-	for (const auto& entry : overloaded)
+	if (overloaded.empty())
 	{
-		const auto& e = Edges[entry.second];
-		if (degree[e.A] == 2 || degree[e.B] == 2 || !edit.Seams.insert(Key(e.A, e.B)).second) continue;
-		++degree[e.A];
-		++degree[e.B];
+		if (blocked) ArrestedLimit = Step->LocalTearLimit;
+		return;
+	}
+	// Both incident torn half-edges at a tip point back into the crack.
+	// Along an open lip the two directions instead cancel.
+	std::vector<vec2> tips;
+	if (Mesh.TornEdges)
+	{
+		tips.assign(Nodes.size(),vec2(0));
+		for (size_t i = 0; i < Mesh.EdgeDamage.size(); ++i)
+		{
+			if (Mesh.EdgeDamage[i] != 2) continue;
+			const uint32_t a = Mesh.Indices[i], b = Mesh.Indices[i%3 == 2 ? i-2 : i+1];
+			const vec2 d = direction(a,b);
+			tips[a] -= d;
+			tips[b] += d;
+		}
+		for (auto& [score,id] : overloaded)
+		{
+			const auto& e = Edges[id];
+			const vec2 d = direction(e.A,e.B);
+			const float forward = std::max(glm::dot(tips[e.A],d), -glm::dot(tips[e.B],d));
+			score *= 1.f + 2.f * std::max(0.f,forward);
+		}
+	}
+	std::sort(overloaded.begin(), overloaded.end(), std::greater<>());
+	Fracture edit(*this);
+	edit.Triangles = Mesh.Indices;
+	uint32_t left = Invalid, right = Invalid;
+	float length = 0.f;
+	vec2 axis(0);
+	// Limit the fracture speed, not the total length in unrestricted mode.
+	// More severe loads can advance several consecutive yarns in one tick.
+	const uint32_t advances = overloaded.front().first > 1.f ? 3u : 2u;
+	for (uint32_t step = 0; step < advances; ++step)
+	{
+		bool advanced = false;
+		for (const auto& entry : overloaded)
+		{
+			const auto& e = Edges[entry.second];
+			if (e.RestLength > remaining) { blocked = true; continue; }
+			const vec2 d = direction(e.A,e.B);
+			if (step)
+			{
+				if (std::abs(glm::dot(d,axis)) < .80f || edit.Seams.count(Key(e.A,e.B))) continue;
+				if (left == e.A || left == e.B) left = left == e.A ? e.B : e.A;
+				else if (right == e.A || right == e.B) right = right == e.A ? e.B : e.A;
+				else continue;
+			}
+			else { left = e.A; right = e.B; axis = d; }
+			edit.Seams.insert(Key(e.A,e.B));
+			length += e.RestLength;
+			remaining -= e.RestLength;
+			advanced = true;
+			break;
+		}
+		if (!advanced) break;
 	}
 	const uint32_t count = static_cast<uint32_t>(edit.Seams.size());
-	if (edit.Commit(*this))
+	if (count && edit.Commit(*this,true,local))
 	{
-		Rebuild(Density);
+		Rebuild(Density,true);
 		Mesh.TornEdges += count;
+		Mesh.TornLength += length;
 	}
+	else if (local && (blocked || count)) ArrestedLimit = Step->LocalTearLimit;
 }

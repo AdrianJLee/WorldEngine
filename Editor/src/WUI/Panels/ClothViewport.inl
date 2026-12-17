@@ -36,8 +36,12 @@ namespace
 		const bool canGrab = !physical || (physical->Enabled && physical->AllowGrab);
 		const bool canCut = physical && physical->Enabled && physical->Cutting;
 		const bool enabled = brush || (mode == Tool::Grab ? canGrab : canCut);
+		const auto* frame = ClothSystem::GetFrame(*scene, handle);
+		const bool slipped = stroke.Mode == Tool::Grab && frame && frame->GripSlipped;
 
-		const std::string hint = mode == Tool::Grab
+		const std::string hint = slipped
+			? Wui::Tr("panel.properties.fabric.slipped", "Grip slipped  ·  Release the mouse before grabbing again")
+			: mode == Tool::Grab
 			? (canGrab ? Wui::Tr("viewport.cloth.grab", "Drag to grab  ·  Release to drop  ·  Esc to exit")
 				: Wui::Tr("viewport.cloth.no_grab", "Enable interaction and grabbing in Properties"))
 			: mode == Tool::Cut
@@ -56,10 +60,20 @@ namespace
 			Wui::PanelBackground(ctx, bar, theme.PanelHeader, theme.Radius);
 			Wui::Label(ctx, { bar.X + theme.Pad, bar.Y + (bar.H - theme.FontSizeSmall) * 0.5f },
 				Wui::EllipsizeMiddleToWidth(ctx, hint, width - theme.Pad * 2, theme.FontSizeSmall),
-				enabled ? theme.Text : theme.Warning, theme.FontSizeSmall);
+				enabled && !slipped ? theme.Text : theme.Warning, theme.FontSizeSmall);
+			RegisterReadonlyNode(Wui::HashId("viewport.cloth.hint"), "text",
+				Wui::Tr("panel.properties.fabric.Tool", "Viewport tool"), hint, bar);
 			ctx.RegisterOverlayRect(bar);
 		}
 		if (!overScene || textFocus || !enabled || ctx.HitTestRaw(bar, input.MousePos))
+		{
+			if (stroke.Mode != Tool::Select) EndStroke(host, stroke);
+			return true;
+		}
+		// Keep the stroke latched until mouse-up. EndStroke then explicitly
+		// releases the solver grip before the next press is allowed to grab.
+		if (slipped) return true;
+		if (!frame || (stroke.Mode == Tool::Grab && stroke.Vertex >= frame->Positions.size()))
 		{
 			if (stroke.Mode != Tool::Select) EndStroke(host, stroke);
 			return true;
@@ -87,8 +101,28 @@ namespace
 		if (!ray(local,origin,direction)) return true;
 		ViewportOcclusionHelper occ;
 		occ.EnsureInit(scene, true, camera, rect, handle);
+		const auto* damage = reg.try_get<ClothDamageComponent>(handle);
+		const float gripRadius = damage && std::isfinite(damage->GrabRadius)
+			? std::clamp(damage->GrabRadius, 0.01f, 0.3f) : ClothDamageComponent {}.GrabRadius;
+		const auto drawFootprint = [&](uint32_t vertex, const glm::vec3& center)
+		{
+			// Solver positions and the grip radius are already in world metres.
+			glm::vec3 normal = vertex < frame->Normals.size() ? frame->Normals[vertex] : camera.Forward;
+			normal = glm::length(normal) > 1e-5f ? glm::normalize(normal) : camera.Forward;
+			const auto axis = std::abs(glm::dot(normal, camera.Up)) < 0.98f ? camera.Up : camera.Right;
+			const auto u = glm::normalize(glm::cross(normal, axis));
+			glm::mat4 basis(1.0f);
+			basis[0] = glm::vec4(u, 0);
+			basis[1] = glm::vec4(glm::cross(normal, u), 0);
+			basis[2] = glm::vec4(normal, 0);
+			basis[3] = glm::vec4(center, 1);
+			occ.PushOccludedWorldCircle(ctx, basis, glm::vec3(0), mode == Tool::Grab ? gripRadius : radius, 0,
+				mode == Tool::Cut ? theme.Danger : smooth ? theme.Success : theme.Accent, theme.PadSmall * 0.5f, handle, 32);
+		};
 		if (stroke.Mode == Tool::Grab)
 		{
+			const auto anchor = frame->Positions[stroke.Vertex];
+			drawFootprint(stroke.Vertex, anchor);
 			// Preserve cursor-to-vertex offset and camera-plane depth, even when the ray leaves the cloth.
 			const float denominator = glm::dot(direction, stroke.PlaneNormal);
 			if (std::abs(denominator) > 1e-5f)
@@ -96,7 +130,11 @@ namespace
 				const float depth = glm::dot(stroke.LastPoint - origin, stroke.PlaneNormal) / denominator;
 				const auto target = origin + depth * direction + stroke.Offset;
 				if (depth > 0 && !occ.IsOccluded(target, false, 0, handle))
-					ClothSystem::Grab(*scene, handle, stroke.Vertex, target);
+				{
+					if (ClothSystem::Grab(*scene, handle, stroke.Vertex, target))
+						occ.PushOccludedWorldSegment(ctx, anchor, target, theme.Warning, theme.PadSmall * 0.5f, handle);
+					else EndStroke(host, stroke);
+				}
 			}
 			return true;
 		}
@@ -118,21 +156,8 @@ namespace
 			stroke.HasPoint = false;
 			return true;
 		}
-		const auto* frame = ClothSystem::GetFrame(*scene, handle);
-		if (!frame || hit.Vertex >= frame->Positions.size()) return true;
-		const glm::vec3 normal = hit.Vertex < frame->Normals.size() ? frame->Normals[hit.Vertex] : camera.Forward;
-		const glm::vec3 axis = std::abs(glm::dot(normal, camera.Up)) < 0.98f ? camera.Up : camera.Right;
-		glm::mat4 basis(1.0f);
-		if (glm::length(normal) > 1e-5f)
-		{
-			const auto u = glm::normalize(glm::cross(normal, axis));
-			basis[0] = glm::vec4(u, 0);
-			basis[1] = glm::vec4(glm::normalize(glm::cross(normal, u)), 0);
-			basis[2] = glm::vec4(normal, 0);
-		}
-		basis[3] = glm::vec4(hit.Point, 1);
-		occ.PushOccludedWorldCircle(ctx, basis, glm::vec3(0), mode == Tool::Grab ? 0.025f : radius, 0,
-			mode == Tool::Cut ? theme.Danger : smooth ? theme.Success : theme.Accent, theme.PadSmall * 0.5f, handle, 32);
+		if (hit.Vertex >= frame->Positions.size()) return true;
+		drawFootprint(hit.Vertex, mode == Tool::Grab ? frame->Positions[hit.Vertex] : hit.Point);
 
 		if (ctx.IsClicked(rect) && stroke.Mode == Tool::Select)
 		{

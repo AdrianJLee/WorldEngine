@@ -19,7 +19,7 @@ inline float Dihedral(const vec3& axis, const vec3& n0, const vec3& n1)
 constexpr uint32_t BlockSize = 160;
 template<class T>
 std::vector<uint32_t> ColorAndPartition(std::vector<T>& constraints, uint32_t blocks,
-	const std::vector<ClothParticle>& particles)
+	const std::vector<ClothParticle>& particles, std::vector<uint32_t>* inverse = nullptr)
 {
 	std::vector<uint64_t> used(particles.size(), 0);
 	std::vector<uint32_t> colors(1, 0), offsets(blocks + 2, 0);
@@ -59,7 +59,13 @@ std::vector<uint32_t> ColorAndPartition(std::vector<T>& constraints, uint32_t bl
 		order[colors[keys[i].first]++] = i;
 	auto cursor = offsets;
 	std::vector<T> sorted(constraints.size());
-	for (uint32_t i : order) sorted[cursor[keys[i].second]++] = constraints[i];
+	if (inverse) inverse->resize(constraints.size());
+	for (uint32_t i : order)
+	{
+		const auto target = cursor[keys[i].second]++;
+		sorted[target] = constraints[i];
+		if (inverse) (*inverse)[i] = target;
+	}
 	constraints.swap(sorted);
 	return offsets;
 }
@@ -78,7 +84,7 @@ uint32_t& State::EdgeSlot(uint32_t a, uint32_t b)
 	return EdgeSlots[slot];
 }
 
-void State::Rebuild(float density)
+void State::Rebuild(float density, bool patch)
 {
 	auto& particles = Mesh.Particles;
 	const auto& index = Mesh.Indices;
@@ -90,8 +96,24 @@ void State::Rebuild(float density)
 	Area.assign(count, 0.0f);
 	Mesh.Stress.resize(count, 0.0f);
 	Mesh.Contact.resize(count, 0.0f);
-	Faces.clear();
-	Hinges.clear();
+	std::vector<Membrane> oldFaces;
+	std::vector<Hinge> oldHinges;
+	std::vector<uint32_t> parents, firstHinge, nextHinge;
+	if (patch)
+	{
+		oldFaces.swap(Faces);
+		oldHinges.swap(Hinges);
+		parents.swap(SurfaceToFace);
+		firstHinge.assign(count,Invalid);
+		nextHinge.resize(oldHinges.size());
+		for (uint32_t k = 0; k < oldHinges.size(); ++k)
+		{
+			const auto a = oldHinges[k].V.x;
+			nextHinge[k] = firstHinge[a];
+			firstHinge[a] = k;
+		}
+	}
+	else { Faces.clear(); Hinges.clear(); FreeYarn.clear(); }
 	Edges.clear();
 	Lips.clear();
 	Faces.reserve(index.size() / 3);
@@ -104,9 +126,39 @@ void State::Rebuild(float density)
 	size_t slots = 1;
 	while (slots < index.size() * 2) slots *= 2;
 	EdgeSlots.assign(slots, Invalid);
-	for (size_t off = 0; off < index.size(); off += 3)
+	std::vector<vec2> freeYarn;
+	if (!Mesh.EdgeDamage.empty())
 	{
-		const uvec3 ids(index[off], index[off + 1], index[off + 2]);
+		freeYarn.resize(count,vec2(0));
+		for (size_t i = 0; i < index.size(); ++i)
+		{
+			if (!Mesh.EdgeDamage[i]) continue;
+			const uint32_t a = index[i], b = index[i%3 == 2 ? i-2 : i+1];
+			vec2 axis = particles[b].UV - particles[a].UV;
+			if (PeriodicU) axis.x -= std::round(axis.x);
+			axis = glm::abs(axis);
+			const float weight = Mesh.EdgeDamage[i] == 2 ? 1.f : .55f;
+			const vec2 yarn = weight * axis / std::max(Epsilon,axis.x+axis.y);
+			freeYarn[a] = glm::max(freeYarn[a],yarn);
+			freeYarn[b] = glm::max(freeYarn[b],yarn);
+		}
+	}
+	auto changedHem = [&](uint32_t id)
+	{
+		return !freeYarn.empty() && freeYarn[id] != (id < FreeYarn.size() ? FreeYarn[id] : vec2(0));
+	};
+	auto addMembrane = [&](const uvec3& ids, size_t faceIndex) -> float
+	{
+		if (patch)
+		{
+			const auto& previous = oldFaces[parents[faceIndex]];
+			const auto contains = [&](uint32_t id) { return id == ids.x || id == ids.y || id == ids.z; };
+			if (contains(previous.V.x) && contains(previous.V.y) && contains(previous.V.z))
+			{
+				Faces.push_back(previous);
+				return previous.Scale * previous.Scale;
+			}
+		}
 		const auto& a = particles[ids.x];
 		const auto& b = particles[ids.y];
 		const auto& c = particles[ids.z];
@@ -152,6 +204,12 @@ void State::Rebuild(float density)
 				face.Cosine = std::clamp(glm::dot(du, dv) * ku * kv / area, -1.0f, 1.0f);
 				break;
 			}
+		return area;
+	};
+	for (size_t off = 0; off < index.size(); off += 3)
+	{
+		const uvec3 ids(index[off], index[off + 1], index[off + 2]);
+		const float area = addMembrane(ids,off/3);
 		for (int k = 0; k < 3; ++k)
 		{
 			const uint32_t i = ids[k], j = ids[(k + 1) % 3], tip = ids[(k + 2) % 3];
@@ -174,16 +232,49 @@ void State::Rebuild(float density)
 				Edge& edge = Edges[slot];
 				if (edge.Other == Invalid || edge.Other == tip)
 					continue;
+				if (patch && !changedHem(edge.A) && !changedHem(edge.B) && !changedHem(edge.Other) && !changedHem(tip))
+				{
+					const uvec4 vertices(edge.A,edge.B,edge.Other,tip);
+					for (auto k = firstHinge[edge.A]; k != Invalid; k = nextHinge[k])
+						if (oldHinges[k].V == vertices)
+						{
+							Hinges.push_back(oldHinges[k]);
+							edge.Other = Invalid;
+							break;
+						}
+					if (edge.Other == Invalid) continue;
+				}
 				const vec3& origin = particles[edge.A].Rest;
 				const vec3 e = particles[edge.B].Rest - origin;
 				const vec3 n0 = glm::cross(e, particles[edge.Other].Rest - origin);
 				const vec3 n1 = glm::cross(particles[tip].Rest - origin, e);
-				Hinges.push_back({uvec4(edge.A, edge.B, edge.Other, tip),
-					Dihedral(e / edge.RestLength, n0, n1), 1.0f / Square(e), 0.0f, 0.0f});
+				// Discrete shell energy uses the distance between adjacent
+				// centroids instead of a resolution-dependent edge stiffness.
+				const float dual = (glm::length(n0) + glm::length(n1)) / 6.f;
+				constexpr float referenceArea = 3.e-5f;
+				float scale = dual / referenceArea;
+				// Releasing a panel should let the rail pleats unfold. Preserve
+				// the exact rest metric and area on both sides of a cut. Only
+				// the preferred bending angle belongs to the flat pattern.
+				float angle = FlatPattern ? 0.f : Dihedral(e / edge.RestLength, n0, n1);
+				if (!freeYarn.empty())
+				{
+					// Residual twist of the exposed warp/weft relaxes into a
+					// small preferred curvature. No position or velocity kick:
+					// the same four balanced hinge forces move the loose lip.
+					const vec2 weave = .25f * (freeYarn[edge.A] + freeYarn[edge.B] + freeYarn[edge.Other] + freeYarn[tip]);
+					const float exposure = std::min(1.f, weave.x + weave.y);
+					const float curvature = 12.f * weave.x - 9.f * weave.y;
+					const float distance = 2.f * dual / edge.RestLength;
+					angle += std::clamp(curvature * distance, -.36f, .36f);
+					scale *= 1.f + 3.f * exposure;
+				}
+				Hinges.push_back({uvec4(edge.A, edge.B, edge.Other, tip), angle, 1.0f / Square(e), 0.0f, 0.0f, scale});
 				edge.Other = Invalid;
 			}
 		}
 	}
+	FreeYarn.swap(freeYarn);
 	Density = density;
 	for (size_t i = 0; i < count; ++i)
 		particles[i].Mass = Area[i] * density;
@@ -195,8 +286,8 @@ void State::Rebuild(float density)
 	{
 		if (job == 0)
 		{
-			faces = ColorAndPartition(Faces, blocks, particles);
-			BuildTree();
+			faces = ColorAndPartition(Faces, blocks, particles, &SurfaceToFace);
+			BuildTree(parents,oldFaces);
 		}
 		else if (job == 1)
 		{
@@ -232,7 +323,7 @@ void State::RefreshTethers()
 	// each vertex to its support. This propagates tensile load across long
 	// hanging chains without stiffening compression or tethering cut islands.
 	Tethers.assign(count, {std::numeric_limits<float>::max(), Invalid});
-	using Path = std::pair<float, uint32_t>;
+	GripDirty = true;
 	// Reuse popped storage for subsequent relaxations. Keep the original
 	// (distance, vertex) ordering, including deterministic ties at equal cost.
 	std::vector<Path> heap;
@@ -254,9 +345,9 @@ void State::RefreshTethers()
 			enqueue(0.0f, i);
 		}
 	Bridges.clear();
-	if (queued || count > OriginalCount)
 	{
-		std::vector<uint32_t> offsets(count + 1, 0);
+		auto& offsets = NeighbourOffsets;
+		offsets.assign(count + 1, 0);
 		for (const auto& e : Edges)
 		{
 			++offsets[e.A + 1];
@@ -264,7 +355,8 @@ void State::RefreshTethers()
 		}
 		std::partial_sum(offsets.begin(), offsets.end(), offsets.begin());
 		auto cursor = offsets;
-		std::vector<Path> graph(Edges.size() * 2);
+		auto& graph = Neighbours;
+		graph.resize(Edges.size() * 2);
 		for (const auto& e : Edges)
 		{
 			graph[cursor[e.A]++] = {e.RestLength, e.B};
@@ -302,6 +394,9 @@ void State::RefreshTethers()
 		}
 	}
 	Released.assign(count, 0);
+	LooseIsland.clear();
+	LooseEdges.clear();
+	Impact.clear();
 	if (count == OriginalCount)
 	{
 		AttachedAtRest.resize(count);
@@ -311,6 +406,33 @@ void State::RefreshTethers()
 	}
 	for (size_t i = 0; i < count; ++i)
 		Released[i] = Tethers[i].Anchor == Invalid && AttachedAtRest[particles[i].Sources.x];
+	// Label only newly unsupported components. A collision on one scrap
+	// must not change the response of the hanging cloth or another scrap.
+	if (std::find(Released.begin(), Released.end(), uint8_t(1)) == Released.end()) return;
+	LooseIsland.assign(count, Invalid);
+	std::vector<uint32_t> pending;
+	for (uint32_t start = 0; start < count; ++start)
+	{
+		if (!Released[start] || LooseIsland[start] != Invalid) continue;
+		const auto island = static_cast<uint32_t>(Impact.size());
+		Impact.push_back(0);
+		LooseIsland[start] = island;
+		pending.push_back(start);
+		while (!pending.empty())
+		{
+			const auto i = pending.back();
+			pending.pop_back();
+			for (auto j = NeighbourOffsets[i]; j < NeighbourOffsets[i+1]; ++j)
+			{
+				const auto next = Neighbours[j].second;
+				if (!Released[next] || LooseIsland[next] != Invalid) continue;
+				LooseIsland[next] = island;
+				pending.push_back(next);
+			}
+		}
+	}
+	for (uint32_t i = 0; i < Edges.size(); ++i)
+		if (Released[Edges[i].A] && Released[Edges[i].B]) LooseEdges.push_back(i);
 }
 
 void State::RefreshStiffness()
@@ -323,7 +445,7 @@ void State::RefreshStiffness()
 	for (auto& b : Hinges)
 	{
 		const float sum = Stiffness[b.V.x] + Stiffness[b.V.y] + Stiffness[b.V.z] + Stiffness[b.V.w];
-		b.InverseStiffness = sum > Epsilon ? 4.0f / sum : 0.0f;
+		b.InverseStiffness = sum > Epsilon ? (4.f / sum) * b.ComplianceScale : 0.f;
 	}
 }
 
@@ -338,8 +460,6 @@ void State::Begin(float density)
 	std::fill(Mesh.Contact.begin(), Mesh.Contact.end(), 0.0f);
 	for (Edge& e : Edges)
 		e.PeakLength2 = 0.0f;
-	if (Grab != Invalid)
-		GrabStart = Mesh.Particles[Grab].Position;
 	bool changedSupport = false, changedStiffness = false;
 	// Snapshot live paint values alongside the mass update. The membrane and
 	// edge passes no longer walk the entire particle record for every corner.
@@ -354,8 +474,7 @@ void State::Begin(float density)
 		p.Mass = Area[i] * Density;
 		const bool pinned = p.Weights.Pin >= 1.0f || p.Weights.MaxDistance <= 0.0f;
 		changedSupport |= pinned != (Tethers[i].Anchor == i);
-		const bool fixed = i == Grab || pinned;
-		Nodes[i] = {p.Position, fixed ? 0.0f : 1.0f / std::max(p.Mass, 1.0e-12f), p.Position,
+		Nodes[i] = {p.Position, pinned ? 0.0f : 1.0f / std::max(p.Mass, 1.0e-12f), p.Position,
 			std::max(0.0f, p.Weights.Thickness * Step->Material.Thickness)};
 	}
 	if (changedSupport) RefreshTethers();
@@ -364,6 +483,7 @@ void State::Begin(float density)
 
 void State::Predict(float h, float fraction)
 {
+	if (Grab != Invalid && fraction * Substeps < 1.5f) PrepareGrip(h * Substeps);
 	auto& particles = Mesh.Particles;
 	const auto& material = Step->Material;
 	const float damping = std::exp(-std::max(material.Damping, 0.0f) * h);
@@ -406,8 +526,7 @@ void State::Predict(float h, float fraction)
 		n.Start = n.X;
 		if (n.InvMass == 0.0f)
 		{
-			n.X = i == Grab ? glm::mix(GrabStart, GrabTarget, fraction)
-				: glm::mix(p.PreviousTarget, p.Target, fraction);
+			n.X = glm::mix(p.PreviousTarget, p.Target, fraction);
 			continue;
 		}
 		vec3 velocity = (p.Velocity + Step->Gravity * h) * damping;
@@ -421,10 +540,10 @@ void State::Predict(float h, float fraction)
 		}
 		n.X += velocity * h;
 	}
-	// The handle has zero inverse mass. Against a one-way solid, clip
-	// its trajectory before strain measurement and membrane projection.
-	if (Grab != Invalid) ConstrainPoint(Grab, true);
-	if (Step->Tearing) Measure(false);
+	ProjectGrip(h, fraction, true);
+	// A slack grip's trial position is not a tensile impulse. Always measure
+	// the actual solved strain at the end of each substep in Integrate.
+	if (CanTear() && Grab != Invalid && GripTaut) Measure(false);
 }
 
 inline void ProjectStrain(Node& a, Node& b, Node& c, const vec3& gb, const vec3& gc,
@@ -473,6 +592,7 @@ inline void StretchEdge(Node& a, Node& b, float k, float scale, float alpha, flo
 void State::ProjectBlock(float h, bool first, const Block& block)
 {
 	const auto& mat = Step->Material;
+	const bool tearable = CanTear();
 	const float invH2 = 1.0f / (h * h);
 	auto membrane = [&](uint32_t i)
 	{
@@ -488,7 +608,7 @@ void State::ProjectBlock(float h, bool first, const Block& block)
 		// tensile failure, cap the elastic correction at the failure strain
 		// until the crack opens. Measure still sees the full extension.
 		float yield = std::numeric_limits<float>::max();
-		if (Step->Tearing)
+		if (tearable)
 		{
 			const float strength = Strength[f.V.x] + Strength[f.V.y] + Strength[f.V.z];
 			yield = f.Scale * std::max(0.0f, mat.TearStrain * strength / 3.0f);
@@ -526,8 +646,9 @@ void State::ProjectBlock(float h, bool first, const Block& block)
 			return;
 		const float length = std::sqrt(l2);
 		float delta = Dihedral(e / length, n0, n1) - bend.Angle;
-		if (delta > Pi) delta -= 2.0f * Pi;
-		if (delta < -Pi) delta += 2.0f * Pi;
+		// The two faces cannot rotate through one another. Wrapping the
+		// error at pi would drive a closed fold further into contact when
+		// its preferred angle is on the other side of zero.
 		if (std::abs(delta) < 1e-7f && bend.Lambda == 0.0f)
 			return;
 		// Analytic signed-angle derivatives. Their sum and net torque are zero.
@@ -564,9 +685,18 @@ void State::ProjectBlock(float h, bool first, const Block& block)
 
 void State::ProjectSupports(float h, float fraction, bool first)
 {
+	ProjectGrip(h, fraction, false);
 	const auto& mat = Step->Material;
 	const auto& particles = Mesh.Particles;
 	const float invH2 = 1.0f / (h * h);
+	// A long-range tether accelerates the membrane solve. It must not act
+	// as an unbreakable second attachment while the yarns under the hand
+	// are parting. Let that shortcut relax over two 60 Hz steps.
+	const bool yielding = Grab != Invalid && GripTaut && CanTear();
+	const bool relaxFracture = Step->Tearing || Mesh.TornEdges != 0;
+	constexpr float recoveryRate = 30.f;
+	constexpr float release = 1.f / recoveryRate;
+	const float retained = std::max(0.f, 1.f - recoveryRate * h);
 	for (size_t i = 0; i < Nodes.size(); ++i)
 	{
 		auto& n = Nodes[i];
@@ -582,9 +712,20 @@ void State::ProjectSupports(float h, float fraction, bool first)
 			const float length2 = Square(chord);
 			if (length2 > tether.Length * tether.Length)
 			{
-				const float alpha = 0.5f * (mat.WarpCompliance + mat.WeftCompliance) * invH2
+				float alpha = 0.5f * (mat.WarpCompliance + mat.WeftCompliance) * invH2
 					* tether.Length * tether.Length / (Area[i] * p.Weights.Stiffness);
-				n.X -= chord * ((1.0f - tether.Length / std::sqrt(length2)) * n.InvMass / (n.InvMass + alpha));
+				if (yielding && GripDistance[i] < GripWidth + GripPitch)
+					alpha += n.InvMass * release * release * invH2;
+				// When the nearest anchor changes or the grip opens, remove
+				// pre-existing extension gradually. This cap is unilateral
+				// and never damps slack folds or the actual elastic forces.
+				float reach = tether.Length;
+				if (relaxFracture)
+				{
+					const float prior = glm::distance(n.Start, Nodes[tether.Anchor].Start);
+					reach += std::max(0.f,prior - tether.Length) * retained;
+				}
+				n.X -= chord * (std::max(0.f,1.f - reach / std::sqrt(length2)) * n.InvMass / (n.InvMass + alpha));
 			}
 		}
 		if (p.Weights.Pin > 0.0f)
@@ -620,7 +761,7 @@ void State::ProjectSupports(float h, float fraction, bool first)
 		const float compliance = u * u * mat.WarpCompliance + v * v * mat.WeftCompliance + u * v * mat.ShearCompliance;
 		const float alpha = 2.0f * invH2 * compliance / stiffness;
 		float extension = length - edge.Length;
-		if (Step->Tearing)
+		if (CanTear())
 		{
 			const float strength = (Strength[edge.A] + Strength[edge.B]) * 0.5f;
 			extension = std::min(extension, std::max(0.0f, mat.TearStrain * strength) * edge.Length);

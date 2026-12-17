@@ -44,7 +44,7 @@ namespace World
 			static const Fabric fabrics[] = {
 				{ { 0.66f, 0.15f, 0.24f }, 0.31f, 0.76f, 0.72f, 0.30f }, // silk
 				{ { 0.38f, 0.57f, 0.62f }, 0.78f, 0.40f, 0.19f, 0.18f }, // cotton
-				{ { 0.76f, 0.62f, 0.43f }, 0.82f, 0.53f, 0.38f, 0.27f }, // linen
+				{ { 0.76f, 0.62f, 0.43f }, 0.75f, 0.48f, 0.42f, 0.29f }, // linen
 				{ { 0.12f, 0.25f, 0.45f }, 0.74f, 0.37f, 0.32f, 0.08f }, // denim
 				{ { 0.32f, 0.15f, 0.09f }, 0.48f, 0.12f, 0.09f, 0.02f }, // leather
 				{ { 0.54f, 0.47f, 0.32f }, 0.86f, 0.30f, 0.22f, 0.10f }  // canvas
@@ -215,7 +215,8 @@ namespace World
 		}
 
 		bool AllocateSlot(const Rhi::Handle<Rhi::Device>& device,
-			const Rhi::Handle<Rhi::DescriptorSetLayout>& layout, const Garment& garment, FrameSlot& slot)
+			const Rhi::Handle<Rhi::DescriptorSetLayout>& layout, const Garment& garment, FrameSlot& slot,
+			const ClothInteractionComponent* interaction, bool trace)
 		{
 			const size_t vertices = garment.Topology.Samples.size();
 			const size_t indices = garment.Topology.Indices.size();
@@ -226,11 +227,32 @@ namespace World
 				(!gpu || slot.Controls->GetDesc().Size >= garment.SourceCount * sizeof(ClothDeformer::Control)))
 				return true;
 
-			// Leave modest headroom for consecutive cuts, without ever exceeding
-			// the device's storage-buffer range on the largest stream.
+			// A stroke crossing a quad splits two triangles and refines both
+			// lips. Budget for two traversals of a roughly square sheet, at
+			// about eight added controls per cell. Grow the index and sample
+			// streams together: running out of indices alone retires the slot.
+			// Bound the extra reserve even for long narrow or dense garments.
+			size_t extraControls = garment.SourceCount / 8;
+			size_t extraVertices = vertices / 8;
+			size_t extraIndices = indices / 8;
+			if (interaction && interaction->Enabled && (interaction->Cutting || interaction->Tearing))
+			{
+				const size_t span = static_cast<size_t>(std::ceil(std::sqrt(garment.IndexCount / 6.0))) + 2;
+				const size_t detail = garment.Topology.Detail;
+				const size_t controls = std::min<size_t>({ 16 * span, garment.SourceCount, 2048 });
+				// d*d interior samples per control, plus side walls and fibres.
+				const size_t reserve = std::min<size_t>({ controls * (detail * detail + detail),
+					vertices, 16384 });
+				extraControls = std::max(extraControls, controls);
+				extraVertices = std::max(extraVertices, reserve);
+				extraIndices = std::max(extraIndices, std::min(indices, 6 * reserve));
+			}
+			if (trace && slot.Stream)
+				WLD_CORE_INFO("[cloth-stream] grow frame={0} vertices={1} indices={2} controls={3}",
+					Renderer::FrameNumber(), vertices, indices, garment.SourceCount);
 			Retire(slot);
-			const size_t capacity = std::max(vertices, std::min(vertices + vertices / 8,
-				static_cast<size_t>(device->GetCapabilities().MaxStorageBufferSize) / sizeof(GpuVertexExt)));
+			const size_t storage = static_cast<size_t>(device->GetCapabilities().MaxStorageBufferSize);
+			const size_t capacity = std::max(vertices, std::min(vertices + extraVertices, storage / sizeof(GpuVertexExt)));
 			const auto output = gpu ? Rhi::MemoryHint::GpuOnly : Rhi::MemoryHint::HostVisible;
 			slot.Vertices = Allocate(device, capacity * sizeof(Asset::WModelVertex),
 				Rhi::BufferUsageVertex | Rhi::BufferUsageStorage, "Cloth.Vertices", output);
@@ -238,12 +260,14 @@ namespace World
 				Rhi::BufferUsageStorage, "Cloth.VertexExt", output);
 			// Topology is uploaded on a cut, then reused by every draw until
 			// the next edit. Prefer the mapped local heap with upload fallback.
-			slot.Indices = Allocate(device, (indices + indices / 8) * sizeof(uint32_t),
+			slot.Indices = Allocate(device, (indices + extraIndices) * sizeof(uint32_t),
 				Rhi::BufferUsageIndex, "Cloth.Indices", Rhi::MemoryHint::DeviceLocal);
 			if (!slot.Vertices || !slot.Extensions || !slot.Indices)
 				return false;
 			if (!gpu) return true;
-			slot.Controls = Allocate(device, (garment.SourceCount + garment.SourceCount / 8) * sizeof(ClothDeformer::Control),
+			const size_t controlCapacity = std::max<size_t>(garment.SourceCount,
+				std::min(garment.SourceCount + extraControls, storage / sizeof(ClothDeformer::Control)));
+			slot.Controls = Allocate(device, controlCapacity * sizeof(ClothDeformer::Control),
 				Rhi::BufferUsageStorage, "Cloth.Control");
 			slot.Samples = Allocate(device, capacity * sizeof(glm::uvec4),
 				Rhi::BufferUsageStorage, "Cloth.Samples", Rhi::MemoryHint::DeviceLocal);
@@ -252,7 +276,43 @@ namespace World
 			return slot.Controls && slot.Samples && slot.Params && slot.Set;
 		}
 
-		void UploadCoarse(Garment& garment, FrameSlot& slot, bool validHistory)
+		// The compute fallback uses subdivision 1, so rim samples always
+		// reference a control and its two oriented boundary neighbours.
+		void ShapeCoarseRim(const Garment& garment, const glm::uvec4& sample, float thickness,
+			Asset::WModelVertex& v, GpuVertexExt& ext)
+		{
+			const auto& control = garment.Controls[sample.x];
+			const auto unit = [](glm::vec3 value, glm::vec3 fallback)
+			{
+				const float len2 = glm::dot(value, value);
+				return len2 > 1.e-12f ? value / std::sqrt(len2) : fallback;
+			};
+			const glm::vec3 incoming = v.Position - glm::vec3(garment.Controls[sample.y].PositionStress);
+			const glm::vec3 outgoing = glm::vec3(garment.Controls[sample.z].PositionStress) - v.Position;
+			const glm::vec3 n = unit(v.Normal, glm::vec3(0, 0, 1));
+			const auto outgoingUnit = unit(outgoing, glm::vec3(0.0f));
+			const auto along = unit(unit(incoming, glm::vec3(0.0f)) + outgoingUnit, outgoingUnit);
+			const auto outward = unit(glm::cross(along, n), glm::vec3(0.0f));
+			const float inLength = glm::length(incoming), outLength = glm::length(outgoing);
+			const float span = sample.y == sample.x || sample.z == sample.x ?
+				std::max(inLength, outLength) : std::min(inLength, outLength);
+			const float width = std::min({ thickness, ClothDeformer::MaxRimThickness, 0.22f * span });
+			const float free = (1.f - glm::clamp(control.UvPinThickness.z, 0.f, 1.f)) *
+				(1.f - glm::smoothstep(0.f, 0.12f, control.NormalContact.w));
+			const bool torn = (sample.w & ClothDeformer::Torn) != 0;
+			const float variation = torn ? float(sample.w >> 24u) / 255.f - 0.5f : 0.f;
+			const uint32_t part = sample.w & ClothDeformer::RimMask;
+			const bool bottom = part == ClothDeformer::RimBottom;
+			if (part == ClothDeformer::RimFibre)
+				v.Position += width * (outward * (1.55f + variation) + n * (1.3f * variation) + along * 0.56f);
+			else
+				v.Position += width * (outward * ((bottom ? 0.49f : 0.38f) + 0.54f * variation) +
+					n * ((bottom ? -0.5f : 0.5f) + free * (0.22f + 0.62f * variation)));
+			v.Normal = unit(outward + n * (bottom ? -0.62f : 0.85f), n);
+			ext.TexCoord1AndPad.w = torn ? 1.f : -1.f;
+		}
+
+		void UploadCoarse(Garment& garment, FrameSlot& slot, bool validHistory, float thickness)
 		{
 			const auto& samples = garment.Topology.Samples;
 			garment.Coarse.resize(samples.size());
@@ -262,14 +322,18 @@ namespace World
 				const auto& input = garment.Controls[samples[i].x];
 				auto& v = garment.Coarse[i];
 				auto& ext = garment.CoarseExt[i];
-				ext.Joints1 = validHistory ? glm::vec4(v.Position, 1.0f) : glm::vec4(glm::vec3(input.PositionStress), 1.0f);
+				const auto lastPosition = validHistory ? v.Position : glm::vec3(0.0f);
 				v.Position = glm::vec3(input.PositionStress);
 				v.Normal = glm::vec3(input.NormalContact);
 				v.TexCoord = glm::vec2(input.UvPinThickness);
 				if (samples[i].w & ClothDeformer::HighSide) v.TexCoord.x += 1.f;
 				ext.Tangent = input.Tangent;
 				ext.Color = input.Color;
-				ext.TexCoord1AndPad = glm::vec4(v.TexCoord, 0.0f, 0.0f);
+				const float localThickness = thickness * input.UvPinThickness.w;
+				ext.TexCoord1AndPad = glm::vec4(v.TexCoord, localThickness, 0.0f);
+				if (samples[i].w & ClothDeformer::RimMask)
+					ShapeCoarseRim(garment, samples[i], localThickness, v, ext);
+				ext.Joints1 = glm::vec4(validHistory ? lastPosition : v.Position, 1.0f);
 			}
 			slot.Vertices->SetData(garment.Coarse.data(), garment.Coarse.size() * sizeof(Asset::WModelVertex));
 			slot.Extensions->SetData(garment.CoarseExt.data(), garment.CoarseExt.size() * sizeof(GpuVertexExt));
@@ -293,7 +357,11 @@ namespace World
 		std::unordered_map<uint32_t, MaterialCopy> Overrides;
 		std::vector<FrameSlot*> Pending;
 		std::vector<Rhi::ResourceBarrier> Barriers;
-		std::array<Measurement, kSlots> Timings;
+		// GL can have all geometry slots in flight, with none of the last
+		// frame's timestamps available yet. Keep timing queries independent
+		// of stream reuse. This does not queue any additional rendered frames.
+		std::array<Measurement, 2 * kSlots> Timings;
+		uint32_t TimingSlot = 0;
 		Rhi::CommandBuffer* TimingCmd = nullptr;
 		uint32_t Rebuilt = 0, Triangles = 0, Vertices = 0;
 		bool Attempted = false;
@@ -539,7 +607,8 @@ namespace World
 				if (garment.Topology.Detail != detail)
 					WLD_CORE_WARN("[cloth] Storage range limits entity {0} to subdivision {1}", eid, garment.Topology.Detail);
 			}
-			if (!AllocateSlot(device, state.Layout, garment, slot))
+			if (!AllocateSlot(device, state.Layout, garment, slot,
+				registry.try_get<ClothInteractionComponent>(draw.Entity), state.Trace))
 			{
 				WLD_CORE_ERROR("[cloth] Stream allocation failed for entity {0} on {1}", eid, Renderer::GetBackendName());
 				Retire(slot);
@@ -558,10 +627,11 @@ namespace World
 			const bool history = !changed && serial != 0 && previous.LastWrite == serial - 1 &&
 				previous.Generation == garment.Generation && previous.VertexCount == slot.VertexCount;
 			ClothDeformer::Pack(*frame, frame->WeightPreview && !scene.IsActive() ? 6 : component->DebugView, garment.Controls);
+			const float thickness = std::isfinite(frame->Thickness) ? std::clamp(frame->Thickness, 0.f, 0.1f) : 0.f;
 			if (gpu)
 			{
 				const ClothDeformer::Parameters params { glm::uvec4(slot.VertexCount, topology.Detail,
-					history ? 1u : 0u, garment.SourceCount) };
+					history ? 1u : 0u, static_cast<uint32_t>(thickness * 1.e6f + 0.5f)) };
 				slot.Params->SetData(&params, sizeof(params));
 				slot.Controls->SetData(garment.Controls.data(), garment.Controls.size() * sizeof(ClothDeformer::Control));
 				// A valid, read-only dummy must still be bound after a reset. Avoid
@@ -580,7 +650,7 @@ namespace World
 				state.Triangles += static_cast<uint32_t>(topology.Indices.size() / 3);
 			}
 			else
-				UploadCoarse(garment, slot, history);
+				UploadCoarse(garment, slot, history, thickness);
 
 			if (!slot.Stream)
 			{
@@ -605,7 +675,7 @@ namespace World
 			static const glm::vec4 fabrics[] = {
 				{ 1050.0f, 910.0f, 0.36f, 0.75f }, // silk
 				{  660.0f, 590.0f, 0.72f, 0.00f }, // cotton
-				{  480.0f, 420.0f, 1.00f, 0.00f }, // linen
+				{  450.0f, 395.0f, 1.00f, 0.00f }, // linen
 				{  590.0f, 510.0f, 0.86f, 1.00f }, // denim
 				{    0.0f,   0.0f, 0.00f, 0.00f }, // leather
 				{  390.0f, 370.0f, 1.00f, 0.05f }  // canvas
@@ -638,22 +708,23 @@ namespace World
 		auto& state = *m_State;
 		if (!cmd || !state.Pipeline) return;
 		const uint64_t serial = Renderer::FrameNumber();
-		auto& measurement = state.Timings[Renderer::FrameSlot()];
 		const bool gl = state.Trace && Renderer::GetBackendName() != "vulkan";
+		state.TimingSlot = gl ? static_cast<uint32_t>(serial % state.Timings.size()) : Renderer::FrameSlot();
+		auto& measurement = state.Timings[state.TimingSlot];
 		if (state.Trace)
 		{
-			// The frame slot fence has already completed. Only map timestamp
-			// results, never the geometry, and never wait on the CPU.
+			// Vulkan has already fenced this slot. On GL, read the asynchronous
+			// copy requested on an earlier frame, before reusing its queries.
 			if (measurement.Frame != UINT64_MAX && measurement.Frame != serial)
 			{
 				measurement.Read(state.Device->GetTimestampPeriodNanoseconds());
 				measurement.Frame = UINT64_MAX;
 			}
-			// OpenGL checks GL_QUERY_RESULT_AVAILABLE and skips a busy result.
-			// Retry older queries during the intervening frames, before slot reuse.
+			// Keep the same number of nonblocking polls. On a busy GL queue
+			// polling frames N-1 and N-2 would discard valid late measurements.
 			if (gl)
 				for (auto& pending : state.Timings)
-					if (pending.Frame != UINT64_MAX && pending.Frame != serial)
+					if (pending.Frame < serial && serial - pending.Frame > kSlots)
 						cmd->CopyQueryResults(pending.Pool, pending.Values, 0, pending.Count());
 		}
 		if (state.Pending.empty()) return;
@@ -729,7 +800,7 @@ namespace World
 	{
 		if (!renderer || !renderer->m_State->TimingCmd) return;
 		auto& state = *renderer->m_State;
-		auto& measurement = state.Timings[Renderer::FrameSlot()];
+		auto& measurement = state.Timings[state.TimingSlot];
 		if (measurement.Count() + 2 > measurement.Results.size())
 		{
 			measurement.Overflow = true;
@@ -744,7 +815,7 @@ namespace World
 	{
 		if (!m_Renderer) return;
 		auto& state = *m_Renderer->m_State;
-		auto& measurement = state.Timings[Renderer::FrameSlot()];
+		auto& measurement = state.Timings[state.TimingSlot];
 		state.TimingCmd->WriteTimestamp(measurement.Pool, measurement.Count() - 1);
 	}
 
@@ -752,7 +823,7 @@ namespace World
 	{
 		auto& state = *m_State;
 		if (!state.TimingCmd) return;
-		auto& measurement = state.Timings[Renderer::FrameSlot()];
+		auto& measurement = state.Timings[state.TimingSlot];
 		if (Renderer::GetBackendName() == "vulkan")
 			state.TimingCmd->CopyQueryResults(measurement.Pool, measurement.Values, 0, measurement.Count());
 		state.TimingCmd = nullptr;

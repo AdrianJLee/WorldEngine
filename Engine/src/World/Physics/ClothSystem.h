@@ -14,6 +14,7 @@ namespace World
 		std::vector<glm::vec4> Tangents;
 		std::vector<glm::vec2> TexCoords;
 		std::vector<uint32_t> Indices;
+		std::vector<uint8_t> EdgeDamage; // parallel to Indices: 0 original, 1 cut, 2 torn
 		std::vector<float> Stress, Contact;
 		std::vector<ClothWeights> Weights;
 		std::vector<ClothBodyCapsule> Capsules;
@@ -22,6 +23,9 @@ namespace World
 		uint64_t Revision = 0, TopologyRevision = 0;
 		float MaxPenetration = 0.0f, MaxSpeed = 0.0f, SolverMs = 0.0f;
 		uint32_t TornEdges = 0, CutSegments = 0;
+		float TornLength = 0.0f, Thickness = 0.003f;
+		uint32_t LayerContacts = 0;
+		bool GripSlipped = false;
 		uint8_t Detail = 1;
 		uint8_t WeightChannel = 0;
 		uint8_t Shape = 0, Preset = 2;

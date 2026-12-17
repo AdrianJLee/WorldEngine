@@ -67,6 +67,8 @@
   "schema.component.ClothComponent.doc": "为服装或场景布料设置网格、蒙皮绑定、面料和渲染精度。可在视口绘制顶点权重并预览运动。",
   "schema.component.ClothInteractionComponent": "布料交互 (Cloth Interaction)",
   "schema.component.ClothInteractionComponent.doc": "设置布料受力、碰撞、承重、抓取、裁切和撕裂。可沿用资产参数，也可逐实例调整。",
+  "schema.component.ClothDamageComponent": "布料抓取与撕裂 (Cloth grip and tearing)",
+  "schema.component.ClothDamageComponent.doc": "调整抓取范围、阻力和应力撕裂上限。裁切权限独立设置，参数随关卡保存。",
   "schema.component.CharacterClothComponent.doc": "各向异性 XPBD 角色服装与披风布料求解器，集成最大栓系距离约束、风场耦合以及骨骼胶囊连续防穿模碰撞。",
   "schema.component.CharacterControllerComponent": "角色控制器 (Character Controller)",
   "schema.component.CharacterControllerComponent.doc": "专门用于第一人称/第三人称主角的运动学移动胶囊体，支持爬坡步进、斜面滑移与台阶越障。",

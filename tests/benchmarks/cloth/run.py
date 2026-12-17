@@ -103,6 +103,8 @@ def launch(build, folder, args):
                WLD_CAPTURE_PRESENT_FRAME=str(args.frames))
     if args.frame_timing:
         env["WLD_FRAME_TIMING"] = "1"
+    if args.backend == "vulkan":
+        env["WLD_VK_PRESENT_TIMING"] = "1"
     if args.workers is not None:
         env["WLD_JOB_THREADS"] = str(args.workers)
     startup = subprocess.STARTUPINFO()
@@ -141,16 +143,21 @@ def distribution(values):
 def metrics(rows):
     result = {"n": len(rows)}
     for key in ("interval_ms", "begin_ms", "update_ms", "ui_ms", "present_ms", "window_ms",
+                "swap_interval_ms", "swap_wait_ms",
                 "cpu_ms", "fixed_ms", "cut_ms", "depth_mm", "max_speed", "steps", "sim", "render",
-                "gpu", "deform_ms", "shadow_ms", "surface_ms", "velocity_ms"):
+                "layer_contacts", "touching_cloths", "gpu", "deform_ms", "shadow_ms", "surface_ms", "velocity_ms"):
         result[key] = distribution(row[key] for row in rows if key in row)
     result["cpu_active"] = distribution(row["cpu_ms"] for row in rows if row["steps"] > 0)
     result["gpu_samples"] = sum("gpu" in row for row in rows)
+    result["stream_growths"] = sum(row.get("stream_growths", 0) for row in rows)
+    result["deferred_presents"] = sum(row.get("deferred", 0) for row in rows)
+    result["swap_interval_ms_exceed"] = sum(row.get("swap_interval_ms", 0) > BUDGET for row in rows)
+    result["over_budget_frames"] = sum(max(row["interval_ms"], row.get("swap_interval_ms", 0)) > BUDGET for row in rows)
     for key, limit in (("interval_ms", BUDGET), ("cpu_ms", 4.0), ("gpu", 1.5), ("depth_mm", 2.0)):
         result[key + "_exceed"] = sum(row.get(key, 0) > limit for row in rows)
     result["duration"] = sum(row["interval_ms"] for row in rows) / 1000.0
     result["fps"] = len(rows) / result["duration"]
-    result["slowest"] = sorted(rows, key=lambda r: -r["interval_ms"])[:3]
+    result["slowest"] = sorted(rows, key=lambda r: -max(r["interval_ms"], r.get("swap_interval_ms", 0)))[:3]
     return result
 
 
@@ -162,7 +169,7 @@ def pacing(rows):
     for i, row in enumerate(rows):
         dt = row["interval_ms"]
         elapsed += dt
-        streak = streak + 1 if dt > BUDGET else 0
+        streak = streak + 1 if max(dt, row.get("swap_interval_ms", 0)) > BUDGET else 0
         longest = max(longest, streak)
         while elapsed > 1000.0:
             lowest = min(lowest, i - first)
@@ -183,7 +190,8 @@ def read_trace(folder, config, *, host="Runtime", edit_frames=0):
     for failure in ("VUID-", "Validation Error", "script error:", "script failed:", "update error:"):
         check(failure not in raw, f"Error in {host} log: " + failure)
 
-    cpu, gpu, swipes = {}, {}, set()
+    cpu, gpu, swaps, swipes = {}, {}, {}, set()
+    growths = defaultdict(int)
     phase = "edit" if edit_frames else "startup"
     # Play makes a new simulation scene. Renderer and application frames keep
     # counting, while the solver and the level script both start again at one.
@@ -198,6 +206,14 @@ def read_trace(folder, config, *, host="Runtime", edit_frames=0):
         elif "[cloth-stress] swipe16=" in line:
             check(int(re.search(r"swipe16=(\d+)", line)[1]) > 0, "Empty 16-segment swipe")
             swipes.add(offset + int(re.search(r"frame=(\d+)", line)[1]))
+        elif "[cloth-stream] grow " in line:
+            growths[int(re.search(r"frame=(\d+)", line)[1]) + 1] += 1
+        elif "[present-timing]" in line:
+            sample = {k: float(v) for k, v in NUMBER.findall(line)}
+            frame = int(sample["frame"]) + 1
+            check(frame not in swaps and sample["interval_ms"] > 0, "Invalid or duplicate main presentation")
+            swaps[frame] = dict(swap_interval_ms=sample["interval_ms"], swap_wait_ms=sample["wait_ms"],
+                                deferred=int(sample["deferred"]))
         elif "[cloth-cpu]" in line or ("[cloth-gpu]" in line and "total_ms=" in line):
             # An unavailable asynchronous timestamp is not a zero-cost draw.
             # Keep the complete CPU/host sample and audit GPU coverage below.
@@ -226,12 +242,18 @@ def read_trace(folder, config, *, host="Runtime", edit_frames=0):
     check(offset == edit_frames and len(frames) == len(cpu) and frames,
           f"{host} and cloth frame counters differ")
     check(gpu.keys() <= cpu.keys(), "GPU frame outside the recorded application trace")
+    if config["backend"] == "vulkan":
+        # EndFrame may queue the previous image for the next submit. Require
+        # every completed interval, including the final drain, exactly once.
+        check(swaps.keys() == set(range(2, len(frames) + 1)), "Missing or shifted Vulkan main presentation")
     for i, row in enumerate(frames, 1):
         check(i == row["frame"] and i in cpu, "Missing or shifted CPU frame")
         total = sum(row[k] for k in ("begin_ms", "update_ms", "ui_ms", "present_ms", "window_ms"))
         check(abs(total - row["interval_ms"]) < 1e-5, f"Incomplete {host} timing record")
         row.update(cpu[i])
+        row["stream_growths"] = growths.get(i, 0)
         row.update(gpu.get(i, {}))
+        row.update(swaps.get(i, {}))
         row["round"] = folder.name
         if row["phase"] == "fast_cut" and i not in swipes:
             row["phase"] = "fast_fall"
@@ -241,14 +263,32 @@ def read_trace(folder, config, *, host="Runtime", edit_frames=0):
 def destruction_groups(frames, rows):
     groups = defaultdict(list)
     previous_step_tore = False
+    previous_input_cut = False
     for row in rows:
         index = int(row["frame"]) - 1
         groups[row["phase"]].append(row)
+        # Count load-bearing contacts only on fresh fixed ticks. Interpolated
+        # render frames otherwise repeat the last step's contact statistics.
+        # Exactly three active cloths with no isolated vertex form a connected
+        # contact graph. Two garments touching alone do not qualify.
+        if (row["phase"] in ("entangle", "untangle") and row["steps"] > 0
+                and row["draws"] == row["touching_cloths"] == 3 and row["layer_contacts"] >= 2):
+            groups["three_way_contact"].append(row)
         # At >120 FPS there can be several display frames between two 60 Hz
         # tears. Also report adjacent physics steps, separately from adjacent
         # display frames. A reset or a multi-step catch-up breaks the chain
         # because the per-frame totals cannot prove which step tore.
         previous_tears = frames[index - 1]["tears"]
+        # A 60 Hz input stream can produce no adjacent *render* frames
+        # with cuts on a fast GPU. A timed cut attempt that misses the
+        # sheet breaks this chain, as does leaving the continuous stroke.
+        if row["phase"] != "cut":
+            previous_input_cut = False
+        elif row["cut_ms"] > 0:
+            cut = row["cuts"] > frames[index-1]["cuts"]
+            if cut and previous_input_cut:
+                groups["consecutive_cut_inputs"].append(row)
+            previous_input_cut = cut
         if row["steps"] or row["tears"] != previous_tears:
             tore = row["steps"] == 1 and row["tears"] > previous_tears
             if tore and previous_step_tore:
@@ -266,7 +306,8 @@ def destruction_groups(frames, rows):
                 if previous > frames[index-2][event]:
                     groups["consecutive_" + event].append(row)
 
-    for name in ("settle", "grab", "fast_cut", "consecutive_cuts", "consecutive_tears", "consecutive_tear_steps"):
+    for name in ("settle", "grab", "fast_cut", "consecutive_cut_inputs", "consecutive_tear_steps",
+                 "entangle", "untangle", "three_way_contact"):
         check(groups[name], "Stress phase did not execute: " + name + ". Try more frames.")
     check(all(r["cut_ms"] > 0 for r in groups["fast_cut"]), "Swipe did not reach the timed cut path")
     return groups
@@ -306,8 +347,13 @@ def collect(folder):
 
 def display(name, data):
     times = " / ".join(f"{v:.3f}" for v in data["interval_ms"])
+    extra = ""
+    if data["swap_interval_ms"]:
+        extra = "   Vulkan return P99/max {:.3f}/{:.3f} ms, over: {} host / {} return".format(
+            *data["swap_interval_ms"][2:], data["interval_ms_exceed"], data["swap_interval_ms_exceed"])
     print(f"{name:<20} {data['fps']:>7.2f} FPS    {times} ms    "
-          f"over 60 Hz budget: {data['interval_ms_exceed']}/{data['n']}", flush=True)
+          f"over 60 Hz budget: {data['over_budget_frames']}/{data['n']}{extra}   "
+          f"stream growths: {data['stream_growths']}", flush=True)
 
 
 def main():
@@ -338,8 +384,8 @@ def main():
     if sys.platform != "win32":
         parser.error("This benchmark launches the Windows Runtime")
     if ((args.workers is not None and args.workers <= 0) or min(args.rounds, args.timeout) <= 0
-            or args.seconds < 7 or args.mask < 0):
-        parser.error("Positive worker, round and timeout counts and at least 7 measured seconds required")
+            or args.seconds < 10 or args.mask < 0):
+        parser.error("Positive worker, round and timeout counts and at least one 10-second cycle required")
     if args.warmup < 2 or not args.warmup + 6 < args.frames < 65536:
         parser.error("Need 2 or more warmup frames and a capture before the 65536-frame trace limit")
     build = args.build.resolve(strict=True)
@@ -366,11 +412,14 @@ def main():
     display("all", full)
     print("Minimum completions in a rolling second:", full["rolling_fps_min"],
           "Longest over-budget streak:", full["longest_over_budget"])
-    for name in ("changed_cuts", "consecutive_cuts", "fast_cut", "changed_tears", "consecutive_tears",
-                 "consecutive_tear_steps"):
-        display(name, phases[name])
-    print("Strict 60 Hz target:", "MISSED" if full["interval_ms_exceed"] else "PASS")
-    if args.strict and full["interval_ms_exceed"]:
+    for name in ("changed_cuts", "consecutive_cuts", "consecutive_cut_inputs", "fast_cut", "changed_tears", "consecutive_tears",
+                 "consecutive_tear_steps", "entangle", "untangle", "three_way_contact"):
+        if name in phases:
+            display(name, phases[name])
+        else:
+            print(name, "no adjacent display frames with this event")
+    print("Strict 60 Hz target:", "MISSED" if full["over_budget_frames"] else "PASS")
+    if args.strict and full["over_budget_frames"]:
         return 1
     return 0
 

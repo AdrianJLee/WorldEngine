@@ -2,14 +2,14 @@
 FormatVersion: 3
 AssetId: 0xEC107A0B16C0B003
 Name: "Natural linen"
-BaseColor: [0.98, 0.94, 0.86, 1]
+BaseColor: [0.93, 0.89, 0.81, 1]
 AlbedoTexture: "textures/cloth/linen_border.wtex"
 Metallic: 0
-Roughness: 0.79
-Subsurface: 0.32
-SubsurfaceColor: [0.98, 0.94, 0.86]
-Anisotropy: 0.34
-Sheen: 0.53
+Roughness: 0.75
+Subsurface: 0.29
+SubsurfaceColor: [0.98, 0.91, 0.79]
+Anisotropy: 0.42
+Sheen: 0.48
 ShadingModel: DefaultLit
 BlendMode: Opaque
 DoubleSided: true

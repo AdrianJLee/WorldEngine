@@ -38,5 +38,10 @@ Entity:
     OverrideMaterial: 0
     Enabled: 1
     AllowGrab: 1
+  World::ClothDamageComponent:
+    GrabResistance: 1
+    GrabRadius: 0.065
+    LocalTearLimit: 0.16
+    LimitedTearing: 0
   World::LevelEntityComponent:
     DataLayerMask: 16

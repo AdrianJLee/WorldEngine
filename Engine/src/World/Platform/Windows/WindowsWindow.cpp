@@ -310,7 +310,7 @@ namespace World
 		// Releasing capture, disconnecting the IME and draining the queue can
 		// all re-enter GLFW. The owner may already have reset its window.
 		m_Data.EventCallback = {};
-		if (m_CursorLocked)
+		if (m_CursorLocked && !m_ForceHidden)
 		{
 			::ClipCursor(nullptr);
 			if (const HWND hwnd = glfwGetWin32Window(m_Window))
@@ -378,7 +378,7 @@ namespace World
 			glfwPollEvents();
 		}
 
-		if (m_CursorLocked)
+		if (m_CursorLocked && !m_ForceHidden)
 		{
 			const HWND hwnd = glfwGetWin32Window(m_Window);
 			const bool isFg = hwnd && (::GetForegroundWindow() == hwnd) && IsFocused() && IsForegroundApp();
@@ -570,6 +570,7 @@ namespace World
 
 	void WindowsWindow::Focus()
 	{
+		if (!m_Window || m_ForceHidden) return;
 		glfwFocusWindow(m_Window);
 	}
 
@@ -927,7 +928,9 @@ namespace World
 	}
 	void WindowsWindow::UpdateCursorClip()
 	{
-		if (!m_Window)
+		// An offscreen play session still needs the logical cursor state for
+		// scripts. Even ClipCursor(nullptr) would change the foreground app.
+		if (!m_Window || m_ForceHidden)
 			return;
 
 		const HWND hwnd = glfwGetWin32Window(m_Window);
@@ -980,7 +983,7 @@ namespace World
 
 	void WindowsWindow::SetCursorPosition(double x, double y)
 	{
-		if (!m_Window)
+		if (!m_Window || m_ForceHidden)
 			return;
 		glfwSetCursorPos(m_Window, x, y);
 	}
@@ -1005,7 +1008,7 @@ namespace World
 			return;
 		m_CursorVisible = visible;
 		WLD_CORE_INFO("[cursor] visible={0}", visible ? 1 : 0);
-		if (!m_Window || m_CursorLocked)
+		if (!m_Window || m_ForceHidden || m_CursorLocked)
 			return;
 		glfwSetInputMode(m_Window, GLFW_CURSOR,
 			visible ? GLFW_CURSOR_NORMAL : GLFW_CURSOR_HIDDEN);
@@ -1015,7 +1018,7 @@ namespace World
 
 	void WindowsWindow::SyncCursorState()
 	{
-		if (!m_Window)
+		if (!m_Window || m_ForceHidden)
 			return;
 		const HWND hwnd = glfwGetWin32Window(m_Window);
 		const bool isForeground = hwnd && (::GetForegroundWindow() == hwnd) && IsFocused();

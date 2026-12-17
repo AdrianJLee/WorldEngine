@@ -313,17 +313,24 @@ namespace
 			sheet.SetGrab(0, target);
 			Tick(sheet, step);
 			const vec3 grabbed = sheet.Particles[0].Position;
-			Require(glm::dot(grabbed - center, normal) >= gap - 1e-5f && sheet.Contact[0] == 1.0f,
-				"kinematic handle crossed the incident surface");
-			Require(std::abs(glm::dot(grabbed - target, tangent)) < 1e-5f,
-				"contact discarded tangential grab motion");
+			const float span = glm::length(axis);
+			// A compliant contact slides along the curved surface. Measure
+			// the capsule clearance, not the infinite plane at first impact.
+			const auto distance = [&](const vec3& point) {
+				const vec3 d = point - center;
+				return glm::length(d - tangent * std::clamp(glm::dot(tangent,d),-span,span));
+			};
+			Require(glm::dot(grabbed-center,normal) > 0.f && distance(grabbed) >= gap - 1.e-5f &&
+				distance(grabbed) < gap + data.Fabric.Thickness && sheet.Contact[0] == 1.0f,
+				"elastic handle failed to stop on the incident surface");
+			const float slip = glm::dot(grabbed - origin,tangent);
+			const float requested = glm::dot(target - origin,tangent);
+			Require(std::abs(slip-requested) < .2f * data.Fabric.Thickness &&
+				(span == 0.f || slip > .8f * requested), "contact discarded tangential grab motion");
 			Require(step.Feedback.empty() && step.BodyCorrections.empty(), "one-way grab emitted impulses");
 			sheet.ReleaseGrab();
 			Tick(sheet, step);
-			const vec3 d = sheet.Particles[0].Position - center;
-			const float span = glm::length(axis);
-			const vec3 nearest = tangent * std::clamp(glm::dot(tangent, d), -span, span);
-			Require(glm::length(d - nearest) >= gap - 1e-5f, "released handle entered the solid");
+			Require(distance(sheet.Particles[0].Position) >= gap - 1e-5f, "released handle entered the solid");
 		}
 
 		// A moving ball pushes one vertex towards an offset stationary ball.
@@ -636,6 +643,24 @@ namespace
 			}
 		};
 		clearance(second, 0);
+		Require(first.LayerContacts > 0 && first.LayerContacts == second.LayerContacts,
+			"layer pressure was not reported symmetrically");
+		// Keep the support's pressure history and recycle the other solver
+		// with the same indices. A new generation must give exactly the same
+		// result as a cold impact, including the friction displacement.
+		const auto cold = second.Particles;
+		Require(second.Initialize(above, {0,1,2},data.Fabric), "could not replace opposing layer");
+		ClothSolver::Advance(pair,inputs,2,Dt);
+		for (size_t i=0; i<cold.size(); ++i)
+			Require(second.Particles[i].Position == cold[i].Position && second.Particles[i].Velocity == cold[i].Velocity,
+				"contact cache referenced replaced geometry");
+		b.CollisionGroup = 4;
+		for (auto& p : second.Particles) p.Velocity = patch.Normal * (-patch.Radius / Dt);
+		ClothSolver::Advance(pair,inputs,2,Dt);
+		Require(!first.LayerContacts && !second.LayerContacts, "masked contact retained pressure");
+		for (size_t i=0; i<cold.size(); ++i)
+			Require(glm::dot(second.Particles[i].Position-cold[i].Position,patch.Normal) < -.9f*patch.Radius,
+				"disabled layer still opposed motion");
 		below.insert(below.end(), above.begin(), above.end());
 		Require(first.Initialize(below, {0, 1, 2, 3, 4, 5}, data.Fabric), "could not initialize self collision");
 		Tick(first, a);
@@ -913,7 +938,10 @@ namespace
 				const vec3 target = origin + travel * (n / 9.0f);
 				cloth.SetGrab(id, target);
 				peakEnergy = std::max(peakEnergy, advance());
-				Require(glm::length(cloth.Particles[id].Position - target) < 0.001f, "grab slipped at an open corner");
+				const auto response = cloth.Particles[id].Position - origin;
+				Require(!cloth.GripSlipped() && glm::dot(response, travel) > .2f * glm::dot(target-origin,travel) &&
+					glm::length(cloth.Particles[id].Position-target) < .35f * glm::length(travel),
+					"elastic grip did not follow the pulled side of a crack");
 			}
 			cloth.ReleaseGrab();
 			Require(cloth.TornEdges > previous, "repeated overstrain did not propagate a crack");
@@ -948,6 +976,20 @@ namespace
 		auto reset = [&]() { Require(cloth.Initialize(particles, data.Indices, data.Fabric), "stroke setup failed"); };
 		reset();
 		const Totals initial(cloth);
+		auto bladeLength = [&]()
+		{
+			Require(cloth.EdgeDamage.size() == cloth.Indices.size(), "missing half-edge provenance");
+			double length = 0;
+			for (size_t i = 0; i < cloth.EdgeDamage.size(); ++i)
+			{
+				if (!cloth.EdgeDamage[i]) continue;
+				Require(cloth.EdgeDamage[i] == 1, "a crossing blade changed an old cut into a tear");
+				const auto& a = cloth.Particles[cloth.Indices[i]];
+				const auto& b = cloth.Particles[cloth.Indices[i%3 == 2 ? i-2 : i+1]];
+				length += glm::distance(a.Rest,b.Rest);
+			}
+			return length;
+		};
 		auto verify = [&](size_t islands)
 		{
 			Require(Islands(cloth) == islands, "stroke has a gap, unexpected branch or unused vertex");
@@ -980,6 +1022,8 @@ namespace
 		verify(2);
 		Require(!cloth.CutStroke(path, radius) && cloth.TopologyRevision == revision + 1, "retrace cut the free lips again");
 		verify(2);
+		const double firstLips = bladeLength();
+		Require(firstLips > 0, "first cut left no marked material edges");
 
 		// A new stroke crossing both lips must cut both of the existing islands.
 		const uint32_t middle = columns / 2;
@@ -989,6 +1033,14 @@ namespace
 		Require(cloth.CutStroke(cross, radius) > 0 && cloth.TopologyRevision == revision + 2,
 			"crossing a previous stroke did not separate both lips");
 		verify(4);
+		// The second stroke follows a full material column. Both old lips
+		// survive it and both new lips must span the original column.
+		double columnLength = 0;
+		for (uint32_t y = 1; y < rows; ++y)
+			columnLength += glm::distance(particles[y * columns + middle].Rest,
+				particles[(y-1) * columns + middle].Rest);
+		Require(std::abs(bladeLength() - firstLips - 2.0 * columnLength) < 1e-5,
+			"crossing a prior blade lost a cut edge or marked an interior edge");
 
 		// An L-shaped stroke doubles back to its exact start. An endpoint
 		// shortcut would have zero length and miss the entire corner.
@@ -1043,11 +1095,233 @@ namespace
 		path.push_back(path.front());
 		Require(cloth.CutStroke(path, radius) > 0, "interior loop was not cut");
 		verify(2);
+		// Find the isolated triangle cut from inside one original face by
+		// flooding from the supported side. It must have real bend DOFs.
+		std::vector<uint8_t> attached(cloth.Particles.size(), 0);
+		attached[0] = 1;
+		bool changed;
+		do
+		{
+			changed = false;
+			for (size_t i = 0; i < cloth.Indices.size(); i += 3)
+			{
+				const auto* v = cloth.Indices.data()+i;
+				if (!attached[v[0]] && !attached[v[1]] && !attached[v[2]]) continue;
+				for (int k = 0; k < 3; ++k)
+					if (!attached[v[k]]) { attached[v[k]] = 1; changed = true; }
+			}
+		} while (changed);
+		Require(std::count(attached.begin(),attached.end(),0) >= 5, "cut tab is one rigid triangle");
+		Require(cloth.EdgeDamage.size() == cloth.Indices.size() &&
+			std::count(cloth.EdgeDamage.begin(),cloth.EdgeDamage.end(),1) >= 6 &&
+			std::count(cloth.EdgeDamage.begin(),cloth.EdgeDamage.end(),2) == 0, "a blade left a torn or unmarked lip");
+		auto height = [&] {
+			double moment = 0, mass = 0;
+			for (size_t i = 0; i < attached.size(); ++i)
+				if (!attached[i])
+				{
+					const auto& p = cloth.Particles[i];
+					mass += p.Mass;
+					moment += double(p.Mass) * p.Position.y;
+				}
+			return moment / mass;
+		};
+		const auto start = height();
 		ClothStep step;
 		step.Material = data.Fabric;
-		Tick(cloth, step);
+		float fold = 0.f;
+		for (int frame = 0; frame < 18; ++frame)
+		{
+			Tick(cloth,step);
+			vec3 reference(0);
+			for (size_t i = 0; i < cloth.Indices.size(); i += 3)
+			{
+				const auto* v = cloth.Indices.data()+i;
+				if (attached[v[0]]) continue;
+				const vec3 a = cloth.Particles[v[0]].Position;
+				const auto normal = glm::normalize(glm::cross(cloth.Particles[v[1]].Position-a,cloth.Particles[v[2]].Position-a));
+				if (reference == vec3(0)) reference = normal;
+				else fold = std::max(fold,glm::length(normal-reference));
+			}
+		}
+		Require(start-height() > patch.Radius && fold > 1.e-3f, "detached tab did not fall and bend independently");
+		std::cout << "Free tab drop=" << start-height() << " m, normal variation=" << fold << '\n';
 		for (const auto& p : cloth.Particles)
 			Require(p.Mass > 0 && std::isfinite(glm::length(p.Velocity)), "nonfinite state after stroke");
+	}
+
+	void CheckDamageModes(const Asset::ClothAsset& data)
+	{
+		const auto sheet = Particles(data);
+		uint32_t cols = 1;
+		while (cols < sheet.size() && sheet[cols].UV.y == sheet[0].UV.y) ++cols;
+		const uint32_t rows = static_cast<uint32_t>(sheet.size()) / cols;
+		Require(cols*rows == sheet.size() && rows > 4, "damage fixture has no rail");
+		const float drop = glm::distance(sheet[cols/2].Rest,sheet[(rows-1)*cols+cols/2].Rest);
+		const auto mid = uint32_t(sheet.size()/2);
+		const float pitch = glm::distance(sheet[mid].Rest,sheet[mid+1].Rest);
+		auto response = [&](float resistance, float radius)
+		{
+			ClothSolver s;
+			Require(s.Initialize(sheet,data.Indices,data.Fabric), "grip fixture");
+			auto input = ContactInput(data);
+			input.Substeps = 2;
+			input.GrabResistance = resistance;
+			input.GrabRadius = radius;
+			s.SetGrab(mid,sheet[mid].Position+vec3(0,0,pitch*.6f));
+			Tick(s,input);
+			return vec3(s.Particles[mid].Position.z-sheet[mid].Position.z,
+				s.Particles[mid+1].Position.z-sheet[mid+1].Position.z,
+				s.Particles[mid+cols].Position.z-sheet[mid+cols].Position.z);
+		};
+		const auto soft = response(.25f,pitch), resistant = response(4.f,pitch);
+		const auto spread = response(1.f,2.f*pitch), small = response(1.f,.3f*pitch);
+		Require(soft.x > resistant.x && resistant.x > 0.f, "grip resistance did not reduce travel");
+		Require(spread.y + spread.z > small.y + small.z, "wider grip did not load the adjacent yarns");
+		{
+			// Hold the two neighbours of the curtain's last corner. Breaking
+			// the remaining seam would detach the tab, which local mode must
+			// reject without making the rest of the panel indestructible.
+			auto panel = sheet;
+			const auto tip = uint32_t(panel.size() - 1);
+			Require(std::count(data.Indices.begin(), data.Indices.end(), tip) == 1, "expected a single-face corner");
+			panel[tip-cols].Weights.Pin = panel[tip-1].Weights.Pin = 1.f;
+			ClothStep input;
+			input.Material = data.Fabric;
+			input.Substeps = 2;
+			input.Iterations = 3;
+			input.Tearing = true;
+			input.LocalTearLimit = .16f;
+			input.GrabRadius = .25f * drop / float(rows - 1);
+			ClothSolver s;
+			Require(s.Initialize(panel,data.Indices,data.Fabric,false,true), "local pull fixture");
+			for (int k = 0; k < 90; ++k) Tick(s,input);
+			auto pull = [&](uint32_t id)
+			{
+				const vec3 start = s.Particles[id].Position;
+				for (int k = 1; k <= 24; ++k)
+				{
+					s.SetGrab(id,start + vec3(drop * float(k) / 24.f,0,0));
+					Tick(s,input);
+				}
+				Require(s.GripSlipped(), "local tear did not release a blocked grip");
+				s.ReleaseGrab();
+				for (int k = 0; k < 30; ++k) Tick(s,input);
+			};
+			pull(tip);
+			Require(!s.TornEdges && s.TornLength == 0.f && Islands(s) == 1, "local mode detached a corner");
+			pull((rows/2)*cols + cols/4);
+			Require(s.TornEdges && s.TornLength > 0.f && s.TornLength <= input.LocalTearLimit && Islands(s) == 1,
+				"a blocked corner prevented a new local tear elsewhere");
+		}
+		{
+			// Keep pulling the same patch, first within the available length
+			// and then beyond yield. A one-cell trial strain used to punch
+			// a hole on the first few centimetres of this motion.
+			ClothSolver s;
+			ClothStep input;
+			input.Material = data.Fabric;
+			input.Substeps = 2;
+			input.Iterations = 3;
+			input.Tearing = true;
+			Require(s.Initialize(sheet,data.Indices,data.Fabric,false,true), "yarn fracture setup");
+			for (int k = 0; k < 90; ++k) Tick(s,input);
+			const auto id = ((rows-1)*3/7)*cols + cols/2-1;
+			const auto origin = s.Particles[id].Position;
+			const float reach = glm::distance(sheet[id].Rest,sheet[id%cols].Rest);
+			const vec3 travel = reach * vec3(.28f, -.14f, .06f);
+			for (int k = 1; k <= 50; ++k)
+			{
+				s.SetGrab(id,origin + travel * (float(k)/50.f));
+				Tick(s,input);
+			}
+			Require(!s.TornEdges && glm::dot(s.Particles[id].Position-origin,travel) > .25f*glm::dot(travel,travel),
+				"a slow sub-yield pull punched through the grip or failed to move the cloth");
+			const vec3 overload = drop * vec3(.25f,-.40f,.425f);
+			for (int k = 1; k <= 72; ++k)
+			{
+				s.SetGrab(id,origin + glm::mix(travel,overload,float(k)/72.f));
+				Tick(s,input);
+			}
+			s.ReleaseGrab();
+			float yarn = 0.f, total = 0.f;
+			for (size_t j = 0; j < s.EdgeDamage.size(); ++j)
+			{
+				if (s.EdgeDamage[j] != 2) continue;
+				const auto& a = s.Particles[s.Indices[j]];
+				const auto& b = s.Particles[s.Indices[j%3 == 2 ? j-2 : j+1]];
+				const auto uv = glm::abs(a.UV-b.UV);
+				const float length = glm::distance(a.Rest,b.Rest);
+				total += length;
+				if (std::min(uv.x,uv.y) < 1e-5f) yarn += length;
+			}
+			std::cout << "Sustained pull: crack=" << s.TornLength << " m, yarn-aligned lips=" << yarn
+				<< " of " << total << " m, pieces=" << Islands(s) << '\n';
+			Require(s.TornLength > 2.f*pitch && yarn > .8f*total &&
+				std::abs(total - 2.f*s.TornLength) < 1e-4f,
+				"a sustained pull failed to propagate along yarns or lost a fracture lip");
+		}
+		for (unsigned mode = 0; mode < 3; ++mode)
+		{
+			ClothSolver s;
+			ClothStep input;
+			input.Material = data.Fabric;
+			input.Substeps = 2;
+			input.Iterations = 3;
+			input.Tearing = mode != 0;
+			input.LocalTearLimit = mode == 1 ? .16f : 0.f;
+			Require(s.Initialize(sheet,data.Indices,data.Fabric,false,true), "damage mode setup");
+			const double mass = Totals(s).Mass;
+			const auto topology = s.TopologyRevision;
+			// A flat pattern relaxes from its authored hanging pose even with
+			// no user input. Compare against its settled shape under gravity.
+			for (int k = 0; k < 90; ++k) Tick(s,input);
+			const auto settled = s.Particles;
+			Require(!s.TornEdges, "rail pleats tore under their own weight");
+			float worstRecovery = 0.f, lastLength = 0.f;
+			int slips = 0;
+			for (int cycle = 0; cycle < 20; ++cycle)
+			{
+				const auto id = ((rows-1)*3/5)*cols + (cols-1)*(2+((cycle*3)%7))/10;
+				const vec3 origin = s.Particles[id].Position;
+				const vec3 travel = drop * vec3(cycle%2 ? -.76f : .76f,-.88f,.46f);
+				float peakTravel = 0.f;
+				for (int j = 1; j <= 14; ++j)
+				{
+					s.SetGrab(id,origin+travel*(float(j)/14.f));
+					Tick(s,input);
+					peakTravel = std::max(peakTravel,glm::distance(s.Particles[id].Position,origin));
+				}
+				Require(peakTravel > pitch, "long pull failed to load the cloth");
+				if (s.GripSlipped()) ++slips;
+				s.ReleaseGrab();
+				Require(!s.GripSlipped(), "grip failed to rearm after release");
+				for (int j = 0; j < 36; ++j) Tick(s,input);
+				double drift = 0;
+				for (size_t i=0; i<s.Particles.size(); ++i)
+				{
+					const auto& p = s.Particles[i];
+					Require(std::isfinite(glm::length(p.Position)) && std::isfinite(glm::length(p.Velocity)), "unstable recovery");
+					if (p.Weights.Pin >= 1.f) Require(glm::distance(p.Position,p.Target)<.001f, "pulled support moved");
+					glm::vec3 reference(0);
+					for (int j=0; j<3; ++j) reference += p.SourceWeights[j]*settled[p.Sources[j]].Position;
+					drift += double(p.Mass) * glm::distance(p.Position,reference);
+				}
+				worstRecovery = std::max(worstRecovery,float(drift/mass));
+				Require(std::abs(Totals(s).Mass-mass) < mass*1.e-6 && s.TornLength >= lastLength,
+					"a tear lost mass or healed on release");
+				lastLength = s.TornLength;
+				if (mode == 0) Require(!s.TornEdges && s.TopologyRevision == topology, "protected cloth tore or reset");
+				if (mode == 1) Require(s.TornLength <= input.LocalTearLimit && Islands(s) == 1, "local tear escaped its budget");
+				if (mode != 2) Require(worstRecovery < pitch, "released sheet accumulated a permanent fold");
+			}
+			if (mode != 2) Require(slips == 20, "overloaded grip did not slip");
+			if (mode == 1) Require(s.TornLength > 0 && s.TornEdges, "no local damage");
+			if (mode == 2) Require(s.TornLength > .16f && Islands(s)>1, "unrestricted tearing did not separate material");
+			if (mode) Require(std::count(s.EdgeDamage.begin(),s.EdgeDamage.end(),2) > 0, "no frayed boundary");
+			std::cout << "20 pulls mode=" << mode << " slips=" << slips << " crack=" << s.TornLength
+				<< " m, pieces=" << Islands(s) << ", max mass-weighted displacement=" << worstRecovery << " m\n";
+		}
 	}
 
 	void CheckPeriodicStroke(const Asset::ClothAsset& skirt)
@@ -1175,6 +1449,7 @@ int main()
 		CheckProjectionParity(data, skirt);
 		CheckFreeCorner(data);
 		CheckRepeatedGrab(data);
+		CheckDamageModes(data);
 		std::cout << "ClothSolver passed\n";
 		return 0;
 	}

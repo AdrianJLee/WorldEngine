@@ -6,7 +6,7 @@ Model: ""
 Submesh: -1
 Material: "materials/cloth/natural_linen.wmat"
 Anchor: ""
-Fabric: 0.24 1e-7 2e-7 3e-5 0.004 1.5 0.45 0.003 0.45 1
+Fabric: 0.335 1.4e-7 2.6e-7 1.15e-4 0.045 1.85 0.39 0.0024 0.32 1.18
 Capsules: 0
 Vertices: 841
 -0.8 0 0.00265301423 0 0 1 10 1 1 1 4294967295

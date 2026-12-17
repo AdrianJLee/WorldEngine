@@ -27,6 +27,8 @@ namespace World::Ai::ClothCommands
 		if (name == "Cloth" || name == "cloth" || name == "clothcomponent") return "ClothComponent";
 		if (name == "ClothInteraction" || name == "clothinteraction" || name == "cloth_interaction" ||
 			name == "clothinteractioncomponent") return "ClothInteractionComponent";
+		if (name == "ClothDamage" || name == "clothdamage" || name == "cloth_damage" ||
+			name == "clothdamagecomponent") return "ClothDamageComponent";
 		return name;
 	}
 
@@ -34,7 +36,8 @@ namespace World::Ai::ClothCommands
 	{
 		name = ComponentName(name);
 		return name == "ClothComponent" || name == "ClothInteractionComponent" ||
-			name == "World::ClothComponent" || name == "World::ClothInteractionComponent";
+			name == "World::ClothComponent" || name == "World::ClothInteractionComponent" ||
+			name == "ClothDamageComponent" || name == "World::ClothDamageComponent";
 	}
 
 	template<class T>
@@ -183,7 +186,9 @@ namespace World::Ai::ClothCommands
 					<< ",\"sleeping\":" << frame->Sleeping << ",\"solverMs\":" << frame->SolverMs
 					<< ",\"contacts\":" << std::count_if(frame->Contact.begin(), frame->Contact.end(), [](float c) { return c > 0.f; })
 					<< ",\"maxPenetration\":" << frame->MaxPenetration << ",\"maxSpeed\":" << frame->MaxSpeed
-					<< ",\"tornEdges\":" << frame->TornEdges << ",\"cutSegments\":" << frame->CutSegments;
+					<< ",\"tornEdges\":" << frame->TornEdges << ",\"cutSegments\":" << frame->CutSegments
+					<< ",\"tornLength\":" << frame->TornLength << ",\"layerContacts\":" << frame->LayerContacts
+					<< ",\"gripSlipped\":" << (frame->GripSlipped ? "true" : "false");
 				if (args.count("vertex"))
 				{
 					uint32_t i;

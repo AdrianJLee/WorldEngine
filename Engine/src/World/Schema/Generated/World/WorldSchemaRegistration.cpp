@@ -109,6 +109,7 @@ const TypeSchema& WeSchemaOf_PoseSpaceDeformerComponent();
 const TypeSchema& WeSchemaOf_CharacterClothComponent();
 const TypeSchema& WeSchemaOf_ClothComponent();
 const TypeSchema& WeSchemaOf_ClothInteractionComponent();
+const TypeSchema& WeSchemaOf_ClothDamageComponent();
 const TypeSchema& WeSchemaOf_AnimOptimizationComponent();
 const TypeSchema& WeSchemaOf_UUID();
 const TypeSchema& WeSchemaOf_CameraSettings();
@@ -26636,6 +26637,150 @@ struct GeneratedAccess<World::ClothInteractionComponent>
 };
 
 template <>
+struct GeneratedAccess<World::ClothDamageComponent>
+{
+    static Value Get_GrabResistance(const void* instance)
+    {
+        const World::ClothDamageComponent* self = static_cast<const World::ClothDamageComponent*>(instance);
+        return Value(self->GrabResistance);
+    }
+    static void Set_GrabResistance(void* instance, const Value& value)
+    {
+        World::ClothDamageComponent* self = static_cast<World::ClothDamageComponent*>(instance);
+        self->GrabResistance = std::get<float>(value);
+    }
+    static Value Get_GrabRadius(const void* instance)
+    {
+        const World::ClothDamageComponent* self = static_cast<const World::ClothDamageComponent*>(instance);
+        return Value(self->GrabRadius);
+    }
+    static void Set_GrabRadius(void* instance, const Value& value)
+    {
+        World::ClothDamageComponent* self = static_cast<World::ClothDamageComponent*>(instance);
+        self->GrabRadius = std::get<float>(value);
+    }
+    static Value Get_LocalTearLimit(const void* instance)
+    {
+        const World::ClothDamageComponent* self = static_cast<const World::ClothDamageComponent*>(instance);
+        return Value(self->LocalTearLimit);
+    }
+    static void Set_LocalTearLimit(void* instance, const Value& value)
+    {
+        World::ClothDamageComponent* self = static_cast<World::ClothDamageComponent*>(instance);
+        self->LocalTearLimit = std::get<float>(value);
+    }
+    static Value Get_LimitedTearing(const void* instance)
+    {
+        const World::ClothDamageComponent* self = static_cast<const World::ClothDamageComponent*>(instance);
+        return Value(self->LimitedTearing);
+    }
+    static void Set_LimitedTearing(void* instance, const Value& value)
+    {
+        World::ClothDamageComponent* self = static_cast<World::ClothDamageComponent*>(instance);
+        self->LimitedTearing = std::get<uint8_t>(value);
+    }
+    static const FieldSchema& Field_GrabResistance()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x434C4F544A0001ull },
+            "GrabResistance",
+            Kind::Float,
+            &Get_GrabResistance,
+            &Set_GrabResistance,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::optional<float>(0.100000f), std::optional<float>(5.000000f), false, false, "Resistance to pointer pulling relative to the material response.", false, "", {  }, "", std::nullopt },
+            Value(1.0f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_GrabRadius()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x434C4F544A0002ull },
+            "GrabRadius",
+            Kind::Float,
+            &Get_GrabRadius,
+            &Set_GrabRadius,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::optional<float>(0.010000f), std::optional<float>(0.300000f), false, false, "Grip footprint along connected fabric in metres.", false, "", {  }, "", std::nullopt },
+            Value(0.065f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_LocalTearLimit()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x434C4F544A0003ull },
+            "LocalTearLimit",
+            Kind::Float,
+            &Get_LocalTearLimit,
+            &Set_LocalTearLimit,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::optional<float>(0.010000f), std::optional<float>(5.000000f), false, false, "Maximum cumulative rest length of stress tears in metres. Cuts do not consume this limit.", false, "", {  }, "", std::nullopt },
+            Value(0.16f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_LimitedTearing()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x434C4F544A0004ull },
+            "LimitedTearing",
+            Kind::UInt8,
+            &Get_LimitedTearing,
+            &Set_LimitedTearing,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, false, false, "Limit stress tearing when enabled in Cloth Interaction.", false, "", {  }, "", std::nullopt },
+            Value(0),
+        };
+        return schema;
+    }
+    static const StorageBinding& StorageBindingOf()
+    {
+        static const StorageBinding binding = MakeComponentStorage<World::ClothDamageComponent>();
+        return binding;
+    }
+    static const TypeSchema& WeSchema()
+    {
+        static const TypeSchema schema = {
+            TypeId{ "World::ClothDamageComponent" },
+            "ClothDamageComponent",
+            WE_SCHEMA_ABI_VERSION,
+            sizeof(World::ClothDamageComponent),
+            TypeCategory::Component,
+            {
+                Field_GrabResistance(),
+                Field_GrabRadius(),
+                Field_LocalTearLimit(),
+                Field_LimitedTearing(),
+            },
+            &StorageBindingOf(),
+            "Physics",
+            "Elastic cloth grip and stress fracture limits. Cutting is independent.",
+            false,
+            false,
+        };
+        return schema;
+    }
+};
+
+template <>
 struct GeneratedAccess<World::AnimOptimizationComponent>
 {
     static Value Get_FullRateDist(const void* instance)
@@ -27769,6 +27914,7 @@ const TypeSchema& WeSchemaOf_PoseSpaceDeformerComponent() { return GeneratedAcce
 const TypeSchema& WeSchemaOf_CharacterClothComponent() { return GeneratedAccess<World::CharacterClothComponent>::WeSchema(); }
 const TypeSchema& WeSchemaOf_ClothComponent() { return GeneratedAccess<World::ClothComponent>::WeSchema(); }
 const TypeSchema& WeSchemaOf_ClothInteractionComponent() { return GeneratedAccess<World::ClothInteractionComponent>::WeSchema(); }
+const TypeSchema& WeSchemaOf_ClothDamageComponent() { return GeneratedAccess<World::ClothDamageComponent>::WeSchema(); }
 const TypeSchema& WeSchemaOf_AnimOptimizationComponent() { return GeneratedAccess<World::AnimOptimizationComponent>::WeSchema(); }
 const TypeSchema& WeSchemaOf_UUID() { return GeneratedAccess<World::UUID>::WeSchema(); }
 const TypeSchema& WeSchemaOf_CameraSettings() { return GeneratedAccess<World::CameraSettings>::WeSchema(); }
@@ -27910,6 +28056,7 @@ const EnumSchema& WeEnumSchemaOf_WeatherType() { return GeneratedEnum<World::Wea
 			WeSchemaOf_CharacterClothComponent(),
 			WeSchemaOf_ClothComponent(),
 			WeSchemaOf_ClothInteractionComponent(),
+			WeSchemaOf_ClothDamageComponent(),
 			WeSchemaOf_AnimOptimizationComponent(),
 			WeSchemaOf_UUID(),
 			WeSchemaOf_CameraSettings(),

@@ -9,6 +9,7 @@
 #include "World/Asset/ProjectManifest.h"
 #include "World/Animation/AnimGraphSampling.h"
 #include "World/Renderer/Renderer.h"
+#include "World/Renderer/HostPresentation.h"
 #include "World/Core/Thread/JobSystem.h"
 #include "World/Events/KeyEvent.h"
 #include "World/Events/MouseEvent.h"
@@ -210,7 +211,7 @@ namespace World
 				tracePhase("Renderer::BeginFramePresent");
 				{
 					WLD_TRACE_SCOPE("Renderer.BeginFramePresent");
-					Renderer::BeginFramePresent();
+					HostPresentation::Begin();
 				}
 				{
 					WLD_TRACE_SCOPE("LayerStack OnUpdate");
@@ -237,7 +238,7 @@ namespace World
 				if (sample) sample->Present = glfwGetTime();
 				{
 					WLD_TRACE_SCOPE("Renderer.EndFramePresent");
-					Renderer::EndFramePresent();
+					HostPresentation::End();
 				}
 				tracePhase("Renderer::EndFrame");
 				{
@@ -245,7 +246,7 @@ namespace World
 					Renderer::EndFrame();
 				}
 			}
-
+			else HostPresentation::Drain();
 
 			if (sample) sample->Window = glfwGetTime();
 			m_Window->OnUpdate();
@@ -266,6 +267,8 @@ namespace World
 			}
 			if (sample) endRecord = glfwGetTime();
 		}
+		HostPresentation::Drain();
+		if (samples.size() < maxSamples) endRecord = glfwGetTime();
 		if (!samples.empty()) SaveFrameTimings(timingPath,samples,endRecord);
 		Shutdown();
 	}

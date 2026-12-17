@@ -1196,6 +1196,29 @@ namespace World
 	static_assert(offsetof(ClothInteractionComponent, Enabled) == 62);
 	static_assert(offsetof(ClothInteractionComponent, AllowGrab) == 63);
 
+	// Optional extension. Existing scenes without this component keep the
+	// original Tearing / Cutting permissions and unlimited crack propagation.
+	struct ClothDamageComponent
+	{
+		float GrabResistance { 1.0f };
+		float GrabRadius { 0.065f };
+		float LocalTearLimit { 0.16f };
+		uint8_t LimitedTearing { 0 };
+
+		WE_SCHEMA_BODY(World, ClothDamageComponent, Component)
+			WE_SCHEMA_META(Category("Physics"), Doc("Elastic cloth grip and stress fracture limits. Cutting is independent."))
+			WE_FIELD(GrabResistance, Float, Id(0x434C4F544A0001), Range(0.1f, 5.0f), Default(1.0f), Doc("Resistance to pointer pulling relative to the material response."));
+			WE_FIELD(GrabRadius, Float, Id(0x434C4F544A0002), Range(0.01f, 0.3f), Default(0.065f), Doc("Grip footprint along connected fabric in metres."));
+			WE_FIELD(LocalTearLimit, Float, Id(0x434C4F544A0003), Range(0.01f, 5.0f), Default(0.16f), Doc("Maximum cumulative rest length of stress tears in metres. Cuts do not consume this limit."));
+			WE_FIELD(LimitedTearing, UInt8, Id(0x434C4F544A0004), Default(0), Doc("Limit stress tearing when enabled in Cloth Interaction."));
+		WE_SCHEMA_END
+	};
+	static_assert(sizeof(ClothDamageComponent) == 16 && std::is_trivially_copyable_v<ClothDamageComponent>);
+	static_assert(offsetof(ClothDamageComponent, GrabResistance) == 0);
+	static_assert(offsetof(ClothDamageComponent, GrabRadius) == 4);
+	static_assert(offsetof(ClothDamageComponent, LocalTearLimit) == 8);
+	static_assert(offsetof(ClothDamageComponent, LimitedTearing) == 12);
+
 	struct CharacterClothComponent
 	{
 		float StretchStiffness { 0.92f };           // 4B  (offset 0: warp/weft XPBD stretch stiffness [0.05..1.0])

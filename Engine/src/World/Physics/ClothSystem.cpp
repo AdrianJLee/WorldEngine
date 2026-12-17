@@ -432,8 +432,43 @@ namespace World
 		bool SameGeometry(const ClothComponent& a, const ClothComponent& b)
 		{
 			return a.Width == b.Width && a.Length == b.Length && a.Shape == b.Shape && a.Columns == b.Columns &&
-				a.Rows == b.Rows && a.TargetSubmesh == b.TargetSubmesh && a.Preset == b.Preset &&
+				a.Rows == b.Rows && a.TargetSubmesh == b.TargetSubmesh &&
 				a.Fabric.Path == b.Fabric.Path && a.Fabric.Identity == b.Fabric.Identity && a.TargetEntityUuid == b.TargetEntityUuid;
+		}
+
+		bool SameRestMesh(const Fabric& a, const Fabric& b)
+		{
+			return a.Shape == b.Shape && a.Model == b.Model && a.SourceMeshIndex == b.SourceMeshIndex &&
+				a.TargetSubmesh == b.TargetSubmesh && a.AnchorBone == b.AnchorBone &&
+				a.Indices == b.Indices && a.Vertices.size() == b.Vertices.size() &&
+				std::equal(a.Vertices.begin(),a.Vertices.end(),b.Vertices.begin(),[](const auto& x,const auto& y) {
+					return x.Position == y.Position && x.UV == y.UV && x.ModelVertex == y.ModelVertex;
+				});
+		}
+
+		// Paint is authored on the uncut mesh. Map it to every duplicate and
+		// every interpolated sample, just as we do for animated targets.
+		void RefreshPaint(Instance& inst, const Fabric& asset)
+		{
+			const float scale = glm::length(inst.Scale) * .577350269f;
+			for (auto& p : inst.Solver->Particles)
+			{
+				ClothWeights weights {0,0,0,0,0};
+				for (int i = 0; i < 3; ++i)
+				{
+					const float w = p.SourceWeights[i];
+					if (w <= 0.f) continue;
+					const auto& src = asset.Vertices[p.Sources[i]].Weights;
+					weights.Pin += src.Pin * w;
+					weights.MaxDistance += src.MaxDistance * w;
+					weights.Stiffness += src.Stiffness * w;
+					weights.Thickness += src.Thickness * w;
+					weights.Strength += src.Strength * w;
+				}
+				p.Weights = weights;
+				p.Weights.MaxDistance *= scale;
+			}
+			inst.NeedsRefresh = true;
 		}
 
 		bool Load(Instance& inst, const ClothComponent& c)
@@ -528,7 +563,7 @@ namespace World
 				p.Sources = glm::uvec3(i);
 			}
 			auto solver = std::make_unique<ClothSolver>();
-			if (!solver->Initialize(std::move(particles),a.Indices,inst.Step.Material,a.Shape==3))
+			if (!solver->Initialize(std::move(particles),a.Indices,inst.Step.Material,a.Shape==3,a.Shape==0))
 			{
 				inst.Frame.Error = "Unable to construct cloth constraints for the current mesh and scale.";
 				return false;
@@ -754,11 +789,23 @@ namespace World
 			inst.TargetMeshIndex = targetIndex;
 			inst.SourceMeshIndex = sourceIndex;
 			inst.TargetSkinned = skinned;
+			if (!reload && c.Preset != inst.Config.Preset && inst.Path.empty() && inst.Source)
+			{
+				auto sourceAsset = std::make_shared<Fabric>(*inst.Source);
+				sourceAsset->Preset = c.Preset;
+				sourceAsset->Fabric = IO::Preset(c.Preset);
+				inst.Source = std::move(sourceAsset);
+				inst.NeedsRefresh = true;
+			}
 			inst.Config = c;
 			if (reload)
 			{
+				const auto previous = inst.Preview ? std::shared_ptr<const Fabric>(inst.Preview) : inst.Source;
 				inst.Ready = Load(inst,c);
-				inst.ForceReset = true;
+				if (!different && inst.Ready && previous && inst.Solver && !inst.ForceReset &&
+					inst.Asset() && SameRestMesh(*previous, *inst.Asset()))
+					RefreshPaint(inst, *inst.Asset());
+				else inst.ForceReset = true;
 				if (!inst.Ready) inst.Rebind = false;
 			}
 			if (inst.Rebind)
@@ -782,6 +829,15 @@ namespace World
 			step.CollisionGroup = options.CollisionGroup;
 			step.TwoWay = options.Enabled && options.TwoWay;
 			step.Tearing = options.Enabled && options.Tearing;
+			const auto* damage = r.try_get<ClothDamageComponent>(owner);
+			const auto& grip = damage ? *damage : ClothDamageComponent{};
+			auto bounded = [](float value, float fallback, float low, float high)
+			{
+				return std::isfinite(value) ? std::clamp(value, low, high) : fallback;
+			};
+			step.GrabResistance = bounded(grip.GrabResistance, 1.f, .1f, 5.f);
+			step.GrabRadius = bounded(grip.GrabRadius, .065f, .01f, .3f);
+			step.LocalTearLimit = grip.LimitedTearing ? bounded(grip.LocalTearLimit, .16f, .01f, 5.f) : 0.f;
 			if (!options.Enabled || !options.AllowGrab)
 				if (inst.Solver) inst.Solver->ReleaseGrab();
 			const glm::vec3 origin(root[3]);
@@ -868,12 +924,12 @@ namespace World
 			{
 				inst.TopologyDirty = false;
 				frame.Shape = inst.Asset()->Shape;
-				frame.Preset = inst.Asset()->Preset;
 				frame.TargetSubmesh = inst.Asset()->TargetSubmesh;
 				frame.ReplacesSource = frame.Shape == 6 && inst.SourceMesh.IsValid();
 				frame.TopologyRevision = ++s_TopologyVersion;
 				inst.SourceTopology = solver.TopologyRevision;
 				frame.Indices = solver.Indices;
+				frame.EdgeDamage = solver.EdgeDamage;
 			}
 			const size_t n = solver.Particles.size();
 			frame.PrevPositions.swap(frame.Positions);
@@ -891,7 +947,12 @@ namespace World
 			frame.MaxSpeed = 0.f;
 			frame.MaxPenetration = solver.MaxPenetration;
 			frame.CutSegments = solver.CutSegments;
+			frame.Preset = inst.Asset()->Preset;
 			frame.TornEdges = solver.TornEdges;
+			frame.TornLength = solver.TornLength;
+			frame.LayerContacts = solver.LayerContacts;
+			frame.GripSlipped = solver.GripSlipped();
+			frame.Thickness = inst.Step.Material.Thickness;
 			for (size_t i=0; i<n; ++i)
 			{
 				const auto& p = solver.Particles[i];
@@ -1026,7 +1087,7 @@ namespace World
 				sim.LastDisplay = now;
 				const double elapsed = std::chrono::duration<double,std::milli>(now-start).count();
 				const double cpuMs = sim.CutMs + priorFixedMs + elapsed;
-				size_t vertices = 0, cuts = 0, tears = 0;
+				size_t vertices = 0, cuts = 0, tears = 0, layerContacts = 0, touching = 0;
 				float depth = 0, velocity = 0;
 				for (const auto* instance : sim.Active)
 				{
@@ -1034,13 +1095,16 @@ namespace World
 					vertices += frame.Positions.size();
 					cuts += frame.CutSegments;
 					tears += frame.TornEdges;
+					layerContacts += frame.LayerContacts;
+					touching += frame.LayerContacts > 0;
 					depth = std::max(depth,frame.MaxPenetration);
 					velocity = std::max(velocity,frame.MaxSpeed);
 				}
 				WLD_CORE_INFO("[cloth-cpu] frame={0} draws={1} vertices={2} steps={3} fixed_ms={4:.6f} cut_ms={5:.6f} "
-					"cpu_ms={6:.6f} interval_ms={7:.6f} depth_mm={8:.6f} max_speed={9:.6f} cuts={10} tears={11}",
+					"cpu_ms={6:.6f} interval_ms={7:.6f} depth_mm={8:.6f} max_speed={9:.6f} cuts={10} tears={11} "
+					"layer_contacts={12} touching_cloths={13}",
 					++sim.Frame, sim.Active.size(), vertices, sim.FixedSteps, sim.FixedMs, sim.CutMs, cpuMs, interval,
-					depth * 1000.f, velocity, cuts, tears);
+					depth * 1000.f, velocity, cuts, tears, layerContacts / 2, touching);
 			}
 			sim.FixedMs = sim.CutMs = 0.0;
 			sim.FixedSteps = 0;
@@ -1106,23 +1170,11 @@ namespace World
 		if (asset.Shape == 6 && (!old || old->Model != asset.Model || !inst->Rig.Garment() ||
 			!IO::MatchesModel(asset,*inst->Rig.Garment(),
 				inst->SourceMesh.IsValid() ? inst->SourceMeshIndex : std::max(0,old->SourceMeshIndex)))) return false;
-		const bool same = old && inst->Solver && old->Vertices.size() == asset.Vertices.size() && old->Indices == asset.Indices &&
-			std::equal(old->Vertices.begin(),old->Vertices.end(),asset.Vertices.begin(),[](const auto& a,const auto& b) {
-				return a.Position==b.Position && a.UV==b.UV && a.ModelVertex==b.ModelVertex;
-			});
+		const bool same = old && inst->Solver && SameRestMesh(*old,asset);
 		inst->Preview = std::make_shared<Fabric>(asset);
 		inst->Rebind = true;
 		inst->NeedsRefresh = true;
-		if (same && inst->Solver->Particles.size() == asset.Vertices.size())
-		{
-			const float scale = glm::length(inst->Scale)*0.577350269f;
-			for (size_t k=0;k<asset.Vertices.size();++k)
-			{
-				auto& p = inst->Solver->Particles[k];
-				p.Weights = asset.Vertices[k].Weights;
-				p.Weights.MaxDistance *= scale;
-			}
-		}
+		if (same && !inst->ForceReset) RefreshPaint(*inst,asset);
 		else inst->ForceReset = true;
 		return true;
 	}
@@ -1131,9 +1183,9 @@ namespace World
 	{
 		if (auto* inst = Find(scene,entity))
 		{
+			if (inst->Preview && (!inst->Source || !SameRestMesh(*inst->Preview,*inst->Source))) inst->ForceReset = true;
 			inst->Preview.reset();
 			inst->ContentVersion = 0;
-			inst->ForceReset = true;
 		}
 	}
 
@@ -1195,6 +1247,7 @@ namespace World
 		if (options && (!options->Enabled || !options->AllowGrab)) return false;
 		const auto& weights = inst->Solver->Particles[vertex].Weights;
 		if (weights.Pin >= 1.f || weights.MaxDistance <= 0.f) return false;
+		if (inst->Solver->GripSlipped()) return false;
 		inst->Solver->SetGrab(vertex,target);
 		return true;
 	}
@@ -1217,7 +1270,12 @@ namespace World
 		const auto* options = Registry(scene).try_get<ClothInteractionComponent>(e);
 		if (!options || !options->Enabled || !options->Cutting || !(radius >= 0.f && radius <= 1.f)) return 0;
 		const auto start = Clock::now();
-		const uint32_t segments = edit(*inst->Solver);
+		// A ray hits the interpolated mesh. The simulation may already be one
+		// fixed tick ahead. Intersect that exact surface, then use its material
+		// coordinates for the cut in the current physical state.
+		const auto* displayed = inst->SourceTopology == inst->Solver->TopologyRevision
+			&& !inst->TopologyDirty ? &inst->Frame.Positions : nullptr;
+		const uint32_t segments = edit(*inst->Solver,displayed);
 		if (segments) Publish(*inst,1.f);
 		if (const auto* state = Registry(scene).ctx().find<State>(); state && *state)
 			(*state)->CutMs += std::chrono::duration<double,std::milli>(Clock::now()-start).count();
@@ -1227,14 +1285,18 @@ namespace World
 	uint32_t ClothSystem::Cut(Scene& scene, entt::entity e, const glm::vec3& from, const glm::vec3& to, float radius)
 	{
 		if (!std::isfinite(Squared(from)) || !std::isfinite(Squared(to))) return 0;
-		return ApplyCut(scene,e,radius,[&](ClothSolver& solver) { return solver.Cut(from,to,radius); });
+		const glm::vec3 samples[] = {from,to};
+		return ApplyCut(scene,e,radius,[&](ClothSolver& solver, const auto* displayed) {
+			return solver.CutSamples(samples,2,radius,displayed);
+		});
 	}
 
 	uint32_t ClothSystem::CutStroke(Scene& scene, entt::entity e, const std::vector<glm::vec3>& points, float radius)
 	{
 		if (points.size()<2 || points.size()>65) return 0;
-		if (points.size()==2) return Cut(scene,e,points.front(),points.back(),radius);
-		return ApplyCut(scene,e,radius,[&](ClothSolver& solver) { return solver.CutStroke(points,radius); });
+		return ApplyCut(scene,e,radius,[&](ClothSolver& solver, const auto* displayed) {
+			return solver.CutSamples(points.data(),points.size(),radius,displayed);
+		});
 	}
 
 	void ClothSystem::Reset(Scene& scene, entt::entity e)

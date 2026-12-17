@@ -500,6 +500,16 @@ namespace
 		auto owner = Actor(*source,5);
 		auto& cloth = owner.GetComponent<ClothComponent>();
 		auto& physics = owner.GetComponent<ClothInteractionComponent>();
+		auto& damage = owner.GetComponent<ClothDamageComponent>();
+		CHECK(!physics.Tearing && physics.Cutting && !damage.LimitedTearing);
+		CHECK(!Actor(*source,6).GetComponent<ClothInteractionComponent>().Tearing);
+		CHECK(Actor(*source,6).GetComponent<ClothInteractionComponent>().Cutting);
+		CHECK(Actor(*source,7).GetComponent<ClothInteractionComponent>().Tearing);
+		CHECK(!Actor(*source,7).GetComponent<ClothDamageComponent>().LimitedTearing);
+		damage.LimitedTearing = 1;
+		damage.LocalTearLimit = .23f;
+		damage.GrabResistance = 2.125f;
+		damage.GrabRadius = .091f;
 		CHECK(cloth.TargetEntityUuid == ShowcaseBase + 4);
 		CHECK(StringPool::Get().PathOf(cloth.Fabric.Path) == "cloth/cape.wcloth");
 		cloth.Detail = 3;
@@ -525,6 +535,9 @@ namespace
 			auto e = Actor(*reloaded,5);
 			const auto& c = e.GetComponent<ClothComponent>();
 			const auto& p = e.GetComponent<ClothInteractionComponent>();
+			const auto& d = e.GetComponent<ClothDamageComponent>();
+			CHECK(d.LimitedTearing == damage.LimitedTearing && d.LocalTearLimit == damage.LocalTearLimit &&
+				d.GrabResistance == damage.GrabResistance && d.GrabRadius == damage.GrabRadius);
 			CHECK(c.Fabric.Path == cloth.Fabric.Path && c.Material.Path == cloth.Material.Path);
 			CHECK(c.TargetEntityUuid == cloth.TargetEntityUuid && c.Width == cloth.Width && c.Length == cloth.Length);
 			CHECK(c.WindScale == cloth.WindScale && c.TargetSubmesh == cloth.TargetSubmesh);
@@ -534,7 +547,7 @@ namespace
 			CHECK(!reloaded->IsEntityInActiveDataLayers(Actor(*reloaded,20)));
 			CHECK(Actor(*reloaded,4).HasComponent<SkinnedMeshRendererComponent>());
 		}
-		std::cout << "Both ECS components survived two independent level loads.\n";
+		std::cout << "Cloth, interaction and damage survived two independent level loads.\n";
 	}
 
 
@@ -606,7 +619,7 @@ namespace
 		ClothSystem::ClearPreviewAsset(*a,ea);
 		ClothSystem::PrepareFrame(*a,0.f);
 		CHECK(Frame(*a,ea).Weights.back().Pin == 0.f);
-		CHECK(Frame(*a,ea).Positions == before);
+		CHECK(Frame(*a,ea).Positions == stepped);
 		const auto& grid = Frame(*a,ea).Positions;
 		const auto mid = grid.size()/2;
 		const auto span = glm::distance(grid[mid],grid[mid+1]);
@@ -615,6 +628,37 @@ namespace
 		const auto cut = ClothSystem::Cut(*a,ea,from,to,span);
 		CHECK(cut>0 && Frame(*a,ea).CutSegments == cut);
 		CHECK(Frame(*a,ea).Positions.size() > before.size());
+		const auto tornTopology = Frame(*a,ea).TopologyRevision;
+		const auto cutPositions = Frame(*a,ea).Positions;
+		const auto& sliced = Frame(*a,ea);
+		CHECK(sliced.EdgeDamage.size() == sliced.Indices.size());
+		const auto lips = std::count(sliced.EdgeDamage.begin(),sliced.EdgeDamage.end(),uint8_t(1));
+		CHECK(lips >= cut * 2 && std::count(sliced.EdgeDamage.begin(),sliced.EdgeDamage.end(),uint8_t(2)) == 0);
+		for (const auto detail : {1u,3u,5u})
+		{
+			ClothDeformer::Topology rim;
+			CHECK(ClothDeformer::Build(sliced,detail,rim));
+			CHECK(rim.Indices.size() >= sliced.Indices.size()*detail*detail + lips * 18 * detail);
+			CHECK(*std::max_element(rim.Indices.begin(),rim.Indices.end()) < rim.Samples.size());
+			CHECK(std::any_of(rim.Samples.begin(),rim.Samples.end(),[](auto v) {
+				return (v.w & ClothDeformer::RimMask) == ClothDeformer::RimBottom;
+			}));
+			CHECK(std::none_of(rim.Samples.begin(),rim.Samples.end(),[](auto v) { return v.w & ClothDeformer::Torn; }));
+		}
+		// A live paint operation on the original mesh must update the new
+		// interpolated particles and both lips without discarding the cut.
+		painted = original;
+		for (auto& v : painted.Vertices) v.Weights.Strength = .625f;
+		CHECK(ClothSystem::SetPreviewAsset(*a,ea,painted));
+		ClothSystem::PrepareFrame(*a,0.f);
+		CHECK(Frame(*a,ea).Positions == cutPositions && Frame(*a,ea).TopologyRevision == tornTopology);
+		for (const auto& v : Frame(*a,ea).Weights) CHECK(std::abs(v.Strength-.625f)<1.e-5f);
+		ClothSystem::ClearPreviewAsset(*a,ea);
+		ClothSystem::PrepareFrame(*a,0.f);
+		CHECK(Frame(*a,ea).Positions == cutPositions && Frame(*a,ea).TopologyRevision == tornTopology);
+		CHECK(Frame(*a,ea).Weights.back().Strength > .99f);
+		ea.GetComponent<ClothInteractionComponent>().Cutting = 0;
+		CHECK(ClothSystem::Cut(*a,ea,from,to,span) == 0 && Frame(*a,ea).TopologyRevision == tornTopology);
 		CHECK(Frame(*b,eb).Positions == stable && !Frame(*b,eb).CutSegments);
 		ClothSystem::InvalidateAsset("cloth/cape.wcloth");
 		ClothSystem::PrepareFrame(*a,0);
@@ -994,6 +1038,161 @@ namespace
 		std::cout << "Pointer offset and capture, level script, grab, cut, reset, switching and drop restart passed.\n";
 	}
 
+	void MovingCurtain(WorldContext& context)
+	{
+		auto scene = Load(context);
+		scene->SetActiveDataLayers(1u | 4u);
+		auto curtain = Actor(*scene,7);
+		const auto& c = curtain.GetComponent<ClothComponent>();
+		const auto& options = curtain.GetComponent<ClothInteractionComponent>();
+		CHECK(options.Tearing && options.Cutting && options.SelfCollision && c.Rows > 8 && c.Columns > 8);
+		scene->OnRuntimeStart();
+		scene->SetPhysicsInterpolationEnabled(true);
+		auto step = [&] {
+			scene->OnFixedUpdate(Timestep(Dt));
+			scene->OnUpdateRuntime(Timestep(Dt));
+			scene->SetFixedStepAlpha(.15f);
+			ClothSystem::PrepareFrame(*scene,0.f);
+		};
+		for (int i=0; i<90; ++i) step();
+		const uint32_t grab = 3*(c.Rows-1)/4*c.Columns + c.Columns/2-1;
+		const auto origin = Frame(*scene,curtain).Positions[grab];
+		float rise = 0;
+		for (int i=1; i<=80; ++i)
+		{
+			// Gradually gather the hem towards the rail. This shortens the
+			// support chord, unlike the destructive pull in CheckDamageModes.
+			const auto delta = glm::vec3(.07f*c.Width,.18f*c.Length,.075f*c.Length)*std::sin(glm::pi<float>()*i/80.f);
+			CHECK(ClothSystem::Grab(*scene,curtain,grab,origin+delta));
+			step();
+			rise = std::max(rise,Frame(*scene,curtain).Positions[grab].y-origin.y);
+		}
+		CHECK(ClothSystem::Release(*scene,curtain));
+		const auto& f = Frame(*scene,curtain);
+		std::cout << "Gathered linen by " << rise << " m, tears=" << f.TornEdges << '\n';
+		CHECK(rise > .065f*c.Length && f.TornEdges == 0);
+		// Cut on the last *published* sheet while the physical mesh advances.
+		// Count actual connected components; a positive segment count can hide
+		// a thread bridging the two lips of an apparently complete stroke.
+		const auto row = ((c.Rows-1)*3/5)*c.Columns;
+		std::vector<glm::vec3> path;
+		for (uint32_t x=0; x<c.Columns; ++x)
+			path.push_back(.5f*(f.Positions[row+x]+f.Positions[row+c.Columns+x]));
+		const float height = path[path.size()/2].y;
+		scene->OnFixedUpdate(Timestep(Dt));
+		CHECK(ClothSystem::CutStroke(*scene,curtain,path,.012f) > 0);
+		std::vector<uint32_t> parent(f.Positions.size());
+		for (uint32_t i=0; i<parent.size(); ++i) parent[i]=i;
+		auto root = [&](uint32_t i) {
+			while (i != parent[i]) { parent[i]=parent[parent[i]]; i=parent[i]; }
+			return i;
+		};
+		for (size_t i=0; i<f.Indices.size(); i+=3)
+			for (int k=1; k<3; ++k) parent[root(f.Indices[i+k])] = root(f.Indices[i]);
+		const uint32_t bottom = (c.Rows-1)*c.Columns;
+		CHECK(root(0) != root(bottom));
+		for (uint32_t x=0; x<c.Columns; ++x)
+			CHECK(root(x) == root(0) && root(bottom+x) == root(bottom));
+		for (uint32_t i=0; i<parent.size(); ++i) CHECK(root(i) == root(0) || root(i) == root(bottom));
+		for (int i=0; i<90; ++i) step();
+		float maxY = -std::numeric_limits<float>::max();
+		for (uint32_t i=0; i<parent.size(); ++i)
+			if (root(i) == root(bottom)) maxY = std::max(maxY,f.Positions[i].y);
+		std::cout << "Horizontal cut on moving linen: top of loose piece fell " << height-maxY
+			<< " m, secondary tears=" << f.TornEdges << '\n';
+		CHECK(height-maxY > .25f*c.Length && f.TornEdges == 0);
+		scene->OnRuntimeStop();
+	}
+
+	// Repeatedly pull in the same direction. Alternating sides or reloading
+	// the level between pulls would conceal a one-way fold at the hip.
+	void GarmentRecovery(WorldContext& context)
+	{
+		auto scene = Load(context);
+		scene->SetActiveDataLayers(1u | 2u);
+		auto cape = Actor(*scene,5), skirt = Actor(*scene,6);
+		scene->OnRuntimeStart();
+		auto tick = [&] {
+			scene->OnFixedUpdate(Timestep(Dt));
+			scene->OnUpdateRuntime(Timestep(Dt));
+			ClothSystem::PrepareFrame(*scene, 0.f);
+		};
+		for (int i=0; i<60; ++i) tick();
+		struct Hem
+		{
+			Entity Owner;
+			uint32_t Point, Top;
+			uint64_t Topology;
+			float Length, Drop, WorstRise = 0.f, MaxTravel = 0.f;
+			float CycleTravel = 0.f, MinTravel = std::numeric_limits<float>::max();
+			uint32_t Slips = 0;
+			glm::vec3 Start {};
+		};
+		const auto hem = [&](Entity e, uint32_t column) {
+			const auto& c = e.GetComponent<ClothComponent>();
+			const auto& f = Frame(*scene,e);
+			const auto point = uint32_t((c.Rows-4) * c.Columns + column);
+			CHECK(point < f.Positions.size() && f.Weights[point].Pin == 0.f && f.Weights[column].Pin > 0.f);
+			CHECK(!f.Capsules.empty() && !e.GetComponent<ClothInteractionComponent>().Tearing);
+			const float drop = f.Positions[column].y - f.Positions[point].y;
+			CHECK(drop > c.Length * .5f);
+			return Hem{e,point,column,f.TopologyRevision,c.Length,drop};
+		};
+		Hem hems[] = {hem(cape,2),hem(skirt,3*skirt.GetComponent<ClothComponent>().Columns/4)};
+		uint32_t touching = 0;
+		for (int cycle=0; cycle<20; ++cycle)
+		{
+			for (auto& h : hems)
+			{
+				h.Start = Frame(*scene,h.Owner).Positions[h.Point];
+				h.CycleTravel = 0.f;
+			}
+			for (int i=1; i<=24; ++i)
+			{
+				for (auto& h : hems)
+				{
+					const glm::vec3 target = h.Start + glm::vec3(3.0f,1.25f,.3f) * (h.Length*i/24.f);
+					if (!ClothSystem::Grab(*scene,h.Owner,h.Point,target)) CHECK(Frame(*scene,h.Owner).GripSlipped);
+				}
+				tick();
+				const auto& a = Frame(*scene,cape);
+				const auto& b = Frame(*scene,skirt);
+				CHECK(a.LayerContacts == b.LayerContacts);
+				touching += a.LayerContacts != 0;
+				for (auto& h : hems)
+				{
+					const auto& f = Frame(*scene,h.Owner);
+					h.CycleTravel = std::max(h.CycleTravel,f.Positions[h.Point].x - h.Start.x);
+				}
+			}
+			for (auto& h : hems)
+			{
+				h.Slips += Frame(*scene,h.Owner).GripSlipped;
+				h.MaxTravel = std::max(h.MaxTravel,h.CycleTravel);
+				h.MinTravel = std::min(h.MinTravel,h.CycleTravel);
+				CHECK(ClothSystem::Release(*scene,h.Owner));
+			}
+			for (int i=0; i<60; ++i) tick();
+			for (auto& h : hems)
+			{
+				const auto& f = Frame(*scene,h.Owner);
+				CHECK(!f.GripSlipped && f.TopologyRevision == h.Topology && f.TornEdges == 0 && f.CutSegments == 0);
+				CHECK(std::isfinite(f.MaxSpeed) && std::isfinite(f.MaxPenetration));
+				const float drop = f.Positions[h.Top].y - f.Positions[h.Point].y;
+				h.WorstRise = std::max(h.WorstRise,h.Drop - drop);
+			}
+		}
+		CHECK(touching > 0);
+		for (const auto& h : hems)
+		{
+			std::cout << "Garment pulls: slips=" << h.Slips << " travel=" << h.MinTravel << ".." << h.MaxTravel
+				<< " m, worst residual rise=" << h.WorstRise << " m, initial drop=" << h.Drop << " m\n";
+			// The first pull alone must not make a progressively locked hem pass.
+			CHECK(h.Slips == 20 && h.MinTravel > .10f * h.Length && h.WorstRise < .10f * h.Drop);
+		}
+		scene->OnRuntimeStop();
+	}
+
 	void LoadBearing(WorldContext& context)
 	{
 		const auto free = Drop(context,false);
@@ -1030,6 +1229,8 @@ int main(int argc,char** argv)
 		LevelRoundTrip(context);
 		PreviewAndIsolation(context);
 		LoadBearing(context);
+		MovingCurtain(context);
+		GarmentRecovery(context);
 		return 0;
 	}
 	catch (const std::exception& e)

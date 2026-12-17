@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <limits>
@@ -55,6 +56,7 @@ namespace World::ClothDetail
 	{
 		uvec4 V;
 		float Angle, InverseLength2, Lambda, InverseStiffness;
+		float ComplianceScale;
 	};
 	struct Edge
 	{
@@ -92,8 +94,9 @@ namespace World::ClothDetail
 	static_assert(sizeof(Membrane) == 52 && offsetof(Membrane, V) == 0 && offsetof(Membrane, U) == 12
 		&& offsetof(Membrane, Vt) == 20 && offsetof(Membrane, Scale) == 28 && offsetof(Membrane, Cosine) == 32
 		&& offsetof(Membrane, InverseStiffness) == 36 && offsetof(Membrane, Lambda) == 40);
-	static_assert(sizeof(Hinge) == 32 && offsetof(Hinge, V) == 0 && offsetof(Hinge, Angle) == 16
-		&& offsetof(Hinge, InverseLength2) == 20 && offsetof(Hinge, Lambda) == 24 && offsetof(Hinge, InverseStiffness) == 28);
+	static_assert(sizeof(Hinge) == 36 && offsetof(Hinge, V) == 0 && offsetof(Hinge, Angle) == 16
+		&& offsetof(Hinge, InverseLength2) == 20 && offsetof(Hinge, Lambda) == 24 && offsetof(Hinge, InverseStiffness) == 28
+		&& offsetof(Hinge, ComplianceScale) == 32);
 	static_assert(sizeof(Edge) == 20 && offsetof(Edge, A) == 0 && offsetof(Edge, B) == 4
 		&& offsetof(Edge, RestLength) == 8 && offsetof(Edge, PeakLength2) == 12 && offsetof(Edge, Other) == 16);
 
@@ -114,6 +117,11 @@ namespace World::ClothDetail
 	};
 	static_assert(sizeof(TreeNode) == 32 && offsetof(TreeNode, Box) == 0
 		&& offsetof(TreeNode, Left) == 24 && offsetof(TreeNode, Right) == 28);
+	struct Subtree
+	{
+		uint32_t Leaves, ChartId;
+	};
+	static_assert(sizeof(Subtree) == 8 && offsetof(Subtree, Leaves) == 0 && offsetof(Subtree, ChartId) == 4);
 
 	// A verified rectangular part of the material lattice. Imported irregular
 	// topology always uses the general swept BVH, as do cells changed by a cut.
@@ -162,10 +170,36 @@ namespace World::ClothDetail
 		&& offsetof(RigidContact, Start) == 36 && offsetof(RigidContact, End) == 48
 		&& offsetof(RigidContact, Collider) == 60);
 
+	struct ContactLambda
+	{
+		vec3 Tangent {0};
+		float Normal = 0.0f;
+		// The contact stencil and inverse masses are constant between the
+		// narrow phase and the end of a substep. Fill only for active rows.
+		float EffectiveInverseMass = -1.f;
+		bool Recorded = false;
+	};
+	static_assert(sizeof(ContactLambda) == 24 && offsetof(ContactLambda, Tangent) == 0 && offsetof(ContactLambda, Normal) == 12
+		&& offsetof(ContactLambda, EffectiveInverseMass) == 16 && offsetof(ContactLambda, Recorded) == 20);
+	// A warm start has no mesh pointers. Each topology, including one rebuilt
+	// in place or allocated at a previous solver's address, has a new token.
+	struct ContactHistory
+	{
+		uint64_t OtherToken;
+		uvec4 V;
+		vec4 Coefficients;
+		vec3 Normal;
+		uint32_t Split;
+		float Pressure, Gap;
+	};
+	static_assert(sizeof(ContactHistory) == 64 && offsetof(ContactHistory, OtherToken) == 0 && offsetof(ContactHistory, V) == 8
+		&& offsetof(ContactHistory, Coefficients) == 24 && offsetof(ContactHistory, Normal) == 40
+		&& offsetof(ContactHistory, Split) == 52 && offsetof(ContactHistory, Pressure) == 56 && offsetof(ContactHistory, Gap) == 60);
+
 	struct PairWork
 	{
-		State *A, *B;
-		uint32_t Left, Right;
+		State* Other;
+		uint32_t Begin, End;
 		std::vector<Contact> Forward, Back;
 	};
 
@@ -178,6 +212,11 @@ namespace World::ClothDetail
 		std::vector<Node> Nodes;
 		std::vector<Membrane> Faces;
 		std::vector<Hinge> Hinges;
+		// Physical constraints are colour-sorted, the public triangle list is
+		// not. A staged cut carries this map down to every child triangle.
+		std::vector<uint32_t> SurfaceToFace;
+		std::vector<vec2> FreeYarn;
+		uint32_t TreeEdits = 0;
 		std::vector<Block> Blocks;
 		std::vector<Edge> Edges;
 		std::vector<uint32_t> EdgeSlots;
@@ -185,31 +224,39 @@ namespace World::ClothDetail
 		std::vector<Tether> Tethers;
 		std::vector<LipConstraint> Bridges;
 		std::vector<uint8_t> AttachedAtRest, Released;
+		std::vector<uint32_t> LooseIsland, LooseEdges;
+		std::vector<uint8_t> Impact;
 		std::vector<vec3> Forces, PinLambda;
 		std::vector<float> Area, Stiffness, Strength;
 		std::vector<Bounds> Swept;
 		std::vector<TreeNode> Tree;
+		std::vector<Subtree> Subtrees;
 		std::vector<uint8_t> Features;
 		std::vector<Chart> Charts;
 		uint32_t OriginalCount = 0, Columns = 0, CellsX = 0, CellsY = 0;
-		bool PeriodicU = false;
+		bool PeriodicU = false, FlatPattern = false;
 		std::vector<Contact> Contacts;
-		std::vector<std::vector<Contact>> SelfWork;
 		std::vector<RigidContact> RigidContacts;
+		std::vector<ContactLambda> ContactImpulses, RigidImpulses;
+		uint64_t ContactToken = 0;
+		std::vector<ContactHistory> History;
+		std::vector<uint32_t> HistorySlots, CurrentSlots;
 		std::vector<RigidSweep> Sweeps;
 		std::vector<uint32_t> BodyIndices, Touched;
 		std::vector<BodyMotion> Bodies;
 		std::vector<State*> Active;
 		std::vector<State*> Batch;
 		using WorkItem = std::pair<State*, uint32_t>;
-		std::vector<WorkItem> Waves[2], SelfJobs;
-		uint32_t Substeps = 0;
+		std::vector<WorkItem> Waves[2], ContactJobs;
+		uint32_t Substeps = 0, Order = 0, WorkCount = 0;
+		std::vector<std::pair<uint32_t, uint32_t>> Roots;
 		std::vector<PairWork> Work;
 		uint32_t Grab = Invalid;
 		vec3 GrabTarget {0}, GrabStart {0};
+#include "World/Physics/ClothGripState.inl"
 		float Density = 0.0f, Thickness = 0.0f;
 
-		void Rebuild(float density);
+		void Rebuild(float density, bool patch = false);
 		uint32_t& EdgeSlot(uint32_t a, uint32_t b);
 		void RefreshTethers();
 		void RefreshStiffness();
@@ -222,15 +269,18 @@ namespace World::ClothDetail
 		void ProjectSupports(float h, float fraction, bool first);
 		void Measure(bool final);
 		void Integrate(float h, bool last);
-		void BuildTree();
+		void BuildTree(const std::vector<uint32_t>& parents, const std::vector<Membrane>& previous);
 		void Refit();
 		void PrepareCharts();
-		void FindSelfContacts(uint32_t slot);
+		void QueueContacts(State& other);
 		void FindContacts(State& other, uint32_t a, uint32_t b, std::vector<Contact>& forward, std::vector<Contact>& back);
 		void FindRigid();
-		float Resolve(std::vector<BodyMotion>& bodies, float h, bool measure, bool polish = false);
+		void PrepareContacts();
+		float ProjectImpactStrain(float h);
+		void SaveContacts();
+		float Resolve(std::vector<BodyMotion>& bodies, float h, bool measure);
 		void Tear();
-		uint32_t CutStroke(const vec3* points, size_t count, float radius);
+		uint32_t CutStroke(const vec3* points, size_t count, float radius, const std::vector<vec3>* displayed);
 	};
 
 	// Independent blocks are often shorter than a worker wakeup. Keep one
@@ -260,7 +310,9 @@ namespace World::ClothDetail
 		fn(count - 1);
 	}
 
+#include "World/Physics/ClothGrip.inl"
 #include "World/Physics/ClothSolverConstraints.inl"
+#include "World/Physics/ClothContactCache.inl"
 #include "World/Physics/ClothSolverContacts.inl"
 #include "World/Physics/ClothSolverTopology.inl"
 
@@ -280,6 +332,12 @@ namespace World
 
 	bool ClothSolver::Initialize(std::vector<ClothParticle> particles, std::vector<uint32_t> indices,
 		const ClothMaterial& material, bool periodicU)
+	{
+		return Initialize(std::move(particles), std::move(indices), material, periodicU, false);
+	}
+
+	bool ClothSolver::Initialize(std::vector<ClothParticle> particles, std::vector<uint32_t> indices,
+		const ClothMaterial& material, bool periodicU, bool flatPattern)
 	{
 		using namespace ClothDetail;
 		if (particles.size() < 3 || particles.size() >= Invalid || indices.empty() || indices.size() % 3
@@ -315,10 +373,16 @@ namespace World
 		Particles = std::move(particles);
 		Indices = std::move(indices);
 		TornEdges = CutSegments = 0;
+		TornLength = 0.0f;
+		EdgeDamage.clear();
+		m_Impl->ReleaseGrip();
+		m_Impl->ArrestedLimit = 0.f;
 		MaxPenetration = 0.0f;
+		LayerContacts = 0;
 		m_Impl->Grab = Invalid;
 		m_Impl->OriginalCount = static_cast<uint32_t>(Particles.size());
 		m_Impl->PeriodicU = periodicU;
+		m_Impl->FlatPattern = flatPattern;
 		m_Impl->AttachedAtRest.clear();
 		m_Impl->Thickness = material.Thickness;
 		m_Impl->Rebuild(material.Density);
@@ -331,32 +395,34 @@ namespace World
 	{
 		if (vertex >= Particles.size() || !ClothDetail::Finite(target))
 			return;
-		m_Impl->Grab = vertex;
-		m_Impl->GrabTarget = target;
+		m_Impl->SetGrip(vertex, target);
 	}
 
-	void ClothSolver::ReleaseGrab() { m_Impl->Grab = ClothDetail::Invalid; }
+	void ClothSolver::ReleaseGrab() { m_Impl->ReleaseGrip(); }
+	bool ClothSolver::GripSlipped() const { return m_Impl->Slipped; }
 
 	uint32_t ClothSolver::Cut(const glm::vec3& from, const glm::vec3& to, float radius)
 	{
-		if (Indices.empty() || !ClothDetail::Finite(from) || !ClothDetail::Finite(to)
-			|| !std::isfinite(radius) || radius < 0.0f || !std::isfinite(ClothDetail::Square(to - from))
-			|| ClothDetail::Square(to - from) < 1e-14f)
-			return 0;
 		const glm::vec3 points[] = {from, to};
-		const uint32_t count = m_Impl->CutStroke(points, 2, radius);
-		CutSegments += count;
-		return count;
+		return CutSamples(points, 2, radius, nullptr);
 	}
 
 	uint32_t ClothSolver::CutStroke(const std::vector<glm::vec3>& points, float radius)
 	{
-		if (Indices.empty() || points.size() < 2 || points.size() > 65 || !std::isfinite(radius) || radius < 0.0f)
+		return CutSamples(points.data(), points.size(), radius, nullptr);
+	}
+
+	uint32_t ClothSolver::CutSamples(const glm::vec3* points, size_t samples, float radius,
+		const std::vector<glm::vec3>* displayed)
+	{
+		if (Indices.empty() || samples < 2 || samples > 65 || !std::isfinite(radius) || radius < 0.0f
+			|| (displayed && displayed->size() != Particles.size()))
 			return 0;
 		std::array<glm::vec3, 65> path;
 		size_t size = 0;
-		for (const auto& p : points)
+		for (size_t i = 0; i < samples; ++i)
 		{
+			const auto& p = points[i];
 			if (!ClothDetail::Finite(p)) return 0;
 			if (size)
 			{
@@ -367,7 +433,7 @@ namespace World
 			path[size++] = p;
 		}
 		if (size < 2) return 0;
-		const uint32_t count = m_Impl->CutStroke(path.data(), size, radius);
+		const uint32_t count = m_Impl->CutStroke(path.data(), size, radius, displayed);
 		CutSegments += count;
 		return count;
 	}
@@ -380,6 +446,7 @@ namespace World
 		State* leader = nullptr;
 		for (size_t i = 0; i < count; ++i)
 		{
+			if (solvers[i]) solvers[i]->LayerContacts = 0;
 			if (inputs[i])
 			{
 				inputs[i]->Feedback.clear();
@@ -448,12 +515,13 @@ namespace World
 		{
 			bodies.clear();
 			uint32_t iterations = 1;
-			size_t particleCount = 0;
+			size_t particleCount = 0, largestSheet = 0;
 			for (State* s : active)
 			{
 				const ClothStep& in = *s->Step;
 				s->Begin(in.Material.Density);
 				particleCount += s->Nodes.size();
+				largestSheet = std::max(largestSheet, s->Nodes.size());
 				iterations = std::max(iterations, std::min(in.Iterations, 64u));
 				s->BodyIndices.clear();
 				for (const auto& shape : in.Colliders)
@@ -472,6 +540,12 @@ namespace World
 			}
 			const bool parallel = JobSystem::IsRunning() && JobSystem::ParallelAllowed() && JobSystem::WorkerCount() > 0;
 			const bool across = parallel && active.size() > 1 && particleCount >= 1024;
+			// The membrane, supports and swept tree of a garment are independent
+			// until the contact pass. For similarly sized small sheets let a worker
+			// keep the data hot through all iterations. A large or dominant sheet
+			// still uses the finer two-wave decomposition below.
+			const bool perSheet = across && largestSheet <= 12 * BlockSize
+				&& largestSheet * active.size() <= 2 * particleCount;
 			auto each = [&](auto&& fn)
 			{
 				if (across)
@@ -483,23 +557,19 @@ namespace World
 			// Schedule disjoint ranges from all garments in one job counter.
 			// Joining inside a per-garment job stalls unrelated cloth on the same pool.
 			auto& waves = leader->Waves;
-			auto& selfJobs = leader->SelfJobs;
+			auto& contactJobs = leader->ContactJobs;
 			waves[0].clear();
 			waves[1].clear();
-			selfJobs.clear();
+			uint32_t order = 0;
 			for (State* s : active)
 			{
+				s->Order = order++;
+				if (perSheet) continue;
 				if (s->Blocks.empty())
 					waves[0].emplace_back(s, Invalid);
 				else
 					for (uint32_t i = 0; i + 1 < s->Blocks.size(); ++i)
 						waves[i % 2].emplace_back(s, i);
-				if (!s->Step->SelfCollision) continue;
-				const uint32_t tiles = static_cast<uint32_t>(s->Charts.size());
-				const uint32_t batch = SelfBatch(*s);
-				s->SelfWork.resize(std::max(1u, (tiles + batch - 1) / batch));
-				for (uint32_t i = 0; i < s->SelfWork.size(); ++i)
-					selfJobs.emplace_back(s, i);
 			}
 			auto run = [&](uint32_t taskCount, auto&& job)
 			{
@@ -520,13 +590,47 @@ namespace World
 					b.Translation += move;
 					b.Rotation += turn;
 				}
+				auto prepareCollision = [&](State& s)
+				{
+					std::fill(s.Impact.begin(), s.Impact.end(), 0);
+					s.Contacts.clear();
+					s.RigidContacts.clear();
+					s.Roots.clear();
+					s.WorkCount = 0;
+					if (s.Step->SelfCollision || (active.size() > 1 && s.Step->InterCollision) || !s.Step->Colliders.empty())
+						s.Refit();
+					if (s.Step->SelfCollision)
+					{
+						s.PrepareCharts();
+						s.QueueContacts(s);
+					}
+				};
 				each([&](State& s)
 				{
 					if (n != 0) s.Integrate(h, false);
 					s.PrepareSweeps(before, after);
 					s.Predict(h, after);
+					if (!perSheet) return;
+					const auto passes = std::clamp(s.Step->Iterations, 1u, 64u);
+					for (uint32_t k = 0; k < passes; ++k)
+					{
+						// Match the order of the parallel waves, including the
+						// serial tail for constraints spanning multiple blocks.
+						if (s.Blocks.empty())
+							s.ProjectBlock(h, k == 0, {0, static_cast<uint32_t>(s.Faces.size()),
+								0, static_cast<uint32_t>(s.Hinges.size())});
+						else
+						{
+							for (uint32_t wave = 0; wave < 2; ++wave)
+								for (size_t i = wave; i + 1 < s.Blocks.size(); i += 2)
+									s.ProjectBlock(h, k == 0, s.Blocks[i]);
+							s.ProjectBlock(h, k == 0, s.Blocks.back());
+						}
+						s.ProjectSupports(h, after, k == 0);
+					}
+					prepareCollision(s);
 				});
-				for (uint32_t k = 0; k < iterations; ++k)
+				for (uint32_t k = 0; !perSheet && k < iterations; ++k)
 				{
 					for (auto& wave : waves)
 						run(static_cast<uint32_t>(wave.size()), [&](uint32_t i)
@@ -546,55 +650,25 @@ namespace World
 							if (!s.Blocks.empty()) s.ProjectBlock(h, k == 0, s.Blocks.back());
 							s.ProjectSupports(h, after, k == 0);
 						}
-						if (k + 1 != iterations) return;
-						s.Contacts.clear();
-						s.RigidContacts.clear();
-						if (s.Step->SelfCollision || (active.size() > 1 && s.Step->InterCollision) || !s.Step->Colliders.empty())
-							s.Refit();
-						if (s.Step->SelfCollision) s.PrepareCharts();
+						if (k + 1 == iterations) prepareCollision(s);
 					});
 				}
 				// Generate contacts from the final unconstrained sweep. Projecting a
 				// late elastic constraint after the CCD query could create a new crossing.
-				uint32_t jobs = 0;
-				auto& work = leader->Work;
+				contactJobs.clear();
 				for (size_t i = 0; i < active.size(); ++i)
-					for (size_t j = i + 1; j < active.size(); ++j)
-					{
-						State& a = *active[i];
-						State& b = *active[j];
-						if (!a.Step->InterCollision || !b.Step->InterCollision || !(a.Step->CollisionGroup & b.Step->CollisionGroup))
-							continue;
-						auto queue = [&](auto&& recurse, uint32_t left, uint32_t right, uint32_t depth) -> void
+				{
+					State& a = *active[i];
+					if (a.Step->InterCollision)
+						for (size_t j = i + 1; j < active.size(); ++j)
 						{
-							const auto& x = a.Tree[left];
-							const auto& y = b.Tree[right];
-							if (!x.Box.Overlaps(y.Box)) return;
-							if (depth && (x.Right != Invalid || y.Right != Invalid))
-							{
-								if (y.Right == Invalid || (x.Right != Invalid && Square(x.Box.Hi - x.Box.Lo) > Square(y.Box.Hi - y.Box.Lo)))
-								{
-									recurse(recurse, x.Left, right, depth - 1);
-									recurse(recurse, x.Right, right, depth - 1);
-								}
-								else
-								{
-									recurse(recurse, left, y.Left, depth - 1);
-									recurse(recurse, left, y.Right, depth - 1);
-								}
-								return;
-							}
-							if (jobs == work.size()) work.emplace_back();
-							auto& item = work[jobs++];
-							item.A = &a;
-							item.B = &b;
-							item.Left = left;
-							item.Right = right;
-							item.Forward.clear();
-							item.Back.clear();
-						};
-						queue(queue, 0, 0, across ? 5u : 0u);
-					}
+							State& b = *active[j];
+							if (b.Step->InterCollision && (a.Step->CollisionGroup & b.Step->CollisionGroup))
+								a.QueueContacts(b);
+						}
+					for (uint32_t slot = 0; slot < a.WorkCount; ++slot)
+						contactJobs.emplace_back(&a, slot);
+				}
 				auto detect = [&](uint32_t i)
 				{
 					if (i < active.size())
@@ -603,43 +677,67 @@ namespace World
 						if (!s.Step->Colliders.empty()) s.FindRigid();
 						return;
 					}
-					i -= static_cast<uint32_t>(active.size());
-					if (i < selfJobs.size())
+					const auto [s, slot] = contactJobs[i - active.size()];
+					auto& task = s->Work[slot];
+					auto& back = task.Other == s ? task.Forward : task.Back;
+					for (uint32_t k = task.Begin; k < task.End; ++k)
 					{
-						const auto [s, slot] = selfJobs[i];
-						s->FindSelfContacts(slot);
-						return;
+						const auto [left, right] = s->Roots[k];
+						s->FindContacts(*task.Other, left, right, task.Forward, back);
 					}
-					auto& task = work[i - selfJobs.size()];
-					task.A->FindContacts(*task.B, task.Left, task.Right, task.Forward, task.Back);
 				};
-				run(static_cast<uint32_t>(active.size() + selfJobs.size()) + jobs, detect);
-				for (const auto& [s, slot] : selfJobs)
+				// Bound worker wakeups even when a pile of scraps produces thousands
+				// of overlapping subtree pairs. Dense jobs are taken as workers finish.
+				const auto jobs = static_cast<uint32_t>(active.size() + contactJobs.size());
+				if (parallel && jobs > 1 && particleCount >= 512)
 				{
-					const auto& contacts = s->SelfWork[slot];
-					if (!contacts.empty())
-						s->Contacts.insert(s->Contacts.end(), contacts.begin(), contacts.end());
+					alignas(64) std::atomic<uint32_t> cursor {0};
+					RunBlocks(std::min(jobs, JobSystem::WorkerCount() + 1u), [&](uint32_t)
+					{
+						for (;;)
+						{
+							const uint32_t i = cursor.fetch_add(1, std::memory_order_relaxed);
+							if (i >= jobs) break;
+							detect(i);
+						}
+					});
 				}
-				// Merge in traversal order, independent of worker scheduling.
-				for (uint32_t i = 0; i < jobs; ++i)
+				else
+					for (uint32_t i = 0; i < jobs; ++i) detect(i);
+
+				// The order of projection is independent of how workers drained the queue.
+				for (const auto& [s, slot] : contactJobs)
 				{
-					auto& task = work[i];
-					task.A->Contacts.insert(task.A->Contacts.end(), task.Forward.begin(), task.Forward.end());
-					task.B->Contacts.insert(task.B->Contacts.end(), task.Back.begin(), task.Back.end());
+					auto& task = s->Work[slot];
+					if (!task.Forward.empty())
+						s->Contacts.insert(s->Contacts.end(), task.Forward.begin(), task.Forward.end());
+					if (!task.Back.empty())
+						task.Other->Contacts.insert(task.Other->Contacts.end(), task.Back.begin(), task.Back.end());
+					task.Forward.clear();
+					task.Back.clear();
+					task.Other = nullptr;
 				}
-				for (uint32_t iteration = 0; iteration < std::max(8u, iterations); ++iteration)
+				contactJobs.clear();
+				for (State* s : active) s->PrepareContacts();
+				const bool pile = std::any_of(active.begin(),active.end(),[](const State* s) {
+					return std::find(s->Impact.begin(),s->Impact.end(),uint8_t(1)) != s->Impact.end();
+				});
+				for (uint32_t iteration = 0; iteration < std::max(pile ? 16u : 8u, iterations); ++iteration)
 				{
-					float depth = 0;
+					float residual = 0;
 					for (State* s : active)
-						depth = std::max(depth, s->Resolve(bodies, h, false, iteration >= iterations));
-					if (depth < 1e-5f || (iteration + 1 >= iterations && depth < 0.00025f)) break;
+						residual = std::max(residual, s->Resolve(bodies, h, false));
+					if (residual < 1e-5f || (iteration + 1 >= iterations && residual < 0.00025f)) break;
 				}
 				for (State* s : active)
 					for (uint32_t index : s->Touched)
 						s->ConstrainPoint(index, false);
-				if (n + 1 == steps)
-					for (State* s : active)
-						s->Resolve(bodies, h, true);
+				for (State* s : active)
+				{
+					if (n + 1 == steps) s->Resolve(bodies, h, true);
+					s->SaveContacts();
+					s->Contacts.clear();
+				}
 			}
 			each([&](State& s) { s.Integrate(h, true); });
 			// Substeps accumulate a relative rigid trajectory. Sending only the

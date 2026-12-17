@@ -15,11 +15,13 @@
 #include <map>
 #include <string>
 
+struct CheckFailure {};
+
 #define CHECK(expr) \
 	do { \
 		if (!(expr)) { \
 			std::fprintf(stderr, "[FAIL] %s:%d: %s\n", __FILE__, __LINE__, #expr); \
-			std::exit(1); \
+			throw CheckFailure{}; \
 		} \
 	} while (false)
 
@@ -73,6 +75,9 @@ static void TestClothCommands(const fs::path& project)
 	run("scene.create_entity");
 	run("scene.add_component", { { "component", "Cloth" } });
 	run("scene.add_component", { { "component", "ClothInteraction" } });
+	run("scene.add_component", { { "component", "ClothDamage" } });
+	run("scene.set", { { "component", "ClothDamage" }, { "property", "GrabRadius" }, { "value", "0.081" } });
+	run("scene.set", { { "component", "ClothDamage" }, { "property", "GrabResistance" }, { "value", "0" } }, false);
 	run("scene.set", { { "component", "ClothComponent" }, { "property", "Fabric" }, { "value", "cloth/curtain.wcloth" } });
 	run("scene.set", { { "component", "ClothInteractionComponent" }, { "property", "Cutting" }, { "value", "1" } });
 	run("scene.set", { { "component", "ClothInteraction" }, { "property", "Cutting" }, { "value", "256" } }, false);
@@ -81,6 +86,7 @@ static void TestClothCommands(const fs::path& project)
 	auto& authoring = SceneAuthoring::Get();
 	auto owner = authoring.ResolveEntity({ { "name", "ControlCurtain" } }, nullptr);
 	CHECK(owner.IsValid() && owner.GetComponent<ClothInteractionComponent>().Cutting == 1);
+	CHECK(std::abs(owner.GetComponent<ClothDamageComponent>().GrabRadius - .081f) < 1e-6f);
 	CHECK(owner.GetComponent<ClothComponent>().Fabric.Path == AssetRef::FromPath("cloth/curtain.wcloth").Path);
 	owner.GetComponent<ClothInteractionComponent>().Friction = 0.625f;
 	const auto before = query("scene.get");
@@ -95,7 +101,7 @@ static void TestClothCommands(const fs::path& project)
 	const auto reloaded = query("scene.get");
 	CHECK(field(reloaded, "uuid").AsString() == uuid);
 	const auto& restored = field(reloaded, "components");
-	for (const char* component : { "World::ClothComponent", "World::ClothInteractionComponent" })
+	for (const char* component : { "World::ClothComponent", "World::ClothInteractionComponent", "World::ClothDamageComponent" })
 		CHECK(field(restored, component).Dump() == field(components, component).Dump());
 
 	run("cloth.preview", { { "enabled", "true" } });
@@ -130,7 +136,19 @@ static void TestClothCommands(const fs::path& project)
 	run("cloth.step");
 	const auto moved = query("cloth.stats", { { "vertex", index } });
 	const auto& xyz = field(moved, "position").Array;
-	CHECK(xyz.size() == 3 && std::abs(xyz[2].AsNumber() - target.z) < 1.e-4);
+	// The pointer is a spring target, not a prescribed vertex position.
+	// Compare the published command result with the solved scene, and
+	// separately check that the patch moved in the requested direction.
+	auto live = authoring.ResolveEntity({ { "name", "ControlCurtain" } }, nullptr);
+	CHECK(live.IsValid());
+	const auto* frame = ClothSystem::GetFrame(*authoring.GetScene(),live);
+	CHECK(frame && frame->Positions.size() == asset.Vertices.size() && xyz.size() == 3);
+	const auto& solved = frame->Positions[vertex];
+	for (int axis = 0; axis < 3; ++axis)
+		CHECK(std::abs(xyz[axis].AsNumber() - solved[axis]) < 1.e-5);
+	CHECK(solved.z > p.z && std::abs(solved.z - target.z) < .5f * travel);
+	CHECK(!field(moved,"gripSlipped").AsBool() && field(moved,"tornLength").AsNumber() == 0);
+	CHECK(field(moved,"layerContacts").AsNumber() == 0);
 	CHECK(field(moved, "paused").AsBool() && field(moved, "maxSpeed").AsNumber() > 0);
 	run("cloth.release");
 	run("cloth.reset");
@@ -149,7 +167,7 @@ static void TestClothCommands(const fs::path& project)
 	CHECK(!authoring.IsDirty());
 }
 
-int main()
+int main() try
 {
 	using namespace World;
 	using namespace World::Ai;
@@ -392,4 +410,11 @@ int main()
 
 	std::printf("WorldAiSceneAuthoringTests PASSED.\n");
 	return 0;
+}
+catch (const CheckFailure&)
+{
+	// Close the active preview while the scene services are still alive.
+	// std::exit would leave the scene to the DLL's static destructors.
+	World::Ai::SceneAuthoring::Get().Close();
+	return 1;
 }

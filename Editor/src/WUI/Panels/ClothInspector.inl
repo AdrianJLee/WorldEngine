@@ -192,10 +192,16 @@ namespace
 	void CommitClothRows(FabricRows& rows, Entity entity, const ClothAuthoring::Snapshot& before)
 	{
 		const auto& input = rows.Ctx.Input();
-		if (!input.MouseDown[0] || (input.MouseClicked[0] && !rows.Changes.empty())) ClothAuthoring::For(entity).DragEnd.reset();
+		auto& work = ClothAuthoring::For(entity);
+		if (input.MouseClicked[0] && !rows.Changes.empty()) work.DragEnd.reset();
 		if (!rows.Changes.empty())
 			ClothAuthoring::Commit(rows.Host, entity, before, Wui::Tr("panel.properties.fabric.edit", "Edit cloth"),
-				input.MouseDown[0] ? std::string(rows.Prefix) + "." + rows.Changes.front() : std::string());
+				input.MouseDown[0] || input.MouseReleased[0] ? std::string(rows.Prefix) + "." + rows.Changes.front() : std::string());
+		// DragBar can report one last value on mouse-up. Other cloth cards are
+		// drawn in the same frame and must not end that command prematurely.
+		if (!input.MouseDown[0] && (!input.MouseReleased[0] ||
+			work.DragField.compare(0, work.DragField.rfind('.'), rows.Prefix) == 0))
+			work.DragEnd.reset();
 	}
 
 	void CopyFabricValues(ClothInteractionComponent& c, const ClothMaterial& fabric)
@@ -243,6 +249,49 @@ namespace
 		ClothAuthoring::ApplyDraft(entity, nullptr);
 	}
 
+	float DrawFabricDamage(PanelHost& host, Wui::WuiContext& ctx, Wui::WuiRect rect, Wui::WuiRect visible,
+		Entity entity, ClothDamageComponent& c, std::vector<std::string>& changed)
+	{
+		const auto before = ClothAuthoring::Capture(entity);
+		FabricRows ui(host, ctx, rect, visible, "inspect.fabric.damage", changed);
+		// The original stress toggle remains authoritative. Switching it off and
+		// back on must restore the artist's previous local/unlimited choice.
+		const bool tearing = before.Interaction && before.Interaction->Tearing;
+		int mode = !tearing ? 0 : c.LimitedTearing ? 1 : 2;
+		if (ui.Choice({ "TearMode", "Tear mode", "Sets Stress tearing on this instance. Off by default, full on new curtains. Cutting stays independent. Save the scene to keep these settings." },
+			{ Wui::Tr("panel.properties.fabric.tear_off", "No tearing"),
+			  Wui::Tr("panel.properties.fabric.tear_local", "Local tear"),
+			  Wui::Tr("panel.properties.fabric.tear_full", "Full tear") }, mode))
+		{
+			if (!before.Interaction)
+			{
+				auto& interaction = entity.AddComponent<ClothInteractionComponent>();
+				if (before.Cloth) Asset::ClothAssetIO::ApplyPreset(interaction, before.Cloth->Preset);
+			}
+			if (tearing != (mode != 0))
+			{
+				entity.GetComponent<ClothInteractionComponent>().Tearing = mode != 0;
+				changed.emplace_back("Tearing");
+			}
+			if (mode != 0 && c.LimitedTearing != (mode == 1))
+			{
+				c.LimitedTearing = mode == 1;
+				changed.emplace_back("LimitedTearing");
+			}
+		}
+		ui.Number({ "GrabResistance", "Grab resistance", "Higher values make the cloth harder to pull. Relative to the fabric response, 0.10-5.00x. Default 1.00x." },
+			c.GrabResistance, 0.1f, 5.0f, "x", 2);
+		ui.Number({ "GrabRadius", "Grab radius", "Spreads the pull along connected fabric. Range 0.010-0.300 m. Default 0.065 m." },
+			c.GrabRadius, 0.01f, 0.3f, "m", 3);
+		ui.Number({ "LocalTearLimit", "Tear length limit", "Local tear mode only. Maximum total rest length of torn edges since reset, excluding cuts. Range 0.010-5.000 m. Default 0.160 m." },
+			c.LocalTearLimit, 0.01f, 5.0f, "m", 3);
+		if (const auto* frame = ClothSystem::GetFrame(*entity.GetScene(), entity))
+			ui.Read({ "TornLength", "Torn length", "Total rest length of stress tears since reset. Cuts are excluded. Changing modes does not repair damage." },
+				FormatFloatText(frame->TornLength, 3) + " m");
+		CommitClothRows(ui, entity, before);
+		return ui.Y - rect.Y;
+	}
+
 	float DrawFabricPhysics(PanelHost& host, Wui::WuiContext& ctx, Wui::WuiRect rect, Wui::WuiRect visible,
 		Entity entity, ClothInteractionComponent& c, std::vector<std::string>& changed)
 	{
@@ -251,9 +300,9 @@ namespace
 		FabricField interaction { "Interactions", "Interaction", "Enable contacts and pointer interaction. On by default." };
 		interaction.Key = "Enabled";
 		ui.Toggle(interaction, c.Enabled);
-		ui.Toggle({ "AllowGrab", "Allow grab", "Allow the grab tool to pull a free vertex. On by default." }, c.AllowGrab);
-		ui.Toggle({ "Cutting", "Allow cutting", "Enable freehand cuts in the running mesh. Off by default." }, c.Cutting);
-		ui.Toggle({ "Tearing", "Stress tearing", "Split edges that exceed the tear strain. Off by default." }, c.Tearing);
+		ui.Toggle({ "AllowGrab", "Allow grab", "Pull the cloth around a free vertex. Release after a slip to grab again. On by default." }, c.AllowGrab);
+		ui.Toggle({ "Cutting", "Allow cutting", "Allow freehand cuts independently of stress tears and their length limit. Off by default, on for new cloth presets." }, c.Cutting);
+		ui.Toggle({ "Tearing", "Stress tearing", "Split edges above the tear strain. Re-enabling restores the previous tear mode. Off by default, on for new curtains." }, c.Tearing);
 		ui.Toggle({ "TwoWay", "Transfer load", "Apply contact impulses to dynamic bodies. Off by default." }, c.TwoWay);
 		ui.Toggle({ "CollideWorld", "World contacts", "Collide with terrain and rigid bodies. On by default." }, c.CollideWorld);
 		ui.Toggle({ "CollideSkeleton", "Bone contacts", "Use skeletal collision capsules. On by default." }, c.CollideSkeleton);
@@ -546,6 +595,17 @@ namespace
 				MarkFabricValues(changed);
 			}
 			changed.emplace_back("Preset");
+		}
+		if (!before.Damage && ui.Action(ui.Row(), 0, 1, { "AddDamage", "Add grip and tearing", "Add scene settings for elastic grip and tear limits. Keep current tearing and cutting permissions." }))
+		{
+			entity.AddComponent<ClothDamageComponent>();
+			changed.emplace_back("ClothDamageComponent");
+			if (!settings)
+			{
+				settings = &entity.AddComponent<ClothInteractionComponent>();
+				Asset::ClothAssetIO::ApplyPreset(*settings, c.Preset);
+				changed.emplace_back("ClothInteractionComponent");
+			}
 		}
 		if (!settings && ui.Action(ui.Row(), 0, 1, { "AddInteraction", "Add cloth interaction", "Expose collisions, fabric tuning and destruction controls." }))
 		{

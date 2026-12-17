@@ -1,5 +1,6 @@
 #include "EditorLayer_Internal.h"
 #include "World/Asset/AssetCatalog.h"
+#include "World/Renderer/HostPresentation.h"
 #include "World/Script/Runtime/ScriptComponentRegistry.h"
 #include "World/Script/Runtime/ScriptEngine.h"
 #include "World/Script/Runtime/ScriptingSettings.h"
@@ -989,6 +990,9 @@ void EditorLayer::ApplyPendingPrefabChanges(){
 void EditorLayer::SetSceneState(SceneState state){
 		if (m_SceneState == state) return;
 
+		// A scene copy or gameplay startup can take considerably longer
+		// than a frame. Don't hold the previous view behind that work.
+		HostPresentation::Drain();
 		const bool wasPlaying = m_SceneState == SceneState::Play || m_SceneState == SceneState::Simulate;
 
 		// End the previous mode before replacing any scene references.

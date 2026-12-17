@@ -21,7 +21,7 @@ struct VertexExt
 
 [[vk::binding(0, 0)]] cbuffer ClothParameters
 {
-    uint4 u_Counts;
+    uint4 u_Counts; // samples, subdivision, valid history, thickness in micrometres
 };
 [[vk::binding(1, 0)]] StructuredBuffer<Control> u_Control;
 [[vk::binding(2, 0)]] StructuredBuffer<uint4> u_Samples;
@@ -38,7 +38,7 @@ float3 UnitOr(float3 v, float3 fallback)
 // Difference between the cubic Hermite end tangent and the chord. Normalize
 // the incoming edge to this segment's length before averaging, so cutting a
 // short segment beside a long one cannot pull its silhouette past the corner.
-float3 HemTangentDelta(uint at, uint toward, float3 position, float3 chord)
+float3 HemTangentDelta(uint at, uint toward, float3 position, float3 chord, bool periodicU)
 {
     const uint2 pair = u_Samples[at].yz;
     const uint previous = pair.x == toward ? pair.y : pair.x;
@@ -46,8 +46,23 @@ float3 HemTangentDelta(uint at, uint toward, float3 position, float3 chord)
     const float len2 = dot(chord, chord);
     const float3 incomingUnit = UnitOr(incoming, float3(0.0f, 0.0f, 0.0f));
     const float cosine = dot(incomingUnit, chord) * rsqrt(max(len2, 1e-12f));
-    // Keep square corners, sharp notches and non-manifold ends intact.
-    return (incomingUnit * sqrt(len2) - chord) * (0.5f * smoothstep(0.04f, 0.55f, cosine));
+    // A continuous selvage may turn sharply in space when it folds. Test
+    // corners on the pattern, so a pleat can round off without also rounding
+    // a right-angle blade notch. Degenerate charts retain the spatial test.
+    const float2 uv = u_Control[at].uvPinThickness.xy;
+    float2 left = uv - u_Control[previous].uvPinThickness.xy;
+    float2 right = u_Control[toward].uvPinThickness.xy - uv;
+    if (periodicU)
+    {
+        left.x -= round(left.x);
+        right.x -= round(right.x);
+    }
+    const float area2 = dot(left,left) * dot(right,right);
+    const float straight = area2 > 1.e-18f ? smoothstep(0.45f, 0.96f,
+        dot(left,right) * rsqrt(max(area2, 1.e-18f))) : 0.0f;
+    const float roundness = lerp(smoothstep(0.04f, 0.55f, cosine),
+        smoothstep(-0.84f, -0.15f, cosine), straight);
+    return (incomingUnit * sqrt(len2) - chord) * (0.5f * roundness);
 }
 
 // Smooth value noise with its analytic material-space gradient. Long narrow
@@ -132,8 +147,9 @@ void CSMain(uint3 tid : SV_DispatchThreadID)
             // The contour bends in the plane as well as along the normal.
             // Evaluate just the two tangent terms relative to the chord;
             // they vanish at the original simulation points.
-            const float3 da = HemTangentDelta(src.x, src.y, a.positionStress.xyz, e1);
-            const float3 db = HemTangentDelta(src.y, src.x, b.positionStress.xyz, -e1);
+            const bool periodicU = (src.w & (1u << 17u)) != 0u;
+            const float3 da = HemTangentDelta(src.x, src.y, a.positionStress.xyz, e1, periodicU);
+            const float3 db = HemTangentDelta(src.y, src.x, b.positionStress.xyz, -e1, periodicU);
             lift = (w.x * da + w.y * db) * (w.x * w.y);
         }
         else
@@ -143,9 +159,10 @@ void CSMain(uint3 tid : SV_DispatchThreadID)
                 nb * (w.y * dot(nb, b.positionStress.xyz - p.xyz)) +
                 nc * (w.z * dot(nc, c.positionStress.xyz - p.xyz)));
         }
-        const float maxLift = min(0.006f, 0.12f * altitude);
+        const float maxLift = min(0.006f, (hem ? 0.20f : 0.12f) * altitude);
+        const float attenuation = hem ? 1.0f - 0.32f * curvature : 1.0f - curvature;
         pos += lift * min(1.0f, maxLift * rsqrt(max(dot(lift, lift), 1e-14f))) *
-            free * (1.0f - curvature);
+            free * attenuation;
 
         // Two oblique bands of different lengths avoid a periodic corrugation.
         // Bend and measured tensile strain activate detail nonlinearly; even
@@ -172,6 +189,50 @@ void CSMain(uint3 tid : SV_DispatchThreadID)
             n = UnitOr(n - slope * min(1.0f, 0.5f * rsqrt(max(dot(slope, slope), 1e-12f))), n);
         }
     }
+    // Rim samples have just followed the identical surface evaluation as
+    // their roots, including contact suppression, seam unwrap and hem lift.
+    // Use the face winding to roll away from the fabric on *both* cut lips.
+    const float thickness = float(u_Counts.w) * 1.e-6f * uv.w;
+    const uint part = (src.w >> 19u) & 3u;
+    float edgeMask = 0.0f;
+    if (part != 0u)
+    {
+        float3 along;
+        float span;
+        const float3 zero = float3(0.0f, 0.0f, 0.0f);
+        if (interpolated)
+        {
+            const float3 chord = b.positionStress.xyz - a.positionStress.xyz;
+            along = UnitOr(chord, zero) * ((src.w & (1u << 22u)) == 0u ? 1.0f : -1.0f);
+            span = length(chord);
+        }
+        else
+        {
+            // A shared corner has one profile even where the cut turns.
+            const float3 incoming = pos - u_Control[src.y].positionStress.xyz;
+            const float3 outgoing = u_Control[src.z].positionStress.xyz - pos;
+            const float3 outgoingUnit = UnitOr(outgoing, zero);
+            along = UnitOr(UnitOr(incoming, zero) + outgoingUnit, outgoingUnit);
+            const float inLength = length(incoming);
+            const float outLength = length(outgoing);
+            span = src.y == src.x || src.z == src.x ? max(inLength, outLength) : min(inLength, outLength);
+        }
+        const float3 outward = UnitOr(cross(along, n), zero);
+        // Mirror ShapeCoarseRim. Keep short slivers bounded and compress the
+        // curl at contacts. Only ripped yarns have loose, uneven ends.
+        const float width = min(min(thickness, 0.010f), 0.22f * span);
+        const float free = (1.0f - saturate(uv.z)) * (1.0f - smoothstep(0.0f, 0.12f, norm.w));
+        const bool torn = (src.w & (1u << 21u)) != 0u;
+        const float variation = torn ? float(src.w >> 24u) / 255.0f - 0.5f : 0.0f;
+        const bool bottom = part == 2u;
+        if (part == 3u)
+            pos += width * (outward * (1.55f + variation) + n * (1.3f * variation) + along * 0.56f);
+        else
+            pos += width * (outward * ((bottom ? 0.49f : 0.38f) + 0.54f * variation) +
+                n * ((bottom ? -0.5f : 0.5f) + free * (0.22f + 0.62f * variation)));
+        n = UnitOr(outward + n * (bottom ? -0.62f : 0.85f), n);
+        edgeMask = torn ? 1.0f : -1.0f;
+    }
     const float3 axis = abs(n.y) < 0.9f ? float3(0, 1, 0) : float3(1, 0, 0);
     const float3 t = UnitOr(tangent.xyz - n * dot(n, tangent.xyz), normalize(cross(axis, n)));
     float3 previous = pos;
@@ -186,6 +247,6 @@ void CSMain(uint3 tid : SV_DispatchThreadID)
     ext.color = a.color * w.x + b.color * w.y + c.color * w.z;
     ext.previousPosition = float4(previous, 1.0f);
     ext.weights1 = float4(0, 0, 0, 0);
-    ext.texCoord1AndPad = float4(uv.xy, 0.0f, 0.0f);
+    ext.texCoord1AndPad = float4(uv.xy, thickness, edgeMask);
     u_Ext[id] = ext;
 }

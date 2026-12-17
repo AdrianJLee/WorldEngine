@@ -19,6 +19,22 @@ namespace World::ClothAuthoring
 		namespace fs = std::filesystem;
 		namespace IO = Asset::ClothAssetIO;
 		std::list<Workspace> s_Workspaces;
+
+		void AddClothSettings(Entity owner, const ClothComponent& cloth)
+		{
+			// Conversion can reuse an entity with existing physics settings.
+			if (!owner.HasComponent<ClothInteractionComponent>())
+			{
+				auto& interaction = owner.AddComponent<ClothInteractionComponent>();
+				IO::ApplyPreset(interaction, cloth.Preset);
+				interaction.TwoWay = cloth.Shape == 5;
+				interaction.Tearing = cloth.Shape == 0;
+				interaction.Cutting = 1;
+			}
+			if (!owner.HasComponent<ClothDamageComponent>())
+				owner.AddComponent<ClothDamageComponent>();
+		}
+
 		std::string PathOf(const AssetRef& ref)
 		{
 			return ref.HasPath() ? std::string(StringPool::Get().PathOf(ref.Path)) : std::string();
@@ -271,9 +287,11 @@ namespace World::ClothAuthoring
 				const Snapshot& state = forward ? *After : Before;
 				Workspace& work = For(owner);
 				work.DragEnd.reset();
+				if (!state.Damage) Restore(owner, state.Damage);
 				if (!state.Interaction) Restore(owner, state.Interaction);
 				Restore(owner, state.Cloth);
 				if (state.Interaction) Restore(owner, state.Interaction);
+				if (state.Damage) Restore(owner, state.Damage);
 				if (state.Cloth)
 				{
 					if (state.Preview != work.Preview || state.Base != work.Base)
@@ -333,7 +351,7 @@ namespace World::ClothAuthoring
 	{
 		s_Workspaces.remove_if([](const Workspace& w) {
 			return !w.Owner.IsValid() || (!w.Owner.HasComponent<ClothComponent>() &&
-				!w.Owner.HasComponent<ClothInteractionComponent>());
+				!w.Owner.HasComponent<ClothInteractionComponent>() && !w.Owner.HasComponent<ClothDamageComponent>());
 		});
 		if (!scene || scene->IsActive()) { SyncWeightPreview({}); return; }
 		for (auto& w : s_Workspaces)
@@ -365,6 +383,7 @@ namespace World::ClothAuthoring
 		Snapshot result;
 		if (owner.HasComponent<ClothComponent>()) result.Cloth = owner.GetComponent<ClothComponent>();
 		if (owner.HasComponent<ClothInteractionComponent>()) result.Interaction = owner.GetComponent<ClothInteractionComponent>();
+		if (owner.HasComponent<ClothDamageComponent>()) result.Damage = owner.GetComponent<ClothDamageComponent>();
 		const auto& work = For(owner);
 		result.Preview = work.Preview;
 		result.Base = work.Base;
@@ -566,9 +585,7 @@ namespace World::ClothAuthoring
 			cloth.TargetSubmesh = submesh;
 			cloth.Width = std::clamp(extent.x,0.05f,100.f);
 			cloth.Length = std::clamp(std::max(extent.y,extent.z),0.05f,100.f);
-			auto& interaction = owner.AddComponent<ClothInteractionComponent>();
-			IO::ApplyPreset(interaction,preset);
-			interaction.TwoWay = shape == 5;
+			AddClothSettings(owner, cloth);
 			host.SetSelectedEntity(owner);
 			host.PushCommand(std::make_unique<EntityCreateCommand>(owner,Wui::Tr("notice.asset.place_cloth","Place cloth")));
 			host.MarkDocumentDirty();
@@ -710,12 +727,7 @@ namespace World::ClothAuthoring
 			case 7: cloth.Width = 0.18f; cloth.Length = 0.8f; cloth.Columns = 11; cloth.Preset = 0; break;
 			default: break;
 			}
-			if (!owner.HasComponent<ClothInteractionComponent>())
-			{
-				auto& interaction = owner.AddComponent<ClothInteractionComponent>();
-				IO::ApplyPreset(interaction, cloth.Preset);
-				interaction.TwoWay = shape == 5;
-			}
+			AddClothSettings(owner, cloth);
 			host.SetSelectedEntity(owner);
 			if (convert) Commit(host, owner, before, name);
 			else host.PushCommand(std::make_unique<EntityCreateCommand>(owner, name));

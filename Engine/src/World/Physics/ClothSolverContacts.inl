@@ -67,7 +67,7 @@ vec2 ClosestSegments(const vec3& a, const vec3& b, const vec3& c, const vec3& d)
 // velocities, even when the closest feature changes between two samples.
 template<bool Edges>
 bool SweepFeatures(const Node& a, const Node& b, const Node& c, const Node& d,
-	vec4& coeff, vec3& normal, float& gap)
+	vec4& coeff, vec3& normal, float& gap, float* hitTime = nullptr)
 {
 	const vec3 da = a.X - a.Start, db = b.X - b.Start, dc = c.X - c.Start, dd = d.X - d.Start;
 	const float bound = Edges ? std::max(a.Radius, b.Radius) + std::max(c.Radius, d.Radius)
@@ -92,6 +92,7 @@ bool SweepFeatures(const Node& a, const Node& b, const Node& c, const Node& d,
 		const float distance = glm::length(diff);
 		if (distance <= bound + 2e-6f)
 		{
+			if (hitTime) *hitTime = t;
 			gap = glm::dot(glm::abs(coeff), vec4(a.Radius, b.Radius, c.Radius, d.Radius));
 			if (distance > 1e-8f)
 				normal = diff / distance;
@@ -224,16 +225,14 @@ std::vector<uint32_t> ClassifyCharts(State& s)
 	return groups;
 }
 
-void State::BuildTree()
+void State::BuildTree(const std::vector<uint32_t>& parents, const std::vector<Membrane>& previous)
 {
+	static std::atomic<uint64_t> nextToken {1};
+	ContactToken = nextToken.fetch_add(1, std::memory_order_relaxed);
+	History.clear();
+	HistorySlots.clear();
 	const uint32_t count = static_cast<uint32_t>(Faces.size());
-	Tree.clear();
-	Tree.reserve(count * 2);
 	Features.assign(count, 0);
-	std::vector<uint32_t> order(count);
-	std::iota(order.begin(), order.end(), 0u);
-	auto groups = ClassifyCharts(*this);
-	std::vector<vec3> centers(groups.empty() ? count : 0);
 	// These per-rebuild flags are visited for every triangle corner. Byte
 	// storage avoids read/modify/write proxies in the feature ownership pass.
 	std::vector<uint8_t> seen(Nodes.size(), 0);
@@ -241,7 +240,6 @@ void State::BuildTree()
 	for (uint32_t i = 0; i < count; ++i)
 	{
 		const auto& v = Faces[i].V;
-		if (groups.empty()) centers[i] = (Mesh.Particles[v.x].Rest + Mesh.Particles[v.y].Rest + Mesh.Particles[v.z].Rest) / 3.0f;
 		// Each feature has exactly one owner leaf. This removes repeated contacts
 		// without a hash lookup or a global pair buffer in the frame loop.
 		for (int k = 0; k < 3; ++k)
@@ -254,6 +252,73 @@ void State::BuildTree()
 				Features[i] |= uint8_t(8u << k);
 			edges[index] = true;
 		}
+	}
+	// Editing only splits or duplicates triangles. Keep the parent hierarchy
+	// and replace just the split leaves with balanced children. Update leaf
+	// indices after constraint sorting. Only the touched charts lose their
+	// injectivity proof. A full repartition bounds depth after repeated edits
+	// inside one face or when initializing a different asset.
+	if (!parents.empty() && !Tree.empty() && TreeEdits < 48)
+	{
+		std::vector<uint32_t> offsets(previous.size()+1,0);
+		for (auto parent : parents) ++offsets[parent+1];
+		std::partial_sum(offsets.begin(),offsets.end(),offsets.begin());
+		auto cursor = offsets;
+		std::vector<uint32_t> children(count);
+		for (size_t i = 0; i < parents.size(); ++i) children[cursor[parents[i]]++] = SurfaceToFace[i];
+		const auto oldNodes = static_cast<uint32_t>(Tree.size());
+		uint32_t extraDepth = 0;
+		auto split = [&](auto&& recurse, uint32_t slot, uint32_t begin, uint32_t end, uint32_t depth) -> void
+		{
+			extraDepth = std::max(extraDepth, depth);
+			Subtrees[slot].Leaves = end-begin;
+			if (end == begin+1)
+			{
+				Tree[slot] = {{},children[begin],Invalid};
+				return;
+			}
+			const uint32_t mid = begin + (end-begin)/2, left = static_cast<uint32_t>(Tree.size());
+			const uint32_t chart = Subtrees[slot].ChartId;
+			Tree[slot] = {{},left,left+1};
+			Tree.resize(left+2);
+			Subtrees.resize(left+2,{0,chart});
+			recurse(recurse,left,begin,mid,depth+1);
+			recurse(recurse,left+1,mid,end,depth+1);
+		};
+		for (uint32_t node = oldNodes; node-- > 0;)
+		{
+			const uint32_t a = Tree[node].Left, b = Tree[node].Right;
+			if (b != Invalid)
+			{
+				Subtrees[node].Leaves = Subtrees[a].Leaves + Subtrees[b].Leaves;
+				continue;
+			}
+			const auto first = offsets[a], end = offsets[a+1];
+			if (end == first+1 && previous[a].V == Faces[children[first]].V)
+			{
+				Tree[node].Left = children[first];
+				continue;
+			}
+			const auto chart = Subtrees[node].ChartId;
+			if (chart != Invalid) Charts[chart].X = Invalid;
+			split(split,node,first,end,0);
+		}
+		TreeEdits += extraDepth;
+		return;
+	}
+	TreeEdits = 0;
+	Tree.clear();
+	Tree.reserve(count * 2);
+	Subtrees.clear();
+	Subtrees.reserve(count * 2);
+	std::vector<uint32_t> order(count);
+	std::iota(order.begin(), order.end(), 0u);
+	auto groups = ClassifyCharts(*this);
+	std::vector<vec3> centers(groups.empty() ? count : 0);
+	for (uint32_t i = 0; i < centers.size(); ++i)
+	{
+		const auto& v = Faces[i].V;
+		centers[i] = (Mesh.Particles[v.x].Rest + Mesh.Particles[v.y].Rest + Mesh.Particles[v.z].Rest) / 3.0f;
 	}
 	if (!groups.empty())
 	{
@@ -270,6 +335,7 @@ void State::BuildTree()
 	{
 		const uint32_t slot = static_cast<uint32_t>(Tree.size());
 		Tree.push_back({{}, order[begin], Invalid});
+		Subtrees.push_back({end - begin, Invalid});
 		if (!groups.empty())
 		{
 			const uint32_t lo = groups[order[begin]], hi = groups[order[end - 1]];
@@ -282,6 +348,7 @@ void State::BuildTree()
 				Tree[slot].Right = recurse(recurse, pivot, end);
 				return slot;
 			}
+			Subtrees[slot].ChartId = lo;
 			if (Charts[lo].Root == Invalid) Charts[lo].Root = slot;
 			if (end - begin > 1)
 			{
@@ -344,14 +411,6 @@ bool Separated(const Bounds& u, const Bounds& v, float radius)
 	return minU > margin && minV > margin && (minU - margin) * (minV - margin) > 0.25f * skew * skew;
 }
 
-// Edited tiles lose the separation certificate and require full swept
-// traversal. Smaller consecutive jobs distribute a long cut across workers
-// without changing contact order when the job buffers are merged.
-inline uint32_t SelfBatch(const State& s)
-{
-	return s.Nodes.size() == s.OriginalCount ? 8u : 3u;
-}
-
 void State::PrepareCharts()
 {
 	for (auto& tile : Charts)
@@ -378,53 +437,84 @@ void State::PrepareCharts()
 	}
 }
 
-void State::FindSelfContacts(uint32_t slot)
+// The BVH is ordered by chart before face. For self traversal, stop at a
+// pair of chart roots long enough to try the injectivity proof. Never apply
+// that proof to an edited region or to a partially missing UV rectangle.
+bool SeparatedCharts(const State& s, uint32_t i, uint32_t j)
 {
-	auto& contacts = SelfWork[slot];
-	contacts.clear();
-	if (Charts.empty())
+	const auto& a = s.Charts[i];
+	const auto& b = s.Charts[j];
+	if (a.X == Invalid || b.X == Invalid || b.Y > a.Y + TileSize) return false;
+	const uint32_t width = (s.CellsX + TileSize - 1) / TileSize;
+	const uint32_t dx = std::max(a.X, b.X) - std::min(a.X, b.X);
+	if (dx > TileSize && !(s.Columns == s.CellsX && dx == (width - 1) * TileSize)) return false;
+	Bounds u = a.U.Union(b.U), v = a.V.Union(b.V);
+	if (dx && a.Y != b.Y)
 	{
-		FindContacts(*this, 0, 0, contacts, contacts);
-		return;
+		const auto& c = s.Charts[i + width];
+		const auto& d = s.Charts[j - width];
+		if (c.X == Invalid || d.X == Invalid) return false;
+		u = u.Union(c.U).Union(d.U);
+		v = v.Union(c.V).Union(d.V);
 	}
-	const uint32_t width = (CellsX + TileSize - 1) / TileSize;
-	auto visit = [&](uint32_t i)
+	return Separated(u, v, std::max(a.Radius, b.Radius));
+}
+
+void State::QueueContacts(State& other)
+{
+	// Partition by the number of potential leaf pairs, not by BVH depth or
+	// rows of material. A torn tile can now occupy several workers, and an
+	// unstructured mesh takes the same path even when it has no chart at all.
+	const bool self = this == &other;
+	constexpr uint32_t maxPairCost = 1024;
+	constexpr uint32_t batchCost = 4096;
+	uint32_t cost = 0;
+	auto queue = [&](auto&& recurse, uint32_t a, uint32_t b) -> void
 	{
-		const Chart& a = Charts[i];
-		if (a.Root == Invalid) return;
-		for (uint32_t j = i; j < Charts.size(); ++j)
+		const auto& left = Tree[a];
+		const auto& right = other.Tree[b];
+		const bool same = self && a == b;
+		if (same ? left.Right == Invalid : !left.Box.Overlaps(right.Box)) return;
+		const auto x = Subtrees[a], y = other.Subtrees[b];
+		const bool charts = self && !Charts.empty();
+		const bool topA = charts && x.ChartId == Invalid;
+		const bool topB = charts && y.ChartId == Invalid;
+		if (charts && !topA && !topB && Charts[x.ChartId].Root == a && Charts[y.ChartId].Root == b
+			&& SeparatedCharts(*this, x.ChartId, y.ChartId)) return;
+		const uint64_t pairs = same ? uint64_t(x.Leaves) * (x.Leaves - 1) / 2 : uint64_t(x.Leaves) * y.Leaves;
+		if (topA || topB || pairs > maxPairCost)
 		{
-			const Chart& b = Charts[j];
-			if (b.Root == Invalid || !Tree[a.Root].Box.Overlaps(Tree[b.Root].Box)) continue;
-			if (a.X != Invalid && b.X != Invalid && b.Y <= a.Y + TileSize)
+			if (same)
 			{
-				const uint32_t dx = std::max(a.X, b.X) - std::min(a.X, b.X);
-				if (dx <= TileSize || (Columns == CellsX && dx == (width - 1) * TileSize))
-				{
-					Bounds u = a.U.Union(b.U), v = a.V.Union(b.V);
-					float radius = std::max(a.Radius, b.Radius);
-					bool complete = true;
-					// Two diagonal tiles require the other corners of their UV hull.
-					if (dx && a.Y != b.Y)
-					{
-						const auto& c = Charts[i + width];
-						const auto& d = Charts[j - width];
-						complete = c.X != Invalid && d.X != Invalid;
-						if (complete)
-						{
-							u = u.Union(c.U).Union(d.U);
-							v = v.Union(c.V).Union(d.V);
-						}
-					}
-					if (complete && Separated(u, v, radius)) continue;
-				}
+				recurse(recurse, left.Left, left.Left);
+				recurse(recurse, left.Right, left.Right);
+				recurse(recurse, left.Left, left.Right);
 			}
-			FindContacts(*this, a.Root, b.Root, contacts, contacts);
+			else if (topA != topB ? topA : x.Leaves >= y.Leaves)
+			{
+				recurse(recurse, left.Left, b);
+				recurse(recurse, left.Right, b);
+			}
+			else
+			{
+				recurse(recurse, a, right.Left);
+				recurse(recurse, a, right.Right);
+			}
+			return;
 		}
+		if (!cost || cost + pairs > batchCost)
+		{
+			if (WorkCount == Work.size()) Work.emplace_back();
+			auto& item = Work[WorkCount++];
+			item.Other = &other;
+			item.Begin = static_cast<uint32_t>(Roots.size());
+			cost = 0;
+		}
+		Roots.emplace_back(a, b);
+		Work[WorkCount - 1].End = static_cast<uint32_t>(Roots.size());
+		cost += static_cast<uint32_t>(pairs);
 	};
-	const uint32_t batch = SelfBatch(*this);
-	const uint32_t end = std::min(static_cast<uint32_t>(Charts.size()), (slot + 1) * batch);
-	for (uint32_t i = slot * batch; i < end; ++i) visit(i);
+	queue(queue, 0, 0);
 }
 
 void State::Refit()
@@ -448,7 +538,7 @@ void State::Refit()
 }
 
 template<bool Edges>
-void TestFeatures(State& a, State& b, const uvec4& v, std::vector<Contact>& output)
+void TestFeatures(State& a, State& b, const uvec4& v, std::vector<Contact>& output, std::vector<Contact>& reverse)
 {
 	const Node& n0 = a.Nodes[v.x];
 	const Node& n1 = Edges ? a.Nodes[v.y] : b.Nodes[v.y];
@@ -486,7 +576,35 @@ void TestFeatures(State& a, State& b, const uvec4& v, std::vector<Contact>& outp
 		}
 	}
 	const float mu = std::sqrt(std::max(0.0f, a.Step->Material.Friction * b.Step->Material.Friction));
-	output.push_back({&b, v, weights, normal, gap, mu, Edges ? 2u : 1u});
+	EmitContact(a, b, v, weights, normal, gap, mu, Edges ? 2u : 1u, output, reverse);
+}
+
+// Two overlapping swept AABBs often contain parallel sheets with a real
+// air gap. Along either start-face normal, each endpoint of every vertex
+// trajectory bounds the entire sweep. Include both skins and CCD tolerance.
+bool SeparatedByFace(const State& a, const State& b, const uvec3& av, const uvec3& bv)
+{
+	const auto& x = a.Nodes[av.x];
+	const auto& y = a.Nodes[av.y];
+	const auto& z = a.Nodes[av.z];
+	const vec3 n = glm::cross(y.Start - x.Start, z.Start - x.Start);
+	const float n2 = Square(n);
+	if (n2 < 1e-20f) return false;
+	const float r = std::max(x.Radius, std::max(y.Radius, z.Radius)) + 2e-6f;
+	const float length = std::sqrt(n2);
+	const float dx = glm::dot(x.X - x.Start, n), dy = glm::dot(y.X - x.Start, n), dz = glm::dot(z.X - x.Start, n);
+	const float low = std::min(std::min(0.0f, dx), std::min(dy, dz)) - r * length;
+	const float high = std::max(std::max(0.0f, dx), std::max(dy, dz)) + r * length;
+	bool above = true, below = true;
+	for (int i = 0; i < 3; ++i)
+	{
+		const auto& p = b.Nodes[bv[i]];
+		const float s = glm::dot(p.Start - x.Start, n), e = glm::dot(p.X - x.Start, n);
+		above &= std::min(s, e) > high + p.Radius * length;
+		below &= std::max(s, e) < low - p.Radius * length;
+		if (!(above || below)) return false;
+	}
+	return true;
 }
 
 void State::FindContacts(State& other, uint32_t a, uint32_t b, std::vector<Contact>& forward, std::vector<Contact>& back)
@@ -520,13 +638,17 @@ void State::FindContacts(State& other, uint32_t a, uint32_t b, std::vector<Conta
 	}
 	const uvec3 av = Faces[left.Left].V, bv = other.Faces[right.Left].V;
 	const uint8_t am = Features[left.Left], bm = other.Features[right.Left];
+	if (!am && !bm) return;
+	if ((!self || (av.x != bv.x && av.x != bv.y && av.x != bv.z && av.y != bv.x && av.y != bv.y
+		&& av.y != bv.z && av.z != bv.x && av.z != bv.y && av.z != bv.z))
+		&& (SeparatedByFace(*this, other, av, bv) || SeparatedByFace(other, *this, bv, av))) return;
 	for (int i = 0; i < 3; ++i)
 	{
 		const uint32_t p = av[i], q = bv[i];
 		if ((am & (1 << i)) && (!self || (p != bv.x && p != bv.y && p != bv.z)) && Swept[p].Overlaps(right.Box))
-			TestFeatures<false>(*this, other, uvec4(p, bv), forward);
+			TestFeatures<false>(*this, other, uvec4(p, bv), forward, back);
 		if ((bm & (1 << i)) && (!self || (q != av.x && q != av.y && q != av.z)) && other.Swept[q].Overlaps(left.Box))
-			TestFeatures<false>(other, *this, uvec4(q, av), back);
+			TestFeatures<false>(other, *this, uvec4(q, av), back, forward);
 		if (!(am & (8 << i))) continue;
 		const uint32_t r = av[(i + 1) % 3];
 		const Bounds edgeBounds = Swept[p].Union(Swept[r]);
@@ -537,7 +659,7 @@ void State::FindContacts(State& other, uint32_t a, uint32_t b, std::vector<Conta
 			const uint32_t s = bv[j], t = bv[(j + 1) % 3];
 			if (self && (p == s || p == t || r == s || r == t)) continue;
 			if (edgeBounds.Overlaps(other.Swept[s].Union(other.Swept[t])))
-				TestFeatures<true>(*this, other, uvec4(p, r, s, t), forward);
+				TestFeatures<true>(*this, other, uvec4(p, r, s, t), forward, back);
 		}
 	}
 }
@@ -576,6 +698,34 @@ struct RigidSweep
 		}
 		Box.Lo -= extent;
 		Box.Hi += extent;
+	}
+
+	// Skeleton capsules carry animated endpoints but no rigid orientation.
+	// Transport the contact plane with the medial axis so axial sliding is
+	// free even when the bone turns between the incident and final samples.
+	static vec3 Swing(const vec3& n, const vec3& from, const vec3& to)
+	{
+		if (from == to || Square(from) < 1e-16f || Square(to) < 1e-16f) return n;
+		const vec3 a = glm::normalize(from), b = glm::normalize(to);
+		const float cosine = glm::dot(a, b);
+		if (cosine < -0.9999f)
+			return Direction(n - 2.0f * a * glm::dot(n, a), n);
+		const vec3 axis = glm::cross(a, b), first = glm::cross(axis, n);
+		return Direction(n + first + glm::cross(axis, first) / (1.0f + cosine), n);
+	}
+
+	void RoundSurface(float time, float along, vec3 n, RigidContact& hit) const
+	{
+		const auto& s = Shape;
+		const vec3 oldAxis = s.OldB - s.OldA, axis = s.B - s.A;
+		if (s.Kind == ClothColliderKind::Capsule)
+			n = Swing(n, glm::mix(oldAxis, axis, time), axis);
+		const auto back = s.OldRotation * glm::conjugate(s.Rotation);
+		vec3 old = back * n;
+		if (s.Kind == ClothColliderKind::Capsule) old = Swing(old, back * axis, oldAxis);
+		hit.Normal = n;
+		hit.Start = glm::mix(s.OldA, s.OldB, along) + old * s.Radius;
+		hit.End = glm::mix(s.A, s.B, along) + n * s.Radius;
 	}
 
 	bool HitParticle(const Node& p, RigidContact& hit) const
@@ -642,13 +792,7 @@ struct RigidSweep
 					hit.Start = s.OldA * local.x + s.OldB * local.y + s.OldC * local.z;
 					hit.End = s.A * local.x + s.B * local.y + s.C * local.z;
 				}
-				else
-				{
-					const glm::quat at = glm::slerp(s.OldRotation, s.Rotation, t);
-					const vec3 offset = glm::conjugate(at) * (s.Radius * n);
-					hit.Start = glm::mix(s.OldA, s.OldB, local.x) + s.OldRotation * offset;
-					hit.End = glm::mix(s.A, s.B, local.x) + s.Rotation * offset;
-				}
+				else RoundSurface(t, local.x, n, hit);
 				return true;
 			}
 			float speed = glm::dot(da - dx, n) + AngularBound;
@@ -849,18 +993,28 @@ void State::FindRigid()
 			if (s.Kind == ClothColliderKind::Box) return;
 			vec4 coeff;
 			vec3 n;
-			float gap;
+			float gap, time;
 			const int corners = s.Kind == ClothColliderKind::Sphere ? 1 : s.Kind == ClothColliderKind::Capsule ? 2 : 3;
 			for (int k = 0; k < corners; ++k)
 			{
 				if (!caps[k].Overlaps(cell.Box)) continue;
 				const Node& cap = points[k];
-				if (!SweepFeatures<false>(cap, Nodes[v.x], Nodes[v.y], Nodes[v.z], coeff, n, gap))
+				if (!SweepFeatures<false>(cap, Nodes[v.x], Nodes[v.y], Nodes[v.z], coeff, n, gap, &time))
 					continue;
 				const vec3 weights(-coeff.y, -coeff.z, -coeff.w);
 				if (std::max(weights.x, std::max(weights.y, weights.z)) > 0.99999f)
 					continue; // already covered by a point query
-				RigidContacts.push_back({v, weights, -n, cap.Start - n * radius, cap.X - n * radius, j});
+				if (s.Kind == ClothColliderKind::Capsule)
+				{
+					// An inward cap hemisphere is inside the cylinder. Its
+					// plane would oppose motion along the outside of the limb.
+					const vec3 axis = glm::mix(segment, s.B - s.A, time);
+					if ((k == 0 ? -1.0f : 1.0f) * glm::dot(n, axis) > 1e-6f) continue;
+					if (k == 1 && s.A == s.B && s.OldA == s.OldB) continue;
+				}
+				RigidContact hit {v, weights, -n, cap.Start, cap.X, j};
+				if (corners != 3) sweep.RoundSurface(time, static_cast<float>(k), -n, hit);
+				RigidContacts.push_back(hit);
 			}
 			const int segments = corners == 3 ? 3 : corners - 1;
 			for (int edge = 0; edge < segments; ++edge)
@@ -875,11 +1029,12 @@ void State::FindRigid()
 					if (!(mask & (8u << k))) continue;
 					const uint32_t x = v[k], y = v[(k + 1) % 3];
 					if (!Swept[x].Union(Swept[y]).Overlaps(edgeBox)) continue;
-					if (!SweepFeatures<true>(start, end, Nodes[x], Nodes[y], coeff, n, gap)) continue;
+					if (!SweepFeatures<true>(start, end, Nodes[x], Nodes[y], coeff, n, gap, &time)) continue;
 					if (coeff.x <= Epsilon || coeff.y <= Epsilon || -coeff.z <= Epsilon || -coeff.w <= Epsilon) continue;
-					RigidContacts.push_back({uvec3(x, y, y), vec3(-coeff.z, -coeff.w, 0), -n,
-						glm::mix(start.Start, end.Start, coeff.y) - n * radius,
-						glm::mix(start.X, end.X, coeff.y) - n * radius, j});
+					RigidContact hit {uvec3(x, y, y), vec3(-coeff.z, -coeff.w, 0), -n,
+						glm::mix(start.Start, end.Start, coeff.y), glm::mix(start.X, end.X, coeff.y), j};
+					if (s.Kind == ClothColliderKind::Capsule) sweep.RoundSurface(time, coeff.y, -n, hit);
+					RigidContacts.push_back(hit);
 				}
 			}
 		};
@@ -929,9 +1084,11 @@ void State::ConstrainPoint(uint32_t index, bool handle)
 				vec3 correction = depth * n;
 				if (!handle)
 				{
-					const vec3 slip = Slide((p.X - p.Start) - (hit.End - hit.Start), n);
+					const vec3 motion = (p.X - p.Start) - (hit.End - hit.Start);
+					const vec3 slip = Slide(motion, n);
+					const float compression = std::clamp(-glm::dot(motion, n), 0.0f, depth);
 					const float mu = std::sqrt(std::max(0.0f, Step->Material.Friction * sweep.Shape.Friction));
-					correction -= slip * std::min(1.0f, mu * depth / std::max(glm::length(slip), 1e-10f));
+					correction -= slip * std::min(1.0f, mu * compression / std::max(glm::length(slip), 1e-10f));
 				}
 				// At a corner project onto the new plane while preserving the
 				// previous one. Nearly opposite normals have no stable inverse.
@@ -945,35 +1102,82 @@ void State::ConstrainPoint(uint32_t index, bool handle)
 				p.X += correction;
 				moved = true;
 			}
-			Mesh.Contact[index] = 1.0f;
+			RecordContact(index, 1.0f);
 			support = n;
 		}
 		if (!moved || Sweeps.size() == 1) break;
 	}
 }
 
-float State::Resolve(std::vector<BodyMotion>& bodies, float h, bool measure, bool polish)
+// Project accumulated position multipliers onto the unilateral contact and
+// its Coulomb disk. A separating contact can give back earlier corrections.
+// Repairing overlap already present at the beginning of the step is a
+// geometric correction, not a new impact that should clamp tangential travel.
+inline vec3 ContactCorrection(ContactLambda& lambda, const vec3& n, float depth, float massN,
+	const vec3& motion, float friction, float massT, float& residual)
 {
-	float maximum = 0.0f;
-	for (const auto& contact : Contacts)
+	const float previous = lambda.Normal;
+	lambda.Normal = std::max(0.0f, previous + depth / massN);
+	const float delta = lambda.Normal - previous;
+	const float overlap = std::max(0.0f, depth + glm::dot(motion, n));
+	const float limit = friction * std::max(0.0f, lambda.Normal - overlap / massN);
+	vec3 tangent(0.0f);
+	if (limit > 0.0f)
 	{
-		const uvec4 v = contact.V;
-		const vec4 weights = contact.Coefficients;
-		auto& b = contact.Other->Nodes;
-		Node* p[] = {&Nodes[v.x], contact.Split == 2 ? &Nodes[v.y] : &b[v.y], &b[v.z], &b[v.w]};
-		const vec3 n = contact.Normal;
-		const vec3 d = (p[1]->X - p[0]->X) * weights.y + (p[2]->X - p[0]->X) * weights.z
-			+ (p[3]->X - p[0]->X) * weights.w;
-		const float depth = contact.Gap - glm::dot(d, n);
-		if (depth < -2e-6f) continue;
-		if (!measure)
-			for (uint32_t k = 0; k < 4; ++k)
-			{
-				auto& owner = k < contact.Split ? *this : *contact.Other;
-				owner.RecordContact(v[k], std::abs(weights[k]));
-			}
-		if (depth <= 0.0f) continue;
-		maximum = std::max(maximum, depth);
+		tangent = lambda.Tangent - Slide(motion, n) / massT;
+		const float length2 = Square(tangent);
+		if (length2 > limit * limit) tangent *= limit / std::sqrt(length2);
+	}
+	const vec3 change = tangent - lambda.Tangent;
+	lambda.Tangent = tangent;
+	residual = std::max(residual, std::max(std::abs(delta) * massN, glm::length(change) * massT));
+	return n * delta + change;
+}
+
+// When a loose patch hits the floor, neighbouring rows can stop on different
+// substeps. Couple their tensile response back into each contact iteration.
+// The unilateral correction leaves compression and dihedral motion free:
+// the cloth can buckle and pile up without a false burst of tensile damage.
+float State::ProjectImpactStrain(float h)
+{
+	if (Impact.empty() || std::find(Impact.begin(),Impact.end(),uint8_t(1)) == Impact.end()) return 0.f;
+	const auto& material = Step->Material;
+	const float compliance = std::max(0.f,material.WarpCompliance + material.WeftCompliance) / (h*h);
+	float maximum = 0.f;
+	for (const auto index : LooseEdges)
+	{
+		const auto& e = Edges[index];
+		if (!Impact[LooseIsland[e.A]]) continue;
+		auto& a = Nodes[e.A];
+		auto& b = Nodes[e.B];
+		const vec3 d = b.X-a.X;
+		const float l2 = Square(d), limit = 1.10f*e.RestLength;
+		if (l2 <= limit*limit) continue;
+		const float w = a.InvMass+b.InvMass;
+		const float stiffness = Stiffness[e.A]+Stiffness[e.B];
+		if (w <= Epsilon || stiffness <= Epsilon) continue;
+		const float length = std::sqrt(l2);
+		// Limit the linearization step on slivers. Keep the equal and
+		// opposite impulse along the edge, conserving momentum and torque.
+		const float amount = .6f*std::min(.25f*e.RestLength,length-limit);
+		const vec3 correction = d*(amount/(length*(w + compliance/stiffness)));
+		a.X += a.InvMass*correction;
+		b.X -= b.InvMass*correction;
+		maximum = std::max(maximum,amount);
+	}
+	return maximum;
+}
+
+float State::Resolve(std::vector<BodyMotion>& bodies, float h, bool measure)
+{
+	float maximum = measure ? 0.f : ProjectImpactStrain(h);
+	for (size_t i = 0; i < Contacts.size(); ++i)
+	{
+		const auto& contact = Contacts[i];
+		auto& lambda = ContactImpulses[i];
+		Node* p[4];
+		ContactNodes(*this, contact, p);
+		const float depth = ContactDepth(contact, p);
 		if (measure)
 		{
 			Mesh.MaxPenetration = std::max(Mesh.MaxPenetration, depth);
@@ -981,35 +1185,32 @@ float State::Resolve(std::vector<BodyMotion>& bodies, float h, bool measure, boo
 			otherMax = std::max(otherMax, depth);
 			continue;
 		}
-		float w = 0.0f, maxGradient = 0.0f;
+		if (depth < -2e-6f && lambda.Normal == 0.0f) continue;
+		const auto& weights = contact.Coefficients;
+		if (!lambda.Recorded && depth >= -2e-6f)
+		{
+			for (uint32_t k = 0; k < 4; ++k)
+			{
+				auto& owner = k < contact.Split ? *this : *contact.Other;
+				owner.RecordContact(contact.V[k], std::abs(weights[k]));
+			}
+			lambda.Recorded = true;
+		}
+		if (depth <= 0.0f && lambda.Normal == 0.0f) continue;
+		float& w = lambda.EffectiveInverseMass;
+		if (w < 0.f) w = ContactInverseMass(weights,p);
+		if (w == 0.f) continue;
 		vec3 motion(0);
 		for (int k = 0; k < 4; ++k)
-		{
-			w += p[k]->InvMass * weights[k] * weights[k];
-			maxGradient = std::max(maxGradient, p[k]->InvMass * std::abs(weights[k]));
 			motion += (p[k]->X - p[k]->Start) * weights[k];
-		}
-		if (w < 1e-12f) continue;
-		// At a kinematic edge a tiny barycentric weight can be the only
-		// movable degree of freedom. Exact projection there scales as 1/bary
-		// and launches the opposite vertex. Under-relax the entire impulse
-		// together, retaining action/reaction and the Coulomb cone.
-		w = std::max(w, maxGradient);
-		// Friction is solved throughout the requested iterations. Extra
-		// self-contact passes only separate the layers, avoiding repeated
-		// tangential impulses that lock folded lips against one another.
-		vec3 correction = depth * n;
-		if (!polish || contact.Other != this)
-		{
-			const vec3 slip = Slide(motion, n);
-			correction -= slip * std::min(1.0f, contact.Friction * depth / std::max(glm::length(slip), 1e-10f));
-		}
-		correction /= w;
+		const vec3 correction = ContactCorrection(lambda, contact.Normal, depth, w, motion, contact.Friction, w, maximum);
 		for (int k = 0; k < 4; ++k)
 			p[k]->X += correction * (p[k]->InvMass * weights[k]);
 	}
-	for (const auto& contact : RigidContacts)
+	for (size_t i = 0; i < RigidContacts.size(); ++i)
 	{
+		const auto& contact = RigidContacts[i];
+		auto& lambda = RigidImpulses[i];
 		const auto& shape = Step->Colliders[contact.Collider];
 		const auto slot = BodyIndices[contact.Collider];
 		const vec3 r = contact.End - shape.CenterOfMass;
@@ -1034,16 +1235,18 @@ float State::Resolve(std::vector<BodyMotion>& bodies, float h, bool measure, boo
 			maxGradient = std::max(maxGradient, p.InvMass * alpha);
 		}
 		const float depth = radius - glm::dot(x, n);
-		if (!measure && depth >= -2e-6f)
+		if (!measure && !lambda.Recorded && depth >= -2e-6f)
+		{
 			for (int k = 0; k < 3; ++k)
 				RecordContact(contact.V[k], contact.Weights[k]);
-		if (depth <= 0.0f) continue;
-		maximum = std::max(maximum, depth);
+			lambda.Recorded = true;
+		}
 		if (measure)
 		{
 			Mesh.MaxPenetration = std::max(Mesh.MaxPenetration, depth);
 			continue;
 		}
+		if (depth <= 0.0f && lambda.Normal == 0.0f) continue;
 		auto inverseMass = [&](const vec3& axis)
 		{
 			if (!body) return w;
@@ -1052,16 +1255,13 @@ float State::Resolve(std::vector<BodyMotion>& bodies, float h, bool measure, boo
 		};
 		const float massN = std::max(maxGradient, inverseMass(n));
 		if (massN <= 1e-12f) continue;
-		const float lambda = depth / massN;
-		vec3 impulse = n * lambda;
+		float massT = massN;
 		const vec3 slip = Slide(motion, n);
-		const float length = glm::length(slip);
-		if (length > 1e-9f)
-		{
-			const float friction = std::sqrt(std::max(0.0f, Step->Material.Friction * shape.Friction));
-			const vec3 tangent = slip / length;
-			impulse -= tangent * std::min(friction * lambda, length / std::max(1e-12f, inverseMass(tangent)));
-		}
+		if (body && Square(slip) > 1e-18f)
+			massT = std::max(std::max(1e-12f, maxGradient), inverseMass(glm::normalize(slip)));
+		const float friction = std::sqrt(std::max(0.0f, Step->Material.Friction * shape.Friction));
+		const vec3 impulse = ContactCorrection(lambda, n, depth, massN, motion, friction, massT, maximum);
+		if (Square(impulse) == 0.0f) continue;
 		for (int k = 0; k < 3; ++k)
 		{
 			Node& p = Nodes[contact.V[k]];

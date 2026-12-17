@@ -1,6 +1,8 @@
 -- Isolated benchmark scene only. World units are metres.
 local q = ecs:Query({Comp.Cloth,Comp.ClothInteraction})
 local fabric, cols, rows
+local cape, skirt
+local grips = {}
 local frame, tick, rate = 0, 0, 0
 local driveEveryFrame = false
 local origin
@@ -25,10 +27,53 @@ ecs:AddStartupSystem("ClothBenchmark_Find",function()
         if c.Shape == 0 and p.Cutting ~= 0 and p.Tearing ~= 0 then
             fabric,cols,rows = e,c.Columns,c.Rows
             print("[cloth-stress] ready "..cols.."x"..rows)
-            break
+        elseif c.Shape == 2 or c.Shape == 3 then
+            local item = {entity=e, columns=c.Columns, rows=c.Rows}
+            if c.Shape == 2 then cape=item else skirt=item end
         end
     end
 end)
+-- Draw the neighbouring hems through a common point above the skirt. The
+-- contact solve, not a teleported transform, determines where they stop.
+local function entwine(t, s)
+    if t == 0 then
+        phase("fold_setup",s)
+        Physics.ClothReset(fabric)
+        return
+    end
+    if t < 12 or not cape or not skirt then return end
+    local cycle = (t-12)%76
+    if cycle == 0 then
+        local function hold(e, i)
+            local sample = Physics.ClothStats(e,i)
+            assert(sample.Ready and sample.Pin < 1)
+            return {e=e, i=i, p=sample.Position}
+        end
+        grips = {
+            hold(cape.entity, (cape.rows-4)*cape.columns + 2),
+            hold(skirt.entity, (skirt.rows-4)*skirt.columns + math.floor(skirt.columns*.75)),
+            hold(fabric, (rows-3)*cols + 1)
+        }
+        phase("entangle",s)
+    elseif cycle == 52 then
+        for _,g in ipairs(grips) do Physics.ClothRelease(g.e) end
+        phase("untangle",s)
+        return
+    end
+    if cycle >= 52 then return end
+    local a,b,c = grips[1].p,grips[2].p,grips[3].p
+    local u=math.min(1,(cycle+1)/32)
+    local blend=u*u*(3-2*u)
+    local spin=math.pi*2*cycle/52
+    local x,y,z=(a.x+b.x+c.x)/3,(a.y+b.y+c.y)/3+.22,(a.z+b.z+c.z)/3
+    for index,g in ipairs(grips) do
+        local angle=spin+index*math.pi*2/3
+        Physics.ClothGrab(g.e,g.i,
+            g.p.x+(x+.046*math.cos(angle)-g.p.x)*blend,
+            g.p.y+(y+.055*math.sin(angle)-g.p.y)*blend,
+            g.p.z+(z-.046*math.sin(angle)-g.p.z)*blend)
+    end
+end
 ecs:AddSystem("ClothBenchmark_Stroke",function(dt)
     frame += 1
     if not fabric then return end
@@ -42,7 +87,8 @@ ecs:AddSystem("ClothBenchmark_Stroke",function(dt)
         rate -= 1/60
     end
     tick += 1
-    local t=(tick-1)%360
+    local t=(tick-1)%600
+    if t >= 360 then return entwine(t-360,s) end
     local mid=math.floor(cols*.5)
     local row=math.floor(rows*.6)
     if t == 0 then

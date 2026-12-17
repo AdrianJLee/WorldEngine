@@ -1441,6 +1441,9 @@ namespace World
 			stats.SetField("MaxSpeed", ScriptValue::Number(frame->MaxSpeed));
 			stats.SetField("SolverMs", ScriptValue::Number(frame->SolverMs));
 			stats.SetField("TornEdges", ScriptValue::Number(frame->TornEdges));
+			stats.SetField("TornLength", ScriptValue::Number(frame->TornLength));
+			stats.SetField("GripSlipped", ScriptValue::Boolean(frame->GripSlipped));
+			stats.SetField("LayerContacts", ScriptValue::Number(frame->LayerContacts));
 			stats.SetField("CutSegments", ScriptValue::Number(frame->CutSegments));
 			if (sample)
 			{
@@ -1938,7 +1941,7 @@ namespace World
 					return ScriptValue::Boolean(true);
 				}),
 			ClothMethod("ClothStats", clothStatsParams, "table",
-				"Returns Ready, Error, Paused, Sleeping, Revision, TopologyRevision, Vertices, Triangles, Contacts, MaxPenetration (m), MaxSpeed (m/s), SolverMs, TornEdges, CutSegments. A vertex adds Position, Previous, Normal, Pin, Contact and Stress.",
+				"Returns Ready, Error, Paused, Sleeping, Revision, TopologyRevision, Vertices, Triangles, Contacts, LayerContacts, MaxPenetration (m), MaxSpeed (m/s), SolverMs, TornEdges, TornLength (m), GripSlipped, CutSegments. A vertex adds Position, Previous, Normal, Pin, Contact and Stress.",
 				ClothStats),
 			{ "ResetRigidBody3D", [](const ScriptValue* args, std::size_t count) -> ScriptValue
 			{

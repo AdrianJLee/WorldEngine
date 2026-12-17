@@ -7827,11 +7827,22 @@ float PropertiesPanel::DrawComponentInspector(Wui::WuiContext& ctx, const Wui::W
 			height = DrawPoseSpaceDeformerInspectorCard(m_Host, ctx, rect, entity,
 				*static_cast<PoseSpaceDeformerComponent*>(instance), visibleRect, &changedFields);
 		else if (schema.Id.Name == "World::ClothComponent")
+		{
 			height = DrawFabricInspector(m_Host, ctx, rect, visibleRect, entity,
 				*static_cast<ClothComponent*>(instance), changedFields);
+			if (std::find(changedFields.begin(), changedFields.end(), "ClothDamageComponent") != changedFields.end())
+			{
+				m_RevealSection = "ClothDamageComponent";
+				m_RevealFrames = kPickerRevealFrames;
+				ctx.Persist<bool>(Wui::HashId(("prop.open." + m_RevealSection).c_str()), true) = true;
+			}
+		}
 		else if (schema.Id.Name == "World::ClothInteractionComponent")
 			height = DrawFabricPhysics(m_Host, ctx, rect, visibleRect, entity,
 				*static_cast<ClothInteractionComponent*>(instance), changedFields);
+		else if (schema.Id.Name == "World::ClothDamageComponent")
+			height = DrawFabricDamage(m_Host, ctx, rect, visibleRect, entity,
+				*static_cast<ClothDamageComponent*>(instance), changedFields);
 		else if (schema.Id.Name == "World::CharacterClothComponent")
 			height = DrawCharacterClothInspectorCard(m_Host, ctx, rect, entity,
 				*static_cast<CharacterClothComponent*>(instance), visibleRect, &changedFields);

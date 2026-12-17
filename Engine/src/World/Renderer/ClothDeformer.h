@@ -30,7 +30,7 @@ namespace World
 
 		struct Parameters
 		{
-			glm::uvec4 Counts; // proxy vertex count, subdivision, valid history, source count
+			glm::uvec4 Counts; // proxy vertex count, subdivision, valid history, thickness in micrometres
 		};
 		static_assert(sizeof(Parameters) == 16 && offsetof(Parameters, Counts) == 0);
 		static_assert(sizeof(glm::uvec4) == 16);
@@ -42,6 +42,8 @@ namespace World
 			// w = B | (C << 8) in subdivision steps, bit 16 tags a hem.
 			// Bits 17 and 18 unwrap the skirt chart and select the high side
 			// of its UV seam. Seam copies use the same geometric sample.
+			// A rim copies a surface sample. For a control on the rim, yz
+			// are the incoming and outgoing neighbours in face order.
 			std::vector<glm::uvec4> Samples;
 			std::vector<uint32_t> Indices;
 			uint32_t Detail = 0;
@@ -50,7 +52,16 @@ namespace World
 		// Bound the Phong/Hermite lift (6 mm) and the normal-displaced fold (2 mm).
 		inline constexpr uint32_t PeriodicU = 1u << 17;
 		inline constexpr uint32_t HighSide = 1u << 18;
+		inline constexpr uint32_t RimTop = 1u << 19;
+		inline constexpr uint32_t RimBottom = 2u << 19;
+		inline constexpr uint32_t RimFibre = 3u << 19;
+		inline constexpr uint32_t RimMask = 3u << 19;
+		inline constexpr uint32_t Torn = 1u << 21;
+		inline constexpr uint32_t ReverseEdge = 1u << 22;
+		// Bits 24..31 carry stable strand variation, independent of frame time.
 		inline constexpr float MaxOffset = 0.008f;
+		inline constexpr float MaxRimThickness = 0.010f;
+		inline constexpr float MaxRimReach = 2.5f * MaxRimThickness;
 		bool Bounds(const ClothFrame& frame, glm::vec3& lo, glm::vec3& hi);
 		glm::vec2 MeasureUv(const ClothFrame& frame);
 		bool Build(const ClothFrame& frame, uint32_t detail, Topology& topology);

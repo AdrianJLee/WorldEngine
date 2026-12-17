@@ -21,8 +21,130 @@ namespace World::ClothDeformer
 		{
 			uint32_t End, Next, First;
 			float MinAltitudeSquared;
-			bool Shared;
+			bool Shared, Reversed;
+			uint8_t Damage;
 		};
+
+		bool HasDamage(const ClothFrame& frame)
+		{
+			if (frame.EdgeDamage.empty() || frame.EdgeDamage.size() != frame.Indices.size()) return false;
+			return frame.CutSegments || frame.TornEdges || std::any_of(frame.EdgeDamage.begin(), frame.EdgeDamage.end(),
+				[](uint8_t value) { return value == 1 || value == 2; });
+		}
+
+		// Sweep a small closed bevel around each exposed lip. The centre of
+		// the profile is the original surface vertex, including its Hermite
+		// displacement. Share corners by particle ID, never by UV or position.
+		void AddRims(Topology& topology, const std::vector<Edge>& edges,
+			std::vector<uint32_t>& corners, size_t damaged)
+		{
+			auto& samples = topology.Samples;
+			auto& indices = topology.Indices;
+			const uint32_t d = topology.Detail;
+			const size_t profiles = damaged * (d + 1u);
+			// Six triangles per bevel segment, at most two end caps per edge
+			// and one optional loose fibre per profile.
+			const size_t extraIndices = damaged * (18u * d + 6u) + 3u * profiles;
+			constexpr size_t limit = 128u * 1024u * 1024u / sizeof(Control);
+			if (samples.size() + 3u * profiles > limit ||
+				indices.size() + extraIndices > UINT32_MAX)
+			{
+				WLD_CORE_WARN("[cloth] Damaged edge geometry exceeds the stream limit, preserving the surface mesh");
+				return;
+			}
+			// Leave the same headroom as the GPU stream when a blade advances
+			// one cell at a time. Never move the entire surface for every new
+			// strip, or construct a checked STL range for each tiny bevel.
+			const size_t required = samples.size() + 3u * profiles;
+			if (required > samples.capacity())
+				samples.reserve(std::min(limit, required + required / 8));
+			const size_t firstIndex = indices.size();
+			indices.resize(firstIndex + extraIndices);
+			auto* write = indices.data() + firstIndex;
+			const auto triangle = [&](uint32_t a, uint32_t b, uint32_t c)
+			{
+				*write++ = a;
+				*write++ = b;
+				*write++ = c;
+			};
+			// Fold a joined flag into the temporary lookup. Indices are
+			// bounded by the storage range above, so the high bit is free.
+			constexpr uint32_t joined = 1u << 31;
+			std::fill(corners.begin(), corners.end(), UINT32_MAX);
+			for (const auto& edge : edges)
+			{
+				if (edge.Shared || !edge.Damage) continue;
+				const uint32_t a = d == 1 ? edge.First : samples[edge.First].x;
+				const uint32_t b = edge.End;
+				if (a == b) continue;
+				uint32_t last = 0, lastTop = 0;
+				for (uint32_t i = 0; i <= d; ++i)
+				{
+					const uint32_t j = edge.Reversed ? d - i : i;
+					const uint32_t base = j == 0 ? a : (j == d ? b : edge.First + j - 1);
+					const bool endpoint = !j || j == d;
+					const bool canJoin = endpoint && samples[base].y != samples[base].z;
+					uint32_t top = canJoin ? corners[base] : UINT32_MAX;
+					if (top == UINT32_MAX)
+					{
+						auto sample = samples[base];
+						top = static_cast<uint32_t>(samples.size());
+						if (endpoint)
+						{
+							if (canJoin) corners[base] = top;
+							const uint32_t toward = j ? a : b;
+							const uint32_t other = sample.y == toward ? sample.z : sample.y;
+							sample.y = i ? toward : other;
+							sample.z = i ? other : toward;
+						}
+						else if (edge.Reversed)
+							sample.w |= ReverseEdge;
+						if (edge.Damage == 2)
+						{
+							// The same material point keeps its seed when LOD changes.
+							uint32_t seed = sample.x * 0x8da6b343u;
+							if (!endpoint) seed ^= sample.y * 0xd8163841u ^ (60u * j / d) * 0x9e3779b9u;
+							seed = (seed ^ (seed >> 16u)) * 0x7feb352du;
+							sample.w |= Torn | (seed & 0xff000000u);
+						}
+						samples.emplace_back(sample.x, sample.y, sample.z, sample.w | RimTop);
+						samples.emplace_back(sample.x, sample.y, sample.z, sample.w | RimBottom);
+						if (endpoint && !canJoin)
+							triangle(base, top, top + 1u);
+						if (sample.w & Torn)
+						{
+							samples.emplace_back(sample.x, sample.y, sample.z, sample.w | RimFibre);
+							triangle(top, top + 1u, top + 2u);
+						}
+					}
+					else
+					{
+						corners[base] |= joined;
+						top &= ~joined;
+					}
+					if (i)
+					{
+						// Walk in face order, across the front roll, exposed
+						// cross-section and return lip on the reverse side.
+						triangle(last, lastTop, base);
+						triangle(base, lastTop, top);
+						triangle(lastTop, lastTop + 1u, top);
+						triangle(top, lastTop + 1u, top + 1u);
+						triangle(lastTop + 1u, last, top + 1u);
+						triangle(top + 1u, last, base);
+					}
+					last = base;
+					lastTop = top;
+				}
+			}
+			// A cut that terminates at an original hem has no next strip.
+			for (uint32_t base = 0; base < corners.size(); ++base)
+			{
+				const uint32_t top = corners[base];
+				if (!(top & joined)) triangle(base, top, top + 1u);
+			}
+			indices.resize(static_cast<size_t>(write - indices.data()));
+		}
 
 		glm::vec4 Heat(float value)
 		{
@@ -65,8 +187,9 @@ namespace World::ClothDeformer
 			lo = glm::min(lo, p);
 			hi = glm::max(hi, p);
 		}
-		lo -= glm::vec3(MaxOffset);
-		hi += glm::vec3(MaxOffset);
+		const float margin = MaxOffset + (HasDamage(frame) ? MaxRimReach : 0.0f);
+		lo -= glm::vec3(margin);
+		hi += glm::vec3(margin);
 		return true;
 	}
 
@@ -126,7 +249,8 @@ namespace World::ClothDeformer
 		samples.reserve(count + triangles * (d * d - 1u) / 2u);
 		for (uint32_t i = 0; i < count; ++i)
 			samples.emplace_back(i, i, i, 0u);
-		if (d == 1)
+		const auto* damage = frame.EdgeDamage.size() == frame.Indices.size() ? frame.EdgeDamage.data() : nullptr;
+		if (d == 1 && !HasDamage(frame))
 		{
 			indices = frame.Indices;
 			return true;
@@ -140,8 +264,9 @@ namespace World::ClothDeformer
 		edges.reserve(triangles * 3 / 2 + count);
 		// Edge identity uses simulation *indices*, never positions. A cut may
 		// create two coincident vertices which must remain free to separate.
-		const auto edgeFirst = [&](uint32_t a, uint32_t b, uint32_t opposite, float altitudeSquared)
+		const auto edgeFirst = [&](uint32_t a, uint32_t b, uint32_t opposite, float altitudeSquared, size_t side)
 		{
+			const bool reversed = a > b;
 			if (a > b) std::swap(a, b);
 			for (uint32_t next = heads[a]; next != UINT32_MAX; next = edges[next].Next)
 			{
@@ -160,7 +285,9 @@ namespace World::ClothDeformer
 				}
 			}
 			const uint32_t first = static_cast<uint32_t>(samples.size());
-			edges.push_back({ b, heads[a], first, altitudeSquared, false });
+			const uint8_t kind = damage && damage[side] <= 2 ? damage[side] : uint8_t(0);
+			// With no interior samples, First stores the canonical start.
+			edges.push_back({ b, heads[a], d == 1 ? a : first, altitudeSquared, false, reversed, kind });
 			heads[a] = static_cast<uint32_t>(edges.size() - 1);
 			for (uint32_t n = 1; n < d; ++n)
 				samples.emplace_back(a, b, opposite, n);
@@ -179,9 +306,9 @@ namespace World::ClothDeformer
 			const auto area = glm::cross(e1, e2);
 			const float longestSquared = std::max({ glm::dot(e1, e1), glm::dot(e2, e2), glm::dot(e1 - e2, e1 - e2), 1.e-16f });
 			const float altitudeSquared = glm::dot(area, area) / longestSquared;
-			const uint32_t ab = edgeFirst(a, b, c, altitudeSquared);
-			const uint32_t ac = edgeFirst(a, c, b, altitudeSquared);
-			const uint32_t bc = edgeFirst(b, c, a, altitudeSquared);
+			const uint32_t ab = edgeFirst(a, b, c, altitudeSquared, i);
+			const uint32_t ac = edgeFirst(c, a, b, altitudeSquared, i + 2);
+			const uint32_t bc = edgeFirst(b, c, a, altitudeSquared, i + 1);
 			for (uint32_t j = 1; j < d; ++j)
 			{
 				grid[j][0] = ab + (a < b ? j : d - j) - 1;
@@ -218,11 +345,13 @@ namespace World::ClothDeformer
 			if (sample.w == 1) sample.z = neighbour;
 			++sample.w;
 		};
+		size_t damaged = 0;
 		for (const auto& edge : edges)
 		{
 			if (edge.Shared) continue;
-			const uint32_t a = samples[edge.First].x, b = edge.End;
+			const uint32_t a = d == 1 ? edge.First : samples[edge.First].x, b = edge.End;
 			if (a == b) continue;
+			if (edge.Damage) ++damaged;
 			attach(a, b);
 			attach(b, a);
 			for (uint32_t n = 0; n < d - 1; ++n)
@@ -234,6 +363,7 @@ namespace World::ClothDeformer
 			if (sample.w != 2) sample.y = sample.z = i;
 			sample.w = 0;
 		}
+		if (damaged) AddRims(topology, edges, heads, damaged);
 		return true;
 	}
 
@@ -251,7 +381,7 @@ namespace World::ClothDeformer
 			auto& s = samples[i];
 			const float a = frame.TexCoords[s.x].x;
 			u[i] = a;
-			if (!s.w) continue;
+			if (!(s.w & 65535u)) continue;
 			float b = frame.TexCoords[s.y].x - a, c = frame.TexCoords[s.z].x - a;
 			b -= std::round(b);
 			c -= std::round(c);

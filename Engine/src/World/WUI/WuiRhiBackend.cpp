@@ -1424,7 +1424,9 @@ namespace World::Wui
 			: (Application::HasInstance()
 				? static_cast<GLFWwindow*>(Application::Get().GetWindow().GetNativeWindow())
 				: nullptr);
-		if (!window)
+		// A hidden renderer still ends its logical input frame, but must
+		// never select a native cursor on behalf of a background window.
+		if (!window || glfwGetWindowAttrib(window, GLFW_VISIBLE) == GLFW_FALSE)
 		{
 			m_AppliedCursorIndex = -1;
 			return;

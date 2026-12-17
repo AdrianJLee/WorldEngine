@@ -27,6 +27,7 @@ namespace World::ClothAuthoring
 	{
 		std::optional<ClothComponent> Cloth;
 		std::optional<ClothInteractionComponent> Interaction;
+		std::optional<ClothDamageComponent> Damage;
 		Draft Preview;
 		Origin Base;
 	};

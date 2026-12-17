@@ -263,7 +263,10 @@ VS_OUTPUT VSMain(VS_INPUT input, uint vertexId : SV_VertexID)
     output.v_Tangent = TransformTangentByModel(u_Model, localTangent, detSign);
     output.v_WorldPosition = worldPosition.xyz;
     output.v_TexCoord = input.a_TexCoord;
-    output.v_TexCoord1 = ext.TexCoord1AndPad.xy;
+    // Only the built-in woven material consumes the cloth stream's thickness
+    // and signed lip mask. Authored UV1 and all other meshes keep their data.
+    output.v_TexCoord1 = (u_EntityId.z & (1 << 18)) != 0
+        ? ext.TexCoord1AndPad.zw : ext.TexCoord1AndPad.xy;
     output.v_Color = ext.Color;
     output.v_BaseColor = u_BaseColor;
     output.v_EntityId = (float)u_EntityId.x;
@@ -807,12 +810,26 @@ float3 EvaluateDirectBSDF<let opaqueWeave : bool>(float3 N, float3 T, float3 B, 
         const float3 sssDiffuse = kD * bsdf.Albedo * sssTint * wrapNorm;
         diffuseTerm = lerp(diffuseTerm, sssDiffuse, bsdf.Subsurface);
 
-        const float3 backVec = L + N * 0.4f;
-        const float backLenSq = dot(backVec, backVec);
-        const float3 backDir = backLenSq > 1e-8f ? -normalize(backVec) : -L;
-        const float backLit = pow(saturate(dot(V, backDir)), 3.0f);
-        const float3 transColor = bsdf.SubsurfaceColor * (0.35f + 0.65f * bsdf.Albedo);
-        transmission = transColor * ((1.0f - bsdf.Metallic) * bsdf.Subsurface * (backLit * 0.45f / kPi));
+        if (opaqueWeave || (u_EntityId.z & (1 << 18)) != 0)
+        {
+            // A dyed, scattering sheet. A broad diffuse lobe survives away
+            // from the light axis, but neither lobe lights the front twice.
+            const float through = saturate(-rawNdotL);
+            const float alignment = saturate(dot(V, -L));
+            const float scatter = through * (0.48f + 0.36f * alignment * alignment);
+            const float3 dye = bsdf.SubsurfaceColor * (0.16f + 0.84f * bsdf.Albedo);
+            transmission = dye * ((1.0f - bsdf.Metallic) * bsdf.Subsurface * (scatter / kPi));
+            diffuseTerm *= 1.0f - 0.28f * bsdf.Subsurface;
+        }
+        else
+        {
+            const float3 backVec = L + N * 0.4f;
+            const float backLenSq = dot(backVec, backVec);
+            const float3 backDir = backLenSq > 1e-8f ? -normalize(backVec) : -L;
+            const float backLit = pow(saturate(dot(V, backDir)), 3.0f);
+            const float3 transColor = bsdf.SubsurfaceColor * (0.35f + 0.65f * bsdf.Albedo);
+            transmission = transColor * ((1.0f - bsdf.Metallic) * bsdf.Subsurface * (backLit * 0.45f / kPi));
+        }
     }
 
     // Specialized AAA Character Shading Models (SubsurfaceSkin, Realistic Eye, Hair Strands)
@@ -1363,11 +1380,11 @@ float SlubNoise(float2 p)
     return lerp(rows.x, rows.y, f.y);
 }
 
-// Return tangent-plane slopes and a small change in diffuse reflectance. Yarn
+// Return tangent-plane slopes, a change in dye and signed yarn orientation. Yarn
 // bundles follow material space, so their phase remains fixed during stretches,
 // wind, temporal jitter and cuts. Fade each frequency *before* Nyquist. In the
 // distance unresolved filaments are represented by the anisotropic BRDF alone.
-float3 FabricWeave(float2 uv, float2 duvdx, float2 duvdy)
+float4 FabricWeave(float2 uv, float2 duvdx, float2 duvdy)
 {
     const float2 repeats = u_MaterialEx1.xy;
     const float2 thread = uv * repeats;
@@ -1376,28 +1393,51 @@ float3 FabricWeave(float2 uv, float2 duvdx, float2 duvdy)
     const float2 footprint = sqrt(dx * dx + dy * dy);
     const float relief = u_MaterialEx1.z;
     const float twill = u_MaterialEx1.w;
-    const float2 warp = float2(0.347f, 0.042f);
-    const float2 weft = float2(0.054f, 0.321f);
+    const float2 warp = float2(0.296f, 0.034f);
+    const float2 weft = float2(0.047f, 0.311f);
     const float2 slubWidth = float2(length(footprint * warp), length(footprint * weft));
-    if (min(slubWidth.x, slubWidth.y) >= 0.85f) return float3(0.0f, 0.0f, 0.0f);
+    if (min(slubWidth.x, slubWidth.y) >= 0.85f) return float4(0.0f, 0.0f, 0.0f, 0.0f);
     const float2 slub = float2(SlubNoise(thread * warp), SlubNoise(thread * weft + 7.37f)) *
         (1.0f - smoothstep(0.38f, 0.85f, slubWidth));
-    const float2 phase = (thread + 0.19f * slub.yx) * 3.14159265f;
+    const float2 phase = (thread + 0.14f * slub.yx) * 3.14159265f;
     const float2 yarnSin = sin(phase);
     const float2 yarnCos = cos(phase);
-    const float crossFade = 1.0f - smoothstep(0.42f, 0.94f, length(footprint));
+    // cos(x)cos(y) contains *both* diagonals. Use the wider projected
+    // footprint so an oblique film of cloth cannot shimmer at grazing angles.
+    const float2 diag = float2(dx.x - dx.y, dy.x - dy.y);
+    const float2 antiDiag = float2(dx.x + dx.y, dy.x + dy.y);
+    const float crossWidth = 0.5f * sqrt(max(dot(diag, diag), dot(antiDiag, antiDiag)));
+    const float crossFade = 1.0f - smoothstep(0.18f, 0.44f, crossWidth);
     const float plain = yarnCos.x * yarnCos.y * crossFade;
     // A repeating four-pick float ridge on twill, filtered along its diagonal.
-    const float2 diag = float2(dx.x - dx.y, dy.x - dy.y) * 0.25f;
     const float ridge = sin(0.5f * (phase.x - phase.y) + 0.65f * (slub.y - slub.x)) *
-        (1.0f - smoothstep(0.17f, 0.42f, length(diag))) * twill;
-    const float over = 0.5f + 0.5f * (plain * (1.0f - twill) + ridge);
-    const float2 visible = 1.0f - smoothstep(0.22f, 0.48f, footprint);
-    const float2 weights = float2(over, 1.0f - over);
-    const float2 slope = 2.0f * yarnSin * yarnCos * visible * weights;
-    const float dye = dot(slub, float2(0.035f, 0.026f)) + 0.016f * ridge
-        + 0.058f * dot((yarnCos * yarnCos - 0.5f) * visible, weights);
-    return float3(0.18f * slope + 0.028f * slub + float2(0.018f, -0.018f) * ridge, dye) * relief;
+        (1.0f - smoothstep(0.17f, 0.42f, 0.25f * length(diag))) * twill;
+    const float over = plain * (1.0f - twill) + ridge;
+    const float2 visible = 1.0f - smoothstep(0.19f, 0.45f, footprint);
+    // A product of frequencies has an extra sideband. Filter the alternating
+    // over/under term separately from the round undulations of the yarns.
+    const float2 alternation = 1.0f - smoothstep(0.19f, 0.45f, footprint + crossWidth);
+    const float2 weights = 0.5f * (visible + float2(over, -over) * alternation);
+    float2 slope = 2.0f * yarnSin * yarnCos * weights * (0.25f + 0.055f * slub);
+    // Unbleached, high-relief bundles retain variation in dye uptake even
+    // when the much finer over/under pattern has fallen below pixel size.
+    // Reuse the filtered material-space signal so the grain follows a fold.
+    const float coarse = smoothstep(0.60f, 1.0f, relief) * (1.0f - twill);
+    float dye = dot(slub, float2(0.046f, 0.037f)) * (1.0f + 0.92f * coarse) + 0.016f * ridge
+        + (0.079f + 0.045f * coarse) * dot(yarnCos * yarnCos - 0.5f, weights);
+    // Close up, resolve a few fine, slightly twisted fibres inside each
+    // bundle. Their own bandwidth cuts them out well before the yarns fade.
+    if (min(footprint.x, footprint.y) < 0.15f)
+    {
+        const float2 twist = float2(0.064f, -0.081f);
+        const float2 fineWidth = 3.0f * footprint + abs(twist) * footprint.yx;
+        const float2 fine = sin(6.2831853f * (3.0f * thread + twist * thread.yx + 0.28f * slub)) *
+            (1.0f - smoothstep(0.16f, 0.42f, fineWidth));
+        slope += 0.041f * fine;
+        dye += 0.013f * (fine.x + fine.y);
+    }
+    slope += (0.034f + 0.034f * coarse) * slub + float2(0.018f, -0.018f) * ridge;
+    return float4(slope, dye, over) * relief;
 }
 
 PS_OUTPUT ShadeSurface<let opaqueWeave : bool>(VS_OUTPUT input)
@@ -1570,11 +1610,17 @@ PS_OUTPUT ShadeSurface<let opaqueWeave : bool>(VS_OUTPUT input)
         normal = geomTangent * tangentNormal.x + geomBitangent * tangentNormal.y + geomNormal * tangentNormal.z;
     }
 
-    if (opaqueWeave || (u_EntityId.z & (1 << 18)) != 0)
+    const bool woven = opaqueWeave || (u_EntityId.z & (1 << 18)) != 0;
+    float4 weave = float4(0.0f, 0.0f, 0.0f, 0.0f);
+    const float lip = woven ? input.v_TexCoord1.y : 0.0f;
+    const float fray = saturate(lip);
+    if (woven)
     {
-        const float3 weave = FabricWeave(sampleUV, duvdx, duvdy);
+        weave = FabricWeave(sampleUV, duvdx, duvdy);
         normal += geomTangent * weave.x + geomBitangent * weave.y;
-        albedo *= 1.0f + weave.z;
+        // The clean cross-section is denser and slightly darker. Pulled-out
+        // fibres scatter more and expose the lighter interior of the yarn.
+        albedo *= 1.0f + weave.z - 0.11f * abs(lip) + 0.26f * fray;
     }
     const float3 N = dot(normal, normal) > 1e-10f ? normalize(normal) : float3(0.0f, 1.0f, 0.0f);
     float3 T = geomTangent - N * dot(geomTangent, N);
@@ -1595,6 +1641,8 @@ PS_OUTPUT ShadeSurface<let opaqueWeave : bool>(VS_OUTPUT input)
         roughness = clamp(roughness * mrSample.g, 0.04f, 1.0f);
         metallic = saturate(metallic * mrSample.b);
     }
+    if (woven)
+        roughness = clamp(roughness - 0.80f * weave.z + 0.085f * abs(lip), 0.04f, 1.0f);
     float materialAO = 1.0f;
     if (u_TexFlagsEx.y > 0.5f)
     {
@@ -1619,6 +1667,18 @@ PS_OUTPUT ShadeSurface<let opaqueWeave : bool>(VS_OUTPUT input)
     bsdf.Subsurface = saturate(u_MetallicRoughness.z);
     bsdf.Anisotropy = clamp(u_MetallicRoughness.w, -0.95f, 0.95f);
     bsdf.Sheen = saturate(u_Emissive.w);
+    if (woven)
+    {
+        // Resolved warp and weft exchange the broad and narrow GGX axes.
+        // As the weave fades, the authored average lobe takes over again.
+        const float orientation = 1.0f - abs(weave.w) + 1.45f * weave.w;
+        bsdf.Anisotropy = clamp(bsdf.Anisotropy * orientation, -0.95f, 0.95f);
+        bsdf.Sheen = saturate(bsdf.Sheen * (1.0f + 1.8f * weave.z + 0.45f * fray));
+        // Approximate optical depth relative to a 3 mm reference sheet,
+        // retaining the artist's transmission, including a true zero.
+        const float opticalDepth = 1.555f / (1.0f + 185.0f * max(input.v_TexCoord1.x, 0.0f));
+        bsdf.Subsurface = saturate(bsdf.Subsurface * opticalDepth * (1.0f - weave.z + 0.25f * fray));
+    }
     bsdf.ClearCoat = saturate(u_MaterialEx0.x);
     bsdf.ClearCoatRoughness = clamp(u_MaterialEx0.y, 0.04f, 1.0f);
     bsdf.ShadingModel = shadingModel;

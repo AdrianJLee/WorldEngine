@@ -99,6 +99,7 @@ struct World::PoseSpaceDeformerComponent
 struct World::CharacterClothComponent
 struct World::ClothComponent
 struct World::ClothInteractionComponent
+struct World::ClothDamageComponent
 struct World::AnimOptimizationComponent
 struct World::UUID
 struct World::CameraSettings
