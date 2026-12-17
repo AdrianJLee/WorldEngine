@@ -347,12 +347,15 @@ def collect(folder, config):
     cycles = cycle_timing(raw, config, rows, inputs, offset)
     grips = list(events(raw, "grip"))
     sleeping_grips = [g for g in grips if g["resting"] == 1 and g["accepted"]]
-    wakes = [g for g in sleeping_grips if g["woke"] and g["forward_m"] > g["pitch_m"]]
+    awake = [g for g in sleeping_grips if g["woke"]]
+    forward = [g for g in awake if g["forward_m"] > 0]
+    wakes = [g for g in forward if g["forward_m"] > g["pitch_m"]]
     wake_status = "not sampled"
     if any(g["resting"] >= 0 for g in grips):
         wake_status = "no sleeping vertex grabbed"
     if sleeping_grips:
-        wake_status = "verified" if wakes else "no verified motion"
+        wake_status = "verified" if len(wakes) == len(sleeping_grips) else (
+            "partial" if wakes else "no verified motion")
     memory = memory_stats(folder, start, stop, trace) if config["seconds"] else None
     peaks = {key: max(rows, key=lambda row: row[key]) for key in ("max_speed", "depth_mm", "layer_contacts")}
     report = dict(settings=config, window=window, sha256=digest(folder / "frames.csv"),
@@ -365,7 +368,8 @@ def collect(folder, config):
                                     topology_ms="latest tear time plus current blade work across cloths",
                                     publish_ms="latest publication per cloth, summed"),
                   effective_milestones=effective_milestones, peaks=peaks,
-                  wake_checks=dict(status=wake_status, resting_grabs=len(sleeping_grips), verified_motion=len(wakes)),
+                  wake_checks=dict(status=wake_status, resting_grabs=len(sleeping_grips),
+                                   awakened=len(awake), moved_forward=len(forward), verified_motion=len(wakes)),
                   memory=memory, grips=grips, newly_torn_edges=rows[-1]["tears"]-trace[start-1]["tears"],
                   no_surface=[s for s in observations if s["faces"] == 0 or s.get("no_surface")],
                   targets={k: damage(v) for k, v in targets.items()},
@@ -412,7 +416,8 @@ def collect(folder, config):
                   "Missing timed cycle or early exit")
         check(memory["samples"] >= 2, "Missing in-session memory samples")
         check(groups["rest"] and groups["loaded_grabs"] and groups["release"], "Incomplete pile recovery cycle")
-        check(not sleeping_grips or wakes, "A resting fragment was grabbed, but none woke and moved")
+        check(len(awake) == len(sleeping_grips), "An accepted grip left a sleeping fragment asleep")
+        check(not sleeping_grips or wakes, "No sleeping fragment moved by more than a mesh pitch")
         for owner in ("curtain", "cape", "skirt"):
             check(any(g["owner"] == owner and g["phase"] == "layer" and g["accepted"]
                       and g["forward_m"] > g["pitch_m"] for g in grips), "No verified pull on " + owner)

@@ -19,7 +19,8 @@ inline float Dihedral(const vec3& axis, const vec3& n0, const vec3& n1)
 constexpr uint32_t BlockSize = 160;
 template<class T>
 std::vector<uint32_t> ColorAndPartition(std::vector<T>& constraints, uint32_t blocks,
-	const std::vector<ClothParticle>& particles, std::vector<uint32_t>* inverse = nullptr)
+	const std::vector<ClothParticle>& particles, std::vector<uint32_t>* inverse = nullptr,
+	const std::vector<uint8_t>* dormant = nullptr)
 {
 	std::vector<uint64_t> used(particles.size(), 0);
 	std::vector<uint32_t> colors(1, 0), offsets(blocks + 2, 0);
@@ -28,6 +29,11 @@ std::vector<uint32_t> ColorAndPartition(std::vector<T>& constraints, uint32_t bl
 	uint32_t overflow = 64;
 	for (const T& c : constraints)
 	{
+		if (dormant && (*dormant)[c.V.x])
+		{
+			keys.emplace_back(Invalid, Invalid);
+			continue;
+		}
 		uint64_t mask = 0;
 		uint32_t lo = Invalid, hi = 0;
 		for (int j = 0; j < c.V.length(); ++j)
@@ -54,12 +60,20 @@ std::vector<uint32_t> ColorAndPartition(std::vector<T>& constraints, uint32_t bl
 	// Sort only integer indices in the first pass. Large constraints move once.
 	std::partial_sum(colors.begin(), colors.end(), colors.begin());
 	std::partial_sum(offsets.begin(), offsets.end(), offsets.begin());
-	std::vector<uint32_t> order(constraints.size());
-	for (uint32_t i = 0; i < constraints.size(); ++i)
-		order[colors[keys[i].first]++] = i;
-	auto cursor = offsets;
+	// Sleeping islands share no vertices with the active graph. They
+	// need stable triangle IDs for picking and CCD, but no solver colour.
+	std::vector<uint32_t> order(offsets.back());
 	std::vector<T> sorted(constraints.size());
 	if (inverse) inverse->resize(constraints.size());
+	uint32_t tail = offsets.back();
+	for (uint32_t i = 0; i < constraints.size(); ++i)
+		if (keys[i].first == Invalid)
+		{
+			if (inverse) (*inverse)[i] = tail;
+			sorted[tail++] = constraints[i];
+		}
+		else order[colors[keys[i].first]++] = i;
+	auto cursor = offsets;
 	for (uint32_t i : order)
 	{
 		const auto target = cursor[keys[i].second]++;
@@ -337,7 +351,8 @@ void State::Rebuild(float density, bool patch)
 	{
 		if (job == 0)
 		{
-			faces = ColorAndPartition(Faces, blocks, particles, &SurfaceToFace);
+			faces = ColorAndPartition(Faces, blocks, particles, &SurfaceToFace, Dormant.empty() ? nullptr : &Dormant);
+			DynamicFaces = faces.back();
 			BuildTree(parents,oldFaces);
 		}
 		else if (job == 1)
@@ -532,8 +547,9 @@ void State::RefreshTethers()
 
 void State::RefreshStiffness()
 {
-	for (auto& f : Faces)
+	for (uint32_t i = 0; i < DynamicFaces; ++i)
 	{
+		auto& f = Faces[i];
 		const float sum = Stiffness[f.V.x] + Stiffness[f.V.y] + Stiffness[f.V.z];
 		f.InverseStiffness = sum > Epsilon ? 3.0f / sum : 0.0f;
 	}
@@ -573,8 +589,10 @@ void State::Begin(float density)
 		// pile. Attaching a new pin starts a sweep at the actual surface.
 		if (pinned && Tethers[i].Anchor!=i) p.PreviousTarget=p.Position;
 		changedSupport |= pinned != (Tethers[i].Anchor == i);
-		Nodes[i] = {p.Position, pinned ? 0.0f : 1.0f / std::max(p.Mass, 1.0e-12f), p.Position,
-			std::max(0.0f, p.Weights.Thickness * Step->Material.Thickness)};
+		const float radius = std::max(0.0f, p.Weights.Thickness * Step->Material.Thickness);
+		if (CachedBounds && Mesh.Resting[i] && (Nodes[i].X != p.Position || Nodes[i].Radius != radius))
+			CachedBounds = false;
+		Nodes[i] = {p.Position, pinned ? 0.0f : 1.0f / std::max(p.Mass, 1.0e-12f), p.Position, radius};
 	}
 	if (changedSupport)
 	{
@@ -599,8 +617,9 @@ void State::Predict(float h, float fraction)
 	if (aerodynamics)
 	{
 		std::fill(Forces.begin(), Forces.end(), vec3(0));
-		for (const auto& f : Faces)
+		for (uint32_t i = 0; i < DynamicFaces; ++i)
 		{
+			const auto& f = Faces[i];
 			if (Fixed(f.V.x)) continue;
 			const auto& a = particles[f.V.x];
 			const auto& b = particles[f.V.y];
@@ -628,16 +647,16 @@ void State::Predict(float h, float fraction)
 			Forces[f.V.z] += force;
 		}
 	}
-	for (uint32_t i = 0; i < Nodes.size(); ++i)
+	ForMovingVertex([&](uint32_t i)
 	{
 		auto& n = Nodes[i];
 		const auto& p = particles[i];
 		n.Start = n.X;
-		if (Fixed(uint32_t(i))) continue;
+		if (Fixed(i)) return;
 		if (n.InvMass == 0.0f)
 		{
 			n.X = glm::mix(p.PreviousTarget, p.Target, fraction);
-			continue;
+			return;
 		}
 		vec3 velocity = (p.Velocity + Step->Gravity * h) * damping;
 		if (aerodynamics)
@@ -649,7 +668,7 @@ void State::Predict(float h, float fraction)
 			velocity += Square(dv) > budget ? dv * std::sqrt(budget / Square(dv)) : dv;
 		}
 		n.X += velocity * h;
-	}
+	});
 	ProjectGrip(h, fraction, true);
 	// A slack grip's trial position is not a tensile impulse. Always measure
 	// the actual solved strain at the end of each substep in Integrate.
@@ -809,13 +828,13 @@ void State::ProjectSupports(float h, float fraction, bool first)
 	constexpr float recoveryRate = 30.f;
 	constexpr float release = 1.f / recoveryRate;
 	const float retained = std::max(0.f, 1.f - recoveryRate * h);
-	for (size_t i = 0; i < Nodes.size(); ++i)
+	ForMovingVertex([&](uint32_t i)
 	{
 		auto& n = Nodes[i];
 		if (n.InvMass == 0.0f)
-			continue;
+			return;
 		const auto& p = particles[i];
-		if (Released[i] && p.Weights.Pin <= 0.0f) continue;
+		if (Released[i] && p.Weights.Pin <= 0.0f) return;
 		const vec3 target = glm::mix(p.PreviousTarget, p.Target, fraction);
 		const auto tether = Tethers[i];
 		if (tether.Anchor != Invalid && Nodes[tether.Anchor].InvMass == 0.0f && p.Weights.Stiffness > Epsilon)
@@ -854,7 +873,7 @@ void State::ProjectSupports(float h, float fraction, bool first)
 		const float limit = p.Weights.MaxDistance;
 		if (Square(diff) > limit * limit)
 			n.X = target + diff * (limit / glm::length(diff));
-	}
+	});
 	// A cut can turn a well-conditioned triangle into a high-aspect-ratio
 	// sliver. Project the directional metric on its edges as well so the short
 	// dimension is constrained even when the two chart gradients nearly cancel.
@@ -902,18 +921,18 @@ void State::ProjectCutLoad(float h, float fraction)
 	if (Grab != Invalid && Tethers[Grab].Anchor != Invalid)
 	{
 		const vec3 origin = GrabStart + fraction * GripTravel + GripContactOffset - GripOffset;
-		for (size_t i = 0; i < Nodes.size(); ++i)
+		ForMovingVertex([&](uint32_t i)
 		{
 			auto& n = Nodes[i];
 			const float length = GripDistance[i];
 			if (length < Epsilon || length == std::numeric_limits<float>::max() || !n.InvMass || Stiffness[i] <= Epsilon)
-				continue;
+				return;
 			const vec3 d = n.X - origin;
 			const float l2 = Square(d);
-			if (l2 <= length * length) continue;
+			if (l2 <= length * length) return;
 			const float alpha = .5f * compliance * length * length / (Area[i] * Stiffness[i]);
 			n.X -= d * (.68f * (1.f - length / std::sqrt(l2)) * n.InvMass / (n.InvMass + alpha));
-		}
+		});
 	}
 	// A fixed neighbourhood avoids switching constraints on and off as the
 	// lip moves. Alternate a full sweep with local successive over-relaxation.
@@ -994,7 +1013,7 @@ void State::Measure(bool final)
 void State::Integrate(float h, bool last)
 {
 	if (last || Step->Tearing) Measure(last);
-	for (size_t i = 0; i < Nodes.size(); ++i)
+	ForMovingVertex([&](uint32_t i)
 	{
 		auto& p = Mesh.Particles[i];
 		auto& n = Nodes[i];
@@ -1002,7 +1021,7 @@ void State::Integrate(float h, bool last)
 			n.X = n.Start;
 		p.Velocity = (n.X - n.Start) / h;
 		p.Position = n.X;
-	}
+	});
 	// Damp only relative axial vibration of cut elements. Each impulse is
 	// central and cannot remove rigid translation, rotation or hinge motion.
 	if (Mesh.CutSegments)

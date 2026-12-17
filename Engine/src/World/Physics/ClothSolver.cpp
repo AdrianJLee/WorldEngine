@@ -256,6 +256,18 @@ namespace World::ClothDetail
 		// Independent sleeping islands retain immutable triangles and collision
 		// ownership, but need no edge graph, bending rows or grip stencils.
 		std::vector<uint8_t> Dormant;
+		// A material index stays addressable even when its island has no
+		// dynamic constraints. Dynamic faces occupy the prefix of Faces.
+		uint32_t DynamicFaces = 0;
+		std::vector<uint32_t> MovingVertices, RefitOrder;
+		bool CachedBounds = false;
+		template<class F> void ForMovingVertex(F&& fn) const
+		{
+			if (CachedBounds)
+				for (uint32_t i : MovingVertices) fn(i);
+			else
+				for (uint32_t i = 0; i < Nodes.size(); ++i) fn(i);
+		}
 		bool RestoreGraph = false;
 		bool WokeOnContact = false;
 		void RestoreAwake();
@@ -795,7 +807,7 @@ namespace World
 						// Match the order of the parallel waves, including the
 						// serial tail for constraints spanning multiple blocks.
 						if (s.Blocks.empty())
-							s.ProjectBlock(h, k == 0, {0, static_cast<uint32_t>(s.Faces.size()),
+							s.ProjectBlock(h, k == 0, {0, s.DynamicFaces,
 								0, static_cast<uint32_t>(s.Hinges.size())});
 						else
 						{
@@ -818,7 +830,7 @@ namespace World
 							if (block != Invalid)
 								s->ProjectBlock(h, k == 0, s->Blocks[block]);
 							else
-								s->ProjectBlock(h, k == 0, {0, static_cast<uint32_t>(s->Faces.size()),
+								s->ProjectBlock(h, k == 0, {0, s->DynamicFaces,
 									0, static_cast<uint32_t>(s->Hinges.size())});
 						});
 					each([&](State& s)

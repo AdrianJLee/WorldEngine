@@ -2,6 +2,8 @@
 // read-only, posed collision surface, not a set of pins on the rest sheet.
 void State::Regroup(const std::vector<uint32_t>& old)
 {
+	// A pin edit may change membership without splitting a triangle.
+	CachedBounds = false;
 	auto previous = std::move(Pieces);
 	Pieces.clear();
 	Pieces.resize(Impact.size());
@@ -58,6 +60,7 @@ void State::WakeVertex(uint32_t vertex)
 	piece.Below = Invalid;
 	if (!piece.Asleep) return;
 	piece.Asleep = false;
+	CachedBounds = false;
 	if (vertex<Dormant.size() && Dormant[vertex]) RestoreGraph=true;
 	for (uint32_t k=piece.First; k<piece.First+piece.Count; ++k)
 	{
@@ -365,6 +368,7 @@ void State::Settle(float dt)
 			if (fade<=0.f) Mesh.Resting[v] = 2;
 		}
 		piece.Retired = fade<=0.f;
+		if (piece.Retired) CachedBounds = false;
 	}
 	CountPieces();
 }

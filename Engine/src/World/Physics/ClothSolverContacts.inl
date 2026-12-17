@@ -384,6 +384,14 @@ void State::BuildTree(const std::vector<uint32_t>& parents, const std::vector<Me
 		}
 		if (end - begin == 1)
 			return slot;
+		// Place the frozen pile below one root. Dynamic-vs-pile sweeps
+		// still visit the exact leaves, while pile-vs-pile stops here.
+		if (begin == 0 && end == count && DynamicFaces && DynamicFaces < count)
+		{
+			Tree[slot].Left = recurse(recurse, 0, DynamicFaces);
+			Tree[slot].Right = recurse(recurse, DynamicFaces, count);
+			return slot;
+		}
 		vec3 lo = centers[order[begin]], hi = lo;
 		for (uint32_t i = begin + 1; i < end; ++i)
 		{
@@ -581,16 +589,30 @@ void State::Refit()
 		}
 	}
 	if (HasRest) TreeMotion.resize(Tree.size());
+	else CachedBounds = false;
 	if constexpr (secondary) RedirectedTree.resize(Tree.size());
 	else SweepEnd.resize(Nodes.size());
-	for (size_t i = 0; i < Nodes.size(); ++i)
+	// Keep full-skin boxes for sleeping leaves in both passes. These are
+	// conservative for the inner sweep, whose feature test uses InnerSkin.
+	// Sleeping during the life of a cache only adds work to the list.
+	// Waking, retiring, edits and changes to the skin invalidate the list.
+	const bool cache = !secondary && !CachedBounds && HasRest &&
+		(Mesh.ActiveVertices + 256 < Nodes.size() || Mesh.ActiveVertices <= Nodes.size() * 3 / 4);
+	if (cache)
+	{
+		MovingVertices.clear();
+		RefitOrder.clear();
+		Redirected.assign(Nodes.size(), 0);
+		RedirectedTree.assign(Tree.size(), 0);
+	}
+	auto vertex = [&](size_t i)
 	{
 		const auto& n = Nodes[i];
 		if constexpr (!secondary) SweepEnd[i] = n.X;
 		const float radius = (secondary ? InnerSkin : 1.f) * n.Radius;
 		Swept[i] = {glm::min(n.X, n.Start) - radius, glm::max(n.X, n.Start) + radius};
-	}
-	for (size_t i = Tree.size(); i-- > 0;)
+	};
+	auto refit = [&](size_t i)
 	{
 		auto& cell = Tree[i];
 		if (cell.Right == Invalid)
@@ -606,7 +628,24 @@ void State::Refit()
 			if (HasRest) TreeMotion[i] = TreeMotion[cell.Left] | TreeMotion[cell.Right];
 			if constexpr (secondary) RedirectedTree[i] = RedirectedTree[cell.Left] | RedirectedTree[cell.Right];
 		}
+	};
+	if (CachedBounds)
+	{
+		for (uint32_t i : MovingVertices) vertex(i);
+		for (uint32_t i : RefitOrder) refit(i);
+		return;
 	}
+	for (size_t i = 0; i < Nodes.size(); ++i)
+	{
+		vertex(i);
+		if (cache && !Mesh.Resting[i]) MovingVertices.push_back(uint32_t(i));
+	}
+	for (size_t i = Tree.size(); i-- > 0;)
+	{
+		refit(i);
+		if (cache && (TreeMotion[i]&1)) RefitOrder.push_back(uint32_t(i));
+	}
+	CachedBounds = cache;
 }
 
 bool State::MarkRedirected(bool first)
@@ -614,7 +653,7 @@ bool State::MarkRedirected(bool first)
 	if (SweepEnd.empty()) return false;
 	Redirected.resize(Nodes.size());
 	bool any = false;
-	for (size_t i = 0; i < Nodes.size(); ++i)
+	auto mark = [&](size_t i)
 	{
 		const auto& p = Nodes[i];
 		// Refine if either side used a significant part of the remaining
@@ -626,7 +665,8 @@ bool State::MarkRedirected(bool first)
 		Redirected[i] = changed || sliding;
 		any |= changed || sliding;
 		SweepEnd[i] = p.X;
-	}
+	};
+	ForMovingVertex(mark);
 	return any;
 }
 
