@@ -2880,6 +2880,8 @@ function(we_cloth_test name)
     add_dependencies(World${name}Tests WeCopyRuntimeDllForTests)
 endfunction()
 we_cloth_test(ClothSolver)
+add_test(NAME World.ClothCutRelease COMMAND WorldClothSolverTests --cut-release)
+set_tests_properties(World.ClothCutRelease PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 360)
 we_cloth_test(ClothScene)
 # Exercise the same subdivision and UV-chart implementation without requiring
 # a graphics device or exporting renderer internals from WorldRuntime.

@@ -23,6 +23,7 @@
 #include "World/WUI/Widgets/WuiChrome.h"
 #include "World/WUI/Widgets/WuiModal.h"
 #include "WUI/Panels/MaterialEditorPanel.h"
+#include "WUI/Panels/ClothAssetEditorPanel.h"
 #include "WUI/Panels/ModelPreviewPanel.h"
 #include "WUI/Panels/PrefabPanel.h"
 #include "WUI/Panels/SettingsPanel.h"
@@ -126,6 +127,7 @@ void RegisterAttachNode(const std::string& panel, const Wui::WuiRect& rect, cons
 		};
 
 		constexpr const char* kMaterialPanelPrefix = "material:";
+		constexpr const char* kClothPanelPrefix = "cloth:";
 		constexpr const char* kModelPanelPrefix = "model:";
 		constexpr const char* kScriptPanelPrefix = "script:";
 		constexpr const char* kPrefabPanelPrefix = "prefab:";

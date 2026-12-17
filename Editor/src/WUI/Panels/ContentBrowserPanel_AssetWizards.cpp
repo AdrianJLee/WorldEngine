@@ -1012,8 +1012,10 @@ void ContentBrowserPanel::RegisterSliceNode(const BrowserSlice& slice, const Wui
 			? Wui::Tr("panel.content_browser.slice.folder.tooltip", "Folder under the content root: ") + logical
 			: Wui::Tr("panel.content_browser.slice.asset.tooltip", "Asset: ") + logical + " · "
 				+ slice.TypeLabel
-				+ Wui::Tr("panel.content_browser.slice.asset.hint",
-					" — drag it onto a texture slot / material title");
+				+ (LowerExtension(slice.Path) == ".wcloth"
+					? Wui::Tr("panel.cloth.open_hint", " — double-click to edit this cloth in its own tab.")
+					: Wui::Tr("panel.content_browser.slice.asset.hint",
+						" — drag it onto a texture slot / material title"));
 		node.Tooltip = tooltip;
 		node.Rect = rect;
 		node.Enabled = true;

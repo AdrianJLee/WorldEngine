@@ -31,6 +31,15 @@ namespace World
 		using Clock = std::chrono::steady_clock;
 		using Vertex = Asset::ClothVertex;
 		using Fabric = Asset::ClothAsset;
+		// Owned by the private preview registry, never by a global entity ID.
+		struct AssetPreviewTag
+		{
+			std::shared_ptr<const ClothFrame> Display;
+			std::vector<uint8_t> Selection;
+			uint64_t SelectionTopology = 0;
+			entt::entity Owner = entt::null;
+			uint32_t Hover = UINT32_MAX;
+		};
 		namespace IO = Asset::ClothAssetIO;
 
 		// A content invalidation never transports a pointer or a simulation between scenes.
@@ -82,7 +91,7 @@ namespace World
 			uint64_t ContentVersion = 0, SourceTopology = 0, Seen = 0;
 			bool Paused = false, StepOnce = false, Sleeping = false, Ready = false, HasPrevious = false;
 			bool ForceReset = false, Rebind = false, NeedsRefresh = true, TopologyDirty = true;
-			bool Held = false;
+			bool Held = false, BindPoseOnly = false;
 			float CutCost = 0.f;
 			const Fabric* Asset() const { return Preview ? Preview.get() : Source.get(); }
 		};
@@ -394,7 +403,7 @@ namespace World
 		void CapturePose(Instance& inst)
 		{
 			auto& rig = inst.Rig;
-			if (!rig.Skin) return;
+			if (!rig.Skin || inst.BindPoseOnly) return;
 			if (const auto* bones = AnimationSystem::GetBoneModelMatrices(inst.Target);
 				bones && bones->size() == rig.BindPose.size()) rig.Bones = *bones;
 			if (rig.JointRemap.empty()) return;
@@ -1087,6 +1096,7 @@ namespace World
 				auto& ptr = sim.Instances[owner];
 				if (!ptr) ptr = std::make_unique<Instance>();
 				auto& inst = *ptr;
+				inst.BindPoseOnly = ClothSystem::IsAssetPreview(scene);
 				inst.Seen = sim.Epoch;
 				const auto* physics = r.try_get<ClothInteractionComponent>(owner);
 				const auto& options = physics ? *physics : defaults;
@@ -1210,11 +1220,69 @@ namespace World
 		}
 	}
 
+	void ClothSystem::SetAssetPreview(Scene& scene)
+	{
+		if (!scene.IsActive()) scene.m_Registry.ctx().emplace<AssetPreviewTag>();
+	}
+
+	bool ClothSystem::IsAssetPreview(const Scene& scene)
+	{
+		return !scene.IsActive() && scene.m_Registry.ctx().contains<AssetPreviewTag>();
+	}
+
+	bool ClothSystem::SetPreviewFrame(Scene& scene, entt::entity owner, std::shared_ptr<const ClothFrame> frame)
+	{
+		auto* preview = scene.m_Registry.ctx().find<AssetPreviewTag>();
+		if (!preview || scene.IsActive() || (preview->Owner != entt::null && preview->Owner != owner)) return false;
+		if (frame)
+		{
+			const auto* live = GetSimulationFrame(scene, owner);
+			if (!live || frame.get() == live || !frame->Error.empty() || frame->Shape != live->Shape ||
+				!frame->TopologyRevision || frame->Positions.empty() || frame->Indices.size() % 3 != 0 ||
+				std::any_of(frame->Indices.begin(), frame->Indices.end(),
+					[&](uint32_t i) { return i >= frame->Positions.size(); })) return false;
+		}
+		preview->Owner = owner;
+		preview->Display = std::move(frame);
+		preview->Selection.clear();
+		preview->Hover = UINT32_MAX;
+		return true;
+	}
+
+	void ClothSystem::SetPreviewSelection(Scene& scene, entt::entity owner, const std::vector<uint8_t>& mask, uint32_t hover)
+	{
+		auto* preview = scene.m_Registry.ctx().find<AssetPreviewTag>();
+		if (!preview || scene.IsActive() || preview->Display ||
+			(preview->Owner != entt::null && preview->Owner != owner)) return;
+		const auto* frame = GetSimulationFrame(scene, owner);
+		preview->Selection.clear();
+		preview->Hover = UINT32_MAX;
+		if (!frame || frame->CutSegments || frame->TornEdges) return;
+		preview->Owner = owner;
+		preview->SelectionTopology = frame->TopologyRevision;
+		if (mask.size() == frame->Positions.size()) preview->Selection = mask;
+		if (hover < frame->Positions.size()) preview->Hover = hover;
+	}
+
+	const std::vector<uint8_t>* ClothSystem::GetPreviewSelection(const Scene& scene, entt::entity owner, uint32_t& hover)
+	{
+		hover = UINT32_MAX;
+		const auto* preview = scene.m_Registry.ctx().find<AssetPreviewTag>();
+		if (!preview || scene.IsActive() || preview->Owner != owner || preview->Display ||
+			(preview->Selection.empty() && preview->Hover == UINT32_MAX)) return nullptr;
+		const auto* frame = GetSimulationFrame(scene, owner);
+		if (!frame || frame->TopologyRevision != preview->SelectionTopology) return nullptr;
+		hover = preview->Hover;
+		return &preview->Selection;
+	}
+
 	void ClothSystem::FixedUpdate(Scene& scene, float dt)
 	{
 		if (!(dt>0.f) || !std::isfinite(dt)) return;
 		auto& r = scene.m_Registry;
 		if (r.view<ClothComponent>().empty()) { r.ctx().erase<State>(); return; }
+		if (!scene.IsActive())
+			if (const auto* preview = r.ctx().find<AssetPreviewTag>(); preview && preview->Display) return;
 		auto& state = r.ctx().emplace<State>();
 		if (!state) state = std::make_shared<Simulation>();
 		Update(*state,scene,dt,true,false);
@@ -1224,6 +1292,8 @@ namespace World
 	{
 		auto& r = scene.m_Registry;
 		if (r.view<ClothComponent>().empty()) { r.ctx().erase<State>(); return; }
+		if (!scene.IsActive())
+			if (const auto* preview = r.ctx().find<AssetPreviewTag>(); preview && preview->Display) return;
 		auto& state = r.ctx().emplace<State>();
 		if (!state) state = std::make_shared<Simulation>();
 		const double fixed = 1.0 / std::clamp(PhysicsSettings::Get().FixedStepHz,1u,240u);
@@ -1244,6 +1314,15 @@ namespace World
 	}
 
 	const ClothFrame* ClothSystem::GetFrame(const Scene& scene, entt::entity entity)
+	{
+		if (!scene.IsActive())
+			if (const auto* preview = scene.m_Registry.ctx().find<AssetPreviewTag>();
+				preview && preview->Owner == entity && preview->Display && scene.m_Registry.valid(entity))
+				return preview->Display.get();
+		return GetSimulationFrame(scene, entity);
+	}
+
+	const ClothFrame* ClothSystem::GetSimulationFrame(const Scene& scene, entt::entity entity)
 	{
 		const auto* inst = Find(scene,entity);
 		return inst ? &inst->Frame : nullptr;
@@ -1567,6 +1646,7 @@ namespace World
 
 	void ClothSystem::Clear(Scene& scene)
 	{
+		if (auto* preview = scene.m_Registry.ctx().find<AssetPreviewTag>()) *preview = {};
 		scene.m_Registry.ctx().erase<State>();
 	}
 }

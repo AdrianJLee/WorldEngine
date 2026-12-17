@@ -204,8 +204,17 @@ using namespace Renderer3DDetail;
 				std::vector<glm::mat4> PrevCopy;
 			};
 			std::vector<FramePaletteEntry> FramePaletteCache;
-			const void* LastShadowPassCmd = nullptr;
-			uint64_t LastShadowPassFrame = UINT64_MAX;
+			// The level and all visible asset tabs submit into one frame slot.
+			// Starting a view cannot reclaim resources still used by another.
+			uint64_t UploadFrame = UINT64_MAX;
+			void BeginUploads()
+			{
+				const auto frame = Renderer::FrameNumber();
+				if (frame == UploadFrame) return;
+				UploadFrame = frame;
+				ObjectIndex = InstanceCursor = PaletteCursor = 0;
+				FramePaletteCache.clear();
+			}
 			Rhi::Handle<Rhi::Buffer> DefaultLightBuffer;
 			Rhi::Handle<Rhi::Buffer> DefaultDynamicLightsBuffer;
 			Rhi::Handle<Rhi::Buffer> DefaultLocalShadowBuffer;

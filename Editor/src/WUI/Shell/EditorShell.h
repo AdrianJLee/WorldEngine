@@ -44,6 +44,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <set>
 #include <string>
@@ -155,12 +156,14 @@ namespace World
 		void OpenPcgEditorForEntity(Entity entity, const std::string& logicalPath = "") override;
 		void OpenAssetPicker(std::string_view title, AssetCategory category, std::function<void(const std::string&)> onSelect) override;
 		void OpenAsset(const std::string& path) override;
+		bool InterceptClothExit(std::function<void()> resume = {});
 		bool RevealAssetInContentBrowser(const std::string& path) override { return RevealAsset(path); }
 		bool RevealAsset(const std::string& path);
 		void EnsureTilemapPanelFromId(const std::string& panelId);
 		TilemapEditorPanel* FindTilemapPanel(const std::string& logicalPath);
 		// Dynamic material panels (material:<path>) instantiated on restore.
 		void EnsureMaterialPanelFromId(const std::string& panelId);
+		void EnsureClothPanelFromId(const std::string& panelId);
 		void EnsureModelPanelFromId(const std::string& panelId);
 		void EnsurePrefabPanelFromId(const std::string& panelId);
 		void OpenScriptEditor(const std::string& logicalPath) override;
@@ -336,6 +339,8 @@ namespace World
 			bool startHidden = false);
 		void CloseFloatWindow(const std::string& panel, bool recordChange, Wui::WuiContext* ctx);
 		void HideFloatPanel(const std::string& panel, Wui::WuiContext* ctx);
+		bool InterceptClothClose(const std::string& panel, bool wholeWindow, const std::function<void()>& resume = {});
+		void UpdateClothDocuments();
 // ----------------------------------------------------------------------------
 		void StripIndependentPanelsFromTree(Wui::DockLayout& layout) const;
 		void RestoreDockedPanelsFromFloat(Wui::DockLayout& layout) const;

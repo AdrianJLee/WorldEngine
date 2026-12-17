@@ -1378,6 +1378,93 @@ namespace
 			"persistent high-frequency oscillation of the cut lip");
 	}
 
+	// Pull across the remaining bridge, not along the uncut length of the
+	// panel. Check rendered positions as well as virtual material traction:
+	// a triangulation diagonal may carry load but never qualify as a tear.
+	void CheckCutRelease(const Asset::ClothAsset& data)
+	{
+		const auto sheet = Particles(data);
+		uint32_t columns = 1;
+		while (columns < sheet.size() && sheet[columns].UV.y == sheet.front().UV.y) ++columns;
+		Require(columns >= 5 && sheet.size() % columns == 0 && sheet.size() / columns >= 4, "curtain lattice");
+		const auto row = uint32_t(sheet.size() / columns) / 2, middle = columns / 2;
+		const float span = glm::distance(sheet.front().Rest, sheet[columns-1].Rest);
+		for (int test = 0; test < 6; ++test)
+		{
+			ClothStep input;
+			input.Material = data.Fabric;
+			input.Substeps = 2;
+			input.Iterations = 3;
+			input.Tearing = test % 3 != 0;
+			input.LocalTearLimit = test % 3 == 1 ? .16f : 0.f;
+			ClothSolver cloth;
+			cloth.Performance.Pressure = 1.f;
+			Require(cloth.Initialize(sheet, data.Indices, data.Fabric, false, true), "curtain bridge setup");
+			const double mass = Totals(cloth).Mass;
+			auto slit = [&](uint32_t first, uint32_t last, float t)
+			{
+				std::vector<vec3> path;
+				for (auto x = first; x <= last; ++x)
+				{
+					const auto i = row * columns + x;
+					path.push_back(glm::mix(sheet[i].Rest, sheet[i+columns].Rest, t));
+				}
+				Require(cloth.CutStroke(path, .012f) > 0, "blade missed one side of the bridge");
+			};
+			slit(0, middle-1, .47f);
+			slit(middle+1, columns-1, test >= 3 ? .79f : .47f);
+			Require(Islands(cloth) == 1, "cut must leave one load path");
+			const auto grip = (row+1)*columns + middle;
+			const vec3 start = cloth.Particles[grip].Position;
+			std::vector<vec3> older;
+			float ratio = 0, peak = 0, late = 0, travel = 0;
+			constexpr int release = 57;
+			for (int tick = 0; tick < release + 600; ++tick)
+			{
+				if (tick >= 4 && tick < release)
+					cloth.SetGrab(grip, start + span * std::min(1.f, (tick-3)/32.f) * vec3(-1.3f, .06f, .02f));
+				if (tick == release) cloth.ReleaseGrab();
+				Tick(cloth, input);
+				if (tick < release)
+					travel = std::max(travel, start.x - cloth.Particles[grip].Position.x);
+				for (size_t k = 0; k < cloth.Indices.size(); ++k)
+				{
+					const auto& a = cloth.Particles[cloth.Indices[k]];
+					const auto& b = cloth.Particles[cloth.Indices[k%3 == 2 ? k-2 : k+1]];
+					const float len = glm::distance(a.Position,b.Position), rest = glm::distance(a.Rest,b.Rest);
+					Require(std::isfinite(len) && rest > 0, "invalid bridge geometry");
+					ratio = std::max(ratio, len / rest);
+					peak = std::max(peak, len - rest);
+				}
+				if (tick < release + 539) continue;
+				if (older.empty()) older.resize(cloth.Particles.size());
+				Require(older.size() == cloth.Particles.size(), "free crack growth after release");
+				for (size_t i = 0; i < older.size(); ++i)
+				{
+					const auto& p = cloth.Particles[i];
+					// Ignore pieces that have fallen completely out of the
+					// fixture. There is no floor in this solver-only test.
+					if (tick >= release + 540 && p.Position.y > sheet.back().Rest.y - span)
+						late = std::max(late, glm::length(p.Position - 2.f*p.Previous + older[i]));
+					older[i] = p.Previous;
+				}
+			}
+			const auto pieces = Islands(cloth);
+			std::cout << "Slit pull " << test << ": travel=" << travel << " ratio=" << ratio
+				<< " excess=" << peak << " m late=" << late << " m pieces=" << pieces
+				<< " tear=" << cloth.TornLength << " m\n";
+			Require(travel > span / columns, "grip did not move the cloth");
+			Require(ratio < 2.f && peak < .5f * span / (columns-1), "cut sprouted a long spike");
+			Require(late < .5f * data.Fabric.Thickness, "hanging cut keeps chattering after ten seconds");
+			Require(std::abs(Totals(cloth).Mass - mass) < mass * 1.e-6, "bridge lost fabric");
+			if (!input.Tearing) Require(!cloth.TornEdges && pieces == 1, "protected bridge split");
+			else if (input.LocalTearLimit > 0)
+				Require(cloth.TornEdges && cloth.TornLength <= input.LocalTearLimit + 1.e-6f && pieces == 1,
+					"local damage did not arrest");
+			else Require(cloth.TornEdges && pieces > 1, "unrestricted pull failed to detach cloth");
+		}
+	}
+
 	void CheckCutStroke(const Asset::ClothAsset& data)
 	{
 		auto particles = Particles(data);
@@ -1834,7 +1921,7 @@ namespace
 	}
 }
 
-int main()
+int main(int argc, char** argv)
 {
 	try
 	{
@@ -1846,6 +1933,11 @@ int main()
 		if (!World::Asset::ClothAssetIO::ReadFile(std::filesystem::absolute(path).u8string(), data, &error))
 			throw std::runtime_error("curtain.wcloth: " + error);
 		Require(data.Id != 0 && data.Vertices.size() > 3 && data.Indices.size() >= 6, "missing curtain geometry");
+		if (argc == 2 && std::string(argv[1]) == "--cut-release")
+		{
+			CheckCutRelease(data);
+			return 0;
+		}
 		CheckMotion(data);
 		CheckCollision(data);
 		CheckMovingSurfaces(data);

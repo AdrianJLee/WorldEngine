@@ -358,6 +358,13 @@ void ContentBrowserPanel::OpenItem(const std::filesystem::path& path){
 			Navigate(path);
 			return;
 		}
+		if (LowerExtension(path) == ".wcloth")
+		{
+			m_Host.OpenAsset(path.generic_u8string());
+			if (m_Ctx)
+				m_Ctx->RecordOp("browser", "open-cloth", path.filename().generic_u8string(), path.generic_u8string());
+			return;
+		}
 		{
 			const EditorAssetKind kind = DescribeAssetType(path, false).Kind;
 			if (kind == EditorAssetKind::CppHeader || kind == EditorAssetKind::CppSource)

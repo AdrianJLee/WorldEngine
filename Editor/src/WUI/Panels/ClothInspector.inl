@@ -249,6 +249,19 @@ namespace
 		ClothAuthoring::ApplyDraft(entity, nullptr);
 	}
 
+	void DrawGripFields(FabricRows& ui, Entity entity, ClothDamageComponent& c)
+	{
+		ui.Number({ "GrabResistance", "Grab resistance", "Higher values make the cloth harder to pull. Relative to the fabric response, 0.10-5.00x. Default 1.00x." },
+			c.GrabResistance, 0.1f, 5.0f, "x", 2);
+		ui.Number({ "GrabRadius", "Grab radius", "Spreads the pull along connected fabric. Range 0.010-0.300 m. Default 0.065 m." },
+			c.GrabRadius, 0.01f, 0.3f, "m", 3);
+		ui.Number({ "LocalTearLimit", "Tear length limit", "Local tear mode only. Maximum total rest length of torn edges since reset, excluding cuts. Range 0.010-5.000 m. Default 0.160 m." },
+			c.LocalTearLimit, 0.01f, 5.0f, "m", 3);
+		if (const auto* frame = ClothSystem::GetFrame(*entity.GetScene(), entity))
+			ui.Read({ "TornLength", "Torn length", "Total rest length of stress tears since reset. Cuts are excluded. Changing modes does not repair damage." },
+				FormatFloatText(frame->TornLength, 3) + " m");
+	}
+
 	float DrawFabricDamage(PanelHost& host, Wui::WuiContext& ctx, Wui::WuiRect rect, Wui::WuiRect visible,
 		Entity entity, ClothDamageComponent& c, std::vector<std::string>& changed)
 	{
@@ -279,15 +292,7 @@ namespace
 				changed.emplace_back("LimitedTearing");
 			}
 		}
-		ui.Number({ "GrabResistance", "Grab resistance", "Higher values make the cloth harder to pull. Relative to the fabric response, 0.10-5.00x. Default 1.00x." },
-			c.GrabResistance, 0.1f, 5.0f, "x", 2);
-		ui.Number({ "GrabRadius", "Grab radius", "Spreads the pull along connected fabric. Range 0.010-0.300 m. Default 0.065 m." },
-			c.GrabRadius, 0.01f, 0.3f, "m", 3);
-		ui.Number({ "LocalTearLimit", "Tear length limit", "Local tear mode only. Maximum total rest length of torn edges since reset, excluding cuts. Range 0.010-5.000 m. Default 0.160 m." },
-			c.LocalTearLimit, 0.01f, 5.0f, "m", 3);
-		if (const auto* frame = ClothSystem::GetFrame(*entity.GetScene(), entity))
-			ui.Read({ "TornLength", "Torn length", "Total rest length of stress tears since reset. Cuts are excluded. Changing modes does not repair damage." },
-				FormatFloatText(frame->TornLength, 3) + " m");
+		DrawGripFields(ui, entity, c);
 		if (ui.Group({ "FragmentSettings", "Fragment performance", "These settings apply to this cloth only. Save the scene to keep them." }, true))
 		{
 			ui.Toggle({ "AutoPerformance", "Auto budget", "Adapt simulation work to the scene budget. On by default." }, c.AutoPerformance);
@@ -305,6 +310,25 @@ namespace
 		}
 		CommitClothRows(ui, entity, before);
 		return ui.Y - rect.Y;
+	}
+
+	template<class Material>
+	void DrawFabricValues(FabricRows& ui, Material& displayed)
+	{
+		ui.Number({ "Density", "Surface density", "Mass per area from the selected fabric." }, displayed.Density, 0.01f, 5, "kg/m²", 3);
+		ui.Number({ "WarpCompliance", "Warp compliance", "Stretch along the warp. Larger values soften the fabric. Inherited by default." },
+			displayed.WarpCompliance, 0, 0.01f, "μm/N", 3, true, 1.e6f);
+		ui.Number({ "WeftCompliance", "Weft compliance", "Stretch along the weft. Larger values soften the fabric. Inherited by default." },
+			displayed.WeftCompliance, 0, 0.01f, "μm/N", 3, true, 1.e6f);
+		ui.Number({ "ShearCompliance", "Shear compliance", "In-plane shearing compliance from the selected fabric." },
+			displayed.ShearCompliance, 0, 0.1f, "μm/N", 2, true, 1.e6f);
+		ui.Number({ "BendCompliance", "Bend compliance", "Angular compliance across folds from the selected fabric." },
+			displayed.BendCompliance, 0, 1, "", 6);
+		ui.Number({ "Damping", "Damping", "Rate of velocity loss from the selected fabric." }, displayed.Damping, 0, 30, "/s", 2);
+		ui.Number({ "Friction", "Friction", "Surface contact friction from the selected fabric." }, displayed.Friction, 0, 2, "", 3);
+		ui.Number({ "Thickness", "Thickness", "Contact thickness from the selected fabric." }, displayed.Thickness, 0.0001f, 0.1f, "mm", 2, true, 1000.0f);
+		ui.Number({ "TearStrain", "Tear strain", "Tensile strain that starts a tear. Inherited by default." }, displayed.TearStrain, 0.01f, 5, "%", 1, true, 100.0f);
+		ui.Number({ "AirDrag", "Air drag", "Aerodynamic drag from the selected fabric." }, displayed.AirDrag, 0, 5, "", 2);
 	}
 
 	float DrawFabricPhysics(PanelHost& host, Wui::WuiContext& ctx, Wui::WuiRect rect, Wui::WuiRect visible,
@@ -338,20 +362,7 @@ namespace
 			auto displayed = c;
 			if (!before.Interaction->OverrideMaterial || !c.OverrideMaterial) CopyFabricValues(displayed, inherited);
 			const size_t count = changed.size();
-			ui.Number({ "Density", "Surface density", "Mass per area from the selected fabric." }, displayed.Density, 0.01f, 5, "kg/m²", 3);
-			ui.Number({ "WarpCompliance", "Warp compliance", "Stretch along the warp. Larger values soften the fabric. Inherited by default." },
-				displayed.WarpCompliance, 0, 0.01f, "μm/N", 3, true, 1.e6f);
-			ui.Number({ "WeftCompliance", "Weft compliance", "Stretch along the weft. Larger values soften the fabric. Inherited by default." },
-				displayed.WeftCompliance, 0, 0.01f, "μm/N", 3, true, 1.e6f);
-			ui.Number({ "ShearCompliance", "Shear compliance", "In-plane shearing compliance from the selected fabric." },
-				displayed.ShearCompliance, 0, 0.1f, "μm/N", 2, true, 1.e6f);
-			ui.Number({ "BendCompliance", "Bend compliance", "Angular compliance across folds from the selected fabric." },
-				displayed.BendCompliance, 0, 1, "", 6);
-			ui.Number({ "Damping", "Damping", "Rate of velocity loss from the selected fabric." }, displayed.Damping, 0, 30, "/s", 2);
-			ui.Number({ "Friction", "Friction", "Surface contact friction from the selected fabric." }, displayed.Friction, 0, 2, "", 3);
-			ui.Number({ "Thickness", "Thickness", "Contact thickness from the selected fabric." }, displayed.Thickness, 0.0001f, 0.1f, "mm", 2, true, 1000.0f);
-			ui.Number({ "TearStrain", "Tear strain", "Tensile strain that starts a tear. Inherited by default." }, displayed.TearStrain, 0.01f, 5, "%", 1, true, 100.0f);
-			ui.Number({ "AirDrag", "Air drag", "Aerodynamic drag from the selected fabric." }, displayed.AirDrag, 0, 5, "", 2);
+			DrawFabricValues(ui, displayed);
 			if (changed.size() != count || (!before.Interaction->OverrideMaterial && c.OverrideMaterial))
 			{
 				ClothAuthoring::BeginOverride(entity, before);
@@ -372,52 +383,16 @@ namespace
 		return ui.Y - rect.Y;
 	}
 
-	void DrawClothTools(FabricRows& ui, Entity entity, ClothComponent& c)
+	void DrawBrushSettings(FabricRows& ui, Entity entity, const ClothComponent& c, std::array<float, 5>* rampStart = nullptr)
 	{
 		using namespace ClothAuthoring;
 		auto& work = For(entity);
 		Scene& scene = *entity.GetScene();
-		const bool paused = ClothSystem::IsPaused(scene, entity);
-		const auto buttons = ui.Row();
-		FabricField pause = paused
-			? FabricField("Resume", "Resume", "Resume the simulation from this frame.")
-			: FabricField("Pause", "Pause", "Freeze the preview. Running by default.");
-		pause.Key = "Pause";
-		if (ui.Action(buttons, 0, 3, pause, c.Enabled != 0, paused, Wui::Tr("panel.properties.fabric.enable_first", "Enable cloth first.")))
-			ClothSystem::SetPaused(scene, entity, !paused);
-		if (ui.Action(buttons, 1, 3, { "Step", "Step", "Pause and advance one fixed tick." }, c.Enabled != 0, false,
-			Wui::Tr("panel.properties.fabric.enable_first", "Enable cloth first.")))
-		{
-			ClothSystem::SetPaused(scene, entity, true);
-			ClothSystem::SingleStep(scene, entity);
-		}
-		if (ui.Action(buttons, 2, 3, { "Reset", "Reset", "Restore rest geometry and clear transient cuts and grabs. Painted weights are retained." }))
-		{
-			ClothSystem::Release(scene, entity);
-			ClothSystem::Reset(scene, entity);
-			work.Error.clear();
-		}
-		int tool = static_cast<int>(work.Mode);
-		if (ui.Choice({ "Tool", "Viewport tool", "Use the left mouse button. Esc exits. Default Select." },
-			{ Wui::Tr("panel.properties.fabric.select", "Select"), Wui::Tr("panel.properties.fabric.grab", "Grab"),
-			  Wui::Tr("panel.properties.fabric.cut", "Cut"), Wui::Tr("panel.properties.fabric.brush", "Paint"),
-			  Wui::Tr("panel.properties.fabric.smooth", "Smooth") }, tool))
-		{
-			SetTool(work, static_cast<Tool>(tool));
-			work.Error.clear();
-			// Re-selecting the viewport mode also activates the hierarchy tab. Keep the
-			// artist's brush and weight controls in view when the two panels share a dock.
-			if (work.Mode != Tool::Select && ui.Host.GetEditorToolMode() != EditorToolMode::Select)
-			{
-				ui.Host.SetEditorToolMode(EditorToolMode::Select);
-				ui.Host.ActivatePanel("properties");
-			}
-		}
 		if (work.Mode == Tool::Cut)
 			ui.Number({ "CutRadius", "Cut radius", "Distance from the cut path. Use [ ] in the viewport. Default 12 mm." },
 				work.CutRadius, 0.001f, 0.25f, "mm", 1, false, 1000);
 		const bool painting = work.Mode == Tool::Paint || work.Mode == Tool::Smooth;
-		if (painting || c.DebugView == 6)
+		if (painting || rampStart || c.DebugView == 6)
 		{
 			if (ui.Choice({ "Channel", "Weight map", "Blue to red represents low to high weights. Default Pin." },
 				{ Wui::Tr("panel.properties.fabric.pin", "Pin"), Wui::Tr("panel.properties.fabric.distance", "Max distance"),
@@ -425,20 +400,29 @@ namespace
 				  Wui::Tr("panel.properties.fabric.strength", "Strength") }, work.Channel))
 				ClothSystem::SetWeightChannel(scene, entity, static_cast<uint8_t>(work.Channel));
 		}
-		if (painting)
+		if (painting || rampStart)
 		{
 			ui.Number({ "Radius", "Brush radius", "Distance along the surface. Use [ ] in the viewport. Default 0.12 m." },
 				work.Radius, 0.005f, 5, "m", 3, false);
 			ui.Number({ "Opacity", "Brush strength", "Blend per dab. Hold Shift to smooth. Default 50%." },
 				work.Strength, 0.01f, 1, "%", 1, false, 100);
-			if (work.Mode == Tool::Paint)
+			if (work.Mode == Tool::Paint || rampStart)
 			{
 				const float lo = work.Channel >= 3 ? 0.01f : 0;
 				const float hi = work.Channel == 0 ? 1.0f : work.Channel == 1 ? 100.0f : 4.0f;
 				ui.Number({ "Weight", "Target value", "Pin 1 locks a vertex. Distance is in metres. Other maps default to a multiplier of 1." },
 					work.Values[work.Channel], lo, hi, work.Channel == 1 ? "m" : work.Channel ? "x" : "", 3, false);
+				if (rampStart)
+					ui.Number({ "RampStart", "Gradient start", "Value at the start of the UV drag. Defaults to this channel's minimum." },
+						(*rampStart)[work.Channel], lo, hi, work.Channel == 1 ? "m" : work.Channel ? "x" : "", 3, false);
 			}
 		}
+	}
+
+	void DrawClothDiagnostics(FabricRows& ui, Entity entity, ClothComponent& c)
+	{
+		auto& work = ClothAuthoring::For(entity);
+		Scene& scene = *entity.GetScene();
 		// The brush's automatic heat map lives on the preview frame only. Picking
 		// Weights explicitly (even if already shown) makes it the artist's choice.
 		const auto* preview = ClothSystem::GetFrame(scene, entity);
@@ -490,6 +474,51 @@ namespace
 		if (!work.Error.empty()) ui.Read({ "Warning", "Cloth warning", "Correct the input and try again." }, work.Error);
 	}
 
+	void DrawClothTools(FabricRows& ui, Entity entity, ClothComponent& c)
+	{
+		using namespace ClothAuthoring;
+		auto& work = For(entity);
+		Scene& scene = *entity.GetScene();
+		const bool paused = ClothSystem::IsPaused(scene, entity);
+		const auto buttons = ui.Row();
+		FabricField pause = paused
+			? FabricField("Resume", "Resume", "Resume the simulation from this frame.")
+			: FabricField("Pause", "Pause", "Freeze the preview. Running by default.");
+		pause.Key = "Pause";
+		if (ui.Action(buttons, 0, 3, pause, c.Enabled != 0, paused, Wui::Tr("panel.properties.fabric.enable_first", "Enable cloth first.")))
+			ClothSystem::SetPaused(scene, entity, !paused);
+		if (ui.Action(buttons, 1, 3, { "Step", "Step", "Pause and advance one fixed tick." }, c.Enabled != 0, false,
+			Wui::Tr("panel.properties.fabric.enable_first", "Enable cloth first.")))
+		{
+			ClothSystem::SetPaused(scene, entity, true);
+			ClothSystem::SingleStep(scene, entity);
+		}
+		if (ui.Action(buttons, 2, 3, { "Reset", "Reset", "Restore rest geometry and clear transient cuts and grabs. Painted weights are retained." }))
+		{
+			ClothSystem::Release(scene, entity);
+			ClothSystem::Reset(scene, entity);
+			work.Error.clear();
+		}
+		int tool = static_cast<int>(work.Mode);
+		if (ui.Choice({ "Tool", "Viewport tool", "Use the left mouse button. Esc exits. Default Select." },
+			{ Wui::Tr("panel.properties.fabric.select", "Select"), Wui::Tr("panel.properties.fabric.grab", "Grab"),
+			  Wui::Tr("panel.properties.fabric.cut", "Cut"), Wui::Tr("panel.properties.fabric.brush", "Paint"),
+			  Wui::Tr("panel.properties.fabric.smooth", "Smooth") }, tool))
+		{
+			SetTool(work, static_cast<Tool>(tool));
+			work.Error.clear();
+			// Re-selecting the viewport mode also activates the hierarchy tab. Keep the
+			// artist's brush and weight controls in view when the two panels share a dock.
+			if (work.Mode != Tool::Select && ui.Host.GetEditorToolMode() != EditorToolMode::Select)
+			{
+				ui.Host.SetEditorToolMode(EditorToolMode::Select);
+				ui.Host.ActivatePanel("properties");
+			}
+		}
+		DrawBrushSettings(ui, entity, c);
+		DrawClothDiagnostics(ui, entity, c);
+	}
+
 	void DrawClothBinding(FabricRows& ui, Entity owner, ClothComponent& c)
 	{
 		const auto& registry = std::as_const(*owner.GetScene()).GetRegistry();
@@ -518,10 +547,10 @@ namespace
 		}
 	}
 
-	void DrawClothBones(FabricRows& ui, Entity owner, const ClothComponent& c)
+	void DrawClothBones(FabricRows& ui, Entity owner, const ClothComponent& c, ClothAuthoring::AssetFields* fields = nullptr)
 	{
 		using namespace ClothAuthoring;
-		const Fabric* current = ClothSystem::PeekAsset(*owner.GetScene(), owner);
+		const Fabric* current = fields ? fields->Current.get() : ClothSystem::PeekAsset(*owner.GetScene(), owner);
 		if (!current) return;
 		Entity target = c.TargetEntityUuid ? owner.GetScene()->GetEntityByUUID(c.TargetEntityUuid) : owner;
 		std::vector<std::string> bones;
@@ -591,7 +620,8 @@ namespace
 			auto draft = std::make_shared<Fabric>(*current);
 			draft->AnchorBone = std::move(anchor);
 			draft->Colliders = std::move(colliders);
-			if (ApplyDraft(owner, draft)) ui.Changes.emplace_back("Fabric");
+			if (fields) fields->Edited = std::move(draft);
+			else if (ApplyDraft(owner, draft)) ui.Changes.emplace_back("Fabric");
 		}
 	}
 
@@ -607,6 +637,8 @@ namespace
 		const bool bindingChanged = ui.AssetChoice({ "Fabric", "Cloth asset", "Bind a .wcloth file or use the shape settings. Switching drops pending asset edits. Ctrl+Z restores them." },
 			c.Fabric, EditorAssetKind::Cloth, Wui::Tr("panel.properties.fabric.procedural", "Procedural"));
 		if (bindingChanged) DiscardFabricEdits(entity, c, before, changed);
+		if (c.Fabric.HasPath() && ui.Action(ui.Row(), 0, 1, { "OpenEditor", "Open cloth editor", "Edit the saved asset separately. Instance overrides stay in the level." }))
+			host.OpenAsset(std::string(StringPool::Get().PathOf(c.Fabric.Path)));
 		if (ui.AssetChoice({ "Material", "Surface material", "Use a .wmat for this instance. Empty inherits the asset material." },
 			c.Material, EditorAssetKind::Material, Wui::Tr("panel.properties.fabric.inherit", "From asset")))
 			BeginOverride(entity, before);
@@ -712,3 +744,5 @@ namespace
 		return ui.Y - rect.Y;
 	}
 }
+
+#include "WUI/Panels/ClothAssetEditorPanel_Inspector.inl"

@@ -358,7 +358,10 @@ struct Fracture
 	float Resolution(uint32_t id) const
 	{
 		if (!Mesh.Performance.AutoPerformance || !Detail) return Detail;
-		float pressure = Pressure;
+		// Keep isolated cuts on a supporting yarn independent of budget
+		// fluctuations. Loose scraps and overlapping cuts on an unheld
+		// panel can still reuse the lattice under pressure.
+		float pressure = LooseSample(id) || Owner.DistributedDamage() ? Pressure : 0.f;
 		if (id<Mesh.Resting.size() && Mesh.Resting[id]) pressure = 1.f;
 		else if (id>=OriginalCount && id<Mesh.Particles.size()) pressure = std::max(.35f,pressure);
 		return Detail + pressure*std::clamp(BladeRadius-Detail,0.f,5.f*Detail);

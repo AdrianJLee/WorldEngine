@@ -300,6 +300,7 @@ std::string EditorLayer::CppModuleStatusJson() const{
 
 
 void EditorLayer::CloseAction(){
+		if (m_Shell.InterceptClothExit()) return;
 		RequestAction([this]() { World::Application::Get().Close(); });
 	}
 
@@ -356,6 +357,7 @@ void EditorLayer::DuplicateSelectedEntity(){
 
 
 void EditorLayer::ApplyRendererChange(const std::string& name){
+		if (m_Shell.InterceptClothExit([this, name] { ApplyRendererChange(name); })) return;
 		if (!Renderer::SetRequestedRenderer(name))
 			return;
 		RestartForRendererChange();
@@ -475,6 +477,7 @@ void EditorLayer::RelaunchWithProject(const std::filesystem::path& projectRoot){
 
 void EditorLayer::DoRelaunchWithProject(const std::filesystem::path& projectRoot){
 #ifdef WLD_PLATFORM_WINDOWS
+		if (m_Shell.InterceptClothExit([this, projectRoot] { DoRelaunchWithProject(projectRoot); })) return;
 		std::error_code absoluteError;
 		const std::filesystem::path root = std::filesystem::absolute(projectRoot, absoluteError);
 		if (absoluteError || !std::filesystem::is_directory(root))

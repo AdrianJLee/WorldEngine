@@ -59,9 +59,12 @@ namespace World::ClothAuthoring
 		Snapshot Before;
 		std::shared_ptr<Fabric> Working;
 		std::vector<std::vector<uint32_t>> Neighbors;
+		// Snapshot of the optional rest-mesh mask at pointer down.
+		std::vector<uint8_t> PaintMask;
 		bool Changed = false;
 	};
 	Workspace& For(Entity owner);
+	void Erase(Entity owner);
 	void SetTool(Workspace& work, Tool mode);
 	void SyncWeightPreview(Entity active);
 	void SyncPreviews(const Ref<Scene>& scene);
@@ -72,7 +75,26 @@ namespace World::ClothAuthoring
 	void BeginOverride(Entity owner, const Snapshot& before);
 	bool Save(PanelHost& host, Entity owner, const std::string& logical, bool copy);
 	bool CreateAsset(PanelHost& host, const std::filesystem::path& path, std::string* error);
-	void Open(PanelHost& host, const std::string& logical);
+	void Place(PanelHost& host, const std::string& logical);
+	bool WritableSource(const std::string& logical);
+	Draft SaveDocument(PanelHost& host, std::string& logical, Draft draft, Draft expected, std::string& error);
+
+	// The asset page and level inspector share field widgets and value ranges.
+	// Only edited asset fields produce a new immutable document revision.
+	enum class AssetTab { Fabric, Weights, Binding, Preview };
+	struct AssetFields
+	{
+		AssetTab Tab;
+		Entity Owner;
+		Draft Current;
+		std::string PreviewModel;
+		Draft Edited;
+		std::string Field;
+		std::array<float, 5>* RampStart = nullptr;
+		bool Editable = true;
+	};
+	float DrawAssetFields(PanelHost& host, Wui::WuiContext& ctx, Wui::WuiRect bounds,
+		Wui::WuiRect visible, AssetFields& fields);
 	bool CanConvert(Entity entity);
 	void Create(PanelHost& host, const glm::vec3& spawn, uint8_t shape, const std::string& name);
 	std::vector<std::string> ShapeNames();

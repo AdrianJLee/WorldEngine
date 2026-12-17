@@ -7,11 +7,13 @@ import argparse
 import json
 import math
 import os
+import re
 import shutil
 import socket
 import subprocess
 import sys
 import time
+from collections import Counter
 from datetime import datetime
 from pathlib import Path
 
@@ -28,14 +30,228 @@ def wait(description, probe, timeout=15):
     raise RuntimeError("Timed out waiting for " + description)
 
 
-def widget(key):
+def widget(key, prefix="inspect.fabric."):
     value = 2166136261
-    for byte in ("inspect.fabric." + key).encode():
+    for byte in (prefix + key).encode():
         value = ((value ^ byte) * 16777619) & 0xffffffff
     return value
 
 
-def exercise(stream, level, size, out):
+def studio(send, query, tree, level, out, backend):
+    """Drive only this hidden child, using its own WUI event queue."""
+    def node(key):
+        nodes = tree()
+        if key in ("Density", "Weight"):
+            preview = nodes.get(widget("preview", "cloth."))
+            return nodes.get(widget(key, preview["panel"] + ".")) if preview else None
+        return nodes.get(widget(key, "cloth."))
+
+    def read(key="preview"):
+        item = node(key)
+        return dict(re.findall(r"(\w+)=([\w.-]+)", item["value"])) if item else {}
+
+    def click(key):
+        item = wait(key, lambda: node(key))
+        check(item["visible"] and item["enabled"], f"Unavailable {key}: {item}")
+        send("ui.invoke", id=str(item["id"]))
+        time.sleep(.16)
+
+    def drag(key, start, end, button="left"):
+        view = node(key)
+        x, y, w, h = view["rect"]
+
+        def event(action, t):
+            u, v = (a + t * (b - a) for a, b in zip(start, end))
+            send("ui.mouse." + action, x=str(round(x + w*u)), y=str(round(y + h*v)),
+                 button=button, window=view["window"])
+            time.sleep(.05)
+
+        event("move", 0)
+        event("press", 0)
+        try:
+            if key in ("preview", "pattern"):
+                # These messages are posted to the child's window. Do not
+                # advance the pointer until WUI has consumed the press.
+                wait("focus on " + key, lambda: node(key)["focused"])
+            for i in range(1, 11):
+                event("move", i / 10)
+        finally:
+            event("release", 1)
+        time.sleep(.2)
+
+    def capture(name):
+        write_json(out / (name + ".json"), list(tree().values()))
+        path = out / "project" / (name + ".ppm")
+        send("capture.screen", path=str(path))
+        wait(name, lambda: path.exists() and path.stat().st_size > 0)
+
+    check(query("hello")["backend"] == backend, "Wrong renderer")
+    logical = "cloth/curtain.wcloth"
+    src = level.parents[1] / logical
+    original, scene = src.read_bytes(), level.read_bytes()
+    entities = query("scene.list")
+    # Verify the actual browser gesture, then use asset.open further down to
+    # exercise the second entry point. Both target our private project copy.
+    send("ui.open", panel="content_browser")
+
+    def browser_item(kind, field, text):
+        return next((n for n in tree().values() if n["panel"] == "content_browser" and
+                     n["kind"] == kind and n["visible"] and n[field] == text), None)
+
+    directory = wait("cloth directory", lambda: browser_item("tree-item", "label", "cloth"))
+    send("ui.invoke", id=str(directory["id"]))
+    tile = wait("curtain asset", lambda: browser_item("asset-slice", "value", logical))
+    x, y, w, h = tile["rect"]
+    for _ in range(2):
+        for action in ("press", "release"):
+            send("ui.mouse." + action, window=tile["window"], x=str(round(x + w/2)),
+                 y=str(round(y + h/2)), button="left")
+            time.sleep(.05)
+    wait("live cloth", lambda: read().get("live") == "1")
+    check(node("preview")["panel"] == "cloth:" + logical, "Wrong document after double-click")
+    capture("opened")
+    count = int(read()["vertices"])
+    click("split")
+    click("uvFit")
+    wait("editable pattern", lambda: read("pattern").get("locked") == "0")
+    drag("pattern", (.24, .31), (.74, .71))
+    selected = int(read("pattern")["selected"])
+    check(1 < selected < count, f"UV box selected {selected} of {count} points")
+    wait("UV to 3D selection", lambda: int(read()["selected"]) == selected)
+    click("expand")
+    check(int(read("pattern")["selected"]) > selected, "Selection did not grow")
+    click("shrink")
+    before = float(read()["weightMean"])
+    click("fill")
+    filled = float(read()["weightMean"])
+    check(filled > before, "Fill did not change simulation weights")
+    click("undo")
+    check(float(read()["weightMean"]) == before, "UV undo")
+    click("redo")
+    check(float(read()["weightMean"]) == filled, "UV redo")
+    click("ramp")
+    drag("pattern", (.24, .31), (.74, .71))
+    gradient = float(read()["weightMean"])
+    check(before < gradient < filled, "Gradient did not vary the selected weights")
+    check(read()["playing"] == "0" and read()["torn"] == "0", "Live tearing invalidated weight edits")
+    capture("gradient")
+    click("paint")
+    wait("active paint mask", lambda: read()["masked"] == "1" and read()["weights"] == "1")
+    protected = float(read()["outsideSum"])
+    drag("preview", (.16, .52), (.82, .52))
+    check(float(read()["weightMean"]) > gradient and float(read()["outsideSum"]) == protected,
+          "Brush missed the selection or changed protected vertices")
+    click("undo")
+    check(float(read()["weightMean"]) == gradient, "One stroke must undo as one edit")
+    click("mask")
+    wait("unmasked brush", lambda: read()["masked"] == "0")
+    drag("preview", (.16, .52), (.82, .52))
+    check(float(read()["outsideSum"]) > protected, "Brush mask did not switch off")
+    click("undo")
+    click("mask")
+    click("boundary")
+    rows = original.decode("utf-8").splitlines()
+    start = next(i for i, row in enumerate(rows) if row.startswith("Triangles:"))
+    edges = Counter()
+    for row in rows[start + 1:start + 1 + int(rows[start].split()[1])]:
+        tri = list(map(int, row.split()))
+        edges.update(tuple(sorted(pair)) for pair in zip(tri, tri[1:] + tri[:1]))
+    boundary = {vertex for pair, uses in edges.items() if uses == 1 for vertex in pair}
+    check(len(boundary) == int(read("pattern")["selected"]) > 0, "Incorrect hem selection")
+    click("clear")
+    click("pick")
+    drag("preview", (.5, .4), (.5, .4))
+    check(int(read("pattern")["selected"]) == 1, "3D to UV selection")
+    click("pick")
+    send("ui.close", panel=node("preview")["panel"])
+    wait("unsaved guard", lambda: node("prompt"))
+    click("cancel")
+    check(src.read_bytes() == original and float(read()["weightMean"]) == gradient, "Cancel lost changes")
+    click("fabric")
+    old_density = float(read()["density"])
+    click("Density")
+    density = float(read()["density"])
+    check(density != old_density and abs(float(node("Density")["value"].split()[0])-density) < .001,
+          "Property and live simulation disagree")
+    click("save")
+    saved = src.read_bytes()
+    check(saved != original, "Asset not written")
+    click("reload")
+    wait("reloaded", lambda: read().get("density") and float(read()["density"]) == density)
+    check(float(read()["weightMean"]) == gradient, "Reloaded weight mismatch")
+    click("saveAs")
+    copy = level.parents[1] / wait("copy path", lambda: node("path"))["value"]
+    click("confirmSaveAs")
+    wait("copied", lambda: copy.exists() and node("preview") and
+         node("preview")["panel"].endswith(copy.name))
+    rows, old = copy.read_bytes().splitlines(), saved.splitlines()
+    check(rows[1] != old[1] and rows[2:] == old[2:], "Invalid copy identity or payload")
+    # Reopen the original template in a fresh document with its pinned rail
+    # intact. Edits to the private copy must not be used to prop up this test.
+    send("ui.close", panel=node("preview")["panel"])
+    wait("close copy", lambda: not node("preview"))
+    src.write_bytes(original)
+    send("asset.open", path=logical)
+    wait("original", lambda: read().get("vertices") == str(count))
+    click("layout3d")
+    click("reset")
+    click("timeline.clear")
+    wait("timeline data", lambda: int(read("timeline.status").get("count", 0)) >= 8)
+    click("timeline.pin")
+    drag("preview", (.09, .5), (.51, .49), "right")
+    cut = read()
+    check(int(cut["cuts"]) > 0 and int(cut["vertices"]) > count, "Missed test cut")
+    capture("slit")
+    click("timeline.compare")
+    check(read("timeline.status")["mode"] == "A" and read()["cuts"] == "0", "Reference lost its topology")
+    click("timeline.compare")
+    drag("timeline.scrub", (.12, .5), (.01, .5))
+    check(read()["live"] == "0" and read()["cuts"] == "0", "Timeline seek")
+    click("timeline.replay")
+    wait("advancing replay", lambda: int(read("timeline.status")["index"]) > 1)
+    click("timeline.live")
+    check(read()["live"] == "1" and read()["cuts"] == cut["cuts"], "Playback changed live cloth")
+    timeline = read("timeline.status")
+    # Both independent renderers and the level now share a frame. Check that
+    # the two simulations advance independently and keep their own fields.
+    curtain, cape = "cloth:" + logical, "cloth:cloth/cape.wcloth"
+    send("ui.detach", panel=curtain)
+    send("asset.open", path="cloth/cape.wcloth")
+    wait("cape page", lambda: node("preview") and node("preview")["panel"] == cape)
+    send("ui.detach", panel=cape)
+
+    def views():
+        nodes = query("ui.tree")
+        fields = {n["id"] for n in nodes if n["visible"]}
+        if not all(widget("Density", panel + ".") in fields for panel in (curtain, cape)):
+            return {}
+        return {n["panel"]: dict(re.findall(r"(\w+)=([\w.-]+)", n["value"]))
+                for n in nodes if n["id"] == widget("preview", "cloth.") and n["visible"]}
+
+    def documents():
+        current = views()
+        return current if curtain in current and cape in current else None
+
+    first = wait("two visible documents", documents)
+
+    def both_advance():
+        current = views()
+        return current if all(panel in current and int(current[panel]["frame"]) > int(first[panel]["frame"])
+                              for panel in (curtain, cape)) else None
+
+    final = wait("multi-view render", both_advance)
+    check(final[curtain]["cuts"] == cut["cuts"] and final[cape]["cuts"] == "0"
+          and final[curtain]["density"] != final[cape]["density"], "Mixed cloth documents")
+    write_json(out / "multi-view.json", query("ui.tree"))
+    check(src.read_bytes() == original and level.read_bytes() == scene and query("scene.list") == entities,
+          "Preview modified level or asset")
+    write_json(out / "checks.json", dict(backend=backend, selected=selected, boundary=len(boundary),
+               masked_paint=True, before=before, filled=filled,
+               gradient=gradient, density=density, cut=cut, timeline=timeline, views=final))
+    send("quit")
+
+
+def exercise(stream, level, size, out, asset_page=False, backend="opengl"):
     seq = 0
 
     def send(cmd, **kwargs):
@@ -71,6 +287,8 @@ def exercise(stream, level, size, out):
 
     wait("private ClothShowcase level and requested client size", loaded, 60)
     send("scene.select", name="Linen curtain")
+    if asset_page:
+        return studio(send, query, tree, level, out, backend)
     send("ui.open", panel="properties")
     send("cloth.preview", enabled="false")
     frame = query("cloth.stats")
@@ -198,6 +416,8 @@ def main():
     parser.add_argument("--build", required=True, type=Path)
     parser.add_argument("--config", choices=("Debug", "Release"), default="Debug")
     parser.add_argument("--size", choices=("1280x720", "2560x1440"), default="2560x1440")
+    parser.add_argument("--studio", action="store_true", help="Exercise the independent cloth asset workspace")
+    parser.add_argument("--backend", choices=("opengl", "vulkan"), default="opengl")
     args = parser.parse_args()
     check(sys.platform == "win32", "Windows Editor required")
     build = args.build.resolve(strict=True)
@@ -206,6 +426,10 @@ def main():
     print("Evidence:", out, flush=True)
     project = out / "project"
     shutil.copytree(TEMPLATE, project, ignore=shutil.ignore_patterns("build", ".we", ".vscode", ".luau-lsp"))
+    if args.backend == "vulkan":
+        manifest = project / "project.we.yaml"
+        manifest.write_text(manifest.read_text(encoding="utf-8").replace("renderer: opengl", "renderer: vulkan"),
+                            encoding="utf-8")
     game = Path(f"bin/{args.config}/Game/{args.config}/Game.dll")
     target = project / f"build/x64-{args.config}" / game
     target.parent.mkdir(parents=True)
@@ -218,6 +442,8 @@ def main():
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith("WLD_")}
     env.update(WLD_WINDOW_HIDDEN="1", WLD_WINDOW_SIZE=args.size, WLD_HEADLESS="1",
                WLD_WUI_LAYOUT_PATH=str(out / "layout.json"), WLD_LOG_FILE=str(out / "editor.log"))
+    if args.backend == "vulkan":
+        env["WLD_VULKAN_VALIDATION"] = "1"
     startup = subprocess.STARTUPINFO()
     startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
     startup.wShowWindow = 0
@@ -235,12 +461,13 @@ def main():
             with wait("Editor control channel", connect, 90) as client:
                 client.settimeout(60)
                 with client.makefile("rwb") as stream:
-                    exercise(stream, level, list(map(int, args.size.split("x"))), out)
+                    exercise(stream, level, list(map(int, args.size.split("x"))), out, args.studio, args.backend)
             check(proc.wait(timeout=30) == 0, "Editor exited with an error")
         finally:
             if proc.poll() is None:
                 proc.terminate()
-    print("Cloth inspector round trip passed")
+    check("VUID-" not in (out / "console.log").read_text(encoding="utf-8", errors="replace"), "Vulkan validation")
+    print("Cloth studio round trip passed" if args.studio else "Cloth inspector round trip passed")
 
 
 if __name__ == "__main__":

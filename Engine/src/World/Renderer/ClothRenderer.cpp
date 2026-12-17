@@ -141,7 +141,7 @@ namespace World
 			uint64_t TopologyRevision = 0, Generation = 0, LastSeen = UINT64_MAX;
 			uint64_t RestRevision = 0, LastPartition = 0, LastLodChange = 0;
 			uint32_t SourceCount = 0, IndexCount = 0, Requested = 0;
-			bool Gpu = false, Partitioned = false, ThinRims = false;
+			bool Gpu = false, Partitioned = false, ThinRims = false, LastRecorded = false;
 
 			const ClothDeformer::Topology& Stream() const { return Partitioned ? Partition.Stream : Topology; }
 			size_t ControlCount() const { return Partitioned ? Partition.ControlSources.size() : SourceCount; }
@@ -439,6 +439,7 @@ namespace World
 		// even when the global profiler is off. No query is issued without
 		// a cloth draw. Unsupported devices keep reporting unavailable.
 		bool Timing = true;
+		uint16_t SceneSlot = 0, SceneGeneration = 0;
 
 		void DropOverride(uint32_t entity)
 		{
@@ -450,7 +451,11 @@ namespace World
 
 		void SwitchScene(const Scene& scene)
 		{
-			if (SceneKey == &scene) return;
+			// More than one view can render a scene, but only its current
+			// extraction sink is notified on destruction. An allocator can
+			// reuse the address and the new scene's first entity handle.
+			if (SceneKey == &scene && SceneSlot == scene.GetSceneSlot() &&
+				SceneGeneration == scene.GetSceneGeneration()) return;
 			for (auto& pair : Garments) Retire(pair.second);
 			for (auto& pair : Overrides) RetireMaterial(pair.second.DoubleSided);
 			Garments.clear();
@@ -458,6 +463,8 @@ namespace World
 			Pending.clear();
 			for (auto& measurement : Timings) measurement.Frame = UINT64_MAX;
 			SceneKey = &scene;
+			SceneSlot = scene.GetSceneSlot();
+			SceneGeneration = scene.GetSceneGeneration();
 		}
 
 		void InitPipeline()
@@ -665,8 +672,10 @@ namespace World
 			const auto* component = registry.try_get<ClothComponent>(draw.Entity);
 			if (!frame || !component || !component->Enabled || !device) continue;
 			if (!state.Attempted) state.InitPipeline();
+			const bool preview = ClothSystem::IsAssetPreview(scene);
+			const bool recorded = preview && ClothSystem::GetSimulationFrame(scene, draw.Entity) != frame;
 			const float pixelsPerMeter = ProjectionScale(viewProjection, height, draw);
-			if (pixelsPerMeter >= ProjectionScale(frame->ViewProjection, frame->ViewHeight, draw))
+			if (!recorded && pixelsPerMeter >= ProjectionScale(frame->ViewProjection, frame->ViewHeight, draw))
 			{
 				// Keep the latest complete scene timing for the winning view,
 				// including when a paused simulation reuses a published frame.
@@ -752,8 +761,11 @@ namespace World
 				slot.Generation = garment.Generation;
 			}
 			const auto& previous = garment.Slots[(index + kSlots - 1) % kSlots];
-			const bool history = !remapped && serial != 0 && previous.LastWrite == serial - 1 &&
+			// Scrubbing can jump between two unrelated poses of the same topology.
+			// Neither that jump nor the first live frame has valid motion history.
+			const bool history = !recorded && !garment.LastRecorded && !remapped && serial != 0 && previous.LastWrite == serial - 1 &&
 				previous.Generation == garment.Generation && previous.VertexCount == slot.VertexCount;
+			garment.LastRecorded = recorded;
 			const uint8_t debug = frame->WeightPreview && !scene.IsActive() ? 6 : component->DebugView;
 			const float thickness = std::isfinite(frame->Thickness) ? std::clamp(frame->Thickness, 0.f, 0.1f) : 0.f;
 			// A slot receives a complete, self-contained stream once per
@@ -768,6 +780,27 @@ namespace World
 			if (controls)
 				ClothDeformer::Pack(*frame, debug, garment.Controls, garment.Partitioned ? &garment.Partition : nullptr,
 					remapped || edit);
+			if (preview && !recorded)
+			{
+				// Tint only the display stream. Selection is indexed by the rest
+				// mesh, even when sleeping controls have been reordered for upload.
+				uint32_t hover;
+				if (const auto* selected = ClothSystem::GetPreviewSelection(scene, draw.Entity, hover))
+					for (size_t dst = 0; dst < controls; ++dst)
+					{
+						const auto src = garment.Partitioned ? garment.Partition.ControlSources[dst] : uint32_t(dst);
+						auto& color = garment.Controls[dst].Color;
+						if (src == hover) color = glm::vec4(3.4f, 2.1f, .08f, 1.f);
+						else if (debug == 6 && !selected->empty())
+						{
+							// Preserve the quantitative weight ramp inside the mask.
+							if (src >= selected->size() || !(*selected)[src])
+								color = glm::vec4(glm::vec3(color) * .38f, color.a);
+						}
+						else if (src < selected->size() && (*selected)[src])
+							color = glm::mix(color, glm::vec4(.04f, 1.9f, 3.4f, 1.f), .88f);
+					}
+			}
 			if (gpu && slot.UpdateCount)
 			{
 				const ClothDeformer::Parameters params { glm::uvec4(slot.UpdateCount, topology.Detail,

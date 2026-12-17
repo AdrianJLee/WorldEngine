@@ -279,6 +279,83 @@ void EditorShell::OpenScriptEditorNow(const std::string& logicalPath){
 	}
 
 
+bool EditorShell::InterceptClothClose(const std::string& panel, bool wholeWindow, const std::function<void()>& resume)
+{
+	FloatWindowHost* window = FindFloatHost(panel);
+	if (wholeWindow && window)
+	{
+		// An OS close concerns the whole tab group. After each confirmation
+		// recheck the remaining tabs still hosted by that same window.
+		auto continueClose = resume;
+		if (!continueClose && !window->IsHidden() && window->Panels().size() > 1)
+		{
+			continueClose = [this, window, group = window->Panels()]
+			{
+				for (const auto& remaining : group)
+					if (FindFloatHost(remaining) == window && !window->IsHidden())
+					{
+						CloseFloatWindow(remaining, true, m_Ctx);
+						break;
+					}
+			};
+		}
+		for (const auto& id : window->Panels())
+			if (InterceptClothClose(id, false, continueClose))
+				return true;
+		return false;
+	}
+	if (panel.rfind(kClothPanelPrefix, 0) != 0) return false;
+	auto it = m_PanelRegistry.find(panel);
+	if (it == m_PanelRegistry.end()) return false;
+	auto* page = dynamic_cast<ClothAssetEditorPanel*>(it->second.get());
+	if (!page) return false;
+	page->RequestClose(resume);
+	if (!page->HasUnsavedChanges()) return false;
+	if (window && !window->IsHidden())
+	{
+		window->ShowWithoutActivation();
+		window->ActivatePanel(panel);
+		window->Focus();
+	}
+	else OpenPanelAttached(panel);
+	return true;
+}
+
+bool EditorShell::InterceptClothExit(std::function<void()> resume)
+{
+	// Re-enter the original action after one document resolves. It guards
+	// again, so multiple dirty tabs and edits made during a prompt are covered.
+	if (!resume) resume = [this] { m_Editor.CloseAction(); };
+	for (const auto& id : m_Panels)
+		if (id.rfind(kClothPanelPrefix, 0) == 0 && InterceptClothClose(id, false, resume))
+			return true;
+	return false;
+}
+
+void EditorShell::UpdateClothDocuments()
+{
+	// Never detach or replace a page from its own render callback. A floating
+	// host can still be presenting it and iterating over its tab list.
+	for (const auto& id : m_Panels)
+	{
+		if (id.rfind(kClothPanelPrefix, 0) != 0) continue;
+		const auto it = m_PanelRegistry.find(id);
+		if (it == m_PanelRegistry.end()) continue;
+		auto* page = dynamic_cast<ClothAssetEditorPanel*>(it->second.get());
+		if (!page) continue;
+		const auto action = page->TakeCompletion();
+		if (action.Close)
+		{
+			CloseEditorPanel(id);
+			if (!action.OpenCopy.empty()) OpenAsset(action.OpenCopy);
+			if (action.Resume) action.Resume();
+			return;
+		}
+		if (std::strcmp(PanelStateLabel(id), "hidden") == 0)
+			page->ReleaseIfClean();
+	}
+}
+
 void EditorShell::CloseEditorPanel(const std::string& panel){
 		if (!m_Ctx || panel.empty())
 			return;
@@ -840,7 +917,7 @@ void EditorShell::AttachIndependentWindowToSlot(const std::string& panel){
 
 
 void EditorShell::HideFloatPanel(const std::string& panel, Wui::WuiContext* ctx){
-		if (InterceptPrefabUnsaved(panel, PrefabPendingAction::Close))
+		if (InterceptClothClose(panel, false) || InterceptPrefabUnsaved(panel, PrefabPendingAction::Close))
 			return;
 		const std::string before = m_Layout.Serialize();
 		if (FloatWindowHost* host = FindFloatHost(panel))
@@ -863,7 +940,7 @@ void EditorShell::HideFloatPanel(const std::string& panel, Wui::WuiContext* ctx)
 
 
 void EditorShell::CloseFloatWindow(const std::string& panel, bool recordChange, Wui::WuiContext* ctx){
-		if (InterceptPrefabUnsaved(panel, PrefabPendingAction::Close))
+		if (InterceptClothClose(panel, true) || InterceptPrefabUnsaved(panel, PrefabPendingAction::Close))
 			return;
 		const std::string before = m_Layout.Serialize();
 		FloatWindowHost* host = FindFloatHost(panel);

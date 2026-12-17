@@ -40,6 +40,7 @@
 #include "World/Environment/WeatherSimulation.h"
 #include "World/Renderer/FrameExtract.h"
 #include "World/Renderer/ClothRenderer.h"
+#include "World/Physics/ClothSystem.h"
 #include "World/Level/WhiteboxBuilder.h"
 #include "World/Level/Spline3D.h"
 #include "World/Renderer/MeshLOD.h"
@@ -951,6 +952,7 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 	{
 		(void)deltaSeconds;
 		FrameExtract& extract = scene.RenderExtract();
+		const bool assetPreview = ClothSystem::IsAssetPreview(scene);
 		const auto hasCloth = [&](entt::entity entity)
 		{
 			const auto* cloth = scene.m_Registry.try_get<ClothComponent>(entity);
@@ -1036,7 +1038,7 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 						&& IsTranslucentBlendMode(material->GetDesc().BlendMode);
 					draw.AlphaMasked = material
 						&& material->GetDesc().BlendMode == MaterialBlendMode::Masked;
-					draw.MorphWeights = AnimationSystem::GetMorphWeights(entity);
+					if (!assetPreview) draw.MorphWeights = AnimationSystem::GetMorphWeights(entity);
 					if (const auto* mc = scene.m_Registry.try_get<MorphTargetComponent>(entity))
 						draw.ApplyMorphToShadow = (mc->ApplyToShadow != 0);
 					const MeshBounds& localBounds = (submeshIndex != UINT32_MAX
@@ -1139,13 +1141,13 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 				else
 					modelMatrix = &scene.m_Registry.get_or_emplace<WorldTransformComponent>(entity, transform.GetLocalMatrix()).Matrix;
 				const std::vector<glm::mat4>* palette = nullptr;
-				if (AnimationSystem::HasEditorPoseOverride(entity))
+				if (!assetPreview && AnimationSystem::HasEditorPoseOverride(entity))
 				{
 					palette = AnimationSystem::GetPalette(entity);
 					if (!palette || palette->empty())
 						palette = nullptr;
 				}
-				if (!palette)
+				if (!assetPreview && !palette)
 				{
 					if (const auto* mmPalette = MotionMatchingSystem::GetPalette(entity))
 						palette = mmPalette;
@@ -1173,7 +1175,7 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 					draw.Skinned = true;
 					draw.SkinningMode = skinned.SkinningMode;
 					draw.Palette = palette;
-					draw.MorphWeights = AnimationSystem::GetMorphWeights(entity);
+					if (!assetPreview) draw.MorphWeights = AnimationSystem::GetMorphWeights(entity);
 					if (const auto* mc = scene.m_Registry.try_get<MorphTargetComponent>(entity))
 						draw.ApplyMorphToShadow = (mc->ApplyToShadow != 0);
 					const MeshBounds& localBounds = (submeshIndex != UINT32_MAX
@@ -2018,9 +2020,15 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 		glm::mat4 viewProjection = jitteredAdaptedProj * viewMat;
 
 		const glm::mat4 unadaptedViewProj = camera.GetProjectionMatrix() * viewMat;
-		AnimGraphSystem::SetCameraContext(currCamPos, &unadaptedViewProj);
 		m_ActiveScene->EnsureWorldTransforms();
-		m_ActiveScene->EnsureAnimationAdvanced(Timestep(m_DeltaSeconds));
+		const bool assetPreview = ClothSystem::IsAssetPreview(*m_ActiveScene);
+		if (assetPreview)
+			ClothSystem::PrepareFrame(*m_ActiveScene, m_DeltaSeconds);
+		else
+		{
+			AnimGraphSystem::SetCameraContext(currCamPos, &unadaptedViewProj);
+			m_ActiveScene->EnsureAnimationAdvanced(Timestep(m_DeltaSeconds));
+		}
 		if (s_StageTimingEnabled)
 		{
 			const auto t1 = stageNow();
@@ -2047,7 +2055,7 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 		if (m_ClothRenderer)
 			m_ClothRenderer->Prepare(*m_ActiveScene, extract, m_Device, unjitteredVP, m_Height);
 
-		MeshLODManager::Get().ResetStats();
+		if (!assetPreview) MeshLODManager::Get().ResetStats();
 		const glm::vec3 cameraPos = glm::vec3(cameraTransform[3]);
 
 		const auto& reg = static_cast<const Scene&>(*m_ActiveScene).GetRegistry();
@@ -2776,7 +2784,7 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 			stageT0 = t1;
 		}
 		WLD_TRACE_COUNTER("Scene.ShadowCasters", static_cast<int64_t>(shadowCasters));
-		Renderer3D::ReportLighting(lightRig, shadowPassMilliseconds);
+		if (!assetPreview) Renderer3D::ReportLighting(lightRig, shadowPassMilliseconds);
 
 		glm::vec4 clearColor(0.1f, 0.1f, 0.1f, 1.0f);
 		if (m_ActiveScene)
@@ -3459,8 +3467,11 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 				if (!meshletIndirectBarriers.empty())
 					m_CommandBuffers[slot]->PipelineBarrier(meshletIndirectBarriers);
 			}
-			s_LastMeshletStats = frameMeshletStats;
-			s_GpuMeshletCullingActive = m_GpuMeshletCuller.IsReady() && dispatchedGpu;
+			if (!assetPreview)
+			{
+				s_LastMeshletStats = frameMeshletStats;
+				s_GpuMeshletCullingActive = m_GpuMeshletCuller.IsReady() && dispatchedGpu;
+			}
 		}
 		if (s_StageTimingEnabled)
 		{
@@ -3702,7 +3713,9 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 
 		// 3D Terrain and Foliage render inside the Linear HDR + GBuffer Scene Pass
 		RenderTerrain(sceneCamera3D, cameraTransform);
-		RenderFoliage(sceneCamera3D, cameraTransform);
+		// Foliage advances global interactors. The cloth asset view must not
+		// consume the level's impulses or advance its simulation a second time.
+		if (!assetPreview) RenderFoliage(sceneCamera3D, cameraTransform);
 		m_CommandBuffers[slot]->EndRenderPass();
 		if (s_StageTimingEnabled)
 		{
@@ -3730,7 +3743,7 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 			}
 
 			Rhi::Handle<Rhi::Texture> activeVelocityTex;
-			if (!cameraTeleported && m_Samples == 1 && m_VelocityFramebuffer && m_VelocityTexture && Renderer3D::GetVelocityRenderPass())
+			if (!assetPreview && !cameraTeleported && m_Samples == 1 && m_VelocityFramebuffer && m_VelocityTexture && Renderer3D::GetVelocityRenderPass())
 			{
 				const auto matrixChanged = [](const glm::mat4& a, const glm::mat4& b) -> bool
 				{

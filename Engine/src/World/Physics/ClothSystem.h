@@ -74,6 +74,17 @@ namespace World
 		static bool SetPreviewAsset(Scene& scene, entt::entity entity, const Asset::ClothAsset& asset);
 		static void ClearPreviewAsset(Scene& scene, entt::entity entity);
 		static void InvalidateAsset(const std::string& path);
+		// Mark a private bind-pose document before creating its first cloth.
+		// Its entity handles are unrelated to the level's animation caches.
+		static void SetAssetPreview(Scene& scene);
+		static bool IsAssetPreview(const Scene& scene);
+		// Display-only overrides for a stopped, isolated asset preview. The
+		// renderer may read a recorded frame while the live solver stays frozen.
+		// Passing an empty frame resumes the unchanged solver state.
+		static bool SetPreviewFrame(Scene& scene, entt::entity owner, std::shared_ptr<const ClothFrame> frame);
+		static const ClothFrame* GetSimulationFrame(const Scene& scene, entt::entity owner);
+		static void SetPreviewSelection(Scene& scene, entt::entity owner, const std::vector<uint8_t>& mask, uint32_t hover);
+		static const std::vector<uint8_t>* GetPreviewSelection(const Scene& scene, entt::entity owner, uint32_t& hover);
 		static void FixedUpdate(Scene& scene, float dt);
 		static void PrepareFrame(Scene& scene, float dt);
 		static void Clear(Scene& scene);

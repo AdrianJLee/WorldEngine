@@ -918,7 +918,7 @@ namespace
 		}
 	}
 
-	size_t ClothIslandCount(const ClothFrame& frame)
+	size_t ClothIslandCount(const ClothFrame& frame, std::vector<uint32_t>* labels = nullptr)
 	{
 		// Use shared particle indices, so even a single connecting corner
 		// between two otherwise independent lips is detected.
@@ -938,7 +938,164 @@ namespace
 				if (a!=b) { parent[b]=a; --islands; }
 			}
 		}
+		if (labels)
+		{
+			for (uint32_t i=0; i<parent.size(); ++i) parent[i] = root(i);
+			*labels = std::move(parent);
+		}
 		return islands;
+	}
+
+	// Check the actual input to ClothDeform.slang. A cut duplicates particles
+	// with identical UVs and (initially) identical positions. Neither is a
+	// valid way to decide which lip owns a display sample.
+	void CheckDisplayMapping(const ClothFrame& published, bool splitCurtain)
+	{
+		using namespace ClothDeformer;
+		ClothFrame frame = published;
+		std::vector<uint32_t> island;
+		const auto pieces = ClothIslandCount(frame,&island);
+		CHECK(!splitCurtain || pieces==2);
+		CHECK(frame.EdgeDamage.size()==frame.Indices.size());
+		CHECK(frame.Resting.size()==frame.Positions.size() && frame.PrevPositions.size()==frame.Positions.size());
+		CHECK(frame.TexCoords.size()==island.size() && !island.empty());
+		const auto hem = std::max_element(frame.TexCoords.begin(),frame.TexCoords.end(),
+			[](const auto& a, const auto& b) { return a.y<b.y; });
+		const auto lower = island[hem-frame.TexCoords.begin()];
+		CHECK(std::none_of(frame.Resting.begin(),frame.Resting.end(),[](uint8_t s) { return s==2; }));
+		std::vector<std::vector<size_t>> incident(island.size());
+		for (size_t i=0; i<frame.Indices.size(); ++i) incident[frame.Indices[i]].push_back(i-i%3);
+		const auto local = [&](const glm::uvec4& s) {
+			bool y = s.y==s.x, z = s.z==s.x;
+			for (size_t face : incident[s.x])
+			{
+				const auto* t = frame.Indices.data()+face;
+				const bool hasY = t[0]==s.y || t[1]==s.y || t[2]==s.y;
+				const bool hasZ = t[0]==s.z || t[1]==s.z || t[2]==s.z;
+				if (hasY && hasZ) return true;
+				y |= hasY;
+				z |= hasZ;
+			}
+			// Only a control's incoming/outgoing hem neighbours can be
+			// on different faces. Edge altitude needs one actual opposite.
+			return !(s.w&65535u) && y && z;
+		};
+		Scratch scratch;
+		Topology mesh;
+		Partition partition;
+		std::vector<Control> packed;
+		const auto verifyPartition = [&] {
+			PartitionResting(frame,mesh,partition,scratch);
+			const auto& stream = partition.Stream;
+			const auto& controls = partition.ControlSources;
+			CHECK(controls.size()==frame.Resting.size()-std::count(frame.Resting.begin(),frame.Resting.end(),2));
+			CHECK(partition.MovingControls==uint32_t(std::count(frame.Resting.begin(),frame.Resting.end(),0)));
+			CHECK(stream.Detail==mesh.Detail && partition.MovingSamples<=stream.Samples.size());
+			const auto unpack = [&](uint32_t id) {
+				auto s = stream.Samples.at(id);
+				s.x = controls.at(s.x);
+				s.y = controls.at(s.y);
+				s.z = controls.at(s.z);
+				return s;
+			};
+			// A previously packed frame and a moving-prefix update must yield
+			// exactly the same controls as the current, fully published pose.
+			for (size_t i=0; i<partition.MovingControls; ++i)
+				frame.Positions[controls[i]] = published.PrevPositions[controls[i]];
+			Pack(frame,0,packed,&partition);
+			frame.Positions = published.Positions;
+			Pack(frame,0,packed,&partition,false);
+			for (uint32_t i=0; i<controls.size(); ++i)
+			{
+				const uint32_t v = controls[i];
+				CHECK(frame.Resting.at(v)==(i<partition.MovingControls ? 0 : 1));
+				CHECK(glm::vec3(packed[i].PositionStress)==frame.Positions[v]);
+				CHECK(glm::vec2(packed[i].UvPinThickness)==frame.TexCoords[v]);
+				// HemTangentDelta indexes this prefix by *packed control* ID.
+				if (mesh.Detail>1) CHECK(unpack(i)==mesh.Samples.at(v));
+			}
+			size_t out = 0;
+			for (uint32_t id : mesh.Indices)
+			{
+				const auto& sample = mesh.Samples.at(id);
+				if (frame.Resting[sample.x]==2) continue;
+				const auto slot = stream.Indices.at(out++);
+				if (unpack(slot)!=sample || (!frame.Resting[sample.x] && slot>=partition.MovingSamples))
+					throw std::runtime_error("cloth remap changed a display corner or left it outside the moving prefix");
+			}
+			CHECK(out==stream.Indices.size());
+		};
+
+		// Reuse the same storage through close-up, distant and thin-rim LODs.
+		for (uint32_t lod=0; lod<=MaxClothDetail; ++lod)
+		{
+			const uint32_t d = lod ? lod : 1;
+			scratch.ThinRims = lod==0;
+			frame.Resting = published.Resting;
+			CHECK(Build(frame,d,mesh,scratch) && mesh.Detail==d);
+			const size_t surface = frame.Indices.size()*d*d;
+			CHECK(mesh.Indices.size()>surface && mesh.Indices.size()%3==0);
+			bool seam = false;
+			for (const auto& s : mesh.Samples)
+			{
+				// Even a zero-weight opposite control bounds the edge lift.
+				// The other two lanes of a control carry its hem neighbours.
+				if (island.at(s.x)!=island.at(s.y) || island.at(s.x)!=island.at(s.z) || !local(s))
+					throw std::runtime_error("cloth interpolation or rim tangent crosses a cut");
+				seam |= (s.w & HighSide)!=0;
+			}
+			CHECK(seam==(frame.Shape==3));
+			for (size_t i=0; i<mesh.Indices.size(); i+=3)
+			{
+				const auto piece = island[mesh.Samples.at(mesh.Indices[i]).x];
+				const size_t face = i/(3*d*d)*3;
+				glm::ivec2 uv[3];
+				for (size_t j=0; j<3; ++j)
+				{
+					const auto& s = mesh.Samples.at(mesh.Indices[i+j]);
+					if (island[s.x]!=piece) throw std::runtime_error("cloth display triangle bridges islands");
+					if (i>=surface) continue;
+					// Use integer barycentrics, independent of physical strain.
+					// Each subtriangle must tile one unit of its own source face.
+					const int b = s.w&255u, c = (s.w>>8u)&255u;
+					if (b+c>=int(d)) throw std::runtime_error("invalid cloth barycentric weights");
+					uv[j] = glm::ivec2(0);
+					const auto add = [&](uint32_t v, int weight) {
+						if (!weight) return;
+						if (v==frame.Indices[face+1]) uv[j].x += weight;
+						else if (v==frame.Indices[face+2]) uv[j].y += weight;
+						else if (v!=frame.Indices[face]) throw std::runtime_error("cloth sample outside parent face");
+					};
+					add(s.x,int(d)-b-c);
+					add(s.y,b);
+					add(s.z,c);
+				}
+				if (i<surface)
+				{
+					const auto u = uv[1]-uv[0], v = uv[2]-uv[0];
+					if (u.x*v.y-u.y*v.x!=1) throw std::runtime_error("cloth subdivision lost area or reversed winding");
+				}
+			}
+			// Exercise the renderer's state transitions on whole, actual
+			// connected components. Only the local display snapshot is changed.
+			constexpr uint8_t transitions[] = {1,0,1,2};
+			for (uint8_t state : transitions)
+			{
+				for (size_t i=0; i<island.size(); ++i)
+					frame.Resting[i] = island[i]==lower ? state : 0;
+				verifyPartition();
+			}
+			// Also cover a topology rebuilt after retirement (e.g. a camera
+			// change), when Build has already omitted the retired triangles.
+			if (splitCurtain)
+			{
+				const auto visible = partition.Stream;
+				CHECK(!visible.Indices.empty() && visible.Indices.size()<mesh.Indices.size());
+				CHECK(Build(frame,d,mesh,scratch));
+				verifyPartition();
+				CHECK(partition.Stream.Indices==visible.Indices && partition.Stream.Samples==visible.Samples);
+			}
+		}
 	}
 
 	void SurfaceBlade(WorldContext& context)
@@ -994,6 +1151,28 @@ namespace
 		const auto eye = Actor(*scene,3).GetComponent<TransformComponent>().Location;
 		const auto fromEye = [&](float x) { return ClothBladeRay{eye,glm::vec3(x,y,.5f*(low.z+high.z))-eye}; };
 		CHECK(cut({fromEye(left),fromEye(right)})>0 && ClothIslandCount(f)==2);
+		const auto cutRevision = f.TopologyRevision;
+		for (int step=0; step<12; ++step)
+		{
+			ClothSystem::SingleStep(*scene,curtain);
+			ClothSystem::PrepareFrame(*scene,Dt);
+		}
+		CHECK(f.TopologyRevision==cutRevision);
+		// The two copies of a real cut point must now be spatially separate.
+		// A displaced but still coincident pair would not expose a bad remap.
+		float opening = 0.f;
+		std::vector<uint32_t> lips;
+		for (size_t i=0; i<f.EdgeDamage.size(); ++i)
+		{
+			if (f.EdgeDamage[i]!=1) continue;
+			const auto v = f.Indices[i];
+			for (auto u : lips)
+				if (f.TexCoords[u]==f.TexCoords[v])
+					opening = std::max(opening,glm::distance(f.Positions[u],f.Positions[v]));
+			lips.push_back(v);
+		}
+		CHECK(opening>pitch);
+		CheckDisplayMapping(f,true);
 		// A diagonal exits through the opposite side even when it crosses
 		// both yarn families and individual triangle corners within a pleat.
 		reset();
@@ -1001,6 +1180,7 @@ namespace
 		diagonalA.Origin.y -= .2f*config.Length;
 		diagonalB.Origin.y += .2f*config.Length;
 		CHECK(cut({diagonalA,diagonalB})>0 && ClothIslandCount(f)==2);
+		CheckDisplayMapping(f,true);
 		const auto blade = diagonalB.Origin-diagonalA.Origin;
 		const auto perpendicular = glm::normalize(glm::vec3(-blade.y,blade.x,0));
 		for (size_t i=0; i<f.EdgeDamage.size(); ++i)
@@ -1689,6 +1869,7 @@ namespace
 		for (int i=0; i<12; ++i) tick();
 		const auto& a = Frame(*scene,cape);
 		const auto& b = Frame(*scene,skirt);
+		CheckDisplayMapping(b,false);
 		const auto cuts = a.CutSegments+b.CutSegments;
 		uint32_t peak=0, loaded=0;
 		float maxMotion=0;

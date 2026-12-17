@@ -1391,14 +1391,13 @@ float State::Resolve(std::vector<BodyMotion>& bodies, float h, bool measure)
 	// contact iteration. Solve both inequalities together, before CCD's
 	// redirected sweep, so the final correction cannot stretch a light lip
 	// out of proportion to its neighbours.
-	if (!measure && !NotchEdges.empty() && (!Contacts.empty() || !RigidContacts.empty()) &&
-		!(CanTear() && Grab != Invalid))
+	if (!measure && !NotchEdges.empty() && !DistributedDamage() && (!Contacts.empty() || !RigidContacts.empty()))
 	{
 		const float compliance = (Step->Material.WarpCompliance + Step->Material.WeftCompliance)/(h*h);
-		const bool passive = Mesh.Performance.Pressure>.25f && (Grab==Invalid || Tethers[Grab].Anchor==Invalid);
-		for (int pass = 0; pass < (passive ? 1 : 2); ++pass)
-			for (const auto id : (passive ? LoadedTips : NotchEdges))
-				maximum = std::max(maximum, LimitStretch(Edges[id],1.024f,1.25f,compliance));
+		const float limit = LipLimit();
+		for (int pass = 0; pass < 2; ++pass)
+			for (const auto id : NotchEdges)
+				maximum = std::max(maximum, LimitStretch(Edges[id], limit, 1.25f, compliance));
 	}
 	for (size_t i = 0; i < Contacts.size(); ++i)
 	{

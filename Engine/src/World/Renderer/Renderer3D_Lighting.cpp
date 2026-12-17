@@ -206,10 +206,7 @@ void Renderer3D::BeginShadowPass(const Rhi::Handle<Rhi::CommandBuffer>& commandB
 		State& state = GetState();
 		state.CommandBuffer = commandBuffer;
 		state.ShadowObjectIndex = 0;
-		state.PaletteCursor = 0;
-		state.FramePaletteCache.clear();
-		state.LastShadowPassCmd = commandBuffer.get();
-		state.LastShadowPassFrame = Renderer::FrameNumber();
+		state.BeginUploads();
 		if (!commandBuffer)
 			return;
 		commandBuffer->SetViewport({ 0.0f, 0.0f, static_cast<float>(state.ShadowMapSize),

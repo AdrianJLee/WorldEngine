@@ -1687,7 +1687,7 @@ bool EditorLayer::OnWindowClose(WindowCloseEvent& e){
 			e.m_Handled = true;
 			return true;
 		}
-		if (m_ShowUnsavedModal)
+		if (m_ShowUnsavedModal || m_Shell.InterceptClothExit())
 		{
 			e.m_Handled = true;
 			return true;

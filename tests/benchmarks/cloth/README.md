@@ -2,6 +2,18 @@
 
 下列命令从 Windows 仓库根目录执行，需要 Python 3.9 或更高版本，只使用标准库。先构建相同配置的宿主和 Game，再将命令中的构建目录改成实际路径。
 
+## 独立布料工作台
+
+在隐藏的编辑器和模板副本中验证资源浏览器双击、二维选区、三维拾取、选区内外绘制、开口边缘、填充与渐变、撤销重做、保存重载、另存标识和跨切口的时间轴回放。最后让关卡与两个独立布料窗口同时运行，核对各自的面密度、拓扑和模拟帧。只向测试进程的 WUI 窗口发送输入。使用默认的 2560×1440 客户区以容纳双视图。
+
+```powershell
+python -B tests/benchmarks/cloth/verify_controls.py --build build/x64-Release --config Release --studio --backend opengl
+python -B tests/benchmarks/cloth/verify_controls.py --build build/x64-Release --config Release --studio --backend vulkan
+ctest --test-dir build/x64-Release -C Release -R World.ClothCutRelease -V
+```
+
+最后一项在真实模板窗帘上切两道缺口，横向拉动残留的连接后释放。它在三种撕裂模式和两种切口位置下记录实际位移、最大边长比、断开数量与松手后第十秒的位置二阶差分。
+
 ## 同一关卡持续破坏
 
 `pile.py` 在构建目录内复制示例项目，隐藏运行 2560×1440 的 ClothShowcase。角色、窗帘、材质、碰撞及项目渲染设置沿用模板。控制脚本根据当前布面、法线和地面位置逐帧投射刀路，同一轮不会重置场景。可以分别选择 `Runtime`、`Editor` 以及 `opengl`、`vulkan`。

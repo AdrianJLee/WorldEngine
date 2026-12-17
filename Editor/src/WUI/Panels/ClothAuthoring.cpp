@@ -7,6 +7,7 @@
 #include "World/WUI/WuiLocalization.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <functional>
 #include <list>
@@ -100,13 +101,13 @@ namespace World::ClothAuthoring
 			// supplies a source mesh selection; the rig target never does.
 			AssetRef modelRef {};
 			int32_t selected = asset.SourceMeshIndex;
-			if (owner.HasComponent<SkinnedMeshRendererComponent>())
+			if (owner.IsValid() && owner.HasComponent<SkinnedMeshRendererComponent>())
 			{
 				const auto& renderer = owner.GetComponent<SkinnedMeshRendererComponent>();
 				modelRef = renderer.Mesh;
 				selected = renderer.MeshIndex;
 			}
-			else if (owner.HasComponent<MeshRendererComponent>())
+			else if (owner.IsValid() && owner.HasComponent<MeshRendererComponent>())
 			{
 				const auto& renderer = owner.GetComponent<MeshRendererComponent>();
 				modelRef = renderer.Mesh;
@@ -185,6 +186,15 @@ namespace World::ClothAuthoring
 			}
 		};
 
+		bool EngineMount(const fs::path& relative)
+		{
+			if (relative.empty()) return false;
+			auto mount = (*relative.begin()).generic_u8string();
+			std::transform(mount.begin(), mount.end(), mount.begin(),
+				[](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+			return mount == "engine";
+		}
+
 		bool ResolveProjectPath(const fs::path& path, FileChange& file, std::string& error)
 		{
 			std::error_code ec;
@@ -194,7 +204,7 @@ namespace World::ClothAuthoring
 				const auto full = fs::weakly_canonical(path, ec);
 				const auto relative = full.lexically_relative(root);
 				if (!ec && !relative.empty() && !relative.is_absolute() && *relative.begin() != ".." &&
-					*relative.begin() != "engine" && full.extension() == ".wcloth" &&
+					!EngineMount(relative) && LowerExtension(full) == ".wcloth" &&
 					!full.stem().empty() && relative.generic_u8string().find(':') == std::string::npos)
 				{
 					file.Path = full;
@@ -317,6 +327,11 @@ namespace World::ClothAuthoring
 		s_Workspaces.emplace_back();
 		s_Workspaces.back().Owner = owner;
 		return s_Workspaces.back();
+	}
+
+	void Erase(Entity owner)
+	{
+		s_Workspaces.remove_if([owner](const Workspace& w) { return w.Owner == owner; });
 	}
 
 	void SetTool(Workspace& work, Tool mode)
@@ -456,6 +471,50 @@ namespace World::ClothAuthoring
 		return true;
 	}
 
+	bool WritableSource(const std::string& logical)
+	{
+		const auto relative = fs::u8path(logical);
+		if (relative.empty() || relative.has_root_path() || EngineMount(relative) ||
+			std::find(relative.begin(), relative.end(), fs::path("..")) != relative.end()) return false;
+		std::error_code ec;
+		const auto status = fs::status(Paths::AssetRoot() / relative, ec);
+		return !ec && fs::is_regular_file(status) && (status.permissions() & fs::perms::owner_write) != fs::perms::none;
+	}
+
+	Draft SaveDocument(PanelHost& host, std::string& logical, Draft draft, Draft expected, std::string& error)
+	{
+		error.clear();
+		FileChange file;
+		const auto relative = fs::u8path(logical);
+		if (host.IsReadOnlyMode() || (expected && !WritableSource(logical)))
+		{
+			error = Wui::Tr("panel.cloth.read_only", "This source is read-only. Save a project copy in Edit mode.");
+			return {};
+		}
+		if (!draft || relative.empty() || relative.has_root_path() ||
+			std::find(relative.begin(), relative.end(), fs::path("..")) != relative.end())
+		{
+			error = Wui::Tr("panel.properties.fabric.bad_path", "Choose a .wcloth path inside the project asset folder.");
+			return {};
+		}
+		if (!ResolveProjectPath(Paths::AssetRoot() / relative, file, error)) return {};
+		if (expected && draft->Id != expected->Id) { error = SaveConflict(); return {}; }
+		auto asset = std::make_shared<Fabric>(*draft);
+		if (!CheckSourceMesh({}, *asset, error)) return {};
+		if (!expected) asset->Id = GenerateAssetId().Value;
+		file.Before = std::move(expected);
+		file.After = asset;
+		if (!file.Apply(host, true, error, true)) return {};
+		Fabric disk;
+		if (!IO::ReadFile(file.Path.u8string(), disk, &error) || !SameFabric(*asset, disk))
+		{
+			if (error.empty()) error = Wui::Tr("panel.properties.fabric.reload", "Saved cloth failed the reload check.");
+			return {};
+		}
+		logical = file.Logical;
+		return asset;
+	}
+
 	bool Save(PanelHost& host, Entity owner, const std::string& logical, bool copy)
 	{
 		auto& work = For(owner);
@@ -474,7 +533,7 @@ namespace World::ClothAuthoring
 		if (work.Preview) *asset = *work.Preview;
 		else if (!ClothSystem::GetAsset(*owner.GetScene(), owner, *asset))
 		{
-			work.Error = Wui::Tr("panel.properties.fabric.unavailable", "No editable mesh. Enable cloth and check the source.");
+			work.Error = Wui::Tr("panel.properties.fabric.no_mesh", "No editable mesh. Enable cloth and check the source.");
 			return false;
 		}
 		if (copy) asset->Id = GenerateAssetId().Value;
@@ -532,7 +591,7 @@ namespace World::ClothAuthoring
 			 (entity.HasComponent<SkinnedMeshRendererComponent>() && entity.GetComponent<SkinnedMeshRendererComponent>().Mesh.HasPath()));
 	}
 
-	void Open(PanelHost& host, const std::string& logical)
+	void Place(PanelHost& host, const std::string& logical)
 	{
 		const auto scene = host.GetActiveScene();
 		if (!scene) return;
@@ -630,6 +689,7 @@ namespace World::ClothAuthoring
 		auto& vertices = stroke.Working->Vertices;
 		const auto& points = frame->Positions;
 		if (points.size() != vertices.size() || frame->Indices.size() != stroke.Working->Indices.size()) return false;
+		if (!stroke.PaintMask.empty() && stroke.PaintMask.size() != vertices.size()) return false;
 
 		// Distance along the surface prevents painting a second fold directly behind the first.
 		using Entry = std::pair<float, uint32_t>;
@@ -662,6 +722,9 @@ namespace World::ClothAuthoring
 				enqueue(j, d + glm::distance(points[i], points[j]));
 				sum += vertices[j].Weights.*member;
 			}
+			// Propagate the brush footprint across the actual surface, but
+			// never write to a protected vertex, including for smoothing.
+			if (!stroke.PaintMask.empty() && !stroke.PaintMask[i]) continue;
 			const float target = smooth && !neighbors.empty() ? sum / static_cast<float>(neighbors.size()) : work.Values[work.Channel];
 			const float t = 1.0f - d / work.Radius;
 			const float previous = vertices[i].Weights.*member;

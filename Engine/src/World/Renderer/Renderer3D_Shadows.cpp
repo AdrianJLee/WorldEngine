@@ -468,8 +468,7 @@ void Renderer3D::Shutdown(){
 				buffer = nullptr;
 		state.PaletteCursor = 0;
 		state.FramePaletteCache.clear();
-		state.LastShadowPassCmd = nullptr;
-		state.LastShadowPassFrame = UINT64_MAX;
+		state.UploadFrame = UINT64_MAX;
 		state.ShadowPipeline = nullptr;
 		state.ShadowPipelineDoubleSided = nullptr;
 		state.ShadowFramebuffer = nullptr;
@@ -514,16 +513,7 @@ void Renderer3D::BeginScene(const glm::mat4&, const Rhi::Handle<Rhi::CommandBuff
 		FlushMaterialUpdates(state);
 		FlushSurfaceUpdates(state);
 		state.CommandBuffer = commandBuffer;
-		state.ObjectIndex = 0;
-		state.InstanceCursor = 0;
-		const bool shareWithShadow = (commandBuffer != nullptr)
-			&& (state.LastShadowPassCmd == commandBuffer.get())
-			&& (state.LastShadowPassFrame == Renderer::FrameNumber());
-		if (!shareWithShadow)
-		{
-			state.PaletteCursor = 0;
-			state.FramePaletteCache.clear();
-		}
+		state.BeginUploads();
 	}
 
 

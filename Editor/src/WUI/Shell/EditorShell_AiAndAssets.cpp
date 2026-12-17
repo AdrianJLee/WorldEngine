@@ -1,7 +1,6 @@
 #include "World/Audio/AudioSystem.h"
 #include "EditorShell_Internal.h"
 #include "WUI/Panels/PhysicsMaterialEditorPanel.h"
-#include "WUI/Panels/ClothAuthoring.h"
 #include "WUI/Panels/SequencerPanel.h"
 #include "WUI/Panels/ParticleEditorPanel.h"
 #include "WUI/Panels/SoundEventEditorPanel.h"
@@ -45,6 +44,7 @@ bool EditorShell::AiTogglePanel(const std::string& panel){
 		}
 		if (!IsDeclaredPanel(panel))
 			return false;
+		EnsureClothPanelFromId(panel);
 		if (panel.rfind("material:", 0) == 0)
 		{
 			EnsureMaterialPanelFromId(panel);
@@ -166,6 +166,13 @@ bool EditorShell::AiActivatePanel(const std::string& panel, std::string* message
 		};
 		if (panel.empty())
 			return fail("unknown panel '" + panel + "'");
+		if (panel.rfind(kClothPanelPrefix, 0) == 0 && IsDeclaredPanel(panel))
+		{
+			EnsureClothPanelFromId(panel);
+			OpenPanelAttached(panel);
+			if (message) *message = "opened and activated " + panel;
+			return true;
+		}
 		if (panel.rfind("material:", 0) == 0)
 		{
 			EnsureMaterialPanelFromId(panel);
@@ -573,6 +580,16 @@ void EditorShell::ActivatePanel(const std::string& panel){
 	}
 
 
+void EditorShell::EnsureClothPanelFromId(const std::string& panelId)
+{
+	if (panelId.rfind(kClothPanelPrefix, 0) != 0 || m_PanelRegistry.count(panelId)) return;
+	const std::string logical = panelId.substr(std::strlen(kClothPanelPrefix));
+	if (logical.empty()) return;
+	m_PanelRegistry.emplace(panelId, std::make_unique<ClothAssetEditorPanel>(logical));
+	if (std::find(m_Panels.begin(), m_Panels.end(), panelId) == m_Panels.end())
+		m_Panels.push_back(panelId);
+}
+
 void EditorShell::OpenMaterialEditor(const std::string& path){
 		const std::string panelId = std::string(kMaterialPanelPrefix) + MaterialLibrary::NormalizePath(path);
 		if (m_PanelRegistry.find(panelId) == m_PanelRegistry.end())
@@ -771,6 +788,34 @@ void EditorShell::OpenAsset(const std::string& rawPath)
 	std::string path = rawPath;
 	std::replace(path.begin(), path.end(), '\\', '/');
 
+	// Keep the logical mount explicit. A project file must not accidentally
+	// open an engine file with the same relative path, or vice versa.
+	constexpr std::string_view clothSuffix = ".wcloth";
+	if (path.size() > clothSuffix.size() && std::equal(clothSuffix.begin(), clothSuffix.end(),
+		path.end() - clothSuffix.size(), [](char a, unsigned char b) { return a == std::tolower(b); }))
+	{
+		namespace fs = std::filesystem;
+		auto relative = fs::u8path(path).lexically_normal();
+		if (relative.has_root_path())
+		{
+			for (const auto& root : { Paths::AssetRoot(), Paths::EngineContentRoot() })
+			{
+				if (root.empty()) continue;
+				std::error_code ec;
+				const auto local = fs::relative(relative, root, ec);
+				if (ec || local.empty() || local.has_root_path() || *local.begin() == "..") continue;
+				relative = root == Paths::EngineContentRoot() ? fs::path("engine") / local : local;
+				break;
+			}
+		}
+		else if (!relative.empty() && *relative.begin() == "assets")
+			relative = relative.lexically_relative("assets");
+		const auto id = std::string(kClothPanelPrefix) + relative.generic_u8string();
+		EnsureClothPanelFromId(id);
+		OpenPanelAttached(id);
+		return;
+	}
+
 	std::filesystem::path p(path);
 	std::filesystem::path physPath;
 	if (std::filesystem::exists(p))
@@ -815,10 +860,6 @@ void EditorShell::OpenAsset(const std::string& rawPath)
 	{
 		OpenScene(physPath.empty() ? p : physPath);
 		Notify("Loaded level: " + logical);
-	}
-	else if (ext == ".wcloth")
-	{
-		ClothAuthoring::Open(*this,logical);
 	}
 	else if (ext == ".wmat" || ext == ".slang")
 	{

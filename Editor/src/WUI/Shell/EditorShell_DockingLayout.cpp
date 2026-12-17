@@ -69,7 +69,7 @@ void EditorShell::TogglePanel(Wui::WuiContext& ctx, const std::string& panel){
 		const auto attached = std::find(m_AttachedPanels.begin(), m_AttachedPanels.end(), panel);
 		if (attached != m_AttachedPanels.end())
 		{
-			if (InterceptPrefabUnsaved(panel, PrefabPendingAction::Close))
+			if (InterceptClothClose(panel, true) || InterceptPrefabUnsaved(panel, PrefabPendingAction::Close))
 				return;
 			CloseFloatWindow(panel, true, &ctx);
 			m_AttachedPanels.erase(attached);
@@ -79,7 +79,8 @@ void EditorShell::TogglePanel(Wui::WuiContext& ctx, const std::string& panel){
 		}
 		if (IsIndependentPanel(panel))
 		{
-			if (m_Layout.IsFloating(panel))
+			const auto* window = FindFloatHost(panel);
+			if (m_Layout.IsFloating(panel) || (window && !window->IsHidden()))
 			{
 				HideFloatPanel(panel, &ctx);
 				return;
@@ -258,6 +259,7 @@ void EditorShell::OpenPanelAttached(const std::string& panel){
 		{
 			if (!host->IsHidden())
 			{
+				host->ActivatePanel(panel);
 				FocusIndependentWindow(panel);
 				return;
 			}
@@ -314,6 +316,7 @@ void EditorShell::OnRender(Wui::WuiContext& ctx){
 			}
 		}
 		m_Ctx = &ctx;
+		UpdateClothDocuments();
 		const glm::vec2 shellViewport = ctx.ViewportSize();
 		if (shellViewport.x <= 0.0f || shellViewport.y <= 0.0f)
 			return;
@@ -396,7 +399,8 @@ void EditorShell::OnRender(Wui::WuiContext& ctx){
 			&& std::strncmp(focusPanelAtFrameStart->Id(), kScriptPanelPrefix, std::strlen(kScriptPanelPrefix)) == 0;
 		const bool uiDesignerFocused = focusPanelAtFrameStart
 			&& std::strcmp(focusPanelAtFrameStart->Id(), "ui_designer") == 0;
-		const bool sceneUndoAllowed = !m_TextFocusLatched && !scriptEditorFocused && !uiDesignerFocused;
+		const bool sceneUndoAllowed = !m_TextFocusLatched && !scriptEditorFocused && !uiDesignerFocused
+			&& !dynamic_cast<ClothAssetEditorPanel*>(focusPanelAtFrameStart);
 		const bool undoKey = sceneUndoAllowed && ctx.Input().Ctrl && !ctx.Input().Shift
 			&& ctx.IsKeyPressed(KeyCodes::Z);
 		const bool redoKey = sceneUndoAllowed && ctx.Input().Ctrl
@@ -1584,7 +1588,7 @@ void EditorShell::DrawAttachBar(Wui::WuiContext& ctx){
 
 		if (!closeRequest.empty())
 		{
-			if (InterceptPrefabUnsaved(closeRequest, PrefabPendingAction::Close))
+			if (InterceptClothClose(closeRequest, true) || InterceptPrefabUnsaved(closeRequest, PrefabPendingAction::Close))
 				closeRequest.clear();
 		}
 		if (!closeRequest.empty())
@@ -1747,6 +1751,7 @@ void EditorShell::RenderIndependentWindows(Wui::WuiContext& ctx){
 			{
 				const std::string panel = host.Panel();
 				CloseFloatWindow(panel, true, &ctx);
+				++i;
 				continue;
 			}
 			if (const std::string closing = host.TakeCloseRequest(); !closing.empty())
@@ -2030,6 +2035,7 @@ void EditorShell::RestoreIndependentWindows(const std::vector<PendingFloatRestor
 			for (const std::string& panel : item.Panels)
 			{
 				EnsureMaterialPanelFromId(panel);
+				EnsureClothPanelFromId(panel);
 				EnsureScriptPanelFromId(panel);
 				EnsureModelPanelFromId(panel);
 				EnsurePrefabPanelFromId(panel);

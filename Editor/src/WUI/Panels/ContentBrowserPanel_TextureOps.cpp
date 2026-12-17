@@ -1791,7 +1791,10 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 			if (hovered && !isDir)
 			{
 				const std::string extension = LowerExtension(path);
-				if (extension == ".gltf" || extension == ".glb" || extension == ".obj" || extension == ".fbx")
+				if (extension == ".wcloth")
+					Wui::Tooltip(ctx, itemRect, path.filename().generic_u8string()
+						+ Wui::Tr("panel.cloth.open_hint", " — double-click to edit this cloth in its own tab."));
+				else if (extension == ".gltf" || extension == ".glb" || extension == ".obj" || extension == ".fbx")
 					Wui::Tooltip(ctx, itemRect, Wui::Tr("panel.content_browser.source_hint",
 						"Source model file inside Content (not referenceable): import to .wmodel and remove this raw file")
 						+ "  →  " + path.stem().string() + ".wmodel");

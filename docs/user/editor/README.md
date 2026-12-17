@@ -10,7 +10,8 @@
 | View(视口) | 看场景、选实体、导航(2D 俯视 / 3D 透视) |
 | Hierarchy | 实体树:选中、改名、父子关系 |
 | Properties | 选中实体的组件与字段 |
-| Content Browser | 浏览内容根下的资产;双击打开场景 / 材质 / 脚本 / 模型 |
+| Content Browser | 浏览内容根下的资产，双击打开场景、材质、脚本、模型或布料 |
+| [布料编辑器](cloth.md) | 双击 `.wcloth`，在二维版片和三维预览中编辑权重、试切、回放和比较 |
 | Project Settings | 项目级设置:渲染(后端、阴影、MSAA、渲染倍率等)、物理等,写回 `project.we.yaml` |
 | Editor Preferences | 编辑器自身偏好(语言、主题、缩放等) |
 | Stats / Memory / Operations | 性能、内存与操作记录 |

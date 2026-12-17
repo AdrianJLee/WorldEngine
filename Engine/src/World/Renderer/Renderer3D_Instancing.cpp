@@ -168,13 +168,19 @@ uint32_t Renderer3D::SubmitShadowInstanced(const Ref<Mesh>& mesh, uint32_t subme
 	}
 
 
-uint32_t Renderer3D::ReserveSlotBase(uint32_t identity, uint32_t span){
-		constexpr uint32_t kSceneSlotCount = 16;
-		const uint32_t count = span == 0 ? 1 : span;
-		const uint32_t slotCount = kObjectsPerFrame - kSceneSlotCount;
-		const uint32_t range = slotCount > count ? slotCount - count + 1 : 1;
-		const uint32_t base = identity % range;
-		return kSceneSlotCount + base;
+uint32_t Renderer3D::ReserveSlotBase(uint32_t /*identity*/, uint32_t span){
+		// A hash cannot reserve a range: other previews and ordinary scene
+		// submissions share these buffers until the frame fence completes.
+		State& state = GetState();
+		state.BeginUploads();
+		const uint32_t count = std::max(1u, span);
+		const uint32_t base = state.ObjectIndex;
+		// Callers add a draw offset. Keep the whole failed range out of
+		// bounds instead of returning UINT32_MAX, which wraps on +1.
+		if (base >= kObjectsPerFrame || count > kObjectsPerFrame - base)
+			return kObjectsPerFrame;
+		state.ObjectIndex += count;
+		return base;
 	}
 
 
@@ -182,9 +188,10 @@ uint32_t Renderer3D::SubmitAtSlot(uint32_t slotBase, const Ref<Mesh>& mesh, cons
 		State& state = GetState();
 		if (!state.CommandBuffer || !state.Pipeline || slotBase >= kObjectsPerFrame)
 			return UINT32_MAX;
+		const uint32_t nextObject = state.ObjectIndex;
 		state.ObjectIndex = slotBase;
 		const uint32_t result = Submit(mesh, material, transform, entityId);
-		state.ObjectIndex = slotBase + 1;
+		state.ObjectIndex = nextObject;
 		return result;
 	}
 
@@ -193,9 +200,10 @@ uint32_t Renderer3D::SubmitSubmeshAtSlot(uint32_t slotBase, const Ref<Mesh>& mes
 		State& state = GetState();
 		if (!state.CommandBuffer || !state.Pipeline || slotBase >= kObjectsPerFrame)
 			return UINT32_MAX;
+		const uint32_t nextObject = state.ObjectIndex;
 		state.ObjectIndex = slotBase;
 		const uint32_t result = SubmitSubmesh(mesh, submeshIndex, material, transform, entityId);
-		state.ObjectIndex = slotBase + 1;
+		state.ObjectIndex = nextObject;
 		return result;
 	}
 
@@ -204,10 +212,11 @@ uint32_t Renderer3D::SubmitSkinnedAtSlot(uint32_t slotBase, const Ref<Mesh>& mes
 		State& state = GetState();
 		if (!state.CommandBuffer || !state.SkinnedPipeline || slotBase >= kObjectsPerFrame)
 			return UINT32_MAX;
+		const uint32_t nextObject = state.ObjectIndex;
 		state.ObjectIndex = slotBase;
 		const uint32_t result = SubmitSkinnedInternal(mesh, submeshIndex, material, nullptr, transform,
 			palette, paletteCount, entityId, /*shadow*/ false, /*reservedPalette*/ true);
-		state.ObjectIndex = slotBase + 1;
+		state.ObjectIndex = nextObject;
 		return result;
 	}
 

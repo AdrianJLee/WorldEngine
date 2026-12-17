@@ -908,6 +908,7 @@ void State::ProjectSupports(float h, float fraction, bool first)
 	for (auto& edge : Lips) projectEdge(edge, false);
 }
 
+
 // A point support at the rail is a poor upper bound after a long incision:
 // the slack from the entire garment can be concentrated in the last few mm.
 // Transport the palm's motion along intact paths, then converge the taut yarns
@@ -917,8 +918,11 @@ void State::ProjectCutLoad(float h, float fraction)
 	const auto& mat = Step->Material;
 	const float compliance = (mat.WarpCompliance + mat.WeftCompliance) / (h * h);
 	const bool breakable = CanTear();
-	if (breakable && Grab != Invalid) return;
-	if (Grab != Invalid && Tethers[Grab].Anchor != Invalid)
+	// Capture the trial traction before limiting the displayable geometry.
+	// A cut can leave a single supporting diagonal that is not itself a
+	// breakable yarn. Such a diagonal still has to carry the panel.
+	if (breakable) Measure(false);
+	if (!breakable && Grab != Invalid && Tethers[Grab].Anchor != Invalid)
 	{
 		const vec3 origin = GrabStart + fraction * GripTravel + GripContactOffset - GripOffset;
 		ForMovingVertex([&](uint32_t i)
@@ -934,33 +938,23 @@ void State::ProjectCutLoad(float h, float fraction)
 			n.X -= d * (.68f * (1.f - length / std::sqrt(l2)) * n.InvMass / (n.InvMass + alpha));
 		});
 	}
-	// A fixed neighbourhood avoids switching constraints on and off as the
-	// lip moves. Alternate a full sweep with local successive over-relaxation.
-	// An unstrained sheet needs just the first sweep. Never spend the entire
-	// near-tip budget on every edge of a heavily shredded mesh.
-	if (breakable) Measure(false);
-	// A long taut path under the palm needs the full solve. After release
-	// only refine bonds which are still carrying measurable tension.
-	// Holding a detached scrap cannot transmit tension to the support
-	// path of an unrelated slit on the same asset.
-	const bool adaptive = Mesh.Performance.Pressure>.25f && (Grab==Invalid || Tethers[Grab].Anchor==Invalid);
-	const int panelSweeps = adaptive ? 2 : 12, localSweeps = adaptive ? 1 : 3, finishSweeps = adaptive ? 6 : 48;
-	LoadedTips.clear();
-	if (adaptive)
-		for (uint32_t id : NotchEdges)
-		{
-			const auto& e = Edges[id];
-			if (Square(Nodes[e.A].X-Nodes[e.B].X)>1.014f*e.RestLength*e.RestLength)
-				LoadedTips.push_back(id);
-		}
-	const auto& tips = adaptive ? LoadedTips : NotchEdges;
-	constexpr float fabricLimit = 1.002f, relaxation = 1.72f;
+	// A loaded notch is a connected path. Picking only the currently taut
+	// edges makes adjacent rows take turns carrying the load, injecting a
+	// two-step oscillation even in still air. Keep the stencil fixed, use
+	// over-relaxation only while pulling, and stop on the local residual.
+	// LoadedEdges and NotchEdges exclude detached islands at construction.
+	const bool dense = DistributedDamage();
+	const int panelSweeps = dense ? 2 : 12;
+	const int localSweeps = dense ? 1 : 3;
+	const int finishSweeps = dense ? 2 : 48;
+	const float fabricLimit = Grab != Invalid && !breakable ? 1.002f : LipLimit();
+	const float relaxation = Grab == Invalid ? 1.f : 1.72f;
 	auto refine = [&](int sweeps)
 	{
 		for (int k = 0; k < sweeps; ++k)
 		{
 			float residual = 0.f;
-			for (auto i : tips)
+			for (auto i : NotchEdges)
 				residual = std::max(residual, LimitStretch(Edges[i],fabricLimit,relaxation,compliance));
 			if (residual < .001f * Thickness) break;
 		}
@@ -974,6 +968,57 @@ void State::ProjectCutLoad(float h, float fraction)
 		refine(localSweeps);
 	}
 	refine(finishSweeps-localSweeps);
+}
+
+float State::LipLimit() const
+{
+	// Leave shear slack on an unloaded diagonal. Under traction a yielding
+	// yarn carries strain until the end-of-tick fracture commit.
+	return CanTear() && Grab != Invalid
+		? 1.f + std::clamp(Step->Material.TearStrain, .06f, .18f) : 1.024f;
+}
+
+// The material trial strain drives damage. Until a split commits, even
+// non-fracturing triangulation edges must have a finite tensile response.
+// Apply before the redirected CCD sweep so it also sees the correction.
+void State::BoundCutStrain()
+{
+	const float limit = LipLimit() + .025f;
+	const bool record = CanTear();
+	const float tolerance = std::max(1.e-6f, .005f * Thickness);
+	auto& current = StrainFront[0];
+	auto& next = StrainFront[1];
+	current.clear();
+	StrainQueued.assign(Nodes.size(), 0);
+	auto correct = [&](const Edge& e, std::vector<uint32_t>& work, uint8_t generation)
+	{
+		if (LimitStretch(e, limit, 1.55f, 0.f) <= tolerance) return;
+		for (uint32_t i : {e.A, e.B})
+			if (Nodes[i].InvMass && StrainQueued[i] != generation)
+			{
+				StrainQueued[i] = generation;
+				work.push_back(i);
+			}
+	};
+	for (auto& e : Edges)
+	{
+		if (Fixed(e.A)) continue;
+		const float l2 = Square(Nodes[e.A].X - Nodes[e.B].X);
+		if (record) e.PeakLength2 = std::max(e.PeakLength2, l2);
+		const float reach = limit * e.RestLength;
+		if (l2 > reach * reach) correct(e, current, 1);
+	}
+	// A long damaged strip and a pile of disconnected triangles can
+	// coexist. Only recheck bonds incident on a displaced endpoint.
+	const uint8_t iterations = DistributedDamage() ? 8 : 96;
+	for (uint8_t pass = 2; pass <= iterations && !current.empty(); ++pass)
+	{
+		next.clear();
+		for (uint32_t i : current)
+			for (auto j = NeighbourOffsets[i]; j < NeighbourOffsets[i+1]; ++j)
+				correct(Edges[EdgeSlot(i, Neighbours[j].second)], next, pass);
+		current.swap(next);
+	}
 }
 
 // Simultaneously conserve momentum and torque even for very unequal masses.

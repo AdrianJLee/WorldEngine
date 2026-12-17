@@ -13,6 +13,7 @@
 #include <filesystem>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace World
 {
@@ -238,11 +239,32 @@ namespace World
 		struct Batch
 		{
 			Rhi::Handle<Rhi::Pipeline> Pipeline;
-			Rhi::Handle<Rhi::Buffer> VertexBuffer;
 			Rhi::Handle<Rhi::Buffer> IndexBuffer;
 			Vertex* Base = nullptr;
 			Vertex* Ptr = nullptr;
 			uint32_t IndexCount = 0;
+
+			uint64_t VertexBytes() const
+			{
+				return Ptr == Base ? 0 : static_cast<uint64_t>(Ptr - Base) * sizeof(Vertex);
+			}
+		};
+
+		// One snapshot per nonempty Flush, including NextBatch within the same view.
+		// Vulkan descriptors do not retain the resources referenced by their writes.
+		struct FlushUpload
+		{
+			Rhi::Handle<Rhi::Buffer> Vertices;
+			Rhi::Handle<Rhi::Buffer> Lights;
+			std::vector<Rhi::DescriptorWrite> Writes;
+			Rhi::Handle<Rhi::DescriptorSet> Descriptors;
+		};
+
+		struct FrameUploads
+		{
+			uint64_t Serial = UINT64_MAX;
+			size_t Used = 0;
+			std::vector<FlushUpload> Batches;
 		};
 
 		struct Renderer2DData
@@ -262,12 +284,10 @@ namespace World
 			glm::vec2 ViewportSize { 1280.0f, 720.0f };
 
 			Rhi::Handle<Rhi::Sampler> Sampler;
-			Rhi::Handle<Rhi::DescriptorSet> TextureDescriptorSet;
 			Rhi::Handle<Rhi::DescriptorSetLayout> TextureLayout;
 			std::array<Rhi::Handle<Rhi::Texture>, MaxTextureSlots> Textures;
-			std::array<Rhi::Handle<Rhi::Texture>, MaxTextureSlots> SourceTextures;
 			uint32_t TextureSlotIndex = 1;
-			std::array<Rhi::Handle<Rhi::Buffer>, Renderer::FramesInFlight> Light2DBuffers;
+			std::array<FrameUploads, Renderer::FramesInFlight> Uploads;
 			Lighting2D::Light2DUniforms CurrentLight2D{};
 
 			glm::vec4 VertexPositions[4] =
@@ -283,6 +303,64 @@ namespace World
 
 		Renderer2DData s_Data;
 
+		void ResetBatchTextures()
+		{
+			while (s_Data.TextureSlotIndex > 1)
+				s_Data.Textures[--s_Data.TextureSlotIndex].reset();
+		}
+
+		FrameUploads& CurrentFrameUploads()
+		{
+			auto& frame = s_Data.Uploads[Renderer::FrameSlot()];
+			const uint64_t serial = Renderer::FrameNumber();
+			if (frame.Serial != serial)
+			{
+				// BeginFrame has waited for this slot. Retire surplus batches from
+				// a previous peak without reclaiming any draws from the current frame.
+				frame.Batches.resize(frame.Used);
+				frame.Used = 0;
+				frame.Serial = serial;
+			}
+			return frame;
+		}
+
+		FlushUpload* AcquireUpload(FrameUploads& frame, uint64_t vertexBytes)
+		{
+			if (frame.Used == frame.Batches.size())
+				frame.Batches.emplace_back();
+			auto& upload = frame.Batches[frame.Used];
+			const auto& device = Renderer::GetDevice();
+			if (!upload.Vertices || upload.Vertices->GetDesc().Size < vertexBytes)
+			{
+				Rhi::BufferDesc desc;
+				desc.Size = 4096;
+				while (desc.Size < vertexBytes)
+					desc.Size *= 2;
+				desc.Usage = Rhi::BufferUsageVertex;
+				desc.Memory = Rhi::MemoryHint::HostVisible;
+				desc.DebugName = "Renderer2D.Vertices";
+				upload.Vertices = device->CreateBuffer(desc);
+			}
+			if (!upload.Lights)
+			{
+				Rhi::BufferDesc desc;
+				desc.Size = sizeof(Lighting2D::Light2DUniforms);
+				desc.Usage = Rhi::BufferUsageUniform;
+				desc.Memory = Rhi::MemoryHint::HostVisible;
+				desc.DebugName = "Renderer2D.Light2DUBO";
+				upload.Lights = device->CreateBuffer(desc);
+			}
+			if (!upload.Descriptors)
+				upload.Descriptors = device->CreateDescriptorSet(s_Data.TextureLayout);
+			if (!upload.Vertices || !upload.Lights || !upload.Descriptors)
+			{
+				WLD_CORE_ERROR("[Renderer2D] Failed to allocate batch resources for {0} vertex bytes", vertexBytes);
+				return nullptr;
+			}
+			++frame.Used;
+			return &upload;
+		}
+
 		template <typename Vertex, uint32_t MaxIndices>
 		void CreateBatchPipeline(Batch<Vertex>& batch, const Rhi::Handle<Rhi::Shader>& shader,
 			const BatchSpec& spec, const Rhi::Handle<Rhi::DescriptorSetLayout>& textureLayout, bool additive = false, bool depthWrite = false)
@@ -294,11 +372,6 @@ namespace World
 		template <typename Vertex, uint32_t MaxIndices>
 		void CreateBatchBuffers(Batch<Vertex>& batch, const BatchSpec& spec, uint32_t maxVertices)
 		{
-			Rhi::BufferDesc vertexDesc;
-			vertexDesc.Size = static_cast<uint64_t>(maxVertices) * sizeof(Vertex);
-			vertexDesc.Usage = Rhi::BufferUsageVertex;
-			vertexDesc.Memory = Rhi::MemoryHint::HostVisible;
-			batch.VertexBuffer = Renderer::GetDevice()->CreateBuffer(vertexDesc);
 			batch.Base = new Vertex[maxVertices];
 			batch.Ptr = batch.Base;
 
@@ -363,22 +436,7 @@ namespace World
 			Rhi::ShaderStageFlag(Rhi::ShaderStage::Fragment), 1 });
 		s_Data.TextureLayout =
 			Renderer::GetDevice()->CreateDescriptorSetLayout(textureLayout);
-		s_Data.TextureDescriptorSet =
-			Renderer::GetDevice()->CreateDescriptorSet(
-				s_Data.TextureLayout);
-
-		Rhi::BufferDesc light2DDesc;
-		light2DDesc.Size = sizeof(Lighting2D::Light2DUniforms);
-		light2DDesc.Usage = Rhi::BufferUsageUniform;
-		light2DDesc.Memory = Rhi::MemoryHint::HostVisible;
-		light2DDesc.DebugName = "Renderer2D.Light2DUBO";
 		s_Data.CurrentLight2D = Lighting2D::Light2DUniforms{};
-		for (uint32_t slot = 0; slot < Renderer::FramesInFlight; ++slot)
-		{
-			s_Data.Light2DBuffers[slot] = Renderer::GetDevice()->CreateBuffer(light2DDesc);
-			if (s_Data.Light2DBuffers[slot])
-				s_Data.Light2DBuffers[slot]->SetData(&s_Data.CurrentLight2D, sizeof(Lighting2D::Light2DUniforms), 0);
-		}
 
 		Rhi::SamplerDesc samplerDesc;
 		samplerDesc.MinFilter = Rhi::Filter::Linear;
@@ -450,7 +508,6 @@ namespace World
 		s_Data.Textures[0] = Renderer::GetDevice()->CreateTexture(whiteDesc);
 		const uint8_t white[4] = { 255, 255, 255, 255 };
 		s_Data.Textures[0]->SetData(white, 4);
-		s_Data.SourceTextures[0] = nullptr;
 
 		const auto quadShader = CreateRendererShader(kQuadShaderPath, "Renderer2D-Quad");
 		CreateBatch<QuadVertex, MaxQuads * 6>(s_Data.Quads, quadShader, QuadBatchSpec(),
@@ -550,7 +607,6 @@ namespace World
 		const auto release = [](auto& batch)
 		{
 			batch.Pipeline = nullptr;
-			batch.VertexBuffer = nullptr;
 			batch.IndexBuffer = nullptr;
 			delete[] batch.Base;
 			batch.Base = nullptr;
@@ -565,13 +621,11 @@ namespace World
 		release(s_Data.ThickLines);
 		s_Data.HasViewContext = false;
 
+		s_Data.Uploads = {};
 		s_Data.Sampler = nullptr;
 		s_RenderPass = nullptr;
-		s_Data.TextureDescriptorSet = nullptr;
 		s_Data.TextureLayout = nullptr;
 		s_Data.Textures.fill(nullptr);
-		s_Data.SourceTextures.fill(nullptr);
-		s_Data.Light2DBuffers.fill(nullptr);
 		s_Data.CurrentLight2D = Lighting2D::Light2DUniforms{};
 		s_Data.TextureSlotIndex = 1;
 		s_Data.Stats = {};
@@ -583,25 +637,19 @@ namespace World
 			std::memcpy(&s_Data.CurrentLight2D, light2DUniforms, sizeof(Lighting2D::Light2DUniforms));
 		else
 			s_Data.CurrentLight2D = Lighting2D::Light2DUniforms{};
-
-		const uint32_t slot = Renderer::FrameSlot() % Renderer::FramesInFlight;
-		if (s_Data.Light2DBuffers[slot])
-			s_Data.Light2DBuffers[slot]->SetData(&s_Data.CurrentLight2D, sizeof(Lighting2D::Light2DUniforms), 0);
 	}
 
 	void Renderer2D::BeginScene(const Camera&, const glm::mat4&, Rhi::Handle<Rhi::CommandBuffer> commandBuffer)
 	{
 		WLD_TRACE_FUNCTION();
 		s_CurrentCommandBuffer = commandBuffer;
-		const uint32_t slot = Renderer::FrameSlot() % Renderer::FramesInFlight;
-		if (s_Data.Light2DBuffers[slot])
-			s_Data.Light2DBuffers[slot]->SetData(&s_Data.CurrentLight2D, sizeof(Lighting2D::Light2DUniforms), 0);
 	}
 
 	void Renderer2D::EndScene()
 	{
 		WLD_TRACE_FUNCTION();
 		Flush();
+		ResetBatchTextures();
 		s_CurrentCommandBuffer = nullptr;
 		s_Data.HasViewContext = false;
 		s_Data.CurrentLight2D = Lighting2D::Light2DUniforms{};
@@ -609,7 +657,7 @@ namespace World
 
 	void Renderer2D::StartBatch()
 	{
-		s_Data.TextureSlotIndex = 1;
+		ResetBatchTextures();
 		ResetBatch(s_Data.Quads);
 		ResetBatch(s_Data.QuadsAdditive);
 		ResetBatch(s_Data.NavMeshQuads);
@@ -629,53 +677,63 @@ namespace World
 		if (!s_CurrentCommandBuffer)
 			return;
 
-		std::vector<Rhi::DescriptorWrite> writes;
-		writes.reserve(s_Data.TextureSlotIndex + 1);
-		for (uint32_t i = 0; i < s_Data.TextureSlotIndex; ++i)
+		auto& frame = CurrentFrameUploads();
+		const auto forEachBatch = [](const auto& visit)
 		{
-			Rhi::DescriptorWrite write;
+			visit(s_Data.Lines);
+			visit(s_Data.Quads);
+			visit(s_Data.QuadsAdditive);
+			visit(s_Data.NavMeshQuads);
+			visit(s_Data.Circles);
+			visit(s_Data.ThickLines);
+		};
+		uint64_t vertexBytes = 0;
+		forEachBatch([&](const auto& batch) { vertexBytes += batch.VertexBytes(); });
+		if (!vertexBytes)
+			return;
+		FlushUpload* upload = AcquireUpload(frame, vertexBytes);
+		if (!upload)
+			return;
+
+		upload->Lights->SetData(&s_Data.CurrentLight2D, sizeof(s_Data.CurrentLight2D), 0);
+		// The fixed-size Vulkan array must be fully populated on every reuse,
+		// even when a view only draws lines. GL binds just the active units.
+		const uint32_t textureCount = Renderer::GetBackendName() == "vulkan"
+			? MaxTextureSlots : s_Data.TextureSlotIndex;
+		auto& writes = upload->Writes;
+		writes.clear();
+		writes.reserve(textureCount + 1);
+		for (uint32_t i = 0; i < textureCount; ++i)
+		{
+			auto& write = writes.emplace_back();
 			write.Binding = 1;
 			write.ArrayIndex = i;
 			write.Type = Rhi::DescriptorType::CombinedImageSampler;
-			write.Texture = s_Data.Textures[i];
+			write.Texture = i < s_Data.TextureSlotIndex ? s_Data.Textures[i] : s_Data.Textures[0];
 			write.Sampler = s_Data.Sampler;
-			writes.push_back(write);
 		}
-		const uint32_t slot = Renderer::FrameSlot() % Renderer::FramesInFlight;
-		if (s_Data.Light2DBuffers[slot])
-		{
-			Rhi::DescriptorWrite lightWrite;
-			lightWrite.Binding = 4;
-			lightWrite.ArrayIndex = 0;
-			lightWrite.Type = Rhi::DescriptorType::UniformBuffer;
-			lightWrite.Buffer = s_Data.Light2DBuffers[slot];
-			lightWrite.BufferOffset = 0;
-			lightWrite.BufferRange = sizeof(Lighting2D::Light2DUniforms);
-			writes.push_back(lightWrite);
-		}
-		s_Data.TextureDescriptorSet->Update(writes);
+		auto& lightWrite = writes.emplace_back();
+		lightWrite.Binding = 4;
+		lightWrite.Type = Rhi::DescriptorType::UniformBuffer;
+		lightWrite.Buffer = upload->Lights;
+		lightWrite.BufferRange = sizeof(s_Data.CurrentLight2D);
+		upload->Descriptors->Update(writes);
 
-		auto flushBatch = [&](auto& batch)
+		uint64_t offset = 0;
+		forEachBatch([&](const auto& batch)
 		{
-			if (batch.Ptr == batch.Base)
+			const uint64_t size = batch.VertexBytes();
+			if (!size)
 				return;
-			const uint64_t size = static_cast<uint64_t>(
-				reinterpret_cast<uint8_t*>(batch.Ptr) - reinterpret_cast<uint8_t*>(batch.Base));
-			batch.VertexBuffer->SetData(batch.Base, size, 0);
+			upload->Vertices->SetData(batch.Base, size, offset);
 			s_CurrentCommandBuffer->BindPipeline(batch.Pipeline);
-			s_CurrentCommandBuffer->BindDescriptorSet(s_Data.TextureDescriptorSet, 1);
-			s_CurrentCommandBuffer->BindVertexBuffer(0, batch.VertexBuffer);
+			s_CurrentCommandBuffer->BindDescriptorSet(upload->Descriptors, 1);
+			s_CurrentCommandBuffer->BindVertexBuffer(0, upload->Vertices, offset);
 			s_CurrentCommandBuffer->BindIndexBuffer(batch.IndexBuffer);
 			s_CurrentCommandBuffer->DrawIndexed(batch.IndexCount);
+			offset += size;
 			s_Data.Stats.DrawCalls++;
-		};
-
-		flushBatch(s_Data.Lines);
-		flushBatch(s_Data.Quads);
-		flushBatch(s_Data.QuadsAdditive);
-		flushBatch(s_Data.NavMeshQuads);
-		flushBatch(s_Data.Circles);
-		flushBatch(s_Data.ThickLines);
+		});
 	}
 
 	void Renderer2D::DrawQuadCore(const glm::mat4& transform, const Rhi::Handle<Rhi::Texture>& texture,
@@ -721,14 +779,13 @@ namespace World
 				return 0.0f;
 			for (uint32_t i = 1; i < s_Data.TextureSlotIndex; i++)
 			{
-				if (s_Data.SourceTextures[i].get() == tex.get())
+				if (s_Data.Textures[i].get() == tex.get())
 					return static_cast<float>(i);
 			}
 			if (s_Data.TextureSlotIndex >= MaxTextureSlots)
 				NextBatch();
 			const float idx = static_cast<float>(s_Data.TextureSlotIndex);
 			s_Data.Textures[s_Data.TextureSlotIndex] = tex;
-			s_Data.SourceTextures[s_Data.TextureSlotIndex] = tex;
 			s_Data.TextureSlotIndex++;
 			return idx;
 		};

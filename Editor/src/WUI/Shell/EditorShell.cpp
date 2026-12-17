@@ -304,6 +304,8 @@ EditorShell::~EditorShell(){
 
 
 EditorShell::PanelForm EditorShell::FormOf(const std::string& panel) const{
+		if (panel.rfind(kClothPanelPrefix, 0) == 0)
+			return PanelForm::Independent;
 		if (panel.compare(0, std::strlen(kMaterialPanelPrefix), kMaterialPanelPrefix) == 0)
 			return PanelForm::Independent;
 		if (panel.compare(0, std::strlen(kModelPanelPrefix), kModelPanelPrefix) == 0)
@@ -332,6 +334,8 @@ EditorShell::PanelForm EditorShell::FormOf(const std::string& panel) const{
 
 
 bool EditorShell::IsDeclaredPanel(const std::string& panel) const{
+		if (panel.rfind(kClothPanelPrefix, 0) == 0)
+			return panel.size() > std::strlen(kClothPanelPrefix);
 		if (m_LauncherMode && panel == "plugins")
 			return false;
 		if (IsPluginPanelId(panel))
@@ -417,6 +421,8 @@ Wui::WuiRect EditorShell::FloatRectFor(const std::string& panel) const{
 			return remembered->second;
 		if (panel == "behaviortree") return Wui::WuiRect { 100.0f, 60.0f, 1120.0f, 680.0f };
 		Wui::WuiRect rect {};
+		if (panel.rfind(kClothPanelPrefix, 0) == 0)
+			rect = { 0.0f, 0.0f, 1120.0f, 720.0f };
 		for (const PanelSpec& spec : kPanelSpecs)
 			if (panel == spec.Id && spec.Form == PanelForm::Independent)
 			{
@@ -1446,6 +1452,9 @@ std::string EditorShell::PanelTitle(const std::string& id) const{
 			return id;
 		}
 		std::string title = it->second->Title();
+		if (const auto* cloth = dynamic_cast<const ClothAssetEditorPanel*>(it->second.get());
+			cloth && cloth->HasUnsavedChanges())
+			title += " *";
 		if (const auto* prefab = dynamic_cast<const PrefabPanel*>(it->second.get());
 			prefab && prefab->HasUnsavedChanges())
 			title += " *";

@@ -272,7 +272,16 @@ namespace World::ClothDetail
 		bool WokeOnContact = false;
 		void RestoreAwake();
 		std::vector<uint32_t> LoadedEdges;
-		std::vector<uint32_t> LoadedTips;
+		// Many overlapping crack-tip stencils can cover almost the entire
+		// supported sheet. Do not let inactive cuts of a shredded panel
+		// raise the substep rate for all of its collision partners.
+		bool DistributedDamage() const
+		{
+			return Grab == Invalid && Mesh.Performance.AutoPerformance &&
+				Mesh.Performance.Pressure > .25f && NotchEdges.size() * 3 > LoadedEdges.size();
+		}
+		std::vector<uint32_t> StrainFront[2];
+		std::vector<uint8_t> StrainQueued;
 		std::vector<uint64_t> Supports;
 		std::vector<std::pair<uint64_t,Bounds>> WakeBounds;
 		std::vector<uint32_t> Below;
@@ -345,6 +354,8 @@ namespace World::ClothDetail
 		void ProjectBlock(float h, bool first, const Block& block);
 		void ProjectSupports(float h, float fraction, bool first);
 		void ProjectCutLoad(float h, float fraction);
+		void BoundCutStrain();
+		float LipLimit() const;
 		float LimitStretch(const Edge& e, float limit, float relaxation, float compliance);
 		void Measure(bool final);
 		void Integrate(float h, bool last);
@@ -588,7 +599,9 @@ namespace World
 		uint32_t largest = 0, smallest = 64;
 		for (State* s : all)
 		{
-			s->Substeps = std::clamp(s->Step->Substeps, 1u, 64u);
+			// A one-step fallback aliases the stiff modes of a supported slit.
+			// Detached debris can still use the single swept step.
+			s->Substeps = std::clamp(s->Step->Substeps, s->NotchEdges.empty() || s->DistributedDamage() ? 1u : 2u, 64u);
 			largest = std::max(largest, s->Substeps);
 			smallest = std::min(smallest, s->Substeps);
 		}
@@ -763,7 +776,7 @@ namespace World
 			const bool loaded = std::any_of(active.begin(),active.end(),[](const State* s) {
 				return s->Mesh.Performance.Pressure>.66f;
 			}) && std::none_of(active.begin(),active.end(),[](const State* s) {
-				return !s->Mesh.Performance.AutoPerformance || s->Grab!=Invalid;
+				return !s->Mesh.Performance.AutoPerformance || s->Grab != Invalid || (!s->NotchEdges.empty() && !s->DistributedDamage());
 			});
 			for (uint32_t n = 0; n < steps; ++n)
 			{
@@ -888,6 +901,8 @@ namespace World
 				}
 				for (State* s : active) s->RepairOverlaps();
 				for (State* s : active)
+					if (s->Mesh.CutSegments) s->BoundCutStrain();
+				for (State* s : active)
 					for (uint32_t index : s->Touched)
 						s->ConstrainPoint(index, false);
 				// A body or another piece of fabric can deflect the original
@@ -916,6 +931,7 @@ namespace World
 					for (State* s : active)
 					{
 						if (!s->Step->SelfCollision && !s->Step->InterCollision) continue;
+						if (s->Mesh.CutSegments) s->BoundCutStrain();
 						for (uint32_t i : s->Touched)
 							if (Square(s->Nodes[i].X - s->SweepEnd[i]) > 1e-14f)
 								s->ConstrainPoint(i, false);
