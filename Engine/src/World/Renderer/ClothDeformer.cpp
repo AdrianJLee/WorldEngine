@@ -17,13 +17,18 @@ namespace World::ClothDeformer
 
 		// A source vertex usually has six neighbours. A forward-star adjacency
 		// avoids one hash-table allocation per edge on cutting / tearing frames.
-		struct Edge
+		using Edge = Scratch::Edge;
+		static_assert(sizeof(Edge) == 20 && offsetof(Edge, End) == 0 && offsetof(Edge, Next) == 4 &&
+			offsetof(Edge, First) == 8 && offsetof(Edge, MinAltitudeSquared) == 12 &&
+			offsetof(Edge, Shared) == 16 && offsetof(Edge, Reversed) == 17 && offsetof(Edge, Damage) == 18);
+
+		// reserve(exactSize) would allocate for every small cut on a growing
+		// mesh, even though these vectors survive until the view is destroyed.
+		template<class T>
+		void ReserveForCuts(std::vector<T>& values, size_t needed)
 		{
-			uint32_t End, Next, First;
-			float MinAltitudeSquared;
-			bool Shared, Reversed;
-			uint8_t Damage;
-		};
+			if (needed > values.capacity()) values.reserve(needed + needed / 8);
+		}
 
 		bool HasDamage(const ClothFrame& frame)
 		{
@@ -36,7 +41,7 @@ namespace World::ClothDeformer
 		// the profile is the original surface vertex, including its Hermite
 		// displacement. Share corners by particle ID, never by UV or position.
 		void AddRims(Topology& topology, const std::vector<Edge>& edges,
-			std::vector<uint32_t>& corners, size_t damaged)
+			std::vector<uint32_t>& corners, size_t damaged, bool thin)
 		{
 			auto& samples = topology.Samples;
 			auto& indices = topology.Indices;
@@ -44,7 +49,7 @@ namespace World::ClothDeformer
 			const size_t profiles = damaged * (d + 1u);
 			// Six triangles per bevel segment, at most two end caps per edge
 			// and one optional loose fibre per profile.
-			const size_t extraIndices = damaged * (18u * d + 6u) + 3u * profiles;
+			const size_t extraIndices = thin ? damaged * 6u * d : damaged * (18u * d + 6u) + 3u * profiles;
 			constexpr size_t limit = 128u * 1024u * 1024u / sizeof(Control);
 			if (samples.size() + 3u * profiles > limit ||
 				indices.size() + extraIndices > UINT32_MAX)
@@ -108,10 +113,10 @@ namespace World::ClothDeformer
 							sample.w |= Torn | (seed & 0xff000000u);
 						}
 						samples.emplace_back(sample.x, sample.y, sample.z, sample.w | RimTop);
-						samples.emplace_back(sample.x, sample.y, sample.z, sample.w | RimBottom);
-						if (endpoint && !canJoin)
+						if (!thin) samples.emplace_back(sample.x, sample.y, sample.z, sample.w | RimBottom);
+						if (!thin && endpoint && !canJoin)
 							triangle(base, top, top + 1u);
-						if (sample.w & Torn)
+						if (!thin && (sample.w & Torn))
 						{
 							samples.emplace_back(sample.x, sample.y, sample.z, sample.w | RimFibre);
 							triangle(top, top + 1u, top + 2u);
@@ -128,17 +133,20 @@ namespace World::ClothDeformer
 						// cross-section and return lip on the reverse side.
 						triangle(last, lastTop, base);
 						triangle(base, lastTop, top);
-						triangle(lastTop, lastTop + 1u, top);
-						triangle(top, lastTop + 1u, top + 1u);
-						triangle(lastTop + 1u, last, top + 1u);
-						triangle(top + 1u, last, base);
+						if (!thin)
+						{
+							triangle(lastTop, lastTop + 1u, top);
+							triangle(top, lastTop + 1u, top + 1u);
+							triangle(lastTop + 1u, last, top + 1u);
+							triangle(top + 1u, last, base);
+						}
 					}
 					last = base;
 					lastTop = top;
 				}
 			}
 			// A cut that terminates at an original hem has no next strip.
-			for (uint32_t base = 0; base < corners.size(); ++base)
+			for (uint32_t base = 0; !thin && base < corners.size(); ++base)
 			{
 				const uint32_t top = corners[base];
 				if (!(top & joined)) triangle(base, top, top + 1u);
@@ -180,13 +188,16 @@ namespace World::ClothDeformer
 			return false;
 		lo = glm::vec3(std::numeric_limits<float>::max());
 		hi = -lo;
-		for (const glm::vec3& p : frame.Positions)
+		for (size_t i = 0; i < frame.Positions.size(); ++i)
 		{
+			if (i < frame.Resting.size() && frame.Resting[i] == 2) continue;
+			const auto& p = frame.Positions[i];
 			if (!Finite(p))
 				return false;
 			lo = glm::min(lo, p);
 			hi = glm::max(hi, p);
 		}
+		if (lo.x > hi.x) return false;
 		const float margin = MaxOffset + (HasDamage(frame) ? MaxRimReach : 0.0f);
 		lo -= glm::vec3(margin);
 		hi += glm::vec3(margin);
@@ -204,6 +215,7 @@ namespace World::ClothDeformer
 		for (size_t k = 0; k + 2 < frame.Indices.size(); k += 3)
 		{
 			const auto a = frame.Indices[k], b = frame.Indices[k + 1], c = frame.Indices[k + 2];
+			if (a < frame.Resting.size() && frame.Resting[a] == 2) continue;
 			const auto e1 = frame.Positions[b] - frame.Positions[a];
 			const auto e2 = frame.Positions[c] - frame.Positions[a];
 			auto d1 = frame.TexCoords[b] - frame.TexCoords[a];
@@ -225,13 +237,20 @@ namespace World::ClothDeformer
 		return glm::min(glm::vec2(sum / total), glm::vec2(1000.0f));
 	}
 
-	static bool Subdivide(const ClothFrame& frame, uint32_t detail, Topology& topology)
+	static bool Subdivide(const ClothFrame& frame, uint32_t detail, Topology& topology, Scratch& scratch)
 	{
 		const size_t count = frame.Positions.size();
-		const size_t triangles = frame.Indices.size() / 3;
+		size_t triangles = frame.Indices.size() / 3;
 		if (count < 3 || triangles == 0 || frame.Indices.size() % 3 != 0 ||
 			std::any_of(frame.Indices.begin(), frame.Indices.end(), [count](uint32_t i) { return i >= count; }))
 			return false;
+		// Retirement is permanent for an island. Retain the solver's control
+		// numbering in this source topology, but never subdivide retired faces.
+		const bool retired = frame.Resting.size() == count &&
+			std::find(frame.Resting.begin(), frame.Resting.end(), uint8_t(2)) != frame.Resting.end();
+		if (retired)
+			for (size_t i = 0; i < frame.Indices.size(); i += 3)
+				if (frame.Resting[frame.Indices[i]] == 2) --triangles;
 
 		// Stay below the guaranteed 128 MiB storage range for an 80 B extension
 		// stream. Use a conservative bound even for disconnected triangles.
@@ -246,11 +265,11 @@ namespace World::ClothDeformer
 		auto& indices = topology.Indices;
 		topology.Detail = d;
 		samples.clear();
-		samples.reserve(count + triangles * (d * d - 1u) / 2u);
+		ReserveForCuts(samples, count + triangles * (d * d - 1u) / 2u);
 		for (uint32_t i = 0; i < count; ++i)
 			samples.emplace_back(i, i, i, 0u);
 		const auto* damage = frame.EdgeDamage.size() == frame.Indices.size() ? frame.EdgeDamage.data() : nullptr;
-		if (d == 1 && !HasDamage(frame))
+		if (d == 1 && !retired && !HasDamage(frame))
 		{
 			indices = frame.Indices;
 			return true;
@@ -259,9 +278,11 @@ namespace World::ClothDeformer
 		// the shared samples, but never the output span of a single face.
 		indices.resize(triangles * 3u * d * d);
 		uint32_t* write = indices.data();
-		std::vector<uint32_t> heads(count, UINT32_MAX);
-		std::vector<Edge> edges;
-		edges.reserve(triangles * 3 / 2 + count);
+		auto& heads = scratch.Heads;
+		auto& edges = scratch.Edges;
+		heads.assign(count, UINT32_MAX);
+		edges.clear();
+		ReserveForCuts(edges, triangles * 3 / 2 + count);
 		// Edge identity uses simulation *indices*, never positions. A cut may
 		// create two coincident vertices which must remain free to separate.
 		const auto edgeFirst = [&](uint32_t a, uint32_t b, uint32_t opposite, float altitudeSquared, size_t side)
@@ -297,15 +318,20 @@ namespace World::ClothDeformer
 		for (size_t i = 0; i < frame.Indices.size(); i += 3)
 		{
 			const uint32_t a = frame.Indices[i], b = frame.Indices[i + 1], c = frame.Indices[i + 2];
+			if (retired && frame.Resting[a] == 2) continue;
 			uint32_t grid[MaxClothDetail+1][MaxClothDetail+1];
 			grid[0][0] = a;
 			grid[d][0] = b;
 			grid[0][d] = c;
-			const auto e1 = frame.Positions[b] - frame.Positions[a];
-			const auto e2 = frame.Positions[c] - frame.Positions[a];
-			const auto area = glm::cross(e1, e2);
-			const float longestSquared = std::max({ glm::dot(e1, e1), glm::dot(e2, e2), glm::dot(e1 - e2, e1 - e2), 1.e-16f });
-			const float altitudeSquared = glm::dot(area, area) / longestSquared;
+			float altitudeSquared = 0.f;
+			if (d > 1)
+			{
+				const auto e1 = frame.Positions[b] - frame.Positions[a];
+				const auto e2 = frame.Positions[c] - frame.Positions[a];
+				const auto area = glm::cross(e1, e2);
+				const float longestSquared = std::max({ glm::dot(e1, e1), glm::dot(e2, e2), glm::dot(e1 - e2, e1 - e2), 1.e-16f });
+				altitudeSquared = glm::dot(area, area) / longestSquared;
+			}
 			const uint32_t ab = edgeFirst(a, b, c, altitudeSquared, i);
 			const uint32_t ac = edgeFirst(c, a, b, altitudeSquared, i + 2);
 			const uint32_t bc = edgeFirst(b, c, a, altitudeSquared, i + 1);
@@ -363,19 +389,26 @@ namespace World::ClothDeformer
 			if (sample.w != 2) sample.y = sample.z = i;
 			sample.w = 0;
 		}
-		if (damaged) AddRims(topology, edges, heads, damaged);
+		if (damaged) AddRims(topology, edges, heads, damaged, scratch.ThinRims);
 		return true;
 	}
 
 	bool Build(const ClothFrame& frame, uint32_t detail, Topology& topology)
 	{
-		if (!Subdivide(frame,detail,topology)) return false;
+		Scratch scratch;
+		return Build(frame, detail, topology, scratch);
+	}
+
+	bool Build(const ClothFrame& frame, uint32_t detail, Topology& topology, Scratch& scratch)
+	{
+		if (!Subdivide(frame,detail,topology,scratch)) return false;
 		if (frame.Shape != 3 || frame.TexCoords.size() != frame.Positions.size()) return true;
 		// The cylindrical skirt is physically welded. Split only the display
 		// samples that would interpolate through an entire texture at the wrap.
 		auto& samples = topology.Samples;
 		auto& indices = topology.Indices;
-		std::vector<float> u(samples.size());
+		auto& u = scratch.U;
+		u.resize(samples.size());
 		for (size_t i=0;i<samples.size();++i)
 		{
 			auto& s = samples[i];
@@ -389,7 +422,8 @@ namespace World::ClothDeformer
 			u[i] = value - std::floor(value);
 			s.w |= PeriodicU;
 		}
-		std::vector<uint32_t> copies(samples.size(),UINT32_MAX);
+		auto& copies = scratch.Remap;
+		copies.assign(samples.size(),UINT32_MAX);
 		for (size_t k=0;k<indices.size();k+=3)
 		{
 			const float a = u[indices[k]], b = u[indices[k+1]], c = u[indices[k+2]];
@@ -413,11 +447,76 @@ namespace World::ClothDeformer
 		return true;
 	}
 
-	void Pack(const ClothFrame& frame, uint8_t debugView, std::vector<Control>& controls)
+	void PartitionResting(const ClothFrame& frame, const Topology& source, Partition& out, Scratch& scratch)
 	{
-		controls.resize(frame.Positions.size());
-		for (size_t i = 0; i < controls.size(); ++i)
+		const size_t count = frame.Positions.size();
+		auto& remap = scratch.Remap;
+		remap.assign(count, UINT32_MAX);
+		auto& stream = out.Stream;
+		stream.Detail = source.Detail;
+		stream.Samples.clear();
+		stream.Indices.clear();
+		ReserveForCuts(stream.Samples, source.Samples.size());
+		ReserveForCuts(stream.Indices, source.Indices.size());
+		auto& sources = out.ControlSources;
+		sources.clear();
+		ReserveForCuts(sources, count);
+		// An island changes state as a unit, including both hem neighbours
+		// and the opposite control used to bound each interpolated edge.
+		for (uint8_t state = 0; state <= 1; ++state)
 		{
+			for (uint32_t i = 0; i < count; ++i)
+			{
+				if (frame.Resting[i] != state) continue;
+				remap[i] = static_cast<uint32_t>(sources.size());
+				sources.push_back(i);
+			}
+			if (!state) out.MovingControls = static_cast<uint32_t>(sources.size());
+		}
+		// HemTangentDelta uses u_Samples[controlId].yz, so the control
+		// prefix stays in lockstep with the packed control buffer. At d=1
+		// there are no interpolated edges and even these samples can move.
+		const auto append = [&](uint32_t i)
+		{
+			auto s = source.Samples[i];
+			s.x = remap[s.x];
+			s.y = remap[s.y];
+			s.z = remap[s.z];
+			stream.Samples.push_back(s);
+		};
+		if (source.Detail > 1)
+			for (uint32_t i : sources) append(i);
+		const uint32_t first = source.Detail > 1 ? static_cast<uint32_t>(count) : 0;
+		auto& slots = scratch.Heads;
+		slots.resize(source.Samples.size());
+		for (uint32_t i = 0; i < first; ++i) slots[i] = remap[i];
+		for (uint8_t state = 0; state <= 1; ++state)
+		{
+			for (uint32_t i = first; i < source.Samples.size(); ++i)
+			{
+				if (frame.Resting[source.Samples[i].x] != state) continue;
+				slots[i] = static_cast<uint32_t>(stream.Samples.size());
+				append(i);
+			}
+			if (!state) out.MovingSamples = out.MovingControls ? static_cast<uint32_t>(stream.Samples.size()) : 0;
+		}
+		// Preserve face order, including both sides of the seam, rim caps
+		// and any torn fibres. No sorting of the shared scene snapshot.
+		for (size_t i = 0; i < source.Indices.size(); i += 3)
+		{
+			if (frame.Resting[source.Samples[source.Indices[i]].x] == 2) continue;
+			for (size_t j = 0; j < 3; ++j) stream.Indices.push_back(slots[source.Indices[i + j]]);
+		}
+	}
+
+	void Pack(const ClothFrame& frame, uint8_t debugView, std::vector<Control>& controls,
+		const Partition* partition, bool includeRest)
+	{
+		controls.resize(partition ? partition->ControlSources.size() : frame.Positions.size());
+		const size_t count = partition && !includeRest ? partition->MovingControls : controls.size();
+		for (size_t dst = 0; dst < count; ++dst)
+		{
+			const size_t i = partition ? partition->ControlSources[dst] : dst;
 			const glm::vec3 n = i < frame.Normals.size() && Finite(frame.Normals[i])
 				? frame.Normals[i] : glm::vec3(0, 0, 1);
 			const glm::vec4 t = i < frame.Tangents.size() ? frame.Tangents[i] : glm::vec4(1, 0, 0, 1);
@@ -425,7 +524,7 @@ namespace World::ClothDeformer
 			const ClothWeights w = i < frame.Weights.size() ? frame.Weights[i] : ClothWeights{};
 			const float stress = i < frame.Stress.size() ? frame.Stress[i] : 0.0f;
 			const float contact = i < frame.Contact.size() ? frame.Contact[i] : 0.0f;
-			controls[i] = {
+			controls[dst] = {
 				glm::vec4(frame.Positions[i], std::isfinite(stress) ? std::abs(stress) : 0.0f),
 				glm::vec4(n, std::isfinite(contact) ? contact : 1.0f),
 				Finite(glm::vec3(t)) && std::isfinite(t.w) ? t : glm::vec4(1, 0, 0, 1),

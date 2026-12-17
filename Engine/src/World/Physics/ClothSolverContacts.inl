@@ -237,7 +237,14 @@ void State::BuildTree(const std::vector<uint32_t>& parents, const std::vector<Me
 	History.clear();
 	HistorySlots.clear();
 	const uint32_t count = static_cast<uint32_t>(Faces.size());
+	auto oldFeatures = std::move(Features);
 	Features.assign(count, 0);
+	if (!Dormant.empty())
+		for (size_t i=0; i<parents.size(); ++i)
+		{
+			const uint32_t id=SurfaceToFace[i];
+			if (Dormant[Faces[id].V.x]) Features[id]=oldFeatures[parents[i]];
+		}
 	// These per-rebuild flags are visited for every triangle corner. Byte
 	// storage avoids read/modify/write proxies in the feature ownership pass.
 	std::vector<uint8_t> seen(Nodes.size(), 0);
@@ -245,6 +252,7 @@ void State::BuildTree(const std::vector<uint32_t>& parents, const std::vector<Me
 	for (uint32_t i = 0; i < count; ++i)
 	{
 		const auto& v = Faces[i].V;
+		if (!Dormant.empty() && Dormant[v.x]) continue;
 		// Each feature has exactly one owner leaf. This removes repeated contacts
 		// without a hash lookup or a global pair buffer in the frame loop.
 		for (int k = 0; k < 3; ++k)
@@ -269,7 +277,8 @@ void State::BuildTree(const std::vector<uint32_t>& parents, const std::vector<Me
 	// indices after constraint sorting. Only the touched charts lose their
 	// injectivity proof. A full repartition bounds depth after repeated edits
 	// inside one face or when initializing a different asset.
-	if (!parents.empty() && !Tree.empty() && TreeEdits < 48)
+	const bool scattered = Mesh.Particles.size()>OriginalCount+OriginalCount/3 && Mesh.Performance.AutoPerformance;
+	if (!parents.empty() && !Tree.empty() && TreeEdits < (scattered ? 10u : 48u))
 	{
 		std::vector<uint32_t> offsets(previous.size()+1,0);
 		for (auto parent : parents) ++offsets[parent+1];
@@ -324,12 +333,16 @@ void State::BuildTree(const std::vector<uint32_t>& parents, const std::vector<Me
 	Subtrees.reserve(count * 2);
 	std::vector<uint32_t> order(count);
 	std::iota(order.begin(), order.end(), 0u);
-	auto groups = ClassifyCharts(*this);
+	// Detached patches can move to opposite sides of the scene and pile
+	// up far from their UV neighbours. Repartition in current space.
+	Charts.clear();
+	auto groups = scattered ? std::vector<uint32_t>{} : ClassifyCharts(*this);
 	std::vector<vec3> centers(groups.empty() ? count : 0);
 	for (uint32_t i = 0; i < centers.size(); ++i)
 	{
 		const auto& v = Faces[i].V;
-		centers[i] = (Mesh.Particles[v.x].Rest + Mesh.Particles[v.y].Rest + Mesh.Particles[v.z].Rest) / 3.0f;
+		auto position = [&](uint32_t j) { return scattered ? Mesh.Particles[j].Position : Mesh.Particles[j].Rest; };
+		centers[i] = (position(v.x)+position(v.y)+position(v.z))/3.0f;
 	}
 	if (!groups.empty())
 	{
@@ -485,6 +498,7 @@ void State::QueueContacts(State& other)
 	{
 		const auto& left = Tree[a];
 		const auto& right = other.Tree[b];
+		if (SkipPair(a,other,b)) return;
 		if constexpr (secondary)
 			if (!RedirectedTree[a] && !other.RedirectedTree[b]) return;
 		const bool same = self && a == b;
@@ -566,6 +580,7 @@ void State::Refit()
 			FreshCorner[pair.y] = group(pair.y);
 		}
 	}
+	if (HasRest) TreeMotion.resize(Tree.size());
 	if constexpr (secondary) RedirectedTree.resize(Tree.size());
 	else SweepEnd.resize(Nodes.size());
 	for (size_t i = 0; i < Nodes.size(); ++i)
@@ -581,12 +596,14 @@ void State::Refit()
 		if (cell.Right == Invalid)
 		{
 			const auto& v = Faces[cell.Left].V;
+			if (HasRest) TreeMotion[i] = Mesh.Resting[v.x]==2 ? 0 : Mesh.Resting[v.x] ? 2 : 1;
 			cell.Box = Swept[v.x].Union(Swept[v.y]).Union(Swept[v.z]);
 			if constexpr (secondary) RedirectedTree[i] = Redirected[v.x] | Redirected[v.y] | Redirected[v.z];
 		}
 		else
 		{
 			cell.Box = Tree[cell.Left].Box.Union(Tree[cell.Right].Box);
+			if (HasRest) TreeMotion[i] = TreeMotion[cell.Left] | TreeMotion[cell.Right];
 			if constexpr (secondary) RedirectedTree[i] = RedirectedTree[cell.Left] | RedirectedTree[cell.Right];
 		}
 	}
@@ -659,7 +676,9 @@ bool State::ProjectSecondary()
 // sideways stop. Keep free rims, non-manifold fans and positive-time CCD.
 inline bool InsideFaceFan(State& s, uint32_t i, uint32_t j, const vec3& toward)
 {
-	const auto& tips = s.IncidentTips[s.EdgeSlot(i,j)];
+	const auto slot=s.EdgeSlot(i,j);
+	if (slot==Invalid) return false;
+	const auto& tips = s.IncidentTips[slot];
 	if (tips.y == Invalid || tips.y == tips.x) return false;
 	const vec3& a = s.Nodes[i].Start;
 	const vec3 edge = s.Nodes[j].Start - a;
@@ -677,7 +696,8 @@ void TestFeatures(State& a, State& b, const uvec4& v, std::vector<Contact>& outp
 	const Node& n1 = Edges ? a.Nodes[v.y] : b.Nodes[v.y];
 	const Node& n2 = b.Nodes[v.z];
 	const Node& n3 = b.Nodes[v.w];
-	if (n0.InvMass + n1.InvMass + n2.InvMass + n3.InvMass == 0.0f)
+	if (n0.InvMass + n1.InvMass + n2.InvMass + n3.InvMass == 0.0f &&
+		!a.Fixed(v.x) && !b.Fixed(v.w))
 		return;
 	vec4 weights;
 	vec3 normal;
@@ -762,6 +782,7 @@ void State::FindContacts(State& other, uint32_t a, uint32_t b, std::vector<Conta
 	const bool self = this == &other;
 	const auto& left = Tree[a];
 	const auto& right = other.Tree[b];
+	if (SkipPair(a,other,b)) return;
 	if constexpr (secondary)
 		if (!RedirectedTree[a] && !other.RedirectedTree[b]) return;
 	if (self && a == b)
@@ -1054,6 +1075,7 @@ void FindBoxFeatures(State& state, const RigidSweep& sweep, uint32_t collider)
 	auto visit = [&](auto&& recurse, uint32_t id, int i, int j, const Bounds& box) -> void
 	{
 		const auto& cell = tree[id];
+		if (state.HasRest && !(state.TreeMotion[id]&1)) return;
 		if (!box.Overlaps(cell.Box)) return;
 		if (cell.Right != Invalid)
 		{
@@ -1112,6 +1134,7 @@ void State::FindRigid()
 		auto visit = [&](auto&& recurse, uint32_t index) -> void
 		{
 			const auto& cell = Tree[index];
+			if (HasRest && !(TreeMotion[index]&1)) return;
 			if (!cell.Box.Overlaps(sweep.Box)) return;
 			if (s.Kind == ClothColliderKind::Capsule)
 			{
@@ -1332,8 +1355,9 @@ float State::Resolve(std::vector<BodyMotion>& bodies, float h, bool measure)
 		!(CanTear() && Grab != Invalid))
 	{
 		const float compliance = (Step->Material.WarpCompliance + Step->Material.WeftCompliance)/(h*h);
-		for (int pass = 0; pass < 2; ++pass)
-			for (const auto id : NotchEdges)
+		const bool passive = Mesh.Performance.Pressure>.25f && (Grab==Invalid || Tethers[Grab].Anchor==Invalid);
+		for (int pass = 0; pass < (passive ? 1 : 2); ++pass)
+			for (const auto id : (passive ? LoadedTips : NotchEdges))
 				maximum = std::max(maximum, LimitStretch(Edges[id],1.024f,1.25f,compliance));
 	}
 	for (size_t i = 0; i < Contacts.size(); ++i)

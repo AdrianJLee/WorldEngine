@@ -1312,7 +1312,7 @@ function Physics:ClothSetPaused(entity, paused) end
 ---@return boolean
 function Physics:ClothStep(entity) end
 
----Returns Ready, Error, Paused, Sleeping, Revision, TopologyRevision, Vertices, Triangles, Contacts, LayerContacts, MaxPenetration (m), MaxSpeed (m/s), SolverMs, TornEdges, TornLength (m), GripSlipped, CutSegments. A vertex adds Position, Previous, Normal, Pin, Contact and Stress.
+---Returns Ready, Error, Paused, Sleeping, Revision, TopologyRevision, Vertices, Triangles, Contacts, LayerContacts, MaxPenetration (m), MaxSpeed (m/s), TornEdges, TornLength (m), GripSlipped, CutSegments, ActiveFragments, SleepingFragments, ActiveVertices, ContactConstraints, RecycledFragments and PerformancePressure (0 to 1). Timings in ms: SolverMs (scene), SolveMs, CollisionMs, TopologyMs, PublishMs and GpuMs (-1 if unavailable). A vertex adds Position, Previous, Normal, Pin, Contact, Stress and Resting (boolean).
 ---@param entity Entity|number Cloth owner or numeric handle in the active scene.
 ---@param vertex number? Optional zero-based simulation vertex.
 ---@return table
@@ -2974,6 +2974,14 @@ function ui:trail2D(pointsTable, width, colorHex) end
 ---@field GrabRadius number
 ---@field LocalTearLimit number
 ---@field LimitedTearing number
+---@field WakeSensitivity number
+---@field MinCutDetail number
+---@field DustDelay number
+---@field InteractionPriority number
+---@field AutoPerformance number
+---@field FragmentSleep number
+---@field SimplifyMesh number
+---@field RecycleDust number
 
 -- Component fields are exposed through Entity:GetComponent("ClothInteractionComponent"); there is no runtime global named ClothInteractionComponent.
 ---@class ClothInteractionComponent

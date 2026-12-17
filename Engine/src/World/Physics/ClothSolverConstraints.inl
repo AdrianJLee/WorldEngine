@@ -89,6 +89,50 @@ void State::Rebuild(float density, bool patch)
 	auto& particles = Mesh.Particles;
 	const auto& index = Mesh.Indices;
 	const size_t count = particles.size();
+	RestoreGraph=false;
+	Dormant.clear();
+	if (patch && HasRest && Mesh.Performance.AutoPerformance && Mesh.Performance.FragmentSleep &&
+		(Mesh.ActiveVertices+512<count || Mesh.ActiveVertices<=count-count/4))
+	{
+		Dormant=Mesh.Resting;
+		Dormant.resize(count,0);
+		for (const auto& piece : Pieces)
+		{
+			if (!piece.Asleep || piece.Retired) continue;
+			for (uint32_t k=piece.First; k<piece.First+piece.Count; ++k)
+			{
+				const auto& w=particles[Members[k]].Weights;
+				if (w.Pin<=0.f && w.MaxDistance>0.f) continue;
+				WakeVertex(Members[k]);
+				for (uint32_t j=piece.First; j<piece.First+piece.Count; ++j) Dormant[Members[j]]=0;
+				break;
+			}
+		}
+		RestoreGraph=false;
+		for (uint32_t i=0; i<Dormant.size(); ++i)
+			if (Dormant[i] && (i>=LooseIsland.size() || LooseIsland[i]>=Pieces.size() ||
+				!Pieces[LooseIsland[i]].Asleep))
+			{
+				Dormant.clear();
+				break;
+			}
+		// An adjacent face can be refined by a shared blade endpoint without
+		// itself carrying a new seam. Never classify such a parent as frozen.
+		for (size_t i=0; !Dormant.empty() && i<index.size(); i+=3)
+		{
+			const uint32_t a=index[i], b=index[i+1], c=index[i+2];
+			if (!(Dormant[a] | Dormant[b] | Dormant[c])) continue;
+			if (Dormant[a] && Dormant[b] && Dormant[c]) continue;
+			for (auto v : {a,b,c})
+				if (Dormant[v])
+				{
+					const auto& piece=Pieces[LooseIsland[v]];
+					for (uint32_t k=piece.First; k<piece.First+piece.Count; ++k)
+						Dormant[Members[k]]=0;
+					WakeVertex(v);
+				}
+		}
+	}
 	Nodes.resize(count);
 	Forces.resize(count);
 	PinLambda.resize(count);
@@ -134,6 +178,7 @@ void State::Rebuild(float density, bool patch)
 		{
 			if (!Mesh.EdgeDamage[i]) continue;
 			const uint32_t a = index[i], b = index[i%3 == 2 ? i-2 : i+1];
+			if (!Dormant.empty() && Dormant[a]) continue;
 			vec2 axis = particles[b].UV - particles[a].UV;
 			if (PeriodicU) axis.x -= std::round(axis.x);
 			axis = glm::abs(axis);
@@ -210,6 +255,12 @@ void State::Rebuild(float density, bool patch)
 	{
 		const uvec3 ids(index[off], index[off + 1], index[off + 2]);
 		const float area = addMembrane(ids,off/3);
+		if (!Dormant.empty() && Dormant[ids.x])
+		{
+			const float share=area/3.f;
+			Area[ids.x]+=share; Area[ids.y]+=share; Area[ids.z]+=share;
+			continue;
+		}
 		for (int k = 0; k < 3; ++k)
 		{
 			const uint32_t i = ids[k], j = ids[(k + 1) % 3], tip = ids[(k + 2) % 3];
@@ -339,7 +390,8 @@ void State::RefreshTethers()
 		std::push_heap(heap.data(), heap.data() + queued, std::greater<Path>{});
 	};
 	for (uint32_t i = 0; i < count; ++i)
-		if (particles[i].Weights.Pin >= 1.0f || particles[i].Weights.MaxDistance <= 0.0f)
+		if ((i>=Mesh.Resting.size() || Mesh.Resting[i]!=2) &&
+			(particles[i].Weights.Pin >= 1.0f || particles[i].Weights.MaxDistance <= 0.0f))
 		{
 			Tethers[i] = {0.0f, i};
 			enqueue(0.0f, i);
@@ -401,7 +453,7 @@ void State::RefreshTethers()
 	{
 		std::vector<vec3> direction(count,vec3(0));
 		for (size_t i = 0; i < Mesh.EdgeDamage.size(); ++i)
-			if (Mesh.EdgeDamage[i])
+			if (Mesh.EdgeDamage[i] && (Dormant.empty() || !Dormant[Mesh.Indices[i]]))
 			{
 				const auto a = Mesh.Indices[i], b = Mesh.Indices[i%3 == 2 ? i-2 : i+1];
 				const vec3 d = glm::normalize(particles[b].Rest-particles[a].Rest);
@@ -421,29 +473,43 @@ void State::RefreshTethers()
 		for (uint32_t i = 0; i < Edges.size(); ++i)
 			if (ring[Edges[i].A] && ring[Edges[i].B]) NotchEdges.push_back(i);
 	}
+	// Only a supported path can transmit load to an attached slit tip.
+	// Keep the detached pile out of the repeated long-range sweeps.
+	LoadedEdges.clear();
+	if (!NotchEdges.empty())
+		for (uint32_t i=0; i<Edges.size(); ++i)
+			if (Tethers[Edges[i].A].Anchor!=Invalid) LoadedEdges.push_back(i);
 	Released.assign(count, 0);
+	auto previous = std::move(LooseIsland);
 	LooseIsland.clear();
 	LooseEdges.clear();
 	Impact.clear();
-	if (count == OriginalCount)
+	if (AttachedAtRest.empty())
 	{
 		AttachedAtRest.resize(count);
 		for (size_t i = 0; i < count; ++i)
 			AttachedAtRest[i] = Tethers[i].Anchor != Invalid;
+		Regroup(previous);
 		return;
 	}
 	for (size_t i = 0; i < count; ++i)
 		Released[i] = Tethers[i].Anchor == Invalid && AttachedAtRest[particles[i].Sources.x];
 	// Label only newly unsupported components. A collision on one scrap
 	// must not change the response of the hanging cloth or another scrap.
-	if (std::find(Released.begin(), Released.end(), uint8_t(1)) == Released.end()) return;
 	LooseIsland.assign(count, Invalid);
 	std::vector<uint32_t> pending;
 	for (uint32_t start = 0; start < count; ++start)
 	{
-		if (!Released[start] || LooseIsland[start] != Invalid) continue;
+		if (Tethers[start].Anchor!=Invalid || LooseIsland[start] != Invalid) continue;
 		const auto island = static_cast<uint32_t>(Impact.size());
 		Impact.push_back(0);
+		if (!Dormant.empty() && Dormant[start] && start<previous.size() && previous[start]<Pieces.size())
+		{
+			const auto& piece=Pieces[previous[start]];
+			for (uint32_t k=piece.First; k<piece.First+piece.Count; ++k)
+				LooseIsland[Members[k]]=island;
+			continue;
+		}
 		LooseIsland[start] = island;
 		pending.push_back(start);
 		while (!pending.empty())
@@ -453,7 +519,7 @@ void State::RefreshTethers()
 			for (auto j = NeighbourOffsets[i]; j < NeighbourOffsets[i+1]; ++j)
 			{
 				const auto next = Neighbours[j].second;
-				if (!Released[next] || LooseIsland[next] != Invalid) continue;
+				if (LooseIsland[next] != Invalid) continue;
 				LooseIsland[next] = island;
 				pending.push_back(next);
 			}
@@ -461,6 +527,7 @@ void State::RefreshTethers()
 	}
 	for (uint32_t i = 0; i < Edges.size(); ++i)
 		if (Released[Edges[i].A] && Released[Edges[i].B]) LooseEdges.push_back(i);
+	Regroup(previous);
 }
 
 void State::RefreshStiffness()
@@ -479,6 +546,7 @@ void State::RefreshStiffness()
 
 void State::Begin(float density)
 {
+	RestoreAwake();
 	Thickness = Step->Material.Thickness;
 	if (density > 0.0f && std::isfinite(density))
 		Density = density;
@@ -500,13 +568,25 @@ void State::Begin(float density)
 		Stiffness[i] = p.Weights.Stiffness;
 		p.Previous = p.Position;
 		p.Mass = Area[i] * Density;
-		const bool pinned = p.Weights.Pin >= 1.0f || p.Weights.MaxDistance <= 0.0f;
+		const bool pinned = Mesh.Resting[i]!=2 && (p.Weights.Pin >= 1.0f || p.Weights.MaxDistance <= 0.0f);
+		// A loose vertex's old animation target can be metres above the
+		// pile. Attaching a new pin starts a sweep at the actual surface.
+		if (pinned && Tethers[i].Anchor!=i) p.PreviousTarget=p.Position;
 		changedSupport |= pinned != (Tethers[i].Anchor == i);
 		Nodes[i] = {p.Position, pinned ? 0.0f : 1.0f / std::max(p.Mass, 1.0e-12f), p.Position,
 			std::max(0.0f, p.Weights.Thickness * Step->Material.Thickness)};
 	}
-	if (changedSupport) RefreshTethers();
+	if (changedSupport)
+	{
+		for (uint32_t i=0; i<Dormant.size(); ++i)
+			if (Dormant[i] && (Mesh.Particles[i].Weights.Pin>=1.f || Mesh.Particles[i].Weights.MaxDistance<=0.f))
+				WakeVertex(i);
+		if (RestoreGraph) RestoreAwake();
+		else RefreshTethers();
+	}
 	if (changedStiffness) RefreshStiffness();
+	PreparePieces();
+	RestoreAwake();
 }
 
 void State::Predict(float h, float fraction)
@@ -521,6 +601,7 @@ void State::Predict(float h, float fraction)
 		std::fill(Forces.begin(), Forces.end(), vec3(0));
 		for (const auto& f : Faces)
 		{
+			if (Fixed(f.V.x)) continue;
 			const auto& a = particles[f.V.x];
 			const auto& b = particles[f.V.y];
 			const auto& c = particles[f.V.z];
@@ -552,6 +633,7 @@ void State::Predict(float h, float fraction)
 		auto& n = Nodes[i];
 		const auto& p = particles[i];
 		n.Start = n.X;
+		if (Fixed(uint32_t(i))) continue;
 		if (n.InvMass == 0.0f)
 		{
 			n.X = glm::mix(p.PreviousTarget, p.Target, fraction);
@@ -625,6 +707,7 @@ void State::ProjectBlock(float h, bool first, const Block& block)
 	auto membrane = [&](uint32_t i)
 	{
 		auto& f = Faces[i];
+		if (Fixed(f.V.x) || (!first && !Passive.empty() && Passive[f.V.x])) return;
 		auto& a = Nodes[f.V.x];
 		auto& b = Nodes[f.V.y];
 		auto& c = Nodes[f.V.z];
@@ -661,6 +744,7 @@ void State::ProjectBlock(float h, bool first, const Block& block)
 	auto hinge = [&](uint32_t i)
 	{
 		auto& bend = Hinges[i];
+		if (Fixed(bend.V.x) || (!first && !Passive.empty() && Passive[bend.V.x])) return;
 		auto& a = Nodes[bend.V.x];
 		auto& b = Nodes[bend.V.y];
 		auto& c = Nodes[bend.V.z];
@@ -836,14 +920,28 @@ void State::ProjectCutLoad(float h, float fraction)
 	// An unstrained sheet needs just the first sweep. Never spend the entire
 	// near-tip budget on every edge of a heavily shredded mesh.
 	if (breakable) Measure(false);
-	constexpr int panelSweeps = 12, localSweeps = 3, finishSweeps = 48;
+	// A long taut path under the palm needs the full solve. After release
+	// only refine bonds which are still carrying measurable tension.
+	// Holding a detached scrap cannot transmit tension to the support
+	// path of an unrelated slit on the same asset.
+	const bool adaptive = Mesh.Performance.Pressure>.25f && (Grab==Invalid || Tethers[Grab].Anchor==Invalid);
+	const int panelSweeps = adaptive ? 2 : 12, localSweeps = adaptive ? 1 : 3, finishSweeps = adaptive ? 6 : 48;
+	LoadedTips.clear();
+	if (adaptive)
+		for (uint32_t id : NotchEdges)
+		{
+			const auto& e = Edges[id];
+			if (Square(Nodes[e.A].X-Nodes[e.B].X)>1.014f*e.RestLength*e.RestLength)
+				LoadedTips.push_back(id);
+		}
+	const auto& tips = adaptive ? LoadedTips : NotchEdges;
 	constexpr float fabricLimit = 1.002f, relaxation = 1.72f;
 	auto refine = [&](int sweeps)
 	{
 		for (int k = 0; k < sweeps; ++k)
 		{
 			float residual = 0.f;
-			for (auto i : NotchEdges)
+			for (auto i : tips)
 				residual = std::max(residual, LimitStretch(Edges[i],fabricLimit,relaxation,compliance));
 			if (residual < .001f * Thickness) break;
 		}
@@ -851,8 +949,8 @@ void State::ProjectCutLoad(float h, float fraction)
 	for (int pass = 0; pass < panelSweeps; ++pass)
 	{
 		float residual = 0.f;
-		for (const auto& e : Edges)
-			residual = std::max(residual, LimitStretch(e,fabricLimit,relaxation,compliance));
+		for (auto id : LoadedEdges)
+			residual = std::max(residual, LimitStretch(Edges[id],fabricLimit,relaxation,compliance));
 		if (residual < .01f * Thickness) break;
 		refine(localSweeps);
 	}
@@ -884,6 +982,7 @@ void State::Measure(bool final)
 	// strain once, after the last contact solve, before the fracture commit.
 	for (auto& e : Edges)
 	{
+		if (Fixed(e.A)) continue;
 		e.PeakLength2 = std::max(e.PeakLength2, Square(Nodes[e.A].X - Nodes[e.B].X));
 		if (!final) continue;
 		const float strain = e.PeakStrain();

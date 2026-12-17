@@ -26679,6 +26679,86 @@ struct GeneratedAccess<World::ClothDamageComponent>
         World::ClothDamageComponent* self = static_cast<World::ClothDamageComponent*>(instance);
         self->LimitedTearing = std::get<uint8_t>(value);
     }
+    static Value Get_WakeSensitivity(const void* instance)
+    {
+        const World::ClothDamageComponent* self = static_cast<const World::ClothDamageComponent*>(instance);
+        return Value(self->WakeSensitivity);
+    }
+    static void Set_WakeSensitivity(void* instance, const Value& value)
+    {
+        World::ClothDamageComponent* self = static_cast<World::ClothDamageComponent*>(instance);
+        self->WakeSensitivity = std::get<float>(value);
+    }
+    static Value Get_MinCutDetail(const void* instance)
+    {
+        const World::ClothDamageComponent* self = static_cast<const World::ClothDamageComponent*>(instance);
+        return Value(self->MinCutDetail);
+    }
+    static void Set_MinCutDetail(void* instance, const Value& value)
+    {
+        World::ClothDamageComponent* self = static_cast<World::ClothDamageComponent*>(instance);
+        self->MinCutDetail = std::get<float>(value);
+    }
+    static Value Get_DustDelay(const void* instance)
+    {
+        const World::ClothDamageComponent* self = static_cast<const World::ClothDamageComponent*>(instance);
+        return Value(self->DustDelay);
+    }
+    static void Set_DustDelay(void* instance, const Value& value)
+    {
+        World::ClothDamageComponent* self = static_cast<World::ClothDamageComponent*>(instance);
+        self->DustDelay = std::get<float>(value);
+    }
+    static Value Get_InteractionPriority(const void* instance)
+    {
+        const World::ClothDamageComponent* self = static_cast<const World::ClothDamageComponent*>(instance);
+        return Value(self->InteractionPriority);
+    }
+    static void Set_InteractionPriority(void* instance, const Value& value)
+    {
+        World::ClothDamageComponent* self = static_cast<World::ClothDamageComponent*>(instance);
+        self->InteractionPriority = std::get<float>(value);
+    }
+    static Value Get_AutoPerformance(const void* instance)
+    {
+        const World::ClothDamageComponent* self = static_cast<const World::ClothDamageComponent*>(instance);
+        return Value(self->AutoPerformance);
+    }
+    static void Set_AutoPerformance(void* instance, const Value& value)
+    {
+        World::ClothDamageComponent* self = static_cast<World::ClothDamageComponent*>(instance);
+        self->AutoPerformance = std::get<uint8_t>(value);
+    }
+    static Value Get_FragmentSleep(const void* instance)
+    {
+        const World::ClothDamageComponent* self = static_cast<const World::ClothDamageComponent*>(instance);
+        return Value(self->FragmentSleep);
+    }
+    static void Set_FragmentSleep(void* instance, const Value& value)
+    {
+        World::ClothDamageComponent* self = static_cast<World::ClothDamageComponent*>(instance);
+        self->FragmentSleep = std::get<uint8_t>(value);
+    }
+    static Value Get_SimplifyMesh(const void* instance)
+    {
+        const World::ClothDamageComponent* self = static_cast<const World::ClothDamageComponent*>(instance);
+        return Value(self->SimplifyMesh);
+    }
+    static void Set_SimplifyMesh(void* instance, const Value& value)
+    {
+        World::ClothDamageComponent* self = static_cast<World::ClothDamageComponent*>(instance);
+        self->SimplifyMesh = std::get<uint8_t>(value);
+    }
+    static Value Get_RecycleDust(const void* instance)
+    {
+        const World::ClothDamageComponent* self = static_cast<const World::ClothDamageComponent*>(instance);
+        return Value(self->RecycleDust);
+    }
+    static void Set_RecycleDust(void* instance, const Value& value)
+    {
+        World::ClothDamageComponent* self = static_cast<World::ClothDamageComponent*>(instance);
+        self->RecycleDust = std::get<uint8_t>(value);
+    }
     static const FieldSchema& Field_GrabResistance()
     {
         static const FieldSchema schema = {
@@ -26751,6 +26831,150 @@ struct GeneratedAccess<World::ClothDamageComponent>
         };
         return schema;
     }
+    static const FieldSchema& Field_WakeSensitivity()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x434C4F544A0005ull },
+            "WakeSensitivity",
+            Kind::Float,
+            &Get_WakeSensitivity,
+            &Set_WakeSensitivity,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::optional<float>(0.100000f), std::optional<float>(5.000000f), false, false, "Sensitivity of sleeping fragments to disturbances.", false, "", {  }, "", std::nullopt },
+            Value(1.0f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_MinCutDetail()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x434C4F544A0006ull },
+            "MinCutDetail",
+            Kind::Float,
+            &Get_MinCutDetail,
+            &Set_MinCutDetail,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::optional<float>(0.000000f), std::optional<float>(0.020000f), false, false, "Distance in metres below which nearby cuts may share detail.", false, "", {  }, "", std::nullopt },
+            Value(0.002f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_DustDelay()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x434C4F544A0007ull },
+            "DustDelay",
+            Kind::Float,
+            &Get_DustDelay,
+            &Set_DustDelay,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::optional<float>(0.000000f), std::optional<float>(60.000000f), false, false, "Seconds before physically tiny, visually negligible scraps may fade.", false, "", {  }, "", std::nullopt },
+            Value(5.0f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_InteractionPriority()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x434C4F544A0008ull },
+            "InteractionPriority",
+            Kind::Float,
+            &Get_InteractionPriority,
+            &Set_InteractionPriority,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::optional<float>(0.250000f), std::optional<float>(4.000000f), false, false, "Relative priority of this cloth in the scene simulation budget.", false, "", {  }, "", std::nullopt },
+            Value(1.0f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_AutoPerformance()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x434C4F544A0009ull },
+            "AutoPerformance",
+            Kind::UInt8,
+            &Get_AutoPerformance,
+            &Set_AutoPerformance,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, false, false, "Adjust simulation work to the scene budget.", false, "", {  }, "", std::nullopt },
+            Value(1),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_FragmentSleep()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x434C4F544A000Aull },
+            "FragmentSleep",
+            Kind::UInt8,
+            &Get_FragmentSleep,
+            &Set_FragmentSleep,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, false, false, "Let supported, settled fragments sleep independently until disturbed.", false, "", {  }, "", std::nullopt },
+            Value(1),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_SimplifyMesh()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x434C4F544A000Bull },
+            "SimplifyMesh",
+            Kind::UInt8,
+            &Get_SimplifyMesh,
+            &Set_SimplifyMesh,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, false, false, "Simplify interior geometry while retaining visible cut edges.", false, "", {  }, "", std::nullopt },
+            Value(1),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_RecycleDust()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x434C4F544A000Cull },
+            "RecycleDust",
+            Kind::UInt8,
+            &Get_RecycleDust,
+            &Set_RecycleDust,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, false, false, "Fade scraps only when both physical and on-screen sizes are negligible.", false, "", {  }, "", std::nullopt },
+            Value(1),
+        };
+        return schema;
+    }
     static const StorageBinding& StorageBindingOf()
     {
         static const StorageBinding binding = MakeComponentStorage<World::ClothDamageComponent>();
@@ -26769,10 +26993,18 @@ struct GeneratedAccess<World::ClothDamageComponent>
                 Field_GrabRadius(),
                 Field_LocalTearLimit(),
                 Field_LimitedTearing(),
+                Field_WakeSensitivity(),
+                Field_MinCutDetail(),
+                Field_DustDelay(),
+                Field_InteractionPriority(),
+                Field_AutoPerformance(),
+                Field_FragmentSleep(),
+                Field_SimplifyMesh(),
+                Field_RecycleDust(),
             },
             &StorageBindingOf(),
             "Physics",
-            "Elastic cloth grip and stress fracture limits. Cutting is independent.",
+            "Elastic grip, stress fracture limits and fragment simulation settings. Cutting is independent.",
             false,
             false,
         };

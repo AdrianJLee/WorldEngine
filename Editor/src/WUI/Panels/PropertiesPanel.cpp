@@ -254,7 +254,7 @@ Wui::LocalizedLabel SchemaComponentLabel(const Schema::TypeSchema& schema){
 			if (schema.Id.Name == "World::ClothInteractionComponent")
 				return Wui::TrLabel("panel.properties.fabric.physics", "Cloth interaction");
 			if (schema.Id.Name == "World::ClothDamageComponent")
-				return Wui::TrLabel("panel.properties.fabric.damage", "Cloth grip and tearing");
+				return Wui::TrLabel("panel.properties.fabric.damage", "Cloth grip, tearing and fragments");
 			std::string term = schema.DisplayName.empty() ? SchemaTypeKeyName(schema) : schema.DisplayName;
 			if (term.size() > 9 && term.rfind("Component") == term.size() - 9)
 				term = term.substr(0, term.size() - 9);

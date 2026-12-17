@@ -18,6 +18,8 @@
 #include "World/WUI/WuiRhiBackend.h"
 
 #include <GLFW/glfw3.h>
+#include <charconv>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
@@ -173,8 +175,23 @@ namespace World
 		const char* csv = std::getenv("WLD_FRAME_TIMING_CSV");
 		const std::string timingPath = csv ? csv : "";
 		std::vector<FrameTimingRecord> samples;
-		constexpr size_t maxSamples = 65536;
-		if (!timingPath.empty()) samples.reserve(maxSamples);
+		size_t maxSamples = 65536;
+		if (!timingPath.empty())
+		{
+			// Longer single-session traces still defer all CSV writes until shutdown.
+			// Bound the optional reservation to 40 MiB of timing records.
+			if (const char* cap = std::getenv("WLD_FRAME_TIMING_CAP"); cap && *cap)
+			{
+				const char* end = cap + std::strlen(cap);
+				size_t requested = 0;
+				const auto parsed = std::from_chars(cap, end, requested);
+				if (parsed.ec == std::errc{} && parsed.ptr == end && requested > 0 && requested <= 1048576)
+					maxSamples = requested;
+				else
+					WLD_CORE_WARN("[frame-timing] Invalid WLD_FRAME_TIMING_CAP, using {0}", maxSamples);
+			}
+			samples.reserve(maxSamples);
+		}
 		double endRecord = 0.;
 
 		while (m_Running)

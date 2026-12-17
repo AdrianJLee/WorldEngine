@@ -13,6 +13,7 @@
 #include "World/Script/Runtime/LuaStubGenerator.h"
 #include "World/Script/Runtime/ScriptEngine.h"
 #include "World/Script/Vm/LuauVm.h"
+#include "World/Script/Vm/ScriptRef.h"
 #include "World/Script/Vm/ScriptValue.h"
 
 #include <cassert>
@@ -59,6 +60,8 @@ namespace
 			CHECK(stub.find(std::string("function Physics:") + name + "(") != std::string::npos);
 		CHECK(stub.find("---@param entity Entity|number") != std::string::npos);
 		CHECK(stub.find("---@param vertex number?") != std::string::npos);
+		CHECK(stub.find("GpuMs (-1 if unavailable)") != std::string::npos);
+		CHECK(stub.find("Resting (boolean)") != std::string::npos);
 		RUN_FAIL("Physics.ClothStats(0)", "ClothNoActiveScene");
 		RUN_OK("assert(not Physics.ResetRigidBody3D(0))", "ResetNoActiveScene");
 
@@ -97,6 +100,37 @@ namespace
 		number("clothCutY", glm::mix(lo.y, hi.y, 0.463f)); number("clothCutZ", (lo.z + hi.z) * 0.5f);
 		const float dt = 1.f / static_cast<float>(PhysicsSettings::Get().FixedStepHz);
 		auto tick = [&]() { ClothSystem::FixedUpdate(scene, dt); ClothSystem::PrepareFrame(scene, 0.f); };
+		auto checkTelemetry = [&]()
+		{
+			RUN_OK(R"lua(
+				clothTelemetry = Physics.ClothStats(clothId, clothVertex)
+				assert(Physics.ClothStats(clothOwner).Resting == nil)
+				assert(clothTelemetry.PerformancePressure >= 0 and clothTelemetry.PerformancePressure <= 1)
+				assert(clothTelemetry.GpuMs == -1) -- no renderer in this test
+			)lua", "ClothFrameTelemetry");
+			ScriptTableRef sample;
+			CHECK(ScriptEngine::GetState().GetGlobal("clothTelemetry").AsTable(&sample));
+			auto matches = [&](const char* name, double expected)
+			{
+				double value = 0.;
+				CHECK(sample.GetField(name).AsNumber(&value) && value == expected);
+			};
+			matches("ActiveFragments", frame->ActiveFragments);
+			matches("SleepingFragments", frame->SleepingFragments);
+			matches("ActiveVertices", frame->ActiveVertices);
+			matches("ContactConstraints", frame->ContactConstraints);
+			matches("RecycledFragments", frame->RecycledFragments);
+			matches("PerformancePressure", frame->PerformancePressure);
+			matches("SolveMs", frame->SolveMs);
+			matches("CollisionMs", frame->CollisionMs);
+			matches("TopologyMs", frame->TopologyMs);
+			matches("PublishMs", frame->PublishMs);
+			matches("GpuMs", frame->GpuMs);
+			const auto vertex = asset.Indices[tri];
+			bool resting = false;
+			CHECK(sample.GetField("Resting").AsBool(&resting));
+			CHECK(resting == (vertex < frame->Resting.size() && frame->Resting[vertex] != 0));
+		};
 		RUN_OK(R"lua(
 			clothOwner = ecs.FindByTag("ScriptCurtain")
 			assert(clothOwner ~= nil and Physics.ClothSetPaused(clothOwner, true))
@@ -120,6 +154,10 @@ namespace
 		// lag the cursor, but both the corner and nearby cloth must respond.
 		CHECK(std::abs(grabbed.z - a.Position.z - travel) < .5f * travel);
 		CHECK(frame->Positions[asset.Indices[tri+1]].z > b.Position.z);
+		// A curtain still attached to its rail has active vertices but no loose pieces.
+		CHECK(frame->ActiveFragments == 0 && frame->SleepingFragments == 0);
+		CHECK(frame->ActiveVertices == frame->Positions.size());
+		checkTelemetry();
 		number("clothSolvedX",grabbed.x);
 		number("clothSolvedY",grabbed.y);
 		number("clothSolvedZ",grabbed.z);
@@ -176,6 +214,8 @@ namespace
 			assert(after.Vertices > before.Vertices and after.Triangles > before.Triangles)
 		)lua", "ClothSurfaceBlade");
 		CHECK(frame->CutSegments > 0 && frame->Indices != asset.Indices);
+		CHECK(frame->ActiveFragments > 0 && frame->SleepingFragments == 0);
+		checkTelemetry();
 		RUN_OK("assert(Physics.ClothReset(clothOwner))", "ClothSurfaceReset");
 		ClothSystem::PrepareFrame(scene, 0.f);
 		CHECK(frame->Indices == asset.Indices && frame->CutSegments == 0);

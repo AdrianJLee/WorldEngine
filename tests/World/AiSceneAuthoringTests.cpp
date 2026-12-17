@@ -78,6 +78,24 @@ static void TestClothCommands(const fs::path& project)
 	run("scene.add_component", { { "component", "ClothDamage" } });
 	run("scene.set", { { "component", "ClothDamage" }, { "property", "GrabRadius" }, { "value", "0.081" } });
 	run("scene.set", { { "component", "ClothDamage" }, { "property", "GrabResistance" }, { "value", "0" } }, false);
+	auto setDamage = [&](const char* field, const char* value, bool valid = true)
+	{
+		run("scene.set", { { "component", "ClothDamage" }, { "property", field }, { "value", value } }, valid);
+	};
+	for (const auto* key : { "AutoPerformance", "FragmentSleep", "SimplifyMesh", "RecycleDust" })
+	{
+		setDamage(key, "0");
+		setDamage(key, "2", false);
+	}
+	setDamage("FragmentSleep", "1");
+	setDamage("WakeSensitivity", "5");
+	setDamage("WakeSensitivity", "0.099", false);
+	setDamage("MinCutDetail", "0.02");
+	setDamage("MinCutDetail", "0.021", false);
+	setDamage("DustDelay", "0");
+	setDamage("DustDelay", "61", false);
+	setDamage("InteractionPriority", "0.25");
+	setDamage("InteractionPriority", "0", false);
 	run("scene.set", { { "component", "ClothComponent" }, { "property", "Fabric" }, { "value", "cloth/curtain.wcloth" } });
 	run("scene.set", { { "component", "ClothInteractionComponent" }, { "property", "Cutting" }, { "value", "1" } });
 	run("scene.set", { { "component", "ClothInteraction" }, { "property", "Cutting" }, { "value", "256" } }, false);
@@ -87,10 +105,18 @@ static void TestClothCommands(const fs::path& project)
 	auto owner = authoring.ResolveEntity({ { "name", "ControlCurtain" } }, nullptr);
 	CHECK(owner.IsValid() && owner.GetComponent<ClothInteractionComponent>().Cutting == 1);
 	CHECK(std::abs(owner.GetComponent<ClothDamageComponent>().GrabRadius - .081f) < 1e-6f);
+	auto& damage = owner.GetComponent<ClothDamageComponent>();
+	CHECK(!damage.AutoPerformance && damage.FragmentSleep && !damage.SimplifyMesh && !damage.RecycleDust);
+	CHECK(damage.WakeSensitivity == 5.f && damage.MinCutDetail == .02f &&
+		damage.DustDelay == 0.f && damage.InteractionPriority == .25f);
+	damage.SimplifyMesh = 1;
+	damage.DustDelay = 7.5f;
 	CHECK(owner.GetComponent<ClothComponent>().Fabric.Path == AssetRef::FromPath("cloth/curtain.wcloth").Path);
 	owner.GetComponent<ClothInteractionComponent>().Friction = 0.625f;
 	const auto before = query("scene.get");
 	const auto& components = field(before, "components");
+	const auto& damageFields = field(components, "World::ClothDamageComponent");
+	CHECK(field(damageFields, "SimplifyMesh").AsNumber() == 1 && field(damageFields, "DustDelay").AsNumber() == 7.5);
 	CHECK(field(field(components, "World::ClothInteractionComponent"), "Friction").AsNumber() == 0.625);
 	const auto uuid = field(before, "uuid").AsString();
 	CHECK(!uuid.empty());

@@ -2,6 +2,23 @@
 
 下列命令从 Windows 仓库根目录执行，需要 Python 3.9 或更高版本，只使用标准库。先构建相同配置的宿主和 Game，再将命令中的构建目录改成实际路径。
 
+## 同一关卡持续破坏
+
+`pile.py` 在构建目录内复制示例项目，隐藏运行 2560×1440 的 ClothShowcase。角色、窗帘、材质、碰撞及项目渲染设置沿用模板。控制脚本根据当前布面、法线和地面位置逐帧投射刀路，同一轮不会重置场景。可以分别选择 `Runtime`、`Editor` 以及 `opengl`、`vulkan`。
+
+```powershell
+python -B tests/benchmarks/cloth/pile.py --build build/x64-Release --cuts 1000 --strict
+python -B tests/benchmarks/cloth/pile.py --build build/x64-Release --host Editor --backend vulkan --cuts 1000
+python -B tests/benchmarks/cloth/pile.py --build build/x64-Release --seconds 600 --cuts 1000
+python -B tests/benchmarks/cloth/verify_controls.py --build build/x64-Release --config Release
+```
+
+- `--cuts` 指输入次数。`summary.json` 分开统计输入、形成新切口的笔数、切段数和新增独立碎片数。一次划动可以切过多个褶层，也可以只在布面开缝。有效笔数不足时相应里程碑为空。要检查 1000 次有效输入，可增加同轮输入总数。
+- `inputs.csv` 保留每个计分帧，`over-budget.csv` 另列所有超时帧。主循环和 Vulkan 呈现分别记录，`--strict` 对本脚本检查两者的 P99 是否均不超过 16.67 ms。场景固定步总耗时见 `fixed_ms`，分项值反映最近物理步或最近发布，不能跨布料重复累加。
+- 编辑器使用临时默认布局，隐藏窗口预留停靠面板的尺寸。脚本会检查播放视口实际对应 2560×1440 的场景渲染目标。更改默认布局后，如果尺寸检查失败，请按 `[pile-window]` 实测值更新窗口尺寸。
+- 指定 `--seconds 600` 会交替执行 40 轮切割、拉扯、静置及重新抓取。检查每轮输入数、实际位移、休眠占比、活动顶点和 `memory.csv` 的驻留与私有内存。比较历史开销时应匹配活跃负载及交互阶段，并避开编译或其他压测。
+- `verify_controls.py` 用临时项目和编辑器内部控制通道验证控件读写、撤销、重做及切口保持。不会使用桌面鼠标。
+
 ## 编辑器
 
 要复现编辑器里的帧率，先用平时打开工程的配置测试。下面的命令分别运行 Debug 和 Release 编辑器。

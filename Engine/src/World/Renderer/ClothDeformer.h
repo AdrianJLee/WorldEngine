@@ -49,6 +49,32 @@ namespace World
 			uint32_t Detail = 0;
 		};
 
+		// Reuse these buffers across garments and cuts. None of the scratch
+		// references survive Build or Partition, or cross the GPU boundary.
+		struct Scratch
+		{
+			struct Edge
+			{
+				uint32_t End, Next, First;
+				float MinAltitudeSquared;
+				bool Shared, Reversed;
+				uint8_t Damage;
+			};
+			std::vector<Edge> Edges;
+			std::vector<uint32_t> Heads, Remap;
+			std::vector<float> U;
+			bool ThinRims = false;
+		};
+
+		// Solver indices are stable. Only the private render stream gets
+		// reordered so resting vertices can stay resident in each frame slot.
+		struct Partition
+		{
+			Topology Stream;
+			std::vector<uint32_t> ControlSources;
+			uint32_t MovingControls = 0, MovingSamples = 0;
+		};
+
 		// Bound the Phong/Hermite lift (6 mm) and the normal-displaced fold (2 mm).
 		inline constexpr uint32_t PeriodicU = 1u << 17;
 		inline constexpr uint32_t HighSide = 1u << 18;
@@ -65,6 +91,9 @@ namespace World
 		bool Bounds(const ClothFrame& frame, glm::vec3& lo, glm::vec3& hi);
 		glm::vec2 MeasureUv(const ClothFrame& frame);
 		bool Build(const ClothFrame& frame, uint32_t detail, Topology& topology);
-		void Pack(const ClothFrame& frame, uint8_t debugView, std::vector<Control>& controls);
+		bool Build(const ClothFrame& frame, uint32_t detail, Topology& topology, Scratch& scratch);
+		void PartitionResting(const ClothFrame& frame, const Topology& source, Partition& out, Scratch& scratch);
+		void Pack(const ClothFrame& frame, uint8_t debugView, std::vector<Control>& controls,
+			const Partition* partition = nullptr, bool includeRest = true);
 	}
 }

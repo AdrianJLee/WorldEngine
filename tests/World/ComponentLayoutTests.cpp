@@ -130,7 +130,7 @@ namespace
 		{ "World::CharacterClothComponent",         64 },
 		{ "World::ClothComponent",                  64 },
 		{ "World::ClothInteractionComponent",       64 },
-		{ "World::ClothDamageComponent",            16 },
+		{ "World::ClothDamageComponent",            36 },
 		{ "World::AnimOptimizationComponent",       64 },
 		{ "World::SoftBodyComponent",               48 },
 		{ "World::DestructibleComponent",           48 },

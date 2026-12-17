@@ -2,6 +2,7 @@
 #include "World/Core/Thread/JobSystem.h"
 #include "World/Physics/ClothSolver.h"
 
+#include <glm/gtc/matrix_transform.hpp>
 #include <algorithm>
 #include <cmath>
 #include <filesystem>
@@ -524,6 +525,253 @@ namespace
 			std::cout << "table yaw=" << yaw << ", minimum face clearance=" << lowestGap << " m, final max speed="
 				<< finalSpeed << " m/s\n";
 		}
+	}
+
+	void CheckFragmentSleep(const Asset::ClothAsset& data)
+	{
+		// Six copies of the same two-face linen cell, each clamped at its
+		// far corner. A cut along the common diagonal releases one triangle.
+		// Use separate supports in one solver so a global wake or a reset
+		// cannot pass as a local response to any of the five stimuli.
+		const Patch patch(data);
+		const size_t base = 3*(data.Indices.size()/6);
+		const auto* ids = data.Indices.data()+base;
+		Require(base+6<=data.Indices.size() && ids[3]==ids[2] && ids[4]==ids[1],
+			"expected the opposite half of the linen cell");
+		auto cell = patch.P;
+		cell.push_back(Particles(data).at(ids[5]));
+		cell.back().Weights.Pin = 1.f;
+		const vec3 x = glm::normalize(cell[1].Rest-cell[0].Rest), z = glm::cross(x,patch.Normal);
+		const vec3 up(0,1,0);
+		const float span = glm::length(cell[2].Rest-cell[1].Rest);
+		const float shell = data.Fabric.Thickness;
+		constexpr uint32_t count = 6;
+		ClothStep step;
+		step.Material = data.Fabric;
+		std::vector<ClothParticle> particles;
+		std::vector<uint32_t> indices;
+		for (uint32_t k=0; k<count; ++k)
+		{
+			ClothCollider box;
+			box.Kind = ClothColliderKind::Box;
+			box.Body = k+1;
+			box.OldA = box.A = {4.f*span*(float(k)-2.5f),.775f,0.f};
+			box.OldRotation = box.Rotation = glm::angleAxis(.235f,up);
+			box.HalfExtents = {1.5f*span,.045f,span};
+			box.Friction = .65f;
+			step.Colliders.push_back(box);
+			for (auto p : cell)
+			{
+				const vec3 d = p.Rest-patch.Center;
+				p.Position = box.A+up*(box.HalfExtents.y+2.5f*span)
+					+vec3(glm::dot(d,x),glm::dot(d,patch.Normal),glm::dot(d,z));
+				p.Target = p.PreviousTarget = p.Position;
+				particles.push_back(p);
+			}
+			const auto i = 4*k;
+			indices.insert(indices.end(),{i,i+1,i+2,i+2,i+1,i+3});
+		}
+		ClothSolver s;
+		Require(s.Initialize(particles,indices,data.Fabric), "linen sleep setup failed");
+		const double mass = Totals(s).Mass;
+		for (uint32_t k=0; k<count; ++k)
+			Require(s.Cut(particles[4*k+1].Position,particles[4*k+2].Position,shell)>0,
+				"failed to release linen tab");
+		Require(Islands(s)==2*count && s.ActiveFragments==count, "missing detached linen tabs");
+		const auto revision = s.TopologyRevision;
+		const auto cuts = s.CutSegments;
+		s.Performance.FragmentSleep = 0;
+		for (int i=0; i<75; ++i) Tick(s,step);
+		Require(!s.SleepingFragments && s.ActiveVertices==s.Particles.size(),
+			"disabled fragment sleep still froze a supported tab");
+		s.Performance.FragmentSleep = 1;
+		for (int i=0; i<180 && s.SleepingFragments<count; ++i) Tick(s,step);
+		Require(s.SleepingFragments==count && !s.ActiveFragments && !s.RecycledFragments,
+			"detached linen did not settle on the rotated supports");
+		const auto resting = s.Resting;
+		const auto settled = s.Particles;
+		Require(resting.size()==settled.size() && s.ActiveVertices+
+			std::count(resting.begin(),resting.end(),uint8_t(1))==settled.size(),
+			"sleep statistics disagree with physical vertex membership");
+		for (uint32_t k=0; k<count; ++k)
+		{
+			const auto& box = step.Colliders[k];
+			const auto tip = 4*k;
+			const float gap = TableGap(s,box);
+			Require(resting[tip]==1 && !resting[tip+3] && particles[tip].Position.y-settled[tip].Position.y>span
+				&& gap>.25f*shell && gap<1.5f*shell, "tab slept in midair or inside its support");
+		}
+		for (int i=0; i<12; ++i) Tick(s,step);
+		for (size_t i=0; i<resting.size(); ++i)
+			if (resting[i]) Require(s.Resting[i]==1 && s.Particles[i].Position==settled[i].Position &&
+				s.Particles[i].Velocity==vec3(0), "a sleeping tab drifted or returned to its rest pose");
+		Require(s.TopologyRevision==revision && s.CutSegments==cuts, "sleep changed the cut mesh");
+
+		constexpr uint32_t grip=0, wind=4, drop=8, hit=12, blade=16, witness=20;
+		// Use a current, actually sleeping triangle. Cut from its free tip to
+		// the opposite edge. The hidden rest pose is well above this blade.
+		auto corner = std::find(s.Indices.begin(),s.Indices.end(),blade);
+		Require(corner!=s.Indices.end(), "missing sleeping blade target");
+		const size_t index = size_t(corner-s.Indices.begin()), face = index-index%3;
+		const auto& b = settled[s.Indices[face+(index+1)%3]];
+		const auto& c = settled[s.Indices[face+(index+2)%3]];
+		Require(s.Cut(settled[blade].Position,.5f*(b.Position+c.Position),shell)>0 &&
+			s.TopologyRevision==revision+1 && s.CutSegments>cuts && Islands(s)==2*count+1 &&
+			!s.Resting[blade] && s.SleepingFragments==count-1, "recut missed or woke unrelated tabs");
+		Require(std::abs(Totals(s).Mass-mass)<mass*1.e-6, "recut lost material");
+
+		s.SetGrab(grip,settled[grip].Position+up*patch.Radius);
+		Require(!s.Resting[grip] && s.Resting[wind] && s.Resting[drop] && s.Resting[hit] && s.Resting[witness],
+			"grab did not wake only its own detached tab");
+		// At normal incidence the wind pressure exceeds the linen weight
+		// per square metre. A horizontal sweep hits a different free tip.
+		const float speed = std::sqrt(8.f*data.Fabric.Density*glm::length(step.Gravity)/(1.225f*data.Fabric.AirDrag));
+		for (auto& p : s.Particles) if (p.Sources.x/4==wind/4) p.Wind = up*speed;
+		const vec3 tip = settled[hit].Position;
+		const vec3 push = glm::normalize((step.Colliders[hit/4].A-tip)*vec3(1,0,1));
+		ClothCollider sphere;
+		sphere.Radius = .75f*shell;
+		sphere.OldA = tip-push*(sphere.Radius+3.f*shell);
+		sphere.A = tip-push*(.25f*sphere.Radius);
+		step.Colliders.erase(step.Colliders.begin()+drop/4);
+		step.Colliders.push_back(sphere);
+		Tick(s,step);
+		Require(!s.Resting[grip] && s.Particles[grip].Position.y-settled[grip].Position.y>.25f*shell,
+			"grab did not lift the sleeping linen");
+		Require(!s.Resting[wind] && s.Particles[wind].Position.y-settled[wind].Position.y>.25f*shell,
+			"updraft did not lift its sleeping tab");
+		Require(!s.Resting[drop] && settled[drop].Position.y-s.Particles[drop].Position.y>.25f*shell &&
+			s.Particles[drop].Velocity.y<0.f, "removed support did not release the sleeping tab into gravity");
+		Require(!s.Resting[hit] && glm::dot(s.Particles[hit].Position-tip,push)>.25f*shell &&
+			glm::length(s.Particles[hit].Position-sphere.A)>=sphere.Radius+.75f*shell,
+			"moving sphere failed to push the sleeping tip clear in the sweep direction");
+		Require(s.SleepingFragments==1 && s.Resting[witness]==1 &&
+			s.Particles[witness].Position==settled[witness].Position && s.TopologyRevision==revision+1,
+			"independent interaction reset the mesh or woke a distant tab");
+		s.ReleaseGrab();
+		// The preceding cut exported the other supported triangles as static
+		// proxies. A newly painted hard constraint must own its first tick.
+		auto& painted=s.Particles[witness];
+		painted.Weights.Pin=1.f;
+		painted.Target=painted.Position+up*shell;
+		Tick(s,step);
+		Require(!s.Resting[witness] && glm::length(painted.Position-painted.Target)<1.e-6f &&
+			s.TopologyRevision==revision+1, "a reactivated hard pin slipped or changed topology");
+		painted.Weights.Pin=0.f;
+		Tick(s,step);
+		Require(std::abs(Totals(s).Mass-mass)<mass*1.e-6 && Islands(s)==2*count+1,
+			"restoring or clearing a pin changed the detached mesh");
+		for (int i=0; i<180 && !s.Resting[witness]; ++i) Tick(s,step);
+		Require(s.Resting[witness]==1,"unpinning a proxy left the supported piece awake indefinitely");
+		s.Performance.FragmentSleep = 0;
+		Tick(s,step);
+		Require(!s.SleepingFragments && !s.Resting[witness] && s.ActiveVertices==s.Particles.size(),
+			"switching sleep off did not reactivate the existing pile");
+	}
+
+	void CheckDustVisibility(const Asset::ClothAsset& data)
+	{
+		// Cut a real corner slightly beyond the material skin. The other
+		// side is on the same support and will also project below one pixel
+		// at a distance, but its physical diameter must protect it.
+		const Patch patch(data);
+		auto p = patch.P;
+		const vec3 up(0,1,0), x = glm::normalize(p[1].Rest-p[0].Rest), z = glm::cross(x,patch.Normal);
+		const float shell = data.Fabric.Thickness, span = glm::length(p[2].Rest-p[1].Rest);
+		for (auto& v : p)
+		{
+			const vec3 d = v.Rest-patch.Center;
+			v.Position = {glm::dot(d,x),.835f,glm::dot(d,z)};
+			v.Target = v.PreviousTarget = v.Position;
+		}
+		ClothCollider table;
+		table.Kind = ClothColliderKind::Box;
+		table.OldA = table.A = {0,.775f,0};
+		table.OldRotation = table.Rotation = glm::angleAxis(.235f,up);
+		table.HalfExtents = {.59f,.045f,.59f};
+		table.Friction = .65f;
+		ClothStep step;
+		step.Material = data.Fabric;
+		step.Colliders.push_back(table);
+		ClothSolver s;
+		Require(s.Initialize(p,{0,1,2},data.Fabric), "dust fixture initialization failed");
+		const vec3 tip = p[0].Position;
+		const vec3 a = glm::normalize(p[1].Position-tip), b = glm::normalize(p[2].Position-tip);
+		Require(s.Cut(tip+1.25f*shell*a,tip+1.25f*shell*b,shell)>0 && Islands(s)==2,
+			"blade did not separate the linen grain from its larger neighbour");
+		auto it = std::find(s.Indices.begin(),s.Indices.end(),0u);
+		Require(it!=s.Indices.end(), "cut removed the original corner");
+		const size_t face = 3*(size_t(it-s.Indices.begin())/3);
+		const glm::uvec3 chip(s.Indices[face],s.Indices[face+1],s.Indices[face+2]);
+		// A tangential release separates the fresh lips before touchdown.
+		for (int k=0; k<3; ++k) s.Particles[chip[k]].Velocity = -glm::normalize(a+b)*(span/(12.f*Dt));
+		s.Performance.DustDelay = 6.f*Dt;
+		auto advance = [&](int frames) { for (int i=0; i<frames; ++i) Tick(s,step); };
+		for (int i=0; i<180 && s.SleepingFragments<2; ++i) Tick(s,step);
+		Require(s.SleepingFragments==2 && s.Resting[0]==1 && s.Resting[1]==1 &&
+			TableGap(s,table)>.25f*shell && TableGap(s,table)<1.5f*shell,
+			"both sides of the dust cut must first settle on the table");
+		vec3 lo = s.Particles[0].Position, hi = lo;
+		for (int k=0; k<3; ++k)
+		{
+			const auto& v = s.Particles[chip[k]].Position;
+			lo = glm::min(lo,v);
+			hi = glm::max(hi,v);
+		}
+		const float diameter = glm::length(hi-lo);
+		const float large = glm::distance(s.Particles[1].Position,s.Particles[2].Position);
+		Require(diameter>shell && diameter<2.5f*shell && large>2.5f*shell,
+			"fixture must straddle the physical dust threshold");
+		const auto view = glm::lookAt(table.A+up*span*4.f,table.A,vec3(0,0,-1));
+		constexpr uint32_t pixels = 1440;
+		const float close = span*2.f, farSpan = span*float(pixels)*2.f;
+		auto frame = [&](float height)
+		{
+			return glm::ortho(-height*.5f,height*.5f,-height*.5f,height*.5f,shell,8.f*span)*view;
+		};
+		Require(diameter*float(pixels)/close>2.f && large*float(pixels)/farSpan<1.f,
+			"the two views do not cross the screen-space dust threshold");
+		auto intact = [&]() {
+			return s.RecycledFragments==0 && s.SleepingFragments==2 &&
+				(s.Dust.empty() || (s.Dust.at(0).w==1.f && s.Dust.at(1).w==1.f));
+		};
+		s.ViewProjection = frame(farSpan);
+		s.ViewHeight = 0;
+		advance(48);
+		Require(intact(), "missing view dimensions were treated as a subpixel projection");
+		s.ViewHeight = pixels;
+		// A singular projection may retain a perfectly valid homogeneous
+		// depth. A missing vertical scale is not evidence of a tiny image.
+		for (int i=0; i<4; ++i) s.ViewProjection[i][1] = 0.f;
+		advance(48);
+		Require(intact(), "zero projection scale was treated as a subpixel image");
+		s.ViewProjection = frame(close);
+		advance(48);
+		Require(intact(), "a small but visible cloth fragment was recycled");
+		s.ViewProjection = frame(farSpan);
+		s.Performance.RecycleDust = 0;
+		advance(48);
+		Require(intact(), "disabled dust recycling still removed a sleeping fragment");
+		s.Performance.RecycleDust = 1;
+		advance(5);
+		Require(intact(), "dust started fading before its configured delay");
+		advance(12);
+		Require(!s.Dust.empty() && s.Dust.at(0).w>0.f && s.Dust.at(0).w<1.f && s.Dust.at(1).w==1.f &&
+			s.RecycledFragments==0, "subpixel dust did not fade independently of the large fragment");
+		s.ViewProjection = frame(close);
+		Tick(s,step);
+		Require(intact(), "returning to a close view did not cancel the pending fade");
+		s.ViewProjection = frame(farSpan);
+		advance(48);
+		Require(s.RecycledFragments==1 && s.SleepingFragments==1 && s.Resting[0]==2 && s.Resting[1]==1 &&
+			s.Dust.at(0).w==0.f && s.Dust.at(1).w==1.f, "dust required both physical and projected smallness");
+		// Rebuilding after a cut elsewhere must not revive retired geometry.
+		const auto before = s.TopologyRevision;
+		const vec3 centre = .5f*(s.Particles[1].Position+s.Particles[2].Position);
+		const vec3 along = glm::normalize(glm::cross(up,s.Particles[1].Position-s.Particles[2].Position));
+		Require(s.Cut(centre-span*along,centre+span*along,shell)>0 && s.TopologyRevision==before+1 &&
+			s.RecycledFragments==1 && s.Resting[0]==2 && s.Dust.at(0).w==0.f,
+			"cutting a surviving piece resurrected a previously recycled grain");
 	}
 
 	void CheckMovingSurfaces(const Asset::ClothAsset& data)
@@ -1608,6 +1856,8 @@ int main()
 		if (!World::Asset::ClothAssetIO::ReadFile(std::filesystem::absolute(path).u8string(), table, &error))
 			throw std::runtime_error("tablecloth.wcloth: " + error);
 		CheckTable(table);
+		CheckFragmentSleep(data);
+		CheckDustVisibility(data);
 		CheckLayers(data);
 		CheckLayerRecovery(data);
 		CheckEdgeCrossing(data);

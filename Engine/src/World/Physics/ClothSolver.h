@@ -101,6 +101,18 @@ namespace World
 	static_assert(offsetof(ClothBodyCorrection,LinearVelocity) == 28);
 	static_assert(offsetof(ClothBodyCorrection,AngularVelocity) == 40);
 
+	struct ClothPerformance
+	{
+		float WakeSensitivity = 1.f, MinCutDetail = .002f, DustDelay = 5.f, InteractionPriority = 1.f;
+		float Pressure = 0.f;
+		uint8_t AutoPerformance = 1, FragmentSleep = 1, SimplifyMesh = 1, RecycleDust = 1;
+	};
+	static_assert(sizeof(ClothPerformance)==24 && offsetof(ClothPerformance,WakeSensitivity)==0
+		&& offsetof(ClothPerformance,MinCutDetail)==4 && offsetof(ClothPerformance,DustDelay)==8
+		&& offsetof(ClothPerformance,InteractionPriority)==12 && offsetof(ClothPerformance,Pressure)==16
+		&& offsetof(ClothPerformance,AutoPerformance)==20 && offsetof(ClothPerformance,FragmentSleep)==21
+		&& offsetof(ClothPerformance,SimplifyMesh)==22 && offsetof(ClothPerformance,RecycleDust)==23);
+
 	struct ClothStep
 	{
 		ClothMaterial Material;
@@ -150,6 +162,15 @@ namespace World
 		uint32_t LayerContacts = 0;
 		// Per triangle edge (i -> next corner), 0 intact/hem, 1 blade, 2 stress.
 		std::vector<uint8_t> EdgeDamage;
+		ClothPerformance Performance;
+		uint32_t ActiveFragments = 0, SleepingFragments = 0, ActiveVertices = 0;
+		uint32_t ContactConstraints = 0, RecycledFragments = 0;
+		float SolveMs = 0.f, CollisionMs = 0.f, TopologyMs = 0.f;
+		// Latest real view. Without a valid projection even a grain of dust stays.
+		glm::mat4 ViewProjection {1.f};
+		uint32_t ViewHeight = 0;
+		std::vector<uint8_t> Resting;
+		std::vector<glm::vec4> Dust; // centroid.xyz, remaining linear scale
 
 	private:
 		friend class ClothSystem;

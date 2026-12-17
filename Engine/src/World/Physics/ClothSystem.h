@@ -25,6 +25,16 @@ namespace World
 		uint32_t TornEdges = 0, CutSegments = 0;
 		float TornLength = 0.0f, Thickness = 0.003f;
 		uint32_t LayerContacts = 0;
+		uint32_t ActiveFragments = 0, SleepingFragments = 0, ActiveVertices = 0;
+		uint32_t ContactConstraints = 0, RecycledFragments = 0;
+		float SolveMs = 0.f, CollisionMs = 0.f, TopologyMs = 0.f, PublishMs = 0.f;
+		float PerformancePressure = 0.f;
+		// Non-blocking renderer feedback, consumed on the next simulation tick.
+		mutable float GpuMs = -1.f;
+		mutable glm::mat4 ViewProjection {1.f};
+		mutable uint32_t ViewHeight = 0;
+		std::vector<uint8_t> Resting;
+		uint64_t RestRevision = 0;
 		bool GripSlipped = false;
 		uint8_t Detail = 1;
 		uint8_t WeightChannel = 0;

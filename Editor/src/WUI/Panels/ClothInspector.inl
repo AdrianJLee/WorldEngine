@@ -288,6 +288,21 @@ namespace
 		if (const auto* frame = ClothSystem::GetFrame(*entity.GetScene(), entity))
 			ui.Read({ "TornLength", "Torn length", "Total rest length of stress tears since reset. Cuts are excluded. Changing modes does not repair damage." },
 				FormatFloatText(frame->TornLength, 3) + " m");
+		if (ui.Group({ "FragmentSettings", "Fragment performance", "These settings apply to this cloth only. Save the scene to keep them." }, true))
+		{
+			ui.Toggle({ "AutoPerformance", "Auto budget", "Adapt simulation work to the scene budget. On by default." }, c.AutoPerformance);
+			ui.Number({ "InteractionPriority", "Priority", "Relative priority in the automatic budget. Larger values give this cloth more simulation time. Range 0.25–4.00x. Default 1.00x." },
+				c.InteractionPriority, 0.25f, 4.0f, "x", 2);
+			ui.Toggle({ "FragmentSleep", "Sleep fragments", "Let supported, settled fragments rest independently. Grabs, impacts, wind and moving supports can wake them. On by default." }, c.FragmentSleep);
+			ui.Number({ "WakeSensitivity", "Wake sensitivity", "Higher values let gentler disturbances wake resting fragments. Range 0.10–5.00x. Default 1.00x." },
+				c.WakeSensitivity, 0.1f, 5.0f, "x", 2);
+			ui.Toggle({ "SimplifyMesh", "Simplify mesh", "Reduce interior geometry while keeping visible cut edges. On by default." }, c.SimplifyMesh);
+			ui.Number({ "MinCutDetail", "Cut spacing", "Nearby cuts within this distance may share geometry. Range 0–20 mm. Default 2 mm." },
+				c.MinCutDetail, 0.0f, 0.02f, "mm", 2, true, 1000.0f);
+			ui.Toggle({ "RecycleDust", "Fade tiny scraps", "Fade scraps only when both their physical size and their screen coverage are negligible. On by default." }, c.RecycleDust);
+			ui.Number({ "DustDelay", "Fade delay", "Wait this long before eligible scraps start to fade. Range 0–60 s. Default 5 s." },
+				c.DustDelay, 0.0f, 60.0f, "s", 2);
+		}
 		CommitClothRows(ui, entity, before);
 		return ui.Y - rect.Y;
 	}
@@ -446,12 +461,31 @@ namespace
 		if (const auto* frame = ClothSystem::GetFrame(scene, entity))
 		{
 			if (!frame->Error.empty()) ui.Read({ "Problem", "Simulation error", "Check the source model, asset and binding." }, frame->Error);
-			ui.Read({ "Timing", "Solver / vertices", "Current physics time and active simulation vertex count." },
+			ui.Read({ "Timing", "Solver / vertices", "Scene cloth solver time and total simulation vertices on this cloth, including sleeping fragments." },
 				FormatFloatText(frame->SolverMs, 3) + " ms  /  " + std::to_string(frame->Positions.size()));
 			ui.Read({ "Contact", "Depth / speed", "Peak penetration and vertex speed in the last step." },
 				FormatFloatText(frame->MaxPenetration * 1000, 2) + " mm  /  " + FormatFloatText(frame->MaxSpeed, 2) + " m/s");
 			ui.Read({ "Breaks", "Tears / cuts", "Torn edges and cut segments since reset." },
 				std::to_string(frame->TornEdges) + "  /  " + std::to_string(frame->CutSegments));
+			if (ui.Group({ "FragmentStats", "Fragments and timings", "Latest simulation and rendering samples. CPU and GPU work may overlap." }, false))
+			{
+				ui.Read({ "ActiveFragments", "Active pieces", "Connected pieces currently being simulated." }, std::to_string(frame->ActiveFragments));
+				ui.Read({ "SleepingFragments", "Sleeping pieces", "Settled pieces that can wake when disturbed." }, std::to_string(frame->SleepingFragments));
+				ui.Read({ "ActiveVertices", "Active vertices", "Vertices in active pieces." }, std::to_string(frame->ActiveVertices));
+				ui.Read({ "ContactConstraints", "Contacts", "Contact constraints in the latest physics step." }, std::to_string(frame->ContactConstraints));
+				ui.Read({ "RecycledFragments", "Scraps removed", "Tiny scraps retired since reset." }, std::to_string(frame->RecycledFragments));
+				ui.Read({ "PerformancePressure", "Budget pressure", "How strongly the automatic budget is reducing work, from zero to full pressure." },
+					FormatFloatText(frame->PerformancePressure * 100.0f, 1) + " %");
+				const auto duration = [&](const FabricField& field, float ms) {
+					ui.Read(field, ms >= 0.0f && std::isfinite(ms) ? FormatFloatText(ms, 3) + " ms" :
+						Wui::Tr("panel.properties.fabric.unavailable", "Unavailable"));
+				};
+				duration({ "SolveMs", "Scene solve", "Constraint solve time for all cloth in the scene." }, frame->SolveMs);
+				duration({ "CollisionMs", "Scene collision", "Contact processing time for all cloth in the scene." }, frame->CollisionMs);
+				duration({ "TopologyMs", "Topology", "Time spent updating this mesh after cuts and tears." }, frame->TopologyMs);
+				duration({ "PublishMs", "Publish", "Time spent preparing this cloth for display." }, frame->PublishMs);
+				duration({ "GpuMs", "Scene cloth GPU", "Last valid GPU timing for all cloth in the scene. Unavailable until a sample arrives." }, frame->GpuMs);
+			}
 		}
 		if (!work.Error.empty()) ui.Read({ "Warning", "Cloth warning", "Correct the input and try again." }, work.Error);
 	}
@@ -596,7 +630,7 @@ namespace
 			}
 			changed.emplace_back("Preset");
 		}
-		if (!before.Damage && ui.Action(ui.Row(), 0, 1, { "AddDamage", "Add grip and tearing", "Add scene settings for elastic grip and tear limits. Keep current tearing and cutting permissions." }))
+		if (!before.Damage && ui.Action(ui.Row(), 0, 1, { "AddDamage", "Add grip, tearing and fragments", "Add grip, tear limits and fragment settings to this instance. Keep current tearing and cutting permissions." }))
 		{
 			entity.AddComponent<ClothDamageComponent>();
 			changed.emplace_back("ClothDamageComponent");

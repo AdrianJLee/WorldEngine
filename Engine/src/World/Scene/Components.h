@@ -1203,21 +1203,45 @@ namespace World
 		float GrabResistance { 1.0f };
 		float GrabRadius { 0.065f };
 		float LocalTearLimit { 0.16f };
+		float WakeSensitivity { 1.0f };
+		float MinCutDetail { 0.002f };
+		float DustDelay { 5.0f };
+		float InteractionPriority { 1.0f };
 		uint8_t LimitedTearing { 0 };
+		uint8_t AutoPerformance { 1 };
+		uint8_t FragmentSleep { 1 };
+		uint8_t SimplifyMesh { 1 };
+		uint8_t RecycleDust { 1 };
 
 		WE_SCHEMA_BODY(World, ClothDamageComponent, Component)
-			WE_SCHEMA_META(Category("Physics"), Doc("Elastic cloth grip and stress fracture limits. Cutting is independent."))
+			WE_SCHEMA_META(Category("Physics"), Doc("Elastic grip, stress fracture limits and fragment simulation settings. Cutting is independent."))
 			WE_FIELD(GrabResistance, Float, Id(0x434C4F544A0001), Range(0.1f, 5.0f), Default(1.0f), Doc("Resistance to pointer pulling relative to the material response."));
 			WE_FIELD(GrabRadius, Float, Id(0x434C4F544A0002), Range(0.01f, 0.3f), Default(0.065f), Doc("Grip footprint along connected fabric in metres."));
 			WE_FIELD(LocalTearLimit, Float, Id(0x434C4F544A0003), Range(0.01f, 5.0f), Default(0.16f), Doc("Maximum cumulative rest length of stress tears in metres. Cuts do not consume this limit."));
 			WE_FIELD(LimitedTearing, UInt8, Id(0x434C4F544A0004), Default(0), Doc("Limit stress tearing when enabled in Cloth Interaction."));
+			WE_FIELD(WakeSensitivity, Float, Id(0x434C4F544A0005), Range(0.1f, 5.0f), Default(1.0f), Doc("Sensitivity of sleeping fragments to disturbances."));
+			WE_FIELD(MinCutDetail, Float, Id(0x434C4F544A0006), Range(0.0f, 0.02f), Default(0.002f), Doc("Distance in metres below which nearby cuts may share detail."));
+			WE_FIELD(DustDelay, Float, Id(0x434C4F544A0007), Range(0.0f, 60.0f), Default(5.0f), Doc("Seconds before physically tiny, visually negligible scraps may fade."));
+			WE_FIELD(InteractionPriority, Float, Id(0x434C4F544A0008), Range(0.25f, 4.0f), Default(1.0f), Doc("Relative priority of this cloth in the scene simulation budget."));
+			WE_FIELD(AutoPerformance, UInt8, Id(0x434C4F544A0009), Default(1), Doc("Adjust simulation work to the scene budget."));
+			WE_FIELD(FragmentSleep, UInt8, Id(0x434C4F544A000A), Default(1), Doc("Let supported, settled fragments sleep independently until disturbed."));
+			WE_FIELD(SimplifyMesh, UInt8, Id(0x434C4F544A000B), Default(1), Doc("Simplify interior geometry while retaining visible cut edges."));
+			WE_FIELD(RecycleDust, UInt8, Id(0x434C4F544A000C), Default(1), Doc("Fade scraps only when both physical and on-screen sizes are negligible."));
 		WE_SCHEMA_END
 	};
-	static_assert(sizeof(ClothDamageComponent) == 16 && std::is_trivially_copyable_v<ClothDamageComponent>);
+	static_assert(sizeof(ClothDamageComponent) == 36 && std::is_trivially_copyable_v<ClothDamageComponent>);
 	static_assert(offsetof(ClothDamageComponent, GrabResistance) == 0);
 	static_assert(offsetof(ClothDamageComponent, GrabRadius) == 4);
 	static_assert(offsetof(ClothDamageComponent, LocalTearLimit) == 8);
-	static_assert(offsetof(ClothDamageComponent, LimitedTearing) == 12);
+	static_assert(offsetof(ClothDamageComponent, WakeSensitivity) == 12);
+	static_assert(offsetof(ClothDamageComponent, MinCutDetail) == 16);
+	static_assert(offsetof(ClothDamageComponent, DustDelay) == 20);
+	static_assert(offsetof(ClothDamageComponent, InteractionPriority) == 24);
+	static_assert(offsetof(ClothDamageComponent, LimitedTearing) == 28);
+	static_assert(offsetof(ClothDamageComponent, AutoPerformance) == 29);
+	static_assert(offsetof(ClothDamageComponent, FragmentSleep) == 30);
+	static_assert(offsetof(ClothDamageComponent, SimplifyMesh) == 31);
+	static_assert(offsetof(ClothDamageComponent, RecycleDust) == 32);
 
 	struct CharacterClothComponent
 	{

@@ -502,6 +502,12 @@ namespace
 		auto& physics = owner.GetComponent<ClothInteractionComponent>();
 		auto& damage = owner.GetComponent<ClothDamageComponent>();
 		CHECK(!physics.Tearing && physics.Cutting && !damage.LimitedTearing);
+		// The shipped showcase predates fragment controls. Missing fields must
+		// pick up the component defaults, including the four enabled policies.
+		CHECK(damage.AutoPerformance == 1 && damage.FragmentSleep == 1 &&
+			damage.SimplifyMesh == 1 && damage.RecycleDust == 1);
+		CHECK(damage.WakeSensitivity == 1.f && damage.MinCutDetail == .002f &&
+			damage.DustDelay == 5.f && damage.InteractionPriority == 1.f);
 		CHECK(!Actor(*source,6).GetComponent<ClothInteractionComponent>().Tearing);
 		CHECK(Actor(*source,6).GetComponent<ClothInteractionComponent>().Cutting);
 		CHECK(Actor(*source,7).GetComponent<ClothInteractionComponent>().Tearing);
@@ -510,6 +516,14 @@ namespace
 		damage.LocalTearLimit = .23f;
 		damage.GrabResistance = 2.125f;
 		damage.GrabRadius = .091f;
+		damage.AutoPerformance = 0;
+		damage.FragmentSleep = 0;
+		damage.SimplifyMesh = 0;
+		damage.RecycleDust = 0;
+		damage.WakeSensitivity = 2.25f;
+		damage.MinCutDetail = .0035f;
+		damage.DustDelay = 13.5f;
+		damage.InteractionPriority = .75f;
 		CHECK(cloth.TargetEntityUuid == ShowcaseBase + 4);
 		CHECK(StringPool::Get().PathOf(cloth.Fabric.Path) == "cloth/cape.wcloth");
 		cloth.Detail = 3;
@@ -538,6 +552,10 @@ namespace
 			const auto& d = e.GetComponent<ClothDamageComponent>();
 			CHECK(d.LimitedTearing == damage.LimitedTearing && d.LocalTearLimit == damage.LocalTearLimit &&
 				d.GrabResistance == damage.GrabResistance && d.GrabRadius == damage.GrabRadius);
+			CHECK(d.AutoPerformance == damage.AutoPerformance && d.FragmentSleep == damage.FragmentSleep &&
+				d.SimplifyMesh == damage.SimplifyMesh && d.RecycleDust == damage.RecycleDust);
+			CHECK(d.WakeSensitivity == damage.WakeSensitivity && d.MinCutDetail == damage.MinCutDetail &&
+				d.DustDelay == damage.DustDelay && d.InteractionPriority == damage.InteractionPriority);
 			CHECK(c.Fabric.Path == cloth.Fabric.Path && c.Material.Path == cloth.Material.Path);
 			CHECK(c.TargetEntityUuid == cloth.TargetEntityUuid && c.Width == cloth.Width && c.Length == cloth.Length);
 			CHECK(c.WindScale == cloth.WindScale && c.TargetSubmesh == cloth.TargetSubmesh);
@@ -634,6 +652,19 @@ namespace
 		CHECK(sliced.EdgeDamage.size() == sliced.Indices.size());
 		const auto lips = std::count(sliced.EdgeDamage.begin(),sliced.EdgeDamage.end(),uint8_t(1));
 		CHECK(lips >= cut * 2 && std::count(sliced.EdgeDamage.begin(),sliced.EdgeDamage.end(),uint8_t(2)) == 0);
+		{
+			// The distant profile retains every surface triangle and one
+			// two-sided strip on both lips of the actual cut.
+			ClothDeformer::Topology thin;
+			ClothDeformer::Scratch scratch;
+			scratch.ThinRims=true;
+			CHECK(ClothDeformer::Build(sliced,1,thin,scratch));
+			CHECK(thin.Indices.size()==sliced.Indices.size()+6*lips);
+			CHECK(std::equal(sliced.Indices.begin(),sliced.Indices.end(),thin.Indices.begin()));
+			CHECK(*std::max_element(thin.Indices.begin(),thin.Indices.end())<thin.Samples.size());
+			for (size_t k=sliced.Positions.size(); k<thin.Samples.size(); ++k)
+				CHECK((thin.Samples[k].w & ClothDeformer::RimMask)==ClothDeformer::RimTop);
+		}
 		for (const auto detail : {1u,3u,5u})
 		{
 			ClothDeformer::Topology rim;
@@ -848,6 +879,13 @@ namespace
 		partition.GridPlane = Level::PartitionGridPlane::Full3D;
 		document.MutablePartitionSettings() = partition;
 		Actor(*document.GetScene(), 7).GetComponent<ClothComponent>().WindScale = 1.375f;
+		auto& damage = Actor(*document.GetScene(), 7).GetComponent<ClothDamageComponent>();
+		damage.FragmentSleep = 0;
+		damage.RecycleDust = 0;
+		damage.WakeSensitivity = .1f;
+		damage.MinCutDetail = 0.f;
+		damage.DustDelay = 60.f;
+		damage.InteractionPriority = 4.f;
 		CHECK(document.SaveTo(entry));
 
 		const auto copy = entry.parent_path() / "ClothCopy.wlevel";
@@ -868,6 +906,11 @@ namespace
 			auto& scene = *reopened.GetScene();
 			CHECK(scene.GetWorldSettings().LevelScript == "scripts/levels/ClothShowcase.luau");
 			CHECK(Actor(scene, 7).GetComponent<ClothComponent>().WindScale == 1.375f);
+			const auto& savedDamage = Actor(scene, 7).GetComponent<ClothDamageComponent>();
+			CHECK(savedDamage.AutoPerformance && !savedDamage.FragmentSleep &&
+				savedDamage.SimplifyMesh && !savedDamage.RecycleDust);
+			CHECK(savedDamage.WakeSensitivity == .1f && savedDamage.MinCutDetail == 0.f &&
+				savedDamage.DustDelay == 60.f && savedDamage.InteractionPriority == 4.f);
 			CHECK(scene.IsEntityInActiveDataLayers(Actor(scene, 5)));
 			CHECK(scene.IsEntityInActiveDataLayers(Actor(scene, 7)));
 			CHECK(!scene.IsEntityInActiveDataLayers(Actor(scene, 20)));

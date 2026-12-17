@@ -39,7 +39,7 @@ def write_json(path, obj):
     path.write_text(json.dumps(obj, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
-def stage(build, folder, args, *, host="Runtime", config="Release"):
+def stage(build, folder, args, *, host="Runtime", config="Release", drive=None):
     project = folder / "project"
     shutil.copytree(TEMPLATE, project, ignore=shutil.ignore_patterns("build", ".we", ".vscode", ".luau-lsp"))
     game = build / f"bin/{config}/Game/{config}/Game.dll"
@@ -51,7 +51,8 @@ def stage(build, folder, args, *, host="Runtime", config="Release"):
     level = project / "assets/scenes/ClothShowcase.wlevel"
     script = project / "assets/scripts/levels/ClothStress.luau"
     garments = getattr(args, "garment_fold", False)
-    drive = (HERE / ("Garments.luau" if garments else "Drive.luau")).read_text(encoding="utf-8")
+    if drive is None:
+        drive = (HERE / ("Garments.luau" if garments else "Drive.luau")).read_text(encoding="utf-8")
     if garments:
         check(drive.count("local warmup = 240") == 1, "Missing garment warmup setting")
         drive = drive.replace("local warmup = 240", f"local warmup = {args.warmup}")
@@ -187,7 +188,8 @@ def read_trace(folder, config, *, host="Runtime", edit_frames=0):
     # stdout keeps the complete run, including startup and mode switches.
     raw = (folder / "stdout.log").read_text(encoding="utf-8", errors="replace")
     loaded = "[game-module] loaded the project build:" if host == "Editor" else "[game-module] loaded:"
-    for required in (f"Creating window {host} (2560, 1440)", loaded,
+    width, height = config.get("client", "2560x1440").split("x")
+    for required in (f"Creating window {host} ({width}, {height})", loaded,
                      "[cloth-stress] ready ", "RHI backend initialized: " + config["backend"],
                      "ClothDeform compute pipeline ready on " + config["backend"]):
         check(required in raw, "Missing " + required)

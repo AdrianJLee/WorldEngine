@@ -74,6 +74,7 @@ namespace World
 			std::vector<glm::vec3> Targets;
 			std::vector<ClothBodyCapsule> LastCapsules;
 			std::vector<glm::vec3> DisplayTangents, DisplayBitangents;
+			std::vector<uint8_t> CachedBasis;
 			glm::vec3 DisplayMin {0.f}, DisplayMax {0.f};
 			std::string Path, MeshPath;
 			std::filesystem::file_time_type Timestamp {}, ModelTimestamp {}, RigTimestamp {};
@@ -81,6 +82,8 @@ namespace World
 			uint64_t ContentVersion = 0, SourceTopology = 0, Seen = 0;
 			bool Paused = false, StepOnce = false, Sleeping = false, Ready = false, HasPrevious = false;
 			bool ForceReset = false, Rebind = false, NeedsRefresh = true, TopologyDirty = true;
+			bool Held = false;
+			float CutCost = 0.f;
 			const Fabric* Asset() const { return Preview ? Preview.get() : Source.get(); }
 		};
 
@@ -107,6 +110,7 @@ namespace World
 			uint64_t Frame = 0;
 			uint32_t FixedSteps = 0;
 			double FixedMs = 0.0, CutMs = 0.0;
+			float Pressure = 0.f, Cost = 0.f;
 			Clock::time_point LastDisplay {};
 			bool HasCamera = false;
 		};
@@ -866,6 +870,32 @@ namespace World
 			if (inst.ForceReset || !inst.Solver || resize || teleport)
 			{
 				if (!Initialize(inst)) { inst.Ready = false; return false; }
+				inst.Held = false;
+			}
+			auto& solver = *inst.Solver;
+			auto& perf = solver.Performance;
+			perf.AutoPerformance = grip.AutoPerformance;
+			perf.FragmentSleep = grip.FragmentSleep;
+			perf.SimplifyMesh = grip.SimplifyMesh;
+			perf.RecycleDust = grip.RecycleDust;
+			perf.WakeSensitivity = bounded(grip.WakeSensitivity,1.f,.1f,5.f);
+			perf.MinCutDetail = bounded(grip.MinCutDetail,.002f,0.f,.02f);
+			perf.DustDelay = bounded(grip.DustDelay,5.f,0.f,60.f);
+			perf.InteractionPriority = bounded(grip.InteractionPriority,1.f,.25f,4.f);
+			perf.Pressure = perf.AutoPerformance ? std::clamp(sim.Pressure / perf.InteractionPriority,0.f,1.f) : 0.f;
+			if (inst.Frame.ViewHeight)
+			{
+				solver.ViewProjection = inst.Frame.ViewProjection;
+				solver.ViewHeight = inst.Frame.ViewHeight;
+			}
+			else if (capture) solver.ViewHeight = 0;
+			if (perf.Pressure>.68f && !inst.Held)
+			{
+				// Coupled garments share a time grid. A two-way flag alone must
+				// not force all neighbours back up to the original rate. Body
+				// reactions and sweeps still cover the complete fixed tick.
+				step.Substeps = 1;
+				step.Iterations = std::min(step.Iterations,2u);
 			}
 			inst.Frame.MaterialPath = c.Material.HasPath() ? Path(c.Material.Path) : inst.Asset()->Material;
 			return true;
@@ -918,6 +948,7 @@ namespace World
 
 		void Publish(Instance& inst, float alpha)
 		{
+			const auto started = Clock::now();
 			auto& frame = inst.Frame;
 			auto& solver = *inst.Solver;
 			const bool topologyChanged = inst.TopologyDirty || inst.SourceTopology != solver.TopologyRevision ||
@@ -938,10 +969,11 @@ namespace World
 			frame.Positions.resize(n);
 			frame.TexCoords.resize(n);
 			frame.Weights.resize(n);
-			frame.Normals.assign(n,glm::vec3(0.f));
+			frame.Normals.resize(n);
 			frame.Tangents.resize(n);
-			inst.DisplayTangents.assign(n,glm::vec3(0.f));
-			inst.DisplayBitangents.assign(n,glm::vec3(0.f));
+			inst.DisplayTangents.resize(n);
+			inst.DisplayBitangents.resize(n);
+			inst.CachedBasis.resize(n);
 			frame.Contact = solver.Contact;
 			frame.Contact.resize(n,0.f);
 			frame.Stress = solver.Stress;
@@ -953,6 +985,17 @@ namespace World
 			frame.TornEdges = solver.TornEdges;
 			frame.TornLength = solver.TornLength;
 			frame.LayerContacts = solver.LayerContacts;
+			frame.ActiveFragments = solver.ActiveFragments;
+			frame.SleepingFragments = solver.SleepingFragments;
+			frame.ActiveVertices = solver.ActiveVertices;
+			frame.ContactConstraints = solver.ContactConstraints;
+			frame.RecycledFragments = solver.RecycledFragments;
+			frame.SolveMs = solver.SolveMs;
+			frame.CollisionMs = solver.CollisionMs;
+			frame.TopologyMs = solver.TopologyMs + inst.CutCost;
+			frame.PerformancePressure = solver.Performance.Pressure;
+			bool restChanged = topologyChanged;
+			frame.Resting.resize(n);
 			frame.GripSlipped = solver.GripSlipped();
 			frame.Thickness = inst.Step.Material.Thickness;
 			inst.DisplayMin = glm::vec3(std::numeric_limits<float>::max());
@@ -960,23 +1003,41 @@ namespace World
 			for (size_t i=0; i<n; ++i)
 			{
 				const auto& p = solver.Particles[i];
-				const glm::vec3 target = Embedded(inst.Targets,p);
-				const auto displayed = glm::mix(p.Previous,p.Position,alpha);
-				frame.Positions[i] = (p.Weights.Pin >= 1.f || p.Weights.MaxDistance <= 0.f) ? target : displayed;
+				const uint8_t resting = i<solver.Dust.size() && solver.Dust[i].w>0.f && solver.Dust[i].w<1.f
+					? 0 : solver.Resting[i];
+				// Stable material indices survive edits to neighbouring pieces.
+				// The transition frame always evaluates the final posed basis.
+				inst.CachedBasis[i]=resting && frame.Resting[i]==resting &&
+					i<frame.PrevPositions.size() && frame.PrevPositions[i]==p.Position;
+				if (!inst.CachedBasis[i])
+				{
+					frame.Normals[i]=inst.DisplayTangents[i]=inst.DisplayBitangents[i]=glm::vec3(0.f);
+				}
+				restChanged |= frame.Resting[i]!=resting;
+				frame.Resting[i] = resting;
+				const auto displayed = solver.Resting[i] ? p.Position : glm::mix(p.Previous,p.Position,alpha);
+				frame.Positions[i] = (p.Weights.Pin >= 1.f || p.Weights.MaxDistance <= 0.f)
+					? Embedded(inst.Targets,p) : displayed;
+				if (i<solver.Dust.size() && solver.Dust[i].w<1.f)
+					frame.Positions[i] = glm::mix(glm::vec3(solver.Dust[i]),displayed,solver.Dust[i].w);
 				inst.DisplayMin = glm::min(inst.DisplayMin,frame.Positions[i]);
 				inst.DisplayMax = glm::max(inst.DisplayMax,frame.Positions[i]);
 				frame.TexCoords[i] = p.UV;
 				frame.Weights[i] = p.Weights;
 				frame.MaxSpeed = std::max(frame.MaxSpeed,glm::length(p.Velocity));
 			}
+			if (restChanged) ++frame.RestRevision;
 			if (topologyChanged || frame.PrevPositions.size()!=n) frame.PrevPositions = frame.Positions;
 			for (size_t k=0; k+2 < frame.Indices.size(); k+=3)
 			{
 				const auto a = frame.Indices[k], b = frame.Indices[k+1], c = frame.Indices[k+2];
+				if (inst.CachedBasis[a] && inst.CachedBasis[b] && inst.CachedBasis[c]) continue;
 				const auto u = frame.Positions[b] - frame.Positions[a];
 				const auto v = frame.Positions[c] - frame.Positions[a];
 				const auto normal = glm::cross(u,v);
-				frame.Normals[a] += normal; frame.Normals[b] += normal; frame.Normals[c] += normal;
+				if (!inst.CachedBasis[a]) frame.Normals[a] += normal;
+				if (!inst.CachedBasis[b]) frame.Normals[b] += normal;
+				if (!inst.CachedBasis[c]) frame.Normals[c] += normal;
 				auto du = frame.TexCoords[b]-frame.TexCoords[a], dv = frame.TexCoords[c]-frame.TexCoords[a];
 				if (frame.Shape == 3)
 				{
@@ -993,6 +1054,7 @@ namespace World
 			}
 			for (size_t i=0; i<n; ++i)
 			{
+				if (inst.CachedBasis[i]) continue;
 				auto& normal = frame.Normals[i];
 				normal = SafeUnit(normal,{0.f,0.f,1.f});
 				auto t = inst.DisplayTangents[i];
@@ -1002,6 +1064,8 @@ namespace World
 				frame.Tangents[i] = glm::vec4(SafeUnit(t,{1,0,0}),handedness);
 			}
 			++frame.Revision;
+			frame.ViewHeight = 0;
+			frame.PublishMs = std::chrono::duration<float,std::milli>(Clock::now()-started).count();
 			inst.NeedsRefresh = false;
 		}
 
@@ -1065,6 +1129,17 @@ namespace World
 								physics->ApplyClothFeedback(step->BodyCorrections);
 				}
 				const float elapsed = std::chrono::duration<float,std::milli>(Clock::now()-start).count();
+				// Respond to sustained load before the fixed-step accumulator
+				// starts doing multiple expensive catch-up ticks per display.
+				size_t growth = 0;
+				for (const auto* inst : sim.Active)
+					if (inst->Solver->Performance.AutoPerformance && inst->Solver->Particles.size()>inst->Targets.size())
+						growth += inst->Solver->Particles.size()-inst->Targets.size();
+				sim.Cost += (std::min(elapsed,16.f)-sim.Cost)*.2f;
+				const float target = growth>480 ? std::clamp(std::max((sim.Cost-3.8f)/2.2f,
+					(float(growth)-480.f)/540.f),0.f,1.f) : 0.f;
+				if (target>sim.Pressure) sim.Pressure = std::min(target,sim.Pressure+.22f);
+				else if (target+.12f<sim.Pressure || !growth) sim.Pressure = std::max(target,sim.Pressure-.018f);
 				sim.FixedMs += elapsed;
 				++sim.FixedSteps;
 				for (auto* instance : sim.Active) instance->Frame.SolverMs = elapsed;
@@ -1080,7 +1155,10 @@ namespace World
 			const float alpha = scene.IsActive() && scene.IsPhysicsInterpolationEnabled()
 				? std::clamp(scene.FixedStepAlpha(),0.f,1.f) : 1.f;
 			for (auto* instance : sim.Active)
+			{
 				if (instance->NeedsRefresh) Publish(*instance,instance->Paused ? 1.f : alpha);
+				instance->CutCost = 0.f;
+			}
 			static const bool profile = [] {
 				const char* value = std::getenv("WLD_CLOTH_CPU_TIMING");
 				return value && *value && *value != '0';
@@ -1094,6 +1172,8 @@ namespace World
 				const double elapsed = std::chrono::duration<double,std::milli>(now-start).count();
 				const double cpuMs = sim.CutMs + priorFixedMs + elapsed;
 				size_t vertices = 0, cuts = 0, tears = 0, layerContacts = 0, touching = 0;
+				size_t awake = 0, asleep = 0, retired = 0, dynamicNodes = 0, constraints = 0;
+				float solve = 0, collision = 0, topology = 0, publish = 0;
 				float depth = 0, velocity = 0;
 				for (const auto* instance : sim.Active)
 				{
@@ -1105,12 +1185,25 @@ namespace World
 					touching += frame.LayerContacts > 0;
 					depth = std::max(depth,frame.MaxPenetration);
 					velocity = std::max(velocity,frame.MaxSpeed);
+					awake += frame.ActiveFragments;
+					asleep += frame.SleepingFragments;
+					retired += frame.RecycledFragments;
+					dynamicNodes += frame.ActiveVertices;
+					constraints += frame.ContactConstraints;
+					// Members of a coupled batch share the same wall-clock times.
+					solve = std::max(solve,frame.SolveMs);
+					collision = std::max(collision,frame.CollisionMs);
+					topology += frame.TopologyMs;
+					publish += frame.PublishMs;
 				}
 				WLD_CORE_INFO("[cloth-cpu] frame={0} draws={1} vertices={2} steps={3} fixed_ms={4:.6f} cut_ms={5:.6f} "
 					"cpu_ms={6:.6f} interval_ms={7:.6f} depth_mm={8:.6f} max_speed={9:.6f} cuts={10} tears={11} "
-					"layer_contacts={12} touching_cloths={13}",
+					"layer_contacts={12} touching_cloths={13} active={14} sleeping={15} recycled={16} "
+					"active_vertices={17} constraints={18} solve_ms={19:.6f} collision_ms={20:.6f} "
+					"topology_ms={21:.6f} publish_ms={22:.6f} pressure={23:.6f}",
 					++sim.Frame, sim.Active.size(), vertices, sim.FixedSteps, sim.FixedMs, sim.CutMs, cpuMs, interval,
-					depth * 1000.f, velocity, cuts, tears, layerContacts / 2, touching);
+					depth * 1000.f, velocity, cuts, tears, layerContacts / 2, touching,
+					awake, asleep, retired, dynamicNodes, constraints, solve, collision, topology, publish, sim.Pressure);
 			}
 			sim.FixedMs = sim.CutMs = 0.0;
 			sim.FixedSteps = 0;
@@ -1236,6 +1329,7 @@ namespace World
 		for (size_t i=0; i+2 < f->Indices.size(); i+=3)
 		{
 			const auto ai = f->Indices[i], bi = f->Indices[i+1], ci = f->Indices[i+2];
+			if (ai<f->Resting.size() && f->Resting[ai]==2) continue;
 			if (ai >= f->Positions.size() || bi >= f->Positions.size() || ci >= f->Positions.size()) return false;
 			const glm::vec3 a = f->Positions[ai], b = f->Positions[bi], c = f->Positions[ci];
 			const auto edge = b - a, side = c - a;
@@ -1272,6 +1366,8 @@ namespace World
 		const auto& weights = inst->Solver->Particles[vertex].Weights;
 		if (weights.Pin >= 1.f || weights.MaxDistance <= 0.f) return false;
 		if (inst->Solver->GripSlipped()) return false;
+		if (vertex<inst->Solver->Resting.size() && inst->Solver->Resting[vertex]==2) return false;
+		inst->Held = true;
 		inst->Solver->SetGrab(vertex,target);
 		return true;
 	}
@@ -1281,6 +1377,7 @@ namespace World
 		auto* inst = Find(scene,e);
 		if (!inst || !inst->Solver) return false;
 		inst->Solver->ReleaseGrab();
+		inst->Held = false;
 		return true;
 	}
 
@@ -1300,6 +1397,7 @@ namespace World
 		const auto* displayed = inst->SourceTopology == inst->Solver->TopologyRevision
 			&& !inst->TopologyDirty ? &inst->Frame.Positions : nullptr;
 		const uint32_t segments = edit(*inst->Solver,displayed);
+		inst->CutCost += std::chrono::duration<float,std::milli>(Clock::now()-start).count();
 		if (segments)
 		{
 			// Topology changes have no duration. Publishing the end of the

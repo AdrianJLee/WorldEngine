@@ -6,6 +6,8 @@
 #include <array>
 #include <atomic>
 #include <cmath>
+#include <chrono>
+#include <cstring>
 #include <cstddef>
 #include <limits>
 #include <numeric>
@@ -207,6 +209,18 @@ namespace World::ClothDetail
 		std::vector<Contact> Forward, Back;
 	};
 
+	// Membership is defined by unbroken material edges, never proximity.
+	// A supported stack remembers the lower piece by a material vertex.
+	struct Fragment
+	{
+		Bounds Box {};
+		vec3 Wind {0}, Gravity {0};
+		uint64_t Support = 0;
+		uint32_t First = 0, Count = 0, Below = Invalid;
+		float Quiet = 0.f, Age = 0.f;
+		bool Asleep = false, Retired = false;
+	};
+
 	struct State
 	{
 		explicit State(ClothSolver& mesh);
@@ -236,6 +250,42 @@ namespace World::ClothDetail
 		std::vector<uint32_t> NotchEdges;
 		std::vector<uint8_t> AttachedAtRest, Released;
 		std::vector<uint32_t> LooseIsland, LooseEdges;
+		std::vector<Fragment> Pieces;
+		std::vector<uint32_t> Members;
+		std::vector<uint8_t> TreeMotion;
+		// Independent sleeping islands retain immutable triangles and collision
+		// ownership, but need no edge graph, bending rows or grip stencils.
+		std::vector<uint8_t> Dormant;
+		bool RestoreGraph = false;
+		bool WokeOnContact = false;
+		void RestoreAwake();
+		std::vector<uint32_t> LoadedEdges;
+		std::vector<uint32_t> LoadedTips;
+		std::vector<uint64_t> Supports;
+		std::vector<std::pair<uint64_t,Bounds>> WakeBounds;
+		std::vector<uint32_t> Below;
+		std::vector<uint8_t> Passive;
+		// Each dynamic corner chooses its most loaded resting contact per
+		// normal cone. Rows selected by either side stay in the manifold.
+		struct PatchRow { uint32_t Index=Invalid; float Load=0.f; };
+		std::vector<std::array<PatchRow,6>> PatchRows;
+		std::vector<std::pair<uint32_t,uint32_t>> PatchSlots;
+		std::vector<uint8_t> KeepRow;
+		void ReducePile(std::vector<Contact>& rows);
+		bool HasRest = false;
+		void Regroup(const std::vector<uint32_t>& old);
+		void WakeVertex(uint32_t vertex);
+		void PreparePieces();
+		void CheckImpacts(float h);
+		void Settle(float dt);
+		void CountPieces();
+		bool Fixed(uint32_t i) const { return HasRest && Mesh.Resting[i]; }
+		bool SkipPair(uint32_t a, const State& other, uint32_t b) const
+		{
+			const uint8_t x = HasRest ? TreeMotion[a] : 1;
+			const uint8_t y = other.HasRest ? other.TreeMotion[b] : 1;
+			return !x || !y || !((x|y)&1);
+		}
 		std::vector<uint8_t> Impact;
 		std::vector<vec3> Forces, PinLambda;
 		std::vector<float> Area, Stiffness, Strength;
@@ -338,6 +388,7 @@ namespace World::ClothDetail
 #include "World/Physics/ClothSolverConstraints.inl"
 #include "World/Physics/ClothContactCache.inl"
 #include "World/Physics/ClothSolverContacts.inl"
+#include "World/Physics/ClothFragments.inl"
 #include "World/Physics/ClothSolverTopology.inl"
 
 	State::State(ClothSolver& mesh) : Mesh(mesh) {}
@@ -408,6 +459,12 @@ namespace World
 		m_Impl->PeriodicU = periodicU;
 		m_Impl->FlatPattern = flatPattern;
 		m_Impl->AttachedAtRest.clear();
+		m_Impl->Pieces.clear();
+		m_Impl->LooseIsland.clear();
+		RecycledFragments = ContactConstraints = 0;
+		SolveMs = CollisionMs = TopologyMs = 0.f;
+		Resting.clear();
+		Dust.clear();
 		m_Impl->Unopened.clear();
 		m_Impl->FreshCorner.clear();
 		m_Impl->Thickness = material.Thickness;
@@ -421,6 +478,7 @@ namespace World
 	{
 		if (vertex >= Particles.size() || !ClothDetail::Finite(target))
 			return;
+		m_Impl->WakeVertex(vertex);
 		m_Impl->SetGrip(vertex, target);
 	}
 
@@ -549,6 +607,9 @@ namespace World
 		}
 		auto integrate = [&](const std::vector<State*>& active, uint32_t steps)
 		{
+			using Timer = std::chrono::steady_clock;
+			const auto started = Timer::now();
+			float contactsMs = 0.f;
 			bodies.clear();
 			uint32_t iterations = 1;
 			size_t particleCount = 0, largestSheet = 0;
@@ -687,6 +748,11 @@ namespace World
 				contactJobs.clear();
 			};
 			const float h = dt / steps;
+			const bool loaded = std::any_of(active.begin(),active.end(),[](const State* s) {
+				return s->Mesh.Performance.Pressure>.66f;
+			}) && std::none_of(active.begin(),active.end(),[](const State* s) {
+				return !s->Mesh.Performance.AutoPerformance || s->Grab!=Invalid;
+			});
 			for (uint32_t n = 0; n < steps; ++n)
 			{
 				const float before = static_cast<float>(n) / steps, after = static_cast<float>(n + 1) / steps;
@@ -766,12 +832,42 @@ namespace World
 					});
 				}
 				// Generate contacts from the final unconstrained sweep.
+				const auto collisionStart = Timer::now();
 				detectContacts(std::false_type{});
-				for (State* s : active) s->PrepareContacts();
+				// Waking a scrap changes its inverse mass. No cached multiplier
+				// can be applied until all participating islands have woken.
+				for (State* s : active)
+				{
+					s->WokeOnContact=false;
+					s->ReducePile(s->Contacts);
+				}
+				for (State* s : active) s->CheckImpacts(h);
+				// The old contact rows index stable material vertices. Preserve
+				// them while hydrating the graph, then include the newly mobile
+				// corners in the rigid sweep before projecting any impulse.
+				for (State* s : active)
+					if (s->WokeOnContact)
+					{
+						if (s->RestoreGraph)
+						{
+							auto saved=std::move(s->Contacts);
+							s->RestoreAwake();
+							s->Contacts=std::move(saved);
+						}
+						s->CountPieces();
+						s->Refit();
+						s->RigidContacts.clear();
+						if (!s->Step->Colliders.empty()) s->FindRigid();
+					}
+				for (State* s : active)
+				{
+					s->PrepareContacts();
+					s->Mesh.ContactConstraints = uint32_t(s->RigidContacts.size()+s->Contacts.size());
+				}
 				const bool pile = std::any_of(active.begin(),active.end(),[](const State* s) {
 					return std::find(s->Impact.begin(),s->Impact.end(),uint8_t(1)) != s->Impact.end();
 				});
-				for (uint32_t iteration = 0; iteration < std::max(pile ? 16u : 8u, iterations); ++iteration)
+				for (uint32_t iteration = 0; iteration < std::max(loaded ? 5u : pile ? 16u : 8u, iterations); ++iteration)
 				{
 					float residual = 0;
 					for (State* s : active)
@@ -785,7 +881,7 @@ namespace World
 				// A body or another piece of fabric can deflect the original
 				// sweep into a previously clear triangle. Recheck only those
 				// branches, including any newly displaced neighbours.
-				for (int pass = 0; pass < 3; ++pass)
+				for (int pass = 0; pass < (loaded ? 2 : 3); ++pass)
 				{
 					bool redirected = false;
 					for (State* s : active)
@@ -819,8 +915,10 @@ namespace World
 					s->SaveContacts();
 					s->Contacts.clear();
 				}
+				contactsMs += std::chrono::duration<float,std::milli>(Timer::now()-collisionStart).count();
 			}
 			each([&](State& s) { s.Integrate(h, true); });
+			const float elapsed = std::chrono::duration<float,std::milli>(Timer::now()-started).count();
 			// Substeps accumulate a relative rigid trajectory. Sending only the
 			// impulse leaves Jolt one step behind, injecting energy at next contact.
 			for (const auto& body : bodies)
@@ -832,10 +930,15 @@ namespace World
 			}
 			for (State* s : active)
 			{
+				s->Mesh.SolveMs = elapsed - contactsMs;
+				s->Mesh.CollisionMs = contactsMs;
+				s->Settle(dt);
 				for (auto& p : s->Mesh.Particles)
 					p.PreviousTarget = p.Target;
+				const auto tearStart = Timer::now();
 				if (s->Step->Tearing)
 					s->Tear();
+				s->Mesh.TopologyMs = std::chrono::duration<float,std::milli>(Timer::now()-tearStart).count();
 				s->Step = nullptr;
 			}
 		};

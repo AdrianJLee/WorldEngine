@@ -44,6 +44,85 @@ namespace Blade
 		}
 	};
 
+	// These weights still refer to the pre-split face. For a nearly
+	// tangential crossing the nearest old corner may be several millimetres
+	// along the blade yet indistinguishable perpendicular to it. Both
+	// visible owners must agree before moving the shared crossing.
+	struct Hit
+	{
+		uvec3 V;
+		vec3 Start, Finish;
+		double Begin, End, TipDepth;
+		uint32_t Face;
+	};
+
+	void FollowEdges(const Fracture& edit, const std::vector<dvec4>& projected, std::vector<Hit>& hits)
+	{
+		if (edit.Pressure<.5f || !edit.Detail || !edit.Mesh.ViewHeight || !(edit.BladeRadius>0.f)) return;
+		struct Crossing { size_t HitId; int Corner; bool Start; };
+		std::unordered_map<uint64_t,Crossing> pending;
+		for (size_t i=0; i<hits.size(); ++i)
+		{
+			auto& hit = hits[i];
+			const auto& v = hit.V;
+			for (bool start : {true,false})
+			{
+				auto& w = start ? hit.Start : hit.Finish;
+				int k = 0;
+				while (k<3 && w[k]!=0.f) ++k;
+				if (k==3) continue;
+				int a = (k+1)%3, b = (k+2)%3;
+				if (w[a]<w[b] || (w[a]==w[b] && v[a]>v[b])) std::swap(a,b);
+				if (w[b]<=0.f || std::max(v[a],v[b])<edit.OriginalCount ||
+					!edit.LooseSample(v[a]) || !edit.LooseSample(v[b])) continue;
+				const auto& p = projected[v[a]];
+				const auto& q = projected[v[b]];
+				const float reach = std::min(edit.BladeRadius,edit.Resolution(v[a]));
+				if (!(p.y>=0. && p.z>=0. && p.y+p.z>Tolerance) || std::abs(p.x)>reach ||
+					std::abs(p.w-q.w)*w[b]>reach) continue;
+				const float r2 = Square(edit.Particles[v[a]].Rest-edit.Particles[v[b]].Rest)*w[b]*w[b];
+				const float d2 = Square(edit.Surface(v[a])-edit.Surface(v[b]))*w[b]*w[b];
+				// Ordinary Endpoint already welds inside the blade radius.
+				// Never skip over a distant corner of a folded or stretched face.
+				if (std::max(r2,d2)<=reach*reach || std::max(r2,d2)>4.f*reach*reach) continue;
+				const auto [it,fresh] = pending.emplace(Key(v[a],v[b]),Crossing{i,a,start});
+				if (fresh) continue;
+				const auto& prior = it->second;
+				auto& other = hits[prior.HitId];
+				if (prior.Start==start || prior.HitId==i || other.V[prior.Corner]!=v[a]) continue;
+				auto& left = start ? other : hit;
+				auto& right = start ? hit : other;
+				const double t = p.y/(p.y+p.z);
+				if (std::abs(left.End-right.Begin)>1.e-6 || t<left.Begin || t>right.End) continue;
+				auto position = [&](const Hit& h, const vec3& weights)
+				{
+					return edit.Surface(h.V.x)*weights.x+edit.Surface(h.V.y)*weights.y+edit.Surface(h.V.z)*weights.z;
+				};
+				vec2 from, crossing, to, corner;
+				if (!edit.ScreenPoint(position(left,left.Start),from) ||
+					!edit.ScreenPoint(position(left,left.Finish),crossing) ||
+					!edit.ScreenPoint(position(right,right.Finish),to) || !edit.ScreenPoint(edit.Surface(v[a]),corner)) continue;
+				const float pixels2 = 4.f*edit.Pressure*edit.Pressure;
+				// In both directions bound the distance to the corresponding
+				// segment. This also protects a sharp, visible fold where the
+				// two pointer rays alone would suggest a straight line.
+				if (t<=left.End)
+				{
+					if (edit.SegmentDistance2(corner,from,crossing)>pixels2 ||
+						edit.SegmentDistance2(crossing,corner,to)>pixels2) continue;
+				}
+				else if (edit.SegmentDistance2(corner,crossing,to)>pixels2 ||
+					edit.SegmentDistance2(crossing,from,corner)>pixels2) continue;
+				// No occlusion gap and no reversal. The next crossing can
+				// slide only up to this one, preserving sweep order.
+				left.End = right.Begin = t;
+				auto& twin = prior.Start ? other.Start : other.Finish;
+				w = twin = vec3(0.f);
+				w[a] = twin[prior.Corner] = 1.f;
+			}
+		}
+	}
+
 	struct Plane
 	{
 		dvec3 Origin, Across, Normal, Forward;
@@ -261,7 +340,7 @@ namespace Blade
 uint32_t State::CutSurfaceStroke(const ClothBladeRay* rays, size_t count, float radius,
 	bool resume, const std::vector<vec3>* displayed, const std::vector<BladeOccluder>& occluders)
 {
-	const auto previous = BladeTip;
+	const auto previous = BladeTip<Mesh.Resting.size() && Mesh.Resting[BladeTip]==2 ? Invalid : BladeTip;
 	BladeTip = Invalid;
 	const auto& first = rays[0];
 	if (std::none_of(rays,rays+count,[](const auto& r) { return r.Limit>0.f; })) return 0;
@@ -292,6 +371,7 @@ uint32_t State::CutSurfaceStroke(const ClothBladeRay* rays, size_t count, float 
 	for (size_t i=0; i<Mesh.Particles.size(); ++i)
 		projected.push_back(plane.Project(displayed ? (*displayed)[i] : Mesh.Particles[i].Position));
 	std::vector<Blade::Section> sections, blockers;
+	std::vector<Blade::Hit> hits;
 	plane.Occlusion(occluders,blockers);
 	std::vector<CutFace> cuts;
 	std::vector<uint32_t> output;
@@ -299,11 +379,13 @@ uint32_t State::CutSurfaceStroke(const ClothBladeRay* rays, size_t count, float 
 	uint32_t nextTip = Invalid;
 	for (double begin=0.; begin<1.; )
 	{
-		const auto& source = staged && !staged->Triangles.empty() ? staged->Triangles : Mesh.Indices;
+		const auto& source = staged ? staged->Triangles : Mesh.Indices;
 		sections.clear();
 		for (size_t off=0; off<source.size(); off+=3)
 		{
+			if (staged && !staged->Editable[staged->Parents[off/3]]) continue;
 			const auto* v = source.data()+off;
+			if (!staged && v[0]<Mesh.Resting.size() && Mesh.Resting[v[0]]==2) continue;
 			const auto& a = projected[v[0]];
 			const auto& b = projected[v[1]];
 			const auto& c = projected[v[2]];
@@ -322,48 +404,51 @@ uint32_t State::CutSurfaceStroke(const ClothBladeRay* rays, size_t count, float 
 		if (std::none_of(sections.begin(),sections.end(),[](const auto& s) { return s.Last>s.First; })) break;
 		if (!staged)
 		{
-			staged = std::make_unique<Fracture>(*this);
-			if (displayed) staged->Displayed = *displayed;
+			// Include every possible later visibility interval, even ones
+			// hidden behind a nearer fold during this pass. Remap the first
+			// sweep's face ids to the ordered local patch just once.
+			std::vector<uint8_t> editable(source.size()/3,0);
+			for (const auto& s : sections) if (s.Face!=Invalid) editable[s.Face] = 1;
+			staged = std::make_unique<Fracture>(*this,std::move(editable),radius,displayed);
+			const auto& faces = staged->OriginalFaces;
+			for (auto& s : sections) if (s.Face!=Invalid)
+				s.Face = uint32_t(std::lower_bound(faces.begin(),faces.end(),s.Face)-faces.begin());
 		}
 		auto& edit = *staged;
-		cuts.assign(source.size()/3,{});
+		cuts.assign(edit.Triangles.size()/3,{});
 		edit.Samples.clear();
-		bool hit = false;
+		hits.clear();
+		// Visibility and perspective use the original interval. Keep the
+		// true end depth separately when choosing the resumed stroke tip.
 		for (const auto& s : sections)
 		{
 			const double last = std::min(s.Last,end);
 			if (last-s.First<=Blade::Tolerance) continue;
-			const auto* f = source.data()+3*s.Face;
+			const auto* f = edit.Triangles.data()+3*s.Face;
 			const uvec3 v(f[0],f[1],f[2]);
-			auto& cut = cuts[s.Face];
-			cut.A = edit.Endpoint(v,s.Weights(s.First,edit,v,Thickness),Thickness);
-			cut.B = edit.Endpoint(v,s.Weights(last,edit,v,Thickness),Thickness);
-			if (last>=1.-Blade::Tolerance && s.Zb<nearest)
+			const double depth = last>=1.-Blade::Tolerance ? s.Zb : std::numeric_limits<double>::max();
+			hits.push_back({v,s.Weights(s.First,edit,v,Thickness),s.Weights(last,edit,v,Thickness),s.First,last,depth,s.Face});
+		}
+		Blade::FollowEdges(edit,projected,hits);
+		bool hit = false;
+		for (const auto& h : hits)
+		{
+			auto& cut = cuts[h.Face];
+			if (edit.Embed(cut,h.V,h.Start,h.Finish,Thickness)) hit = true;
+			if (cut.B.Id!=Invalid && h.TipDepth<nearest)
 			{
 				nextTip = cut.B.Id;
-				nearest = s.Zb;
+				nearest = h.TipDepth;
 			}
-			if (cut.A.Id==cut.B.Id) cut={};
-			else hit=true;
 		}
 		if (hit)
 		{
 			edit.SplitSeams();
-			if (!edit.Valid || !edit.Subdivide(source,cuts,output)) return 0;
+			if (!edit.Valid || !edit.Subdivide(edit.Triangles,cuts,output)) return 0;
 			edit.Triangles.swap(output);
 			if (end<1.)
 				for (size_t k=projected.size(); k<edit.Particles.size(); ++k)
 					projected.push_back(plane.Project(edit.Surface(uint32_t(k))));
-		}
-		else
-		{
-			// Both ends can snap to the same new edge sample. If no face
-			// uses it this pass, leave no unused particles in the next one.
-			if (nextTip>=projected.size()) nextTip = Invalid;
-			edit.Particles.resize(projected.size());
-			if (displayed) edit.Displayed.resize(projected.size());
-			edit.Stress.resize(projected.size());
-			edit.Contact.resize(projected.size());
 		}
 		begin = end;
 	}

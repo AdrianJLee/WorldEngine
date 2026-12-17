@@ -709,6 +709,16 @@ namespace World
 			glfwSetWindowSize(m_Window, static_cast<int>(width), static_cast<int>(height));
 			if (!GetClientRect(hwnd, &client))
 				return;
+			// DefWindowProc caps resizable windows at the desktop tracking
+			// limits. Offscreen editor captures need room for the docks in
+			// addition to the requested scene resolution. The frameless
+			// WM_NCCALCSIZE handler makes the entire rectangle client area.
+			if (client.right < static_cast<LONG>(width) || client.bottom < static_cast<LONG>(height))
+			{
+				SetWindowPos(hwnd, nullptr, 0, 0, static_cast<int>(width), static_cast<int>(height),
+					SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOSENDCHANGING);
+				if (!GetClientRect(hwnd, &client)) return;
+			}
 		}
 		m_Data.Width = static_cast<uint32_t>(client.right);
 		m_Data.Height = static_cast<uint32_t>(client.bottom);
