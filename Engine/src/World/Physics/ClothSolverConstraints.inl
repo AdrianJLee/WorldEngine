@@ -393,6 +393,34 @@ void State::RefreshTethers()
 			}
 		}
 	}
+	// Two damaged half edges pointing in the same direction meet at a
+	// crack tip. A pair pointing in opposite directions is an open lip.
+	// Follow only uncut neighbours. No shortcut may span the void.
+	NotchEdges.clear();
+	if (!Lips.empty() && std::find(Mesh.EdgeDamage.begin(), Mesh.EdgeDamage.end(), uint8_t(1)) != Mesh.EdgeDamage.end())
+	{
+		std::vector<vec3> direction(count,vec3(0));
+		for (size_t i = 0; i < Mesh.EdgeDamage.size(); ++i)
+			if (Mesh.EdgeDamage[i])
+			{
+				const auto a = Mesh.Indices[i], b = Mesh.Indices[i%3 == 2 ? i-2 : i+1];
+				const vec3 d = glm::normalize(particles[b].Rest-particles[a].Rest);
+				direction[a] += d;
+				direction[b] -= d;
+			}
+		std::vector<uint8_t> ring(count, 0);
+		for (size_t i = 0; i < count; ++i)
+			if (Square(direction[i]) > 3.f && Tethers[i].Anchor != Invalid) ring[i] = 1;
+		constexpr int influenceRings = 6;
+		for (int k = 1; k < influenceRings; ++k)
+			for (const auto& e : Edges)
+			{
+				if (ring[e.A] == k && !ring[e.B]) ring[e.B] = uint8_t(k+1);
+				if (ring[e.B] == k && !ring[e.A]) ring[e.A] = uint8_t(k+1);
+			}
+		for (uint32_t i = 0; i < Edges.size(); ++i)
+			if (ring[Edges[i].A] && ring[Edges[i].B]) NotchEdges.push_back(i);
+	}
 	Released.assign(count, 0);
 	LooseIsland.clear();
 	LooseEdges.clear();
@@ -777,6 +805,79 @@ void State::ProjectSupports(float h, float fraction, bool first)
 	for (auto& edge : Lips) projectEdge(edge, false);
 }
 
+// A point support at the rail is a poor upper bound after a long incision:
+// the slack from the entire garment can be concentrated in the last few mm.
+// Transport the palm's motion along intact paths, then converge the taut yarns
+// locally. Free pieces never receive the external support term.
+void State::ProjectCutLoad(float h, float fraction)
+{
+	const auto& mat = Step->Material;
+	const float compliance = (mat.WarpCompliance + mat.WeftCompliance) / (h * h);
+	const bool breakable = CanTear();
+	if (breakable && Grab != Invalid) return;
+	if (Grab != Invalid && Tethers[Grab].Anchor != Invalid)
+	{
+		const vec3 origin = GrabStart + fraction * GripTravel + GripContactOffset - GripOffset;
+		for (size_t i = 0; i < Nodes.size(); ++i)
+		{
+			auto& n = Nodes[i];
+			const float length = GripDistance[i];
+			if (length < Epsilon || length == std::numeric_limits<float>::max() || !n.InvMass || Stiffness[i] <= Epsilon)
+				continue;
+			const vec3 d = n.X - origin;
+			const float l2 = Square(d);
+			if (l2 <= length * length) continue;
+			const float alpha = .5f * compliance * length * length / (Area[i] * Stiffness[i]);
+			n.X -= d * (.68f * (1.f - length / std::sqrt(l2)) * n.InvMass / (n.InvMass + alpha));
+		}
+	}
+	// A fixed neighbourhood avoids switching constraints on and off as the
+	// lip moves. Alternate a full sweep with local successive over-relaxation.
+	// An unstrained sheet needs just the first sweep. Never spend the entire
+	// near-tip budget on every edge of a heavily shredded mesh.
+	if (breakable) Measure(false);
+	constexpr int panelSweeps = 12, localSweeps = 3, finishSweeps = 48;
+	constexpr float fabricLimit = 1.002f, relaxation = 1.72f;
+	auto refine = [&](int sweeps)
+	{
+		for (int k = 0; k < sweeps; ++k)
+		{
+			float residual = 0.f;
+			for (auto i : NotchEdges)
+				residual = std::max(residual, LimitStretch(Edges[i],fabricLimit,relaxation,compliance));
+			if (residual < .001f * Thickness) break;
+		}
+	};
+	for (int pass = 0; pass < panelSweeps; ++pass)
+	{
+		float residual = 0.f;
+		for (const auto& e : Edges)
+			residual = std::max(residual, LimitStretch(e,fabricLimit,relaxation,compliance));
+		if (residual < .01f * Thickness) break;
+		refine(localSweeps);
+	}
+	refine(finishSweeps-localSweeps);
+}
+
+// Simultaneously conserve momentum and torque even for very unequal masses.
+// The returned displacement is in metres, like the contact residual.
+float State::LimitStretch(const Edge& e, float limit, float relaxation, float compliance)
+{
+	auto& a = Nodes[e.A];
+	auto& b = Nodes[e.B];
+	const vec3 d = b.X - a.X;
+	const float length2 = Square(d), reach = limit * e.RestLength;
+	if (length2 <= reach * reach) return 0.f;
+	const float w = a.InvMass + b.InvMass, stiffness = Stiffness[e.A] + Stiffness[e.B];
+	if (w <= 0.f || stiffness <= Epsilon) return 0.f;
+	const float length = std::sqrt(length2);
+	const float delta = relaxation * (length - reach) / (w + compliance / stiffness);
+	const vec3 impulse = d * (delta / length);
+	a.X += a.InvMass * impulse;
+	b.X -= b.InvMass * impulse;
+	return delta*w;
+}
+
 void State::Measure(bool final)
 {
 	// Maximize length squared on all prediction and projection samples. Publish
@@ -802,6 +903,24 @@ void State::Integrate(float h, bool last)
 			n.X = n.Start;
 		p.Velocity = (n.X - n.Start) / h;
 		p.Position = n.X;
+	}
+	// Damp only relative axial vibration of cut elements. Each impulse is
+	// central and cannot remove rigid translation, rotation or hinge motion.
+	if (Mesh.CutSegments)
+	{
+		const float damping = 1.f - std::exp(-90.f*h);
+		for (const auto& e : Lips)
+		{
+			auto& a = Mesh.Particles[e.A];
+			auto& b = Mesh.Particles[e.B];
+			const vec3 d = b.Position-a.Position;
+			const float length2 = Square(d);
+			const float w = Nodes[e.A].InvMass + Nodes[e.B].InvMass;
+			if (length2 < 1.e-12f || !w) continue;
+			const vec3 impulse = d * (damping * glm::dot(a.Velocity-b.Velocity,d)/(w*length2));
+			a.Velocity -= Nodes[e.A].InvMass * impulse;
+			b.Velocity += Nodes[e.B].InvMass * impulse;
+		}
 	}
 	// A failed bond can return at most its elastic extension per substep.
 	// Dissipate excess closing speed, never the opening motion that propagates

@@ -53,6 +53,7 @@ namespace World::ClothAuthoring
 		Tool Mode = Tool::Select;
 		glm::vec3 LastPoint {}, PlaneNormal {}, Offset {};
 		glm::vec2 LastCursor {};
+		uint64_t LastCutFrame = 0;
 		bool HasPoint = false;
 		uint32_t Vertex = UINT32_MAX;
 		Snapshot Before;

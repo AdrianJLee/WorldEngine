@@ -1004,6 +1004,132 @@ namespace
 			<< " m/s, peak depth=" << maxDepth << " m, released/loaded kinetic energy=" << relaxed / peakEnergy << '\n';
 	}
 
+	// Leave one cell at the selvage, or two cells between two opposed cuts.
+	// A pin-to-palm chord alone says nothing about the load below that cut.
+	void CheckNotchLoad(const Asset::ClothAsset& data)
+	{
+		const auto sheet = Particles(data);
+		uint32_t columns = 1;
+		while (columns < sheet.size() && sheet[columns].UV.y == sheet[0].UV.y) ++columns;
+		const auto rows = uint32_t(sheet.size()/columns);
+		Require(columns >= 9 && rows >= 12 && columns*rows == sheet.size(), "invalid cape lattice");
+		const auto row = rows/2;
+		const float drop = glm::distance(sheet.front().Rest,sheet[(rows-1)*columns].Rest);
+		const float pitch = glm::distance(sheet[row*columns].Rest,sheet[row*columns+1].Rest);
+		for (int test = 0; test < 4; ++test)
+		{
+			const bool center = test == 1;
+			const uint32_t column = center ? columns/2 : 1;
+			const auto grip = (row-2)*columns+column;
+			ClothStep step;
+			step.Material = data.Fabric;
+			step.Substeps = 2;
+			step.Iterations = 3;
+			step.Tearing = test >= 2;
+			step.LocalTearLimit = test == 2 ? .16f : 0.f;
+			ClothSolver s;
+			Require(s.Initialize(sheet,data.Indices,data.Fabric), "cape notch setup");
+			const double initial = Totals(s).Mass;
+			auto slit = [&](uint32_t first, uint32_t end)
+			{
+				std::vector<vec3> path;
+				for (uint32_t i = first; i <= end; ++i)
+					path.push_back(glm::mix(sheet[row*columns+i].Rest,sheet[(row+1)*columns+i].Rest,.53f));
+				Require(s.CutStroke(path,.012f)>0, "blade did not leave a real notch");
+			};
+			if (center) slit(0,column-1);
+			slit(center ? column+1 : column,columns-1);
+			Require(Islands(s)==1, "partial blade stroke detached the panel");
+			const auto cuts = s.CutSegments;
+			auto hem = [&]
+			{
+				double sum = 0., mass = 0.;
+				for (const auto& p : s.Particles)
+					if (p.UV.y > .7f) { sum += double(p.Mass)*p.Position.y; mass += p.Mass; }
+				return float(sum/mass);
+			};
+			for (int i = 0; i < 75; ++i) Tick(s,step);
+			const auto start = s.Particles[grip].Position;
+			const float rest = hem();
+			float stretch = 0.f;
+			const auto middle = glm::mix(sheet[row*columns+column].Rest,sheet[(row+1)*columns+column].Rest,.53f);
+			size_t samples = 0;
+			for (int i = 1; i <= 120; ++i)
+			{
+				s.SetGrab(grip,start + (drop*std::min(i/35.f,1.f))*vec3(-.18f,.56f,.12f));
+				Tick(s,step);
+				if (i <= 90 || step.Tearing) continue;
+				for (size_t k = 0; k < s.Indices.size(); ++k)
+				{
+					const auto& a = s.Particles[s.Indices[k]];
+					const auto& b = s.Particles[s.Indices[k%3 == 2 ? k-2 : k+1]];
+					if (glm::distance(a.Rest,middle) > 2.f*pitch) continue;
+					stretch = std::max(stretch,glm::distance(a.Position,b.Position)/glm::distance(a.Rest,b.Rest)-1.f);
+					++samples;
+				}
+			}
+			const auto rise = s.Particles[grip].Position.y-start.y;
+			const auto carried = hem()-rest;
+			std::cout << "Load path " << test << ": lift=" << rise << " lower panel=" << carried
+				<< " m, peak neck extension=" << stretch << ", torn=" << s.TornLength << " m, islands=" << Islands(s) << '\n';
+			Require(s.CutSegments==cuts && std::abs(Totals(s).Mass-initial)<initial*1.e-6, "lost cut or material under load");
+			if (!step.Tearing)
+			{
+				Require(samples && stretch<=.10f && Islands(s)==1 && !s.TornEdges, "intact neck stretched or tore");
+				Require(rise>2.f*pitch && carried>.7f*rise && std::abs(carried-rise)<pitch, "grip failed to lift lower panel");
+			}
+			else if (step.LocalTearLimit>0.f)
+				Require(s.TornEdges && s.TornLength<=step.LocalTearLimit && Islands(s)==1, "local notch tear escaped limit");
+			else
+				Require(s.TornEdges && Islands(s)>1 && carried < -drop, "overloaded notch failed to release its load");
+			s.ReleaseGrab();
+			if (step.Tearing) continue;
+			for (int i=0; i<210; ++i) Tick(s,step);
+			Require(s.CutSegments==cuts && std::abs(hem()-rest)<pitch, "released neck failed to settle");
+		}
+	}
+
+	void CheckCutLipMotion(const Asset::ClothAsset& data)
+	{
+		const auto sheet = Particles(data);
+		uint32_t columns = 1;
+		while (columns < sheet.size() && sheet[columns].UV.y == sheet[0].UV.y) ++columns;
+		const auto row = uint32_t(sheet.size()/columns)/2;
+		ClothStep input;
+		input.Material = data.Fabric;
+		input.Substeps = 2;
+		input.Iterations = 3;
+		input.Tearing = true;
+		ClothSolver s;
+		Require(s.Initialize(sheet,data.Indices,data.Fabric,false,true), "cut linen setup");
+		std::vector<vec3> path;
+		for (uint32_t i=1; i<columns; ++i)
+			path.push_back(glm::mix(sheet[row*columns+i].Rest,sheet[(row+1)*columns+i].Rest,.53f));
+		Require(s.CutStroke(path,.012f)>0 && Islands(s)==1, "missing curtain notch");
+		const auto vertices = s.Particles.size();
+		std::vector<vec3> last(vertices);
+		float early = 0.f, late = 0.f;
+		// A lip can swing slowly under gravity. Track the per-step velocity
+		// reversal of individual new corners rather than the panel's speed.
+		for (int tick=0; tick<420; ++tick)
+		{
+			Tick(s,input);
+			Require(s.Particles.size()==vertices, "stationary notch kept fracturing");
+			for (size_t i=sheet.size(); i<vertices; ++i)
+			{
+				const auto v = s.Particles[i].Velocity;
+				const float displacement = glm::length(v-last[i])*Dt;
+				Require(std::isfinite(displacement), "non-finite lip motion");
+				if (tick<90) early = std::max(early,displacement);
+				if (tick>=360) late = std::max(late,displacement);
+				last[i] = v;
+			}
+		}
+		std::cout << "Linen lip peak second difference " << early << " -> " << late << " m\n";
+		Require(early>data.Fabric.Thickness && late<.1f*data.Fabric.Thickness && late<.05f*early,
+			"persistent high-frequency oscillation of the cut lip");
+	}
+
 	void CheckCutStroke(const Asset::ClothAsset& data)
 	{
 		auto particles = Particles(data);
@@ -1488,6 +1614,12 @@ int main()
 		CheckFiberAxes(data);
 		CheckTopology(data);
 		CheckCutStroke(data);
+		CheckCutLipMotion(data);
+		World::Asset::ClothAsset cape;
+		path = path.parent_path() / "cape.wcloth";
+		if (!World::Asset::ClothAssetIO::ReadFile(std::filesystem::absolute(path).u8string(), cape, &error))
+			throw std::runtime_error("cape.wcloth: " + error);
+		CheckNotchLoad(cape);
 		World::Asset::ClothAsset skirt;
 		path = path.parent_path() / "skirt.wcloth";
 		if (!World::Asset::ClothAssetIO::ReadFile(std::filesystem::absolute(path).u8string(), skirt, &error))

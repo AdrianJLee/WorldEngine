@@ -1330,6 +1330,14 @@ function Physics:ResetRigidBody3D(entity) end
 ---@return number
 function Physics:ClothCutStroke(entity, points, radius) end
 
+---Sweep a blade between pointer rays on one cloth. Returns the number of separated segments.
+---@param entity Entity|number Cloth owner or numeric handle in the active scene.
+---@param rays table 2–65 ordered rays with originX, originY, originZ, dirX, dirY, dirZ and limit (nearest non-target blocker in metres, 0 blocked, 1e30 clear).
+---@param radius number Blade radius in metres [0,1].
+---@param resume boolean Continue the previous blade tip on this moving cloth. Use false to begin a new stroke.
+---@return number
+function Physics:ClothCutSurfaceStroke(entity, rays, radius, resume) end
+
 -- Global service table 'Camera': read-only; there is no runtime constructor.
 ---Read-only camera service table for virtual camera tracking, damping, deadzone, screen shake, and position queries.
 ---@class Camera

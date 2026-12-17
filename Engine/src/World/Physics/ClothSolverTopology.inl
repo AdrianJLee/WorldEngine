@@ -250,10 +250,29 @@ struct Fracture
 		return static_cast<uint32_t>(Particles.size() - 1);
 	}
 
-	CutPoint Endpoint(const uvec3& v, const vec3& weights, float thickness)
+	CutPoint Endpoint(const uvec3& v, vec3 weights, float thickness)
 	{
 		static const vec2 corners[] = {{0, 0}, {1, 0}, {0, 1}};
 		const vec3 rest = Particles[v.x].Rest * weights.x + Particles[v.y].Rest * weights.y + Particles[v.z].Rest * weights.z;
+		// An interior tip just grazing an edge would make a nearly massless
+		// fan. Project to the actual closest point in the rest metric. The
+		// shared sample below then splits BOTH incident faces at that point.
+		if (std::min({weights.x,weights.y,weights.z}) > 0.f)
+		{
+			float best = .5625f * thickness * thickness;
+			for (int k = 0; k < 3; ++k)
+			{
+				const int j = (k+1)%3;
+				const vec3 a = Particles[v[k]].Rest, d = Particles[v[j]].Rest-a;
+				const float t = std::clamp(glm::dot(rest-a,d)/std::max(1.e-20f,Square(d)),0.f,1.f);
+				const float distance = Square(rest-a-t*d);
+				if (distance >= best) continue;
+				best = distance;
+				weights = vec3(0.f);
+				weights[k] = 1.f-t;
+				weights[j] = t;
+			}
+		}
 		int nearest = weights.x > 0 ? 0 : weights.y > 0 ? 1 : 2;
 		for (int k = 0; k < 3; ++k)
 			if (weights[k] > 0 && Square(Particles[v[k]].Rest - rest) < Square(Particles[v[nearest]].Rest - rest))
@@ -276,6 +295,43 @@ struct Fracture
 			return {id, vec2(weights.y, weights.z)};
 		}
 		return {Interpolate(v, weights), vec2(weights.y, weights.z)};
+	}
+
+	// A clipped quadrilateral has two possible diagonals. Preserve the blade
+	// and every original boundary, but choose the triangulation with the
+	// better worst aspect ratio. Never flip between different source faces.
+	void ImproveFan(std::vector<LocalTriangle>& local) const
+	{
+		auto quality = [&](CutPoint a, CutPoint b, CutPoint c)
+		{
+			if (Orient(a.UV,b.UV,c.UV) <= 1.e-7f) return 0.f;
+			const vec3 x = Particles[b.Id].Rest - Particles[a.Id].Rest;
+			const vec3 y = Particles[c.Id].Rest - Particles[a.Id].Rest;
+			const float perimeter2 = Square(x) + Square(y) + Square(x-y);
+			return Square(glm::cross(x,y)) / std::max(1.e-30f,perimeter2*perimeter2);
+		};
+		for (size_t i = 0; i < local.size(); ++i)
+			for (size_t j = i+1; j < local.size(); ++j)
+			{
+				const auto* p = local[i].P;
+				const auto* q = local[j].P;
+				for (int k = 0; k < 3; ++k)
+				{
+					const auto a = p[k], b = p[(k+1)%3], c = p[(k+2)%3];
+					int n = 0;
+					while (n < 3 && q[n].Id != b.Id) ++n;
+					if (n == 3 || q[(n+1)%3].Id != a.Id) continue;
+					const auto d = q[(n+2)%3];
+					if (Seams.count(Key(a.Id,b.Id))) break;
+					const float old = std::min(quality(a,b,c),quality(b,a,d));
+					if (std::min(quality(c,d,b),quality(d,c,a)) > 1.01f*old)
+					{
+						local[i] = {{c,d,b}};
+						local[j] = {{d,c,a}};
+					}
+					break;
+				}
+			}
 	}
 
 	bool Subdivide(const std::vector<uint32_t>& source, const std::vector<CutFace>& cuts,
@@ -330,6 +386,7 @@ struct Fracture
 						return false;
 				}
 			}
+			if (local.size() > 1) ImproveFan(local);
 			for (const auto& triangle : local)
 			{
 				const auto* p = triangle.P;
@@ -952,6 +1009,8 @@ uint32_t State::CutStroke(const vec3* points, size_t count, float radius, const 
 	return separated;
 }
 
+#include "World/Physics/ClothBlade.inl"
+
 void State::Tear()
 {
 	if (!CanTear()) return;
@@ -1068,12 +1127,12 @@ void State::Tear()
 	// Both incident torn half-edges at a tip point back into the crack.
 	// Along an open lip the two directions instead cancel.
 	std::vector<vec2> tips;
-	if (Mesh.TornEdges)
+	if (!Mesh.EdgeDamage.empty())
 	{
 		tips.assign(Nodes.size(),vec2(0));
 		for (size_t i = 0; i < Mesh.EdgeDamage.size(); ++i)
 		{
-			if (Mesh.EdgeDamage[i] != 2) continue;
+			if (!Mesh.EdgeDamage[i]) continue;
 			const uint32_t a = Mesh.Indices[i], b = Mesh.Indices[i%3 == 2 ? i-2 : i+1];
 			const vec2 d = direction(a,b);
 			tips[a] -= d;

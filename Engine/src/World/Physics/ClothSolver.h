@@ -9,6 +9,27 @@
 
 namespace World
 {
+	namespace ClothDetail
+	{
+		// Borrowed for one cut. No ownership or scene dependency in the solver.
+		struct BladeOccluder
+		{
+			const std::vector<glm::vec3>& Positions;
+			const std::vector<uint32_t>& Indices;
+			glm::vec3 Min, Max;
+		};
+	}
+
+	// A pointer sample in world space. Limit is the distance in metres to
+	// the nearest non-target blocker, independent of the direction's length.
+	struct ClothBladeRay
+	{
+		glm::vec3 Origin {0.f}, Direction {0.f};
+		float Limit = 1.e30f;
+	};
+	static_assert(sizeof(ClothBladeRay) == 28 && offsetof(ClothBladeRay, Origin) == 0
+		&& offsetof(ClothBladeRay, Direction) == 12 && offsetof(ClothBladeRay, Limit) == 24);
+
 	// Material units are kg/m^2, inverse constraint stiffness, m, s and dimensionless friction.
 	struct ClothMaterial
 	{
@@ -134,6 +155,9 @@ namespace World
 		friend class ClothSystem;
 		uint32_t CutSamples(const glm::vec3* points, size_t count, float radius,
 			const std::vector<glm::vec3>* displayed);
+		uint32_t CutSurfaceSamples(const ClothBladeRay* rays, size_t count, float radius,
+			bool resume, const std::vector<glm::vec3>* displayed,
+			const std::vector<ClothDetail::BladeOccluder>& occluders);
 		struct Impl;
 		std::unique_ptr<Impl> m_Impl;
 	};

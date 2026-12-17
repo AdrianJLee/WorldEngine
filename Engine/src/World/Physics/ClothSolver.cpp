@@ -229,9 +229,11 @@ namespace World::ClothDetail
 		// Two corners created at the same material point may leave one
 		// another freely once. After opening they are ordinary free edges.
 		std::vector<glm::uvec2> Unopened;
-		std::vector<uint8_t> FreshCorner;
+		std::vector<uint32_t> FreshCorner;
 		std::vector<Tether> Tethers;
 		std::vector<LipConstraint> Bridges;
+		// Small static stencil of intact bonds around supported slit tips.
+		std::vector<uint32_t> NotchEdges;
 		std::vector<uint8_t> AttachedAtRest, Released;
 		std::vector<uint32_t> LooseIsland, LooseEdges;
 		std::vector<uint8_t> Impact;
@@ -280,6 +282,8 @@ namespace World::ClothDetail
 		void ConstrainPoint(uint32_t index, bool handle);
 		void ProjectBlock(float h, bool first, const Block& block);
 		void ProjectSupports(float h, float fraction, bool first);
+		void ProjectCutLoad(float h, float fraction);
+		float LimitStretch(const Edge& e, float limit, float relaxation, float compliance);
 		void Measure(bool final);
 		void Integrate(float h, bool last);
 		void BuildTree(const std::vector<uint32_t>& parents, const std::vector<Membrane>& previous);
@@ -297,6 +301,10 @@ namespace World::ClothDetail
 		float Resolve(std::vector<BodyMotion>& bodies, float h, bool measure);
 		void Tear();
 		uint32_t CutStroke(const vec3* points, size_t count, float radius, const std::vector<vec3>* displayed);
+		uint64_t BladeTopology = 0;
+		uint32_t BladeTip = Invalid;
+		uint32_t CutSurfaceStroke(const ClothBladeRay* rays, size_t count, float radius, bool resume,
+			const std::vector<vec3>* displayed, const std::vector<BladeOccluder>& occluders);
 	};
 
 	// Independent blocks are often shorter than a worker wakeup. Keep one
@@ -454,6 +462,16 @@ namespace World
 		const uint32_t count = m_Impl->CutStroke(path.data(), size, radius, displayed);
 		CutSegments += count;
 		return count;
+	}
+
+	uint32_t ClothSolver::CutSurfaceSamples(const ClothBladeRay* rays, size_t count, float radius,
+		bool resume, const std::vector<glm::vec3>* displayed,
+		const std::vector<ClothDetail::BladeOccluder>& occluders)
+	{
+		if (Indices.empty() || (displayed && displayed->size() != Particles.size())) return 0;
+		const uint32_t separated = m_Impl->CutSurfaceStroke(rays, count, radius, resume, displayed, occluders);
+		CutSegments += separated;
+		return separated;
 	}
 
 	void ClothSolver::Advance(ClothSolver* const* solvers, ClothStep* const* inputs, size_t count, float dt)
@@ -682,6 +700,7 @@ namespace World
 				}
 				auto prepareCollision = [&](State& s)
 				{
+					if (!s.NotchEdges.empty()) s.ProjectCutLoad(h, after);
 					s.RepairDegree.assign(s.Nodes.size(), 0);
 					std::fill(s.Impact.begin(), s.Impact.end(), 0);
 					s.Contacts.clear();

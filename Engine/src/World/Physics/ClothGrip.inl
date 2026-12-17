@@ -50,6 +50,10 @@ void State::BuildGrip(float radius)
 	// cell allowance also handles a footprint smaller than a coarse cell.
 	GripPitch = std::sqrt(std::max(Epsilon, Area[Grab]));
 	const float support = radius + .5f * GripPitch;
+	// A long slit can leave the whole load hanging from a single yarn.
+	// Reuse this shortest-path solve for the moving support as well. The
+	// palm kernel itself still ends at 'support', even on a folded sheet.
+	const bool traceLoad = !Lips.empty() && Tethers[Grab].Anchor != Invalid;
 	float sum = 0.f;
 	while (!GripQueue.empty())
 	{
@@ -57,10 +61,10 @@ void State::BuildGrip(float radius)
 		const auto [d, i] = GripQueue.back();
 		GripQueue.pop_back();
 		if (d > GripDistance[i]) continue;
-		const float r = d / support;
-		const float falloff = (1.f - r * r) * (1.f - r * r);
-		if (Nodes[i].InvMass > 0.f)
+		if (d < support && Nodes[i].InvMass > 0.f)
 		{
+			const float r = d / support;
+			const float falloff = (1.f - r * r) * (1.f - r * r);
 			const float w = Area[i] * falloff;
 			GripPoints.push_back({i, w});
 			sum += w;
@@ -69,7 +73,7 @@ void State::BuildGrip(float radius)
 		{
 			const auto [length, next] = Neighbours[j];
 			const float distance = d + length;
-			if (distance >= support || distance >= GripDistance[next]) continue;
+			if ((!traceLoad && distance >= support) || distance >= GripDistance[next]) continue;
 			GripDistance[next] = distance;
 			GripQueue.emplace_back(distance, next);
 			std::push_heap(GripQueue.begin(), GripQueue.end(), std::greater<Path>{});

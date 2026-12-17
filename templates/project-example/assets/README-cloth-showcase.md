@@ -5,13 +5,17 @@
 | 操作 | 效果 |
 | --- | --- |
 | 按住鼠标左键拖动 | 抓住距鼠标最近的可见布面，沿屏幕平面拉动。松手释放。固定边无法拉动 |
-| 按住鼠标右键划过布面 | 在允许裁切的布面上开口。光标离开布面或遇到遮挡时断开当前笔划 |
+| 按住鼠标右键划过布面 | 从布外起刀，划过另一侧布边再松开，可以整幅横切。每笔只裁第一件命中的可裁布料 |
 | R | 还原当前展示的布面。承重场景会同时重置铜球的位置和速度 |
 | 1 | 返回角色与布帘 |
 | 2 | 切到承重网。观察铜球压低布面，以及布面对铜球的反作用 |
 | 3 | 切到桌布和旗帜，观察桌沿接触和侧风 |
 
 拖动布帘中下部可以观察褶皱。沿钉边附近快速拉扯，张力超过阈值时布料会撕开。披风和裙摆默认允许裁切，徒手拉到极限会滑脱。松开左键后可以重新抓取。切换到承重网后，在球的下方划开网面，可以观察支撑面积减小后的运动。三个展示组占用同一片空间。编辑时在视口的图层菜单中保留 Studio，并单独显示所需的展示组。
+
+要观察剩余布条如何承重，可以从披风一侧横切，在另一侧布边前停下，再用左键提起连接处上方的布面。不可拉撕时下摆会跟着升起。允许撕裂时，缺口会在纱线过载后继续扩展。
+
+在游戏视口内，右键松开时的最后一段移动也会参与裁切。同一件布料上贴近的褶层在 12 mm 刀具范围内可以一起切开，其他衣服和被挡住的部分会保留。想切另一件衣服，先松开右键再重新落刀。在编辑状态下，先选中布料，切换到视口的裁切工具，再用左键划动。用方括号键调整工具半径。
 
 ## 设置抓取与破损
 
@@ -73,6 +77,8 @@
 
 `Input.ViewportPointer()` 返回游戏视口内的局部物理像素和可交互状态。先检查 `active`，再把 `x`、`y` 交给 `Camera.ScreenPointToRay`。布料射线的 `BodyDistance` 返回骨骼胶囊距离，负值表示没有命中。脚本还要比较世界碰撞和其他布层的距离。
 
-`Physics.ClothStats(entity, vertex)` 接受从零开始的模拟顶点序号。`GripSlipped` 表示抓取是否已经滑脱，`TornLength` 为累计徒手撕裂长度（米），`LayerContacts` 为最近一个固定步中各子步承力的层间接触数之和。滑脱后请调用 `Physics.ClothRelease`，等下一次按下再抓取。发生裁切、撕裂、切层或重置后，请重新命中并核对拓扑版本。示例使用 `Physics.ClothGrab`、`Physics.ClothRelease`、`Physics.ClothCutStroke`、`Physics.ClothReset` 和 `Physics.ResetRigidBody3D`。调试时还可以调用 `Physics.ClothSetPaused` 和 `Physics.ClothStep`。
+`Physics.ClothStats(entity, vertex)` 接受从零开始的模拟顶点序号。`GripSlipped` 表示抓取是否已经滑脱，`TornLength` 为累计徒手撕裂长度（米），`LayerContacts` 为最近一个固定步中各子步承力的层间接触数之和。滑脱后请调用 `Physics.ClothRelease`，等下一次按下再抓取。发生裁切、撕裂、切层或重置后，请重新命中并核对拓扑版本。示例使用 `Physics.ClothGrab`、`Physics.ClothRelease`、`Physics.ClothCutSurfaceStroke`、`Physics.ClothReset` 和 `Physics.ResetRigidBody3D`。调试时还可以调用 `Physics.ClothSetPaused` 和 `Physics.ClothStep`。
+
+使用鼠标裁切时，每次移动调用 `Physics.ClothCutSurfaceStroke(entity, rays, radius, resume)`。返回值是新分离的线段数。传入 2 至 65 条射线，首尾射线决定本次直线扫过的范围，中间射线提供遮挡距离。转弯处请分段调用。每条射线包含 `Camera.ScreenPointToRay` 返回的 `originX/Y/Z`、`dirX/Y/Z`，还需添加 `limit` 字段，填入最近的其他衣物或实体距离（米）。无遮挡时用 `1e30`，完全遮挡时用 `0`。刀具半径 `radius` 以米计。每笔第一段传 `resume=false`，在同一件布上继续时传 `true`，让上一次的刀尖跟随布面运动。切换目标、取消或失焦后应重新起笔。
 
 单段直线可调用 `Physics.ClothCut`。连续路径使用 `Physics.ClothCutStroke(entity, points, radius)`，把同一布面上 2 至 65 个按顺序采样的 `{x, y, z}` 世界坐标放入数组，半径以米为单位。相邻点之间的布面需要连续可见。光标离开布料或被遮挡时先提交当前段，下一次命中再开始新段。

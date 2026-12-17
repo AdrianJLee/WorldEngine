@@ -875,6 +875,257 @@ namespace
 		}
 	}
 
+	size_t ClothIslandCount(const ClothFrame& frame)
+	{
+		// Use shared particle indices, so even a single connecting corner
+		// between two otherwise independent lips is detected.
+		std::vector<uint32_t> parent(frame.Positions.size());
+		for (uint32_t i=0; i<parent.size(); ++i) parent[i] = i;
+		auto root = [&](uint32_t i) {
+			while (parent[i]!=i) { parent[i]=parent[parent[i]]; i=parent[i]; }
+			return i;
+		};
+		size_t islands = parent.size();
+		for (size_t i=0; i<frame.Indices.size(); i+=3)
+		{
+			auto a = root(frame.Indices[i]);
+			for (size_t k=1; k<3; ++k)
+			{
+				auto b = root(frame.Indices[i+k]);
+				if (a!=b) { parent[b]=a; --islands; }
+			}
+		}
+		return islands;
+	}
+
+	void SurfaceBlade(WorldContext& context)
+	{
+		auto scene = Load(context);
+		scene->SetActiveDataLayers(1u|4u);
+		auto curtain = Actor(*scene,7);
+		const auto& config = curtain.GetComponent<ClothComponent>();
+		const auto fabric = Read("cloth/curtain.wcloth");
+		ClothSystem::PrepareFrame(*scene,0.f);
+		ClothSystem::SetPaused(*scene,curtain,true);
+		const auto& f = Frame(*scene,curtain);
+		CHECK(ClothIslandCount(f)==1 && f.Positions.size()==fabric.Vertices.size());
+		const size_t row = (config.Rows/2)*config.Columns;
+		const float y = .5f*(f.Positions[row].y+f.Positions[row+config.Columns].y);
+		glm::vec3 low = f.Positions[0], high = low;
+		for (const auto& p : f.Positions) { low=glm::min(low,p); high=glm::max(high,p); }
+		const float pitch = (high.x-low.x)/(config.Columns-1);
+		const float left = low.x-pitch, right = high.x+pitch, center = .5f*(left+right);
+		const float radius = 5.f*fabric.Fabric.Thickness;
+		const auto ray = [&](float x) { return ClothBladeRay{{x,y,high.z+config.Length},{0,0,-1}}; };
+		const auto cut = [&](const std::vector<ClothBladeRay>& path, bool resume=false) {
+			return ClothSystem::CutSurfaceStroke(*scene,curtain,path,radius,resume);
+		};
+		const auto reset = [&] {
+			ClothSystem::Reset(*scene,curtain);
+			ClothSystem::PrepareFrame(*scene,0.f);
+			CHECK(!f.CutSegments && ClothIslandCount(f)==1);
+		};
+		auto a = ray(left), b = ray(right), mid = ray(center);
+		const auto topology = f.TopologyRevision;
+		CHECK(!cut({a,a}) && !cut({mid,mid}));
+		a.Limit = b.Limit = config.Length-pitch;
+		CHECK(!cut({a,b}) && f.TopologyRevision==topology);
+		a = ray(left);
+		b = ray(right);
+		mid.Limit = 0.f;
+		CHECK(cut({a,mid,b})>0 && ClothIslandCount(f)==1);
+		bool before = false, after = false;
+		for (size_t i=0; i<f.EdgeDamage.size(); ++i)
+			if (f.EdgeDamage[i])
+			{
+				const float x = f.Positions[f.Indices[i]].x;
+				CHECK(std::abs(x-center)>pitch);
+				before |= x<center;
+				after |= x>center;
+			}
+		CHECK(before && after);
+
+		// Both endpoints miss. A perspective sweep must still follow every
+		// corrugation, enter at one hem and emerge at the opposite hem.
+		reset();
+		const auto eye = Actor(*scene,3).GetComponent<TransformComponent>().Location;
+		const auto fromEye = [&](float x) { return ClothBladeRay{eye,glm::vec3(x,y,.5f*(low.z+high.z))-eye}; };
+		CHECK(cut({fromEye(left),fromEye(right)})>0 && ClothIslandCount(f)==2);
+		// A diagonal exits through the opposite side even when it crosses
+		// both yarn families and individual triangle corners within a pleat.
+		reset();
+		auto diagonalA = ray(left), diagonalB = ray(right);
+		diagonalA.Origin.y -= .2f*config.Length;
+		diagonalB.Origin.y += .2f*config.Length;
+		CHECK(cut({diagonalA,diagonalB})>0 && ClothIslandCount(f)==2);
+		const auto blade = diagonalB.Origin-diagonalA.Origin;
+		const auto perpendicular = glm::normalize(glm::vec3(-blade.y,blade.x,0));
+		for (size_t i=0; i<f.EdgeDamage.size(); ++i)
+			if (f.EdgeDamage[i]==1)
+				CHECK(std::abs(glm::dot(f.Positions[f.Indices[i]]-diagonalA.Origin,perpendicular))
+					<= fabric.Fabric.Thickness+1.e-5f);
+
+		// Move the material under the old pointer before continuing. The
+		// next stroke must join the moving material tip without a bridge.
+		reset();
+		mid = ray(center+.31f*pitch);
+		CHECK(cut({a,mid})>0 && ClothIslandCount(f)==1);
+		const auto start = f.Positions;
+		for (int i=0; i<2; ++i)
+		{
+			ClothSystem::SingleStep(*scene,curtain);
+			ClothSystem::PrepareFrame(*scene,Dt);
+		}
+		CHECK(glm::distance(start[row],f.Positions[row])>1.e-5f);
+		CHECK(cut({mid,b},true)>0 && ClothIslandCount(f)==2);
+
+		// Release the rail, keep the pointer down, and let gravity carry
+		// the actual cut tip well outside the blade. The next horizontal
+		// sweep must not draw a diagonal back to that falling material point.
+		auto loose = fabric;
+		for (auto& v : loose.Vertices) v.Weights.Pin = 0.f;
+		CHECK(ClothSystem::SetPreviewAsset(*scene,curtain,loose));
+		reset();
+		CHECK(cut({a,mid})>0 && ClothIslandCount(f)==1);
+		uint32_t tip = UINT32_MAX;
+		for (size_t i=0; i<f.EdgeDamage.size(); ++i)
+			if (f.EdgeDamage[i]==1 && (tip==UINT32_MAX || f.Positions[f.Indices[i]].x>f.Positions[tip].x))
+				tip = f.Indices[i];
+		CHECK(tip!=UINT32_MAX && std::abs(f.Positions[tip].x-mid.Origin.x)<=fabric.Fabric.Thickness);
+		const auto initialTip = f.Positions[tip];
+		const auto looseTopology = f.TopologyRevision;
+		for (unsigned step=0; step<30 && initialTip.y-f.Positions[tip].y<3.f*radius; ++step)
+		{
+			ClothSystem::SingleStep(*scene,curtain);
+			ClothSystem::PrepareFrame(*scene,Dt);
+		}
+		CHECK(f.TopologyRevision==looseTopology && y-f.Positions[tip].y>2.f*radius);
+		float oldRight = f.Positions[tip].x;
+		for (size_t i=0; i<f.EdgeDamage.size(); ++i)
+			if (f.EdgeDamage[i]==1) oldRight = std::max(oldRight,f.Positions[f.Indices[i]].x);
+		CHECK(cut({mid,b},true)>0);
+		float newLeft = right, newRight = left;
+		for (size_t i=0; i<f.EdgeDamage.size(); ++i)
+		{
+			if (f.EdgeDamage[i]!=1) continue;
+			const auto p = f.Positions[f.Indices[i]];
+			if (p.x<=oldRight+fabric.Fabric.Thickness) continue;
+			CHECK(std::abs(p.y-mid.Origin.y)<=fabric.Fabric.Thickness+1.e-5f);
+			newLeft = std::min(newLeft,p.x);
+			newRight = std::max(newRight,p.x);
+		}
+		CHECK(newLeft<mid.Origin.x+pitch && newRight>high.x-pitch);
+		ClothSystem::ClearPreviewAsset(*scene,curtain);
+
+		// Stack complete copies of the authored pleated cloth in one mesh.
+		// Only the first two plies fit under the blade. The third must keep
+		// every original face, including those directly behind a cut.
+		reset();
+		auto layers = fabric;
+		for (float depth : {.6f*radius,1.6f*radius})
+		{
+			const auto base = uint32_t(layers.Vertices.size());
+			for (auto vertex : fabric.Vertices)
+			{
+				vertex.Position.z -= depth;
+				layers.Vertices.push_back(vertex);
+			}
+			for (auto index : fabric.Indices) layers.Indices.push_back(base+index);
+		}
+		CHECK(ClothSystem::SetPreviewAsset(*scene,curtain,layers));
+		ClothSystem::PrepareFrame(*scene,0.f);
+		CHECK(ClothIslandCount(f)==3);
+		CHECK(cut({a,b})>0 && ClothIslandCount(f)==5);
+		size_t farCorners = 0;
+		for (size_t i=0; i<f.Indices.size(); ++i)
+		{
+			const auto v = f.Indices[i];
+			if (v>=2*fabric.Vertices.size() && v<3*fabric.Vertices.size())
+			{
+				CHECK(v==2*fabric.Vertices.size()+fabric.Indices.at(farCorners));
+				++farCorners;
+			}
+			if (f.EdgeDamage[i]) CHECK(std::abs(f.Positions[v].y-y)<=fabric.Fabric.Thickness+1.e-5f);
+		}
+		CHECK(farCorners==fabric.Indices.size());
+
+		// The target has no skeleton. Put the real linen behind a bone of
+		// the other active garment, with both pointer rays clear of the limb.
+		ClothSystem::ClearPreviewAsset(*scene,curtain);
+		scene->SetActiveDataLayers(1u|2u|4u);
+		ClothSystem::PrepareFrame(*scene,0.f);
+		const auto& body = Frame(*scene,Actor(*scene,5)).Capsules;
+		CHECK(!body.empty());
+		const auto bone = *std::max_element(body.begin(),body.end(),[](const auto& u, const auto& v) {
+			return u.Radius<v.Radius;
+		});
+		const glm::vec3 pivot = .5f*(bone.PointA+bone.PointB);
+		auto& transform = curtain.GetComponent<TransformComponent>();
+		const auto offset = pivot-glm::vec3(center,y,high.z+.5f*config.Length);
+		transform.SetLocation(transform.Location+offset);
+		reset();
+		a.Origin += offset;
+		b.Origin += offset;
+		CHECK(cut({a,b})>0 && ClothIslandCount(f)==1);
+		before = after = false;
+		for (size_t i=0; i<f.EdgeDamage.size(); ++i)
+			if (f.EdgeDamage[i])
+			{
+				const float x = f.Positions[f.Indices[i]].x-pivot.x;
+				CHECK(std::abs(x)>.5f*bone.Radius);
+				before |= x<0.f;
+				after |= x>0.f;
+			}
+		CHECK(before && after);
+
+		// Isolate a single foreground sheet. Its silhouette lies strictly
+		// between the two supplied rays. No skeleton or caller-supplied
+		// intermediate depth sample can account for the untouched strip.
+		auto cape = Actor(*scene,5), skirt = Actor(*scene,6);
+		cape.GetComponent<ClothInteractionComponent>().CollideSkeleton = 0;
+		skirt.GetComponent<ClothInteractionComponent>().CollideSkeleton = 0;
+		skirt.GetComponent<ClothComponent>().Enabled = 0;
+		const auto& front = Frame(*scene,cape);
+		const auto& garment = cape.GetComponent<ClothComponent>();
+		const size_t middle = (garment.Rows/2)*garment.Columns+garment.Columns/2;
+		const auto target = (front.Positions.at(middle)+front.Positions.at(middle+1)+
+			front.Positions.at(middle+garment.Columns))/3.f;
+		const auto shift = target-pivot;
+		transform.SetLocation(transform.Location+shift);
+		a.Origin += shift;
+		b.Origin += shift;
+		reset();
+		const auto originalIndices = front.Indices;
+		const auto frontTopology = front.TopologyRevision;
+		ClothHit cover, sheet;
+		CHECK(!ClothSystem::Raycast(*scene,cape,a.Origin,a.Direction,cover));
+		CHECK(!ClothSystem::Raycast(*scene,cape,b.Origin,b.Direction,cover));
+		for (float x : {-pitch,0.f,pitch})
+		{
+			const glm::vec3 origin(target.x+x,target.y,a.Origin.z);
+			CHECK(ClothSystem::Raycast(*scene,cape,origin,a.Direction,cover));
+			CHECK(ClothSystem::Raycast(*scene,curtain,origin,a.Direction,sheet));
+			CHECK(cover.Distance+radius<sheet.Distance);
+		}
+		CHECK(cut({a,b})>0 && ClothIslandCount(f)==1);
+		CHECK(front.TopologyRevision==frontTopology && front.Indices==originalIndices && !front.CutSegments);
+		before = after = false;
+		for (size_t i=0; i<f.EdgeDamage.size(); ++i)
+		{
+			if (f.EdgeDamage[i]!=1) continue;
+			const float x0 = f.Positions[f.Indices[i]].x-target.x;
+			const float x1 = f.Positions[f.Indices[i%3==2 ? i-2 : i+1]].x-target.x;
+			CHECK(std::max(x0,x1)<-pitch || std::min(x0,x1)>pitch);
+			before |= x0<0.f;
+			after |= x0>0.f;
+		}
+		CHECK(before && after);
+		scene->SetActiveDataLayers(1u|4u);
+		reset();
+		CHECK(!ClothSystem::GetFrame(*scene,cape));
+		CHECK(cut({a,b})>0 && ClothIslandCount(f)==2);
+	}
+
 	// Drive the actual level script using the same snapshot format as the
 	// standalone host and a docked editor viewport. No scene-name dispatch or
 	// direct calls to the grab/cut/reset implementations are involved.
@@ -1006,6 +1257,74 @@ namespace
 		CHECK(sweepCount>=uint32_t(half));
 		key('R');
 		CHECK(Frame(*scene,curtain).Positions.size()==vertices);
+
+		// Project the entire pleated curtain, including side folds. Both
+		// endpoints are in the viewport but outside its silhouette.
+		const auto& intact = Frame(*scene,curtain);
+		CHECK(ClothIslandCount(intact)==1);
+		float minX = extent.x, maxX = 0.f;
+		for (const auto& p : intact.Positions)
+		{
+			const float x = screen(p).x;
+			minX = std::min(minX,x);
+			maxX = std::max(maxX,x);
+		}
+		const float y = screen(.5f*(intact.Positions[center]+intact.Positions[center+config.Columns])).y;
+		const glm::vec2 outsideRight(maxX+glm::length(span),y), outsideLeft(minX-glm::length(span),y);
+		const glm::vec2 nearLeft(screen(intact.Positions[center-half+1]).x,y);
+		CHECK(outsideLeft.x>0 && outsideRight.x<extent.x && y>0 && y<extent.y);
+		const float leftU = intact.TexCoords.front().x, rightU = intact.TexCoords[config.Columns-1].x;
+		const auto checkSevered = [&] {
+			const auto& f = Frame(*scene,curtain);
+			CHECK(ClothIslandCount(f)==2 && f.TornEdges==0);
+			CHECK(f.EdgeDamage.size()==f.Indices.size());
+			// A detached sliver does not qualify. The cut itself must reach
+			// both original material borders, even after the sheet has moved.
+			float lo = rightU, hi = leftU;
+			for (size_t i=0; i<f.Indices.size(); ++i)
+				if (f.EdgeDamage[i]==1)
+					for (size_t k : {i, i%3==2 ? i-2 : i+1})
+					{
+						const float u = f.TexCoords[f.Indices[k]].x;
+						lo = std::min(lo,u);
+						hi = std::max(hi,u);
+					}
+			CHECK(std::abs(lo-leftU)<1.e-5f && std::abs(hi-rightU)<1.e-5f);
+			CHECK(!Frame(*scene,Actor(*scene,5)).CutSegments && !Frame(*scene,Actor(*scene,6)).CutSegments);
+		};
+		update(cursor,2);
+		update(cursor,2);
+		update(cursor);
+		update(cursor,2);
+		update(outsideLeft,0,false); // UI capture cancels even a moving release.
+		update(outsideLeft);
+		CHECK(!Frame(*scene,curtain).CutSegments);
+		update(outsideRight,2);
+		update(outsideLeft,2);
+		checkSevered();
+		// Keep the button down into a different cuttable garment. Aim at an
+		// actual face and verify the incoming ray reaches the skirt.
+		const auto skirt = Actor(*scene,6);
+		const auto& garment = Frame(*scene,skirt);
+		const size_t face = (garment.Indices.size()/6)*3;
+		const auto aim = (garment.Positions[garment.Indices[face]] + garment.Positions[garment.Indices[face+1]] +
+			garment.Positions[garment.Indices[face+2]])/3.f;
+		const auto eye = camera.GetComponent<TransformComponent>().Location;
+		const auto skirtPoint = screen(aim);
+		ClothHit garmentHit;
+		CHECK(skirtPoint.x>0 && skirtPoint.x<outsideLeft.x && skirtPoint.y>0 && skirtPoint.y<extent.y);
+		CHECK(ClothSystem::Raycast(*scene,skirt,eye,aim-eye,garmentHit));
+		update(skirtPoint,2);
+		update(skirtPoint);
+		CHECK(!Frame(*scene,skirt).CutSegments && !Frame(*scene,Actor(*scene,5)).CutSegments);
+		key('R');
+		update(outsideRight,2);
+		update(nearLeft,2);
+		CHECK(Frame(*scene,curtain).CutSegments>0 && ClothIslandCount(Frame(*scene,curtain))==1);
+		update(outsideLeft); // Only the release frame travels through the remaining hem.
+		checkSevered();
+		key('R');
+		CHECK(ClothIslandCount(Frame(*scene,curtain))==1 && Frame(*scene,curtain).Positions.size()==vertices);
 		key('2');
 		auto net = Actor(*scene,20), weight = Actor(*scene,21);
 		CHECK(scene->IsEntityInActiveDataLayers(net) && !scene->IsEntityInActiveDataLayers(curtain));
@@ -1081,6 +1400,11 @@ namespace
 		const float height = path[path.size()/2].y;
 		scene->OnFixedUpdate(Timestep(Dt));
 		CHECK(ClothSystem::CutStroke(*scene,curtain,path,.012f) > 0);
+		// The immediate cut publication and the render update refer to
+		// the same time. Newly split corners also interpolate at this alpha.
+		const auto atCut = f.Positions;
+		ClothSystem::PrepareFrame(*scene,0.f);
+		CHECK(atCut == f.Positions);
 		std::vector<uint32_t> parent(f.Positions.size());
 		for (uint32_t i=0; i<parent.size(); ++i) parent[i]=i;
 		auto root = [&](uint32_t i) {
@@ -1417,6 +1741,7 @@ int main(int argc,char** argv)
 		SkinnedSource(context);
 		LevelRoundTrip(context);
 		PreviewAndIsolation(context);
+		SurfaceBlade(context);
 		LoadBearing(context);
 		MovingCurtain(context);
 		GarmentRecovery(context);

@@ -1295,13 +1295,15 @@ namespace World
 
 			bool Ready() const { return Frame && Frame->Error.empty() && !Frame->Positions.empty(); }
 
-			glm::vec3 Vector(std::size_t first) const
+			glm::vec3 Vector(std::size_t first) const { return ReadVector(Args + first); }
+
+			static glm::vec3 ReadVector(const ScriptValue* xyz)
 			{
 				glm::vec3 v;
 				for (int i = 0; i < 3; ++i)
 				{
 					double value = 0;
-					if (!Args[first + i].AsNumber(&value) || !std::isfinite(value) ||
+					if (!xyz[i].AsNumber(&value) || !std::isfinite(value) ||
 						std::abs(value) > std::numeric_limits<float>::max())
 						throw std::logic_error("cloth coordinates must be finite numbers");
 					v[i] = static_cast<float>(value);
@@ -1309,6 +1311,22 @@ namespace World
 				if (!std::isfinite(glm::dot(v, v)))
 					throw std::logic_error("cloth vector length is out of range");
 				return v;
+			}
+
+			std::vector<ScriptValue> StrokeSamples(const char* method, float& radius) const
+			{
+				double value = 0;
+				if (!Args[2].AsNumber(&value) || !(value >= 0.0 && value <= 1.0))
+					throw std::logic_error(std::string(method) + " radius must be in [0,1] metres");
+				radius = static_cast<float>(value);
+				ScriptTableRef path;
+				Args[1].AsTable(&path);
+				const auto size = path.Length();
+				if (size < 2 || size > 65)
+					throw std::logic_error(std::string(method) + " needs 2 to 65 samples");
+				auto array = path.GetArray();
+				if (array.size() != size) throw std::logic_error("A cloth stroke cannot contain gaps");
+				return array;
 			}
 		};
 
@@ -1663,6 +1681,12 @@ namespace World
 			{ "points", "table", ScriptServiceArgType::Table, true, "Ordered array of 2–65 world-space points with numeric x, y and z." },
 			{ "radius", "number", ScriptServiceArgType::Number, true, "Blade radius in metres [0,1]." },
 		};
+		constexpr ScriptServiceParam clothSurfaceStrokeParams[] = {
+			clothEntity,
+			{ "rays", "table", ScriptServiceArgType::Table, true, "2–65 ordered rays with originX, originY, originZ, dirX, dirY, dirZ and limit (nearest non-target blocker in metres, 0 blocked, 1e30 clear)." },
+			{ "radius", "number", ScriptServiceArgType::Number, true, "Blade radius in metres [0,1]." },
+			{ "resume", "boolean", ScriptServiceArgType::Boolean, true, "Continue the previous blade tip on this moving cloth. Use false to begin a new stroke." },
+		};
 		constexpr ScriptServiceParam resetBodyParams[] = {
 			{ "entity", "Entity|number", ScriptServiceArgType::Number, true, "Dynamic 3D body or its handle in the active scene." }
 		};
@@ -1971,14 +1995,8 @@ namespace World
 				"Cut a continuous surface stroke as a batch. Returns the number of separated segments.",
 				[](const ClothCall& call)
 				{
-					double radius = 0;
-					if (!call.Args[2].AsNumber(&radius) || !(radius >= 0.0 && radius <= 1.0))
-						throw std::logic_error("Physics.ClothCutStroke radius must be in [0,1] metres");
-					ScriptTableRef path;
-					if (!call.Args[1].AsTable(&path) || path.Length()<2 || path.Length()>65)
-						throw std::logic_error("Physics.ClothCutStroke needs 2 to 65 points");
-					const auto array = path.GetArray();
-					if (array.size()!=path.Length()) throw std::logic_error("A cloth stroke cannot contain gaps");
+					float radius = 0.f;
+					const auto array = call.StrokeSamples("Physics.ClothCutStroke", radius);
 					std::vector<glm::vec3> points;
 					points.reserve(array.size());
 					for (const auto& value : array)
@@ -1986,9 +2004,34 @@ namespace World
 						ScriptTableRef point;
 						if (!value.AsTable(&point)) throw std::logic_error("A cloth stroke needs {x,y,z} point tables");
 						const ScriptValue xyz[] = {point.GetField("x"),point.GetField("y"),point.GetField("z")};
-						points.push_back(ClothCall{call.World,call.Owner,call.Frame,xyz,3}.Vector(0));
+						points.push_back(ClothCall::ReadVector(xyz));
 					}
-					return ScriptValue::Number(call.Ready() ? ClothSystem::CutStroke(call.World,call.Owner,points,float(radius)) : 0);
+					return ScriptValue::Number(call.Ready() ? ClothSystem::CutStroke(call.World,call.Owner,points,radius) : 0);
+				}),
+			ClothMethod("ClothCutSurfaceStroke", clothSurfaceStrokeParams, "number",
+				"Sweep a blade between pointer rays on one cloth. Returns the number of separated segments.",
+				[](const ClothCall& call)
+				{
+					float radius = 0.f;
+					const auto array = call.StrokeSamples("Physics.ClothCutSurfaceStroke", radius);
+					bool resume = false;
+					call.Args[3].AsBool(&resume);
+					std::vector<ClothBladeRay> rays;
+					rays.reserve(array.size());
+					for (const auto& value : array)
+					{
+						ScriptTableRef sample;
+						if (!value.AsTable(&sample)) throw std::logic_error("A surface stroke needs ray tables");
+						const ScriptValue origin[] = { sample.GetField("originX"), sample.GetField("originY"), sample.GetField("originZ") };
+						const ScriptValue direction[] = { sample.GetField("dirX"), sample.GetField("dirY"), sample.GetField("dirZ") };
+						const auto dir = ClothCall::ReadVector(direction);
+						if (!(glm::dot(dir, dir) > 0.f)) throw std::logic_error("A blade ray needs a nonzero direction");
+						double limit = 0;
+						if (!sample.GetField("limit").AsNumber(&limit) || !(limit >= 0.0 && limit <= std::numeric_limits<float>::max()))
+							throw std::logic_error("A blade ray needs a finite, non-negative limit in metres");
+						rays.push_back({ ClothCall::ReadVector(origin), dir, static_cast<float>(limit) });
+					}
+					return ScriptValue::Number(call.Ready() ? ClothSystem::CutSurfaceStroke(call.World, call.Owner, rays, radius, resume) : 0);
 				}),
 		};
 

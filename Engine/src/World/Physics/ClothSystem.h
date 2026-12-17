@@ -47,6 +47,10 @@ namespace World
 		static bool Release(Scene& scene, entt::entity entity);
 		static uint32_t Cut(Scene& scene, entt::entity entity, const glm::vec3& from, const glm::vec3& to, float radius);
 		static uint32_t CutStroke(Scene& scene, entt::entity entity, const std::vector<glm::vec3>& points, float radius);
+		// Sweep between the first and last pointer rays, using the intermediate
+		// samples for occlusion. Resume follows the last tip as the cloth moves.
+		static uint32_t CutSurfaceStroke(Scene& scene, entt::entity entity,
+			const std::vector<ClothBladeRay>& rays, float radius, bool resume);
 		static void Reset(Scene& scene, entt::entity entity);
 		static void SetPaused(Scene& scene, entt::entity entity, bool paused);
 		static void SetWeightChannel(Scene& scene, entt::entity entity, uint8_t channel);

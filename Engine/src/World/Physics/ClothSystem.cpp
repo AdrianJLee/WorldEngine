@@ -12,6 +12,7 @@
 #include "World/Utils/Paths.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -73,6 +74,7 @@ namespace World
 			std::vector<glm::vec3> Targets;
 			std::vector<ClothBodyCapsule> LastCapsules;
 			std::vector<glm::vec3> DisplayTangents, DisplayBitangents;
+			glm::vec3 DisplayMin {0.f}, DisplayMax {0.f};
 			std::string Path, MeshPath;
 			std::filesystem::file_time_type Timestamp {}, ModelTimestamp {}, RigTimestamp {};
 			Clock::time_point NextPoll {};
@@ -953,12 +955,16 @@ namespace World
 			frame.LayerContacts = solver.LayerContacts;
 			frame.GripSlipped = solver.GripSlipped();
 			frame.Thickness = inst.Step.Material.Thickness;
+			inst.DisplayMin = glm::vec3(std::numeric_limits<float>::max());
+			inst.DisplayMax = -inst.DisplayMin;
 			for (size_t i=0; i<n; ++i)
 			{
 				const auto& p = solver.Particles[i];
 				const glm::vec3 target = Embedded(inst.Targets,p);
 				const auto displayed = glm::mix(p.Previous,p.Position,alpha);
 				frame.Positions[i] = (p.Weights.Pin >= 1.f || p.Weights.MaxDistance <= 0.f) ? target : displayed;
+				inst.DisplayMin = glm::min(inst.DisplayMin,frame.Positions[i]);
+				inst.DisplayMax = glm::max(inst.DisplayMax,frame.Positions[i]);
 				frame.TexCoords[i] = p.UV;
 				frame.Weights[i] = p.Weights;
 				frame.MaxSpeed = std::max(frame.MaxSpeed,glm::length(p.Velocity));
@@ -1204,9 +1210,27 @@ namespace World
 		const auto& registry = Registry(scene);
 		const auto* cloth = registry.valid(entity) ? registry.try_get<ClothComponent>(entity) : nullptr;
 		if (!cloth || !cloth->Enabled || scene.IsPendingDestroy(entity) || !scene.IsEntityInActiveDataLayers(entity)) return false;
-		const auto* f = GetFrame(scene,entity);
-		if (!f || !f->Error.empty() || f->Positions.empty() || !std::isfinite(Squared(origin))) return false;
+		const auto* inst = Find(scene,entity);
+		if (!inst || !inst->Frame.Error.empty() || inst->Frame.Positions.empty() || !std::isfinite(Squared(origin))) return false;
+		const auto* f = &inst->Frame;
 		const glm::vec3 ray = SafeUnit(direction,glm::vec3(0.f));
+		// A long stroke can query every other garment dozens of times. Use
+		// the bounds of this exact published pose, including detached pieces.
+		double nearT = 0., farT = std::numeric_limits<double>::max();
+		for (int k=0; k<3; ++k)
+		{
+			const double lo = double(inst->DisplayMin[k])-origin[k]-1.e-5;
+			const double hi = double(inst->DisplayMax[k])-origin[k]+1.e-5;
+			if (ray[k]==0.f)
+			{
+				if (lo>0. || hi<0.) return false;
+				continue;
+			}
+			const double a = lo/ray[k], b = hi/ray[k];
+			nearT = std::max(nearT,std::min(a,b));
+			farT = std::min(farT,std::max(a,b));
+			if (nearT>farT) return false;
+		}
 		ClothHit closest;
 		closest.Distance = std::numeric_limits<float>::max();
 		for (size_t i=0; i+2 < f->Indices.size(); i+=3)
@@ -1276,7 +1300,15 @@ namespace World
 		const auto* displayed = inst->SourceTopology == inst->Solver->TopologyRevision
 			&& !inst->TopologyDirty ? &inst->Frame.Positions : nullptr;
 		const uint32_t segments = edit(*inst->Solver,displayed);
-		if (segments) Publish(*inst,1.f);
+		if (segments)
+		{
+			// Topology changes have no duration. Publishing the end of the
+			// physics step here and interpolating again on the next display
+			// frame would make the whole garment jump forward and back.
+			const float alpha = !inst->Paused && scene.IsActive() && scene.IsPhysicsInterpolationEnabled()
+				? std::clamp(scene.FixedStepAlpha(),0.f,1.f) : 1.f;
+			Publish(*inst,alpha);
+		}
 		if (const auto* state = Registry(scene).ctx().find<State>(); state && *state)
 			(*state)->CutMs += std::chrono::duration<double,std::milli>(Clock::now()-start).count();
 		return segments;
@@ -1296,6 +1328,103 @@ namespace World
 		if (points.size()<2 || points.size()>65) return 0;
 		return ApplyCut(scene,e,radius,[&](ClothSolver& solver, const auto* displayed) {
 			return solver.CutSamples(points.data(),points.size(),radius,displayed);
+		});
+	}
+
+	// Clip against the finite bone cylinder and both spherical caps. A camera
+	// inside the volume must not cut through the far side of the wearer.
+	static void BlockBlade(ClothBladeRay& ray, const ClothBodyCapsule& capsule)
+	{
+		using glm::dvec3;
+		const dvec3 d(ray.Direction), a = dvec3(capsule.PointA) - dvec3(ray.Origin);
+		const dvec3 ab = dvec3(capsule.PointB) - dvec3(capsule.PointA);
+		const double r2 = double(capsule.Radius) * capsule.Radius, length2 = glm::dot(ab,ab);
+		auto clip = [&](const dvec3& offset, const dvec3& direction, bool cylinder)
+		{
+			const double b = glm::dot(direction,offset), c = glm::dot(offset,offset)-r2;
+			const double aa = glm::dot(direction,direction), det = b*b-aa*c;
+			if (det<0. || (c>0. && (b<=0. || aa<1.e-20))) return;
+			const double t = c<=0. ? 0. : c/(b+std::sqrt(det));
+			if (cylinder)
+			{
+				const double y = glm::dot(t*d-a,ab);
+				if (y<0. || y>length2) return;
+			}
+			ray.Limit = std::min(ray.Limit,float(t));
+		};
+		clip(a,d,false);
+		if (length2<1.e-20) return;
+		clip(a+ab,d,false);
+		clip(a-ab*(glm::dot(a,ab)/length2),d-ab*(glm::dot(d,ab)/length2),true);
+	}
+
+	uint32_t ClothSystem::CutSurfaceStroke(Scene& scene, entt::entity e,
+		const std::vector<ClothBladeRay>& rays, float radius, bool resume)
+	{
+		if (rays.size()<2 || rays.size()>65) return 0;
+		return ApplyCut(scene,e,radius,[&](ClothSolver& solver, const auto* displayed) -> uint32_t {
+			std::array<ClothBladeRay,65> path;
+			for (size_t i=0; i<rays.size(); ++i)
+			{
+				auto& ray = path[i];
+				ray = rays[i];
+				if (!std::isfinite(Squared(ray.Origin)) || !std::isfinite(ray.Limit) || ray.Limit<0.f) return 0;
+				ray.Direction = SafeUnit(ray.Direction,glm::vec3(0.f));
+				if (Squared(ray.Direction)<.5f) return 0;
+			}
+			const auto& registry = Registry(scene);
+			const auto* state = registry.ctx().find<State>();
+			std::vector<const ClothBodyCapsule*> capsules;
+			std::vector<ClothDetail::BladeOccluder> occluders;
+			const size_t steps = rays.size()-1;
+			const float travel = glm::distance(path[0].Origin,path[steps].Origin);
+			const float angle = glm::distance(path[0].Direction,path[steps].Direction);
+			size_t subdivisions = 1;
+			if (state && *state)
+				for (const auto& [owner, instance] : (*state)->Instances)
+				{
+					if (!instance->Ready || !instance->Frame.Error.empty() || !registry.valid(owner)
+						|| scene.IsPendingDestroy(owner) || !scene.IsEntityInActiveDataLayers(owner)) continue;
+					const auto* cloth = registry.try_get<ClothComponent>(owner);
+					if (!cloth || !cloth->Enabled) continue;
+					// Even a non-interactive garment blocks a stroke behind it.
+					if (owner!=e && !instance->Frame.Indices.empty())
+						occluders.push_back({instance->Frame.Positions,instance->Frame.Indices,
+							instance->DisplayMin,instance->DisplayMax});
+					if (instance->Frame.Capsules.empty()) continue;
+					const auto* options = registry.try_get<ClothInteractionComponent>(owner);
+					if (options && (!options->Enabled || !options->CollideSkeleton)) continue;
+					for (const auto& capsule : instance->Frame.Capsules)
+					{
+						if (!(capsule.Radius>0.f) || !std::isfinite(capsule.Radius)) continue;
+						capsules.push_back(&capsule);
+						// Sparse direct calls may have both rays outside a limb.
+						// Bound spacing at its depth, preserving every input ray.
+						const float distance = std::max(glm::distance(path[0].Origin,capsule.PointA),
+							glm::distance(path[0].Origin,capsule.PointB));
+						const float samples = 2.f*(travel+angle*distance)/(float(steps)*capsule.Radius);
+						if (samples>subdivisions)
+							subdivisions = size_t(std::min(float(64/steps),std::ceil(samples)));
+					}
+				}
+			if (subdivisions>1)
+				for (size_t i=steps; i>0; --i)
+				{
+					const auto a = path[i-1], b = path[i];
+					path[i*subdivisions] = b;
+					for (size_t j=1; j<subdivisions; ++j)
+					{
+						const float t = float(j)/float(subdivisions);
+						auto& ray = path[(i-1)*subdivisions+j];
+						ray.Origin = glm::mix(a.Origin,b.Origin,t);
+						ray.Direction = SafeUnit(glm::mix(a.Direction,b.Direction,t),a.Direction);
+						ray.Limit = t<.5f ? a.Limit : (t>.5f ? b.Limit : std::min(a.Limit,b.Limit));
+					}
+				}
+			const auto count = steps*subdivisions+1;
+			for (const auto* capsule : capsules)
+				for (size_t i=0; i<count; ++i) BlockBlade(path[i],*capsule);
+			return solver.CutSurfaceSamples(path.data(),count,radius,resume,displayed,occluders);
 		});
 	}
 

@@ -55,7 +55,7 @@ namespace
 	{
 		std::string stub, error;
 		CHECK(LuaStubGenerator::Render(LuaReflectionRegistry::GetTable(), {}, { PhysicsServiceBindings(nullptr) }, stub, error));
-		for (const char* name : { "ClothRaycast", "ClothGrab", "ClothRelease", "ClothCut", "ClothCutStroke", "ClothReset", "ClothSetPaused", "ClothStep", "ClothStats", "ResetRigidBody3D" })
+		for (const char* name : { "ClothRaycast", "ClothGrab", "ClothRelease", "ClothCut", "ClothCutStroke", "ClothCutSurfaceStroke", "ClothReset", "ClothSetPaused", "ClothStep", "ClothStats", "ResetRigidBody3D" })
 			CHECK(stub.find(std::string("function Physics:") + name + "(") != std::string::npos);
 		CHECK(stub.find("---@param entity Entity|number") != std::string::npos);
 		CHECK(stub.find("---@param vertex number?") != std::string::npos);
@@ -142,7 +142,12 @@ namespace
 			function cutCurtain()
 				return Physics.ClothCut(clothOwner, clothLeft, clothCutY, clothCutZ, clothRight, clothCutY, clothCutZ, clothReach)
 			end
+			function curtainRay(x, limit)
+				return {originX=x, originY=clothCutY, originZ=clothCutZ+clothReach, dirX=0, dirY=0, dirZ=-1, limit=limit}
+			end
+			curtainRays = { curtainRay(clothLeft, 1e30), curtainRay(clothRight, 1e30) }
 			assert(cutCurtain() == 0) -- interaction permission is off
+			assert(Physics.ClothCutSurfaceStroke(clothOwner, curtainRays, .012, false) == 0)
 		)lua", "ClothCutDisabled");
 		interaction.Cutting = 1;
 		RUN_OK(R"lua(
@@ -156,6 +161,24 @@ namespace
 		ClothSystem::PrepareFrame(scene, 0.f);
 		CHECK(frame->Indices == asset.Indices && frame->CutSegments == 0);
 		CHECK(glm::distance(frame->Positions[asset.Indices[tri]], a.Position) < 1.e-5f);
+		RUN_OK(R"lua(
+			-- The same sweep starts and ends off the real curtain. First place
+			-- the depth limit between the near plane and its closest pleat.
+			local before = Physics.ClothStats(clothOwner)
+			for _, limit in {0, clothReach * .25} do
+				local blocked = { curtainRay(clothLeft, limit), curtainRay(clothRight, limit) }
+				assert(Physics.ClothCutSurfaceStroke(clothOwner, blocked, .012, false) == 0)
+			end
+			assert(Physics.ClothStats(clothOwner).TopologyRevision == before.TopologyRevision)
+			local n = Physics:ClothCutSurfaceStroke(clothId, curtainRays, .012, false)
+			local after = Physics.ClothStats(clothOwner)
+			assert(n > 0 and after.CutSegments == n and after.TopologyRevision > before.TopologyRevision)
+			assert(after.Vertices > before.Vertices and after.Triangles > before.Triangles)
+		)lua", "ClothSurfaceBlade");
+		CHECK(frame->CutSegments > 0 && frame->Indices != asset.Indices);
+		RUN_OK("assert(Physics.ClothReset(clothOwner))", "ClothSurfaceReset");
+		ClothSystem::PrepareFrame(scene, 0.f);
+		CHECK(frame->Indices == asset.Indices && frame->CutSegments == 0);
 		RUN_OK("assert(Physics.ClothSetPaused(clothId, false) and not Physics.ClothStats(clothOwner).Paused)", "ClothResume");
 		RUN_FAIL("Physics.ClothStats(0/0)", "ClothInvalidOwner");
 		RUN_FAIL("Physics.ClothStats(clothOwner, -1)", "ClothNegativeVertex");
@@ -166,6 +189,16 @@ namespace
 		RUN_FAIL("Physics.ClothCutStroke(clothOwner, {}, 0.01)", "ClothEmptyStroke");
 		RUN_FAIL("Physics.ClothCutStroke(clothOwner, {{x=1,y=2,z=3},{x=2,y=2,z=0/0}}, 0.01)", "ClothInvalidStrokePoint");
 		RUN_FAIL("Physics.ClothCutStroke(clothOwner, table.create(66,{x=1,y=2,z=3}), 0.01)", "ClothOversizedStroke");
+		RUN_FAIL("Physics.ClothCutSurfaceStroke(clothOwner, {curtainRays[1]}, .012, false)", "ClothBladeShort");
+		RUN_FAIL("Physics.ClothCutSurfaceStroke(clothOwner, table.create(66,curtainRays[1]), .012, false)", "ClothBladeOversized");
+		RUN_FAIL("Physics.ClothCutSurfaceStroke(clothOwner, curtainRays, 0/0, false)", "ClothBladeInvalidRadius");
+		RUN_FAIL("Physics.ClothCutSurfaceStroke(clothOwner, curtainRays, .012, 1)", "ClothBladeInvalidResume");
+		RUN_FAIL("Physics.ClothCutSurfaceStroke(clothOwner, {curtainRays[1],curtainRay(clothRight,-1)}, .012, false)", "ClothBladeNegativeLimit");
+		RUN_FAIL("Physics.ClothCutSurfaceStroke(clothOwner, {curtainRays[1],curtainRay(clothRight,math.huge)}, .012, false)", "ClothBladeNonfiniteLimit");
+		RUN_FAIL("Physics.ClothCutSurfaceStroke(clothOwner, {curtainRays[1],curtainRay(clothRight,nil)}, .012, false)", "ClothBladeMissingLimit");
+		RUN_FAIL("Physics.ClothCutSurfaceStroke(clothOwner, {curtainRays[1],curtainRay(0/0,1e30)}, .012, false)", "ClothBladeNonfiniteOrigin");
+		RUN_FAIL("local r=curtainRay(clothRight,1e30) r.dirZ=0 Physics.ClothCutSurfaceStroke(clothOwner, {curtainRays[1],r}, .012, false)", "ClothBladeZeroDirection");
+		CHECK(frame->Indices == asset.Indices && frame->CutSegments == 0);
 		RUN_FAIL("Physics.ClothSetPaused(clothOwner, 1)", "ClothWrongType");
 		RUN_FAIL("Physics.ClothRaycast(clothOwner, 0, 0, 0, 0, 0, 0)", "ClothInvalidDirection");
 		Entity::DestroyEntity(&scene, curtain);

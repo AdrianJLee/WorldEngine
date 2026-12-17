@@ -66,10 +66,11 @@ local function rayDirection(ray)
     return vec3.new(ray.dirX, ray.dirY, ray.dirZ)
 end
 
-local function trace(x, y, mask)
+local function trace(x, y, mask, solidsOnly)
     local ray = Camera.ScreenPointToRay(x, y)
     local solid = Physics.Raycast(ray.originX, ray.originY, ray.originZ, ray.dirX, ray.dirY, ray.dirZ)
-    local limit = solid.Hit and solid.Distance or math.huge
+    local limit = solid.Hit and solid.Distance or 1e30
+    if solidsOnly then return nil, nil, ray, limit end
     local owner, nearest
     for entity, cloth, layer in cloths:Iter() do
         if cloth.Enabled ~= 0 and activeIn(layer, mask) then
@@ -126,36 +127,36 @@ local function moveGrab(pointer)
     end
 end
 
-local function flushStroke()
-    local path = stroke.path
-    if not path then return end
-    Physics.ClothCutStroke(stroke.owner, path, CUT_RADIUS)
-    stroke.path = nil
+local function canCut(owner)
+    if owner:GetComponent(Comp.Cloth).Enabled == 0 or not owner:HasComponent(Comp.ClothInteraction) then return false end
+    local interaction = owner:GetComponent(Comp.ClothInteraction)
+    return interaction.Enabled ~= 0 and interaction.Cutting ~= 0
 end
 
-local function cutAt(x, y)
-    local owner, hit = trace(x, y, stroke.mask)
-    if not owner or (stroke.id and owner:GetID() ~= stroke.id)
-        or not owner:HasComponent(Comp.ClothInteraction) then
-        flushStroke()
-        stroke.last = nil
-        return
+local function bladeRay(x, y)
+    -- Pick the first visible target once. The swept blade tests every
+    -- other garment continuously, including strips between pointer rays.
+    local owner, _, ray, limit = trace(x, y, stroke.mask, stroke.owner ~= nil)
+    if owner and canCut(owner) then
+        stroke.owner, stroke.id = owner, owner:GetID()
     end
-    local interaction = owner:GetComponent(Comp.ClothInteraction)
-    if interaction.Enabled == 0 or interaction.Cutting == 0 then
-        flushStroke()
-        stroke.last = nil
-        return
+    ray.limit = limit
+    return ray
+end
+
+local function moveBlade(pointer, dx, dy)
+    -- Preserve both off-cloth endpoints. These samples bound occlusion,
+    -- while the cutter intersects the continuous sweep with the folded mesh.
+    local spacing = math.max(1, pointer.height / 180)
+    local steps = math.clamp(math.ceil(math.sqrt(dx * dx + dy * dy) / spacing), 1, 64)
+    local rays = table.create(steps + 1)
+    for i = 0, steps do
+        rays[i + 1] = bladeRay(stroke.x + dx * i / steps, stroke.y + dy * i / steps)
     end
-    stroke.owner, stroke.id = owner, owner:GetID()
-    local a, b = stroke.last, hit.Point
-    if a then
-        local dx, dy, dz = b.x - a.x, b.y - a.y, b.z - a.z
-        if dx * dx + dy * dy + dz * dz < 1e-10 then return end
-        if not stroke.path then stroke.path = { a } end
-        table.insert(stroke.path, b)
+    if stroke.owner then
+        Physics.ClothCutSurfaceStroke(stroke.owner, rays, CUT_RADIUS, stroke.resume)
+        stroke.resume = true
     end
-    stroke.last = b
 end
 
 ecs:AddStartupSystem("ClothShowcase_Start", function()
@@ -202,30 +203,28 @@ ecs:AddSystem("ClothShowcase_Interact", function(dt)
     if not stroke then
         if Input.MouseButtonJustPressed(0) then
             beginGrab(pointer, Level.GetActiveDataLayers())
-        elseif Input.MouseButtonJustPressed(1) then
-            stroke = { button = 1, x = pointer.x, y = pointer.y, mask = Level.GetActiveDataLayers() }
-            cutAt(pointer.x, pointer.y)
+        elseif Input.MouseButtonJustPressed(1) and Input.MouseButton(1) then
+            stroke = { button = 1, x = pointer.x, y = pointer.y, mask = Level.GetActiveDataLayers(), resume = false }
+            bladeRay(pointer.x, pointer.y)
         end
         return
     end
-    if not Input.MouseButton(stroke.button) or Level.GetActiveDataLayers() ~= stroke.mask
-        or (stroke.owner and not stroke.owner:IsValid()) then
+    local held = Input.MouseButton(stroke.button)
+    if (not held and (stroke.button ~= 1 or not Input.MouseButtonJustReleased(1)))
+        or Level.GetActiveDataLayers() ~= stroke.mask
+        or (stroke.owner and (not stroke.owner:IsValid() or not stroke.owner:HasComponent(Comp.Cloth)))
+        or (stroke.button == 1 and stroke.owner and not canCut(stroke.owner)) then
         return stopStroke()
     end
     local dx, dy = pointer.x - stroke.x, pointer.y - stroke.y
-    if dx == 0 and dy == 0 then return end
-    local x, y = stroke.x, stroke.y
-    stroke.x, stroke.y = pointer.x, pointer.y
-    if stroke.button == 0 then
-        moveGrab(pointer)
-    else
-        -- Resample fast strokes across folds. Break the path at each missed
-        -- or occluded sample and never carry a cut onto another garment.
-        local spacing = math.max(1, pointer.height / 60)
-        local steps = math.clamp(math.ceil(math.sqrt(dx * dx + dy * dy) / spacing), 1, 16)
-        for i = 1, steps do
-            cutAt(x + dx * i / steps, y + dy * i / steps)
+    if dx ~= 0 or dy ~= 0 then
+        if stroke.button == 0 then
+            stroke.x, stroke.y = pointer.x, pointer.y
+            moveGrab(pointer)
+        else
+            moveBlade(pointer, dx, dy)
+            stroke.x, stroke.y = pointer.x, pointer.y
         end
-        flushStroke()
     end
+    if not held then stopStroke() end
 end)

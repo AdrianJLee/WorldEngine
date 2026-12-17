@@ -538,7 +538,16 @@ void State::Refit()
 	{
 		// Test the last solved positions, never the tentative end of a
 		// grab. Opening is irreversible, even across a subsequent cut.
-		FreshCorner.assign(Nodes.size(), 0);
+		// Several strokes may branch at one old corner. Only corners in
+		// the same still-closed split can share a contact exemption. Once
+		// separated, coincident rest positions are not a reason to ignore CCD.
+		FreshCorner.assign(Nodes.size(), Invalid);
+		auto group = [&](uint32_t i)
+		{
+			if (FreshCorner[i] == Invalid) FreshCorner[i] = i;
+			while (FreshCorner[i] != i) i = FreshCorner[i];
+			return i;
+		};
 		size_t keep = 0;
 		for (const auto pair : Unopened)
 		{
@@ -546,10 +555,16 @@ void State::Refit()
 			const auto& b = Nodes[pair.y];
 			const float gap = a.Radius + b.Radius;
 			if (Square(a.Start - b.Start) > gap * gap) continue;
-			FreshCorner[pair.x] = FreshCorner[pair.y] = 1;
+			const auto aGroup = group(pair.x), bGroup = group(pair.y);
+			FreshCorner[bGroup] = aGroup;
 			Unopened[keep++] = pair;
 		}
 		Unopened.resize(keep);
+		for (const auto pair : Unopened)
+		{
+			FreshCorner[pair.x] = group(pair.x);
+			FreshCorner[pair.y] = group(pair.y);
+		}
 	}
 	if constexpr (secondary) RedirectedTree.resize(Tree.size());
 	else SweepEnd.resize(Nodes.size());
@@ -683,7 +698,8 @@ void TestFeatures(State& a, State& b, const uvec4& v, std::vector<Contact>& outp
 					const auto& x = p[v[i]];
 					const auto& y = p[v[j]];
 					const float rest2 = Square(x.Rest - y.Rest);
-					if (rest2 < 1.e-14f && (a.Unopened.empty() || !a.FreshCorner[v[i]] || !a.FreshCorner[v[j]]))
+					if (rest2 < 1.e-14f && (a.Unopened.empty() || a.FreshCorner[v[i]] == Invalid ||
+						a.FreshCorner[v[i]] != a.FreshCorner[v[j]]))
 						continue;
 					const float near2 = rest2 + 4.0f * gap * gap;
 					if (Square(a.Nodes[v[i]].Start - a.Nodes[v[j]].Start) > 2.25f * near2)
@@ -1308,6 +1324,18 @@ float State::ProjectImpactStrain(float h)
 float State::Resolve(std::vector<BodyMotion>& bodies, float h, bool measure)
 {
 	float maximum = measure ? 0.f : ProjectImpactStrain(h);
+	// A fold can be pushed back through the narrow load path on each
+	// contact iteration. Solve both inequalities together, before CCD's
+	// redirected sweep, so the final correction cannot stretch a light lip
+	// out of proportion to its neighbours.
+	if (!measure && !NotchEdges.empty() && (!Contacts.empty() || !RigidContacts.empty()) &&
+		!(CanTear() && Grab != Invalid))
+	{
+		const float compliance = (Step->Material.WarpCompliance + Step->Material.WeftCompliance)/(h*h);
+		for (int pass = 0; pass < 2; ++pass)
+			for (const auto id : NotchEdges)
+				maximum = std::max(maximum, LimitStretch(Edges[id],1.024f,1.25f,compliance));
+	}
 	for (size_t i = 0; i < Contacts.size(); ++i)
 	{
 		const auto& contact = Contacts[i];

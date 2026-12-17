@@ -1,0 +1,381 @@
+// The two pointer rays sweep a plane. Intersect it once with the displayed
+// mesh, then resolve visibility on that one-dimensional screen interval.
+// A thin fold between input samples still contributes both of its edges.
+namespace Blade
+{
+	using glm::dvec3;
+	using glm::dvec4;
+	constexpr double Tolerance = 1.e-9;
+
+	struct Section
+	{
+		// Barycentric coordinates and view depths at the two ends of a
+		// triangle section. W is the sweep width at that depth.
+		dvec3 A, B;
+		double Begin, End, Za, Zb, Wa, Wb;
+		double First = 2., Last = -1.;
+		uint32_t Face;
+
+		double Fraction(double t) const
+		{
+			const double a = (t-Begin)*Wa, b = (End-t)*Wb;
+			return std::clamp(a/(a+b),0.,1.);
+		}
+		double Depth(double t) const { return glm::mix(Za,Zb,Fraction(t)); }
+		vec3 Weights(double t, const Fracture& edit, const uvec3& v, float thickness) const
+		{
+			// Preserve exact edge zeros so both adjacent faces request the
+			// same material point from Fracture::Endpoint.
+			dvec3 w = glm::mix(A,B,Fraction(t));
+			dvec3 snap(1.e-6);
+			if (std::min({w.x,w.y,w.z})>1.e-6)
+			{
+				// An interior tip closer to an edge than the material skin
+				// would create an almost massless sliver. Never apply the
+				// face-dependent tolerance to a shared boundary crossing.
+				const dvec3 a(edit.Surface(v.x)), u = dvec3(edit.Surface(v.y))-a, r = dvec3(edit.Surface(v.z))-a;
+				const double area = glm::length(glm::cross(u,r));
+				if (area>1.e-12)
+					snap = glm::clamp((.75*thickness/area)*dvec3(glm::length(r-u),glm::length(r),glm::length(u)),
+						snap,dvec3(.12));
+			}
+			for (int k=0; k<3; ++k) if (w[k]<=snap[k]) w[k]=0.;
+			return vec3(w/(w.x+w.y+w.z));
+		}
+	};
+
+	struct Plane
+	{
+		dvec3 Origin, Across, Normal, Forward;
+		double Base[2], Slope[2];
+		struct Stop { double Begin, Depth; };
+		std::vector<Stop> Limits;
+
+		bool Set(const ClothBladeRay* rays, size_t count, const vec3* tip)
+		{
+			const auto& first = rays[0];
+			const auto& last = rays[count-1];
+			Origin = dvec3(last.Origin);
+			dvec3 a(first.Origin), b(first.Direction), d(last.Direction);
+			const bool parallel = glm::length(b-d)<1.e-7;
+			if (tip)
+			{
+				if (parallel) a = dvec3(*tip)-b*glm::dot(dvec3(*tip)-a,b);
+				else b = glm::normalize(dvec3(*tip)-a);
+			}
+			// Near-plane origins are not necessarily equal. In a resumed
+			// stroke the plane must contain the moving tip and the entire
+			// final ray, even if the previous near point is now off-plane.
+			const dvec3 edge = tip ? Origin-dvec3(*tip) : (parallel ? Origin-a : d-b);
+			const dvec3 n = glm::cross(d,edge);
+			if (!(glm::length(n)>1.e-10)) return false;
+			Normal = glm::normalize(n);
+			Forward = glm::normalize(b+d-Normal*glm::dot(Normal,b+d));
+			Across = glm::cross(Normal,Forward);
+			if (!(glm::dot(b,Forward)>1.e-6 && glm::dot(d,Forward)>1.e-6)) return false;
+			Slope[0] = glm::dot(b,Across)/glm::dot(b,Forward);
+			Slope[1] = glm::dot(d,Across)/glm::dot(d,Forward);
+			Base[0] = glm::dot(a-Origin,Across)-Slope[0]*glm::dot(a-Origin,Forward);
+			Base[1] = 0.;
+
+			// Each sample owns the interval halfway to its neighbours. A
+			// finite blocker next to open sky must not be lerped with 1e30.
+			double previous = 0.;
+			for (size_t i=0; i<count; ++i)
+			{
+				const auto& ray = rays[i];
+				const dvec3 v(ray.Direction), p = dvec3(ray.Origin)-Origin;
+				const double cosine = glm::dot(v,Forward);
+				if (!(cosine>1.e-6)) return false;
+				double t = double(i)/(count-1);
+				if (!tip && i && i+1<count)
+				{
+					const double x = parallel ? glm::dot(p,Across)-Slope[0]*glm::dot(p,Forward) : glm::dot(v,Across)/cosine;
+					const double lo = parallel ? Base[0] : Slope[0], hi = parallel ? Base[1] : Slope[1];
+					if (hi-lo>1.e-10) t = std::clamp((x-lo)/(hi-lo),previous,1.);
+				}
+				const double limit = ray.Limit==0.f ? -1. : glm::dot(p,Forward)+ray.Limit*cosine;
+				if (Limits.empty() || limit!=Limits.back().Depth) Limits.push_back({.5*(previous+t),limit});
+				previous = t;
+			}
+			return true;
+		}
+
+		dvec4 Project(const vec3& point) const
+		{
+			const dvec3 p = dvec3(point)-Origin;
+			const double x = glm::dot(p,Across), z = glm::dot(p,Forward), h = glm::dot(p,Normal);
+			return {std::abs(h)<1.e-7 ? 0. : h,x-Base[0]-Slope[0]*z,Base[1]+Slope[1]*z-x,z};
+		}
+
+		// Clip a face first to the blade plane, then to the two extreme
+		// pointer rays. Interpolate only barycentrics, never artist UVs.
+		static bool Intersect(const dvec4* p, double begin, Section& out)
+		{
+			dvec3 w[3];
+			int count = 0;
+			for (int k=0; k<3; ++k)
+			{
+				const int j = (k+1)%3;
+				if (p[k].x==0.)
+				{
+					w[count] = dvec3(0.);
+					w[count++][k] = 1.;
+				}
+				else if (p[k].x*p[j].x<0.)
+				{
+					const double t = p[k].x/(p[k].x-p[j].x);
+					w[count] = dvec3(0.);
+					w[count][k] = 1.-t;
+					w[count++][j] = t;
+				}
+			}
+			if (count!=2) return false;
+			auto at = [&](const dvec3& v) { return p[0]*v.x+p[1]*v.y+p[2]*v.z; };
+			const dvec4 a = at(w[0]), b = at(w[1]);
+			double lo = 0., hi = 1.;
+			for (int k=1; k<4; ++k)
+			{
+				if (a[k]<0. && b[k]<0.) return false;
+				if (a[k]<0.) lo = std::max(lo,a[k]/(a[k]-b[k]));
+				if (b[k]<0.) hi = std::min(hi,a[k]/(a[k]-b[k]));
+			}
+			if (lo>=hi) return false;
+			const dvec4 u = glm::mix(a,b,lo), v = glm::mix(a,b,hi);
+			out.Wa = u.y+u.z;
+			out.Wb = v.y+v.z;
+			if (std::min(out.Wa,out.Wb)<1.e-10) return false;
+			out.A = glm::mix(w[0],w[1],lo);
+			out.B = glm::mix(w[0],w[1],hi);
+			out.Za = u.w;
+			out.Zb = v.w;
+			out.Begin = std::clamp(u.y/out.Wa,0.,1.);
+			out.End = std::clamp(v.y/out.Wb,0.,1.);
+			if (out.End<out.Begin)
+			{
+				std::swap(out.Begin,out.End);
+				std::swap(out.Wa,out.Wb);
+				std::swap(out.Za,out.Zb);
+				std::swap(out.A,out.B);
+			}
+			return out.End-std::max(begin,out.Begin)>Tolerance;
+		}
+
+		// Intersect the actual swept plane with each other garment once.
+		// A thin strip can fit entirely between two visibility samples.
+		// These intervals constrain depth only and have no editable face.
+		void Occlusion(const std::vector<BladeOccluder>& meshes, std::vector<Section>& spans) const
+		{
+			std::vector<dvec4> points;
+			for (const auto& mesh : meshes)
+			{
+				const dvec3 center = .5*(dvec3(mesh.Min)+dvec3(mesh.Max));
+				const dvec3 extent = .5*(dvec3(mesh.Max)-dvec3(mesh.Min));
+				if (std::abs(glm::dot(center-Origin,Normal))>glm::dot(extent,glm::abs(Normal))+1.e-7) continue;
+				points.clear();
+				points.reserve(mesh.Positions.size());
+				for (const auto& v : mesh.Positions) points.push_back(Project(v));
+				for (size_t i=0; i+2<mesh.Indices.size(); i+=3)
+				{
+					const auto* v = mesh.Indices.data()+i;
+					const dvec4 p[] = {points[v[0]],points[v[1]],points[v[2]]};
+					Section s;
+					if (!Intersect(p,0.,s)) continue;
+					s.Face = Invalid;
+					spans.push_back(s);
+				}
+			}
+		}
+
+		double Visible(std::vector<Section>& sections, double begin, float radius) const
+		{
+			std::vector<double> knots {begin,1.};
+			for (const auto& s : sections)
+			{
+				if (s.Begin>begin) knots.push_back(s.Begin);
+				knots.push_back(s.End);
+			}
+			for (const auto& cap : Limits) if (cap.Begin>begin) knots.push_back(cap.Begin);
+			std::sort(knots.begin(),knots.end());
+			std::sort(sections.begin(),sections.end(),[](const auto& a, const auto& b) { return a.Begin<b.Begin; });
+			size_t next = 0, cap = 0;
+			std::vector<Section*> active;
+			for (size_t i=1; i<knots.size(); ++i)
+			{
+				const double a = knots[i-1], b = knots[i], mid = .5*(a+b);
+				if (b-a<=Tolerance) continue;
+				while (cap+1<Limits.size() && Limits[cap+1].Begin<=mid) ++cap;
+				while (next<sections.size() && sections[next].Begin<=mid) active.push_back(&sections[next++]);
+				active.erase(std::remove_if(active.begin(),active.end(),[&](auto* s) { return s->End<=mid; }),active.end());
+				if (active.empty() || Limits[cap].Depth<=0.) continue;
+				auto ceiling = [&](double t)
+				{
+					double z = std::numeric_limits<double>::max();
+					double blocker = Limits[cap].Depth;
+					for (const auto* s : active)
+					{
+						double& depth = s->Face==Invalid ? blocker : z;
+						depth = std::min(depth,s->Depth(t));
+					}
+					const double slope = glm::mix(Slope[0],Slope[1],t);
+					return std::min(blocker-1.e-7,z+radius/std::sqrt(1.+slope*slope)+1.e-7);
+				};
+				const double za = ceiling(a), zb = ceiling(b), zm = ceiling(mid);
+				for (auto* s : active)
+				{
+					if (s->Face==Invalid) continue;
+					// Locate band crossings inside a face, including a fold
+					// passing from behind the blade into the cutting radius.
+					auto interval = [&](double lo, double hi, bool left, bool right)
+					{
+						if (!left && !right) return true;
+						if (left!=right)
+						{
+							double x=lo, y=hi;
+							for (int k=0; k<24; ++k)
+							{
+								const double t = .5*(x+y);
+								if ((s->Depth(t)<=ceiling(t))==left) x=t; else y=t;
+							}
+							if (left) hi=x; else lo=y;
+						}
+						if (hi-lo<=Tolerance) return true;
+						// Fracture embeds one interval per face per pass. A
+						// second visible island needs the new child triangles,
+						// never a seam across the occluded part of the face.
+						if (s->Last>=0. && lo-s->Last>Tolerance) return false;
+						s->First = std::min(s->First,lo);
+						s->Last = hi;
+						return true;
+					};
+					const bool center = s->Depth(mid)<=zm;
+					if (!interval(a,mid,s->Depth(a)<=za,center)) return a;
+					if (!interval(mid,b,center,s->Depth(b)<=zb)) return mid;
+				}
+			}
+			return 1.;
+		}
+	};
+}
+
+uint32_t State::CutSurfaceStroke(const ClothBladeRay* rays, size_t count, float radius,
+	bool resume, const std::vector<vec3>* displayed, const std::vector<BladeOccluder>& occluders)
+{
+	const auto previous = BladeTip;
+	BladeTip = Invalid;
+	const auto& first = rays[0];
+	if (std::none_of(rays,rays+count,[](const auto& r) { return r.Limit>0.f; })) return 0;
+	const auto& lastRay = rays[count-1];
+	if (Square(first.Direction-lastRay.Direction)<1.e-14f &&
+		Square(glm::cross(first.Origin-lastRay.Origin,lastRay.Direction))<1.e-14f)
+	{
+		if (resume && first.Limit>0.f && lastRay.Limit>0.f) BladeTip = previous;
+		return 0;
+	}
+	const vec3* tip = nullptr;
+	if (resume && BladeTopology==Mesh.TopologyRevision && previous<Mesh.Particles.size())
+	{
+		const vec3& p = displayed ? (*displayed)[previous] : Mesh.Particles[previous].Position;
+		const vec3 delta = p-first.Origin;
+		const float depth = glm::dot(delta,first.Direction);
+		// A stationary pointer can outlive the contact. Never redirect a
+		// short stroke to a tip that has fallen outside the blade footprint.
+		const float reach = std::max({1.e-5f,Thickness,radius});
+		if (depth>0.f && depth<first.Limit && Square(delta-first.Direction*depth)<=reach*reach) tip=&p;
+	}
+	Blade::Plane plane;
+	if (!plane.Set(rays,count,tip)) return 0;
+	// Do not copy particle, damage and constraint data for a miss.
+	std::unique_ptr<Fracture> staged;
+	std::vector<glm::dvec4> projected;
+	projected.reserve(Mesh.Particles.size());
+	for (size_t i=0; i<Mesh.Particles.size(); ++i)
+		projected.push_back(plane.Project(displayed ? (*displayed)[i] : Mesh.Particles[i].Position));
+	std::vector<Blade::Section> sections, blockers;
+	plane.Occlusion(occluders,blockers);
+	std::vector<CutFace> cuts;
+	std::vector<uint32_t> output;
+	double nearest = std::numeric_limits<double>::max();
+	uint32_t nextTip = Invalid;
+	for (double begin=0.; begin<1.; )
+	{
+		const auto& source = staged && !staged->Triangles.empty() ? staged->Triangles : Mesh.Indices;
+		sections.clear();
+		for (size_t off=0; off<source.size(); off+=3)
+		{
+			const auto* v = source.data()+off;
+			const auto& a = projected[v[0]];
+			const auto& b = projected[v[1]];
+			const auto& c = projected[v[2]];
+			if ((a.x>0. && b.x>0. && c.x>0.) || (a.x<0. && b.x<0. && c.x<0.)) continue;
+			const glm::dvec4 p[] = {a,b,c};
+			Blade::Section s;
+			if (!plane.Intersect(p,begin,s)) continue;
+			s.Face = uint32_t(off/3);
+			sections.push_back(s);
+		}
+		if (sections.empty()) break;
+		for (const auto& blocker : blockers)
+			if (blocker.End>begin) sections.push_back(blocker);
+		const double end = plane.Visible(sections,begin,radius);
+		if (!(end>begin)) return 0;
+		if (std::none_of(sections.begin(),sections.end(),[](const auto& s) { return s.Last>s.First; })) break;
+		if (!staged)
+		{
+			staged = std::make_unique<Fracture>(*this);
+			if (displayed) staged->Displayed = *displayed;
+		}
+		auto& edit = *staged;
+		cuts.assign(source.size()/3,{});
+		edit.Samples.clear();
+		bool hit = false;
+		for (const auto& s : sections)
+		{
+			const double last = std::min(s.Last,end);
+			if (last-s.First<=Blade::Tolerance) continue;
+			const auto* f = source.data()+3*s.Face;
+			const uvec3 v(f[0],f[1],f[2]);
+			auto& cut = cuts[s.Face];
+			cut.A = edit.Endpoint(v,s.Weights(s.First,edit,v,Thickness),Thickness);
+			cut.B = edit.Endpoint(v,s.Weights(last,edit,v,Thickness),Thickness);
+			if (last>=1.-Blade::Tolerance && s.Zb<nearest)
+			{
+				nextTip = cut.B.Id;
+				nearest = s.Zb;
+			}
+			if (cut.A.Id==cut.B.Id) cut={};
+			else hit=true;
+		}
+		if (hit)
+		{
+			edit.SplitSeams();
+			if (!edit.Valid || !edit.Subdivide(source,cuts,output)) return 0;
+			edit.Triangles.swap(output);
+			if (end<1.)
+				for (size_t k=projected.size(); k<edit.Particles.size(); ++k)
+					projected.push_back(plane.Project(edit.Surface(uint32_t(k))));
+		}
+		else
+		{
+			// Both ends can snap to the same new edge sample. If no face
+			// uses it this pass, leave no unused particles in the next one.
+			if (nextTip>=projected.size()) nextTip = Invalid;
+			edit.Particles.resize(projected.size());
+			if (displayed) edit.Displayed.resize(projected.size());
+			edit.Stress.resize(projected.size());
+			edit.Contact.resize(projected.size());
+		}
+		begin = end;
+	}
+	if (!staged || !staged->KeepInteriorSeams() || staged->Seams.empty())
+	{
+		if (tip && nextTip==previous) BladeTip = previous;
+		return 0;
+	}
+	const auto separated = uint32_t(staged->Seams.size());
+	if (!staged->Commit(*this)) return 0;
+	Rebuild(Density,true);
+	BladeTip = nextTip;
+	BladeTopology = Mesh.TopologyRevision;
+	return separated;
+}
