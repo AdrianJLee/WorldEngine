@@ -70,31 +70,50 @@ vec2 ClosestSegments(const vec3& a, const vec3& b, const vec3& c, const vec3& d)
 // applying another layer of friction to the same resting contact.
 constexpr float InnerSkin = .5f;
 
+template<bool Edges>
+inline vec3 FeatureOffset(const vec3& a, const vec3& b, const vec3& c, const vec3& d, vec4& coeff)
+{
+	if constexpr (Edges)
+	{
+		const vec2 st = ClosestSegments(a, b, c, d);
+		coeff = vec4(1 - st.x, st.x, st.y - 1, -st.y);
+		return glm::mix(a, b, st.x) - glm::mix(c, d, st.y);
+	}
+	else
+	{
+		const vec3 bary = ClosestTriangle(a, b, c, d);
+		coeff = vec4(1.0f, -bary);
+		return (a - b) - (c - b) * bary.y - (d - b) * bary.z;
+	}
+}
+
 template<bool Edges, bool secondary = false>
 bool SweepFeatures(const Node& a, const Node& b, const Node& c, const Node& d,
 	vec4& coeff, vec3& normal, float& gap, float* hitTime = nullptr)
 {
-	const vec3 da = a.X - a.Start, db = b.X - b.Start, dc = c.X - c.Start, dd = d.X - d.Start;
 	const float bound = (secondary ? InnerSkin : 1.f) * (Edges ? std::max(a.Radius, b.Radius) + std::max(c.Radius, d.Radius)
 		: a.Radius + std::max(b.Radius, std::max(c.Radius, d.Radius)));
+	// Most witnesses in a pile are already inside the skin. Evaluate the
+	// initial simplex directly. Only advancement or a coincident witness
+	// needs displacement vectors and interpolated positions.
+	vec3 diff = FeatureOffset<Edges>(a.Start, b.Start, c.Start, d.Start, coeff);
+	float distance = glm::length(diff);
 	float t = 0.0f;
+	if (distance <= bound + 2e-6f && distance > 1e-8f)
+	{
+		if (hitTime) *hitTime = 0.f;
+		gap = glm::dot(glm::abs(coeff), vec4(a.Radius, b.Radius, c.Radius, d.Radius));
+		normal = diff / distance;
+		return true;
+	}
+	const vec3 da = a.X - a.Start, db = b.X - b.Start, dc = c.X - c.Start, dd = d.X - d.Start;
 	for (int k = 0; k < 24; ++k)
 	{
-		const vec3 pa = a.Start + da * t, pb = b.Start + db * t, pc = c.Start + dc * t, pd = d.Start + dd * t;
-		vec3 diff;
-		if constexpr (Edges)
+		if (k)
 		{
-			const vec2 st = ClosestSegments(pa, pb, pc, pd);
-			coeff = vec4(1 - st.x, st.x, st.y - 1, -st.y);
-			diff = glm::mix(pa, pb, st.x) - glm::mix(pc, pd, st.y);
+			diff = FeatureOffset<Edges>(a.Start + da * t, b.Start + db * t, c.Start + dc * t, d.Start + dd * t, coeff);
+			distance = glm::length(diff);
 		}
-		else
-		{
-			const vec3 bary = ClosestTriangle(pa, pb, pc, pd);
-			coeff = vec4(1.0f, -bary);
-			diff = (pa - pb) - (pc - pb) * bary.y - (pd - pb) * bary.z;
-		}
-		const float distance = glm::length(diff);
 		if (distance <= bound + 2e-6f)
 		{
 			if (hitTime) *hitTime = t;
@@ -103,6 +122,7 @@ bool SweepFeatures(const Node& a, const Node& b, const Node& c, const Node& d,
 				normal = diff / distance;
 			else
 			{
+				const vec3 pa = a.Start + da * t, pb = b.Start + db * t, pc = c.Start + dc * t, pd = d.Start + dd * t;
 				const vec3 velocity = da * coeff.x + db * coeff.y + dc * coeff.z + dd * coeff.w;
 				const vec3 axis = Edges ? glm::cross(pb - pa, pd - pc) : glm::cross(pc - pb, pd - pb);
 				normal = Direction(axis, Direction(-velocity, vec3(0, 1, 0)));
@@ -230,37 +250,116 @@ std::vector<uint32_t> ClassifyCharts(State& s)
 	return groups;
 }
 
-void State::BuildTree(const std::vector<uint32_t>& parents, const std::vector<Membrane>& previous)
+// In a shredded sheet, repeated median searches scan the whole pile at
+// each tree level. Sort centroid keys once, then split on the most
+// significant differing bit. Quantization affects only ordering: the
+// leaves and internal boxes still enclose the exact swept triangles.
+static void OrderByPosition(const std::vector<vec3>& centers, uint32_t begin, uint32_t end,
+	std::vector<uint32_t>& keys, std::vector<uint32_t>& order, std::vector<uint32_t>& scratch)
 {
+	if (begin == end) return;
+	vec3 lo = centers[begin], hi = lo;
+	for (uint32_t i = begin + 1; i < end; ++i)
+	{
+		lo = glm::min(lo, centers[i]);
+		hi = glm::max(hi, centers[i]);
+	}
+	const vec3 span = hi - lo;
+	const float extent = std::max(span.x, std::max(span.y, span.z));
+	const float scale = extent > 1e-12f && std::isfinite(extent) ? 1023.f / extent : 0.f;
+	auto spread = [](float value) {
+		uint32_t x = value > 0.f ? static_cast<uint32_t>(std::min(1023.f, value)) : 0;
+		x = (x | (x << 16)) & 0x030000ffu;
+		x = (x | (x << 8)) & 0x0300f00fu;
+		x = (x | (x << 4)) & 0x030c30c3u;
+		return (x | (x << 2)) & 0x09249249u;
+	};
+	for (uint32_t i = begin; i < end; ++i)
+	{
+		const vec3 v = (centers[i] - lo) * scale;
+		keys[i] = spread(v.x) | (spread(v.y) << 1) | (spread(v.z) << 2);
+		scratch[i] = i;
+	}
+	// The initial face ID breaks ties deterministically, including
+	// completely coincident scraps and zero-extent coordinate axes.
+	for (int pass = 0; pass < 3; ++pass)
+	{
+		const auto& input = pass == 1 ? order : scratch;
+		auto& output = pass == 1 ? scratch : order;
+		const auto digit = [&](uint32_t index) { return (keys[index] >> (10 * pass)) & 1023u; };
+		std::array<uint32_t, 1024> offsets {};
+		for (uint32_t i = begin; i < end; ++i) ++offsets[digit(input[i])];
+		uint32_t cursor = begin;
+		for (auto& count : offsets)
+		{
+			const uint32_t n = count;
+			count = cursor;
+			cursor += n;
+		}
+		for (uint32_t i = begin; i < end; ++i) output[offsets[digit(input[i])]++] = input[i];
+	}
+}
+
+void State::BuildTree(const std::vector<uint32_t>& parents, const std::vector<Membrane>& previous, uint32_t unchanged)
+{
+	FaceLocations.clear();
+	const bool retain = ReceiverBounds && !Dormant.empty() && TreeMotion.size() == Tree.size();
+	ReceiverBounds = false;
+	RefitPatch.clear();
 	static std::atomic<uint64_t> nextToken {1};
 	ContactToken = nextToken.fetch_add(1, std::memory_order_relaxed);
 	History.clear();
 	HistorySlots.clear();
+	if (parents.empty()) ContactSources.clear();
+	if (Nodes.size() > OriginalCount)
+	{
+		const size_t first = ContactSources.size();
+		ContactSources.resize(Nodes.size());
+		for (size_t i = first; i < Nodes.size(); ++i)
+		{
+			const auto& p = Mesh.Particles[i];
+			uint64_t mask = 0;
+			for (int k = 0; k < 3; ++k)
+				if (p.SourceWeights[k] > 0.f) mask |= uint64_t(1) << (p.Sources[k] & 63);
+			ContactSources[i] = mask;
+		}
+	}
 	const uint32_t count = static_cast<uint32_t>(Faces.size());
-	auto oldFeatures = std::move(Features);
-	Features.assign(count, 0);
+	// On an intact lattice the chart proof often discards entire tiles.
+	// Once fragmented a face can be tested against many layers in a pile.
+	FaceProjections.resize(Nodes.size() > OriginalCount + OriginalCount / 3 ? count : 0);
+	if (!Dormant.empty())
+	{
+		Features.swap(PreviousFeatures);
+		FaceFans.swap(PreviousFans);
+	}
+	Features.resize(count);
+	std::fill(Features.begin() + unchanged, Features.begin() + DynamicFaces, uint8_t(0));
+	FaceFans.resize(count);
 	if (!Dormant.empty())
 		for (size_t i=0; i<parents.size(); ++i)
 		{
 			const uint32_t id=SurfaceToFace[i];
-			if (Dormant[Faces[id].V.x]) Features[id]=oldFeatures[parents[i]];
+			if (id >= unchanged && id < DynamicFaces) continue;
+			Features[id]=PreviousFeatures[parents[i]];
+			FaceFans[id]=PreviousFans[parents[i]];
 		}
 	// These per-rebuild flags are visited for every triangle corner. Byte
 	// storage avoids read/modify/write proxies in the feature ownership pass.
-	std::vector<uint8_t> seen(Nodes.size(), 0);
+	SeenCorners.assign(Nodes.size(), 0);
 	IncidentTips.assign(Edges.size(), glm::uvec2(Invalid));
-	for (uint32_t i = 0; i < count; ++i)
+	for (uint32_t i = unchanged; i < DynamicFaces; ++i)
 	{
 		const auto& v = Faces[i].V;
-		if (!Dormant.empty() && Dormant[v.x]) continue;
 		// Each feature has exactly one owner leaf. This removes repeated contacts
 		// without a hash lookup or a global pair buffer in the frame loop.
 		for (int k = 0; k < 3; ++k)
 		{
-			if (!seen[v[k]])
+			if (!SeenCorners[v[k]])
 				Features[i] |= uint8_t(1u << k);
-			seen[v[k]] = true;
+			SeenCorners[v[k]] = true;
 			const uint32_t index = EdgeSlot(v[k], v[(k + 1) % 3]);
+			FaceFans[i][k] = index;
 			auto& tips = IncidentTips[index];
 			const uint32_t tip = v[(k+2)%3];
 			if (tips.x == Invalid)
@@ -272,6 +371,17 @@ void State::BuildTree(const std::vector<uint32_t>& parents, const std::vector<Me
 				tips.y = tips.y == Invalid ? tip : tips.x; // ambiguous non-manifold edge
 		}
 	}
+	// Resolve the incidence table once, before it can be discarded by a
+	// later graph compaction. A dormant face retains its original corner
+	// order and material IDs. A split or a wake rebuilds the entire fan.
+	for (uint32_t i = unchanged; i < DynamicFaces; ++i)
+		for (int k = 0; k < 3; ++k)
+		{
+			auto& across = FaceFans[i][k];
+			const auto tips = IncidentTips[across];
+			across = tips.y == Invalid || tips.x == tips.y ? Invalid :
+				tips.x == Faces[i].V[(k + 2) % 3] ? tips.y : tips.x;
+		}
 	// Editing only splits or duplicates triangles. Keep the parent hierarchy
 	// and replace just the split leaves with balanced children. Update leaf
 	// indices after constraint sorting. Only the touched charts lose their
@@ -280,13 +390,22 @@ void State::BuildTree(const std::vector<uint32_t>& parents, const std::vector<Me
 	const bool scattered = Mesh.Particles.size()>OriginalCount+OriginalCount/3 && Mesh.Performance.AutoPerformance;
 	if (!parents.empty() && !Tree.empty() && TreeEdits < (scattered ? 10u : 48u))
 	{
-		std::vector<uint32_t> offsets(previous.size()+1,0);
+		auto& offsets = TreeKeys;
+		offsets.assign(previous.size()+1,0);
 		for (auto parent : parents) ++offsets[parent+1];
 		std::partial_sum(offsets.begin(),offsets.end(),offsets.begin());
-		auto cursor = offsets;
-		std::vector<uint32_t> children(count);
+		auto& cursor = TreeScratch;
+		cursor = offsets;
+		auto& children = TreeOrder;
+		children.resize(count);
 		for (size_t i = 0; i < parents.size(); ++i) children[cursor[parents[i]]++] = SurfaceToFace[i];
 		const auto oldNodes = static_cast<uint32_t>(Tree.size());
+		FirstGraft = oldNodes;
+		// A leaf can go to sleep while still on the moving schedule. Its
+		// last inner sweep may have used a smaller skin. Revisit every such
+		// leaf, even if it ended that sweep with a stationary motion mask.
+		if (retain)
+			for (uint32_t node : RefitOrder) TreeMotion[node] = 1;
 		uint32_t extraDepth = 0;
 		auto split = [&](auto&& recurse, uint32_t slot, uint32_t begin, uint32_t end, uint32_t depth) -> void
 		{
@@ -311,40 +430,73 @@ void State::BuildTree(const std::vector<uint32_t>& parents, const std::vector<Me
 			if (b != Invalid)
 			{
 				Subtrees[node].Leaves = Subtrees[a].Leaves + Subtrees[b].Leaves;
+				if (retain)
+				{
+					TreeMotion[node] = TreeMotion[a] | TreeMotion[b];
+					if (TreeMotion[node] & 1) RefitPatch.push_back(node);
+				}
 				continue;
 			}
 			const auto first = offsets[a], end = offsets[a+1];
 			if (end == first+1 && previous[a].V == Faces[children[first]].V)
 			{
 				Tree[node].Left = children[first];
+				if (retain && (TreeMotion[node] != 2 || children[first] < DynamicFaces ||
+					Dormant[previous[a].V.x] != 1))
+				{
+					TreeMotion[node] = 1;
+					RefitPatch.push_back(node);
+				}
 				continue;
 			}
 			const auto chart = Subtrees[node].ChartId;
 			if (chart != Invalid) Charts[chart].X = Invalid;
 			split(split,node,first,end,0);
+			if (retain)
+			{
+				TreeMotion[node] = 1;
+				RefitPatch.push_back(node);
+			}
+		}
+		// Multiple strokes can fall between two physical sweeps. Grow
+		// the pending dirty branches, retaining the same cold receiver
+		// boxes and vertex addresses until a primary refit consumes them.
+		if (retain)
+		{
+			TreeMotion.resize(Tree.size(),uint8_t(1));
+			ReceiverBounds = true;
 		}
 		TreeEdits += extraDepth;
 		return;
 	}
 	TreeEdits = 0;
 	Tree.clear();
-	Tree.reserve(count * 2);
+	if (Tree.capacity()<2ull*count) Tree.reserve(3ull*count);
 	Subtrees.clear();
-	Subtrees.reserve(count * 2);
-	std::vector<uint32_t> order(count);
-	std::iota(order.begin(), order.end(), 0u);
+	if (Subtrees.capacity()<2ull*count) Subtrees.reserve(3ull*count);
+	auto& order = TreeOrder;
+	order.resize(count);
 	// Detached patches can move to opposite sides of the scene and pile
 	// up far from their UV neighbours. Repartition in current space.
 	Charts.clear();
 	auto groups = scattered ? std::vector<uint32_t>{} : ClassifyCharts(*this);
-	std::vector<vec3> centers(groups.empty() ? count : 0);
+	auto& centers = FaceCenters;
+	centers.resize(groups.empty() ? count : 0);
 	for (uint32_t i = 0; i < centers.size(); ++i)
 	{
 		const auto& v = Faces[i].V;
 		auto position = [&](uint32_t j) { return scattered ? Mesh.Particles[j].Position : Mesh.Particles[j].Rest; };
 		centers[i] = (position(v.x)+position(v.y)+position(v.z))/3.0f;
 	}
-	if (!groups.empty())
+	const bool spatial = scattered && count >= 1024;
+	if (spatial)
+	{
+		TreeKeys.resize(count);
+		TreeScratch.resize(count);
+		OrderByPosition(centers, 0, DynamicFaces, TreeKeys, order, TreeScratch);
+		OrderByPosition(centers, DynamicFaces, count, TreeKeys, order, TreeScratch);
+	}
+	else if (!groups.empty())
 	{
 		std::vector<uint32_t> cursor(Charts.size() * 16 + 1, 0);
 		for (uint32_t key : groups) ++cursor[key + 1];
@@ -355,6 +507,7 @@ void State::BuildTree(const std::vector<uint32_t>& parents, const std::vector<Me
 			groups[i] /= 16;
 		}
 	}
+	else std::iota(order.begin(), order.end(), 0u);
 	auto build = [&](auto&& recurse, uint32_t begin, uint32_t end) -> uint32_t
 	{
 		const uint32_t slot = static_cast<uint32_t>(Tree.size());
@@ -390,6 +543,27 @@ void State::BuildTree(const std::vector<uint32_t>& parents, const std::vector<Me
 		{
 			Tree[slot].Left = recurse(recurse, 0, DynamicFaces);
 			Tree[slot].Right = recurse(recurse, DynamicFaces, count);
+			return slot;
+		}
+		if (spatial)
+		{
+			const uint32_t lo = TreeKeys[order[begin]], hi = TreeKeys[order[end - 1]];
+			uint32_t mid = begin + (end - begin) / 2;
+			if (lo != hi)
+			{
+				uint32_t bits = lo ^ hi;
+				bits |= bits >> 1;
+				bits |= bits >> 2;
+				bits |= bits >> 4;
+				bits |= bits >> 8;
+				bits |= bits >> 16;
+				const uint32_t key = hi & ~(bits >> 1);
+				const auto split = std::lower_bound(order.data() + begin, order.data() + end, key,
+					[&](uint32_t face, uint32_t value) { return TreeKeys[face] < value; });
+				mid = static_cast<uint32_t>(split - order.data());
+			}
+			Tree[slot].Left = recurse(recurse, begin, mid);
+			Tree[slot].Right = recurse(recurse, mid, end);
 			return slot;
 		}
 		vec3 lo = centers[order[begin]], hi = lo;
@@ -492,6 +666,25 @@ bool SeparatedCharts(const State& s, uint32_t i, uint32_t j)
 	return Separated(u, v, std::max(a.Radius, b.Radius));
 }
 
+// A sleeping triangle still receives active queries. For a mixed subtree,
+// the only possible pairs are (query A, all B) or (all A, query B).
+// An inner sweep further restricts the initiators to redirected faces.
+template<bool secondary>
+inline bool CandidatePair(const State& a, uint32_t i, const State& b, uint32_t j)
+{
+	if (a.SkipPair(i, b, j)) return false;
+	const uint8_t x = secondary ? a.RedirectedTree[i] : a.HasRest ? a.TreeMotion[i] : 1;
+	const uint8_t y = secondary ? b.RedirectedTree[j] : b.HasRest ? b.TreeMotion[j] : 1;
+	if constexpr (secondary)
+		if (!((x | y) & 1)) return false;
+	const auto& left = a.Tree[i];
+	const auto& right = b.Tree[j];
+	if (&a == &b && i == j) return left.Right != Invalid;
+	if (x == 1 || y == 1) return left.Box.Overlaps(right.Box);
+	return ((x & 1) && a.QueryBounds[i].Overlaps(right.Box)) ||
+		((y & 1) && left.Box.Overlaps(b.QueryBounds[j]));
+}
+
 template<bool secondary>
 void State::QueueContacts(State& other)
 {
@@ -506,11 +699,8 @@ void State::QueueContacts(State& other)
 	{
 		const auto& left = Tree[a];
 		const auto& right = other.Tree[b];
-		if (SkipPair(a,other,b)) return;
-		if constexpr (secondary)
-			if (!RedirectedTree[a] && !other.RedirectedTree[b]) return;
+		if (!CandidatePair<secondary>(*this, a, other, b)) return;
 		const bool same = self && a == b;
-		if (same ? left.Right == Invalid : !left.Box.Overlaps(right.Box)) return;
 		const auto x = Subtrees[a], y = other.Subtrees[b];
 		const bool charts = !secondary && self && !Charts.empty();
 		const bool topA = charts && x.ChartId == Invalid;
@@ -554,42 +744,90 @@ void State::QueueContacts(State& other)
 }
 
 template<bool secondary>
+inline State::FaceProjection ProjectFace(const State& state, const uvec3& v)
+{
+	const auto& x = state.Nodes[v.x];
+	const auto& y = state.Nodes[v.y];
+	const auto& z = state.Nodes[v.z];
+	const vec3 n = glm::cross(y.Start - x.Start, z.Start - x.Start);
+	const float n2 = Square(n);
+	if (n2 < 1e-20f) return {n, 0.f, 0.f, 0.f};
+	const float length = std::sqrt(n2);
+	const float radius = std::max(x.Radius, std::max(y.Radius, z.Radius));
+	const float margin = ((secondary ? InnerSkin : 1.f) * radius + 2e-6f) * length;
+	// Use the same moving origin on both faces. Rigid translation cancels
+	// even for fast-falling folds. Each relative trajectory is affine, so
+	// its endpoints still enclose every intermediate CCD sample.
+	const float dy = glm::dot(y.X - x.X, n), dz = glm::dot(z.X - x.X, n);
+	return {n, length, std::min(0.f, std::min(dy, dz)) - margin,
+		std::max(0.f, std::max(dy, dz)) + margin};
+}
+
+// The collision exemption for a split tip ends at the first accepted
+// separation. Do not test the tentative end of a grab. A retained group
+// is valid until one of its edges opens, a new cut branches at the tip,
+// or a previously stationary endpoint moves or changes its skin.
+void State::UpdateSeams()
+{
+	auto open = [&](const glm::uvec2& pair)
+	{
+		const auto& a = Nodes[pair.x];
+		const auto& b = Nodes[pair.y];
+		const float gap = a.Radius + b.Radius;
+		return Square(a.Start - b.Start) > gap * gap;
+	};
+	// The same bounds validity check covers edits to frozen positions
+	// and radii. Waking an island explicitly invalidates the subset, even
+	// when all its vertices are still on the BVH's moving schedule.
+	if (CachedBounds && SeamsCurrent && std::none_of(MovingSeams.begin(),MovingSeams.end(),open)) return;
+	SeamsCurrent = HasRest && Mesh.ActiveVertices < Nodes.size()/2;
+	MovingSeams.clear();
+	FreshCorner.assign(Nodes.size(), Invalid);
+	auto group = [&](uint32_t i)
+	{
+		if (FreshCorner[i] == Invalid) FreshCorner[i] = i;
+		while (FreshCorner[i] != i) i = FreshCorner[i];
+		return i;
+	};
+	size_t keep = 0;
+	for (const auto pair : Unopened)
+	{
+		if (open(pair)) continue;
+		const auto aGroup = group(pair.x), bGroup = group(pair.y);
+		FreshCorner[bGroup] = aGroup;
+		Unopened[keep++] = pair;
+		if (SeamsCurrent && (!Fixed(pair.x) || !Fixed(pair.y))) MovingSeams.push_back(pair);
+	}
+	Unopened.resize(keep);
+	for (const auto pair : Unopened)
+	{
+		FreshCorner[pair.x] = group(pair.x);
+		FreshCorner[pair.y] = group(pair.y);
+	}
+}
+
+template<bool secondary, bool wakeOnly>
 void State::Refit()
 {
-	if (!secondary && !Unopened.empty())
+	static_assert(!wakeOnly || !secondary);
+	// The first inner pass always samples both endpoints again, since
+	// overlap repair can move Start. Later inner projections only change X.
+	// Even sub-threshold motion updates the receiver's bounds and planes.
+	const bool incremental = secondary && ChangedCount != Invalid;
+	if (incremental)
 	{
-		// Test the last solved positions, never the tentative end of a
-		// grab. Opening is irreversible, even across a subsequent cut.
-		// Several strokes may branch at one old corner. Only corners in
-		// the same still-closed split can share a contact exemption. Once
-		// separated, coincident rest positions are not a reason to ignore CCD.
-		FreshCorner.assign(Nodes.size(), Invalid);
-		auto group = [&](uint32_t i)
+		if (!ChangedCount)
 		{
-			if (FreshCorner[i] == Invalid) FreshCorner[i] = i;
-			while (FreshCorner[i] != i) i = FreshCorner[i];
-			return i;
-		};
-		size_t keep = 0;
-		for (const auto pair : Unopened)
-		{
-			const auto& a = Nodes[pair.x];
-			const auto& b = Nodes[pair.y];
-			const float gap = a.Radius + b.Radius;
-			if (Square(a.Start - b.Start) > gap * gap) continue;
-			const auto aGroup = group(pair.x), bGroup = group(pair.y);
-			FreshCorner[bGroup] = aGroup;
-			Unopened[keep++] = pair;
+			std::fill(RedirectedTree.begin(), RedirectedTree.end(), uint8_t(0));
+			return;
 		}
-		Unopened.resize(keep);
-		for (const auto pair : Unopened)
-		{
-			FreshCorner[pair.x] = group(pair.x);
-			FreshCorner[pair.y] = group(pair.y);
-		}
+		ChangedBranches.assign(Tree.size(), 0);
 	}
+	if constexpr (!secondary && !wakeOnly)
+		if (!Unopened.empty()) UpdateSeams();
 	if (HasRest) TreeMotion.resize(Tree.size());
 	else CachedBounds = false;
+	if (secondary || HasRest) QueryBounds.resize(Tree.size());
 	if constexpr (secondary) RedirectedTree.resize(Tree.size());
 	else SweepEnd.resize(Nodes.size());
 	// Keep full-skin boxes for sleeping leaves in both passes. These are
@@ -598,15 +836,21 @@ void State::Refit()
 	// Waking, retiring, edits and changes to the skin invalidate the list.
 	const bool cache = !secondary && !CachedBounds && HasRest &&
 		(Mesh.ActiveVertices + 256 < Nodes.size() || Mesh.ActiveVertices <= Nodes.size() * 3 / 4);
+	// A tree splice has an exact list for the current moving material.
+	// All omitted leaves are immutable full-skin receivers from a previous
+	// primary pass. A just-settled leaf in the patch still needs all corners.
+	const bool patch = cache && !wakeOnly && MovingListReady && !RefitPatch.empty();
 	if (cache)
 	{
-		MovingVertices.clear();
+		if (!patch) MovingVertices.clear();
 		RefitOrder.clear();
 		Redirected.assign(Nodes.size(), 0);
 		RedirectedTree.assign(Tree.size(), 0);
 	}
 	auto vertex = [&](size_t i)
 	{
+		if constexpr (wakeOnly) return;
+		if (incremental && !ChangedVertices[i]) return;
 		const auto& n = Nodes[i];
 		if constexpr (!secondary) SweepEnd[i] = n.X;
 		const float radius = (secondary ? InnerSkin : 1.f) * n.Radius;
@@ -615,18 +859,54 @@ void State::Refit()
 	auto refit = [&](size_t i)
 	{
 		auto& cell = Tree[i];
+		if (incremental)
+		{
+			bool changed;
+			if (cell.Right == Invalid)
+			{
+				const auto& v = Faces[cell.Left].V;
+				changed = (ChangedVertices[v.x] | ChangedVertices[v.y] | ChangedVertices[v.z]) != 0;
+			}
+			else changed = (ChangedBranches[cell.Left] | ChangedBranches[cell.Right]) != 0;
+			if (!changed)
+			{
+				RedirectedTree[i] = 0;
+				return;
+			}
+			ChangedBranches[i] = 1;
+		}
 		if (cell.Right == Invalid)
 		{
 			const auto& v = Faces[cell.Left].V;
 			if (HasRest) TreeMotion[i] = Mesh.Resting[v.x]==2 ? 0 : Mesh.Resting[v.x] ? 2 : 1;
-			cell.Box = Swept[v.x].Union(Swept[v.y]).Union(Swept[v.z]);
+			if constexpr (!wakeOnly) cell.Box = Swept[v.x].Union(Swept[v.y]).Union(Swept[v.z]);
+			// Rebuilding the BVH after a cut changes triangle numbering even
+			// in the frozen tail. Project only active faces eagerly. Sleeping
+			// faces are exact, read-only receivers and rarely reach a leaf test.
+			if (!wakeOnly && !FaceProjections.empty() && cell.Left<DynamicFaces)
+				FaceProjections[cell.Left] = ProjectFace<secondary>(*this, v);
 			if constexpr (secondary) RedirectedTree[i] = Redirected[v.x] | Redirected[v.y] | Redirected[v.z];
 		}
 		else
 		{
-			cell.Box = Tree[cell.Left].Box.Union(Tree[cell.Right].Box);
+			if constexpr (!wakeOnly) cell.Box = Tree[cell.Left].Box.Union(Tree[cell.Right].Box);
 			if (HasRest) TreeMotion[i] = TreeMotion[cell.Left] | TreeMotion[cell.Right];
-			if constexpr (secondary) RedirectedTree[i] = RedirectedTree[cell.Left] | RedirectedTree[cell.Right];
+			// Bit 0 denotes a query, bit 1 marks a partial subtree. Reuse
+			// the full box for homogeneous branches, writing only mixed ones.
+			if constexpr (secondary)
+			{
+				const uint8_t a = RedirectedTree[cell.Left], b = RedirectedTree[cell.Right];
+				RedirectedTree[i] = a == b ? a : 3;
+			}
+			if (!secondary && !HasRest) return;
+			const auto& mask = secondary ? RedirectedTree : TreeMotion;
+			if (mask[i] != 3) return;
+			const auto query = [&](uint32_t child) -> const Bounds& {
+				return mask[child] == 3 ? QueryBounds[child] : Tree[child].Box;
+			};
+			if (!(mask[cell.Left] & 1)) QueryBounds[i] = query(cell.Right);
+			else if (!(mask[cell.Right] & 1)) QueryBounds[i] = query(cell.Left);
+			else QueryBounds[i] = query(cell.Left).Union(query(cell.Right));
 		}
 	};
 	if (CachedBounds)
@@ -635,31 +915,65 @@ void State::Refit()
 		for (uint32_t i : RefitOrder) refit(i);
 		return;
 	}
-	for (size_t i = 0; i < Nodes.size(); ++i)
+	if (patch)
 	{
-		vertex(i);
-		if (cache && !Mesh.Resting[i]) MovingVertices.push_back(uint32_t(i));
+		for (uint32_t i : MovingVertices) vertex(i);
 	}
-	for (size_t i = Tree.size(); i-- > 0;)
+	else
+		for (size_t i = 0; i < Nodes.size(); ++i)
+		{
+			vertex(i);
+			if (cache && !Mesh.Resting[i]) MovingVertices.push_back(uint32_t(i));
+		}
+	auto update = [&](uint32_t i)
 	{
+		if (patch && Tree[i].Right==Invalid)
+		{
+			const auto& v = Faces[Tree[i].Left].V;
+			if (Mesh.Resting[v.x]) { vertex(v.x); vertex(v.y); vertex(v.z); }
+		}
 		refit(i);
-		if (cache && (TreeMotion[i]&1)) RefitOrder.push_back(uint32_t(i));
+		if (cache && (TreeMotion[i]&1)) RefitOrder.push_back(i);
+	};
+	if (cache && !wakeOnly && !RefitPatch.empty())
+	{
+		for (uint32_t i=uint32_t(Tree.size()); i-- > FirstGraft;) update(i);
+		for (uint32_t node : RefitPatch) update(node);
 	}
+	else
+		for (uint32_t i=uint32_t(Tree.size()); i-- > 0;) update(i);
+	RefitPatch.clear();
+	if constexpr (!secondary) ReceiverBounds = cache;
 	CachedBounds = cache;
+	MovingListReady = false;
 }
 
 bool State::MarkRedirected(bool first)
 {
 	if (SweepEnd.empty()) return false;
 	Redirected.resize(Nodes.size());
+	ChangedCount = first ? Invalid : 0;
+	if (!first) ChangedVertices.assign(Nodes.size(), 0);
+	const float fraction = first || EditingDamage ? .5f : BusyGrip() ? .24f :
+		(LoadedHeap() || DistributedDamage()) ? .35f : .08f;
 	bool any = false;
 	auto mark = [&](size_t i)
 	{
 		const auto& p = Nodes[i];
+		if (!first)
+		{
+			if (p.X == SweepEnd[i])
+			{
+				Redirected[i] = 0;
+				return;
+			}
+			ChangedVertices[i] = 1;
+			++ChangedCount;
+		}
 		// Refine if either side used a significant part of the remaining
 		// skin, or a sliding contact could have changed its closest face.
 		const float r = std::max(1.e-5f, p.Radius);
-		const float margin = r * (first ? .5f : .08f);
+		const float margin = r * fraction;
 		const bool changed = Square(p.X - SweepEnd[i]) > margin * margin;
 		const bool sliding = first && Mesh.Contact[i] > 0.f && Square(p.X - p.Start) > 2.f * r * r;
 		Redirected[i] = changed || sliding;
@@ -675,22 +989,22 @@ bool State::ProjectSecondary()
 	// Restore a separating trajectory, without turning a residual overlap
 	// into a second impact. Impulses remain balanced across the two sheets.
 	bool moved = false;
-	for (auto& c : Secondary)
-	{
-		Node* p[4];
-		ContactNodes(*this, c, p);
-		const auto& w = c.Coefficients;
-		const vec3 start = (p[1]->Start - p[0]->Start) * w.y + (p[2]->Start - p[0]->Start) * w.z
-			+ (p[3]->Start - p[0]->Start) * w.w;
-		c.Gap = std::min(c.Gap * InnerSkin, glm::length(start));
-	}
 	for (int iteration = 0; iteration < 3; ++iteration)
 	{
 		bool projected = false;
-		for (const auto& c : Secondary)
+		for (auto& c : Secondary)
 		{
 			Node* p[4];
 			ContactNodes(*this, c, p);
+			if (!iteration)
+			{
+				// Projection only changes X. The starting gap can be
+				// evaluated on first use, even when rows share a node.
+				const auto& w = c.Coefficients;
+				const vec3 start = (p[1]->Start - p[0]->Start) * w.y + (p[2]->Start - p[0]->Start) * w.z
+					+ (p[3]->Start - p[0]->Start) * w.w;
+				c.Gap = std::min(c.Gap * InnerSkin, glm::length(start));
+			}
 			const float depth = ContactDepth(c, p);
 			if (depth <= 1.e-6f) continue;
 			const float inverse = ContactInverseMass(c.Coefficients, p);
@@ -702,6 +1016,9 @@ bool State::ProjectSecondary()
 				p[k]->X += impulse * (w * p[k]->InvMass);
 				(k < c.Split ? *this : *c.Other).RecordContact(c.V[k], std::abs(w));
 			}
+			// A row may be stored on the opposite sheet. Mark both before
+			// the subsequent per-sheet strain and rigid-body corrections.
+			ProjectedContacts = c.Other->ProjectedContacts = true;
 			projected = true;
 		}
 		if (!projected) break;
@@ -710,27 +1027,61 @@ bool State::ProjectSecondary()
 	return moved;
 }
 
+// Stretch limiting and the last capsule projection can move an already
+// resolved garment through its neighbour. Keep every swept separating
+// plane, including those from earlier deflections. Only an inward change
+// of separation may change relative velocity. A pre-existing overlap is a
+// split position correction with no extra friction or kinetic energy.
+float State::ProtectLayers()
+{
+	float residual=0.f;
+	for (const auto& c:LayerGuards)
+	{
+		Node* p[4];
+		ContactNodes(*this,c,p);
+		const auto& w=c.Coefficients;
+		const vec3 end=(p[1]->X-p[0]->X)*w.y+(p[2]->X-p[0]->X)*w.z+(p[3]->X-p[0]->X)*w.w;
+		const float depth=.8f*c.Gap-glm::dot(end,c.Normal);
+		if (depth<=1.e-6f) continue;
+		const float inverse=ContactInverseMass(w,p);
+		if (inverse<=0.f) continue;
+		const vec3 start=(p[1]->Start-p[0]->Start)*w.y+(p[2]->Start-p[0]->Start)*w.z+
+			(p[3]->Start-p[0]->Start)*w.w;
+		const float overlap=std::clamp(depth+glm::dot(end-start,c.Normal),0.f,depth);
+		const vec3 correction=c.Normal*(depth/inverse);
+		const vec3 repair=c.Normal*(overlap/inverse);
+		for (uint32_t k=0; k<4; ++k)
+		{
+			const float fraction=w[k]*p[k]->InvMass;
+			p[k]->X+=correction*fraction;
+			p[k]->Start+=repair*fraction;
+		}
+		residual=std::max(residual,depth);
+	}
+	return residual;
+}
+
 // Adjacent triangles can each nominate their shared edge in addition to
 // the actual face under a sliding point. If walking off the edge into a
 // neighbouring face reduces distance, its edge normal would be a false
 // sideways stop. Keep free rims, non-manifold fans and positive-time CCD.
-inline bool InsideFaceFan(State& s, uint32_t i, uint32_t j, const vec3& toward)
+inline bool InsideFaceFan(const State& s, uint32_t face, int edgeIndex, uint32_t i, uint32_t j, const vec3& toward)
 {
-	const auto slot=s.EdgeSlot(i,j);
-	if (slot==Invalid) return false;
-	const auto& tips = s.IncidentTips[slot];
-	if (tips.y == Invalid || tips.y == tips.x) return false;
+	const uint32_t across = s.FaceFans[face][edgeIndex];
+	if (across == Invalid) return false;
+	const uint32_t tip = s.Faces[face].V[(edgeIndex + 2) % 3];
 	const vec3& a = s.Nodes[i].Start;
 	const vec3 edge = s.Nodes[j].Start - a;
 	const vec3 d = toward - glm::dot(edge,toward) / std::max(1.e-20f,Square(edge)) * edge;
-	return glm::dot(s.Nodes[tips.x].Start-a,d) > 1.e-5f || glm::dot(s.Nodes[tips.y].Start-a,d) > 1.e-5f;
+	return glm::dot(s.Nodes[tip].Start-a,d) > 1.e-5f || glm::dot(s.Nodes[across].Start-a,d) > 1.e-5f;
 }
 
 template<bool Edges, bool secondary>
-void TestFeatures(State& a, State& b, const uvec4& v, std::vector<Contact>& output, std::vector<Contact>& reverse)
+void TestFeatures(State& a, State& b, const uvec4& v, std::vector<Contact>& output, std::vector<Contact>& reverse,
+	uint32_t faceA, uint32_t faceB, int edgeA = 0, int edgeB = 0)
 {
-	if constexpr (secondary)
-		if (!a.Redirected[v.x] && !(Edges ? a : b).Redirected[v.y] && !b.Redirected[v.z] && !b.Redirected[v.w])
+	if constexpr (secondary && Edges)
+		if (!a.Redirected[v.x] && !a.Redirected[v.y] && !b.Redirected[v.z] && !b.Redirected[v.w])
 			return;
 	const Node& n0 = a.Nodes[v.x];
 	const Node& n1 = Edges ? a.Nodes[v.y] : b.Nodes[v.y];
@@ -744,6 +1095,18 @@ void TestFeatures(State& a, State& b, const uvec4& v, std::vector<Contact>& outp
 	float gap = 0.0f, time = 0.0f;
 	if (!SweepFeatures<Edges,secondary>(n0, n1, n2, n3, weights, normal, gap, &time))
 		return;
+	if constexpr (Edges)
+	{
+		// The vertex/triangle sweep owns endpoints. At the time of a
+		// point/edge hit the adjacent triangle is at least as close, and
+		// its swept test includes the same skin. Projecting that point
+		// against every incident edge too adds artificial friction and can
+		// push a falling fold into the next layer. Keep true interior edge
+		// crossings and the original stencils on anchored cloth.
+		if (&a==&b && (a.EditingDamage || a.LoadedHeap()) && (!weights.x || !weights.y || !weights.z || !weights.w) &&
+			a.LooseIsland[v.x]!=Invalid && a.LooseIsland[v.w]!=Invalid)
+			return;
+	}
 	if (&a == &b)
 	{
 		// Only the actual support of a cut feature can exempt it. An unused
@@ -754,7 +1117,8 @@ void TestFeatures(State& a, State& b, const uvec4& v, std::vector<Contact>& outp
 			for (int i = 0; i < (Edges ? 2 : 1); ++i)
 				for (int j = Edges ? 2 : 1; j < 4; ++j)
 				{
-					if (weights[i] == 0.f || weights[j] == 0.f) continue;
+					if (weights[i] == 0.f || weights[j] == 0.f ||
+						!(a.ContactSources[v[i]] & a.ContactSources[v[j]])) continue;
 					const auto& x = p[v[i]];
 					const auto& y = p[v[j]];
 					const float rest2 = Square(x.Rest - y.Rest);
@@ -775,104 +1139,158 @@ void TestFeatures(State& a, State& b, const uvec4& v, std::vector<Contact>& outp
 	{
 		if constexpr (Edges)
 		{
-			if (weights.x && weights.y && InsideFaceFan(a,v.x,v.y,-normal)) return;
-			if (weights.z && weights.w && InsideFaceFan(b,v.z,v.w,normal)) return;
+			if (weights.x && weights.y && InsideFaceFan(a, faceA, edgeA, v.x, v.y, -normal)) return;
+			if (weights.z && weights.w && InsideFaceFan(b, faceB, edgeB, v.z, v.w, normal)) return;
 		}
 		else if (!weights.y || !weights.z || !weights.w)
 		{
 			const int i = weights.y ? 1 : 2, j = weights.w ? 3 : 2;
-			if (i != j && weights[i] && weights[j] && InsideFaceFan(b,v[i],v[j],normal)) return;
+			const int edge = !weights.y ? 1 : !weights.z ? 2 : 0;
+			if (i != j && weights[i] && weights[j] && InsideFaceFan(b, faceB, edge, v[i], v[j], normal)) return;
 		}
 	}
 	const float mu = std::sqrt(std::max(0.0f, a.Step->Material.Friction * b.Step->Material.Friction));
-	EmitContact(a, b, v, weights, normal, gap, mu, Edges ? 2u : 1u, output, reverse);
+	EmitContact<secondary>(a, b, v, weights, normal, gap, mu, Edges ? 2u : 1u, output, reverse);
 }
 
 // Two overlapping swept AABBs often contain parallel sheets with a real
 // air gap. Along either start-face normal, each endpoint of every vertex
 // trajectory bounds the entire sweep. Include both skins and CCD tolerance.
-bool SeparatedByFace(const State& a, const State& b, const uvec3& av, const uvec3& bv)
+template<bool secondary>
+bool SeparatedByFace(const State& a, const State& b, uint32_t face, const uvec3& av, const uvec3& bv)
 {
-	const auto& x = a.Nodes[av.x];
-	const auto& y = a.Nodes[av.y];
-	const auto& z = a.Nodes[av.z];
-	const vec3 n = glm::cross(y.Start - x.Start, z.Start - x.Start);
-	const float n2 = Square(n);
-	if (n2 < 1e-20f) return false;
-	const float r = std::max(x.Radius, std::max(y.Radius, z.Radius)) + 2e-6f;
-	const float length = std::sqrt(n2);
-	const float dx = glm::dot(x.X - x.Start, n), dy = glm::dot(y.X - x.Start, n), dz = glm::dot(z.X - x.Start, n);
-	const float low = std::min(std::min(0.0f, dx), std::min(dy, dz)) - r * length;
-	const float high = std::max(std::max(0.0f, dx), std::max(dy, dz)) + r * length;
+	const auto plane = a.FaceProjections.empty() ? ProjectFace<secondary>(a, av) :
+		face>=a.DynamicFaces ? ProjectFace<false>(a,av) : a.FaceProjections[face];
+	if (plane.Length == 0.f) return false;
+	const auto& origin = a.Nodes[av.x];
+	const float length = (secondary ? InnerSkin : 1.f) * plane.Length;
 	bool above = true, below = true;
 	for (int i = 0; i < 3; ++i)
 	{
 		const auto& p = b.Nodes[bv[i]];
-		const float s = glm::dot(p.Start - x.Start, n), e = glm::dot(p.X - x.Start, n);
-		above &= std::min(s, e) > high + p.Radius * length;
-		below &= std::max(s, e) < low - p.Radius * length;
+		const float s = glm::dot(p.Start - origin.Start, plane.Normal), e = glm::dot(p.X - origin.X, plane.Normal);
+		above &= std::min(s, e) > plane.High + p.Radius * length;
+		below &= std::max(s, e) < plane.Low - p.Radius * length;
 		if (!(above || below)) return false;
 	}
 	return true;
 }
 
-template<bool secondary>
+// Keep the recursive walk small. During a primary self sweep on a fully
+// active sheet both query masks are identically one, even if the cloth has
+// been cut. Keep the same split and visit order as the general traversal.
+template<bool secondary, bool dynamicSelf>
 void State::FindContacts(State& other, uint32_t a, uint32_t b, std::vector<Contact>& forward, std::vector<Contact>& back)
 {
-	const bool self = this == &other;
+	static_assert(!dynamicSelf || !secondary);
+	const bool self = dynamicSelf || this == &other;
 	const auto& left = Tree[a];
 	const auto& right = other.Tree[b];
-	if (SkipPair(a,other,b)) return;
-	if constexpr (secondary)
-		if (!RedirectedTree[a] && !other.RedirectedTree[b]) return;
+	if constexpr (dynamicSelf)
+	{
+		if (a == b ? left.Right == Invalid : !left.Box.Overlaps(right.Box)) return;
+	}
+	else if (!CandidatePair<secondary>(*this, a, other, b)) return;
 	if (self && a == b)
 	{
-		if (left.Right == Invalid) return;
-		FindContacts<secondary>(other, left.Left, left.Left, forward, back);
-		FindContacts<secondary>(other, left.Right, left.Right, forward, back);
-		FindContacts<secondary>(other, left.Left, left.Right, forward, back);
+		FindContacts<secondary, dynamicSelf>(other, left.Left, left.Left, forward, back);
+		FindContacts<secondary, dynamicSelf>(other, left.Right, left.Right, forward, back);
+		FindContacts<secondary, dynamicSelf>(other, left.Left, left.Right, forward, back);
 		return;
 	}
-	if (!left.Box.Overlaps(right.Box)) return;
 	if (left.Right != Invalid || right.Right != Invalid)
 	{
 		if (right.Right == Invalid || (left.Right != Invalid
 			&& Square(left.Box.Hi - left.Box.Lo) >= Square(right.Box.Hi - right.Box.Lo)))
 		{
-			FindContacts<secondary>(other, left.Left, b, forward, back);
-			FindContacts<secondary>(other, left.Right, b, forward, back);
+			FindContacts<secondary, dynamicSelf>(other, left.Left, b, forward, back);
+			FindContacts<secondary, dynamicSelf>(other, left.Right, b, forward, back);
 		}
 		else
 		{
-			FindContacts<secondary>(other, a, right.Left, forward, back);
-			FindContacts<secondary>(other, a, right.Right, forward, back);
+			FindContacts<secondary, dynamicSelf>(other, a, right.Left, forward, back);
+			FindContacts<secondary, dynamicSelf>(other, a, right.Right, forward, back);
 		}
 		return;
 	}
+	TestLeaves<secondary>(other, a, b, forward, back);
+}
+
+// A pair of triangles has nine possible corner equalities. For each
+// pattern, retain just the non-incident edge pairs (bits 0..8) and
+// point/face tests (bits 9..11 and 12..14). A cut duplicates material
+// indices, so even coincident lips get distinct, collidable corners.
+constexpr auto NonIncidentFeatures()
+{
+	std::array<uint16_t, 512> table {};
+	for (uint32_t key = 0; key < table.size(); ++key)
+	{
+		uint32_t tests = (1u << 15) - 1;
+		for (uint32_t i = 0; i < 3; ++i)
+			for (uint32_t j = 0; j < 3; ++j)
+			{
+				if (!(key & (1u << (3*i+j)))) continue;
+				tests &= ~(1u << (9+i));
+				tests &= ~(1u << (12+j));
+				// Each corner belongs to its outgoing and preceding edge.
+				const uint32_t incident = (1u << j) | (1u << ((j+2)%3));
+				tests &= ~((incident << (3*i)) | (incident << (3*((i+2)%3))));
+			}
+		table[key] = static_cast<uint16_t>(tests);
+	}
+	return table;
+}
+
+template<bool secondary>
+void State::TestLeaves(State& other, uint32_t a, uint32_t b, std::vector<Contact>& forward, std::vector<Contact>& back)
+{
+	const bool self = this == &other;
+	const auto& left = Tree[a];
+	const auto& right = other.Tree[b];
 	const uvec3 av = Faces[left.Left].V, bv = other.Faces[right.Left].V;
-	const uint8_t am = Features[left.Left], bm = other.Features[right.Left];
-	if (!am && !bm) return;
-	if ((!self || (av.x != bv.x && av.x != bv.y && av.x != bv.z && av.y != bv.x && av.y != bv.y
-		&& av.y != bv.z && av.z != bv.x && av.z != bv.y && av.z != bv.z))
-		&& (SeparatedByFace(*this, other, av, bv) || SeparatedByFace(other, *this, bv, av))) return;
+	uint8_t am = Features[left.Left], bm = other.Features[right.Left];
+	if constexpr (secondary)
+	{
+		// With a stationary opposite triangle, only the redirected
+		// corners and their incident edges can participate in a retest.
+		const auto affected = [](const State& state, const uvec3& v) {
+			const uint32_t bits = state.Redirected[v.x] | (state.Redirected[v.y] << 1) | (state.Redirected[v.z] << 2);
+			return uint8_t(bits | ((bits | (bits >> 1) | ((bits & 1) << 2)) << 3));
+		};
+		if (!other.RedirectedTree[b]) am &= affected(*this, av);
+		if (!RedirectedTree[a]) bm &= affected(other, bv);
+	}
+	if (!((am | bm) & 7) && (!(am & 56) || !(bm & 56))) return;
+	const auto shared = [&](uint32_t v) {
+		return uint32_t(v == bv.x) | (uint32_t(v == bv.y) << 1) | (uint32_t(v == bv.z) << 2);
+	};
+	const uint32_t key = self ? shared(av.x) | (shared(av.y) << 3) | (shared(av.z) << 6) : 0u;
+	if (!key && (SeparatedByFace<secondary>(*this, other, left.Left, av, bv) ||
+		SeparatedByFace<secondary>(other, *this, right.Left, bv, av))) return;
+	static constexpr auto tests = NonIncidentFeatures();
+	const uint32_t permit = tests[key];
+	am &= uint8_t((permit >> 9) | 56u);
+	bm &= uint8_t((permit >> 12) | 56u);
+	// Repeat the three opposing edge bits once for each row of the mask.
+	const uint32_t pairs = permit & ((bm >> 3) * 0b001001001u);
 	for (int i = 0; i < 3; ++i)
 	{
 		const uint32_t p = av[i], q = bv[i];
-		if ((am & (1 << i)) && (!self || (p != bv.x && p != bv.y && p != bv.z)) && Swept[p].Overlaps(right.Box))
-			TestFeatures<false, secondary>(*this, other, uvec4(p, bv), forward, back);
-		if ((bm & (1 << i)) && (!self || (q != av.x && q != av.y && q != av.z)) && other.Swept[q].Overlaps(left.Box))
-			TestFeatures<false, secondary>(other, *this, uvec4(q, av), back, forward);
-		if (!(am & (8 << i))) continue;
+		if ((am & (1 << i)) && Swept[p].Overlaps(right.Box))
+			TestFeatures<false, secondary>(*this, other, uvec4(p, bv), forward, back, left.Left, right.Left);
+		if ((bm & (1 << i)) && other.Swept[q].Overlaps(left.Box))
+			TestFeatures<false, secondary>(other, *this, uvec4(q, av), back, forward, right.Left, left.Left);
+		const uint32_t opposite = (pairs >> (3*i)) & 7u;
+		if (!opposite || !(am & (8 << i))) continue;
 		const uint32_t r = av[(i + 1) % 3];
 		const Bounds edgeBounds = Swept[p].Union(Swept[r]);
 		if (!edgeBounds.Overlaps(right.Box)) continue;
 		for (int j = 0; j < 3; ++j)
 		{
-			if (!(bm & (8 << j))) continue;
+			if (!(opposite & (1u << j))) continue;
 			const uint32_t s = bv[j], t = bv[(j + 1) % 3];
-			if (self && (p == s || p == t || r == s || r == t)) continue;
 			if (edgeBounds.Overlaps(other.Swept[s].Union(other.Swept[t])))
-				TestFeatures<true, secondary>(*this, other, uvec4(p, r, s, t), forward, back);
+				TestFeatures<true, secondary>(*this, other, uvec4(p, r, s, t), forward, back, left.Left, right.Left, i, j);
 		}
 	}
 }
@@ -954,7 +1372,7 @@ struct RigidSweep
 			glm::quat q(1, 0, 0, 0);
 			if (s.Kind == ClothColliderKind::Box)
 			{
-				q = glm::slerp(s.OldRotation, s.Rotation, t);
+				q = s.OldRotation == s.Rotation ? s.Rotation : glm::slerp(s.OldRotation, s.Rotation, t);
 				const vec3 y = glm::conjugate(q) * (x - a);
 				local = glm::clamp(y, -s.HalfExtents, s.HalfExtents);
 				const vec3 d = y - local;
@@ -1094,7 +1512,7 @@ bool SweepBoxFeature(const RigidSweep& sweep, const vec3& localA, const vec3& lo
 	return false;
 }
 
-void FindBoxFeatures(State& state, const RigidSweep& sweep, uint32_t collider)
+void FindBoxFeatures(State& state, const RigidSweep& sweep, uint32_t collider, std::vector<RigidContact>& out)
 {
 	const auto& s = sweep.Shape;
 	const auto& tree = state.Tree;
@@ -1116,7 +1534,7 @@ void FindBoxFeatures(State& state, const RigidSweep& sweep, uint32_t collider)
 	{
 		const auto& cell = tree[id];
 		if (state.HasRest && !(state.TreeMotion[id]&1)) return;
-		if (!box.Overlaps(cell.Box)) return;
+		if (!box.Overlaps(state.HasRest && state.TreeMotion[id] == 3 ? state.QueryBounds[id] : cell.Box)) return;
 		if (cell.Right != Invalid)
 		{
 			recurse(recurse, cell.Left, i, j, box);
@@ -1130,7 +1548,7 @@ void FindBoxFeatures(State& state, const RigidSweep& sweep, uint32_t collider)
 		{
 			hit.V = v;
 			if (SweepBoxFeature<false>(sweep, local[i], local[i], nodes[v.x], nodes[v.y], nodes[v.z], hit))
-				state.RigidContacts.push_back(hit);
+				out.push_back(hit);
 			return;
 		}
 		const uint8_t mask = state.Features[cell.Left];
@@ -1141,7 +1559,7 @@ void FindBoxFeatures(State& state, const RigidSweep& sweep, uint32_t collider)
 			if (!state.Swept[x].Union(state.Swept[y]).Overlaps(box)) continue;
 			hit.V = {x, y, y};
 			if (SweepBoxFeature<true>(sweep, local[i], local[j], nodes[x], nodes[y], nodes[y], hit))
-				state.RigidContacts.push_back(hit);
+				out.push_back(hit);
 		}
 	};
 	// Query the twenty box features against the root individually. A
@@ -1157,7 +1575,12 @@ void FindBoxFeatures(State& state, const RigidSweep& sweep, uint32_t collider)
 
 void State::FindRigid()
 {
-	for (uint32_t j = 0; j < Sweeps.size(); ++j)
+	FindRigidRange(0,static_cast<uint32_t>(Sweeps.size()),RigidContacts);
+}
+
+void State::FindRigidRange(uint32_t first, uint32_t endCollider, std::vector<RigidContact>& out)
+{
+	for (uint32_t j = first; j < endCollider; ++j)
 	{
 		const auto& sweep = Sweeps[j];
 		const auto& s = sweep.Shape;
@@ -1175,12 +1598,13 @@ void State::FindRigid()
 		{
 			const auto& cell = Tree[index];
 			if (HasRest && !(TreeMotion[index]&1)) return;
-			if (!cell.Box.Overlaps(sweep.Box)) return;
+			const auto& query = HasRest && TreeMotion[index] == 3 ? QueryBounds[index] : cell.Box;
+			if (!query.Overlaps(sweep.Box)) return;
 			if (s.Kind == ClothColliderKind::Capsule)
 			{
-				const vec3 center = (cell.Box.Hi + cell.Box.Lo) * 0.5f - s.OldA;
+				const vec3 center = (query.Hi + query.Lo) * 0.5f - s.OldA;
 				const vec3 d = center - segment * Unit(glm::dot(center, segment) * invLength2);
-				const float limit = coarseRadius + 0.5f * glm::length(cell.Box.Hi - cell.Box.Lo);
+				const float limit = coarseRadius + 0.5f * glm::length(query.Hi - query.Lo);
 				if (Square(d) > limit * limit) return;
 			}
 			if (cell.Right != Invalid)
@@ -1200,7 +1624,7 @@ void State::FindRigid()
 				hit.Weights = vec3(1, 0, 0);
 				hit.Collider = j;
 				if (sweep.HitParticle(Nodes[v[k]], hit))
-					RigidContacts.push_back(hit);
+					out.push_back(hit);
 			}
 			// A small load can pass through the middle of a triangle without
 			// touching a vertex. Test sphere centers, capsule caps and triangle
@@ -1229,7 +1653,7 @@ void State::FindRigid()
 				}
 				RigidContact hit {v, weights, -n, cap.Start, cap.X, j};
 				if (corners != 3) sweep.RoundSurface(time, static_cast<float>(k), -n, hit);
-				RigidContacts.push_back(hit);
+				out.push_back(hit);
 			}
 			const int segments = corners == 3 ? 3 : corners - 1;
 			for (int edge = 0; edge < segments; ++edge)
@@ -1249,19 +1673,52 @@ void State::FindRigid()
 					RigidContact hit {uvec3(x, y, y), vec3(-coeff.z, -coeff.w, 0), -n,
 						glm::mix(start.Start, end.Start, coeff.y), glm::mix(start.X, end.X, coeff.y), j};
 					if (s.Kind == ClothColliderKind::Capsule) sweep.RoundSurface(time, coeff.y, -n, hit);
-					RigidContacts.push_back(hit);
+					out.push_back(hit);
 				}
 			}
 		};
 		visit(visit, 0);
 		if (s.Kind == ClothColliderKind::Box && Tree[0].Box.Overlaps(sweep.Box))
-			FindBoxFeatures(*this, sweep, j);
+			FindBoxFeatures(*this, sweep, j, out);
 	}
 }
 
 inline vec3 Slide(const vec3& displacement, const vec3& normal)
 {
 	return displacement - normal * glm::dot(displacement, normal);
+}
+
+// A freely falling hem can cross several centimetres of a fixed support
+// during one tick. Seed the elastic prediction with the support reaction
+// instead of compressing the pile against an unreachable end position.
+// The rest of the normal load is solved in the full swept contact pass.
+void State::PredictSupports()
+{
+	for (const auto& sweep : Sweeps)
+	{
+		const auto& shape = sweep.Shape;
+		if (shape.Kind!=ClothColliderKind::Box || shape.InverseMass>0.f ||
+			shape.A!=shape.OldA || shape.Rotation!=shape.OldRotation)
+			continue;
+		const float friction = std::sqrt(std::max(0.f,shape.Friction*Step->Material.Friction));
+		ForMovingVertex([&](uint32_t i)
+		{
+			auto& n = Nodes[i];
+			if (!n.InvMass || LooseIsland[i]==Invalid) return;
+			const Bounds box {glm::min(n.Start,n.X)-n.Radius,glm::max(n.Start,n.X)+n.Radius};
+			if (!box.Overlaps(sweep.Box)) return;
+			RigidContact hit;
+			if (!sweep.HitParticle(n,hit) || glm::dot(hit.Normal,Step->Gravity)>=0.f) return;
+			const float depth = n.Radius-glm::dot(n.X-hit.End,hit.Normal);
+			if (depth<=n.Radius) return;
+			const auto motion = n.X-n.Start;
+			// Never turn an inherited overlap into a new frictional impulse.
+			const float amount = std::min(depth-.5f*n.Radius,-glm::dot(motion,hit.Normal));
+			if (amount<=0.f) return;
+			const auto slip = Slide(motion,hit.Normal);
+			n.X += hit.Normal*amount-slip*std::min(1.f,friction*amount/std::max(1.e-8f,glm::length(slip)));
+		});
+	}
 }
 
 void State::RecordContact(uint32_t vertex, float weight)
@@ -1283,11 +1740,11 @@ void State::ConstrainPoint(uint32_t index, bool handle)
 	for (uint32_t pass = 0; pass < 3; ++pass)
 	{
 		bool moved = false;
+		Bounds box {glm::min(p.X, p.Start) - p.Radius, glm::max(p.X, p.Start) + p.Radius};
 		for (uint32_t j = 0; j < Sweeps.size(); ++j)
 		{
 			if (BodyIndices[j] != Invalid) continue;
 			const auto& sweep = Sweeps[j];
-			const Bounds box {glm::min(p.X, p.Start) - p.Radius, glm::max(p.X, p.Start) + p.Radius};
 			if (!box.Overlaps(sweep.Box)) continue;
 			RigidContact hit;
 			if (!sweep.HitParticle(p, hit)) continue;
@@ -1315,6 +1772,7 @@ void State::ConstrainPoint(uint32_t index, bool handle)
 					if (t2 > 0.0625f) correction -= tangent * (blocked / t2);
 				}
 				p.X += correction;
+				box = {glm::min(p.X, p.Start) - p.Radius, glm::max(p.X, p.Start) + p.Radius};
 				moved = true;
 			}
 			RecordContact(index, 1.0f);
@@ -1391,11 +1849,12 @@ float State::Resolve(std::vector<BodyMotion>& bodies, float h, bool measure)
 	// contact iteration. Solve both inequalities together, before CCD's
 	// redirected sweep, so the final correction cannot stretch a light lip
 	// out of proportion to its neighbours.
-	if (!measure && !NotchEdges.empty() && !DistributedDamage() && (!Contacts.empty() || !RigidContacts.empty()))
+	if (!measure && !NotchEdges.empty() && !DistributedDamage() && !PullingLoosePiece() &&
+		(!Contacts.empty() || !RigidContacts.empty()))
 	{
 		const float compliance = (Step->Material.WarpCompliance + Step->Material.WeftCompliance)/(h*h);
 		const float limit = LipLimit();
-		for (int pass = 0; pass < 2; ++pass)
+		for (int pass = 0; pass < (BusyGrip() ? 1 : 2); ++pass)
 			for (const auto id : NotchEdges)
 				maximum = std::max(maximum, LimitStretch(Edges[id], limit, 1.25f, compliance));
 	}
@@ -1429,10 +1888,25 @@ float State::Resolve(std::vector<BodyMotion>& bodies, float h, bool measure)
 		float& w = lambda.EffectiveInverseMass;
 		if (w < 0.f) w = ContactInverseMass(weights,p);
 		if (w == 0.f) continue;
-		vec3 motion(0);
-		for (int k = 0; k < 4; ++k)
-			motion += (p[k]->X - p[k]->Start) * weights[k];
-		const vec3 correction = ContactCorrection(lambda, contact.Normal, dynamicDepth, w, motion, contact.Friction, w, maximum);
+		vec3 correction;
+		if (lambda.Compression == 0.f || contact.Friction == 0.f)
+		{
+			// A row that was unloaded when generated has a zero Coulomb
+			// disk throughout the solve, even if a neighbour later pushes
+			// it closed. It still contributes its entire normal reaction.
+			const float previous = lambda.Normal;
+			lambda.Normal = std::max(0.f, previous + dynamicDepth / w);
+			const float delta = lambda.Normal - previous;
+			maximum = std::max(maximum, std::abs(delta) * w);
+			correction = contact.Normal * delta;
+		}
+		else
+		{
+			vec3 motion(0);
+			for (int k = 0; k < 4; ++k)
+				motion += (p[k]->X - p[k]->Start) * weights[k];
+			correction = ContactCorrection(lambda, contact.Normal, dynamicDepth, w, motion, contact.Friction, w, maximum);
+		}
 		for (int k = 0; k < 4; ++k)
 			p[k]->X += correction * (p[k]->InvMass * weights[k]);
 	}
@@ -1442,8 +1916,31 @@ float State::Resolve(std::vector<BodyMotion>& bodies, float h, bool measure)
 		auto& lambda = RigidImpulses[i];
 		const auto& shape = Step->Colliders[contact.Collider];
 		const auto slot = BodyIndices[contact.Collider];
-		const vec3 r = contact.End - shape.CenterOfMass;
 		const vec3 n = contact.Normal;
+		if (slot == Invalid && contact.V.x == contact.V.y && contact.V.x == contact.V.z)
+		{
+			// Single-particle contact with an externally prescribed surface.
+			// Its stencil is exactly (1,0,0), including for moving supports.
+			auto& p = Nodes[contact.V.x];
+			const float depth = p.Radius - glm::dot(p.X - contact.End, n);
+			if (measure)
+			{
+				Mesh.MaxPenetration = std::max(Mesh.MaxPenetration, depth);
+				continue;
+			}
+			if (!lambda.Recorded && depth >= -2e-6f)
+			{
+				RecordContact(contact.V.x, 1.f);
+				lambda.Recorded = true;
+			}
+			if ((depth <= 0.f && lambda.Normal == 0.f) || p.InvMass <= 1e-12f) continue;
+			const vec3 motion = (contact.Start - contact.End) + (p.X - p.Start);
+			const float friction = std::sqrt(std::max(0.f, Step->Material.Friction * shape.Friction));
+			const vec3 impulse = ContactCorrection(lambda, n, depth, p.InvMass, motion, friction, p.InvMass, maximum);
+			p.X += impulse * p.InvMass;
+			continue;
+		}
+		const vec3 r = contact.End - shape.CenterOfMass;
 		BodyMotion* body = slot == Invalid ? nullptr : &bodies[slot];
 		vec3 surface = contact.End, old = contact.Start;
 		if (body)

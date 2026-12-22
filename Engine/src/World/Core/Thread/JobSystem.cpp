@@ -2,6 +2,7 @@
 #include "World/Core/Thread/JobSystem.h"
 
 #include "World/Core/Thread/JobQueue.h"
+#include "World/Core/Thread/FrameScheduling.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -13,6 +14,7 @@ namespace World
 	{
 		constexpr uint32_t kPriorityCount = static_cast<uint32_t>(JobPriority::Count);
 		constexpr uint32_t kMaxWorkers = 64;
+		thread_local FrameScheduling* s_FrameHost = nullptr;
 
 		// Keep short dependency chains on the current time slice. An OS yield
 		// on every miss can deschedule a thread for much longer than the job.
@@ -27,6 +29,10 @@ namespace World
 		}
 
 		std::vector<std::thread> s_Workers;
+		// Only the pool owner publishes worker handles. A shutdown on a
+		// different thread cannot release a new pool's speed hints by slot.
+		std::mutex s_WorkerHandles;
+		std::atomic<uint64_t> s_PoolGeneration {0};
 		JobQueue* s_Queues = nullptr;         // [queueCount][kPriorityCount]
 		uint32_t s_WorkerCount = 0;
 		template <typename T>
@@ -58,6 +64,79 @@ namespace World
 
 		static_assert(alignof(ConcurrencyOwned<std::atomic<int>>) == 64, "concurrency-owned fields must own a cache line (R3)");
 		static_assert(alignof(ConcurrencyOwned<std::atomic<uint64_t>>) == 64, "concurrency-owned fields must own a cache line (R3)");
+	}
+
+	FrameScheduling::FrameScheduling()
+	{
+		if (!s_FrameHost) s_FrameHost = this;
+	}
+
+	FrameScheduling::~FrameScheduling()
+	{
+		if (s_FrameHost != this) return;
+		SetInteractive(false);
+		s_FrameHost = nullptr;
+	}
+
+	void FrameScheduling::RequestInteractiveWork()
+	{
+		if (!s_FrameHost || !JobSystem::IsRunning()) return;
+		// Physics and display run on different clocks. Bridge displays with
+		// no physics tick without making a system call per tiny worker job.
+		s_FrameHost->m_Deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(100);
+		s_FrameHost->SetInteractive(true);
+	}
+
+	void FrameScheduling::EndFrame(bool suspended)
+	{
+		if (s_FrameHost && (s_FrameHost->m_Active || s_FrameHost->m_Host || s_FrameHost->m_Workers) &&
+			(suspended || std::chrono::steady_clock::now() >= s_FrameHost->m_Deadline))
+			s_FrameHost->SetInteractive(false);
+	}
+
+	void FrameScheduling::SetInteractive(bool enable)
+	{
+		if (enable && m_Active && m_Generation == s_PoolGeneration.load(std::memory_order_acquire)) return;
+		if (!enable && !m_Active && !m_Host && !m_Workers) return;
+		m_Active = enable;
+		std::lock_guard<std::mutex> lock(s_WorkerHandles);
+		const uint64_t generation = s_PoolGeneration.load(std::memory_order_relaxed);
+		if (m_Generation != generation)
+		{
+			m_Workers = 0;
+			m_Generation = generation;
+		}
+#if defined(WLD_PLATFORM_WINDOWS) && defined(THREAD_POWER_THROTTLING_EXECUTION_SPEED)
+		// Hidden or occluded windows can have their entire parallel frame
+		// queued on the efficiency cores. Hint execution speed only. Leave
+		// core selection, thread priorities and the power plan to Windows.
+		auto hint = [enable](HANDLE thread) {
+			THREAD_POWER_THROTTLING_STATE state {};
+			state.Version = THREAD_POWER_THROTTLING_CURRENT_VERSION;
+			if (enable)
+			{
+				// Older Windows versions support setting this hint but not
+				// querying it. Only the engine's own threads participate.
+				if (GetThreadInformation(thread, ThreadPowerThrottling, &state, sizeof(state)))
+				{
+					if (state.ControlMask) return false;
+				}
+				else if (GetLastError() != ERROR_INVALID_PARAMETER) return false;
+				state.ControlMask = THREAD_POWER_THROTTLING_EXECUTION_SPEED;
+				state.StateMask = 0;
+			}
+			return SetThreadInformation(thread, ThreadPowerThrottling, &state, sizeof(state)) != FALSE;
+		};
+		// Keep a failed restore pending for the next idle frame or teardown.
+		if (enable != m_Host && hint(GetCurrentThread())) m_Host = enable;
+		if (!JobSystem::IsRunning() || !JobSystem::ParallelAllowed()) return;
+		for (size_t i = 0; i < s_Workers.size(); ++i)
+		{
+			const uint64_t bit = uint64_t(1) << i;
+			if (bool(m_Workers & bit) != enable && hint(s_Workers[i].native_handle()))
+				m_Workers ^= bit;
+		}
+#endif
 	}
 
 	uint32_t& JobSystem::LocalIndex()
@@ -112,6 +191,7 @@ namespace World
 		}
 		threadCount = std::min(threadCount, kMaxWorkers);
 
+		std::lock_guard<std::mutex> handles(s_WorkerHandles);
 		s_WorkerCount = threadCount;
 		s_Queues = new JobQueue[QueueCount() * kPriorityCount];
 		s_PendingJobs.Value.store(0, std::memory_order_relaxed);
@@ -129,6 +209,7 @@ namespace World
 			});
 		}
 
+		s_PoolGeneration.fetch_add(1,std::memory_order_release);
 		WLD_CORE_INFO("JobSystem initialized with {0} worker thread(s)", s_WorkerCount);
 	}
 
@@ -137,6 +218,13 @@ namespace World
 		if (!s_Running.Value.exchange(false, std::memory_order_acq_rel))
 			return;
 
+		FrameScheduling::EndFrame(true);
+		{
+			// A worker that exits needs no restoration. Invalidate the
+			// handles before joining, without holding a lock across the join.
+			std::lock_guard<std::mutex> handles(s_WorkerHandles);
+			s_PoolGeneration.fetch_add(1,std::memory_order_release);
+		}
 		NotifyAll();
 		for (std::thread& worker : s_Workers)
 			if (worker.joinable())

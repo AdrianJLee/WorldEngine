@@ -148,8 +148,14 @@ namespace World
 		// Consecutive surface samples of one continuous stroke. 2 to 65 points.
 		uint32_t CutStroke(const std::vector<glm::vec3>& points, float radius);
 		void SetGrab(uint32_t vertex, const glm::vec3& target);
+		// Reconcile brush edits with detached islands, even in a paused preview.
+		void WakePaintedSupports();
 		void ReleaseGrab();
 		bool GripSlipped() const;
+		uint32_t EffectiveSubsteps() const;
+		uint32_t EffectiveIterations() const;
+		// Shared batch timings are charged exactly once by the scene.
+		bool OwnsBatchTiming() const;
 
 		std::vector<ClothParticle> Particles;
 		std::vector<uint32_t> Indices;

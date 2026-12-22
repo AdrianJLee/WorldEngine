@@ -71,6 +71,9 @@ def stage(build, folder, args, *, host="Runtime", config="Release", drive=None):
                           ("  shadow_map_size: 2048", "  shadow_map_size: 1024")])
     if args.present_wait is not None:
         overrides.append(("rendering:\n", f"rendering:\n  {args.backend}_present_wait_ms: {args.present_wait}\n"))
+    if getattr(args, "quality", None):
+        overrides.append(("physics:\n", f"physics:\n  cloth_quality: {args.quality}\n"
+                          f"  cloth_budget_ms: {args.budget_ms}\n"))
     for old, new in overrides:
         check(text.count(old) == 1, f"Template changed, review benchmark override {old!r}")
         text = text.replace(old, new)
@@ -149,7 +152,8 @@ def metrics(rows):
     result = {"n": len(rows)}
     for key in ("interval_ms", "begin_ms", "update_ms", "ui_ms", "present_ms", "window_ms",
                 "swap_interval_ms", "swap_wait_ms",
-                "cpu_ms", "fixed_ms", "cut_ms", "depth_mm", "max_speed", "steps", "sim", "render",
+                "cpu_ms", "fixed_ms", "cut_ms", "cut_span_ms", "cut_present_ms", "cut_overlap_ms",
+                "depth_mm", "max_speed", "steps", "sim", "render",
                 "layer_contacts", "touching_cloths", "gpu", "deform_ms", "shadow_ms", "surface_ms", "velocity_ms"):
         result[key] = distribution(row[key] for row in rows if key in row)
     result["cpu_active"] = distribution(row["cpu_ms"] for row in rows if row["steps"] > 0)
@@ -215,7 +219,7 @@ def read_trace(folder, config, *, host="Runtime", edit_frames=0):
         elif "[cloth-stress] swipe16=" in line:
             check(int(re.search(r"swipe16=(\d+)", line)[1]) > 0, "Empty 16-segment swipe")
             swipes.add(offset + int(re.search(r"frame=(\d+)", line)[1]))
-        elif "[cloth-stream] grow " in line:
+        elif "[cloth-stream] grow " in line or "[cloth-stream] resize " in line:
             growths[int(re.search(r"frame=(\d+)", line)[1]) + 1] += 1
         elif "[present-timing]" in line:
             sample = {k: float(v) for k, v in NUMBER.findall(line)}

@@ -81,10 +81,11 @@ struct Recording
 			[&](const Sample& s) { return s.Frame == Reference.Frame; })) Bytes -= Reference.Bytes;
 		Reference = {};
 		if (Cursor < Frames.size()) Reference = Frames[Cursor];
-		else if (!Frames.empty() && Frames.back().Frame->Revision == frame.Revision &&
-			Frames.back().Frame->TopologyRevision == frame.TopologyRevision) Reference = Frames.back();
 		else
 		{
+			// A paused live view can change quality, view LOD and timings
+			// without advancing either the simulation or the mesh revision.
+			// Pin the displayed sample, not the last recorded physics tick.
 			Trim(bytes);
 			Reference = {std::make_shared<ClothFrame>(frame), Seconds, bytes, PeakStress(frame)};
 			Bytes += bytes;

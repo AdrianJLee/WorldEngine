@@ -313,6 +313,10 @@ void ClothAssetPreview::State::Draw(Wui::WuiContext& ctx, const Wui::WuiRect& re
 		sample.Frame->WeightPreview = work.AutoWeights;
 		sample.Frame->WeightChannel = static_cast<uint8_t>(work.Channel);
 	}
+	// An append can also evict the oldest sample, leaving the count unchanged.
+	// Recording's stored sample time increases strictly even for paused edits.
+	const double previous = Timing && !Take.Frames.empty() ? Take.Frames.back().Seconds : -1.;
+	const auto stageStart = Timing ? Clock::now() : Clock::time_point{};
 	Stage->BeginFrame();
 	View->SetDeltaSeconds(dt);
 	SceneRendererOptions options;
@@ -320,14 +324,31 @@ void ClothAssetPreview::State::Draw(Wui::WuiContext& ctx, const Wui::WuiRect& re
 	View->BeginScene(Stage.get(), options);
 	View->SubmitScene(Camera(Orbit.Projection), Orbit.Transform);
 	View->EndScene();
+	const auto stageEnd = Timing ? Clock::now() : Clock::time_point{};
 	if (Take.Live() && Take.Enabled)
 	{
 		const float maxDt = 4.f / std::clamp(PhysicsSettings::Get().FixedStepHz, 1u, 240u);
 		if (const auto* frame = Frame())
 			Take.Record(*frame, std::min(dt, maxDt), Stroke.Mode == Tool::Grab, singleStep);
 	}
+	const auto recordEnd = Timing ? Clock::now() : Clock::time_point{};
 	const auto color = View->GetColorTexture();
 	if (!color) return;
+	if (Timing && Timing->Rows.size() < Timing->Rows.capacity())
+	{
+		if (const auto* frame = Frame())
+		{
+			const auto& extent = color->GetDesc().Extent;
+			const bool appended = !Take.Frames.empty() && Take.Frames.back().Seconds > previous;
+			const double stageMs = std::chrono::duration<double, std::milli>(stageEnd - stageStart).count();
+			const double recordMs = Take.Live() && Take.Enabled
+				? std::chrono::duration<double, std::milli>(recordEnd - stageEnd).count() : 0.;
+			Timing->Rows.push_back({ Renderer::FrameNumber() + 1, frame->Revision, frame->TopologyRevision,
+				Take.Frames.size(), Take.Bytes, appended ? Take.Frames.back().Bytes : 0, frame->Positions.size(),
+				stageMs, recordMs, extent.Width, extent.Height, frame->CutSegments, frame->TornEdges,
+				Take.Live(), Running, Take.Enabled, appended, Stroke.Mode == Tool::Cut });
+		}
+	}
 	if (Capture && Capture->Tick(color)) Capture.reset();
 	auto& registry = Wui::WuiTextureRegistry::Get();
 	if (Texture == 0 || Generation != registry.Generation())
@@ -399,6 +420,14 @@ Draft ClothAssetPreview::Render(Wui::WuiContext& ctx, const Wui::WuiRect& rect, 
 				std::to_string(std::count_if(s.Selection.begin(), s.Selection.end(), [](uint8_t b) { return b != 0; })) +
 				" vertices=" + std::to_string(frame->Positions.size()) + " cuts=" + std::to_string(frame->CutSegments) +
 				" torn=" + std::to_string(frame->TornEdges) + " frame=" + std::to_string(frame->Revision) +
+				" quality=" + ClothQualityName(frame->Quality.Mode) +
+				" inherited=" + std::to_string(!s.Quality) +
+				" budgetMs=" + std::to_string(frame->Quality.TargetMs()) +
+				" targetMs=" + std::to_string(frame->Quality.TargetMs()) +
+				" storedBudgetMs=" + std::to_string(frame->Quality.BudgetMs) +
+				" substeps=" + std::to_string(frame->EffectiveSubsteps) + " iterations=" + std::to_string(frame->EffectiveIterations) +
+				" detail=" + std::to_string(frame->Detail) + " renderDetail=" + std::to_string(frame->RenderDetail) +
+				" qualityReasons=" + std::to_string(frame->QualityReasons) +
 				" channel=" + std::to_string(frame->WeightChannel) + " weights=" + std::to_string(frame->WeightPreview) +
 				" grabbing=" + std::to_string(s.Stroke.Mode == Tool::Grab) + " playing=" + std::to_string(s.Running) +
 				" thickness=" + std::to_string(frame->Thickness);

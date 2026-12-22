@@ -3,6 +3,7 @@
 
 #include "WUI/Shell/SettingsUi.h"
 #include "World/Audio/AudioSettings.h"
+#include "World/Core/KeyCodes.h"
 #include "World/Gameplay/Framework/InputSettings.h"
 #include "World/Level/Runtime/StreamingSettings.h"
 #include "World/NavMesh/NavigationSettings.h"
@@ -1375,6 +1376,62 @@ namespace World
 		}
 	}
 
+	bool SettingsPanel::OwnsClothHistory() const
+	{
+		return m_Tab == 0 && (m_ProjectCategory == 5 || m_ProjectCategory == 0) && m_ClothEditActive;
+	}
+
+	bool SettingsPanel::OnShortcut(uint32_t keyCode, bool ctrl, bool, bool alt)
+	{
+		// The WUI key edge is handled once in the panel's own window.
+		return OwnsClothHistory() && ctrl && !alt && (keyCode == KeyCodes::Z || keyCode == KeyCodes::Y);
+	}
+
+	void SettingsPanel::HandleClothHistoryKeys(Wui::WuiContext& ctx)
+	{
+		if (!OwnsClothHistory() || !ctx.Input().Ctrl || ctx.Input().Alt || ctx.IsTextInputActive() ||
+			ctx.Modal() || ctx.Input().MouseDown[0] || m_ClothDragStart) return;
+		if (ctx.WasKeyPressed(KeyCodes::Y) || (ctx.Input().Shift && ctx.WasKeyPressed(KeyCodes::Z)))
+			m_ClothHistory.Redo();
+		else if (ctx.WasKeyPressed(KeyCodes::Z))
+			m_ClothHistory.Undo();
+	}
+
+	void SettingsPanel::RestoreClothQuality(const ClothQualitySettings& quality)
+	{
+		auto next = PhysicsSettings::Get();
+		next.Cloth = quality;
+		PhysicsSettings::Set(next);
+		SyncFromEngine();
+		FlushPendingSave();
+		m_ClothEditActive = true;
+	}
+
+	void SettingsPanel::DrawClothHistory(Wui::WuiContext& ctx, Wui::WuiRect& area, const Wui::WuiTheme& theme)
+	{
+		const float gap = theme.PadSmall;
+		const float h = theme.ControlHeight;
+		const float w = std::max(0.f, (area.W - gap) * .5f);
+		const auto button = [&](bool redo, const std::string& label, const std::string& description)
+		{
+			const bool enabled = redo ? m_ClothHistory.CanRedo() : m_ClothHistory.CanUndo();
+			const std::string tip = enabled ? description : description + "\n" +
+				Wui::Tr("settings.physics.cloth_history.empty", "No cloth quality change is available in this direction.");
+			const auto id = Wui::HashId(redo ? "settings.physics.cloth_redo" : "settings.physics.cloth_undo");
+			return Wui::ButtonEx(ctx, id, { area.X + (redo ? w + gap : 0.f), area.Y, w, h },
+				Wui::EllipsizeMiddleToWidth(ctx, label, std::max(0.f, w - theme.Pad * 2), theme.FontSizeTitle),
+				theme, enabled, false, tip);
+		};
+		if (button(false, Wui::Tr("settings.physics.cloth_undo", "Undo cloth change"),
+			Wui::Tr("settings.physics.cloth_undo.tip", "Undo the last project cloth quality or budget edit. Ctrl+Z")))
+			m_ClothHistory.Undo();
+		if (button(true, Wui::Tr("settings.physics.cloth_redo", "Redo cloth change"),
+			Wui::Tr("settings.physics.cloth_redo.tip", "Reapply the last undone project cloth setting. Ctrl+Y")))
+			m_ClothHistory.Redo();
+		area.Y += h + gap;
+		area.H = std::max(0.f, area.H - h - gap);
+	}
+
 	void SettingsPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host)
 	{
 		m_PanelTitle = Wui::Tr("panel.settings", "Project Settings");
@@ -1485,6 +1542,7 @@ namespace World
 			std::max(140.0f, rect.Y + rect.H - pageTop - footerHeight - 6.0f) };
 
 		bool changed = false;
+		bool clothCommit = false;
 		if (m_Tab == 0)
 		{
 			const bool wide = page.W >= 580.0f;
@@ -1504,6 +1562,8 @@ namespace World
 				rightPane = { page.X, page.Y + 30.0f, page.W, std::max(100.0f, page.H - 30.0f) };
 			}
 
+			if (m_ProjectCategory == 5) DrawClothHistory(ctx, rightPane, theme);
+			const auto before = PhysicsSettings::Get().Cloth;
 			const std::vector<std::string> groups = ProjectGroupsForSelectedCategory();
 			if (m_ProjectCategory == 7) // Input
 			{
@@ -1530,6 +1590,21 @@ namespace World
 			{
 				changed = Editor::DrawSettingsPage(ctx, rightPane, theme, Settings::SettingScope::Project, groups, m_Page);
 			}
+			const auto after = PhysicsSettings::Get().Cloth;
+			if (before != after && !m_ClothDragStart) m_ClothDragStart = before;
+			if (changed) m_ClothEditActive = m_ClothDragStart.has_value();
+			if (m_ClothDragStart && !ctx.Input().MouseDown[0])
+			{
+				const auto start = *m_ClothDragStart;
+				m_ClothDragStart.reset();
+				if (start != after)
+				{
+					m_ClothHistory.Push(Wui::Tr("settings.physics.cloth_quality", "Cloth quality"),
+						[this, start] { RestoreClothQuality(start); }, [this, after] { RestoreClothQuality(after); });
+					clothCommit = true;
+				}
+			}
+			if (ctx.WindowKey() != "main") HandleClothHistoryKeys(ctx);
 		}
 		else if (m_Tab == 1)
 		{
@@ -1574,7 +1649,7 @@ namespace World
 			m_StatusIsError = false;
 		}
 
-		if (m_PendingSave && SettingsNowSeconds() - m_LastChangeSeconds >= 0.4)
+		if (m_PendingSave && (clothCommit || SettingsNowSeconds() - m_LastChangeSeconds >= 0.4))
 		{
 			FlushPendingSave();
 		}

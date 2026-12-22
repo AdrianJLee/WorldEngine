@@ -399,7 +399,10 @@ void EditorShell::OnRender(Wui::WuiContext& ctx){
 			&& std::strncmp(focusPanelAtFrameStart->Id(), kScriptPanelPrefix, std::strlen(kScriptPanelPrefix)) == 0;
 		const bool uiDesignerFocused = focusPanelAtFrameStart
 			&& std::strcmp(focusPanelAtFrameStart->Id(), "ui_designer") == 0;
-		const bool sceneUndoAllowed = !m_TextFocusLatched && !scriptEditorFocused && !uiDesignerFocused
+		auto* settings = dynamic_cast<SettingsPanel*>(focusPanelAtFrameStart);
+		const bool clothHistory = settings && settings->OwnsClothHistory();
+		if (clothHistory && !m_TextFocusLatched) settings->HandleClothHistoryKeys(ctx);
+		const bool sceneUndoAllowed = !m_TextFocusLatched && !scriptEditorFocused && !uiDesignerFocused && !clothHistory
 			&& !dynamic_cast<ClothAssetEditorPanel*>(focusPanelAtFrameStart);
 		const bool undoKey = sceneUndoAllowed && ctx.Input().Ctrl && !ctx.Input().Shift
 			&& ctx.IsKeyPressed(KeyCodes::Z);

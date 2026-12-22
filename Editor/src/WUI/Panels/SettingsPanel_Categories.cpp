@@ -868,6 +868,44 @@ namespace World
 			[] { return PhysicsSettings::Get().Multithreaded == physicsDefaults.Multithreaded; },
 			[writePhysics] { return writePhysics([](Asset::PhysicsSettingsData& p) { p.Multithreaded = physicsDefaults.Multithreaded; }); });
 
+		addEnum("physics.cloth_quality", "Physics", SettingApply::Immediate, "Cloth quality",
+			"Cloth quality\nAdaptive targets 6 ms for scene cloth and prioritizes interaction. Full quality keeps the configured detail and solver settings even under load. Custom budget uses the target below.\nDefault: Adaptive. Applies on the next cloth step without resetting cuts or grabs.",
+			{ { "adaptive", "Adaptive" }, { "full", "Full quality" }, { "budget", "Custom budget" } },
+			[] { return ClothQualityName(PhysicsSettings::Get().Cloth.Mode); },
+			[writePhysics](const std::string& value, std::string*)
+			{
+				for (const auto mode : { ClothQualityMode::Adaptive, ClothQualityMode::Full, ClothQualityMode::Budget })
+					if (value == ClothQualityName(mode))
+						return writePhysics([mode](Asset::PhysicsSettingsData& p) { p.Cloth.Mode = mode; });
+				return false;
+			},
+			[] { return PhysicsSettings::Get().Cloth.Mode == physicsDefaults.Cloth.Mode; },
+			[writePhysics] { return writePhysics([](Asset::PhysicsSettingsData& p) { p.Cloth.Mode = physicsDefaults.Cloth.Mode; }); });
+
+		auto budget = describe("physics.cloth_budget_ms", "Physics", SettingType::Float, SettingApply::Immediate,
+			"Cloth target budget", "Cloth target budget\nTarget time for all cloth in the scene. Stability and interaction can require extra time.\nDefault: 6 ms (0.5–16 ms). Applies on the next cloth step.");
+		budget.Unit = "ms";
+		budget.Min = 0.5;
+		budget.Max = 16.0;
+		budget.Step = 0.1;
+		budget.Read = [] { return FormatFloat(PhysicsSettings::Get().Cloth.BudgetMs); };
+		budget.Write = [writePhysics](const std::string& value, std::string* error)
+		{
+			char* end = nullptr;
+			const float ms = std::strtof(value.c_str(), &end);
+			if (end != value.c_str() + value.size() || !std::isfinite(ms) || ms < .5f || ms > 16.f)
+			{
+				if (error) *error = Wui::Tr("settings.physics.cloth_budget_ms.error", "Enter a value from 0.5 to 16 ms.");
+				return false;
+			}
+			return writePhysics([ms](Asset::PhysicsSettingsData& p) { p.Cloth.BudgetMs = ms; });
+		};
+		budget.IsEnabled = [] { return PhysicsSettings::Get().Cloth.Mode == ClothQualityMode::Budget; };
+		budget.DisabledReason = "Choose Custom budget to edit this saved value. Adaptive uses 6 ms and Full quality has no budget.";
+		budget.IsDefault = [] { return std::fabs(PhysicsSettings::Get().Cloth.BudgetMs - physicsDefaults.Cloth.BudgetMs) < 1e-4f; };
+		budget.Reset = [writePhysics] { return writePhysics([](Asset::PhysicsSettingsData& p) { p.Cloth.BudgetMs = physicsDefaults.Cloth.BudgetMs; }); };
+		registry.Register(std::move(budget));
+
 		// ---- Streaming ----------------------------------------------------------
 		auto writeStreaming = [this, markChanged](const auto& mutator, std::string* error = nullptr)
 		{

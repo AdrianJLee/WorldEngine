@@ -3,6 +3,7 @@
 extern World::Application* World::CreateApplication(World::WorldContext& context);
 
 #include "World/Core/RuntimeContract.h"
+#include "World/Core/Thread/FrameScheduling.h"
 
 #include <cstdio>
 #include <windows.h>
@@ -28,7 +29,7 @@ int main(int argc, char** argv)
 	World::WorldContext context;
 
 	auto app = World::CreateApplication(context);
-	app->Run();
+	World::FrameScheduling::RunHost(*app);
 	delete app;
 }
 #endif

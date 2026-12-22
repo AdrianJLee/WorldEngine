@@ -99,7 +99,11 @@ namespace World::Editor
 			{
 				Wui::LabelWithTerm(ctx, { x, labelY }, label.Text, label.Term, theme.TextDisabled, 13.0f, theme,
 					labelWidth);
-				Wui::Label(ctx, { controlRect.X, y + 4.0f }, current, theme.TextDisabled, 13.0f);
+				const auto value = descriptor.Unit.empty() ? current : current + " " + descriptor.Unit;
+				const auto display = Wui::EllipsizeMiddleToWidth(ctx, value, controlRect.W, theme.FontSizeBody);
+				Wui::Label(ctx, { controlRect.X, controlRect.Y + (controlRect.H - theme.FontSizeBody) * .5f },
+					display, theme.TextDisabled, theme.FontSizeBody);
+				Wui::Tooltip(ctx, controlRect, display == value ? tooltip : value + "\n" + tooltip);
 				Wui::WuiAccessNode disabledNode;
 				disabledNode.Id = id;
 				disabledNode.Window = Wui::WuiAccessibility::Get().CurrentWindow();

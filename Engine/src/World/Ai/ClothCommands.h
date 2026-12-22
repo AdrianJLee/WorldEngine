@@ -184,6 +184,17 @@ namespace World::Ai::ClothCommands
 				out << ",\"revision\":" << frame->Revision << ",\"topologyRevision\":" << frame->TopologyRevision
 					<< ",\"vertices\":" << frame->Positions.size() << ",\"triangles\":" << frame->Indices.size() / 3
 					<< ",\"sleeping\":" << frame->Sleeping << ",\"solverMs\":" << frame->SolverMs
+					<< ",\"quality\":\"" << ClothQualityName(frame->Quality.Mode) << "\""
+					<< ",\"budgetMs\":" << frame->Quality.BudgetMs << ",\"targetMs\":" << frame->Quality.TargetMs()
+					<< ",\"effectiveSubsteps\":" << frame->EffectiveSubsteps
+					<< ",\"effectiveIterations\":" << frame->EffectiveIterations
+					<< ",\"qualityReasons\":" << frame->QualityReasons << ",\"renderDetail\":" << unsigned(frame->RenderDetail)
+					<< ",\"cutMs\":" << frame->CutMs << ",\"activeFragments\":" << frame->ActiveFragments
+					<< ",\"sleepingFragments\":" << frame->SleepingFragments << ",\"activeVertices\":" << frame->ActiveVertices
+					<< ",\"contactConstraints\":" << frame->ContactConstraints << ",\"recycledFragments\":" << frame->RecycledFragments
+					<< ",\"solveMs\":" << frame->SolveMs << ",\"collisionMs\":" << frame->CollisionMs
+					<< ",\"topologyMs\":" << frame->TopologyMs << ",\"publishMs\":" << frame->PublishMs
+					<< ",\"gpuMs\":" << frame->GpuMs << ",\"performancePressure\":" << frame->PerformancePressure
 					<< ",\"contacts\":" << std::count_if(frame->Contact.begin(), frame->Contact.end(), [](float c) { return c > 0.f; })
 					<< ",\"maxPenetration\":" << frame->MaxPenetration << ",\"maxSpeed\":" << frame->MaxSpeed
 					<< ",\"tornEdges\":" << frame->TornEdges << ",\"cutSegments\":" << frame->CutSegments

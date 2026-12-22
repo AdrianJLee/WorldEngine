@@ -1,6 +1,7 @@
 #pragma once
 
 #include "World/Asset/ModelImportSettings.h"
+#include "World/Physics/ClothQuality.h"
 #include "World/Core/Export.h"
 
 #include <filesystem>
@@ -142,12 +143,14 @@ namespace World::Asset
 		float Gravity = -9.81f;
 		bool Multithreaded = false;
 		CollisionChannelConfig Channels;
+		ClothQualitySettings Cloth;
 
 		bool operator==(const PhysicsSettingsData& other) const
 		{
 			return FixedStepHz == other.FixedStepHz &&
 			       std::fabs(Gravity - other.Gravity) < 1e-4f &&
 			       Multithreaded == other.Multithreaded &&
+			       Cloth == other.Cloth &&
 			       Channels.ChannelNames == other.Channels.ChannelNames &&
 			       Channels.ChannelTypes == other.Channels.ChannelTypes &&
 			       Channels.Matrix == other.Channels.Matrix &&

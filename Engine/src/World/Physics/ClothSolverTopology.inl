@@ -237,14 +237,22 @@ struct Fracture
 	// least one ordered child per parent, while refinement appends extra
 	// faces. Keep the old constraint id for every child so the BVH can patch
 	// its leaves and an unmodified membrane can retain its rest coefficients.
-	void RestoreExterior(const State& state, std::vector<uint8_t>& damage)
+	void RestoreExterior(State& state, std::vector<uint8_t>& damage)
 	{
 		const size_t total = Mesh.Indices.size()+Triangles.size()-3*OriginalFaces.size();
-		std::vector<uint32_t> surface, parents;
-		std::vector<uint8_t> marks;
-		surface.reserve(total);
-		parents.reserve(total/3);
-		marks.reserve(total);
+		// Keep a second, unpublished set of buffers. A rejected edit must
+		// never expose a partial splice to the simulation or the renderer.
+		auto& surface = state.SplicedIndices;
+		auto& parents = state.SplicedParents;
+		auto& marks = state.SplicedDamage;
+		auto prepare = [](auto& data, size_t count)
+		{
+			data.clear();
+			if (data.capacity()<count) data.reserve(std::max(count,data.capacity()+data.capacity()/2));
+		};
+		prepare(surface,total);
+		prepare(parents,total/3);
+		prepare(marks,total);
 		size_t old = 0, child = 0;
 		auto copyThrough = [&](size_t end)
 		{
@@ -1183,11 +1191,18 @@ struct Fracture
 		if (!Valid || Parents.size()*3 != Triangles.size()) return false;
 		const size_t originalCount = Mesh.Particles.size();
 		std::vector<uint8_t> used(Particles.size() - originalCount, 0);
+		std::vector<uint32_t> origins;
+		if (state.HasRest && !tear) origins.resize(used.size(),Invalid);
 		for (size_t off = 0; off < Triangles.size(); off += 3)
 		{
 			const auto* v = Triangles.data() + off;
 			for (int j = 0; j < 3; ++j)
-				if (v[j] >= originalCount) used[v[j] - originalCount] = 1;
+				if (v[j] >= originalCount)
+				{
+					used[v[j] - originalCount] = 1;
+					if (!origins.empty())
+						origins[v[j] - originalCount] = state.Faces[state.SurfaceToFace[Parents[off/3]]].V.x;
+				}
 			const vec3& a = Particles[v[0]].Rest;
 			const vec3& b = Particles[v[1]].Rest;
 			const vec3& c = Particles[v[2]].Rest;
@@ -1195,6 +1210,30 @@ struct Fracture
 			if (!(area2 > 1e-20f) || !std::isfinite(area2)) return false;
 		}
 		if (std::find(used.begin(), used.end(), uint8_t(0)) != used.end()) return false;
+		// A detached cut cannot change the tensile graph of the hanging
+		// sheet. Check the complete splice, not just the two banks of the
+		// seam: a grazing section may refine a neighbour without cutting it.
+		bool detached = !tear && state.Grab == Invalid && !state.RestoreGraph && state.HasRest &&
+			Mesh.Performance.AutoPerformance && Mesh.Performance.FragmentSleep &&
+			Mesh.Performance.Pressure > .45f && originalCount == state.Nodes.size() &&
+			state.Dormant.size() == originalCount && state.TreeEdits < 10 && state.Charts.empty() &&
+			state.HasBladeNotches && !state.FreeYarn.empty() && !Mesh.EdgeDamage.empty();
+		if (detached)
+		{
+			for (size_t i = 0; i < Parents.size(); ++i)
+			{
+				const size_t old = 3 * Parents[i];
+				if (std::equal(Triangles.data() + 3*i, Triangles.data() + 3*i+3, Mesh.Indices.data() + old) &&
+					std::equal(damage.data() + 3*i, damage.data() + 3*i+3, Mesh.EdgeDamage.data() + old)) continue;
+				const auto id = Mesh.Indices[old];
+				if (state.Dormant[id] != 1 || Mesh.Resting[id] != 1)
+				{
+					detached = false;
+					break;
+				}
+				if (wake.empty() || wake.back() != id) wake.push_back(id);
+			}
+		}
 		RestoreExterior(state,damage);
 		if (keepConnected)
 		{
@@ -1225,13 +1264,29 @@ struct Fracture
 		Stress.Prepare(Mesh.Stress);
 		Contact.Prepare(Mesh.Contact);
 		state.Unopened.insert(state.Unopened.end(), splitCorners.begin(), splitCorners.end());
+		state.SeamsCurrent=false;
 		Particles.AppendTo(Mesh.Particles);
 		Mesh.Indices.swap(Triangles);
 		Stress.AppendTo(Mesh.Stress);
 		Contact.AppendTo(Mesh.Contact);
 		Mesh.EdgeDamage.swap(damage);
 		state.SurfaceToFace.swap(Parents);
-		for (uint32_t id : wake) state.WakeVertex(id);
+		state.SplicedIndices.swap(Triangles);
+		state.SplicedParents.swap(Parents);
+		state.SplicedDamage.swap(damage);
+		// A long stroke can commit two shorter ranges before the common
+		// rebuild. Parents still address the pre-stroke face array. Keep
+		// both ranges in the same material-id space until Regroup.
+		if (originalCount == state.Nodes.size())
+			state.CutSources.swap(origins);
+		else if (!origins.empty())
+		{
+			state.CutSources.resize(originalCount-state.Nodes.size(),Invalid);
+			state.CutSources.insert(state.CutSources.end(),origins.begin(),origins.end());
+		}
+		state.DetachedEdit = detached;
+		for (uint32_t id : wake) state.WakeVertex(id,!tear);
+		if (!tear) state.BladeActivity = .12f;
 		return true;
 	}
 };
@@ -1558,11 +1613,11 @@ void State::Tear()
 		// Resolve tension across each of the two yarn families at the
 		// loaded bond. The local strength paint affects the receiving yarn.
 		for (uint32_t anchor : {e.A, e.B})
-			for (auto n = NeighbourOffsets[anchor]; n < NeighbourOffsets[anchor+1]; ++n)
+			for (auto n = NeighbourRows[anchor].Begin; n < NeighbourRows[anchor].End; ++n)
 			{
 				const uint32_t other = Neighbours[n].second;
 				if (other == e.A || other == e.B) continue;
-				const auto index = EdgeSlot(anchor,other);
+				const auto index = NeighbourEdges[n];
 				const auto& next = Edges[index];
 				if (next.Other != Invalid || next.RestLength < Thickness ||
 					next.RestLength > 2.5f * e.RestLength) continue;
@@ -1611,6 +1666,24 @@ void State::Tear()
 		}
 	}
 	std::sort(overloaded.begin(), overloaded.end(), std::greater<>());
+	if (DynamicFaces > CompactedFaces && std::adjacent_find(overloaded.begin(), overloaded.end(),
+		[](const auto& a, const auto& b) { return a.first == b.first && a.second != b.second; }) != overloaded.end())
+	{
+		// In a tie, use the first occurrence of the bond in material
+		// order, as in a full rebuild. Solver-local ids may be appended.
+		std::vector<uint32_t> rank(Edges.size(), Invalid);
+		for (uint32_t i = 0; i < Mesh.Indices.size(); ++i)
+		{
+			const auto a = Mesh.Indices[i];
+			if (!Dormant.empty() && Dormant[a]) continue;
+			const auto slot = EdgeSlot(a, Mesh.Indices[i%3 == 2 ? i-2 : i+1]);
+			if (slot != Invalid && rank[slot] == Invalid) rank[slot] = i;
+		}
+		std::sort(overloaded.begin(), overloaded.end(), [&](const auto& a, const auto& b)
+		{
+			return a.first == b.first ? rank[a.second] > rank[b.second] : a.first > b.first;
+		});
+	}
 	std::unordered_set<uint64_t> seams;
 	uint32_t left = Invalid, right = Invalid;
 	float length = 0.f;

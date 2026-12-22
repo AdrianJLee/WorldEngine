@@ -21,7 +21,8 @@ SCENE = ("active", "sleeping", "recycled", "active_vertices", "constraints", "pr
          "solve_ms", "collision_ms", "topology_ms", "publish_ms")
 PIECES = ("live_fragments", "detached", "new_detached", "new_recycled", "lost_detached", "lost_recycled")
 TIMINGS = ("interval_ms", "begin_ms", "update_ms", "ui_ms", "present_ms", "window_ms",
-           "swap_interval_ms", "swap_wait_ms", "cpu_ms", "cut_ms", "fixed_ms", "gpu",
+           "swap_interval_ms", "swap_wait_ms", "cpu_ms", "cut_ms", "cut_span_ms", "cut_present_ms",
+           "cut_overlap_ms", "fixed_ms", "gpu",
            "deform_ms", "shadow_ms", "surface_ms", "velocity_ms")
 
 
@@ -106,6 +107,8 @@ def launch(build, folder, args):
     env.update(WLD_WINDOW_HIDDEN="1", WLD_WINDOW_SIZE=args.client,
                WLD_CLOTH_CPU_TIMING="1", WLD_CLOTH_GPU_TIMING="1",
                WLD_FRAME_TIMING_CSV=str(folder / "frames.csv"), WLD_LOG_FILE=str(folder / "host.log"))
+    if args.step_timing:
+        env["WLD_CLOTH_STEP_TIMING"] = "1"
     if args.seconds:
         env["WLD_FRAME_TIMING_CAP"] = "262144"
     if args.backend == "vulkan":
@@ -134,7 +137,7 @@ def events(raw, name):
         if f"[pile-{name}]" in line:
             event = {}
             for key, value in re.findall(r"(\w+)=([\w.+-]+)", line.split(f"[pile-{name}]", 1)[1]):
-                event[key] = value if key in ("owner", "phase") else float(value)
+                event[key] = value if key in ("owner", "phase", "quality") else float(value)
             yield event
 
 
@@ -144,14 +147,30 @@ def score(rows):
         result.update(pacing(rows))
     if "new_detached" in rows[0]:
         for key in SCENE + PIECES:
-            # The solver republishes the previous tick's timings when no
-            # physics ran. Preserve the source in CSV but don't weight it twice.
+            # Compare active frames across versions. Old traces repeat
+            # the last tick on render-only frames, new traces report zero.
             latest_tick = key in ("solve_ms", "collision_ms")
             result[key] = distribution(row[key] for row in rows if not latest_tick or row["steps"])
         result["changes"] = {key: sum(row[key] for row in rows) for key in PIECES[2:]}
-    result["p99_pass"] = all(not result[k] or result[k][2] <= 16.67
-                             for k in ("interval_ms", "swap_interval_ms"))
+    result["individual_p99_pass"] = all(not result[k] or result[k][2] <= 16.67
+                                        for k in ("interval_ms", "swap_interval_ms"))
+    result["worst_interval_ms"] = distribution(max(row["interval_ms"], row.get("swap_interval_ms", 0))
+                                               for row in rows)
+    result["worst_p99_pass"] = result["worst_interval_ms"][2] <= 16.67
+    result["p99_pass"] = result["individual_p99_pass"] and result["worst_p99_pass"]
     return result
+
+
+def realtime_checks(report):
+    # A grip action can last hundreds of frames with only a handful of
+    # fractures. Score those actual events even when the entire run passes.
+    checks = {}
+    for key in ("all", "effective", "torn_edges"):
+        sample = report["all"] if key == "all" else report["phases"].get(key)
+        checks[key] = dict(n=sample["n"] if sample else 0,
+                           p99_ms=sample["worst_interval_ms"][2] if sample else None,
+                           passed=bool(sample and sample["p99_pass"]))
+    return dict(checks=checks, passed=all(test["passed"] for test in checks.values()))
 
 
 def damage(inputs):
@@ -201,7 +220,9 @@ def write_timeline(folder, rows, inputs, offset):
             "floor", "repeat_zone", "segments", "delta", "before_faces", "faces", "no_surface",
             "owner_speed", "owner_depth_mm", "stress", "contact", "owner_active", "owner_sleeping",
             "owner_recycled", "new_segments", "new_tears", "cuts", "tears", "sim", "render",
-            "layer_contacts", "touching_cloths", "max_speed", "depth_mm", "steps", "over_budget")
+            "layer_contacts", "touching_cloths", "max_speed", "depth_mm", "steps", "over_budget",
+            "quality", "budget_ms", "substeps", "iterations", "render_detail", "quality_reasons",
+            "before_revision", "revision", "timing_version", "batch_count", "fixed_substeps")
     by_frame = {int(i["frame"])+offset: i for i in inputs}
     check(len(by_frame) == len(inputs), "Duplicate input on a presentation")
     count = 0
@@ -318,6 +339,12 @@ def collect(folder, config):
         total += event["delta"]
         check(event["segments"] == event["delta"] and row["cuts"] == total,
               f"Blade and CPU damage disagree at frame {index+1}")
+        if config.get("quality"):
+            check(event.get("quality") == config["quality"], "Project quality override not applied")
+            target = {"full": 0, "adaptive": 6, "budget": config["budget_ms"]}[config["quality"]]
+            check(abs(event["budget_ms"]-target) < 1.e-4, "Wrong applied budget")
+            check(min(event["substeps"], event["iterations"], event["render_detail"]) > 0,
+                  "Missing solver or renderer sample")
         mode = "effective" if event["delta"] else "empty"
         groups[mode].append(row)
         for key in ("active", "sleeping", "recycled"):
@@ -333,8 +360,19 @@ def collect(folder, config):
         if mode == "effective" and effective in effective_milestones:
             effective_milestones[effective] = milestone(inputs[:number], trace[start:index+1])
     write_timeline(folder, rows, inputs, offset)
+    following_damage = False
     for row in rows:
         groups[row["phase"]].append(row)
+        if row["new_tears"]:
+            groups["torn_edges"].append(row)
+        if following_damage and row["steps"]:
+            groups["following_step"].append(row)
+            if row.get("constraints", 0):
+                groups["following_contacts"].append(row)
+            following_damage = False
+        following_damage |= bool(row["new_segments"] or row["new_tears"])
+        if row["steps"] > 1:
+            groups["catchup"].append(row)
         if row["steps"] and row["layer_contacts"] and row["phase"] == "layer":
             groups["loaded_grabs"].append(row)
             if row["touching_cloths"] == 3 and row["layer_contacts"] >= 2:
@@ -374,6 +412,25 @@ def collect(folder, config):
                   no_surface=[s for s in observations if s["faces"] == 0 or s.get("no_surface")],
                   targets={k: damage(v) for k, v in targets.items()},
                   phases={k: score(v) for k, v in groups.items()})
+    if rows[0].get("timing_version", 0) >= 2:
+        report["timing_scope"] = dict(fixed_ms="all scene ticks including preparation and tear",
+            solve_ms="all solver batches once, active frame quantiles",
+            collision_ms="all collision passes once, active frame quantiles",
+            topology_ms="all stress tears plus blade edits, excluding publication",
+            publish_ms="all publications including immediate blade feedback",
+            cut_ms="immediate blade edit including publication; overlaps topology and publish")
+        check(all(r["steps"] or (r["solve_ms"] == r["collision_ms"] == 0) for r in rows),
+              "Render-only frame reused stale solver time")
+    if "cut_span_ms" in rows[0]:
+        report["timing_scope"].update(
+            cut_span_ms="entire synchronous edit, including any wait to present the previous image",
+            cut_present_ms="time inside host presentation during the edit",
+            cut_overlap_ms="worker kernel interval intersected with that presentation interval",
+            cut_ms="cut_span_ms minus uncovered presentation wait, including immediate publication")
+        check(all(0 <= r["cut_overlap_ms"] <= min(r["cut_present_ms"], r["cut_ms"]) + 1e-5 and
+                  abs(r["cut_ms"] + r["cut_present_ms"] - r["cut_overlap_ms"] - r["cut_span_ms"]) < 1e-5
+                  for r in rows), "Cut and presentation intervals do not reconcile")
+    report["realtime"] = realtime_checks(report)
     write_json(folder / "summary.json", report)
     for window in windows:
         display(f"inputs {window['first_input']}-{window['last_input']}", window["timing"])
@@ -391,7 +448,8 @@ def collect(folder, config):
     print("Target breakdown:", report["targets"])
     print("Peaks:", ", ".join(f"{key}={row[key]:.4f} at frame {int(row['frame'])}"
                               for key, row in peaks.items()))
-    for name in ("effective", "empty", "floor", "tear", "rest", "layer", "loaded_grabs", "release"):
+    for name in ("effective", "empty", "floor", "tear", "torn_edges", "following_contacts",
+                 "rest", "layer", "loaded_grabs", "release"):
         if name in report["phases"]:
             display(name, report["phases"][name])
     if memory:
@@ -402,7 +460,13 @@ def collect(folder, config):
         print("Resting fragment grabs:", report["wake_checks"])
     if report["no_surface"]:
         print("No remaining surface:", report["no_surface"])
+    print(f"Combined P99: {full['worst_interval_ms'][2]:.4f} ms; longest late run: {full['longest_over_budget']}")
     print("All frames P99 <= 16.67 ms:", "PASS" if full["p99_pass"] else "MISSED")
+    for name, value in report["realtime"]["checks"].items():
+        if name == "all":
+            continue
+        result = f'{value["p99_ms"]:.4f} ms' if value["n"] else "not sampled"
+        print(f'{name} combined P99 ({value["n"]} frames): {result}', "PASS" if value["passed"] else "MISSED")
     check(all(r["draws"] == 3 and r["sim"] > 0 for r in rows), "Missing simulated cloth")
     check(all(r["render_draws"] == 3 and r["render"] > 0 for r in rows if "gpu" in r), "Missing drawn cloth")
     check(len(inputs) == config["cuts"], "Missing attempts; see actual counts in summary.json")
@@ -421,7 +485,7 @@ def collect(folder, config):
         for owner in ("curtain", "cape", "skirt"):
             check(any(g["owner"] == owner and g["phase"] == "layer" and g["accepted"]
                       and g["forward_m"] > g["pitch_m"] for g in grips), "No verified pull on " + owner)
-    return full["p99_pass"]
+    return report["realtime"]["passed"]
 
 
 def main():
@@ -435,9 +499,15 @@ def main():
     parser.add_argument("--seconds", type=int, default=0,
                         help="0 for uninterrupted cuts, 600 for ten minutes of damage, rest and re-grabbing")
     parser.add_argument("--timeout", type=int, default=1200)
-    parser.add_argument("--strict", action="store_true", help="Fail when P99 exceeds 16.67 ms")
+    parser.add_argument("--step-timing", action="store_true", help="Log each solver batch, including catch-up steps")
+    parser.add_argument("--quality", choices=("full", "adaptive", "budget"), help="Override staged project quality")
+    parser.add_argument("--budget-ms", type=float, default=6.0, help="Custom scene budget in ms, for --quality budget")
+    parser.add_argument("--strict", action="store_true",
+                        help="Require all, effective cut and new tear frames each to have samples and P99 <= 16.67 ms")
     parser.set_defaults(every_frame=False, project_defaults=True, present_wait=None)
     args = parser.parse_args()
+    if not .5 <= args.budget_ms <= 16:
+        parser.error("Budget must be between 0.5 and 16 ms")
     # Account for the default Inspector and bottom dock in the hidden
     # Editor. Always verify the resulting dimensions from the live scene.
     args.client = "3369x1912" if args.host == "Editor" else "2560x1440"

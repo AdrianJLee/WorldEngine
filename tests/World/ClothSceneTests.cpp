@@ -8,12 +8,14 @@
 #include "World/Core/Vfs/PackageProvider.h"
 #include "World/Core/WorldContext.h"
 #include "World/Core/Input.h"
+#include "World/Core/Thread/JobSystem.h"
 #include "World/Gameplay/Framework/InputSystem.h"
 #include "World/Script/Runtime/ScriptEngine.h"
 #include "World/Script/Vm/LuauVm.h"
 #include "World/Script/Vm/ScriptValue.h"
 #include "World/Level/Authoring/LevelPackage.h"
 #include "World/Physics/ClothSystem.h"
+#include "World/Physics/PhysicsSettings.h"
 #include "World/Physics/Physics3D.h"
 #include "World/Renderer/AnimationSystem.h"
 #include "World/Renderer/ClothDeformer.h"
@@ -23,6 +25,7 @@
 #include "World/Utils/Paths.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
 #include <filesystem>
@@ -569,6 +572,85 @@ namespace
 	}
 
 
+	void QualityRoundTrip(const Project& isolated, WorldContext& context)
+	{
+		using Manifest = Asset::ProjectManifest;
+		const auto path = isolated.Directory/"projects/default/project.we.yaml";
+		fs::copy_file(Root.parent_path()/"project.we.yaml",path);
+		std::string error;
+		Manifest saved;
+		CHECK(Manifest::Load(path,&saved,&error));
+		CHECK(saved.Physics.Cloth == ClothQualitySettings{});
+		const auto defaults = PhysicsSettings::Get();
+		const ClothQualitySettings full {9.25f,ClothQualityMode::Full};
+		const ClothQualitySettings budget {4.75f,ClothQualityMode::Budget};
+		for (const auto& quality : {full,budget,ClothQualitySettings{}})
+		{
+			saved.Physics.Cloth = quality;
+			CHECK(Manifest::Save(path,saved,&error));
+			Manifest read;
+			CHECK(Manifest::Load(path,&read,&error));
+			CHECK(read.Physics == saved.Physics);
+			const auto fresh = isolated.Directory/(std::string(ClothQualityName(quality.Mode))+".we.yaml");
+			CHECK(Manifest::Save(fresh,read,&error));
+			Manifest written;
+			CHECK(Manifest::Load(fresh,&written,&error));
+			CHECK(written.Physics.Cloth == quality);
+		}
+		for (const auto bad : {-1.f, 0.f, .499f, 16.01f, std::numeric_limits<float>::quiet_NaN()})
+		{
+			saved.Physics.Cloth.BudgetMs = bad;
+			CHECK(!Manifest::Save(path,saved,&error));
+		}
+		saved.Physics.Cloth = budget;
+		PhysicsSettings::Apply(saved);
+		auto level = Load(context), page = Load(context);
+		ClothSystem::SetAssetPreview(*page);
+		for (auto* scene : {level.get(),page.get()})
+		{
+			scene->SetActiveDataLayers(1u|4u);
+			ClothSystem::SetPreviewQuality(*scene,&full);
+			ClothSystem::PrepareFrame(*scene,Dt);
+		}
+		const auto& live = Frame(*level,Actor(*level,7));
+		const auto& preview = Frame(*page,Actor(*page,7));
+		CHECK(live.Quality==budget && preview.Quality==full && preview.PerformancePressure==0.f);
+		CHECK(live.EffectiveSubsteps>0 && live.EffectiveIterations>0 && preview.EffectiveIterations>0);
+		CHECK(preview.Quality.TargetMs()==0.f && live.Quality.TargetMs()==budget.BudgetMs);
+		ClothSystem::SetPreviewQuality(*page,nullptr);
+		ClothSystem::PrepareFrame(*page,0.f);
+		CHECK(preview.Quality==budget && PhysicsSettings::Get().Cloth==budget);
+		// A saved timeline frame owns no interactive solver. Even callers
+		// outside the studio must not edit the hidden live cloth through it.
+		auto owner = Actor(*page,7);
+		const auto& config = owner.GetComponent<ClothComponent>();
+		const auto savedPose = std::make_shared<ClothFrame>(preview);
+		const auto mid = (config.Rows/2)*config.Columns + config.Columns/2;
+		const auto p = preview.Positions.at(mid);
+		const auto edge = preview.Positions.at(mid+1)-p;
+		const auto side = preview.Positions.at(mid+config.Columns)-p;
+		const auto direction = glm::normalize(glm::cross(edge,side));
+		const auto eye = p+(edge+side)/4.f-direction*config.Length;
+		ClothHit hit;
+		CHECK(ClothSystem::Raycast(*page,owner,eye,direction,hit));
+		CHECK(ClothSystem::SetPreviewFrame(*page,owner,savedPose));
+		CHECK(!ClothSystem::Raycast(*page,owner,eye,direction,hit));
+		CHECK(!ClothSystem::Grab(*page,owner,mid,p+edge));
+		CHECK(!ClothSystem::Cut(*page,owner,p-3.f*edge,p+3.f*edge,glm::length(edge)));
+		ClothSystem::SingleStep(*page,owner);
+		ClothSystem::Reset(*page,owner);
+		ClothSystem::PrepareFrame(*page,Dt);
+		CHECK(!ClothSystem::IsPaused(*page,owner));
+		CHECK(ClothSystem::SetPreviewFrame(*page,owner,{}));
+		ClothSystem::PrepareFrame(*page,0.f);
+		CHECK(savedPose->Positions==preview.Positions && savedPose->TopologyRevision==preview.TopologyRevision);
+		CHECK(ClothSystem::Raycast(*page,owner,eye,direction,hit));
+		CHECK(ClothSystem::Cut(*page,owner,p-3.f*edge,p+3.f*edge,glm::length(edge))>0);
+		PhysicsSettings::Set(defaults);
+		fs::remove(path);
+		std::cout << "Cloth quality persisted, isolated preview override and project inheritance verified.\n";
+	}
+
 	void PreviewAndIsolation(WorldContext& context)
 	{
 		auto a = Load(context), b = Load(context);
@@ -816,6 +898,11 @@ namespace
 			if (twoWay)
 			{
 				result.FinalGap = SphereGap(frame,position,result.Radius);
+				if (result.FinalGap < surface.Fabric.Thickness)
+				{
+					CHECK(frame.EffectiveSubsteps >= options.Substeps);
+					CHECK(frame.EffectiveIterations >= options.Iterations);
+				}
 				result.MinGap = std::min(result.MinGap,result.FinalGap);
 				result.MaxHeight = std::max(result.MaxHeight,position.y);
 				if (tick >= ticks - int(1.f/Dt+.5f))
@@ -945,6 +1032,8 @@ namespace
 		}
 		return islands;
 	}
+
+#include "ClothStreamParity.inl"
 
 	// Check the actual input to ClothDeform.slang. A cut duplicates particles
 	// with identical UVs and (initially) identical positions. Neither is a
@@ -1079,11 +1168,17 @@ namespace
 			// Exercise the renderer's state transitions on whole, actual
 			// connected components. Only the local display snapshot is changed.
 			constexpr uint8_t transitions[] = {1,0,1,2};
+			UnitPatches patches;
 			for (uint8_t state : transitions)
 			{
 				for (size_t i=0; i<island.size(); ++i)
 					frame.Resting[i] = island[i]==lower ? state : 0;
 				verifyPartition();
+				if (splitCurtain && lod==1)
+				{
+					const bool cold = patches.Owner.empty() || state==2;
+					CHECK(CheckEditedStream(frame,patches)==(cold ? 0 : frame.Indices.size()/3));
+				}
 			}
 			// Also cover a topology rebuilt after retirement (e.g. a camera
 			// change), when Build has already omitted the retired triangles.
@@ -1120,10 +1215,10 @@ namespace
 		const auto cut = [&](const std::vector<ClothBladeRay>& path, bool resume=false) {
 			return ClothSystem::CutSurfaceStroke(*scene,curtain,path,radius,resume);
 		};
-		const auto reset = [&] {
+		const auto reset = [&](size_t islands=1) {
 			ClothSystem::Reset(*scene,curtain);
 			ClothSystem::PrepareFrame(*scene,0.f);
-			CHECK(!f.CutSegments && ClothIslandCount(f)==1);
+			CHECK(!f.CutSegments && ClothIslandCount(f)==islands);
 		};
 		auto a = ray(left), b = ray(right), mid = ray(center);
 		const auto topology = f.TopologyRevision;
@@ -1150,8 +1245,32 @@ namespace
 		reset();
 		const auto eye = Actor(*scene,3).GetComponent<TransformComponent>().Location;
 		const auto fromEye = [&](float x) { return ClothBladeRay{eye,glm::vec3(x,y,.5f*(low.z+high.z))-eye}; };
+		// Emulate the last completed draw. A successful synchronous cut
+		// cannot consume this projection before a second pointer event.
+		auto camera = Actor(*scene,3);
+		const auto& lens = camera.GetComponent<CameraComponent>().Camera;
+		f.ViewHeight=1440;
+		f.ViewProjection=glm::perspective(glm::radians(lens.m_PerspectiveFOV),16.f/9.f,
+			lens.m_PerspectiveNearClip,lens.m_PerspectiveFarClip)*
+			glm::inverse(camera.GetComponent<TransformComponent>().GetLocalMatrix());
 		CHECK(cut({fromEye(left),fromEye(right)})>0 && ClothIslandCount(f)==2);
+		CHECK(f.ViewHeight==1440);
+		ClothDeformer::UnitPatches patches;
+		CHECK(CheckEditedStream(f,patches)==0);
 		const auto cutRevision = f.TopologyRevision;
+		const auto pose = f.Positions;
+		const auto defaults = PhysicsSettings::Get();
+		auto temporary = defaults;
+		for (auto mode : {ClothQualityMode::Full, ClothQualityMode::Budget, ClothQualityMode::Adaptive})
+		{
+			temporary.Cloth = {3.5f,mode};
+			PhysicsSettings::Set(temporary);
+			ClothSystem::PrepareFrame(*scene,0.f);
+			CHECK(f.ViewHeight==0);
+			CHECK(f.Quality==temporary.Cloth && f.TopologyRevision==cutRevision);
+			CHECK(f.Positions==pose && ClothIslandCount(f)==2 && ClothSystem::IsPaused(*scene,curtain));
+		}
+		PhysicsSettings::Set(defaults);
 		for (int step=0; step<12; ++step)
 		{
 			ClothSystem::SingleStep(*scene,curtain);
@@ -1172,6 +1291,7 @@ namespace
 			lips.push_back(v);
 		}
 		CHECK(opening>pitch);
+		CHECK(CheckEditedStream(f,patches)==f.Indices.size()/3);
 		CheckDisplayMapping(f,true);
 		// A diagonal exits through the opposite side even when it crosses
 		// both yarn families and individual triangle corners within a pleat.
@@ -1240,6 +1360,48 @@ namespace
 		CHECK(newLeft<mid.Origin.x+pitch && newRight>high.x-pitch);
 		ClothSystem::ClearPreviewAsset(*scene,curtain);
 
+		// Cross both parallel thresholds with complete copies of the real
+		// pleated pattern. Only the front two plies are within knife reach.
+		// Compare material ids as well as the visible result: sorting by
+		// distance alone can move a continuing stroke to another piece.
+		{
+			reset();
+			auto stack = fabric;
+			size_t plies = 1;
+			while (stack.Vertices.size()<8192 || stack.Indices.size()/3<8192)
+			{
+				const auto base = uint32_t(stack.Vertices.size());
+				for (auto vertex : fabric.Vertices)
+				{
+					vertex.Position.z -= (float(plies)-.4f)*radius;
+					stack.Vertices.push_back(vertex);
+				}
+				for (auto index : fabric.Indices) stack.Indices.push_back(base+index);
+				++plies;
+			}
+			CHECK(!JobSystem::IsRunning());
+			CHECK(ClothSystem::SetPreviewAsset(*scene,curtain,stack));
+			reset(plies);
+			const auto separated = cut({a,b});
+			CHECK(separated>0 && ClothIslandCount(f)==plies+2);
+			const auto serial = f;
+			reset(plies);
+			JobSystem::Init(3);
+			try
+			{
+				CHECK(JobSystem::ParallelAllowed() && JobSystem::WorkerCount()>0);
+				CHECK(cut({a,b})==separated);
+				CHECK(f.Indices==serial.Indices && f.EdgeDamage==serial.EdgeDamage);
+				CHECK(f.Positions==serial.Positions && f.TexCoords==serial.TexCoords);
+				CHECK(f.Normals==serial.Normals && f.Tangents==serial.Tangents);
+			}
+			catch (...) { JobSystem::Shutdown(); throw; }
+			JobSystem::Shutdown();
+			ClothSystem::ClearPreviewAsset(*scene,curtain);
+			std::cout << "Serial/parallel blade parity on " << plies << " material plies, "
+				<< stack.Vertices.size() << " vertices and " << separated << " cut segments.\n";
+		}
+
 		// Stack complete copies of the authored pleated cloth in one mesh.
 		// Only the first two plies fit under the blade. The third must keep
 		// every original face, including those directly behind a cut.
@@ -1258,6 +1420,9 @@ namespace
 		CHECK(ClothSystem::SetPreviewAsset(*scene,curtain,layers));
 		ClothSystem::PrepareFrame(*scene,0.f);
 		CHECK(ClothIslandCount(f)==3);
+		const size_t lowerRow = (3*config.Rows/4)*config.Columns;
+		auto lowerA = a, lowerB = b;
+		lowerA.Origin.y = lowerB.Origin.y = .5f*(f.Positions.at(lowerRow).y+f.Positions.at(lowerRow+config.Columns).y);
 		CHECK(cut({a,b})>0 && ClothIslandCount(f)==5);
 		size_t farCorners = 0;
 		for (size_t i=0; i<f.Indices.size(); ++i)
@@ -1271,6 +1436,33 @@ namespace
 			if (f.EdgeDamage[i]) CHECK(std::abs(f.Positions[v].y-y)<=fabric.Fabric.Thickness+1.e-5f);
 		}
 		CHECK(farCorners==fabric.Indices.size());
+
+		// The second stroke changes only the lower halves of the two front
+		// plies. The upper lips and the untouched back ply must be reusable.
+		ClothDeformer::UnitPatches layered;
+		CHECK(CheckEditedStream(f,layered)==0);
+		const auto firstIndices = f.Indices;
+		const size_t firstCount = f.Positions.size();
+		CHECK(cut({lowerA,lowerB})>0 && ClothIslandCount(f)==7);
+		const auto reused = CheckEditedStream(f,layered);
+		CHECK(reused>farCorners/3 && reused<f.Indices.size()/3);
+
+		// Rebind the identical geometry with front and back material IDs
+		// exchanged. Keep face traversal and the blade unchanged so even
+		// the solver's adaptive refinements have the same input.
+		const auto ply = static_cast<uint32_t>(fabric.Vertices.size());
+		std::swap_ranges(layers.Vertices.begin(),layers.Vertices.begin()+ply,layers.Vertices.begin()+2*ply);
+		for (auto& id : layers.Indices)
+			if (id<ply) id += 2*ply;
+			else if (id>=2*ply) id -= 2*ply;
+		CHECK(ClothSystem::SetPreviewAsset(*scene,curtain,layers));
+		ClothSystem::PrepareFrame(*scene,0.f);
+		CHECK(ClothIslandCount(f)==3 && cut({a,b})>0 && ClothIslandCount(f)==5);
+		CHECK(f.Positions.size()==firstCount && f.Indices.size()==firstIndices.size() && f.Indices!=firstIndices);
+		CHECK(CheckEditedStream(f,layered)==0);
+		CHECK(CheckEditedStream(f,layered,true)==0);
+		CHECK(CheckEditedStream(f,layered,true)==f.Indices.size()/3);
+		CHECK(CheckEditedStream(f,layered)==0);
 
 		// The target has no skeleton. Put the real linen behind a bone of
 		// the other active garment, with both pointer rays clear of the limb.
@@ -1580,6 +1772,8 @@ namespace
 		std::cout << "Pointer offset and capture, level script, grab, cut, reset, switching and drop restart passed.\n";
 	}
 
+#include "ClothPileStress.inl"
+
 	void MovingCurtain(WorldContext& context)
 	{
 		auto scene = Load(context);
@@ -1626,8 +1820,19 @@ namespace
 		// The immediate cut publication and the render update refer to
 		// the same time. Newly split corners also interpolate at this alpha.
 		const auto atCut = f.Positions;
+		const auto revision = f.Revision;
+		const auto texCoords = f.TexCoords;
+		const auto tangents = f.Tangents;
 		ClothSystem::PrepareFrame(*scene,0.f);
-		CHECK(atCut == f.Positions);
+		CHECK(atCut == f.Positions && revision == f.Revision && tangents == f.Tangents);
+		// With no new fixed tick the same cut can still be viewed at a
+		// different interpolation time. The free hem must keep moving.
+		scene->SetFixedStepAlpha(.85f);
+		ClothSystem::PrepareFrame(*scene,0.f);
+		CHECK(f.Revision>revision && f.Positions!=atCut && f.TexCoords==texCoords);
+		scene->SetFixedStepAlpha(.15f);
+		ClothSystem::PrepareFrame(*scene,0.f);
+		CHECK(f.Positions==atCut && f.Tangents==tangents);
 		std::vector<uint32_t> parent(f.Positions.size());
 		for (uint32_t i=0; i<parent.size(); ++i) parent[i]=i;
 		auto root = [&](uint32_t i) {
@@ -1869,6 +2074,10 @@ namespace
 		for (int i=0; i<12; ++i) tick();
 		const auto& a = Frame(*scene,cape);
 		const auto& b = Frame(*scene,skirt);
+		ClothDeformer::UnitPatches patches;
+		CHECK(CheckEditedStream(a,patches)==0);
+		CHECK(CheckEditedStream(a,patches)==a.Indices.size()/3);
+		CHECK(CheckEditedStream(b,patches)==0); // Welded UV seam requires the general path.
 		CheckDisplayMapping(b,false);
 		const auto cuts = a.CutSegments+b.CutSegments;
 		uint32_t peak=0, loaded=0;
@@ -1943,6 +2152,17 @@ namespace
 		CHECK(supported.RestJitter < 0.001f);
 		CHECK(supported.MinGap > -0.002f);
 		CHECK(supported.FinalGap < Read("cloth/net.wcloth").Fabric.Thickness + 0.002f);
+		// Exercise the lowest exposed budget with a real moving, two-way
+		// load. A changing time grid must not restart the settled oscillation.
+		const auto previous = PhysicsSettings::Get();
+		auto stressed = previous;
+		stressed.Cloth = {.5f,ClothQualityMode::Budget};
+		PhysicsSettings::Set(stressed);
+		const auto loaded = Drop(context,true);
+		PhysicsSettings::Set(previous);
+		CHECK(loaded.ContactSteps > 0 && loaded.ImpulseDy > 0.f && loaded.Sag > 0.f);
+		CHECK(loaded.RestJitter < .001f && loaded.MinGap > -.002f);
+		CHECK(loaded.FinalHeight > free.FinalHeight + 2.f*loaded.Radius);
 	}
 }
 
@@ -1952,6 +2172,14 @@ int main(int argc,char** argv)
 	{
 		Project isolated;
 		World::WorldContext context;
+		if (argc==2 && (std::string(argv[1])=="--pile-physics" || std::string(argv[1])=="--pile-wardrobe"))
+		{
+			JobSystem::Init(6);
+			try { PilePhysics(context,std::string(argv[1])=="--pile-wardrobe"); }
+			catch (...) { JobSystem::Shutdown(); throw; }
+			JobSystem::Shutdown();
+			return 0;
+		}
 		if (argc>1 && std::string(argv[1])=="--showcase")
 		{
 			ShowcaseInput(context);
@@ -1964,6 +2192,7 @@ int main(int argc,char** argv)
 		CustomSourceAndTopology(context);
 		SkinnedSource(context);
 		LevelRoundTrip(context);
+		QualityRoundTrip(isolated,context);
 		PreviewAndIsolation(context);
 		SurfaceBlade(context);
 		LoadBearing(context);

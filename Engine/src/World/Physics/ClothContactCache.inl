@@ -1,6 +1,7 @@
 // A vertex on a shared edge can be found by two triangles and again by
 // multiple edge pairs. Reduce only zero-weight corners. Distinct positive
 // weights (including sharp folds and very small cut triangles) survive.
+template<bool secondary>
 void EmitContact(State& a, State& b, const uvec4& v, const vec4& weights, const vec3& n,
 	float gap, float friction, uint32_t split, std::vector<Contact>& forward, std::vector<Contact>& back)
 {
@@ -9,34 +10,35 @@ void EmitContact(State& a, State& b, const uvec4& v, const vec4& weights, const 
 		forward.push_back({&b, v, weights, n, gap, friction, split});
 		return;
 	}
-	struct Side
+	// Each side has at most two nonzero weights and at least one side
+	// is a point. Select the first and last nonzero corners on each side.
+	const int a0 = weights.x ? 0 : 1, a1 = split == 2 && weights.y ? 1 : 0;
+	const int b0 = split == 1 && weights.y ? 1 : weights.z ? 2 : 3;
+	const int b1 = weights.w ? 3 : weights.z ? 2 : 1;
+	const bool flip = a0 != a1 || (b0 == b1 && (a.Order != b.Order ? a.Order > b.Order : v[a0] > v[b0]));
+	const int point = flip ? b0 : a0;
+	int first = flip ? a0 : b0, last = flip ? a1 : b1;
+	if (v[first] > v[last]) std::swap(first, last);
+	const uvec4 ids(v[point], v[first], v[last], v[last]);
+	const vec4 coeff(std::abs(weights[point]), -std::abs(weights[first]), first == last ? 0.f : -std::abs(weights[last]), 0.f);
+	auto& rows = flip ? back : forward;
+	auto* other = flip ? &a : &b;
+	const vec3 normal = flip ? -n : n;
+	// A single leaf pair can nominate the same boundary feature through
+	// several stencils. Drop exact repeats while these rows are still hot
+	// and private to the worker. The global merge still checks other jobs
+	// and near-equal witnesses. Leave secondary projection order intact.
+	if constexpr (!secondary)
 	{
-		uint32_t Id[3], Count = 0;
-		float Weight[3];
-	};
-	Side sides[2];
-	for (uint32_t k = 0; k < 4; ++k)
-	{
-		if (weights[k] == 0.0f) continue;
-		auto& side = sides[k >= split];
-		side.Id[side.Count] = v[k];
-		side.Weight[side.Count++] = std::abs(weights[k]);
+		const size_t begin = rows.size() > 6 ? rows.size() - 6 : 0;
+		for (size_t i = rows.size(); i > begin; --i)
+		{
+			const auto& prior = rows[i - 1];
+			if (prior.V == ids && prior.Other == other && prior.Split == 1 &&
+				prior.Coefficients == coeff && prior.Normal == normal && prior.Gap == gap) return;
+		}
 	}
-	// At least one side is a point. Give a point-point pair the same
-	// owner regardless of which triangle, edge or vertex was visited first.
-	const bool flip = sides[0].Count > sides[1].Count || (sides[0].Count == sides[1].Count &&
-		(a.Order != b.Order ? a.Order > b.Order : sides[0].Id[0] > sides[1].Id[0]));
-	const auto& point = sides[flip];
-	auto& edge = sides[!flip];
-	if (edge.Count == 2 && edge.Id[0] > edge.Id[1])
-	{
-		std::swap(edge.Id[0], edge.Id[1]);
-		std::swap(edge.Weight[0], edge.Weight[1]);
-	}
-	const uint32_t last = edge.Count - 1;
-	const uvec4 ids(point.Id[0], edge.Id[0], edge.Id[last], edge.Id[last]);
-	const vec4 coeff(point.Weight[0], -edge.Weight[0], last ? -edge.Weight[1] : 0.0f, 0.0f);
-	(flip ? back : forward).push_back({flip ? &a : &b, ids, coeff, flip ? -n : n, gap, friction, 1});
+	rows.push_back({other, ids, coeff, normal, gap, friction, 1});
 }
 
 inline size_t ContactHash(const Contact& c)
@@ -146,7 +148,7 @@ void State::PrepareContacts()
 		// opposing rows must not manufacture more static friction on each
 		// iteration just by pushing their shared particle back and forth.
 		lambda.Compression = std::max(0.f, ContactDepth(c, p) - lambda.Overlap);
-		if (HistorySlots.empty()) continue;
+		if (lambda.Compression == 0.f || HistorySlots.empty()) continue;
 		const size_t mask = HistorySlots.size() - 1;
 		for (size_t i = key & mask; HistorySlots[i] != Invalid; i = (i + 1) & mask)
 		{
@@ -157,11 +159,9 @@ void State::PrepareContacts()
 			// Always require a fresh swept hit. Reuse pressure only while
 			// compressed and cap it by this substep's admissible correction.
 			// In particular there is no persistent tangential attachment.
-			const float depth = ContactDepth(c, p) - lambda.Overlap;
-			if (depth <= 0.0f) break;
 			lambda.EffectiveInverseMass = ContactInverseMass(c.Coefficients,p);
 			if (lambda.EffectiveInverseMass == 0.f) break;
-			lambda.Normal = std::min(0.5f * old.Pressure, depth / lambda.EffectiveInverseMass);
+			lambda.Normal = std::min(0.5f * old.Pressure, lambda.Compression / lambda.EffectiveInverseMass);
 			for (int k = 0; k < 4; ++k)
 				p[k]->X += c.Normal * (lambda.Normal * p[k]->InvMass * c.Coefficients[k]);
 			break;

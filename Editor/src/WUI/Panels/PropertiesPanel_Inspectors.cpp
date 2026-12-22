@@ -6,6 +6,7 @@
 #include "World/Foliage/Foliage.h"
 #include "World/Command/CommandHistory.h"
 #include "World/Physics/PhysicsMaterial.h"
+#include "World/Physics/PhysicsSettings.h"
 #include "World/Physics/Physics3D.h"
 #include "World/Audio/AudioSystem.h"
 #include "World/Renderer/Tilemap.h"
@@ -5258,7 +5259,8 @@ static uint32_t s_LODGenEntityId = 0;
 			const std::string& tooltip,
 			uint8_t& fieldValue,
 			bool writable,
-			std::vector<std::string>* changedFields)
+			std::vector<std::string>* changedFields,
+			bool markSceneDirty = true)
 		{
 			const Wui::WuiTheme& theme = host.Theme();
 			const bool checked = (fieldValue != 0);
@@ -5300,7 +5302,7 @@ static uint32_t s_LODGenEntityId = 0;
 			{
 				fieldValue = val ? 1 : 0;
 				if (changedFields) changedFields->push_back(fieldName);
-				host.MarkDocumentDirty();
+				if (markSceneDirty) host.MarkDocumentDirty();
 			}
 		}
 
@@ -5388,7 +5390,8 @@ static uint32_t s_LODGenEntityId = 0;
 			int64_t minVal,
 			int64_t maxVal,
 			bool writable,
-			std::vector<std::string>* changedFields)
+			std::vector<std::string>* changedFields,
+			bool markSceneDirty = true)
 		{
 			const Wui::WuiTheme& theme = host.Theme();
 			const std::string rowIdStr = std::string(idPrefix) + ".row." + fieldName;
@@ -5429,7 +5432,7 @@ static uint32_t s_LODGenEntityId = 0;
 			{
 				fieldValue = static_cast<IntT>(raw);
 				if (changedFields) changedFields->push_back(fieldName);
-				host.MarkDocumentDirty();
+				if (markSceneDirty) host.MarkDocumentDirty();
 			}
 		}
 

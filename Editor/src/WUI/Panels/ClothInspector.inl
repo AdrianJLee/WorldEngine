@@ -23,6 +23,8 @@ namespace
 		float Y;
 		bool Writable;
 		const Wui::WuiTheme& Theme;
+		std::string DisabledHint;
+		bool MarkSceneDirty = true;
 
 		FabricRows(PanelHost& host, Wui::WuiContext& ctx, Wui::WuiRect bounds, Wui::WuiRect visible,
 			const char* prefix, std::vector<std::string>& changes)
@@ -67,6 +69,20 @@ namespace
 		{
 			DrawInspectorReadOnlyRow(Host, Ctx, Row(), Prefix, f.Key.c_str(), f.Label.Text, value, f.Hint + "\n" + value);
 		}
+		// Keep the same field ID and saved value while a policy overrides it.
+		void Disabled(const FabricField& f, const char* kind, const std::string& value, const std::string& display)
+		{
+			Wui::PropertyRowDesc desc;
+			desc.Label = f.Label.Text;
+			desc.Tooltip = f.Hint + "\n" + DisabledHint;
+			desc.Enabled = desc.A11yEnabled = false;
+			desc.A11yKind = kind;
+			desc.A11yLabel = TermText(f.Label);
+			desc.A11yValue = value;
+			desc.InlineValue = true;
+			desc.InlineValueText = display;
+			Wui::PropertyRow(Ctx, Id(f.Key), Row(), desc, Theme);
+		}
 		void Node(const FabricField& f, const Wui::WuiRect& r, const char* kind, const std::string& text)
 		{
 			Wui::Tooltip(Ctx, r, f.Hint);
@@ -76,19 +92,26 @@ namespace
 		}
 		void Toggle(const FabricField& f, uint8_t& value)
 		{
+			if (!DisabledHint.empty())
+			{
+				Disabled(f, "checkbox", value ? "true" : "false", value ? Wui::Tr("panel.properties.common.on", "On")
+					: Wui::Tr("panel.properties.common.off", "Off"));
+				return;
+			}
 			DrawInspectorToggleRow(Host, Ctx, Row(), Visible, Prefix, f.Key.c_str(), f.Label.Text, f.Hint,
-				value, Writable, &Changes);
+				value, Writable, &Changes, MarkSceneDirty);
 		}
 		template<typename T>
 		void Integer(const FabricField& f, T& value, int64_t lo, int64_t hi)
 		{
 			DrawInspectorIntRow(Host, Ctx, Row(), Visible, Prefix, f.Key.c_str(), f.Label.Text, f.Hint,
-				value, lo, hi, Writable, &Changes);
+				value, lo, hi, Writable, &Changes, MarkSceneDirty);
 		}
 		bool Number(const FabricField& f, float& value, float lo, float hi, const char* unit, int digits,
 			bool persistent = true, float scale = 1.0f)
 		{
 			auto format = [&]() { return FormatFloatText(value * scale, digits) + (*unit ? " " : "") + unit; };
+			if (!DisabledHint.empty()) { Disabled(f, "slider", format(), format()); return false; }
 			if (!Writable) { Read(f, format()); return false; }
 			const auto r = Field(f);
 			auto displayed = value * scale;
@@ -125,6 +148,7 @@ namespace
 		{
 			if (options.empty()) return false;
 			index = std::clamp(index, 0, int(options.size()) - 1);
+			if (!DisabledHint.empty()) { Disabled(f, "combo", options[index], options[index]); return false; }
 			if (!Writable) { Read(f, options[index]); return false; }
 			const auto r = Field(f);
 			const int previous = index;
@@ -188,6 +212,23 @@ namespace
 			return clicked && Writable && enabled;
 		}
 	};
+
+	std::string ClothFullHint()
+	{
+		return PhysicsSettings::Get().Cloth.Mode == ClothQualityMode::Full
+			? Wui::Tr("panel.properties.fabric.full_hint", "Full quality ignores this saved value. Choose Adaptive or Custom budget in Project Settings > Physics to edit it.")
+			: std::string();
+	}
+
+	std::string ClothModeLabel(ClothQualityMode mode)
+	{
+		switch (mode)
+		{
+		case ClothQualityMode::Full: return Wui::Tr("settings.physics.cloth_quality.option.full", "Full quality");
+		case ClothQualityMode::Budget: return Wui::Tr("settings.physics.cloth_quality.option.budget", "Custom budget");
+		default: return Wui::Tr("settings.physics.cloth_quality.option.adaptive", "Adaptive");
+		}
+	}
 
 	void CommitClothRows(FabricRows& rows, Entity entity, const ClothAuthoring::Snapshot& before)
 	{
@@ -295,18 +336,23 @@ namespace
 		DrawGripFields(ui, entity, c);
 		if (ui.Group({ "FragmentSettings", "Fragment performance", "These settings apply to this cloth only. Save the scene to keep them." }, true))
 		{
+			const auto fullHint = ClothFullHint();
+			ui.DisabledHint = fullHint;
 			ui.Toggle({ "AutoPerformance", "Auto budget", "Adapt simulation work to the scene budget. On by default." }, c.AutoPerformance);
 			ui.Number({ "InteractionPriority", "Priority", "Relative priority in the automatic budget. Larger values give this cloth more simulation time. Range 0.25–4.00x. Default 1.00x." },
 				c.InteractionPriority, 0.25f, 4.0f, "x", 2);
+			ui.DisabledHint.clear();
 			ui.Toggle({ "FragmentSleep", "Sleep fragments", "Let supported, settled fragments rest independently. Grabs, impacts, wind and moving supports can wake them. On by default." }, c.FragmentSleep);
 			ui.Number({ "WakeSensitivity", "Wake sensitivity", "Higher values let gentler disturbances wake resting fragments. Range 0.10–5.00x. Default 1.00x." },
 				c.WakeSensitivity, 0.1f, 5.0f, "x", 2);
+			ui.DisabledHint = fullHint;
 			ui.Toggle({ "SimplifyMesh", "Simplify mesh", "Reduce interior geometry while keeping visible cut edges. On by default." }, c.SimplifyMesh);
 			ui.Number({ "MinCutDetail", "Cut spacing", "Nearby cuts within this distance may share geometry. Range 0–20 mm. Default 2 mm." },
 				c.MinCutDetail, 0.0f, 0.02f, "mm", 2, true, 1000.0f);
 			ui.Toggle({ "RecycleDust", "Fade tiny scraps", "Fade scraps only when both their physical size and their screen coverage are negligible. On by default." }, c.RecycleDust);
 			ui.Number({ "DustDelay", "Fade delay", "Wait this long before eligible scraps start to fade. Range 0–60 s. Default 5 s." },
 				c.DustDelay, 0.0f, 60.0f, "s", 2);
+			ui.DisabledHint.clear();
 		}
 		CommitClothRows(ui, entity, before);
 		return ui.Y - rect.Y;
@@ -419,6 +465,36 @@ namespace
 		}
 	}
 
+	void DrawClothQuality(FabricRows& ui, const ClothFrame& frame)
+	{
+		const auto missing = Wui::Tr("panel.properties.fabric.unavailable", "Unavailable");
+		auto policy = ClothModeLabel(frame.Quality.Mode);
+		if (frame.Quality.Mode != ClothQualityMode::Full)
+			policy += "  " + FormatFloatText(frame.Quality.TargetMs(), 2) + " ms";
+		ui.Read({ "EffectiveQuality", "Active quality", "Mode and scene budget used by this frame. Full quality has no time target. The project defaults to Adaptive at 6 ms." }, policy);
+		ui.Read({ "EffectiveSolver", "Substeps / iterations", "Actual substeps per physics tick and constraint iterations per substep. Unavailable until the first step." },
+			frame.EffectiveSubsteps && frame.EffectiveIterations
+				? std::to_string(frame.EffectiveSubsteps) + " / " + std::to_string(frame.EffectiveIterations) : missing);
+		ui.Read({ "EffectiveDetail", "Detail / drawn", "Requested subdivisions per edge after simulation adjustments and the actual render subdivisions. The second value needs a rendered sample." },
+			std::to_string(frame.Detail) + "x / " + (frame.RenderDetail ? std::to_string(frame.RenderDetail) + "x" : missing));
+
+		std::string reasons;
+		const auto reason = [&](uint32_t mask, const char* key, const char* label)
+		{
+			if (!(frame.QualityReasons & mask)) return;
+			if (!reasons.empty()) reasons += " / ";
+			reasons += Wui::Tr(key, label);
+		};
+		reason(ClothQualityPressure, "panel.properties.fabric.quality_pressure", "Budget pressure");
+		reason(ClothQualityDistance, "panel.properties.fabric.quality_distance", "Distance");
+		reason(ClothQualityInteraction, "panel.properties.fabric.quality_interaction", "Interaction");
+		reason(ClothQualitySafety, "panel.properties.fabric.quality_safety", "Stability");
+		reason(ClothQualitySleeping, "panel.properties.fabric.quality_sleeping", "Sleep");
+		reason(ClothQualityHardware, "panel.properties.fabric.quality_hardware", "Hardware limit");
+		ui.Read({ "QualityReasons", "Quality factors", "Distance and budget pressure can reduce detail. Interaction and stability can require more work. Settled fragments may sleep. Hardware can limit rendering." },
+			reasons.empty() ? Wui::Tr("panel.properties.fabric.quality_unchanged", "No adjustment") : reasons);
+	}
+
 	void DrawClothDiagnostics(FabricRows& ui, Entity entity, ClothComponent& c)
 	{
 		auto& work = ClothAuthoring::For(entity);
@@ -445,6 +521,7 @@ namespace
 		if (const auto* frame = ClothSystem::GetFrame(scene, entity))
 		{
 			if (!frame->Error.empty()) ui.Read({ "Problem", "Simulation error", "Check the source model, asset and binding." }, frame->Error);
+			DrawClothQuality(ui, *frame);
 			ui.Read({ "Timing", "Solver / vertices", "Scene cloth solver time and total simulation vertices on this cloth, including sleeping fragments." },
 				FormatFloatText(frame->SolverMs, 3) + " ms  /  " + std::to_string(frame->Positions.size()));
 			ui.Read({ "Contact", "Depth / speed", "Peak penetration and vertex speed in the last step." },
@@ -466,6 +543,7 @@ namespace
 				};
 				duration({ "SolveMs", "Scene solve", "Constraint solve time for all cloth in the scene." }, frame->SolveMs);
 				duration({ "CollisionMs", "Scene collision", "Contact processing time for all cloth in the scene." }, frame->CollisionMs);
+				duration({ "CutMs", "Cutting", "CPU time spent processing cuts in the latest sample. Some work can overlap topology updates." }, frame->CutMs);
 				duration({ "TopologyMs", "Topology", "Time spent updating this mesh after cuts and tears." }, frame->TopologyMs);
 				duration({ "PublishMs", "Publish", "Time spent preparing this cloth for display." }, frame->PublishMs);
 				duration({ "GpuMs", "Scene cloth GPU", "Last valid GPU timing for all cloth in the scene. Unavailable until a sample arrives." }, frame->GpuMs);
@@ -681,7 +759,9 @@ namespace
 		}
 		ui.Number({ "WindScale", "Wind response", "Coupling to weather and local wind. Default 1." }, c.WindScale, 0, 5, "x", 2);
 		ui.Integer({ "Detail", "Render detail", "Subdivisions per triangle edge (1–6). Default 4. Higher levels smooth the surface without increasing simulation density." }, c.Detail, 1, MaxClothDetail);
+		ui.DisabledHint = ClothFullHint();
 		ui.Toggle({ "AutoLod", "Automatic LOD", "Reduce detail at distance. On by default." }, c.AutoLod);
+		ui.DisabledHint.clear();
 		if (ui.Group({ "Source", "Mesh and binding", "Generated meshes use local dimensions before entity scale." }, true))
 		{
 			DrawClothBinding(ui, entity, c);

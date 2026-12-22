@@ -23,13 +23,13 @@ namespace World
 
 	void PhysicsSettings::Apply(const Asset::ProjectManifest& manifest)
 	{
-		Store() = manifest.Physics;
-		GenerationStore().fetch_add(1, std::memory_order_relaxed);
+		Set(manifest.Physics);
 	}
 
 	void PhysicsSettings::Set(const Asset::PhysicsSettingsData& settings)
 	{
 		Store() = settings;
+		Store().Cloth = settings.Cloth.Sanitized();
 		GenerationStore().fetch_add(1, std::memory_order_relaxed);
 	}
 

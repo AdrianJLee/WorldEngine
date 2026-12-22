@@ -7,6 +7,16 @@ namespace Blade
 	using glm::dvec4;
 	constexpr double Tolerance = 1.e-9;
 
+	// Each wave includes the caller. Leave small garments on the original
+	// serial path and bound wakeups even for heavily fragmented sheets.
+	constexpr uint32_t MaxBlocks = 4;
+	constexpr size_t SweepGrain = 4096;
+	uint32_t SweepBlocks(size_t items)
+	{
+		if (items < 2*SweepGrain || !JobSystem::IsRunning() || !JobSystem::ParallelAllowed()) return 1;
+		return uint32_t(std::min<size_t>({items/SweepGrain, MaxBlocks, size_t(JobSystem::WorkerCount())+1}));
+	}
+
 	struct Section
 	{
 		// Barycentric coordinates and view depths at the two ends of a
@@ -180,11 +190,17 @@ namespace Blade
 			return true;
 		}
 
+		double Height(const dvec3& p) const
+		{
+			const double h = glm::dot(p,Normal);
+			return std::abs(h)<1.e-7 ? 0. : h;
+		}
+
 		dvec4 Project(const vec3& point) const
 		{
 			const dvec3 p = dvec3(point)-Origin;
-			const double x = glm::dot(p,Across), z = glm::dot(p,Forward), h = glm::dot(p,Normal);
-			return {std::abs(h)<1.e-7 ? 0. : h,x-Base[0]-Slope[0]*z,Base[1]+Slope[1]*z-x,z};
+			const double x = glm::dot(p,Across), z = glm::dot(p,Forward);
+			return {Height(p),x-Base[0]-Slope[0]*z,Base[1]+Slope[1]*z-x,z};
 		}
 
 		// Clip a face first to the blade plane, then to the two extreme
@@ -366,10 +382,37 @@ uint32_t State::CutSurfaceStroke(const ClothBladeRay* rays, size_t count, float 
 	if (!plane.Set(rays,count,tip)) return 0;
 	// Do not copy particle, damage and constraint data for a miss.
 	std::unique_ptr<Fracture> staged;
-	std::vector<glm::dvec4> projected;
-	projected.reserve(Mesh.Particles.size());
-	for (size_t i=0; i<Mesh.Particles.size(); ++i)
-		projected.push_back(plane.Project(displayed ? (*displayed)[i] : Mesh.Particles[i].Position));
+	auto& projected = BladeProjection;
+	const size_t vertices = Mesh.Particles.size();
+	const auto point = [&](size_t i) -> const vec3& {
+		return displayed ? (*displayed)[i] : Mesh.Particles[i].Position;
+	};
+	auto& sides = BladeSides;
+	sides.clear();
+	if (vertices < Blade::SweepGrain)
+	{
+		projected.clear();
+		if (projected.capacity()<vertices) projected.reserve(vertices+vertices/2);
+		for (size_t i=0; i<vertices; ++i) projected.push_back(plane.Project(point(i)));
+	}
+	else
+	{
+		// A long cut history adds many distant vertices. Keep just the two
+		// strict half-space bits until a face can actually cross the plane.
+		// An exactly snapped point has neither bit and never excludes a face.
+		sides.resize(vertices);
+		const uint32_t batches = Blade::SweepBlocks(vertices);
+		const auto classify = [&](uint32_t block) {
+			const size_t end = vertices*(block+1)/batches;
+			for (size_t i=vertices*block/batches; i<end; ++i)
+			{
+				const double h = plane.Height(glm::dvec3(point(i))-plane.Origin);
+				sides[i] = uint8_t((h>0.) | ((h<0.)<<1));
+			}
+		};
+		if (batches==1) classify(0);
+		else RunBlocks(batches,classify);
+	}
 	std::vector<Blade::Section> sections, blockers;
 	std::vector<Blade::Hit> hits;
 	plane.Occlusion(occluders,blockers);
@@ -381,20 +424,62 @@ uint32_t State::CutSurfaceStroke(const ClothBladeRay* rays, size_t count, float 
 	{
 		const auto& source = staged ? staged->Triangles : Mesh.Indices;
 		sections.clear();
-		for (size_t off=0; off<source.size(); off+=3)
+		const size_t faceCount = source.size()/3;
+		const auto collect = [&](size_t firstFace, size_t endFace, std::vector<Blade::Section>& out)
 		{
-			if (staged && !staged->Editable[staged->Parents[off/3]]) continue;
-			const auto* v = source.data()+off;
-			if (!staged && v[0]<Mesh.Resting.size() && Mesh.Resting[v[0]]==2) continue;
-			const auto& a = projected[v[0]];
-			const auto& b = projected[v[1]];
-			const auto& c = projected[v[2]];
-			if ((a.x>0. && b.x>0. && c.x>0.) || (a.x<0. && b.x<0. && c.x<0.)) continue;
-			const glm::dvec4 p[] = {a,b,c};
-			Blade::Section s;
-			if (!plane.Intersect(p,begin,s)) continue;
-			s.Face = uint32_t(off/3);
-			sections.push_back(s);
+			if (!sides.empty())
+			{
+				for (size_t face=firstFace; face<endFace; ++face)
+				{
+					const auto* v = source.data()+3*face;
+					if (sides[v[0]] & sides[v[1]] & sides[v[2]]) continue;
+					if (v[0]<Mesh.Resting.size() && Mesh.Resting[v[0]]==2) continue;
+					const glm::dvec4 p[] = {
+						plane.Project(point(v[0])),plane.Project(point(v[1])),plane.Project(point(v[2]))};
+					Blade::Section s;
+					if (!plane.Intersect(p,begin,s)) continue;
+					s.Face = uint32_t(face);
+					out.push_back(s);
+				}
+				return;
+			}
+			for (size_t face=firstFace; face<endFace; ++face)
+			{
+				if (staged && !staged->Editable[staged->Parents[face]]) continue;
+				const auto* v = source.data()+3*face;
+				if (!staged && v[0]<Mesh.Resting.size() && Mesh.Resting[v[0]]==2) continue;
+				const auto& a = projected[v[0]];
+				const auto& b = projected[v[1]];
+				const auto& c = projected[v[2]];
+				if ((a.x>0. && b.x>0. && c.x>0.) || (a.x<0. && b.x<0. && c.x<0.)) continue;
+				const glm::dvec4 p[] = {a,b,c};
+				Blade::Section s;
+				if (!plane.Intersect(p,begin,s)) continue;
+				s.Face = uint32_t(face);
+				out.push_back(s);
+			}
+		};
+		const uint32_t blocks = staged ? 1 : Blade::SweepBlocks(faceCount);
+		if (blocks == 1) collect(0,faceCount,sections);
+		else
+		{
+			// Threads own contiguous source ranges. Equal-depth sections
+			// must reach Visible in the exact serial order, including ties.
+			struct alignas(64) Batch { std::vector<Blade::Section> Spans; };
+			std::array<Batch,Blade::MaxBlocks-1> tail;
+			RunBlocks(blocks,[&](uint32_t i) {
+				collect(faceCount*i/blocks,faceCount*(i+1)/blocks,i ? tail[i-1].Spans : sections);
+			});
+			// A short stroke often intersects just one range.
+			for (uint32_t i=1; sections.empty() && i<blocks; ++i) sections.swap(tail[i-1].Spans);
+			size_t total = sections.size();
+			for (uint32_t i=1; i<blocks; ++i) total += tail[i-1].Spans.size();
+			sections.reserve(total);
+			for (uint32_t i=1; i<blocks; ++i)
+			{
+				const auto& spans = tail[i-1].Spans;
+				sections.insert(sections.end(),spans.begin(),spans.end());
+			}
 		}
 		if (sections.empty()) break;
 		for (const auto& blocker : blockers)
@@ -410,6 +495,21 @@ uint32_t State::CutSurfaceStroke(const ClothBladeRay* rays, size_t count, float 
 			std::vector<uint8_t> editable(source.size()/3,0);
 			for (const auto& s : sections) if (s.Face!=Invalid) editable[s.Face] = 1;
 			staged = std::make_unique<Fracture>(*this,std::move(editable),radius,displayed);
+			if (!sides.empty())
+			{
+				// Only the local patch and its full boundary fan can appear in
+				// FollowEdges or later visibility passes. Refresh each original
+				// corner once, before appending projections of new material IDs.
+				if (projected.capacity()<vertices) projected.reserve(vertices+vertices/2);
+				projected.resize(vertices,glm::dvec4(0.));
+				for (uint32_t v : staged->Triangles)
+					if (sides[v]!=4)
+					{
+						projected[v] = plane.Project(point(v));
+						sides[v] = 4;
+					}
+				sides.clear();
+			}
 			const auto& faces = staged->OriginalFaces;
 			for (auto& s : sections) if (s.Face!=Invalid)
 				s.Face = uint32_t(std::lower_bound(faces.begin(),faces.end(),s.Face)-faces.begin());

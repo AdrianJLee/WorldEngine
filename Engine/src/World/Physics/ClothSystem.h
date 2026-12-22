@@ -1,6 +1,7 @@
 #pragma once
 #include "World/Asset/ClothAsset.h"
 #include "World/Animation/CharacterCloth.h"
+#include "World/Physics/ClothQuality.h"
 #include <entt.hpp>
 
 namespace World
@@ -41,6 +42,11 @@ namespace World
 		uint8_t Shape = 0, Preset = 2;
 		int32_t TargetSubmesh = -1;
 		bool Sleeping = false, WeightPreview = false, ReplacesSource = false;
+		ClothQualitySettings Quality;
+		float CutMs = 0.f;
+		uint32_t EffectiveSubsteps = 0, EffectiveIterations = 0;
+		mutable uint32_t QualityReasons = 0;
+		mutable uint8_t RenderDetail = 0;
 	};
 	struct ClothHit
 	{
@@ -78,6 +84,8 @@ namespace World
 		// Its entity handles are unrelated to the level's animation caches.
 		static void SetAssetPreview(Scene& scene);
 		static bool IsAssetPreview(const Scene& scene);
+		// Only the private bind-pose scene may override project defaults.
+		static void SetPreviewQuality(Scene& scene, const ClothQualitySettings* settings);
 		// Display-only overrides for a stopped, isolated asset preview. The
 		// renderer may read a recorded frame while the live solver stays frozen.
 		// Passing an empty frame resumes the unchanged solver state.

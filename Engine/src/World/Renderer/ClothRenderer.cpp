@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -81,7 +82,7 @@ namespace World
 			const FrameMeshDraw& draw, float pixelsPerMeter, size_t visibleControls, uint32_t previous)
 		{
 			const uint32_t requested = std::clamp<uint32_t>(frame.Detail, 1, MaxClothDetail);
-			if (requested == 1 || !pixelsPerMeter || !visibleControls)
+			if (frame.Quality.Mode == ClothQualityMode::Full || requested == 1 || !pixelsPerMeter || !visibleControls)
 				return requested;
 			// Distance LOD and destruction budgets are independent. The
 			// showcase deliberately locks camera LOD for close inspection.
@@ -118,37 +119,178 @@ namespace World
 
 		struct FrameSlot
 		{
+			struct Update
+			{
+				const ClothBuffer* Target;
+				const uint8_t* Source;
+				size_t Bytes, Offset;
+			};
 			Ref<Mesh> Stream;
 			ClothBuffer Vertices, Extensions, Indices, Controls, Samples, Params;
 			Rhi::Handle<Rhi::DescriptorSet> Set;
+			std::vector<Update> Updates;
 			uint64_t Generation = 0;
+			uint64_t PatchLayout = 0;
+			uint64_t ControlVersion = 0;
 			uint64_t LastWrite = UINT64_MAX;
+			uint64_t TraceRevision = 0;
+			uint32_t Entity = 0, TraceCuts = 0, TraceTears = 0;
 			uint32_t VertexCount = 0, UpdateCount = 0;
 			float Thickness = 0.f;
 			uint8_t Debug = 0;
+			bool TraceReady = false;
+
+			// Prepared topology and packed controls are owned by this garment.
+			// Like Pending's slot pointers they remain stable until Dispatch.
+			void Upload(const ClothBuffer& target, const void* source, size_t bytes, size_t offset = 0)
+			{
+				if (!bytes) return;
+				if (target->GetDesc().Memory == Rhi::MemoryHint::GpuOnly)
+					Updates.push_back({&target,static_cast<const uint8_t*>(source),bytes,offset});
+				else target->SetData(source,bytes,offset);
+			}
+
+			void MeshReady(uint64_t serial) const
+			{
+				WLD_CORE_INFO("[cloth-present-mesh] frame={} id={} revision={} cuts={} tears={} ready_us={}",
+					serial,Entity,TraceRevision,TraceCuts,TraceTears,
+					std::chrono::duration_cast<std::chrono::microseconds>(
+						std::chrono::steady_clock::now().time_since_epoch()).count());
+			}
+
+			size_t UploadControls(const std::vector<ClothDeformer::Control>& controls, size_t count,
+				const ClothDeformer::ControlPages* pages, size_t& writes)
+			{
+				using Control = ClothDeformer::Control;
+				if (pages && Controls->GetDesc().Memory!=Rhi::MemoryHint::GpuOnly)
+				{
+					// On GL SetData writes the slot immediately. A skipped
+					// Dispatch does not discard these input-buffer writes.
+					ClothDeformer::ControlPages::GLRanges ranges;
+					writes = pages->PlanGLUploads(count,ControlVersion,ranges);
+					size_t sent = 0;
+					for (size_t i=0; i<writes; ++i)
+					{
+						const auto span = ranges[i];
+						const size_t n = span.y-span.x;
+						Controls->SetData(controls.data()+span.x,n*sizeof(Control),span.x*sizeof(Control));
+						sent += n;
+					}
+					ControlVersion = pages->Version;
+					return sent;
+				}
+				if (!pages || !ControlVersion)
+				{
+					Upload(Controls,controls.data(),count*sizeof(Control));
+					ControlVersion = pages ? pages->Version : 0;
+					writes = count ? 1 : 0;
+					return count;
+				}
+				constexpr size_t width = ClothDeformer::ControlPages::Width;
+				const auto& changed = pages->Changed;
+				size_t sent = 0, i = 0;
+				while (i<changed.size())
+				{
+					if (changed[i]<=ControlVersion) { ++i; continue; }
+					const size_t begin = i*width;
+					do { ++i; } while (i<changed.size() && changed[i]>ControlVersion);
+					const size_t n = std::min(count,i*width)-begin;
+					Upload(Controls,controls.data()+begin,n*sizeof(Control),begin*sizeof(Control));
+					++writes;
+					sent += n;
+				}
+				ControlVersion = pages->Version;
+				return sent;
+			}
 		};
+
+		// Fragmented sheets can have thousands of tiny islands. Spend the
+		// bounded number of upload splits on the largest untouched regions.
+		void SelectResidentSpans(std::vector<glm::uvec2>& spans, size_t stride)
+		{
+			constexpr size_t maxSpans = 96;
+			spans.erase(std::remove_if(spans.begin(),spans.end(),[&](glm::uvec2 s) {
+				return (s.y-s.x)*stride < 2048;
+			}),spans.end());
+			if (spans.size()<=maxSpans) return;
+			std::nth_element(spans.begin(),spans.begin()+maxSpans,spans.end(),[](glm::uvec2 a, glm::uvec2 b) {
+				const uint32_t x=a.y-a.x, y=b.y-b.x;
+				return x==y ? a.x<b.x : x>y;
+			});
+			spans.resize(maxSpans);
+			std::sort(spans.begin(),spans.end(),[](glm::uvec2 a, glm::uvec2 b) { return a.x<b.x; });
+		}
+
+		// Each frame slot can lag several generations. Only skip spans that
+		// have stayed immutable since this slot last received the layout.
+		template<class T>
+		size_t UploadTopology(FrameSlot& slot, const ClothBuffer& buffer, const std::vector<T>& values,
+			const std::vector<glm::uvec2>& fixed, bool resident, uint32_t& writes)
+		{
+			size_t from = 0, bytes = 0;
+			const auto send = [&](size_t end) {
+				if (end==from) return;
+				const size_t size = (end-from)*sizeof(T);
+				slot.Upload(buffer,values.data()+from,size,from*sizeof(T));
+				bytes += size;
+				++writes;
+			};
+			if (resident)
+				for (auto span : fixed)
+				{
+					send(span.x);
+					from=span.y;
+				}
+			send(values.size());
+			return bytes;
+		}
 
 		struct Garment
 		{
 			std::array<FrameSlot, kSlots> Slots;
 			ClothDeformer::Topology Topology;
+			ClothDeformer::UnitPatches Patches;
 			ClothDeformer::Partition Partition;
 			std::vector<uint8_t> CachedRest;
 			glm::vec2 MetersPerUv { 0.0f };
 			std::vector<ClothDeformer::Control> Controls;
+			ClothDeformer::ControlPages ControlPages;
 			std::vector<Asset::WModelVertex> Coarse;
 			std::vector<GpuVertexExt> CoarseExt;
 			uint64_t TopologyRevision = 0, Generation = 0, LastSeen = UINT64_MAX;
-			uint64_t RestRevision = 0, LastPartition = 0, LastLodChange = 0;
-			uint32_t SourceCount = 0, IndexCount = 0, Requested = 0;
-			bool Gpu = false, Partitioned = false, ThinRims = false, LastRecorded = false;
+			uint64_t RestRevision = 0, LastPartition = 0, LastLodChange = 0, LastBuild = UINT64_MAX;
+			uint32_t SourceCount = 0, IndexCount = 0, Requested = 0, Recycled = 0;
+			bool Gpu = false, Partitioned = false, ThinRims = false, LastRecorded = false, Editing = false;
 
 			const ClothDeformer::Topology& Stream() const { return Partitioned ? Partition.Stream : Topology; }
 			size_t ControlCount() const { return Partitioned ? Partition.ControlSources.size() : SourceCount; }
 
-			bool RefreshPartition(const ClothFrame& frame, bool rebuilt, uint64_t serial, ClothDeformer::Scratch& scratch)
+			bool RefreshPartition(const ClothFrame& frame, bool rebuilt, bool live, uint64_t serial, ClothDeformer::Scratch& scratch)
 			{
-				if (!rebuilt)
+				// A freshly remapped stream needs a complete upload in every
+				// in-flight slot. During a stroke keep the source numbering
+				// until that moving-prefix cache can actually be reused.
+				const bool recent = LastBuild != UINT64_MAX && serial - LastBuild < 2 * kSlots;
+				if (rebuilt) LastBuild = serial;
+				// On a fragmented unit-detail mesh even waking a single patch
+				// can invalidate all three remapped streams. Retain the material
+				// addresses across grabs and landings. Packing still compares
+				// live values, including the last pose of a newly sleeping patch.
+				const bool direct = Gpu && SourceCount>=4096 && Requested==1;
+				if (live && (direct || (recent && (rebuilt || Editing))) && (frame.CutSegments || frame.TornEdges) &&
+					frame.Resting.size() == SourceCount && frame.SleepingFragments)
+				{
+					const bool remapped = rebuilt || Partitioned;
+					Editing = true;
+					Partitioned = false;
+					RestRevision = frame.RestRevision;
+					if (remapped) ++Generation;
+					return remapped;
+				}
+				// Wakes are already live in the unpartitioned stream and
+				// retirements rebuild its visible faces. Replay and stroke
+				// end must restore the mapping even at the same rest revision.
+				if (!rebuilt && !Editing)
 				{
 					if (RestRevision == frame.RestRevision) return false;
 					// A pile settles over many successive ticks. Batch additions,
@@ -162,6 +304,7 @@ namespace World
 						if (i == CachedRest.size()) return false;
 					}
 				}
+				Editing = false;
 				RestRevision = frame.RestRevision;
 				CachedRest = frame.Resting;
 				LastPartition = serial;
@@ -263,23 +406,41 @@ namespace World
 		}
 
 		ClothBuffer Allocate(const Rhi::Handle<Rhi::Device>& device, uint64_t size, uint32_t usage,
-			const char* name, Rhi::MemoryHint memory = Rhi::MemoryHint::HostVisible)
+			const char* name, Rhi::MemoryHint memory = Rhi::MemoryHint::HostVisible, uint64_t required = 0,
+			bool optional = false)
 		{
 			Rhi::BufferDesc desc;
 			desc.Size = size;
 			desc.Usage = usage;
 			desc.Memory = memory;
 			desc.DebugName = name;
-			try
+			for (;;)
 			{
-				return device->CreateBuffer(desc);
-			}
-			catch (const std::exception& exception)
-			{
-				WLD_CORE_ERROR("[cloth] {0}: {1}", name, exception.what());
-				return nullptr;
+				const bool canShrink = required && required<desc.Size;
+				try
+				{
+					auto result = device->CreateBuffer(desc);
+					if (result || !canShrink) return result;
+				}
+				catch (const std::exception& exception)
+				{
+					if (optional) return nullptr;
+					if (!canShrink)
+					{
+						WLD_CORE_ERROR("[cloth] {0}: {1}", name, exception.what());
+						return nullptr;
+					}
+				}
+				// Spare capacity is optional. Retry this buffer at the exact
+				// live size and check all five capacities on the next edit.
+				WLD_CORE_WARN("[cloth] Retrying {} without growth reserve",name);
+				desc.Size = required;
 			}
 		}
+
+		// The Vulkan RHI records up to 64 KiB inline per UpdateBuffer.
+		// Larger single calls create a mapped staging allocation every time.
+		constexpr size_t kInlineBytes = 64 * 1024;
 
 		bool AllocateSlot(const Rhi::Handle<Rhi::Device>& device,
 			const Rhi::Handle<Rhi::DescriptorSetLayout>& layout, const Garment& garment, FrameSlot& slot,
@@ -289,21 +450,26 @@ namespace World
 			const size_t indices = garment.Stream().Indices.size();
 			const size_t controlsNeeded = garment.ControlCount();
 			const bool gpu = garment.Gpu;
-			if (slot.Stream && static_cast<bool>(slot.Set) == gpu &&
+			const bool fits = slot.Stream && static_cast<bool>(slot.Set) == gpu &&
 				slot.Vertices->GetDesc().Size >= vertices * sizeof(Asset::WModelVertex) &&
+				slot.Extensions->GetDesc().Size >= vertices * sizeof(GpuVertexExt) &&
 				slot.Indices->GetDesc().Size >= indices * sizeof(uint32_t) &&
-				(!gpu || slot.Controls->GetDesc().Size >= controlsNeeded * sizeof(ClothDeformer::Control)))
-				return true;
+				(!gpu || (slot.Controls->GetDesc().Size >= controlsNeeded * sizeof(ClothDeformer::Control) &&
+					slot.Samples->GetDesc().Size >= vertices * sizeof(glm::uvec4)));
+			const bool cutting = interaction && interaction->Enabled && (interaction->Cutting || interaction->Tearing);
+			const bool incremental = gpu && slot.Stream && slot.Set && garment.Editing &&
+				garment.Topology.Detail==1 && cutting;
+			if (fits && (!incremental || garment.LastBuild!=Renderer::FrameNumber())) return true;
 
 			// A stroke crossing a quad splits two triangles and refines both
 			// lips. Budget for two traversals of a roughly square sheet, at
-			// about eight added controls per cell. Grow the index and sample
-			// streams together: running out of indices alone retires the slot.
+			// about eight added controls per cell. Budget for indices as
+			// well as samples since both sides of a cut need rim triangles.
 			// Bound the extra reserve even for long narrow or dense garments.
 			size_t extraControls = controlsNeeded / 8;
 			size_t extraVertices = vertices / 8;
 			size_t extraIndices = indices / 8;
-			if (interaction && interaction->Enabled && (interaction->Cutting || interaction->Tearing))
+			if (cutting)
 			{
 				const size_t span = static_cast<size_t>(std::ceil(std::sqrt(garment.IndexCount / 6.0))) + 2;
 				const size_t detail = garment.Topology.Detail;
@@ -314,31 +480,87 @@ namespace World
 				extraControls = std::max(extraControls, controls);
 				extraVertices = std::max(extraVertices, reserve);
 				extraIndices = std::max(extraIndices, std::min(indices, 6 * reserve));
+				if (gpu && garment.Editing && detail==1)
+				{
+					// A continued stroke can grow all five buffers. Limit the
+					// extra headroom per slot to 6 MiB of display data and
+					// 1.25 MiB each of control and index data on this path.
+					extraControls = std::min<size_t>(16384,std::max(extraControls,controlsNeeded/2));
+					extraVertices = std::min<size_t>(49152,std::max(extraVertices,vertices/2));
+					extraIndices = std::min<size_t>(327680,std::max(extraIndices,indices/2));
+				}
+			}
+			const size_t storage = static_cast<size_t>(device->GetCapabilities().MaxStorageBufferSize);
+			const size_t capacity = std::max(vertices, std::min(vertices + extraVertices, storage / sizeof(GpuVertexExt)));
+			const size_t controlCapacity = std::max(controlsNeeded,
+				std::min(controlsNeeded + extraControls, storage / sizeof(ClothDeformer::Control)));
+			static const bool forceMapped = EnabledByEnvironment("WLD_CLOTH_VK_MAPPED_UPLOAD");
+			const bool inlineUpdates = gpu && !forceMapped && Renderer::GetBackendName()=="vulkan";
+			const auto input = [&](uint64_t bytes, uint32_t usage, const char* name,
+				Rhi::MemoryHint mapped, uint64_t needed, bool optional = false) {
+				// Bound command memory per stream. A very large stream, or a
+				// device that cannot allocate it locally, keeps the mapped path.
+				if (inlineUpdates && bytes<=128*kInlineBytes)
+				{
+					auto local = Allocate(device,bytes,usage | Rhi::BufferUsageTransferDst,name,
+						Rhi::MemoryHint::GpuOnly,0,true);
+					if (local) return local;
+				}
+				return Allocate(device,bytes,usage,name,mapped,needed,optional);
+			};
+			if (incremental)
+			{
+				// This reclaimed slot gets a full pose and fresh bindings below.
+				// Spread allocations over cuts as each stream consumes its last
+				// third of reserve. Never replace an in-flight neighbour, or keep
+				// an additional warm copy of the entire garment on the device.
+				bool attempted = false;
+				const auto grow = [&](ClothBuffer& buffer, uint64_t needed, uint64_t target, bool topology) {
+					const auto& desc = buffer->GetDesc();
+					const bool early = needed<=desc.Size;
+					if (early && (!fits || attempted || target<=desc.Size ||
+						desc.Size-needed > (target-needed)/3)) return true;
+					attempted = true;
+					auto next = topology || &buffer==&slot.Controls ?
+						input(target,desc.Usage,desc.DebugName.c_str(),
+							topology ? Rhi::MemoryHint::DeviceLocal : Rhi::MemoryHint::HostVisible,early ? 0 : needed,early) :
+						Allocate(device,target,desc.Usage,desc.DebugName.c_str(),desc.Memory,early ? 0 : needed,early);
+					if (!next) return early;
+					if (trace)
+						WLD_CORE_INFO("[cloth-stream] resize frame={} slot={} buffer={} early={} old={} needed={} bytes={}",
+							Renderer::FrameNumber(),Renderer::FrameSlot(),desc.DebugName,int(early),desc.Size,needed,next->GetDesc().Size);
+					Renderer::QueueRelease([old = std::move(buffer)] {});
+					buffer = std::move(next);
+					if (topology) slot.Generation = slot.PatchLayout = 0;
+					if (&buffer==&slot.Controls) slot.ControlVersion = 0;
+					return true;
+				};
+				return grow(slot.Extensions,vertices*sizeof(GpuVertexExt),capacity*sizeof(GpuVertexExt),false) &&
+					grow(slot.Vertices,vertices*sizeof(Asset::WModelVertex),capacity*sizeof(Asset::WModelVertex),false) &&
+					grow(slot.Indices,indices*sizeof(uint32_t),(indices+extraIndices)*sizeof(uint32_t),true) &&
+					grow(slot.Controls,controlsNeeded*sizeof(ClothDeformer::Control),controlCapacity*sizeof(ClothDeformer::Control),false) &&
+					grow(slot.Samples,vertices*sizeof(glm::uvec4),capacity*sizeof(glm::uvec4),true);
 			}
 			if (trace && slot.Stream)
 				WLD_CORE_INFO("[cloth-stream] grow frame={0} vertices={1} indices={2} controls={3}",
 					Renderer::FrameNumber(), vertices, indices, controlsNeeded);
 			Retire(slot);
-			const size_t storage = static_cast<size_t>(device->GetCapabilities().MaxStorageBufferSize);
-			const size_t capacity = std::max(vertices, std::min(vertices + extraVertices, storage / sizeof(GpuVertexExt)));
 			const auto output = gpu ? Rhi::MemoryHint::GpuOnly : Rhi::MemoryHint::HostVisible;
 			slot.Vertices = Allocate(device, capacity * sizeof(Asset::WModelVertex),
-				Rhi::BufferUsageVertex | Rhi::BufferUsageStorage, "Cloth.Vertices", output);
+				Rhi::BufferUsageVertex | Rhi::BufferUsageStorage, "Cloth.Vertices", output, vertices*sizeof(Asset::WModelVertex));
 			slot.Extensions = Allocate(device, capacity * sizeof(GpuVertexExt),
-				Rhi::BufferUsageStorage, "Cloth.VertexExt", output);
+				Rhi::BufferUsageStorage, "Cloth.VertexExt", output, vertices*sizeof(GpuVertexExt));
 			// Topology is uploaded on a cut, then reused by every draw until
-			// the next edit. Prefer the mapped local heap with upload fallback.
-			slot.Indices = Allocate(device, (indices + extraIndices) * sizeof(uint32_t),
-				Rhi::BufferUsageIndex, "Cloth.Indices", Rhi::MemoryHint::DeviceLocal);
+			// the next edit. CPU deformation always uses mapped inputs.
+			slot.Indices = input((indices + extraIndices) * sizeof(uint32_t),
+				Rhi::BufferUsageIndex, "Cloth.Indices", Rhi::MemoryHint::DeviceLocal, indices*sizeof(uint32_t));
 			if (!slot.Vertices || !slot.Extensions || !slot.Indices)
 				return false;
 			if (!gpu) return true;
-			const size_t controlCapacity = std::max(controlsNeeded,
-				std::min(controlsNeeded + extraControls, storage / sizeof(ClothDeformer::Control)));
-			slot.Controls = Allocate(device, controlCapacity * sizeof(ClothDeformer::Control),
-				Rhi::BufferUsageStorage, "Cloth.Control");
-			slot.Samples = Allocate(device, capacity * sizeof(glm::uvec4),
-				Rhi::BufferUsageStorage, "Cloth.Samples", Rhi::MemoryHint::DeviceLocal);
+			slot.Controls = input(controlCapacity * sizeof(ClothDeformer::Control),
+				Rhi::BufferUsageStorage, "Cloth.Control", Rhi::MemoryHint::HostVisible, controlsNeeded*sizeof(ClothDeformer::Control));
+			slot.Samples = input(capacity * sizeof(glm::uvec4),
+				Rhi::BufferUsageStorage, "Cloth.Samples", Rhi::MemoryHint::DeviceLocal, vertices*sizeof(glm::uvec4));
 			slot.Params = Allocate(device, sizeof(ClothDeformer::Parameters), Rhi::BufferUsageUniform, "Cloth.Params");
 			slot.Set = device->CreateDescriptorSet(layout);
 			return slot.Controls && slot.Samples && slot.Params && slot.Set;
@@ -430,11 +652,13 @@ namespace World
 		// frame's timestamps available yet. Keep timing queries independent
 		// of stream reuse. This does not queue any additional rendered frames.
 		std::array<Measurement, 2 * kSlots> Timings;
+		uint64_t LastPrepare = UINT64_MAX, LastFixedStep = UINT64_MAX;
 		uint32_t TimingSlot = 0;
 		Rhi::CommandBuffer* TimingCmd = nullptr;
 		uint32_t Rebuilt = 0, Triangles = 0, Vertices = 0;
 		bool Attempted = false;
 		bool Trace = EnabledByEnvironment("WLD_CLOTH_GPU_TIMING");
+		bool TraceStream = EnabledByEnvironment("WLD_CLOTH_STEP_TIMING");
 		// ClothStats and the Inspector consume the same asynchronous sample
 		// even when the global profiler is off. No query is issued without
 		// a cloth draw. Unsupported devices keep reporting unavailable.
@@ -461,6 +685,7 @@ namespace World
 			Garments.clear();
 			Overrides.clear();
 			Pending.clear();
+			LastPrepare = LastFixedStep = UINT64_MAX;
 			for (auto& measurement : Timings) measurement.Frame = UINT64_MAX;
 			SceneKey = &scene;
 			SceneSlot = scene.GetSceneSlot();
@@ -649,6 +874,11 @@ namespace World
 		state.Vertices = state.Triangles = state.Rebuilt = 0;
 		const uint64_t serial = Renderer::FrameNumber();
 		const uint32_t index = Renderer::FrameSlot();
+		const uint64_t fixedStep = scene.GetTime().FixedStepCount;
+		bool mayRefresh = state.LastPrepare!=UINT64_MAX && state.LastPrepare+1==serial &&
+			fixedStep==state.LastFixedStep;
+		state.LastPrepare = serial;
+		state.LastFixedStep = fixedStep;
 		float gpuMs = -1.f;
 		if (device && state.Timing)
 		{
@@ -696,37 +926,63 @@ namespace World
 			}
 
 			const bool gpu = state.Pipeline != nullptr;
+			using Clock = std::chrono::steady_clock;
+			auto mark = state.TraceStream ? Clock::now() : Clock::time_point{};
+			auto elapsed = [&]() {
+				if (!state.TraceStream) return 0.f;
+				const auto now = Clock::now();
+				const auto ms = std::chrono::duration<float, std::milli>(now - mark).count();
+				mark = now;
+				return ms;
+			};
 			size_t visible = frame->Positions.size();
 			if (frame->RecycledFragments && frame->Resting.size() == visible)
 			{
-				if (garment.TopologyRevision == frame->TopologyRevision && garment.RestRevision == frame->RestRevision)
+				if (garment.Partitioned && garment.TopologyRevision == frame->TopologyRevision &&
+					garment.RestRevision == frame->RestRevision && garment.Recycled == frame->RecycledFragments)
 					visible = garment.ControlCount();
 				else
 					visible -= std::count(frame->Resting.begin(), frame->Resting.end(), uint8_t(2));
 			}
 			uint32_t detail = gpu ? VisualDetail(*frame, *component, draw, pixelsPerMeter, visible, garment.Requested) : 1;
-			if (gpu && garment.Requested && (component->AutoLod || frame->PerformancePressure>0.f) && (frame->CutSegments || frame->TornEdges) &&
+			if (gpu && frame->Quality.Mode != ClothQualityMode::Full && garment.Requested &&
+				(component->AutoLod || frame->PerformancePressure>0.f) && (frame->CutSegments || frame->TornEdges) &&
 				garment.TopologyRevision == frame->TopologyRevision && serial - garment.LastLodChange < 2 * kSlots)
 				detail = std::min<uint32_t>(garment.Requested, std::max<uint32_t>(frame->Detail, 1u));
 			// When the bevel's three bands project to less than half a pixel
 			// each, keep a single two-sided roll along the same cut. Restore
 			// the closed profile and individual fibres on zoom, with hysteresis.
 			const float rimPixels=frame->Thickness*pixelsPerMeter;
-			const bool thinRims=detail==1 && frame->PerformancePressure>(garment.ThinRims?.5f:.75f)
+			const bool thinRims=frame->Quality.Mode != ClothQualityMode::Full && detail==1 &&
+				frame->PerformancePressure>(garment.ThinRims?.5f:.75f)
 				&& pixelsPerMeter>0.f && rimPixels<(garment.ThinRims?1.8f:1.5f);
+			// Reusing disconnected rim blocks may reorder opaque triangles.
+			// Preserve source order for transparent materials and editor views.
+			const bool allowPatches = gpu && detail == 1 && !preview && scene.IsActive() &&
+				!draw.Transparent && !component->DebugView && frame->Shape != 3;
 			const bool changed = !garment.Generation || garment.TopologyRevision != frame->TopologyRevision ||
 				garment.SourceCount != frame->Positions.size() || garment.IndexCount != frame->Indices.size() ||
-				garment.Requested != detail || garment.Gpu != gpu || garment.ThinRims!=thinRims;
+				garment.Recycled != frame->RecycledFragments ||
+				garment.Requested != detail || garment.Gpu != gpu || garment.ThinRims!=thinRims ||
+				(!allowPatches && garment.Patches.ReusedFaces);
+			bool refreshed = false;
+			float refreshMs = 0.f;
 			if (changed)
 			{
 				state.Scratch.ThinRims=thinRims;
-				if (!ClothDeformer::Build(*frame, detail, garment.Topology, state.Scratch))
+				garment.Patches.ReusedFaces = 0;
+				const bool usePatches = allowPatches && frame->SleepingFragments >= 128 && frame->Positions.size() >= 4096;
+				const bool built = usePatches ?
+					ClothDeformer::BuildEdited(*frame, garment.Topology, state.Scratch, garment.Patches) :
+					ClothDeformer::Build(*frame, detail, garment.Topology, state.Scratch);
+				if (!built)
 				{
 					WLD_CORE_ERROR("[cloth] Invalid topology on entity {0}, revision {1}", eid, frame->TopologyRevision);
 					continue;
 				}
 				garment.SourceCount = static_cast<uint32_t>(frame->Positions.size());
 				garment.IndexCount = static_cast<uint32_t>(frame->Indices.size());
+				garment.Recycled = frame->RecycledFragments;
 				// Calibrate once per intact source. Never re-fit the texture to a
 				// stretched piece just because it changed LOD or was cut in two.
 				if (!garment.Generation || (garment.TopologyRevision != frame->TopologyRevision &&
@@ -737,34 +993,78 @@ namespace World
 				garment.Requested = detail;
 				garment.Gpu = gpu;
 				garment.ThinRims = thinRims;
+				if (garment.Topology.Layout)
+				{
+					SelectResidentSpans(garment.Patches.FixedSamples,sizeof(glm::uvec4));
+					SelectResidentSpans(garment.Patches.FixedIndices,sizeof(uint32_t));
+				}
 				++state.Rebuilt;
 				if (garment.Topology.Detail != detail)
 					WLD_CORE_WARN("[cloth] Storage range limits entity {0} to subdivision {1}", eid, garment.Topology.Detail);
 			}
-			const bool remapped = garment.RefreshPartition(*frame, changed, serial, state.Scratch);
+			else if (mayRefresh && allowPatches && garment.Editing && serial-garment.LastBuild<2*kSlots &&
+				garment.Patches.Assemblies>=12 &&
+				4ull*garment.Patches.ReusedFaces<garment.Patches.SurfaceCount)
+			{
+				// A long stroke gradually invalidates the captured islands.
+				// Rebase below 75% reuse, before the 50% cold rebuild. Spend
+				// at most one refresh per view, only on a frame without a
+				// fixed step or any pending mesh change on this garment.
+				const auto start = state.TraceStream ? Clock::now() : Clock::time_point{};
+				refreshed = ClothDeformer::RefreshEdited(*frame,garment.Topology,state.Scratch,garment.Patches);
+				if (refreshed) mayRefresh = false;
+				if (state.TraceStream) refreshMs = std::chrono::duration<float,std::milli>(Clock::now()-start).count();
+			}
+			const float buildMs = elapsed();
+			const bool live = !recorded && scene.IsActive() && (!frame->RecycledFragments || allowPatches);
+			const bool remapped = garment.RefreshPartition(*frame, changed, live, serial, state.Scratch);
+			const float partitionMs = elapsed();
 			const auto& topology = garment.Stream();
+			// Timeline and pinned comparison frames share the original recording.
+			// Replaying from a different camera must not rewrite its diagnostics.
+			if (!recorded)
+			{
+				frame->RenderDetail = static_cast<uint8_t>(topology.Detail);
+				if ((!gpu && frame->Detail>1) || garment.Topology.Detail<detail)
+					frame->QualityReasons |= ClothQualityHardware;
+				if (gpu && detail<frame->Detail)
+					frame->QualityReasons |= frame->PerformancePressure>0.f ? ClothQualityPressure : ClothQualityDistance;
+			}
 			if (topology.Indices.empty()) continue;
 			if (!AllocateSlot(device, state.Layout, garment, slot,
-				registry.try_get<ClothInteractionComponent>(draw.Entity), state.Trace))
+				registry.try_get<ClothInteractionComponent>(draw.Entity), state.Trace || state.TraceStream))
 			{
 				WLD_CORE_ERROR("[cloth] Stream allocation failed for entity {0} on {1}", eid, Renderer::GetBackendName());
 				Retire(slot);
 				continue;
 			}
 			slot.VertexCount = static_cast<uint32_t>(topology.Samples.size());
+			slot.Entity = eid;
+			if (!slot.Updates.empty())
+			{
+				// A view abandoned before Dispatch has no resident input.
+				slot.Generation = slot.PatchLayout = slot.ControlVersion = 0;
+				slot.Updates.clear();
+			}
+			const float allocationMs = elapsed();
 			const bool uploadTopology = slot.Generation != garment.Generation;
+			size_t topologyBytes = 0;
+			uint32_t topologyWrites = 0;
 			if (uploadTopology)
 			{
-				slot.Indices->SetData(topology.Indices.data(), topology.Indices.size() * sizeof(uint32_t));
+				const bool resident = topology.Layout && slot.PatchLayout==topology.Layout;
+				topologyBytes = UploadTopology(slot,slot.Indices,topology.Indices,garment.Patches.FixedIndices,resident,topologyWrites);
 				if (gpu)
-					slot.Samples->SetData(topology.Samples.data(), topology.Samples.size() * sizeof(glm::uvec4));
+					topologyBytes += UploadTopology(slot,slot.Samples,topology.Samples,garment.Patches.FixedSamples,resident,topologyWrites);
+				slot.PatchLayout = topology.Layout;
 				slot.Generation = garment.Generation;
 			}
+			const float topologyMs = elapsed();
 			const auto& previous = garment.Slots[(index + kSlots - 1) % kSlots];
 			// Scrubbing can jump between two unrelated poses of the same topology.
 			// Neither that jump nor the first live frame has valid motion history.
 			const bool history = !recorded && !garment.LastRecorded && !remapped && serial != 0 && previous.LastWrite == serial - 1 &&
-				previous.Generation == garment.Generation && previous.VertexCount == slot.VertexCount;
+				previous.Updates.empty() && previous.Generation == garment.Generation && previous.VertexCount == slot.VertexCount;
 			garment.LastRecorded = recorded;
 			const uint8_t debug = frame->WeightPreview && !scene.IsActive() ? 6 : component->DebugView;
 			const float thickness = std::isfinite(frame->Thickness) ? std::clamp(frame->Thickness, 0.f, 0.1f) : 0.f;
@@ -777,9 +1077,16 @@ namespace World
 			slot.Debug = debug;
 			slot.UpdateCount = full ? slot.VertexCount : garment.Partition.MovingSamples;
 			const size_t controls = full ? garment.ControlCount() : garment.Partition.MovingControls;
+			auto* pages = allowPatches && garment.Editing && !garment.Partitioned && controls>=4096 &&
+				(slot.Controls->GetDesc().Memory==Rhi::MemoryHint::GpuOnly ||
+					(!edit && Renderer::GetBackendName()=="opengl")) ? &garment.ControlPages : nullptr;
+			// Repartition, preview, a mapped Vulkan fallback, or a debug pass
+			// can replace the packed array. Force every page dirty on return
+			// without rewinding the version still held by the other slots.
+			if (!pages) garment.ControlPages.Changed.clear();
 			if (controls)
 				ClothDeformer::Pack(*frame, debug, garment.Controls, garment.Partitioned ? &garment.Partition : nullptr,
-					remapped || edit);
+					remapped || edit,pages);
 			if (preview && !recorded)
 			{
 				// Tint only the display stream. Selection is indexed by the rest
@@ -801,12 +1108,14 @@ namespace World
 							color = glm::mix(color, glm::vec4(.04f, 1.9f, 3.4f, 1.f), .88f);
 					}
 			}
+			const float packMs = elapsed();
+			size_t uploadedControls = controls, controlWrites = 0;
 			if (gpu && slot.UpdateCount)
 			{
 				const ClothDeformer::Parameters params { glm::uvec4(slot.UpdateCount, topology.Detail,
 					history ? 1u : 0u, static_cast<uint32_t>(thickness * 1.e6f + 0.5f)) };
 				slot.Params->SetData(&params, sizeof(params));
-				slot.Controls->SetData(garment.Controls.data(), controls * sizeof(ClothDeformer::Control));
+				uploadedControls = slot.UploadControls(garment.Controls,controls,pages,controlWrites);
 				// A valid, read-only dummy must still be bound after a reset. Avoid
 				// aliasing the new output as both input and output in that case.
 				const auto& last = history ? previous.Vertices : slot.Controls;
@@ -821,6 +1130,15 @@ namespace World
 			}
 			else if (slot.UpdateCount)
 				UploadCoarse(garment, slot, history, thickness);
+			if (state.TraceStream)
+				WLD_CORE_INFO("[cloth-stream-cpu] frame={} id={} slot={} detail={} thin={} rebuilt={} remapped={} partitioned={} "
+					"reused_faces={} controls={} updated_controls={} samples={} updated_samples={} indices={} build_ms={} partition_ms={} "
+					"allocate_ms={} topology_upload_ms={} pack_ms={} controls_upload_ms={} topology_bytes={} topology_writes={} "
+					"refreshed={} refresh_ms={} control_writes={}",
+					serial, eid, index, topology.Detail, int(thinRims), int(changed), int(remapped), int(garment.Partitioned),
+					changed ? garment.Patches.ReusedFaces : 0u, garment.ControlCount(), uploadedControls, slot.VertexCount, slot.UpdateCount, topology.Indices.size(),
+					buildMs, partitionMs, allocationMs, topologyMs, packMs, elapsed(), topologyBytes, topologyWrites,
+					int(refreshed),refreshMs,controlWrites);
 			state.Pending.push_back(&slot);
 			state.Vertices += slot.VertexCount;
 			state.Triangles += static_cast<uint32_t>(topology.Indices.size() / 3);
@@ -857,6 +1175,14 @@ namespace World
 				glm::vec4(garment.MetersPerUv, 1.0f, 1.0f);
 			draw.MeshAsset = slot.Stream;
 			slot.LastWrite = garment.LastSeen = serial;
+			slot.TraceReady = state.Trace && changed;
+			if (slot.TraceReady)
+			{
+				slot.TraceRevision = frame->TopologyRevision;
+				slot.TraceCuts = frame->CutSegments;
+				slot.TraceTears = frame->TornEdges;
+				if (slot.Updates.empty()) slot.MeshReady(serial);
+			}
 		}
 		auto& draws = extract.Draws;
 		draws.erase(std::remove_if(draws.begin(), draws.end(), [](const FrameMeshDraw& draw)
@@ -932,7 +1258,7 @@ namespace World
 		auto& barriers = state.Barriers;
 		barriers.clear();
 		auto& meshes = Renderer3DDetail::GetState().MeshCache;
-		for (const auto* slot : state.Pending)
+		for (auto* slot : state.Pending)
 		{
 			// Bake completion is polled after extraction. Select the variant
 			// against the volume list actually uploaded for this frame slot.
@@ -940,6 +1266,38 @@ namespace World
 			if (mesh != meshes.end())
 				mesh->second.ClothEmptyProbeGrid = emptyProbeGrid;
 			if (!state.Pipeline || !slot->UpdateCount) continue;
+			if (!slot->Updates.empty())
+			{
+				// The slot fence has retired all prior readers of its input
+				// arrays. Record transfers inside the cloth timestamp bracket,
+				// before compute and all subsequent indexed draws. Destinations
+				// are disjoint even when an unchanged rim is skipped.
+				using Clock = std::chrono::steady_clock;
+				const auto start = state.TraceStream ? Clock::now() : Clock::time_point{};
+				size_t bytes = 0, writes = 0;
+				const ClothBuffer* previous = nullptr;
+				for (const auto& update : slot->Updates)
+				{
+					for (size_t pos = 0; pos < update.Bytes; pos += kInlineBytes)
+					{
+						// All sources, sizes and offsets are whole 32-bit words.
+						const size_t count = std::min(kInlineBytes,update.Bytes-pos);
+						cmd->UpdateBuffer(*update.Target,update.Source+pos,count,update.Offset+pos);
+						++writes;
+					}
+					bytes += update.Bytes;
+					if (previous==update.Target) continue;
+					previous = update.Target;
+					const auto after = previous==&slot->Indices ? Rhi::ResourceState::IndexBuffer :
+						Rhi::ResourceState::ShaderReadOnly;
+					barriers.push_back({nullptr,*previous,Rhi::ResourceState::CopyDst,after});
+				}
+				slot->Updates.clear();
+				if (state.TraceStream)
+					WLD_CORE_INFO("[cloth-upload-cpu] frame={} id={} bytes={} writes={} record_ms={}",
+						serial,slot->Entity,bytes,writes,std::chrono::duration<float,std::milli>(Clock::now()-start).count());
+				if (slot->TraceReady) slot->MeshReady(serial);
+			}
 			// A slot's vertex buffer also served as history for the following
 			// frame. Order that read before writing the recycled stream.
 			barriers.push_back({ nullptr, slot->Vertices, Rhi::ResourceState::ShaderReadOnly, Rhi::ResourceState::General });

@@ -11,6 +11,7 @@
 #include "World/Renderer/Renderer.h"
 #include "World/Renderer/HostPresentation.h"
 #include "World/Core/Thread/JobSystem.h"
+#include "World/Core/Thread/FrameScheduling.h"
 #include "World/Events/KeyEvent.h"
 #include "World/Events/MouseEvent.h"
 #include "World/Script/Runtime/ScriptEngine.h"
@@ -19,6 +20,7 @@
 
 #include <GLFW/glfw3.h>
 #include <charconv>
+#include <chrono>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -44,13 +46,14 @@ namespace World
 		struct FrameTimingRecord
 		{
 			double Start, Update, Ui, Present, Window;
+			int64_t WindowReturnUs = 0;
 		};
 
 		void SaveFrameTimings(const std::string& path, const std::vector<FrameTimingRecord>& frames, double last)
 		{
 			std::ofstream out(std::filesystem::u8path(path),std::ios::trunc);
 			out.imbue(std::locale::classic());
-			out << "frame,start_ms,interval_ms,begin_ms,update_ms,ui_ms,present_ms,window_ms\n"
+			out << "frame,start_ms,interval_ms,begin_ms,update_ms,ui_ms,present_ms,window_ms,window_return_us\n"
 				<< std::fixed << std::setprecision(6);
 			for (size_t i = 0; i < frames.size(); ++i)
 			{
@@ -59,7 +62,7 @@ namespace World
 				out << (i+1) << ',' << (row.Start - frames.front().Start)*1000. << ',' << (end - row.Start)*1000.
 					<< ',' << (row.Update - row.Start)*1000. << ',' << (row.Ui - row.Update)*1000.
 					<< ',' << (row.Present - row.Ui)*1000. << ',' << (row.Window - row.Present)*1000.
-					<< ',' << (end - row.Window)*1000. << '\n';
+					<< ',' << (end - row.Window)*1000. << ',' << row.WindowReturnUs << '\n';
 			}
 			out.close();
 			if (!out) WLD_CORE_WARN("[frame-timing] Failed to write {0}",path);
@@ -165,6 +168,12 @@ namespace World
 		s_Instance = nullptr;
 	}
 
+	void FrameScheduling::RunHost(Application& app)
+	{
+		FrameScheduling scheduling;
+		app.Run();
+	}
+
 	void Application::Run()
 	{
 		WLD_TRACE_FUNCTION();
@@ -267,11 +276,16 @@ namespace World
 
 			if (sample) sample->Window = glfwGetTime();
 			m_Window->OnUpdate();
+			// This delimits the main window pump (including a non-minimized
+			// OpenGL swap). Vulkan may return from presentation on a later frame.
+			if (sample) sample->WindowReturnUs = std::chrono::duration_cast<std::chrono::microseconds>(
+				std::chrono::steady_clock::now().time_since_epoch()).count();
 			m_Window->SyncCursorState();
 
 			FrameArena::ResetAll();
 
 			Profiling::Telemetry::EndFrame();
+			FrameScheduling::EndFrame(IsMinimized());
 
 			if (s_JobStatsEnabled)
 			{

@@ -19,6 +19,7 @@ void State::SetGrip(uint32_t index, const vec3& target)
 		// TornLength, not a rejected crack front, persists between grabs.
 		ArrestedLimit = 0.f;
 		GripDirty = true;
+		GripBearing = 0.f;
 		GripOverload = 0.f;
 		Grab = index;
 	}
@@ -31,6 +32,7 @@ void State::ReleaseGrip()
 	// velocity from the remaining cursor error or a stale spring multiplier.
 	Grab = Invalid;
 	GripPoints.clear();
+	GripArea = GripBearing = 0.f;
 	GripLambda = GripTravel = vec3(0);
 	GripDirty = true;
 	GripOverload = 0.f;
@@ -49,7 +51,7 @@ void State::BuildGrip(float radius)
 	// Integrate the radial kernel over each vertex's dual area. The half
 	// cell allowance also handles a footprint smaller than a coarse cell.
 	GripPitch = std::sqrt(std::max(Epsilon, Area[Grab]));
-	const float support = radius + .5f * GripPitch;
+	const float support = GripSupport();
 	// A long slit can leave the whole load hanging from a single yarn.
 	// Reuse this shortest-path solve for the moving support as well. The
 	// palm kernel itself still ends at 'support', even on a folded sheet.
@@ -69,7 +71,7 @@ void State::BuildGrip(float radius)
 			GripPoints.push_back({i, w});
 			sum += w;
 		}
-		for (auto j = NeighbourOffsets[i]; j < NeighbourOffsets[i + 1]; ++j)
+		for (auto j = NeighbourRows[i].Begin; j < NeighbourRows[i].End; ++j)
 		{
 			const auto [length, next] = Neighbours[j];
 			const float distance = d + length;
@@ -79,6 +81,7 @@ void State::BuildGrip(float radius)
 			std::push_heap(GripQueue.begin(), GripQueue.end(), std::greater<Path>{});
 		}
 	}
+	GripArea = sum;
 	GripOffset = vec3(0);
 	for (auto& point : GripPoints)
 	{
@@ -165,6 +168,23 @@ void State::PrepareGrip(float dt)
 		reach = std::min(reach, .5f * pitch * Substeps);
 	}
 	const float len = glm::length(travel);
+	// A hand pressing a detached sheet into a supported pile has to
+	// shear the material under the palm. Feeding the entire cursor error
+	// into that patch on every tick can drive it through several layers
+	// before the first reaction. Blend toward the sliding speed on the
+	// scale of the palm. A lift, a free fall or zero friction has no drag.
+	if (LoadedHeap() && tether.Anchor == Invalid && GripBearing > 0.f && len > Epsilon)
+	{
+		const float gravity = glm::length(Step->Gravity);
+		const float press = glm::dot(travel, Step->Gravity);
+		if (press > 0.f && gravity > Epsilon)
+		{
+			const float mu = std::max(0.f, Step->Material.Friction);
+			const float load = mu * GripBearing * press / (gravity * len);
+			const float slide = std::min(speed, std::sqrt(gravity * radius)) * dt;
+			reach = slide + (reach - slide) / (1.f + load);
+		}
+	}
 	GripTravel = len > reach ? travel * (reach / len) : travel;
 	GripGoal = GrabStart + GripTravel;
 }

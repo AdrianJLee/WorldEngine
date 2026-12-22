@@ -106,6 +106,10 @@ local function sweep()
         .." floor="..(floor and 1 or 0).." repeat_zone="..(repeatZone and 1 or 0)
         .." before_faces="..s.Triangles.." no_surface="..(noSurface(s) and 1 or 0)
         .." owner_speed="..after.MaxSpeed.." owner_depth_mm="..(after.MaxPenetration*1000)
+        .." quality="..(after.QualityMode or "unknown").." budget_ms="..(after.TargetMs or -1)
+        .." substeps="..(after.EffectiveSubsteps or -1).." iterations="..(after.EffectiveIterations or -1)
+        .." render_detail="..(after.RenderDetail or -1).." quality_reasons="..(after.QualityReasons or -1)
+        .." revision="..after.TopologyRevision.." before_revision="..s.TopologyRevision
         .." stress="..s.Stress.." contact="..s.Contact
         .." active="..(after.ActiveFragments or -1)
         .." sleeping="..(after.SleepingFragments or -1).." recycled="..(after.RecycledFragments or -1))

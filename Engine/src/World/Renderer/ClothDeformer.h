@@ -1,6 +1,7 @@
 #pragma once
 
 #include <glm/glm.hpp>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <vector>
@@ -46,7 +47,25 @@ namespace World
 			// are the incoming and outgoing neighbours in face order.
 			std::vector<glm::uvec4> Samples;
 			std::vector<uint32_t> Indices;
+			// Nonzero only for an assembled unit-detail patch layout. New
+			// roots can then follow rims, identified by w=0 and their x ID.
+			uint64_t Layout = 0;
 			uint32_t Detail = 0;
+		};
+
+		// One snapshot per edited garment. A unit-detail bevel depends on
+		// ordered material triangles and damage, never the current pose.
+		struct UnitPatches
+		{
+			std::vector<uint32_t> Owner, Indices;
+			std::vector<glm::uvec4> Faces, Samples;
+			std::vector<glm::uvec3> Offsets, Cursor;
+			std::vector<uint8_t> Reuse, Resident;
+			// Half-open spans that have never moved or changed in this layout.
+			std::vector<glm::uvec2> FixedSamples, FixedIndices;
+			uint64_t Layout = 0;
+			uint32_t ReusedFaces = 0, SurfaceCount = 0, Assemblies = 0;
+			bool Thin = false;
 		};
 
 		// Reuse these buffers across garments and cuts. None of the scratch
@@ -61,7 +80,12 @@ namespace World
 				uint8_t Damage;
 			};
 			std::vector<Edge> Edges;
-			std::vector<uint32_t> Heads, Remap;
+			// Unit-detail boundary classification, one link per half edge.
+			std::vector<glm::uvec2> HalfEdges;
+			std::vector<uint32_t> Heads, Remap, ChangedFaces;
+			std::vector<uint32_t> VisibleIndices;
+			std::vector<uint8_t> VisibleDamage;
+			Topology Edited;
 			std::vector<float> U;
 			bool ThinRims = false;
 		};
@@ -73,6 +97,20 @@ namespace World
 			Topology Stream;
 			std::vector<uint32_t> ControlSources;
 			uint32_t MovingControls = 0, MovingSamples = 0;
+		};
+
+		// Shared by all in-flight slots of one live garment. Versions are
+		// assigned after comparing every byte consumed by the shader.
+		struct ControlPages
+		{
+			static constexpr size_t Width = 16;
+			std::vector<uint64_t> Changed;
+			uint64_t Version = 0;
+
+			// Half-open control ranges. Planning does not commit a slot's
+			// version: the caller owns it until the last GL write succeeds.
+			using GLRanges = std::array<glm::uvec2,96>;
+			size_t PlanGLUploads(size_t count, uint64_t uploaded, GLRanges& ranges) const;
 		};
 
 		// Bound the Phong/Hermite lift (6 mm) and the normal-displaced fold (2 mm).
@@ -92,8 +130,12 @@ namespace World
 		glm::vec2 MeasureUv(const ClothFrame& frame);
 		bool Build(const ClothFrame& frame, uint32_t detail, Topology& topology);
 		bool Build(const ClothFrame& frame, uint32_t detail, Topology& topology, Scratch& scratch);
+		bool BuildEdited(const ClothFrame& frame, Topology& topology, Scratch& scratch, UnitPatches& patches);
+		// Rebase only the snapshot, borrowing the matching, unchanged
+		// BuildEdited output. The displayed mesh and its slots stay live.
+		bool RefreshEdited(const ClothFrame& frame, const Topology& topology, Scratch& scratch, UnitPatches& patches);
 		void PartitionResting(const ClothFrame& frame, const Topology& source, Partition& out, Scratch& scratch);
 		void Pack(const ClothFrame& frame, uint8_t debugView, std::vector<Control>& controls,
-			const Partition* partition = nullptr, bool includeRest = true);
+			const Partition* partition = nullptr, bool includeRest = true, ControlPages* pages = nullptr);
 	}
 }

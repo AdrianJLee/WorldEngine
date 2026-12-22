@@ -408,6 +408,17 @@ namespace World::Asset
 				if (error) *error = "physics.gravity must be a finite number";
 				return false;
 			}
+			const auto& cloth = manifest.Physics.Cloth;
+			if (cloth.Mode > ClothQualityMode::Budget)
+			{
+				if (error) *error = "physics.cloth_quality must be adaptive, full or budget";
+				return false;
+			}
+			if (!std::isfinite(cloth.BudgetMs) || cloth.BudgetMs < .5f || cloth.BudgetMs > 16.f)
+			{
+				if (error) *error = "physics.cloth_budget_ms must be in [0.5, 16]";
+				return false;
+			}
 			if (!std::isfinite(manifest.ImportDefaults.Scale) || manifest.ImportDefaults.Scale <= 0.0f)
 			{
 				if (error) *error = "imports.scale must be a positive finite number: "
@@ -973,6 +984,8 @@ namespace World::Asset
 			std::vector<ManifestKeyValue> values = {
 				{ "fixed_step_hz", std::to_string(manifest.Physics.FixedStepHz) },
 				{ "gravity", FormatFloatValue(manifest.Physics.Gravity) },
+				{ "cloth_quality", ClothQualityName(manifest.Physics.Cloth.Mode) },
+				{ "cloth_budget_ms", FormatFloatValue(manifest.Physics.Cloth.BudgetMs) },
 			};
 			if (includeMultithreaded)
 				values.push_back({ "multithreaded", FormatBoolValue(manifest.Physics.Multithreaded) });
@@ -1606,6 +1619,20 @@ namespace World::Asset
 					manifest.Physics.Gravity = physics["gravity"].as<float>(manifest.Physics.Gravity);
 				if (physics["multithreaded"])
 					manifest.Physics.Multithreaded = physics["multithreaded"].as<bool>(manifest.Physics.Multithreaded);
+				if (const auto mode = physics["cloth_quality"])
+				{
+					const auto name = mode.as<std::string>("");
+					if (name == "adaptive") manifest.Physics.Cloth.Mode = ClothQualityMode::Adaptive;
+					else if (name == "full") manifest.Physics.Cloth.Mode = ClothQualityMode::Full;
+					else if (name == "budget") manifest.Physics.Cloth.Mode = ClothQualityMode::Budget;
+					else
+					{
+						if (error) *error = "physics.cloth_quality must be adaptive, full or budget";
+						return false;
+					}
+				}
+				if (physics["cloth_budget_ms"])
+					manifest.Physics.Cloth.BudgetMs = physics["cloth_budget_ms"].as<float>(-1.f);
 
 				if (const YAML::Node channelsNode = physics["channels"])
 				{
@@ -1973,6 +2000,8 @@ namespace World::Asset
 			out << YAML::Key << "fixed_step_hz" << YAML::Value << copy.Physics.FixedStepHz;
 			out << YAML::Key << "gravity" << YAML::Value << copy.Physics.Gravity;
 			out << YAML::Key << "multithreaded" << YAML::Value << copy.Physics.Multithreaded;
+			out << YAML::Key << "cloth_quality" << YAML::Value << ClothQualityName(copy.Physics.Cloth.Mode);
+			out << YAML::Key << "cloth_budget_ms" << YAML::Value << copy.Physics.Cloth.BudgetMs;
 			if (!copy.Physics.Channels.IsDefault())
 			{
 				out << YAML::Key << "channels" << YAML::Value << YAML::BeginMap;

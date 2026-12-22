@@ -169,7 +169,7 @@ void ClothAssetEditorPanel::Document::Draw(Context& ctx, Rect area, PanelHost& h
 	const auto saveAs = ClothText("save_as", "Save As");
 	const auto reload = ClothText("reload", "Reload");
 	const auto readOnly = ClothText("read_only", "This source is read-only. Save a project copy in Edit mode.");
-	const auto saveHint = ClothText("save_tip", "Save fabric, rig and weight maps. Grabs, tears and cuts are temporary. Ctrl+S");
+	const auto saveHint = ClothText("save_tip", "Save fabric, rig and weight maps. Grabs, tears, cuts and page quality stay in this preview. Ctrl+S");
 	const auto copyHint = ClothText("save_as_tip", "Write a new file with a new ID and open it. Ctrl+Shift+S");
 	const auto noEdit = live ? Wui::Tr("panel.properties.fabric.read_only", "Exit Play or Simulate to edit cloth.")
 		: ClothText("return_live", "Return to Live to edit the cloth.");
@@ -184,14 +184,14 @@ void ClothAssetEditorPanel::Document::Draw(Context& ctx, Rect area, PanelHost& h
 	const bool saveClick = file.Add("cloth.save", save, !editable ? noEdit : Writable ? saveHint : readOnly,
 		canSave, canSave && Dirty());
 	const bool asClick = file.Add("cloth.saveAs", saveAs, editable ? copyHint : noEdit, ready && editable);
-	const bool reloadClick = file.Add("cloth.reload", reload, ClothText("read_tip", "Read the saved asset again. Unsaved edits need confirmation."));
+	const bool reloadClick = file.Add("cloth.reload", reload, ClothText("read_tip", "Read the saved asset again and return to project quality. Unsaved edits need confirmation."));
 	if (narrow)
 	{
 		file.Cell.X = toolbar.X;
 		file.Cell.Y += h + gap;
 	}
 	const bool undoClick = file.Add("cloth.undo", ClothText("undo", "Undo"),
-		ClothText("undo_tip", "Undo the last property edit or brush stroke in this document. Ctrl+Z"), !Undo.empty() && editable);
+		ClothText("undo_tip", "Undo the last property, page quality or brush edit in this document. Ctrl+Z"), !Undo.empty() && editable);
 	const bool redoClick = file.Add("cloth.redo", ClothText("redo", "Redo"),
 		ClothText("redo_tip", "Restore the last undone edit in this document. Ctrl+Y"), !Redo.empty() && editable);
 	const auto placeTip = Dirty() ? ClothText("place_save", "Save the draft before placing it in the level.")
@@ -397,7 +397,9 @@ void ClothAssetEditorPanel::Document::Draw(Context& ctx, Rect area, PanelHost& h
 		{
 			Wui::BeginScrollArea(ctx, scroll, ContentHeight, Scroll, t, Wui::HashId("cloth.scroll"));
 			ClothAuthoring::AssetFields fields { Tab, Preview->Owner(), Current, Preview->Model() };
-			fields.Editable = editable && Preview->IsLive() && (Tab != AssetTab::Weights || Preview->CanEditPattern());
+			fields.PreviewQuality = Preview->QualityOverride();
+			fields.Live = Preview->IsLive();
+			fields.Editable = editable && fields.Live && (Tab != AssetTab::Weights || Preview->CanEditPattern());
 			if (Tab == AssetTab::Weights) fields.RampStart = &map.RampStart;
 			Rect fieldsArea { side.X, scroll.Y - Scroll, width - pad - gap, scroll.H };
 			if (Tab == AssetTab::Binding)
@@ -437,6 +439,11 @@ void ClothAssetEditorPanel::Document::Draw(Context& ctx, Rect area, PanelHost& h
 			if (fields.PreviewModel != Preview->Model()) browse.Model = fields.PreviewModel;
 			const auto& input = ctx.Input();
 			if (input.MouseClicked[0]) DragField.clear();
+			if (fields.Editable && fields.PreviewQuality != Preview->QualityOverride())
+			{
+				Remember(input.MouseDown[0] || input.MouseReleased[0] ? fields.Field : std::string(), true);
+				Preview->SetQualityOverride(fields.PreviewQuality);
+			}
 			if (fields.Edited && fields.Editable)
 				Commit(fields.Edited, input.MouseDown[0] || input.MouseReleased[0] ? fields.Field : std::string());
 			if (!input.MouseDown[0]) DragField.clear();

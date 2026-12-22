@@ -3,8 +3,10 @@
 #include "WUI/Common/EditorPanel.h"
 #include "WUI/Shell/SettingsUi.h"
 #include "World/Asset/ProjectManifest.h"
+#include "World/WUI/WuiUndoStack.h"
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -19,6 +21,9 @@ namespace World
 		const char* Id() const override { return "settings"; }
 		const char* Title() const override { return m_PanelTitle.c_str(); }
 		void OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host) override;
+		bool OnShortcut(uint32_t keyCode, bool ctrl, bool shift, bool alt) override;
+		bool OwnsClothHistory() const;
+		void HandleClothHistoryKeys(Wui::WuiContext& ctx);
 
 		void SyncFromEngine();
 		bool FlushPendingSave(std::string* message = nullptr);
@@ -37,6 +42,11 @@ namespace World
 		PanelHost* m_Host = nullptr;
 		Editor::SettingsPageState m_Page;
 		Asset::ProjectManifest m_Manifest;
+		Wui::WuiUndoStack m_ClothHistory;
+		std::optional<ClothQualitySettings> m_ClothDragStart;
+		bool m_ClothEditActive = false;
+		void RestoreClothQuality(const ClothQualitySettings& quality);
+		void DrawClothHistory(Wui::WuiContext& ctx, Wui::WuiRect& area, const Wui::WuiTheme& theme);
 
 		uint64_t m_LastRenderGen = ~0ULL;
 		uint64_t m_LastPhysicsGen = ~0ULL;

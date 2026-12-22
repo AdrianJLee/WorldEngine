@@ -92,6 +92,8 @@ namespace World::ClothAuthoring
 		std::string Field;
 		std::array<float, 5>* RampStart = nullptr;
 		bool Editable = true;
+		std::optional<ClothQualitySettings> PreviewQuality;
+		bool Live = true;
 	};
 	float DrawAssetFields(PanelHost& host, Wui::WuiContext& ctx, Wui::WuiRect bounds,
 		Wui::WuiRect visible, AssetFields& fields);

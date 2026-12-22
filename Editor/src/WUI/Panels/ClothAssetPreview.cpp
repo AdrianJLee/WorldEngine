@@ -25,7 +25,10 @@
 #include <deque>
 #include <filesystem>
 #include <fstream>
+#include <iomanip>
 #include <limits>
+#include <locale>
+#include <vector>
 
 namespace World
 {
@@ -37,6 +40,44 @@ namespace World
 		const Wui::WuiId PreviewId = Wui::HashId("cloth.preview");
 
 #include "WUI/Panels/ClothAssetPreview_Recording.inl"
+
+		// Opt-in trace for a single benchmark document. Use the same frame key
+		// as Application's frame timing CSV, with no disk I/O in the render loop.
+		struct StudioTiming
+		{
+			struct Row
+			{
+				uint64_t HostFrame, Revision, Topology;
+				size_t Retained, Bytes, AddedBytes, Vertices;
+				double StageMs, RecordMs;
+				uint32_t Width, Height, Cuts, Tears;
+				bool Live, Playing, RecordingEnabled, Appended, Cutting;
+			};
+			std::filesystem::path Path;
+			std::vector<Row> Rows;
+
+			explicit StudioTiming(const char* path) : Path(std::filesystem::u8path(path))
+			{
+				Rows.reserve(65536);
+			}
+
+			~StudioTiming()
+			{
+				if (Rows.empty()) return;
+				std::ofstream out(Path, std::ios::trunc);
+				out.imbue(std::locale::classic());
+				out << "host_frame,revision,topology,retained,bytes,added_bytes,vertices,stage_ms,record_ms,"
+					"width,height,cuts,tears,live,playing,recording,appended,cutting\n"
+					<< std::fixed << std::setprecision(6);
+				for (const auto& r : Rows)
+					out << r.HostFrame << ',' << r.Revision << ',' << r.Topology << ',' << r.Retained << ','
+						<< r.Bytes << ',' << r.AddedBytes << ',' << r.Vertices << ',' << r.StageMs << ',' << r.RecordMs
+						<< ',' << r.Width << ',' << r.Height << ',' << r.Cuts << ',' << r.Tears << ',' << r.Live
+						<< ',' << r.Playing << ',' << r.RecordingEnabled << ',' << r.Appended << ',' << r.Cutting << '\n';
+				out.close();
+				if (!out) WLD_CORE_WARN("[cloth] could not write studio timing: {0}", Path.u8string());
+			}
+		};
 
 		// Test-only, one-shot readback. Keep the source texture alive until the
 		// fence signals, including across resizes. No GPU waits in the draw loop.
@@ -188,6 +229,7 @@ namespace World
 		OrbitCamera Orbit;
 		Ref<SceneRenderer> View;
 		std::unique_ptr<PreviewCapture> Capture;
+		std::unique_ptr<StudioTiming> Timing;
 		uint64_t Texture = 0;
 		uint32_t Generation = 0;
 		uint32_t PendingWidth = 0, PendingHeight = 0;
@@ -195,6 +237,7 @@ namespace World
 		Clock::time_point LastTime {};
 		bool Running = true, AdvanceOne = false;
 		Recording Take;
+		std::optional<ClothQualitySettings> Quality;
 		std::vector<uint8_t> Selection;
 		uint32_t PatternHover = UINT32_MAX, Hover = UINT32_MAX, Pick = UINT32_MAX;
 		bool SelectVertex = false, MaskBrush = true;
@@ -238,6 +281,8 @@ namespace World
 				Capture = std::make_unique<PreviewCapture>();
 				Capture->Path = std::filesystem::u8path(path);
 			}
+			if (const auto* path = std::getenv("WLD_CLOTH_STUDIO_TIMING_CSV"); path && *path)
+				Timing = std::make_unique<StudioTiming>(path);
 			Renderer::RegisterDeviceReleaseHook(this, [this] { ReleaseView(); });
 		}
 
@@ -559,6 +604,16 @@ namespace World
 	ClothAssetPreview::~ClothAssetPreview() = default;
 	Entity ClothAssetPreview::Owner() const { return m_State->Cloth; }
 	const ClothFrame* ClothAssetPreview::Frame() const { return m_State->Frame(); }
+	const std::optional<ClothQualitySettings>& ClothAssetPreview::QualityOverride() const { return m_State->Quality; }
+
+	void ClothAssetPreview::SetQualityOverride(const std::optional<ClothQualitySettings>& quality)
+	{
+		auto& s = *m_State;
+		if (!s.Take.Live() || quality == s.Quality) return;
+		s.Quality = quality;
+		ClothSystem::SetPreviewQuality(*s.Stage, s.Quality ? &*s.Quality : nullptr);
+	}
+
 	ClothAuthoring::Workspace& ClothAssetPreview::Tools() { return ClothAuthoring::For(Owner()); }
 	const std::string& ClothAssetPreview::Model() const { return m_State->RigPath; }
 	const std::string& ClothAssetPreview::Error() const
@@ -636,6 +691,7 @@ namespace World
 		// an isolated, unrendered stage. A failed attempt must never reset the
 		// current solver, cuts, recording, selection or camera.
 		State trial;
+		if (s.Quality) ClothSystem::SetPreviewQuality(*trial.Stage, &*s.Quality);
 		trial.Source = s.Source;
 		trial.Logical = s.Logical;
 		trial.Running = s.Running;

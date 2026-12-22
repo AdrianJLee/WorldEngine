@@ -85,7 +85,14 @@ namespace World
 		enum class Prompt { None, SaveAs, Reload, Close };
 		std::string Logical, PanelId, Title, Destination, Error, DragField;
 		Draft Current, Saved;
-		std::deque<Draft> Undo, Redo;
+		// Quality-only actions have no asset revision. Undoing one must not
+		// reload the mesh, repair a cut or change the document's dirty state.
+		struct Revision
+		{
+			Draft Asset;
+			std::optional<ClothQualitySettings> Quality;
+		};
+		std::deque<Revision> Undo, Redo;
 		std::unique_ptr<ClothAssetPreview> Preview;
 		std::unique_ptr<ClothPattern> Pattern;
 		Completion Pending;
@@ -157,14 +164,11 @@ namespace World
 			Preview->Load(Current, true, Logical);
 		}
 
-		void Commit(Draft next, const std::string& drag = {}, bool fromStroke = false)
+		void Remember(const std::string& drag, bool qualityOnly)
 		{
-			if (!next || next == Current) return;
-			Error.clear();
-			if (!fromStroke && !Asset::ClothAssetIO::Validate(*next, &Error)) return;
-			if (drag.empty() || DragField != drag || Undo.empty() || Current == Saved)
+			if (drag.empty() || DragField != drag || Undo.empty() || (!qualityOnly && Current == Saved))
 			{
-				Undo.push_back(Current);
+				Undo.push_back({ qualityOnly ? Draft {} : Current, Preview->QualityOverride() });
 				const size_t bytes = Current->Vertices.size() * sizeof(Asset::ClothVertex)
 					+ Current->Indices.size() * sizeof(uint32_t);
 				const size_t limit = std::clamp<size_t>((64u << 20) / std::max<size_t>(1, bytes), 1, 128);
@@ -172,6 +176,14 @@ namespace World
 			}
 			DragField = drag;
 			Redo.clear();
+		}
+
+		void Commit(Draft next, const std::string& drag = {}, bool fromStroke = false)
+		{
+			if (!next || next == Current) return;
+			Error.clear();
+			if (!fromStroke && !Asset::ClothAssetIO::Validate(*next, &Error)) return;
+			Remember(drag, false);
 			Current = std::move(next);
 			if (!fromStroke) Preview->Load(Current, false, Logical);
 		}
@@ -180,10 +192,16 @@ namespace World
 		{
 			auto& from = forward ? Redo : Undo;
 			if (from.empty()) return;
-			(forward ? Undo : Redo).push_back(Current);
-			Current = from.back();
+			const Revision revision = from.back();
+			(forward ? Undo : Redo).push_back({ revision.Asset ? Current : Draft {}, Preview->QualityOverride() });
 			from.pop_back();
 			DragField.clear();
+			if (!revision.Asset)
+			{
+				Preview->SetQualityOverride(revision.Quality);
+				return;
+			}
+			Current = revision.Asset;
 			Error.clear();
 			Preview->Load(Current, false, Logical);
 		}

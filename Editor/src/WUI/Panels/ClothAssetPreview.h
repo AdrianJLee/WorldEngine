@@ -19,6 +19,8 @@ namespace World
 		bool Load(ClothAuthoring::Draft draft, bool fit = false, const std::string& logical = {});
 		Entity Owner() const;
 		const ClothFrame* Frame() const;
+		const std::optional<ClothQualitySettings>& QualityOverride() const;
+		void SetQualityOverride(const std::optional<ClothQualitySettings>& quality);
 		ClothAuthoring::Workspace& Tools();
 		bool SetModel(const std::string& logical);
 		const std::string& Model() const;

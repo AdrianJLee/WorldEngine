@@ -1,9 +1,13 @@
 #include "wldpch.h"
 #include "World/Renderer/ClothDeformer.h"
 #include "World/Physics/ClothSystem.h"
+#include "World/Core/Thread/JobSystem.h"
 
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <cmath>
+#include <cstring>
 #include <limits>
 
 namespace World::ClothDeformer
@@ -237,7 +241,100 @@ namespace World::ClothDeformer
 		return glm::min(glm::vec2(sum / total), glm::vec2(1000.0f));
 	}
 
-	static bool Subdivide(const ClothFrame& frame, uint32_t detail, Topology& topology, Scratch& scratch)
+#include "World/Renderer/ClothUnitPatches.inl"
+
+	// At unit detail the surface index stream is the solver mesh. No
+	// triangle grids, edge samples or altitude comparisons are needed.
+	// Keep a compact forward star just long enough to reject all shared
+	// edges, including repeated windings and non-manifold fans.
+	static void UnitSurface(const UnitInput& frame, Topology& topology, Scratch& scratch, UnitPatches* cache)
+	{
+		if (cache) cache->SurfaceCount = uint32_t(frame.Indices.size());
+		const bool reuse = cache && MatchPatches(frame, scratch, *cache);
+		auto& samples = topology.Samples;
+		auto& heads = scratch.Heads;
+		auto& links = scratch.HalfEdges;
+		auto& damaged = scratch.Edges;
+		const auto& indices = frame.Indices;
+		if (reuse)
+		{
+			topology.Indices.clear();
+			scratch.ChangedFaces.clear();
+		}
+		else topology.Indices = indices;
+		heads.assign(samples.size(), UINT32_MAX);
+		links.resize(indices.size());
+		damaged.clear();
+		// Control indices are bounded by the 128 MiB storage limit.
+		constexpr uint32_t shared = 1u << 31;
+		const auto visit = [&](uint32_t side, uint32_t a, uint32_t b)
+		{
+			if (a > b) std::swap(a, b);
+			for (uint32_t j = heads[a]; j != UINT32_MAX; j = links[j].y)
+				if ((links[j].x & ~shared) == b)
+				{
+					links[j].x |= shared;
+					links[side].x = shared;
+					return;
+				}
+			links[side] = { b, heads[a] };
+			heads[a] = side;
+		};
+		for (uint32_t i = 0; i < indices.size(); i += 3)
+		{
+			const uint32_t a = indices[i], b = indices[i + 1], c = indices[i + 2];
+			if (reuse && cache->Reuse[a]) continue;
+			if (reuse)
+			{
+				scratch.ChangedFaces.push_back(i);
+				topology.Indices.push_back(a);
+				topology.Indices.push_back(b);
+				topology.Indices.push_back(c);
+			}
+			visit(i, a, b);
+			visit(i + 2, c, a);
+			visit(i + 1, b, c);
+		}
+		const auto attach = [&](uint32_t v, uint32_t neighbour)
+		{
+			auto& sample = samples[v];
+			if (sample.w == 0) sample.y = neighbour;
+			if (sample.w == 1) sample.z = neighbour;
+			++sample.w;
+		};
+		const auto emit = [&](uint32_t side, uint32_t a, uint32_t b)
+		{
+			if ((links[side].x & shared) || a == b) return;
+			attach(a, b);
+			attach(b, a);
+			const uint8_t kind = frame.EdgeDamage[side];
+			if (kind == 1 || kind == 2)
+				damaged.push_back({std::max(a,b), UINT32_MAX, std::min(a,b), 0.f, false, a > b, kind});
+		};
+		// Preserve the general path's visitation order. It determines
+		// winding and the fibre seed at joined torn/cut corners.
+		const auto emitFace = [&](uint32_t i)
+		{
+			const uint32_t a = indices[i], b = indices[i + 1], c = indices[i + 2];
+			emit(i, a, b);
+			emit(i + 2, c, a);
+			emit(i + 1, b, c);
+		};
+		if (reuse)
+			for (uint32_t i : scratch.ChangedFaces) emitFace(i);
+		else
+			for (uint32_t i = 0; i < indices.size(); i += 3) emitFace(i);
+		for (auto& s : samples)
+		{
+			if (reuse && cache->Reuse[s.x]) s = cache->Samples[s.x];
+			else if (s.w != 2) s.y = s.z = s.x;
+			s.w = 0;
+		}
+		if (!damaged.empty()) AddRims(topology, damaged, heads, damaged.size(), scratch.ThinRims);
+		if (cache && !reuse) CapturePatches(frame, topology, scratch, *cache);
+	}
+
+	static bool Subdivide(const ClothFrame& frame, uint32_t detail, Topology& topology, Scratch& scratch, UnitPatches* cache = nullptr)
 	{
 		const size_t count = frame.Positions.size();
 		size_t triangles = frame.Indices.size() / 3;
@@ -263,15 +360,24 @@ namespace World::ClothDeformer
 
 		auto& samples = topology.Samples;
 		auto& indices = topology.Indices;
+		topology.Layout = 0;
 		topology.Detail = d;
 		samples.clear();
 		ReserveForCuts(samples, count + triangles * (d * d - 1u) / 2u);
 		for (uint32_t i = 0; i < count; ++i)
 			samples.emplace_back(i, i, i, 0u);
 		const auto* damage = frame.EdgeDamage.size() == frame.Indices.size() ? frame.EdgeDamage.data() : nullptr;
-		if (d == 1 && !retired && !HasDamage(frame))
+		if (d == 1 && frame.Indices.size() <= UINT32_MAX &&
+			(!retired || (cache && frame.RecycledFragments && triangles && HasDamage(frame))))
 		{
-			indices = frame.Indices;
+			if (!retired && !HasDamage(frame)) indices = frame.Indices;
+			else
+			{
+				// Prove the worst case fits before combining independent
+				// patches. Larger meshes retain the original overflow policy.
+				const bool fits = triangles * 3 <= (maxVertices - count) / 6;
+				UnitSurface(UnitView(frame,scratch,retired),topology,scratch,fits ? cache : nullptr);
+			}
 			return true;
 		}
 		// Each source face always emits exactly d*d triangles. Cutting changes
@@ -399,6 +505,36 @@ namespace World::ClothDeformer
 		return Build(frame, detail, topology, scratch);
 	}
 
+	bool BuildEdited(const ClothFrame& frame, Topology& topology, Scratch& scratch, UnitPatches& patches)
+	{
+		patches.ReusedFaces = 0;
+		if (frame.Shape == 3) return Build(frame, 1, topology, scratch);
+		// Keep the previous output alive while building only the changing
+		// part. An ordinary build can hand over its complete arrays directly.
+		if (!Subdivide(frame, 1, scratch.Edited, scratch, &patches)) return false;
+		if (patches.ReusedFaces) AssemblePatches(patches, scratch, topology);
+		else std::swap(topology, scratch.Edited);
+		return true;
+	}
+
+	bool RefreshEdited(const ClothFrame& frame, const Topology& topology, Scratch& scratch, UnitPatches& patches)
+	{
+		if (!topology.Layout || topology.Layout!=patches.Layout || topology.Detail!=1 ||
+			frame.Shape==3 || frame.Positions.size()!=patches.Reuse.size() ||
+			frame.Indices.size()%3 || frame.EdgeDamage.size()!=frame.Indices.size() ||
+			(frame.RecycledFragments && frame.Resting.size()!=frame.Positions.size())) return false;
+		if (std::any_of(frame.Indices.begin(),frame.Indices.end(),
+			[&](uint32_t id) { return id>=frame.Positions.size(); })) return false;
+		const auto input = UnitView(frame,scratch,frame.RecycledFragments!=0);
+		if (input.Indices.size()!=patches.SurfaceCount) return false;
+		// The caller verified the source revision and retirement count.
+		// Keep FixedSamples/FixedIndices for the mesh still on screen. A
+		// subsequent edit will assemble a new layout and replace both.
+		scratch.ThinRims = patches.Thin;
+		CapturePatches(input,topology,scratch,patches);
+		return true;
+	}
+
 	bool Build(const ClothFrame& frame, uint32_t detail, Topology& topology, Scratch& scratch)
 	{
 		if (!Subdivide(frame,detail,topology,scratch)) return false;
@@ -453,6 +589,7 @@ namespace World::ClothDeformer
 		auto& remap = scratch.Remap;
 		remap.assign(count, UINT32_MAX);
 		auto& stream = out.Stream;
+		stream.Layout = 0;
 		stream.Detail = source.Detail;
 		stream.Samples.clear();
 		stream.Indices.clear();
@@ -502,6 +639,13 @@ namespace World::ClothDeformer
 		}
 		// Preserve face order, including both sides of the seam, rim caps
 		// and any torn fibres. No sorting of the shared scene snapshot.
+		if (sources.size() == count)
+		{
+			stream.Indices.resize(source.Indices.size());
+			std::transform(source.Indices.begin(), source.Indices.end(), stream.Indices.begin(),
+				[&](uint32_t id) { return slots[id]; });
+			return;
+		}
 		for (size_t i = 0; i < source.Indices.size(); i += 3)
 		{
 			if (frame.Resting[source.Samples[source.Indices[i]].x] == 2) continue;
@@ -509,28 +653,101 @@ namespace World::ClothDeformer
 		}
 	}
 
-	void Pack(const ClothFrame& frame, uint8_t debugView, std::vector<Control>& controls,
-		const Partition* partition, bool includeRest)
+	static inline Control MakeControl(const glm::vec3& p, const glm::vec3& n, const glm::vec4& t, const glm::vec2& uv,
+		const ClothWeights& w, float stress, float contact, const glm::vec4& color)
 	{
+		return {
+			glm::vec4(p, std::isfinite(stress) ? std::abs(stress) : 0.0f),
+			glm::vec4(Finite(n) ? n : glm::vec3(0, 0, 1), std::isfinite(contact) ? contact : 1.0f),
+			Finite(glm::vec3(t)) && std::isfinite(t.w) ? t : glm::vec4(1, 0, 0, 1),
+			glm::vec4(uv, w.MaxDistance <= 0.0f ? 1.0f : w.Pin, w.Thickness),
+			color
+		};
+	}
+
+	size_t ControlPages::PlanGLUploads(size_t count, uint64_t uploaded, GLRanges& ranges) const
+	{
+		if (!count) return 0;
+		if (uploaded && uploaded<=Version && Changed.size()==(count+Width-1)/Width)
+		{
+			// Bridge up to 4 KiB of unchanged data per gap. With many
+			// scattered pieces try 16 KiB before falling back to a single
+			// write. Never issue partial GL calls while deciding the budget.
+			for (size_t gap : {4096u/sizeof(Control),16384u/sizeof(Control)})
+			{
+				size_t writes = 0, page = 0;
+				for (; page<Changed.size(); ++page)
+				{
+					if (Changed[page]<=uploaded) continue;
+					const size_t begin = page*Width;
+					const uint32_t end = uint32_t(std::min(count,begin+Width));
+					if (writes && begin-ranges[writes-1].y<=gap)
+						ranges[writes-1].y = end;
+					else
+					{
+						if (writes==ranges.size()) break;
+						ranges[writes++] = {uint32_t(begin),end};
+					}
+				}
+				if (page==Changed.size()) return writes;
+			}
+		}
+		ranges[0] = {0u,uint32_t(count)};
+		return 1;
+	}
+
+	void Pack(const ClothFrame& frame, uint8_t debugView, std::vector<Control>& controls,
+		const Partition* partition, bool includeRest, ControlPages* pages)
+	{
+		const size_t previous = controls.size();
 		controls.resize(partition ? partition->ControlSources.size() : frame.Positions.size());
 		const size_t count = partition && !includeRest ? partition->MovingControls : controls.size();
-		for (size_t dst = 0; dst < count; ++dst)
+		constexpr size_t width = ControlPages::Width;
+		const size_t blocks = (count+width-1)/width;
+		if (pages)
 		{
-			const size_t i = partition ? partition->ControlSources[dst] : dst;
-			const glm::vec3 n = i < frame.Normals.size() && Finite(frame.Normals[i])
-				? frame.Normals[i] : glm::vec3(0, 0, 1);
-			const glm::vec4 t = i < frame.Tangents.size() ? frame.Tangents[i] : glm::vec4(1, 0, 0, 1);
-			const glm::vec2 uv = i < frame.TexCoords.size() ? frame.TexCoords[i] : glm::vec2(0);
-			const ClothWeights w = i < frame.Weights.size() ? frame.Weights[i] : ClothWeights{};
-			const float stress = i < frame.Stress.size() ? frame.Stress[i] : 0.0f;
-			const float contact = i < frame.Contact.size() ? frame.Contact[i] : 0.0f;
-			controls[dst] = {
-				glm::vec4(frame.Positions[i], std::isfinite(stress) ? std::abs(stress) : 0.0f),
-				glm::vec4(n, std::isfinite(contact) ? contact : 1.0f),
-				Finite(glm::vec3(t)) && std::isfinite(t.w) ? t : glm::vec4(1, 0, 0, 1),
-				glm::vec4(uv, w.MaxDistance <= 0.0f ? 1.0f : w.Pin, w.Thickness),
-				Visualization(debugView, frame.WeightChannel, w, stress, contact)
-			};
+			++pages->Version;
+			pages->Changed.resize(blocks,pages->Version);
 		}
+		// No graphics API access on workers. Finish the entire staging
+		// array (or the moving prefix of a partition) before upload.
+		const uint32_t ranges = count>=8192 && JobSystem::IsRunning() && JobSystem::ParallelAllowed()
+			? std::min({8u,JobSystem::WorkerCount()+1,uint32_t(count/4096)}) : 1;
+		auto packRange = [&](uint32_t range)
+		{
+			const auto make = [&](size_t dst)
+			{
+				const size_t i = partition ? partition->ControlSources[dst] : dst;
+				const glm::vec3 n = i < frame.Normals.size() ? frame.Normals[i] : glm::vec3(0, 0, 1);
+				const glm::vec4 t = i < frame.Tangents.size() ? frame.Tangents[i] : glm::vec4(1, 0, 0, 1);
+				const glm::vec2 uv = i < frame.TexCoords.size() ? frame.TexCoords[i] : glm::vec2(0);
+				const ClothWeights w = i < frame.Weights.size() ? frame.Weights[i] : ClothWeights{};
+				const float stress = i < frame.Stress.size() ? frame.Stress[i] : 0.0f;
+				const float contact = i < frame.Contact.size() ? frame.Contact[i] : 0.0f;
+				return MakeControl(frame.Positions[i], n, t, uv, w, stress, contact,
+					Visualization(debugView, frame.WeightChannel, w, stress, contact));
+			};
+			if (!pages)
+			{
+				const size_t begin=range*count/ranges, end=(range+1)*count/ranges;
+				for (size_t dst = begin; dst < end; ++dst) controls[dst] = make(dst);
+				return;
+			}
+			// Assign whole pages to workers. Sleeping is not proof of equal
+			// normals, contact, weights or position during a fade or wake.
+			std::array<Control,ControlPages::Width> packed;
+			const size_t first = range*blocks/ranges, last = (range+1)*blocks/ranges;
+			for (size_t block = first; block < last; ++block)
+			{
+				const size_t begin = block*width, size = std::min(width,count-begin);
+				for (size_t i=0; i<size; ++i) packed[i] = make(begin+i);
+				const size_t bytes = size*sizeof(Control);
+				if (begin+size<=previous && !std::memcmp(controls.data()+begin,packed.data(),bytes)) continue;
+				std::memcpy(controls.data()+begin,packed.data(),bytes);
+				pages->Changed[block] = pages->Version;
+			}
+		};
+		if (ranges>1) JobSystem::ParallelFor(ranges,1u,packRange);
+		else packRange(0);
 	}
 }

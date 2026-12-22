@@ -1469,6 +1469,14 @@ namespace World
 			stats.SetField("PublishMs", ScriptValue::Number(frame->PublishMs));
 			stats.SetField("GpuMs", ScriptValue::Number(frame->GpuMs));
 			stats.SetField("PerformancePressure", ScriptValue::Number(frame->PerformancePressure));
+			stats.SetField("QualityMode", ScriptValue::String(ClothQualityName(frame->Quality.Mode)));
+			stats.SetField("BudgetMs", ScriptValue::Number(frame->Quality.BudgetMs));
+			stats.SetField("TargetMs", ScriptValue::Number(frame->Quality.TargetMs()));
+			stats.SetField("EffectiveSubsteps", ScriptValue::Number(frame->EffectiveSubsteps));
+			stats.SetField("EffectiveIterations", ScriptValue::Number(frame->EffectiveIterations));
+			stats.SetField("QualityReasons", ScriptValue::Number(frame->QualityReasons));
+			stats.SetField("RenderDetail", ScriptValue::Number(frame->RenderDetail));
+			stats.SetField("CutMs", ScriptValue::Number(frame->CutMs));
 			stats.SetField("TornEdges", ScriptValue::Number(frame->TornEdges));
 			stats.SetField("TornLength", ScriptValue::Number(frame->TornLength));
 			stats.SetField("GripSlipped", ScriptValue::Boolean(frame->GripSlipped));
@@ -1977,7 +1985,9 @@ namespace World
 					return ScriptValue::Boolean(true);
 				}),
 			ClothMethod("ClothStats", clothStatsParams, "table",
-				"Returns Ready, Error, Paused, Sleeping, Revision, TopologyRevision, Vertices, Triangles, Contacts, LayerContacts, MaxPenetration (m), MaxSpeed (m/s), TornEdges, TornLength (m), GripSlipped, CutSegments, ActiveFragments, SleepingFragments, ActiveVertices, ContactConstraints, RecycledFragments and PerformancePressure (0 to 1). Timings in ms: SolverMs (scene), SolveMs, CollisionMs, TopologyMs, PublishMs and GpuMs (-1 if unavailable). A vertex adds Position, Previous, Normal, Pin, Contact, Stress and Resting (boolean).",
+				"Returns Ready, Error, Paused, Sleeping, Revision, TopologyRevision, Vertices, Triangles, Contacts, LayerContacts, MaxPenetration (m), MaxSpeed (m/s), TornEdges, TornLength (m), GripSlipped, CutSegments, ActiveFragments, SleepingFragments, ActiveVertices, ContactConstraints and RecycledFragments. "
+				"QualityMode is adaptive, full or budget. BudgetMs is the stored custom budget. TargetMs is the active target (0 in full mode). EffectiveSubsteps, EffectiveIterations, RenderDetail and PerformancePressure (0 to 1) report applied quality. QualityReasons flags are distance 1, pressure 2, interaction 4, safety 8, sleeping 16 and hardware 32. "
+				"Timings in ms include SolverMs (scene), SolveMs and CollisionMs (shared batch), CutMs, TopologyMs, PublishMs and GpuMs (-1 if unavailable). A vertex adds Position, Previous, Normal, Pin, Contact, Stress and Resting (boolean).",
 				ClothStats),
 			{ "ResetRigidBody3D", [](const ScriptValue* args, std::size_t count) -> ScriptValue
 			{

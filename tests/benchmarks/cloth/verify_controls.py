@@ -1,6 +1,7 @@
 """Check the cloth inspector in a private hidden Editor using only its WUI command queue.
 
 Run with python -B tests/benchmarks/cloth/verify_controls.py --build build/cloth-Debug
+Add --quality for two independent launches that check project settings and isolated preview pages.
 """
 
 import argparse
@@ -37,11 +38,22 @@ def widget(key, prefix="inspect.fabric."):
     return value
 
 
-def studio(send, query, tree, level, out, backend):
+def select_option(send, tree, control, index):
+    check(control["visible"] and control["enabled"] and control["interactive"], control)
+    send("ui.invoke", id=str(control["id"]))
+    option = widget(str(index), str(control["id"]) + ".option.")
+    item = wait("combo option " + str(index), lambda: tree().get(option))
+    check(item["kind"] == "combo-option" and item["visible"] and item["enabled"], item)
+    send("ui.invoke", id=str(option))
+    wait("combo closed", lambda: option not in tree())
+    return item["label"]
+
+
+def studio(send, query, tree, level, out, backend, quality=False):
     """Drive only this hidden child, using its own WUI event queue."""
     def node(key):
         nodes = tree()
-        if key in ("Density", "Weight"):
+        if key in ("Density", "Weight", "PreviewQuality", "PreviewBudget", "Detail", "SelfCollision", "ro.EffectiveQuality"):
             preview = nodes.get(widget("preview", "cloth."))
             return nodes.get(widget(key, preview["panel"] + ".")) if preview else None
         return nodes.get(widget(key, "cloth."))
@@ -90,6 +102,173 @@ def studio(send, query, tree, level, out, backend):
     src = level.parents[1] / logical
     original, scene = src.read_bytes(), level.read_bytes()
     entities = query("scene.list")
+    if quality:
+        check(not query("state.dump")["dirty"], "Project quality changes marked the level dirty")
+        level_cloth = query("scene.get", component="ClothComponent")["component"]["fields"]
+        level_physics = query("scene.get", component="ClothInteractionComponent")["component"]["fields"]
+        # Only the page owns these settings. Compare each UI choice with the
+        # published frame, including a recorded frame and a second open page.
+        manifest = level.parents[2] / "project.we.yaml"
+        settings = manifest.read_bytes()
+        send("asset.open", path=logical)
+        wait("curtain page", lambda: read().get("live") == "1")
+        click("layout3d")
+        click("settings")
+        inherit = wait("page quality", lambda: node("PreviewQuality"))["value"]
+        check(not node("PreviewBudget")["enabled"] and node("PreviewBudget")["tooltip"], "Inherited budget editable")
+
+        def policy(expected, inherited=False):
+            def sample():
+                value = read()
+                return value if (value.get("quality") == expected and value.get("inherited") == str(int(inherited))
+                                 and int(value["substeps"]) and int(value["iterations"])) else None
+            return wait("preview frame " + expected, sample)
+
+        def choose(index, expected):
+            label = select_option(send, tree, node("PreviewQuality"), index)
+            wait("preview choice", lambda: node("PreviewQuality")["value"] == label)
+            return policy(expected, index == 0)
+
+        initial = policy("adaptive", True)
+        check(float(initial["budgetMs"]) == 6, initial)
+        click("play")
+        wait("paused preview", lambda: read().get("playing") == "0")
+        marker = read()["frame"]
+        click("step")
+        paused = wait("recorded single step", lambda: read() if read()["frame"] != marker else None)
+        full_label = select_option(send, tree, node("PreviewQuality"), 2)
+        check(read()["playing"] == "0", "Quality change resumed the preview")
+        full_paused = policy("full")
+        check(full_paused["frame"] == paused["frame"] and float(full_paused["targetMs"]) == 0
+              and float(full_paused["storedBudgetMs"]) == 6, full_paused)
+        click("timeline.pin")
+        click("timeline.compare")
+        pinned = wait("pinned paused frame", lambda: read() if read().get("live") == "0" else None)
+        check(all(pinned[k] == full_paused[k] for k in ("frame", "topology", "quality", "targetMs",
+                                                       "storedBudgetMs", "detail", "renderDetail")), pinned)
+        click("timeline.compare")
+        wait("return to paused preview", lambda: read().get("live") == "1" and read()["playing"] == "0")
+        click("step")
+        full = policy("full")
+        check(full["playing"] == "0", "Single step resumed the preview")
+        check(float(full["budgetMs"]) == 0 and not node("PreviewBudget")["enabled"], full)
+        click("play")
+        wait("running preview", lambda: read().get("playing") == "1")
+        # Shared numeric and checkbox rows must only edit the preview entity.
+        # Compare the control with the frame published by the private scene.
+        old_detail = int(node("Detail")["value"])
+        check(old_detail == int(read()["detail"]) > 1, "Missing initial preview detail")
+        drag("Detail", (.65, .5), (.25, .5))
+        wait("preview detail reached the renderer", lambda: node("Detail")["value"] == "1"
+             and read()["detail"] == read()["renderDetail"] == "1")
+        check(not query("state.dump")["dirty"], "Preview detail marked the level dirty")
+        for expected in range(2, old_detail + 1):
+            send("ui.key", id=str(node("Detail")["id"]), key="Right")
+            wait("restore preview detail", lambda: int(node("Detail")["value"]) == int(read()["detail"]) == expected)
+        scroll = node("scroll")
+        sx, sy, sw, sh = scroll["rect"]
+        def scroll_fields(delta):
+            send("ui.wheel", window=scroll["window"], x=str(sx+sw/2), y=str(sy+sh/2), delta=str(delta))
+        offset = (node("SelfCollision")["rect"][1] - sy - node("SelfCollision")["rect"][3]) / 40
+        scroll_fields(-offset)
+        wait("preview collision row", lambda: node("SelfCollision")["enabled"] and
+             sy <= node("SelfCollision")["rect"][1] < sy + sh / 2)
+        initial_collision = node("SelfCollision")["value"]
+        click("SelfCollision")
+        wait("preview collision toggled", lambda: node("SelfCollision")["value"] != initial_collision)
+        check(not query("state.dump")["dirty"] and node("place")["enabled"], "Preview toggles dirtied level or asset")
+        check(query("scene.get", component="ClothComponent")["component"]["fields"] == level_cloth and
+              query("scene.get", component="ClothInteractionComponent")["component"]["fields"] == level_physics,
+              "Preview settings changed the selected level instance")
+        capture("quality-local-controls")
+        click("SelfCollision")
+        wait("preview collision restored", lambda: node("SelfCollision")["value"] == initial_collision)
+        scroll_fields(offset + 1)
+        wait("preview controls restored", lambda: node("PreviewQuality")["enabled"])
+        click("timeline.pin")
+        choose(3, "budget")
+        check(node("PreviewBudget")["enabled"], "Missing page budget")
+        click("PreviewBudget")
+        wait("edited page budget", lambda: float(read()["budgetMs"]) != 6)
+        custom = policy("budget")
+        value = float(custom["budgetMs"])
+        check(.5 <= value <= 16 and abs(float(node("PreviewBudget")["value"].split()[0])-value) < .0051, custom)
+        click("undo")
+        wait("undo page budget", lambda: float(read()["budgetMs"]) == 6 and read()["quality"] == "budget")
+        click("redo")
+        wait("redo page budget", lambda: float(read()["budgetMs"]) == value)
+        click("timeline.compare")
+        wait("recorded quality", lambda: read().get("live") == "0" and read()["quality"] == "full")
+        check(node("PreviewQuality")["value"] == full_label, "Recorded frame shows the live override")
+        for key in ("PreviewQuality", "PreviewBudget"):
+            item = node(key)
+            check(not item["enabled"] and not item["interactive"] and item["tooltip"], item)
+        capture("quality-recording")
+        click("timeline.compare")
+        wait("return to preview", lambda: read().get("live") == "1" and float(read()["budgetMs"]) == value)
+        previous = node("mannequin")["label"]
+        click("mannequin")
+        wait("character switch", lambda: node("mannequin")["label"] != previous)
+        check(float(policy("budget")["budgetMs"]) == value, "Character switch dropped page quality")
+        click("mannequin")
+        wait("character removal", lambda: node("mannequin")["label"] == previous)
+        check(float(policy("budget")["budgetMs"]) == value, "Character removal dropped page quality")
+        choose(1, "adaptive")
+        check(float(choose(3, "budget")["budgetMs"]) == value, "Switch lost the custom budget")
+        choose(0, "adaptive")
+        check(node("PreviewQuality")["value"] == inherit, "Project inheritance not restored")
+        drag("preview", (.09, .5), (.51, .49), "right")
+        cut = read()
+        check(int(cut["cuts"]) > 0, "Preview test did not cut the mesh")
+        choose(2, "full")
+        click("undo")
+        restored = policy("adaptive", True)
+        click("redo")
+        redone = policy("full")
+        check(all(v["cuts"] == cut["cuts"] and v["topology"] == cut["topology"] for v in (restored, redone)),
+              "Switching quality or undoing it reset the cut")
+        check(src.read_bytes() == original and node("place")["enabled"] and not query("state.dump")["dirty"],
+              "Page override changed the document or marked the level dirty")
+        capture("quality-preview")
+        click("fabric")
+        old_density = float(read()["density"])
+        click("Density")
+        wait("new asset density", lambda: float(read()["density"]) != old_density)
+        density = float(read()["density"])
+        click("save")
+        saved = wait("saved fabric", lambda: src.read_bytes() if src.read_bytes() != original else None)
+        keys = rb"(?m)^([A-Za-z0-9_]+):"
+        check(re.findall(keys, original) == re.findall(keys, saved)
+              and abs(float(re.search(rb"(?m)^Fabric: (\S+)", saved)[1]) - density) < 1e-5,
+              "Preview state leaked into the saved asset or fabric edit was lost")
+        check(policy("full")["inherited"] == "0", "Save discarded the temporary override")
+        click("reload")
+        policy("adaptive", True)
+        check(abs(float(read()["density"]) - density) < 1e-5, "Reload lost the saved density")
+        click("settings")
+        check(node("PreviewQuality")["value"] == inherit, "Reload kept the temporary override")
+        choose(2, "full")
+        curtain = "cloth:" + logical
+        send("ui.detach", panel=curtain)
+        send("asset.open", path="cloth/cape.wcloth")
+
+        def distinct():
+            views = {n["panel"]: dict(re.findall(r"(\w+)=([\w.-]+)", n["value"]))
+                     for n in query("ui.tree") if n["id"] == widget("preview", "cloth.") and n["visible"]}
+            cape = views.get("cloth:cloth/cape.wcloth", {})
+            a = views.get(curtain, {})
+            return views if (a.get("quality") == "full" and a.get("inherited") == "0" and
+                             cape.get("quality") == "adaptive" and cape.get("inherited") == "1"
+                             and int(cape.get("substeps", 0))) else None
+
+        pages = wait("independent cloth policies", distinct)
+        check(query("cloth.stats")["quality"] == "adaptive" and not query("state.dump")["dirty"]
+              and manifest.read_bytes() == settings
+              and level.read_bytes() == scene and query("scene.list") == entities, "Preview changed the project or level")
+        write_json(out / "quality-pages.json", dict(initial=initial, full=full, custom=custom, cut=cut, pages=pages))
+        write_json(out / "quality-page-tree.json", query("ui.tree"))
+        send("quit")
+        return
     # Verify the actual browser gesture, then use asset.open further down to
     # exercise the second entry point. Both target our private project copy.
     send("ui.open", panel="content_browser")
@@ -270,7 +449,147 @@ def studio(send, query, tree, level, out, backend):
     send("quit")
 
 
-def exercise(stream, level, size, out, asset_page=False, backend="opengl"):
+def quality_project(send, query, tree, level, out, backend, phase, step, fields, capture, damaged):
+    """Read the live solver, the real inspector and the manifest independently."""
+    check(query("hello")["backend"] == backend, "Wrong renderer")
+    manifest = level.parents[2] / "project.we.yaml"
+    source = level.read_bytes()
+    saved_fields = [fields(name) for name in ("ClothComponent", "ClothInteractionComponent", "ClothDamageComponent")]
+    evidence = {}
+    mode = "settings.physics.cloth_quality"
+    budget = "settings.physics.cloth_budget_ms"
+
+    def control(key):
+        return wait(key, lambda: tree().get(widget(key, "")))
+
+    def invoke(key):
+        item = control(key)
+        check(item["visible"] and item["enabled"] and item["interactive"], item)
+        send("ui.invoke", id=str(item["id"]))
+        time.sleep(.16)
+
+    def settings():
+        send("ui.open", panel="settings")
+        category = control("settings.category.physics")
+        if category["value"] != "active":
+            invoke("settings.category.physics")
+        wait("physics category", lambda: control("settings.category.physics")["value"] == "active")
+        check(control(mode)["tooltip"] and control(budget)["tooltip"], "Missing project help")
+
+    def persisted(expected, ms):
+        def probe():
+            text = manifest.read_text(encoding="utf-8")
+            modes = re.findall(r'(?m)^\s+cloth_quality:\s*["\']?(\w+)', text)
+            values = re.findall(r"(?m)^\s+cloth_budget_ms:\s*([\d.eE+-]+)", text)
+            return modes == [expected] and len(values) == 1 and math.isclose(float(values[0]), ms, abs_tol=1e-4)
+        wait(f"saved {expected} with {ms} ms", probe)
+
+    def check_setting(expected, ms):
+        wait("project mode " + expected, lambda: control(mode)["value"] == expected)
+        wait("project budget " + str(ms), lambda: math.isclose(float(control(budget)["value"]), ms, abs_tol=1e-4))
+        item = control(budget)
+        check(item["enabled"] == item["interactive"] == (expected == "budget"), item)
+        persisted(expected, ms)
+        check(not query("state.dump")["dirty"], "Project cloth settings or undo marked the level dirty")
+
+    def inspect(expected, ms, tag):
+        send("ui.close", panel="settings")
+        send("ui.open", panel="properties")
+        sample = step()
+        target = 0 if expected == "full" else 6 if expected == "adaptive" else ms
+        check(sample["quality"] == expected and math.isclose(sample["budgetMs"], ms, abs_tol=1e-4)
+              and math.isclose(sample["targetMs"], target, abs_tol=1e-4), sample)
+        check(sample["cutSegments"] == damaged["cutSegments"] > 0 and
+              sample["topologyRevision"] == damaged["topologyRevision"], "Project quality edit reset the cut")
+        check(sample["effectiveSubsteps"] > 0 and sample["effectiveIterations"] > 0
+              and sample["qualityReasons"] >= 0 and sample["cutMs"] >= 0, sample)
+        actual = f'{sample["effectiveSubsteps"]} / {sample["effectiveIterations"]}'
+        wait("solver to inspector", lambda: tree().get(widget("ro.EffectiveSolver"), {}).get("value") == actual)
+        nodes = tree()
+        for key in ("EffectiveQuality", "EffectiveSolver", "EffectiveDetail", "QualityReasons"):
+            item = nodes[widget("ro." + key)]
+            check(item["value"] and item["tooltip"] and not item["interactive"], item)
+        effective = nodes[widget("ro.EffectiveQuality")]["value"]
+        check((f"{target:.2f} ms" in effective) if target else " ms" not in effective, effective)
+        if expected == "full":
+            for key in ("AutoLod", "damage.AutoPerformance", "damage.InteractionPriority", "damage.SimplifyMesh",
+                        "damage.MinCutDetail", "damage.RecycleDust", "damage.DustDelay"):
+                item = nodes[widget(key)]
+                check(not item["enabled"] and not item["interactive"] and "\n" in item["tooltip"], item)
+            check(sample["effectiveSubsteps"] >= saved_fields[1]["Substeps"]
+                  and sample["effectiveIterations"] >= saved_fields[1]["Iterations"], sample)
+        check(saved_fields == [fields(name) for name in ("ClothComponent", "ClothInteractionComponent", "ClothDamageComponent")]
+              and level.read_bytes() == source, "Project edit mutated a level override")
+        capture("quality-" + tag)
+        evidence[tag] = sample
+
+    def drag(delta):
+        item = control(budget)
+        x, y, w, h = item["rect"]
+        def event(action, dx):
+            send("ui.mouse." + action, window=item["window"], button="left",
+                 x=str(round(x + w / 2) + dx), y=str(round(y + h / 2)))
+            time.sleep(.12)
+        event("move", 0)
+        event("press", 0)
+        try:
+            for pos in (delta // 4, delta // 2, delta):
+                event("move", pos)
+        finally:
+            event("release", delta)
+
+    settings()
+    if phase == "write":
+        check(control(mode)["value"] == "adaptive" and float(control(budget)["value"]) == 6
+              and not control(budget)["enabled"] and damaged["quality"] == "adaptive", "Old manifest defaults")
+        capture("quality-default")
+        select_option(send, tree, control(mode), 1)
+        check_setting("full", 6)
+        inspect("full", 6, "full")
+        settings()
+        select_option(send, tree, control(mode), 2)
+        check_setting("budget", 6)
+        drag(140)
+        check_setting("budget", 16)
+        drag(-200)
+        check_setting("budget", .5)
+        drag(64)
+        custom = float(control(budget)["value"])
+        check(6.7 <= custom <= 7.1, f"Expected about 6.9 ms after a 64-unit drag, got {custom}")
+        check_setting("budget", custom)
+        send("ui.key", id=str(control(budget)["id"]), key="Z", ctrl="1")
+        check_setting("budget", .5)
+        send("ui.key", id=str(control(budget)["id"]), key="Y", ctrl="1")
+        check_setting("budget", custom)
+        select_option(send, tree, control(mode), 0)
+        check_setting("adaptive", custom)
+        invoke("settings.physics.cloth_undo")
+        check_setting("budget", custom)
+        invoke("settings.physics.cloth_redo")
+        check_setting("adaptive", custom)
+        invoke("settings.physics.cloth_undo")
+        check_setting("budget", custom)
+        capture("quality-project")
+        inspect("budget", custom, "custom")
+        write_json(out / "quality-write.json", dict(budgetMs=custom, samples=evidence))
+        send("quit")
+        return
+
+    custom = json.loads((out / "quality-write.json").read_text(encoding="utf-8"))["budgetMs"]
+    check(damaged["quality"] == "budget" and math.isclose(damaged["targetMs"], custom, abs_tol=1e-4), damaged)
+    check_setting("budget", custom)
+    inspect("budget", custom, "reloaded")
+    settings()
+    invoke(budget + ".reset")
+    check_setting("budget", 6)
+    invoke(mode + ".reset")
+    check_setting("adaptive", 6)
+    inspect("adaptive", 6, "reset")
+    write_json(out / "quality-reload.json", evidence)
+    studio(send, query, tree, level, out, backend, quality=True)
+
+
+def control_channel(stream):
     seq = 0
 
     def send(cmd, **kwargs):
@@ -288,6 +607,12 @@ def exercise(stream, level, size, out, asset_page=False, backend="opengl"):
 
     def tree():
         return {n["id"]: n for n in query("ui.tree") if n["window"] == "main"}
+
+    return send, query, tree
+
+
+def exercise(stream, level, size, out, asset_page=False, backend="opengl", phase=None):
+    send, query, tree = control_channel(stream)
 
     def fields(component="ClothDamageComponent"):
         return query("scene.get", component=component)["component"]["fields"]
@@ -336,28 +661,39 @@ def exercise(stream, level, size, out, asset_page=False, backend="opengl"):
     wait("published cut", lambda: query("cloth.stats")["cutSegments"] == cut["segments"])
     damaged = step()
 
-    def reachable(node):
-        return node and node["visible"] and node["enabled"] and node["interactive"]
-
-    def anchor():
-        nodes = tree()
-        for key in ("Tool", "Enabled", "Pause", "damage.TearMode", "physics.AllowGrab"):
-            node = nodes.get(widget(key))
-            if reachable(node):
-                return node
-
-    # Scroll on the panel at the location of a known reachable widget.
-    # The inspector consumes 40 design units per notch, independently of DPI.
-    x, y, width, height = wait("cloth inspector", anchor)["rect"]
-
     def reveal(key):
         name = widget(key)
-        node = wait(key, lambda: tree().get(name))
-        if not reachable(node):
-            send("ui.wheel", x=str(x + width / 2), y=str(y + height / 2),
-                 delta=str((y - node["rect"][1]) / 40))
-        wait("interactive " + key, lambda: reachable(tree().get(name)))
-        return tree()[name]
+        up = widget("up", "properties.properties.scroll.")
+        down = widget("down", "properties.properties.scroll.")
+
+        def layout():
+            # A group header can be marked visible in the client window while
+            # clipped by the inspector. The two scroll buttons span its viewport.
+            nodes = tree()
+            if not all(item in nodes for item in (name, up, down)):
+                return None
+            first, last = nodes[up]["rect"], nodes[down]["rect"]
+            return nodes[name], first[1], last[1] + last[3]
+
+        def reachable(snapshot):
+            if not snapshot:
+                return None
+            item, top, bottom = snapshot
+            _, y, _, h = item["rect"]
+            if (item["visible"] and item["enabled"] and item["interactive"]
+                    and top <= y and y + h <= bottom):
+                return item
+
+        snapshot = wait("inspector layout for " + key, layout)
+        if reachable(snapshot):
+            return snapshot[0]
+        item, top, bottom = snapshot
+        x, y, w, h = item["rect"]
+        # Aim one row below the clip edge so the expanded rows also fit.
+        # PropertiesPanel consumes 40 design units per notch, independently of DPI.
+        send("ui.wheel", window=item["window"], x=str(x + w / 2), y=str((top + bottom) / 2),
+             delta=str((top + h - y) / 40))
+        return wait("unclipped interactive " + key, lambda: reachable(layout()))
 
     def capture(tag):
         write_json(out / (tag + ".json"), list(tree().values()))
@@ -368,14 +704,22 @@ def exercise(stream, level, size, out, asset_page=False, backend="opengl"):
             check(image.readline().strip() == b"P6" and list(map(int, image.readline().split())) == size,
                   f"Incorrect capture size in {path}")
 
+    if phase:
+        return quality_project(send, query, tree, level, out, backend, phase, step, fields, capture, damaged)
+
     stats = reveal("FragmentStats")
     if stats["value"] == "closed":
         send("ui.invoke", id=str(stats["id"]))
     metrics = ("ActiveFragments", "SleepingFragments", "ActiveVertices", "ContactConstraints",
                "RecycledFragments", "PerformancePressure", "SolveMs", "CollisionMs", "TopologyMs",
-               "PublishMs", "GpuMs")
-    wait("timing group", lambda: tree().get(widget("ro.GpuMs")))
-    nodes = tree()
+               "CutMs", "PublishMs", "GpuMs")
+    def timing_rows():
+        nodes = tree()
+        if (nodes.get(widget("FragmentStats"), {}).get("value") == "open"
+                and widget("ro.GpuMs") in nodes):
+            return nodes
+
+    nodes = wait("timing group", timing_rows)
     report = {}
     for key in metrics:
         node = nodes[widget("ro." + key)]
@@ -385,7 +729,7 @@ def exercise(stream, level, size, out, asset_page=False, backend="opengl"):
     active = int(nodes[widget("ro.ActiveVertices")]["value"])
     check(0 < active <= damaged["vertices"], f"Invalid active vertex count: {active}")
     capture("timings")
-    send("ui.invoke", id=str(stats["id"]))
+    send("ui.invoke", id=str(reveal("FragmentStats")["id"]))
     wait("timing group closed", lambda: widget("ro.GpuMs") not in tree())
 
     controls = {
@@ -404,6 +748,7 @@ def exercise(stream, level, size, out, asset_page=False, backend="opengl"):
         wait("UI to component " + key, lambda: fields()[key] != before[key])
         changed = fields()
         check(changed == {**before, key: changed[key]}, f"Unrelated edit on {key}")
+        check(query("state.dump")["dirty"], f"Level inspector edit did not mark the level dirty: {key}")
 
         def reflects(value):
             text = tree()[ident]["value"]
@@ -435,7 +780,9 @@ def main():
     parser.add_argument("--build", required=True, type=Path)
     parser.add_argument("--config", choices=("Debug", "Release"), default="Debug")
     parser.add_argument("--size", choices=("1280x720", "2560x1440"), default="2560x1440")
-    parser.add_argument("--studio", action="store_true", help="Exercise the independent cloth asset workspace")
+    scope = parser.add_mutually_exclusive_group()
+    scope.add_argument("--studio", action="store_true", help="Exercise the independent cloth asset workspace")
+    scope.add_argument("--quality", action="store_true", help="Check project quality, restart, reset and isolated previews")
     parser.add_argument("--backend", choices=("opengl", "vulkan"), default="opengl")
     args = parser.parse_args()
     check(sys.platform == "win32", "Windows Editor required")
@@ -443,6 +790,14 @@ def main():
     out = build / "benchmarks" / ("cloth-controls-" + datetime.now().strftime("%Y%m%d-%H%M%S-%f"))
     out.mkdir(parents=True)
     print("Evidence:", out, flush=True)
+    project = private_project(args, build, out)
+    for phase in (("write", "reload") if args.quality else (None,)):
+        run_editor(args, build, project, out, phase)
+    print("Cloth quality round trip passed" if args.quality else
+          "Cloth studio round trip passed" if args.studio else "Cloth inspector round trip passed")
+
+
+def private_project(args, build, out):
     project = out / "project"
     shutil.copytree(TEMPLATE, project, ignore=shutil.ignore_patterns("build", ".we", ".vscode", ".luau-lsp"))
     if args.backend == "vulkan":
@@ -453,6 +808,11 @@ def main():
     target = project / f"build/x64-{args.config}" / game
     target.parent.mkdir(parents=True)
     shutil.copy2(build / game, target)
+    return project
+
+
+def run_editor(args, build, project, out, phase=None, *, timing_driver=None):
+    suffix = "-" + phase if phase else ""
     level = project / "assets/scenes/ClothShowcase.wlevel"
     exe = build / "Editor" / args.config / "Editor.exe"
     with socket.socket() as sock:
@@ -460,14 +820,19 @@ def main():
         port = sock.getsockname()[1]
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith("WLD_")}
     env.update(WLD_WINDOW_HIDDEN="1", WLD_WINDOW_SIZE=args.size, WLD_HEADLESS="1",
-               WLD_WUI_LAYOUT_PATH=str(out / "layout.json"), WLD_LOG_FILE=str(out / "editor.log"))
-    if args.backend == "vulkan":
+               WLD_WUI_LAYOUT_PATH=str(out / ("layout" + suffix + ".json")),
+               WLD_LOG_FILE=str(out / ("editor" + suffix + ".log")))
+    if timing_driver:
+        env.update(WLD_FRAME_TIMING_CSV=str(out / "frames.csv"),
+                   WLD_CLOTH_STUDIO_TIMING_CSV=str(out / "studio.csv"), WLD_CLOTH_CPU_TIMING="1")
+    elif args.backend == "vulkan":
         env["WLD_VULKAN_VALIDATION"] = "1"
     startup = subprocess.STARTUPINFO()
     startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
     startup.wShowWindow = 0
     cmd = [exe, "--project", project, "-scene", level, f"--ai-control={port}"]
-    with (out / "console.log").open("wb") as log, subprocess.Popen(
+    console = out / ("console" + suffix + ".log")
+    with console.open("wb") as log, subprocess.Popen(
             cmd, cwd=project, env=env, stdout=log, stderr=subprocess.STDOUT, startupinfo=startup) as proc:
         def connect():
             check(proc.poll() is None, "Editor exited before opening the control channel")
@@ -480,13 +845,15 @@ def main():
             with wait("Editor control channel", connect, 90) as client:
                 client.settimeout(60)
                 with client.makefile("rwb") as stream:
-                    exercise(stream, level, list(map(int, args.size.split("x"))), out, args.studio, args.backend)
+                    if timing_driver:
+                        timing_driver(stream, level)
+                    else:
+                        exercise(stream, level, list(map(int, args.size.split("x"))), out, args.studio, args.backend, phase)
             check(proc.wait(timeout=30) == 0, "Editor exited with an error")
         finally:
             if proc.poll() is None:
                 proc.terminate()
-    check("VUID-" not in (out / "console.log").read_text(encoding="utf-8", errors="replace"), "Vulkan validation")
-    print("Cloth studio round trip passed" if args.studio else "Cloth inspector round trip passed")
+    check("VUID-" not in console.read_text(encoding="utf-8", errors="replace"), "Vulkan validation")
 
 
 if __name__ == "__main__":

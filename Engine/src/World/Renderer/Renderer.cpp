@@ -275,6 +275,7 @@ namespace World
 			bool FlushEditorScene = false;
 		};
 		PresentOverlap s_Overlap;
+		thread_local bool s_CanDrainHostImage = false;
 		constexpr uint32_t kBlockingPresents = 3;
 
 		void PresentImage(PresentTarget& state, const Rhi::Handle<Rhi::Semaphore>& wait, uint64_t frame, bool deferred)
@@ -292,8 +293,8 @@ namespace World
 				return env && *env && *env != '0';
 			}();
 			if (trace && s_Overlap.LastReturn > 0.0)
-				WLD_CORE_INFO("[present-timing] frame={0} interval_ms={1:.6f} wait_ms={2:.6f} deferred={3}",
-					frame, end - s_Overlap.LastReturn, end - start, int(deferred));
+				WLD_CORE_INFO("[present-timing] frame={0} interval_ms={1:.6f} wait_ms={2:.6f} deferred={3} returned_us={4}",
+					frame, end - s_Overlap.LastReturn, end - start, int(deferred), static_cast<int64_t>(end * 1000.));
 			s_Overlap.LastReturn = end;
 		}
 
@@ -754,8 +755,14 @@ namespace World
 		state->Dirty = true;
 	}
 
+	bool HostPresentation::CanDrain()
+	{
+		return s_CanDrainHostImage && s_Overlap.Ready && !s_MainPresent.Dirty && s_AuxPresent.empty();
+	}
+
 	void HostPresentation::Drain()
 	{
+		s_CanDrainHostImage = false;
 		if (!s_Overlap.Ready) return;
 		auto ready = std::move(s_Overlap.Ready);
 		if (s_MainPresent.Swapchain && !DeviceLost(Renderer::GetDevice()))
@@ -767,6 +774,7 @@ namespace World
 		s_Overlap.FlushEditorScene = s_BackendName == "opengl" && !EngineEnvironment::IsPureGameRuntime();
 		if (s_Overlap.Ready && !s_MainPresent.Dirty && s_AuxPresent.empty())
 		{
+			s_CanDrainHostImage = true;
 			s_ActivePresent = &s_MainPresent;
 			s_Overlap.AcquireOnUse = true;
 		}

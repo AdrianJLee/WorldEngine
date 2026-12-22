@@ -8,6 +8,9 @@ float ClothAuthoring::DrawAssetFields(PanelHost& host, Wui::WuiContext& ctx, Wui
 	// picker and group by the logical asset path, including inactive tabs.
 	const std::string prefix = ctx.PanelId();
 	FabricRows ui(host, ctx, bounds, visible, prefix.c_str(), changes);
+	// These rows own a document draft or a private preview entity. Neither
+	// edits the level, even when both panels share the same host.
+	ui.MarkSceneDirty = false;
 	ui.Writable = ui.Writable && fields.Editable;
 	const auto& asset = *fields.Current;
 	Entity owner = fields.Owner;
@@ -93,6 +96,38 @@ float ClothAuthoring::DrawAssetFields(PanelHost& host, Wui::WuiContext& ctx, Wui
 		}
 		else
 		{
+			// No document draft or level command is created by a preview policy.
+			// Inherited pages keep reading the project instead of caching a copy.
+			const auto project = PhysicsSettings::Get().Cloth;
+			if (!fields.Live)
+				if (const auto* recorded = ClothSystem::GetFrame(*owner.GetScene(), owner))
+					fields.PreviewQuality = recorded->Quality; // Read-only copy, never sent to the live stage.
+			const auto readOnly = !fields.Live ? Wui::Tr("panel.cloth.quality_recorded", "Recorded frame. Return to Live to change the page quality.")
+				: !ui.Writable ? Wui::Tr("panel.properties.fabric.read_only", "Exit Play or Simulate to edit cloth.") : std::string();
+			ui.DisabledHint = readOnly;
+			int mode = fields.PreviewQuality ? 1 + static_cast<int>(fields.PreviewQuality->Mode) : 0;
+			if (ui.Choice({ "PreviewQuality", "Page quality", "Inherit the project by default. Override only this page until reload or close. Changing character keeps the override. Ctrl+Z undoes a change." },
+				{ Wui::Tr("panel.properties.fabric.quality_inherit", "Inherit project"), ClothModeLabel(ClothQualityMode::Adaptive),
+				  ClothModeLabel(ClothQualityMode::Full), ClothModeLabel(ClothQualityMode::Budget) }, mode))
+			{
+				if (mode == 0) fields.PreviewQuality.reset();
+				else
+				{
+					if (!fields.PreviewQuality) fields.PreviewQuality = project;
+					fields.PreviewQuality->Mode = static_cast<ClothQualityMode>(mode - 1);
+				}
+				changes.emplace_back("PreviewQuality");
+			}
+			if (readOnly.empty() && (!fields.PreviewQuality || fields.PreviewQuality->Mode != ClothQualityMode::Budget))
+				ui.DisabledHint = Wui::Tr("panel.properties.fabric.preview_budget_disabled", "Choose Custom budget on this page to edit this value. Inherit project follows Project Settings > Physics.");
+			float budget = fields.PreviewQuality.value_or(project).BudgetMs;
+			if (ui.Number({ "PreviewBudget", "Page budget", "Target time for this preview only. Initially copied from the project (default 6 ms). Range 0.5–16 ms. Saved cloth and project settings stay unchanged." },
+				budget, .5f, 16.f, "ms", 2, false) && fields.PreviewQuality)
+			{
+				fields.PreviewQuality->BudgetMs = budget;
+				changes.emplace_back("PreviewBudget");
+			}
+			ui.DisabledHint.clear();
 			const bool showChannel = component->DebugView == 6 && tools.Mode != Tool::Paint && tools.Mode != Tool::Smooth;
 			if (!showChannel || tools.Mode != Tool::Cut)
 				ui.Number({ "CutRadius", "Cut radius", "Distance from the cut path. Default 12 mm." },
@@ -104,15 +139,15 @@ float ClothAuthoring::DrawAssetFields(PanelHost& host, Wui::WuiContext& ctx, Wui
 				if (owner.HasComponent<ClothDamageComponent>())
 				{
 					auto& damage = owner.GetComponent<ClothDamageComponent>();
-					int mode = !interaction.Tearing ? 0 : damage.LimitedTearing ? 1 : 2;
+					int tearMode = !interaction.Tearing ? 0 : damage.LimitedTearing ? 1 : 2;
 					FabricField tearing { "PreviewTear", "Tear mode", "Preview only. Curtains start with full tearing. Test cuts work in all three modes." };
 					tearing.Key = "TearMode";
 					if (ui.Choice(tearing, { Wui::Tr("panel.properties.fabric.tear_off", "No tearing"),
 						Wui::Tr("panel.properties.fabric.tear_local", "Local tear"),
-						Wui::Tr("panel.properties.fabric.tear_full", "Full tear") }, mode))
+						Wui::Tr("panel.properties.fabric.tear_full", "Full tear") }, tearMode))
 					{
-						interaction.Tearing = mode != 0;
-						damage.LimitedTearing = mode == 1;
+						interaction.Tearing = tearMode != 0;
+						damage.LimitedTearing = tearMode == 1;
 					}
 					DrawGripFields(ui, owner, damage);
 				}
