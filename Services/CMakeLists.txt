@@ -39,7 +39,10 @@ if(WE_BUILD_PEERS)
         target_link_libraries(WorldNetProbe PRIVATE psapi)
     endif()
     enable_testing()
-    find_package(Python3 3.9 REQUIRED COMPONENTS Interpreter)
+    find_package(Python3 3.10 REQUIRED COMPONENTS Interpreter)
+    add_test(NAME Services.Deployment COMMAND "${Python3_EXECUTABLE}" -B
+        "${WE_TEST_DIR}/ServiceDeployment.py" --peer "$<TARGET_FILE:WorldNetProbe>" --relay "$<TARGET_FILE:WorldRelay>")
+    set_tests_properties(Services.Deployment PROPERTIES TIMEOUT 60)
     add_test(NAME Services.Relay COMMAND "${Python3_EXECUTABLE}" -B
         "${WE_TEST_DIR}/RelayDeployment.py" --peer "$<TARGET_FILE:WorldNetProbe>" --relay "$<TARGET_FILE:WorldRelay>")
     set_tests_properties(Services.Relay PROPERTIES TIMEOUT 120)

@@ -5,6 +5,7 @@
 #include "WUI/Panels/NetworkRulesEditor.h"
 
 #include <chrono>
+#include <optional>
 
 namespace World
 {
@@ -30,6 +31,9 @@ namespace World
 		float m_Scroll = 0;
 		float m_TraceScroll = 0;
 		int64_t m_TraceMs = 0;
+		std::optional<size_t> m_SteppedFrame;
+		int m_TraceDetail = 0;
+		uint64_t m_TrackedObject = 0;
 		std::string m_Filter;
 		bool m_Playing = false;
 		std::chrono::steady_clock::time_point m_PlayStart;

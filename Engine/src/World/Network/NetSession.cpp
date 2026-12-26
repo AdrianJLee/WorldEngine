@@ -1,4 +1,5 @@
 #include "World/Network/NetSession.h"
+#include "World/Network/NetFields.h"
 #include "World/Network/NetDiagnostics.h"
 #include "World/Network/PeerHub.h"
 #include "World/Network/LanDiscovery.h"
@@ -42,6 +43,11 @@ namespace World::Network
         constexpr uint32_t MaxPlayers = 32;
         constexpr std::size_t Budget = 1024 * 1024;
         constexpr std::size_t MaxPending = 1024;
+        // 256 rules, 64 long binding paths and all remaining rule policies
+        // fit together, including the project prefix and level identity.
+        constexpr uint32_t MaxSchemaBytes=48*1024;
+        constexpr uint32_t MaxLevelBytes=192;
+        static_assert(MaxSchemaBytes+1+MaxLevelBytes+48+512+18<=MaxControlBytes);
         constexpr std::size_t MaxFields = 4096;
 
         struct Rule
@@ -54,6 +60,19 @@ namespace World::Network
             void* Context = nullptr;
             std::string Source;
             ScriptScopeId Scope = kInvalidScriptScope;
+            uint32_t Rate=0, Bandwidth=0, Priority=1;
+        };
+        struct Allowance
+        {
+            Clock::time_point At{};
+            double Messages=0,BytesLeft=0;
+            void Refill(const Rule& rule,Clock::time_point now)
+            {
+                const double elapsed=At==Clock::time_point{}?1.0:std::chrono::duration<double>(now-At).count();
+                At=now;
+                Messages=std::min(double(rule.Rate),Messages+elapsed*rule.Rate);
+                BytesLeft=std::min(double(rule.Bandwidth),BytesLeft+elapsed*rule.Bandwidth);
+            }
         };
         struct Notification
         {
@@ -78,6 +97,7 @@ namespace World::Network
             bool Closing = false;
             bool CheckingTicket = false, InitialReady = false, LoadingLevel = false;
             std::string ClientLevel;
+            NetFields::Cache AutoFields;
         };
         struct Member
         {
@@ -127,7 +147,7 @@ namespace World::Network
                 uint32_t id=0;
                 uint64_t object=0;
                 bool baseline=false;
-                if(kind==Kind::Message && in.Left()>=24)
+                if((kind==Kind::Message || kind==Kind::AutoField) && in.Left()>=24)
                 {
                     in.U32(); id=in.U32(); object=in.U64();
                 }
@@ -154,7 +174,37 @@ namespace World::Network
             std::string ActiveLevel, PendingLevel;
             bool Barrier=false;
             Clock::time_point BarrierDeadline{};
-            uint64_t Dropped = 0, Rejected = 0;
+            uint64_t Dropped = 0, Rejected = 0, Throttled=0;
+            // Sender zero is local. A remote bucket lives as long as its seat,
+            // including the time a disconnected player has to resume.
+            std::map<std::pair<uint32_t,uint32_t>,Allowance> Limits;
+            bool AdmitMessage(const Rule& rule,uint32_t id,uint32_t sender,uint32_t size,
+                              size_t queued,size_t packets)
+            {
+                // A sender can react to local backpressure. Never discard a
+                // delivered reliable request based on other players' traffic.
+                if(!sender)
+                {
+                    const size_t watermarks[]={8,12,15};
+                    const auto pressure=rule.Rate || rule.Bandwidth || rule.Priority!=1 ?
+                        watermarks[rule.Priority] : size_t(16);
+                    if(queued+size>Budget*pressure/16 || packets>=MaxPending*pressure/16)
+                    { ++Throttled; return false; }
+                }
+                if(!rule.Rate && !rule.Bandwidth) return true;
+                auto& credit=Limits[{sender,id}];
+                credit.Refill(rule,Clock::now());
+                if((rule.Rate && credit.Messages<1) || (rule.Bandwidth && credit.BytesLeft<size))
+                { ++Throttled; return false; }
+                return true;
+            }
+            void Charge(const Rule& rule,uint32_t id,uint32_t sender,uint32_t size)
+            {
+                if(!rule.Rate && !rule.Bandwidth) return;
+                auto& credit=Limits.at({sender,id});
+                if(rule.Rate) credit.Messages-=1;
+                if(rule.Bandwidth) credit.BytesLeft-=size;
+            }
             Clock::time_point Deadline{};
             std::map<uint32_t, Link> Links;
             std::map<uint32_t, Member> Members;
@@ -165,6 +215,9 @@ namespace World::Network
             std::deque<Notification> Inbound, Events;
             Notification LastEvent{};
             NetReplication Replication;
+            NetFields Bound;
+            std::string Poses;
+            Clock::time_point NextPose{};
             void MarkDelivered(const Notification& n)
             {
                 if(n.Type!=Notice::Request) return;
@@ -186,6 +239,8 @@ namespace World::Network
                     it=Last.erase(it);
                 for(auto it=Delivered.lower_bound({player,0});it!=Delivered.end() && it->first.first==player;)
                     it=Delivered.erase(it);
+                for(auto it=Limits.lower_bound({player,0});it!=Limits.end() && it->first.first==player;)
+                    it=Limits.erase(it);
             }
             void Revoke(uint32_t player)
             {
@@ -282,8 +337,12 @@ namespace World::Network
                 Epoch=epoch;
                 Last.clear();
                 Delivered.clear();
+                Limits.clear();
                 Fields.clear();
                 FieldBytes=0;
+                Bound.Restore();
+                for(auto& entry:Links) entry.second.AutoFields={};
+                Poses.clear(); NextPose={};
                 Replication.Reset(epoch);
                 Inbound.clear();
                 Events.clear();
@@ -296,6 +355,9 @@ namespace World::Network
         {
             std::unique_ptr<Round> Current=std::make_unique<Round>();
             std::map<uint32_t,Rule> Rules;
+            NetFields::Rules Bindings;
+            bool RecordPoses=false;
+            uint32_t ReplicationBudget=0;
             std::set<uint32_t> Retired;
             std::string ConfigError;
             bool ClientOnly=false;
@@ -328,12 +390,14 @@ namespace World::Network
             }
             void ClearRound()
             {
+                Current->Bound.Restore();
                 Current->Replication.RestoreLocalScene();
                 ResetSimulationBindings();
                 Current->Room.Stop();
                 Current->Lease.Stop();
                 Current=std::make_unique<Round>();
                 Current->Preset=Preset;
+                Current->Replication.SetBudget(ReplicationBudget);
                 Locked=false;
             }
             void Fail(const std::string& why)
@@ -344,6 +408,7 @@ namespace World::Network
                     History[Serial]=OperationState::Failed;
                 auto& r=*Current;
                 if(r.Mode==Role::Client && !ResumeKey.empty()) ResumeSequence=r.Sequence;
+                r.Bound.Restore();
                 r.Replication.RestoreLocalScene();
                 ResetSimulationBindings();
                 r.Room.Stop();
@@ -370,6 +435,11 @@ namespace World::Network
                     out<<app->Desc().ProjectId<<'/'<<app->Desc().FixedStepHz;
                 for(const auto& [id,rule] : Rules)
                     out<<'|'<<id<<','<<rule.Name<<','<<int(rule.Kind)<<','<<rule.Limit<<','<<rule.Realtime;
+                for(const auto& [id,rule]:Rules)
+                    if(rule.Rate || rule.Bandwidth || rule.Priority!=1)
+                        out<<"|q,"<<id<<','<<rule.Rate<<','<<rule.Bandwidth<<','<<rule.Priority;
+                for(const auto& [id,b]:Bindings)
+                    out<<"|auto1,"<<id<<','<<b.Path()<<','<<b.Type<<','<<b.OwnerOnly;
                 return out.str();
             }
         };
@@ -485,7 +555,7 @@ namespace World::Network
             if(link.Player || link.Closing || link.CheckingTicket) throw std::invalid_argument("duplicate admission");
             const auto version=in.U32();
             if(version!=WireVersion) return Reject(r,peer,"version mismatch");
-            auto schema=in.Text(32768);
+            auto schema=in.Text(MaxSchemaBytes+1+MaxLevelBytes);
             auto resume=in.Text(48);
             auto admission=in.Text(512);
             auto ready=in.U8();
@@ -493,7 +563,7 @@ namespace World::Network
             // Keep the outer Hello layout readable by older listeners so
             // they can return an explicit version mismatch before closing.
             const auto split=schema.rfind('\0');
-            if(split==std::string::npos || schema.size()-split-1>192)
+            if(split==std::string::npos || split>MaxSchemaBytes || schema.size()-split-1>MaxLevelBytes)
                 return Reject(r,peer,"invalid level identity");
             link.ClientLevel=schema.substr(split+1);
             schema.resize(split);
@@ -558,7 +628,10 @@ namespace World::Network
                 if(!r.Authority())
                 {
                     r.Remote=peer;
-                    r.Write(peer,Writer(Kind::Hello).U32(WireVersion).Text(s.Schema()+'\0'+CatalogLevel()).Text(s.ResumeKey)
+                    const auto schema=s.Schema(),level=CatalogLevel();
+                    if(schema.size()>MaxSchemaBytes || level.size()>MaxLevelBytes)
+                    { s.Fail("network protocol or level identity too long"); return; }
+                    r.Write(peer,Writer(Kind::Hello).U32(WireVersion).Text(schema+'\0'+level).Text(s.ResumeKey)
                                           .Text(s.Ticket.empty()?s.Admission:s.Ticket).U8(s.AutoReady).Data);
                     s.Ticket.clear();
                 }
@@ -629,6 +702,19 @@ namespace World::Network
                 return;
             }
             if(epoch!=r.Epoch) { ++r.Rejected; return; }
+            if(!authority && type==Kind::RequestLimited)
+            {
+                const auto id=in.U32();
+                const auto object=in.U64(),seq=in.U64();
+                in.End();
+                auto rule=s.Rules.find(id);
+                if(!seq || rule==s.Rules.end() || rule->second.Kind!=MessageKind::Request ||
+                   rule->second.Realtime || (!rule->second.Rate && !rule->second.Bandwidth))
+                    throw std::invalid_argument("invalid request rejection");
+                // Keep rejections out of the authority-only request handler.
+                r.Notify({Notice::RateLimited,0,id,object,seq});
+                return;
+            }
             if(authority && type==Kind::LevelLoaded)
             {
                 const auto ready=in.U8(); in.End();
@@ -698,25 +784,47 @@ namespace World::Network
                 }
                 return;
             }
+            if(!authority && type==Kind::RevokeFields)
+            {
+                if(!in.Left() || in.Left()%12 || in.Left()>12*MaxFields)
+                    throw std::invalid_argument("invalid field withdrawal batch");
+                while(in.Left())
+                {
+                    const auto object=in.U64();
+                    const auto field=in.U32();
+                    if(!object || !s.Bindings.count(field)) throw std::invalid_argument("invalid field withdrawal");
+                    r.Bound.Forget(object,field);
+                }
+                return;
+            }
             if(!authority && (type==Kind::Forget || type==Kind::Despawn))
             {
                 auto object=in.U64(); auto field=in.U32(); in.End();
-                r.Notify({Notice::Removed,0,field,object},true);
+                if(!field || s.Bindings.count(field)) r.Bound.Forget(object,field);
+                if(!field || !s.Bindings.count(field)) r.Notify({Notice::Removed,0,field,object},true);
                 return;
             }
             if(type==Kind::Transform || type==Kind::Hide || type==Kind::Spawn || type==Kind::Ack || type==Kind::Resync)
             {
                 if(authority != (type==Kind::Ack || type==Kind::Resync))
                     throw std::invalid_argument("wrong replication direction");
+                if(type==Kind::Hide)
+                {
+                    auto copy=in;
+                    r.Bound.Forget(copy.U64(),0);
+                }
                 r.Replication.Receive(type,in,link.Player,[&](const Bytes& reply){return r.Write(peer,reply);});
                 return;
             }
-            if(type!=Kind::Message) throw std::invalid_argument("invalid packet");
+            if(type!=Kind::Message && type!=Kind::AutoField) throw std::invalid_argument("invalid packet");
             const auto id=in.U32();
             const auto object=in.U64();
             const auto seq=in.U64();
             auto rule=s.Rules.find(id);
-            if(rule==s.Rules.end() || !seq || in.Left()>rule->second.Limit ||
+            const bool automatic=type==Kind::AutoField;
+            const auto fieldOnly=automatic?in.U8():0;
+            if(automatic!=(s.Bindings.count(id)!=0) || fieldOnly>1 ||
+               rule==s.Rules.end() || !seq || in.Left()>rule->second.Limit ||
                (e.Lane==Channel::Realtime)!=rule->second.Realtime ||
                authority!=(rule->second.Kind==MessageKind::Request))
                 throw std::invalid_argument("message rejected");
@@ -726,10 +834,26 @@ namespace World::Network
             {
                 auto& last=r.Last[{link.Player,id}];
                 if(seq<=last) { ++r.Rejected; return; }
+                if(authority)
+                {
+                    if(!r.AdmitMessage(rule->second,id,link.Player,uint32_t(e.Data.size()),0,0))
+                    {
+                        ++r.Rejected;
+                        if(!rule->second.Realtime)
+                            r.Write(peer,Writer(Kind::RequestLimited).U32(epoch).U32(id).U64(object).U64(seq).Data);
+                        return;
+                    }
+                    r.Charge(rule->second,id,link.Player,uint32_t(e.Data.size()));
+                }
                 last=seq;
             }
             auto size=in.Left();
             auto bytes=in.Take(size);
+            if(auto it=s.Bindings.find(id);it!=s.Bindings.end())
+            {
+                r.Bound.Receive(it->second,object,id,seq,fieldOnly!=0,Bytes(bytes,bytes+size));
+                return;
+            }
             auto notice=authority ? Notice::Request :
                 (rule->second.Kind==MessageKind::Event ? Notice::Event : Notice::Field);
             r.Notify({notice,link.Player,id,object,seq,Bytes(bytes,bytes+size)},true);
@@ -1065,7 +1189,8 @@ namespace World::Network
         Leave();
         s.Browser.Stop();
         if(s.Used && !PeerHub::ShutdownWorkers()) WLD_CORE_ERROR("Network workers did not shut down cleanly");
-        s.Rules.clear(); s.History.clear();
+        s.Rules.clear(); s.History.clear(); s.Bindings.clear();
+        s.ReplicationBudget=0; s.RecordPoses=false;
         s.Searching=s.AutoReady=s.Stop=s.Used=false;
         s.ContentVersion=Version;
         s.Retired.clear(); s.ConfigError.clear(); s.ClientOnly=false;
@@ -1101,10 +1226,12 @@ namespace World::Network
         auto& r=Current();
         uint64_t sent=0,received=0,dropped=r.Dropped,queued=r.Queued;
         uint32_t rtt=0;
+        uint64_t deferred=0;
         Path path=Path::Unknown;
         for(const auto& [peer,link]:r.Links)
         {
             const auto stats=r.Hub.Stats(peer);
+            if(link.Player) deferred+=r.Replication.Deferred(link.Player);
             sent+=stats.BytesSent; received+=stats.BytesReceived;
             dropped+=stats.DroppedRealtime;
             queued+=stats.BufferedBytes+stats.QueuedBytes+link.PendingBytes;
@@ -1125,6 +1252,8 @@ namespace World::Network
                <<",\"pathPolicy\":\""<<(s.Rtc.RelayOnly?"relay":s.Rtc.TurnHost.empty()?"direct":"prefer")
                <<"\",\"emulation\":\""<<(s.Preset==NetworkPreset::Poor?"poor":s.Preset==NetworkPreset::Typical?"typical":"off")
                <<"\",\"delayed\":"<<r.Delayed<<",\"simulatedLoss\":"<<r.SimulatedLoss<<",\"extraLag\":"<<r.ExtraLag;
+        out<<",\"replicationBudget\":"<<s.ReplicationBudget<<",\"replicationDeferred\":"<<deferred;
+        if(s.Redacted && s.RecordPoses && r.Authority()) out<<r.Poses;
         out<<",\"elapsedMs\":"
            <<std::chrono::duration_cast<std::chrono::milliseconds>(
                Clock::now()-(s.Redacted?s.TraceStarted:r.Started)).count()
@@ -1133,7 +1262,7 @@ namespace World::Network
            <<",\"ready\":"<<r.ReadyCount()<<",\"local\":"<<r.Local<<",\"port\":"<<r.Port
            <<",\"sent\":"<<sent<<",\"received\":"<<received<<",\"rtt\":"<<rtt
            <<",\"route\":\""<<route<<"\",\"scene\":"<<r.Epoch<<",\"tick\":"<<r.Step
-           <<",\"dropped\":"<<dropped<<",\"queued\":"<<queued<<",\"rejected\":"<<r.Rejected
+           <<",\"dropped\":"<<dropped<<",\"queued\":"<<queued<<",\"rejected\":"<<r.Rejected<<",\"throttled\":"<<r.Throttled
            <<",\"corrections\":"<<r.Corrections<<",\"peakCorrectionMm\":"<<r.PeakCorrectionMm
            <<",\"lease\":\""<<r.Lease.Status()<<"\",\"draining\":"<<(r.Draining?"true":"false")
            <<",\"signaling\":\""<<(r.Room.Enabled()?"room":"direct")<<"\",\"roomReady\":"<<(r.Room.Ready()?"true":"false")
@@ -1158,7 +1287,12 @@ namespace World::Network
             first=false;
             out<<"{\"peer\":"<<peer<<",\"id\":"<<id<<",\"object\":\""<<object
                <<"\",\"in\":"<<c.Received<<",\"out\":"<<c.Sent<<",\"baseline\":"<<c.Baseline
-               <<",\"delta\":"<<c.Delta<<",\"resync\":"<<c.Resync<<'}';
+               <<",\"delta\":"<<c.Delta<<",\"resync\":"<<c.Resync;
+            // A byte counter survives Hide. The live inspector must also
+            // check that the receiving ECS still holds this override.
+            if(!s.Redacted && r.Mode==Role::Client && object && (!id || s.Bindings.count(id)))
+                out<<",\"applied\":"<<((id?r.Bound.Applied(object,id):r.Replication.Applied(object))?"true":"false");
+            out<<'}';
         }
         out<<"]}";
         s.JsonBuffer=out.str();
@@ -1289,7 +1423,56 @@ namespace World::Network
             s.Error=s.ConfigError;
             return false;
         }
-        return s.Rules.emplace(id,Rule{token,kind,limit,realtime,nullptr,nullptr,source,scope}).second;
+        s.Rules.emplace(id,Rule{token,kind,limit,realtime,nullptr,nullptr,source,scope});
+        if(s.Schema().size()<=MaxSchemaBytes) return true;
+        s.Rules.erase(id);
+        s.Error="network protocol too long";
+        return false;
+    }
+    bool NetSession::BindField(uint32_t id,const char* path,const char* valueType,bool ownerOnly)
+    {
+        auto& s=StateData();
+        if(!path || !valueType) return false;
+        const auto rule=s.Rules.find(id);
+        if(rule==s.Rules.end() || rule->second.Kind!=MessageKind::Field || rule->second.Realtime) return false;
+        const std::string full(path);
+        const auto dot=full.rfind('.');
+        if(dot==full.npos) return false;
+        FieldBinding b{full.substr(0,dot),full.substr(dot+1),valueType,ownerOnly};
+        if(!b.Valid(rule->second.Limit)) return false;
+        for(const auto& [number,prev]:s.Bindings)
+        {
+            if(number==id) return prev.Path()==full && prev.Type==b.Type && prev.OwnerOnly==ownerOnly;
+            if(prev.Path()==full) return false;
+        }
+        // Level scripts can run after Listen/Join but before the first Open
+        // event. Freeze at the same protocol boundary as Define.
+        if(s.Locked || s.Bindings.size()>=64) return false;
+        for(const auto& entry:s.Current->Fields) if(entry.first.second==id) return false;
+        s.Bindings.emplace(id,std::move(b));
+        if(s.Schema().size()>MaxSchemaBytes) {s.Bindings.erase(id);return false;}
+        return true;
+    }
+    bool NetSession::SetMessagePolicy(uint32_t id,uint32_t rate,uint32_t bytes,uint32_t priority)
+    {
+        auto& s=StateData();
+        auto it=s.Rules.find(id);
+        if(it==s.Rules.end() || it->second.Kind==MessageKind::Field || rate>10000 ||
+           bytes>16777216 || (bytes && bytes<it->second.Limit+25) || priority>2) return false;
+        auto& rule=it->second;
+        if(rule.Rate==rate && rule.Bandwidth==bytes && rule.Priority==priority) return true;
+        if(s.Locked || s.Current->Sequence || !s.Current->Limits.empty()) return false;
+        const auto previous=rule;
+        rule.Rate=rate; rule.Bandwidth=bytes; rule.Priority=priority;
+        if(s.Schema().size()<=MaxSchemaBytes) return true;
+        rule=previous;
+        return false;
+    }
+    bool NetSession::SetReplicationBudget(uint32_t value)
+    {
+        if((value && value<1024) || value>16777216 || GetRole()!=Role::Offline) return false;
+        StateData().ReplicationBudget=value;
+        return true;
     }
     bool NetSession::On(uint32_t id,Receiver handler,void* context)
     {
@@ -1332,11 +1515,31 @@ namespace World::Network
         const bool clientRequest=rule.Kind==MessageKind::Request;
         if(rule.Kind==MessageKind::Field || (clientRequest && (target || !Ready(r.Local))) ||
            (!clientRequest && (!r.Authority() || (target && !r.Members.count(target))))) return false;
+        size_t backlog=0,packets=0;
+        if(r.Authority() && (clientRequest || (r.Local && (!target || target==r.Local))))
+        {
+            backlog=r.Queued;
+            packets=r.Inbound.size()+r.Events.size();
+        }
+        if(!r.Authority() || !clientRequest)
+            for(const auto& [peer,link]:r.Links)
+            {
+                if(r.Authority() && (!link.Player || (target && link.Player!=target))) continue;
+                backlog=std::max(backlog,link.PendingBytes);
+                packets=std::max(packets,link.Pending.size()+link.Realtime.size());
+            }
+        if(!r.AdmitMessage(rule,id,0,size+25,backlog,packets)) return false;
         auto seq=request?request:++r.Sequence;
         r.Sequence=std::max(seq,r.Sequence);
         Writer packet(Kind::Message);
         packet.U32(r.Epoch).U32(id).U64(object).U64(seq).Blob(data,size);
-        if(!r.Authority()) return r.Write(r.Remote,packet.Data,rule.Realtime);
+        if(!r.Authority())
+        {
+            if(!r.Write(r.Remote,packet.Data,rule.Realtime)) return false;
+            r.Charge(rule,id,0,size+25);
+            return true;
+        }
+        bool accepted=false;
         if(clientRequest || (r.Local && (!target || target==r.Local)))
         {
             if(clientRequest)
@@ -1347,19 +1550,23 @@ namespace World::Network
             }
             r.Notify({clientRequest?Notice::Request:Notice::Event,clientRequest?r.Local:0,id,object,seq,
                       Bytes(packet.Data.end()-size,packet.Data.end())},true);
+            accepted=!r.Overflow;
         }
-        if(clientRequest) return !r.Overflow;
         bool ok=true;
-        for(const auto& [player,m]:r.Members)
+        if(!clientRequest) for(const auto& [player,m]:r.Members)
             if(m.Peer && (!target || player==target))
-                ok=r.Write(m.Peer,packet.Data,rule.Realtime) && ok;
+            {
+                if(r.Write(m.Peer,packet.Data,rule.Realtime)) accepted=true;
+                else ok=false;
+            }
+        if(accepted) r.Charge(rule,id,0,size+25);
         return ok && !r.Overflow;
     }
     bool NetSession::Publish(uint64_t object,uint32_t field,const void* data,uint32_t size,uint32_t owner)
     {
         auto& r=Current(); auto& rules=StateData().Rules;
         auto it=rules.find(field);
-        if(!object || !r.Authority() || it==rules.end() || it->second.Kind!=MessageKind::Field ||
+        if(!object || !r.Authority() || StateData().Bindings.count(field) || it==rules.end() || it->second.Kind!=MessageKind::Field ||
            size>it->second.Limit || (size && !data) || (owner && !r.Members.count(owner))) return false;
         auto key=std::make_pair(object,field);
         auto old=r.Fields.find(key);
@@ -1572,13 +1779,41 @@ namespace World::Network
     {
         auto& r=Current();
         if(!r.Online()) return;
-        if(!r.Authority()) { r.Replication.Apply(scene); return; }
-        r.Replication.Begin(scene,r.Step,r.Epoch);
-        for(auto& [peer,l]:r.Links)
-            if(l.Player && l.Epoch==r.Epoch && !l.Closing)
-                r.Replication.SendTo(l.Player,[&](const Bytes& packet,bool unreliable){
-                    return r.Write(peer,packet,unreliable);
+        auto& s=StateData();
+        try
+        {
+            r.Bound.Validate(scene,s.Bindings);
+            if(!r.Authority())
+            {
+                r.Replication.Apply(scene);
+                r.Bound.Apply(scene,s.Bindings,r.Replication,[&](uint64_t object,uint32_t id,uint64_t seq,const Bytes* value) {
+                    // Bound fields update ECS without requiring a gameplay queue consumer.
+                    if(s.Rules.at(id).Handler)
+                        r.Notify({value?Notice::Field:Notice::Removed,0,id,object,seq,value?*value:Bytes{}},true);
                 });
+                return;
+            }
+            r.Replication.Begin(scene,r.Step,r.Epoch);
+            if(s.RecordPoses && s.Trace.is_open() && Clock::now()>=r.NextPose)
+            {
+                r.Poses=PublicPoseSample(scene,r.Replication,r.Step);
+                r.NextPose=Clock::now()+100ms;
+            }
+            for(auto& [peer,l]:r.Links)
+                if(l.Player && l.Epoch==r.Epoch && !l.Closing)
+                {
+                    r.Replication.SendTo(l.Player,[&](const Bytes& packet,bool unreliable){
+                        return r.Write(peer,packet,unreliable);
+                    });
+                    r.Bound.Send(scene,s.Bindings,r.Replication,l.AutoFields,l.Player,r.Epoch,r.Step,r.Sequence,
+                        [&](const Bytes& packet){return r.Write(peer,packet);});
+                }
+        }
+        catch(const std::exception& error)
+        {
+            WLD_CORE_ERROR("[network] scene replication: {}",error.what());
+            s.Fail(error.what());
+        }
     }
 
     bool NetSession::ConfigureProject(const char* root)
@@ -1587,6 +1822,7 @@ namespace World::Network
         if(!root || !*root || s.Locked || GetRole()!=Role::Offline) return false;
         auto project=std::filesystem::u8path(root);
         auto rules=s.Rules;
+        auto bindings=s.Bindings;
         auto retired=s.Retired;
         auto readRules=[&](const std::filesystem::path& path) {
             if(!std::filesystem::exists(path)) return;
@@ -1645,6 +1881,25 @@ namespace World::Network
                    !Define(id,name.c_str(),kind=="request"?MessageKind::Request:
                            kind=="event"?MessageKind::Event:MessageKind::Field,limit,realtime))
                     throw std::invalid_argument("invalid or duplicate rule "+std::to_string(id)+" ("+name+")");
+                if(row.Find("rate") || row.Find("bandwidth") || row.Find("priority"))
+                {
+                    auto option=[&](const char* key,uint32_t max) {
+                        const double v=required(row,key,Json::Type::Number).AsNumber(-1);
+                        if(!(v>=0 && v<=max) || std::floor(v)!=v) throw std::invalid_argument("invalid message limit");
+                        return uint32_t(v);
+                    };
+                    if(!SetMessagePolicy(id,option("rate",10000),option("bandwidth",16777216),option("priority",2)))
+                        throw std::invalid_argument("invalid message policy "+std::to_string(id));
+                }
+                if(row.Find("bind") || row.Find("valueType") || row.Find("visibility"))
+                {
+                    const auto& path=required(row,"bind",Json::Type::String).String;
+                    const auto& tag=required(row,"valueType",Json::Type::String).String;
+                    const auto& visibility=required(row,"visibility",Json::Type::String).String;
+                    if((visibility!="relevant" && visibility!="owner") || path.find('\0')!=path.npos ||
+                       tag.find('\0')!=tag.npos || !BindField(id,path.c_str(),tag.c_str(),visibility=="owner"))
+                        throw std::invalid_argument("invalid field binding "+std::to_string(id)+" ("+name+")");
+                }
             }
         };
         const char* source="network.protocol.json";
@@ -1660,7 +1915,7 @@ namespace World::Network
         }
         catch(const std::exception& e)
         {
-            s.Rules=std::move(rules); s.Retired=std::move(retired);
+            s.Rules=std::move(rules); s.Retired=std::move(retired); s.Bindings=std::move(bindings);
             s.ConfigError=std::string(source)+": "+e.what();
             s.Error=s.ConfigError;
             return false;
@@ -1709,6 +1964,13 @@ namespace World::Network
                 else if(key=="--net-status") s.StatusPath=std::filesystem::u8path(next());
                 else if(key=="--net-stop") s.StopPath=std::filesystem::u8path(next());
                 else if(key=="--net-drain") s.DrainPath=std::filesystem::u8path(next());
+                else if(key=="--net-record-poses") s.RecordPoses=true;
+                else if(key=="--net-budget")
+                {
+                    uint32_t amount;
+                    if(!Number(next(),16777216,amount) || !SetReplicationBudget(amount))
+                        throw std::invalid_argument("replication budget must be 0 or 1024..16777216 B/s");
+                }
                 else if(key=="--net-trace")
                 {
                     auto path=std::filesystem::u8path(next());
@@ -1734,6 +1996,8 @@ namespace World::Network
                 else if(key=="--net-scene") s.Protocol=next();
             }
             if((host && join) || (dedicated && join)) throw std::invalid_argument("conflicting network roles");
+            if(s.RecordPoses && (!s.Trace.is_open() || (!dedicated && !host)))
+                throw std::invalid_argument("pose recording requires an authority trace");
             if(!ConfigureTransport(policy,preset)) throw std::invalid_argument("missing relay settings");
             if(!dedicated && !host && !join) return true;
             auto env=[](const char* name){auto value=std::getenv(name);return std::string(value?value:"");};

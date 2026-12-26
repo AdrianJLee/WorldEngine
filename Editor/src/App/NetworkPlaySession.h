@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -14,17 +15,22 @@ namespace World
 	public:
 		enum class PathPolicy : uint8_t { DirectOnly, PreferDirect, RelayOnly };
 		enum class EmulationPreset : uint8_t { Off, Typical, Poor };
+		static constexpr int MinReplicationBudget = 1024;
+		static constexpr int MaxReplicationBudget = 16777216;
+		static constexpr size_t MaxRecordedPoses = 64;
 
 		struct Options
 		{
 			bool Dedicated = false;
 			bool AutoReady = true;
 			bool RecordTrace = false;
+			bool RecordPoses = false; // One session only. Never restore consent from a project.
 			PathPolicy Path = PathPolicy::DirectOnly;
 			EmulationPreset Emulation = EmulationPreset::Off;
 			int Port = 27777;
 			int Capacity = 8;
 			int Clients = 1;
+			int ReplicationBudget = 0;
 
 			int MaxClients() const { return Capacity - (Dedicated ? 0 : 1); }
 			void Normalize();
@@ -43,6 +49,8 @@ namespace World
 			uint64_t Sent = 0;
 			uint64_t Received = 0;
 			uint64_t Scene = 0;
+			uint64_t ReplicationDeferred = 0;
+			uint32_t ReplicationBudget = 0;
 			double Rtt = 0;
 		};
 
@@ -52,16 +60,35 @@ namespace World
 			uint32_t Peer = 0, Id = 0;
 		};
 
+		struct LiveReplication
+		{
+			std::vector<uint32_t> Players;
+			uint64_t Bytes = 0, BytesPerSecond = 0;
+			bool Partial = false;
+		};
+
+		struct Pose
+		{
+			uint64_t Object = 0;
+			std::array<float, 3> Position {}, Scale {};
+			std::array<float, 4> Rotation {};
+		};
+
 		struct TraceFrame
 		{
 			std::vector<Traffic> Buckets;
+			std::vector<Pose> Poses;
 			std::string State, Route;
-			uint64_t Tick = 0, Sent = 0, Received = 0, Queued = 0, Dropped = 0, Rejected = 0;
+			uint64_t Tick = 0, Sent = 0, Received = 0, Queued = 0, Dropped = 0, Rejected = 0, Throttled = 0;
+			std::optional<uint64_t> PoseTick;
 			uint64_t FixedP95Us = 0, FixedP99Us = 0, FixedSamples = 0;
 			uint64_t Corrections = 0, PeakCorrectionMm = 0;
+			uint64_t ReplicationDeferred = 0;
 			uint32_t ElapsedMs = 0, Scene = 0, Rtt = 0, Local = 0, Players = 0, Ready = 0;
 			std::optional<uint32_t> WireVersion;
+			std::optional<uint32_t> ReplicationBudget;
 			bool Truncated = false;
+			bool HasPoses = false, PosesTruncated = false;
 		};
 
 		struct Recording
@@ -72,6 +99,7 @@ namespace World
 			std::string Error;
 			int Selected = 0;
 			bool Loading = false;
+			bool HasPoses = false;
 		};
 
 		enum class Phase { Idle, Starting, Connecting, Running, Stopping };
@@ -89,6 +117,7 @@ namespace World
 		void Shutdown();
 		Phase State() const { return m_Phase; }
 		const std::vector<Peer>& Peers() const { return m_Peers; }
+		std::optional<LiveReplication> InspectReplication(const std::string& document, uint64_t object) const;
 		const std::string& Error() const { return m_Error; }
 		const std::string& SettingsWarning() const { return m_SettingsWarning; }
 		const std::string& ScenePath() const { return m_ScenePath; }

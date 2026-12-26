@@ -51,6 +51,16 @@ namespace World::Network
             // Only manager destruction needs to detach work across clients.
             std::unordered_map<NetOperation, Operations*> Pending;
             bool Ready;
+            void (*Destroy)(void*) = nullptr;
+            void Retire() noexcept
+            {
+                auto cleanup=Destroy;
+                Destroy=nullptr;
+                Ready=false;
+                if(cleanup)
+                    try { cleanup(Api.Context); }
+                    catch (...) { /* Always drain the remaining SDKs before unloading. */ }
+            }
         };
         using ProviderRef = std::shared_ptr<Provider>;
         constexpr size_t MaxProviders = 16;
@@ -906,11 +916,18 @@ namespace World::Network
     {
         if (Owner && !Committed)
         {
+            Entry=nullptr; // Reject re-registration even while rolling back a failed Register.
+            // Remove every entry first. A cleanup hook may query providers
+            // or call the normal unregister path while releasing its SDK.
+            std::array<ProviderRef, MaxProviders> retired;
+            size_t count=0;
             for (auto it = Providers.begin(); it != Providers.end(); )
             {
-                if (it->second->Owner == Owner) it = Providers.erase(it);
-                else ++it;
+                if (it->second->Owner != Owner) { ++it; continue; }
+                retired[count++]=std::move(it->second);
+                it=Providers.erase(it);
             }
+            for(size_t i=0;i<count;++i) retired[i]->Retire();
         }
         CurrentScope = Previous;
     }
@@ -928,8 +945,21 @@ namespace World::Network
         if (!image || ImageOf(reinterpret_cast<const void*>(provider.Start)) != image ||
             ImageOf(reinterpret_cast<const void*>(provider.Poll)) != image ||
             ImageOf(reinterpret_cast<const void*>(provider.Cancel)) != image) return false;
+        for(const auto& entry:Providers)
+            if(entry.second->Destroy && entry.second->Api.Context==provider.Context) return false;
         const auto* owner = CurrentScope ? CurrentScope->Owner : nullptr;
         return Providers.emplace(name, std::make_shared<Provider>(Provider{provider, owner, {}, !owner})).second;
+    }
+
+    bool RegisterManagedOnlineProvider(const char* name,const OnlineProviderV1& provider,void (*destroy)(void*))
+    {
+        if(!destroy || !CurrentScope || !CurrentScope->Owner || !CurrentScope->Entry ||
+           ImageOf(reinterpret_cast<const void*>(destroy))!=ImageOf(CurrentScope->Entry)) return false;
+        for(const auto& entry:Providers)
+            if(entry.second->Api.Context==provider.Context) return false;
+        if(!RegisterOnlineProvider(name,provider)) return false;
+        Providers.at(name)->Destroy=destroy;
+        return true;
     }
 
     bool UnregisterOnlineProvider(const char* name, void* context)
@@ -938,7 +968,9 @@ namespace World::Network
         if (it == Providers.end() || it->second->Api.Context != context || it->second.use_count() != 1 ||
             !it->second->Pending.empty() || (CurrentScope && CurrentScope->Owner != it->second->Owner) ||
             SessionInUse()) return false;
+        auto retired=std::move(it->second);
         Providers.erase(it);
+        retired->Retire();
         return true;
     }
 

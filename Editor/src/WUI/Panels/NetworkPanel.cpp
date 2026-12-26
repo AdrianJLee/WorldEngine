@@ -4,10 +4,13 @@
 #include "App/NetworkPlaySession.h"
 #include "World/Utils/Paths.h"
 #include "World/WUI/Widgets/WuiChrome.h"
+#include "World/WUI/Widgets/WuiPlot.h"
 #include "World/WUI/WuiAccessibility.h"
 #include "World/WUI/WuiLocalization.h"
 
 #include <algorithm>
+#include <array>
+#include <charconv>
 #include <cmath>
 #include <cstdio>
 #include <type_traits>
@@ -78,7 +81,7 @@ namespace World
 			if (value != visible) Wui::Tooltip(ctx, bounds, value);
 		}
 
-		void Describe(Wui::WuiId id, const std::string& label, const std::string& tip)
+		void Describe(Wui::WuiId id, const std::string& label, const std::string& tip, bool enabled = true)
 		{
 			auto& access = Wui::WuiAccessibility::Get();
 			if (!access.Enabled())
@@ -88,6 +91,7 @@ namespace World
 				auto field = *node;
 				field.Label = label;
 				field.Tooltip = tip;
+				if (!enabled) field.Enabled = false;
 				access.Register(field);
 			}
 		}
@@ -110,6 +114,147 @@ namespace World
 			node.Localized = true;
 			node.Rect = rect;
 			access.Register(node);
+		}
+
+		std::string BudgetSummary(uint32_t budget, uint64_t deferred)
+		{
+			if (!budget)
+				return Wui::TrFormat("panel.network.trace.default_budget", "Default transform budget    Deferred {count}",
+					{ { "count", std::to_string(deferred) } });
+			return Wui::TrFormat("panel.network.trace.budget", "Transform budget {budget} B/s    Deferred {count}",
+				{ { "budget", std::to_string(budget) }, { "count", std::to_string(deferred) } });
+		}
+
+		std::string Coordinate(float value)
+		{
+			char text[32];
+			const auto result = std::to_chars(text, text + sizeof(text), value, std::chars_format::general);
+			return std::string(text, result.ptr);
+		}
+
+		template<size_t N>
+		std::string Coordinates(const std::array<float, N>& values)
+		{
+			std::string result;
+			for (float value : values)
+			{
+				if (!result.empty()) result += ", ";
+				result += Coordinate(value);
+			}
+			return result;
+		}
+
+		void DrawPoses(Wui::WuiContext& ctx, WuiRect row, float plotHeight, const Wui::WuiTheme& theme,
+			const NetworkPlaySession::Recording& trace, size_t index, uint64_t& tracked, bool& playing)
+		{
+			using std::to_string;
+			const auto& frame = trace.Frames[index];
+			const auto& poses = frame.Poses;
+			const float gap = theme.PadSmall, step = row.H + gap, body = theme.FontSizeBody;
+			const auto label = Tr("panel.network.trace.object", "Object UUID");
+			const auto line = [&](const char* id, const std::string& text, const Wui::WuiColor& color)
+			{
+				FitText(ctx, row, text, color, body);
+				Readout(id, row, label, text);
+				row.Y += step;
+			};
+			if (frame.PosesTruncated)
+				line("network.trace.poses_truncated", Tr("panel.network.trace.poses_truncated",
+					"Only the first 64 public poses were recorded in this sample."), theme.Warning);
+			if (!tracked && !poses.empty()) tracked = poses.front().Object;
+			// Pin by UUID, never by a frame-local index. A despawn, a visibility
+			// change or a capped sample must not silently switch the tracked entity.
+			int selected = -1;
+			std::vector<std::string> choices;
+			for (const auto& pose : poses)
+			{
+				if (pose.Object == tracked) selected = static_cast<int>(choices.size());
+				choices.push_back(to_string(pose.Object));
+			}
+			if (selected < 0 && tracked)
+			{
+				selected = static_cast<int>(choices.size());
+				choices.push_back(to_string(tracked));
+			}
+			if (!choices.empty())
+			{
+				const float labelW = std::min(row.W * 0.35f, ctx.MeasureTextWidth(label, body));
+				const float offset = labelW + theme.Pad;
+				const WuiRect combo { row.X + offset, row.Y, row.W - offset, row.H };
+				FitText(ctx, { row.X, row.Y, labelW, row.H }, label, theme.TextMuted, body);
+				const auto id = HashId("network.trace.object");
+				if (Wui::SearchableCombo(ctx, id, combo, label, choices, selected, theme)
+					&& selected >= 0 && static_cast<size_t>(selected) < poses.size())
+					tracked = poses[selected].Object;
+				if (ctx.IsPopupOpen(id)) playing = false;
+				const auto tip = Tr("panel.network.trace.object_tip",
+					"Search public UUIDs in this sample. The selection stays pinned when you step or replay.");
+				Describe(id, label, tip);
+				Wui::Tooltip(ctx, combo, tip);
+				row.Y += step;
+			}
+			if (selected < 0 || static_cast<size_t>(selected) >= poses.size())
+			{
+				line("network.trace.pose_missing", Tr("panel.network.trace.pose_missing",
+					"No pose for this object in this sample. Try another object or sample."), theme.TextMuted);
+				return;
+			}
+			const auto& pose = poses[selected];
+			line("network.trace.position", Tr("panel.network.trace.position", "World position (XYZ, m)")
+				+ "    " + Coordinates(pose.Position), theme.Text);
+			line("network.trace.rotation", Tr("panel.network.trace.rotation", "World rotation (XYZW)")
+				+ "    " + Coordinates(pose.Rotation), theme.Text);
+			line("network.trace.scale", Tr("panel.network.trace.scale", "World scale (XYZ)")
+				+ "    " + Coordinates(pose.Scale), theme.Text);
+
+			// A bounded, contiguous history. No interpolated points across missing
+			// samples or scene changes. Each plot uses sample index as its X axis.
+			constexpr size_t history = 64;
+			std::array<const NetworkPlaySession::Pose*, history> recent {};
+			recent[0] = &pose;
+			size_t count = 1;
+			for (; count < history && count <= index; ++count)
+			{
+				const auto& sample = trace.Frames[index - count];
+				if (sample.Scene != frame.Scene) break;
+				const auto it = std::find_if(sample.Poses.begin(), sample.Poses.end(),
+					[&](const auto& p) { return p.Object == tracked; });
+				if (it == sample.Poses.end()) break;
+				recent[count] = &*it;
+			}
+			line("network.trace.history", Wui::TrFormat("panel.network.trace.history",
+				"Position by sample    {from}–{to} ms    {count} samples    Min / max (m)",
+				{ { "from", to_string(trace.Frames[index + 1 - count].ElapsedMs) },
+				  { "to", to_string(frame.ElapsedMs) }, { "count", to_string(count) } }), theme.TextMuted);
+			const float width = (row.W - 2 * gap) / 3;
+			const std::array<Wui::WuiColor, 3> colors { theme.AxisX, theme.AxisY, theme.AxisZ };
+			Wui::WuiPaintContext paint(ctx);
+			for (size_t axis = 0; axis < colors.size(); ++axis)
+			{
+				std::array<float, history> points;
+				for (size_t i = 0; i < count; ++i) points[i] = recent[count - 1 - i]->Position[axis];
+				const auto range = std::minmax_element(points.begin(), points.begin() + count);
+				const double low = *range.first, high = *range.second;
+				const auto text = std::string(1, "XYZ"[axis]) + "    " + Coordinate(*range.first) + " / " + Coordinate(*range.second);
+				// WuiPlot starts at zero. Label each axis with the unmodified world
+				// range, and center stationary coordinates regardless of their sign.
+				for (size_t i = 0; i < count; ++i)
+					points[i] = low == high ? 0.5f : static_cast<float>((points[i] - low) / (high - low));
+				const float x = row.X + static_cast<float>(axis) * (width + gap);
+				const WuiRect chart { x, row.Y + step, width, plotHeight };
+				FitText(ctx, { x, row.Y, width, row.H }, text, theme.Text, theme.FontSizeSmall);
+				Wui::PanelBackground(ctx, chart, theme.ContentBg, theme.Radius);
+				Wui::WuiPlot plot;
+				plot.Samples = points.data();
+				plot.SampleCount = count;
+				plot.MaxValue = 1;
+				plot.LineColor = colors[axis];
+				plot.FillColor = theme.Selection;
+				plot.GridColor = theme.Border;
+				plot.Arrange(chart);
+				plot.Paint(paint);
+				Readout(std::string("network.trace.history.") + "xyz"[axis], chart, label, text);
+			}
 		}
 	}
 
@@ -174,6 +319,9 @@ namespace World
 		{
 			m_TraceScroll = 0;
 			m_TraceMs = INT64_MAX;
+			m_SteppedFrame.reset();
+			m_TrackedObject = 0;
+			m_TraceDetail = 0;
 			m_Playing = false;
 			m_Filter.clear();
 			m_Session.LoadTrace(source);
@@ -200,11 +348,12 @@ namespace World
 		const auto play = m_Playing ? Tr("panel.network.trace.pause", "Pause") : Tr("panel.network.trace.play", "Replay");
 		const float playW = std::min(width * 0.36f, height * 4);
 		const bool canPlay = frames.size() > 1 && duration > 0;
-		const auto playHint = canPlay ? Tr("panel.network.trace.play_tip", "Replay these counters in real time. This does not run the game.")
-			: Tr("panel.network.trace.single", "This recording has a single sample.");
+		const auto playHint = canPlay ? Tr("panel.network.trace.play_tip", "Replay recorded samples in real time without running the game.")
+			: Tr("panel.network.trace.no_duration", "No elapsed time to replay. Use the sample buttons to step through the recording.");
 		if (Wui::ActionButton(ctx, HashId("network.trace.play"), { x, y, playW, height }, play, theme, canPlay, playHint))
 		{
 			m_Playing = !m_Playing;
+			m_SteppedFrame.reset();
 			if (m_TraceMs == duration) m_TraceMs = 0;
 			m_PlayStart = now - std::chrono::milliseconds(m_TraceMs);
 		}
@@ -225,11 +374,16 @@ namespace World
 				if (target != static_cast<float>(m_TraceMs))
 				{
 					m_TraceMs = std::clamp<int64_t>(std::llround(target), 0, duration);
+					m_SteppedFrame.reset();
 					m_Playing = false;
 				}
 			}
 			if (Wui::DragInt(ctx, HashId("network.trace.time"), number, m_TraceMs, 0, duration, theme)
-				|| (ctx.IsHovered(number) && ctx.Input().MouseClicked[0])) m_Playing = false;
+				|| (ctx.IsHovered(number) && ctx.Input().MouseClicked[0]))
+			{
+				m_Playing = false;
+				m_SteppedFrame.reset();
+			}
 			Describe(HashId("network.trace.time"), timeLabel, timeHint);
 			Wui::Tooltip(ctx, number, timeHint);
 		}
@@ -243,7 +397,42 @@ namespace World
 
 		const auto upper = std::upper_bound(frames.begin(), frames.end(), m_TraceMs,
 			[](int64_t time, const auto& f) { return time < f.ElapsedMs; });
-		const size_t index = upper == frames.begin() ? 0 : static_cast<size_t>(upper - frames.begin() - 1);
+		// Several samples can share one millisecond. Stepping must visit each of
+		// them even though seeking by elapsed time chooses the last matching one.
+		size_t index = m_SteppedFrame.value_or(upper == frames.begin() ? 0 : static_cast<size_t>(upper - frames.begin() - 1));
+		const bool stacked = trace.HasPoses && width < height * 22;
+		const float detailW = !trace.HasPoses || stacked ? 0 : height * 10 + pad;
+		const float navW = width - detailW, buttonW = std::min(navW * 0.31f, height * 4);
+		const bool prev = Wui::ActionButton(ctx, HashId("network.trace.previous"), { x, y, buttonW, height },
+			Tr("panel.network.trace.previous", "Previous"), theme, index > 0,
+			Tr("panel.network.trace.previous_tip", "Pause at the previous sample. Unavailable at the first sample."));
+		const bool next = Wui::ActionButton(ctx, HashId("network.trace.next"), { x + navW - buttonW, y, buttonW, height },
+			Tr("panel.network.trace.next", "Next"), theme, index + 1 < frames.size(),
+			Tr("panel.network.trace.next_tip", "Pause at the next sample. Unavailable at the last sample."));
+		if (prev || next)
+		{
+			index = prev ? index - 1 : index + 1;
+			m_TraceMs = frames[index].ElapsedMs;
+			m_SteppedFrame = index;
+			m_Playing = false;
+		}
+		const WuiRect ordinal { x + buttonW + gap, y, navW - 2 * (buttonW + gap), height };
+		const auto ordinalText = to_string(index + 1) + " / " + to_string(frames.size());
+		FitText(ctx, ordinal, ordinalText, theme.TextMuted, body);
+		Readout("network.trace.index", ordinal, title, ordinalText);
+		if (trace.HasPoses)
+		{
+			if (stacked) y += step;
+			const WuiRect tabs { stacked ? x : x + navW + pad, y, stacked ? width : detailW - pad, height };
+			const std::vector<std::string> details { Tr("panel.network.trace.traffic", "Traffic"),
+				Tr("panel.network.trace.poses", "Public poses") };
+			if (Wui::Segmented(ctx, HashId("network.trace.detail"), tabs, details, m_TraceDetail, theme))
+				m_TraceScroll = 0;
+			Describe(HashId("network.trace.detail"), title, Tr("panel.network.trace.detail_tip",
+				"Inspect traffic or the authority's recorded public poses at this sample."));
+		}
+		y += step;
+		const bool showPoses = trace.HasPoses && m_TraceDetail == 1;
 		const auto& frame = frames[index];
 		const auto& previous = index ? frames[index - 1] : frame;
 		const auto rate = [&](uint64_t total, uint64_t before)
@@ -260,11 +449,14 @@ namespace World
 				|| to_string(b.Id).find(m_Filter) != std::string::npos || to_string(b.Object).find(m_Filter) != std::string::npos;
 		};
 		const float scrollW = pad + gap, lineW = width - scrollW - gap;
-		const auto visible = std::count_if(frame.Buckets.begin(), frame.Buckets.end(), matches);
+		const auto visible = showPoses ? 0 : std::count_if(frame.Buckets.begin(), frame.Buckets.end(), matches);
 		const float rowH = 3 * height + pad + gap;
 		const auto readouts = 6 + (frame.Truncated ? 1 : 0) + (frame.FixedSamples ? 1 : 0);
 		const float filterH = step + gap;
-		const float contentH = step * readouts + filterH + std::max(height, rowH * static_cast<float>(visible));
+		const float plotH = 3 * height;
+		const float poseH = step * (7 + (frame.PosesTruncated ? 1 : 0)) + plotH;
+		const float trafficH = step * readouts + filterH + std::max(height, rowH * static_cast<float>(visible));
+		const float contentH = (showPoses ? poseH : trafficH) + (frame.ReplicationBudget ? step : 0);
 		const WuiRect viewport { x, y, width, rect.Y + rect.H - pad - y };
 		if (viewport.H <= 0) return;
 		Wui::BeginScrollArea(ctx, viewport, contentH, m_TraceScroll, theme, HashId("network.trace.scroll"));
@@ -278,8 +470,24 @@ namespace World
 		};
 		line("network.trace.sample", Wui::TrFormat("panel.network.trace.sample",
 			"{time} / {end} ms    Tick {tick}    Scene {scene}    {state}",
-			{ { "time", to_string(frame.ElapsedMs) }, { "end", to_string(duration) }, { "tick", to_string(frame.Tick) },
+			{ { "time", to_string(frame.ElapsedMs) }, { "end", to_string(duration) }, { "tick", to_string(showPoses ? frame.PoseTick.value_or(frame.Tick) : frame.Tick) },
 			  { "scene", to_string(frame.Scene) }, { "state", StateName(frame.State) } }), theme.Text);
+		if (frame.ReplicationBudget)
+			line("network.trace.budget", BudgetSummary(*frame.ReplicationBudget, frame.ReplicationDeferred),
+				frame.ReplicationDeferred ? theme.Warning : theme.Text);
+		const auto finishScroll = [&]
+		{
+			Wui::EndScrollArea(ctx);
+			if (contentH > viewport.H)
+				Wui::ScrollBar(ctx, HashId("network.trace.bar"), { x + width - scrollW, viewport.Y, scrollW, viewport.H },
+					contentH, viewport.H, m_TraceScroll, theme);
+		};
+		if (showPoses)
+		{
+			DrawPoses(ctx, { x, y, lineW, height }, plotH, theme, trace, index, m_TrackedObject, m_Playing);
+			finishScroll();
+			return;
+		}
 		line("network.trace.wire_version", Wui::TrFormat("panel.network.trace.wire_version",
 			"Game protocol version    {version}",
 			{ { "version", frame.WireVersion ? to_string(*frame.WireVersion)
@@ -293,9 +501,10 @@ namespace World
 			{ { "in", to_string(frame.Received) }, { "rx", rate(frame.Received, previous.Received) },
 			  { "out", to_string(frame.Sent) }, { "tx", rate(frame.Sent, previous.Sent) } }), theme.Text);
 		line("network.trace.health", Wui::TrFormat("panel.network.trace.health",
-			"Queue {queue} B    Dropped {drop}    Rejected {reject}",
-			{ { "queue", to_string(frame.Queued) }, { "drop", to_string(frame.Dropped) }, { "reject", to_string(frame.Rejected) } }),
-			frame.Dropped || frame.Rejected ? theme.Warning : theme.Text);
+			"Queue {queue} B    Dropped {drop}    Rejected {reject}    Throttled {limited}",
+			{ { "queue", to_string(frame.Queued) }, { "drop", to_string(frame.Dropped) }, { "reject", to_string(frame.Rejected) },
+			  { "limited", to_string(frame.Throttled) } }),
+			frame.Dropped || frame.Rejected || frame.Throttled ? theme.Warning : theme.Text);
 		if (frame.FixedSamples)
 		{
 			const auto milliseconds = [](uint64_t us)
@@ -360,10 +569,7 @@ namespace World
 		}
 		if (!rowIndex)
 			line("network.trace.no_match", Tr("panel.network.trace.no_match", "No matching traffic in this sample."), theme.TextMuted);
-		Wui::EndScrollArea(ctx);
-		if (contentH > viewport.H)
-			Wui::ScrollBar(ctx, HashId("network.trace.bar"), { x + width - scrollW, viewport.Y, scrollW, viewport.H },
-				contentH, viewport.H, m_TraceScroll, theme);
+		finishScroll();
 	}
 
 	void NetworkPanel::DrawPublish(Wui::WuiContext& ctx, const WuiRect& rect, const Wui::WuiTheme& theme, bool editable)
@@ -623,7 +829,13 @@ namespace World
 				[&](const auto& item) { return ctx.MeasureTextWidth(item, theme.FontSizeTitle) + height + pad > fieldW; });
 		};
 		const bool stackChoices = needsFullWidth(pathLabel, paths) || needsFullWidth(emulationLabel, presets);
-		const float configH = step * (stackChoices ? 11 : 9) + gap;
+		const auto budgetLabel = Tr("panel.network.budget", "Transform budget");
+		const auto poseLabel = Tr("panel.network.trace.record_poses", "Record public poses");
+		const auto enabledLabel = Tr("panel.network.trace.enabled", "Enabled");
+		const bool stackBudget = ctx.MeasureTextWidth(budgetLabel, body) > labelW || fieldW < pad * 16;
+		const bool stackPoses = ctx.MeasureTextWidth(poseLabel, body) > labelW
+			|| ctx.MeasureTextWidth(enabledLabel, body) + height + pad > fieldW;
+		const float configH = step * ((stackChoices ? 13 : 11) + int(stackBudget) + int(stackPoses)) + gap;
 		const float peerH = step * 2 + pad;
 		const std::string hint = idle
 			? Tr("panel.network.intro", "Save changes before starting. Players use the open level on disk, then the project startup level as a fallback.")
@@ -634,7 +846,7 @@ namespace World
 		};
 		const float noticeH = paragraphHeight(m_Session.Error(), available)
 			+ paragraphHeight(m_Session.SettingsWarning(), available);
-		const float infoH = step * (idle ? 2 : 3) + paragraphHeight(hint, rightW) + peerH * static_cast<float>(peers.size());
+		const float infoH = step * (idle ? 2 : 4) + paragraphHeight(hint, rightW) + peerH * static_cast<float>(peers.size());
 		const float contentH = noticeH + (columns ? std::max(configH, infoH) : configH + pad + infoH);
 		Wui::BeginScrollArea(ctx, viewport, contentH, m_Scroll, theme, HashId("network.scroll"));
 		float y = top - m_Scroll;
@@ -657,7 +869,8 @@ namespace World
 		const bool modified = settings.Port != defaults.Port || settings.Capacity != defaults.Capacity
 			|| settings.Dedicated != defaults.Dedicated || settings.Clients != defaults.Clients
 			|| settings.Path != defaults.Path || settings.Emulation != defaults.Emulation
-			|| settings.AutoReady != defaults.AutoReady || settings.RecordTrace != defaults.RecordTrace;
+			|| settings.AutoReady != defaults.AutoReady || settings.RecordTrace != defaults.RecordTrace
+			|| settings.RecordPoses != defaults.RecordPoses || settings.ReplicationBudget != defaults.ReplicationBudget;
 		const bool reset = idle && Wui::ResetDefaultButton(ctx, HashId("network.reset"),
 			{ x + leftW - height, y, height, height }, modified, theme,
 			Tr("panel.network.reset", "Reset settings"), Tr("panel.network.reset_tip", "Restore the default settings for the next session."));
@@ -690,14 +903,15 @@ namespace World
 			Readout("network.mode", modeRect, modeLabel, modes[mode]);
 		}
 		const auto number = [&](const char* id, const std::string& name, const std::string& unit,
-			const std::string& help, int& value, int lo, int hi)
+			const std::string& help, int& value, int lo, int hi, bool stacked = false)
 		{
 			const auto& tip = idle ? help : lockedTip;
-			auto bounds = field(name, tip);
+			auto bounds = field(name, tip, stacked);
 			if (!idle || hi <= lo)
 			{
 				text(bounds, std::to_string(value) + " " + unit, theme.TextMuted, body);
 				Readout(id, bounds, name, std::to_string(value));
+				Describe(HashId(id), name, tip, false);
 				return;
 			}
 			if (!unit.empty() && bounds.W >= pad * 16)
@@ -748,6 +962,9 @@ namespace World
 		choice("network.emulation", emulationLabel, presets, Tr("panel.network.emulation_tip",
 			"Simulate outbound game traffic in each process next session. Off by default. Typical WAN adds 40 +/- 10 ms one way and 1% real-time loss. Poor WAN adds 80 +/- 30 ms, 5% real-time loss and 2% reordering. Reliable messages stay ordered."),
 			settings.Emulation);
+		number("network.budget", budgetLabel, "B/s", Tr("panel.network.budget_tip",
+			"Authority transform budget per connection next session. 0 keeps the default 48 KiB per step. Range 1024–16777216 B/s."),
+			settings.ReplicationBudget, 0, NetworkPlaySession::MaxReplicationBudget, stackBudget);
 		const auto readyTip = idle ? Tr("panel.network.ready_tip",
 			"Mark each player ready on joining the next session. Enabled by default. Turn off to test manual readiness.") : lockedTip;
 		const auto readyLabel = Tr("panel.network.auto_ready", "Auto-ready");
@@ -782,6 +999,23 @@ namespace World
 			text(traceRect, modeText, theme.TextMuted, body);
 			Readout("network.record", traceRect, traceLabel, settings.RecordTrace ? "true" : "false");
 		}
+		if (!settings.RecordTrace) settings.RecordPoses = false;
+		const auto poseTip = !idle ? lockedTip : settings.RecordTrace
+			? Tr("panel.network.trace.record_poses_tip",
+				"Off by default. For the next session only, save up to 64 public world transforms per authority sample. Excludes team, area and distance restrictions.")
+			: Tr("panel.network.trace.record_required", "Enable Record first. Public poses require separate consent for each session.");
+		const auto poseRect = field(poseLabel, poseTip, stackPoses);
+		if (idle && settings.RecordTrace)
+		{
+			if (Wui::Checkbox(ctx, HashId("network.recordPoses"), poseRect, enabledLabel, settings.RecordPoses, theme))
+				changed = true;
+		}
+		else
+		{
+			text(poseRect, settings.RecordPoses ? enabledLabel : Tr("panel.network.trace.disabled", "Off"), theme.TextMuted, body);
+			Readout("network.recordPoses", poseRect, poseLabel, settings.RecordPoses ? "true" : "false");
+		}
+		Describe(HashId("network.recordPoses"), poseLabel, poseTip, idle && settings.RecordTrace);
 		if (reset)
 		{
 			settings = defaults;
@@ -812,6 +1046,15 @@ namespace World
 			text(scene, m_Session.ScenePath(), theme.Text, body);
 			Readout("network.scene", scene, Tr("panel.network.trace.level", "Saved level"), m_Session.ScenePath());
 			y += step;
+			if (!peers.empty())
+			{
+				const auto& authority = peers.front();
+				const auto value = BudgetSummary(authority.ReplicationBudget, authority.ReplicationDeferred);
+				const WuiRect budget { rightX, y, rightW, height };
+				text(budget, value, authority.ReplicationDeferred ? theme.Warning : theme.TextMuted, body);
+				Readout("network.liveBudget", budget, budgetLabel, value);
+				y += step;
+			}
 		}
 		Wui::LabelWrapped(ctx, { rightX, y }, hint, rightW, theme.TextMuted, body, theme, gap);
 		y += paragraphHeight(hint, rightW);

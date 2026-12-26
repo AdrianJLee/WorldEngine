@@ -401,12 +401,140 @@ def author_services(editor):
     save_json(editor.folder / path.name, read(path))
 
 
+def check_binding(editor, reload):
+    page(editor, 1)
+    file = editor.project / "network.protocol.json"
+    path = "World::MeshRendererComponent.Color"
+    if not reload:
+        editor.click(RULE + "new")
+        segment(editor, RULE + "kind", 2)
+        editor.click(RULE + "bind")
+        search = wait_for("schema search", lambda: next((n for n in editor.tree().values()
+                            if n["kind"] == "text-field" and n["focused"] and n["visible"]), None), 4)
+        editor.command("ui.type", id=search["id"], text=path)
+        wait_for("filtered field", lambda: any(path in n["label"] and n["visible"]
+                 for n in editor.tree().values()), 4)
+        editor.command("ui.key", id=search["id"], key="Enter")
+        editor.node(RULE + "bind", lambda n: path in n["value"])
+        editor.click(RULE + "owner")
+        value(editor, RULE + "owner", True)
+        editor.click(RULE + "undo")
+        value(editor, RULE + "owner", False)
+        editor.click(RULE + "redo")
+        editor.number(RULE + "limit", 15)
+        blocked(editor, RULE)
+        editor.number(RULE + "limit", 16)
+        save(editor, RULE)
+        row = read(file)["rules"][0]
+        require(row["bind"] == path and row["valueType"] == "vec4"
+                and row["visibility"] == "owner" and row["limit"] == 16, row)
+        generate(editor.project, check=True)
+        save_json(editor.folder / file.name, read(file))
+    else:
+        editor.node(RULE + "bind", lambda n: path in n["value"] and "vec4" in n["value"])
+        value(editor, RULE + "owner", True)
+        data = read(file)
+        data["rules"][0].update(bind="Script::CoopKey.Radius", valueType="float", visibility="relevant")
+        save_json(file, data)
+        editor.click(RULE + "reload")
+        editor.node(RULE + "bind", lambda n: "Script::CoopKey.Radius" in n["value"])
+        value(editor, RULE + "owner", False)
+        editor.click(RULE + "owner")
+        save(editor, RULE)
+        require(read(file)["rules"][0]["visibility"] == "owner", read(file))
+        editor.capture("field-reload")
+
+
+def check_message_policy(editor, reload):
+    file = editor.project / "network.protocol.json"
+    policy = dict(rate=30, bandwidth=1049, priority=2)
+    keys = policy.keys()
+
+    def controls(rate, bandwidth, priority):
+        value(editor, RULE + "rate", rate)
+        value(editor, RULE + "bandwidth", bandwidth)
+        editor.node(RULE + "priority", lambda n: n["enabled"] and n["interactive"] and n["tooltip"])
+        editor.node(f"{widget_id(RULE + 'priority')}.segment.{priority}", lambda n: n["value"] == "true")
+
+    def field_only():
+        editor.node(RULE + "bind")
+        nodes = editor.tree()
+        require(not any(widget_id(RULE + k) in nodes for k in keys), "Message controls leaked into a field")
+
+    field_only()
+    require(not keys & read(file)["rules"][0].keys(), "Field serialized a message policy")
+    if not reload:
+        editor.click(RULE + "new")
+        controls(0, 0, 1)
+        value(editor, RULE + "limit", policy["bandwidth"] - 25)
+        editor.number(RULE + "rate", policy["rate"])
+        editor.number(RULE + "bandwidth", policy["bandwidth"] - 1)
+        blocked(editor, RULE)
+        editor.node(RULE + "error", lambda n: str(policy["bandwidth"]) in n["value"])
+        editor.number(RULE + "bandwidth", policy["bandwidth"])
+        segment(editor, RULE + "priority", policy["priority"])
+        segment(editor, RULE + "kind", 2)
+        field_only()
+        editor.click(RULE + "undo")
+        controls(**policy)
+
+        # The editor and compiler must interpret the same three source tokens.
+        cpp = editor.project / CPP_FILE
+        cpp.parent.mkdir(parents=True, exist_ok=True)
+        annotation = "// @net 51 request Vault.Throttle 16 reliable 30 4096 1\n"
+        cpp.write_text(annotation.replace("4096", "40"), encoding="utf-8")
+        editor.click(RULE + "rescan")
+        blocked(editor, RULE)
+        source_row(editor, CPP_FILE + ":1", "conflict")
+        cpp.write_text(annotation, encoding="utf-8")
+        editor.click(RULE + "rescan")
+        source_row(editor, CPP_FILE + ":1", contains="4096 B/s")
+        save(editor, RULE)
+        data = read(file)
+        row = data["rules"][1]
+        require(row["kind"] == "request" and all(row[k] == v for k, v in policy.items()), row)
+        generate(editor.project)
+        generated = read(editor.project / "network.generated.json")["rules"]
+        require(generated == [dict(id=51, kind="request", name="Vault.Throttle", limit=16,
+                                   realtime=False, rate=30, bandwidth=4096, priority=1)], generated)
+        save_json(editor.folder / file.name, data)
+        editor.capture("message-policy")
+    else:
+        editor.click(RULE + "select")
+        editor.click(f"{widget_id(RULE + 'select')}.option.1")
+        controls(**policy)
+        data = read(file)
+        field, message = data["rules"]
+        partial = message.copy()
+        del partial["priority"]
+        for rows in ([field, partial], [dict(field, rate=0, bandwidth=0, priority=1), message]):
+            save_json(file, dict(data, rules=rows))
+            editor.click(RULE + "reload")
+            editor.node(RULE + "status", lambda n: n["states"] == "invalid")
+            blocked(editor, RULE)
+        message.update(kind="event", rate=10000, bandwidth=16777216, priority=0)
+        save_json(file, dict(data, rules=[message, field]))
+        editor.click(RULE + "reload")
+        controls(10000, 16777216, 0)
+        segment(editor, RULE + "priority", 1)
+        save(editor, RULE)
+        require(read(file)["rules"] == [dict(message, priority=1), field], read(file))
+        editor.click(RULE + "reset")
+        controls(0, 0, 1)
+        save(editor, RULE)
+        require(not keys & read(file)["rules"][0].keys(), "Default policy was not omitted")
+        generate(editor.project, check=True)
+
+
 def run(args, project, output, reload):
     editor = Editor(args, project, output, "reload" if reload else "author")
     try:
         editor.connect()
         editor.open_from_menu()
-        if reload:
+        if args.fields_only:
+            check_binding(editor, reload)
+            check_message_policy(editor, reload)
+        elif reload:
             page(editor, 1)
             check_rule(editor, RULE_DATA)
             check_mixed_sources(editor)
@@ -440,6 +568,7 @@ def main():
     parser.add_argument("--language", choices=["en", "zh-CN"], default="en")
     parser.add_argument("--scale", type=float, default=1.0)
     parser.add_argument("--size", default="1280x720")
+    parser.add_argument("--fields-only", action="store_true")
     args = parser.parse_args()
     args.editor = args.editor.resolve(strict=True)
     build = ROOT / "build"
@@ -458,6 +587,9 @@ def main():
         (project / "project.we.yaml").write_text(manifest, encoding="utf-8")
         run(args, project, output, False)
         run(args, project, output, True)
+        if args.fields_only:
+            print("PASS: Schema fields, visibility, message limits, queue priority, @net, undo/redo and independent reload")
+            return
         for name in ("network.protocol.json", "network.services.json"):
             require(read(project / name) == read(output / "author" / name), f"{name} changed on reload")
     print("PASS: protocol and services, C++/Luau sources, @net, conflicts, retirement, undo/redo and independent reload")

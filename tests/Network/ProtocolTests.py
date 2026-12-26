@@ -65,3 +65,35 @@ with tempfile.TemporaryDirectory(prefix="net-schema-") as scratch:
     source.write_text(src, encoding="utf-8")
     check_rejection(project, "retired ID 4101")
     print("PASS: mixed declarations, stable output, collision diagnostics, last-good preservation and retirement")
+    source.write_text("// @net 5010 field Pawn.Health 4 reliable World::HealthComponent.CurrentHealth float relevant\n", encoding="utf-8")
+    script.write_text("-- @net 5011 field Pawn.Secret 1 reliable Script::Player.HasKey bool owner\n", encoding="utf-8")
+    generate(project, header=header, luau=luau)
+    specs = json.loads((project / OUTPUT).read_bytes())["rules"]
+    verify(specs[0]["bind"] == "World::HealthComponent.CurrentHealth" and specs[1]["visibility"] == "owner")
+    verify('ValueType = "float";' in header.read_text() and "Script::Player.HasKey" in luau.read_text())
+    for suffix, expected in [
+        ("Script::Player.HasKey bool relevant", "duplicate field"),
+        ("World::NetworkIdentityComponent.Owner u32 owner", "invalid bound component"),
+        ("World::HealthComponent.CurrentHealth vec3 owner", "invalid field type"),
+        ("Script::Player.HasKey bool public", "invalid field visibility"),
+        ("Foo.Bar float relevant", "expected Namespace")]:
+        source.write_text("// @net 5010 field Pawn.Health 4 reliable " + suffix + "\n", encoding="utf-8")
+        check_rejection(project, expected)
+    print("PASS: typed bindings, owner policy, cross-language duplicates, protected schema and width checks")
+
+    rate_rule = "// @net 5012 request Vault.Use 16 reliable "
+    source.write_text(rate_rule + "10 256 2\n", encoding="utf-8")
+    generate(project, header=header, luau=luau)
+    verify("Bandwidth = 256;" in header.read_text() and "priority 2" in luau.read_text())
+    for invalid in ("10001 0 2", "1 40 0", "0 0 3"):
+        source.write_text(rate_rule + invalid + "\n", encoding="utf-8")
+        check_rejection(project, "invalid message budget")
+    print("PASS: request policies and budget limits")
+    source.write_text(rate_rule + "10 256 2\n", encoding="utf-8")
+    panel["rules"].append(dict(id=5511, name="Vault.Budget", kind="request", limit=4.0,
+                               realtime=False, rate=1.0, bandwidth=29.0, priority=2.0))
+    (project / PANEL).write_text(json.dumps(panel), encoding="utf-8")
+    generate(project)
+    panel["rules"][-1]["rate"] = 1.5
+    (project / PANEL).write_text(json.dumps(panel), encoding="utf-8")
+    check_rejection(project, "invalid message budget")

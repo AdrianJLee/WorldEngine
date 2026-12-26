@@ -2023,6 +2023,27 @@ function Net:NextScene() end
 ---@return boolean
 function Net:Travel(levelId) end
 
+---Configure message rate and congestion limits before the first handshake.
+---@param id number Request or event ID.
+---@param rate number Up to 10000 messages/s. Zero means unlimited.
+---@param bandwidth number Application bytes per second including message headers.
+---@param priority number? Queue admission priority: 0 low, 1 default, 2 high.
+---@return boolean
+function Net:SetMessagePolicy(id, rate, bandwidth, priority) end
+
+---Set transform bytes per second while offline.
+---@param bytesPerSecond number Per-viewer transform budget, 0 or 1024..16777216 B/s.
+---@return boolean
+function Net:SetReplicationBudget(bytesPerSecond) end
+
+---Replicate a named Schema field on network entities.
+---@param id number Persistent field ID.
+---@param path string Qualified component and property name.
+---@param valueType string Canonical type such as float, bool, vec3 or i32.
+---@param ownerOnly boolean? Further restrict to the owning player.
+---@return boolean
+function Net:BindField(id, path, valueType, ownerOnly) end
+
 ---Declare a request, event or persistent field before negotiation.
 ---@param id number id.
 ---@param name string name.

@@ -34,6 +34,34 @@ namespace
     constexpr uint64_t Key = 996000000000000005ull;
     constexpr uint64_t Door = 996000000000000004ull;
     constexpr uint32_t Action = 4101, Result = 4102, Shared = 4103, Inventory = 4104;
+    constexpr uint32_t Tint=4150,PrivateHealth=4151,SlowAction=4152,BoundedAction=4153;
+    constexpr uint32_t BulkAction=4154;
+    glm::vec4& Color(Scene& scene,uint64_t id)
+    {
+        return scene.GetEntityByUUID(id).GetComponent<MeshRendererComponent>().Color;
+    }
+    float& Health(Scene& scene)
+    {
+        return scene.GetEntityByUUID(Key).GetComponent<HealthComponent>().CurrentHealth;
+    }
+    void BindProperties(Scene& scene)
+    {
+        auto& n=NetSession::Get();
+        scene.GetEntityByUUID(Key).AddComponent<HealthComponent>();
+        CHECK(n.SetReplicationBudget(0) && !n.SetReplicationBudget(1023) && !n.SetReplicationBudget(16777217));
+        CHECK(n.Define(SlowAction,"Vault.Limited",MessageKind::Request,4));
+        CHECK(n.Define(BoundedAction,"Vault.Metered",MessageKind::Request,4));
+        CHECK(n.Define(BulkAction,"Vault.Bulk",MessageKind::Request,60000));
+        CHECK(!n.SetMessagePolicy(SlowAction,1,28) && !n.SetMessagePolicy(SlowAction,10001,0));
+        CHECK(n.SetMessagePolicy(SlowAction,1,0,2) && n.SetMessagePolicy(BoundedAction,0,29,0));
+        CHECK(n.Define(Tint,"Vault.Tint",MessageKind::Field,16));
+        CHECK(n.Define(PrivateHealth,"Vault.Health",MessageKind::Field,4));
+        CHECK(!n.BindField(PrivateHealth,"World::MeshRendererComponent.Color","vec4"));
+        CHECK(!n.SetMessagePolicy(Tint,1,0));
+        CHECK(n.BindField(Tint,"World::MeshRendererComponent.Color","vec4"));
+        CHECK(!n.BindField(Tint,"World::HealthComponent.CurrentHealth","float"));
+        CHECK(n.BindField(PrivateHealth,"World::HealthComponent.CurrentHealth","float",true));
+    }
     constexpr uint64_t HistoryCount = 2049; // more than one 64 KiB baseline message
     constexpr char Loopback[] = "127.0.0.1";
 
@@ -144,6 +172,30 @@ namespace
         CHECK(net.Operation(started) == OperationState::Succeeded);
         const auto restart = net.Host(port,1);
         CHECK(restart && net.Operation(restart) == OperationState::Succeeded && net.Port() == port);
+        CHECK(net.SetReady(true));
+        net.Pump();
+        for(const auto rule : {SlowAction,BoundedAction})
+        {
+            CHECK(net.Send(rule,"take",4,0,Key,1));
+            CHECK(!net.Send(rule,"take",4,0,Key,2));
+        }
+        CHECK(std::string(net.Status()).find("\"throttled\":2")!=std::string::npos);
+        net.FixedStep();
+        int delivered=0;
+        while(net.Poll(m)) if(m.Type==Notice::Request)
+        {
+            CHECK(m.Sequence==1 && (m.Id==SlowAction || m.Id==BoundedAction));
+            ++delivered;
+        }
+        CHECK(delivered==2);
+        // The legacy, unmetered reliable queue can exceed the normal
+        // priority watermark without losing an accepted request.
+        const std::string bulk(60000,'v');
+        for(unsigned i=1;i<=14;++i) CHECK(net.Send(BulkAction,bulk.data(),uint32_t(bulk.size()),0,Key,i));
+        net.FixedStep();
+        for(unsigned i=1;i<=14;++i)
+            CHECK(net.Poll(m) && m.Id==BulkAction && m.Sequence==i && Body(m)==bulk);
+        CHECK(!net.Poll(m));
         CHECK(net.SessionGeneration() && net.SessionGeneration() != generation);
     }
 
@@ -153,6 +205,14 @@ namespace
     {
         auto& net = NetSession::Get();
         const auto authored = Pose(scene,Key).Location;
+        const auto keyColor = Color(scene,Key), doorColor = Color(scene,Door);
+        const float initialHealth=Health(scene);
+        CHECK(keyColor!=doorColor);
+        unsigned healthArrivals=0;
+        CHECK(net.On(PrivateHealth,[](const MessageView& m,void* ref) {
+            CHECK(m.Object==Key);
+            if(m.Type==Notice::Field) {CHECK(m.Size==4); ++*static_cast<unsigned*>(ref);}
+        },&healthArrivals));
         CHECK(net.Define(Action,"Vault.Action",MessageKind::Request,mode=="mismatch"?17:16));
         CHECK(net.Define(Result,"Vault.Result",MessageKind::Event,64));
         CHECK(net.Define(Shared,"Vault.State",MessageKind::Field,32));
@@ -189,7 +249,7 @@ namespace
         CHECK(net.SetReady(true));
 
         const auto closed = Pose(scene,Door).Location;
-        bool shared=false, granted=false, revoked=false, removed=false, completed=false, pause=false;
+        bool shared=false, granted=false, revoked=false, removed=false, completed=false, pause=false, limited=false;
         uint64_t baselineCount=0, clone=0;
         auto clonePresent=[&] {
             if(!clone) return false;
@@ -220,6 +280,11 @@ namespace
                     if (m.Id==Shared) { CHECK(!shared && Body(m)=="sealed"); shared=true; }
                     else { CHECK(m.Id==Inventory && !granted && Body(m)=="key"); granted=true; }
                 }
+                else if (m.Type==Notice::RateLimited)
+                {
+                    CHECK(!limited && m.Id==SlowAction && m.Object==Key && m.Sequence==40 && !m.Size);
+                    limited=true;
+                }
                 else if (m.Type==Notice::Removed)
                 {
                     CHECK(m.Object==Key);
@@ -244,17 +309,23 @@ namespace
         // authoritative transform and the shared field must arrive unprompted.
         Until(scene,[&] {
             collect();
-            return shared && clonePresent() && net.State()==Phase::Playing && glm::distance(Pose(scene,Key).Location,closed)<0.001f;
+            return shared && clonePresent() && Color(scene,Key)==doorColor && Color(scene,clone)==keyColor && net.State()==Phase::Playing && glm::distance(Pose(scene,Key).Location,closed)<0.001f;
         });
         CHECK(!granted && !revoked && !removed);
+        CHECK(Health(scene)==initialHealth && !healthArrivals);
         CHECK(baselineCount==HistoryCount);
         // The host acknowledges receipt without handing the request to gameplay.
         // Disconnect in this window, then use the *same* sequence after resume.
         const auto player=net.LocalId();
+        const auto beforeFirst=Clock::now();
+        CHECK(net.Send(SlowAction,"take",4,0,Key,39));
         CHECK(net.Send(Action,"take",4,0,Key,41));
-        Until(scene,[&] { collect(); return pause; });
+        Until(scene,[&] { collect(); return pause && healthArrivals && Health(scene)==initialHealth/2; });
+        CHECK(healthArrivals==1);
+        CHECK(glm::distance(Pose(scene,Key).Location,authored)<0.001f && Color(scene,Key)==doorColor);
         CHECK(net.Suspend() && !net.LocalId());
         CHECK(!scene.GetEntityByUUID(clone));
+        CHECK(Health(scene)==initialHealth && Color(scene,Key)==keyColor);
         CHECK(glm::distance(Pose(scene,Key).Location,authored)<0.001f);
         shared=false;
         baselineCount=0;
@@ -262,14 +333,18 @@ namespace
         CHECK(resumed!=0);
         Until(scene,[&] { collect(); return net.Operation(resumed)==OperationState::Succeeded && shared; });
         CHECK(net.LocalId()==player && baselineCount==HistoryCount && net.SetReady(true));
-        Until(scene,[&] { collect(); return net.State()==Phase::Playing && clonePresent(); });
+        Until(scene,[&] { collect(); return net.State()==Phase::Playing && clonePresent() && Color(scene,clone)==keyColor && healthArrivals==2; });
+        CHECK(net.Send(SlowAction,"take",4,0,Key,40));
         CHECK(net.Send(Action,"take",4,0,Key,41));
         CHECK(net.Send(Action,"take",4,0,Key,41));
         CHECK(net.Send(Action,"open",4,0,Key,42));
         Until(scene,[&] {
             collect();
-            return completed && !scene.GetEntityByUUID(clone) && glm::distance(Pose(scene,Key).Location,authored)<0.001f;
+            return completed && !scene.GetEntityByUUID(clone) && Health(scene)==initialHealth && Color(scene,Key)==keyColor && glm::distance(Pose(scene,Key).Location,authored)<0.001f;
         });
+        // A slow CI worker may legitimately replenish a full token.
+        CHECK(limited || Clock::now()-beforeFirst>=1s);
+        if(limited) std::printf("RateLimited received after resuming the same seat\n");
         net.Leave();
         CHECK(net.GetRole()==Role::Offline && net.Operation(op)==OperationState::Succeeded);
     }
@@ -334,6 +409,10 @@ namespace
         CHECK(!net.Spawn(scene,Door,net.LocalId()+1));
         const auto clone=net.Spawn(scene,Door);
         CHECK(clone && clone!=Door && net.TransferOwner(scene,clone,net.LocalId()));
+        Color(scene,clone)=Color(scene,Key);
+        Color(scene,Key)=Color(scene,Door);
+        Health(scene)/=2;
+        CHECK(!net.Publish(Key,Tint,&Color(scene,Key),sizeof(glm::vec4)));
         const auto cloneId=std::to_string(clone);
         CHECK(net.Publish(Door,Shared,cloneId.data(),uint32_t(cloneId.size())));
         // The key's history crosses the 1024-message transport queue boundary.
@@ -349,16 +428,27 @@ namespace
         }
         CHECK(net.Publish(Key,Shared,"sealed",6));
         CHECK(net.Publish(Key,Inventory,"private",7,net.LocalId()));
+        std::vector<uint64_t> slow;
+        CHECK(net.On(SlowAction,[](const MessageView& message,void* context){
+            CHECK(message.Type==Notice::Request && message.Object==Key && Body(message)=="take");
+            static_cast<std::vector<uint64_t>*>(context)->push_back(message.Sequence);
+        },&slow));
         Child guest(root,L"guest",net.Port());
         bool granted=false, opened=false;
         Until(scene,[&] {
-            return net.PlayerCount()==2 && std::string(net.Status()).find("\"id\":4101,")!=std::string::npos;
+            return net.PlayerCount()==2 && slow.size()==1 && std::string(net.Status()).find("\"id\":4101,")!=std::string::npos;
         });
+        CHECK(slow.front()==39);
         const auto guestId=net.PlayerAt(1);
-        CHECK(guestId && net.Send(Result,"pause",5,guestId));
+        // A reliable Hide must only retire the pose. Continue automatic
+        // properties on the preplaced object, including owner-only health.
+        scene.GetEntityByUUID(Key).GetComponent<NetworkIdentityComponent>().SyncTransform=false;
+        CHECK(guestId && net.TransferOwner(scene,Key,guestId));
+        CHECK(net.Send(Result,"pause",5,guestId));
         // Poll only after the abandoned request was revoked. Seeing it here
         // would let an already disconnected player mutate the authority.
         Until(scene,[&] { return net.PlayerCount()==1; });
+        scene.GetEntityByUUID(Key).GetComponent<NetworkIdentityComponent>().SyncTransform=true;
         MessageView abandoned{};
         while(net.Poll(abandoned)) CHECK(abandoned.Type!=Notice::Request);
         Until(scene,[&] {
@@ -389,6 +479,7 @@ namespace
             return guest.Finished() && net.PlayerCount()==1;
         },35s);
         CHECK(granted && opened);
+        CHECK(net.On(SlowAction,nullptr,nullptr));
         net.Leave();
         // Keep the same process, port, scene and DLL for a hundred rounds.
         // The next session must see no stale events, fields, clones or player IDs.
@@ -443,10 +534,11 @@ int main(int argc,char** argv)
         auto scene=package.Instantiate(context);
         CHECK(scene && scene->GetEntityByUUID(Key).HasComponent<NetworkIdentityComponent>());
         CHECK(glm::distance(Pose(*scene,Key).Location,Pose(*scene,Door).Location)>0.001f);
+        BindProperties(*scene);
         if (child) Client(*scene,uint16_t(std::stoul(argv[3])),argv[2]);
         else Host(*scene,root);
         Network::NetSession::Get().Shutdown();
-        if (!child) std::printf("NetSession passed: NetworkCoop, protocol, cancellation, port reuse, RPC, privacy, despawn\n");
+        if (!child) std::printf("NetSession passed: NetworkCoop, protocol, cancellation, port reuse, RPC, privacy, despawn, typed ECS fields, revoke and restore\n");
         return 0;
     }
     catch (const std::exception& e)

@@ -17,7 +17,7 @@ namespace
 		std::map<NetOperation, std::string> Waiting;
 		std::string Reply;
 	};
-	Directory PluginDirectory, GameDirectory;
+	Directory PluginDirectory, GameDirectory, ExtraDirectory;
 
 	bool Start(void* context, NetOperation id, const char* method, const char* data, uint32_t size)
 	{
@@ -49,7 +49,13 @@ namespace
 	{
 		const OnlineProviderV1 api{sizeof(OnlineProviderV1), 1, &directory,
 			Start, Poll, Cancel, Identity, 0};
-		return RegisterOnlineProvider(name, api);
+		if (&directory != &PluginDirectory) return RegisterOnlineProvider(name, api);
+		return RegisterManagedOnlineProvider(name, api, [](void* value) {
+			auto& directory = *static_cast<Directory*>(value);
+			const OnlineProviderV1 retry{sizeof(OnlineProviderV1), 1, &directory, Start, Poll, Cancel, Identity, 0};
+			if (RegisterOnlineProvider("duringCleanup", retry)) WeTestPlugin::Log("online: cleanup registered another provider");
+			WeTestPlugin::Log(directory.Waiting.empty() ? "online: managed cleanup" : "online: pending during cleanup");
+		});
 	}
 
 	bool RegisterPlugin(World::WorldContext&, const WeHostApi& host)
@@ -57,7 +63,7 @@ namespace
 		if (!WeTestPlugin::HostApiIsCompatible(host)) return false;
 		WeTestPlugin::Host() = host;
 		// The second registration deliberately exercises the loader's leak sweep.
-		return Install("pluginDirectory", PluginDirectory) && Install("forgotten", PluginDirectory);
+		return Install("pluginDirectory", PluginDirectory) && Install("forgotten", ExtraDirectory);
 	}
 
 	void UnregisterPlugin(World::WorldContext&)

@@ -110,6 +110,27 @@ def module_from_build(server, project, mode):
     return game, expected_hash
 
 
+def publish_platform_libraries(staging, executable, role):
+    # SDK DLLs are dependency libraries, never WePluginQuery entry points.
+    if role == "server":
+        return
+    providers = (("SteamOnline", "steam", "steam_api64.dll"),
+                 ("EOSOnline", "eos", "EOSSDK-Win64-Shipping.dll"))
+    for plugin, directory, filename in providers:
+        entry = staging / "bin/plugins" / (plugin + ".dll")
+        if not entry.is_file():
+            continue
+        relative = Path("bin/online") / directory / filename
+        dependency = executable.parent / relative
+        require(dependency.is_file() and not dependency.is_symlink() and
+                dependency.resolve().is_relative_to(executable.parent) and dependency.stat().st_size,
+                f"{plugin} needs its licensed runtime library at {dependency}. Rebuild the selected provider.")
+        target = staging / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(dependency, target)
+        require(digest(target) == digest(dependency), f"{filename} changed during packaging")
+
+
 def publish(args):
     project = args.project.resolve(strict=True)
     generate(project, check=True)
@@ -159,6 +180,7 @@ def publish(args):
         (staging / "bin/Game.crc32").write_bytes(f"{checksum}\n".encode("ascii"))
         shutil.copyfile(executable, staging / name)
         shutil.copyfile(runtime_dll, staging / "WorldRuntime.dll")
+        publish_platform_libraries(staging, executable, args.role)
         publish_notices(staging)
         files = {}
         for path in sorted(staging.rglob("*")):

@@ -1,0 +1,6 @@
+id: we.online.steam
+name: Steam Online
+version: 1.0.0
+engine: ">=2.0"
+provides: [online.steam]
+ship: auto

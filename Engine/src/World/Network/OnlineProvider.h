@@ -37,6 +37,12 @@ namespace World::Network
     // The host EXE may register directly. Keep Context alive until Unregister
     // succeeds. Leave (including suspended sessions) and drain requests first.
     WLD_API bool RegisterOnlineProvider(const char* name, const OnlineProviderV1& provider);
+    // Managed plugin registration only. On success WorldRuntime will call
+    // destroy(Context) exactly once, after cancellation and before DLL unload,
+    // including failed registration transactions and forced manager teardown.
+    // The function must be in the registering DLL and must not throw.
+    WLD_API bool RegisterManagedOnlineProvider(const char* name,const OnlineProviderV1& provider,
+                                               void (*destroy)(void*));
     WLD_API bool UnregisterOnlineProvider(const char* name, void* context);
     WLD_API uint32_t OnlineCapabilities(const char* name);
 

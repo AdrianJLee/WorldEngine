@@ -369,7 +369,10 @@ void EditorLayer::InitPlugins(){
 				continue;
 			if (m_DisabledPlugins.count(entry.Manifest.Id) > 0)
 				continue;
-			if (entry.Manifest.Scope == Plugins::PluginScope::Engine && hasPluginAllowlist &&
+			// Optional storefront SDKs are never an implicit dependency of an offline project.
+			const bool requiresSelection = std::any_of(entry.Manifest.Provides.begin(), entry.Manifest.Provides.end(),
+				[](const std::string& capability) { return capability == "online.steam" || capability == "online.eos"; });
+			if (entry.Manifest.Scope == Plugins::PluginScope::Engine && (hasPluginAllowlist || requiresSelection) &&
 				enabledSet.count(entry.Manifest.Id) == 0)
 			{
 				WLD_CORE_INFO("[plugin] skipping engine plugin id={0} (not in plugins.enabled)",

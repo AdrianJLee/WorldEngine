@@ -75,6 +75,7 @@ namespace World::Editor
 			const char* Mode;
 			const char* Name;
 			const char* Description;
+			bool BoundFields = false;
 		};
 		constexpr NetworkExample kNetworkExamples[] = {
 			{ "network-luau-vault", "luau", "vault", "Co-op Vault (Luau)",
@@ -89,6 +90,8 @@ namespace World::Editor
 				"NetworkCoop: C++ handles the key, vault and UI. Build the project's Game.dll before playing." },
 			{ "network-mixed-vault", "mixed", "vault", "Co-op Vault (Mixed)",
 				"NetworkCoop: C++ decides who gets the key. Luau runs the client UI. Build the project's Game.dll before playing." },
+			{ "network-luau-fields", "luau", "vault", "Vault Color Sync (Luau)",
+				"NetworkCoop automatically syncs the vault door color. Take the key to turn the door amber, then open it to turn it green.", true },
 		};
 		constexpr const char* kNetworkScene = "scenes/NetworkCoop.wlevel";
 
@@ -608,7 +611,10 @@ namespace World::Editor
 			// The only other arguments come from the compiled table above.
 			auto command = quote(python) + L" -I -B -S -X utf8 " + quote(script)
 				+ L" --language " + fs::u8path(example.Language).native()
-				+ L" --mode " + fs::u8path(example.Mode).native() + L" --output " + quote(output);
+				+ L" --mode " + fs::u8path(example.Mode).native();
+			if (example.BoundFields)
+				command += L" --bound-fields";
+			command += L" --output " + quote(output);
 			PROCESS_INFORMATION process {};
 			const bool started = UpdateProcThreadAttribute(startup.lpAttributeList, 0,
 				PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &file, sizeof(file), nullptr, nullptr)

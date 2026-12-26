@@ -87,6 +87,11 @@ endif()
 #   * 子项目模式下宿主项目自己拥有二进制,不在这里收集插件(需要时由宿主显式加子目录)。
 #   * 产物落构建树(bin/<cfg>/plugins),不写仓库;新增插件目录后重跑 configure。
 option(WORLD_BUILD_ENGINE_PLUGINS "Build engine plugins under <engine>/plugins/**" ON)
+option(WE_NETWORK_STEAM "Enable the optional Steamworks lobby provider" OFF)
+option(WE_NETWORK_EOS "Enable the optional Epic Online Services lobby provider" OFF)
+if((WE_NETWORK_STEAM OR WE_NETWORK_EOS) AND (NOT WORLD_BUILD_ENGINE_PLUGINS OR WORLD_AS_SUBPROJECT))
+    message(FATAL_ERROR "Online SDK providers require a standalone engine build with WORLD_BUILD_ENGINE_PLUGINS=ON")
+endif()
 if(WORLD_BUILD_ENGINE_PLUGINS AND NOT WORLD_AS_SUBPROJECT)
     file(GLOB WLD_ENGINE_PLUGIN_CMAKELISTS "${WLD_ENGINE_ROOT}/plugins/*/CMakeLists.txt")
     foreach(_we_plugin_cmakelists IN LISTS WLD_ENGINE_PLUGIN_CMAKELISTS)

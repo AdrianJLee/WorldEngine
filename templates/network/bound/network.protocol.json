@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "rules": [
+    {
+      "id": 4180,
+      "name": "Vault.Tint",
+      "kind": "field",
+      "limit": 16,
+      "realtime": false,
+      "bind": "World::MeshRendererComponent.Color",
+      "valueType": "vec4",
+      "visibility": "relevant"
+    }
+  ],
+  "retired": []
+}

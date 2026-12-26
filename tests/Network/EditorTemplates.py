@@ -13,9 +13,12 @@ import tempfile
 
 sys.dont_write_bytecode = True
 from EditorPlay import Editor, ROOT, require, save_json, wait_for, widget_id
+import EditorRules
 
 
-EXAMPLES = ("luau-vault", "luau-motion", "luau-turn", "luau-range", "cpp-vault", "mixed-vault")
+EXAMPLES = ("luau-vault", "luau-motion", "luau-turn", "luau-range", "cpp-vault", "mixed-vault", "luau-fields")
+TINT = dict(id=4180, name="Vault.Tint", kind="field", limit=16, realtime=False,
+            bind="World::MeshRendererComponent.Color", valueType="vec4", visibility="relevant")
 EMPTY = ROOT / "templates/project-empty"
 SOURCE = ROOT / "templates/project-example/assets"
 NETWORK = ROOT / "templates/network"
@@ -56,9 +59,17 @@ def inspect(project, variant, evidence):
         require(field(manifest, "hot_reload") == field(manifest, "generate_lua_stubs") == "false", manifest)
         require(not list(assets.rglob("*.luau")), project)
         require(read(assets / "ui/Vault.wui") == read(NETWORK / "cpp/assets/ui/Vault.wui"), project)
+    elif variant == "luau-fields":
+        protocol = json.loads(read(project / "network.protocol.json"))
+        require(protocol == dict(version=1, rules=[TINT], retired=[]), protocol)
+        extension = read(NETWORK / "bound/DoorTint.luau")
+        require(f"Net:OnRequired({TINT['id']}," in extension, "Door tint listener does not match the protocol")
+        require(read(assets / SCRIPT) == read(SOURCE / SCRIPT) + "\n" + extension, variant)
     else:
         script_root = SOURCE if variant == "luau-vault" else NETWORK / (mode if language == "luau" else language) / "assets"
         require(read(assets / SCRIPT) == read(script_root / SCRIPT), variant)
+        if language == "luau":
+            require(not (project / "network.protocol.json").exists(), variant)
     source = EMPTY if language == "luau" else NETWORK / language
     require(read(project / "src/GameProject.cpp") == read(source / "src/GameProject.cpp"), project)
     if language == "luau":
@@ -81,7 +92,10 @@ def inspect(project, variant, evidence):
         expected[field(data, "Tag")] = data
     require("Amber key" in expected and ("Range crate" in expected) == (mode == "range"), variant)
     evidence.mkdir()
-    for path in ("project.we.yaml", "assets/" + SCENE):
+    files = ["project.we.yaml", "assets/" + SCENE]
+    if variant == "luau-fields":
+        files.extend(("network.protocol.json", "assets/" + SCRIPT))
+    for path in files:
         shutil.copyfile(project / path, evidence / Path(path).name)
     save_json(evidence / "entities.json", expected)
     return expected
@@ -103,7 +117,7 @@ def create(editor, parent, variant):
     require("NetworkCoop" in description["value"], description)
     starter = editor.node(UI + "starter_scene")
     require(not starter["enabled"] and SCENE in starter["tooltip"], starter)
-    if variant in ("luau-range", "mixed-vault"):
+    if variant in ("luau-range", "mixed-vault", "luau-fields"):
         editor.capture(variant)
     editor.click(UI + "ok")
 
@@ -137,6 +151,9 @@ def author(editor, parent, args):
         require(button["enabled"] != args.expect_unavailable and button["tooltip"], button)
         if args.language == "zh-CN":
             require(button["label"].startswith("联机"), button)
+        if variant == "luau-fields" and not args.expect_unavailable:
+            terms = ("钥匙", "门", "自动同步") if args.language == "zh-CN" else ("key", "door", "automatically syncs")
+            require(all(term in button["tooltip"] for term in terms), button)
     editor.capture("options")
     if args.expect_unavailable:
         editor.command("project.new", name="Blocked", location=parent.as_posix(), template="network-luau-vault")
@@ -191,6 +208,16 @@ def reload_project(editor, expected):
     save_json(editor.folder / "memory.json", actual)
 
 
+def check_tint_binding(editor):
+    editor.open_from_menu()
+    EditorRules.page(editor, 1)
+    EditorRules.check_rule(editor, TINT)
+    editor.node("network.rule.bind", lambda n: TINT["bind"] in n["value"] and TINT["valueType"] in n["value"])
+    EditorRules.value(editor, "network.rule.owner", False)
+    (editor.project / "local").mkdir(exist_ok=True)
+    editor.capture("binding")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--editor", required=True, type=Path)
@@ -230,6 +257,8 @@ def main():
             editor = Editor(args, project, output, "reload-" + variant)
             try:
                 reload_project(editor, expected)
+                if variant == "luau-fields":
+                    check_tint_binding(editor)
             finally:
                 editor.close()
             print(f"PASS {variant}: {len(expected)} entities", flush=True)

@@ -2,9 +2,58 @@
 
 [WorldOnline](Online/README.md) 提供大厅、房间、匹配和专服登记。[WorldRelay](Relay/README.md) 提供可单独部署的 STUN 和 TURN 节点。Windows 游戏专服由引擎的 WorldServer 目标构建。游戏代码使用[同一套 C++ 和 Luau 接口](../docs/dev/network-api.md)。
 
-本页以下内容用于独立验证传输层。运行两个独立端点时，监督进程通过私有管道交换协商信息，业务消息走真实数据通道。强制中继场景另起一个有临时凭据的 TURN 进程。默认试验仅使用 IPv4 回环地址。
+## 大厅和中继联合自检
 
-## Windows 本机复验
+从仓库根运行 [ServiceDeployment.py](../tests/Network/ServiceDeployment.py)。先按[依赖清单](../vendor/NetworkDependencies.md)准备源码，使用 CMake 3.20+、C11/C++17 工具链和 Python 3.10+。自检会启动独立的 WorldOnline、WorldRelay 和宿主机探针，无需预先启动后台、游戏专服或编辑器。
+
+### Windows 原生
+
+在已配置 MSVC x64 的终端中执行。使用 Visual Studio 多配置生成器时，WorldRelay 位于构建目录的 `Relay/Release` 下。
+
+```powershell
+cmake -S Services -B build/services-win -A x64
+cmake --build build/services-win --config Release --target WorldRelay WorldNetProbe
+python -B tests/Network/ServiceDeployment.py --relay build/services-win/Relay/Release/WorldRelay.exe --peer build/services-win/Release/WorldNetProbe.exe
+```
+
+### Linux 原生
+
+以下命令使用单配置生成器。容器模式也会用到这里构建的宿主机探针。
+
+```sh
+cmake -S Services -B build/services-linux -DCMAKE_BUILD_TYPE=Release
+cmake --build build/services-linux --target WorldRelay WorldNetProbe --parallel
+python3 -B tests/Network/ServiceDeployment.py \
+  --relay build/services-linux/Relay/WorldRelay --peer build/services-linux/WorldNetProbe
+```
+
+### Linux 本地 Docker 镜像
+
+使用本机 Docker Engine 和受信镜像。已有镜像可跳过两条构建命令。构建时可能需要访问基础镜像和软件包源。自检只连接本机 `/var/run/docker.sock`，禁止拉取镜像。两个镜像的构建上下文不同。
+
+```sh
+docker build -t worldonline:v1 Services/Online
+docker build -t worldrelay:local -f Services/Relay/Dockerfile .
+python3 -B tests/Network/ServiceDeployment.py --docker \
+  --online-image worldonline:v1 --relay-image worldrelay:local \
+  --peer build/services-linux/WorldNetProbe
+```
+
+两个容器共享 Linux 主机网络，分别只监听 `127.0.0.1` 和 `127.0.0.2` 的动态端口，无需发布端口或调整防火墙。容器使用只读文件系统并禁用日志驱动。一次性引导凭据通过环境变量传入，拥有 Docker 管理权限的人在容器删除前可查看该环境。房间凭据另行随机生成，通过私有管道授予中继、通过子进程环境传给探针。脚本只清理本次创建的实例。回环自检会覆盖镜像的启动参数，关闭固定在 8080 端口的 TLS 健康检查，直接探测动态端口。生产部署的证书、凭据挂载与排空步骤见各服务文档。
+
+### 如何判读
+
+两种模式执行相同的检查。访客创建私密房，验证公开搜索不可见、无邀请入房和冒用邀请被拒绝、房外收不到信令。两名获准成员经大厅的 `Signal` 和 `Poll` 交换真实连接描述。脚本还会检查大厅与中继健康、STUN 映射和错误 TURN 密码被拒绝。
+
+成功时输出一行 JSON，失败返回非零状态。双方必须选中中继路径，完成 32 次往返及边界大小消息校验，每方向交付 83120 字节。中继的 `forwarded` 和 `delivered` 在交换期间须各增加至少两倍单向业务字节数。`clean_exit=true` 表示探针与服务已正常退出，容器模式还会核对容器退出码并删除实例。
+
+Windows 原生回环已实测。Linux 原生及容器命令待在对应主机实测。以上检查不覆盖公网 NAT 穿透、生产 TLS 证书或异地网络。
+
+## 独立传输层试验
+
+下列试验使用 `WorldNetRelay` 计量代理。监督进程通过私有管道交换协商信息，业务消息走真实数据通道。强制中继场景另起一个有临时凭据的 TURN 进程。默认试验仅使用 IPv4 回环地址。
+
+### Windows 本机复验
 
 先按照[依赖清单](../vendor/NetworkDependencies.md)准备源码。在可用 CMake 3.20 以上版本、MSVC x64 和 Python 3.9 以上版本的终端中，从仓库根执行以下命令。标准库已包含所需 Python 模块。
 
@@ -16,7 +65,7 @@ cmake --build build/network-N0 --config Release --target ALL_BUILD
 ctest --test-dir build/network-N0 -C Release -V --repeat until-fail:3 --no-tests=error
 ```
 
-若只需构建中继，在单独目录运行以下命令。此配置不需要 Python 和 Mbed TLS。
+若只需构建试验中继，在单独目录运行以下命令。此配置不需要 Python 和 Mbed TLS。
 
 ```sh
 cmake -S Services -B build/network-relay -DWE_BUILD_PEERS=OFF -DCMAKE_BUILD_TYPE=Release
@@ -31,7 +80,7 @@ python tests/Network/RunTransport.py relay --peer build/network-N0/Release/World
 
 构建不读取游戏资产。`direct`、`relay`、`stale` 在运行时读取 `templates/project-example/assets/levels/Physics3DTest/entities/960000000000000004.entity`。若在独立源码包运行脚本，可通过 `--entity` 指向该文件的副本。测试按字节检查同一份实体数据，未启动游戏场景或模拟实体复制。
 
-## 判读结果
+### 判读结果
 
 每次成功运行输出一条 JSON。失败会返回非零状态。CTest 设置每例 60 秒上限。日志不含 SDP 和 TURN 密码。
 

@@ -95,8 +95,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--language", required=True, choices=("cpp", "luau", "mixed"))
     parser.add_argument("--mode", choices=("vault", "motion", "range", "turn"), default="vault")
+    parser.add_argument("--bound-fields", action="store_true",
+                        help="Show automatic color replication in the Luau vault")
     parser.add_argument("--output", required=True, type=Path, help="New project directory (must not exist)")
     args = parser.parse_args()
+    if args.bound_fields and (args.mode != "vault" or args.language != "luau"):
+        parser.error("--bound-fields is a Luau vault extension")
     if args.mode != "vault" and args.language != "luau":
         parser.error(f"The {args.mode} example uses Luau. Select --language luau.")
     destination = args.output.expanduser().absolute()
@@ -107,6 +111,10 @@ def main():
         with tempfile.TemporaryDirectory(prefix=".network-example-", dir=destination.parent) as temp:
             project = Path(temp) / "project"
             populate(project, args.language, args.mode)
+            if args.bound_fields:
+                copy(NETWORK / "bound/network.protocol.json", project / "network.protocol.json")
+                with (project / "assets" / SCRIPT).open("a", encoding="utf-8") as target:
+                    target.write("\n" + (NETWORK / "bound/DoorTint.luau").read_text(encoding="utf-8"))
             project.rename(destination)
     except (OSError, ValueError) as error:
         parser.error(str(error))

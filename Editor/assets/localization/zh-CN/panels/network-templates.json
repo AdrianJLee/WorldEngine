@@ -15,6 +15,8 @@
   "network.templates.network-cpp-vault.description": "NetworkCoop 双人密室。钥匙归属、开门和界面均由 C++ 控制。运行前请先构建本项目的 Game.dll。",
   "network.templates.network-mixed-vault.name": "联机密室（混合）",
   "network.templates.network-mixed-vault.description": "NetworkCoop 双人密室。C++ 裁定钥匙归属，Luau 控制客户端界面。运行前请先构建本项目的 Game.dll。",
+  "network.templates.network-luau-fields.name": "联机颜色同步（Luau）",
+  "network.templates.network-luau-fields.description": "NetworkCoop 双人密室。拿到钥匙时，保险库门变成琥珀色，开门后变成绿色。门的颜色会自动同步给两名玩家。",
   "network.templates.hint": "向导会生成独立的 NetworkCoop 项目，不会启动编译。打开项目后，可在“运行 > 联机播放”中进行本机测试。",
   "network.templates.python": "NetworkCoop 需要 Python 3.10 或更高版本。安装 Python 后，请重新配置并构建编辑器。",
   "network.templates.generator": "请恢复当前引擎目录内的 tools/network/CreateExample.py，才能创建 NetworkCoop 项目。",

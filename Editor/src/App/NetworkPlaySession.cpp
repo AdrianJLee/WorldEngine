@@ -15,6 +15,7 @@
 #include <filesystem>
 #include <future>
 #include <initializer_list>
+#include <map>
 #include <optional>
 #include <string_view>
 
@@ -114,9 +115,8 @@ namespace World
 			return parsed.ec == std::errc{} && parsed.ptr == end && number > 0 && number <= 65535;
 		}
 
-		// The redacted v1 writer emits only ASCII tokens, unsigned integers and
-		// booleans. Read that fixed schema without recursion or conversion through
-		// double. Reject duplicates, unknown keys and unredacted status documents.
+		// Read the fixed, redacted v1 schema without recursion or conversion of
+		// identifiers through double. Only optional pose vectors allow real numbers.
 		struct TraceReader
 		{
 			std::string_view Input;
@@ -153,6 +153,42 @@ namespace World
 				Input.remove_prefix(size);
 				return true;
 			}
+			bool ObjectId(uint64_t& value)
+			{
+				std::string_view digits;
+				if (!Token(digits)) return false;
+				TraceReader uuid{ digits };
+				return uuid.Number(value) && uuid.Input.empty();
+			}
+			bool Real(float& value)
+			{
+				Space();
+				// from_chars also accepts non-JSON forms such as .5, 1. and inf.
+				// Bound the token before conversion, including the exponent.
+				const auto token = Input.substr(0, 33);
+				const size_t length = token.find_first_not_of("-+0123456789.eE");
+				const auto text = token.substr(0, length);
+				if (text.empty() || text.size() > 32) return false;
+				const auto digits = text.substr(text.front() == '-' ? 1 : 0);
+				const auto digit = [](char c) { return c >= '0' && c <= '9'; };
+				if (digits.empty() || !digit(digits.front())
+					|| (digits.size() > 1 && digits.front() == '0' && digit(digits[1]))) return false;
+				const auto point = digits.find('.');
+				if (point != digits.npos && (point + 1 == digits.size() || !digit(digits[point + 1]))) return false;
+				const auto end = text.data() + text.size();
+				const auto parsed = std::from_chars(text.data(), end, value, std::chars_format::general);
+				if (parsed.ec != std::errc{} || parsed.ptr != end || !std::isfinite(value)) return false;
+				Input.remove_prefix(text.size());
+				return true;
+			}
+			template<size_t N>
+			bool Vector(std::array<float, N>& values)
+			{
+				if (!Take('[')) return false;
+				for (size_t i = 0; i < N; ++i)
+					if ((i && !Take(',')) || !Real(values[i])) return false;
+				return Take(']');
+			}
 			bool Flag(bool& value)
 			{
 				Space();
@@ -163,7 +199,7 @@ namespace World
 			template<class F>
 			bool Object(size_t required, F field, std::initializer_list<std::string_view> optional = {})
 			{
-				std::array<std::string_view, 32> keys;
+				std::array<std::string_view, 40> keys;
 				if (!Take('{')) return false;
 				size_t seen = 0;
 				for (size_t i = 0; i < keys.size(); ++i)
@@ -191,13 +227,7 @@ namespace World
 				{
 					if (key == "peer") return Number(b.Peer);
 					if (key == "id") return Number(b.Id);
-					if (key == "object")
-					{
-						std::string_view digits;
-						if (!Token(digits)) return false;
-						TraceReader uuid{ digits };
-						return uuid.Number(b.Object) && uuid.Input.empty();
-					}
+					if (key == "object") return ObjectId(b.Object);
 					if (key == "in") return Number(b.In);
 					if (key == "out") return Number(b.Out);
 					if (key == "baseline") return Number(b.Baseline);
@@ -206,10 +236,24 @@ namespace World
 					return false;
 				});
 			}
+			bool Pose(NetworkPlaySession::Pose& pose)
+			{
+				if (!Object(4, [&](std::string_view key)
+				{
+					if (key == "object") return ObjectId(pose.Object) && pose.Object != 0;
+					if (key == "p") return Vector(pose.Position);
+					if (key == "q") return Vector(pose.Rotation);
+					if (key == "s") return Vector(pose.Scale);
+					return false;
+				})) return false;
+				double lengthSquared = 0;
+				for (float v : pose.Rotation) lengthSquared += static_cast<double>(v) * v;
+				return std::abs(lengthSquared - 1.0) <= 0.01; // Same tolerance as NetReplication.
+			}
 			bool Frame(NetworkPlaySession::TraceFrame& f, std::string_view role)
 			{
 				uint32_t n = 0;
-				bool flag = false;
+				bool flag = false, hasTruncation = false, hasDeferred = false;
 				std::string_view token, state, route;
 				const bool valid = Object(22, [&](std::string_view key)
 				{
@@ -234,6 +278,8 @@ namespace World
 					if (key == "dropped") return Number(f.Dropped);
 					if (key == "queued") return Number(f.Queued);
 					if (key == "rejected") return Number(f.Rejected);
+					if (key == "throttled") return Number(f.Throttled);
+					if (key == "poseTick") return Number(f.PoseTick.emplace());
 					if (key == "lease") return Token(token);
 					if (key == "draining") return Flag(flag);
 					if (key == "signaling") return Token(token) && (token == "direct" || token == "room");
@@ -243,6 +289,35 @@ namespace World
 					if (key == "fixedSamples") return Number(f.FixedSamples);
 					if (key == "corrections") return Number(f.Corrections);
 					if (key == "peakCorrectionMm") return Number(f.PeakCorrectionMm);
+					if (key == "replicationBudget")
+					{
+						auto& budget = f.ReplicationBudget.emplace();
+						return Number(budget) && (!budget || (budget >= NetworkPlaySession::MinReplicationBudget
+							&& budget <= NetworkPlaySession::MaxReplicationBudget));
+					}
+					if (key == "replicationDeferred")
+					{
+						hasDeferred = true;
+						return Number(f.ReplicationDeferred);
+					}
+					if (key == "posesTruncated")
+					{
+						hasTruncation = true;
+						return Flag(f.PosesTruncated);
+					}
+					if (key == "poses")
+					{
+						f.HasPoses = true;
+						return role != "client" && Array(NetworkPlaySession::MaxRecordedPoses, [&]
+						{
+							NetworkPlaySession::Pose pose;
+							if (!Pose(pose)) return false;
+							if (std::any_of(f.Poses.begin(), f.Poses.end(), [&](const auto& p)
+								{ return p.Object == pose.Object; })) return false;
+							f.Poses.push_back(pose);
+							return true;
+						});
+					}
 					if (key == "truncated") return Flag(f.Truncated);
 					if (key == "members") return Array(NetworkPlaySession::MaxPlayers, [&]
 					{
@@ -254,9 +329,10 @@ namespace World
 					if (key == "traffic") return Array(128, [&] { return Bucket(f.Buckets.emplace_back()); });
 					return false;
 				}, { "wireVersion", "error", "signaling", "roomReady", "fixedP95Us", "fixedP99Us", "fixedSamples",
-					"corrections", "peakCorrectionMm" });
+					"corrections", "peakCorrectionMm", "replicationBudget", "replicationDeferred", "poses", "posesTruncated", "poseTick", "throttled" });
 				Space();
-				if (!valid || !Input.empty() || f.Ready > f.Players) return false;
+				if (!valid || !Input.empty() || f.Ready > f.Players || f.HasPoses != hasTruncation
+					|| f.ReplicationBudget.has_value() != hasDeferred || (f.PoseTick && (!f.HasPoses || *f.PoseTick > f.Tick))) return false;
 				f.State = state;
 				f.Route = route;
 				return true;
@@ -362,6 +438,43 @@ namespace World
 	{
 		struct Child
 		{
+			struct Meter { uint64_t Bytes = 0, Rate = 0; bool Applied = false; };
+			std::map<uint64_t, Meter> Objects;
+			uint64_t SampleMs = 0;
+			Clock::time_point ReceivedAt {};
+			bool Partial = false;
+			void Sample(const Json& status, Clock::time_point now)
+			{
+				const auto ms = Counter(status, "elapsedMs");
+				const auto* traffic = status.Find("traffic");
+				if (!traffic || traffic->type != Json::Type::Array || ms == SampleMs) return;
+				std::map<uint64_t, Meter> next;
+				for (const auto& bucket : traffic->Array)
+				{
+					const auto* applied = bucket.Find("applied");
+					if (!applied || applied->type != Json::Type::Bool) continue;
+					const auto uuid = Text(bucket, "object");
+					uint64_t object = 0;
+					const auto end = uuid.data() + uuid.size();
+					const auto parsed = std::from_chars(uuid.data(), end, object);
+					if (parsed.ec != std::errc() || parsed.ptr != end || !object) continue;
+					auto& meter = next[object];
+					meter.Applied |= applied->AsBool();
+					meter.Bytes += Counter(bucket, "in");
+				}
+				if (ms > SampleMs && SampleMs)
+					for (auto& [id, meter] : next)
+					{
+						auto prev = Objects.find(id);
+						const auto old = prev == Objects.end() ? 0 : prev->second.Bytes;
+						if (meter.Bytes >= old) meter.Rate = (meter.Bytes - old) * 1000 / (ms - SampleMs);
+					}
+				const auto* truncated = status.Find("truncated");
+				Partial = !truncated || truncated->AsBool(true);
+				Objects = std::move(next);
+				SampleMs = ms;
+				ReceivedAt = now;
+			}
 			OwnedHandle Process;
 			fs::path Status;
 			fs::path Stop;
@@ -381,6 +494,36 @@ namespace World
 	NetworkPlaySession::NetworkPlaySession() : m_Impl(std::make_unique<Impl>()) {}
 	NetworkPlaySession::~NetworkPlaySession() { Shutdown(); }
 
+	std::optional<NetworkPlaySession::LiveReplication> NetworkPlaySession::InspectReplication(
+		const std::string& document, uint64_t object) const
+	{
+		// This document describes the initial saved level. Never associate
+		// recycled UUIDs in another level with the editor's selection.
+		if (m_Phase != Phase::Running || document != m_ScenePath || !object ||
+			m_Peers.empty() || m_Peers.front().Scene != 1) return {};
+		LiveReplication result;
+		const auto now = Clock::now();
+		for (size_t i = 1; i < m_Peers.size(); ++i)
+		{
+			const auto& peer = m_Peers[i];
+			const auto& child = m_Impl->Children[i];
+			if (!peer.Local || peer.Scene != 1 || now - child.ReceivedAt > std::chrono::seconds(1))
+			{
+				result.Partial = true;
+				continue;
+			}
+			result.Partial |= child.Partial;
+			auto found = child.Objects.find(object);
+			if (found == child.Objects.end()) continue;
+			const auto& meter = found->second;
+			if (meter.Applied) result.Players.push_back(uint32_t(peer.Local));
+			result.Bytes += meter.Bytes;
+			result.BytesPerSecond += meter.Rate;
+		}
+		std::sort(result.Players.begin(), result.Players.end());
+		return result;
+	}
+
 	void NetworkPlaySession::Options::Normalize()
 	{
 		if (static_cast<size_t>(Path) >= kPathPolicies.size()) Path = PathPolicy::DirectOnly;
@@ -388,6 +531,9 @@ namespace World
 		Port = std::clamp(Port, 1, 65535);
 		Capacity = std::clamp(Capacity, 2, MaxPlayers);
 		Clients = std::clamp(Clients, 1, MaxClients());
+		if (!RecordTrace) RecordPoses = false;
+		ReplicationBudget = ReplicationBudget <= 0 ? 0
+			: std::clamp(ReplicationBudget, MinReplicationBudget, MaxReplicationBudget);
 	}
 
 	const NetworkPlaySession::Options& NetworkPlaySession::Settings()
@@ -421,6 +567,7 @@ namespace World
 		m_Options.Port = Integer(data, "port", m_Options.Port);
 		m_Options.Capacity = Integer(data, "capacity", m_Options.Capacity);
 		m_Options.Clients = Integer(data, "clients", m_Options.Clients);
+		m_Options.ReplicationBudget = Integer(data, "replicationBudget", 0);
 		m_Options.Path = ReadChoice<PathPolicy>(data, "pathPolicy", kPathPolicies);
 		m_Options.Emulation = ReadChoice<EmulationPreset>(data, "emulation", kEmulationPresets);
 		if (const auto* value = data.Find("dedicated"))
@@ -456,6 +603,7 @@ namespace World
 		SetField(impl.Document, "port", Json::MakeNumber(m_Options.Port));
 		SetField(impl.Document, "capacity", Json::MakeNumber(m_Options.Capacity));
 		SetField(impl.Document, "clients", Json::MakeNumber(m_Options.Clients));
+		SetField(impl.Document, "replicationBudget", Json::MakeNumber(m_Options.ReplicationBudget));
 		SetField(impl.Document, "pathPolicy", Json::MakeString(kPathPolicies[static_cast<size_t>(m_Options.Path)]));
 		SetField(impl.Document, "emulation", Json::MakeString(kEmulationPresets[static_cast<size_t>(m_Options.Emulation)]));
 		SetField(impl.Document, "dedicated", Json::MakeBool(m_Options.Dedicated));
@@ -497,6 +645,7 @@ namespace World
 			return;
 		m_Trace.Selected = source;
 		m_Trace.Frames.clear();
+		m_Trace.HasPoses = false;
 		m_Trace.Error.clear();
 		impl.PendingRun = impl.Root / m_Trace.Run;
 		try
@@ -618,7 +767,10 @@ namespace World
 		{
 			const std::wstring name = authority ? (server ? L"server" : L"host") : L"client-" + std::to_wstring(index);
 			command += L" --net-trace \"" + (impl.Directory / (name + L".jsonl")).wstring() + L"\"";
+			if (authority && m_Options.RecordPoses) command += L" --net-record-poses";
 		}
+		if (authority && m_Options.ReplicationBudget)
+			command += L" --net-budget " + std::to_wstring(m_Options.ReplicationBudget);
 		command += L" --net-status \"" + child.Status.wstring() + L"\" --net-stop \"" + child.Stop.wstring() + L"\"";
 
 		// Bind the suspended process before it can run. CREATE_NO_WINDOW suppresses
@@ -679,6 +831,8 @@ namespace World
 			{
 				m_Trace.Loading = false;
 				m_Trace.Frames = std::move(frames);
+				m_Trace.HasPoses = std::any_of(m_Trace.Frames.begin(), m_Trace.Frames.end(),
+					[](const auto& frame) { return frame.HasPoses; });
 				if (m_Trace.Frames.empty())
 					m_Trace.Error = Wui::Tr("panel.network.trace.invalid",
 						"Cannot load this recording. Use a complete v1 trace of at most 16 MiB.");
@@ -703,7 +857,7 @@ namespace World
 		bool connected = true;
 		for (size_t index = 0; index < impl.Children.size(); ++index)
 		{
-			const auto& child = impl.Children[index];
+			auto& child = impl.Children[index];
 			auto& peer = m_Peers[index];
 			const bool exited = WaitForSingleObject(child.Process.get(), 0) == WAIT_OBJECT_0;
 			if (const auto status = ReadObject(child.Status))
@@ -720,6 +874,9 @@ namespace World
 					peer.Sent = Counter(*status, "sent");
 					peer.Received = Counter(*status, "received");
 					peer.Scene = Counter(*status, "scene");
+					if (index && peer.Scene == 1) child.Sample(*status, now);
+					peer.ReplicationBudget = Integer(*status, "replicationBudget", 0);
+					peer.ReplicationDeferred = Counter(*status, "replicationDeferred");
 					if (const auto* rtt = status->Find("rtt"))
 						peer.Rtt = rtt->AsNumber();
 				}
@@ -789,6 +946,7 @@ namespace World
 		if (!impl.Directory.empty())
 			fs::remove(impl.Directory, ec); // Never recursively delete unrecognized files.
 		impl.Directory.clear();
+		m_Options.RecordPoses = false;
 		impl.Children.clear();
 		m_Peers.clear();
 		m_Phase = Phase::Idle;

@@ -66,7 +66,7 @@ namespace World
         };
         Value ToTable(const MessageView& event)
         {
-            constexpr const char* names[]={"connected","members","request","event","field","removed","scene","disconnected","error"};
+            constexpr const char* names[]={"connected","members","request","event","field","removed","scene","disconnected","error","rateLimited"};
             auto table=ScriptEngine::GetState().CreateTable();
             table.SetField("kind",Value::String(names[unsigned(event.Type)]));
             table.SetField("id",Value::Number(event.Id));
@@ -184,6 +184,15 @@ namespace World
                 }
                 return list.ToValue();
             }
+            if(key=="SetMessagePolicy")
+                return Value::Boolean(net.SetMessagePolicy(a.number(0),a.number(1),a.number(2),a.number(3,1)));
+            if(key=="SetReplicationBudget") return Value::Boolean(net.SetReplicationBudget(a.number(0)));
+            if(key=="BindField")
+            {
+                const auto path=a.text(1),type=a.text(2);
+                if(path.find('\0')!=path.npos || type.find('\0')!=type.npos) return Value::Boolean(false);
+                return Value::Boolean(net.BindField(a.number(0),path.c_str(),type.c_str(),a.boolean(3)));
+            }
             if(key=="Define")
             {
                 const auto kind=a.text(2);
@@ -268,6 +277,21 @@ namespace World
         const ScriptServiceParam KickArgs[] = {
             {"player","number",Arg::Number,true,"player."}
         };
+        const ScriptServiceParam PolicyArgs[] = {
+            {"id","number",Arg::Number,true,"Request or event ID."},
+            {"rate","number",Arg::Number,true,"Up to 10000 messages/s. Zero means unlimited."},
+            {"bandwidth","number",Arg::Number,true,"Application bytes per second including message headers."},
+            {"priority","number",Arg::Number,false,"Queue admission priority: 0 low, 1 default, 2 high."}
+        };
+        const ScriptServiceParam BudgetArgs[] = {
+            {"bytesPerSecond","number",Arg::Number,true,"Per-viewer transform budget, 0 or 1024..16777216 B/s."}
+        };
+        const ScriptServiceParam BindingArgs[] = {
+            {"id","number",Arg::Number,true,"Persistent field ID."},
+            {"path","string",Arg::String,true,"Qualified component and property name."},
+            {"valueType","string",Arg::String,true,"Canonical type such as float, bool, vec3 or i32."},
+            {"ownerOnly","boolean",Arg::Boolean,false,"Further restrict to the owning player."}
+        };
         const ScriptServiceParam DefineArgs[] = {
             {"id","number",Arg::Number,true,"id."},
             {"name","string",Arg::String,true,"name."},
@@ -339,6 +363,9 @@ namespace World
             {"Tick",Bind("Tick"),nullptr,0,0,"number","Current local fixed step."},
             {"NextScene",Bind("NextScene"),nullptr,0,0,"boolean","Advance the scene epoch and reset ready flags."},
             {"Travel",Bind("Travel"),TravelArgs,1,1,"boolean","Load a catalog level on the authority and wait for connected players to activate it."},
+            {"SetMessagePolicy",Bind("SetMessagePolicy"),PolicyArgs,4,3,"boolean","Configure message rate and congestion limits before the first handshake."},
+            {"SetReplicationBudget",Bind("SetReplicationBudget"),BudgetArgs,1,1,"boolean","Set transform bytes per second while offline."},
+            {"BindField",Bind("BindField"),BindingArgs,4,3,"boolean","Replicate a named Schema field on network entities."},
             {"Define",Bind("Define"),DefineArgs,5,3,"boolean","Declare a request, event or persistent field before negotiation."},
             {"On",Bind("On"),OnArgs,2,2,"boolean","Bind a single fixed-step handler. Nil removes it."},
             {"OnRequired",Bind("OnRequired"),OnArgs,2,2,"boolean","Bind at startup. A missing rule or duplicate handler prevents play."},

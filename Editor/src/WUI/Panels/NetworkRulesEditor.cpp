@@ -3,6 +3,8 @@
 
 #include "WUI/Common/EditorPanel.h"
 #include "World/Core/KeyCodes.h"
+#include "World/Network/NetFields.h"
+#include "World/Schema/SchemaRegistry.h"
 #include "World/Utils/Paths.h"
 #include "World/WUI/Widgets/WuiChrome.h"
 #include "World/WUI/WuiAccessibility.h"
@@ -35,6 +37,7 @@ namespace World
 		constexpr int LastId = 65534;
 		constexpr int MaxRules = 256, MaxServices = 64;
 		constexpr int MaxUdp = 65507, MaxBody = 1048576, MaxDownload = 67108864;
+		constexpr int MaxRate = 10000, MaxBandwidth = 16777216, MessageOverhead = 25;
 		constexpr char Letters[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
 		const std::vector<std::string> Kinds { "request", "event", "field" };
 		const std::vector<std::string> Protocols { "https", "wss", "http", "ws", "tcp", "udp" };
@@ -189,6 +192,12 @@ namespace World
 			return Json::Parse(std::string(text), &error)->String;
 		}
 
+		struct MessagePolicy
+		{
+			int Rate = 0, Bandwidth = 0, Priority = 1;
+			bool Default() const { return !Rate && !Bandwidth && Priority == 1; }
+		};
+
 		struct Entry
 		{
 			std::string Name;
@@ -197,6 +206,17 @@ namespace World
 			int PublishedId = 0;
 			int Limit = 1024;
 			bool Realtime = false;
+			MessagePolicy Policy;
+			std::string Binding, ValueType;
+			bool OwnerOnly = false;
+			bool ValidBinding() const
+			{
+				if (Binding.empty()) return ValueType.empty() && !OwnerOnly;
+				const auto dot = Binding.rfind('.');
+				if (Type != 2 || dot == std::string::npos) return false;
+				const Network::FieldBinding binding { Binding.substr(0, dot), Binding.substr(dot+1), ValueType, OwnerOnly };
+				return binding.Valid(static_cast<uint32_t>(Limit));
+			}
 			std::string Host = "localhost", Path = "/";
 			bool AllowInsecure = false;
 			int Port = 443, Body = 65536, Download = MaxBody, Timeout = 10000, Concurrency = 4, Retries = 0;
@@ -237,7 +257,22 @@ namespace World
 					PublishedId = Id;
 					Limit = Integer(Find(fields, "limit"));
 					Realtime = flag == "true";
-					Extra = std::make_shared<std::string>(Extras(fields, { "id", "name", "kind", "limit", "realtime" }));
+					const auto rate = Find(fields, "rate"), bandwidth = Find(fields, "bandwidth"), priority = Find(fields, "priority");
+					if (!rate.empty() || !bandwidth.empty() || !priority.empty())
+					{
+						if (Type == 2 || rate.empty() || bandwidth.empty() || priority.empty()) return false;
+						Policy = { Integer(rate), Integer(bandwidth), Integer(priority) };
+					}
+					if (!Find(fields, "bind").empty() || !Find(fields, "valueType").empty() || !Find(fields,"visibility").empty())
+					{
+						Binding = String(fields, "bind");
+						ValueType = String(fields, "valueType");
+						const auto scope = String(fields, "visibility");
+						if (Binding.empty() || ValueType.empty() || (scope != "owner" && scope != "relevant")) return false;
+						OwnerOnly = scope == "owner";
+					}
+					Extra = std::make_shared<std::string>(Extras(fields, { "id", "name", "kind", "limit", "realtime",
+						"rate", "bandwidth", "priority", "bind", "valueType", "visibility" }));
 				}
 				return true;
 			}
@@ -258,6 +293,12 @@ namespace World
 				{
 					text = "{\"id\":" + std::to_string(Id) + ",\"name\":" + Quote(Name) + ",\"kind\":" + Quote(Kinds[Type])
 						+ ",\"limit\":" + std::to_string(Limit) + ",\"realtime\":" + Boolean(Realtime);
+					if (Type != 2 && !Policy.Default())
+						text += ",\"rate\":" + std::to_string(Policy.Rate) + ",\"bandwidth\":" + std::to_string(Policy.Bandwidth)
+							+ ",\"priority\":" + std::to_string(Policy.Priority);
+					if (!Binding.empty())
+						text += ",\"bind\":" + Quote(Binding) + ",\"valueType\":" + Quote(ValueType)
+							+ ",\"visibility\":" + Quote(OwnerOnly ? "owner" : "relevant");
 				}
 				if (Extra) text += *Extra;
 				return text + "}";
@@ -282,8 +323,17 @@ namespace World
 			{
 				if (e.Id < 1 || e.Id > LastId || e.Limit < 1 || e.Limit > 60000)
 					return Tr("panel.network.rule.bad_range", "ID must be 1–65534 and payload size 1–60000 bytes.");
+				if (!e.ValidBinding()) return Tr("panel.network.rule.bad_binding", "Check the field type, size, visibility and duplicate bindings.");
 				if (e.Realtime && (e.Type == 2 || e.Limit > 1100))
 					return Tr("panel.network.rule.bad_realtime", "Real-time delivery requires a request or event of at most 1100 bytes.");
+				const auto& policy = e.Policy;
+				if ((e.Type == 2 && !policy.Default()) || policy.Rate < 0 || policy.Rate > MaxRate ||
+					policy.Bandwidth < 0 || policy.Bandwidth > MaxBandwidth || policy.Priority < 0 || policy.Priority > 2)
+					return Tr("panel.network.rule.bad_limits", "Requests and events allow 0–10000 messages/s, 0–16777216 B/s and priority 0–2.");
+				if (policy.Bandwidth && policy.Bandwidth < e.Limit + MessageOverhead)
+					return Wui::TrFormat("panel.network.rule.small_bandwidth",
+						"Set bandwidth to 0 or at least {minimum} B/s to fit the payload and 25-byte header.",
+						{ { "minimum", std::to_string(e.Limit + MessageOverhead) } });
 				return {};
 			}
 			if (e.Host.empty() || e.Host.size() > 253 || e.Host.find_first_not_of(std::string(Letters) + ".:-") != e.Host.npos)
@@ -305,12 +355,15 @@ namespace World
 		{
 			std::unordered_map<std::string, int> names;
 			std::unordered_map<int, int> ids;
+			std::unordered_set<std::string> bindings;
 			for (int i = 0; i < static_cast<int>(draft.Rows.size()); ++i)
 			{
 				const auto& row = draft.Rows[i];
 				const auto prefix = "#" + std::to_string(i + 1) + "  ";
 				const auto error = CheckEntry(row, service);
 				if (!error.empty()) return prefix + error;
+				if (!row.Binding.empty() && (!bindings.insert(row.Binding).second || bindings.size() > 64))
+					return prefix + Tr("panel.network.rule.bad_binding", "Check the field type, size, visibility and duplicate bindings.");
 				if (!service && draft.Retired[row.Id])
 					return prefix + Tr("panel.network.rule.retired_id", "This ID is retired.") + "  " + std::to_string(row.Id);
 				if (!service && std::any_of(draft.Rows.begin(), draft.Rows.end(), [&](const auto& other) {
@@ -337,12 +390,13 @@ namespace World
 			std::string Details;
 			std::string Other;
 			bool DuplicateAnnotation = false;
+			std::string Binding;
 			std::string Location() const { return Path + ":" + std::to_string(Line); }
 			int MatchingRule(const Draft& draft) const
 			{
 				if (Name.empty()) return 0;
 				for (size_t i = 0; i < draft.Rows.size(); ++i)
-					if (draft.Rows[i].Id == Id || draft.Rows[i].Name == Name) return static_cast<int>(i + 1);
+					if (draft.Rows[i].Id == Id || draft.Rows[i].Name == Name || (!Binding.empty() && draft.Rows[i].Binding == Binding)) return static_cast<int>(i + 1);
 				return 0;
 			}
 			std::string Label() const
@@ -414,8 +468,27 @@ namespace World
 			std::istringstream fields { std::string(line.substr(input.Pos)) };
 			std::string id, kind, limit, delivery, extra;
 			Entry rule;
-			if (fields >> id >> kind >> rule.Name >> limit >> delivery && !(fields >> extra)
-				&& id.find_first_not_of("0123456789") == id.npos && limit.find_first_not_of("0123456789") == limit.npos
+			const bool base = bool(fields >> id >> kind >> rule.Name >> limit >> delivery);
+			const auto digits = [](const std::string& value) { return value.find_first_not_of("0123456789") == value.npos; };
+			std::string first, second, third;
+			const bool hasOptions = bool(fields >> first);
+			bool valid = !hasOptions || ((fields >> second >> third) && !(fields >> extra));
+			if (hasOptions && valid)
+			{
+				if (kind == "field")
+				{
+					rule.Binding = first;
+					rule.ValueType = second;
+					rule.OwnerOnly = third == "owner";
+					valid = rule.OwnerOnly || third == "relevant";
+				}
+				else
+				{
+					valid = digits(first) && digits(second) && digits(third);
+					if (valid) rule.Policy = { Integer(first), Integer(second), Integer(third) };
+				}
+			}
+			if (base && valid && digits(id) && digits(limit)
 				&& (delivery == "reliable" || delivery == "realtime"))
 			{
 				const auto type = std::find(Kinds.begin(), Kinds.end(), kind);
@@ -427,11 +500,17 @@ namespace World
 				{
 					source.Id = rule.Id;
 					source.Name = std::move(rule.Name);
+					source.Binding = rule.Binding;
 					source.Details = "   /   " + kind + "  " + limit + " B  " + delivery;
+					if (!rule.Binding.empty()) source.Details += "  " + rule.Binding + "  " + rule.ValueType + "  " + third;
+					else if (hasOptions)
+						source.Details += "  " + Wui::TrFormat("panel.network.rule.source_policy",
+							"{rate} msg/s  {bandwidth} B/s  priority {priority}",
+							{ { "rate", first }, { "bandwidth", second }, { "priority", third } });
 				}
 			}
 			if (!source.Id) source.Details = "   /   " + Tr("panel.network.rule.bad_annotation",
-				"Invalid @net. Expected ID, kind, name, byte limit and reliable or realtime.");
+				"Invalid @net. Use ID kind name bytes reliable|realtime. Optionally add rate bandwidth priority for requests or events, or path type visibility for fields.");
 			result.push_back(std::move(source));
 		}
 
@@ -629,7 +708,8 @@ namespace World
 				for (const auto& other : result)
 				{
 					if (&source == &other || other.Name.empty()) continue;
-					if (source.Name != other.Name && (!source.Id || source.Id != other.Id)) continue;
+					if (source.Name != other.Name && (!source.Id || source.Id != other.Id) &&
+						(source.Binding.empty() || source.Binding != other.Binding)) continue;
 					source.Other = other.Location();
 					source.DuplicateAnnotation = source.Annotation && other.Annotation;
 					if (!source.Annotation || source.DuplicateAnnotation) break;
@@ -682,6 +762,7 @@ namespace World
 			uint64_t NextRevision = 0, SavedRevision = 0;
 			Wui::WuiId Editing = 0;
 			std::vector<Source> Sources;
+			std::map<std::string, std::string> Available;
 			float Scroll = 0;
 
 			bool Dirty() const { return Data.Revision != SavedRevision; }
@@ -758,6 +839,18 @@ namespace World
 			{
 				Problem = Validate(Data, Service);
 				if (Service || !Problem.empty()) return;
+				size_t bound = 0;
+				for (const auto& row : Data.Rows)
+				{
+					if (row.Binding.empty()) continue;
+					++bound;
+					const auto found = Available.find(row.Binding);
+					if (found == Available.end() || found->second != row.ValueType)
+					{
+						Problem = row.Binding + "  " + Tr("panel.network.rule.missing_field", "The field is unavailable or has changed type. Select it again.");
+						return;
+					}
+				}
 				// @net entries are always compiled. Only these can invalidate a
 				// draft here: a literal Define may live in an inactive code path.
 				const auto reserved = ReservedIds();
@@ -774,6 +867,8 @@ namespace World
 						Problem = where + Tr("panel.network.rule.retired_id", "This ID is retired.") + "  " + std::to_string(source.Id);
 					else if (const int match = source.MatchingRule(Data))
 						Problem = where + Tr("panel.network.rule.conflict", "Conflict with rule") + " #" + std::to_string(match);
+					else if (!source.Binding.empty() && ++bound > 64)
+						Problem = where + Tr("panel.network.rule.bad_binding", "Check the field type, size, visibility and duplicate bindings.");
 					else if (++total > MaxRules)
 						Problem = Tr("panel.network.rule.code_full", "Project rules and @net annotations exceed the 256-rule limit.");
 					if (!Problem.empty()) return;
@@ -989,6 +1084,25 @@ namespace World
 	{
 		auto& doc = service ? m_Impl->Services : m_Impl->Protocol;
 		if (!doc.Loaded || doc.Path != Paths::ProjectFile(doc.Filename())) doc.Load(service);
+		if (!service)
+		{
+			const bool needsFields = std::any_of(doc.Data.Rows.begin(), doc.Data.Rows.end(),
+				[](const Entry& row){ return row.Type == 2; });
+			if (needsFields)
+			{
+				std::map<std::string,std::string> available;
+				if (auto scene = host.GetActiveScene())
+					for (const auto* schema : scene->GetContext().Schemas().List(Schema::TypeCategory::Component))
+						for (const auto& f : schema->Fields)
+							if (const auto* type = Network::FieldBinding::TypeOf(*schema, f))
+								available.emplace(schema->Id.Name + "." + f.Name, type);
+				if (doc.Available != available)
+				{
+					doc.Available.swap(available);
+					doc.CheckDraft();
+				}
+			}
+		}
 		const auto& theme = host.Theme();
 		const float pad = theme.Pad, gap = theme.PadSmall, h = theme.ControlHeight, step = h + gap;
 		const float body = theme.FontSizeBody, small = theme.FontSizeSmall;
@@ -1118,7 +1232,10 @@ namespace World
 		const auto paragraph = [&](const std::string& text, float available) {
 			return text.empty() ? 0.0f : Wui::MeasureWrappedTextHeight(text, available, small, gap) + pad;
 		};
-		const float fieldsH = !hasRow ? 0 : step * (service ? (columns ? 7 : 11) : 5) + pad;
+		const auto* row = hasRow ? &doc.Data.Rows[doc.Data.Selected] : nullptr;
+		const int fieldRows = !row ? 0 : service ? (columns ? 7 : 11) :
+			row->Type != 2 ? 8 : row->Binding.empty() ? 6 : 7;
+		const float fieldsH = hasRow ? step * fieldRows + pad : 0;
 		const float infoH = paragraph(hint, infoW) + (!service ? (static_cast<float>(doc.Sources.size()) + 1) * step : 0);
 		const float total = paragraph(error, width) + (locked ? paragraph(lockTip, width) : 0)
 			+ (sideBySide ? std::max(fieldsH, infoH) : fieldsH + infoH);
@@ -1220,7 +1337,7 @@ namespace World
 				const auto bounds = field("kind", kind, help, options[next.Type]);
 				if (editable)
 				{
-					if (Wui::Segmented(ctx, id("kind"), bounds, options, next.Type, theme)) changed = id("kind");
+					Wui::Segmented(ctx, id("kind"), bounds, options, next.Type, theme);
 					Describe(id("kind"), kind, help);
 				}
 				integer("limit", Tr("panel.network.rule.limit", "Payload limit"),
@@ -1228,6 +1345,68 @@ namespace World
 					next.Limit, 1, 60000, "B");
 				check("realtime", Tr("panel.network.rule.realtime", "Real-time"),
 					Tr("panel.network.rule.realtime_tip", "Use the real-time channel for requests or events up to 1100 bytes. Off by default."), next.Realtime);
+				// Finish any pending numeric text edit on the old controls before
+				// changing kind. Keep the transition in a single undo step.
+				if (selected.Type != 2)
+				{
+					integer("rate", Tr("panel.network.rule.rate", "Message rate"),
+						Tr("panel.network.rule.rate_tip", "Limit this message to 0–10000 messages per second. Default 0 means unlimited. Applies next run."),
+						next.Policy.Rate, 0, MaxRate, Tr("panel.network.rule.rate_unit", "msg/s").c_str());
+					integer("bandwidth", Tr("panel.network.rule.bandwidth", "Bandwidth"),
+						Wui::TrFormat("panel.network.rule.bandwidth_tip",
+							"Default 0 means unlimited. Allow {minimum}–16777216 B/s for this message, including a 25-byte header. Applies next run.",
+							{ { "minimum", std::to_string(next.Limit + MessageOverhead) } }),
+						next.Policy.Bandwidth, 0, MaxBandwidth, "B/s");
+					const auto title = Tr("panel.network.rule.priority", "Queue priority");
+					const auto tip = Tr("panel.network.rule.priority_tip",
+						"Normal by default. Higher priorities can enter a fuller queue. Accepted messages keep their order. Applies next run.");
+					const std::vector<std::string> levels { Tr("panel.network.rule.low", "Low"),
+						Tr("panel.network.rule.normal", "Normal"), Tr("panel.network.rule.high", "High") };
+					const auto box = field("priority", title, tip, levels[next.Policy.Priority]);
+					if (editable)
+					{
+						if (Wui::Segmented(ctx, id("priority"), box, levels, next.Policy.Priority, theme)) changed = id("priority");
+						Describe(id("priority"), title, tip);
+					}
+				}
+				else
+				{
+					const auto title = Tr("panel.network.rule.binding", "Automatic field");
+					const auto tip = Tr("panel.network.rule.binding_tip", "Select a writable component field. Manual publishing is the default. Automatic fields use the entity update rate and visibility.");
+					std::vector<std::string> labels{ Tr("panel.network.rule.manual", "Publish manually") };
+					std::vector<std::string> paths{ "" };
+					int current = 0;
+					for (const auto& [path, type] : doc.Available)
+					{
+						if (next.Binding == path && type == next.ValueType) current = static_cast<int>(paths.size());
+						labels.push_back(path + "  (" + type + ")");
+						paths.push_back(path);
+					}
+					const std::string shown = !current && !next.Binding.empty() ? next.Binding + "  (?)" : labels[current];
+					const auto box = field("bind", title, tip, shown);
+					if (editable)
+					{
+						if (Wui::SearchableCombo(ctx, id("bind"), box, title, labels, current, theme, shown))
+						{
+							changed = id("bind");
+							next.Binding = paths.at(current);
+							next.ValueType = current ? doc.Available.at(next.Binding) : std::string();
+							if (!current) next.OwnerOnly = false;
+							else next.Realtime = false;
+						}
+						Describe(id("bind"), title, tip);
+					}
+					if (!next.Binding.empty())
+						check("owner", Tr("panel.network.rule.only_owner", "Owner only"), Tr("panel.network.rule.only_owner_tip",
+							"Off by default. Restrict updates to the owner. Losing access restores the local value."), next.OwnerOnly);
+				}
+				if (next.Type != selected.Type)
+				{
+					if (next.Type == 2) next.Policy = {};
+					else { next.Binding.clear(); next.ValueType.clear(); next.OwnerOnly = false; }
+					changed = id("kind");
+					grouped = false;
+				}
 			}
 			else
 			{

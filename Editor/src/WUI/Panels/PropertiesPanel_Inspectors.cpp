@@ -1,4 +1,5 @@
 #include "World/Animation/Sequencer.h"
+#include "App/NetworkPlaySession.h"
 #include "WUI/Panels/SequencerPanel.h"
 #include "World/Animation/AnimGraphSystem.h"
 #include "World/Animation/MotionMatching.h"
@@ -7790,6 +7791,46 @@ float PropertiesPanel::DrawNetworkIdentityInspector(Wui::WuiContext& ctx, const 
 		note = Wui::Tr("panel.network.identity.no_receivers", "No remote recipients. Assign a player ID or turn off Owner only.");
 	if (!note.empty())
 		y += Wui::LabelWrapped(ctx, { rect.X, y }, note, rect.W, theme.Warning, theme.FontSizeSmall, theme);
+	if (m_Network && entity.HasComponent<UUIDComponent>())
+	{
+		const auto object = uint64_t(entity.GetComponent<UUIDComponent>().ID);
+		if (const auto live = m_Network->InspectReplication(m_Host.GetOpenDocumentPath(), object))
+		{
+			const auto readout = [&](const char* field, const std::string& label, const std::string& value,
+				const std::string& help)
+			{
+				const Wui::WuiRect bounds { rect.X, y, rect.W, theme.ControlHeight + theme.PadSmall };
+				y += bounds.H;
+				Wui::PropertyRowDesc desc;
+				desc.Label = desc.A11yLabel = label;
+				desc.A11yKind = "text";
+				desc.InlineValue = true;
+				desc.A11yValue = desc.InlineValueText = value;
+				desc.Tooltip = value + "\n" + help;
+				desc.LabelWidth = Wui::PropertyRowLabelWidth(bounds);
+				desc.FieldHeight = theme.ControlHeight;
+				const auto id = Wui::HashId(PropPath("NetworkIdentityComponent", field).c_str());
+				Wui::PropertyRow(ctx, id, bounds, desc, theme);
+			};
+			std::string players;
+			for (auto player : live->Players)
+			{
+				if (!players.empty()) players += ", ";
+				players += "P" + std::to_string(player);
+			}
+			if (players.empty()) players = Wui::Tr("panel.network.identity.none_live", "None");
+			readout("Recipients", Wui::Tr("panel.network.identity.recipients", "Remote players"), players,
+				Wui::Tr("panel.network.identity.recipients_tip", "Players whose editor-launched client currently applies this entity's transform or a bound field. Excludes the host."));
+			readout("Received", Wui::Tr("panel.network.identity.received", "Received"),
+				std::to_string(live->Bytes) + " B", Wui::Tr("panel.network.identity.received_tip", "Total transform and bound field bytes received by these clients since launch, including message headers."));
+			readout("ReceiveRate", Wui::Tr("panel.network.identity.receive_rate", "Receive rate"),
+				std::to_string(live->BytesPerSecond) + " B/s", Wui::Tr("panel.network.identity.receive_rate_tip", "Combined receive rate over the latest client samples. An unchanged replica can receive zero bytes."));
+			if (live->Partial)
+				y += Wui::LabelWrapped(ctx, { rect.X, y },
+					Wui::Tr("panel.network.identity.partial", "Partial data. A client sample is stale or its traffic list is full."),
+					rect.W, theme.Warning, theme.FontSizeSmall, theme);
+		}
+	}
 	return y - rect.Y;
 }
 

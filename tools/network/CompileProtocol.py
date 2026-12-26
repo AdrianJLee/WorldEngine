@@ -10,6 +10,12 @@ OUTPUT = "network.generated.json"
 PANEL = "network.protocol.json"
 CPP = {".h", ".hpp", ".hh", ".hxx", ".cpp", ".cc", ".cxx"}
 KINDS = {"request", "event", "field"}
+WIDTHS = {"bool": 1, "i8": 1, "u8": 1, "i16": 2, "u16": 2, "i32": 4, "u32": 4,
+          "i64": 8, "u64": 8, "float": 4, "double": 8, "vec2": 8, "vec3": 12, "vec4": 16}
+POLICY_KEYS = {"rate", "bandwidth", "priority"}
+BINDING_KEYS = {"bind", "visibility", "valueType"}
+IDENTIFIER = r"[a-zA-Z_][a-zA-Z_0-9]*"
+RESERVED = {"World::" + name + "Component" for name in ("NetworkIdentity", "Transform", "Hierarchy", "Tag", "UUID")}
 
 
 def require(condition, message):
@@ -25,6 +31,12 @@ def decode(pairs):
     return result
 
 
+def canonical_number(value):
+    # WUI and the runtime parse JSON numbers as doubles, then validate
+    # integrality and range. Preserve booleans and reject fractional inputs.
+    return int(value) if type(value) is float and value.is_integer() else value
+
+
 def rule(item, location):
     require(isinstance(item, dict) and {"id","kind","name","limit","realtime"} <= item.keys(),
             f"{location}: incomplete network rule")
@@ -35,14 +47,37 @@ def rule(item, location):
     require(isinstance(kind, str) and kind in KINDS and type(fast) is bool and not (fast and kind == "field"),
             f"{location}: invalid direction or reliability")
     require(type(size) is int and 1 <= size <= (1100 if fast else 60000), f"{location}: invalid size")
-    return dict(id=number, name=name, kind=kind, limit=size, realtime=fast)
+    result = dict(id=number, name=name, kind=kind, limit=size, realtime=fast)
+    if item.keys() & POLICY_KEYS:
+        require(POLICY_KEYS <= item.keys() and kind != "field", f"{location}: invalid message policy")
+        rate, budget, priority = item["rate"], item["bandwidth"], item["priority"]
+        require(all(type(v) is int for v in (rate, budget, priority)) and 0 <= rate <= 10000 and
+                (budget == 0 or size + 25 <= budget <= 16777216) and 0 <= priority <= 2,
+                f"{location}: invalid message budget, frequency or priority")
+        if (rate, budget, priority) != (0, 0, 1):
+            result.update(rate=rate, bandwidth=budget, priority=priority)
+    if item.keys() & BINDING_KEYS:
+        require(BINDING_KEYS <= item.keys() and kind == "field", f"{location}: invalid field binding")
+        path, tag, scope = item["bind"], item["valueType"], item["visibility"]
+        require(isinstance(path, str) and len(path) <= 161 and
+                re.fullmatch(rf"(?:{IDENTIFIER}::)+{IDENTIFIER}\.{IDENTIFIER}", path),
+                f"{location}: expected Namespace::Component.Property")
+        component, prop = path.split(".")
+        require(component not in RESERVED and len(component) <= 96 and len(prop) <= 64,
+                f"{location}: invalid bound component")
+        require(isinstance(tag, str) and tag in WIDTHS and WIDTHS[tag] <= size,
+                f"{location}: invalid field type or byte limit")
+        require(scope in ("relevant", "owner"), f"{location}: invalid field visibility")
+        result.update(bind=path, valueType=tag, visibility=scope)
+    return result
 
 
 def document(path):
     if not path.exists():
         return [], set()
     require(path.stat().st_size <= 1048576, f"{path}: protocol exceeds 1 MiB")
-    doc = json.loads(path.read_text(encoding="utf-8-sig"), object_pairs_hook=decode)
+    doc = json.loads(path.read_text(encoding="utf-8-sig"), object_pairs_hook=decode,
+                     parse_float=lambda text: canonical_number(float(text)))
     require(isinstance(doc, dict) and type(doc.get("version")) is int and doc["version"] == 1
             and isinstance(doc.get("rules"), list), f"{path}: unsupported format")
     retired = doc.get("retired", [])
@@ -87,12 +122,20 @@ def annotations(path, cpp):
                 if not line[:pos].strip() and re.match(r"@net(?:\s|$)", body):
                     where = f"{path}:{number}"
                     parts = body.split()
-                    require(len(parts) == 6 and parts[1].isascii() and parts[1].isdigit()
+                    require(len(parts) in (6, 9) and parts[1].isascii() and parts[1].isdigit()
                             and parts[4].isascii() and parts[4].isdigit()
                             and parts[5] in ("reliable", "realtime"),
-                            f"{where}: expected @net ID KIND NAME BYTES reliable|realtime")
+                            f"{where}: expected @net ID KIND NAME BYTES reliable|realtime [PATH TYPE VISIBILITY]")
+                    binding = {}
+                    if len(parts) == 9:
+                        if parts[2] == "field":
+                            binding = dict(bind=parts[6], valueType=parts[7], visibility=parts[8])
+                        else:
+                            require(all(v.isascii() and v.isdigit() for v in parts[6:]),
+                                    f"{where}: expected messages/s, bytes/s and priority")
+                            binding = dict(rate=int(parts[6]), bandwidth=int(parts[7]), priority=int(parts[8]))
                     yield rule(dict(id=int(parts[1]), kind=parts[2], name=parts[3],
-                                    limit=int(parts[4]), realtime=parts[5]=="realtime"), where), where
+                                    limit=int(parts[4]), realtime=parts[5]=="realtime", **binding), where), where
                 continuation = cpp and line.endswith("\\")
                 break
             if cpp and line.startswith("/*", pos):
@@ -131,7 +174,7 @@ def compile_protocol(project):
                 continue
             require(path.resolve().is_relative_to(project), f"Source outside project: {path}")
             entries.extend(annotations(path, directory == "src"))
-    ids, names = {}, {}
+    ids, names, bindings = {}, {}, {}
     used = panel_retired | retired
     all_rules = [(r, f"{PANEL}:rules[{i}]") for i, r in enumerate(visible)] + entries
     require(len(all_rules) <= 256, "More than 256 network rules")
@@ -140,6 +183,11 @@ def compile_protocol(project):
         require(number not in used, f"{where}: retired ID {number}")
         require(number not in ids, f"{where}: ID {number} already declared at {ids.get(number)}")
         require(name not in names, f"{where}: {name} already declared at {names.get(name)}")
+        if "bind" in row:
+            path = row["bind"]
+            require(path not in bindings, f"{where}: duplicate field {path}, first bound at {bindings.get(path)}")
+            require(len(bindings) < 64, f"{where}: more than 64 automatic field bindings")
+            bindings[path] = where
         ids[number], names[name] = where, where
     for row in old:
         if row["id"] not in ids and row["id"] not in panel_retired:
@@ -178,10 +226,22 @@ def generate(project, check=False, header=None, luau=None):
                           f'    static constexpr std::uint32_t MaxBytes = {r["limit"]};',
                           f'    static constexpr const char* Kind = "{r["kind"]}";',
                           f'    static constexpr bool Realtime = {str(r["realtime"]).lower()};', "};"])
+            if "rate" in r:
+                lines[-1:] = [f'    static constexpr std::uint32_t Rate = {r["rate"]};',
+                              f'    static constexpr std::uint32_t Bandwidth = {r["bandwidth"]};',
+                              f'    static constexpr std::uint32_t Priority = {r["priority"]};', "};"]
+            if "bind" in r:
+                lines[-1:] = [f'    static constexpr const char* Property = "{r["bind"]}";',
+                              f'    static constexpr const char* ValueType = "{r["valueType"]}";',
+                              f'    static constexpr bool OwnerOnly = {str(r["visibility"] == "owner").lower()};', "};"]
         update(Path(header), "\n".join(lines + ["}", ""]), check)
     if luau:
         lines = ["--!strict", "return table.freeze({"]
         for r in rows:
+            if "rate" in r:
+                lines.append(f'    -- {r["rate"]} messages/s, {r["bandwidth"]} B/s, priority {r["priority"]}')
+            if "bind" in r:
+                lines.append(f'    -- {r["bind"]} ({r["valueType"]}, {r["visibility"]})')
             lines.extend([f'    -- {r["kind"]}, {r["limit"]} bytes, ' + ("realtime" if r["realtime"] else "reliable"),
                           f'    ["{r["name"]}"] = {r["id"]},'])
         update(Path(luau), "\n".join(lines + ["})", ""]), check)

@@ -1,0 +1,6 @@
+id: we.online.eos
+name: Epic Online Services
+version: 1.0.0
+engine: ">=2.0"
+provides: [online.eos]
+ship: auto

@@ -10,6 +10,7 @@
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
+#include <map>
 #include <set>
 #include <stdexcept>
 
@@ -87,11 +88,11 @@ namespace
     {
         Ref<Scene> Source, Replica;
         NetReplication Server, Client;
-        uint32_t Epoch = 1, Player, Interval, Retry;
+        uint32_t Epoch = 1, Player, Interval, Retry, Hz;
         uint64_t Tick = 0;
 
         Link(const Level::LevelPackage& package, WorldContext& context, uint32_t hz)
-            : Source(package.Instantiate(context)), Replica(package.Instantiate(context))
+            : Source(package.Instantiate(context)), Replica(package.Instantiate(context)), Hz(hz)
         {
             CHECK(Source && Replica && Source != Replica);
             Player = Policy(*Source, One).Owner;
@@ -293,9 +294,11 @@ namespace
         policy.Owner = other;
         const auto blocked = link.Next(1, false);
         CHECK(blocked.Type == Kind::Hide);
+        CHECK(!link.Server.Relevant(link.Player,Key));
         const auto hide = link.Next();
         CHECK(hide.Type == Kind::Hide);
         CHECK(link.Deliver(hide).Data.empty());
+        CHECK(!link.Client.Resolve(*link.Replica,Key));
         Matches(*link.Replica, Key, original);
         CHECK(!Policy(*link.Replica, Key).Owner);
         CHECK(link.Deliver(inFlight).Data.empty() && link.Deliver(returned).Data.empty());
@@ -311,6 +314,8 @@ namespace
         const auto allowed = link.Next();
         CHECK(allowed.Full());
         link.Sync(allowed);
+        CHECK(link.Server.Relevant(link.Player,Key));
+        CHECK(link.Client.Resolve(*link.Replica,Key)==link.Replica->GetEntityByUUID(Key));
         CHECK(link.Deliver(hide).Data.empty());
         Matches(*link.Replica, Key, key);
         // Region is an additional permission, independent of distance and team.
@@ -397,8 +402,11 @@ namespace
         key.SetLocation(Pose(scene, Door).Location);
         const auto visible = link.Next();
         link.Sync(visible);
+        CHECK(link.Server.PublicObject(Key));
         CHECK(!link.Server.Retire(Floor));
         CHECK(link.Server.Retire(Key) && !link.Server.Retire(Key));
+        CHECK(!link.Server.Relevant(link.Player,Key) && !link.Server.Resolve(scene,Key));
+        CHECK(!link.Server.PublicObject(Key));
         const auto hide = link.Next();
         CHECK(hide.Type == Kind::Hide);
         link.Deliver(hide);
@@ -494,6 +502,7 @@ namespace
         catch(const std::invalid_argument&) { rejected=true; }
         CHECK(rejected);
         link.Exchange(first);
+        CHECK(server.Relevant(link.Player,child) && link.Client.Resolve(replica,child)==replica.GetEntityByUUID(child));
         CheckClone(replica,parent,Door,0);
         CheckClone(replica,child,Key,parent);
         Matches(replica,child,Pose(scene,child));
@@ -531,6 +540,10 @@ namespace
         auto& rule=Policy(scene,parent);
         const auto distance=glm::distance(root.Location,Pose(scene,One).Location);
         rule.Radius=distance/(2.0f*std::max({root.Scale.x,root.Scale.y,root.Scale.z}));
+        server.Begin(scene,++link.Tick,link.Epoch);
+        CHECK(!server.PublicObject(child) && !server.PublicObject(parent));
+        auto refused=link.Capture(child,link.Player,false);
+        CHECK(refused.Type==Kind::Hide && !server.Relevant(link.Player,child) && !server.Relevant(link.Player,parent));
         const auto leave=link.Batch();
         CHECK(Find(leave,child,Kind::Hide)<Find(leave,parent,Kind::Hide));
         link.Exchange(leave);
@@ -607,6 +620,7 @@ namespace
         local.AddComponent<NetworkIdentityComponent>(rule);
         link.Exchange(link.Batch());
         Matches(replica,collision,placed);
+        CHECK(!link.Client.Resolve(replica,collision));
         CHECK(Policy(replica,collision).Owner==rule.Owner);
         CHECK(link.Server.Retire(collision));
         link.Exchange(link.Batch());
@@ -659,8 +673,10 @@ namespace
         CHECK(Policy(scene,root).Owner==0);
         link.Exchange(link.Batch());
         CHECK(!replica.GetEntityByUUID(root));
+        CHECK(!link.Client.Resolve(replica,child));
         replica.FlushStructuralChanges();
         CheckClone(replica,child,Key,root);
+        CHECK(link.Client.Resolve(replica,child)==replica.GetEntityByUUID(child));
         const auto pending=link.Server.Spawn(scene,Key);
         CHECK(pending && link.Server.Retire(pending));
         link.Server.RestoreLocalScene();
@@ -672,6 +688,155 @@ namespace
             CHECK(target->GetEntityByUUID(Key) && target->GetEntityByUUID(Door));
             target->OnRuntimeStop();
         }
+    }
+
+    void FieldInterest(Link& link)
+    {
+        auto& scene=*link.Source;
+        auto& replica=*link.Replica;
+        auto& rule=Policy(scene,Key);
+        auto& viewer=Policy(scene,One);
+        const auto other=Policy(scene,Two).Owner;
+        rule.SyncTransform=Policy(replica,Key).SyncTransform=false;
+        rule.Team=viewer.Team=link.Player;
+        rule.Region=viewer.Region=other;
+        const auto& key=Pose(scene,Key);
+        const auto distance=glm::distance(key.Location,Pose(scene,One).Location);
+        rule.Radius=distance*1.01f/std::max({key.Scale.x,key.Scale.y,key.Scale.z});
+        const auto first=link.Batch();
+        for(const auto& packet:first) CHECK(packet.Id!=Key);
+        link.Exchange(first);
+        auto relevant=[&]{return link.Server.Relevant(link.Player,Key);};
+        CHECK(relevant() && !link.Server.Relevant(other,Key));
+        CHECK(link.Client.Resolve(replica,Key)==replica.GetEntityByUUID(Key));
+        CHECK(!link.Client.Resolve(replica,Floor));
+        Policy(replica,Key).Enabled=false;
+        CHECK(!link.Client.Resolve(replica,Key));
+        Policy(replica,Key).Enabled=true;
+        viewer.Team=other;
+        CHECK(link.Batch().empty() && !relevant());
+        viewer.Team=rule.Team;
+        viewer.Region=link.Player;
+        CHECK(link.Batch().empty() && !relevant());
+        viewer.Region=rule.Region;
+        CHECK(link.Batch().empty() && relevant());
+        rule.Radius*=0.5f;
+        CHECK(link.Batch().empty() && !relevant());
+        rule.Radius=0;
+        rule.OwnerOnly=true;
+        rule.Owner=other;
+        CHECK(link.Batch().empty() && !relevant());
+        rule.Owner=link.Player;
+        CHECK(link.Batch().empty() && relevant());
+        CHECK(link.Server.Retire(Key) && !relevant() && link.Batch().empty());
+    }
+
+    void MeteredRecovery(Link& link)
+    {
+        auto& server=link.Server;
+        auto& scene=*link.Source;
+        const auto other=Policy(scene,Two).Owner;
+        // Exactly one full preplaced pose, independently for each player.
+        constexpr uint32_t baseline=1+4+8*3+4*2+4*10;
+        server.SetBudget(baseline*link.Hz);
+        server.Begin(scene,++link.Tick,link.Epoch);
+        const auto rejected=link.Capture(One,link.Player,false);
+        CHECK(rejected.Full() && rejected.Data.size()==baseline);
+        CHECK(!server.Relevant(link.Player,One) && !server.Relevant(link.Player,Key));
+        const auto blocked=server.Deferred(link.Player);
+        CHECK(blocked && !server.Deferred(other));
+        const auto accepted=link.Capture(One,link.Player);
+        CHECK(accepted.Data==rejected.Data && server.Relevant(link.Player,One));
+        CHECK(!server.Relevant(link.Player,Key) && server.Deferred(link.Player)==blocked);
+        link.Exchange({accepted});
+        CHECK(link.Batch(0).empty() && server.Deferred(link.Player)==blocked);
+        const auto second=link.Batch(0,other);
+        CHECK(second.size()==1 && second.front().Id==Two && second.front().Full());
+        CHECK(server.Relevant(other,Two) && !server.Relevant(link.Player,Two));
+
+        // With the real project's fixed clock the minimum budget earns less
+        // than a 21-byte Hide in one step. Withdraw access before it fits.
+        constexpr uint32_t minimum=1024;
+        server.SetBudget(minimum);
+        auto& pawn=Policy(scene,One);
+        pawn.OwnerOnly=true;
+        pawn.Owner=other;
+        const auto hideSteps=(21*link.Hz+minimum-1)/minimum;
+        CHECK(hideSteps>1);
+        for(uint32_t i=1;i<hideSteps;++i)
+        {
+            CHECK(link.Batch().empty());
+            CHECK(!server.Relevant(link.Player,One));
+            CHECK(server.Deferred(link.Player)>blocked);
+        }
+        const auto hide=link.Batch();
+        CHECK(hide.size()==1 && hide.front().Type==Kind::Hide && hide.front().Id==One);
+        link.Exchange(hide);
+        CHECK(!link.Client.Resolve(*link.Replica,One));
+        pawn.Owner=link.Player;
+        server.SetBudget(0);
+        const auto recovered=link.Batch();
+        CHECK(recovered[Find(recovered,One,Kind::Transform)].Full());
+        link.Exchange(recovered);
+        CHECK(link.Client.Resolve(*link.Replica,One) && server.Relevant(link.Player,One));
+        CHECK(server.Deferred(link.Player)>blocked);
+        server.RemoveViewer(link.Player);
+        CHECK(!server.Deferred(link.Player) && !server.Relevant(link.Player,One));
+    }
+
+    void MeteredFairness(Link& link)
+    {
+        auto& scene=*link.Source;
+        auto& server=link.Server;
+        constexpr uint32_t rate=1024;
+        server.SetBudget(rate);
+        const auto parent=server.Spawn(scene,Door);
+        const auto child=server.Spawn(scene,Key,link.Player,parent);
+        CHECK(parent && child);
+        Policy(scene,One).RateHz=120;
+        auto& pawn=Pose(scene,One);
+        const auto start=pawn.Location;
+        const auto towardKey=glm::vec3(Pose(scene,Key).Location.x-start.x,0,0);
+        CHECK(glm::length(towardKey)<glm::distance(Pose(scene,Door).Location,start));
+        uint64_t bytes=0;
+        std::map<uint64_t,uint64_t> first;
+        bool delta=false;
+        for(uint32_t step=1;step<=link.Hz;++step)
+        {
+            pawn.SetLocation(start+towardKey*(float(step)/link.Hz));
+            const auto batch=link.Batch();
+            for(const auto& packet:batch)
+            {
+                bytes+=packet.Data.size();
+                CHECK(bytes*link.Hz<=uint64_t(step)*rate);
+                if(first.empty()) CHECK(packet.Id==One);
+                if(packet.Id==child) CHECK(first.count(parent));
+                if(first.emplace(packet.Id,step).second)
+                    CHECK(packet.Full() || packet.Type==Kind::Spawn);
+                else if(packet.Id==One)
+                {
+                    CHECK(packet.Base && packet.Mask==1 && packet.Data.size()==41);
+                    delta=true;
+                }
+                CHECK(server.Relevant(link.Player,packet.Id));
+            }
+            link.Exchange(batch);
+            for(auto id:{One,Two,Door,Key,parent,child})
+                CHECK(server.Relevant(link.Player,id)==(first.count(id)!=0));
+        }
+        CHECK(first.size()==6 && delta && server.Deferred(link.Player)>0);
+        CHECK(first.at(Key)<first.at(Door) && first.at(parent)<first.at(child));
+        CheckClone(*link.Replica,child,Key,parent);
+        Matches(*link.Replica,child,Pose(scene,child));
+        // Simulate a long gap in observation. More than a burst's worth of
+        // new spawns are waiting and cannot all consume the backlog at once.
+        for(unsigned i=0;i<6;++i) CHECK(server.Spawn(scene,Key));
+        const auto burst=link.Batch(10*link.Hz);
+        uint64_t burstBytes=0;
+        for(const auto& packet:burst) burstBytes+=packet.Data.size();
+        CHECK(burstBytes>0 && burstBytes<=rate/4 && burst.size()<6);
+        server.RemoveViewer(link.Player);
+        CHECK(link.Batch(0).empty()); // Late join gets one step, not the age of the match.
     }
 
     void Fairness(Link& link)
@@ -747,13 +912,13 @@ int main(int argc,char** argv)
         if (!package.Load(project/"assets/scenes/NetworkCoop.wlevel",&error)) throw std::runtime_error(error);
         CHECK(package.FindEntity(Key) && package.FindEntity(Door) && package.FindEntity(One) && package.FindEntity(Two));
         for (auto run : {Recovery, Permissions, Relevance, Retirement, DynamicLifecycle, DynamicRecovery,
-                         DynamicLimits, DynamicActiveScene, Fairness})
+                         DynamicLimits, DynamicActiveScene, FieldInterest, MeteredRecovery, MeteredFairness, Fairness})
         {
             Link link(package,context,desc.FixedStepHz);
             run(link);
         }
         Gameplay::GameApp::Shutdown();
-        std::printf("NetReplication passed: NetworkCoop, %u Hz, loss, permissions, relevance, retirement, dynamic hierarchy, active scenes, fairness\n",
+        std::printf("NetReplication passed: NetworkCoop, %u Hz, loss, permissions, field interest, retirement, dynamic hierarchy, active scenes, metering, fairness\n",
                     desc.FixedStepHz);
         return 0;
     }

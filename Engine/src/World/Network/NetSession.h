@@ -13,7 +13,7 @@ namespace World::Network
     enum class NetworkPreset : uint8_t { Off, Typical, Poor };
     enum class Phase : uint8_t { Offline, Connecting, Waiting, Playing, Failed };
     enum class MessageKind : uint8_t { Request, Event, Field };
-    enum class Notice : uint8_t { Connected, Members, Request, Event, Field, Removed, Scene, Disconnected, Error };
+    enum class Notice : uint8_t { Connected, Members, Request, Event, Field, Removed, Scene, Disconnected, Error, RateLimited };
     enum class OperationState : uint8_t { Unknown, Pending, Succeeded, Failed, Cancelled };
 
     // All memory stays with WorldRuntime. Message references last through the
@@ -91,6 +91,13 @@ namespace World::Network
 
         // Declare once before the first handshake. Ids 1..65534 are project-owned.
         bool Define(uint32_t id, const char* name, MessageKind kind, uint32_t limit, bool realtime = false);
+        // Bind a reliable field to a registered, writable component property.
+        // Example: "World::HealthComponent.CurrentHealth", "float".
+        bool BindField(uint32_t id,const char* path,const char* valueType,bool ownerOnly=false);
+        bool SetReplicationBudget(uint32_t bytesPerSecond);
+        // Request/event admission. Limits are per second, 0 disables each limit.
+        // Priority 0..2 controls queue headroom without reordering accepted data.
+        bool SetMessagePolicy(uint32_t id,uint32_t rate,uint32_t bytesPerSecond,uint32_t priority=1);
         bool On(uint32_t id, Receiver receiver, void* context);
         // Startup contract: refuse play if this handler is missing or already owned.
         bool OnRequired(uint32_t id, Receiver receiver, void* context);

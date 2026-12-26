@@ -201,7 +201,7 @@ EditorShell::EditorShell(EditorLayer& editor, bool launcherMode) : m_Editor(edit
 		m_PanelRegistry.emplace("hierarchy", std::make_unique<HierarchyPanel>());
 		m_Theme = Wui::CurrentTheme();
 		m_ThemeGeneration = Wui::ThemeGeneration();
-		m_PanelRegistry.emplace("properties", std::make_unique<PropertiesPanel>(*this));
+		m_PanelRegistry.emplace("properties", std::make_unique<PropertiesPanel>(*this, &m_Editor.NetworkPlay()));
 		m_PanelRegistry.emplace("content_browser", std::make_unique<ContentBrowserPanel>(*this));
 		m_PanelRegistry.emplace("view", std::make_unique<ViewportPanel>(*this));
 		m_PanelRegistry.emplace("systems", std::make_unique<SystemsPanel>());

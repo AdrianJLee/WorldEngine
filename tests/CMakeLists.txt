@@ -45,6 +45,11 @@ if(WIN32)
         --project "${CMAKE_SOURCE_DIR}/templates/project-example")
     set_tests_properties(World.NetDedicated PROPERTIES TIMEOUT 180 WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
     if(TARGET Runtime AND NOT WLD_GAME_PROJECT_DIR)
+        add_test(NAME World.NetBoundFields COMMAND "${Python3_EXECUTABLE}" -B
+            "${CMAKE_SOURCE_DIR}/tests/Network/BoundFields.py" --runtime "$<TARGET_FILE:Runtime>"
+            --server "$<TARGET_FILE:WorldServer>")
+        set_tests_properties(World.NetBoundFields PROPERTIES TIMEOUT 90 RUN_SERIAL TRUE
+            WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
         add_test(NAME World.NetPublishedLobby COMMAND "${Python3_EXECUTABLE}" -B
             "${CMAKE_SOURCE_DIR}/tests/Network/PlayLobby.py" --runtime "$<TARGET_FILE:Runtime>"
             --server "$<TARGET_FILE:WorldServer>" --packaged)

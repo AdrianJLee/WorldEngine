@@ -15,10 +15,11 @@
 
 namespace World
 {
+	class NetworkPlaySession;
 	class PropertiesPanel final : public EditorPanel
 	{
 	public:
-		explicit PropertiesPanel(PanelHost& host);
+		explicit PropertiesPanel(PanelHost& host, const NetworkPlaySession* network = nullptr);
 		const char* Id() const override { return "properties"; }
 		const char* Title() const override { return "Properties"; }
 		void OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host) override;
@@ -234,6 +235,7 @@ namespace World
 		void SaveState() const;
 
 		PanelHost& m_Host;
+		const NetworkPlaySession* m_Network;
 		bool m_ReadOnly = false;
 		bool m_AddOpen = false;
 		bool m_AddCategoryAll = true;

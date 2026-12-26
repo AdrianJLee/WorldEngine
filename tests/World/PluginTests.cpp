@@ -263,7 +263,9 @@ namespace
 			const auto mark = LogMark();
 			CHECK(rejected.LoadAll(context, &error) == PluginStatus::Rejected);
 			CHECK(LogContains(LogSince(mark), "online: provisional provider unavailable"));
+			CHECK(LogCount(LogSince(mark), "online: managed cleanup") == 1);
 			CHECK(!OnlineCapabilities("pluginDirectory"));
+			CHECK(!LogContains(LogSince(mark), "online: cleanup registered another provider"));
 		}
 
 		struct Reply
@@ -320,6 +322,7 @@ namespace
 			const auto mark = LogMark();
 			CHECK(manager.Unload(fields.Id, context, &error) == PluginStatus::Ok);
 			CHECK(LogContains(LogSince(mark), "online: provider unregistered"));
+			CHECK(LogCount(LogSince(mark), "online: managed cleanup") == 1);
 			CHECK(!OnlineCapabilities("pluginDirectory") && !OnlineCapabilities("forgotten"));
 			CHECK(!start(pluginService, cancelled) && client.LastError() == ServiceError::Denied);
 			// Windows won't overwrite an image still mapped by the loader.
@@ -348,6 +351,7 @@ namespace
 			CHECK(manager.LoadedCount() == 1);
 		}
 		CHECK(LogCount(LogSince(shutdownMark), "online: cancelled SDK request") == 1);
+		CHECK(LogCount(LogSince(shutdownMark), "online: managed cleanup") == 1);
 		CHECK(!OnlineCapabilities("pluginDirectory") && !client.Cancel(abandonedId));
 		client.Pump();
 		CHECK(!abandoned.Id && independent.Id == independentId &&

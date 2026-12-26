@@ -10,7 +10,7 @@ namespace World::Network::Wire
     using Bytes = std::vector<uint8_t>;
     enum class Kind : uint8_t { Hello=1, Welcome, Reject, Roster, Ready, Leave, Kick, Scene, Message,
                                 Forget, Despawn, Transform, Hide, Ack, ChangeOwner, Resync, Suspend, Baseline,
-                                Spawn, LevelLoaded, LevelStart };
+                                Spawn, LevelLoaded, LevelStart, AutoField, RevokeFields, RequestLimited };
 
     struct Writer
     {

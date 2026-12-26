@@ -1187,7 +1187,7 @@ bool MatchesComponentFilter(const Schema::TypeSchema& schema, const std::string&
 
 }
 
-PropertiesPanel::PropertiesPanel(PanelHost& host) : m_Host(host), m_StatePath(std::string(WLD_LOCAL_DIR) + "wui-properties.json"){
+PropertiesPanel::PropertiesPanel(PanelHost& host, const NetworkPlaySession* network) : m_Host(host), m_Network(network), m_StatePath(std::string(WLD_LOCAL_DIR) + "wui-properties.json"){
 		LoadState();
 	}
 
