@@ -89,6 +89,29 @@ namespace World
 			return field ? field->AsString() : std::string();
 		}
 
+		std::string SessionFailure(const Json& status)
+		{
+			const auto code = Text(status, "errorCode");
+			const auto raw = Text(status, "error");
+			if (code.empty() || code == "none") return raw;
+			if (code == "version_mismatch") return Wui::Tr("panel.network.failure.version", "Project or network rules differ. Rebuild both roles with compatible rules.");
+			if (code == "room_full") return Wui::Tr("panel.network.failure.full", "No seat is available. Retry after a player leaves or their reservation expires.");
+			if (code == "resume_expired") return Wui::Tr("panel.network.failure.expired", "The reserved seat expired. Join again as a new player.");
+			if (code == "kicked") return Wui::Tr("panel.network.failure.kicked", "The host removed this player.");
+			if (code == "server_draining") return Wui::Tr("panel.network.failure.draining", "The server is shutting down. Choose another server.");
+			if (code == "access_denied") return Wui::Tr("panel.network.failure.denied", "Admission denied. Check room membership or obtain a new ticket.");
+			if (code == "unreachable") return Wui::Tr("panel.network.failure.unreachable", "Host unreachable. Check the address and connection path before retrying.");
+			if (code == "timeout") return Wui::Tr("panel.network.failure.timeout", "The connection timed out. Check the host and try again.");
+			if (code == "disconnected") return Wui::Tr("panel.network.failure.disconnected", "Connection lost. Retry when the host is reachable.");
+			if (code == "service_unavailable") return Wui::Tr("panel.network.failure.unavailable", "The server is unavailable. Retry later.");
+			if (code == "service_rejected") return Wui::Tr("panel.network.failure.rejected", "The lobby service rejected the request. Check the room and account.");
+			if (code == "listen_failed") return Wui::Tr("panel.network.failure.listen", "Cannot listen on this port. Select a free port.");
+			if (code == "queue_full") return Wui::Tr("panel.network.failure.queue", "The network queue is full. Reduce the message rate and reconnect.");
+			if (code == "level_mismatch") return Wui::Tr("panel.network.failure.level", "Could not load the network level. Check both content packages.");
+			if (code == "configuration") return Wui::Tr("panel.network.failure.config", "Check the network settings.") + " " + raw;
+			return raw;
+		}
+
 		template<typename Choice, size_t N>
 		Choice ReadChoice(const Json& obj, const char* key, const std::array<const char*, N>& names)
 		{
@@ -866,7 +889,7 @@ namespace World
 				if (!state.empty() && (Text(*status, "role") == peer.Role || state == "failed" || state == "offline"))
 				{
 					peer.State = state;
-					peer.Error = Text(*status, "error");
+					peer.Error = SessionFailure(*status);
 					peer.Route = Text(*status, "route");
 					peer.Players = Integer(*status, "players", 0);
 					peer.Ready = Integer(*status, "ready", 0);

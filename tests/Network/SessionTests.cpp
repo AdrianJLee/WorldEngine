@@ -61,6 +61,8 @@ namespace
         CHECK(n.BindField(Tint,"World::MeshRendererComponent.Color","vec4"));
         CHECK(!n.BindField(Tint,"World::HealthComponent.CurrentHealth","float"));
         CHECK(n.BindField(PrivateHealth,"World::HealthComponent.CurrentHealth","float",true));
+        CHECK(n.SetFieldOptional(PrivateHealth) && !n.SetFieldOptional(SlowAction));
+        CHECK(!n.FieldNegotiated(PrivateHealth));
     }
     constexpr uint64_t HistoryCount = 2049; // more than one 64 KiB baseline message
     constexpr char Loopback[] = "127.0.0.1";
@@ -116,9 +118,11 @@ namespace
         const auto invalid = net.Host(0, 0);
         CHECK(invalid && net.Operation(invalid) == OperationState::Failed && !net.Cancel(invalid));
         CHECK(net.GetRole() == Role::Offline && *net.Error());
+        CHECK(std::string(net.ErrorCode())=="configuration" && !net.CanRetry());
 
         const auto started = net.Host(0, 2);
         CHECK(started && net.Operation(started) == OperationState::Succeeded && !net.Cancel(started));
+        CHECK(std::string(net.ErrorCode())=="none" && !net.CanRetry());
         const auto port = net.Port();
         const auto owner = net.LocalId();
         CHECK(port && owner && net.IsAuthority() && net.PlayerCount() == 1);
@@ -235,11 +239,15 @@ namespace
         {
             CHECK(net.Operation(op) == OperationState::Failed && net.State() == Phase::Failed);
             CHECK(std::string(net.Error()) == (mode=="mismatch"?"version mismatch":"room full"));
+            CHECK(std::string(net.ErrorCode()) == (mode=="mismatch"?"version_mismatch":"room_full"));
+            CHECK(net.CanRetry()==(mode=="full"));
             CHECK(!net.LocalId() && !net.PlayerCount() && !net.IsAuthority());
             return;
         }
 
         CHECK(net.Operation(op) == OperationState::Succeeded && net.GetRole() == Role::Client);
+        CHECK(net.FieldNegotiated(PrivateHealth) && net.FieldNegotiated(Tint));
+        CHECK(!net.SetFieldOptional(PrivateHealth,false) && !net.FieldNegotiated(SlowAction));
         CHECK(net.PlayerCount() == 2 && net.LocalId() && !net.IsAuthority());
         CHECK(!net.Send(Result,"won",3) && !net.Send(Inventory,"key",3));
         CHECK(!net.Send(Action,"take",4,0,Key) && !net.NextScene() && !net.Kick(net.PlayerAt(0)));
@@ -333,6 +341,7 @@ namespace
         CHECK(resumed!=0);
         Until(scene,[&] { collect(); return net.Operation(resumed)==OperationState::Succeeded && shared; });
         CHECK(net.LocalId()==player && baselineCount==HistoryCount && net.SetReady(true));
+        CHECK(net.FieldNegotiated(PrivateHealth));
         Until(scene,[&] { collect(); return net.State()==Phase::Playing && clonePresent() && Color(scene,clone)==keyColor && healthArrivals==2; });
         CHECK(net.Send(SlowAction,"take",4,0,Key,40));
         CHECK(net.Send(Action,"take",4,0,Key,41));
@@ -444,6 +453,7 @@ namespace
         // properties on the preplaced object, including owner-only health.
         scene.GetEntityByUUID(Key).GetComponent<NetworkIdentityComponent>().SyncTransform=false;
         CHECK(guestId && net.TransferOwner(scene,Key,guestId));
+        CHECK(net.FieldNegotiated(PrivateHealth,guestId) && !net.FieldNegotiated(PrivateHealth,net.LocalId()));
         CHECK(net.Send(Result,"pause",5,guestId));
         // Poll only after the abandoned request was revoked. Seeing it here
         // would let an already disconnected player mutate the authority.

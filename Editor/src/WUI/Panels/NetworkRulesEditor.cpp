@@ -208,10 +208,10 @@ namespace World
 			bool Realtime = false;
 			MessagePolicy Policy;
 			std::string Binding, ValueType;
-			bool OwnerOnly = false;
+			bool OwnerOnly = false, Optional = false;
 			bool ValidBinding() const
 			{
-				if (Binding.empty()) return ValueType.empty() && !OwnerOnly;
+				if (Binding.empty()) return ValueType.empty() && !OwnerOnly && !Optional;
 				const auto dot = Binding.rfind('.');
 				if (Type != 2 || dot == std::string::npos) return false;
 				const Network::FieldBinding binding { Binding.substr(0, dot), Binding.substr(dot+1), ValueType, OwnerOnly };
@@ -263,16 +263,20 @@ namespace World
 						if (Type == 2 || rate.empty() || bandwidth.empty() || priority.empty()) return false;
 						Policy = { Integer(rate), Integer(bandwidth), Integer(priority) };
 					}
-					if (!Find(fields, "bind").empty() || !Find(fields, "valueType").empty() || !Find(fields,"visibility").empty())
+					const auto optional = Find(fields, "optional");
+					if (!Find(fields, "bind").empty() || !Find(fields, "valueType").empty()
+						|| !Find(fields, "visibility").empty() || !optional.empty())
 					{
 						Binding = String(fields, "bind");
 						ValueType = String(fields, "valueType");
 						const auto scope = String(fields, "visibility");
-						if (Binding.empty() || ValueType.empty() || (scope != "owner" && scope != "relevant")) return false;
+						if (Type != 2 || Binding.empty() || ValueType.empty() || (scope != "owner" && scope != "relevant")) return false;
+						if (!optional.empty() && optional != "true" && optional != "false") return false;
 						OwnerOnly = scope == "owner";
+						Optional = optional == "true";
 					}
 					Extra = std::make_shared<std::string>(Extras(fields, { "id", "name", "kind", "limit", "realtime",
-						"rate", "bandwidth", "priority", "bind", "valueType", "visibility" }));
+						"rate", "bandwidth", "priority", "bind", "valueType", "visibility", "optional" }));
 				}
 				return true;
 			}
@@ -297,8 +301,11 @@ namespace World
 						text += ",\"rate\":" + std::to_string(Policy.Rate) + ",\"bandwidth\":" + std::to_string(Policy.Bandwidth)
 							+ ",\"priority\":" + std::to_string(Policy.Priority);
 					if (!Binding.empty())
+					{
 						text += ",\"bind\":" + Quote(Binding) + ",\"valueType\":" + Quote(ValueType)
 							+ ",\"visibility\":" + Quote(OwnerOnly ? "owner" : "relevant");
+						if (Optional) text += ",\"optional\":true";
+					}
 				}
 				if (Extra) text += *Extra;
 				return text + "}";
@@ -472,7 +479,7 @@ namespace World
 			const auto digits = [](const std::string& value) { return value.find_first_not_of("0123456789") == value.npos; };
 			std::string first, second, third;
 			const bool hasOptions = bool(fields >> first);
-			bool valid = !hasOptions || ((fields >> second >> third) && !(fields >> extra));
+			bool valid = !hasOptions || bool(fields >> second >> third);
 			if (hasOptions && valid)
 			{
 				if (kind == "field")
@@ -481,12 +488,18 @@ namespace World
 					rule.ValueType = second;
 					rule.OwnerOnly = third == "owner";
 					valid = rule.OwnerOnly || third == "relevant";
+					if (fields >> extra)
+					{
+						rule.Optional = extra == "optional";
+						valid = valid && rule.Optional;
+					}
 				}
 				else
 				{
 					valid = digits(first) && digits(second) && digits(third);
 					if (valid) rule.Policy = { Integer(first), Integer(second), Integer(third) };
 				}
+				if (fields >> extra) valid = false;
 			}
 			if (base && valid && digits(id) && digits(limit)
 				&& (delivery == "reliable" || delivery == "realtime"))
@@ -502,7 +515,11 @@ namespace World
 					source.Name = std::move(rule.Name);
 					source.Binding = rule.Binding;
 					source.Details = "   /   " + kind + "  " + limit + " B  " + delivery;
-					if (!rule.Binding.empty()) source.Details += "  " + rule.Binding + "  " + rule.ValueType + "  " + third;
+					if (!rule.Binding.empty())
+					{
+						source.Details += "  " + rule.Binding + "  " + rule.ValueType + "  " + third;
+						if (rule.Optional) source.Details += "  optional";
+					}
 					else if (hasOptions)
 						source.Details += "  " + Wui::TrFormat("panel.network.rule.source_policy",
 							"{rate} msg/s  {bandwidth} B/s  priority {priority}",
@@ -510,7 +527,7 @@ namespace World
 				}
 			}
 			if (!source.Id) source.Details = "   /   " + Tr("panel.network.rule.bad_annotation",
-				"Invalid @net. Use ID kind name bytes reliable|realtime. Optionally add rate bandwidth priority for requests or events, or path type visibility for fields.");
+				"Invalid @net. Use ID kind name bytes reliable|realtime. Requests and events may add rate bandwidth priority. Fields may add path type visibility followed by the keyword optional.");
 			result.push_back(std::move(source));
 		}
 
@@ -1234,7 +1251,7 @@ namespace World
 		};
 		const auto* row = hasRow ? &doc.Data.Rows[doc.Data.Selected] : nullptr;
 		const int fieldRows = !row ? 0 : service ? (columns ? 7 : 11) :
-			row->Type != 2 ? 8 : row->Binding.empty() ? 6 : 7;
+			row->Type == 2 && row->Binding.empty() ? 6 : 8;
 		const float fieldsH = hasRow ? step * fieldRows + pad : 0;
 		const float infoH = paragraph(hint, infoW) + (!service ? (static_cast<float>(doc.Sources.size()) + 1) * step : 0);
 		const float total = paragraph(error, width) + (locked ? paragraph(lockTip, width) : 0)
@@ -1391,19 +1408,23 @@ namespace World
 							changed = id("bind");
 							next.Binding = paths.at(current);
 							next.ValueType = current ? doc.Available.at(next.Binding) : std::string();
-							if (!current) next.OwnerOnly = false;
+							if (!current) next.OwnerOnly = next.Optional = false;
 							else next.Realtime = false;
 						}
 						Describe(id("bind"), title, tip);
 					}
 					if (!next.Binding.empty())
+					{
 						check("owner", Tr("panel.network.rule.only_owner", "Owner only"), Tr("panel.network.rule.only_owner_tip",
 							"Off by default. Restrict updates to the owner. Losing access restores the local value."), next.OwnerOnly);
+						check("optional", Tr("panel.network.rule.optional", "Optional field"), Tr("panel.network.rule.optional_tip",
+							"Off by default. If the peer lacks this rule, connect and keep the local scene or prototype value. Conflicting rules still prevent connection. Applies next run."), next.Optional);
+					}
 				}
 				if (next.Type != selected.Type)
 				{
 					if (next.Type == 2) next.Policy = {};
-					else { next.Binding.clear(); next.ValueType.clear(); next.OwnerOnly = false; }
+					else { next.Binding.clear(); next.ValueType.clear(); next.OwnerOnly = next.Optional = false; }
 					changed = id("kind");
 					grouped = false;
 				}

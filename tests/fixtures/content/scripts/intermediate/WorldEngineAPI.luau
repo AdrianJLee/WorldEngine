@@ -1998,6 +1998,14 @@ function Net:Status() end
 ---@return string
 function Net:Error() end
 
+---Stable connection error key. Returns none when clear.
+---@return string
+function Net:ErrorCode() end
+
+---Whether a later retry may help. No automatic replay.
+---@return boolean
+function Net:CanRetry() end
+
 ---True on the host and dedicated server.
 ---@return boolean
 function Net:IsAuthority() end
@@ -2043,6 +2051,18 @@ function Net:SetReplicationBudget(bytesPerSecond) end
 ---@param ownerOnly boolean? Further restrict to the owning player.
 ---@return boolean
 function Net:BindField(id, path, valueType, ownerOnly) end
+
+---Allow a bound field to be absent on a peer. Set before negotiation.
+---@param id number Bound field ID.
+---@param enabled boolean? Default true. Use the local component value if absent on the peer.
+---@return boolean
+function Net:SetFieldOptional(id, enabled) end
+
+---Check a peer's negotiated field layout, independent of per-object visibility.
+---@param id number Bound field ID.
+---@param player number? Remote player ID on the authority. Omit on clients.
+---@return boolean
+function Net:FieldNegotiated(id, player) end
 
 ---Declare a request, event or persistent field before negotiation.
 ---@param id number id.

@@ -33,6 +33,16 @@ namespace World::Network
         enum class Signal : uint8_t { Ready = 1, Full, Busy, Offer, Answer };
         enum class Phase { Connecting, AwaitReady, AwaitOffer, AwaitAnswer, Negotiating, Open, Reject };
         constexpr std::size_t HeaderBytes = 8;
+        // Old version-3 listeners require Hello to end after AutoReady.
+        // Advertise support in a backwards-compatible SDP answer attribute.
+        // This hint never relaxes the mandatory schema or authorizes a field.
+        constexpr char FieldOfferAttribute[] = "a=x-world-field-offer:1\r\n";
+
+        bool OffersSupported(const std::string& answer)
+        {
+            const auto pos = answer.find(FieldOfferAttribute);
+            return pos != std::string::npos && pos > 0 && answer[pos - 1] == '\n';
+        }
 
         void CloseSocket(SOCKET& socket)
         {
@@ -76,6 +86,7 @@ namespace World::Network
             std::string In;
             std::size_t Received = 0;
             std::string RoomMember;
+            bool SupportsFieldOffers = false;
 
             void Queue(Signal signal, const std::string& body = {})
             {
@@ -315,7 +326,9 @@ namespace World::Network
                         link.State = Phase::AwaitAnswer;
                     else
                     {
-                        if (!link.Rtc->SetRemoteDescription(link.Generation, link.In.substr(HeaderBytes)))
+                        const auto description = link.In.substr(HeaderBytes);
+                        link.SupportsFieldOffers = Options.Initiator && OffersSupported(description);
+                        if (!link.Rtc->SetRemoteDescription(link.Generation, description))
                             return "remote description rejected";
                         link.State = Phase::Negotiating;
                         if (Options.Initiator)
@@ -353,6 +366,9 @@ namespace World::Network
                 switch (e.Type)
                 {
                     case EventType::Description:
+                        if (!Options.Initiator && !e.Text.empty() && e.Text.back() == '\n' &&
+                            e.Text.size() + sizeof(FieldOfferAttribute) - 1 <= MaxDescriptionBytes)
+                            e.Text += FieldOfferAttribute;
                         if (RoomMode)
                             link.Out = std::move(e.Text);
                         else
@@ -361,7 +377,7 @@ namespace World::Network
                     case EventType::Open:
                         CloseSocket(link.Socket);
                         link.State = Phase::Open;
-                        Events.push_back({Kind::Open, id, Channel::Control, {}, {}});
+                        Events.push_back({Kind::Open, id, Channel::Control, {}, {}, link.SupportsFieldOffers});
                         break;
                     case EventType::Message:
                         QueuedBytes += e.Data.size();
@@ -479,6 +495,7 @@ namespace World::Network
             Clock::now() >= link.Deadline || !link.Out.empty() ||
             !link.Rtc->SetRemoteDescription(link.Generation, description))
             return 0;
+        link.SupportsFieldOffers = OffersSupported(description);
         link.State = Phase::Negotiating;
         return id;
     }

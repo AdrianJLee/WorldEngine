@@ -12,6 +12,7 @@ namespace World::Network
         Channel Lane = Channel::Control;
         std::vector<uint8_t> Data;
         std::string Reason;
+        bool SupportsFieldOffers = false; // Open only. Actual rules are checked on the control channel.
     };
 
     // Owned and pumped on the session thread. Each hub assigns its own nonzero peer

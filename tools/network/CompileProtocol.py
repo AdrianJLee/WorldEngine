@@ -69,6 +69,11 @@ def rule(item, location):
                 f"{location}: invalid field type or byte limit")
         require(scope in ("relevant", "owner"), f"{location}: invalid field visibility")
         result.update(bind=path, valueType=tag, visibility=scope)
+    if "optional" in item:
+        require("bind" in result and type(item["optional"]) is bool,
+                f"{location}: optional must be a boolean on an automatic field binding")
+        if item["optional"]:
+            result["optional"] = True
     return result
 
 
@@ -122,14 +127,16 @@ def annotations(path, cpp):
                 if not line[:pos].strip() and re.match(r"@net(?:\s|$)", body):
                     where = f"{path}:{number}"
                     parts = body.split()
-                    require(len(parts) in (6, 9) and parts[1].isascii() and parts[1].isdigit()
+                    optional = len(parts) == 10 and parts[2] == "field" and parts[9] == "optional"
+                    require((len(parts) in (6, 9) or optional) and parts[1].isascii() and parts[1].isdigit()
                             and parts[4].isascii() and parts[4].isdigit()
                             and parts[5] in ("reliable", "realtime"),
-                            f"{where}: expected @net ID KIND NAME BYTES reliable|realtime [PATH TYPE VISIBILITY]")
+                            f"{where}: expected @net ID KIND NAME BYTES reliable|realtime "
+                            "[PATH TYPE VISIBILITY [optional] | RATE BANDWIDTH PRIORITY]")
                     binding = {}
-                    if len(parts) == 9:
+                    if len(parts) >= 9:
                         if parts[2] == "field":
-                            binding = dict(bind=parts[6], valueType=parts[7], visibility=parts[8])
+                            binding = dict(bind=parts[6], valueType=parts[7], visibility=parts[8], optional=optional)
                         else:
                             require(all(v.isascii() and v.isdigit() for v in parts[6:]),
                                     f"{where}: expected messages/s, bytes/s and priority")
@@ -233,7 +240,8 @@ def generate(project, check=False, header=None, luau=None):
             if "bind" in r:
                 lines[-1:] = [f'    static constexpr const char* Property = "{r["bind"]}";',
                               f'    static constexpr const char* ValueType = "{r["valueType"]}";',
-                              f'    static constexpr bool OwnerOnly = {str(r["visibility"] == "owner").lower()};', "};"]
+                              f'    static constexpr bool OwnerOnly = {str(r["visibility"] == "owner").lower()};',
+                              f'    static constexpr bool Optional = {str(r.get("optional", False)).lower()};', "};"]
         update(Path(header), "\n".join(lines + ["}", ""]), check)
     if luau:
         lines = ["--!strict", "return table.freeze({"]
@@ -241,7 +249,8 @@ def generate(project, check=False, header=None, luau=None):
             if "rate" in r:
                 lines.append(f'    -- {r["rate"]} messages/s, {r["bandwidth"]} B/s, priority {r["priority"]}')
             if "bind" in r:
-                lines.append(f'    -- {r["bind"]} ({r["valueType"]}, {r["visibility"]})')
+                suffix = ", optional" if r.get("optional") else ""
+                lines.append(f'    -- {r["bind"]} ({r["valueType"]}, {r["visibility"]}{suffix})')
             lines.extend([f'    -- {r["kind"]}, {r["limit"]} bytes, ' + ("realtime" if r["realtime"] else "reliable"),
                           f'    ["{r["name"]}"] = {r["id"]},'])
         update(Path(luau), "\n".join(lines + ["})", ""]), check)

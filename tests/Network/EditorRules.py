@@ -405,9 +405,12 @@ def check_binding(editor, reload):
     page(editor, 1)
     file = editor.project / "network.protocol.json"
     path = "World::MeshRendererComponent.Color"
+    optional = RULE + "optional"
     if not reload:
         editor.click(RULE + "new")
         segment(editor, RULE + "kind", 2)
+        editor.node(RULE + "bind")
+        require(widget_id(optional) not in editor.tree(), "Manual fields cannot be optional")
         editor.click(RULE + "bind")
         search = wait_for("schema search", lambda: next((n for n in editor.tree().values()
                             if n["kind"] == "text-field" and n["focused"] and n["visible"]), None), 4)
@@ -421,27 +424,55 @@ def check_binding(editor, reload):
         editor.click(RULE + "undo")
         value(editor, RULE + "owner", False)
         editor.click(RULE + "redo")
+        value(editor, optional, False)
+        editor.click(optional)
+        value(editor, optional, True)
+        editor.click(RULE + "undo")
+        value(editor, optional, False)
+        value(editor, RULE + "owner", True)
+        editor.click(RULE + "redo")
+        value(editor, optional, True)
+        # Removing a binding or switching to a message clears both flags in
+        # the same edit. Undo must restore the complete automatic field.
+        editor.click(RULE + "bind")
+        editor.click(f"{widget_id(RULE + 'bind')}.option.0")
+        editor.node(RULE + "bind", lambda n: path not in n["value"])
+        require(widget_id(optional) not in editor.tree(), "Optional survived unbinding")
+        editor.node(RULE + "save", lambda n: n["enabled"])
+        editor.click(RULE + "undo")
+        value(editor, optional, True)
+        segment(editor, RULE + "kind", 1)
+        editor.node(RULE + "rate")
+        require(widget_id(optional) not in editor.tree(), "Message exposed field options")
+        editor.node(RULE + "save", lambda n: n["enabled"])
+        editor.click(RULE + "undo")
+        value(editor, optional, True)
         editor.number(RULE + "limit", 15)
         blocked(editor, RULE)
         editor.number(RULE + "limit", 16)
         save(editor, RULE)
         row = read(file)["rules"][0]
         require(row["bind"] == path and row["valueType"] == "vec4"
-                and row["visibility"] == "owner" and row["limit"] == 16, row)
+                and row["visibility"] == "owner" and row["limit"] == 16 and row["optional"] is True, row)
+        editor.capture("optional-field")
         generate(editor.project, check=True)
         save_json(editor.folder / file.name, read(file))
     else:
         editor.node(RULE + "bind", lambda n: path in n["value"] and "vec4" in n["value"])
         value(editor, RULE + "owner", True)
+        value(editor, optional, True)
         data = read(file)
-        data["rules"][0].update(bind="Script::CoopKey.Radius", valueType="float", visibility="relevant")
+        field = data["rules"][0]
+        field.update(bind="Script::CoopKey.Radius", valueType="float", visibility="relevant", optional=False)
         save_json(file, data)
         editor.click(RULE + "reload")
         editor.node(RULE + "bind", lambda n: "Script::CoopKey.Radius" in n["value"])
         value(editor, RULE + "owner", False)
+        value(editor, optional, False)
         editor.click(RULE + "owner")
         save(editor, RULE)
-        require(read(file)["rules"][0]["visibility"] == "owner", read(file))
+        saved = read(file)["rules"][0]
+        require(saved["visibility"] == "owner" and "optional" not in saved, saved)
         editor.capture("field-reload")
 
 
@@ -452,6 +483,7 @@ def check_message_policy(editor, reload):
 
     def controls(rate, bandwidth, priority):
         value(editor, RULE + "rate", rate)
+        require(widget_id(RULE + "optional") not in editor.tree(), "Message exposed field options")
         value(editor, RULE + "bandwidth", bandwidth)
         editor.node(RULE + "priority", lambda n: n["enabled"] and n["interactive"] and n["tooltip"])
         editor.node(f"{widget_id(RULE + 'priority')}.segment.{priority}", lambda n: n["value"] == "true")
@@ -478,25 +510,34 @@ def check_message_policy(editor, reload):
         editor.click(RULE + "undo")
         controls(**policy)
 
-        # The editor and compiler must interpret the same three source tokens.
+        # The editor and compiler must agree on both forms of @net options.
         cpp = editor.project / CPP_FILE
         cpp.parent.mkdir(parents=True, exist_ok=True)
         annotation = "// @net 51 request Vault.Throttle 16 reliable 30 4096 1\n"
-        cpp.write_text(annotation.replace("4096", "40"), encoding="utf-8")
-        editor.click(RULE + "rescan")
-        blocked(editor, RULE)
-        source_row(editor, CPP_FILE + ":1", "conflict")
-        cpp.write_text(annotation, encoding="utf-8")
+        binding = "// @net 52 field Key.Lift 4 reliable Script::CoopKey.Lift float relevant optional\n"
+        for invalid in (annotation.replace("4096", "40"), annotation.rstrip() + " optional",
+                        binding.replace("Script::CoopKey.Lift float relevant ", ""),
+                        binding.replace("optional", "optional optional"), binding.replace("optional", "true")):
+            cpp.write_text(invalid, encoding="utf-8")
+            editor.click(RULE + "rescan")
+            blocked(editor, RULE)
+            source_row(editor, CPP_FILE + ":1", "conflict")
+        cpp.write_text(annotation + binding, encoding="utf-8")
         editor.click(RULE + "rescan")
         source_row(editor, CPP_FILE + ":1", contains="4096 B/s")
+        source_row(editor, CPP_FILE + ":2", contains="Script::CoopKey.Lift  float  relevant  optional")
         save(editor, RULE)
         data = read(file)
         row = data["rules"][1]
         require(row["kind"] == "request" and all(row[k] == v for k, v in policy.items()), row)
         generate(editor.project)
         generated = read(editor.project / "network.generated.json")["rules"]
-        require(generated == [dict(id=51, kind="request", name="Vault.Throttle", limit=16,
-                                   realtime=False, rate=30, bandwidth=4096, priority=1)], generated)
+        require(generated == [
+            dict(id=51, kind="request", name="Vault.Throttle", limit=16,
+                 realtime=False, rate=30, bandwidth=4096, priority=1),
+            dict(id=52, kind="field", name="Key.Lift", limit=4, realtime=False,
+                 bind="Script::CoopKey.Lift", valueType="float", visibility="relevant", optional=True),
+        ], generated)
         save_json(editor.folder / file.name, data)
         editor.capture("message-policy")
     else:
@@ -507,11 +548,16 @@ def check_message_policy(editor, reload):
         field, message = data["rules"]
         partial = message.copy()
         del partial["priority"]
-        for rows in ([field, partial], [dict(field, rate=0, bandwidth=0, priority=1), message]):
+        manual = {k: v for k, v in field.items() if k not in ("bind", "valueType", "visibility")}
+        for rows in ([field, partial], [dict(field, rate=0, bandwidth=0, priority=1), message],
+                     [dict(field, optional="true"), message], [dict(field, optional=1), message],
+                     [dict(manual, optional=False), message], [field, dict(message, optional=True)],
+                     [field, dict(message, kind="event", optional=False)]):
             save_json(file, dict(data, rules=rows))
             editor.click(RULE + "reload")
             editor.node(RULE + "status", lambda n: n["states"] == "invalid")
             blocked(editor, RULE)
+            require(read(file)["rules"] == rows, "Editor rewrote a malformed rule")
         message.update(kind="event", rate=10000, bandwidth=16777216, priority=0)
         save_json(file, dict(data, rules=[message, field]))
         editor.click(RULE + "reload")
@@ -588,7 +634,7 @@ def main():
         run(args, project, output, False)
         run(args, project, output, True)
         if args.fields_only:
-            print("PASS: Schema fields, visibility, message limits, queue priority, @net, undo/redo and independent reload")
+            print("PASS: Schema fields, optional negotiation settings, visibility, message limits, queue priority, @net, undo/redo and independent reload")
             return
         for name in ("network.protocol.json", "network.services.json"):
             require(read(project / name) == read(output / "author" / name), f"{name} changed on reload")

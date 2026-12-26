@@ -65,12 +65,15 @@ with tempfile.TemporaryDirectory(prefix="net-schema-") as scratch:
     source.write_text(src, encoding="utf-8")
     check_rejection(project, "retired ID 4101")
     print("PASS: mixed declarations, stable output, collision diagnostics, last-good preservation and retirement")
-    source.write_text("// @net 5010 field Pawn.Health 4 reliable World::HealthComponent.CurrentHealth float relevant\n", encoding="utf-8")
-    script.write_text("-- @net 5011 field Pawn.Secret 1 reliable Script::Player.HasKey bool owner\n", encoding="utf-8")
+    health = "// @net 5010 field Pawn.Health 4 reliable World::HealthComponent.CurrentHealth float relevant"
+    secret = "-- @net 5011 field Pawn.Secret 1 reliable Script::Player.HasKey bool owner"
+    source.write_text(health + "\n", encoding="utf-8")
+    script.write_text(secret + "\n", encoding="utf-8")
     generate(project, header=header, luau=luau)
     specs = json.loads((project / OUTPUT).read_bytes())["rules"]
     verify(specs[0]["bind"] == "World::HealthComponent.CurrentHealth" and specs[1]["visibility"] == "owner")
     verify('ValueType = "float";' in header.read_text() and "Script::Player.HasKey" in luau.read_text())
+    verify(all("optional" not in row for row in specs) and header.read_text().count("Optional = false;") == 2)
     for suffix, expected in [
         ("Script::Player.HasKey bool relevant", "duplicate field"),
         ("World::NetworkIdentityComponent.Owner u32 owner", "invalid bound component"),
@@ -80,6 +83,52 @@ with tempfile.TemporaryDirectory(prefix="net-schema-") as scratch:
         source.write_text("// @net 5010 field Pawn.Health 4 reliable " + suffix + "\n", encoding="utf-8")
         check_rejection(project, expected)
     print("PASS: typed bindings, owner policy, cross-language duplicates, protected schema and width checks")
+
+    tint = json.loads((ROOT / "templates/network/bound" / PANEL).read_bytes())["rules"][0]
+    panel["rules"].append(dict(tint, optional=False))
+    (project / PANEL).write_text(json.dumps(panel), encoding="utf-8")
+    source.write_text(health + " optional\n", encoding="utf-8")
+    script.write_text(secret + " optional\n", encoding="utf-8")
+    check_rejection(project, "Stale", True)
+    verify(generate(project, header=header, luau=luau) == 5)
+    verify(generate(project, check=True, header=header, luau=luau) == 5)
+    optional_specs = json.loads((project / OUTPUT).read_bytes())["rules"]
+    verify(optional_specs == [dict(row, optional=True) for row in specs]
+           and all(row["optional"] is True for row in optional_specs))
+    verify(header.read_text().count("Optional = true;") == 2 and header.read_text().count("Optional = false;") == 1)
+    verify("CurrentHealth (float, relevant, optional)" in luau.read_text()
+           and "HasKey (bool, owner, optional)" in luau.read_text())
+    panel["rules"][-1]["optional"] = True
+    (project / PANEL).write_text(json.dumps(panel), encoding="utf-8")
+    generate(project, header=header, luau=luau)
+    verify(header.read_text().count("Optional = true;") == 3
+           and "Color (vec4, relevant, optional)" in luau.read_text()
+           and '["Vault.Tint"] = 4180' in luau.read_text())
+    for declaration in (health + " true", health + " optional optional",
+                        "// @net 5010 field Pawn.Health 4 reliable optional",
+                        "// @net 5010 request Pawn.Health 4 reliable 10 256 1 optional",
+                        "// @net 5010 event Pawn.Health 4 reliable optional"):
+        source.write_text(declaration + "\n", encoding="utf-8")
+        check_rejection(project, "expected @net")
+    source.write_text(health + " optional\n", encoding="utf-8")
+    for invalid in (1, 0, "true", None):
+        panel["rules"][-1] = dict(tint, optional=invalid)
+        (project / PANEL).write_text(json.dumps(panel), encoding="utf-8")
+        check_rejection(project, "optional must be a boolean")
+    for unbound in (first, second, panel["rules"][0]):
+        for flag in (True, False):
+            panel["rules"][-1] = dict(unbound, id=5012, name="Test.Unbound", optional=flag)
+            (project / PANEL).write_text(json.dumps(panel), encoding="utf-8")
+            check_rejection(project, "optional must be a boolean")
+    panel["rules"].pop()
+    (project / PANEL).write_text(json.dumps(panel), encoding="utf-8")
+    source.write_text(health + "\n", encoding="utf-8")
+    script.write_text(secret + "\n", encoding="utf-8")
+    check_rejection(project, "Stale", True)
+    generate(project, header=header, luau=luau)
+    verify(json.loads((project / OUTPUT).read_bytes())["rules"] == specs
+           and "Optional = true;" not in header.read_text() and ", optional" not in luau.read_text())
+    print("PASS: optional bindings in C++, Luau and panel JSON, strict flags and generated hints")
 
     rate_rule = "// @net 5012 request Vault.Use 16 reliable "
     source.write_text(rate_rule + "10 256 2\n", encoding="utf-8")

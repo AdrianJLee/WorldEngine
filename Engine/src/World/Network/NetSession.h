@@ -80,6 +80,10 @@ namespace World::Network
         uint32_t StreamingAnchorPriority(uint64_t object) const;
         bool Ready(uint32_t player) const;
         const char* Error() const;
+        // Stable localization key for the current session error. CanRetry is
+        // advisory only. It never retries an operation or reuses a ticket.
+        const char* ErrorCode() const;
+        bool CanRetry() const;
         const char* Status() const;
         uint64_t Tick() const;
         uint32_t SceneEpoch() const;
@@ -94,6 +98,11 @@ namespace World::Network
         // Bind a reliable field to a registered, writable component property.
         // Example: "World::HealthComponent.CurrentHealth", "float".
         bool BindField(uint32_t id,const char* path,const char* valueType,bool ownerOnly=false);
+        // Missing optional overrides leave the authored component value intact.
+        bool SetFieldOptional(uint32_t id,bool optional=true);
+        // Query a remote player's negotiated layout, or the server on clients.
+        // This does not imply visibility of any individual object.
+        bool FieldNegotiated(uint32_t id,uint32_t player=0) const;
         bool SetReplicationBudget(uint32_t bytesPerSecond);
         // Request/event admission. Limits are per second, 0 disables each limit.
         // Priority 0..2 controls queue headroom without reordering accepted data.

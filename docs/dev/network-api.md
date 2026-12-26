@@ -25,6 +25,22 @@
 
 `LocalId()` 在专服或尚未分配本地席位时返回 0。`IsAuthority()` 在房主或专服上为真。所有者编号是本局的编号，专服可用 `OnlinePlayer(player)` 查询已核验的大厅身份。不要用客户端正文里自报的身份做授权。
 
+## 连接错误与重试
+
+原生代码读取 `n.ErrorCode()` 和 `n.CanRetry()`，脚本读取 `Net:ErrorCode()` 和 `Net:CanRetry()`。它们描述当前会话的最近一次连接错误，开始新操作时清空。实时状态 JSON 对应 `errorCode` 和 `retryable`，脱敏回放不包含这些字段。不要用原始错误字符串决定业务行为。
+
+| 错误码 | 允许提示稍后重试 | 处理 |
+| --- | --- | --- |
+| `none` | 否 | 当前无错误 |
+| `room_full` | 是 | 等待玩家离开或席位保留期结束 |
+| `unreachable`、`timeout`、`disconnected`、`service_unavailable` | 是 | 检查连接，仍有保留席位时可用 `Resume` |
+| `queue_full` | 是 | 降低发送频率，待积压消退后重连 |
+| `access_denied`、`service_rejected`、`kicked`、`resume_expired` | 否 | 检查身份和房间权限，必要时重新获取凭证或重新加入 |
+| `version_mismatch`、`level_mismatch`、`configuration`、`listen_failed` | 否 | 核对两端协议、关卡包、配置或端口 |
+| `server_draining`、`unknown` | 否 | 更换服务器或查看诊断信息 |
+
+重试标记仅用于连接提示。它不会自动重放玩法请求、复用一次性入场票据或保证下一次操作成功。单个请求的限流通知仍由 `Poll` 返回。
+
 ## 区分短暂断线和新一局
 
 | C++ | Luau | 用途 |
@@ -37,7 +53,7 @@
 
 ## 声明与处理
 
-编号范围为 1 至 65534，单个项目至多 256 条。名字最多 64 个 ASCII 字符，可用字母、数字、下划线和点号。每条规则选择一种定义来源。所有角色的编号、名称、类型、大小、实时选项、消息策略和字段绑定必须一致。
+编号范围为 1 至 65534，单个项目至多 256 条。名字最多 64 个 ASCII 字符，可用字母、数字、下划线和点号。每条规则选择一种定义来源。只有标为可选的自动字段允许在对端缺失。两端都声明的规则，其编号、名称、类型、大小、实时选项、消息策略、字段绑定和可选设置必须一致。
 
 以下 C++ 和 Luau 片段是同一请求的两种写法。若已通过[协议面板或源码注解](network-protocol.md)完整配置规则，只注册接收器即可。示例中的 `resolve` 和 `resolvePickup` 由项目实现。完整的拾取裁决可参考 [C++ 系统](../../templates/network/native/src/Systems/VaultAuthority.h)或 [Luau 关卡脚本](../../templates/project-example/assets/scripts/levels/NetworkCoop.luau)。
 
@@ -140,6 +156,19 @@ end))
 - 权威端按网络身份的 `RateHz` 采样，发送初值和后续变化。休眠暂停常规更新，撤权仍会处理。客户端会重新应用权威值。在组件仍存在时，失去可见性或断开会恢复首次覆盖前的本地值。重连或新获权限时自动接收基线。详见[动态实体、可见性与变换预算](network-dynamic.md)。
 - 客户端无需注册接收器即可同步。注册了接收器时，写入后派发 `Notice::Field`，撤回时派发 `Notice::Removed`，Luau 对应 `field` 和 `removed`。未订阅的自动字段不会进入 `Poll()`。房主直接使用权威组件，不依赖客户端回调。
 - 单个接收者最多有 4096 个相关的对象与自动字段组合。路径或类型与已加载的 Schema 不符、非有限浮点值或超出 Schema 范围都会导致场景同步失败。可绑定类型、尺寸和可见性见[协议配置](network-protocol.md)。
+
+## 查询每条连接支持的自动字段
+
+`BindField` 默认创建必需绑定。若允许对端缺少 4180，使用上例的动态声明时，在 `BindField` 成功后、首次握手前调用 `n.SetFieldOptional(4180)` 或 `Net:SetFieldOptional(4180)`。第二个参数默认 `true`，传 `false` 可恢复必需设置。请求、事件和手动发布的字段不接受此设置。使用[面板或源码注解](network-protocol.md#让缺少颜色规则的客户端也能加入)声明时，直接在原规则上设置可选性。
+
+握手成功后，在每条连接上单独查询。客户端省略玩家编号或传 0，房主和专服传入要查询的远端玩家编号。
+
+| 查询端 | C++ | Luau |
+| --- | --- | --- |
+| 客户端 | `n.FieldNegotiated(4180)` | `Net:FieldNegotiated(4180)` |
+| 权威端 | `n.FieldNegotiated(4180, player)` | `Net:FieldNegotiated(4180, player)` |
+
+若一端没有声明该可选规则，这条连接的查询结果为 `false`，引擎跳过颜色同步，客户端保留本地场景或原型的初值。两端都声明了同一编号却配置冲突时，握手会失败。返回 `true` 仅表示这条连接支持该字段，具体实体仍受可见性和所有者限制。要在颜色实际写入后更新界面，可使用上例的字段回调。
 
 ## 生命周期
 

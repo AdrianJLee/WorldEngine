@@ -29,6 +29,7 @@
 #include <random>
 #include <set>
 #include <sstream>
+#include <string_view>
 
 namespace World::Network
 {
@@ -49,6 +50,50 @@ namespace World::Network
         constexpr uint32_t MaxLevelBytes=192;
         static_assert(MaxSchemaBytes+1+MaxLevelBytes+48+512+18<=MaxControlBytes);
         constexpr std::size_t MaxFields = 4096;
+
+        struct FailureInfo { const char* Code; bool Retry; };
+        // Keep the original wire diagnostics unchanged for previous clients.
+        // Only known transient conditions are retryable. Unknown peer text
+        // must never become a localization key or authorize an automatic retry.
+        FailureInfo ClassifyFailure(std::string_view error)
+        {
+            if(error.empty()) return {"none",false};
+            if(error=="version mismatch" || error=="signaling version mismatch")
+                return {"version_mismatch",false};
+            if(error=="room full") return {"room_full",true};
+            if(error=="resume expired") return {"resume_expired",false};
+            if(error=="kicked") return {"kicked",false};
+            if(error=="server draining") return {"server_draining",false};
+            if(error=="invalid ticket" || error=="access denied" || error=="room identity mismatch" ||
+               error=="room membership or role invalid" || error=="room pair authorization expired")
+                return {"access_denied",false};
+            if(error=="host unreachable" || error=="Peer connection failed" ||
+               error=="No usable ICE candidates" || error=="Peer negotiation failed")
+                return {"unreachable",true};
+            if(error=="handshake timed out" || error=="join timeout" || error=="ICE negotiation timed out" ||
+               error=="level acknowledgement timeout" || error=="room membership timed out" ||
+               error=="room handshake timed out") return {"timeout",true};
+            if(error=="host disconnected" || error=="peer disconnected" || error=="room peer closed" ||
+               error=="peer closed during handshake" || error=="signaling connection closed" ||
+               error=="reliable send failed" || error=="signaling send failed" || error=="Data channel error" ||
+               error=="Data channel send failed") return {"disconnected",true};
+            if(error=="host busy" || error=="server unavailable" || error=="room direct pair unavailable after lobby restart")
+                return {"service_unavailable",true};
+            if(error=="room service rejected request" || error=="room signal not accepted")
+                return {"service_rejected",false};
+            if(error=="cannot listen on signaling port") return {"listen_failed",false};
+            if(error=="network event queue exhausted" || error=="Control receive queue exhausted")
+                return {"queue_full",true};
+            if(error=="invalid level identity" || error=="network level activation failed")
+                return {"level_mismatch",false};
+            if(error=="invalid host settings" || error=="invalid host address" || error=="missing relay settings" ||
+               error=="invalid listener address or capacity" || error=="invalid transport options" ||
+               error=="room service configuration rejected" || error=="client package cannot host" ||
+               error=="online server registration configuration rejected" ||
+               error=="room provider requires rooms and signaling capabilities")
+                return {"configuration",false};
+            return {"unknown",false};
+        }
 
         struct Rule
         {
@@ -98,6 +143,8 @@ namespace World::Network
             bool CheckingTicket = false, InitialReady = false, LoadingLevel = false;
             std::string ClientLevel;
             NetFields::Cache AutoFields;
+            NetFields::Rules Agreed;
+            bool FieldOffer=false;
         };
         struct Member
         {
@@ -356,6 +403,7 @@ namespace World::Network
             std::unique_ptr<Round> Current=std::make_unique<Round>();
             std::map<uint32_t,Rule> Rules;
             NetFields::Rules Bindings;
+            std::set<uint32_t> Optional;
             bool RecordPoses=false;
             uint32_t ReplicationBudget=0;
             std::set<uint32_t> Retired;
@@ -427,24 +475,114 @@ namespace World::Network
                 r.Notify({Notice::Error,0,0,0,0,Bytes(why.begin(),why.end())});
                 NextReport={};
             }
-            std::string Schema() const
+            std::string Schema(bool mandatoryOnly=false) const
             {
                 std::ostringstream out;
                 out<<ContentVersion<<'/'<<Protocol<<'/';
                 if (auto* app=Gameplay::GameApp::TryGet())
                     out<<app->Desc().ProjectId<<'/'<<app->Desc().FixedStepHz;
                 for(const auto& [id,rule] : Rules)
-                    out<<'|'<<id<<','<<rule.Name<<','<<int(rule.Kind)<<','<<rule.Limit<<','<<rule.Realtime;
+                    if(!mandatoryOnly || !Optional.count(id))
+                        out<<'|'<<id<<','<<rule.Name<<','<<int(rule.Kind)<<','<<rule.Limit<<','<<rule.Realtime;
                 for(const auto& [id,rule]:Rules)
                     if(rule.Rate || rule.Bandwidth || rule.Priority!=1)
                         out<<"|q,"<<id<<','<<rule.Rate<<','<<rule.Bandwidth<<','<<rule.Priority;
                 for(const auto& [id,b]:Bindings)
-                    out<<"|auto1,"<<id<<','<<b.Path()<<','<<b.Type<<','<<b.OwnerOnly;
+                    if(!mandatoryOnly || !Optional.count(id))
+                        out<<"|auto1,"<<id<<','<<b.Path()<<','<<b.Type<<','<<b.OwnerOnly;
                 return out.str();
             }
         };
         Runtime& StateData() { static Runtime data; return data; }
         Round& Current() { return *StateData().Current; }
+
+        // Version 3 peers with no extension send exactly the original Hello
+        // and Welcome. Only automatic, reliable fields have an authored default.
+        constexpr uint8_t FieldOfferVersion=1;
+        void RequireBindings(const Runtime& s,Link& link)
+        {
+            for(const auto& [id,b]:s.Bindings)
+                if(!s.Optional.count(id)) link.Agreed.emplace(id,b);
+        }
+        void OfferBindings(const Runtime& s,Link& link,Writer& hello)
+        {
+            if(s.Optional.empty()) return;
+            link.FieldOffer=true;
+            hello.U8(FieldOfferVersion).U8(uint8_t(s.Optional.size()));
+            for(auto id:s.Optional)
+            {
+                const auto& rule=s.Rules.at(id);
+                const auto& binding=s.Bindings.at(id);
+                hello.U32(id).Text(rule.Name).U32(rule.Limit).Text(binding.Path())
+                     .Text(binding.Type).U8(binding.OwnerOnly);
+            }
+        }
+        bool SelectBindings(const Runtime& s,Link& link,Reader& in)
+        {
+            RequireBindings(s,link);
+            if(!in.Left()) return true;
+            link.FieldOffer=true;
+            if(in.U8()!=FieldOfferVersion) return false;
+            const auto count=in.U8();
+            if(!count || count>64 || count+link.Agreed.size()>64) return false;
+            uint32_t last=0;
+            std::set<std::string> names,paths;
+            for(unsigned i=0;i<count;++i)
+            {
+                const auto id=in.U32();
+                const auto name=in.Text(64);
+                const auto limit=in.U32();
+                const auto path=in.Text(161),type=in.Text(6);
+                const auto owner=in.U8();
+                const auto sep=path.rfind('.');
+                if(id<=last || id>=65535 || s.Retired.count(id) || !limit || limit>60000 || owner>1 ||
+                   name.empty() || name.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.")!=name.npos ||
+                   !names.insert(name).second || !paths.insert(path).second || sep==path.npos ||
+                   !FieldBinding{path.substr(0,sep),path.substr(sep+1),type,owner!=0}.Valid(limit))
+                    return false;
+                last=id;
+                const auto rule=s.Rules.find(id);
+                if(rule==s.Rules.end())
+                {
+                    // Reject attempts to remap a local name or property to a new ID.
+                    for(const auto& [_,r]:s.Rules) if(r.Name==name) return false;
+                    for(const auto& [_,b]:s.Bindings) if(b.Path()==path) return false;
+                    continue;
+                }
+                if(!s.Optional.count(id) || rule->second.Name!=name || rule->second.Limit!=limit) return false;
+                const auto& local=s.Bindings.at(id);
+                if(local.Path()!=path || local.Type!=type || local.OwnerOnly!=bool(owner)) return false;
+                // No schema accessors or object permissions ever come from the remote peer.
+                link.Agreed.emplace(id,local);
+            }
+            return !in.Left();
+        }
+        void ConfirmBindings(const Runtime& s,const Link& link,Writer& welcome)
+        {
+            if(!link.FieldOffer) return;
+            const auto required=s.Bindings.size()-s.Optional.size();
+            welcome.U8(FieldOfferVersion).U8(uint8_t(link.Agreed.size()-required));
+            for(auto id:s.Optional) if(link.Agreed.count(id)) welcome.U32(id);
+        }
+        void ReadConfirmation(const Runtime& s,Link& link,Reader& in)
+        {
+            RequireBindings(s,link);
+            if(link.FieldOffer)
+            {
+                if(in.U8()!=FieldOfferVersion) throw std::invalid_argument("invalid field negotiation");
+                const auto count=in.U8();
+                if(count>s.Optional.size()) throw std::invalid_argument("excess optional fields");
+                uint32_t last=0;
+                for(unsigned i=0;i<count;++i)
+                {
+                    const auto id=in.U32();
+                    if(id<=last || !s.Optional.count(id)) throw std::invalid_argument("unoffered field");
+                    link.Agreed.emplace(id,s.Bindings.at(id));
+                    last=id;
+                }
+            }
+            in.End();
+        }
 
         std::string Token()
         {
@@ -528,8 +666,10 @@ namespace World::Network
                 link.Epoch=0;
                 link.Deadline=Clock::now()+30s;
             }
-            r.Write(peer,Writer(Kind::Welcome).U32(id).U32(r.Epoch).U32(r.Capacity)
-                .Text(member.Key).Text(load?r.ActiveLevel:std::string{}).Data);
+            Writer welcome(Kind::Welcome);
+            welcome.U32(id).U32(r.Epoch).U32(r.Capacity).Text(member.Key).Text(load?r.ActiveLevel:std::string{});
+            ConfirmBindings(StateData(),link,welcome);
+            r.Write(peer,welcome.Data);
             r.RosterDirty=true;
             r.Notify({Notice::Connected,id});
             // Pack small fields so a legal 4096-field baseline cannot overrun
@@ -559,7 +699,6 @@ namespace World::Network
             auto resume=in.Text(48);
             auto admission=in.Text(512);
             auto ready=in.U8();
-            in.End();
             // Keep the outer Hello layout readable by older listeners so
             // they can return an explicit version mismatch before closing.
             const auto split=schema.rfind('\0');
@@ -567,7 +706,7 @@ namespace World::Network
                 return Reject(r,peer,"invalid level identity");
             link.ClientLevel=schema.substr(split+1);
             schema.resize(split);
-            if(schema!=s.Schema()) return Reject(r,peer,"version mismatch");
+            if(schema!=s.Schema(true) || !SelectBindings(s,link,in)) return Reject(r,peer,"version mismatch");
             if(ready>1) throw std::invalid_argument("invalid ready state");
             if(!r.Lease.Enabled() && admission!=s.Admission) return Reject(r,peer,"access denied");
             auto it=r.Reservations.find(resume);
@@ -628,11 +767,15 @@ namespace World::Network
                 if(!r.Authority())
                 {
                     r.Remote=peer;
-                    const auto schema=s.Schema(),level=CatalogLevel();
+                    const auto schema=s.Schema(true),level=CatalogLevel();
                     if(schema.size()>MaxSchemaBytes || level.size()>MaxLevelBytes)
                     { s.Fail("network protocol or level identity too long"); return; }
-                    r.Write(peer,Writer(Kind::Hello).U32(WireVersion).Text(schema+'\0'+level).Text(s.ResumeKey)
-                                          .Text(s.Ticket.empty()?s.Admission:s.Ticket).U8(s.AutoReady).Data);
+                    Writer hello(Kind::Hello);
+                    hello.U32(WireVersion).Text(schema+'\0'+level).Text(s.ResumeKey)
+                         .Text(s.Ticket.empty()?s.Admission:s.Ticket).U8(s.AutoReady);
+                    if(e.SupportsFieldOffers) OfferBindings(s,r.Links.at(peer),hello);
+                    if(hello.Data.size()>MaxControlBytes) { s.Fail("network protocol too long"); return; }
+                    r.Write(peer,hello.Data);
                     s.Ticket.clear();
                 }
                 return;
@@ -668,7 +811,7 @@ namespace World::Network
                 s.ResumeKey=in.Text(48);
                 r.PendingLevel=in.Text(192);
                 if(r.PendingLevel.empty()) r.ActiveLevel=CatalogLevel();
-                in.End();
+                ReadConfirmation(s,link,in);
                 r.Barrier=!r.PendingLevel.empty();
                 r.BarrierDeadline=Clock::now()+35s;
                 if(!r.Local || !r.Epoch || !r.Capacity || r.Capacity>MaxPlayers || s.ResumeKey.size()!=48)
@@ -792,7 +935,7 @@ namespace World::Network
                 {
                     const auto object=in.U64();
                     const auto field=in.U32();
-                    if(!object || !s.Bindings.count(field)) throw std::invalid_argument("invalid field withdrawal");
+                    if(!object || !link.Agreed.count(field)) throw std::invalid_argument("invalid field withdrawal");
                     r.Bound.Forget(object,field);
                 }
                 return;
@@ -823,7 +966,7 @@ namespace World::Network
             auto rule=s.Rules.find(id);
             const bool automatic=type==Kind::AutoField;
             const auto fieldOnly=automatic?in.U8():0;
-            if(automatic!=(s.Bindings.count(id)!=0) || fieldOnly>1 ||
+            if(automatic!=(s.Bindings.count(id)!=0) || (automatic && !link.Agreed.count(id)) || fieldOnly>1 ||
                rule==s.Rules.end() || !seq || in.Left()>rule->second.Limit ||
                (e.Lane==Channel::Realtime)!=rule->second.Realtime ||
                authority!=(rule->second.Kind==MessageKind::Request))
@@ -994,6 +1137,13 @@ namespace World::Network
         return it!=members.end() && it->second.Ready;
     }
     const char* NetSession::Error() const {return StateData().Error.c_str();}
+    const char* NetSession::ErrorCode() const
+    {
+        const auto& s=StateData();
+        if(!s.ConfigError.empty() && s.ConfigError==s.Error) return "configuration";
+        return ClassifyFailure(s.Error).Code;
+    }
+    bool NetSession::CanRetry() const {return ClassifyFailure(StateData().Error).Retry;}
     bool NetSession::StopRequested() const {return StateData().Stop;}
 
     NetOperation NetSession::Host(uint16_t port,uint32_t capacity,const char* bind,bool dedicated)
@@ -1189,7 +1339,7 @@ namespace World::Network
         Leave();
         s.Browser.Stop();
         if(s.Used && !PeerHub::ShutdownWorkers()) WLD_CORE_ERROR("Network workers did not shut down cleanly");
-        s.Rules.clear(); s.History.clear(); s.Bindings.clear();
+        s.Rules.clear(); s.History.clear(); s.Bindings.clear(); s.Optional.clear();
         s.ReplicationBudget=0; s.RecordPoses=false;
         s.Searching=s.AutoReady=s.Stop=s.Used=false;
         s.ContentVersion=Version;
@@ -1247,6 +1397,7 @@ namespace World::Network
         out<<"{\"version\":"<<Version<<",\"wireVersion\":"<<WireVersion;
         if(!s.Redacted)
             out<<",\"roomFrozen\":"<<(r.Room.Frozen()?"true":"false")
+               <<",\"errorCode\":\""<<ErrorCode()<<"\",\"retryable\":"<<(CanRetry()?"true":"false")
                <<",\"loadingLevel\":"<<(r.Barrier?"true":"false")
                <<",\"activeLevel\":"<<Json::MakeString(r.ActiveLevel).Dump()
                <<",\"pathPolicy\":\""<<(s.Rtc.RelayOnly?"relay":s.Rtc.TurnHost.empty()?"direct":"prefer")
@@ -1452,6 +1603,31 @@ namespace World::Network
         s.Bindings.emplace(id,std::move(b));
         if(s.Schema().size()>MaxSchemaBytes) {s.Bindings.erase(id);return false;}
         return true;
+    }
+    bool NetSession::SetFieldOptional(uint32_t id,bool optional)
+    {
+        auto& s=StateData();
+        if(!s.Bindings.count(id)) return false;
+        if((s.Optional.count(id)!=0)==optional) return true;
+        if(s.Locked) return false;
+        if(optional) s.Optional.insert(id);
+        else s.Optional.erase(id);
+        return true;
+    }
+    bool NetSession::FieldNegotiated(uint32_t id,uint32_t player) const
+    {
+        const auto& r=Current();
+        if(!r.Online()) return false;
+        uint32_t peer=r.Remote;
+        if(r.Authority())
+        {
+            auto member=r.Members.find(player);
+            if(member==r.Members.end() || !member->second.Peer) return false;
+            peer=member->second.Peer;
+        }
+        else if(player) return false;
+        auto link=r.Links.find(peer);
+        return link!=r.Links.end() && !link->second.Closing && link->second.Agreed.count(id);
     }
     bool NetSession::SetMessagePolicy(uint32_t id,uint32_t rate,uint32_t bytes,uint32_t priority)
     {
@@ -1805,7 +1981,7 @@ namespace World::Network
                     r.Replication.SendTo(l.Player,[&](const Bytes& packet,bool unreliable){
                         return r.Write(peer,packet,unreliable);
                     });
-                    r.Bound.Send(scene,s.Bindings,r.Replication,l.AutoFields,l.Player,r.Epoch,r.Step,r.Sequence,
+                    r.Bound.Send(scene,l.Agreed,r.Replication,l.AutoFields,l.Player,r.Epoch,r.Step,r.Sequence,
                         [&](const Bytes& packet){return r.Write(peer,packet);});
                 }
         }
@@ -1823,6 +1999,7 @@ namespace World::Network
         auto project=std::filesystem::u8path(root);
         auto rules=s.Rules;
         auto bindings=s.Bindings;
+        auto optional=s.Optional;
         auto retired=s.Retired;
         auto readRules=[&](const std::filesystem::path& path) {
             if(!std::filesystem::exists(path)) return;
@@ -1900,6 +2077,8 @@ namespace World::Network
                        tag.find('\0')!=tag.npos || !BindField(id,path.c_str(),tag.c_str(),visibility=="owner"))
                         throw std::invalid_argument("invalid field binding "+std::to_string(id)+" ("+name+")");
                 }
+                if(row.Find("optional") && !SetFieldOptional(id,required(row,"optional",Json::Type::Bool).Bool))
+                    throw std::invalid_argument("optional requires a bound field "+std::to_string(id));
             }
         };
         const char* source="network.protocol.json";
@@ -1916,6 +2095,7 @@ namespace World::Network
         catch(const std::exception& e)
         {
             s.Rules=std::move(rules); s.Retired=std::move(retired); s.Bindings=std::move(bindings);
+            s.Optional=std::move(optional);
             s.ConfigError=std::string(source)+": "+e.what();
             s.Error=s.ConfigError;
             return false;

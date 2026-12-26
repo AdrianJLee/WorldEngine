@@ -6,7 +6,7 @@
 
 停止播放、模拟和联机会话，打开 **运行 → 联机播放 → 协议**。单击 **新建** 或选中已有规则，填写编号、类型、名称和载荷上限。要查看现成的颜色绑定，请在[自动同步示例](network-examples.md)中选择 4180。该示例的请求由脚本声明，修改请求策略请编辑原脚本。
 
-1. 对于 **字段**，在 **自动同步字段** 中搜索 `World::MeshRendererComponent.Color`，选择标有 `vec4` 的结果，载荷上限填 16。让 **仅所有者** 保持关闭，所有满足实体可见性条件的玩家都能收到颜色。选回 **手动发布** 后，游戏代码需要调用 `Publish`。
+1. 对于 **字段**，在 **自动同步字段** 中搜索 `World::MeshRendererComponent.Color`，选择标有 `vec4` 的结果，载荷上限填 16。让 **仅所有者** 保持关闭，所有满足实体可见性条件且支持该规则的玩家都能收到颜色。要允许缺少此规则的玩家加入，勾选 **可选字段**。选回 **手动发布** 后，游戏代码需要调用 `Publish`。
 2. 对于 **请求** 或 **事件**，设置 **消息频率**、**消息带宽** 和 **入队优先级**。勾选 **实时通道** 时允许丢包或乱序。持久字段只能可靠传输。
 3. 按 **Ctrl+S** 保存，下次启动时生效。源码声明请在原文件中修改，保存后在面板 **重新扫描**，再到 **发布 → 生成协议**。重新扫描只刷新预览。
 
@@ -24,10 +24,10 @@
 -- @net 4102 event Vault.Result 64 reliable 24 4096 1
 -- @net 4103 field Vault.State 32 reliable
 -- @net 4104 field Vault.Inventory 16 reliable
--- @net 4180 field Vault.Tint 16 reliable World::MeshRendererComponent.Color vec4 relevant
+-- @net 4180 field Vault.Tint 16 reliable World::MeshRendererComponent.Color vec4 relevant optional
 ~~~
 
-五项必填值依次为编号、种类、名称、最大正文字节数和传输方式。编号为 1–65534，项目最多 256 条活动规则。名称为 1–64 个 ASCII 字母、数字、点或下划线。可靠通道 `reliable` 支持 1–60000 字节，实时通道 `realtime` 支持 1–1100 字节。可选的三个尾参数必须成组出现，JSON 中对应的三个键也须一起填写或一起省略。
+五项必填值依次为编号、种类、名称、最大正文字节数和传输方式。编号为 1–65534，项目最多 256 条活动规则。名称为 1–64 个 ASCII 字母、数字、点或下划线。可靠通道 `reliable` 支持 1–60000 字节，实时通道 `realtime` 支持 1–1100 字节。消息策略的三项参数和自动绑定的前三项参数各自成组，对应的 JSON 键也须成组填写或省略。
 
 ### 请求和事件
 
@@ -50,6 +50,7 @@
 | 属性路径 | `bind` | 已注册的完整 Schema 组件名加点和属性名，如 `World::MeshRendererComponent.Color` 或 `Script::CoopKey.Capacity` |
 | 值类型 | `valueType` | 与反射类型完全一致，载荷上限至少容纳下面列出的字节数 |
 | 可见性 | `visibility` | `relevant` 发给符合实体可见性条件的玩家，`owner` 在此基础上只发给当前所有者 |
+| 可选字段 | `optional` | 注解末尾写 `optional` 即启用，省略即关闭。JSON 使用布尔值，默认 `false` |
 
 | 字节数 | 类型 |
 | --- | --- |
@@ -60,7 +61,25 @@
 | 12 | `vec3` |
 | 16 | `vec4` |
 
-每个项目最多绑定 64 条不同的属性路径。属性必须有读写访问器，集合、临时字段、只读字段、资产引用、核心组件及网络身份、变换、层级、UUID 和标签均不适用。编译器检查路径格式、类型名和长度。运行时还会对照场景实际加载的 Schema 检查属性和类型。请在所有角色上注册同一组件。可直接查看[颜色绑定的 JSON](../../templates/network/bound/network.protocol.json)。
+每个项目最多绑定 64 条不同的属性路径。属性必须有读写访问器，集合、临时字段、只读字段、资产引用、核心组件及网络身份、变换、层级、UUID 和标签均不适用。编译器检查路径格式、类型名和长度。运行时还会对照场景实际加载的 Schema 检查属性和类型。声明绑定的每一端都要注册对应组件，包括声明可选字段的一端。
+
+### 让缺少颜色规则的客户端也能加入
+
+上例的 4180 在 JSON 的 `rules` 数组中可写成以下对象。要让颜色成为必需字段，省略 `optional`，如[颜色绑定模板](../../templates/network/bound/network.protocol.json)所示。请求、事件和手动字段都不能填写此键，即使值是 `false`。
+
+~~~json
+{
+  "id": 4180, "name": "Vault.Tint", "kind": "field", "limit": 16, "realtime": false,
+  "bind": "World::MeshRendererComponent.Color", "valueType": "vec4",
+  "visibility": "relevant", "optional": true
+}
+~~~
+
+握手时，权威端与每个客户端分别协商支持的字段。假设权威端声明了上面的可选颜色规则，甲也声明了相同规则，乙没有声明 4180。甲按可见性接收颜色，乙保留本地场景或生成原型中的颜色。反过来，只有客户端声明了可选颜色规则时，该客户端也保留本地颜色。游戏可用 [`FieldNegotiated`](network-api.md#查询每条连接支持的自动字段) 查询结果。
+
+如果乙也声明了 4180，但名称、绑定路径、值类型、可见性、载荷上限或 `optional` 设置不同，握手仍会失败。已有的必需字段不能只在一端改成可选。仅当使用本地初值不会影响玩法裁决时，才适合把新字段设为可选。
+
+协议 3 的原有必需规则、项目标识、步频和内容版本仍须匹配。支持协商的主机在连接应答中声明能力，客户端随后通过可靠控制通道提供可选字段描述，主机只确认本地已注册且完全一致的编号。老主机未声明能力或老客户端未提供可选字段时，直接使用共同的必需规则。每次重连重新协商；不同玩家可以在同一局使用不同的可选字段集合。协商不会放宽所有者、队伍、距离或父级的可见性检查。
 
 ## 扫描范围
 
@@ -78,7 +97,7 @@ python -B tools/network/CompileProtocol.py --project $project @outputs --check
 ~~~
 
 - `network.generated.json` 保存按编号排序的源码规则和退役表，建议随项目提交。删除最后一处源码声明后重新生成，旧编号会退役。迁移到面板时先移除源码声明，再用相同编号在面板保存，最后重新生成。保留上一版成品以便核对协议变化。
-- `--header` 和 `--luau` 是可选输出，含面板与注解的合并结果。C++ 可读 `WorldNetRules::Rule_Vault_Action_4101::Id` 和 `MaxBytes`。非默认消息策略额外生成 `Rate`、`Bandwidth`、`Priority`，绑定字段额外生成 `Property`、`ValueType`、`OwnerOnly`。Luau 模块返回冻结的名称到编号映射，如 `rules["Vault.Action"]`，其余信息在注释中。动态执行的 `Define` 不在静态输出中。
+- `--header` 和 `--luau` 是可选输出，含面板与注解的合并结果。C++ 可读 `WorldNetRules::Rule_Vault_Action_4101::Id` 和 `MaxBytes`。非默认消息策略额外生成 `Rate`、`Bandwidth`、`Priority`，绑定字段额外生成 `Property`、`ValueType`、`OwnerOnly`、`Optional`。Luau 模块返回冻结的名称到编号映射，如 `rules["Vault.Action"]`，可选字段的绑定注释带有 `optional`。动态执行的 `Define` 不在静态输出中。
 - 生成前检查重复编号、重复名称、已退役编号、非法字段和传输限制。发生冲突时保留上一份生成文件。编辑器显示源文件及行号，C++ 字面量和 Luau 字面量可用于定位。条件执行或动态计算的 Define 最终由运行时校验。
 - `--check` 仅读取，需要生成的文件缺失或过期会导致非零退出。检查可选输出时也要传入相同的路径。`PackageRole.py` 发布前检查项目协议，不检查自选的头文件和 Luau 模块。
 - 握手比较项目、固定频率、初始关卡、内容版本和规则表，包含消息策略与字段绑定。更改编号的编码、方向或含义时应同步更新内容版本，并执行新旧端拒绝测试。

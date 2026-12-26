@@ -158,6 +158,8 @@ namespace World
             if(key=="NextRoom") { auto room=net.NextRoom(); return room?Value::String(room):Value::Nil(); }
             if(key=="Status") return Value::String(net.Status());
             if(key=="Error") return Value::String(net.Error());
+            if(key=="ErrorCode") return Value::String(net.ErrorCode());
+            if(key=="CanRetry") return Value::Boolean(net.CanRetry());
             if(key=="IsAuthority") return Value::Boolean(net.IsAuthority());
             if(key=="CanHost") return Value::Boolean(net.CanHost());
             if(key=="LocalId") return Value::Number(net.LocalId());
@@ -187,6 +189,8 @@ namespace World
             if(key=="SetMessagePolicy")
                 return Value::Boolean(net.SetMessagePolicy(a.number(0),a.number(1),a.number(2),a.number(3,1)));
             if(key=="SetReplicationBudget") return Value::Boolean(net.SetReplicationBudget(a.number(0)));
+            if(key=="SetFieldOptional") return Value::Boolean(net.SetFieldOptional(a.number(0),a.boolean(1,true)));
+            if(key=="FieldNegotiated") return Value::Boolean(net.FieldNegotiated(a.number(0),a.number(1)));
             if(key=="BindField")
             {
                 const auto path=a.text(1),type=a.text(2);
@@ -286,6 +290,14 @@ namespace World
         const ScriptServiceParam BudgetArgs[] = {
             {"bytesPerSecond","number",Arg::Number,true,"Per-viewer transform budget, 0 or 1024..16777216 B/s."}
         };
+        const ScriptServiceParam OptionalArgs[] = {
+            {"id","number",Arg::Number,true,"Bound field ID."},
+            {"enabled","boolean",Arg::Boolean,false,"Default true. Use the local component value if absent on the peer."}
+        };
+        const ScriptServiceParam NegotiatedArgs[] = {
+            {"id","number",Arg::Number,true,"Bound field ID."},
+            {"player","number",Arg::Number,false,"Remote player ID on the authority. Omit on clients."}
+        };
         const ScriptServiceParam BindingArgs[] = {
             {"id","number",Arg::Number,true,"Persistent field ID."},
             {"path","string",Arg::String,true,"Qualified component and property name."},
@@ -357,6 +369,8 @@ namespace World
             {"NextRoom",Bind("NextRoom"),nullptr,0,0,"any","Next LAN room JSON or nil."},
             {"Status",Bind("Status"),nullptr,0,0,"string","Read a diagnostic JSON snapshot."},
             {"Error",Bind("Error"),nullptr,0,0,"string","Get the last connection error."},
+            {"ErrorCode",Bind("ErrorCode"),nullptr,0,0,"string","Stable connection error key. Returns none when clear."},
+            {"CanRetry",Bind("CanRetry"),nullptr,0,0,"boolean","Whether a later retry may help. No automatic replay."},
             {"IsAuthority",Bind("IsAuthority"),nullptr,0,0,"boolean","True on the host and dedicated server."},
             {"CanHost",Bind("CanHost"),nullptr,0,0,"boolean","Whether this build includes permission to host a game."},
             {"LocalId",Bind("LocalId"),nullptr,0,0,"number","Local player id, zero on a dedicated server or before joining."},
@@ -366,6 +380,8 @@ namespace World
             {"SetMessagePolicy",Bind("SetMessagePolicy"),PolicyArgs,4,3,"boolean","Configure message rate and congestion limits before the first handshake."},
             {"SetReplicationBudget",Bind("SetReplicationBudget"),BudgetArgs,1,1,"boolean","Set transform bytes per second while offline."},
             {"BindField",Bind("BindField"),BindingArgs,4,3,"boolean","Replicate a named Schema field on network entities."},
+            {"SetFieldOptional",Bind("SetFieldOptional"),OptionalArgs,2,1,"boolean","Allow a bound field to be absent on a peer. Set before negotiation."},
+            {"FieldNegotiated",Bind("FieldNegotiated"),NegotiatedArgs,2,1,"boolean","Check a peer's negotiated field layout, independent of per-object visibility."},
             {"Define",Bind("Define"),DefineArgs,5,3,"boolean","Declare a request, event or persistent field before negotiation."},
             {"On",Bind("On"),OnArgs,2,2,"boolean","Bind a single fixed-step handler. Nil removes it."},
             {"OnRequired",Bind("OnRequired"),OnArgs,2,2,"boolean","Bind at startup. A missing rule or duplicate handler prevents play."},
