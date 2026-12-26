@@ -1526,40 +1526,58 @@ namespace World
 		for (auto& slot : s_Slots)
 			slot.Occupied = false;
 
-		std::error_code dirError;
-		if (componentsDir.empty() || !std::filesystem::is_directory(componentsDir, dirError) || dirError)
-			return 0;
-
 		std::vector<std::filesystem::path> files;
-		const std::filesystem::directory_options options =
-			std::filesystem::directory_options::skip_permission_denied;
-		for (std::filesystem::recursive_directory_iterator it(componentsDir, options, dirError), end;
-			it != end; it.increment(dirError))
+		const auto& vfs = context.Vfs();
+		const bool packaged = vfs.Exists("network/protocol.index");
+		std::error_code dirError;
+		if (packaged)
 		{
-			if (dirError)
+			std::vector<uint8_t> bytes;
+			if (!vfs.Read("scripts/network.index", bytes, dirError))
 			{
-				dirError.clear();
-				continue;
+				PushDiag(outDiagnostics, "scripts/network.index", 0, "cannot read the package component index");
+				return 0;
 			}
-			const std::filesystem::directory_entry& entry = *it;
-			std::error_code entryError;
-			if (entry.is_directory(entryError) && !entryError)
+			std::istringstream index(std::string(bytes.begin(), bytes.end()));
+			for (std::string path; std::getline(index, path);)
+				if (path.rfind("scripts/components/", 0) == 0)
+					files.push_back(std::filesystem::u8path(path));
+		}
+		else
+		{
+			if (componentsDir.empty() || !std::filesystem::is_directory(componentsDir, dirError) || dirError)
+				return 0;
+			const std::filesystem::directory_options options =
+				std::filesystem::directory_options::skip_permission_denied;
+			for (std::filesystem::recursive_directory_iterator it(componentsDir, options, dirError), end;
+				it != end; it.increment(dirError))
 			{
-				const std::string dirName = entry.path().filename().string();
-				if (dirName == "intermediate" || (!dirName.empty() && dirName.front() == '.'))
-					it.disable_recursion_pending();
-				continue;
+				if (dirError)
+				{
+					dirError.clear();
+					continue;
+				}
+				const std::filesystem::directory_entry& entry = *it;
+				std::error_code entryError;
+				if (entry.is_directory(entryError) && !entryError)
+				{
+					const std::string dirName = entry.path().filename().string();
+					if (dirName == "intermediate" || (!dirName.empty() && dirName.front() == '.'))
+						it.disable_recursion_pending();
+					continue;
+				}
+				if (!entry.is_regular_file(entryError) || entryError)
+					continue;
+				const std::string ext = AsciiLower(entry.path().extension().string());
+				if (ext != ".luau" && ext != ".lua")
+					continue;
+				files.push_back(entry.path());
 			}
-			if (!entry.is_regular_file(entryError) || entryError)
-				continue;
-			const std::string ext = AsciiLower(entry.path().extension().string());
-			if (ext != ".luau" && ext != ".lua")
-				continue;
-			files.push_back(entry.path());
 		}
 
 		std::sort(files.begin(), files.end(), [&](const std::filesystem::path& a, const std::filesystem::path& b)
 		{
+			if (packaged) return a.generic_u8string() < b.generic_u8string();
 			return a.lexically_relative(componentsDir).generic_string()
 				< b.lexically_relative(componentsDir).generic_string();
 		});
@@ -1571,7 +1589,9 @@ namespace World
 		for (const std::filesystem::path& filePath : files)
 		{
 			std::string logicalPath;
-			if (!assetRoot.empty())
+			if (packaged)
+				logicalPath = filePath.generic_u8string();
+			else if (!assetRoot.empty())
 			{
 				std::error_code relError;
 				const std::filesystem::path relToAssets = std::filesystem::relative(filePath, assetRoot, relError);
@@ -1585,7 +1605,20 @@ namespace World
 			}
 
 			std::string source;
-			if (!ReadFileToString(filePath, &source))
+			if (packaged)
+			{
+				std::vector<uint8_t> bytes;
+				const std::string metadata = "metadata/" + logicalPath;
+				Vfs::StatInfo info;
+				if (!vfs.Resolve(metadata, info, dirError) || info.source != Vfs::Source::Package ||
+					info.mountId != "pak:network.wpak" || !vfs.Read(metadata, bytes, dirError))
+				{
+					PushDiag(outDiagnostics, logicalPath, 0, "missing component declaration in network.wpak");
+					continue;
+				}
+				source.assign(bytes.begin(), bytes.end());
+			}
+			else if (!ReadFileToString(filePath, &source))
 			{
 				PushDiag(outDiagnostics, logicalPath, 0, "unable to read component declaration file");
 				continue;

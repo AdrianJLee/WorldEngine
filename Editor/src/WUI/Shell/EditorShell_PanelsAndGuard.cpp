@@ -1751,6 +1751,10 @@ void EditorShell::DrawMenuBar(Wui::WuiContext& ctx){
 					"Start the current project in a separate Runtime process (manifest start_scene). "
 					"The editor keeps running; no restart and no Play session needed."),
 				Wui::HashId("menu.run.launch_project") },
+			{ Wui::Tr("panel.network.title", "Network Play"), false,
+				[this] { ActivatePanel("network"); }, false,
+				Wui::Tr("panel.network.menu_tip", "Launch and monitor local multiplayer processes for this project."),
+				Wui::HashId("menu.run.network"), !m_LauncherMode },
 		});
 
 		std::vector<MenuEntry> windowEntries;
@@ -1819,7 +1823,7 @@ void EditorShell::DrawMenuBar(Wui::WuiContext& ctx){
 
 		// 6. Profiling & System
 		const std::vector<std::string> kSystemPanels = {
-			"profiler", "memory", "systems", "save"
+			"profiler", "memory", "systems", "network", "save"
 		};
 		std::vector<MenuEntry> systemSubs;
 		for (const auto& pid : kSystemPanels)

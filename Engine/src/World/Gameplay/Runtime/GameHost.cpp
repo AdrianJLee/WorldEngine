@@ -11,6 +11,7 @@
 #include "World/Gameplay/Framework/TimerSystem.h"
 
 #include "World/Core/Application.h"
+#include "World/Core/EngineHostMode.h"
 #include "World/Core/Log.h"
 #include "World/Core/StringPool.h"
 #include "World/Core/WorldContext.h"
@@ -18,7 +19,11 @@
 #include "World/Scene/Entity.h"
 #include "World/Scene/SceneSerializer.h"
 #include "World/Level/Authoring/LevelCatalog.h"
+#include "World/Network/NetSession.h"
 
+#include <algorithm>
+#include <array>
+#include <cmath>
 #include <memory>
 #include <string_view>
 #include <utility>
@@ -42,7 +47,89 @@ namespace World::Gameplay
 			transform = &entity.GetComponent<TransformComponent>();
 			return true;
 		}
+
+		// A headless host may never populate render transforms. Walk the current
+		// authoritative TRS chain, including movement since the last render pass.
+		bool StreamingPosition(const Scene& scene, entt::entity entity, glm::vec3& position)
+		{
+			const auto& registry = scene.GetRegistry();
+			glm::vec4 origin(0.0f, 0.0f, 0.0f, 1.0f);
+			for (unsigned depth = 0; depth <= 512; ++depth) // Hierarchy::SetParent depth limit
+			{
+				if (!registry.valid(entity) || scene.IsPendingDestroy(entity))
+					return false;
+				const auto* transform = registry.try_get<TransformComponent>(entity);
+				if (!transform)
+					return false;
+				origin = transform->GetLocalMatrix() * origin;
+				const auto* hierarchy = registry.try_get<HierarchyComponent>(entity);
+				if (!hierarchy || !hierarchy->InheritTransform || hierarchy->Parent == entt::null)
+				{
+					position = glm::vec3(origin);
+					return std::isfinite(position.x) && std::isfinite(position.y) && std::isfinite(position.z);
+				}
+				entity = hierarchy->Parent;
+			}
+			return false;
+		}
+
+		void StreamPlayerAreas(Level::LevelStreamingRuntime& streaming, Timestep frameTime,
+			const Scene& scene, const Network::NetSession& session)
+		{
+			constexpr size_t capacity = Level::SpatialGridDriver::MaxObservers;
+			const uint32_t players = session.PlayerCount();
+			if (players > capacity)
+				return; // Never withdraw demand for only a subset of the roster.
+
+			struct Seat
+			{
+				uint64_t Object = 0;
+				uint32_t Player = 0;
+				uint32_t Priority = 0;
+			};
+			std::array<Seat, capacity> seats{};
+			std::array<glm::vec3, capacity> positions{};
+			for (uint32_t i = 0; i < players; ++i)
+				seats[i].Player = session.PlayerAt(i);
+
+			const auto& registry = scene.GetRegistry();
+			const auto end = seats.begin() + players;
+			for (const auto entity : registry.view<NetworkIdentityComponent, UUIDComponent, TransformComponent>())
+			{
+				const auto& identity = registry.get<NetworkIdentityComponent>(entity);
+				if (!identity.Enabled || !identity.SyncTransform || identity.Dormant || !identity.Owner ||
+					!scene.IsEntityInActiveDataLayers(entity) || registry.all_of<EditorOnlyComponent>(entity))
+					continue;
+				const auto seat = std::find_if(seats.begin(), end,
+					[&](const Seat& s) { return s.Player == identity.Owner; });
+				if (seat == end)
+					continue;
+				const uint64_t id = static_cast<uint64_t>(registry.get<UUIDComponent>(entity).ID);
+				const uint32_t priority = session.StreamingAnchorPriority(id);
+				if (!priority || (seat->Priority && (priority > seat->Priority ||
+					(priority == seat->Priority && id >= seat->Object))))
+					continue;
+				glm::vec3 position;
+				if (!StreamingPosition(scene, entity, position))
+					continue;
+				seat->Object = id;
+				seat->Priority = priority;
+				positions[seat - seats.begin()] = position;
+			}
+			size_t count = 0;
+			for (uint32_t i = 0; i < players; ++i)
+				if (seats[i].Object)
+					positions[count++] = positions[i];
+			streaming.UpdateObservers(frameTime, positions.data(), count);
+		}
 	}
+
+	struct GameHost::ContextBinding
+	{
+		std::unique_ptr<WorldContext> Owned;
+		WorldContext* Context = nullptr;
+		bool Dedicated = false;
+	};
 
 	GameHost::GameHost()
 	{
@@ -59,15 +146,34 @@ namespace World::Gameplay
 
 	void GameHost::Init(const GameAppDesc& desc)
 	{
+		InitImpl(desc, nullptr);
+	}
+
+	void GameHost::Init(const GameAppDesc& desc, WorldContext& context)
+	{
+		InitImpl(desc, &context);
+	}
+
+	void GameHost::InitImpl(const GameAppDesc& desc, WorldContext* context)
+	{
 		if (m_Initialized)
 			return;
 
-		PhysicsSettings::LoadFromProject(std::filesystem::current_path());
+		m_Context = std::make_unique<ContextBinding>();
+		m_Context->Dedicated = !Application::HasInstance() && EngineEnvironment::IsHeadless();
+		if (!context && Application::HasInstance())
+			context = &Application::Get().GetContext();
+		if (!context)
+		{
+			m_Context->Owned = std::make_unique<WorldContext>();
+			context = m_Context->Owned.get();
+		}
+		m_Context->Context = context;
+
+		if (!m_Context->Dedicated)
+			PhysicsSettings::LoadFromProject(std::filesystem::current_path());
 		GameAppDesc effectiveDesc = desc;
 		effectiveDesc.FixedStepHz = PhysicsSettings::Get().FixedStepHz;
-
-		if (!Application::HasInstance() && !m_OwnedContext)
-			m_OwnedContext = std::make_unique<WorldContext>();
 
 		if (!GameApp::Exists())
 		{
@@ -80,7 +186,10 @@ namespace World::Gameplay
 			[this](Timestep ts)
 			{
 				if (m_Scene && m_RuntimeStarted)
+				{
 					m_Scene->OnFixedUpdate(ts);
+					Network::NetSession::Get().SyncScene(*m_Scene);
+				}
 			},
 			[this](Timestep ts)
 			{
@@ -106,7 +215,7 @@ namespace World::Gameplay
 
 		levels.SetSceneLoader([this](const std::filesystem::path& packageDir, std::string* error) -> Ref<Scene>
 		{
-			WorldContext* context = Application::HasInstance() ? &Application::Get().GetContext() : m_OwnedContext.get();
+			WorldContext* context = m_Context ? m_Context->Context : nullptr;
 			if (!context)
 			{
 				if (error) *error = "no WorldContext available for level loading";
@@ -158,7 +267,7 @@ namespace World::Gameplay
 			GameApp::Shutdown();
 			m_CreatedSession = false;
 		}
-		m_OwnedContext.reset();
+		m_Context.reset();
 	}
 
 	void GameHost::SetRenderer(const Ref<SceneRenderer>& renderer)
@@ -196,7 +305,7 @@ WLD_CORE_INFO("GameHost::LoadLevel: '{0}' not using streaming ({1}), falling bac
 			}
 		}
 
-		WorldContext* context = Application::HasInstance() ? &Application::Get().GetContext() : m_OwnedContext.get();
+		WorldContext* context = m_Context ? m_Context->Context : nullptr;
 		if (!context)
 		{
 			WLD_CORE_ERROR("GameHost::LoadLevel('{0}') needs a WorldContext; call Init() first", scenePath);
@@ -212,10 +321,13 @@ WLD_CORE_INFO("GameHost::LoadLevel: '{0}' not using streaming ({1}), falling bac
 		}
 
 		StopRuntime();
+		m_LevelStreaming.reset();
+		m_LevelDeltaState.reset();
 		m_Scene = scene;
 		InvalidateWorldNameIndex();
 		m_LoadedPath = scenePath;
 		ApplyViewportToScene();
+		if (!m_Context->Dedicated)
 		{
 			const ScenePrefetchResult prefetch = PrefetchSceneAssets(*context, *m_Scene);
 			WLD_CORE_INFO("[load] '{0}': assets prefetched={1} already-known={2} ({3})",
@@ -232,7 +344,7 @@ WLD_CORE_INFO("GameHost::LoadLevel: '{0}' not using streaming ({1}), falling bac
 				break;
 			}
 		}
-		if (!hasCamera)
+		if (!hasCamera && !m_Context->Dedicated)
 		{
 			WLD_CORE_WARN("Scene '{0}' has no CameraComponent entity; nothing will be rendered", scenePath);
 		}
@@ -247,7 +359,7 @@ WLD_CORE_INFO("GameHost::LoadLevel: '{0}' not using streaming ({1}), falling bac
 	bool GameHost::StartLevelStreaming(const std::string& levelId,
 		const std::filesystem::path& physicalDir, std::string* error)
 	{
-		WorldContext* context = Application::HasInstance() ? &Application::Get().GetContext() : m_OwnedContext.get();
+		WorldContext* context = m_Context ? m_Context->Context : nullptr;
 		if (!context)
 		{
 			if (error) *error = "no WorldContext available for level streaming";
@@ -274,7 +386,10 @@ WLD_CORE_INFO("GameHost::LoadLevel: '{0}' not using streaming ({1}), falling bac
 			return false;
 
 		StopRuntime();
+		m_LevelStreaming.reset();
+		m_LevelDeltaState.reset();
 		m_Scene = CreateRef<Scene>(*context);
+		InvalidateWorldNameIndex();
 		ApplyViewportToScene();
 
 		m_LevelDeltaState = std::make_unique<Level::DeltaStateRegistry>();
@@ -293,6 +408,11 @@ WLD_CORE_INFO("GameHost::LoadLevel: '{0}' not using streaming ({1}), falling bac
 		if (scene)
 			scene->SetPhysicsInterpolationEnabled(true);
 		StopRuntime();
+		if (m_Scene != scene)
+		{
+			m_LevelStreaming.reset();
+			m_LevelDeltaState.reset();
+		}
 		m_Scene = scene;
 		InvalidateWorldNameIndex();
 		m_LoadedPath.clear();
@@ -340,7 +460,11 @@ WLD_CORE_INFO("GameHost::LoadLevel: '{0}' not using streaming ({1}), falling bac
 
 	void GameHost::Tick(Timestep frameTime, bool render)
 	{
-		if (m_LevelStreaming && m_Scene)
+		if (m_LevelStreaming && m_Scene && Network::NetSession::Get().IsAuthority())
+		{
+			StreamPlayerAreas(*m_LevelStreaming, frameTime, *m_Scene, Network::NetSession::Get());
+		}
+		else if (m_LevelStreaming && m_Scene)
 		{
 			glm::mat4 viewProjection{ 1.0f };
 			const bool hasCamera = [&]()
@@ -371,6 +495,7 @@ WLD_CORE_INFO("GameHost::LoadLevel: '{0}' not using streaming ({1}), falling bac
 		if (!m_Initialized)
 			return;
 
+		if (!m_Context->Dedicated)
 		{
 			Gameplay::InputService& input = GameApp::Get().Input();
 			input.SetFrameDelta(frameTime.GetSeconds());
@@ -387,7 +512,7 @@ WLD_CORE_INFO("GameHost::LoadLevel: '{0}' not using streaming ({1}), falling bac
 		PumpAssetLoads();
 
 		GameApp::Get().Levels().Pump();
-		if (m_Scene && m_RuntimeStarted)
+		if (!m_Context->Dedicated && m_Scene && m_RuntimeStarted)
 		{
 			glm::vec2 mousePosition(0.0f);
 			glm::vec2 scrollDelta(0.0f);
@@ -404,7 +529,8 @@ WLD_CORE_INFO("GameHost::LoadLevel: '{0}' not using streaming ({1}), falling bac
 			Gameplay::InputSystem::Sample(*m_Scene, GameApp::Get().Input(), mousePosition, scrollDelta);
 		}
 		GameApp::Get().Tick(frameTime);
-		GameApp::Get().Input().EndFrame();
+		if (!m_Context->Dedicated)
+			GameApp::Get().Input().EndFrame();
 
 		m_LastTickSeconds = frameTime.GetSeconds();
 		if (const std::size_t pending = PendingAssetLoads(); pending > 0)
@@ -415,7 +541,7 @@ WLD_CORE_INFO("GameHost::LoadLevel: '{0}' not using streaming ({1}), falling bac
 					pending, DescribeAssetLoads());
 			return;
 		}
-		if (render)
+		if (render && !m_Context->Dedicated)
 			SubmitSceneRender();
 	}
 
@@ -425,7 +551,8 @@ WLD_CORE_INFO("GameHost::LoadLevel: '{0}' not using streaming ({1}), falling bac
 			return;
 		if (AsyncLoader* loader = m_Scene->GetContext().Resources().TryGet<AsyncLoader>())
 			loader->PumpCompletions();
-		TextureLibrary::Get().PumpCompletions();
+		if (!m_Context || !m_Context->Dedicated)
+			TextureLibrary::Get().PumpCompletions();
 	}
 
 	std::size_t GameHost::PendingAssetLoads() const
@@ -433,7 +560,8 @@ WLD_CORE_INFO("GameHost::LoadLevel: '{0}' not using streaming ({1}), falling bac
 		if (!m_Scene)
 			return 0;
 		const AsyncLoader* loader = m_Scene->GetContext().Resources().TryGet<AsyncLoader>();
-		return (loader ? loader->PendingCount() : 0) + TextureLibrary::Get().PendingCount();
+		const auto textures = m_Context && m_Context->Dedicated ? 0 : TextureLibrary::Get().PendingCount();
+		return (loader ? loader->PendingCount() : 0) + textures;
 	}
 
 	std::string GameHost::DescribeAssetLoads() const
@@ -442,7 +570,7 @@ WLD_CORE_INFO("GameHost::LoadLevel: '{0}' not using streaming ({1}), falling bac
 			return {};
 		const AsyncLoader* loader = m_Scene->GetContext().Resources().TryGet<AsyncLoader>();
 		std::string mesh = loader ? loader->Describe() : std::string();
-		const std::string textures = TextureLibrary::Get().DescribeLoads();
+		const std::string textures = m_Context && m_Context->Dedicated ? std::string() : TextureLibrary::Get().DescribeLoads();
 		if (!mesh.empty() && !textures.empty())
 			return mesh + "  texture[" + textures + "]";
 		return mesh.empty() ? textures : mesh;

@@ -1,0 +1,21 @@
+ChunkID: 0
+Entity:
+  World::UUIDComponent:
+    ID:
+      m_UUID: 996000000000000001
+  World::TagComponent:
+    Tag: Coop camera
+  World::TransformComponent:
+    Location: [0, 2.3, 10]
+    Rotation: [0, 0, 0, 1]
+    Scale: [1, 1, 1]
+  World::CameraComponent:
+    Camera:
+      m_ProjectionType: 0
+      m_PerspectiveFOV: 45
+      m_PerspectiveNearClip: 0.1
+      m_PerspectiveFarClip: 500
+    Primary: true
+    FixedAspectRatio: false
+  World::LevelEntityComponent:
+    DataLayerMask: 1

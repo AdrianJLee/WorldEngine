@@ -16,6 +16,8 @@
 #include "World/Script/Bindings/BindCamera.h"
 #include "World/Script/Bindings/BindGameplay.h"
 #include "World/Script/Bindings/BindStreaming.h"
+#include "World/Script/Bindings/BindNetwork.h"
+#include "World/Network/NetSession.h"
 #include "World/Script/Bindings/BindParticle.h"
 #include "World/Script/Bindings/BindCurve.h"
 #include "World/Script/Runtime/HotReload.h"
@@ -398,29 +400,11 @@ namespace World
 
 		std::vector<uint8_t> ReadScriptBytes(const std::string& scriptFilePath)
 		{
-			const Vfs::Vfs* vfs = nullptr;
-			if (s_ContentContext)
-				vfs = &s_ContentContext->Vfs();
-			else if (Application::HasInstance())
-				vfs = &Application::Get().GetContext().Vfs();
-			if (vfs)
-			{
-				std::error_code ec;
-				std::vector<uint8_t> bytes;
-				if (vfs->Read(scriptFilePath, bytes, ec) && !bytes.empty())
-					return bytes;
-			}
-			const std::filesystem::path diskPath =
-				World::Paths::AssetRoot() / scriptFilePath;
-			std::ifstream file(diskPath, std::ios::binary);
-			if (file.is_open())
-			{
-				std::stringstream buffer;
-				buffer << file.rdbuf();
-				const std::string text = buffer.str();
-				return std::vector<uint8_t>(text.begin(), text.end());
-			}
-			throw std::logic_error("Script not found: " + scriptFilePath);
+			std::vector<uint8_t> bytes;
+			std::string error;
+			if (!ResolveScriptSourceBytes(scriptFilePath, bytes, &error))
+				throw std::logic_error(error);
+			return bytes;
 		}
 
 		std::string ReadScriptSource(const std::string& scriptFilePath)
@@ -1722,6 +1706,14 @@ namespace World
 			ScriptEngine::SetActiveScene(&scene);
 
 			std::string resolvedPath = NormalizeScriptLogicalPath(logicalPath);
+			// A live round owns its current callbacks and gameplay state. Never
+			// dispose a scope before discovering its wire declarations are frozen.
+			if (Network::NetSession::Get().GetRole() != Network::Role::Offline &&
+				ScriptScopeManager::FindScopeByPath(resolvedPath) != kInvalidScriptScope)
+			{
+				WLD_CORE_WARN("[Net] deferred script reload until disconnect: {}", resolvedPath);
+				return false;
+			}
 			std::string source;
 			std::string readError;
 			bool readable = ResolveScriptSource(resolvedPath, source, &readError) && !source.empty();
@@ -1798,6 +1790,7 @@ namespace World
 
 		void ShutdownInternal()
 		{
+			ShutdownNetworkBindings();
 			ScriptTaskScheduler::Reset();
 			ScriptScopeManager::DisposeAll(s_ActiveScene);
 			ScriptScopeManager::ClearHotStates();
@@ -1822,6 +1815,54 @@ namespace World
 			s_SystemWatchInitialized = false;
 			s_OwnerThread = {};
 		}
+	}
+
+	// All consumers (systems, level scripts, RequireLib, behavior trees and UI)
+	// must consult the context injected by headless hosts as well as Application.
+	bool ResolveScriptSourceBytes(const std::string& logicalPath, std::vector<uint8_t>& out, std::string* error)
+	{
+		std::string normalized;
+		std::error_code ec;
+		if (!Vfs::Normalize(logicalPath, normalized, ec))
+		{
+			if (error) *error = "invalid script path: " + logicalPath;
+			return false;
+		}
+		if (auto* context = ResolveWorldContext(nullptr))
+		{
+			const auto& vfs = context->Vfs();
+			const bool packaged = vfs.Exists("network/protocol.index");
+			Vfs::StatInfo info;
+			std::vector<uint8_t> bytes;
+			if ((!packaged || (vfs.Resolve(normalized, info, ec) && info.source == Vfs::Source::Package &&
+				info.mountId == "pak:network.wpak")) && vfs.Read(normalized, bytes, ec) &&
+				(!packaged || Asset::ScriptArtifact::IsArtifactBytes(bytes.data(), bytes.size())))
+			{
+				out = std::move(bytes);
+				if (error) error->clear();
+				return true;
+			}
+			if (packaged)
+			{
+				if (error) *error = "missing network package bytecode: " + normalized;
+				return false;
+			}
+		}
+
+		std::ifstream file(Paths::AssetRoot() / std::filesystem::u8path(normalized), std::ios::binary);
+		if (!file)
+		{
+			if (error) *error = "script not found: " + normalized;
+			return false;
+		}
+		out.assign(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
+		if (file.bad())
+		{
+			if (error) *error = "cannot read script: " + normalized;
+			return false;
+		}
+		if (error) error->clear();
+		return true;
 	}
 
 	bool ScriptEngine::IsInitialized() { return s_Vm != nullptr; }
@@ -1895,7 +1936,8 @@ namespace World
 		if (!IsInitialized() || logicalPath.empty())
 			return false;
 		SyncProjectScriptComponents(ResolveWorldContext(&scene));
-		if (!s_SystemWatchInitialized)
+		if (!s_SystemWatchInitialized && ScriptingSettings::Get().HotReloadEnabled &&
+			!scene.GetContext().Vfs().Exists("network/protocol.index"))
 			SyncScriptWatches();
 		const bool ok = LoadScopedScriptInternal(scene, logicalPath, true, nullptr);
 		if (ok && s_SystemWatch)
@@ -2048,6 +2090,24 @@ namespace World
 		SetActiveScene(&scene);
 		SyncProjectScriptComponents(ResolveWorldContext(&scene));
 
+		const auto& vfs = scene.GetContext().Vfs();
+		if (vfs.Exists("network/protocol.index"))
+		{
+			std::vector<uint8_t> bytes;
+			std::error_code ec;
+			if (!vfs.Read("scripts/network.index", bytes, ec))
+			{
+				RecordScriptError("missing scripts/network.index");
+				return 0;
+			}
+			std::istringstream index(std::string(bytes.begin(), bytes.end()));
+			std::size_t systems = 0;
+			for (std::string path; std::getline(index, path);)
+				if (path.rfind("scripts/systems/", 0) == 0)
+					systems += ReloadSystemScript(scene, path);
+			return systems;
+		}
+
 		std::error_code dirEc;
 		if (!std::filesystem::exists(systemsDir, dirEc) || !std::filesystem::is_directory(systemsDir, dirEc))
 			return 0;
@@ -2088,7 +2148,7 @@ namespace World
 
 	std::size_t ScriptEngine::PollSystemScriptReload(Scene& scene, double deltaSeconds)
 	{
-		if (!IsInitialized())
+		if (!IsInitialized() || Network::NetSession::Get().GetRole() != Network::Role::Offline)
 			return 0;
 
 		const auto& scripting = ScriptingSettings::Get();
@@ -2405,6 +2465,8 @@ namespace World
 				throw std::runtime_error("[Lua] failed to register the gameplay bindings: " + error);
 			if (!RegisterStreamingBindings(*s_Bindings, &error))
 				throw std::runtime_error("[Lua] failed to register the streaming bindings: " + error);
+			if (!RegisterNetworkBindings(*s_Bindings, &error))
+				throw std::runtime_error("[Lua] failed to register the network bindings: " + error);
 			if (!RegisterParticleBindings(*s_Bindings, &error))
 				throw std::runtime_error("[Lua] failed to register the particle bindings: " + error);
 			if (!RegisterCurveBindings(*s_Bindings, &error))
@@ -2633,6 +2695,10 @@ namespace World
 		const ScriptServiceBinding* strTables = StreamingServiceBindings(&strCount);
 		for (std::size_t index = 0; index < strCount; ++index)
 			serviceList.push_back(&strTables[index]);
+		std::size_t networkCount = 0;
+		const ScriptServiceBinding* networkTables = NetworkServiceBindings(&networkCount);
+		for (std::size_t index = 0; index < networkCount; ++index)
+			serviceList.push_back(&networkTables[index]);
 		std::size_t particleCount = 0;
 		const ScriptServiceBinding* particleTables = ParticleServiceBindings(&particleCount);
 		for (std::size_t index = 0; index < particleCount; ++index)

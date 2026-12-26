@@ -584,6 +584,30 @@ namespace World
 		}
 	};
 
+		const auto createNetworkEntity = [&]()
+	{
+		if (host.IsReadOnlyMode())
+			return;
+		const UUID id;
+		const glm::vec3 location = computeSpawnPos();
+		if (!scene->DeferStructuralChange([id, location](Scene& target)
+		{
+			Entity created = Entity::CreateEntity(&target, "Network Entity", id);
+			created.AddComponent<TransformComponent>().SetLocation(location);
+			created.AddComponent<NetworkIdentityComponent>();
+		}))
+			return;
+		Entity created = scene->GetEntityByUUID(static_cast<uint64_t>(id));
+		if (created.IsValid())
+		{
+			host.SetSelectedEntity(created);
+			ctx.Persist<bool>(Wui::HashId("prop.open.NetworkIdentityComponent"), true) = true;
+			host.PushCommand(std::make_unique<EntityCreateCommand>(created,
+				Wui::Tr("panel.network.identity.create", "Create Network Entity")));
+			host.MarkDocumentDirty();
+		}
+	};
+
 		const auto createCamera = [&]()
 	{
 		Entity created;
@@ -1477,6 +1501,8 @@ namespace World
 		if (key == "gameplay")
 		{
 			return {
+				{ Wui::HashId("hierarchy.sub.network"), Wui::Tr("panel.network.identity.entity", "Network Entity"),
+					[=] { createNetworkEntity(); }, !host.IsReadOnlyMode() },
 				{ Wui::HashId("hierarchy.sub.ai"), Wui::Tr("panel.hierarchy.create_ai_agent", "AI Agent (BT Controller)"), [=] { createAIAgent(); } },
 				{ Wui::HashId("hierarchy.sub.pcg"), Wui::Tr("panel.hierarchy.create_pcg", "PCG Biome Generator"), [=] { createPCGBiome(); } },
 				{ Wui::HashId("hierarchy.sub.decal"), Wui::Tr("panel.hierarchy.create_decal", "Decal Projector"), [=] { createDecal(); } },

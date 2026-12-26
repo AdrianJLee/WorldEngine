@@ -312,7 +312,12 @@ void PropertiesPanel::DrawAddComponentPicker(Wui::WuiContext& ctx, Entity entity
 				if (added.IsValid() && added.CanAddComponent(componentId))
 					added.AddComponent(componentId);
 			}))
+			{
+				if (componentId == entt::type_id<NetworkIdentityComponent>().hash()
+					&& entity.HasComponent<NetworkIdentityComponent>())
+					RecordNetworkChange(entity, nullptr, &entity.GetComponent<NetworkIdentityComponent>());
 				m_Host.MarkDocumentDirty();
+			}
 			TouchRecent(SchemaTypeKeyName(schema));
 			const bool defaultOpen = false;
 			ctx.Persist<bool>(Wui::HashId(("prop.open." + schema.DisplayName).c_str()), defaultOpen) = true;

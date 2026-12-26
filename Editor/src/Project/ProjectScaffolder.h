@@ -26,6 +26,7 @@ namespace World
 				bool Valid = true;
 				std::string Error;
 				std::filesystem::path Directory;
+				bool NetworkExample = false;
 			};
 
 			static std::filesystem::path TemplateRoot();

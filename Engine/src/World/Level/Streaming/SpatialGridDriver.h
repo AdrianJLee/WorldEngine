@@ -24,6 +24,13 @@ namespace World::Level
 			std::vector<uint64_t>& outChunksToLoad,
 			std::vector<uint64_t>& outChunksToUnload) override;
 
+		// One distance-only decision per chunk. An empty set withdraws all demand.
+		// Reject malformed/oversized spans without changing the previous decision.
+		static constexpr size_t MaxObservers = 32;
+		bool EvaluateObservers(const glm::vec3* positions, size_t count,
+			std::vector<uint64_t>& outChunksToLoad,
+			std::vector<uint64_t>& outChunksToUnload);
+
 		void SetLoadDistance(float d);
 		float GetLoadDistance() const;
 

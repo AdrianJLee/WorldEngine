@@ -1,0 +1,73 @@
+FormatVersion: 1
+Screen: Vault
+Design:
+  Resolution: [1024, 768]
+  ScaleMode: ScaleWithScreenSize
+  Match: 0.5
+SafeArea:
+  Enabled: false
+Theme: ui/default
+Nodes:
+  - Id: vault
+    Type: Panel
+    Props:
+      title: Shared vault
+      bg: "#162438F2"
+      border: "#36536CFF"
+      radius: 8
+    Anchor:
+      Min: [0, 0]
+      Max: [0, 0]
+      Pivot: [0, 0]
+      Offset: [16, 16]
+      Size: [368, 196]
+    Children:
+      - Id: status
+        Type: Label
+        Props:
+          text: "Offline   Inventory: empty"
+          fontSize: 14
+          color: "#FFCE66FF"
+        Anchor:
+          Min: [0, 0]
+          Max: [0, 0]
+          Pivot: [0, 0]
+          Offset: [16, 40]
+          Size: [336, 24]
+      - Id: hint
+        Type: Label
+        Props:
+          text: Host or join a local room, then press Ready.
+          fontSize: 14
+          color: "#E1ECF8FF"
+        Anchor:
+          Min: [0, 0]
+          Max: [0, 0]
+          Pivot: [0, 0]
+          Offset: [16, 68]
+          Size: [336, 24]
+      - Id: host
+        Type: Button
+        Props: { label: Host local }
+        On: { Click: vault.host }
+        Anchor: { Min: [0, 0], Max: [0, 0], Pivot: [0, 0], Offset: [16, 104], Size: [104, 32] }
+      - Id: join
+        Type: Button
+        Props: { label: Join local }
+        On: { Click: vault.join }
+        Anchor: { Min: [0, 0], Max: [0, 0], Pivot: [0, 0], Offset: [128, 104], Size: [112, 32] }
+      - Id: ready
+        Type: Button
+        Props: { label: Ready }
+        On: { Click: vault.ready }
+        Anchor: { Min: [0, 0], Max: [0, 0], Pivot: [0, 0], Offset: [248, 104], Size: [104, 32] }
+      - Id: take
+        Type: Button
+        Props: { label: Take key }
+        On: { Click: vault.take }
+        Anchor: { Min: [0, 0], Max: [0, 0], Pivot: [0, 0], Offset: [16, 148], Size: [164, 32] }
+      - Id: open
+        Type: Button
+        Props: { label: Open door }
+        On: { Click: vault.open }
+        Anchor: { Min: [0, 0], Max: [0, 0], Pivot: [0, 0], Offset: [188, 148], Size: [164, 32] }

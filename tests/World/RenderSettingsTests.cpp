@@ -270,6 +270,22 @@ namespace
 		CHECK(reloaded.Physics.FixedStepHz == 60u);
 		CHECK(reloaded.Physics.Gravity < -2.4f && reloaded.Physics.Gravity > -2.6f);
 		CHECK(reloaded.Packages.size() == 1u);
+		// A legacy project must retain absent optional keys on an unrelated save.
+		// Once explicitly authored, these keys must survive a reset to defaults.
+		reloaded.Physics.Cloth.Mode = World::ClothQualityMode::Budget;
+		CHECK(World::Asset::ProjectManifest::Save(manifestPath, reloaded, &error));
+		CHECK(ReadText(manifestPath).find("cloth_budget_ms:") == std::string::npos);
+		reloaded.Physics.Cloth.BudgetMs = 4.5f;
+		CHECK(World::Asset::ProjectManifest::Save(manifestPath, reloaded, &error));
+		World::Asset::ProjectManifest budgeted;
+		CHECK(World::Asset::ProjectManifest::Load(manifestPath, &budgeted, &error));
+		CHECK(budgeted.Physics.Cloth == reloaded.Physics.Cloth);
+		budgeted.Physics.Cloth = {};
+		CHECK(World::Asset::ProjectManifest::Save(manifestPath, budgeted, &error));
+		CHECK(ReadText(manifestPath).find("cloth_quality: adaptive") != std::string::npos);
+		CHECK(ReadText(manifestPath).find("cloth_budget_ms:") != std::string::npos);
+		CHECK(World::Asset::ProjectManifest::Load(manifestPath, &reloaded, &error));
+		CHECK(reloaded.Physics.Cloth == World::ClothQualitySettings{});
 		fs::remove_all(root);
 	}
 

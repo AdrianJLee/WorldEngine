@@ -213,10 +213,19 @@ void EditorShell::DrawNewProjectModal(Wui::WuiContext& ctx){
 
 		RefreshNewProjectTemplates(false);
 		const Editor::ProjectScaffolder::TemplateInfo* preSelectedTemplate = SelectedNewProjectTemplate();
-		const std::string preTemplateError = Editor::ProjectScaffolder::ValidateTemplate(m_NewProjectTemplateId);
+		// Discovery checks the tools periodically. Create validates again before
+		// launching, so drawing a selected example never resolves Python per frame.
+		const bool networkExample = preSelectedTemplate && preSelectedTemplate->NetworkExample;
+		const std::string preTemplateError = networkExample ? preSelectedTemplate->Error
+			: Editor::ProjectScaffolder::ValidateTemplate(m_NewProjectTemplateId);
 		if (!m_NewProjectFailure.empty() && m_NewProjectFailureFor != NewProjectTargetRoot().u8string())
 		{ m_NewProjectFailure.clear(); m_NewProjectFailureFor.clear(); }
 		const std::string preGeneralError = !preTemplateError.empty() ? preTemplateError : m_NewProjectFailure;
+		const std::string footerNote = networkExample
+			? Wui::Tr("network.templates.hint",
+				"The wizard generates a standalone NetworkCoop project without building it. Open the project and choose Run > Network Play to test locally.")
+			: Wui::Tr("modal.newproject.hint",
+				"Content comes from the selected template (templates/project-<id>/**, copied file by file); the manifest is written by the engine writer; engine C++ stays in Engine/**, project C++ goes to src/**.");
 		constexpr float kModalW = 620.0f, kContentW = kModalW - 32.0f, kFieldW = kModalW - 146.0f - 16.0f;
 		float neededH = 420.0f;
 		if (!m_NewProjectCreated)
@@ -229,8 +238,7 @@ void EditorShell::DrawNewProjectModal(Wui::WuiContext& ctx){
 			const float samplesH = (preSelectedTemplate && preSelectedTemplate->HasSamples)
 				? Wui::MeasureWrappedTextHeight(Wui::Tr("modal.newproject.template.samples",
 					"Brings in the sample scenes, materials and scripts (sample content ships with the template)."), kContentW, 12.0f, 3.0f) : 0.0f;
-			const std::string preFooterNote = !preGeneralError.empty() ? preGeneralError : Wui::Tr("modal.newproject.hint",
-				"Content comes from the selected template (templates/project-<id>/**, copied file by file); the manifest is written by the engine writer; engine C++ stays in Engine/**, project C++ goes to src/**.");
+			const std::string& preFooterNote = !preGeneralError.empty() ? preGeneralError : footerNote;
 			const float noteH = Wui::MeasureWrappedTextHeight(preFooterNote, kContentW, 12.0f, 3.0f);
 			neededH = 46.0f + 46.0f + 46.0f + 24.0f + static_cast<float>(tplRows) * 30.0f
 				+ (descH > 0.0f ? descH + 6.0f : 12.0f) + (samplesH > 0.0f ? samplesH + 6.0f : 0.0f)
@@ -386,8 +394,7 @@ void EditorShell::DrawNewProjectModal(Wui::WuiContext& ctx){
 		const Wui::WuiId okId = Wui::HashId("project.new.ok");
 		const Wui::WuiId cancelId = Wui::HashId("project.new.cancel");
 		const bool justOpened = ctx.Frame() == m_NewProjectOpenedFrame;
-		RefreshNewProjectTemplates(false);
-		const Editor::ProjectScaffolder::TemplateInfo* selectedTemplate = SelectedNewProjectTemplate();
+		const Editor::ProjectScaffolder::TemplateInfo* selectedTemplate = preSelectedTemplate;
 		const bool templateOwnsStartScene = selectedTemplate != nullptr && !selectedTemplate->DefaultScene.empty();
 
 		if (!m_NewProjectFailure.empty() && m_NewProjectFailureFor != NewProjectTargetRoot().u8string())
@@ -397,7 +404,7 @@ void EditorShell::DrawNewProjectModal(Wui::WuiContext& ctx){
 		}
 		const std::string nameError = NewProjectNameError();
 		const std::string locationError = NewProjectLocationError();
-		const std::string templateError = Editor::ProjectScaffolder::ValidateTemplate(m_NewProjectTemplateId);
+		const std::string& templateError = preTemplateError;
 
 // ----------------------------------------------------------------------------
 		float cursorY = frame.Y + 46.0f;
@@ -486,12 +493,12 @@ void EditorShell::DrawNewProjectModal(Wui::WuiContext& ctx){
 					segmentX = fieldX;
 					cursorY += 30.0f;
 				}
-				const std::string segmentLabel = info.Valid ? info.Name
+				const std::string segmentLabel = (info.Valid || info.NetworkExample) ? info.Name
 					: Wui::TrFormat("modal.newproject.template.unavailable", "{name} (unavailable)",
 						{ { "name", info.Name } });
 				const Wui::WuiId segmentId = Wui::HashId(("project.new.template." + info.Id).c_str());
 				if (Wui::ButtonEx(ctx, segmentId, { segmentX, cursorY, segmentW, 24.0f }, segmentLabel,
-					m_Theme, true, info.Id == m_NewProjectTemplateId,
+					m_Theme, !info.NetworkExample || info.Valid, info.Id == m_NewProjectTemplateId,
 					info.Valid ? info.Description : info.Error))
 				{
 					m_NewProjectTemplateId = info.Id;
@@ -583,8 +590,7 @@ void EditorShell::DrawNewProjectModal(Wui::WuiContext& ctx){
 		}
 		else
 		{
-			Wui::LabelWrapped(ctx, { labelX, cursorY + 2.0f }, Wui::Tr("modal.newproject.hint",
-				"Content comes from the selected template (templates/project-<id>/**, copied file by file); the manifest is written by the engine writer; engine C++ stays in Engine/**, project C++ goes to src/**."),
+			Wui::LabelWrapped(ctx, { labelX, cursorY + 2.0f }, footerNote,
 				noteW, m_Theme.TextMuted, 12.0f, m_Theme, 3.0f);
 		}
 

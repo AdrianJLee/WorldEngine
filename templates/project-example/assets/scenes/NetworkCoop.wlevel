@@ -1,0 +1,9 @@
+Id: NetworkCoop
+Name: NetworkCoop
+GridCellSize: 64
+World:
+  level_script: scripts/levels/NetworkCoop.luau
+DataLayers:
+  - Mask: 1
+    Name: Base_World
+    DefaultActive: true

@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "rules": [
+    { "id": 4101, "name": "Vault.Action",    "kind": "request", "limit": 16, "realtime": false },
+    { "id": 4102, "name": "Vault.Result",    "kind": "event",   "limit": 64, "realtime": false },
+    { "id": 4103, "name": "Vault.State",     "kind": "field",   "limit": 32, "realtime": false },
+    { "id": 4104, "name": "Vault.Inventory", "kind": "field",   "limit": 16, "realtime": false }
+  ],
+  "retired": []
+}

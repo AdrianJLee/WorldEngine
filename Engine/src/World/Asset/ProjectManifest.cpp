@@ -979,14 +979,17 @@ namespace World::Asset
 			return values;
 		}
 
-		std::vector<ManifestKeyValue> PhysicsKeyValues(const ProjectManifest& manifest, bool includeMultithreaded)
+		std::vector<ManifestKeyValue> PhysicsKeyValues(const ProjectManifest& manifest,
+			bool includeMultithreaded, bool includeClothMode, bool includeClothBudget)
 		{
 			std::vector<ManifestKeyValue> values = {
 				{ "fixed_step_hz", std::to_string(manifest.Physics.FixedStepHz) },
 				{ "gravity", FormatFloatValue(manifest.Physics.Gravity) },
-				{ "cloth_quality", ClothQualityName(manifest.Physics.Cloth.Mode) },
-				{ "cloth_budget_ms", FormatFloatValue(manifest.Physics.Cloth.BudgetMs) },
 			};
+			if (includeClothMode)
+				values.push_back({ "cloth_quality", ClothQualityName(manifest.Physics.Cloth.Mode) });
+			if (includeClothBudget)
+				values.push_back({ "cloth_budget_ms", FormatFloatValue(manifest.Physics.Cloth.BudgetMs) });
 			if (includeMultithreaded)
 				values.push_back({ "multithreaded", FormatBoolValue(manifest.Physics.Multithreaded) });
 			return values;
@@ -1244,10 +1247,15 @@ namespace World::Asset
 				includeWait("opengl_present_wait_ms", manifest.Rendering.OpenGLPresentWaitMs),
 				includeWait("vulkan_present_wait_ms", manifest.Rendering.VulkanPresentWaitMs)), eol);
 			const size_t physicsBlockStart = FindTopLevelKey(lines, "physics");
-			const bool multithreadedPresent = physicsBlockStart != kNoLine &&
-				FindBlockKey(lines, physicsBlockStart, BlockEnd(lines, physicsBlockStart), "multithreaded") != kNoLine;
+			const auto hasPhysicsKey = [&](const char* key) {
+				return physicsBlockStart != kNoLine &&
+					FindBlockKey(lines, physicsBlockStart, BlockEnd(lines, physicsBlockStart), key) != kNoLine;
+			};
+			const ClothQualitySettings defaults{};
 			MergeManifestBlock(lines, edits, appended, "physics",
-				PhysicsKeyValues(manifest, multithreadedPresent || manifest.Physics.Multithreaded), eol);
+				PhysicsKeyValues(manifest, hasPhysicsKey("multithreaded") || manifest.Physics.Multithreaded,
+					hasPhysicsKey("cloth_quality") || manifest.Physics.Cloth.Mode != defaults.Mode,
+					hasPhysicsKey("cloth_budget_ms") || manifest.Physics.Cloth.BudgetMs != defaults.BudgetMs), eol);
 			if (physicsBlockStart != kNoLine)
 			{
 				const size_t physicsBlockEnd = BlockEnd(lines, physicsBlockStart);
@@ -2210,7 +2218,10 @@ namespace World::Asset
 	{
 		std::error_code ec;
 		const std::filesystem::path workingManifest = workingDirectory / "project.we.yaml";
-		if (std::filesystem::is_regular_file(workingManifest, ec))
+		// A shortcut can supply an unrelated working directory. Keep all of a
+		// published game's manifest lookups anchored to its selected role.
+		if (std::filesystem::is_regular_file(workingManifest, ec) &&
+			!std::filesystem::is_regular_file(World::Paths::ProjectFile("network.role"), ec))
 		{
 			if (manifestPath)
 				*manifestPath = workingManifest;

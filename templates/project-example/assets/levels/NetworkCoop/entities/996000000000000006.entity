@@ -1,0 +1,24 @@
+ChunkID: 0
+Entity:
+  World::UUIDComponent:
+    ID:
+      m_UUID: 996000000000000006
+  World::TagComponent:
+    Tag: Cobalt player
+  World::TransformComponent:
+    Location: [-1.3, 0.8, 1]
+    Rotation: [0, 0, 0, 1]
+    Scale: [0.7, 1.6, 0.7]
+  World::MeshRendererComponent:
+    Primitive: 0
+    Color: [0.12, 0.52, 1, 1]
+    Mesh: ""
+    Material: ""
+    MeshIndex: 0
+  World::NetworkIdentityComponent:
+    Enabled: true
+    Owner: 1
+    SyncTransform: true
+    RateHz: 20
+  World::LevelEntityComponent:
+    DataLayerMask: 1

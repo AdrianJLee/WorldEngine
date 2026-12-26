@@ -63,7 +63,76 @@ namespace World::Editor
 
 		fs::path RepoRoot()
 		{
-			return fs::path(std::string(WLD_REPO_ROOT));
+			return fs::u8path(WLD_REPO_ROOT);
+		}
+
+		// A template.json may describe content, but can never supply an executable,
+		// a script path or extra command-line arguments.
+		struct NetworkExample
+		{
+			const char* Id;
+			const char* Language;
+			const char* Mode;
+			const char* Name;
+			const char* Description;
+		};
+		constexpr NetworkExample kNetworkExamples[] = {
+			{ "network-luau-vault", "luau", "vault", "Co-op Vault (Luau)",
+				"NetworkCoop: two players compete for one key and unlock the vault. All gameplay runs in Luau." },
+			{ "network-luau-motion", "luau", "motion", "Co-op Motion (Luau)",
+				"NetworkCoop: move two players with client prediction, server corrections and interpolation." },
+			{ "network-luau-turn", "luau", "turn", "Co-op Turns (Luau)",
+				"NetworkCoop: take turns playing cards to move the key. Each player sees only their own hand." },
+			{ "network-luau-range", "luau", "range", "Co-op Range (Luau)",
+				"NetworkCoop: push a crate across a shooting range and test hits against moving cover." },
+			{ "network-cpp-vault", "cpp", "vault", "Co-op Vault (C++)",
+				"NetworkCoop: C++ handles the key, vault and UI. Build the project's Game.dll before playing." },
+			{ "network-mixed-vault", "mixed", "vault", "Co-op Vault (Mixed)",
+				"NetworkCoop: C++ decides who gets the key. Luau runs the client UI. Build the project's Game.dll before playing." },
+		};
+		constexpr const char* kNetworkScene = "scenes/NetworkCoop.wlevel";
+
+		const NetworkExample* FindNetworkExample(const std::string& id)
+		{
+			for (const auto& example : kNetworkExamples)
+				if (id == example.Id)
+					return &example;
+			return nullptr;
+		}
+
+		std::string ResolveNetworkGenerator(fs::path& interpreter, fs::path& script)
+		{
+			std::error_code ec;
+#if defined(WLD_PLATFORM_WINDOWS) && defined(WLD_PUBLISH_PYTHON)
+			interpreter = fs::u8path(WLD_PUBLISH_PYTHON);
+#endif
+			if (!interpreter.is_absolute() || !fs::is_regular_file(interpreter, ec))
+				return Wui::Tr("network.templates.python",
+					"NetworkCoop requires Python 3.10 or later. Configure and rebuild the editor with Python installed.");
+			// Resolve the engine root first. Reject links or junctions that redirect
+			// the tool to another location, even if they use the expected file name.
+			const auto root = fs::canonical(RepoRoot(), ec);
+			script = root / "tools/network/CreateExample.py";
+			if (ec || !script.is_absolute() || !fs::is_regular_file(script, ec) || fs::canonical(script, ec) != script)
+				return Wui::Tr("network.templates.generator",
+					"Restore tools/network/CreateExample.py in this editor's engine directory to create NetworkCoop projects.");
+			return {};
+		}
+
+		ProjectScaffolder::TemplateInfo NetworkTemplateInfo(const NetworkExample& example)
+		{
+			ProjectScaffolder::TemplateInfo info;
+			info.Id = example.Id;
+			const std::string key = "network.templates." + info.Id;
+			info.Name = Wui::Tr(key + ".name", example.Name);
+			info.Description = Wui::Tr(key + ".description", example.Description);
+			info.DefaultScene = kNetworkScene;
+			info.Directory = ProjectScaffolder::TemplateDirectory("empty");
+			info.NetworkExample = true;
+			fs::path interpreter, script;
+			info.Error = ResolveNetworkGenerator(interpreter, script);
+			info.Valid = info.Error.empty();
+			return info;
 		}
 
 		std::string Trimmed(const std::string& text)
@@ -497,6 +566,105 @@ namespace World::Editor
 				return {};
 			return std::string((std::istreambuf_iterator<char>(stream)),
 				std::istreambuf_iterator<char>());
+		}
+
+		bool GenerateNetworkExample(const NetworkExample& example, const fs::path& output,
+			const std::string& name, std::string& error)
+		{
+			fs::path python, script;
+			error = ResolveNetworkGenerator(python, script);
+			if (!error.empty())
+				return false;
+#ifdef WLD_PLATFORM_WINDOWS
+			const auto launchFailed = [&error](DWORD code)
+			{
+				error = Wui::TrFormat("network.templates.launch",
+					"Cannot run the NetworkCoop generator (Windows error {code}).", { { "code", std::to_string(code) } });
+				return false;
+			};
+			// Capture argparse's diagnostic in the private staging directory. Only
+			// this handle is inherited, even if a project build is running in parallel.
+			const auto log = output.parent_path() / "generator.log";
+			SECURITY_ATTRIBUTES attributes { sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE };
+			HANDLE file = CreateFileW(log.c_str(), GENERIC_WRITE, FILE_SHARE_READ, &attributes,
+				CREATE_NEW, FILE_ATTRIBUTE_TEMPORARY, nullptr);
+			if (file == INVALID_HANDLE_VALUE)
+				return launchFailed(GetLastError());
+			using Handle = std::unique_ptr<void, decltype(&CloseHandle)>;
+			Handle writer(file, CloseHandle);
+			SIZE_T bytes = 0;
+			InitializeProcThreadAttributeList(nullptr, 1, 0, &bytes);
+			std::vector<unsigned char> buffer(bytes);
+			STARTUPINFOEXW startup {};
+			startup.StartupInfo.cb = sizeof(startup);
+			startup.StartupInfo.dwFlags = STARTF_USESHOWWINDOW | STARTF_USESTDHANDLES;
+			startup.StartupInfo.wShowWindow = SW_HIDE;
+			startup.StartupInfo.hStdOutput = startup.StartupInfo.hStdError = file;
+			startup.lpAttributeList = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(buffer.data());
+			if (!InitializeProcThreadAttributeList(startup.lpAttributeList, 1, 0, &bytes))
+				return launchFailed(GetLastError());
+			const auto quote = [](const fs::path& path) { return L"\"" + path.native() + L"\""; };
+			// Every path is absolute and ends in a file name or the literal "project".
+			// The only other arguments come from the compiled table above.
+			auto command = quote(python) + L" -I -B -S -X utf8 " + quote(script)
+				+ L" --language " + fs::u8path(example.Language).native()
+				+ L" --mode " + fs::u8path(example.Mode).native() + L" --output " + quote(output);
+			PROCESS_INFORMATION process {};
+			const bool started = UpdateProcThreadAttribute(startup.lpAttributeList, 0,
+				PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &file, sizeof(file), nullptr, nullptr)
+				&& CreateProcessW(python.c_str(), command.data(), nullptr, nullptr, TRUE,
+					CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT, nullptr, script.parent_path().c_str(),
+					&startup.StartupInfo, &process);
+			const DWORD launchError = GetLastError();
+			DeleteProcThreadAttributeList(startup.lpAttributeList);
+			writer.reset();
+			if (!started)
+				return launchFailed(launchError);
+			CloseHandle(process.hThread);
+			Handle child(process.hProcess, CloseHandle);
+			// This tool only copies authored files. Never configure or build a game
+			// from the wizard, and do not leave a hung generator writing into staging.
+			const DWORD wait = WaitForSingleObject(child.get(), 10000);
+			if (wait != WAIT_OBJECT_0)
+			{
+				const DWORD code = GetLastError();
+				TerminateProcess(child.get(), 1);
+				WaitForSingleObject(child.get(), INFINITE);
+				if (wait != WAIT_TIMEOUT)
+					return launchFailed(code);
+				error = Wui::Tr("network.templates.timeout", "The NetworkCoop generator timed out. Check the destination drive.");
+				return false;
+			}
+			DWORD code = 0;
+			if (!GetExitCodeProcess(child.get(), &code))
+				return launchFailed(GetLastError());
+			if (code != 0)
+			{
+				const std::string diagnostic = Trimmed(ReadTextFile(log));
+				const auto lastLine = diagnostic.find_last_of("\r\n");
+				error = Wui::TrFormat("network.templates.failed", "NetworkCoop generation failed (exit {code}). {reason}",
+					{ { "code", std::to_string(code) }, { "reason", diagnostic.substr(lastLine == std::string::npos ? 0 : lastLine + 1) } });
+				return false;
+			}
+
+			// Retain the generator's language-specific settings, including disabled
+			// script hot reload and stub generation for native-only projects.
+			Asset::ProjectManifest manifest;
+			const auto path = output / kManifestFileName;
+			if (!Asset::ProjectManifest::Load(path, &manifest, &error))
+				return false;
+			std::error_code ec;
+			if (manifest.ContentRoot != kStandardContentRoot || manifest.StartScene != kNetworkScene
+				|| !fs::is_regular_file(output / kStandardContentRoot / kNetworkScene, ec))
+			{
+				error = Wui::Tr("network.templates.scene", "The generated project is missing its NetworkCoop start scene.");
+				return false;
+			}
+			manifest.Id = ProjectScaffolder::ManifestId(name);
+			return Asset::ProjectManifest::Save(path, manifest, &error);
+#else
+			return false;
+#endif
 		}
 
 		std::string LauncherCmdText(const std::string& exeRelative, bool inWeDirectory)
@@ -1423,7 +1591,8 @@ namespace World::Editor
 			if (entry.is_directory(typeError))
 			{
 				const std::string directoryName = entry.path().filename().u8string();
-				if (IsTemplateDirectoryName(directoryName))
+				if (IsTemplateDirectoryName(directoryName)
+					&& !FindNetworkExample(directoryName.substr(std::strlen(kTemplateDirectoryPrefix))))
 				{
 					TemplateInfo info;
 					const std::string id = directoryName.substr(std::strlen(kTemplateDirectoryPrefix));
@@ -1449,6 +1618,13 @@ namespace World::Editor
 			iterator.increment(ec);
 			if (ec)
 				break;
+		}
+		int order = 10;
+		for (const auto& example : kNetworkExamples)
+		{
+			TemplateInfo info = NetworkTemplateInfo(example);
+			info.Order = order++;
+			templates.push_back(std::move(info));
 		}
 		std::sort(templates.begin(), templates.end(),
 			[](const TemplateInfo& a, const TemplateInfo& b)
@@ -1540,6 +1716,11 @@ namespace World::Editor
 				"Invalid project template id (letters, digits, '.', '_' and '-' only): {id}",
 				{ { "id", templateId } });
 
+		if (FindNetworkExample(templateId))
+		{
+			fs::path interpreter, script;
+			return ResolveNetworkGenerator(interpreter, script);
+		}
 		const fs::path directory = TemplateDirectory(templateId);
 		TemplateInfo info;
 		std::string reason;
@@ -1617,7 +1798,10 @@ namespace World::Editor
 			return fail(templateError);
 		TemplateInfo templateInfo;
 		std::string templateInfoError;
-		if (!LoadTemplateInfo(TemplateDirectory(templateId), templateId, &templateInfo, &templateInfoError))
+		const auto* network = FindNetworkExample(templateId);
+		if (network)
+			templateInfo = NetworkTemplateInfo(*network);
+		else if (!LoadTemplateInfo(TemplateDirectory(templateId), templateId, &templateInfo, &templateInfoError))
 			return fail(templateInfoError);
 		const std::string startScene = templateInfo.DefaultScene.empty()
 			? std::string(kStandardStartScene) : templateInfo.DefaultScene;
@@ -1646,34 +1830,31 @@ namespace World::Editor
 		{
 			fs::path candidate = locationAbs / fs::u8path(name + ".tmp-" + RandomToken());
 			std::error_code candidateError;
-			if (!fs::exists(candidate, candidateError))
+			if (fs::create_directory(candidate, candidateError))
 			{
 				temporary = candidate;
 				break;
 			}
+			if (candidateError && candidateError != std::errc::file_exists)
+				return fail(writeFailed("cannot create the temporary directory " + candidate.u8string()
+					+ " (" + candidateError.message() + "); is the location writable?"));
 		}
 		if (temporary.empty())
 			return fail(writeFailed("cannot find a free temporary directory next to " + target.u8string()));
 
-		std::error_code createError;
-		fs::create_directories(temporary, createError);
-		if (createError)
-		{
-			std::error_code cleanupError;
-			fs::remove_all(temporary, cleanupError);
-			return fail(writeFailed("cannot create the temporary directory " + temporary.u8string()
-				+ " (" + createError.message() + "); is the location writable?"));
-		}
-
+		// CreateExample requires a fresh destination. Keep the scratch directory
+		// exclusively ours and publish only its generated project, never the log.
+		const fs::path staged = network ? temporary / "project" : temporary;
 		std::string error;
-		bool built = CopyTemplateTree(templateInfo.Directory, temporary, &error);
-		if (built)
-			built = WriteStandardManifest(temporary, name, startScene, &error);
+		bool built = network ? GenerateNetworkExample(*network, staged, name, error)
+			: CopyTemplateTree(templateInfo.Directory, staged, &error);
+		if (built && !network)
+			built = WriteStandardManifest(staged, name, startScene, &error);
 		if (built && !templateOwnsStartScene)
-			built = WriteMainScene(temporary, context, includeStarterScene, &error);
+			built = WriteMainScene(staged, context, includeStarterScene, &error);
 		if (built)
 		{
-			built = World::EnsureScriptEditorScaffold(temporary, &error);
+			built = World::EnsureScriptEditorScaffold(staged, &error);
 		}
 		std::vector<std::string> entryPoints;
 		if (built)
@@ -1683,12 +1864,12 @@ namespace World::Editor
 			std::vector<std::string> presetSkipped;
 			std::vector<std::string> presetBackups;
 			std::vector<std::string> presetWarnings;
-			EnsureLocalCMakePresets(templateInfo.Directory, temporary, /*backupOnUpgrade=*/false,
+			EnsureLocalCMakePresets(templateInfo.Directory, staged, /*backupOnUpgrade=*/false,
 				&presetCreated, &presetUpgraded, &presetSkipped, &presetBackups, &presetWarnings);
 			for (const std::string& warning : presetWarnings)
 				WLD_CORE_WARN("[project-scaffolder] {0}", warning);
 
-			const LaunchPlacement placement = PlaceLaunchEntryPoints(temporary, name, target);
+			const LaunchPlacement placement = PlaceLaunchEntryPoints(staged, name, target);
 			entryPoints = placement.EntryPoints;
 			for (const std::string& warning : placement.Warnings)
 				WLD_CORE_WARN("[project-scaffolder] {0}", warning);
@@ -1709,17 +1890,22 @@ namespace World::Editor
 		if (built)
 		{
 			std::error_code renameError;
-			fs::rename(temporary, target, renameError);
+			fs::rename(staged, target, renameError);
 			if (renameError)
 			{
 				built = false;
 				error = "cannot move the scaffold into place (" + renameError.message() + ")";
 			}
 		}
-		if (!built)
+		if (network || !built)
 		{
 			std::error_code cleanupError;
 			fs::remove_all(temporary, cleanupError);
+			if (cleanupError)
+				WLD_CORE_WARN("[project-scaffolder] cannot clean up '{0}': {1}", temporary.u8string(), cleanupError.message());
+		}
+		if (!built)
+		{
 			WLD_CORE_WARN("[project-scaffolder] create failed at '{0}': {1}", target.u8string(), error);
 			return fail(writeFailed(error));
 		}

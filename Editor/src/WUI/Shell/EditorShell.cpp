@@ -1,4 +1,5 @@
 #include "WUI/Panels/PCGEditorPanel.h"
+#include "WUI/Panels/NetworkPanel.h"
 #include "EditorShell_Internal.h"
 #include "WUI/Common/EditorAssetCatalog.h"
 #include "World/Asset/AssetCatalog.h"
@@ -176,7 +177,7 @@ EditorShell::EditorShell(EditorLayer& editor, bool launcherMode) : m_Editor(edit
 		std::vector<Wui::PanelId> dockedPanels;
 		for (const PanelSpec& spec : kPanelSpecs)
 		{
-			if (m_LauncherMode && std::strcmp(spec.Id, "plugins") == 0)
+			if (m_LauncherMode && (std::strcmp(spec.Id, "plugins") == 0 || std::strcmp(spec.Id, "network") == 0))
 				continue;
 			m_Panels.push_back(spec.Id);
 			if (spec.Form == PanelForm::Docked)
@@ -207,6 +208,8 @@ EditorShell::EditorShell(EditorLayer& editor, bool launcherMode) : m_Editor(edit
 		m_PanelRegistry.emplace("settings", std::make_unique<SettingsPanel>());
 		m_PanelRegistry.emplace("prefs", std::make_unique<PreferencesPanel>());
 		m_PanelRegistry.emplace("profiler", std::make_unique<ProfilerPanel>());
+		if (!m_LauncherMode)
+			m_PanelRegistry.emplace("network", std::make_unique<NetworkPanel>(m_Editor.NetworkPlay()));
 		m_PanelRegistry.emplace("memory", std::make_unique<MemoryPanel>());
 		m_PanelRegistry.emplace("operations", std::make_unique<OperationsPanel>());
 		m_PanelRegistry.emplace("save", std::make_unique<SavePanel>());
@@ -336,7 +339,7 @@ EditorShell::PanelForm EditorShell::FormOf(const std::string& panel) const{
 bool EditorShell::IsDeclaredPanel(const std::string& panel) const{
 		if (panel.rfind(kClothPanelPrefix, 0) == 0)
 			return panel.size() > std::strlen(kClothPanelPrefix);
-		if (m_LauncherMode && panel == "plugins")
+		if (m_LauncherMode && (panel == "plugins" || panel == "network"))
 			return false;
 		if (IsPluginPanelId(panel))
 			return m_PluginEditorHost && m_PluginEditorHost->HasPanel(panel);
@@ -1424,6 +1427,7 @@ std::string EditorShell::PanelTitle(const std::string& id) const{
 			{ "particle_editor", { "panel.particle_editor", "Particle Editor" } },
 			{ "ui_designer",     { "panel.ui_designer", "UI Designer" } },
 			{ "profiler",        { "panel.profiler", "Profiler" } },
+			{ "network",         { "panel.network.title", "Network Play" } },
 		};
 		(void)kTitles;
 		if (IsPluginPanelId(id) && m_PluginEditorHost)

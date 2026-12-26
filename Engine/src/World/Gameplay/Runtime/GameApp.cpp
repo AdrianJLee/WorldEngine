@@ -2,6 +2,9 @@
 
 #include "World/Asset/ProjectManifest.h"
 #include "World/Core/Log.h"
+#include "World/Core/EngineHostMode.h"
+#include "World/Network/NetSession.h"
+#include "World/Script/Bindings/BindServicesNetwork.h"
 #include "World/Gameplay/Framework/GamepadBackend.h"
 #include "World/Gameplay/Framework/InputSettings.h"
 #include "World/Utils/Paths.h"
@@ -92,25 +95,31 @@ namespace World::Gameplay
 
 		s_Instance = std::unique_ptr<GameApp>(new GameApp(desc));
 		s_Instance->m_SessionId = ++s_NextSessionId;
+		if (!desc.ContentRoot.empty() &&
+			!Network::NetSession::Get().ConfigureProject(desc.ContentRoot.parent_path().u8string().c_str()))
+			WLD_CORE_ERROR("[network] {0}", Network::NetSession::Get().Error());
 
-		if (InputSettings::Generation() == 0)
+		if (!EngineEnvironment::IsHeadless())
 		{
-			std::filesystem::path manifestPath;
-			if (Asset::ProjectManifest::Locate(std::filesystem::current_path(), &manifestPath))
-				InputSettings::LoadFromProject(std::filesystem::current_path());
+			if (InputSettings::Generation() == 0)
+			{
+				std::filesystem::path manifestPath;
+				if (Asset::ProjectManifest::Locate(std::filesystem::current_path(), &manifestPath))
+					InputSettings::LoadFromProject(std::filesystem::current_path());
+			}
+
+			const Asset::InputSettingsData& inputSettings = InputSettings::Get();
+			LoadInputMapForSession(s_Instance->m_Input, desc.ContentRoot, inputSettings.MapPath);
+			s_Instance->m_Input.SetPairingMode(inputSettings.PairingMode == "explicit"
+				? DevicePairingMode::Explicit
+				: DevicePairingMode::AutoClaim);
+			s_Instance->m_Input.SetMouseSensitivity(inputSettings.MouseSensitivity);
+			s_Instance->m_Input.SetInvertMouseY(inputSettings.InvertMouseY);
+			s_Instance->m_Input.SetDefaultDeadZone(inputSettings.DefaultDeadZone);
+			s_Instance->m_Input.SetGamepadEnabled(inputSettings.EnableGamepad);
+
+			GamepadBackend::Get().Init();
 		}
-
-		const Asset::InputSettingsData& inputSettings = InputSettings::Get();
-		LoadInputMapForSession(s_Instance->m_Input, desc.ContentRoot, inputSettings.MapPath);
-		s_Instance->m_Input.SetPairingMode(inputSettings.PairingMode == "explicit"
-			? DevicePairingMode::Explicit
-			: DevicePairingMode::AutoClaim);
-		s_Instance->m_Input.SetMouseSensitivity(inputSettings.MouseSensitivity);
-		s_Instance->m_Input.SetInvertMouseY(inputSettings.InvertMouseY);
-		s_Instance->m_Input.SetDefaultDeadZone(inputSettings.DefaultDeadZone);
-		s_Instance->m_Input.SetGamepadEnabled(inputSettings.EnableGamepad);
-
-		GamepadBackend::Get().Init();
 		s_Instance->m_Flow.Start(FlowState::Boot, 0);
 
 		WLD_CORE_INFO("GameApp session created: project '{0}', {1} Hz fixed step, content root '{2}'",
@@ -124,7 +133,10 @@ namespace World::Gameplay
 			return;
 
 		WLD_CORE_INFO("GameApp session shutdown after {0} frame(s)", s_Instance->m_FrameNumber);
-		GamepadBackend::Get().Shutdown();
+		Network::NetSession::Get().Shutdown();
+		ShutdownServiceNetwork();
+		if (!EngineEnvironment::IsHeadless())
+			GamepadBackend::Get().Shutdown();
 		s_Instance.reset();
 	}
 
@@ -157,6 +169,9 @@ namespace World::Gameplay
 	{
 		m_FramePhases.clear();
 		++m_FrameNumber;
+		Network::NetSession::Get().Pump();
+		const bool levelReady = Network::NetSession::Get().AdvanceTravel();
+		PumpServiceNetwork();
 
 		{
 			const Clock::time_point start = Clock::now();
@@ -170,8 +185,8 @@ namespace World::Gameplay
 		else if (frameSeconds > kMaxFrameSeconds)
 			frameSeconds = kMaxFrameSeconds;
 
-		const bool fixedRuns = !m_Paused || m_Desc.RunFixedWhenPaused;
-		const bool variableRuns = !m_Paused;
+		const bool fixedRuns = levelReady && (!m_Paused || m_Desc.RunFixedWhenPaused);
+		const bool variableRuns = levelReady && !m_Paused;
 
 		m_LastFixedSteps = 0;
 		if (fixedRuns)
@@ -180,11 +195,18 @@ namespace World::Gameplay
 			m_Accumulator += frameSeconds;
 			while (m_Accumulator >= m_FixedStepSeconds && m_LastFixedSteps < m_Desc.MaxFixedStepsPerFrame)
 			{
+				auto& net = Network::NetSession::Get();
+				const bool timing = net.IsAuthority();
+				const auto stepStart = timing ? Clock::now() : Clock::time_point{};
+				net.FixedStep();
 				m_Timers.Advance(m_FixedStepSeconds);
 				if (m_FixedUpdate)
 					m_FixedUpdate(Timestep(static_cast<float>(m_FixedStepSeconds)));
 				m_Systems.RunPhase(SystemPhase::PreFixed, Timestep(static_cast<float>(m_FixedStepSeconds)));
 				m_Systems.RunPhase(SystemPhase::Fixed, Timestep(static_cast<float>(m_FixedStepSeconds)));
+				if (timing)
+					net.RecordFixedStep(static_cast<uint32_t>(std::chrono::duration_cast<std::chrono::microseconds>(
+						Clock::now() - stepStart).count()));
 
 				m_Accumulator -= m_FixedStepSeconds;
 				++m_LastFixedSteps;

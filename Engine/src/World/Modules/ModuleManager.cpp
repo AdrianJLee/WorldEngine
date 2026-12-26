@@ -1,5 +1,6 @@
 #include "wldpch.h"
 #include "World/Modules/ModuleManager.h"
+#include "World/Network/OnlineProvider.h"
 #include "World/Core/WorldContext.h"
 #include "World/Schema/SchemaRegistry.h"
 #include "World/Script/Runtime/ScriptEngine.h"
@@ -21,6 +22,16 @@ namespace World::Modules
 			return nullptr;
 		}
 
+	}
+
+	ModuleManager::~ModuleManager()
+	{
+		// WorldContext normally calls UnloadAll. A refused unload can leave a
+		// client alive beyond the context; revoke its DLL calls before FreeLibrary.
+		for (auto it = m_Entries.rbegin(); it != m_Entries.rend(); ++it)
+		{
+			Network::ProviderModules::Scope closing(it->Library.get());
+		}
 	}
 
 	const char* ModuleManager::StatusName(Status status)
@@ -72,14 +83,25 @@ namespace World::Modules
 			return Status::AbiMismatch;
 		}
 
-		if (!module->Register(context))
+		Network::ProviderModules::Scope registration(library.get(), reinterpret_cast<const void*>(module->Register));
+		bool registered = false;
+		try
 		{
-			library->Unload();
+			registered = module->Register(context);
+		}
+		catch (...)
+		{
+			if (error) *error = "module registration raised an exception for " + path.string();
+			return Status::RegistrationFailed;
+		}
+		if (!registered)
+		{
 			if (error) *error = "module registration failed for " + path.string();
 			return Status::RegistrationFailed;
 		}
 
 		m_Entries.push_back({ path.string(), std::move(library), module });
+		registration.Commit();
 		WLD_CORE_INFO("Module '{0}' loaded and registered", module->Id ? module->Id : "(unnamed)");
 		return Status::Ok;
 	}
@@ -92,12 +114,18 @@ namespace World::Modules
 			return Status::NotFound;
 		}
 
+		if (!Network::ProviderModules::CanUnload(m_Entries[index].Library.get(), error))
+			return Status::NotSafePoint;
+
 		Entry entry = std::move(m_Entries[index]);
 		m_Entries.erase(m_Entries.begin() + static_cast<std::ptrdiff_t>(index));
 
 		const std::string moduleId = entry.Module && entry.Module->Id ? entry.Module->Id : std::string("(unnamed)");
-		if (entry.Module && entry.Module->Unregister)
-			entry.Module->Unregister(context);
+		{
+			Network::ProviderModules::Scope closing(entry.Library.get());
+			if (entry.Module && entry.Module->Unregister)
+				entry.Module->Unregister(context);
+		}
 		if (entry.Library)
 			entry.Library->Unload();
 		WLD_CORE_INFO("Module '{0}' unloaded", moduleId);
@@ -134,13 +162,11 @@ namespace World::Modules
 
 	void ModuleManager::UnloadAll(WorldContext& context)
 	{
-		for (auto it = m_Entries.rbegin(); it != m_Entries.rend(); ++it)
+		for (size_t index = m_Entries.size(); index > 0; --index)
 		{
-			if (it->Module && it->Module->Unregister)
-				it->Module->Unregister(context);
-			if (it->Library)
-				it->Library->Unload();
+			std::string reason;
+			if (UnloadAt(index - 1, context, &reason) != Status::Ok)
+				WLD_CORE_WARN("Module unload deferred: {0}", reason);
 		}
-		m_Entries.clear();
 	}
 }

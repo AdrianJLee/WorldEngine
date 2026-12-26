@@ -1,7 +1,6 @@
 #include "wldpch.h"
 #include "World/Script/Runtime/HotReload.h"
 
-#include "World/Core/Application.h"
 #include "World/Script/Runtime/ComponentPropertyModel.h"
 #include "World/Utils/Paths.h"
 
@@ -35,17 +34,6 @@ namespace World
 		std::filesystem::path DiskPathFor(const std::string& logicalPath)
 		{
 			return World::Paths::AssetRoot() / logicalPath;
-		}
-
-		bool ReadDiskFile(const std::filesystem::path& path, std::string& out)
-		{
-			std::ifstream file(path, std::ios::binary);
-			if (!file.is_open())
-				return false;
-			std::stringstream buffer;
-			buffer << file.rdbuf();
-			out = buffer.str();
-			return true;
 		}
 
 		constexpr const char* kEditorVsCodeSettings =
@@ -105,37 +93,6 @@ namespace World
 	uint64_t FingerprintScriptText(const std::string& text)
 	{
 		return FingerprintScriptBytes(text.data(), text.size());
-	}
-
-	bool ResolveScriptSourceBytes(const std::string& logicalPath, std::vector<uint8_t>& out, std::string* error)
-	{
-		if (logicalPath.empty())
-		{
-			if (error) *error = "script path is empty";
-			return false;
-		}
-
-		if (Application::HasInstance())
-		{
-			std::error_code ec;
-			std::vector<uint8_t> bytes;
-			if (Application::Get().GetContext().Vfs().Read(logicalPath, bytes, ec) && !bytes.empty())
-			{
-				out = std::move(bytes);
-				if (error) error->clear();
-				return true;
-			}
-		}
-
-		std::string diskSource;
-		if (!ReadDiskFile(DiskPathFor(logicalPath), diskSource))
-		{
-			if (error) *error = "script not found: " + logicalPath;
-			return false;
-		}
-		out.assign(diskSource.begin(), diskSource.end());
-		if (error) error->clear();
-		return true;
 	}
 
 	bool ResolveScriptSource(const std::string& logicalPath, std::string& source, std::string* error)

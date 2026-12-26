@@ -1,0 +1,31 @@
+ChunkID: 0
+Entity:
+  World::UUIDComponent:
+    ID:
+      m_UUID: 996000000000000005
+  World::TagComponent:
+    Tag: Amber key
+  World::TransformComponent:
+    Location: [0, 1, 1]
+    Rotation: [0, 0, 0, 1]
+    Scale: [0.65, 0.34, 0.26]
+  World::MeshRendererComponent:
+    Primitive: 0
+    Color: [1, 0.65, 0.05, 1]
+    Mesh: ""
+    Material: ""
+    MeshIndex: 0
+  World::NetworkIdentityComponent:
+    Enabled: true
+    Owner: 0
+    SyncTransform: true
+    RateHz: 20
+  Script::CoopKey:
+    Door: 996000000000000004
+    PlayerOne: 996000000000000006
+    PlayerTwo: 996000000000000007
+    Radius: 2
+    Lift: 3.2
+    Capacity: 1
+  World::LevelEntityComponent:
+    DataLayerMask: 1

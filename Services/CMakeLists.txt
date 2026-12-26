@@ -1,0 +1,52 @@
+cmake_minimum_required(VERSION 3.20)
+project(WorldNetwork LANGUAGES C CXX)
+
+# Standalone: neither WorldRuntime nor a graphics SDK is needed on a relay host.
+get_filename_component(WE_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/.." ABSOLUTE)
+set(WE_TEST_DIR "${WE_ROOT}/tests/Network")
+set(WE_NET_DIR "${WE_ROOT}/Engine/src/World/Network")
+option(WE_BUILD_PEERS "Build data-channel peers" ON)
+option(WE_BUILD_FIXTURES "Build network test programs and register CTest cases" ON)
+include("${WE_ROOT}/cmake/WorldNetwork.cmake")
+add_subdirectory(Relay)
+
+if(WE_BUILD_PEERS)
+    add_library(WorldNetTransport STATIC "${WE_NET_DIR}/RtcTransport.cpp")
+    target_include_directories(WorldNetTransport PUBLIC "${WE_ROOT}/Engine/src")
+    target_compile_features(WorldNetTransport PUBLIC cxx_std_17)
+    target_link_libraries(WorldNetTransport PRIVATE datachannel-static)
+    if(WIN32)
+        target_sources(WorldNetTransport PRIVATE "${WE_NET_DIR}/PeerHub.cpp" "${WE_NET_DIR}/LanDiscovery.cpp")
+        target_link_libraries(WorldNetTransport PRIVATE ws2_32)
+    endif()
+endif()
+
+if(NOT WE_BUILD_FIXTURES)
+    return()
+endif()
+
+add_executable(WorldNetRelay "${WE_TEST_DIR}/RelayFixture.cpp")
+target_compile_features(WorldNetRelay PRIVATE cxx_std_17)
+target_link_libraries(WorldNetRelay PRIVATE LibJuice::LibJuiceStatic)
+if(WIN32)
+    target_link_libraries(WorldNetRelay PRIVATE ws2_32)
+endif()
+
+if(WE_BUILD_PEERS)
+    add_executable(WorldNetProbe "${WE_TEST_DIR}/TransportProbe.cpp")
+    target_link_libraries(WorldNetProbe PRIVATE WorldNetTransport datachannel-static)
+    if(WIN32)
+        target_link_libraries(WorldNetProbe PRIVATE psapi)
+    endif()
+    enable_testing()
+    find_package(Python3 3.9 REQUIRED COMPONENTS Interpreter)
+    add_test(NAME Services.Relay COMMAND "${Python3_EXECUTABLE}" -B
+        "${WE_TEST_DIR}/RelayDeployment.py" --peer "$<TARGET_FILE:WorldNetProbe>" --relay "$<TARGET_FILE:WorldRelay>")
+    set_tests_properties(Services.Relay PROPERTIES TIMEOUT 120)
+    foreach(test IN ITEMS direct relay cutoff lifecycle pressure impaired credentials blocked stale)
+        add_test(NAME Network.${test} COMMAND "${Python3_EXECUTABLE}"
+            "${WE_TEST_DIR}/RunTransport.py" "${test}"
+            --peer "$<TARGET_FILE:WorldNetProbe>" --relay "$<TARGET_FILE:WorldNetRelay>")
+        set_tests_properties(Network.${test} PROPERTIES TIMEOUT 60)
+    endforeach()
+endif()

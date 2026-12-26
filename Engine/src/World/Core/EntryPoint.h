@@ -29,6 +29,8 @@ int main(int argc, char** argv)
 	World::WorldContext context;
 
 	auto app = World::CreateApplication(context);
+	if (!app)
+		return 1;
 	World::FrameScheduling::RunHost(*app);
 	delete app;
 }

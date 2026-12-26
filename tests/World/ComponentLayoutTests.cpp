@@ -84,6 +84,7 @@ namespace
 		{ "World::VirtualCameraComponent",       64 },
 		{ "World::PostProcessComponent",         56 },
 		{ "World::HealthComponent",              32 },
+		{ "World::NetworkIdentityComponent",     24 },
 		{ "World::SmartObjectComponent",         44 },
 		{ "World::VfxComponent",                 64 },
 		{ "World::TerrainComponent",             48 },

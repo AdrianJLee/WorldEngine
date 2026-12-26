@@ -57,4 +57,14 @@ namespace World::Plugins
 	};
 
 	WLD_API PluginPackResult PackagePlugins(const PluginPackRequest& request);
+
+	// Engine-internal role cook. Only Enabled and their dependencies ship.
+	// Check references against the original sources selected by this role.
+	struct ExplicitPluginSelection
+	{
+		std::vector<std::filesystem::path> ContentFiles;
+		std::string (*Validate)(const PluginPackage&) = nullptr;
+	};
+
+	PluginPackResult PackagePlugins(const PluginPackRequest& request, const ExplicitPluginSelection* selection);
 }

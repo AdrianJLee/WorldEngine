@@ -51,6 +51,7 @@ struct World::VirtualCameraComponent
 struct World::PostProcessComponent
 struct World::HealthComponent
 struct World::SmartObjectComponent
+struct World::NetworkIdentityComponent
 struct World::VfxComponent
 struct World::TerrainComponent
 struct World::FoliageComponent

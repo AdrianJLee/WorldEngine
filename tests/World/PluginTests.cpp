@@ -5,6 +5,7 @@
 #include "World/Asset/ProjectManifest.h"
 #include "World/Core/Log.h"
 #include "World/Core/WorldContext.h"
+#include "World/Network/OnlineProvider.h"
 #include "World/Plugins/PluginManager.h"
 #include "World/Plugins/PluginPackaging.h"
 #include "World/Schema/Schema.h"
@@ -56,17 +57,31 @@ namespace
 #endif
 
 
+	std::string LogMarker(size_t mark)
+	{
+		return "[plugin-test:mark=" + std::to_string(mark) + "]";
+	}
+
 	size_t LogMark()
 	{
-		return World::Log::RecentLines(100000).size();
+		// RecentLines is a ring. Once full, its size cannot distinguish a new
+		// unload warning from an older, identical warning in a previous case.
+		static size_t next = 0;
+		const size_t mark = ++next;
+		World::Log::GetCoreLogger()->info("{}", LogMarker(mark));
+		return mark;
 	}
 
 	std::vector<std::string> LogSince(size_t mark)
 	{
 		const std::vector<std::string> lines = World::Log::RecentLines(100000);
-		if (mark >= lines.size())
-			return {};
-		return std::vector<std::string>(lines.begin() + static_cast<std::ptrdiff_t>(mark), lines.end());
+		const auto marker = LogMarker(mark);
+		const auto start = std::find_if(lines.begin(), lines.end(), [&](const std::string& line) {
+			return line.find(marker) != std::string::npos;
+		});
+		if (start == lines.end())
+			throw std::runtime_error("Plugin test log marker was not retained: " + marker);
+		return std::vector<std::string>(std::next(start), lines.end());
 	}
 
 	bool LogContains(const std::vector<std::string>& lines, const std::string& text)
@@ -225,6 +240,142 @@ namespace
 				+ "' does not contain '" + needle + "'");
 	}
 
+
+	void CaseOnlineProviderLifetime()
+	{
+		using namespace World::Network;
+		using ModuleStatus = World::Modules::ModuleManager::Status;
+		using PluginStatus = PluginManager::Status;
+		const auto root = FreshRoot("online-provider");
+		const std::string dll = "WePluginTestOnlineProvider";
+		const auto gamePath = DllDirectory() / (dll + kLibraryExtension);
+		ManifestFields fields;
+		fields.Id = "test.online";
+		WritePlugin(root / "engine", fields.Id, dll, BuildYaml(fields));
+		fields.Entry = "WeOnlineFailQuery";
+		WritePlugin(root / "failed", fields.Id, dll, BuildYaml(fields));
+
+		WorldContext context;
+		std::string error;
+		{
+			PluginManager rejected;
+			CHECK(rejected.Discover(root / "failed", root / "project"));
+			const auto mark = LogMark();
+			CHECK(rejected.LoadAll(context, &error) == PluginStatus::Rejected);
+			CHECK(LogContains(LogSince(mark), "online: provisional provider unavailable"));
+			CHECK(!OnlineCapabilities("pluginDirectory"));
+		}
+
+		struct Reply
+		{
+			NetOperation Id = 0;
+			ServiceError Error = ServiceError::Internal;
+			std::string Body;
+		};
+		ServiceClient client;
+		auto start = [&](const char* service, Reply& reply, const char* json = R"({"wait":true})") {
+			ServiceRequest request{};
+			request.Kind = ServiceKind::Online;
+			request.Service = service;
+			request.Target = "Guest";
+			request.Data = json;
+			request.Size = static_cast<uint32_t>(std::strlen(json));
+			return client.Start(request, [](const ServiceEvent& event, void* user) {
+				auto& result = *static_cast<Reply*>(user);
+				CHECK(event.Notice == ServiceNotice::Finished && !result.Id);
+				result = {event.Id, event.Error, std::string(event.Data, event.Size)};
+			}, &reply);
+		};
+		const char* pluginService = "platform:pluginDirectory";
+		const char* gameService = "platform:gameDirectory";
+		const char* guest = R"({"name":"player-1"})";
+		auto& modules = context.Modules();
+		CHECK(modules.Load(gamePath, context, &error) == ModuleStatus::Ok);
+		CHECK(OnlineCapabilities("gameDirectory") == Identity);
+		Reply cancelled, abandoned, independent;
+		NetOperation abandonedId = 0;
+		NetOperation independentId = 0;
+		size_t shutdownMark = 0;
+		{
+			PluginManager manager;
+			CHECK(manager.Discover(root / "engine", root / "project"));
+			CHECK(manager.LoadAll(context, &error) == PluginStatus::Ok);
+			CHECK(OnlineCapabilities("pluginDirectory") == Identity && OnlineCapabilities("forgotten") == Identity);
+			auto pending = reinterpret_cast<bool (*)(NetOperation)>(manager.LookupExport(fields.Id, "online.pending", 1));
+			auto late = reinterpret_cast<bool (*)()>(manager.LookupExport(fields.Id, "online.registerLate", 1));
+			CHECK(pending && late && !late() && !OnlineCapabilities("late"));
+			const auto id = start(pluginService, cancelled);
+			CHECK(id && pending(id));
+			client.Pump();
+			CHECK(!cancelled.Id && pending(id));
+			CHECK(manager.Unload(fields.Id, context, &error) == PluginStatus::NotSafePoint);
+			CHECK(error.find("pluginDirectory") != std::string::npos && manager.LoadedCount() == 1);
+			PluginReloadResult reload;
+			CHECK(manager.UnloadForReload(fields.Id, context, nullptr, &reload) == PluginStatus::NotSafePoint);
+			CHECK(!reload.Unloaded && !manager.HasPendingReload(fields.Id) && reload.RollbackPath.empty());
+			CHECK(client.Cancel(id));
+			CHECK(manager.Unload(fields.Id, context, &error) == PluginStatus::NotSafePoint && pending(id));
+			client.Pump();
+			CHECK(cancelled.Id == id && cancelled.Error == ServiceError::Cancelled && !pending(id));
+			const auto mark = LogMark();
+			CHECK(manager.Unload(fields.Id, context, &error) == PluginStatus::Ok);
+			CHECK(LogContains(LogSince(mark), "online: provider unregistered"));
+			CHECK(!OnlineCapabilities("pluginDirectory") && !OnlineCapabilities("forgotten"));
+			CHECK(!start(pluginService, cancelled) && client.LastError() == ServiceError::Denied);
+			// Windows won't overwrite an image still mapped by the loader.
+			const auto pluginPath = root / "engine" / fields.Id / "bin" / (fields.Id + kLibraryExtension);
+			CHECK(fs::copy_file(gamePath, pluginPath, fs::copy_options::overwrite_existing));
+			CHECK(manager.Load(fields.Id, context, &error) == PluginStatus::Ok);
+			Reply reloaded;
+			const auto fresh = start(pluginService, reloaded, guest);
+			client.Pump();
+			CHECK(fresh && reloaded.Id == fresh && reloaded.Error == ServiceError::None && reloaded.Body == guest);
+
+			auto& session = NetSession::Get();
+			struct StopSession { ~StopSession() { NetSession::Get().Shutdown(); } } stop;
+			CHECK(session.Operation(session.Host(0, 2)) == OperationState::Succeeded);
+			CHECK(manager.Unload(fields.Id, context, &error) == PluginStatus::NotSafePoint);
+			CHECK(error.find("session") != std::string::npos);
+			CHECK(modules.Unload("game", context, &error) == ModuleStatus::NotSafePoint);
+			CHECK(modules.FindById("game") && OnlineCapabilities("gameDirectory") == Identity);
+			session.Leave();
+
+			abandonedId = start(pluginService, abandoned);
+			independentId = start(gameService, independent, guest);
+			CHECK(abandonedId && independentId);
+			shutdownMark = LogMark();
+			manager.UnloadAll(context);
+			CHECK(manager.LoadedCount() == 1);
+		}
+		CHECK(LogCount(LogSince(shutdownMark), "online: cancelled SDK request") == 1);
+		CHECK(!OnlineCapabilities("pluginDirectory") && !client.Cancel(abandonedId));
+		client.Pump();
+		CHECK(!abandoned.Id && independent.Id == independentId &&
+			independent.Error == ServiceError::None && independent.Body == guest);
+
+		Reply gameCancelled;
+		const auto gameId = start(gameService, gameCancelled);
+		CHECK(gameId && modules.UnloadAt(0, context, &error) == ModuleStatus::NotSafePoint);
+		modules.UnloadAll(context);
+		CHECK(modules.Count() == 1 && modules.PathOf("game") == gamePath);
+		CHECK(client.Cancel(gameId));
+		client.Pump();
+		CHECK(gameCancelled.Id == gameId && gameCancelled.Error == ServiceError::Cancelled);
+		CHECK(modules.Unload("game", context, &error) == ModuleStatus::Ok && !OnlineCapabilities("gameDirectory"));
+		CHECK(modules.Load(gamePath, context, &error) == ModuleStatus::Ok);
+		CHECK(start(gameService, abandoned));
+		client.Shutdown();
+		CHECK(modules.Unload("game", context, &error) == ModuleStatus::Ok && !abandoned.Id);
+		{
+			WorldContext another;
+			CHECK(another.Modules().Load(gamePath, another, &error) == ModuleStatus::Ok);
+			abandonedId = start(gameService, abandoned);
+			CHECK(abandonedId);
+		}
+		CHECK(!OnlineCapabilities("gameDirectory") && !client.Cancel(abandonedId));
+		client.Pump();
+		CHECK(!abandoned.Id);
+	}
 
 	void CaseDiscoveryTopologyAndUnload()
 	{
@@ -2252,6 +2403,7 @@ namespace
 		World::Log::Init();
 
 		CaseDiscoveryTopologyAndUnload();
+		CaseOnlineProviderLifetime();
 		CaseManifestAbiMismatch();
 		CaseEngineRequirementRejected();
 		CasePluginAbiMismatch();

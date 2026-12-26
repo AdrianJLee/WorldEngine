@@ -44,13 +44,15 @@ namespace World::Level
 		uint32_t GetMaxConcurrentLoads() const;
 
 		void Update(Timestep frameTime, const glm::vec3& viewPosition, const glm::mat4& viewProjection);
+		// Positions are borrowed for this call only. See SpatialGridDriver::MaxObservers.
+		bool UpdateObservers(Timestep frameTime, const glm::vec3* positions, size_t count);
 
 		size_t TotalChunks() const;
 		size_t LoadedChunks() const;
 		size_t ActiveChunks() const;
 		size_t ActiveEntityCount() const;
 
-	size_t PendingPrefetches() const;
+		size_t PendingPrefetches() const;
 
 	private:
 		struct Impl;

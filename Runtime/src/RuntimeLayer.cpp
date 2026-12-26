@@ -28,6 +28,12 @@
 #include "World/Renderer/Renderer.h"
 #include "World/Renderer/RenderSettings.h"
 #include "World/Modules/GameModuleHost.h"
+#include "World/Modules/ModuleManager.h"
+#include "World/Core/WorldContext.h"
+#include "World/Asset/RolePackaging.h"
+#include "World/Script/Runtime/ScriptComponentRegistry.h"
+#include "World/Network/NetSession.h"
+#include "World/WUI/WuiWidgets.h"
 #include "World/Renderer/SceneRenderer.h"
 #include "World/Scene/Components.h"
 #include "World/Script/Runtime/ScriptEngine.h"
@@ -43,6 +49,8 @@
 
 #include <algorithm>
 #include <atomic>
+#include <charconv>
+#include <cmath>
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
@@ -58,6 +66,7 @@ namespace World
 {
 	namespace
 	{
+		std::string EscapeJsonString(const std::string& text);
 #if defined(_WIN32)
 		// Win32 can clamp the outer window during creation, before GLFW's size callback
 		// is installed. Keep the hidden render surface and capture extent in agreement.
@@ -122,8 +131,29 @@ namespace World
 		WLD_TRACE_FUNCTION();
 
 		std::string moduleError;
-		if (!Modules::GameModuleHost::LoadDefault(Application::Get().GetContext(), &moduleError))
+		auto& context = Application::Get().GetContext();
+		const auto project = Paths::ProjectDir();
+		const bool networkPackage = std::filesystem::is_regular_file(project / "network.role");
+		if (!Asset::ValidateNetworkRole(context, project, nullptr, &moduleError))
+			throw std::runtime_error("Network package rejected: " + moduleError);
+		if (networkPackage)
+		{
+			if (context.Modules().Load(project / "bin" / "Game.dll", context, &moduleError)
+				!= Modules::ModuleManager::Status::Ok || !context.Modules().FindById("game"))
+				throw std::runtime_error("Missing packaged Game module: " + moduleError);
+			WLD_CORE_INFO("[runtime] packaged module={0}", (project / "bin" / "Game.dll").u8string());
+		}
+		else if (!Modules::GameModuleHost::LoadDefault(context, &moduleError))
 			WLD_CORE_ERROR("Failed to load Game module: {0}", moduleError);
+		// Loose projects need their script schemas before deserializing any
+		// entity, just like a mounted package. Level-script startup is too late.
+		{
+			std::vector<std::string> diagnostics;
+			ScriptComponentRegistry::SyncProjectComponents(context, &diagnostics);
+			if (networkPackage && !diagnostics.empty()) throw std::runtime_error(diagnostics.front());
+			for (const auto& diagnostic : diagnostics)
+				WLD_CORE_WARN("[Luau Component Registry] {}", diagnostic);
+		}
 
 		// Session description: the project manifest is the single source of truth (content root/start scene/backend) and locates the level directory (assets/levels/).
 		Gameplay::GameAppDesc desc;
@@ -217,10 +247,8 @@ namespace World
 		// topology written by cook). Loading must precede the scene/GameHost — plugin-registered schema components, asset types, and
 		// script functions must be ready before the level loads.
 		//
-		// Failure policy (mirrors docs/dev/plugin-framework.md §12): missing / ABI mismatch / registration failure
-		// always **log ERROR and continue startup** (not silent, and not a startup hang — missing files are already
-		// fatal in cook's reference gate). Runtime does not wire editor extensions: plugins that only provide editor.panel / editor.command
-		// are cleanly rejected here per the T3b contract (same as "no editor host = registration failure").
+		// A network package requires all shipped plugins before a session can start.
+		// Other projects keep their existing log-and-continue policy.
 		m_PluginManager = std::make_unique<Plugins::PluginManager>();
 		if (shippedPlugins.empty())
 		{
@@ -228,10 +256,15 @@ namespace World
 		}
 		else
 		{
-			const std::filesystem::path pluginLibraryDir = ExecutableDirectory() / "bin" / "plugins";
+			const std::filesystem::path pluginLibraryDir = (networkPackage ? project : ExecutableDirectory()) / "bin" / "plugins";
 			std::string pluginError;
 			const Plugins::PluginManager::Status pluginStatus = m_PluginManager->LoadPackaged(
 				pluginLibraryDir, shippedPlugins, Application::Get().GetContext(), &pluginError);
+			if (networkPackage && pluginStatus != Plugins::PluginManager::Status::Ok)
+			{
+				m_PluginManager->UnloadAll(context);
+				throw std::runtime_error("Missing required packaged plugin: " + pluginError);
+			}
 			if (pluginStatus != Plugins::PluginManager::Status::Ok)
 				WLD_CORE_ERROR("[plugin] {0} of {1} shipped plugin(s) failed to load from {2}: {3}",
 					shippedPlugins.size() - m_PluginManager->LoadedCount(), shippedPlugins.size(),
@@ -259,7 +292,13 @@ namespace World
 		}
 		m_SceneTextureId = Wui::WuiTextureRegistry::Get().Register(m_SceneRenderer->GetColorTexture());
 
+		for (int index = 1; index + 1 < __argc; ++index)
+			if (std::strcmp(__argv[index], "--net-scene") == 0)
+				desc.StartLevel = scenePath = __argv[index + 1];
 		m_Host.Init(desc);
+		auto& net = Network::NetSession::Get();
+		if (!net.StartArguments(__argc, __argv, false))
+			WLD_CORE_ERROR("[network] {0}", net.Error());
 		m_Host.SetRenderer(m_SceneRenderer);
 
 		// GameUI(M4): attach the .wui-driven game UI to the host (WLD_UI_DOC, otherwise content root assets/ui).
@@ -415,6 +454,8 @@ namespace World
 				{float(window.GetWidth()),float(window.GetHeight())}, !m_Host.IsPointerCaptured());
 		}
 		m_Host.Tick(ts, true);
+		if (Network::NetSession::Get().StopRequested())
+			Application::Get().Close();
 
 		// Runtime AI control channel: pump queued requests on the main thread every frame.
 		PumpAiControlRequests();
@@ -544,9 +585,53 @@ namespace World
 			}
 			// T5c streaming loading screen: overlay on top while assets are still loading in the background (real progress, not a fake animation).
 			// Ordered after HUD = covers HUD while loading and disappears naturally when done — no "hide loading screen" state machine needed.
+			auto& net = Network::NetSession::Get();
+			if (net.State() != Network::Phase::Offline)
+			{
+				const Wui::WuiTheme theme;
+				const auto x = std::max(8.0f, input.ViewportSize.x - 304.0f);
+				const bool failed = net.State() == Network::Phase::Failed;
+				const bool ready = net.Ready(net.LocalId());
+				const char* title = failed ? "Connection failed" : net.State() == Network::Phase::Connecting
+					? "Connecting" : net.State() == Network::Phase::Playing ? "Playing" : "Waiting for players";
+				Panel(wuiContext, {x, 8, 296, 104}, title, theme);
+				std::string members = "Players";
+				for (uint32_t i = 0; i < net.PlayerCount() && i < 6; ++i)
+				{
+					auto player = net.PlayerAt(i);
+					members += "  " + std::to_string(player) + (net.Ready(player) ? "+" : "-");
+				}
+				Label(wuiContext, {x + 12, 44}, failed ? std::string(net.Error()) : members, theme.Text, 14);
+				if (net.LocalId() && Button(wuiContext, Wui::HashId("net.ready"), {x + 12, 72, 128, 28},
+					ready ? "Not ready" : "Ready", theme))
+					net.SetReady(!ready);
+				if (Button(wuiContext, Wui::HashId("net.leave"), {x + 152, 72, 128, 28}, "Leave", theme))
+					net.Leave();
+			}
 			if (const std::size_t pending = m_Host.PendingAssetLoads(); pending > 0)
 				DrawLoadingOverlay(wuiContext, pending, 0, m_Host.DescribeAssetLoads());
 			wuiContext.EndFrame();
+			if (m_AiServer)
+			{
+				// Capture the last submitted frame only for the opt-in loopback control channel.
+				m_AiUiSize = input.ViewportSize;
+				m_AiUiText = "[";
+				auto readText = [&](const auto& list) {
+					for (const auto& draw : list)
+					{
+						if (draw.Kind != Wui::WuiDrawKind::Text || draw.Text.empty() ||
+							draw.Rect.X >= m_AiUiSize.x || draw.Rect.Y >= m_AiUiSize.y) continue;
+						if (draw.Text.size() > 8192) continue;
+						auto escaped = EscapeJsonString(draw.Text);
+						if (m_AiUiText.size() + escaped.size() > 60000) break;
+						if (m_AiUiText.size() > 1) m_AiUiText += ',';
+						m_AiUiText += '"' + escaped + '"';
+					}
+				};
+				readText(wuiContext.MainCommands());
+				readText(wuiContext.OverlayCommands());
+				m_AiUiText += ']';
+			}
 			// GameUI(M4): dump the accessibility tree once after the first EndFrame (WLD_UI_A11Y_DUMP; no-op if disabled/unset).
 			m_UiHost.EndFrame();
 			wuiBackend.Render(wuiContext.Commands(), wuiContext.OverlayCommands());
@@ -1214,6 +1299,95 @@ namespace World
 			return it != args.end() ? it->second : fallback;
 		};
 
+		if (cmd == "ui.text")
+		{
+			result = m_AiUiText;
+			return true;
+		}
+		if (cmd == "ui.click")
+		{
+			auto coordinate = [](const std::string& value, float limit, float& out) {
+				const auto end = value.data() + value.size();
+				const auto parsed = std::from_chars(value.data(), end, out);
+				return parsed.ec == std::errc{} && parsed.ptr == end && std::isfinite(out) && out >= 0 && out < limit;
+			};
+			glm::vec2 pos{};
+			if (!coordinate(arg("x"), m_AiUiSize.x, pos.x) || !coordinate(arg("y"), m_AiUiSize.y, pos.y))
+			{
+				error = "click outside viewport";
+				return false;
+			}
+			Wui::WuiScriptedInput::Get().QueueClick(m_UiHost.WindowKey(), pos);
+			result = "queued";
+			return true;
+		}
+		if (cmd == "net.rehostLocal")
+		{
+			auto& net = Network::NetSession::Get();
+			const uint16_t port = net.Port();
+			if (net.GetRole() != Network::Role::Host || !port)
+			{
+				error = "a local listen host is required";
+				return false;
+			}
+			net.Leave();
+			auto operation = net.Host(port);
+			if (!operation || net.Operation(operation) == Network::OperationState::Failed)
+			{
+				error = "local restart failed";
+				return false;
+			}
+			result = "restarted";
+			return true;
+		}
+		if (cmd == "net.travel")
+		{
+			if (!Network::NetSession::Get().Travel(arg("level").c_str()))
+			{
+				error = "level change not accepted";
+				return false;
+			}
+			result = "queued";
+			return true;
+		}
+		if (cmd == "net.status")
+		{
+			result = Network::NetSession::Get().Status();
+			return true;
+		}
+		if (cmd == "net.send")
+		{
+			const auto body = arg("data");
+			const auto id = std::strtoul(arg("message").c_str(), nullptr, 10);
+			const auto object = std::strtoull(arg("object", "0").c_str(), nullptr, 10);
+			const auto seq = std::strtoull(arg("sequence", "0").c_str(), nullptr, 10);
+			if (!Network::NetSession::Get().Send(id, body.data(), static_cast<uint32_t>(body.size()), 0, object, seq))
+			{
+				error = "request not accepted"; return false;
+			}
+			result = "accepted";
+			return true;
+		}
+		if (cmd == "net.suspend" || cmd == "net.resume")
+		{
+			auto& net = Network::NetSession::Get();
+			if (cmd == "net.suspend" ? !net.Suspend() : !net.Resume())
+			{
+				error = "session cannot change connection state";
+				return false;
+			}
+			result = "accepted";
+			return true;
+		}
+		if (cmd == "net.ready")
+		{
+			if (!Network::NetSession::Get().SetReady(arg("ready") == "true"))
+			{
+				error = "no local participant"; return false;
+			}
+			result = "accepted";
+			return true;
+		}
 		if (cmd == "scene.list")
 		{
 			std::ostringstream out;

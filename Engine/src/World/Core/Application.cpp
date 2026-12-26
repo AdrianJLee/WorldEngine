@@ -1,6 +1,8 @@
 #include "World/Ai/CommandRegistry.h"
 #include "wldpch.h"
 #include "World/Core/Application.h"
+#include "World/Network/NetSession.h"
+#include "World/Gameplay/Runtime/GameApp.h"
 
 #include "World/Core/Log.h"
 #include "World/Core/Input.h"
@@ -272,7 +274,19 @@ namespace World
 					Renderer::EndFrame();
 				}
 			}
-			else HostPresentation::Drain();
+			else
+			{
+				HostPresentation::Drain();
+				// Keep the simulation and signalling alive without rendering a
+				// zero-sized surface or sampling foreground input.
+				auto& net = Network::NetSession::Get();
+				if (net.GetRole() != Network::Role::Offline && Gameplay::GameApp::Exists())
+				{
+					Gameplay::GameApp::Get().Tick(timestep);
+					if (net.StopRequested())
+						Close();
+				}
+			}
 
 			if (sample) sample->Window = glfwGetTime();
 			m_Window->OnUpdate();

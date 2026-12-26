@@ -40,6 +40,33 @@ namespace World
 		WE_SCHEMA_END
 	};
 
+	struct NetworkIdentityComponent
+	{
+		uint32_t Owner = 0;
+		uint32_t Team = 0;
+		uint32_t Region = 0;
+		float Radius = 0.0f;
+		uint32_t RateHz = 20;
+		bool SyncTransform = true;
+		bool OwnerOnly = false;
+		bool Dormant = false;
+		bool Enabled = true;
+
+		WE_SCHEMA_BODY(World, NetworkIdentityComponent, Component)
+			WE_SCHEMA_META(Category("Network"), Doc("Authoritative transform replication. Entity UUID identifies a preplaced object within one scene epoch."))
+			WE_FIELD(Owner, UInt32, Doc("Session player ID. Zero keeps ownership on the authority."));
+			WE_FIELD(Team, UInt32, Doc("Nonzero values restrict visibility to the viewer's team."));
+			WE_FIELD(Region, UInt32, Doc("Nonzero values restrict visibility to viewers in the same level region."));
+			WE_FIELD(Radius, Float, Range(0.0f, 100000.0f), Doc("Relevance radius in local metres. Zero disables distance filtering."));
+			WE_FIELD(RateHz, UInt32, Range(1, 120), Doc("Maximum snapshot frequency in Hz. Default 20."));
+			WE_FIELD(SyncTransform, Bool, Doc("Replicate position, rotation and scale."));
+			WE_FIELD(OwnerOnly, Bool, Doc("Only the owning remote player can receive this object's state."));
+			WE_FIELD(Dormant, Bool, Doc("Send an initial state and pause changes until woken."));
+			WE_FIELD(Enabled, Bool, Doc("Enable network replication for this entity."));
+		WE_SCHEMA_END
+	};
+	static_assert(sizeof(NetworkIdentityComponent) <= 64 && std::is_trivially_copyable_v<NetworkIdentityComponent>);
+
 	struct HealthComponent
 	{
 		float CurrentHealth = 100.0f;                // 4B

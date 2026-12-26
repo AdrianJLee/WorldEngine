@@ -3,6 +3,7 @@
 #include "World/Plugins/PluginManager.h"
 
 #include "World/Core/WorldContext.h"
+#include "World/Network/OnlineProvider.h"
 #include "World/Scene/Components.h"
 #include "World/Scene/Scene.h"
 #include "World/Schema/SchemaRegistry.h"
@@ -333,6 +334,11 @@ namespace World::Plugins
 				return Status::HasLoadedDependents;
 			}
 		}
+
+		// Avoid a rollback copy or draining live components when the provider
+		// is busy. UnloadRecord rechecks after all snapshot callbacks.
+		if (!Network::ProviderModules::CanUnload(record->Library.get(), &out.Message))
+			return Status::NotSafePoint;
 
 		const std::filesystem::path loadedPath = record->LoadedLibraryPath.empty()
 			? record->Entry.Manifest.LibraryPath : record->LoadedLibraryPath;

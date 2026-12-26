@@ -10,6 +10,7 @@
 #include "World/Level/Core/ChunkIndex.h"
 #include "World/Level/Runtime/ChunkStreamingCoordinator.h"
 #include "World/Level/Runtime/LevelStreamingRuntime.h"
+#include "World/Level/Runtime/StreamingSettings.h"
 #include "World/Level/Runtime/DataLayerManager.h"
 #include "World/Level/Streaming/SpatialGridDriver.h"
 #include "World/Level/Streaming/SectorPortalDriver.h"
@@ -23,14 +24,25 @@
 #include "World/Asset/ProjectManifest.h"
 #include "World/Core/Thread/JobSystem.h"
 #include "World/Core/WorldContext.h"
+#include "World/Core/EngineHostMode.h"
+#include "World/Gameplay/Runtime/GameHost.h"
+#include "World/Network/NetSession.h"
+#include "World/Physics/PhysicsSettings.h"
+#include "World/Scene/Hierarchy.h"
 #include "World/Scene/SceneSerializer.h"
 #include "World/Scene/Scene.h"
 #include "World/Scene/Components.h"
 
+#include <chrono>
 #include <cstdio>
 #include <filesystem>
+#include <limits>
 #include <stdexcept>
 #include <string>
+#include <thread>
+#ifdef _WIN32
+#include <Windows.h>
+#endif
 
 namespace
 {
@@ -42,9 +54,238 @@ namespace
 		}
 	}
 #define CHECK(expression) Check(static_cast<bool>(expression), #expression, __LINE__)
+
+	using namespace World;
+	using namespace World::Level;
+	using namespace std::chrono_literals;
+	using Clock = std::chrono::steady_clock;
+
+#ifdef _WIN32
+	Gameplay::GameAppDesc StreamingProject()
+	{
+		EngineEnvironment::SetHostMode(EngineHostMode::Headless);
+		CHECK(PhysicsSettings::LoadFromProject("templates/project-example"));
+		return { "com.test.streaming", "templates/project-example/assets" };
+	}
+
+	// Each real session owns one process. Keep clients alive until the server
+	// removes their seat. No test-only hooks into the roster or replication.
+	int StreamingClient(uint16_t port)
+	{
+		Gameplay::GameHost host;
+		host.Init(StreamingProject());
+		auto& net = Network::NetSession::Get();
+		const auto joined = net.Join("127.0.0.1", port);
+		const auto deadline = Clock::now() + 45s;
+		bool ready = false;
+		while (net.GetRole() == Network::Role::Client && Clock::now() < deadline)
+		{
+			net.Pump();
+			if (!ready && net.Operation(joined) == Network::OperationState::Succeeded)
+				ready = net.SetReady(true);
+			std::this_thread::sleep_for(2ms);
+		}
+		const bool disconnected = net.GetRole() == Network::Role::Offline;
+		host.Shutdown();
+		return ready && disconnected ? 0 : 1;
+	}
+
+	struct StreamingPeer
+	{
+		HANDLE Process = nullptr;
+		explicit StreamingPeer(uint16_t port)
+		{
+			std::wstring exe(32768, L'\0');
+			const auto size = GetModuleFileNameW(nullptr, exe.data(), static_cast<DWORD>(exe.size()));
+			CHECK(size && size < exe.size());
+			exe.resize(size);
+			auto cmd = L"\"" + exe + L"\" --stream-client " + std::to_wstring(port);
+			STARTUPINFOW info{};
+			info.cb = sizeof(info);
+			PROCESS_INFORMATION child{};
+			CHECK(CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW,
+				nullptr, nullptr, &info, &child));
+			CloseHandle(child.hThread);
+			Process = child.hProcess;
+		}
+		StreamingPeer(const StreamingPeer&) = delete;
+		StreamingPeer& operator=(const StreamingPeer&) = delete;
+		~StreamingPeer()
+		{
+			if (WaitForSingleObject(Process, 0) == WAIT_TIMEOUT)
+			{
+				TerminateProcess(Process, 1);
+				WaitForSingleObject(Process, 5000);
+			}
+			CloseHandle(Process);
+		}
+		void Await(bool joining, uint32_t player)
+		{
+			auto& net = Network::NetSession::Get();
+			const auto deadline = Clock::now() + 15s;
+			while (Clock::now() < deadline)
+			{
+				net.Pump();
+				if (joining && net.Ready(player))
+					return;
+				if (WaitForSingleObject(Process, 2) == WAIT_OBJECT_0)
+				{
+					DWORD code = 0;
+					CHECK(!joining && GetExitCodeProcess(Process, &code) && code == 0);
+					return;
+				}
+			}
+			throw std::runtime_error("streaming peer timed out");
+		}
+	};
+#endif
+
+	void CheckPlayerStreaming(const std::filesystem::path& dir)
+	{
+		constexpr uint64_t beaconId = 990000000000000006ULL, platformId = 990000000000000003ULL;
+		constexpr uint64_t blueId = 996000000000000006ULL, coralId = 996000000000000007ULL;
+		LevelPackage source, players;
+		CHECK(source.Load("templates/project-example/assets/scenes/LargeWorldShowcase.wlevel"));
+		CHECK(players.Load("templates/project-example/assets/scenes/NetworkCoop.wlevel"));
+		const auto* platform = source.FindEntity(platformId);
+		const auto* beacon = source.FindEntity(beaconId);
+		const auto* blue = players.FindEntity(blueId);
+		const auto* coral = players.FindEntity(coralId);
+		CHECK(platform && beacon && blue && coral);
+
+		// Keep the two player roots resident. Cook the authored origin platform
+		// and distant beacon at the project's actual grid scale.
+		LevelPackage props;
+		props.AddEntity(*platform);
+		props.AddEntity(*beacon);
+		const auto cooked = LevelCooker::CookPackage(props, dir / "cooked", { source.GetGridCellSize(), 0 });
+		CHECK(cooked.Success && cooked.ChunksCooked == 2 && cooked.TotalEntitiesCooked == 2);
+		const glm::vec3 a = platform->Position, b = beacon->Position;
+		const float separation = glm::distance(a, b);
+		const Asset::StreamingSettings defaults;
+		const float inner = defaults.ViewDistance, outer = defaults.UnloadDistance;
+		CHECK(separation > 2.0f * outer && inner < outer);
+		const auto step = Timestep(1.0f / 60.0f);
+		WorldContext context;
+		{
+			Scene scene(context);
+			LevelStreamingRuntime runtime;
+			CHECK(runtime.Initialize(context, source.GetId(), dir));
+			runtime.SetViewDistances(inner, outer);
+			runtime.SetAsyncIO(false);
+			runtime.SetTimeBudgetMs(0.0f); // Only one activation per update.
+			runtime.SetScene(&scene);
+			glm::vec3 observers[] = { a, a, b };
+			CHECK(runtime.UpdateObservers(step, observers, 3));
+			CHECK(runtime.ActiveChunks() == 1);
+			CHECK(runtime.UpdateObservers(step, observers, 3));
+			CHECK(runtime.ActiveChunks() == 2 && runtime.ActiveEntityCount() == 2);
+			CHECK(scene.GetEntityByUUID(platformId) && scene.GetEntityByUUID(beaconId));
+			CHECK(!runtime.UpdateObservers(step, observers, SpatialGridDriver::MaxObservers + 1));
+			CHECK(!runtime.UpdateObservers(step, nullptr, 1));
+			CHECK(runtime.ActiveChunks() == 2);
+			observers[0] = b;
+			observers[1] = glm::mix(a, b, (inner + outer) / (2.0f * separation));
+			CHECK(runtime.UpdateObservers(step, observers, 2));
+			CHECK(runtime.ActiveChunks() == 2); // Only the second observer holds the platform's outer ring.
+			CHECK(runtime.UpdateObservers(step, observers, 1));
+			CHECK(!scene.GetEntityByUUID(platformId) && scene.GetEntityByUUID(beaconId));
+			CHECK(runtime.UpdateObservers(step, observers, 2));
+			CHECK(runtime.ActiveChunks() == 1); // The outer ring cannot reload it.
+			observers[1] = a;
+			CHECK(runtime.UpdateObservers(step, observers, 2));
+			CHECK(runtime.ActiveChunks() == 2);
+			observers[0].x = std::numeric_limits<float>::quiet_NaN();
+			CHECK(runtime.UpdateObservers(step, observers, 2));
+			CHECK(scene.GetEntityByUUID(platformId) && !scene.GetEntityByUUID(beaconId));
+			CHECK(runtime.UpdateObservers(step, nullptr, 0));
+			CHECK(runtime.ActiveChunks() == 0 && scene.GetRegistry().view<UUIDComponent>().size() == 0);
+		}
+
+#ifdef _WIN32
+		const auto project = StreamingProject();
+		const auto previous = StreamingSettings::Get();
+		auto settings = previous;
+		settings.ViewDistance = inner;
+		settings.UnloadDistance = outer;
+		settings.AsyncIO = false;
+		StreamingSettings::Set(settings);
+		Gameplay::GameHost host;
+		host.Init(project, context);
+		auto& net = Network::NetSession::Get();
+		CHECK(net.Operation(net.Host(0, 2, "127.0.0.1", true)) == Network::OperationState::Succeeded);
+		CHECK(host.StartLevelStreaming(source.GetId(), dir));
+		const auto scene = host.GetScene();
+		CHECK(SceneSerializer::AppendEntityDocuments(*scene, { blue->DocumentYaml, coral->DocumentYaml }) == 2);
+		SceneSerializer::FinalizeEntityImport(*scene);
+		auto first = scene->GetEntityByUUID(blueId);
+		auto second = scene->GetEntityByUUID(coralId);
+		CHECK(first && second);
+		const auto one = first.GetComponent<NetworkIdentityComponent>().Owner;
+		const auto two = second.GetComponent<NetworkIdentityComponent>().Owner;
+		CHECK(one && two && one != two);
+		CHECK(glm::distance(first.GetComponent<TransformComponent>().Location, a) < inner);
+		auto parent = Entity::CreateEntity(scene.get(), "Moving platform");
+		parent.AddComponent<TransformComponent>(b - coral->Position);
+		CHECK(Hierarchy::SetParent(scene->GetRegistry(), second, parent));
+		host.StartRuntime();
+		const auto tick = [&] { host.Tick(step, false); };
+		tick();
+		CHECK(net.PlayerCount() == 0 && host.GetLevelStreaming()->ActiveChunks() == 0);
+		StreamingPeer blueClient(net.Port());
+		blueClient.Await(true, one);
+		tick();
+		CHECK(scene->GetEntityByUUID(platformId) && !scene->GetEntityByUUID(beaconId));
+		StreamingPeer coralClient(net.Port());
+		coralClient.Await(true, two);
+		tick();
+		CHECK(net.PlayerCount() == 2 && host.GetLevelStreaming()->ActiveChunks() == 2);
+		CHECK(scene->GetEntityByUUID(platformId) && scene->GetEntityByUUID(beaconId));
+		second.GetComponent<NetworkIdentityComponent>().Dormant = true;
+		tick();
+		CHECK(!scene->GetEntityByUUID(beaconId) && scene->GetEntityByUUID(platformId));
+		second.GetComponent<NetworkIdentityComponent>().Dormant = false;
+		tick();
+		CHECK(scene->GetEntityByUUID(beaconId));
+		parent.GetComponent<TransformComponent>().SetLocation(a - coral->Position);
+		tick();
+		CHECK(host.GetLevelStreaming()->ActiveEntityCount() == 1 && scene->GetEntityByUUID(platformId));
+		parent.GetComponent<TransformComponent>().SetLocation(b - coral->Position);
+		tick();
+		CHECK(host.GetLevelStreaming()->ActiveEntityCount() == 2);
+		CHECK(net.Kick(one));
+		blueClient.Await(false, one);
+		tick();
+		CHECK(!scene->GetEntityByUUID(platformId) && scene->GetEntityByUUID(beaconId));
+		second.GetComponent<NetworkIdentityComponent>().Enabled = false;
+		tick();
+		CHECK(host.GetLevelStreaming()->ActiveChunks() == 0);
+		// Leave before a deferred activation can commit. Resuming must not spawn it.
+		Gameplay::GameApp::Get().SetPaused(true);
+		second.GetComponent<NetworkIdentityComponent>().Enabled = true;
+		tick();
+		CHECK(!scene->GetEntityByUUID(beaconId));
+		const uint32_t mask = scene->GetActiveDataLayers();
+		scene->SetActiveDataLayers(0u);
+		Gameplay::GameApp::Get().SetPaused(false);
+		tick();
+		CHECK(!scene->GetEntityByUUID(beaconId));
+		scene->SetActiveDataLayers(mask);
+		tick();
+		CHECK(scene->GetEntityByUUID(beaconId));
+		host.SetScene(CreateRef<Scene>(context), false);
+		CHECK(!host.IsLevelStreaming() && !scene->GetEntityByUUID(beaconId));
+		tick();
+		CHECK(!host.GetScene()->GetEntityByUUID(beaconId));
+		CHECK(net.Kick(two));
+		coralClient.Await(false, two);
+		host.Shutdown();
+		StreamingSettings::Set(previous);
+#endif
+	}
 }
 
-int main()
+int main(int argc, char** argv)
 {
 	try
 	{
@@ -52,6 +293,10 @@ int main()
 		using namespace World::Level;
 		using namespace World::Level::AI;
 
+#ifdef _WIN32
+		if (argc == 3 && std::string(argv[1]) == "--stream-client")
+			return StreamingClient(static_cast<uint16_t>(std::stoul(argv[2])));
+#endif
 		// 1.ChunkHeader layout & constraints (M0)
 		{
 			ChunkHeader header;
@@ -801,8 +1046,9 @@ int main()
 			}
 		}
 
+		CheckPlayerStreaming(tempDir / "LargeWorldShowcase");
 		std::filesystem::remove_all(tempDir);
-		std::printf("[LevelStreamingTests] All Level 2.0 M0 + M1 + M2 + M3 + M4 tests passed successfully!\n");
+		std::printf("[LevelStreamingTests] Level streaming and multiplayer tests passed successfully!\n");
 		return 0;
 	}
 	catch (const std::exception& e)

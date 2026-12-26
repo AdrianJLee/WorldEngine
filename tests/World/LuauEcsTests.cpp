@@ -1457,6 +1457,7 @@ int main()
 					<< "        borderRadius = 8\n"
 					<< "    })\n"
 					<< "    assert(type(clicked) == 'boolean')\n"
+					<< "    ui.button('vault_take', 32, 164, 164, 32, 'Take key')\n"
 					<< "    ui.circle(250, 250, 30, '#FF5500FF', '#FFFFFFFF', 2)\n"
 					<< "    local badgeSize = ui.badge('Score: 100', 10, 10, { bgColor = '#10B981FF' })\n"
 					<< "    assert(badgeSize.w > 0 and badgeSize.h > 0)\n"
@@ -1473,6 +1474,14 @@ int main()
 			ui.BeginFrame(input);
 			CHECK(ScriptEngine::DrawScriptUi(scene, ui) == 0);
 			CHECK(!ui.Commands().empty());
+			bool foundButtonLabel = false;
+			for (const auto& command : ui.Commands())
+			{
+				if (command.Kind != Wui::WuiDrawKind::Text) continue;
+				CHECK(command.Text != "vault_take");
+				if (command.Text == "Take key") foundButtonLabel = true;
+			}
+			CHECK(foundButtonLabel);
 
 			ScriptEngine::UnloadSystemScripts(scene);
 			std::error_code cleanEc;

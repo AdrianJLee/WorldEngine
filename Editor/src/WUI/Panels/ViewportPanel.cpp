@@ -4239,6 +4239,59 @@ namespace World
 				{
 					Wui::ClipScope overlayClip(ctx, sceneRect);
 
+					if (selectedHandle != entt::null && registry.all_of<NetworkIdentityComponent, TransformComponent>(selectedHandle))
+					{
+						const auto& policy = registry.get<NetworkIdentityComponent>(selectedHandle);
+						const glm::mat4 world = WorldMatrixOf(registry, selectedHandle);
+						const glm::vec3 center(world[3]);
+						// NetReplication::Begin uses the longest world-space basis vector,
+						// including parent scale. Apply it once to a world-space sphere.
+						float scale = 0.0f;
+						for (int axis = 0; axis < 3; ++axis)
+							scale = std::max(scale, glm::length(glm::vec3(world[axis])));
+						const bool active = policy.Enabled && policy.SyncTransform;
+						const auto color = !active ? theme.TextMuted : (policy.Dormant ? theme.Warning : theme.Info);
+						const float range = std::min(100000.0f, policy.Radius) * scale;
+						if (std::isfinite(policy.Radius) && policy.Radius >= 0.0f && std::isfinite(range)
+							&& std::isfinite(center.x) && std::isfinite(center.y) && std::isfinite(center.z))
+						{
+							for (int axis = 0; axis < 3; ++axis)
+							{
+								glm::vec3 offset(0.0f);
+								offset[axis] = 0.12f * scale;
+								PushOccludedWorldSegment(center - offset, center + offset, color, 2.0f);
+								if (active && !policy.OwnerOnly && range > 0.0f)
+									PushOccludedWorldCircle(glm::mat4(1.0f), center, range, axis, color, 1.5f, entt::null, 36);
+							}
+
+							const glm::vec4 clip = overlayCamera.ViewProjection * glm::vec4(center, 1.0f);
+							if (clip.w > 0.0f && std::abs(clip.x) <= clip.w && std::abs(clip.y) <= clip.w
+								&& std::abs(clip.z) <= clip.w)
+							{
+								char distance[48] {};
+								std::snprintf(distance, sizeof(distance), "%.2f m", range);
+								const auto filter = !active ? Wui::Tr("panel.network.identity.inactive", "Sync off")
+									: policy.OwnerOnly ? Wui::Tr("panel.network.identity.private", "Owner only")
+									: policy.Radius == 0 ? Wui::Tr("panel.network.identity.unlimited", "No distance limit")
+									: std::string(distance);
+								const auto label = Wui::TrFormat("panel.network.identity.badge", "Owner {owner}  /  {range}",
+									{ { "owner", std::to_string(policy.Owner) }, { "range", filter } });
+								const float width = ctx.MeasureTextWidth(label, theme.FontSizeSmall) + theme.Pad * 2;
+								const Wui::WuiRect badge {
+									sceneRect.X + (1.0f + clip.x / clip.w) * 0.5f * sceneRect.W + theme.Pad,
+									sceneRect.Y + (1.0f - clip.y / clip.w) * 0.5f * sceneRect.H - theme.ControlHeight - theme.Pad,
+									width, theme.ControlHeight
+								};
+								if (!occ.IsWorldBadgeOccluded(center, badge))
+								{
+									Wui::Badge(ctx, badge, label, theme.CardBg, color, theme, theme.FontSizeSmall);
+									RegisterReadonlyNode(Wui::HashId("viewport.network.identity"), "label",
+										Wui::Tr("panel.network.identity.title", "Network Identity"), label, badge);
+								}
+							}
+						}
+					}
+
 // ----------------------------------------------------------------------------
 					if (poseRigManipActive && selectedHandle != entt::null && selectedHandle == rigHandle)
 					{

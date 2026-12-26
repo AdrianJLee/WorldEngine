@@ -3,6 +3,13 @@
 add_executable(Editor)
 
 if(WIN32)
+    # Publishing is optional. Never resolve Python through a game's working directory.
+    find_package(Python3 3.10 QUIET COMPONENTS Interpreter)
+    if(Python3_Interpreter_FOUND)
+        file(TO_CMAKE_PATH "${Python3_EXECUTABLE}" _world_publish_python)
+        set_property(SOURCE src/WUI/Panels/NetworkPublish.cpp src/Project/ProjectScaffolder.cpp APPEND PROPERTY
+            COMPILE_DEFINITIONS "WLD_PUBLISH_PYTHON=\"${_world_publish_python}\"")
+    endif()
     target_compile_definitions(Editor PRIVATE
         WLD_PLATFORM_WINDOWS
     )

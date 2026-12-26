@@ -22,7 +22,7 @@ namespace World::Modules
 	{
 	public:
 		ModuleManager() = default;
-		~ModuleManager() = default;
+		~ModuleManager();
 		ModuleManager(const ModuleManager&) = delete;
 		ModuleManager& operator=(const ModuleManager&) = delete;
 		enum class Status : uint8_t

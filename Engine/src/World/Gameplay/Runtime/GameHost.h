@@ -36,6 +36,8 @@ namespace World::Gameplay
 		~GameHost();
 
 		void Init(const GameAppDesc& desc);
+		// The injected context must outlive Shutdown(), including all active levels.
+		void Init(const GameAppDesc& desc, WorldContext& context);
 		void Shutdown();
 
 		void SetRenderer(const Ref<SceneRenderer>& renderer);
@@ -84,6 +86,8 @@ namespace World::Gameplay
 		std::string DescribeAssetLoads() const;
 
 	private:
+		struct ContextBinding;
+		void InitImpl(const GameAppDesc& desc, WorldContext* context);
 		void SubmitSceneRender();
 		void InvalidateWorldNameIndex() const;
 		void InstallLevelServices(const GameAppDesc& desc);
@@ -94,7 +98,7 @@ namespace World::Gameplay
 		std::unique_ptr<Level::DeltaStateRegistry> m_LevelDeltaState;
 		Ref<SceneRenderer> m_SceneRenderer;
 		LevelLoadProgress m_LastLevelProgress;
-		std::unique_ptr<WorldContext> m_OwnedContext;
+		std::unique_ptr<ContextBinding> m_Context;
 		std::string m_LoadedPath;
 		bool m_RuntimeStarted = false;
 		bool m_Initialized = false;

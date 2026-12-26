@@ -43,6 +43,38 @@ namespace World::Level
 		};
 		std::unordered_map<uint64_t, Prefetch> Prefetches;
 		std::unordered_set<uint64_t> PendingLoads;
+		// A queued scene command only holds a weak ticket. Leaving the union or
+		// destroying this runtime invalidates it before it can touch the coordinator.
+		struct Activation
+		{
+			ChunkStreamingCoordinator* Target = nullptr;
+		};
+		std::unordered_map<uint64_t, std::shared_ptr<Activation>> Activations;
+
+		void Activate(uint64_t id)
+		{
+			if (!scene->IsActive())
+			{
+				Coordinator.RequestLoad(id);
+				return;
+			}
+			auto& ticket = Activations[id];
+			if (ticket && ticket->Target)
+				return;
+			ticket = std::make_shared<Activation>();
+			ticket->Target = &Coordinator;
+			if (!scene->DeferStructuralChange([weak = std::weak_ptr<Activation>(ticket), id](Scene& target)
+			{
+				if (const auto live = weak.lock())
+				{
+					auto* coordinator = live->Target;
+					live->Target = nullptr;
+					if (coordinator && coordinator->GetActiveScene() == &target)
+						coordinator->RequestLoad(id);
+				}
+			}))
+				ticket.reset();
+		}
 
 		World::Vfs::Path LogicalDir() const
 		{
@@ -151,6 +183,18 @@ namespace World::Level
 
 	void LevelStreamingRuntime::SetScene(Scene* scene)
 	{
+		if (scene != m_Impl->scene && m_Impl->scene)
+		{
+			// Deactivate against the old scene while it is still alive. Reset the
+			// driver's hysteresis too, so the new scene can enter those same chunks.
+			m_Impl->Activations.clear();
+			m_Impl->PendingLoads.clear();
+			std::vector<uint64_t> loads, unloads;
+			if (m_Impl->Driver)
+				m_Impl->Driver->EvaluateObservers(nullptr, 0, loads, unloads);
+			for (const uint64_t id : unloads)
+				m_Impl->Coordinator.RequestUnload(id);
+		}
 		m_Impl->scene = scene;
 		m_Impl->Coordinator.SetActiveScene(scene);
 	}
@@ -201,14 +245,20 @@ namespace World::Level
 	}
 
 	void LevelStreamingRuntime::Update(Timestep frameTime, const glm::vec3& viewPosition,
-		const glm::mat4& viewProjection)
+		const glm::mat4&)
+	{
+		UpdateObservers(frameTime, &viewPosition, 1);
+	}
+
+	bool LevelStreamingRuntime::UpdateObservers(Timestep, const glm::vec3* positions, size_t count)
 	{
 		if (!IsReady() || !m_Impl->scene)
-			return;
+			return false;
 
 		std::vector<uint64_t> toLoad;
 		std::vector<uint64_t> toUnload;
-		m_Impl->Driver->EvaluateStreaming(viewPosition, viewProjection, toLoad, toUnload);
+		if (!m_Impl->Driver->EvaluateObservers(positions, count, toLoad, toUnload))
+			return false;
 
 		const auto findEntry = [this](uint64_t chunkId) -> const ChunkIndexEntry*
 		{
@@ -221,11 +271,27 @@ namespace World::Level
 		for (const uint64_t chunkId : toLoad)
 			m_Impl->PendingLoads.insert(chunkId);
 		for (const uint64_t chunkId : toUnload)
+		{
 			m_Impl->PendingLoads.erase(chunkId);
+			m_Impl->Activations.erase(chunkId);
+		}
 		for (auto it = m_Impl->PendingLoads.begin(); it != m_Impl->PendingLoads.end();)
-			it = (m_Impl->Chunks.count(*it) != 0
-				&& m_Impl->Chunks[*it]->GetState() == ChunkState::Active)
-				? m_Impl->PendingLoads.erase(it) : std::next(it);
+		{
+			const auto chunk = m_Impl->Chunks.find(*it);
+			if (chunk != m_Impl->Chunks.end() && chunk->second->GetState() == ChunkState::Active)
+			{
+				m_Impl->Activations.erase(*it);
+				it = m_Impl->PendingLoads.erase(it);
+			}
+			else
+				++it;
+		}
+
+		// A worker retains its slot until it publishes Ready. A cancelled read
+		// must neither spawn entities nor leave its byte buffer resident forever.
+		for (auto it = m_Impl->Prefetches.begin(); it != m_Impl->Prefetches.end();)
+			it = !m_Impl->PendingLoads.count(it->first) && it->second.Ready.load(std::memory_order_acquire)
+				? m_Impl->Prefetches.erase(it) : std::next(it);
 
 		if (m_Impl->AsyncIO && JobSystem::IsRunning())
 		{
@@ -235,7 +301,7 @@ namespace World::Level
 			{
 				if (activePrefetches >= m_Impl->MaxConcurrentLoads)
 					break;
-				if (m_Impl->Prefetches.count(chunkId) != 0)
+				if (m_Impl->Chunks.count(chunkId) || m_Impl->Prefetches.count(chunkId))
 					continue;
 				const ChunkIndexEntry* entry = findEntry(chunkId);
 				if (!entry)
@@ -325,7 +391,7 @@ namespace World::Level
 				m_Impl->Coordinator.RegisterChunk(chunk);
 				m_Impl->Chunks.emplace(chunkId, std::move(chunk));
 			}
-			m_Impl->Coordinator.RequestLoad(chunkId);
+			m_Impl->Activate(chunkId);
 			++processedChunks;
 		}
 
@@ -339,6 +405,7 @@ namespace World::Level
 			WLD_CORE_WARN("[level] Streaming '{0}': active {1}/{2} chunks, entities {3}",
 				m_Impl->LevelId, active, m_Impl->Index.Entries().size(), ActiveEntityCount());
 		}
+		return true;
 	}
 
 	size_t LevelStreamingRuntime::TotalChunks() const { return m_Impl->Index.Entries().size(); }

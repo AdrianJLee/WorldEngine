@@ -58,6 +58,8 @@ namespace World
 		std::unique_ptr<Plugins::PluginManager> m_PluginManager;
 		struct RuntimeAiServerState;
 		std::unique_ptr<RuntimeAiServerState> m_AiServer;
+		std::string m_AiUiText = "[]";
+		glm::vec2 m_AiUiSize { 0.0f, 0.0f };
 		float m_LastFrameDeltaSeconds = 1.0f / 60.0f;
 		uint32_t m_UpdateFrame = 0;
 		uint32_t m_UiFrame = 0;

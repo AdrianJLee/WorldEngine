@@ -1,4 +1,5 @@
 #include "PluginManager_Internal.h"
+#include "World/Network/OnlineProvider.h"
 
 namespace World::Plugins
 {
@@ -334,6 +335,7 @@ PluginManager::Status PluginManager::LoadRecord(size_t index, WorldContext& cont
 
 		bool registered = false;
 		std::string registerFailure;
+		Network::ProviderModules::Scope registration(library.get(), reinterpret_cast<const void*>(plugin->Register));
 		m_ActiveBox = host.get();
 		try
 		{
@@ -373,6 +375,7 @@ PluginManager::Status PluginManager::LoadRecord(size_t index, WorldContext& cont
 		record.Host = std::move(host);
 		record.Plugin = plugin;
 		record.LoadedLibraryPath = libraryPath;
+		registration.Commit();
 		entry.State = PluginState::Loaded;
 		entry.Order = m_NextOrder++;
 		entry.Diagnostic.clear();
@@ -611,30 +614,36 @@ PluginManager::Status PluginManager::UnloadRecord(Record& record, WorldContext& 
 			}
 		}
 
+		if (!Network::ProviderModules::CanUnload(record.Library.get(), error))
+			return Status::NotSafePoint;
+
 		std::string failure;
 		if (record.Host)
 		{
 			record.Host->Schemas = &context.Schemas();
 			record.Host->Context = &context;
 		}
-		if (record.Plugin && record.Plugin->Unregister)
 		{
-			try
+			Network::ProviderModules::Scope closing(record.Library.get());
+			if (record.Plugin && record.Plugin->Unregister)
 			{
-				record.Plugin->Unregister(context);
+				try
+				{
+					record.Plugin->Unregister(context);
+				}
+				catch (const std::exception& exception)
+				{
+					failure = std::string("plugin Unregister raised an exception: ") + exception.what();
+				}
+				catch (...)
+				{
+					failure = "plugin Unregister raised an unknown exception";
+				}
 			}
-			catch (const std::exception& exception)
+			else if (record.Plugin)
 			{
-				failure = std::string("plugin Unregister raised an exception: ") + exception.what();
+				failure = "plugin has no Unregister entry (contract violation)";
 			}
-			catch (...)
-			{
-				failure = "plugin Unregister raised an unknown exception";
-			}
-		}
-		else if (record.Plugin)
-		{
-			failure = "plugin has no Unregister entry (contract violation)";
 		}
 
 		ReclaimPluginRegistrations(record, &context.Schemas());
@@ -673,8 +682,8 @@ void PluginManager::UnloadAll(WorldContext& context){
 		{
 			std::string reason;
 			const Status status = Unload(*it, context, &reason);
-			if (status == Status::HasLiveInstances)
-				Log(WePluginLogWarn, "unload skipped (live component instances) id=" + *it
+			if (status == Status::HasLiveInstances || status == Status::NotSafePoint)
+				Log(WePluginLogWarn, "unload skipped id=" + *it
 					+ " reason=" + reason);
 			else if (status != Status::Ok)
 				Log(WePluginLogError, "unload failed id=" + *it + " reason=" + reason);

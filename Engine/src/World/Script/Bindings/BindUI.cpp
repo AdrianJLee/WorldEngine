@@ -351,7 +351,10 @@ namespace World
 			std::string label;
 			const ScriptValue* optionsTable = nullptr;
 
-			if (args[0].IsString() && args[1].IsNumber() && args[2].IsNumber() && args[3].IsNumber() && args[4].IsNumber())
+			// The six-argument form uses a stable id followed by a visible label.
+			// Only a missing label or an options table selects the shorthand.
+			if ((count == 5 || args[5].IsTable()) && args[0].IsString() &&
+				args[1].IsNumber() && args[2].IsNumber() && args[3].IsNumber() && args[4].IsNumber())
 			{
 				args[0].AsString(&label);
 				double x = 0, y = 0, w = 100, h = 30;

@@ -1,0 +1,10 @@
+# Write the build receipt only after the selected module was staged successfully.
+file(READ "${OUTPUT_DIR}/Game.requested" source)
+file(SHA256 "${GAME_FILE}" built)
+file(SHA256 "${OUTPUT_DIR}/bin/Game.dll" staged)
+if(NOT built STREQUAL staged)
+    message(FATAL_ERROR "WorldServer: staged Game.dll differs from the selected build")
+endif()
+string(STRIP "${source}" source)
+file(WRITE "${OUTPUT_DIR}/Game.source.tmp" "${source}\n${built}\n")
+file(RENAME "${OUTPUT_DIR}/Game.source.tmp" "${OUTPUT_DIR}/Game.source")

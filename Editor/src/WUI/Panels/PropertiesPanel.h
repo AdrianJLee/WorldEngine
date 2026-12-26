@@ -9,6 +9,7 @@
 #include <deque>
 #include <cstdint>
 #include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -54,6 +55,12 @@ namespace World
 			ScriptCollectionRows* collectionRows = nullptr, int depth = 0);
 		float DrawComponentInspector(Wui::WuiContext& ctx, const Wui::WuiRect& rect, Entity entity,
 			const Schema::TypeSchema& schema, const Wui::WuiRect& visibleRect);
+		float DrawNetworkIdentityInspector(Wui::WuiContext& ctx, const Wui::WuiRect& rect, Entity entity,
+			NetworkIdentityComponent& identity, const Wui::WuiRect& visibleRect, std::vector<std::string>& changedFields);
+		void RecordNetworkChange(Entity entity, const NetworkIdentityComponent* before,
+			const NetworkIdentityComponent* after, bool dragging = false);
+		std::weak_ptr<NetworkIdentityComponent> m_NetworkDrag;
+		Entity m_NetworkDragEntity;
 		float DrawTransformInspector(Wui::WuiContext& ctx, const Wui::WuiRect& rect, TransformComponent& transform,
 			const Schema::TypeSchema& schema, const Wui::WuiRect& visibleRect,
 			std::vector<std::string>* changedFields = nullptr);

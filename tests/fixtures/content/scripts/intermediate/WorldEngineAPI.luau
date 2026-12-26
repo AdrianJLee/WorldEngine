@@ -93,7 +93,7 @@ function Entity:GetName() end
 ---@return Entity|nil
 function Entity:GetParent() end
 
----Return the entity's 3D world/local location as a vec3.
+---Return the entity's local location as a vec3.
 ---@return vec3
 function Entity:GetPosition() end
 
@@ -120,6 +120,10 @@ function Entity:GetScale() end
 ---Return the entity's normalized 3D up (+Y) direction vector.
 ---@return vec3
 function Entity:GetUp() end
+
+---Resolve the current world position through the complete parent hierarchy.
+---@return vec3
+function Entity:GetWorldPosition() end
 
 ---Check whether this entity has the component; invalid entities or non-component types raise an error.
 ---@param componentType string Registered component type name.
@@ -1312,7 +1316,7 @@ function Physics:ClothSetPaused(entity, paused) end
 ---@return boolean
 function Physics:ClothStep(entity) end
 
----Returns Ready, Error, Paused, Sleeping, Revision, TopologyRevision, Vertices, Triangles, Contacts, LayerContacts, MaxPenetration (m), MaxSpeed (m/s), TornEdges, TornLength (m), GripSlipped, CutSegments, ActiveFragments, SleepingFragments, ActiveVertices, ContactConstraints, RecycledFragments and PerformancePressure (0 to 1). Timings in ms: SolverMs (scene), SolveMs, CollisionMs, TopologyMs, PublishMs and GpuMs (-1 if unavailable). A vertex adds Position, Previous, Normal, Pin, Contact, Stress and Resting (boolean).
+---Returns Ready, Error, Paused, Sleeping, Revision, TopologyRevision, Vertices, Triangles, Contacts, LayerContacts, MaxPenetration (m), MaxSpeed (m/s), TornEdges, TornLength (m), GripSlipped, CutSegments, ActiveFragments, SleepingFragments, ActiveVertices, ContactConstraints and RecycledFragments. QualityMode is adaptive, full or budget. BudgetMs is the stored custom budget. TargetMs is the active target (0 in full mode). EffectiveSubsteps, EffectiveIterations, RenderDetail and PerformancePressure (0 to 1) report applied quality. QualityReasons flags are distance 1, pressure 2, interaction 4, safety 8, sleeping 16 and hardware 32. Timings in ms include SolverMs (scene), SolveMs and CollisionMs (shared batch), CutMs, TopologyMs, PublishMs and GpuMs (-1 if unavailable). A vertex adds Position, Previous, Normal, Pin, Contact, Stress and Resting (boolean).
 ---@param entity Entity|number Cloth owner or numeric handle in the active scene.
 ---@param vertex number? Optional zero-based simulation vertex.
 ---@return table
@@ -1881,6 +1885,540 @@ function GlobalState:Has(key) end
 ---Commit WAL transaction journal to disk snapshot.
 ---@return boolean
 function GlobalState:Commit() end
+
+-- Global service table 'Net': read-only; there is no runtime constructor.
+---Game sessions and authoritative replication.
+---@class Net
+Net = {}
+
+---Select a lobby and signaling provider while offline.
+---@param service string Named service or platform:name.
+---@return boolean
+function Net:UseRoomService(service) end
+
+---Get the configured lobby and signaling provider.
+---@return string
+function Net:RoomService() end
+
+---Set the path policy and optional test impairment while offline. TURN credentials remain native.
+---@param policy string direct, prefer or relay.
+---@param preset string? off, typical or poor.
+---@return boolean
+function Net:ConfigureTransport(policy, preset) end
+
+---Start a listen server. Defaults to loopback. Returns a cancellable operation.
+---@param port number? port.
+---@param capacity number? capacity.
+---@param bind string? bind.
+---@return any
+function Net:Host(port, capacity, bind) end
+
+---Join a numeric IPv4 host. Returns a cancellable operation.
+---@param address string address.
+---@param port number? port.
+---@return any
+function Net:Join(address, port) end
+
+---Join a matched server using a single-use ticket.
+---@param address string Matched IPv4 address.
+---@param port number Matched game port.
+---@param ticket string Single-use admission ticket.
+---@return any
+function Net:JoinTicket(address, port, ticket) end
+
+---Negotiate peers through your existing online room.
+---@param code string Room assigned by WorldOnline.
+---@param token string The local player's sign-in token.
+---@param capacity number? Player limit including the host.
+---@return any
+function Net:HostRoom(code, token, capacity) end
+
+---Dial the verified room owner without opening a TCP listener.
+---@param code string Room assigned by WorldOnline.
+---@param token string The local player's sign-in token.
+---@return any
+function Net:JoinRoom(code, token) end
+
+---Disconnect temporarily and retain the reconnect reservation.
+---@return boolean
+function Net:Suspend() end
+
+---Server-side account for a verified local player number, or an empty string.
+---@param player number player.
+---@return string
+function Net:OnlinePlayer(player) end
+
+---Reconnect with the current reservation.
+---@return any
+function Net:Resume() end
+
+---Close the session and forget the reservation.
+function Net:Leave() end
+
+---Return the player ids and readiness states.
+---@return any
+function Net:Players() end
+
+---Local session generation. Preserved on resume. Zero after leaving.
+---@return number
+function Net:SessionGeneration() end
+
+---Whether the disconnected client still holds a resume credential. The authority checks expiry.
+---@return boolean
+function Net:CanResume() end
+
+---Authority only. True while the player is present or reserved for reconnection.
+---@param player number player.
+---@return boolean
+function Net:RetainsPlayer(player) end
+
+---Set the local ready state.
+---@param ready boolean ready.
+---@return boolean
+function Net:SetReady(ready) end
+
+---Disconnect a player on the authority.
+---@param player number player.
+---@return boolean
+function Net:Kick(player) end
+
+---Query LAN hosts.
+---@return boolean
+function Net:Discover() end
+
+---Next LAN room JSON or nil.
+---@return any
+function Net:NextRoom() end
+
+---Read a diagnostic JSON snapshot.
+---@return string
+function Net:Status() end
+
+---Get the last connection error.
+---@return string
+function Net:Error() end
+
+---True on the host and dedicated server.
+---@return boolean
+function Net:IsAuthority() end
+
+---Whether this build includes permission to host a game.
+---@return boolean
+function Net:CanHost() end
+
+---Local player id, zero on a dedicated server or before joining.
+---@return number
+function Net:LocalId() end
+
+---Current local fixed step.
+---@return number
+function Net:Tick() end
+
+---Advance the scene epoch and reset ready flags.
+---@return boolean
+function Net:NextScene() end
+
+---Load a catalog level on the authority and wait for connected players to activate it.
+---@param levelId string Existing level catalog ID.
+---@return boolean
+function Net:Travel(levelId) end
+
+---Declare a request, event or persistent field before negotiation.
+---@param id number id.
+---@param name string name.
+---@param kind string kind.
+---@param limit number? limit.
+---@param realtime boolean? realtime.
+---@return boolean
+function Net:Define(id, name, kind, limit, realtime) end
+
+---Bind a single fixed-step handler. Nil removes it.
+---@param id number id.
+---@param callback any callback.
+---@return boolean
+function Net:On(id, callback) end
+
+---Bind at startup. A missing rule or duplicate handler prevents play.
+---@param id number id.
+---@param callback any callback.
+---@return boolean
+function Net:OnRequired(id, callback) end
+
+---Send a bounded binary message. Recipients are chosen by the authority.
+---@param id number id.
+---@param data string data.
+---@param recipient number? recipient.
+---@param object string? object.
+---@param sequence number? sequence.
+---@return boolean
+function Net:Send(id, data, recipient, object, sequence) end
+
+---Publish a field for late join. Optional nonzero owner restricts visibility.
+---@param object string object.
+---@param field number field.
+---@param data string data.
+---@param owner number? owner.
+---@return boolean
+function Net:Publish(object, field, data, owner) end
+
+---Clone a networked scene prototype on the authority. Returns a UUID string or nil.
+---@param prototype string Networked prototype UUID.
+---@param owner number? Player ID or zero.
+---@param parent string? Optional parent UUID.
+---@return any
+function Net:Spawn(prototype, owner, parent) end
+
+---Transfer authority-side ownership and revoke the old owner's private fields.
+---@param object string Network object UUID.
+---@param owner number New player ID or zero.
+---@return boolean
+function Net:TransferOwner(object, owner) end
+
+---Retire published fields and remove the replicated dynamic subtree.
+---@param object string object.
+---@return boolean
+function Net:Despawn(object) end
+
+---Return the next unhandled message, membership notice or failure.
+---@return any
+function Net:Poll() end
+
+-- Global service table 'Http': read-only; there is no runtime constructor.
+---Named HTTP(S) requests.
+---@class Http
+Http = {}
+
+---Start an asynchronous operation. Zero indicates synchronous rejection.
+---@param service string Project service name.
+---@param options table path, method, headers, data, binary, timeoutMs, stream.
+---@param callback function Receives an event table on the owner thread.
+---@return number
+function Http:Request(service, options, callback) end
+
+---Cancel a pending operation.
+---@param id number Owned operation handle.
+---@return boolean
+function Http:Cancel(id) end
+
+---Reason the most recent start was rejected.
+---@return string
+function Http:LastError() end
+
+-- Global service table 'WebSocket': read-only; there is no runtime constructor.
+---Named WebSocket subscriptions.
+---@class WebSocket
+WebSocket = {}
+
+---Start an asynchronous operation. Zero indicates synchronous rejection.
+---@param service string Project service name.
+---@param options table path, method, headers, data, binary, timeoutMs, stream.
+---@param callback function Receives an event table on the owner thread.
+---@return number
+function WebSocket:Connect(service, options, callback) end
+
+---Queue one bounded message.
+---@param id number Owned operation handle.
+---@param data string One message, including any embedded zero bytes.
+---@param binary boolean? Use a binary WebSocket message.
+---@return boolean
+function WebSocket:Send(id, data, binary) end
+
+---Close a channel.
+---@param id number Owned operation handle.
+---@return boolean
+function WebSocket:Close(id) end
+
+---Cancel a pending operation.
+---@param id number Owned operation handle.
+---@return boolean
+function WebSocket:Cancel(id) end
+
+---Reason the most recent start was rejected.
+---@return string
+function WebSocket:LastError() end
+
+-- Global service table 'Stream': read-only; there is no runtime constructor.
+---Length-prefixed TCP channels.
+---@class Stream
+Stream = {}
+
+---Start an asynchronous operation. Zero indicates synchronous rejection.
+---@param service string Project service name.
+---@param options table path, method, headers, data, binary, timeoutMs, stream.
+---@param callback function Receives an event table on the owner thread.
+---@return number
+function Stream:Connect(service, options, callback) end
+
+---Queue one bounded message.
+---@param id number Owned operation handle.
+---@param data string One message, including any embedded zero bytes.
+---@param binary boolean? Use a binary WebSocket message.
+---@return boolean
+function Stream:Send(id, data, binary) end
+
+---Close a channel.
+---@param id number Owned operation handle.
+---@return boolean
+function Stream:Close(id) end
+
+---Cancel a pending operation.
+---@param id number Owned operation handle.
+---@return boolean
+function Stream:Cancel(id) end
+
+---Reason the most recent start was rejected.
+---@return string
+function Stream:LastError() end
+
+-- Global service table 'Datagram': read-only; there is no runtime constructor.
+---Connected UDP channels.
+---@class Datagram
+Datagram = {}
+
+---Start an asynchronous operation. Zero indicates synchronous rejection.
+---@param service string Project service name.
+---@param options table path, method, headers, data, binary, timeoutMs, stream.
+---@param callback function Receives an event table on the owner thread.
+---@return number
+function Datagram:Open(service, options, callback) end
+
+---Queue one bounded message.
+---@param id number Owned operation handle.
+---@param data string One message, including any embedded zero bytes.
+---@param binary boolean? Use a binary WebSocket message.
+---@return boolean
+function Datagram:Send(id, data, binary) end
+
+---Close a channel.
+---@param id number Owned operation handle.
+---@return boolean
+function Datagram:Close(id) end
+
+---Cancel a pending operation.
+---@param id number Owned operation handle.
+---@return boolean
+function Datagram:Cancel(id) end
+
+---Reason the most recent start was rejected.
+---@return string
+function Datagram:LastError() end
+
+-- Global service table 'Online': read-only; there is no runtime constructor.
+---Lobby and matchmaking operations.
+---@class Online
+Online = {}
+
+---POST a JSON object to this operation under /v1/.
+---@param json string JSON object with operation parameters.
+---@param callback function Receives an event table on the owner thread.
+---@param service string? Named HTTP service, defaults to online.
+---@return number
+function Online:Guest(json, callback, service) end
+
+---POST a JSON object to this operation under /v1/.
+---@param json string JSON object with operation parameters.
+---@param callback function Receives an event table on the owner thread.
+---@param service string? Named HTTP service, defaults to online.
+---@return number
+function Online:CreateRoom(json, callback, service) end
+
+---POST a JSON object to this operation under /v1/.
+---@param json string JSON object with operation parameters.
+---@param callback function Receives an event table on the owner thread.
+---@param service string? Named HTTP service, defaults to online.
+---@return number
+function Online:JoinRoom(json, callback, service) end
+
+---POST a JSON object to this operation under /v1/.
+---@param json string JSON object with operation parameters.
+---@param callback function Receives an event table on the owner thread.
+---@param service string? Named HTTP service, defaults to online.
+---@return number
+function Online:ListRooms(json, callback, service) end
+
+---POST a JSON object to this operation under /v1/.
+---@param json string JSON object with operation parameters.
+---@param callback function Receives an event table on the owner thread.
+---@param service string? Named HTTP service, defaults to online.
+---@return number
+function Online:Invite(json, callback, service) end
+
+---POST a JSON object to this operation under /v1/.
+---@param json string JSON object with operation parameters.
+---@param callback function Receives an event table on the owner thread.
+---@param service string? Named HTTP service, defaults to online.
+---@return number
+function Online:SetReady(json, callback, service) end
+
+---POST a JSON object to this operation under /v1/.
+---@param json string JSON object with operation parameters.
+---@param callback function Receives an event table on the owner thread.
+---@param service string? Named HTTP service, defaults to online.
+---@return number
+function Online:Kick(json, callback, service) end
+
+---POST a JSON object to this operation under /v1/.
+---@param json string JSON object with operation parameters.
+---@param callback function Receives an event table on the owner thread.
+---@param service string? Named HTTP service, defaults to online.
+---@return number
+function Online:Leave(json, callback, service) end
+
+---POST a JSON object to this operation under /v1/.
+---@param json string JSON object with operation parameters.
+---@param callback function Receives an event table on the owner thread.
+---@param service string? Named HTTP service, defaults to online.
+---@return number
+function Online:FindMatch(json, callback, service) end
+
+---POST a JSON object to this operation under /v1/.
+---@param json string JSON object with operation parameters.
+---@param callback function Receives an event table on the owner thread.
+---@param service string? Named HTTP service, defaults to online.
+---@return number
+function Online:Cancel(json, callback, service) end
+
+---POST a JSON object to this operation under /v1/.
+---@param json string JSON object with operation parameters.
+---@param callback function Receives an event table on the owner thread.
+---@param service string? Named HTTP service, defaults to online.
+---@return number
+function Online:Poll(json, callback, service) end
+
+---POST a JSON object to this operation under /v1/.
+---@param json string JSON object with operation parameters.
+---@param callback function Receives an event table on the owner thread.
+---@param service string? Named HTTP service, defaults to online.
+---@return number
+function Online:Signal(json, callback, service) end
+
+---POST a JSON object to this operation under /v1/.
+---@param json string JSON object with operation parameters.
+---@param callback function Receives an event table on the owner thread.
+---@param service string? Named HTTP service, defaults to online.
+---@return number
+function Online:Capabilities(json, callback, service) end
+
+---Cancel a local HTTP request without cancelling matchmaking.
+---@param id number Owned operation handle.
+---@return boolean
+function Online:Abort(id) end
+
+---Reason the most recent start was rejected.
+---@return string
+function Online:LastError() end
+
+-- Global service table 'NetMotion': read-only; there is no runtime constructor.
+---Fixed-step prediction, remote presentation and historical box queries.
+---@class NetMotion
+NetMotion = {}
+
+---Start or reset motion. Positive radius enables authority-only sphere sweeps.
+---@param actor number actor
+---@param origin vec3 origin
+---@param speed number speed
+---@param radius number? radius
+---@param mask number? mask
+---@return boolean
+function NetMotion:Open(actor, origin, speed, radius, mask) end
+
+---Release an actor and its buffered samples.
+---@param actor number actor
+---@return boolean
+function NetMotion:Close(actor) end
+
+---Stage ordered axes and one-shot button bits for the next fixed step.
+---@param actor number actor
+---@param sequence number sequence
+---@param axes vec3 axes
+---@param pressed number? pressed
+---@return boolean
+function NetMotion:SubmitInput(actor, sequence, axes, pressed) end
+
+---Read position, applied sequence, fixed tick, pending steps, correction and clock offset.
+---@param actor number actor
+---@return any
+function NetMotion:State(actor) end
+
+---Consume the next pressed mask and its tick, or nil.
+---@param actor number actor
+---@return any
+function NetMotion:NextEdge(actor) end
+
+---Apply a correction at an acknowledged local fixed tick and replay newer movement.
+---@param actor number actor
+---@param confirmedTick number confirmedTick
+---@param position vec3 position
+---@return boolean
+function NetMotion:Reconcile(actor, confirmedTick, position) end
+
+---Buffer an ordered remote pose. Teleports drop interpolation history.
+---@param actor number actor
+---@param serverTick number serverTick
+---@param position vec3 position
+---@param teleport boolean? Reset interpolation.
+---@return boolean
+function NetMotion:Snapshot(actor, serverTick, position, teleport) end
+
+---Read a presentation vector at the delayed clock, or nil.
+---@param actor number actor
+---@param delayTicks number delayTicks
+---@return any
+function NetMotion:SampleRemote(actor, delayTicks) end
+
+---Authority records the shooter's local eye offset. Omit offset to forget.
+---@param shooter string Decimal entity UUID.
+---@param localEye vec3? localEye
+---@return boolean
+function NetMotion:TrackEye(shooter, localEye) end
+
+---Authority returns the closest historical box hit, or nil if no valid sample.
+---@param tick number tick
+---@param shooter string Decimal entity UUID.
+---@param direction vec3 direction
+---@param range number range
+---@return any
+function NetMotion:SampleHistory(tick, shooter, direction, range) end
+
+-- Global service table 'NetTurn': read-only; there is no runtime constructor.
+---Authority-only card turns and private hands.
+---@class NetTurn
+NetTurn = {}
+
+---Create a new authority round.
+---@return boolean
+function NetTurn:Reset() end
+
+---Deal a private card before start. First deal sets seating order.
+---@param player number player
+---@param card number card
+---@return boolean
+function NetTurn:Deal(player, card) end
+
+---Start the turn clock with at least two players.
+---@param turnTicks number turnTicks
+---@return boolean
+function NetTurn:Start(turnTicks) end
+
+---Validate the authenticated sender, next command id, version and card.
+---@param player number player
+---@param command number command
+---@param version number version
+---@param card number card
+---@return string
+function NetTurn:Play(player, command, version, card) end
+
+---Authority reads a viewer-specific hand and public state. Viewer zero is a spectator.
+---@param viewer number viewer
+---@return any
+function NetTurn:View(viewer) end
+
+---Publish comma-separated version and card ids to the owner only.
+---@param owner number owner
+---@param object string Owner-specific object id.
+---@param field number field
+---@return boolean
+function NetTurn:PublishHand(owner, object, field) end
 
 -- Global service table 'Particle': read-only; there is no runtime constructor.
 ---Unified 2D and 3D particle simulation and playback service.
@@ -3336,6 +3874,18 @@ function ui:trail2D(pointsTable, width, colorHex) end
 ---@field TargetLocation vec3
 ---@field LinkType number
 
+-- Component fields are exposed through Entity:GetComponent("NetworkIdentityComponent"); there is no runtime global named NetworkIdentityComponent.
+---@class NetworkIdentityComponent
+---@field SyncTransform boolean
+---@field Region number
+---@field RateHz number
+---@field Dormant boolean
+---@field Radius number
+---@field Owner number
+---@field OwnerOnly boolean
+---@field Enabled boolean
+---@field Team number
+
 -- Component fields are exposed through Entity:GetComponent("ParallaxLayerComponent"); there is no runtime global named ParallaxLayerComponent.
 ---@class ParallaxLayerComponent
 ---@field ScrollFactor vec2
@@ -3969,6 +4519,8 @@ function ui:trail2D(pointsTable, width, colorHex) end
 ---@field NavMeshObstacle string Short alias for "NavMeshObstacleComponent".
 ---@field NavMeshOffMeshLinkComponent string Registered component type name "NavMeshOffMeshLinkComponent".
 ---@field NavMeshOffMeshLink string Short alias for "NavMeshOffMeshLinkComponent".
+---@field NetworkIdentityComponent string Registered component type name "NetworkIdentityComponent".
+---@field NetworkIdentity string Short alias for "NetworkIdentityComponent".
 ---@field ParallaxLayerComponent string Registered component type name "ParallaxLayerComponent".
 ---@field ParallaxLayer string Short alias for "ParallaxLayerComponent".
 ---@field PartitionVolumeComponent string Registered component type name "PartitionVolumeComponent".

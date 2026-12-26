@@ -61,6 +61,7 @@ const TypeSchema& WeSchemaOf_VirtualCameraComponent();
 const TypeSchema& WeSchemaOf_PostProcessComponent();
 const TypeSchema& WeSchemaOf_HealthComponent();
 const TypeSchema& WeSchemaOf_SmartObjectComponent();
+const TypeSchema& WeSchemaOf_NetworkIdentityComponent();
 const TypeSchema& WeSchemaOf_VfxComponent();
 const TypeSchema& WeSchemaOf_TerrainComponent();
 const TypeSchema& WeSchemaOf_FoliageComponent();
@@ -11127,6 +11128,295 @@ struct GeneratedAccess<World::SmartObjectComponent>
             &StorageBindingOf(),
             "AI",
             "Smart Object interaction slot: position alignment, claim/use reservation state machine, and cooldown.",
+            false,
+            false,
+        };
+        return schema;
+    }
+};
+
+template <>
+struct GeneratedAccess<World::NetworkIdentityComponent>
+{
+    static Value Get_Owner(const void* instance)
+    {
+        const World::NetworkIdentityComponent* self = static_cast<const World::NetworkIdentityComponent*>(instance);
+        return Value(self->Owner);
+    }
+    static void Set_Owner(void* instance, const Value& value)
+    {
+        World::NetworkIdentityComponent* self = static_cast<World::NetworkIdentityComponent*>(instance);
+        self->Owner = std::get<uint32_t>(value);
+    }
+    static Value Get_Team(const void* instance)
+    {
+        const World::NetworkIdentityComponent* self = static_cast<const World::NetworkIdentityComponent*>(instance);
+        return Value(self->Team);
+    }
+    static void Set_Team(void* instance, const Value& value)
+    {
+        World::NetworkIdentityComponent* self = static_cast<World::NetworkIdentityComponent*>(instance);
+        self->Team = std::get<uint32_t>(value);
+    }
+    static Value Get_Region(const void* instance)
+    {
+        const World::NetworkIdentityComponent* self = static_cast<const World::NetworkIdentityComponent*>(instance);
+        return Value(self->Region);
+    }
+    static void Set_Region(void* instance, const Value& value)
+    {
+        World::NetworkIdentityComponent* self = static_cast<World::NetworkIdentityComponent*>(instance);
+        self->Region = std::get<uint32_t>(value);
+    }
+    static Value Get_Radius(const void* instance)
+    {
+        const World::NetworkIdentityComponent* self = static_cast<const World::NetworkIdentityComponent*>(instance);
+        return Value(self->Radius);
+    }
+    static void Set_Radius(void* instance, const Value& value)
+    {
+        World::NetworkIdentityComponent* self = static_cast<World::NetworkIdentityComponent*>(instance);
+        self->Radius = std::get<float>(value);
+    }
+    static Value Get_RateHz(const void* instance)
+    {
+        const World::NetworkIdentityComponent* self = static_cast<const World::NetworkIdentityComponent*>(instance);
+        return Value(self->RateHz);
+    }
+    static void Set_RateHz(void* instance, const Value& value)
+    {
+        World::NetworkIdentityComponent* self = static_cast<World::NetworkIdentityComponent*>(instance);
+        self->RateHz = std::get<uint32_t>(value);
+    }
+    static Value Get_SyncTransform(const void* instance)
+    {
+        const World::NetworkIdentityComponent* self = static_cast<const World::NetworkIdentityComponent*>(instance);
+        return Value(static_cast<bool>(self->SyncTransform));
+    }
+    static void Set_SyncTransform(void* instance, const Value& value)
+    {
+        World::NetworkIdentityComponent* self = static_cast<World::NetworkIdentityComponent*>(instance);
+        self->SyncTransform = static_cast<decltype(self->SyncTransform)>(std::get<bool>(value));
+    }
+    static Value Get_OwnerOnly(const void* instance)
+    {
+        const World::NetworkIdentityComponent* self = static_cast<const World::NetworkIdentityComponent*>(instance);
+        return Value(static_cast<bool>(self->OwnerOnly));
+    }
+    static void Set_OwnerOnly(void* instance, const Value& value)
+    {
+        World::NetworkIdentityComponent* self = static_cast<World::NetworkIdentityComponent*>(instance);
+        self->OwnerOnly = static_cast<decltype(self->OwnerOnly)>(std::get<bool>(value));
+    }
+    static Value Get_Dormant(const void* instance)
+    {
+        const World::NetworkIdentityComponent* self = static_cast<const World::NetworkIdentityComponent*>(instance);
+        return Value(static_cast<bool>(self->Dormant));
+    }
+    static void Set_Dormant(void* instance, const Value& value)
+    {
+        World::NetworkIdentityComponent* self = static_cast<World::NetworkIdentityComponent*>(instance);
+        self->Dormant = static_cast<decltype(self->Dormant)>(std::get<bool>(value));
+    }
+    static Value Get_Enabled(const void* instance)
+    {
+        const World::NetworkIdentityComponent* self = static_cast<const World::NetworkIdentityComponent*>(instance);
+        return Value(static_cast<bool>(self->Enabled));
+    }
+    static void Set_Enabled(void* instance, const Value& value)
+    {
+        World::NetworkIdentityComponent* self = static_cast<World::NetworkIdentityComponent*>(instance);
+        self->Enabled = static_cast<decltype(self->Enabled)>(std::get<bool>(value));
+    }
+    static const FieldSchema& Field_Owner()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0xB70BA336014C6345ull },
+            "Owner",
+            Kind::UInt32,
+            &Get_Owner,
+            &Set_Owner,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, false, false, "Session player ID. Zero keeps ownership on the authority.", false, "", {  }, "", std::nullopt },
+            Value(static_cast<uint32_t>(0)),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_Team()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0xCE9E632EFD2518DBull },
+            "Team",
+            Kind::UInt32,
+            &Get_Team,
+            &Set_Team,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, false, false, "Nonzero values restrict visibility to the viewer's team.", false, "", {  }, "", std::nullopt },
+            Value(static_cast<uint32_t>(0)),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_Region()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x1866888FACCF9FA6ull },
+            "Region",
+            Kind::UInt32,
+            &Get_Region,
+            &Set_Region,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, false, false, "Nonzero values restrict visibility to viewers in the same level region.", false, "", {  }, "", std::nullopt },
+            Value(static_cast<uint32_t>(0)),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_Radius()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x818F672DFBCD0AB8ull },
+            "Radius",
+            Kind::Float,
+            &Get_Radius,
+            &Set_Radius,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::optional<float>(0.000000f), std::optional<float>(100000.000000f), false, false, "Relevance radius in local metres. Zero disables distance filtering.", false, "", {  }, "", std::nullopt },
+            Value(0.0f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_RateHz()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x4D6621A63607974Eull },
+            "RateHz",
+            Kind::UInt32,
+            &Get_RateHz,
+            &Set_RateHz,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::optional<float>(1.000000f), std::optional<float>(120.000000f), false, false, "Maximum snapshot frequency in Hz. Default 20.", false, "", {  }, "", std::nullopt },
+            Value(static_cast<uint32_t>(0)),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_SyncTransform()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0xC7BFDC8FD50ADF7ull },
+            "SyncTransform",
+            Kind::Bool,
+            &Get_SyncTransform,
+            &Set_SyncTransform,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, false, false, "Replicate position, rotation and scale.", false, "", {  }, "", std::nullopt },
+            Value(false),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_OwnerOnly()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0xBA855FEE96E0CBF7ull },
+            "OwnerOnly",
+            Kind::Bool,
+            &Get_OwnerOnly,
+            &Set_OwnerOnly,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, false, false, "Only the owning remote player can receive this object's state.", false, "", {  }, "", std::nullopt },
+            Value(false),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_Dormant()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x7F808E4BB536B5F7ull },
+            "Dormant",
+            Kind::Bool,
+            &Get_Dormant,
+            &Set_Dormant,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, false, false, "Send an initial state and pause changes until woken.", false, "", {  }, "", std::nullopt },
+            Value(false),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_Enabled()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0xC1BCC96D6F16DE37ull },
+            "Enabled",
+            Kind::Bool,
+            &Get_Enabled,
+            &Set_Enabled,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, false, false, "Enable network replication for this entity.", false, "", {  }, "", std::nullopt },
+            Value(false),
+        };
+        return schema;
+    }
+    static const StorageBinding& StorageBindingOf()
+    {
+        static const StorageBinding binding = MakeComponentStorage<World::NetworkIdentityComponent>();
+        return binding;
+    }
+    static const TypeSchema& WeSchema()
+    {
+        static const TypeSchema schema = {
+            TypeId{ "World::NetworkIdentityComponent" },
+            "NetworkIdentityComponent",
+            WE_SCHEMA_ABI_VERSION,
+            sizeof(World::NetworkIdentityComponent),
+            TypeCategory::Component,
+            {
+                Field_Owner(),
+                Field_Team(),
+                Field_Region(),
+                Field_Radius(),
+                Field_RateHz(),
+                Field_SyncTransform(),
+                Field_OwnerOnly(),
+                Field_Dormant(),
+                Field_Enabled(),
+            },
+            &StorageBindingOf(),
+            "Network",
+            "Authoritative transform replication. Entity UUID identifies a preplaced object within one scene epoch.",
             false,
             false,
         };
@@ -28098,6 +28388,7 @@ const TypeSchema& WeSchemaOf_VirtualCameraComponent() { return GeneratedAccess<W
 const TypeSchema& WeSchemaOf_PostProcessComponent() { return GeneratedAccess<World::PostProcessComponent>::WeSchema(); }
 const TypeSchema& WeSchemaOf_HealthComponent() { return GeneratedAccess<World::HealthComponent>::WeSchema(); }
 const TypeSchema& WeSchemaOf_SmartObjectComponent() { return GeneratedAccess<World::SmartObjectComponent>::WeSchema(); }
+const TypeSchema& WeSchemaOf_NetworkIdentityComponent() { return GeneratedAccess<World::NetworkIdentityComponent>::WeSchema(); }
 const TypeSchema& WeSchemaOf_VfxComponent() { return GeneratedAccess<World::VfxComponent>::WeSchema(); }
 const TypeSchema& WeSchemaOf_TerrainComponent() { return GeneratedAccess<World::TerrainComponent>::WeSchema(); }
 const TypeSchema& WeSchemaOf_FoliageComponent() { return GeneratedAccess<World::FoliageComponent>::WeSchema(); }
@@ -28240,6 +28531,7 @@ const EnumSchema& WeEnumSchemaOf_WeatherType() { return GeneratedEnum<World::Wea
 			WeSchemaOf_PostProcessComponent(),
 			WeSchemaOf_HealthComponent(),
 			WeSchemaOf_SmartObjectComponent(),
+			WeSchemaOf_NetworkIdentityComponent(),
 			WeSchemaOf_VfxComponent(),
 			WeSchemaOf_TerrainComponent(),
 			WeSchemaOf_FoliageComponent(),

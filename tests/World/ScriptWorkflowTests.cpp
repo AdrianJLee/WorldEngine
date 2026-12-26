@@ -20,6 +20,7 @@
 #include "World/Script/Bindings/BindCamera.h"
 #include "World/Script/Bindings/BindGameplay.h"
 #include "World/Script/Bindings/BindStreaming.h"
+#include "World/Script/Bindings/BindNetwork.h"
 #include "World/Script/Bindings/BindParticle.h"
 #include "World/Script/Bindings/BindCurve.h"
 #include "World/Script/Runtime/ScriptEngine.h"
@@ -235,6 +236,9 @@ namespace
 		std::size_t cameraCount = 0; const ScriptServiceBinding* cameraTables = CameraServiceBindings(&cameraCount); for (std::size_t i = 0; i < cameraCount; ++i) serviceList.push_back(&cameraTables[i]);
 		std::size_t gpCount = 0; const ScriptServiceBinding* gpTables = GameplayCoreServiceBindings(&gpCount); for (std::size_t i = 0; i < gpCount; ++i) serviceList.push_back(&gpTables[i]);
 		std::size_t strCount = 0; const ScriptServiceBinding* strTables = StreamingServiceBindings(&strCount); for (std::size_t i = 0; i < strCount; ++i) serviceList.push_back(&strTables[i]);
+		std::size_t netCount = 0;
+		const ScriptServiceBinding* netTables = NetworkServiceBindings(&netCount);
+		for (std::size_t i = 0; i < netCount; ++i) serviceList.push_back(&netTables[i]);
 		std::size_t particleCount = 0; const ScriptServiceBinding* particleTables = ParticleServiceBindings(&particleCount); for (std::size_t i = 0; i < particleCount; ++i) serviceList.push_back(&particleTables[i]);
 		std::size_t vfxCount = 0; const ScriptServiceBinding* vfxTables = VfxServiceBindings(&vfxCount); for (std::size_t i = 0; i < vfxCount; ++i) serviceList.push_back(&vfxTables[i]);
 		std::size_t curveCount = 0; const ScriptServiceBinding* curveTables = CurveServiceBindings(&curveCount); for (std::size_t i = 0; i < curveCount; ++i) serviceList.push_back(&curveTables[i]);
@@ -259,8 +263,9 @@ namespace
 			uiList.push_back(&uiTables[index]);
 
 		std::string rendered, error;
-		CHECK(LuaStubGenerator::Render(LuaReflectionRegistry::GetTable(), components, serviceList, uiList,
-			rendered, error));
+		if (!LuaStubGenerator::Render(LuaReflectionRegistry::GetTable(), components, serviceList, uiList,
+			rendered, error))
+			throw std::runtime_error("Luau stub generation: " + error);
 		World::Schema::UnregisterGameSchemaModule(context.Schemas());
 		return rendered;
 	}

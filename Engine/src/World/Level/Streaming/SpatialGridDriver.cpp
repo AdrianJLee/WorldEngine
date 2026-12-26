@@ -69,21 +69,33 @@ namespace World::Level
 		std::vector<uint64_t>& outChunksToLoad,
 		std::vector<uint64_t>& outChunksToUnload)
 	{
+		EvaluateObservers(&viewPosition, 1, outChunksToLoad, outChunksToUnload);
+	}
+
+	bool SpatialGridDriver::EvaluateObservers(const glm::vec3* positions, size_t count,
+		std::vector<uint64_t>& outChunksToLoad, std::vector<uint64_t>& outChunksToUnload)
+	{
+		if (count > MaxObservers || (count && !positions))
+			return false;
+
 		for (auto& entry : m_Impl->Chunks)
 		{
-			const float dist = DistanceToAABB(viewPosition, entry.Bounds);
-
-			if (!entry.IsLoaded && dist <= m_Impl->LoadDistance)
+			const float radius = entry.IsLoaded ? m_Impl->UnloadDistance : m_Impl->LoadDistance;
+			bool wanted = false;
+			for (size_t i = 0; i < count; ++i)
 			{
-				outChunksToLoad.push_back(entry.ChunkID);
-				entry.IsLoaded = true;
+				if (DistanceToAABB(positions[i], entry.Bounds) <= radius)
+				{
+					wanted = true;
+					break;
+				}
 			}
-			else if (entry.IsLoaded && dist > m_Impl->UnloadDistance)
-			{
-				outChunksToUnload.push_back(entry.ChunkID);
-				entry.IsLoaded = false;
-			}
+			if (wanted == entry.IsLoaded)
+				continue;
+			(wanted ? outChunksToLoad : outChunksToUnload).push_back(entry.ChunkID);
+			entry.IsLoaded = wanted;
 		}
+		return true;
 	}
 
 	void SpatialGridDriver::SetLoadDistance(float d)

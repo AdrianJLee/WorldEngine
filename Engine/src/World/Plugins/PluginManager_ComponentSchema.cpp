@@ -1,4 +1,5 @@
 #include "PluginManager_Internal.h"
+#include "World/Network/OnlineProvider.h"
 
 namespace World::Plugins
 {
@@ -179,7 +180,10 @@ PluginManager::~PluginManager(){
 				+ " snapshotted component instance(s) was dropped (host must finish reload before shutdown)");
 		m_PendingReloads.clear();
 		for (Record& record : m_Records)
+		{
+			Network::ProviderModules::Scope closing(record.Library.get());
 			ReclaimPluginRegistrations(record, record.Host ? record.Host->Schemas : nullptr);
+		}
 	}
 
 

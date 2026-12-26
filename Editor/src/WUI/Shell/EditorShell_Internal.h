@@ -98,6 +98,7 @@ void RegisterAttachNode(const std::string& panel, const Wui::WuiRect& rect, cons
 
 
 			{ "profiler",        EditorShell::PanelForm::Docked, {} },
+			{ "network",         EditorShell::PanelForm::Independent, { 0.0f, 0.0f, 672.0f, 480.0f } },
 			{ "systems",         EditorShell::PanelForm::Docked, {} },
 			{ "texture_settings", EditorShell::PanelForm::Independent, { 260.0f, 180.0f, 720.0f, 520.0f } },
 			{ "settings",        EditorShell::PanelForm::Independent, { 180.0f, 110.0f, 820.0f, 580.0f } },

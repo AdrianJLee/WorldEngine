@@ -277,6 +277,19 @@ file(GLOB_RECURSE WORLD_SOURCES
 
 )
 
+# Keep all RTC headers and compile definitions private to the transport archive.
+# World owns the one session used by the Game module and all hosts.
+list(FILTER WORLD_SOURCES EXCLUDE REGEX "/World/Network/(RtcTransport|PeerHub|LanDiscovery)[.]cpp$")
+function(world_add_network_transport)
+    set(WE_BUILD_PEERS ON)
+    set(WE_BUILD_FIXTURES OFF)
+    add_subdirectory("${WLD_ENGINE_ROOT}/Services" "${CMAKE_BINARY_DIR}/network" EXCLUDE_FROM_ALL)
+endfunction()
+world_add_network_transport()
+set_source_files_properties(src/World/Network/ServiceClient.cpp PROPERTIES
+    SKIP_PRECOMPILE_HEADERS ON COMPILE_DEFINITIONS WIN32_LEAN_AND_MEAN)
+target_link_libraries(World PRIVATE WorldNetTransport ws2_32 bcrypt)
+
 # 添加源文件到 target
 # QEM 网格减面内核与多级 LOD 资产生成器
 list(APPEND WORLD_SOURCES

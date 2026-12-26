@@ -6,6 +6,7 @@
 #include "World/Core/EntryPoint.h"
 #include "World/Utils/Paths.h"
 #include "World/Asset/ProjectManifest.h"
+#include "World/Asset/RolePackaging.h"
 #include "World/WUI/LocalizationSettings.h"
 #include "World/WUI/WuiLocalization.h"
 #include "World/Audio/AudioSystem.h"
@@ -13,18 +14,20 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <stdexcept>
 
 namespace World
 {
 	namespace
 	{
 		// WLD-L10N-S2: packaged language layers live next to the executable: `<exe>/localization/{engine,project}/<language>/**`.
-		// Resolve the module path (GetModuleFileNameA), independent of process CWD, so double-click and shortcuts both work;
+		// Resolve the module path independent of process CWD so double-click and shortcuts both work.
 		// the same anchoring rule as the packaged Game.dll lookup (GameModuleHost.cpp).
 		std::filesystem::path ExecutableDirectory()
 		{
-			char executablePathBuffer[MAX_PATH];
-			if (!GetModuleFileNameA(NULL, executablePathBuffer, MAX_PATH))
+			wchar_t executablePathBuffer[32768];
+			const DWORD length = GetModuleFileNameW(nullptr, executablePathBuffer, 32768);
+			if (!length || length >= 32768)
 				return {};
 			return std::filesystem::path(executablePathBuffer).parent_path();
 		}
@@ -33,8 +36,9 @@ namespace World
 		// Must take effect **before** the Application constructor: the base constructor calls MountProjectContent()
 		// to locate the project manifest, so doing it in the RuntimeApp constructor body is too late. It takes precedence over WLD_PROJECT_DIR.
 		// (guaranteed inside Paths) and matches the editor-side --project semantics.
-		void ApplyCommandLineProject()
+		bool ApplyCommandLineProject()
 		{
+			bool explicitProject = false;
 			if (const char* envPort = std::getenv("WLD_RUNTIME_AI_PORT"))
 			{
 				const int parsed = std::atoi(envPort);
@@ -81,12 +85,14 @@ namespace World
 						continue;
 					}
 					World::Paths::SetProjectDirOverride(__argv[++index]);
+					explicitProject = true;
 					WLD_CORE_INFO("[runtime] --project override: {0}", World::Paths::ProjectDir().string());
 					continue;
 				}
 				if (std::strncmp(argument, "--project=", 10) == 0)
 				{
 					World::Paths::SetProjectDirOverride(argument + 10);
+					explicitProject = true;
 					WLD_CORE_INFO("[runtime] --project override: {0}", World::Paths::ProjectDir().string());
 					continue;
 				}
@@ -109,6 +115,35 @@ namespace World
 			{
 				SetRuntimeAiControlPort(8089);
 			}
+			return explicitProject;
+		}
+
+		// Do this before Application mounts content or initializes a window.
+		// Keep the caller's cwd intact for relative status and stop paths.
+		bool SelectPublishedProject(bool explicitProject)
+		{
+			namespace fs = std::filesystem;
+			const auto root = ExecutableDirectory();
+			const bool packaged = Asset::HasNetworkPackage(root);
+			const auto& selected = Paths::ProjectDir();
+			std::error_code ec;
+			if ((packaged && explicitProject && !fs::equivalent(root, selected, ec)) ||
+				(!packaged && (Asset::HasNetworkPackage(selected) ||
+					(fs::exists("project.we.yaml") && Asset::HasNetworkPackage(fs::current_path())))))
+			{
+				throw std::runtime_error("a published runtime must use its own project and Game.dll");
+			}
+			if (packaged)
+			{
+				if (!fs::is_regular_file(root / "project.we.yaml") || !fs::is_regular_file(root / "network.role") ||
+					!fs::is_regular_file(root / "network.wpak"))
+				{
+					throw std::runtime_error("incomplete network package beside Runtime.exe");
+				}
+				Paths::SetProjectDirOverride(root);
+				Paths::SetEngineContentRootOverride(root / "Engine/content");
+			}
+			return packaged;
 		}
 
 		// Two packaged layers: engine (library content/engine keys, priority 0) -> project (project overrides and text, 100).
@@ -125,7 +160,7 @@ namespace World
 				&& std::filesystem::is_directory(engineLayer, ec);
 			const bool projectPresent = !executableDirectory.empty()
 				&& std::filesystem::is_directory(projectLayer, ec);
-			if (!enginePresent && !projectPresent)
+			if (!enginePresent && !projectPresent && !Asset::HasNetworkPackage(executableDirectory))
 			{
 				const std::filesystem::path sourceEngine =
 					std::filesystem::path(WLD_WORLD_DIR) / "assets" / "localization";
@@ -168,7 +203,12 @@ namespace World
 					LocalizationSettings::LoadFromProject(std::filesystem::current_path());
 			}
 			Audio::AudioSystem::Get().Initialize(false);
-			PushLayer(WLD_ENGINE_NEW(RuntimeLayer));
+			try { PushLayer(WLD_ENGINE_NEW(RuntimeLayer)); }
+			catch (...)
+			{
+				Audio::AudioSystem::Get().Shutdown();
+				throw;
+			}
 		}
 
 		~RuntimeApp()
@@ -177,9 +217,9 @@ namespace World
 		}
 	};
 
-	Application* CreateApplication(World::WorldContext& context)
+	Application* CreateApplication(World::WorldContext& context) try
 	{
-		ApplyCommandLineProject();
+		const bool published = SelectPublishedProject(ApplyCommandLineProject());
 
 		const bool headless = (std::getenv("WLD_HEADLESS") != nullptr && std::strcmp(std::getenv("WLD_HEADLESS"), "1") == 0);
 		if (headless)
@@ -192,12 +232,18 @@ namespace World
 			std::error_code ec;
 			const bool hasLocalManifest = !exeDir.empty() && std::filesystem::is_regular_file(exeDir / "project.we.yaml", ec);
 			const bool hasDevBuildRoot = std::filesystem::is_directory(exeDir / "../../../Engine", ec);
-			if (hasLocalManifest && !hasDevBuildRoot)
+			if (published || (hasLocalManifest && !hasDevBuildRoot))
 				EngineEnvironment::SetHostMode(EngineHostMode::Packaged);
 			else
 				EngineEnvironment::SetHostMode(EngineHostMode::Runtime);
 		}
 
 		return new RuntimeApp(context);
+	}
+	catch (const std::exception& error)
+	{
+		// Let the partially initialized host unwind before its WorldContext.
+		std::fprintf(stderr, "[runtime] %s\n", error.what());
+		return nullptr;
 	}
 }

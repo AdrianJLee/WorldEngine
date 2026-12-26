@@ -377,6 +377,18 @@ namespace World
 		if (!ValidateEnvironment(m_State, environment, error))
 			return function;
 
+		// Source resolvers preserve embedded NULs. System scripts, library
+		// modules and behavior trees all reach this overload via string_view.
+		if (Asset::ScriptArtifact::IsArtifactBytes(source.data(), source.size()))
+		{
+			const char* name = chunkName ? chunkName : "chunk";
+			std::vector<uint8_t> payload;
+			if (!Asset::ScriptArtifact::Unpack(name, reinterpret_cast<const uint8_t*>(source.data()),
+				source.size(), payload, error))
+				return function;
+			return LoadBytecodeFunction(m_State, environment, payload.data(), payload.size(), name, error);
+		}
+
 		std::string bytecode;
 		try
 		{
@@ -395,27 +407,8 @@ namespace World
 	ScriptFunctionRef LuauVm::LoadChunk(const std::vector<uint8_t>& bytes, const char* chunkName,
 		const ScriptTableRef& environment, std::string* error)
 	{
-		ScriptFunctionRef function;
-		if (!m_State)
-		{
-			if (error)
-				*error = "vm not initialized";
-			return function;
-		}
-		if (!ValidateEnvironment(m_State, environment, error))
-			return function;
-
-		const char* name = chunkName ? chunkName : "chunk";
-		if (Asset::ScriptArtifact::IsArtifactBytes(bytes.data(), bytes.size()))
-		{
-			std::vector<uint8_t> payload;
-			if (!Asset::ScriptArtifact::Unpack(name, bytes.data(), bytes.size(), payload, error))
-				return function;
-			return LoadBytecodeFunction(m_State, environment, payload.data(), payload.size(), name, error);
-		}
-
 		const char* data = bytes.empty() ? "" : reinterpret_cast<const char*>(bytes.data());
-		return LoadChunk(std::string_view(data, bytes.size()), name, environment, error);
+		return LoadChunk(std::string_view(data, bytes.size()), chunkName, environment, error);
 	}
 
 	bool LuauVm::RunStringInEnvironment(const std::string& source, const char* chunkName,

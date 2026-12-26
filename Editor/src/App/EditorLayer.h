@@ -18,6 +18,7 @@
 #include "World/WUI/WuiCommand.h"
 #include "World/WUI/WuiGizmo.h"
 #include "WUI/Shell/EditorShell.h"
+#include "App/NetworkPlaySession.h"
 #include "AiControl/AiControlServer.h"
 #include "Build/ProjectBuildRunner.h"
 #include "HotReload/EditorHotReloadHost.h"
@@ -58,6 +59,7 @@ namespace World
 		virtual void OnUpdate(Timestep ts) override;
 		virtual void OnUiFrame() override;
 		virtual void OnEvent(Event& event) override;
+		NetworkPlaySession& NetworkPlay() { return m_NetworkPlay; }
 
 		void NewScene();
 		void OpenScene();
@@ -487,6 +489,7 @@ namespace World
 		CommandHistory m_CommandHistory;
 		SelectionFilter m_SelectionFilter;
 		Wui::WuiCommandRegistry m_Commands;
+		NetworkPlaySession m_NetworkPlay;
 		EditorShell m_Shell;
 		UiHost m_UiHost;
 		UiPlatformInputSampler m_UiInputSampler;

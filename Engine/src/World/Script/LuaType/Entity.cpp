@@ -204,7 +204,8 @@ namespace World
 			{ "SyncPhysicsBody", {}, "", "Teleport this entity's 2D rigid body to the current Transform location/rotation (Z radian) and wake it; used for kinematic/static bodies; raises when the entity has no live body or the 2D physics world is not running." },
 			{ "DropThrough", { { "duration", "number", "Optional duration in seconds (default 0.35)." } }, "", "Enable one-way platform drop-through for this entity across one-way platforms in the scene." },
 			{ "DropThroughPlatform", { { "platformEntity", "Entity", "Platform entity to drop through." }, { "duration", "number", "Optional duration in seconds (default 0.35)." } }, "", "Enable one-way platform drop-through for this entity specifically on the specified platform." },
-			{ "GetPosition", {}, "vec3", "Return the entity's 3D world/local location as a vec3." },
+			{ "GetPosition", {}, "vec3", "Return the entity's local location as a vec3." },
+			{ "GetWorldPosition", {}, "vec3", "Resolve the current world position through the complete parent hierarchy." },
 			{ "SetPosition", { { "x", "number", "X coordinate (or pass a vec3 as first argument)." }, { "y", "number", "Y coordinate." }, { "z", "number", "Optional Z coordinate (defaults to current Z)." } }, "", "Set the entity's 3D location immediately and sync any active 2D physics body." },
 			{ "GetPosition2D", {}, "vec2", "Return the entity's 2D XY location as a vec2." },
 			{ "SetPosition2D", { { "x", "number", "X coordinate (or pass a vec2 as first argument)." }, { "y", "number", "Y coordinate." } }, "", "Set the entity's 2D XY location immediately while preserving Z." },
@@ -563,6 +564,17 @@ namespace World
 						Entity* entity = Receiver(context, args, count, "GetPosition");
 						TransformComponent& tr = RequireTransform(*entity, "GetPosition");
 						return NewUserdataOf(context, "vec3", tr.Location);
+					} },
+				{ "GetWorldPosition", [](const ScriptValue* args, std::size_t count) -> ScriptValue
+					{
+						auto& context = ScriptEngine::GetBindingContext();
+						Entity* entity = Receiver(context, args, count, "GetWorldPosition");
+						auto& tr = RequireTransform(*entity, "GetWorldPosition");
+						Scene& scene = *entity->GetScene();
+						scene.EnsureWorldTransforms();
+						const auto& registry = static_cast<const Scene&>(scene).GetRegistry();
+						const auto* world = registry.try_get<WorldTransformComponent>(static_cast<entt::entity>(*entity));
+						return NewUserdataOf(context, "vec3", world ? glm::vec3(world->Matrix[3]) : tr.Location);
 					} },
 				{ "SetPosition", [](const ScriptValue* args, std::size_t count) -> ScriptValue
 					{

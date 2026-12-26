@@ -35,7 +35,9 @@
 #include <future>
 #include <filesystem>
 #include <fstream>
+#include <optional>
 #include <sstream>
+#include <type_traits>
 #include "World/Environment/PCGBiome.h"
 #include "World/Level/AI/EQSCoverSystem.h"
 #include "World/Level/AI/EQS/EQSQuery.h"
@@ -7589,6 +7591,208 @@ void LoadEQSPreset(uint8_t mode, EQSPreviewState& state)
 		return curY - rect.Y;
 	}
 
+namespace
+{
+	// A missing endpoint means adding/removing the component. Resolve by UUID
+	// because an undo of entity deletion may recreate it with a different handle.
+	class NetworkIdentityCommand final : public IEditorCommand
+	{
+	public:
+		NetworkIdentityCommand(const Ref<Scene>& scene, uint64_t uuid, const NetworkIdentityComponent* before,
+			std::shared_ptr<NetworkIdentityComponent> after)
+			: m_Scene(scene), m_Uuid(uuid), m_After(std::move(after))
+		{
+			if (before)
+				m_Before = *before;
+			m_Name = !before ? Wui::Tr("panel.network.identity.add", "Add Network Identity")
+				: !m_After ? Wui::Tr("panel.network.identity.remove", "Remove Network Identity")
+				: Wui::Tr("panel.network.identity.edit", "Edit Network Identity");
+		}
+
+		void Execute() override { Apply(m_After.get()); }
+		void Undo() override { Apply(m_Before ? &*m_Before : nullptr); }
+		std::string_view GetName() const override { return m_Name; }
+		size_t GetMemorySize() const override { return sizeof(*this) + m_Name.capacity() + (m_After ? sizeof(*m_After) : 0); }
+
+	private:
+		void Apply(const NetworkIdentityComponent* value)
+		{
+			const auto scene = m_Scene.lock();
+			if (!scene || scene->IsActive())
+				return;
+			Entity entity = scene->GetEntityByUUID(m_Uuid);
+			if (!entity.IsValid())
+				return;
+			if (value && entity.HasComponent<NetworkIdentityComponent>())
+				entity.GetComponent<NetworkIdentityComponent>() = *value;
+			else if (value && entity.CanAddComponent(entt::type_id<NetworkIdentityComponent>().hash()))
+				entity.AddComponent<NetworkIdentityComponent>(*value);
+			else if (!value && entity.HasComponent<NetworkIdentityComponent>()
+				&& entity.CanRemoveComponent(entt::type_id<NetworkIdentityComponent>().hash()))
+				entity.RemoveComponent<NetworkIdentityComponent>();
+		}
+
+		std::weak_ptr<Scene> m_Scene;
+		uint64_t m_Uuid;
+		std::optional<NetworkIdentityComponent> m_Before;
+		std::shared_ptr<NetworkIdentityComponent> m_After;
+		std::string m_Name;
+	};
+}
+
+void PropertiesPanel::RecordNetworkChange(Entity entity, const NetworkIdentityComponent* before,
+	const NetworkIdentityComponent* after, bool dragging)
+{
+	if (!entity.IsValid() || !entity.HasComponent<UUIDComponent>())
+		return;
+	// One history entry per mouse drag. The command owns its final value, so
+	// discarding history or removing the entity never invalidates a raw pointer.
+	if (dragging && after && entity == m_NetworkDragEntity)
+		if (auto end = m_NetworkDrag.lock())
+		{
+			*end = *after;
+			return;
+		}
+	m_NetworkDrag.reset();
+	auto end = after ? std::make_shared<NetworkIdentityComponent>(*after) : nullptr;
+	if (dragging)
+	{
+		m_NetworkDrag = end;
+		m_NetworkDragEntity = entity;
+	}
+	m_Host.PushCommand(std::make_unique<NetworkIdentityCommand>(m_Host.GetActiveScene(),
+		static_cast<uint64_t>(entity.GetComponent<UUIDComponent>().ID), before, std::move(end)));
+}
+
+float PropertiesPanel::DrawNetworkIdentityInspector(Wui::WuiContext& ctx, const Wui::WuiRect& rect,
+	Entity entity, NetworkIdentityComponent& identity, const Wui::WuiRect& visibleRect,
+	std::vector<std::string>& changedFields)
+{
+	const auto& theme = m_Host.Theme();
+	const NetworkIdentityComponent before = identity;
+	const NetworkIdentityComponent defaults;
+	float y = rect.Y;
+	const bool writable = !m_ReadOnly;
+	const auto row = [&](const char* name, const std::string& label, const std::string& help,
+		auto& value, auto initial, const char* unit = "", int64_t minimum = 0, int64_t maximum = UINT32_MAX)
+	{
+		using T = std::decay_t<decltype(value)>;
+		const std::string path = PropPath("NetworkIdentityComponent", name);
+		const auto id = Wui::HashId(path.c_str());
+		const auto formatted = [&]() -> std::string
+		{
+			if constexpr (std::is_same_v<T, bool>)
+				return value ? "true" : "false";
+			else if constexpr (std::is_same_v<T, float>)
+				return FormatFloatText(value, 3);
+			else
+				return std::to_string(value);
+		};
+		const Wui::WuiRect bounds { rect.X, y, rect.W, theme.ControlHeight + theme.PadSmall };
+		y += bounds.H;
+		Wui::PropertyRowDesc desc;
+		desc.Label = label;
+		desc.Tooltip = help;
+		desc.A11yLabel = label;
+		desc.A11yEnabled = false;
+		desc.LabelWidth = Wui::PropertyRowLabelWidth(bounds);
+		desc.FieldHeight = theme.ControlHeight;
+		desc.ShowReset = writable;
+		desc.ResetEnabled = writable;
+		desc.ResetModified = value != initial;
+		desc.ResetId = Wui::HashId((path + ".reset").c_str());
+		desc.ResetLabel = Wui::Tr("panel.network.identity.reset", "Reset field") + "  " + label;
+		desc.ResetTooltip = help;
+		const std::string suffix = *unit ? std::string(" ") + unit : std::string();
+		if (!writable)
+		{
+			desc.InlineValue = true;
+			desc.A11yKind = "text";
+			desc.InlineValueText = formatted() + suffix;
+			desc.A11yValue = desc.InlineValueText;
+			Wui::PropertyRow(ctx, id, bounds, desc, theme);
+			return;
+		}
+		const auto old = value;
+		const auto result = Wui::PropertyRow(ctx, Wui::HashId((path + ".row").c_str()), bounds, desc, theme);
+		auto control = result.FieldRect;
+		if (*unit)
+		{
+			const float width = ctx.MeasureTextWidth(unit, theme.FontSizeSmall) + theme.PadSmall;
+			control.W = std::max(0.0f, control.W - width - theme.PadSmall);
+			Wui::Label(ctx, { control.X + control.W + theme.PadSmall, control.Y + (control.H - theme.FontSizeSmall) * 0.5f },
+				unit, theme.TextMuted, theme.FontSizeSmall);
+		}
+		if constexpr (std::is_same_v<T, bool>)
+			Wui::Checkbox(ctx, id, control, "", value, theme);
+		else if constexpr (std::is_same_v<T, float>)
+			Wui::DragFloat(ctx, id, control, value, 0.1f, 0.0f, 100000.0f, theme);
+		else
+		{
+			int64_t edited = value;
+			if (Wui::DragInt(ctx, id, control, edited, minimum, maximum, theme))
+				value = static_cast<uint32_t>(edited);
+		}
+		if (result.ResetClicked)
+			value = initial;
+		Wui::Tooltip(ctx, control, help);
+		auto& access = Wui::WuiAccessibility::Get();
+		if (access.Enabled())
+			if (const auto* raw = access.Find(id))
+			{
+				auto node = *raw;
+				node.Label = label;
+				node.Tooltip = help;
+				if (node.Kind != "text-field")
+					node.Value = formatted() + suffix;
+				const float center = control.Y + control.H * 0.5f;
+				node.Enabled = node.Interactive = center >= visibleRect.Y && center < visibleRect.Y + visibleRect.H;
+				access.Register(node);
+			}
+		if (old != value)
+			changedFields.emplace_back(std::string("NetworkIdentityComponent.") + name);
+	};
+	row("Enabled", Wui::Tr("panel.network.identity.enabled", "Enabled"),
+		Wui::Tr("panel.network.identity.enabled_tip", "Enable replication for this entity. On by default."), identity.Enabled, defaults.Enabled);
+	row("SyncTransform", Wui::Tr("panel.network.identity.transform", "Sync transform"),
+		Wui::Tr("panel.network.identity.transform_tip", "Replicate position, rotation and scale from the authority. On by default."),
+		identity.SyncTransform, defaults.SyncTransform);
+	row("Owner", Wui::Tr("panel.network.identity.owner", "Owner ID"),
+		Wui::Tr("panel.network.identity.owner_tip", "Session player ID. The owner always sees the entity. Default 0 keeps authority ownership."),
+		identity.Owner, defaults.Owner);
+	row("OwnerOnly", Wui::Tr("panel.network.identity.private", "Owner only"),
+		Wui::Tr("panel.network.identity.private_tip", "Send only to the owner. With owner ID 0 no remote player receives this entity. Off by default."),
+		identity.OwnerOnly, defaults.OwnerOnly);
+	row("Team", Wui::Tr("panel.network.identity.team", "Team ID"),
+		Wui::Tr("panel.network.identity.team_tip", "Only matching teams and the owner can see this entity. Default 0 disables team filtering."),
+		identity.Team, defaults.Team);
+	row("Region", Wui::Tr("panel.network.identity.region", "Level region ID"),
+		Wui::Tr("panel.network.identity.region_tip", "Replicate to the owner or viewers whose anchor is in this region. Team and distance filters still apply to viewers. Default 0 disables region filtering. Takes effect on the next authority tick."),
+		identity.Region, defaults.Region);
+	row("Radius", Wui::Tr("panel.network.identity.radius", "Relevance radius"),
+		Wui::Tr("panel.network.identity.radius_tip", "0–100000 local metres. Multiplied by the largest world scale axis. Default 0 disables distance filtering."),
+		identity.Radius, defaults.Radius, "m");
+	row("RateHz", Wui::Tr("panel.network.identity.rate", "Snapshot rate"),
+		Wui::Tr("panel.network.identity.rate_tip", "Maximum snapshot frequency, limited by the simulation tick rate. Default 20 Hz, range 1–120 Hz."),
+		identity.RateHz, defaults.RateHz, "Hz", 1, 120);
+	row("Dormant", Wui::Tr("panel.network.identity.dormant", "Dormant"),
+		Wui::Tr("panel.network.identity.dormant_tip", "Send the initial state and pause updates until awakened. Off by default."),
+		identity.Dormant, defaults.Dormant);
+	if (!changedFields.empty())
+	{
+		RecordNetworkChange(entity, &before, &identity, ctx.Input().MouseDown[0]);
+		m_Host.MarkDocumentDirty();
+	}
+	std::string note;
+	if (!entity.HasComponent<TransformComponent>())
+		note = Wui::Tr("panel.network.identity.missing", "Add a Transform to replicate this entity.");
+	else if (identity.Enabled && identity.SyncTransform && identity.OwnerOnly && identity.Owner == 0)
+		note = Wui::Tr("panel.network.identity.no_receivers", "No remote recipients. Assign a player ID or turn off Owner only.");
+	if (!note.empty())
+		y += Wui::LabelWrapped(ctx, { rect.X, y }, note, rect.W, theme.Warning, theme.FontSizeSmall, theme);
+	return y - rect.Y;
+}
+
 float PropertiesPanel::DrawComponentInspector(Wui::WuiContext& ctx, const Wui::WuiRect& rect, Entity entity, const Schema::TypeSchema& schema, const Wui::WuiRect& visibleRect){
 		const Wui::WuiTheme& theme = m_Host.Theme();
 		void* instance = entity.GetComponent(schema.Storage->ComponentId);
@@ -7606,6 +7810,9 @@ float PropertiesPanel::DrawComponentInspector(Wui::WuiContext& ctx, const Wui::W
 
 		if (schema.Id.Name == "World::EditorOnlyComponent")
 			height = DrawEditorOnlyInspector(ctx, rect, instance, schema, visibleRect, &changedFields);
+		else if (schema.Id.Name == "World::NetworkIdentityComponent")
+			height = DrawNetworkIdentityInspector(ctx, rect, entity,
+				*static_cast<NetworkIdentityComponent*>(instance), visibleRect, changedFields);
 		else if (schema.Id.Name == "World::TransformComponent")
 			height = DrawTransformInspector(ctx, rect, *static_cast<TransformComponent*>(instance), schema,
 				visibleRect, &changedFields);

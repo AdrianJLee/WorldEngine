@@ -1,4 +1,115 @@
 ﻿# P2 W1:Luau 运行时封装(沙箱/错误定位),headless 可跑。
+if(WIN32)
+    add_executable(WorldHubTests Network/HubTests.cpp)
+    target_link_libraries(WorldHubTests PRIVATE WorldNetTransport ws2_32)
+    target_compile_features(WorldHubTests PRIVATE cxx_std_17)
+    add_test(NAME World.NetHub COMMAND WorldHubTests)
+    set_tests_properties(World.NetHub PROPERTIES TIMEOUT 60 WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
+    find_package(Python3 3.10 REQUIRED COMPONENTS Interpreter)
+    add_test(NAME World.NetProtocol COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_SOURCE_DIR}/tests/Network/ProtocolTests.py")
+    set_tests_properties(World.NetProtocol PROPERTIES TIMEOUT 30 WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
+    add_test(NAME World.NetOnline COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_SOURCE_DIR}/tests/Network/OnlineTests.py")
+    set_tests_properties(World.NetOnline PROPERTIES TIMEOUT 90 WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
+    add_executable(WorldSimulationTests Network/SimulationTests.cpp)
+    target_compile_features(WorldSimulationTests PRIVATE cxx_std_17)
+    target_compile_definitions(WorldSimulationTests PRIVATE WLD_PLATFORM_WINDOWS NOMINMAX _CRT_SECURE_NO_WARNINGS)
+    target_link_libraries(WorldSimulationTests PRIVATE World)
+    add_executable(WorldNetLoadClient Network/LoadClient.cpp)
+    add_executable(WorldSessionTests Network/SessionTests.cpp)
+    add_executable(WorldReplicationTests Network/ReplicationTests.cpp)
+    foreach(net_target IN ITEMS WorldNetLoadClient WorldReplicationTests WorldSessionTests)
+        target_compile_features(${net_target} PRIVATE cxx_std_17)
+        target_compile_definitions(${net_target} PRIVATE WLD_PLATFORM_WINDOWS NOMINMAX _CRT_SECURE_NO_WARNINGS)
+        target_link_libraries(${net_target} PRIVATE World)
+        if(MSVC)
+            target_compile_options(${net_target} PRIVATE /utf-8)
+        endif()
+    endforeach()
+    add_test(NAME World.NetReplication COMMAND WorldReplicationTests)
+    add_test(NAME World.NetSession COMMAND WorldSessionTests)
+    set_tests_properties(World.NetSession PROPERTIES TIMEOUT 120 WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
+    set_tests_properties(World.NetReplication PROPERTIES TIMEOUT 90 WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
+    add_test(NAME World.NetPrediction COMMAND WorldSimulationTests)
+    set_tests_properties(World.NetPrediction PROPERTIES TIMEOUT 90 WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
+    add_executable(WorldServiceTests Network/ServiceTests.cpp)
+    target_compile_features(WorldServiceTests PRIVATE cxx_std_17)
+    target_compile_definitions(WorldServiceTests PRIVATE WLD_PLATFORM_WINDOWS NOMINMAX _CRT_SECURE_NO_WARNINGS)
+    target_link_libraries(WorldServiceTests PRIVATE World)
+    add_test(NAME World.NetPlatform COMMAND WorldServiceTests --platform)
+    set_tests_properties(World.NetPlatform PROPERTIES TIMEOUT 30 WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
+    add_test(NAME World.NetServices COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_SOURCE_DIR}/tests/Network/TestServices.py" "$<TARGET_FILE:WorldServiceTests>")
+    set_tests_properties(World.NetServices PROPERTIES TIMEOUT 90 WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
+    add_test(NAME World.NetDedicated COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_SOURCE_DIR}/tests/Network/ServerSmoke.py" --server "$<TARGET_FILE:WorldServer>"
+        --project "${CMAKE_SOURCE_DIR}/templates/project-example")
+    set_tests_properties(World.NetDedicated PROPERTIES TIMEOUT 180 WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
+    if(TARGET Runtime AND NOT WLD_GAME_PROJECT_DIR)
+        add_test(NAME World.NetPublishedLobby COMMAND "${Python3_EXECUTABLE}" -B
+            "${CMAKE_SOURCE_DIR}/tests/Network/PlayLobby.py" --runtime "$<TARGET_FILE:Runtime>"
+            --server "$<TARGET_FILE:WorldServer>" --packaged)
+        set_tests_properties(World.NetPublishedLobby PROPERTIES TIMEOUT 240 RUN_SERIAL TRUE
+            WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
+        add_test(NAME World.NetPackagePlugins COMMAND "${Python3_EXECUTABLE}" -B
+            "${CMAKE_SOURCE_DIR}/tests/Network/PackagePlugins.py" --runtime "$<TARGET_FILE:Runtime>"
+            --server "$<TARGET_FILE:WorldServer>" --plugin "$<TARGET_FILE:WePluginTestOnlineProvider>")
+        set_tests_properties(World.NetPackagePlugins PROPERTIES TIMEOUT 240 RUN_SERIAL TRUE
+            WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
+        add_test(NAME World.NetPackageRoots COMMAND "${Python3_EXECUTABLE}" -B
+            "${CMAKE_SOURCE_DIR}/tests/Network/PackageRoots.py" --runtime "$<TARGET_FILE:Runtime>"
+            --server "$<TARGET_FILE:WorldServer>")
+        set_tests_properties(World.NetPackageRoots PROPERTIES TIMEOUT 180 RUN_SERIAL TRUE
+            WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
+        add_test(NAME World.NetMinimizedHost COMMAND "${Python3_EXECUTABLE}" -B
+            "${CMAKE_SOURCE_DIR}/tests/Network/MinimizedHost.py" --runtime "$<TARGET_FILE:Runtime>")
+        set_tests_properties(World.NetMinimizedHost PROPERTIES TIMEOUT 180 RUN_SERIAL TRUE
+            WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
+        add_test(NAME World.NetRoomSignaling COMMAND "${Python3_EXECUTABLE}" -B
+            "${CMAKE_SOURCE_DIR}/tests/Network/RoomSignaling.py" --runtime "$<TARGET_FILE:Runtime>")
+        add_test(NAME World.NetRoomRestart COMMAND "${Python3_EXECUTABLE}" -B
+            "${CMAKE_SOURCE_DIR}/tests/Network/RoomSignaling.py" --runtime "$<TARGET_FILE:Runtime>" --restart)
+        set_tests_properties(World.NetRoomSignaling World.NetRoomRestart PROPERTIES TIMEOUT 180 RUN_SERIAL TRUE
+            WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
+        foreach(rate IN ITEMS 30 60)
+            add_test(NAME World.NetMotion${rate} COMMAND "${Python3_EXECUTABLE}" -B
+                "${CMAKE_SOURCE_DIR}/tests/Network/PlayMotion.py" --runtime "$<TARGET_FILE:Runtime>"
+                --server "$<TARGET_FILE:WorldServer>" --emulate poor --fixed-hz ${rate} --packaged)
+            set_tests_properties(World.NetMotion${rate} PROPERTIES TIMEOUT 240 RUN_SERIAL TRUE
+                WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
+        endforeach()
+        foreach(scenario IN ITEMS Authority Package ServerOnline PlayLobby Impairment Travel PlayTurn Turnover Expiry Revoked PlayRange)
+            set(net_script RunMultiplayer)
+            set(net_args --packaged)
+            if(scenario STREQUAL "Package")
+                list(APPEND net_args --dedicated)
+            elseif(scenario STREQUAL "Impairment")
+                list(APPEND net_args --dedicated --emulate poor)
+            elseif(scenario STREQUAL "Travel")
+                list(APPEND net_args --travel --emulate poor)
+            elseif(scenario STREQUAL "PlayTurn")
+                set(net_script PlayTurn)
+                list(APPEND net_args --emulate poor)
+            elseif(scenario STREQUAL "Turnover")
+                list(APPEND net_args --turnover)
+            elseif(scenario STREQUAL "Expiry")
+                list(APPEND net_args --expiry)
+            elseif(scenario STREQUAL "Revoked")
+                list(APPEND net_args --revoked)
+            elseif(scenario STREQUAL "PlayRange")
+                set(net_script PlayRange)
+                list(APPEND net_args --emulate poor)
+            elseif(scenario STREQUAL "ServerOnline" OR scenario STREQUAL "PlayLobby")
+                set(net_script ${scenario})
+                set(net_args "")
+            endif()
+            add_test(NAME World.Net${scenario} COMMAND "${Python3_EXECUTABLE}" -B
+                "${CMAKE_SOURCE_DIR}/tests/Network/${net_script}.py"
+                --server "$<TARGET_FILE:WorldServer>" --runtime "$<TARGET_FILE:Runtime>" ${net_args})
+            set_tests_properties(World.Net${scenario} PROPERTIES TIMEOUT 200 RUN_SERIAL TRUE
+                WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
+        endforeach()
+    endif()
+endif()
 add_executable(WorldLuauVmTests World/LuauVmTests.cpp)
 target_link_libraries(WorldLuauVmTests PRIVATE World)
 target_compile_features(WorldLuauVmTests PRIVATE cxx_std_17)
@@ -1468,6 +1579,7 @@ if(TARGET WePlugin_hello-import)
 endif()
 
 set(WE_PLUGIN_TEST_DLL_TARGETS
+    WePluginTestOnlineProvider
     WePluginTestAlpha
     WePluginTestBeta
     WePluginTestAbiBad
@@ -1512,6 +1624,7 @@ foreach(_we_plugin_target IN LISTS WE_PLUGIN_TEST_DLL_TARGETS)
         target_compile_options(${_we_plugin_target} PRIVATE /utf-8)
     endif()
 endforeach()
+target_link_libraries(WePluginTestOnlineProvider PRIVATE World)
 add_dependencies(WorldPluginTests ${WE_PLUGIN_TEST_DLL_TARGETS})
 
 # 插件 DLL 拷到测试 exe 旁(与文件末尾 WorldRuntime.dll 的 copy_if_different 同写法;
@@ -2942,3 +3055,10 @@ set_tests_properties(World.ProjectSettings PROPERTIES
     TIMEOUT 120
 )
 add_dependencies(WorldProjectSettingsTests WeCopyRuntimeDllForTests)
+if(TARGET WorldServiceTests)
+    add_dependencies(WorldServiceTests WeCopyRuntimeDllForTests)
+    add_dependencies(WorldSimulationTests WeCopyRuntimeDllForTests)
+    add_dependencies(WorldReplicationTests WeCopyRuntimeDllForTests)
+    add_dependencies(WorldNetLoadClient WeCopyRuntimeDllForTests)
+    add_dependencies(WorldSessionTests WeCopyRuntimeDllForTests)
+endif()

@@ -249,6 +249,8 @@ std::string TermText(const Wui::LocalizedLabel& label){
 
 
 Wui::LocalizedLabel SchemaComponentLabel(const Schema::TypeSchema& schema){
+			if (schema.Id.Name == "World::NetworkIdentityComponent")
+				return Wui::TrLabel("panel.network.identity.title", "Network Identity");
 			if (schema.Id.Name == "World::ClothComponent")
 				return Wui::TrLabel("panel.properties.fabric.title", "Cloth");
 			if (schema.Id.Name == "World::ClothInteractionComponent")
@@ -1126,6 +1128,8 @@ std::string CategoryKeyName(const std::string& category){
 
 
 std::string CategoryLabel(const std::string& category){
+			if (category == "Network")
+				return Wui::Tr("panel.network.identity.category", "Network");
 			if (category.empty())
 				return Wui::Tr("panel.properties.add.uncategorized", "Uncategorized");
 			return Wui::Tr("schema.category." + CategoryKeyName(category), category);
@@ -1133,6 +1137,9 @@ std::string CategoryLabel(const std::string& category){
 
 
 std::string ComponentDocLabel(const Schema::TypeSchema& schema){
+			if (schema.Id.Name == "World::NetworkIdentityComponent")
+				return Wui::Tr("panel.network.identity.doc",
+					"Replicate the saved entity's transform from the authority. Each peer must load the same entity UUID.");
 			if (schema.Doc.empty())
 				return std::string();
 			return Wui::Tr("schema.component." + SchemaTypeKeyName(schema) + ".doc", schema.Doc);
@@ -1334,13 +1341,21 @@ void PropertiesPanel::DrawRemoveComponentConfirm(Wui::WuiContext& ctx, Entity en
 			const entt::entity handle = entity;
 			if (entity.IsValid() && entity.HasComponent(componentId))
 			{
+				const bool network = componentId == entt::type_id<NetworkIdentityComponent>().hash();
+				NetworkIdentityComponent previous;
+				if (network)
+					previous = entity.GetComponent<NetworkIdentityComponent>();
 				if (entity.GetScene()->DeferStructuralChange([handle, componentId](Scene& target)
 					{
 						Entity removed(&target, handle);
 						if (removed.IsValid() && removed.HasComponent(componentId))
 							removed.RemoveComponent(componentId);
 					}))
+				{
+					if (network && !entity.HasComponent(componentId))
+						RecordNetworkChange(entity, &previous, nullptr);
 					m_Host.MarkDocumentDirty();
+				}
 				ctx.RecordOp("properties", "remove-component", displayName, std::to_string(componentId));
 			}
 			closeRequested = true;
@@ -1416,6 +1431,8 @@ void PropertiesPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, P
 		const Wui::WuiTheme& theme = host.Theme();
 		m_ReadOnly = host.IsReadOnlyMode();
 		Entity entity = host.GetSelectedEntity();
+		if (!ctx.Input().MouseDown[0] || entity != m_NetworkDragEntity || m_ReadOnly)
+			m_NetworkDrag.reset();
 		if (!entity.IsValid() || entity.GetScene() != host.GetActiveScene().get())
 		{
 			Wui::EmptyState(ctx, rect,
@@ -1492,6 +1509,7 @@ void PropertiesPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, P
 			for (const Schema::TypeSchema* schema : componentSchemas)
 			{
 				const bool defaultOpen = schema->DisplayName == "BiomePCGComponent" || schema->DisplayName == "FoliageInteractionComponent"
+					|| schema->Id.Name == "World::NetworkIdentityComponent"
 					|| schema->Id.Name == "World::ClothComponent" || schema->Id.Name == "World::ClothInteractionComponent"
 					|| schema->Id.Name == "World::ClothDamageComponent"
 					|| ScriptComponentRegistry::IsScriptComponent(*schema);
@@ -1510,6 +1528,7 @@ void PropertiesPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, P
 				break;
 			const Schema::TypeSchema* schema = componentSchemas[i];
 			const bool defaultOpen = schema->DisplayName == "BiomePCGComponent" || schema->DisplayName == "FoliageInteractionComponent"
+				|| schema->Id.Name == "World::NetworkIdentityComponent"
 				|| schema->Id.Name == "World::ClothComponent" || schema->Id.Name == "World::ClothInteractionComponent"
 				|| schema->Id.Name == "World::ClothDamageComponent";
 			bool& open = ctx.Persist<bool>(Wui::HashId(("prop.open." + schema->DisplayName).c_str()), defaultOpen);
@@ -1568,6 +1587,7 @@ void PropertiesPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, P
 				if (section.Title != schema->DisplayName)
 					break;
 				const bool defaultOpen = schema->DisplayName == "BiomePCGComponent" || schema->DisplayName == "FoliageInteractionComponent"
+					|| schema->Id.Name == "World::NetworkIdentityComponent"
 					|| schema->Id.Name == "World::ClothComponent" || schema->Id.Name == "World::ClothInteractionComponent"
 					|| schema->Id.Name == "World::ClothDamageComponent"
 					|| ScriptComponentRegistry::IsScriptComponent(*schema);

@@ -155,12 +155,12 @@ namespace World::Plugins
 			return relative.generic_string();
 		}
 
-		void ScanSceneComponentReferences(const fs::path& contentRoot, const ProvideIndex& index,
+		void ScanSceneComponentReferences(const fs::path& contentRoot, const std::vector<fs::path>& files, const ProvideIndex& index,
 			std::vector<ReferenceHit>* hits)
 		{
 			if (index.Components.empty())
 				return;
-			for (const fs::path& file : ListContentFiles(contentRoot))
+			for (const fs::path& file : files)
 			{
 				if (ToLower(file.extension().string()) != ".wd")
 					continue;
@@ -203,13 +203,13 @@ namespace World::Plugins
 			}
 		}
 
-		void ScanExtensionReferences(const fs::path& contentRoot,
+		void ScanExtensionReferences(const fs::path& contentRoot, const std::vector<fs::path>& files,
 			const std::map<std::string, std::string>& extensions, PluginContributionFace face,
 			std::vector<ReferenceHit>* hits)
 		{
 			if (extensions.empty())
 				return;
-			for (const fs::path& file : ListContentFiles(contentRoot))
+			for (const fs::path& file : files)
 			{
 				const std::string extension = ToLower(file.extension().string());
 				if (extension.empty())
@@ -226,12 +226,12 @@ namespace World::Plugins
 			return std::isalnum(static_cast<unsigned char>(character)) != 0 || character == '_';
 		}
 
-		void ScanScriptReferences(const fs::path& contentRoot, const ProvideIndex& index,
+		void ScanScriptReferences(const fs::path& contentRoot, const std::vector<fs::path>& files, const ProvideIndex& index,
 			std::vector<ReferenceHit>* hits)
 		{
 			if (index.ScriptNamespaces.empty())
 				return;
-			for (const fs::path& file : ListContentFiles(contentRoot))
+			for (const fs::path& file : files)
 			{
 				const std::string extension = ToLower(file.extension().string());
 				if (extension != ".luau" && extension != ".lua")
@@ -376,6 +376,11 @@ namespace World::Plugins
 
 	PluginPackResult PackagePlugins(const PluginPackRequest& request)
 	{
+		return PackagePlugins(request, nullptr);
+	}
+
+	PluginPackResult PackagePlugins(const PluginPackRequest& request, const ExplicitPluginSelection* selection)
+	{
 		PluginPackResult result;
 
 		std::vector<PluginPackage> packages;
@@ -446,20 +451,32 @@ namespace World::Plugins
 		};
 
 		for (const std::string& id : request.Enabled)
-			if (byId.find(id) == byId.end())
+		{
+			const auto found = byId.find(id);
+			if (found == byId.end())
 			{
 				noteMissing("project.we.yaml plugins.enabled", "plugin", id, id,
 					"no plugin package with this id is present under the engine/project plugins roots");
 			}
-		for (const PluginPackage& package : packages)
+			else if (selection)
+			{
+				if (packages[found->second].Manifest.Ship == PluginShipPolicy::Never)
+					noteMissing("project.we.yaml plugins.enabled", "plugin", id, id, "plugin is marked 'ship: never'");
+				else
+					visit(id);
+			}
+		}
+		if (!selection)
 		{
-			const std::string& id = package.Manifest.Id;
-			const bool ships = package.Manifest.Scope == PluginScope::Project
-				? package.Manifest.Ship != PluginShipPolicy::Never
-				: Contains(request.Enabled, id);
-			if (!ships)
-				continue;
-			visit(id);
+			for (const PluginPackage& package : packages)
+			{
+				const std::string& id = package.Manifest.Id;
+				const bool ships = package.Manifest.Scope == PluginScope::Project
+					? package.Manifest.Ship != PluginShipPolicy::Never
+					: Contains(request.Enabled, id);
+				if (ships)
+					visit(id);
+			}
 		}
 		for (const PluginPackage& package : packages)
 			if (inClosure.count(package.Manifest.Id) == 0)
@@ -469,12 +486,17 @@ namespace World::Plugins
 		BuildProvideIndex(packages, &index, &result.Warnings);
 
 		std::vector<ReferenceHit> hits;
-		ScanSceneComponentReferences(request.ContentRoot, index, &hits);
-		ScanExtensionReferences(request.ContentRoot, index.AssetTypeExtensions,
+		std::vector<fs::path> allFiles;
+		if (!selection && (!index.Components.empty() || !index.AssetTypeExtensions.empty() ||
+			!index.ImporterExtensions.empty() || !index.ScriptNamespaces.empty()))
+			allFiles = ListContentFiles(request.ContentRoot);
+		const auto& files = selection ? selection->ContentFiles : allFiles;
+		ScanSceneComponentReferences(request.ContentRoot, files, index, &hits);
+		ScanExtensionReferences(request.ContentRoot, files, index.AssetTypeExtensions,
 			PluginContributionFace::AssetType, &hits);
-		ScanExtensionReferences(request.ContentRoot, index.ImporterExtensions,
+		ScanExtensionReferences(request.ContentRoot, files, index.ImporterExtensions,
 			PluginContributionFace::Importer, &hits);
-		ScanScriptReferences(request.ContentRoot, index, &hits);
+		ScanScriptReferences(request.ContentRoot, files, index, &hits);
 
 		for (const ReferenceHit& hit : hits)
 		{
@@ -488,8 +510,20 @@ namespace World::Plugins
 			if (inClosure.count(hit.PluginId) > 0)
 				continue;
 			noteMissing(hit.Referrer, PluginContributionFaceName(hit.Face), hit.Id, hit.PluginId,
-				"enable plugin '" + hit.PluginId + "' (project.we.yaml plugins.enabled) or declare it "
-				"under plugins.tolerate_missing");
+				"enable plugin '" + hit.PluginId + "' (project.we.yaml plugins.enabled)" +
+				(selection ? "" : " or declare it under plugins.tolerate_missing"));
+		}
+
+		if (firstError.empty() && selection && selection->Validate)
+		{
+			for (const auto& id : result.Shipped)
+			{
+				const auto reason = selection->Validate(packages[byId.at(id)]);
+				if (reason.empty())
+					continue;
+				firstError = "plugin '" + id + "': " + reason;
+				break;
+			}
 		}
 
 		if (firstError.empty() && request.CopyLibraries && !request.PublishDir.empty())

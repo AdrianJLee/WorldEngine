@@ -624,6 +624,7 @@ void EditorLayer::LoadIconTextures(){
 
 void EditorLayer::OnDetach(){
 		WLD_TRACE_FUNCTION();
+		m_NetworkPlay.Shutdown();
 		Audio::AudioSystem::Get().Shutdown();
 		World::Ai::CommandRegistry::Get().UnregisterByOwner("editor");
 		if (m_AiServer)
@@ -673,6 +674,7 @@ void EditorLayer::OnDetach(){
 
 void EditorLayer::OnUpdate(Timestep ts){
 		WLD_TRACE_FUNCTION();
+		m_NetworkPlay.Tick();
 		if (Application::HasInstance() && Application::Get().IsMinimized())
 			return;
 		LayerTimingScope updateScope(LayerTimingState().Update);
