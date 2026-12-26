@@ -2,6 +2,7 @@
 #include "World/Core/Log.h"
 #include "World/Core/Window.h"
 #include "World/Core/WorldContext.h"
+#include "World/Events/KeyEvent.h"
 #include "World/Renderer/Renderer.h"
 #include "World/Renderer/Renderer2D.h"
 #include "World/Renderer/SceneRenderer.h"
@@ -133,6 +134,7 @@ int main()
 	{
 #ifdef WLD_PLATFORM_WINDOWS
 		unsigned mouseMoves = 0;
+		std::string typed;
 #endif
 		World::WindowProps props("RendererHotswapTest", 640, 360);
 		std::unique_ptr<World::Window> window(World::Window::Create(props));
@@ -256,6 +258,27 @@ int main()
 			std::printf("World.RendererHotswap: iteration %d ok (gl<->vk)\n", iteration + 1);
 		}
 
+#ifdef WLD_PLATFORM_WINDOWS
+		// Poll through an idle interval, then deliver queued text to both
+		// private windows in thread order. Neither window needs OS focus.
+		window->SetEventCallback([&typed](World::Event& event) {
+			if (event.GetEventType() == World::EventType::KeyTyped)
+				typed += static_cast<World::KeyTypedEvent&>(event).GetKeyCode() == 'a' ? 'a' : '?';
+		});
+		auxWindow->SetEventCallback([&typed](World::Event& event) {
+			if (event.GetEventType() == World::EventType::KeyTyped)
+				typed += static_cast<World::KeyTypedEvent&>(event).GetKeyCode() == 'b' ? 'b' : '?';
+		});
+		window->OnUpdate();
+		window->OnUpdate();
+		CHECK(PostMessageW(static_cast<HWND>(window->GetPlatformWindowHandle()), WM_CHAR, 'a', 1));
+		CHECK(PostMessageW(static_cast<HWND>(auxWindow->GetPlatformWindowHandle()), WM_CHAR, 'b', 1));
+		window->OnUpdate();
+		auxWindow->OnUpdate();
+		CHECK(typed == "ab");
+		window->SetEventCallback({});
+		auxWindow->SetEventCallback({});
+#endif
 		Renderer::Shutdown();
 #ifdef WLD_PLATFORM_WINDOWS
 		// WM_MOUSEMOVE can still be queued when the user closes the main

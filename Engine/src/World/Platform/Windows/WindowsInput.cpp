@@ -171,7 +171,13 @@ namespace World
 	}
 	std::pair<float, float> Input::GetMousePosition()
 	{
+		// A hidden host has no client area under the pointer. Avoid a
+		// synchronous desktop query for another application's cursor.
+		// Replay and WUI scripted positions are applied independently.
+		if (!Application::HasInstance()) return {-1.f,-1.f};
 		auto window = static_cast<GLFWwindow*>(Application::Get().GetWindow().GetNativeWindow());
+		if (!window || glfwGetWindowAttrib(window, GLFW_VISIBLE) == GLFW_FALSE)
+			return {-1.f,-1.f};
 		double xpos, ypos;
 		glfwGetCursorPos(window, &xpos, &ypos);
 		return { (float)xpos,(float)ypos };

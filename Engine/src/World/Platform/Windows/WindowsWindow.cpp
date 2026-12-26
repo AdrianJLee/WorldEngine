@@ -374,8 +374,28 @@ namespace World
 			WLD_TRACE_SCOPE("Platform.PollEvents");
 #ifdef WLD_PLATFORM_WINDOWS
 			SyncAllImeStates();
-#endif
+			// Poll the thread queue, including sent messages and auxiliary
+			// windows. Leave queued input and WM_QUIT to GLFW in original
+			// order. On an empty queue its Win32 backend still synchronizes
+			// with the active window to repair missing modifier releases.
+			// Avoid that wait only when no window needs either repair or
+			// disabled-cursor recentering. Never consume a sticky key here.
+			MSG message {};
+			if (::PeekMessageW(&message, nullptr, 0, 0, PM_NOREMOVE) ||
+				std::any_of(s_ActiveWindows.begin(), s_ActiveWindows.end(), [](const WindowsWindow* win)
+				{
+					GLFWwindow* window = win->m_Window;
+					return !window || glfwGetInputMode(window, GLFW_CURSOR) == GLFW_CURSOR_DISABLED ||
+						glfwGetInputMode(window, GLFW_STICKY_KEYS) ||
+						glfwGetKey(window, GLFW_KEY_LEFT_SHIFT) == GLFW_PRESS ||
+						glfwGetKey(window, GLFW_KEY_RIGHT_SHIFT) == GLFW_PRESS ||
+						glfwGetKey(window, GLFW_KEY_LEFT_SUPER) == GLFW_PRESS ||
+						glfwGetKey(window, GLFW_KEY_RIGHT_SUPER) == GLFW_PRESS;
+				}))
+				glfwPollEvents();
+#else
 			glfwPollEvents();
+#endif
 		}
 
 		if (m_CursorLocked && !m_ForceHidden)
@@ -1028,16 +1048,13 @@ namespace World
 
 	void WindowsWindow::SyncCursorState()
 	{
-		if (!m_Window || m_ForceHidden)
+		if (!m_Window || m_ForceHidden || (!m_CursorLocked && m_CursorVisible))
 			return;
 		const HWND hwnd = glfwGetWin32Window(m_Window);
 		const bool isForeground = hwnd && (::GetForegroundWindow() == hwnd) && IsFocused();
 		if (!isForeground)
 			return;
-		if (m_CursorLocked || !m_CursorVisible)
-		{
-			::SetCursor(nullptr);
-		}
+		::SetCursor(nullptr);
 	}
 
 
