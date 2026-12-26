@@ -11,6 +11,7 @@ namespace World
 {
 	namespace ClothDetail
 	{
+		struct SceneInputs;
 		// Borrowed for one cut. No ownership or scene dependency in the solver.
 		struct BladeOccluder
 		{
@@ -180,6 +181,7 @@ namespace World
 
 	private:
 		friend class ClothSystem;
+		friend struct ClothDetail::SceneInputs;
 		uint32_t CutSamples(const glm::vec3* points, size_t count, float radius,
 			const std::vector<glm::vec3>* displayed);
 		uint32_t CutSurfaceSamples(const ClothBladeRay* rays, size_t count, float radius,

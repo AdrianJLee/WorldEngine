@@ -1,5 +1,12 @@
 // Closest points return affine coordinates. These same weights drive the
 // collision gradient, friction, interpolated thickness and reaction impulse.
+// Keep the interpolated endpoints in registers across advancement steps.
+// In particular, the edge and triangle stencils share no scratch storage.
+#if defined(_MSC_VER) && !defined(_DEBUG)
+#define WLD_CLOTH_SWEEP_INLINE __forceinline
+#else
+#define WLD_CLOTH_SWEEP_INLINE inline
+#endif
 inline float SegmentParameter(const vec3& p, const vec3& a, const vec3& b)
 {
 	const vec3 d = b - a;
@@ -7,7 +14,7 @@ inline float SegmentParameter(const vec3& p, const vec3& a, const vec3& b)
 	return length2 > 1e-20f ? Unit(glm::dot(p - a, d) / length2) : 0.0f;
 }
 
-vec3 ClosestTriangle(const vec3& p, const vec3& a, const vec3& b, const vec3& c)
+WLD_CLOTH_SWEEP_INLINE vec3 ClosestTriangle(const vec3& p, const vec3& a, const vec3& b, const vec3& c)
 {
 	const vec3 ab = b - a, ac = c - a, ap = p - a;
 	const float d1 = glm::dot(ab, ap), d2 = glm::dot(ac, ap);
@@ -47,7 +54,7 @@ vec3 ClosestTriangle(const vec3& p, const vec3& a, const vec3& b, const vec3& c)
 	return vec3(va, vb, vc) / sum;
 }
 
-vec2 ClosestSegments(const vec3& a, const vec3& b, const vec3& c, const vec3& d)
+WLD_CLOTH_SWEEP_INLINE vec2 ClosestSegments(const vec3& a, const vec3& b, const vec3& c, const vec3& d)
 {
 	const vec3 u = b - a, v = d - c, r = a - c;
 	const float uu = Square(u), vv = Square(v), uv = glm::dot(u, v);
@@ -55,11 +62,30 @@ vec2 ClosestSegments(const vec3& a, const vec3& b, const vec3& c, const vec3& d)
 	if (vv < 1e-20f) return vec2(SegmentParameter(c, a, b), 0);
 	const float ur = glm::dot(u, r), vr = glm::dot(v, r);
 	const float denom = uu * vv - uv * uv;
-	float s = denom > 1e-7f * uu * vv ? Unit((uv * vr - vv * ur) / denom) : 0.0f;
-	const float t = (s * uv + vr) / vv;
-	if (t < 0) s = Unit(-ur / uu);
-	if (t > 1) s = Unit((uv - ur) / uu);
-	return vec2(s, Unit(t));
+	// Most pairs in a pile project onto an endpoint. Classify those
+	// projections before division. Both squared lengths are positive.
+	const auto parameter = [](float n, float length2) {
+		return n <= 0.f ? 0.f : n >= length2 ? 1.f : n / length2;
+	};
+	const float numerator = uv * vr - vv * ur;
+	float s = 0.f, along;
+	if (!(denom > 1e-7f * uu * vv && numerator > 0.f))
+		along = vr;
+	else if (numerator >= denom)
+	{
+		s = 1.f;
+		along = uv + vr;
+	}
+	else
+	{
+		s = numerator / denom;
+		along = s * uv + vr;
+	}
+	// Reproject a clamped second witness onto the first segment, including
+	// the parallel case where the initial first witness is the near end.
+	if (along < 0.f) return vec2(parameter(-ur, uu), 0.f);
+	if (along > vv) return vec2(parameter(uv - ur, uu), 1.f);
+	return vec2(s, along / vv);
 }
 
 // Conservative advancement on the separating axis of the current closest
@@ -71,7 +97,7 @@ vec2 ClosestSegments(const vec3& a, const vec3& b, const vec3& c, const vec3& d)
 constexpr float InnerSkin = .5f;
 
 template<bool Edges>
-inline vec3 FeatureOffset(const vec3& a, const vec3& b, const vec3& c, const vec3& d, vec4& coeff)
+WLD_CLOTH_SWEEP_INLINE vec3 FeatureOffset(const vec3& a, const vec3& b, const vec3& c, const vec3& d, vec4& coeff)
 {
 	if constexpr (Edges)
 	{
@@ -88,7 +114,7 @@ inline vec3 FeatureOffset(const vec3& a, const vec3& b, const vec3& c, const vec
 }
 
 template<bool Edges, bool secondary = false>
-bool SweepFeatures(const Node& a, const Node& b, const Node& c, const Node& d,
+WLD_CLOTH_SWEEP_INLINE bool SweepFeatures(const Node& a, const Node& b, const Node& c, const Node& d,
 	vec4& coeff, vec3& normal, float& gap, float* hitTime = nullptr)
 {
 	const float bound = (secondary ? InnerSkin : 1.f) * (Edges ? std::max(a.Radius, b.Radius) + std::max(c.Radius, d.Radius)
@@ -141,6 +167,7 @@ bool SweepFeatures(const Node& a, const Node& b, const Node& c, const Node& d,
 	return false;
 }
 
+#undef WLD_CLOTH_SWEEP_INLINE
 constexpr uint32_t TileSize = 4;
 
 // Recognize a lattice from connectivity. Every participating cell must be a
@@ -298,6 +325,88 @@ static void OrderByPosition(const std::vector<vec3>& centers, uint32_t begin, ui
 		}
 		for (uint32_t i = begin; i < end; ++i) output[offsets[digit(input[i])]++] = input[i];
 	}
+}
+
+// The children of a Morton range are independent. A full binary subtree
+// with n leaves occupies exactly 2*n-1 slots in preorder. Reserve the final
+// addresses before launching jobs so scheduling cannot reorder contacts.
+static void BuildSpatialTree(State& state, uint32_t count)
+{
+	auto& tree = state.Tree;
+	auto& branches = state.Subtrees;
+	const auto& keys = state.TreeKeys;
+	const auto& order = state.TreeOrder;
+	tree.resize(2ull*count-1);
+	branches.resize(tree.size());
+	struct Range { uint32_t Slot, Begin, End; };
+	auto pivot = [&](uint32_t begin, uint32_t end)
+	{
+		// The mobile and stationary domains have independently sorted keys.
+		if (begin == 0 && end == count && state.DynamicFaces && state.DynamicFaces < count)
+			return state.DynamicFaces;
+		const uint32_t lo = keys[order[begin]], hi = keys[order[end-1]];
+		if (lo == hi) return begin + (end-begin)/2;
+		uint32_t bits = lo ^ hi;
+		bits |= bits >> 1;
+		bits |= bits >> 2;
+		bits |= bits >> 4;
+		bits |= bits >> 8;
+		bits |= bits >> 16;
+		const uint32_t key = hi & ~(bits >> 1);
+		const auto split = std::lower_bound(order.data()+begin,order.data()+end,key,
+			[&](uint32_t face, uint32_t value) { return keys[face] < value; });
+		return static_cast<uint32_t>(split-order.data());
+	};
+	auto divide = [&](Range span, Range& left, Range& right)
+	{
+		const auto [slot,begin,end] = span;
+		const auto mid = pivot(begin,end);
+		left = {slot+1,begin,mid};
+		right = {slot+2*(mid-begin),mid,end};
+		tree[slot] = {{},left.Slot,right.Slot};
+		branches[slot] = {end-begin,Invalid};
+	};
+	auto fill = [&](auto&& recurse, Range span) -> void
+	{
+		if (span.End == span.Begin+1)
+		{
+			tree[span.Slot] = {{},order[span.Begin],Invalid};
+			branches[span.Slot] = {1,Invalid};
+			return;
+		}
+		Range left, right;
+		divide(span,left,right);
+		recurse(recurse,left);
+		recurse(recurse,right);
+	};
+	if (count < 4096 || !JobSystem::IsRunning() || !JobSystem::ParallelAllowed() || !JobSystem::WorkerCount())
+	{
+		fill(fill,{0,0,count});
+		return;
+	}
+	// Split the largest region first. Equal Morton keys and tightly
+	// bunched scraps can make a fixed-depth split very uneven.
+	std::array<Range,4*MaxMaterialJobs> frontier;
+	frontier[0] = {0,0,count};
+	uint32_t jobs = 1;
+	while (jobs < frontier.size())
+	{
+		auto& largest = *std::max_element(frontier.begin(),frontier.begin()+jobs,[](Range a, Range b) {
+			return a.End-a.Begin < b.End-b.Begin;
+		});
+		if (largest.End-largest.Begin <= 1024) break;
+		divide(largest,largest,frontier[jobs++]);
+	}
+	std::atomic<uint32_t> cursor {0};
+	RunBlocks(std::min({jobs,JobSystem::WorkerCount()+1,MaxMaterialJobs}),[&](uint32_t)
+	{
+		for (;;)
+		{
+			const uint32_t i = cursor.fetch_add(1,std::memory_order_relaxed);
+			if (i >= jobs) break;
+			fill(fill,frontier[i]);
+		}
+	});
 }
 
 void State::BuildTree(const std::vector<uint32_t>& parents, const std::vector<Membrane>& previous, uint32_t unchanged)
@@ -470,9 +579,13 @@ void State::BuildTree(const std::vector<uint32_t>& parents, const std::vector<Me
 		return;
 	}
 	TreeEdits = 0;
-	Tree.clear();
+	const bool spatial = scattered && count >= 1024;
+	if (!spatial)
+	{
+		Tree.clear();
+		Subtrees.clear();
+	}
 	if (Tree.capacity()<2ull*count) Tree.reserve(3ull*count);
-	Subtrees.clear();
 	if (Subtrees.capacity()<2ull*count) Subtrees.reserve(3ull*count);
 	auto& order = TreeOrder;
 	order.resize(count);
@@ -482,19 +595,25 @@ void State::BuildTree(const std::vector<uint32_t>& parents, const std::vector<Me
 	auto groups = scattered ? std::vector<uint32_t>{} : ClassifyCharts(*this);
 	auto& centers = FaceCenters;
 	centers.resize(groups.empty() ? count : 0);
-	for (uint32_t i = 0; i < centers.size(); ++i)
+	auto centerRange = [&](size_t first, size_t end, uint32_t)
 	{
-		const auto& v = Faces[i].V;
-		auto position = [&](uint32_t j) { return scattered ? Mesh.Particles[j].Position : Mesh.Particles[j].Rest; };
-		centers[i] = (position(v.x)+position(v.y)+position(v.z))/3.0f;
-	}
-	const bool spatial = scattered && count >= 1024;
+		for (size_t i = first; i < end; ++i)
+		{
+			const auto& v = Faces[i].V;
+			auto position = [&](uint32_t j) { return scattered ? Mesh.Particles[j].Position : Mesh.Particles[j].Rest; };
+			centers[i] = (position(v.x)+position(v.y)+position(v.z))/3.0f;
+		}
+	};
+	if (spatial) MaterialRanges(centers.size(),2048,centerRange);
+	else centerRange(0,centers.size(),0);
 	if (spatial)
 	{
 		TreeKeys.resize(count);
 		TreeScratch.resize(count);
 		OrderByPosition(centers, 0, DynamicFaces, TreeKeys, order, TreeScratch);
 		OrderByPosition(centers, DynamicFaces, count, TreeKeys, order, TreeScratch);
+		BuildSpatialTree(*this,count);
+		return;
 	}
 	else if (!groups.empty())
 	{
@@ -543,27 +662,6 @@ void State::BuildTree(const std::vector<uint32_t>& parents, const std::vector<Me
 		{
 			Tree[slot].Left = recurse(recurse, 0, DynamicFaces);
 			Tree[slot].Right = recurse(recurse, DynamicFaces, count);
-			return slot;
-		}
-		if (spatial)
-		{
-			const uint32_t lo = TreeKeys[order[begin]], hi = TreeKeys[order[end - 1]];
-			uint32_t mid = begin + (end - begin) / 2;
-			if (lo != hi)
-			{
-				uint32_t bits = lo ^ hi;
-				bits |= bits >> 1;
-				bits |= bits >> 2;
-				bits |= bits >> 4;
-				bits |= bits >> 8;
-				bits |= bits >> 16;
-				const uint32_t key = hi & ~(bits >> 1);
-				const auto split = std::lower_bound(order.data() + begin, order.data() + end, key,
-					[&](uint32_t face, uint32_t value) { return TreeKeys[face] < value; });
-				mid = static_cast<uint32_t>(split - order.data());
-			}
-			Tree[slot].Left = recurse(recurse, begin, mid);
-			Tree[slot].Right = recurse(recurse, mid, end);
 			return slot;
 		}
 		vec3 lo = centers[order[begin]], hi = lo;
@@ -919,6 +1017,17 @@ void State::Refit()
 	{
 		for (uint32_t i : MovingVertices) vertex(i);
 	}
+	else if (cache && Nodes.size() >= 8192)
+	{
+		// A wake changes inverse masses, never the primary trajectories.
+		if constexpr (!wakeOnly)
+			MaterialRanges(Nodes.size(),4096,[&](size_t first, size_t end, uint32_t)
+			{
+				for (size_t i=first; i<end; ++i) vertex(i);
+			});
+		for (uint32_t i=0; i<Nodes.size(); ++i)
+			if (!Mesh.Resting[i]) MovingVertices.push_back(i);
+	}
 	else
 		for (size_t i = 0; i < Nodes.size(); ++i)
 		{
@@ -939,6 +1048,40 @@ void State::Refit()
 	{
 		for (uint32_t i=uint32_t(Tree.size()); i-- > FirstGraft;) update(i);
 		for (uint32_t node : RefitPatch) update(node);
+	}
+	else if (cache && Tree.size() >= 8192 && JobSystem::IsRunning() &&
+		JobSystem::ParallelAllowed() && JobSystem::WorkerCount())
+	{
+		// Both a rebuild and a graft store parents before their children.
+		// Walk each range backwards without reading another worker's masks
+		// or boxes. Defer a split branch and its ancestors until the join.
+		constexpr uint8_t deferred = 4; // outside the two motion bits
+		const auto jobs = std::min({MaxMaterialJobs, JobSystem::WorkerCount()+1,
+			static_cast<uint32_t>(Tree.size()/4096)});
+		RunBlocks(jobs,[&](uint32_t job)
+		{
+			const auto first = uint32_t(Tree.size()*job/jobs);
+			const auto end = uint32_t(Tree.size()*(job+1)/jobs);
+			auto& join = RefitJoins[job];
+			join.clear();
+			for (uint32_t i=end; i-- > first;)
+			{
+				const auto& node = Tree[i];
+				if (node.Right != Invalid && (node.Left >= end || node.Right >= end ||
+					((TreeMotion[node.Left] | TreeMotion[node.Right]) & deferred)))
+				{
+					TreeMotion[i] = deferred;
+					join.push_back(i);
+				}
+				else refit(i);
+			}
+		});
+		for (uint32_t job=jobs; job-- > 0;)
+			for (uint32_t i : RefitJoins[job]) refit(i);
+		// The next sweep must see precisely the same traversal order,
+		// including mixed ancestors, regardless of how jobs completed.
+		for (uint32_t i=uint32_t(Tree.size()); i-- > 0;)
+			if (TreeMotion[i] & 1) RefitOrder.push_back(i);
 	}
 	else
 		for (uint32_t i=uint32_t(Tree.size()); i-- > 0;) update(i);

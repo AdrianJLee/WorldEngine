@@ -1794,6 +1794,147 @@ namespace
 		std::cout << "Serial and parallel cloth reactions match on " << actual.size() << " loaded pleats.\n";
 	}
 
+	void CheckRestingTreeParity(const Asset::ClothAsset& curtain)
+	{
+		// Pack opposed pairs of actual linen triangles over a frictionless
+		// floor. Enough leaves to split the tree across multiple job ranges.
+		const Patch patch(curtain);
+		const auto edge = patch.P[1].Rest-patch.P[0].Rest;
+		const auto along = glm::normalize(edge), across = glm::cross(patch.Normal,along);
+		const float span = glm::distance(patch.P[1].Rest,patch.P[2].Rest);
+		const float skin = curtain.Fabric.Thickness;
+		constexpr uint32_t side = 46, pieces = 2*side*side;
+		std::vector<ClothParticle> points;
+		std::vector<uint32_t> indices;
+		for (uint32_t i=0; i<pieces; ++i)
+		{
+			const auto tile = i/2;
+			const auto centre = vec3(float(tile%side),0,float(tile/side))*4.f*span;
+			const float sign = i%2 ? 1.f : -1.f;
+			for (auto p : patch.P)
+			{
+				const auto d = p.Rest-patch.P[0].Rest;
+				p.Position = centre + vec3(sign*(3.f*skin+glm::dot(d,across)),skin,sign*glm::dot(d-.5f*edge,along));
+				p.Target = p.PreviousTarget = p.Position;
+				p.Weights.Pin = 1.f;
+				indices.push_back(uint32_t(points.size()));
+				points.push_back(p);
+			}
+		}
+		auto run = [&](ClothSolver& s)
+		{
+			ClothCollider floor;
+			floor.Kind = ClothColliderKind::Box;
+			floor.A = floor.OldA = vec3(0,-span,0);
+			floor.HalfExtents = vec3(4*side*span,span,4*side*span);
+			floor.Friction = 0.f;
+			ClothStep step;
+			step.Material = curtain.Fabric;
+			step.Material.Damping = step.Material.AirDrag = 0.f;
+			step.Substeps = 1;
+			step.Colliders = {floor};
+			Require(s.Initialize(points,indices,curtain.Fabric),"resting tree initialization failed");
+			for (auto& p : s.Particles) { p.Weights.Pin = 0.f; p.Weights.MaxDistance = span; }
+			s.WakePaintedSupports();
+			s.Performance.Pressure = 1.f;
+			for (int i=0; i<30 && s.SleepingFragments!=pieces; ++i) Tick(s,step);
+			Require(s.SleepingFragments==pieces,"linen patches did not settle on the floor");
+			Tick(s,step); // a primary refit with no moving leaves
+			const uint32_t from = 6*(side+1)*(side/2), to = from+3;
+			const auto before = s.Particles[to].Position;
+			const float gap = before.x-s.Particles[from].Position.x;
+			// Redirect the speed from a one-cell drop along the support.
+			const float speed = std::sqrt(2.f*glm::length(step.Gravity)*span);
+			Require(gap>2*skin && gap-2*skin<speed*Dt,"resting impact does not span the clearance");
+			for (uint32_t i=from; i<to; ++i) s.Particles[i].Velocity.x = speed;
+			Tick(s,step);
+			Require(!s.Resting[from] && !s.Resting[to] && s.SleepingFragments==pieces-2 &&
+				s.Particles[to].Position.x>before.x && s.Particles[to].Velocity.x>0.f,
+				"impact missed its sleeping neighbour or woke an unrelated patch");
+			Tick(s,step); // reuse both paths after the impact
+		};
+		ClothSolver serial, parallel;
+		run(serial);
+		JobSystem::Init(3);
+		try { run(parallel); }
+		catch (...) { JobSystem::Shutdown(); throw; }
+		JobSystem::Shutdown();
+		Require(serial.Resting==parallel.Resting && serial.Contact==parallel.Contact &&
+			serial.ContactConstraints==parallel.ContactConstraints,"parallel refit changed the resting contact set");
+		for (size_t i=0; i<points.size(); ++i)
+			Require(serial.Particles[i].Position==parallel.Particles[i].Position &&
+				serial.Particles[i].Velocity==parallel.Particles[i].Velocity,"parallel refit changed the impact response");
+		std::cout << "Serial and parallel wake paths match across " << pieces << " linen patches.\n";
+	}
+
+	void CheckPileContactParity(const Asset::ClothAsset& curtain)
+	{
+		CheckRestingTreeParity(curtain);
+		// Release several copies of the actual pleated linen from their rails.
+		// Alternate newly arriving layers with already compressed ones so
+		// the same tick has both swept hits and reducible support contacts.
+		const auto panel = Particles(curtain);
+		const auto skin = curtain.Fabric.Thickness;
+		const auto span = glm::distance(panel.front().Rest,panel.back().Rest);
+		constexpr uint32_t layers = 5;
+		std::vector<ClothParticle> stack;
+		std::vector<uint32_t> triangles;
+		for (uint32_t layer=0; layer<layers; ++layer)
+		{
+			const auto first = uint32_t(stack.size());
+			const float depth = float(layer)-.5f*(layers-1);
+			for (auto p : panel)
+			{
+				p.Rest.z += (depth*2.2f + (layer%2)*.4f)*skin;
+				p.Position = p.Target = p.PreviousTarget = p.Rest;
+				p.Velocity.z = -depth*.9f*skin/Dt;
+				stack.push_back(p);
+			}
+			for (auto v : curtain.Indices) triangles.push_back(first+v);
+		}
+		auto run = [&](ClothSolver& solver, float pressure)
+		{
+			auto step = ContactInput(curtain);
+			Require(solver.Initialize(stack,triangles,curtain.Fabric), "linen stack initialization failed");
+			for (auto& p : solver.Particles)
+			{
+				p.Weights.Pin = 0.f;
+				p.Weights.MaxDistance = span;
+			}
+			solver.WakePaintedSupports();
+			solver.Performance.Pressure = pressure;
+			const Totals before(solver);
+			Tick(solver,step);
+			Require(solver.ActiveFragments==layers && solver.ContactConstraints>=2048,
+				"released linen did not produce a dense self-contact manifold");
+			const Totals after(solver);
+			Require(glm::length(after.Momentum-before.Momentum)<.01*before.Mass*skin/Dt,
+				"internal pile contacts injected net momentum");
+			double forward=0.;
+			for (size_t i=0; i<panel.size(); ++i)
+				forward += solver.Particles[i].Velocity.z;
+			Require(forward<.95*panel.size()*stack.front().Velocity.z,
+				"outer linen layer passed through its neighbour without slowing");
+		};
+		ClothSolver full, serial, parallel;
+		Require(!JobSystem::IsRunning(),"pile reference unexpectedly has workers");
+		run(full,0.f);
+		run(serial,1.f);
+		Require(serial.ContactConstraints<full.ContactConstraints,
+			"linen stack did not exercise support contact reduction");
+		JobSystem::Init(3);
+		try { run(parallel,1.f); }
+		catch (...) { JobSystem::Shutdown(); throw; }
+		JobSystem::Shutdown();
+		Require(serial.ContactConstraints==parallel.ContactConstraints && serial.Contact==parallel.Contact,
+			"parallel reduction changed the selected contact witnesses");
+		for (size_t i=0; i<stack.size(); ++i)
+			Require(serial.Particles[i].Position==parallel.Particles[i].Position &&
+				serial.Particles[i].Velocity==parallel.Particles[i].Velocity,
+				"parallel reduction changed the pile trajectory");
+		std::cout << "Dense linen contacts match on " << serial.ContactConstraints << " constraints.\n";
+	}
+
 	void CheckProjectionParity(const Asset::ClothAsset& curtain, const Asset::ClothAsset& skirt)
 	{
 		// Exercise both a torn, open panel and a periodic garment in the same
@@ -2795,6 +2936,11 @@ int main(int argc, char** argv)
 			CheckSleepingImpact(data);
 			return 0;
 		}
+		if (argc == 2 && std::string(argv[1]) == "--pile-contacts")
+		{
+			CheckPileContactParity(data);
+			return 0;
+		}
 		if (argc == 2 && std::string(argv[1]) == "--cut-release")
 		{
 			CheckCutRelease(data);
@@ -2833,6 +2979,7 @@ int main(int argc, char** argv)
 			throw std::runtime_error("skirt.wcloth: " + error);
 		CheckPeriodicStroke(skirt);
 		CheckParallelSupports(data);
+		CheckPileContactParity(data);
 		CheckProjectionParity(data, skirt);
 		CheckFreeCorner(data);
 		CheckRepeatedGrab(data);

@@ -6,6 +6,8 @@ std::vector<Bounds> QueryBounds;
 // RefitPatch lists old nodes in reverse tree order. Descendants created
 // by this cut occupy the suffix beginning at FirstGraft.
 std::vector<uint32_t> RefitPatch;
+// Ancestors whose two children did not fit in one refit range.
+std::array<std::vector<uint32_t>,MaxMaterialJobs> RefitJoins;
 uint32_t FirstGraft = 0;
 bool ReceiverBounds = false;
 // Only inner sweeps from the same substep can share unchanged geometry.

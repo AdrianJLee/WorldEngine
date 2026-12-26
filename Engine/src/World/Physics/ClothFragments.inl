@@ -48,11 +48,18 @@ void State::Regroup(const std::vector<uint32_t>& old)
 
 void State::CountPieces()
 {
+	// Repartitioning may renumber a bearing even when the counts match.
+	SettlingCached = PieceCountsDirty = StableBearings = false;
+	RestBounds = {vec3(std::numeric_limits<float>::max()),vec3(-std::numeric_limits<float>::max())};
 	Mesh.ActiveVertices = static_cast<uint32_t>(Mesh.Particles.size());
 	Mesh.ActiveFragments = Mesh.SleepingFragments = Mesh.RecycledFragments = 0;
 	for (const auto& piece : Pieces)
 	{
-		if (piece.Asleep) Mesh.ActiveVertices -= piece.Count;
+		if (piece.Asleep)
+		{
+			Mesh.ActiveVertices -= piece.Count;
+			RestBounds = RestBounds.Union(piece.Box);
+		}
 		if (piece.Retired) ++Mesh.RecycledFragments;
 		else if (piece.Asleep) ++Mesh.SleepingFragments;
 		else ++Mesh.ActiveFragments;
@@ -73,6 +80,8 @@ void State::WakeVertex(uint32_t vertex, bool cut)
 	PendingCutSupport |= cut;
 	SeamsCurrent=false;
 	piece.Asleep = false;
+	PieceCountsDirty = true;
+	SettlingCached = StableBearings = false;
 	MovingListReady = false;
 	// A cut supplies no momentum. For an impact, external velocity or
 	// moving support the old resting speed no longer bounds this step.
@@ -95,6 +104,14 @@ void State::WakeVertex(uint32_t vertex, bool cut)
 	{
 		const auto v = Members[k];
 		Mesh.Resting[v] = 0;
+		if (v < FrozenInputs.size() && FrozenInputs[v])
+		{
+			// Impact or support loss can wake an island between prediction
+			// and integration. Recover the exact phase before using its air.
+			if (Step && SampleWind)
+				Mesh.Particles[v].Wind = SampleWind(Mesh.Particles[v].Position);
+			FrozenInputs[v] = 0;
+		}
 		if (!Mesh.Dust.empty()) Mesh.Dust[v].w = 1.f;
 		if (Step && v<Nodes.size())
 		{
@@ -107,11 +124,11 @@ void State::WakeVertex(uint32_t vertex, bool cut)
 
 void State::WakeDependents(bool cut)
 {
-	if (!HasRest) return;
+	if (!HasRest || (StableBearings && (!Step || Step->SelfCollision))) return;
 	// A blade can split a supporting patch without displacing it. Track
 	// motion from the accepted contact, not from the last check, so slow
 	// drift cannot carry the bearing out from under the upper fragment.
-	bool changed;
+	bool stationary = true, changed;
 	do
 	{
 		changed = false;
@@ -124,6 +141,8 @@ void State::WakeDependents(bool cut)
 				LooseIsland[v.x]!=Invalid && LooseIsland[v.x]==LooseIsland[v.y] &&
 				LooseIsland[v.x]==LooseIsland[v.z] && (!Step || Step->SelfCollision);
 			if (intact && Mesh.Resting[v.x]==1) continue;
+			// Even a tolerated moving witness must be tested next tick.
+			stationary = false;
 			// Splitting a stationary face partitions its area but supplies
 			// no impulse to the next layer. Keep the actual material witness
 			// until PreparePieces checks it against the new connectivity.
@@ -149,6 +168,7 @@ void State::WakeDependents(bool cut)
 			changed = true;
 		}
 	} while (changed);
+	StableBearings = stationary;
 }
 
 void State::RestoreAwake()
@@ -329,8 +349,13 @@ void State::PreparePieces()
 	// The support query reads only this island, its member vertices and
 	// the common sweep list. Wake in material order after all readers join:
 	// a wake invalidates shared bounds and can release dependent pieces.
-	MaterialRanges(Pieces.size(),1024,[&](size_t begin, size_t end, uint32_t)
+	// Collect two flags per range to avoid walking an entire resting pile
+	// again just to discover that no collider reached it.
+	constexpr uint8_t wakeNeeded = 1, checkRound = 2;
+	std::array<uint8_t,MaxMaterialJobs> checks {};
+	MaterialRanges(Pieces.size(),1024,[&](size_t begin, size_t end, uint32_t job)
 	{
+		uint8_t pending = 0;
 		for (size_t id=begin; id<end; ++id)
 		{
 			auto& piece = Pieces[id];
@@ -359,13 +384,17 @@ void State::PreparePieces()
 				for (uint32_t index : MovingRounds)
 					if (WakeBounds[index].second.Overlaps(bounds)) { piece.CheckRounds=true; break; }
 			piece.NeedsWake = wake;
+			if (wake) pending |= wakeNeeded;
+			if (piece.CheckRounds) pending |= checkRound;
 		}
+		checks[job] = pending;
 	});
 	// Dormant triangles remain in Faces even after their elastic graph
 	// was compacted. Check them once for all candidate pieces, before
 	// changing any membership or waking dependents.
-	if (!MovingRounds.empty() && std::any_of(Pieces.begin(),Pieces.end(),
-		[](const Fragment& piece) { return piece.CheckRounds; }))
+	uint8_t pending = 0;
+	for (auto flags : checks) pending |= flags;
+	if (pending & checkRound)
 	{
 		for (const auto& face : Faces)
 		{
@@ -383,15 +412,17 @@ void State::PreparePieces()
 				if (!box.Overlaps(WakeBounds[index].second) ||
 					!MayTouchRound(Step->Colliders[index],a,b,c)) continue;
 				Pieces[id].NeedsWake=true;
+				pending |= wakeNeeded;
 				Pieces[id].CheckRounds=false;
 				break;
 			}
 		}
 	}
-	for (auto& piece : Pieces)
-		if (piece.NeedsWake) WakeVertex(Members[piece.First]);
+	if (pending & wakeNeeded)
+		for (auto& piece : Pieces)
+			if (piece.NeedsWake) WakeVertex(Members[piece.First]);
 	WakeDependents();
-	CountPieces();
+	if (PieceCountsDirty) CountPieces();
 	// A topology edit invalidates the bounds before the first prediction.
 	// The mass pass already knows the complete moving set. Reuse it for
 	// wind, support and grip passes before the next spatial refit.
@@ -559,9 +590,12 @@ void State::ReducePile(std::vector<Contact>& rows)
 	PatchRows.resize(Nodes.size());
 	KeepRow.assign(rows.size(),0);
 	PatchSlots.clear();
-	for (uint32_t i=0; i<rows.size(); ++i)
+	// The support geometry is frozen until CheckImpacts. Compute the
+	// load and the normal cone of each mobile corner independently.
+	// Invalid preserves a row outright. Each nibble otherwise encodes
+	// an unused corner (zero) or one of six signed axes (one to six).
+	auto classify = [&](const Contact& c) -> PatchCandidate
 	{
-		const auto& c = rows[i];
 		// A lifted scrap may span hundreds of stationary triangles. Merge
 		// grazing witnesses on its free surfaces as well. Never reduce the
 		// grip against another garment or an anchored panel.
@@ -569,7 +603,7 @@ void State::ReducePile(std::vector<Contact>& rows)
 		if (c.Other!=this || (Grab!=Invalid && (!loosePair || !LoadedHeap()) &&
 				(LooseIsland[c.V.x]==held || LooseIsland[c.V.w]==held)) ||
 			(!dense && (LooseIsland[c.V.x]==Invalid || LooseIsland[c.V.w]==Invalid)))
-		{ KeepRow[i]=1; continue; }
+			return {Invalid,0.f};
 		vec3 start(0), motion(0);
 		for (int k=0; k<4; ++k)
 		{
@@ -581,21 +615,46 @@ void State::ReducePile(std::vector<Contact>& rows)
 		// New impacts and crossings retain their complete sweep. When the
 		// moving witnesses merely enter the skin of a loose pile, retain
 		// the most restrictive normal in each cone for every moving corner.
-		const bool grazing = (EditingDamage || LoadedHeap()) && loosePair &&
-			glm::dot(start+motion,c.Normal)>=.05f*gap;
+		const float separation = glm::dot(start+motion,c.Normal);
+		const bool grazing = (EditingDamage || LoadedHeap()) && loosePair && separation>=.05f*gap;
 		if (!grazing && (Square(start)>gap*gap || Square(motion)>gap*gap))
-		{ KeepRow[i]=1; continue; }
+			return {Invalid,0.f};
 		const vec3 n = glm::abs(c.Normal);
 		const int axis = n.x>n.y ? (n.x>n.z ? 0 : 2) : (n.y>n.z ? 1 : 2);
-		const float load = gap-glm::dot(start+motion,c.Normal);
+		uint32_t slots = 0;
 		for (int k=0; k<4; ++k)
 		{
 			const float w = c.Coefficients[k];
 			if (!w || Fixed(c.V[k])) continue;
-			const uint32_t slot=2*axis+(w*c.Normal[axis]<0.f);
+			const uint32_t slot = 2*axis+(w*c.Normal[axis]<0.f);
+			slots |= (slot+1) << (4*k);
+		}
+		return {slots,gap-separation};
+	};
+	const bool split = rows.size() >= 2048 && JobSystem::IsRunning() && JobSystem::ParallelAllowed() &&
+		JobSystem::WorkerCount() != 0;
+	if (split)
+	{
+		PatchCandidates.resize(rows.size());
+		MaterialRanges(rows.size(),768,[&](size_t first, size_t end, uint32_t)
+		{
+			for (size_t i=first; i<end; ++i) PatchCandidates[i] = classify(rows[i]);
+		});
+	}
+	// Merge in the original contact order. Equal loads retain their
+	// first witness regardless of the number of workers.
+	for (uint32_t i=0; i<rows.size(); ++i)
+	{
+		const auto& c = rows[i];
+		const auto candidate = split ? PatchCandidates[i] : classify(c);
+		if (candidate.Slots == Invalid) { KeepRow[i]=1; continue; }
+		for (uint32_t k=0, mask=candidate.Slots; mask; ++k, mask>>=4)
+		{
+			if (!(mask&15u)) continue;
+			const uint32_t slot = (mask&15u)-1;
 			auto& row = PatchRows[c.V[k]][slot];
 			if (row.Index==Invalid) PatchSlots.emplace_back(c.V[k],slot);
-			const float score = load*std::abs(w);
+			const float score = candidate.Load*std::abs(c.Coefficients[k]);
 			if (row.Index==Invalid || score>row.Load) row={i,score};
 		}
 	}
@@ -683,6 +742,13 @@ void State::CheckImpacts(float h)
 		if (s.InverseMass==0.f && glm::dot(hit.Normal,Step->Gravity)<-.4f*glm::length(Step->Gravity))
 			Supports[id] = SupportKey(s);
 	}
+	uint32_t blocker = Invalid;
+	float strongest = 0.f;
+	// Beyond one skin of compression the hand is pushing against a
+	// support. Use the surface's clipped motion, including the reaction
+	// from the support, rather than driving through the ground.
+	const bool pressing = held!=Invalid && Square(GripTravel)>Thickness*Thickness &&
+		glm::dot(GripTravel,Step->Gravity)>0.f;
 	for (const auto& hit : Contacts)
 	{
 		auto& b = *hit.Other;
@@ -750,14 +816,22 @@ void State::CheckImpacts(float h)
 				// towards the rim. At the grip centre the hand supplies the
 				// full load, even under a stack of very small triangles.
 				float degree=1.f;
+				vec3 incoming;
 				if (grippedPatch && driven)
 				{
 					const float r=Unit(GripDistance[hit.V[i]]/GripSupport());
 					degree+=r*r*std::max(0.f,GripContacts[hit.V[i]]-1.f);
+					// The membrane can recoil when the palm first touches
+					// a settled patch. That projection is not hand motion.
+					// Apply the same radial falloff as BuildGrip, preserving
+					// the accepted incoming velocity at the free boundary.
+					incoming=pressing ? node.X-node.Start : glm::mix(h*owner.Mesh.Particles[hit.V[i]].Velocity,
+						GripTravel/float(Substeps),GripFalloff(r));
 				}
+				else incoming=hem ? FreeTravel[hit.V[i]] :
+					!driven && node.InvMass > 0.f ? h*owner.Mesh.Particles[hit.V[i]].Velocity : node.X-node.Start;
 				movingInv+=w*w*node.InvMass*degree;
-				incident += w*(hem ? FreeTravel[hit.V[i]] :
-					!driven && node.InvMass > 0.f ? h*owner.Mesh.Particles[hit.V[i]].Velocity : node.X-node.Start);
+				incident += w*incoming;
 				if (shared) incident+=w*top.WakeCorrection[hit.V[i]];
 			}
 		}
@@ -810,6 +884,14 @@ void State::CheckImpacts(float h)
 			}
 		}
 		const float transmitted=closing*restingInv/std::max(1.e-12f,movingInv+restingInv);
+		if (grippedPatch && driven && GripBlocked && approach>wake)
+		{
+			// A sustained hand load can mobilise a supporting scrap even
+			// when sharing a single impact over many edges exhausted the
+			// incoming velocity. Rank direct witnesses before that sharing.
+			const float score=approach*restingInv/std::max(1.e-12f,movingInv+restingInv);
+			if (score>strongest) { strongest=score; blocker=bottom; }
+		}
 		const float threshold = (driven || island==Invalid || !base.LoadedHeap()) ? .5f*wake : wake;
 		if (transmitted>threshold || (driven && !shared && (top.Grab==upper || approach>.5f*wake)) ||
 			(approach>1.e-6f && top.Nodes[upper].InvMass==0.f))
@@ -818,6 +900,13 @@ void State::CheckImpacts(float h)
 			base.WakeVertex(bottom);
 		}
 		else recordSupport();
+	}
+	// At most one additional receiver per blocked palm and substep.
+	// The ordinary coupled solve still decides how far either piece moves.
+	if (blocker!=Invalid && Fixed(blocker))
+	{
+		WokeOnContact=true;
+		WakeVertex(blocker);
 	}
 }
 
@@ -829,12 +918,28 @@ void State::Settle(float dt)
 	const float pressure = policy.AutoPerformance ? policy.Pressure : 0.f;
 	const float wait = glm::mix(.48f,std::max(2.f*dt,.032f),pressure);
 	const float speed = glm::mix(.04f,.19f,pressure);
-	for (uint32_t index=0; index<Pieces.size(); ++index)
+	// Once the quiet timer saturates, a stationary island larger than
+	// the physical dust limit cannot change here, even if the camera or
+	// thickness changes. A wake or new membership invalidates the list.
+	constexpr float maxDustDiameter = .008f;
+	const bool compact = Pieces.size() >= 512 && Mesh.SleepingFragments > Pieces.size()/2 && Mesh.Dust.empty();
+	const bool reuse = compact && SettlingCached;
+	if (!reuse) Settling.clear();
+	const size_t scheduled = reuse ? Settling.size() : Pieces.size();
+	size_t next = 0;
+	for (uint32_t index=0; index<scheduled; ++index)
 	{
-		const auto id = SupportId(index);
+		const auto id = reuse ? Settling[index] : SupportId(index);
 		auto& piece = Pieces[id];
 		piece.CutSupport=false;
 		if (piece.Retired) continue;
+		if (compact)
+		{
+			if (piece.Asleep && piece.Quiet >= 1.f && piece.Age == 0.f &&
+				Square(piece.Box.Hi-piece.Box.Lo) > maxDustDiameter*maxDustDiameter) continue;
+			if (reuse) Settling[next++] = id;
+			else Settling.push_back(id);
+		}
 		if (!piece.Asleep)
 		{
 			piece.SupportedSpeed = std::numeric_limits<float>::max();
@@ -885,6 +990,7 @@ void State::Settle(float dt)
 			}
 			if (!settle) continue;
 			piece.Asleep = true;
+			PieceCountsDirty = true;
 			piece.SupportSkin = skin;
 			piece.SupportedArea = mass/Density;
 			piece.Support = foundation;
@@ -907,7 +1013,7 @@ void State::Settle(float dt)
 		// cannot disappear just because their area or angular size is small.
 		const vec3 center = .5f*(piece.Box.Lo+piece.Box.Hi);
 		const float size2 = Square(piece.Box.Hi-piece.Box.Lo);
-		const float limit = std::min(.008f,2.5f*Thickness);
+		const float limit = std::min(maxDustDiameter,2.5f*Thickness);
 		bool tiny = policy.RecycleDust && Mesh.ViewHeight && size2<=limit*limit;
 		if (tiny)
 		{
@@ -932,11 +1038,14 @@ void State::Settle(float dt)
 		piece.Retired = fade<=0.f;
 		if (piece.Retired)
 		{
+			PieceCountsDirty = true;
 			// A second cut may patch the tree before the next refit. A
 			// retired leaf must stop receiving contacts in either path.
 			CachedBounds = ReceiverBounds = false;
 			RefitPatch.clear();
 		}
 	}
-	CountPieces();
+	if (reuse) Settling.resize(next);
+	SettlingCached = compact;
+	if (PieceCountsDirty) CountPieces();
 }

@@ -1646,13 +1646,15 @@ void State::Tear()
 	// Both incident torn half-edges at a tip point back into the crack.
 	// Along an open lip the two directions instead cancel.
 	std::vector<vec2> tips;
-	if (!Mesh.EdgeDamage.empty())
+	if (!ActiveHems.empty())
 	{
 		tips.assign(Nodes.size(),vec2(0));
-		for (size_t i = 0; i < Mesh.EdgeDamage.size(); ++i)
+		// Only endpoints of loaded bonds are read below. Cold islands
+		// have no such bonds. Restored islands are disjoint and preserve
+		// the original half-edge order at every participating vertex.
+		for (const auto& hem : ActiveHems)
 		{
-			if (!Mesh.EdgeDamage[i]) continue;
-			const uint32_t a = Mesh.Indices[i], b = Mesh.Indices[i%3 == 2 ? i-2 : i+1];
+			const auto a = hem.x, b = hem.y;
 			const vec2 d = direction(a,b);
 			tips[a] -= d;
 			tips[b] += d;

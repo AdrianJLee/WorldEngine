@@ -78,9 +78,121 @@ struct PileEdgeAudit
 	}
 };
 
+// A material sample chosen before cutting usually lands on a tiny scrap.
+// Lift the largest sleeping component, then a large patch with other
+// material piled on top of its centre. Select both from published geometry.
+template<class Tick>
+void LiftLayeredPile(Scene& scene, std::array<Entity,3> targets, float height, float pitch, Tick tick, bool buried)
+{
+	const auto& sheet = Frame(scene,targets[0]);
+	std::vector<uint32_t> labels;
+	const auto before = ClothIslandCount(sheet,&labels);
+	const auto loose = sheet.SleepingFragments+sheet.ActiveFragments;
+	std::vector<glm::vec3> centres(labels.size(),glm::vec3(0));
+	std::vector<uint32_t> sizes(labels.size());
+	uint32_t group=0, largest=0;
+	for (uint32_t i=0; i<labels.size(); ++i)
+	{
+		if (sheet.Resting[i]!=1) continue;
+		const auto id=labels[i];
+		centres[id]+=sheet.Positions[i];
+		if (++sizes[id]>largest) { largest=sizes[id]; group=id; }
+	}
+	CHECK(largest>3);
+	std::vector<uint32_t> sample(labels.size());
+	std::vector<float> nearest(labels.size(),std::numeric_limits<float>::max());
+	for (uint32_t i=0; i<labels.size(); ++i)
+	{
+		const auto id=labels[i];
+		if (!sizes[id]) continue;
+		const float d=glm::distance(sheet.Positions[i],centres[id]/float(sizes[id]));
+		if (d<nearest[id]) { nearest[id]=d; sample[id]=i; }
+	}
+	const float radius=targets[0].GetComponent<ClothDamageComponent>().GrabRadius;
+	CHECK(radius>0.f);
+	float cover=0.f;
+	if (buried)
+	{
+		for (uint32_t id=0; id<sizes.size(); ++id)
+		{
+			if (sizes[id]<4 || sizes[id]*4<largest) continue;
+			const auto centre=sheet.Positions[sample[id]];
+			float score=0.f;
+			for (uint32_t i=0; i<labels.size(); ++i)
+			{
+				if (labels[i]==id || sheet.Resting[i]!=1) continue;
+				const auto delta=sheet.Positions[i]-centre;
+				if (delta.y < -sheet.Thickness) continue;
+				score+=std::max(0.f,1.f-glm::dot(delta,delta)/(radius*radius));
+			}
+			if (score>cover) { cover=score; group=id; }
+		}
+		CHECK(cover>0.f);
+	}
+	std::array<uint32_t,3> grip {sample[group],0,0};
+	const auto& cape=targets[1].GetComponent<ClothComponent>();
+	const auto& skirt=targets[2].GetComponent<ClothComponent>();
+	CHECK(cape.Rows>4 && cape.Columns>2 && skirt.Rows>4 && skirt.Columns>1);
+	grip[1]=(cape.Rows-4)*cape.Columns+2;
+	grip[2]=(skirt.Rows-4)*skirt.Columns+uint32_t(.75f*skirt.Columns);
+	const auto tears=sheet.TornEdges;
+	std::array<glm::vec3,3> start;
+	for (size_t k=0; k<targets.size(); ++k)
+		start[k]=Frame(scene,targets[k]).Positions.at(grip[k]);
+	const auto goal=(start[1]+start[2]+start[0])/3.f+glm::vec3(0,.22f,0);
+	std::array<float,3> progress {};
+	std::array<float,120> times {};
+	uint32_t peakRows=0, peakActive=0, peakLayers=0;
+	float depth=0.f, lift=0.f;
+	for (int i=0; i<int(times.size()); ++i)
+	{
+		const float t=std::min(1.f,i*Dt/.72f);
+		for (size_t k=0; k<targets.size(); ++k)
+		{
+			if (i<60) CHECK(ClothSystem::Grab(scene,targets[k],grip[k],start[k]+t*t*(3-2*t)*(goal-start[k])));
+			else if (i==60) CHECK(ClothSystem::Release(scene,targets[k]));
+		}
+		tick();
+		const auto& linen=Frame(scene,targets[0]);
+		CHECK(!linen.RecycledFragments && linen.ActiveFragments+linen.SleepingFragments>=loose);
+		CHECK(linen.Positions.at(grip[0]).y>=height-.01f*linen.Thickness);
+		if (i<60)
+		{
+			CHECK(!linen.Resting.at(grip[0]));
+			lift=std::max(lift,linen.Positions.at(grip[0]).y-start[0].y);
+		}
+		for (size_t k=0; k<targets.size(); ++k)
+		{
+			const auto& current=Frame(scene,targets[k]);
+			const auto travel=current.Positions.at(grip[k])-start[k];
+			CHECK(std::isfinite(glm::length(travel)));
+			if (i<60) progress[k]=std::max(progress[k],glm::dot(travel,glm::normalize(goal-start[k])));
+			depth=std::max(depth,current.MaxPenetration);
+			peakLayers=std::max(peakLayers,current.LayerContacts);
+		}
+		peakRows=std::max(peakRows,linen.ContactConstraints);
+		peakActive=std::max(peakActive,linen.ActiveFragments);
+		times[i]=linen.SolverMs;
+	}
+	const auto& after=Frame(scene,targets[0]);
+	std::sort(times.begin(),times.end());
+	std::cout << "Layered pickup vertices=" << sizes[group] << " cover=" << cover << " lift=" << lift
+		<< " m forward (linen/cape/skirt)="
+		<< progress[0] << "/" << progress[1] << "/" << progress[2] << " m tears=" << after.TornEdges-tears
+		<< " contacts=" << peakRows << " layer contacts=" << peakLayers << " depth=" << depth
+		<< " m active peak/settled=" << peakActive << "/" << after.ActiveFragments
+		<< " solver P99=" << times[size_t(std::ceil(.99*times.size()))-1] << " ms max=" << times.back() << " ms\n";
+	CHECK(*std::min_element(progress.begin(),progress.end())>pitch && peakLayers && peakRows);
+	// Sliding along the floor or moving only a few skins is not a pickup.
+	CHECK(goal.y-start[0].y>radius && lift>radius && progress[0]>.5f*glm::distance(goal,start[0]));
+	CHECK(after.ActiveFragments<peakActive && after.SleepingFragments>after.ActiveFragments);
+	CHECK(ClothIslandCount(after)>=before && after.TornEdges>tears);
+	for (auto target : targets) CheckPileIslands(Frame(scene,target));
+}
+
 // A repeatable CPU-only complement to pile.py. The fixed sequence isolates
 // pile physics from presentation jitter. Its timings are not host frame times.
-void PilePhysics(WorldContext& context, bool wardrobe)
+void PilePhysics(WorldContext& context, bool wardrobe, int burst=0)
 {
 	auto scene = Load(context);
 	scene->SetActiveDataLayers(1u | 4u | (wardrobe ? 2u : 0u));
@@ -133,7 +245,8 @@ void PilePhysics(WorldContext& context, bool wardrobe)
 	std::vector<ClothBladeRay> rays(9);
 	uint32_t effective=0;
 	std::array<uint32_t,3> strokes {}, segments {};
-	for (int j=1; j<=1000; ++j)
+	const int inputs=burst ? 1500 : 1000;
+	for (int j=1; j<=inputs; ++j)
 	{
 		const int slot=(j-1)%10;
 		const int owner=wardrobe && (slot==1 || slot==2) ? slot : 0;
@@ -172,10 +285,9 @@ void PilePhysics(WorldContext& context, bool wardrobe)
 		strokes[owner]+=count>0;
 		effective+=count>0;
 		if (count && j%11==0) CheckPileIslands(Frame(*scene,target));
-		// Two fixed ticks per three inputs also cover a cut before the
-		// previous cut has received a physics tick.
-		if (j%3) tick();
-		if (j==100 || j==500 || j==1000)
+		// Include pairs of strokes without an intervening fixed tick.
+		if (j%(burst ? burst : 3)) tick();
+		if (j==100 || j==500 || j==1000 || j==inputs)
 			std::cout << "Pile inputs=" << j << " effective=" << effective << " cuts=" << segments[0]+segments[1]+segments[2]
 				<< " active=" << pose().ActiveFragments << " sleeping=" << pose().SleepingFragments
 				<< " vertices=" << pose().Positions.size() << '\n';
@@ -190,8 +302,14 @@ void PilePhysics(WorldContext& context, bool wardrobe)
 			<< " active vertices=" << sheet.ActiveVertices << '\n';
 	}
 	const auto& settled=pose();
-	CHECK(effective>500 && settled.TopologyRevision!=initial && settled.SleepingFragments>settled.ActiveFragments);
+	CHECK(effective>uint32_t(inputs/2) && settled.TopologyRevision!=initial && settled.SleepingFragments>settled.ActiveFragments);
 	CHECK(settled.ActiveVertices<settled.Positions.size()/2 && !settled.RecycledFragments);
+	if (burst)
+	{
+		LiftLayeredPile(*scene,targets,height,pitch,tick,false);
+		LiftLayeredPile(*scene,targets,height,pitch,tick,true);
+		return;
+	}
 	const auto pieces=settled.SleepingFragments+settled.ActiveFragments;
 	const auto tears=settled.TornEdges;
 	PileEdgeAudit edgeAudit(Read("cloth/curtain.wcloth"),curtain.GetComponent<TransformComponent>().Scale);
@@ -232,6 +350,10 @@ void PilePhysics(WorldContext& context, bool wardrobe)
 			lowest=std::min(lowest,p.y-height);
 			times.push_back(f.SolverMs);
 		}
+		if (!(travel>pose().Thickness))
+			std::cerr << "Resting grip round=" << round << " vertex=" << id << " travel=" << travel
+				<< " thickness=" << pose().Thickness << " start height=" << start.y-height
+				<< " mesh pitch=" << pitch << " m\n";
 		CHECK(travel>pose().Thickness);
 		moved+=travel>pitch;
 	}
@@ -303,4 +425,53 @@ void PilePhysics(WorldContext& context, bool wardrobe)
 	CHECK(glm::distance(pose().Positions[selected],restingPose[selected])<1.e-5f);
 	CheckPileIslands(pose());
 	std::cout << "Paused brush updated " << changed << " normals on live, disconnected material.\n";
+
+	// Move the showcase's real wind volume over a settled patch. Its
+	// strength and phase do not change on entry. A cache keyed only on
+	// strength (or on whether a local source exists) misses this wake.
+	ClothSystem::SetPaused(*scene,curtain,false);
+	auto breeze=Actor(*scene,11);
+	auto& air=breeze.GetComponent<LocalWindComponent>();
+	auto& origin=breeze.GetComponent<TransformComponent>().Location;
+	float gravity=scene->GetWorldSettings().Gravity;
+	if (!std::isfinite(gravity)) gravity=PhysicsSettings::Get().Gravity;
+	if (!std::isfinite(gravity)) gravity=Physics3DWorld::kGravity;
+	const float g=std::abs(gravity*interaction.GravityScale);
+	CHECK(g>0.f && painted.Fabric.Density>0.f && painted.Fabric.AirDrag>0.f && config.WindScale>0.f);
+	air.Type=LocalWindType::Directional;
+	air.Direction=up;
+	air.Radius=std::max(.5f,12.f*pitch);
+	air.Strength=std::min(20.f,std::sqrt(32.f*g*painted.Fabric.Density/(1.225f*painted.Fabric.AirDrag))/config.WindScale);
+	origin=restingPose[selected]+up*(2.f*air.Radius+config.Length);
+	for (int i=0; i<90; ++i) tick();
+	const auto beforeWind=pose().Positions;
+	const auto still=pose().Resting;
+	uint32_t witness=UINT32_MAX;
+	float projected=0.f;
+	for (size_t i=0; i<pose().Indices.size(); i+=3)
+	{
+		const auto* v=pose().Indices.data()+i;
+		if (still[v[0]]!=1 || still[v[1]]!=1 || still[v[2]]!=1) continue;
+		const auto& point=beforeWind[v[0]];
+		const auto normal=glm::cross(beforeWind[v[1]]-point,beforeWind[v[2]]-point);
+		if (std::abs(normal.y)>projected)
+		{
+			projected=std::abs(normal.y);
+			witness=v[0];
+		}
+	}
+	CHECK(witness!=UINT32_MAX && projected>0.f);
+	origin=beforeWind[witness];
+	float rise=0.f;
+	for (int i=0; i<12; ++i)
+	{
+		tick();
+		if (!i) CHECK(!pose().Resting.at(witness));
+		for (size_t v=0; v<still.size(); ++v)
+			if (still[v]==1 && glm::distance(beforeWind[v],origin)<.25f*air.Radius)
+				rise=std::max(rise,pose().Positions.at(v).y-beforeWind[v].y);
+	}
+	CHECK(rise>pose().Thickness && pose().ActiveFragments+pose().SleepingFragments>=pieces);
+	CheckPileIslands(pose());
+	std::cout << "Moving local wind lifted previously resting linen by " << rise << " m.\n";
 }

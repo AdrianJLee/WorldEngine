@@ -111,12 +111,13 @@ uint32_t& State::EdgeSlot(uint32_t a, uint32_t b)
 	return EdgeSlots[slot];
 }
 
-void State::AccumulateHem(size_t i, std::vector<vec2>& freeYarn) const
+void State::AccumulateHem(size_t i, std::vector<vec2>& freeYarn)
 {
 	const auto& index=Mesh.Indices;
 	const auto& particles=Mesh.Particles;
 	if (!Mesh.EdgeDamage[i]) return;
 	const uint32_t a = index[i], b = index[i%3 == 2 ? i-2 : i+1];
+	ActiveHems.emplace_back(a,b);
 	vec2 axis = particles[b].UV - particles[a].UV;
 	if (PeriodicU) axis.x -= std::round(axis.x);
 	axis = glm::abs(axis);
@@ -302,7 +303,11 @@ void State::Rebuild(float density, bool patch)
 				}
 				for (uint32_t k=piece.First; k<piece.First+piece.Count; ++k)
 				{
-					const auto& w=particles[Members[k]].Weights;
+					// Scene paint invalidates the frozen snapshot before it
+					// edits connectivity. Standalone solvers keep the full check.
+					const auto v=Members[k];
+					if (v<FrozenInputs.size() && FrozenInputs[v]) continue;
+					const auto& w=particles[v].Weights;
 					if (w.Pin<=0.f && w.MaxDistance>0.f) continue;
 					pinned[job].emplace_back(uint32_t(i),Members[k]);
 					break;
@@ -412,6 +417,7 @@ void State::Rebuild(float density, bool patch)
 	freeYarn.clear();
 	auto prepareHem = [&]()
 	{
+		ActiveHems.clear();
 		if (!Mesh.EdgeDamage.empty())
 		{
 			freeYarn.resize(count,vec2(0));
@@ -666,15 +672,11 @@ void State::RefreshTethers(bool useWarmSurfaces)
 	{
 		auto& exposed = ExposureScratch;
 		exposed.clear();
-		// Dormant islands have no path to a pin. Their lips cannot
-		// contribute to suspension loss. A paint-only refresh must use
-		// the whole mesh because a wake may have repurposed WarmSurfaces.
-		const size_t corners = useWarmSurfaces ? 3*WarmSurfaces.size() : Mesh.EdgeDamage.size();
-		for (size_t k = 0; k < corners; ++k)
+		// Dormant islands have no path to a pin. A cut or an impact that
+		// restores one appends its hems with its elastic constraints.
+		for (const auto& hem : ActiveHems)
 		{
-			const size_t i = useWarmSurfaces ? 3*WarmSurfaces[k/3]+k%3 : k;
-			if (!Mesh.EdgeDamage[i]) continue;
-			const auto a = Mesh.Indices[i], b = Mesh.Indices[i%3 == 2 ? i-2 : i+1];
+			const auto a = hem.x, b = hem.y;
 			if (Tethers[a].Anchor == Invalid) continue;
 			if (exposed.empty()) exposed.resize(count, 0.f);
 			exposed[a] += glm::distance(particles[a].Rest, particles[b].Rest);
@@ -725,13 +727,11 @@ void State::RefreshTethers(bool useWarmSurfaces)
 	{
 		auto& direction = DirectionScratch;
 		direction.assign(count,vec3(0));
-		const size_t corners = useWarmSurfaces ? 3*WarmSurfaces.size() : Mesh.EdgeDamage.size();
-		for (size_t k = 0; k < corners; ++k)
+		for (const auto& hem : ActiveHems)
 		{
-			const size_t i = useWarmSurfaces ? 3*WarmSurfaces[k/3]+k%3 : k;
-			if (Mesh.EdgeDamage[i] && Tethers[Mesh.Indices[i]].Anchor != Invalid)
+			const auto a = hem.x, b = hem.y;
+			if (Tethers[a].Anchor != Invalid)
 			{
-				const auto a = Mesh.Indices[i], b = Mesh.Indices[i%3 == 2 ? i-2 : i+1];
 				const vec3 d = glm::normalize(particles[b].Rest-particles[a].Rest);
 				direction[a] += d;
 				direction[b] -= d;
@@ -872,11 +872,17 @@ void State::Begin(float density)
 	// Snapshot live paint values alongside the mass update. The membrane and
 	// edge passes no longer walk the entire particle record for every corner.
 	if (Step->Tearing) Strength.resize(Nodes.size());
+	const auto frozen = HasRest ? FrozenPrefix : 0;
+	FrozenPrefix = 0;
+	if (SceneStaged && HasRest) FrozenInputs.resize(Nodes.size());
+	else FrozenInputs.clear();
 	MaterialRanges(Nodes.size(),4096,[&](size_t begin, size_t end, uint32_t job)
 	{
 		Changes local;
 		for (size_t i=begin; i<end; ++i)
 		{
+			if (i < frozen && FrozenInputs[i] && Mesh.Resting[i] == 1) continue;
+			if (!FrozenInputs.empty()) FrozenInputs[i] = 0;
 			auto& p = Mesh.Particles[i];
 			if (Step->Tearing) Strength[i] = p.Weights.Strength;
 			local.Stiffness |= Stiffness[i] != p.Weights.Stiffness;
@@ -899,11 +905,28 @@ void State::Begin(float density)
 					local.Displaced.push_back(static_cast<uint32_t>(i));
 				else if (stimulated(static_cast<uint32_t>(i)))
 					local.Stimulated.push_back(static_cast<uint32_t>(i));
+				else if (!FrozenInputs.empty())
+				{
+					// Relative to the sample just tested, bound the entire
+					// oscillation, including multiple overlapping wind sources.
+					// Keep uncertain witnesses on the ordinary per-tick path.
+					FrozenInputs[i] = WindSwing.empty() || Step->Material.AirDrag <= 0.f ||
+						(glm::length(p.Wind-Pieces[LooseIsland[i]].Wind) + WindSwing[i])*sensitivity < .59f;
+				}
 			}
 			Nodes[i] = {p.Position, (pinned || Mesh.Resting[i]) ? 0.0f : 1.0f / std::max(p.Mass, 1.0e-12f), p.Position, radius};
 		}
 		changes[job] = std::move(local);
 	});
+	// Snapshot before processing wakes. In particular a newly settled
+	// piece must go through one mass pass to synchronize its start pose.
+	if (SceneStaged && HasRest)
+	{
+		SampledSensitivity = Mesh.Performance.WakeSensitivity;
+		SampledDrag = Step->Material.AirDrag > 0.f;
+		SampledTearing = Step->Tearing;
+	}
+	SceneStaged = false;
 	TargetsChanged = false;
 	bool changedSupport = false, changedStiffness = false;
 	for (const auto& change : changes)

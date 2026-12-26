@@ -1,5 +1,6 @@
 #include "wldpch.h"
 #include "World/Physics/ClothSolver.h"
+#include "World/Physics/ClothSceneInputs.h"
 #include "World/Core/Thread/JobSystem.h"
 
 #include <algorithm>
@@ -139,6 +140,7 @@ namespace World::ClothDetail
 		&& offsetof(Chart, Radius) == 48 && offsetof(Chart, Root) == 52
 		&& offsetof(Chart, X) == 56 && offsetof(Chart, Y) == 60);
 
+	constexpr uint32_t MaxMaterialJobs = 6;
 	struct State;
 	struct RigidSweep;
 	struct Contact
@@ -358,6 +360,9 @@ namespace World::ClothDetail
 		// not. A staged cut carries this map down to every child triangle.
 		std::vector<uint32_t> SurfaceToFace;
 		std::vector<vec2> FreeYarn;
+		// Directed, damaged half-edges of the current elastic graph. A
+		// detached splice can renumber faces, but not existing material ids.
+		std::vector<glm::uvec2> ActiveHems;
 		uint32_t TreeEdits = 0;
 		std::vector<Block> Blocks;
 		// Complete disconnected graphs appended after the last compaction.
@@ -392,6 +397,19 @@ namespace World::ClothDetail
 		// the pieces in order of their first material vertex.
 		std::vector<uint32_t> SupportOrder;
 		uint32_t SupportId(uint32_t i) const { return SupportOrder.empty() ? i : SupportOrder[i]; }
+		// Ordered subset still requiring the end-of-tick settle/dust pass.
+		// The support, wind and collision queries always see every island.
+		std::vector<uint32_t> Settling;
+		bool SettlingCached = false, PieceCountsDirty = false, StableBearings = false;
+		// A sleeping vertex is reusable only after a complete input snapshot
+		// in that pose. WakeVertex revokes it even for a one-tick wake.
+		std::vector<uint8_t> FrozenInputs;
+		std::vector<float> WindSwing;
+		SceneInputs::WindSampler SampleWind;
+		size_t FrozenPrefix = 0;
+		bool SceneStaged = false, SampledTearing = false, SampledDrag = false;
+		float SampledSensitivity = 0.f;
+		Bounds RestBounds {};
 		std::vector<uint8_t> TreeMotion;
 		// Independent sleeping islands retain immutable triangles and collision
 		// ownership, but need no edge graph, bending rows or grip stencils.
@@ -462,7 +480,11 @@ namespace World::ClothDetail
 		// Each dynamic corner chooses its most loaded resting contact per
 		// normal cone. Rows selected by either side stay in the manifold.
 		struct PatchRow { uint32_t Index=Invalid; float Load=0.f; };
+		struct PatchCandidate { uint32_t Slots; float Load; };
+		static_assert(sizeof(PatchCandidate) == 8 && offsetof(PatchCandidate, Slots) == 0 &&
+			offsetof(PatchCandidate, Load) == 4);
 		std::vector<std::array<PatchRow,6>> PatchRows;
+		std::vector<PatchCandidate> PatchCandidates;
 		std::vector<std::pair<uint32_t,uint32_t>> PatchSlots;
 		std::vector<uint8_t> KeepRow;
 		void ReducePile(std::vector<Contact>& rows);
@@ -551,7 +573,7 @@ namespace World::ClothDetail
 
 		void Rebuild(float density, bool patch = false);
 		uint32_t& EdgeSlot(uint32_t a, uint32_t b);
-		void AccumulateHem(size_t i, std::vector<vec2>& freeYarn) const;
+		void AccumulateHem(size_t i, std::vector<vec2>& freeYarn);
 		void LinkMaterialFace(const uvec3& ids, const std::vector<vec2>& freeYarn,
 			const std::vector<uint32_t>& firstHinge, const std::vector<uint32_t>& nextHinge);
 		void RefreshAdjacency(size_t firstEdge = 0);
@@ -639,7 +661,6 @@ namespace World::ClothDetail
 	// Cuts append material ids even when most of the sheet is at rest.
 	// Partition linear scans by their actual footprint, independently of
 	// the much smaller dynamic projection graph. All reductions stay ordered.
-	constexpr uint32_t MaxMaterialJobs = 6;
 	template<typename F>
 	void MaterialRanges(size_t size, size_t grain, const F& fn)
 	{
@@ -671,6 +692,29 @@ namespace World
 	{
 		using State::State;
 	};
+
+	ClothDetail::SceneInputs ClothDetail::SceneInputs::Stage(ClothSolver& solver, const ClothStep& step,
+		size_t unchanged, glm::vec3& low, glm::vec3& high, WindSampler sample)
+	{
+		auto& s = *solver.m_Impl;
+		// A preview sample need not be followed by an advance. Only the
+		// preceding *consumed* snapshot can prove a particle is unchanged.
+		const bool reuse = !s.SceneStaged && unchanged && s.HasRest && s.FrozenInputs.size() >= unchanged &&
+			s.Thickness == step.Material.Thickness && s.Density == step.Material.Density &&
+			s.SampledTearing == step.Tearing && s.SampledDrag == (step.Material.AirDrag > 0.f) &&
+			s.SampledSensitivity == solver.Performance.WakeSensitivity;
+		s.SceneStaged = true;
+		s.FrozenPrefix = reuse ? unchanged : 0;
+		s.SampleWind = std::move(sample);
+		if (s.HasRest && s.SampleWind) s.WindSwing.resize(solver.Particles.size());
+		else s.WindSwing.clear();
+		if (reuse)
+		{
+			low = s.RestBounds.Lo;
+			high = s.RestBounds.Hi;
+		}
+		return {reuse ? s.FrozenInputs.data() : nullptr, s.WindSwing.empty() ? nullptr : s.WindSwing.data()};
+	}
 
 	ClothSolver::ClothSolver() : m_Impl(std::make_unique<Impl>(*this)) {}
 	ClothSolver::~ClothSolver() = default;
@@ -735,6 +779,10 @@ namespace World
 		m_Impl->AttachedAtRest.clear();
 		m_Impl->Pieces.clear();
 		m_Impl->StaticSupports.clear();
+		m_Impl->FrozenInputs.clear();
+		m_Impl->SampleWind = {};
+		m_Impl->FrozenPrefix = 0;
+		m_Impl->SceneStaged = false;
 		m_Impl->LooseIsland.clear();
 		m_Impl->CutSources.clear();
 		RecycledFragments = ContactConstraints = 0;
@@ -766,6 +814,8 @@ namespace World
 	void ClothSolver::WakePaintedSupports()
 	{
 		auto& s = *m_Impl;
+		s.FrozenInputs.clear();
+		s.FrozenPrefix = 0;
 		if (s.Tethers.size()!=Particles.size() || Resting.size()!=Particles.size()) return;
 		bool changed = false, woke = false;
 		for (uint32_t i=0; i<Particles.size(); ++i)
@@ -874,7 +924,10 @@ namespace World
 		if (!(dt > 0.0f) || !std::isfinite(dt))
 		{
 			for (State* s : all)
+			{
+				s->SampleWind = {};
 				s->Step = nullptr;
+			}
 			return;
 		}
 		// Only coupled solvers need a common time grid. An independent distant
@@ -1168,13 +1221,15 @@ namespace World
 							s->FindContacts<Pass::value>(*task.Other, left, right, task.Forward, back);
 					}
 				};
-				// Bound worker wakeups even when a pile of scraps produces thousands
-				// of overlapping subtree pairs. Dense jobs are taken as workers finish.
+				// Short sweeps rarely cover the cost of waking more workers.
+				// Expand only when the current swept bounds have produced
+				// enough batches to keep each additional worker occupied.
 				const auto jobs = static_cast<uint32_t>(rigidJobs + contactJobs.size());
 				if (parallel && jobs > 1 && particleCount >= 512)
 				{
 					alignas(64) std::atomic<uint32_t> cursor {0};
-					RunBlocks(std::min({jobs, JobSystem::WorkerCount() + 1u, 10u}), [&](uint32_t)
+					const auto lanes = std::clamp(jobs / 16u, 10u, 18u);
+					RunBlocks(std::min({jobs, JobSystem::WorkerCount() + 1u, lanes}), [&](uint32_t)
 					{
 						for (;;)
 						{
@@ -1517,6 +1572,7 @@ namespace World
 					s->Tear();
 				torn += s->Mesh.TornEdges - beforeTear;
 				s->Mesh.TopologyMs = std::chrono::duration<float,std::milli>(Timer::now()-tearStart).count();
+				s->SampleWind = {};
 				s->Step = nullptr;
 			}
 			if (trace)

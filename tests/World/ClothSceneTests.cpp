@@ -2172,10 +2172,19 @@ int main(int argc,char** argv)
 	{
 		Project isolated;
 		World::WorldContext context;
-		if (argc==2 && (std::string(argv[1])=="--pile-physics" || std::string(argv[1])=="--pile-wardrobe"))
+		const std::string mode = argc==2 ? argv[1] : "";
+		if (mode=="--pile-physics" || mode=="--pile-wardrobe" || mode=="--pile-layers")
 		{
-			JobSystem::Init(6);
-			try { PilePhysics(context,std::string(argv[1])=="--pile-wardrobe"); }
+			if (mode=="--pile-layers") JobSystem::Init();
+			else JobSystem::Init(6);
+			try
+			{
+				if (mode=="--pile-layers")
+				{
+					for (int burst : {2,5}) PilePhysics(context,true,burst);
+				}
+				else PilePhysics(context,mode=="--pile-wardrobe");
+			}
 			catch (...) { JobSystem::Shutdown(); throw; }
 			JobSystem::Shutdown();
 			return 0;

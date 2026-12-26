@@ -1,5 +1,6 @@
 #include "wldpch.h"
 #include "World/Physics/ClothSystem.h"
+#include "World/Physics/ClothSceneInputs.h"
 #include "World/Asset/AssetCatalog.h"
 #include "World/Core/WorldContext.h"
 #include "World/Core/Thread/JobSystem.h"
@@ -20,6 +21,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstring>
 #include <exception>
 #include <filesystem>
 #include <limits>
@@ -81,6 +83,20 @@ namespace World
 			const Asset::WModelData* Garment() const { return StaticModel ? StaticModel.get() : Model(); }
 		};
 
+		struct AirSource
+		{
+			LocalWindComponent Settings;
+			glm::mat4 World {1.f}, Inverse {1.f};
+			glm::vec3 Direction {1,0,0};
+			bool operator==(const AirSource& other) const
+			{
+				const auto& a = Settings;
+				const auto& b = other.Settings;
+				return World == other.World && Direction == other.Direction && a.Radius == b.Radius &&
+					a.Strength == b.Strength && a.Speed == b.Speed && a.Decay == b.Decay && a.Type == b.Type;
+			}
+		};
+
 		struct Instance
 		{
 			std::unique_ptr<ClothSolver> Solver;
@@ -97,6 +113,12 @@ namespace World
 			glm::mat4 Root {1.f};
 			glm::vec3 Scale {1.f};
 			std::vector<glm::vec3> Targets;
+			// A fracture appends particles. Existing particles keep their
+			// original source ids and weights until a solver is replaced.
+			size_t EmbeddedTargets = 0, SampledParticles = 0;
+			glm::vec3 AppliedWind {0.f};
+			float AppliedScale = 0.f;
+			std::vector<AirSource> SampledWind;
 			std::vector<ClothBodyCapsule> LastCapsules;
 			std::vector<glm::vec3> DisplayTangents, DisplayBitangents;
 			std::vector<uint8_t> CachedBasis;
@@ -112,13 +134,6 @@ namespace World
 			float PublishedCutAlpha = -1.f;
 			bool SafetyFloor = false;
 			const Fabric* Asset() const { return Preview ? Preview.get() : Source.get(); }
-		};
-
-		struct AirSource
-		{
-			LocalWindComponent Settings;
-			glm::mat4 World {1.f}, Inverse {1.f};
-			glm::vec3 Direction {1,0,0};
 		};
 
 		struct Simulation
@@ -446,7 +461,7 @@ namespace World
 				if (rig.JointRemap[i] < palette->size()) rig.Palette[i] = (*palette)[rig.JointRemap[i]];
 		}
 
-		bool SampleTargets(Instance& inst, bool compare = false)
+		bool SampleTargets(Instance& inst)
 		{
 			const auto& rig = inst.Rig;
 			const auto& a = *inst.Asset();
@@ -462,9 +477,12 @@ namespace World
 			{
 				const auto& v = a.Vertices[i];
 				const auto target = glm::vec3(inst.Root * glm::vec4(TargetPosition(rig,v,anchor,a.Shape==6 && a.AnchorBone.empty()),1.f));
-				if (compare && !changed && target!=inst.Targets[i]) changed = true;
+				if (!changed && std::memcmp(&target,&inst.Targets[i],sizeof(target))) changed = true;
 				inst.Targets[i] = target;
 			}
+			// Display also samples the pose between fixed ticks. Never lose
+			// an invalidation when the next physics sample is identical.
+			if (changed) inst.EmbeddedTargets = 0;
 			return changed;
 		}
 
@@ -618,6 +636,7 @@ namespace World
 				return false;
 			}
 			inst.Solver = std::move(solver);
+			inst.EmbeddedTargets = inst.SampledParticles = 0;
 			// A fixed tick can run between a script query and extraction. Publish a
 			// complete snapshot together, even when the new mesh has the same counts.
 			inst.TopologyDirty = true;
@@ -716,9 +735,11 @@ namespace World
 			gather(CapsuleCollider3DComponent{});
 		}
 
-		glm::vec3 AirAt(const Simulation& s, const glm::vec3& position, const glm::vec3& weatherWind)
+		glm::vec3 AirAt(const Simulation& s, const glm::vec3& position, const glm::vec3& weatherWind,
+			float seconds, float* swing = nullptr)
 		{
 			glm::vec3 result = weatherWind;
+			if (swing) *swing = 0.f;
 			for (const auto& source : s.Wind)
 			{
 				const auto& w = source.Settings;
@@ -732,8 +753,11 @@ namespace World
 				if (w.Type == LocalWindType::Radial) direction = SafeUnit(offset,direction);
 				else if (w.Type == LocalWindType::Vortex)
 					direction = SafeUnit(glm::cross(direction,offset),glm::vec3(0.f));
-				const float oscillation = w.Speed > 0.f ? 1.f + 0.14f*std::sin(float(s.Seconds)*w.Speed - 4.f*r) : 1.f;
+				constexpr float amplitude = .14f;
+				const float oscillation = w.Speed > 0.f ? 1.f + amplitude*std::sin(seconds*w.Speed - 4.f*r) : 1.f;
 				result += direction * (w.Strength*attenuation*oscillation);
+				if (swing && w.Speed > 0.f)
+					*swing += glm::length(direction)*(w.Strength*attenuation)*(amplitude+std::abs(oscillation-1.f));
 			}
 			return result;
 		}
@@ -971,20 +995,41 @@ namespace World
 			// volume may wake only the far end of a long, stationary fragment.
 			// No ECS or physics queries run on the worker threads.
 			const auto count = uint32_t(particles.size());
+			const bool uniform = sim.Wind.empty();
+			const float scale = inst.Config.WindScale, seconds = float(sim.Seconds);
+			const auto baseWind = globalWind * scale;
+			const bool sameField = globalWind == inst.AppliedWind && scale == inst.AppliedScale &&
+				sim.Wind == inst.SampledWind;
+			const size_t windPrefix = sameField && uniform ? inst.SampledParticles : 0;
+			const bool queryWorld = !inst.Sleeping && options.Enabled && options.CollideWorld;
+			const size_t stable = resetVelocity || !sameField ? 0 : std::min(inst.EmbeddedTargets,inst.SampledParticles);
+			ClothDetail::SceneInputs::WindSampler sampleWind;
+			if (!uniform && inst.Solver->SleepingFragments)
+				sampleWind = [&sim,globalWind,seconds,scale](const glm::vec3& point) {
+					return AirAt(sim,point,globalWind,seconds)*scale;
+				};
+			const auto inputs = ClothDetail::SceneInputs::Stage(*inst.Solver,step,stable,lo,hi,std::move(sampleWind));
+			const size_t unchanged = queryWorld || !uniform ? 0 : stable;
+			inst.HasPrevious = true;
+			inst.NeedsRefresh = true;
+			if (unchanged == count) return;
 			constexpr uint32_t maxRanges = 16;
 			uint32_t ranges = 1;
-			if (count>=4096 && JobSystem::IsRunning() && JobSystem::ParallelAllowed())
-				ranges = std::min({maxRanges,JobSystem::WorkerCount()+1,(count+2047)/2048});
+			const uint32_t pending = count-uint32_t(unchanged);
+			if (pending>=4096 && JobSystem::IsRunning() && JobSystem::ParallelAllowed())
+				ranges = std::min({maxRanges,JobSystem::WorkerCount()+1,(pending+2047)/2048});
 			std::array<glm::vec3,maxRanges> lows, highs;
 			auto sample = [&](uint32_t range)
 			{
 				glm::vec3 a = lo, b = hi;
-				const auto first = uint32_t(uint64_t(count)*range/ranges);
-				const auto end = uint32_t(uint64_t(count)*(range+1)/ranges);
+				const auto first = uint32_t(unchanged+uint64_t(pending)*range/ranges);
+				const auto end = uint32_t(unchanged+uint64_t(pending)*(range+1)/ranges);
 				for (uint32_t i=first; i<end; ++i)
 				{
+					if (inputs.Frozen && i < stable && inputs.Frozen[i] && inst.Solver->Resting[i] == 1)
+						continue;
 					auto& p = particles[i];
-					p.Target = Embedded(inst.Targets,p);
+					if (i >= inst.EmbeddedTargets) p.Target = Embedded(inst.Targets,p);
 					if (resetVelocity)
 					{
 						p.PreviousTarget = p.Target;
@@ -992,7 +1037,13 @@ namespace World
 						p.Velocity = {};
 					}
 					if (inst.Sleeping) continue;
-					p.Wind = AirAt(sim,p.Position,globalWind) * inst.Config.WindScale;
+					if (i >= windPrefix)
+					{
+						float* swing = inputs.WindSwing && inst.Solver->Resting[i] == 1 ? &inputs.WindSwing[i] : nullptr;
+						p.Wind = uniform ? baseWind : AirAt(sim,p.Position,globalWind,seconds,swing)*scale;
+						if (swing) *swing *= std::abs(scale);
+					}
+					if (!queryWorld) continue;
 					const auto predicted = p.Position + p.Velocity*dt;
 					a = glm::min(a,glm::min(p.Position,predicted));
 					b = glm::max(b,glm::max(p.Position,predicted));
@@ -1003,14 +1054,17 @@ namespace World
 			};
 			if (ranges>1) JobSystem::ParallelFor(ranges,1u,sample);
 			else sample(0);
+			inst.EmbeddedTargets = count;
+			inst.SampledParticles = inst.Sleeping ? 0 : count;
+			inst.AppliedWind = globalWind;
+			inst.AppliedScale = scale;
+			if (!sameField) inst.SampledWind = sim.Wind;
+			if (!queryWorld) return;
 			for (uint32_t i=0; i<ranges; ++i)
 			{
 				lo = glm::min(lo,lows[i]);
 				hi = glm::max(hi,highs[i]);
 			}
-			inst.HasPrevious = true;
-			inst.NeedsRefresh = true;
-			if (inst.Sleeping || !options.Enabled || !options.CollideWorld) return;
 			// The current broadphase is queried after Jolt stepped. Include the approach corridor
 			// of fast bodies as well as the predicted cloth extent, not just the rest mesh.
 			const float expansion = std::max(0.05f,dt*30.f) + step.Material.Thickness*4.f;
@@ -1248,7 +1302,7 @@ namespace World
 					const bool fresh = inst.PublishedCutAlpha==alpha && !inst.NeedsRefresh &&
 						!inst.TopologyDirty && !inst.PaintDirty && inst.Frame.Thickness==inst.Step.Material.Thickness &&
 						inst.SourceTopology==inst.Solver->TopologyRevision && inst.Frame.GripSlipped==inst.Solver->GripSlipped();
-					const bool changed = SampleTargets(inst,fresh);
+					const bool changed = SampleTargets(inst);
 					if (!inst.Paused && (!fresh || changed)) inst.NeedsRefresh = true;
 				}
 				inst.PublishedCutAlpha = -1.f;

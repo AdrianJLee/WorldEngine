@@ -14,7 +14,7 @@ vec3 GripContactOffset {0};
 float GripPitch = 0.0f, GripWidth = 0.0f, GripOverload = 0.0f;
 float GripArea = 0.f, GripBearing = 0.f;
 float GripCompliance = 0.0f;
-bool GripTaut = false;
+bool GripTaut = false, GripBlocked = false, GripPeeling = false;
 bool Slipped = false, GripDirty = true;
 float ArrestedLimit = 0.f;
 
@@ -22,6 +22,14 @@ void SetGrip(uint32_t index, const vec3& target);
 void ReleaseGrip();
 void BuildGrip(float radius);
 float GripSupport() const { return GripWidth + .5f * GripPitch; }
+float GripFalloff(float r) const
+{
+	const float t = 1.f - r*r;
+	const float weight = t*t;
+	if (!GripPeeling) return weight;
+	const float squared = weight*weight;
+	return squared*squared;
+}
 void PrepareGrip(float dt);
 void ProjectGrip(float h, float fraction, bool predict);
 bool CanTear() const;

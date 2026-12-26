@@ -20,6 +20,8 @@ void State::SetGrip(uint32_t index, const vec3& target)
 		ArrestedLimit = 0.f;
 		GripDirty = true;
 		GripBearing = 0.f;
+		GripTravel = vec3(0);
+		GripBlocked = GripPeeling = false;
 		GripOverload = 0.f;
 		Grab = index;
 	}
@@ -34,6 +36,7 @@ void State::ReleaseGrip()
 	GripPoints.clear();
 	GripArea = GripBearing = 0.f;
 	GripLambda = GripTravel = vec3(0);
+	GripBlocked = GripPeeling = false;
 	GripDirty = true;
 	GripOverload = 0.f;
 	Slipped = false;
@@ -66,8 +69,7 @@ void State::BuildGrip(float radius)
 		if (d < support && Nodes[i].InvMass > 0.f)
 		{
 			const float r = d / support;
-			const float falloff = (1.f - r * r) * (1.f - r * r);
-			const float w = Area[i] * falloff;
+			const float w = Area[i] * GripFalloff(r);
 			GripPoints.push_back({i, w});
 			sum += w;
 		}
@@ -100,7 +102,20 @@ void State::PrepareGrip(float dt)
 		return;
 	}
 	const float radius = std::clamp(Step->GrabRadius, .01f, .3f);
-	if (GripDirty || GripWidth != radius) BuildGrip(radius);
+	// A broad grip can drive most of a buried scrap through its neighbours.
+	// When that lift stalls, concentrate traction at the centre, retaining
+	// the full footprint and its dual areas. Leave small grips on larger
+	// sheets alone: their free material already bends around the palm.
+	// Rebase once in the current pose so the switch adds no cursor impulse.
+	const bool peel = !GripPeeling && !GripDirty && GripBlocked && GripPoints.size() >= 4 &&
+		Grab < LooseIsland.size() && LooseIsland[Grab] != Invalid &&
+		2*GripPoints.size() >= Pieces[LooseIsland[Grab]].Count &&
+		LoadedHeap() && Tethers[Grab].Anchor == Invalid && GripBearing*Thickness > radius &&
+		glm::dot(GripTravel, Step->Gravity) < 0.f;
+	GripPeeling |= peel;
+	const bool rebuild = GripDirty || peel || GripWidth != radius;
+	const vec3 priorCenter = GrabStart;
+	if (rebuild) BuildGrip(radius);
 	GrabStart = vec3(0);
 	for (const auto& point : GripPoints)
 		GrabStart += point.Weight * Nodes[point.Id].X;
@@ -155,7 +170,7 @@ void State::PrepareGrip(float dt)
 	// Bound the work of a discontinuous pointer sample, independently of
 	// render cadence. A tear does not apply the outstanding error as a kick
 	// to the much lighter fragment on the next tick.
-	const vec3 travel = requested + GripOffset - GrabStart;
+	vec3 travel = requested + GripOffset - GrabStart;
 	const float speed = std::clamp((CanTear() ? 115.f : 58.f) * scale / std::sqrt(resistance), 1.f, 8.f);
 	float reach = speed * dt;
 	if (tether.Anchor != Invalid && (Step->SelfCollision || Step->InterCollision) && !CanTear())
@@ -167,24 +182,48 @@ void State::PrepareGrip(float dt)
 		const float pitch = std::max(GripPitch, .4f * radius);
 		reach = std::min(reach, .5f * pitch * Substeps);
 	}
-	const float len = glm::length(travel);
+	float len = glm::length(travel);
 	// A hand pressing a detached sheet into a supported pile has to
 	// shear the material under the palm. Feeding the entire cursor error
 	// into that patch on every tick can drive it through several layers
 	// before the first reaction. Blend toward the sliding speed on the
-	// scale of the palm. A lift, a free fall or zero friction has no drag.
+	// scale of the palm. A free fall or zero friction has no drag.
 	if (LoadedHeap() && tether.Anchor == Invalid && GripBearing > 0.f && len > Epsilon)
 	{
 		const float gravity = glm::length(Step->Gravity);
-		const float press = glm::dot(travel, Step->Gravity);
-		if (press > 0.f && gravity > Epsilon)
+		const float mu = std::max(0.f, Step->Material.Friction);
+		if (mu > 0.f && gravity > Epsilon)
 		{
-			const float mu = std::max(0.f, Step->Material.Friction);
-			const float load = mu * GripBearing * press / (gravity * len);
+			const float press = glm::dot(travel, Step->Gravity);
 			const float slide = std::min(speed, std::sqrt(gravity * radius)) * dt;
-			reach = slide + (reach - slide) / (1.f + load);
+			if (press > 0.f)
+			{
+				const float load = mu * GripBearing * press / (gravity * len);
+				reach = slide + (reach - slide) / (1.f + load);
+			}
+			// A buried patch must peel out before sliding freely. Blend
+			// in shear over one skin of lift. Downward pressure already
+			// limits reach above and must not pay for friction twice.
+			const vec3 up = -Step->Gravity / gravity;
+			const float lift = glm::dot(travel,up);
+			const vec3 tangent = travel - lift * up;
+			const float span = glm::length(tangent);
+			const float peeling = glm::smoothstep(0.f,std::max(Thickness,1.e-6f),lift);
+			const float shear = peeling * mu * GripBearing * std::sqrt(std::max(0.f,Thickness) / radius);
+			const float limit = slide + (reach - slide) / (1.f + shear);
+			if (span > Epsilon && span * std::min(1.f,reach/len) > limit)
+			{
+				travel = up * lift + tangent * (limit/span);
+				len = glm::length(travel);
+			}
 		}
 	}
+	// A continuous pull can be stopped by several sleeping receivers
+	// sharing one impulse. Compare motion of the same weighted patch, not
+	// just its centre vertex, against the previous bounded request.
+	GripBlocked = !rebuild && LoadedHeap() && tether.Anchor == Invalid &&
+		Square(GripTravel) > Thickness*Thickness && glm::dot(travel,GripTravel) > 0.f &&
+		glm::dot(GrabStart-priorCenter,GripTravel) < .125f*Square(GripTravel);
 	GripTravel = len > reach ? travel * (reach / len) : travel;
 	GripGoal = GrabStart + GripTravel;
 }

@@ -110,6 +110,7 @@ bool State::PatchLoose(float density)
 	{
 		for (size_t i = first; i < end; ++i)
 		{
+			if (i < FrozenInputs.size() && FrozenInputs[i]) continue;
 			const auto& w = Mesh.Particles[i].Weights;
 			const bool pinned = Mesh.Resting[i] != 2 && (w.Pin >= 1.f || w.MaxDistance <= 0.f);
 			if (pinned != (Tethers[i].Anchor == i) || (Dormant[i] == 1 && w.Pin > 0.f))
