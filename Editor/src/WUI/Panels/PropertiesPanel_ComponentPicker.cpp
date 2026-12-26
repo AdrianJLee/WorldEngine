@@ -1,4 +1,5 @@
 #include "PropertiesPanel_Internal.h"
+#include "WUI/Panels/DeformableInspector.inl"
 
 namespace World
 {
@@ -15,7 +16,8 @@ void PropertiesPanel::DrawAddComponentPicker(Wui::WuiContext& ctx, Entity entity
 
 		std::vector<const Schema::TypeSchema*> candidates;
 		for (const Schema::TypeSchema* schema : schemas.List(Schema::TypeCategory::Component))
-			if (schema && schema->Storage && !entity.HasComponent(schema->Storage->ComponentId))
+			if (schema && schema->Storage && !entity.HasComponent(schema->Storage->ComponentId)
+				&& (schema->Id.Name != "World::DeformableComponent" || DeformableAuthoring::CanAttach(entity)))
 				candidates.push_back(schema);
 
 		const auto buildRows = [&](const std::string& filter)
@@ -306,7 +308,11 @@ void PropertiesPanel::DrawAddComponentPicker(Wui::WuiContext& ctx, Entity entity
 		{
 			const uint32_t componentId = schema.Storage->ComponentId;
 			const entt::entity handle = entity;
-			if (scene->DeferStructuralChange([handle, componentId](Scene& target)
+			if (schema.Id.Name == "World::DeformableComponent")
+			{
+				if (!DeformableAuthoring::Attach(m_Host, entity)) return;
+			}
+			else if (scene->DeferStructuralChange([handle, componentId](Scene& target)
 			{
 				Entity added(&target, handle);
 				if (added.IsValid() && added.CanAddComponent(componentId))

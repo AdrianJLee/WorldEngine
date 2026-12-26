@@ -489,6 +489,7 @@ namespace Animation
 		friend class Entity;
 		friend class SceneRenderer;
 		friend class ClothSystem;
+		friend class LocalVolumeSystem;
 		friend class SceneHierarchyPanel;
 		friend class SceneSerializer;
 		friend class Gameplay::SaveService;

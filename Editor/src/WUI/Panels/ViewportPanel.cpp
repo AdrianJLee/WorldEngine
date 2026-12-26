@@ -1162,6 +1162,7 @@ namespace World
 	}
 
 #include "WUI/Panels/ClothViewport.inl"
+#include "WUI/Panels/DeformableViewport.inl"
 
 	void ViewportPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost&)
 	{
@@ -4238,6 +4239,10 @@ namespace World
 
 				{
 					Wui::ClipScope overlayClip(ctx, sceneRect);
+
+					if (selectedHandle != entt::null && registry.all_of<DeformableComponent, TransformComponent>(selectedHandle))
+						DrawDeformableRegion(ctx, theme, occ, WorldMatrixOf(registry, selectedHandle),
+							registry.get<DeformableComponent>(selectedHandle));
 
 					if (selectedHandle != entt::null && registry.all_of<NetworkIdentityComponent, TransformComponent>(selectedHandle))
 					{

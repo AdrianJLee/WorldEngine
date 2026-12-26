@@ -1,4 +1,5 @@
 #include "PropertiesPanel_Internal.h"
+#include "WUI/Panels/DeformableInspector.inl"
 #include "World/Core/Utf8.h"
 #include "World/Script/Runtime/ScriptComponentRegistry.h"
 
@@ -249,6 +250,8 @@ std::string TermText(const Wui::LocalizedLabel& label){
 
 
 Wui::LocalizedLabel SchemaComponentLabel(const Schema::TypeSchema& schema){
+			if (schema.Id.Name == "World::DeformableComponent")
+				return Wui::TrLabel("panel.properties.deform.title", "Local deformation");
 			if (schema.Id.Name == "World::NetworkIdentityComponent")
 				return Wui::TrLabel("panel.network.identity.title", "Network Identity");
 			if (schema.Id.Name == "World::ClothComponent")
@@ -1137,6 +1140,9 @@ std::string CategoryLabel(const std::string& category){
 
 
 std::string ComponentDocLabel(const Schema::TypeSchema& schema){
+			if (schema.Id.Name == "World::DeformableComponent")
+				return Wui::Tr("panel.properties.deform.doc",
+					"Select a box in mesh bind space and apply test pressure to its free face. Disabled by default.");
 			if (schema.Id.Name == "World::NetworkIdentityComponent")
 				return Wui::Tr("panel.network.identity.doc",
 					"Replicate the saved entity's transform from the authority. Each peer must load the same entity UUID.");
@@ -1345,6 +1351,9 @@ void PropertiesPanel::DrawRemoveComponentConfirm(Wui::WuiContext& ctx, Entity en
 				NetworkIdentityComponent previous;
 				if (network)
 					previous = entity.GetComponent<NetworkIdentityComponent>();
+				std::optional<DeformableComponent> deformation;
+				if (componentId == entt::type_id<DeformableComponent>().hash() && entity.HasComponent<UUIDComponent>())
+					deformation = entity.GetComponent<DeformableComponent>();
 				if (entity.GetScene()->DeferStructuralChange([handle, componentId](Scene& target)
 					{
 						Entity removed(&target, handle);
@@ -1354,6 +1363,9 @@ void PropertiesPanel::DrawRemoveComponentConfirm(Wui::WuiContext& ctx, Entity en
 				{
 					if (network && !entity.HasComponent(componentId))
 						RecordNetworkChange(entity, &previous, nullptr);
+					if (deformation && !entity.HasComponent(componentId))
+						m_Host.PushCommand(std::make_unique<DeformableAuthoring::Change>(
+							entity, m_Host.GetActiveScene(), deformation, nullptr));
 					m_Host.MarkDocumentDirty();
 				}
 				ctx.RecordOp("properties", "remove-component", displayName, std::to_string(componentId));
@@ -1491,6 +1503,15 @@ void PropertiesPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, P
 		if (m_PrefabActionPending != PrefabAction::None)
 			DrawPrefabActionConfirm(ctx);
 
+		auto& revealDeformation = ctx.Persist<Entity>(Wui::HashId("properties.deform.reveal"), {});
+		if (revealDeformation == entity && entity.HasComponent<DeformableComponent>())
+		{
+			m_RevealSection = "DeformableComponent";
+			m_RevealFrames = kPickerRevealFrames;
+			ctx.Persist<bool>(Wui::HashId("prop.open.DeformableComponent"), true) = true;
+		}
+		revealDeformation = {};
+
 		std::vector<const Schema::TypeSchema*> componentSchemas;
 		for (const Schema::TypeSchema* schema : schemas.List(Schema::TypeCategory::Component))
 		{
@@ -1509,6 +1530,7 @@ void PropertiesPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, P
 			for (const Schema::TypeSchema* schema : componentSchemas)
 			{
 				const bool defaultOpen = schema->DisplayName == "BiomePCGComponent" || schema->DisplayName == "FoliageInteractionComponent"
+					|| schema->Id.Name == "World::DeformableComponent"
 					|| schema->Id.Name == "World::NetworkIdentityComponent"
 					|| schema->Id.Name == "World::ClothComponent" || schema->Id.Name == "World::ClothInteractionComponent"
 					|| schema->Id.Name == "World::ClothDamageComponent"
@@ -1528,6 +1550,7 @@ void PropertiesPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, P
 				break;
 			const Schema::TypeSchema* schema = componentSchemas[i];
 			const bool defaultOpen = schema->DisplayName == "BiomePCGComponent" || schema->DisplayName == "FoliageInteractionComponent"
+				|| schema->Id.Name == "World::DeformableComponent"
 				|| schema->Id.Name == "World::NetworkIdentityComponent"
 				|| schema->Id.Name == "World::ClothComponent" || schema->Id.Name == "World::ClothInteractionComponent"
 				|| schema->Id.Name == "World::ClothDamageComponent";
@@ -1587,6 +1610,7 @@ void PropertiesPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, P
 				if (section.Title != schema->DisplayName)
 					break;
 				const bool defaultOpen = schema->DisplayName == "BiomePCGComponent" || schema->DisplayName == "FoliageInteractionComponent"
+					|| schema->Id.Name == "World::DeformableComponent"
 					|| schema->Id.Name == "World::NetworkIdentityComponent"
 					|| schema->Id.Name == "World::ClothComponent" || schema->Id.Name == "World::ClothInteractionComponent"
 					|| schema->Id.Name == "World::ClothDamageComponent"

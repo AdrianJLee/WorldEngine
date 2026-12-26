@@ -104,6 +104,7 @@ namespace World
 
 	private:
 		void RecreateTargets(uint32_t width, uint32_t height);
+		void DetachExtractSink();
 		void ApplyRenderScale();
 		void RecordSubmit(const Camera& camera, const glm::mat4& cameraTransform, Entity selectedEntity);
 		void RenderGeometry(const Camera& camera, const glm::mat4& cameraTransform);

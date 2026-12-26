@@ -1,5 +1,6 @@
 #include "Renderer3D_Internal.h"
 #include "World/Renderer/GIProbeSolver.h"
+#include "World/Renderer/LocalVolumeSurface.h"
 
 namespace World
 {
@@ -521,8 +522,21 @@ void EnsureMeshBuffersFor(State& state, const Ref<Mesh>& mesh){
 			indexDesc.DebugName = desc.DebugName + ".IB";
 
 			MeshGpu gpu;
+			// A volume changes neither topology nor vertex IDs. Reuse the
+			// immutable source buffers across all instances and in-flight slots.
+			if (const auto& source = LocalVolumeSurface::Source(*mesh))
+			{
+				EnsureMeshBuffersFor(state, source);
+				const auto base = state.MeshCache.find(source.get());
+				if (base == state.MeshCache.end() || !base->second.IndexBuffer ||
+					(source->HasMorphTargets() && !base->second.MorphDeltaBuffer))
+					return;
+				gpu.IndexBuffer = base->second.IndexBuffer;
+				gpu.MorphDeltaBuffer = base->second.MorphDeltaBuffer;
+			}
 			gpu.VertexBuffer = Renderer::GetDevice()->CreateBuffer(vertexDesc);
-			gpu.IndexBuffer = Renderer::GetDevice()->CreateBuffer(indexDesc);
+			if (!gpu.IndexBuffer)
+				gpu.IndexBuffer = Renderer::GetDevice()->CreateBuffer(indexDesc);
 			gpu.IndexCount = mesh->GetIndexCount();
 			gpu.VertexCount = mesh->GetVertexCount();
 			gpu.HasSkin8 = mesh->HasSkin8();
@@ -537,7 +551,7 @@ void EnsureMeshBuffersFor(State& state, const Ref<Mesh>& mesh){
 				extDesc.DebugName = desc.DebugName + ".VertexExtSSBO";
 				gpu.VertexExtBuffer = Renderer::GetDevice()->CreateBuffer(extDesc);
 			}
-			if (mesh->HasMorphTargets() && !mesh->GetPackedMorphDeltas().empty())
+			if (!gpu.MorphDeltaBuffer && mesh->HasMorphTargets() && !mesh->GetPackedMorphDeltas().empty())
 			{
 				const auto& deltas = mesh->GetPackedMorphDeltas();
 				Rhi::BufferDesc morphDesc;
@@ -651,6 +665,31 @@ bool Renderer3D::WarmupMeshBuffers(const Ref<Mesh>& mesh){
 		const auto it = state.MeshCache.find(mesh.get());
 		return it != state.MeshCache.end() && it->second.VertexBuffer != nullptr;
 	}
+
+bool LocalVolumeSurface::Upload(const Ref<Mesh>& mesh, const VertexRanges& ranges)
+{
+	// The first use of a slot needs the entire bind stream. Afterwards,
+	// only the sampled patch and its normal/tangent one-ring can change.
+	auto& cache = GetState().MeshCache;
+	const auto found = cache.find(mesh.get());
+	if (found == cache.end() || ranges.size() > 32)
+		return Renderer3D::UpdateMeshDynamicBuffers(mesh);
+
+	const auto& gpu = found->second;
+	const auto& desc = mesh->GetDesc();
+	const auto& ext = mesh->GetVertexExt();
+	if (!gpu.VertexBuffer || !gpu.IndexBuffer || gpu.VertexCount != mesh->GetVertexCount() ||
+		(!ext.empty() && (!gpu.VertexExtBuffer || ext.size() != gpu.VertexCount)))
+		return false;
+	const size_t stride = desc.Layout.GetStride();
+	for (const auto& [first, end] : ranges)
+	{
+		gpu.VertexBuffer->SetData(desc.VertexData.data() + first * stride, (end - first) * stride, first * stride);
+		if (!ext.empty())
+			gpu.VertexExtBuffer->SetData(ext.data() + first, (end - first) * sizeof(GpuVertexExt), first * sizeof(GpuVertexExt));
+	}
+	return true;
+}
 
 bool Renderer3D::UpdateMeshDynamicBuffers(const Ref<Mesh>& mesh){
 		if (!mesh || !Renderer::GetDevice())

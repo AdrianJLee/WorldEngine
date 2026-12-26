@@ -27,6 +27,7 @@
 #include "World/Utils/Paths.h"
 #include "PropertiesPanel_Internal.h"
 #include "WUI/Panels/ClothAuthoring.h"
+#include "WUI/Panels/DeformableInspector.inl"
 #include "WUI/Panels/BehaviorTreeEditorPanel.h"
 #include "WUI/Common/AssetThumbnailRenderer.h"
 #include "NavMeshPanel.h"
@@ -8048,6 +8049,9 @@ float PropertiesPanel::DrawComponentInspector(Wui::WuiContext& ctx, const Wui::W
 			height = cardH + DrawSchemaFields(ctx, base, fieldsRect, instance, schema.DisplayName, schema,
 				visibleRect, &changedFields);
 		}
+		else if (schema.Id.Name == "World::DeformableComponent")
+			height = DeformableAuthoring::Draw(m_Host, ctx, rect, visibleRect, entity,
+				*static_cast<DeformableComponent*>(instance), changedFields);
 		else if (schema.Id.Name == "World::SoftBodyComponent")
 		{
 			const float cardH = DrawSoftBodyInspectorCard(m_Host, ctx, rect, entity,

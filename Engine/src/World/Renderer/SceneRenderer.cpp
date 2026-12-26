@@ -40,6 +40,7 @@
 #include "World/Environment/WeatherSimulation.h"
 #include "World/Renderer/FrameExtract.h"
 #include "World/Renderer/ClothRenderer.h"
+#include "World/Renderer/LocalVolumeSurface.h"
 #include "World/Physics/ClothSystem.h"
 #include "World/Level/WhiteboxBuilder.h"
 #include "World/Level/Spline3D.h"
@@ -565,11 +566,7 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 	void SceneRenderer::Shutdown()
 	{
 		WLD_TRACE_FUNCTION();
-		if (m_ExtractSinkScene)
-		{
-			m_ExtractSinkScene->SetRenderExtractSink(nullptr);
-			m_ExtractSinkScene = nullptr;
-		}
+		DetachExtractSink();
 		for (auto& [k, m] : m_WhiteboxMeshCache)
 		{
 			if (m)
@@ -884,6 +881,23 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 		}
 	}
 
+	void SceneRenderer::DetachExtractSink()
+	{
+		if (!m_ExtractSinkScene) return;
+		Scene& scene = *m_ExtractSinkScene;
+		m_ExtractSinkScene = nullptr;
+		if (scene.m_RenderExtractSink != this) return;
+		scene.SetRenderExtractSink(nullptr);
+		if (LocalVolumeSurface::Clear(scene.m_Registry))
+		{
+			// A still-live editor scene may be resumed in this very frame.
+			// Its old draws must not register retired instance buffers again.
+			scene.RenderExtract().Clear();
+			scene.m_RenderExtractDone = false;
+			scene.m_InterpolatedWorldsDone = false;
+		}
+	}
+
 	void SceneRenderer::BeginScene(Scene* scene, const SceneRendererOptions& options)
 	{
 		ApplyRenderScale();
@@ -915,9 +929,21 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 				m_AssetRegistry->CollectGarbage();
 		}
 		if (m_ExtractSinkScene && m_ExtractSinkScene != scene)
-			m_ExtractSinkScene->SetRenderExtractSink(nullptr);
+			DetachExtractSink();
 		if (m_ActiveScene)
 		{
+			// Only the last sink receives the scene destruction callback.
+			// A camera hand-off preserves the scene-owned extract and GPU ring.
+			if (auto* previous = dynamic_cast<SceneRenderer*>(m_ActiveScene->m_RenderExtractSink);
+				previous && previous != this)
+				previous->m_ExtractSinkScene = nullptr;
+			// PreRender may have run before this scene had any sink.
+			if (!scene->m_RenderExtractSink && scene->m_RenderExtractDone &&
+				!std::as_const(scene->m_Registry).view<DeformableComponent>().empty())
+			{
+				scene->m_RenderExtractDone = false;
+				scene->m_InterpolatedWorldsDone = false;
+			}
 			m_ActiveScene->SetRenderExtractSink(this);
 			m_ExtractSinkScene = m_ActiveScene;
 		}
@@ -932,6 +958,7 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 	{
 		if (m_ExtractSinkScene == &scene)
 		{
+			LocalVolumeSurface::Clear(scene.m_Registry);
 			m_ExtractSinkScene = nullptr;
 			m_ClothRenderer.reset();
 		}
@@ -1235,6 +1262,7 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 				}
 			}
 		}
+		LocalVolumeSurface::Extract(scene, scene.m_Registry, extract);
 		// Only the original model draws precede this point. A custom garment can
 		// replace its source submesh without suppressing other simulated objects.
 		if (!scene.m_Registry.view<ClothComponent>().empty())
@@ -2042,6 +2070,7 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 			m_UnjitteredCameraBuffers[slot]->SetData(&unjitteredVP, sizeof(glm::mat4));
 
 		m_ActiveScene->EnsureRenderExtract(m_DeltaSeconds);
+		LocalVolumeSurface::MarkSubmitted(m_ActiveScene->m_Registry);
 		if (s_StageTimingEnabled)
 		{
 			const auto t1 = stageNow();
@@ -2145,7 +2174,8 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 		std::vector<FrameMeshDraw> crossFadeDraws;
 		for (auto& draw : draws)
 		{
-			if (draw.WorldSpaceCloth || draw.Entity == entt::null || !reg.valid(draw.Entity))
+			if (draw.WorldSpaceCloth || LocalVolumeSurface::IsInstance(draw.MeshAsset) ||
+				draw.Entity == entt::null || !reg.valid(draw.Entity))
 				continue;
 			if (const auto* lodComp = reg.try_get<MeshLODComponent>(draw.Entity))
 			{
@@ -2230,7 +2260,8 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 
 		const auto resolveShadowMesh = [&](const FrameMeshDraw& draw, uint32_t targetLod) -> Ref<Mesh>
 		{
-			if (draw.WorldSpaceCloth || !draw.MeshAsset || draw.MeshAsset->GetIndexCount() < 45000u || draw.Entity == entt::null)
+			if (draw.WorldSpaceCloth || !draw.MeshAsset || draw.MeshAsset->GetIndexCount() < 45000u ||
+				draw.Entity == entt::null || LocalVolumeSurface::IsInstance(draw.MeshAsset))
 				return draw.MeshAsset;
 			const EntityLodRefCache* lodRefs = getEntityLodLevels(draw.Entity, draw.MeshAsset);
 			if (!lodRefs)
@@ -2615,7 +2646,8 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 						const uint32_t drawIndex = shadowDraws[si];
 						const FrameMeshDraw& draw = draws[drawIndex];
 						const bool dsShadow = draw.MaterialAsset && draw.MaterialAsset->GetDesc().DoubleSided;
-						if (draw.Skinned || draw.AlphaMasked || dsShadow || (draw.MorphWeights && !draw.MorphWeights->empty()))
+						if (draw.Skinned || draw.AlphaMasked || dsShadow || LocalVolumeSurface::IsInstance(draw.MeshAsset) ||
+							(draw.MorphWeights && !draw.MorphWeights->empty()))
 							continue;
 						shadowBuckets[{ shadowMeshes[si].get(), draw.SubmeshIndex }].push_back(drawIndex);
 					}
@@ -2989,6 +3021,8 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 									Renderer3D::SubmitSkinned(probeMesh, draw.SubmeshIndex, draw.MaterialAsset, *draw.Model, palData, palCount, -1);
 									continue;
 								}
+								if (LocalVolumeSurface::IsInstance(probeMesh) && draw.MorphWeights && !draw.MorphWeights->empty())
+									Renderer3D::SetNextDrawOptions(0, draw.MorphWeights->data(), static_cast<uint32_t>(draw.MorphWeights->size()));
 								ClothRenderer::DrawTimer timer(draw.WorldSpaceCloth ? m_ClothRenderer.get() : nullptr, ClothRenderer::Pass::Reflection);
 								if (draw.SubmeshIndex == UINT32_MAX)
 								{
@@ -3242,7 +3276,7 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 						}
 					}
 
-					if (hasTransparent || hasHeterogeneousMaterials || !srcMesh)
+					if (hasTransparent || hasHeterogeneousMaterials || !srcMesh || LocalVolumeSurface::IsInstance(srcMesh))
 						continue;
 					if (hasCachedClothMesh && clothIt->second.Contains(srcMesh.get()))
 						continue;
@@ -3562,7 +3596,8 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 						const FrameMeshDraw& draw = draws[drawIndex];
 						if (meshletIndirectEntities.find(static_cast<uint32_t>(draw.Entity)) != meshletIndirectEntities.end())
 							continue;
-						if (draw.Transparent || draw.Skinned || draw.LodFadeByte != 0 || (draw.MorphWeights && !draw.MorphWeights->empty()))
+						if (draw.Transparent || draw.Skinned || draw.LodFadeByte != 0 || LocalVolumeSurface::IsInstance(draw.MeshAsset) ||
+							(draw.MorphWeights && !draw.MorphWeights->empty()))
 							continue;
 						buckets[{ draw.MeshAsset.get(), draw.SubmeshIndex, draw.MaterialAsset.get(),
 							draw.Color }].push_back(drawIndex);
@@ -6837,6 +6872,8 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 					continue;
 				if (!m_Options.ShowMeshletClusters && !isSelected && !meshletComp.ShowClusters)
 					continue;
+				if (LocalVolumeSurface::FindBounds(reg, handle))
+					continue; // The static cluster cache does not describe the deformed surface.
 
 				const glm::mat4 world = worldMatrixOf(handle);
 				const uint32_t maxV = std::clamp(static_cast<uint32_t>(meshletComp.MaxVertices), 8u, 64u);
@@ -7178,7 +7215,13 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 				}
 			}
 
-			if (reg.all_of<TransformComponent, MeshRendererComponent>(selectedHandle) &&
+			const auto* volumeBounds = LocalVolumeSurface::FindBounds(reg, selectedHandle);
+			if (volumeBounds)
+			{
+				Renderer2D::DrawWireframeBox3D(worldMatrixOf(selectedHandle), volumeBounds->Min, volumeBounds->Max,
+					pal.Warning, px(1.8f), true, 0.002f, 0.006f, selId);
+			}
+			else if (reg.all_of<TransformComponent, MeshRendererComponent>(selectedHandle) &&
 				!reg.any_of<WhiteboxComponent, SplineComponent>(selectedHandle))
 			{
 				const glm::mat4 world = worldMatrixOf(selectedHandle);
@@ -7222,7 +7265,7 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 				}
 			}
 
-			if (reg.all_of<TransformComponent, SkinnedMeshRendererComponent>(selectedHandle))
+			if (!volumeBounds && reg.all_of<TransformComponent, SkinnedMeshRendererComponent>(selectedHandle))
 			{
 				const glm::mat4 world = worldMatrixOf(selectedHandle);
 				const auto& smr = reg.get<SkinnedMeshRendererComponent>(selectedHandle);

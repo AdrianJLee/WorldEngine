@@ -88,6 +88,7 @@ struct World::BuoyancyComponent
 struct World::VehicleComponent
 struct World::RagdollComponent
 struct World::SoftBodyComponent
+struct World::DeformableComponent
 struct World::DestructibleComponent
 struct World::MorphTargetComponent
 struct World::BoneSocketAttachmentComponent

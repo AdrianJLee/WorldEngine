@@ -24,6 +24,7 @@
 #include "World/Animation/PoseSpaceDeformer.h"
 #include "World/Animation/CharacterCloth.h"
 #include "World/Physics/ClothSystem.h"
+#include "World/Physics/Deformation/LocalVolume.h"
 #include "World/Scene/Systems/AnimationPlayerSystem.h"
 #include "World/Renderer/FrameExtract.h"
 #include "World/Core/Thread/JobSystem.h"
@@ -1389,6 +1390,7 @@ namespace World
 		AssertOwnerThread();
 		EnsureDefaultFrameSystems();
 		RunFixedFrameSystems(fixedDt);
+		LocalVolumeSystem::FixedUpdate(*this, fixedDt.GetSeconds());
 		ClothSystem::FixedUpdate(*this, fixedDt.GetSeconds());
 	}
 	const char* Scene::GetFrameSystemStatsDescription(const Scene& scene)
@@ -2955,6 +2957,7 @@ namespace World
 	{
 		AssertOwnerThread();
 		BeginFrame();
+		LocalVolumeSystem::Preview(*this, ts.GetSeconds());
 		SimulateSceneVfx(const_cast<entt::registry&>(static_cast<const Scene&>(*this).GetRegistry()), ts.GetSeconds());
 		SimulateSceneWeather(const_cast<entt::registry&>(static_cast<const Scene&>(*this).GetRegistry()), ts.GetSeconds());
 	}
@@ -3054,6 +3057,7 @@ namespace World
 	{
 		AssertOwnerThread();
 		if (IsActive()) return;
+		LocalVolumeSystem::Clear(*this);
 		std::string physicsError;
 		if (!Physics3DWorld::ValidateScene(*this, &physicsError))
 		{
@@ -3125,6 +3129,7 @@ namespace World
 	{
 		AssertOwnerThread();
 		if (m_State == SceneState::Stopping) return;
+		LocalVolumeSystem::Clear(*this);
 		ClothSystem::Clear(*this);
 		if (m_State == SceneState::Running)
 		{

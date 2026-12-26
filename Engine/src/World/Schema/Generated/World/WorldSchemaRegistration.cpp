@@ -98,6 +98,7 @@ const TypeSchema& WeSchemaOf_BuoyancyComponent();
 const TypeSchema& WeSchemaOf_VehicleComponent();
 const TypeSchema& WeSchemaOf_RagdollComponent();
 const TypeSchema& WeSchemaOf_SoftBodyComponent();
+const TypeSchema& WeSchemaOf_DeformableComponent();
 const TypeSchema& WeSchemaOf_DestructibleComponent();
 const TypeSchema& WeSchemaOf_MorphTargetComponent();
 const TypeSchema& WeSchemaOf_BoneSocketAttachmentComponent();
@@ -22011,6 +22012,411 @@ struct GeneratedAccess<World::SoftBodyComponent>
 };
 
 template <>
+struct GeneratedAccess<World::DeformableComponent>
+{
+    static Value Get_Center(const void* instance)
+    {
+        const World::DeformableComponent* self = static_cast<const World::DeformableComponent*>(instance);
+        return Value(self->Center);
+    }
+    static void Set_Center(void* instance, const Value& value)
+    {
+        World::DeformableComponent* self = static_cast<World::DeformableComponent*>(instance);
+        self->Center = std::get<glm::vec3>(value);
+    }
+    static Value Get_HalfExtents(const void* instance)
+    {
+        const World::DeformableComponent* self = static_cast<const World::DeformableComponent*>(instance);
+        return Value(self->HalfExtents);
+    }
+    static void Set_HalfExtents(void* instance, const Value& value)
+    {
+        World::DeformableComponent* self = static_cast<World::DeformableComponent*>(instance);
+        self->HalfExtents = std::get<glm::vec3>(value);
+    }
+    static Value Get_Density(const void* instance)
+    {
+        const World::DeformableComponent* self = static_cast<const World::DeformableComponent*>(instance);
+        return Value(self->Density);
+    }
+    static void Set_Density(void* instance, const Value& value)
+    {
+        World::DeformableComponent* self = static_cast<World::DeformableComponent*>(instance);
+        self->Density = std::get<float>(value);
+    }
+    static Value Get_BulkModulus(const void* instance)
+    {
+        const World::DeformableComponent* self = static_cast<const World::DeformableComponent*>(instance);
+        return Value(self->BulkModulus);
+    }
+    static void Set_BulkModulus(void* instance, const Value& value)
+    {
+        World::DeformableComponent* self = static_cast<World::DeformableComponent*>(instance);
+        self->BulkModulus = std::get<float>(value);
+    }
+    static Value Get_ShearModulus(const void* instance)
+    {
+        const World::DeformableComponent* self = static_cast<const World::DeformableComponent*>(instance);
+        return Value(self->ShearModulus);
+    }
+    static void Set_ShearModulus(void* instance, const Value& value)
+    {
+        World::DeformableComponent* self = static_cast<World::DeformableComponent*>(instance);
+        self->ShearModulus = std::get<float>(value);
+    }
+    static Value Get_Damping(const void* instance)
+    {
+        const World::DeformableComponent* self = static_cast<const World::DeformableComponent*>(instance);
+        return Value(self->Damping);
+    }
+    static void Set_Damping(void* instance, const Value& value)
+    {
+        World::DeformableComponent* self = static_cast<World::DeformableComponent*>(instance);
+        self->Damping = std::get<float>(value);
+    }
+    static Value Get_GravityScale(const void* instance)
+    {
+        const World::DeformableComponent* self = static_cast<const World::DeformableComponent*>(instance);
+        return Value(self->GravityScale);
+    }
+    static void Set_GravityScale(void* instance, const Value& value)
+    {
+        World::DeformableComponent* self = static_cast<World::DeformableComponent*>(instance);
+        self->GravityScale = std::get<float>(value);
+    }
+    static Value Get_Pressure(const void* instance)
+    {
+        const World::DeformableComponent* self = static_cast<const World::DeformableComponent*>(instance);
+        return Value(self->Pressure);
+    }
+    static void Set_Pressure(void* instance, const Value& value)
+    {
+        World::DeformableComponent* self = static_cast<World::DeformableComponent*>(instance);
+        self->Pressure = std::get<float>(value);
+    }
+    static Value Get_Falloff(const void* instance)
+    {
+        const World::DeformableComponent* self = static_cast<const World::DeformableComponent*>(instance);
+        return Value(self->Falloff);
+    }
+    static void Set_Falloff(void* instance, const Value& value)
+    {
+        World::DeformableComponent* self = static_cast<World::DeformableComponent*>(instance);
+        self->Falloff = std::get<float>(value);
+    }
+    static Value Get_Enabled(const void* instance)
+    {
+        const World::DeformableComponent* self = static_cast<const World::DeformableComponent*>(instance);
+        return Value(self->Enabled);
+    }
+    static void Set_Enabled(void* instance, const Value& value)
+    {
+        World::DeformableComponent* self = static_cast<World::DeformableComponent*>(instance);
+        self->Enabled = std::get<uint8_t>(value);
+    }
+    static Value Get_AnchorFace(const void* instance)
+    {
+        const World::DeformableComponent* self = static_cast<const World::DeformableComponent*>(instance);
+        return Value(self->AnchorFace);
+    }
+    static void Set_AnchorFace(void* instance, const Value& value)
+    {
+        World::DeformableComponent* self = static_cast<World::DeformableComponent*>(instance);
+        self->AnchorFace = std::get<uint8_t>(value);
+    }
+    static Value Get_Substeps(const void* instance)
+    {
+        const World::DeformableComponent* self = static_cast<const World::DeformableComponent*>(instance);
+        return Value(self->Substeps);
+    }
+    static void Set_Substeps(void* instance, const Value& value)
+    {
+        World::DeformableComponent* self = static_cast<World::DeformableComponent*>(instance);
+        self->Substeps = std::get<uint8_t>(value);
+    }
+    static Value Get_Iterations(const void* instance)
+    {
+        const World::DeformableComponent* self = static_cast<const World::DeformableComponent*>(instance);
+        return Value(self->Iterations);
+    }
+    static void Set_Iterations(void* instance, const Value& value)
+    {
+        World::DeformableComponent* self = static_cast<World::DeformableComponent*>(instance);
+        self->Iterations = std::get<uint8_t>(value);
+    }
+    static const FieldSchema& Field_Center()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x4445464F524D0001ull },
+            "Center",
+            Kind::Vec3,
+            &Get_Center,
+            &Set_Center,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, false, false, "Centre of the region in model space, in metres.", false, "", {  }, "", std::nullopt },
+            Value(glm::vec3(0.0f)),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_HalfExtents()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x4445464F524D0002ull },
+            "HalfExtents",
+            Kind::Vec3,
+            &Get_HalfExtents,
+            &Set_HalfExtents,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, false, false, "Positive half dimensions of the local volume in metres.", false, "", {  }, "", std::nullopt },
+            Value(glm::vec3(0.0f)),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_Density()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x4445464F524D0003ull },
+            "Density",
+            Kind::Float,
+            &Get_Density,
+            &Set_Density,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::optional<float>(1.000000f), std::optional<float>(30000.000000f), false, false, "Rest density in kg/m3.", false, "", {  }, "", std::nullopt },
+            Value(1000.0f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_BulkModulus()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x4445464F524D0004ull },
+            "BulkModulus",
+            Kind::Float,
+            &Get_BulkModulus,
+            &Set_BulkModulus,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::optional<float>(1.000000f), std::optional<float>(100000000.000000f), false, false, "Bulk modulus in Pa.", false, "", {  }, "", std::nullopt },
+            Value(60000.0f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_ShearModulus()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x4445464F524D0005ull },
+            "ShearModulus",
+            Kind::Float,
+            &Get_ShearModulus,
+            &Set_ShearModulus,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::optional<float>(1.000000f), std::optional<float>(100000000.000000f), false, false, "Resistance to shear in Pa.", false, "", {  }, "", std::nullopt },
+            Value(6000.0f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_Damping()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x4445464F524D0006ull },
+            "Damping",
+            Kind::Float,
+            &Get_Damping,
+            &Set_Damping,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::optional<float>(0.000000f), std::optional<float>(200.000000f), false, false, "Velocity damping per second.", false, "", {  }, "", std::nullopt },
+            Value(12.0f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_GravityScale()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x4445464F524D0007ull },
+            "GravityScale",
+            Kind::Float,
+            &Get_GravityScale,
+            &Set_GravityScale,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::optional<float>(0.000000f), std::optional<float>(5.000000f), false, false, "Scale applied to scene gravity.", false, "", {  }, "", std::nullopt },
+            Value(1.0f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_Pressure()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x4445464F524D0008ull },
+            "Pressure",
+            Kind::Float,
+            &Get_Pressure,
+            &Set_Pressure,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::optional<float>(0.000000f), std::optional<float>(50000.000000f), false, false, "Uniform inward test pressure on the free face, in Pa.", false, "", {  }, "", std::nullopt },
+            Value(0.0f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_Falloff()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x4445464F524D0009ull },
+            "Falloff",
+            Kind::Float,
+            &Get_Falloff,
+            &Set_Falloff,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::optional<float>(0.010000f), std::optional<float>(1.000000f), false, false, "Fraction of each half extent used to blend into the original surface.", false, "", {  }, "", std::nullopt },
+            Value(0.35f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_Enabled()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x4445464F524D000Aull },
+            "Enabled",
+            Kind::UInt8,
+            &Get_Enabled,
+            &Set_Enabled,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, false, false, "Allocate and run this local volume.", false, "", {  }, "", std::nullopt },
+            Value(0),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_AnchorFace()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x4445464F524D000Bull },
+            "AnchorFace",
+            Kind::UInt8,
+            &Get_AnchorFace,
+            &Set_AnchorFace,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::optional<float>(0.000000f), std::optional<float>(5.000000f), false, false, "Fixed face in model coordinates: -X, +X, -Y, +Y, -Z, +Z.", false, "", {  }, "", std::nullopt },
+            Value(4),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_Substeps()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x4445464F524D000Cull },
+            "Substeps",
+            Kind::UInt8,
+            &Get_Substeps,
+            &Set_Substeps,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::optional<float>(1.000000f), std::optional<float>(16.000000f), false, false, "Solver substeps per fixed tick.", false, "", {  }, "", std::nullopt },
+            Value(2),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_Iterations()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x4445464F524D000Dull },
+            "Iterations",
+            Kind::UInt8,
+            &Get_Iterations,
+            &Set_Iterations,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::optional<float>(1.000000f), std::optional<float>(32.000000f), false, false, "Constraint iterations per substep.", false, "", {  }, "", std::nullopt },
+            Value(6),
+        };
+        return schema;
+    }
+    static const StorageBinding& StorageBindingOf()
+    {
+        static const StorageBinding binding = MakeComponentStorage<World::DeformableComponent>();
+        return binding;
+    }
+    static const TypeSchema& WeSchema()
+    {
+        static const TypeSchema schema = {
+            TypeId{ "World::DeformableComponent" },
+            "DeformableComponent",
+            WE_SCHEMA_ABI_VERSION,
+            sizeof(World::DeformableComponent),
+            TypeCategory::Component,
+            {
+                Field_Center(),
+                Field_HalfExtents(),
+                Field_Density(),
+                Field_BulkModulus(),
+                Field_ShearModulus(),
+                Field_Damping(),
+                Field_GravityScale(),
+                Field_Pressure(),
+                Field_Falloff(),
+                Field_Enabled(),
+                Field_AnchorFace(),
+                Field_Substeps(),
+                Field_Iterations(),
+            },
+            &StorageBindingOf(),
+            "Physics/3D",
+            "Local volume on the original mesh. Coordinates are relative to the bind pose.",
+            false,
+            false,
+        };
+        return schema;
+    }
+};
+
+template <>
 struct GeneratedAccess<World::DestructibleComponent>
 {
     static Value Get_LastImpactNormal(const void* instance)
@@ -28425,6 +28831,7 @@ const TypeSchema& WeSchemaOf_BuoyancyComponent() { return GeneratedAccess<World:
 const TypeSchema& WeSchemaOf_VehicleComponent() { return GeneratedAccess<World::VehicleComponent>::WeSchema(); }
 const TypeSchema& WeSchemaOf_RagdollComponent() { return GeneratedAccess<World::RagdollComponent>::WeSchema(); }
 const TypeSchema& WeSchemaOf_SoftBodyComponent() { return GeneratedAccess<World::SoftBodyComponent>::WeSchema(); }
+const TypeSchema& WeSchemaOf_DeformableComponent() { return GeneratedAccess<World::DeformableComponent>::WeSchema(); }
 const TypeSchema& WeSchemaOf_DestructibleComponent() { return GeneratedAccess<World::DestructibleComponent>::WeSchema(); }
 const TypeSchema& WeSchemaOf_MorphTargetComponent() { return GeneratedAccess<World::MorphTargetComponent>::WeSchema(); }
 const TypeSchema& WeSchemaOf_BoneSocketAttachmentComponent() { return GeneratedAccess<World::BoneSocketAttachmentComponent>::WeSchema(); }
@@ -28568,6 +28975,7 @@ const EnumSchema& WeEnumSchemaOf_WeatherType() { return GeneratedEnum<World::Wea
 			WeSchemaOf_VehicleComponent(),
 			WeSchemaOf_RagdollComponent(),
 			WeSchemaOf_SoftBodyComponent(),
+			WeSchemaOf_DeformableComponent(),
 			WeSchemaOf_DestructibleComponent(),
 			WeSchemaOf_MorphTargetComponent(),
 			WeSchemaOf_BoneSocketAttachmentComponent(),

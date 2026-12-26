@@ -122,6 +122,7 @@ namespace
 		{ "World::RagdollComponent",                48 },
 		{ "World::MorphTargetComponent",            64 },
 		{ "World::BoneSocketAttachmentComponent",   64 },
+		{ "World::DeformableComponent",             56 },
 		{ "World::SpringBoneComponent",             64 },
 		{ "World::AimIkComponent",                  64 },
 		{ "World::SequencerComponent",              64 },

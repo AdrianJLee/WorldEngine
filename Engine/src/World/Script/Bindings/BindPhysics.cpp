@@ -3,6 +3,7 @@
 
 #include "World/Physics/CharacterController.h"
 #include "World/Physics/ClothSystem.h"
+#include "World/Physics/Deformation/LocalVolume.h"
 #include "World/Physics/Physics3D.h"
 #include "World/Physics/PhysicsQuery.h"
 #include "World/Physics/PhysicsSettings.h"
@@ -1497,6 +1498,90 @@ namespace World
 			return stats.ToValue();
 		}
 
+		glm::vec3 LocalVolumePoint(const ScriptValue& value)
+		{
+			glm::vec3 point;
+			if (!value.AsVector(&point))
+			{
+				ScriptTableRef table;
+				if (!value.AsTable(&table))
+					throw std::logic_error("Physics.LocalVolumeStats expects a vec3 or {x,y,z} bind point");
+				const char* names[] = { "x", "y", "z" };
+				for (int i = 0; i < 3; ++i)
+				{
+					double n = 0;
+					if (!table.GetField(names[i]).AsNumber(&n) || !std::isfinite(n) ||
+						std::abs(n) > std::numeric_limits<float>::max())
+						throw std::logic_error("Physics.LocalVolumeStats requires finite x, y and z coordinates");
+					point[i] = static_cast<float>(n);
+				}
+			}
+			if (!std::isfinite(glm::dot(point, point)))
+				throw std::logic_error("Physics.LocalVolumeStats bind point is non-finite or out of range");
+			return point;
+		}
+
+		ScriptServiceMethod LocalVolumeStatsMethod()
+		{
+			static constexpr ScriptServiceParam params[] = {
+				{ "entity", "Entity|number", ScriptServiceArgType::Number, true, "Owner or generation-bearing handle in the active scene." },
+				{ "point", "vec3|table", ScriptServiceArgType::Table, false, "Optional bind-space position in metres (vec3 or numeric x, y, z fields)." }
+			};
+			const ScriptServiceMethod signature { "LocalVolumeStats", {}, params, 2, 2, "table",
+				"Read the last fixed step without loading assets. Returns Ready and Error. When ready, adds VolumeRatio, PeakDisplacementM, Revision and, for a point, bind-space Offset (vec3, metres)." };
+			auto method = signature;
+			method.Function = [signature](const ScriptValue* args, std::size_t count)
+			{
+				NormalizeArgs(args, count);
+				CheckArgumentCount("Physics", signature, count, 1);
+				const bool sample = count == 2 && !args[1].IsNil();
+				// Finish any table lookups before borrowing scene or frame data.
+				const glm::vec3 point = sample ? LocalVolumePoint(args[1]) : glm::vec3(0.0f);
+				const Scene* scene = ScriptEngine::GetActiveScene();
+				if (!scene)
+					throw std::logic_error("Physics.LocalVolumeStats requires an active scene");
+
+				entt::entity owner;
+				if (args[0].IsNumber())
+					owner = static_cast<entt::entity>(ClothIndex(args[0], "Physics.LocalVolumeStats entity"));
+				else
+				{
+					Entity* entity = nullptr;
+					if (!ScriptEngine::GetBindingContext().Unwrap<Entity>("Entity", args[0], &entity) ||
+						!entity || !entity->IsValid() || entity->GetScene() != scene)
+						throw std::logic_error("Physics.LocalVolumeStats requires an Entity in the active scene or its numeric handle");
+					owner = static_cast<entt::entity>(*entity);
+				}
+				const auto& registry = scene->GetRegistry();
+				if (!registry.valid(owner) || scene->IsPendingDestroy(owner))
+					throw std::logic_error("Physics.LocalVolumeStats requires a live entity");
+
+				const auto* volume = registry.try_get<DeformableComponent>(owner);
+				const LocalVolumeFrame* frame = nullptr;
+				const char* error = "";
+				if (!volume) error = "Missing DeformableComponent";
+				else if (!volume->Enabled) error = "DeformableComponent disabled";
+				else if (!scene->IsEntityInActiveDataLayers(owner)) error = "Inactive data layer";
+				else
+				{
+					frame = LocalVolumeSystem::GetFrame(*scene, owner);
+					if (!frame) error = "Local volume frame unavailable";
+				}
+
+				auto stats = ScriptEngine::GetState().CreateTable();
+				stats.SetField("Ready", ScriptValue::Boolean(frame != nullptr));
+				stats.SetField("Error", ScriptValue::String(error));
+				if (!frame) return stats.ToValue();
+				stats.SetField("VolumeRatio", ScriptValue::Number(frame->VolumeRatio));
+				stats.SetField("PeakDisplacementM", ScriptValue::Number(frame->PeakDisplacementM));
+				stats.SetField("Revision", ScriptValue::Number(static_cast<double>(frame->Revision)));
+				if (sample)
+					stats.SetField("Offset", ScriptValue::Vector(LocalVolumeSystem::SampleOffset(*frame, point)));
+				return stats.ToValue();
+			};
+			return method;
+		}
+
 		static const ScriptServiceParam physicsRaycastParams[] = {
 			{ "originX", "number", ScriptServiceArgType::Number, true, "Ray origin X in world units." },
 			{ "originY", "number", ScriptServiceArgType::Number, true, "Ray origin Y in world units." },
@@ -1989,6 +2074,7 @@ namespace World
 				"QualityMode is adaptive, full or budget. BudgetMs is the stored custom budget. TargetMs is the active target (0 in full mode). EffectiveSubsteps, EffectiveIterations, RenderDetail and PerformancePressure (0 to 1) report applied quality. QualityReasons flags are distance 1, pressure 2, interaction 4, safety 8, sleeping 16 and hardware 32. "
 				"Timings in ms include SolverMs (scene), SolveMs and CollisionMs (shared batch), CutMs, TopologyMs, PublishMs and GpuMs (-1 if unavailable). A vertex adds Position, Previous, Normal, Pin, Contact, Stress and Resting (boolean).",
 				ClothStats),
+			LocalVolumeStatsMethod(),
 			{ "ResetRigidBody3D", [](const ScriptValue* args, std::size_t count) -> ScriptValue
 			{
 				NormalizeArgs(args, count);

@@ -1322,6 +1322,12 @@ function Physics:ClothStep(entity) end
 ---@return table
 function Physics:ClothStats(entity, vertex) end
 
+---Read the last fixed step without loading assets. Returns Ready and Error. When ready, adds VolumeRatio, PeakDisplacementM, Revision and, for a point, bind-space Offset (vec3, metres).
+---@param entity Entity|number Owner or generation-bearing handle in the active scene.
+---@param point vec3|table? Optional bind-space position in metres (vec3 or numeric x, y, z fields).
+---@return table
+function Physics:LocalVolumeStats(entity, point) end
+
 ---Reset a participating dynamic body to its starting world pose, clear velocity and wake it. Returns false when unavailable.
 ---@param entity Entity|number Dynamic 3D body or its handle in the active scene.
 ---@return boolean
@@ -3616,6 +3622,22 @@ function ui:trail2D(pointsTable, width, colorHex) end
 ---@field AffectMeshes number
 ---@field FadeFactor number
 
+-- Component fields are exposed through Entity:GetComponent("DeformableComponent"); there is no runtime global named DeformableComponent.
+---@class DeformableComponent
+---@field Center vec3
+---@field HalfExtents vec3
+---@field Density number
+---@field BulkModulus number
+---@field ShearModulus number
+---@field Damping number
+---@field GravityScale number
+---@field Pressure number
+---@field Falloff number
+---@field Enabled number
+---@field AnchorFace number
+---@field Substeps number
+---@field Iterations number
+
 -- Component fields are exposed through Entity:GetComponent("DestructibleComponent"); there is no runtime global named DestructibleComponent.
 ---@class DestructibleComponent
 ---@field DebrisLifetime number
@@ -4504,6 +4526,8 @@ function ui:trail2D(pointsTable, width, colorHex) end
 ---@field ConvexCollider3D string Short alias for "ConvexCollider3DComponent".
 ---@field DecalComponent string Registered component type name "DecalComponent".
 ---@field Decal string Short alias for "DecalComponent".
+---@field DeformableComponent string Registered component type name "DeformableComponent".
+---@field Deformable string Short alias for "DeformableComponent".
 ---@field DestructibleComponent string Registered component type name "DestructibleComponent".
 ---@field Destructible string Short alias for "DestructibleComponent".
 ---@field DirectionalLightComponent string Registered component type name "DirectionalLightComponent".

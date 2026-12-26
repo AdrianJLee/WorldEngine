@@ -154,13 +154,17 @@ namespace World
 		uint32_t GetMorphTargetCount() const { return static_cast<uint32_t>(m_MorphTargetNames.size()); }
 		const std::vector<std::string>& GetMorphTargetNames() const { return m_MorphTargetNames; }
 		const std::vector<float>& GetDefaultMorphWeights() const { return m_DefaultMorphWeights; }
-		const std::vector<GpuMorphDelta>& GetPackedMorphDeltas() const { return m_PackedMorphDeltas; }
+		const std::vector<GpuMorphDelta>& GetPackedMorphDeltas() const
+		{
+			return m_LocalVolumeSource ? m_LocalVolumeSource->m_PackedMorphDeltas : m_PackedMorphDeltas;
+		}
 		int32_t FindMorphTargetIndex(const std::string& name) const;
 
 	private:
 		// A streamed mesh has no CPU replica of the subdivided vertex or index buffers.
 		// ClothRenderer owns both the RHI buffers and this mesh's Renderer3D registration.
 		friend class ClothRenderer;
+		friend class LocalVolumeSurface;
 		explicit Mesh(MeshDesc desc, MeshBounds bounds, std::vector<GpuVertexExt> vertexExt = {});
 		Mesh(MeshDesc desc, MeshBounds bounds, std::vector<MeshSubmesh> submeshes,
 			std::vector<MeshRange> meshes, std::vector<MeshNode> nodes, std::vector<std::string> materialSlots,
@@ -182,5 +186,8 @@ namespace World
 		std::vector<GpuMorphDelta> m_PackedMorphDeltas;
 		uint32_t m_StreamVertexCount = 0;
 		uint32_t m_StreamIndexCount = 0;
+		// A volume instance owns its vertex streams, but all slots share the
+		// original model's immutable morph table (targets x vertices).
+		Ref<Mesh> m_LocalVolumeSource;
 	};
 }

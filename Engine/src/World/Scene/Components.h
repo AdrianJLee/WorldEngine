@@ -745,6 +745,49 @@ namespace World
 	static_assert(offsetof(BoneSocketAttachmentComponent, InheritScale) == 53, "BoneSocketAttachmentComponent.InheritScale at 53");
 	static_assert(offsetof(BoneSocketAttachmentComponent, AttachedValid) == 54, "BoneSocketAttachmentComponent.AttachedValid at 54");
 
+	// A localized volume in mesh bind space. Solver buffers are scene-owned.
+	struct DeformableComponent
+	{
+		glm::vec3 Center { 0.0f };
+		glm::vec3 HalfExtents { 0.15f };
+		float Density { 1000.0f };
+		float BulkModulus { 60000.0f };
+		float ShearModulus { 6000.0f };
+		float Damping { 12.0f };
+		float GravityScale { 1.0f };
+		float Pressure { 0.0f };
+		float Falloff { 0.35f };
+		uint8_t Enabled { 0 };
+		uint8_t AnchorFace { 4 };
+		uint8_t Substeps { 2 };
+		uint8_t Iterations { 6 };
+
+		WE_SCHEMA_BODY(World, DeformableComponent, Component)
+			WE_SCHEMA_META(Category("Physics/3D"), Doc("Local volume on the original mesh. Coordinates are relative to the bind pose."))
+			WE_FIELD(Center, Vec3, Id(0x4445464F524D0001), Doc("Centre of the region in model space, in metres."));
+			WE_FIELD(HalfExtents, Vec3, Id(0x4445464F524D0002), Doc("Positive half dimensions of the local volume in metres."));
+			WE_FIELD(Density, Float, Id(0x4445464F524D0003), Range(1.0f, 30000.0f), Default(1000.0f), Doc("Rest density in kg/m3."));
+			WE_FIELD(BulkModulus, Float, Id(0x4445464F524D0004), Range(1.0f, 100000000.0f), Default(60000.0f), Doc("Bulk modulus in Pa."));
+			WE_FIELD(ShearModulus, Float, Id(0x4445464F524D0005), Range(1.0f, 100000000.0f), Default(6000.0f), Doc("Resistance to shear in Pa."));
+			WE_FIELD(Damping, Float, Id(0x4445464F524D0006), Range(0.0f, 200.0f), Default(12.0f), Doc("Velocity damping per second."));
+			WE_FIELD(GravityScale, Float, Id(0x4445464F524D0007), Range(0.0f, 5.0f), Default(1.0f), Doc("Scale applied to scene gravity."));
+			WE_FIELD(Pressure, Float, Id(0x4445464F524D0008), Range(0.0f, 50000.0f), Default(0.0f), Doc("Uniform inward test pressure on the free face, in Pa."));
+			WE_FIELD(Falloff, Float, Id(0x4445464F524D0009), Range(0.01f, 1.0f), Default(0.35f), Doc("Fraction of each half extent used to blend into the original surface."));
+			WE_FIELD(Enabled, UInt8, Id(0x4445464F524D000A), Default(0), Doc("Allocate and run this local volume."));
+			WE_FIELD(AnchorFace, UInt8, Id(0x4445464F524D000B), Range(0, 5), Default(4), Doc("Fixed face in model coordinates: -X, +X, -Y, +Y, -Z, +Z."));
+			WE_FIELD(Substeps, UInt8, Id(0x4445464F524D000C), Range(1, 16), Default(2), Doc("Solver substeps per fixed tick."));
+			WE_FIELD(Iterations, UInt8, Id(0x4445464F524D000D), Range(1, 32), Default(6), Doc("Constraint iterations per substep."));
+		WE_SCHEMA_END
+	};
+	static_assert(sizeof(DeformableComponent) == 56 && std::is_trivially_copyable_v<DeformableComponent>);
+	static_assert(offsetof(DeformableComponent, Center) == 0 && offsetof(DeformableComponent, HalfExtents) == 12
+		&& offsetof(DeformableComponent, Density) == 24 && offsetof(DeformableComponent, BulkModulus) == 28
+		&& offsetof(DeformableComponent, ShearModulus) == 32 && offsetof(DeformableComponent, Damping) == 36
+		&& offsetof(DeformableComponent, GravityScale) == 40 && offsetof(DeformableComponent, Pressure) == 44
+		&& offsetof(DeformableComponent, Falloff) == 48 && offsetof(DeformableComponent, Enabled) == 52
+		&& offsetof(DeformableComponent, AnchorFace) == 53 && offsetof(DeformableComponent, Substeps) == 54
+		&& offsetof(DeformableComponent, Iterations) == 55);
+
 	struct SpringBoneComponent
 	{
 		NameId RootBone;                            // 4B  (offset 0: root bone of secondary dynamics chain)

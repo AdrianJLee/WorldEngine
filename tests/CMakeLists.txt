@@ -2992,7 +2992,7 @@ set_tests_properties(World.ModelAnimationTier0 PROPERTIES
 )
 add_dependencies(WorldModelAnimationTier0Tests WeCopyRuntimeDllForTests)
 
-function(we_cloth_test name)
+function(we_physics_scene_test name)
     add_executable(World${name}Tests World/${name}Tests.cpp)
     target_link_libraries(World${name}Tests PRIVATE World)
     target_compile_features(World${name}Tests PRIVATE cxx_std_17)
@@ -3002,10 +3002,12 @@ function(we_cloth_test name)
     set_tests_properties(World.${name} PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 180)
     add_dependencies(World${name}Tests WeCopyRuntimeDllForTests)
 endfunction()
-we_cloth_test(ClothSolver)
+we_physics_scene_test(DeformationVolume)
+we_physics_scene_test(LocalVolume)
+we_physics_scene_test(ClothSolver)
 add_test(NAME World.ClothCutRelease COMMAND WorldClothSolverTests --cut-release)
 set_tests_properties(World.ClothCutRelease PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 360)
-we_cloth_test(ClothScene)
+we_physics_scene_test(ClothScene)
 # Exercise the same subdivision and UV-chart implementation without requiring
 # a graphics device or exporting renderer internals from WorldRuntime.
 target_sources(WorldClothSceneTests PRIVATE

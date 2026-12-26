@@ -2,6 +2,7 @@
 #include "World/Core/StringPool.h"
 #include "WUI/Panels/HierarchyPanel.h"
 #include "WUI/Panels/ClothAuthoring.h"
+#include "WUI/Panels/DeformableInspector.inl"
 #include "WUI/Common/EditorAssetCatalog.h"
 
 #include "World/Core/KeyCodes.h"
@@ -1759,6 +1760,22 @@ namespace World
 					host.MarkDocumentDirty();
 				}
 			} });
+
+			if (DeformableAuthoring::HasTarget(m_Context))
+			{
+				const bool canAttach = !host.IsReadOnlyMode() && DeformableAuthoring::CanAttach(m_Context);
+				const auto hint = m_Context.HasComponent<DeformableComponent>()
+					? Wui::Tr("panel.hierarchy.deform.exists", "Edit the existing region in Properties.")
+					: !canAttach ? Wui::Tr("panel.hierarchy.deform.blocked", "Requires an editable mesh entity in a stopped scene.")
+					: Wui::Tr("panel.hierarchy.deform.tip", "Add a disabled region to this mesh. Set its bounds in Properties before enabling it.");
+				contextEntries.push_back({ HierarchyMenuEntry::Kind::Action, Wui::HashId("hierarchy.add.deformable"),
+					Wui::Tr("panel.properties.deform.add", "Add local deformation"), "", [&] {
+						if (!DeformableAuthoring::Attach(host, m_Context)) return;
+						host.SetSelectedEntity(m_Context);
+						ctx.Persist<Entity>(Wui::HashId("properties.deform.reveal"), {}) = m_Context;
+						ctx.RecordOp("hierarchy", "add-component", "DeformableComponent", "World::DeformableComponent");
+					}, canAttach, hint });
+			}
 
 			const bool isEditorOnly = m_Context.HasComponent<EditorOnlyComponent>();
 			contextEntries.push_back({ HierarchyMenuEntry::Kind::Action, Wui::HashId("hierarchy.toggle_editor_only"),

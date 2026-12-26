@@ -5,6 +5,9 @@
   "$owns": [
     "panel.hierarchy."
   ],
+  "panel.hierarchy.deform.exists": "已有局部形变选区，请在属性面板中编辑。",
+  "panel.hierarchy.deform.blocked": "请停止运行场景，选择可编辑的网格实体。",
+  "panel.hierarchy.deform.tip": "为当前网格添加默认关闭的选区。在属性面板调整范围后启用。",
   "panel.hierarchy.cat_cloth": "创建布料",
   "panel.hierarchy.cloth.curtain": "窗帘",
   "panel.hierarchy.cloth.flag": "旗帜",
