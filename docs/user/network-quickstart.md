@@ -46,6 +46,14 @@ python -B tools/network/CreateExample.py --language luau --output E:/Games/Vault
 - 需要在运行时生成新物体时，用 [Spawn 和 TransferOwner](../dev/network-dynamic.md) 从本关卡的原型创建、移交和回收网络实体。用 [@net 声明生成工具](../dev/network-protocol.md) 可以让两门语言引用同一套编号。
 - 权威端校验请求后再更新世界状态。关键信息用可靠字段发布。需要保密的内容只发给对应玩家，不应预先写进所有客户端都能读取的场景资产。
 
+## 让不同版本的玩家一起测试
+
+以门的颜色为例。颜色模板默认要求双方都声明 `Vault.Tint`。如果想让**没有这条规则**的旧版玩家也能加入，在新版的 **联机播放 → 协议** 中选中这条自动绑定规则，勾选 **可选字段** 并保存。保留相同的项目、关卡、内容版本和必需规则。开局后，两端都应能看到门抬起，缺少规则的一端保留自己的初始颜色。
+
+只有自动绑定到组件属性的字段能设为可选。两端都声明同一编号时，定义必须一致，包括是否可选。已有的必需字段不能只在一端改成可选。代码声明和按玩家查询的方法见[可选颜色字段](../dev/network-protocol.md#让缺少颜色规则的客户端也能加入)。
+
+加入失败时，C++ 读取 `n.ErrorCode()` 和 `n.CanRetry()`，Luau 读取 `Net:ErrorCode()` 和 `Net:CanRetry()`。房满可等空位再试，版本冲突要先修正配置。重试提示不会自动重发拾取请求或更新入场票据。详见[连接错误与重试](../dev/network-api.md#连接错误与重试)。
+
 ## 继续开发
 
 [新建项目](../dev/network-wizard.md) · [双语言会话与消息](../dev/network-api.md) · [动态实体](../dev/network-dynamic.md) · [多人流送](../dev/network-streaming.md) · [网络访问](../dev/network-services.md) · [好友房间](../dev/network-signaling.md) · [联机诊断](../dev/network-diagnostics.md) · [编辑器发布](../dev/network-publishing.md) · [部署与恢复](../dev/network-operations.md)

@@ -8,6 +8,8 @@
 | --- | --- |
 | [build.md](build.md) | 从零配置 → 构建 → 运行 → 跑测试:真实命令、产物路径、常见失败 |
 | [architecture.md](architecture.md) | 模块与产物、依赖方向、渲染 / 场景 / 资产 / 脚本的分层 |
+| [联机开发入门](../user/network-quickstart.md) | 启动双人示例，选择 C++、Luau 或混合开发，配置网络实体和同步规则 |
+| [联机验证与支持范围](network-validation.md) | 协议兼容、房间恢复、中继、跨平台部署和发行前检查 |
 | [extension.md](extension.md) | 扩展点:加组件、加资产类型、加面板、从 Game 接入、加脚本绑定 |
 | [naming.md](naming.md) | 命名对照表:类型 / 文件 / 目录 / 资产 |
 | [file-norms.md](file-norms.md) | 文件与目录归属规范:过程层进 `tools/agents/**`、什么能丢、什么只归档 |
