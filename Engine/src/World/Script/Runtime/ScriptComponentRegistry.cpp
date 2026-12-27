@@ -1528,14 +1528,18 @@ namespace World
 
 		std::vector<std::filesystem::path> files;
 		const auto& vfs = context.Vfs();
-		const bool packaged = vfs.Exists("network/protocol.index");
 		std::error_code dirError;
+		const bool network = vfs.Exists("network/protocol.index");
+		const bool packaged = network || std::filesystem::is_regular_file(Paths::ProjectFile("runtime.package"), dirError);
+		const char* scriptIndex = network ? "scripts/network.index" : "scripts/runtime.index";
+		Vfs::StatInfo indexSource;
 		if (packaged)
 		{
 			std::vector<uint8_t> bytes;
-			if (!vfs.Read("scripts/network.index", bytes, dirError))
+			if (!vfs.Resolve(scriptIndex, indexSource, dirError) ||
+				(!network && indexSource.source != Vfs::Source::Package) || !vfs.Read(scriptIndex, bytes, dirError))
 			{
-				PushDiag(outDiagnostics, "scripts/network.index", 0, "cannot read the package component index");
+				PushDiag(outDiagnostics, scriptIndex, 0, "cannot read the package component index");
 				return 0;
 			}
 			std::istringstream index(std::string(bytes.begin(), bytes.end()));
@@ -1611,9 +1615,10 @@ namespace World
 				const std::string metadata = "metadata/" + logicalPath;
 				Vfs::StatInfo info;
 				if (!vfs.Resolve(metadata, info, dirError) || info.source != Vfs::Source::Package ||
-					info.mountId != "pak:network.wpak" || !vfs.Read(metadata, bytes, dirError))
+					info.mountId != (network ? "pak:network.wpak" : indexSource.mountId) ||
+					!vfs.Read(metadata, bytes, dirError))
 				{
-					PushDiag(outDiagnostics, logicalPath, 0, "missing component declaration in network.wpak");
+					PushDiag(outDiagnostics, logicalPath, 0, "missing component declaration in the script package");
 					continue;
 				}
 				source.assign(bytes.begin(), bytes.end());

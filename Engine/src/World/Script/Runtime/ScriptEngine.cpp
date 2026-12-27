@@ -34,6 +34,7 @@
 #include "World/Script/Vm/ScriptRef.h"
 #include "World/Script/Vm/ScriptValue.h"
 #include "World/Utils/Paths.h"
+#include "World/UI/UiInputRouter.h"
 #include "World/WUI/WuiContext.h"
 
 #include <any>
@@ -1831,11 +1832,12 @@ namespace World
 		if (auto* context = ResolveWorldContext(nullptr))
 		{
 			const auto& vfs = context->Vfs();
-			const bool packaged = vfs.Exists("network/protocol.index");
+			const bool network = vfs.Exists("network/protocol.index");
+			const bool packaged = network || std::filesystem::is_regular_file(Paths::ProjectFile("runtime.package"), ec);
 			Vfs::StatInfo info;
 			std::vector<uint8_t> bytes;
 			if ((!packaged || (vfs.Resolve(normalized, info, ec) && info.source == Vfs::Source::Package &&
-				info.mountId == "pak:network.wpak")) && vfs.Read(normalized, bytes, ec) &&
+				(!network || info.mountId == "pak:network.wpak"))) && vfs.Read(normalized, bytes, ec) &&
 				(!packaged || Asset::ScriptArtifact::IsArtifactBytes(bytes.data(), bytes.size())))
 			{
 				out = std::move(bytes);
@@ -1844,7 +1846,7 @@ namespace World
 			}
 			if (packaged)
 			{
-				if (error) *error = "missing network package bytecode: " + normalized;
+				if (error) *error = "missing package bytecode: " + normalized;
 				return false;
 			}
 		}
@@ -1972,6 +1974,56 @@ namespace World
 		ScriptScopeManager::ClearHotStates();
 	}
 
+	bool DispatchScriptUiAction(const UI::UiInputCommand& command, std::uint64_t activationId)
+	{
+		if (!ScriptEngine::IsInitialized())
+			return false;
+		ScriptEngine::AssertOwnerThread();
+		ScriptFunctionRef handler;
+		std::string path;
+		const auto owner = ScriptScopeManager::FindUiAction(command.Command, handler, path);
+		if (owner == kInvalidScriptScope)
+			return false;
+
+		auto report = [&](const char* reason) {
+			const std::string message = "[Luau] '" + path + "' ui.onAction('" + command.Command +
+				"') failed: " + reason;
+			if (Log::GetCoreLogger())
+				WLD_CORE_ERROR("{}", message);
+			ScriptEngine::RecordScriptError(message);
+		};
+		try
+		{
+			ScriptScopeManager::CallbackScopeGuard scope(owner, path);
+			ScriptTableRef event = ScriptEngine::GetState().CreateTable();
+			// Decimal strings preserve every bit of both identifiers in double-based VMs.
+			if (!event.IsValid() ||
+				!event.SetField("version", ScriptValue::Number(1)) ||
+				!event.SetField("activationId", ScriptValue::String(std::to_string(activationId))) ||
+				!event.SetField("pageInstance", ScriptValue::String(std::to_string(command.PageInstance))) ||
+				!event.SetField("documentKey", ScriptValue::String(command.DocumentKey)) ||
+				!event.SetField("nodeKey", ScriptValue::String(command.NodeKey)) ||
+				!event.SetField("nodeId", ScriptValue::String(command.NodeId)) ||
+				!event.SetField("action", ScriptValue::String(command.Command)) ||
+				!event.SetField("event", ScriptValue::String(command.Event)) ||
+				!event.SetField("value", ScriptValue::String(command.Value)))
+				throw std::runtime_error("could not create the action payload");
+			const ScriptValue payload = event.ToValue();
+			std::string error;
+			if (!handler.Call(&payload, 1, nullptr, &error))
+				report(error.c_str());
+		}
+		catch (const std::exception& error)
+		{
+			report(error.what());
+		}
+		catch (...)
+		{
+			report("unknown exception");
+		}
+		return true;
+	}
+
 	void ScriptEngine::RegisterScriptUiDraw(const ScriptValue& fn, std::string* error)
 	{
 		const auto fail = [error](const char* message) {
@@ -2029,6 +2081,8 @@ namespace World
 		{
 			try
 			{
+				ScriptScopeManager::CallbackScopeGuard owner(
+					ScriptScopeManager::FindScopeByPath(entry.first), entry.first);
 				ScriptUiScope scope(context, entry.first.c_str());
 				std::string error;
 				if (!entry.second.Call(nullptr, 0, nullptr, &error))
@@ -2091,13 +2145,17 @@ namespace World
 		SyncProjectScriptComponents(ResolveWorldContext(&scene));
 
 		const auto& vfs = scene.GetContext().Vfs();
-		if (vfs.Exists("network/protocol.index"))
+		std::error_code ec;
+		const bool network = vfs.Exists("network/protocol.index");
+		if (network || std::filesystem::is_regular_file(Paths::ProjectFile("runtime.package"), ec))
 		{
 			std::vector<uint8_t> bytes;
-			std::error_code ec;
-			if (!vfs.Read("scripts/network.index", bytes, ec))
+			const char* indexPath = network ? "scripts/network.index" : "scripts/runtime.index";
+			Vfs::StatInfo source;
+			if (!vfs.Resolve(indexPath, source, ec) || (!network && source.source != Vfs::Source::Package) ||
+				!vfs.Read(indexPath, bytes, ec))
 			{
-				RecordScriptError("missing scripts/network.index");
+				RecordScriptError(std::string("missing ") + indexPath);
 				return 0;
 			}
 			std::istringstream index(std::string(bytes.begin(), bytes.end()));
@@ -2105,6 +2163,8 @@ namespace World
 			for (std::string path; std::getline(index, path);)
 				if (path.rfind("scripts/systems/", 0) == 0)
 					systems += ReloadSystemScript(scene, path);
+			if (!network && Log::GetCoreLogger())
+				WLD_CORE_INFO("[package] registered systems={0} index={1} source={2}", systems, indexPath, source.mountId);
 			return systems;
 		}
 

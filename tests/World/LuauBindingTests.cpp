@@ -1,7 +1,13 @@
 //
 
 #include "World/Core/Core.h"
+#include "World/Core/Input.h"
+#include "World/Core/KeyCodes.h"
 #include "World/Core/Log.h"
+#include "World/Core/WorldContext.h"
+#include "World/Gameplay/Framework/EventBus.h"
+#include "World/Script/Runtime/ScriptEngine.h"
+#include "World/UI/UiCommandRouter.h"
 #include "World/Script/Vm/LuauVm.h"
 #include "World/Script/Vm/ScriptBindingContext.h"
 #include "World/Script/Vm/ScriptRef.h"
@@ -46,6 +52,126 @@ namespace
 	void ConstructVec2(void* data, double x, double y)
 	{
 		new (data) Vec2{ x, y };
+	}
+
+	void TestScopedUiActions()
+	{
+		using namespace World;
+		using namespace World::UI;
+		WorldContext context;
+		Scene scene(context);
+		ScriptEngine::Init();
+		ScriptEngine::SetActiveScene(&scene);
+		struct Cleanup
+		{
+			~Cleanup()
+			{
+				Input::ClearSimulatedKeys();
+				Wui::WuiTextFocus::Get().Clear();
+				ScriptEngine::Shutdown();
+			}
+		} cleanup;
+
+		auto& vm = ScriptEngine::GetState();
+		std::string error;
+		CHECK(vm.RunString(R"luau(
+			assert(not pcall(ui.onAction, "unscoped", function() end))
+			assert(ui.pageInstance() == nil)
+			assert(not ui.set("missing", "label", "test") and ui.get("missing", "label") == nil)
+		)luau", "=ui-unscoped", &error));
+
+		Input::SetSimulatedKeyState(KeyCodes::E, true);
+		CHECK(vm.RunString("assert(Input.IsKeyPressed('E'))", "=ui-key-baseline", &error));
+		Wui::WuiTextFocus::Get().Set(&scene, 1, "main", "input");
+		CHECK(vm.RunString("assert(not Input.IsKeyPressed('E') and not Input.IsKeyJustPressed(69))",
+			"=ui-key-focused", &error));
+		Wui::WuiTextFocus::Get().Clear();
+		CHECK(vm.RunString("assert(Input.IsKeyPressed(69))", "=ui-key-refocused", &error));
+		Input::ClearSimulatedKeys();
+
+		const std::string path = "scripts/levels/ui-action-test.luau";
+		const auto registerScope = [&](const std::string& name, const char* source) {
+			const auto id = ScriptScopeManager::PrepareScopeForReload(&scene, name, true);
+			CHECK(id != kInvalidScriptScope);
+			ScriptScopeManager::LoadingScopeGuard guard(id, name);
+			if (!vm.RunStringInEnvironment(source, name.c_str(), ScriptScopeManager::ScopeEnvironment(id), &error))
+				throw std::runtime_error(error);
+			return id;
+		};
+		const auto first = registerScope(path, R"luau(
+			local prefix = string.rep("a", 160)
+			assert(not pcall(ui.onAction, "  ", function() end))
+			assert(not pcall(ui.onAction, " ui.close ", function() end))
+			assert(not pcall(ui.onAction, "test", 123))
+			assert(not pcall(ui.onAction, "test", function() end, "extra"))
+			seen = {}
+			ui.onAction(prefix .. "A", function(e)
+				assert(not pcall(ui.onAction, "nested", function() end))
+				table.insert(seen, e)
+			end)
+			ui:onAction(prefix .. "B", function(e)
+				table.insert(seen, e)
+			end)
+			assert(not pcall(ui.onAction, prefix .. "A", function() end))
+			ui.onAction("broken", function() error("action handler error") end)
+		)luau");
+		registerScope("scripts/levels/competing.luau", R"luau(
+			assert(not pcall(ui.onAction, string.rep("a", 160) .. "A", function() end))
+		)luau");
+
+		Gameplay::EventBus bus;
+		UiCommandQueue queue;
+		UiInputCommand command;
+		command.Event = "Commit";
+		command.NodeId = std::string(80, 'n');
+		command.DocumentKey = std::string(96, 'd');
+		command.NodeKey = std::string(96, 'k');
+		command.PageInstance = UINT64_MAX - 1;
+		command.Value = std::string(2048, 'v');
+		command.Command = std::string(160, 'a') + "A";
+		queue.Push(command);
+		command.Command.back() = 'B';
+		command.PageInstance = UINT64_MAX;
+		queue.Push(command);
+		CHECK(UiCommandRouter::Dispatch(queue, bus).Dispatched == 2);
+		CHECK(bus.GetPendingCount() == 0);
+		CHECK(vm.RunStringInEnvironment(R"luau(
+			assert(#seen == 2)
+			assert(seen[1].version == 1 and seen[1].event == "Commit")
+			assert(seen[1].action == string.rep("a", 160) .. "A" and seen[2].action == string.rep("a", 160) .. "B")
+			assert(seen[1].nodeId == string.rep("n", 80) and seen[1].value == string.rep("v", 2048))
+			assert(seen[1].documentKey == string.rep("d", 96) and seen[1].nodeKey == string.rep("k", 96))
+			assert(seen[1].pageInstance == "18446744073709551614" and seen[2].pageInstance == "18446744073709551615")
+			assert(type(seen[1].activationId) == "string" and seen[1].activationId ~= seen[2].activationId)
+		)luau", "=ui-full-payload", ScriptScopeManager::ScopeEnvironment(first), &error));
+
+		ScriptEngine::ClearScriptErrors();
+		UiCommandQueue broken;
+		broken.Push({ "btn", "Click", "broken", "" });
+		CHECK(UiCommandRouter::Dispatch(broken, bus).Dispatched == 1);
+		CHECK(bus.GetPendingCount() == 0 && ScriptEngine::GetScriptErrorCount() == 1);
+		CHECK(Contains(ScriptEngine::GetRecentScriptErrors().front(), path));
+		CHECK(Contains(ScriptEngine::GetRecentScriptErrors().front(), "action handler error"));
+		ScriptEngine::ClearScriptErrors();
+
+		for (int reload = 0; reload < 3; ++reload)
+		{
+			const auto id = registerScope(path, R"luau(
+				ui.onAction("broken", function(e)
+					assert(received == nil)
+					received = e.nodeId
+				end)
+			)luau");
+			CHECK(!ScriptScopeManager::IsScopeAlive(first));
+			CHECK(UiCommandRouter::Dispatch(broken, bus).Dispatched == 1);
+			CHECK(bus.GetPendingCount() == 0 && ScriptEngine::GetScriptErrorCount() == 0);
+			std::string received;
+			CHECK(ScriptScopeManager::ScopeEnvironment(id).GetField("received").AsString(&received));
+			CHECK(received == "btn");
+		}
+		ScriptScopeManager::DisposeScopeByPath(&scene, path);
+		CHECK(UiCommandRouter::Dispatch(broken, bus).Dispatched == 1);
+		CHECK(bus.GetPendingCount() == 1);
 	}
 }
 
@@ -525,6 +651,7 @@ inner()
 		vm.Shutdown();
 		CHECK(!vm.IsInitialized());
 
+		TestScopedUiActions();
 		std::printf("World.LuauBinding: all checks passed\n");
 		return 0;
 	}

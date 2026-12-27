@@ -1,5 +1,6 @@
 #include "wldpch.h"
 #include "World/Ai/ChangesetTracker.h"
+#include "World/Ai/UiSourceGuard.h"
 #include "World/Ai/WriteGuard.h"
 #include "World/Ai/FingerprintValidator.h"
 #include "World/Ai/CommandRegistry.h"
@@ -97,7 +98,12 @@ namespace World::Ai
 			return false;
 		}
 
-		const fs::path fullPath = root / relativePath;
+		const fs::path fullPath = root / fs::u8path(relativePath);
+		if (IsUiSourceTarget(fullPath))
+		{
+			outError = UiSourceWriteDiagnostic;
+			return false;
+		}
 		const fs::path backupBase = root / ".we" / "ai" / "changesets" / cs.id / "backup";
 
 		FileModification mod;
@@ -181,9 +187,15 @@ namespace World::Ai
 		const fs::path root = fs::u8path(projectRoot.empty() ? cs.projectRoot : projectRoot);
 
 		std::error_code ec;
+		for (const auto& modification : cs.files)
+			if (IsUiSourceTarget(root / fs::u8path(modification.relativePath)))
+			{
+				outError = UiSourceWriteDiagnostic;
+				return false;
+			}
 		for (auto rit = cs.files.rbegin(); rit != cs.files.rend(); ++rit)
 		{
-			const fs::path target = root / rit->relativePath;
+			const fs::path target = root / fs::u8path(rit->relativePath);
 			if (rit->wasCreated)
 			{
 				fs::remove(target, ec);

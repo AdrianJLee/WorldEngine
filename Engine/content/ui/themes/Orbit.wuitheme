@@ -1,0 +1,47 @@
+FormatVersion: 1
+Id: b8947b574e3a474dbe223506194b8616
+Name: Orbit
+Radius: 2
+DurationMs: 95
+Palette:
+  Panel: "#0A182BF5"
+  Surface: "#08111EFF"
+  Button: "#123B56FF"
+  Hover: "#17597BFF"
+  Pressed: "#0E2A45FF"
+  Border: "#206181FF"
+  StrongBorder: "#42D1F9FF"
+  Text: "#DDF8FFFF"
+  Muted: "#8ABCD3FF"
+  Disabled: "#6B8295FF"
+  Accent: "#29D7E4FF"
+  Focus: "#B2F5FFFF"
+Controls:
+  Panel:
+    skin: "engine/ui/themes/Orbit.watlas"
+    sprite: "panel"
+    shadowSize: 4
+    bevel: 0.05
+  Button:
+    skin: "engine/ui/themes/Orbit.watlas"
+    sprite: "button"
+    sliceLeft: 12
+    sliceRight: 12
+    sliceTop: 10
+    sliceBottom: 10
+    fontSize: 18
+    bold: true
+    bevel: 0.05
+    shadowSize: 3
+    bg.focus: "#123B56FF"
+    border.focus: "#B2F5FFFF"
+    border.disabled: "#6B8295FF"
+    text.disabled: "#6B8295FF"
+  Label:
+    fontSize: 17
+    shadow: false
+  ProgressBar:
+    radius: 1
+    bevel: 0.05
+  Image:
+    atlas: "engine/ui/themes/Orbit.watlas"

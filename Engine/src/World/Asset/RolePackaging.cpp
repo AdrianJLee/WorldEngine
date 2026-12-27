@@ -5,6 +5,7 @@
 #include "World/Core/Log.h"
 #include "World/Core/Vfs/Crc32.h"
 #include "World/Core/Vfs/PackageProvider.h"
+#include "World/UI/UiResources.h"
 #include "World/Core/WorldContext.h"
 #include "World/Level/Authoring/LevelCatalog.h"
 #include "World/Network/NetWire.h"
@@ -98,6 +99,7 @@ namespace World::Asset
 		{
 			if (!AllowedForRole(relative, role)) return false;
 			const auto root = Lower(relative.begin()->u8string());
+			if (UI::IsUiLayoutModule(relative)) return role != "server";
 			if (IsScript(relative))
 			{
 				if (root != "scripts") return false;
@@ -116,7 +118,7 @@ namespace World::Asset
 				".wanim", ".wanimgraph", ".watlas", ".waudio", ".wbb", ".wbt", ".wclip", ".wcloth", ".wcurve",
 				".weinput", ".weqs", ".wfoliage", ".wmat", ".wmodel", ".wnavmesh", ".wpcggraph",
 				".wprefab", ".wpsd", ".wruletile", ".wseq", ".wsound", ".wterrain", ".wtex",
-				".wtilemap", ".wui", ".wvfx", ".wvfxmod", ".wmm", ".wskeleton", ".ogg", ".wav", ".flac", ".mp3", ".png", ".jpg",
+				".wtilemap", ".wui", ".wuitheme", ".wvfx", ".wvfxmod", ".wmm", ".wskeleton", ".ogg", ".wav", ".flac", ".mp3", ".png", ".jpg",
 				".jpeg", ".tga", ".hdr", ".dds", ".ttf", ".otf", ".glb", ".gltf", ".bin",
 				".fbx", ".obj", ".slang", ".spv"
 			};
@@ -125,14 +127,21 @@ namespace World::Asset
 
 		std::string ComponentMetadata(const std::string& source)
 		{
-			std::istringstream input(source);
+			std::istringstream input(source.compare(0, 3, "\xef\xbb\xbf") == 0 ? source.substr(3) : source);
 			std::string result;
 			for (std::string line; std::getline(input, line);)
 			{
-				auto start = line.find_first_not_of(" \t");
-				if (start != std::string::npos && (line.compare(start, 13, "---@component") == 0 ||
-					line.compare(start, 9, "---@field") == 0))
-					result += line.substr(start) + "\n";
+				std::string_view text(line);
+				while (!text.empty() && std::isspace(static_cast<unsigned char>(text.front()))) text.remove_prefix(1);
+				while (!text.empty() && std::isspace(static_cast<unsigned char>(text.back()))) text.remove_suffix(1);
+				if (text.substr(0, 3) != "---") continue;
+				text.remove_prefix(3);
+				while (!text.empty() && (text.front() == ' ' || text.front() == '\t')) text.remove_prefix(1);
+				size_t end = 0;
+				while (end < text.size() && !std::isspace(static_cast<unsigned char>(text[end]))) ++end;
+				const auto token = Lower(std::string(text.substr(0, end)));
+				if (token == "@component" || token == "@field")
+					result += "---" + token + std::string(text.substr(end)) + "\n";
 			}
 			return result;
 		}
@@ -347,6 +356,22 @@ namespace World::Asset
 			for (const auto& relative : files)
 			{
 				const auto logical = relative.generic_u8string();
+				if (UI::IsUiLayoutModule(relative))
+				{
+					std::string cooked, diagnostic;
+					if (!UI::CompileUiLayout(ReadText(source / relative), cooked, diagnostic))
+						throw std::runtime_error(logical + ": " + diagnostic);
+					Write(temporary / relative, cooked);
+					continue;
+				}
+				const auto ext = Lower(relative.extension().u8string());
+				if (role != "server" && (Lower(relative.begin()->u8string()) == "ui" ||
+					ext == ".wui" || ext == ".wuitheme" || ext == ".watlas" ||
+					logical.rfind("textures/ui/", 0) == 0))
+				{
+					Write(temporary / relative, ReadText(source / relative));
+					continue;
+				}
 				if (IsScript(relative))
 				{
 					CookScript(source / relative, temporary, relative);
@@ -388,6 +413,7 @@ namespace World::Asset
 			Write(temporary / "network.role", role + "\n");
 			Write(output / "network.role", role + "\n");
 			std::error_code ec;
+			if (role != "server") UI::StageUiResources(temporary);
 			if (!Vfs::PackageProvider::BuildFromDirectory(temporary, output / kArchive, ec))
 				throw std::runtime_error("could not create network.wpak: " + ec.message());
 			fs::remove_all(temporary);

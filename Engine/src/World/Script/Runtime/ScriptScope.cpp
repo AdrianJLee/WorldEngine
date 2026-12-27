@@ -32,6 +32,8 @@ namespace World
 			std::vector<std::string> StartupSystems;
 			std::vector<std::string> TeardownSystems;
 			std::vector<ScriptFunctionRef> UiDraws;
+			std::unordered_map<std::string, ScriptFunctionRef> UiActions;
+			Scene* Owner = nullptr;
 			std::vector<std::uint64_t> ComponentObservers;
 			std::vector<std::uint64_t> ChangeObservers;
 			std::vector<ExternalSubscriptionRecord> ExternalSubscriptions;
@@ -183,6 +185,7 @@ namespace World
 		record.Id = AllocateScopeId();
 		record.LogicalPath = normalized;
 		record.IsLevelScript = isLevelScript;
+		record.Owner = scene;
 		if (ScriptEngine::IsInitialized())
 			record.Environment = ScriptEngine::GetState().CreateEnvironment();
 
@@ -236,6 +239,7 @@ namespace World
 
 		ScriptTaskScheduler::CancelScopeTasks(extracted.Id);
 		extracted.UiDraws.clear();
+		extracted.UiActions.clear();
 
 		for (auto it = extracted.ExternalSubscriptions.rbegin(); it != extracted.ExternalSubscriptions.rend(); ++it)
 		{
@@ -330,6 +334,46 @@ namespace World
 			return;
 		if (ScopeRecord* record = FindScopeById(State().CurrentScope))
 			record->UiDraws.push_back(fn);
+	}
+
+	bool ScriptScopeManager::NoteUiAction(const std::string& action, const ScriptFunctionRef& handler,
+		std::string& error)
+	{
+		ScopeRecord* owner = FindScopeById(State().CurrentScope);
+		if (!owner || !IsTopLevelLoading() || !handler.IsValid())
+		{
+			error = "ui.onAction requires a function at the top level of a system or level script";
+			return false;
+		}
+		for (const ScopeRecord& record : State().Scopes)
+		{
+			if (record.Owner == owner->Owner && record.UiActions.count(action))
+			{
+				error = "ui.onAction: '" + action + "' already belongs to " + record.LogicalPath;
+				return false;
+			}
+		}
+		owner->UiActions.emplace(action, handler);
+		return true;
+	}
+
+	ScriptScopeId ScriptScopeManager::FindUiAction(const std::string& action, ScriptFunctionRef& handler,
+		std::string& path)
+	{
+		for (const ScopeRecord& record : State().Scopes)
+		{
+			if (record.Owner != ScriptEngine::GetActiveScene())
+				continue;
+			const auto found = record.UiActions.find(action);
+			if (found != record.UiActions.end())
+			{
+				// Take a strong reference before entering user code. A callback may unload its scope.
+				handler = found->second;
+				path = record.LogicalPath;
+				return record.Id;
+			}
+		}
+		return kInvalidScriptScope;
 	}
 
 	void ScriptScopeManager::ClearUiDraws(const std::string& logicalPath)

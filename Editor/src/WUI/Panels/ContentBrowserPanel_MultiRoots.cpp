@@ -1,3 +1,4 @@
+#include "WUI/UiDocumentSession.h"
 #include "World/Audio/AudioSystem.h"
 #include "WUI/Panels/BehaviorTreeEditorPanel.h"
 #include "World/Asset/FbxImporter.h"
@@ -395,7 +396,7 @@ void ContentBrowserPanel::OpenItem(const std::filesystem::path& path){
 
 		if (LowerExtension(path) == ".wlevel")
 			m_Host.OpenScene(path);
-		else if (LowerExtension(path) == ".wui")
+		else if (UiDocumentSession::IsLayout(path))
 		{
 			auto* shell = dynamic_cast<EditorShell*>(&m_Host);
 			if (shell && shell->AiActivatePanel("ui_designer", nullptr))

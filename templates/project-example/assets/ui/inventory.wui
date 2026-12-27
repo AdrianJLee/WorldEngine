@@ -1,188 +1,162 @@
-#
-#
-FormatVersion: 1
+FormatVersion: 2
+DocumentKey: 0681bbb9323f49edb0c445893fd4fdd6
 Screen: Inventory
 Design:
-  Resolution: [1920, 1080]
-  ScaleMode: ScaleWithScreenSize
-  Match: 0.5
+  Resolution: [1280, 720]
+  ScaleMode: Shrink
 SafeArea:
   Enabled: true
-  Insets: [24, 24, 24, 24]
-Theme: ui/default
-
-Tokens:
-  - Id: surface
-    Props:
-      bg: "#141A22F2"
-  - Id: surface_alt
-    Props:
-      bg: "#1E2632FF"
-  - Id: text
-    Props:
-      color: "#E9EEF7FF"
-  - Id: text_dim
-    Props:
-      color: "#97A3B6FF"
-  - Id: accent
-    Props:
-      bg: "#3D7BFFFF"
-  - Id: danger
-    Props:
-      bg: "#D8555AFF"
-
+  Insets: [16, 16, 16, 16]
+Theme: Ember
 Nodes:
   - Id: root
+    NodeKey: 805e268723464c978e631304a986c75e
     Type: Panel
-    Props: { bg: $surface, border: "#2A3340FF", radius: 10 }
-    Anchor: { Min: [0, 0], Max: [1, 1], Offset: [0, 0], Size: [0, 0] }
-    Layout: { Kind: Absolute }
+    Anchor: { Min: [0.5,0.5], Max: [0.5,0.5], Pivot: [0.5,0.5], Offset: [0,0], Size: [784,400] }
     Children:
       - Id: header
-        Type: Panel
-        Props: { bg: $surface_alt, radius: 8 }
-        Anchor: { Min: [0, 0], Max: [1, 0], Offset: [32, 28], Size: [-64, 92] }
-        Layout: { Kind: Row, Gap: 12, Padding: [24, 18, 24, 18] }
+        NodeKey: 91b04885e37a48679df2f082cf22ea70
+        Type: Row
+        Anchor: { Min: [0,0], Max: [0,0], Pivot: [0,0], Offset: [20,16], Size: [744,56] }
+        Layout: { Kind: "Row", Gap: 12, Padding: [16,12,16,12] }
         Children:
+          - Id: bag_icon
+            NodeKey: 3c376c8b29f849a89e098b2b91c8d40d
+            Type: Image
+            Props: { sprite: "bag", label: "@inventory.title|Inventory", basis: 32 }
           - Id: title_label
+            NodeKey: 05b93f59ea904c048b0387e21aea9d4b
             Type: Label
-            Props: { text: "@inventory.title|Inventory", color: $text, fontSize: 26, bold: true }
+            Props: { text: "@inventory.title|Inventory", fontSize: 22, basis: 216, bold: true }
+          - Id: stock_label
+            NodeKey: 25f6180a27394a3599b272ff7298b47b
+            Type: Label
+            Props: { text: "@inventory.capacity|Supplies", fontSize: 15, basis: 112, align: "right" }
           - Id: capacity_bar
+            NodeKey: b540a81c7a704bc38f7de86ec6c1b3ac
             Type: ProgressBar
-            Props:
-              value: 0.62
-              label: "@inventory.capacity|Load"
-              fillColor: $accent
-              trackColor: $surface_alt
-              radius: 4
-          - Id: gold_label
+            Props: { label: "@inventory.capacity|Supplies", value: 1, durationMs: 240, curve: "EaseInOut", grow: 1 }
+            Anchor: { Min: [0,0.5], Max: [1,0.5], Pivot: [0,0.5], Offset: [0,0], Size: [0,12] }
+          - Id: capacity_value
+            NodeKey: 282c3dc711e6463d92d6dda152b610cf
             Type: Label
-            Props: { text: "@inventory.gold|Gold 12,480", color: $text_dim, fontSize: 20 }
-
+            Props: { text: "5 / 5", fontSize: 16, basis: 72, align: "center" }
       - Id: body
+        NodeKey: 1361da269a1d4277a1d96ba7c27da3df
         Type: Panel
-        Props: { bg: $surface_alt, radius: 8 }
-        Anchor: { Min: [0, 0], Max: [0.66, 1], Offset: [32, 140], Size: [-48, -260] }
-        Layout: { Kind: Column, Gap: 12, Padding: [24, 16, 24, 16] }
+        Anchor: { Min: [0,0], Max: [0,0], Pivot: [0,0], Offset: [20,84], Size: [344,228] }
         Children:
           - Id: tab_row
-            Type: Panel
-            Props: { bg: $surface, radius: 6 }
-            Anchor: { Min: [0, 0], Max: [1, 0], Offset: [0, 0], Size: [0, 56] }
-            Layout: { Kind: Row, Gap: 8, Padding: [8, 8, 8, 8] }
+            NodeKey: fa6496b3c1fc40a2938d634bb8b4b03e
+            Type: Row
+            Anchor: { Min: [0,0], Max: [0,0], Pivot: [0,0], Offset: [12,12], Size: [320,48] }
+            Layout: { Kind: "Row", Gap: 4, Padding: [4,4,4,4] }
             Children:
               - Id: tab_all
+                NodeKey: 00005fa7de9b4a8e935a4c40fb75d04d
                 Type: Button
-                Props: { label: "@inventory.tab.all|All", bg: $accent }
+                Props: { label: "@inventory.tab.all|All", fontSize: 15, basis: 60, disabled: true }
                 On: { Click: inventory.tab.all }
               - Id: tab_weapon
+                NodeKey: e8bf92603ed84d84b432d6da45c174ae
                 Type: Button
-                Props: { label: "@inventory.tab.weapon|Weapons" }
+                Props: { label: "@inventory.tab.weapon|Gear", fontSize: 15, grow: 1 }
                 On: { Click: inventory.tab.weapon }
               - Id: tab_material
+                NodeKey: d2101e93319841c087f8c9ff137e0704
                 Type: Button
-                Props: { label: "@inventory.tab.material|Materials" }
+                Props: { label: "@inventory.tab.material|Consumables", fontSize: 15, basis: 132 }
                 On: { Click: inventory.tab.material }
           - Id: items_list
-            Type: List
-            Props:
-              scrollable: true
-              rowCount: 32
-              rowHeight: 38
-              rowPrefix: "@inventory.row|Item"
-              bg: $surface
-              radius: 6
-              fontSize: 14
-
+            NodeKey: d1e023e65fbc4f35907a46e2fcb9c168
+            Type: Column
+            Anchor: { Min: [0,0], Max: [0,0], Pivot: [0,0], Offset: [12,72], Size: [320,144] }
+            Layout: { Kind: "Column", Gap: 6, Padding: [4,4,4,4] }
+            Children:
+              - Id: slot_1
+                NodeKey: 258fa8e8ae344e8182237be66a0c571d
+                Type: Button
+                Props: { label: "@inventory.shield.name|Bronze Shield", fontSize: 15, grow: 1 }
+                On: { Click: inventory.pick.1 }
+              - Id: slot_2
+                NodeKey: cefcb11ddeee40cb86fde7443bb17d8a
+                Type: Button
+                Props: { label: "@inventory.charm.name|Sun Charm", fontSize: 15, grow: 1 }
+                On: { Click: inventory.pick.2 }
+              - Id: slot_3
+                NodeKey: 6d061c216df94ed8a491815b3b1f36af
+                Type: Button
+                Props: { label: "@inventory.potion.name|Healing Flask", fontSize: 15, grow: 1 }
+                On: { Click: inventory.pick.3 }
       - Id: detail
+        NodeKey: 812685f1011d4e839be7ca35a53209d5
         Type: Panel
-        Props: { bg: $surface_alt, border: "#2A3340FF", radius: 8 }
-        Anchor: { Min: [0.66, 0], Max: [1, 0], Pivot: [0, 0], Offset: [16, 140], Size: [-32, 420] }
-        Layout: { Kind: Absolute }
+        Anchor: { Min: [0,0], Max: [0,0], Pivot: [0,0], Offset: [376,84], Size: [388,228] }
         Children:
-          - Id: detail_title
-            Type: Label
-            Props: { text: "@inventory.detail.title|Fine Steel Longsword", color: $text, fontSize: 22, bold: true }
-            Anchor: { Min: [0, 0], Max: [1, 0], Offset: [20, 16], Size: [-40, 30] }
           - Id: detail_icon
+            NodeKey: ab99dc8d5ba4439091a2d0d81ac5d7a1
             Type: Image
-            Props: { radius: 8, label: "@inventory.detail.icon|Item icon" }
-            Anchor: { Min: [0, 0], Max: [0, 0], Pivot: [0, 0], Offset: [20, 58], Size: [120, 120] }
+            Props: { sprite: "shield", label: "@inventory.detail.icon|Item icon" }
+            Anchor: { Min: [0,0], Max: [0,0], Pivot: [0,0], Offset: [16,16], Size: [64,64] }
+          - Id: detail_title
+            NodeKey: 129a85f2f5ee4e409465ced75a029438
+            Type: Label
+            Props: { text: "@inventory.shield.name|Bronze Shield", fontSize: 20, bold: true }
+            Anchor: { Min: [0,0], Max: [0,0], Pivot: [0,0], Offset: [96,16], Size: [276,32] }
           - Id: rarity_label
+            NodeKey: be90307d92ef434f974c8630c65ac7db
             Type: Label
-            Props: { text: "@inventory.detail.rarity|Epic - One-handed", color: $accent, fontSize: 18 }
-            Anchor: { Min: [0, 0], Max: [0, 0], Pivot: [0, 0], Offset: [156, 62], Size: [220, 26] }
+            Props: { text: "@inventory.gear|Gear", fontSize: 14 }
+            Anchor: { Min: [0,0], Max: [0,0], Pivot: [0,0], Offset: [96,52], Size: [276,24] }
           - Id: detail_desc
+            NodeKey: 970a245b2226492aa75b6cbdefe2c03b
             Type: Label
-            Props: { text: "@inventory.detail.desc|Forged from fine steel; slashes carry a little fire damage.\nEquipping raises attack and crit.", color: $text_dim, fontSize: 15 }
-            Anchor: { Min: [0, 0], Max: [1, 0], Offset: [20, 192], Size: [-40, 64] }
-          - Id: durability_bar
-            Type: ProgressBar
-            Props:
-              value: 0.78
-              label: "@inventory.detail.durability|Durability"
-              fillColor: $accent
-              trackColor: $surface
-              radius: 4
-            Anchor: { Min: [0, 0], Max: [1, 0], Offset: [20, 268], Size: [-40, 22] }
-          - Id: weight_bar
-            Type: ProgressBar
-            Props:
-              value: 0.41
-              label: "@inventory.detail.weight|Weight"
-              fillColor: $danger
-              trackColor: $surface
-              radius: 4
-            Anchor: { Min: [0, 0], Max: [1, 0], Offset: [20, 306], Size: [-40, 22] }
-          - Id: detail_hint
-            Type: Label
-            Props: { text: "@inventory.detail.hint|Right-click to equip / drag to sort", color: $text_dim, fontSize: 13 }
-            Anchor: { Min: [0, 0], Max: [1, 0], Offset: [20, 344], Size: [-40, 24] }
-
-      - Id: stats_grid
-        Type: Panel
-        Props: { bg: $surface_alt, radius: 8 }
-        Anchor: { Min: [0.66, 0], Max: [1, 0], Pivot: [0, 0], Offset: [16, 576], Size: [-32, 384] }
-        Layout: { Kind: Grid, Columns: 3, Gap: 10, Padding: [12, 12, 12, 12] }
-        Children:
-          - Id: stat_hp
-            Type: Label
-            Props: { text: "@inventory.stat.hp|Health", color: $text, fontSize: 16 }
-          - Id: stat_atk
-            Type: Label
-            Props: { text: "@inventory.stat.atk|Attack", color: $text, fontSize: 16 }
-          - Id: stat_def
-            Type: Label
-            Props: { text: "@inventory.stat.def|Defense", color: $text, fontSize: 16 }
-          - Id: stat_crit
-            Type: Label
-            Props: { text: "@inventory.stat.crit|Crit", color: $text, fontSize: 16 }
-          - Id: stat_speed
-            Type: Label
-            Props: { text: "@inventory.stat.speed|Speed", color: $text, fontSize: 16 }
-          - Id: stat_luck
-            Type: Label
-            Props: { text: "@inventory.stat.luck|Luck", color: $text, fontSize: 16 }
-
+            Props: { text: "@inventory.shield.desc|Adds 50 armor against the warden’s counterattacks.", fontSize: 15, wrap: true, lineHeight: 1.25 }
+            Anchor: { Min: [0,0], Max: [0,0], Pivot: [0,0], Offset: [16,88], Size: [356,60] }
+          - Id: stats_grid
+            NodeKey: ea95416fb7aa46f0821313bbc9094c43
+            Type: Row
+            Anchor: { Min: [0,0], Max: [0,0], Pivot: [0,0], Offset: [16,160], Size: [356,52] }
+            Layout: { Kind: "Row", Gap: 4, Padding: [12,8,12,8] }
+            Children:
+              - Id: stat_hp
+                NodeKey: aaaf02f4de0b4a96b0be9706029bc814
+                Type: Label
+                Props: { text: "@inventory.stat.hp|Health", fontSize: 14, basis: 64 }
+              - Id: stat_hp_value
+                NodeKey: 48c1c258ba3c4379afd8845f8e796a67
+                Type: Label
+                Props: { text: "100 / 100", fontSize: 15, grow: 1, bold: true }
+              - Id: stat_def
+                NodeKey: fd52ba8dfbcc47c98bfd778fa5edb2e0
+                Type: Label
+                Props: { text: "@inventory.stat.def|Armor", fontSize: 14, basis: 64 }
+              - Id: stat_def_value
+                NodeKey: f1403e0fc1e94d97a6fe3f820d0d80a0
+                Type: Label
+                Props: { text: "0", fontSize: 15, basis: 56, align: "right", bold: true }
       - Id: footer
-        Type: Panel
-        Props: { bg: $surface_alt, radius: 8 }
-        Anchor: { Min: [0, 1], Max: [1, 1], Pivot: [0, 1], Offset: [32, -28], Size: [-64, 84] }
-        Layout: { Kind: Row, Gap: 16, Padding: [24, 14, 24, 14] }
+        NodeKey: 71bef4a34e9d48408b6752ea6bea03b8
+        Type: Row
+        Anchor: { Min: [0,0], Max: [0,0], Pivot: [0,0], Offset: [20,324], Size: [744,60] }
+        Layout: { Kind: "Row", Gap: 12, Padding: [12,8,12,8] }
         Children:
+          - Id: detail_hint
+            NodeKey: 878f52544d0f4f15bdab581cc075deb7
+            Type: Label
+            Props: { text: "@inventory.select|Select an item", fontSize: 14, grow: 1 }
           - Id: equip_button
+            NodeKey: e1a5c6030db84efc9c01ef5a7f9541da
             Type: Button
-            Props: { label: "@inventory.equip|Equip", bg: $accent, radius: 6 }
+            Props: { label: "@inventory.equip|Equip", fontSize: 15, basis: 148 }
             On: { Click: inventory.equip }
           - Id: drop_button
+            NodeKey: ff44ef2d15d448aa901cab613b3ba07c
             Type: Button
-            Props: { label: "@inventory.drop|Drop", bg: $danger, radius: 6 }
+            Props: { label: "@inventory.drop|Drop", fontSize: 15, basis: 128 }
             On: { Click: inventory.drop }
           - Id: close_button
+            NodeKey: af343b985f9e42b4bb3910fcfabea479
             Type: Button
-            Props: { label: "@inventory.close|Close", radius: 6 }
-            On: { Click: ui.close }
-          - Id: version_label
-            Type: Label
-            Props: { text: "@inventory.version|Inventory v1.0", color: $text_dim, fontSize: 13 }
-            Anchor: { Min: [0.5, 1], Max: [0.5, 1], Pivot: [0.5, 1], Offset: [0, 0], Size: [180, 22] }
+            Props: { label: "@inventory.close|Back", fontSize: 15, basis: 128 }
+            On: { Click: duel.back }

@@ -17,6 +17,7 @@
 namespace World::UI
 {
 	inline constexpr int kUiDocumentFormatVersion = 1;
+	inline constexpr int kUiDocumentIdentityVersion = 2;
 	inline constexpr const char* kUiDocumentExtension = ".wui";
 
 	struct UiProp
@@ -49,6 +50,8 @@ namespace World::UI
 		std::vector<UiCommandDecl> On;
 		std::vector<UiNode> Children;
 		bool IdWasGenerated = false;
+		std::string NodeKey;
+		std::string DisplayName;
 
 		const UiProp* FindProp(std::string_view name) const;
 	};
@@ -77,6 +80,7 @@ namespace World::UI
 		std::vector<UiStyleDef> Styles;
 		std::vector<UiStyleDef> Tokens;
 		std::vector<UiNode> Nodes;
+		std::string DocumentKey;
 
 		void ApplyTokenOverrides(const std::map<std::string, std::string>& values);
 
@@ -92,6 +96,9 @@ namespace World::UI
 		std::string Message;
 	};
 
+	// Explicit upgrade only. Loading and saving legacy documents preserves v1.
+	WLD_API void EnsureUiDocumentIdentity(UiDocument& doc);
+	WLD_API std::string NewUiKey();
 	WLD_API bool ValidateUiDocument(const UiDocument& doc, std::vector<UiValidationIssue>* issues);
 
 	WLD_API bool UiDocumentsEquivalent(const UiDocument& a, const UiDocument& b);
@@ -109,6 +116,10 @@ namespace World::UI
 		static bool Parse(std::string_view text, UiDocument& out, std::string* error = nullptr);
 		static bool LoadFile(const std::filesystem::path& path, UiDocument& out, std::string* error = nullptr);
 		static std::string Serialize(const UiDocument& doc);
+		// A null expected source means create-only. Otherwise the exact on-disk
+		// bytes, including comments and line endings, must still match.
+		static bool WriteSource(const std::filesystem::path& path, const std::string& text,
+			const std::string* expected, std::string* error = nullptr);
 		static bool SaveFile(const std::filesystem::path& path, const UiDocument& doc, std::string* error = nullptr);
 	};
 }

@@ -4,11 +4,14 @@
 
 #include "World/UI/UiDocument.h"
 #include "World/UI/UiScreen.h"
+#include "World/UI/UiPainter.h"
+#include "World/UI/UiInputRouter.h"
 
 #include "World/WUI/Widgets/WuiChrome.h"
 #include "World/WUI/WuiComponentRegistry.h"
-#include "World/WUI/WuiUndoStack.h"
+#include "WUI/UiDocumentSession.h"
 
+#include <chrono>
 #include <filesystem>
 #include <cstdint>
 #include <string>
@@ -29,6 +32,7 @@ namespace World
 		void OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host) override;
 
 		static void RequestOpenPath(const std::string& logicalPath);
+		static bool CreateThemeAsset(const std::string& source, const std::filesystem::path& target, std::string* error);
 
 	private:
 		std::string m_PanelTitle { "UI 设计器" };
@@ -140,7 +144,64 @@ namespace World
 		bool m_OutlineRenameHadFocus = false;
 		int m_OutlineRenameFocusTries = 0;
 
-		Wui::WuiUndoStack m_Undo;
+		UiDocumentSession::Ptr m_Session;
+		uint64_t m_SessionRevision = 0;
+		uint64_t m_LastDiskCheck = 0;
+		UiMergeChoices m_Choices;
+		float m_ConflictScroll = 0.0f;
+		bool m_ReviewConflicts = false;
+		bool m_SourceDetails = false;
+		float m_SourceScroll = 0.0f;
+		void RenderSourceDetails(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host);
+		bool m_ConfirmUpgrade = false;
+		std::filesystem::path m_ConversionPath;
+		bool m_NewMenu = false;
+		bool m_NewLuau = false;
+		bool m_ReadOnly = false;
+		int m_InspectorTab = 0;
+		int m_GamePreviewState = 0;
+		float m_GameToolsScroll = 0.0f;
+		float m_GameToolsHeight = 960.0f;
+		UI::UiMotionState m_GameMotion;
+		UI::UiInputRouter m_GameProbe;
+		std::chrono::steady_clock::time_point m_LastPreviewTime {};
+		Wui::WuiRect m_DeviceBox {};
+		glm::vec2 m_PreviewPixels { 0, 0 };
+		float m_DeviceDpi = 1.0f;
+		bool m_ShowSafeArea = true;
+		bool m_ShowClickAreas = false;
+		bool m_ShowOverflow = true;
+		bool m_PreviewReducedMotion = false;
+		bool m_GameDeviceOpen = true;
+		bool m_GameThemeOpen = true;
+		bool m_GameMotionOpen = true;
+		bool m_GameSkinOpen = true;
+		bool m_GameSliceOpen = false;
+		bool m_GameLayoutOpen = false;
+		std::vector<std::string> m_GameDiagnostics;
+		std::string m_GameThemeInput;
+		std::string m_GameAssetInput;
+		std::string m_GameAssetOwner;
+		std::string m_GameSampleText;
+		std::string m_GameSampleId;
+		float m_GameSampleValue = 0.65f;
+		bool m_GameSampleActive = false;
+		float m_ArtToolsScroll = 0.0f;
+		std::string m_ArtPrompt, m_ArtJob, m_ArtMessage;
+
+		void SyncSession();
+		void RenderSourceBar(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host);
+		void RenderConflicts(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host);
+		void RenderInspectorTabs(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host);
+		void DrawGameTools(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host);
+		void PublishArtSelection();
+		glm::vec2 PreviewResolution() const;
+		void DrawGameDiagnostics(Wui::WuiContext& ctx, const Wui::WuiRect& canvas, PanelHost& host,
+			const UI::UiPaintResult& paint);
+		void GameAssetTarget(Wui::WuiContext& ctx, PanelHost& host, const std::string& nodeId,
+			const Wui::WuiRect& box, const std::string& sink);
+		bool SetGameAsset(UI::UiNode& node, const std::string& path);
+		void DrawArtTools(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host);
 		bool m_TextFocusLatched = false;
 
 		bool m_PendingEditValid = false;

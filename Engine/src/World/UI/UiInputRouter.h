@@ -25,6 +25,9 @@ namespace World::UI
 		std::string Event;    // "Click" / ...
 		std::string Command;
 		std::string Value;
+		std::string DocumentKey;
+		std::string NodeKey;
+		uint64_t PageInstance = 0;
 	};
 
 	class UiCommandQueue
@@ -79,6 +82,16 @@ namespace World::UI
 		bool Update(const UiScreen& screen, const Wui::WuiInputState& input, UiCommandQueue& queue);
 		bool Update(UiScreen& screen, const Wui::WuiInputState& input, UiCommandQueue& queue);
 		bool Update(const UiNavigator& navigator, const Wui::WuiInputState& input);
+		bool UpdatePage(const UiScreen& screen, const Wui::WuiInputState& input, uint64_t instance,
+			bool modal, UiScreen* scrollTarget = nullptr);
+		void Reset();
+		void CancelCapture();
+		void Refresh(const UiScreen& screen, glm::vec2 pointer);
+		uint64_t PageInstance() const { return m_PageInstance; }
+		bool HasCapture() const { return m_Dragging || !m_PressedNodeId.empty(); }
+		const std::string& PressedId() const { return m_PressedNodeId; }
+		bool PressCancelled() const { return m_PressCancelled; }
+		static bool CanFocus(const UiScreen& screen, const UiNodeInstance& node);
 
 		const UiInputFrame& LastFrame() const { return m_Frame; }
 
@@ -93,6 +106,7 @@ namespace World::UI
 		UiFocusDomain FocusDomain() const { return m_Domain; }
 		bool SetFocus(const UiScreen& screen, std::string_view nodeId);
 		bool SetFocus(const UiScreen& screen, std::string_view nodeId, UiFocusDomain domain);
+		void RestoreFocus(const UiScreen& screen, std::string_view nodeId, uint64_t instance);
 		void ClearFocus();
 		std::vector<std::string> FocusOrder(const UiScreen& screen) const;
 
@@ -134,6 +148,10 @@ namespace World::UI
 		void ValidateFocus(const UiScreen& screen);
 
 		UiCommandQueue* m_Queue = nullptr;
+		const UiScreen* m_Owner = nullptr;
+		uint64_t m_PageInstance = 0;
+		std::string m_PressedNodeId;
+		bool m_PressCancelled = false;
 		UiInputFrame m_Frame;
 		std::string m_FocusedId;
 		UiFocusDomain m_Domain = UiFocusDomain::Navigation;

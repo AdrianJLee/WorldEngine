@@ -1,0 +1,24 @@
+{
+  "$format": "wld-localization/1",
+  "$layer": "project",
+  "$language": "zh-CN",
+  "$owns": [
+    "player."
+  ],
+  "player.title": "守卫试炼",
+  "player.name": "行者",
+  "player.health": "生命",
+  "player.bag": "背包 [I]",
+  "player.target": "目标 [U]",
+  "player.menu": "菜单 [M]",
+  "player.hide": "隐藏",
+  "player.attack": "攻击",
+  "player.heal": "治疗",
+  "player.win": "挑战成功",
+  "player.defeat": "挑战失败",
+  "player.crest": "试炼徽章",
+  "player.resume": "返回战斗",
+  "player.watch": "查看守卫",
+  "player.restart": "重新挑战",
+  "player.back": "返回"
+}

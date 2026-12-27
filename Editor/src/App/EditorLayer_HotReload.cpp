@@ -1102,6 +1102,8 @@ void EditorLayer::UpdateSceneContext(Ref<Scene> scene){
 
 
 void EditorLayer::RequestAction(std::function<void()> action){
+		// A hot reload or another command must not overwrite an active confirmation.
+		if (m_ShowUnsavedModal) return;
 		if (m_Document.IsDirty())
 		{
 			m_PendingAction = std::move(action);

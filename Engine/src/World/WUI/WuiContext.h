@@ -98,16 +98,19 @@ namespace World::Wui
 		float TextOutlineSize = 0.0f;
 		WuiColor TextOutlineColor { 0.0f, 0.0f, 0.0f, 0.0f };
 		glm::vec4 NineSlice { 0.0f, 0.0f, 0.0f, 0.0f };
+		glm::vec4 SourceSlice { -1.0f, -1.0f, -1.0f, -1.0f }; // texture pixels (left, top, right, bottom)
 	};
 
 	using WuiTextMeasureFn = std::function<float(std::string_view utf8, float fontSize, WuiFontFamily family)>;
+	using WuiStyledMeasureFn = std::function<float(std::string_view, float, WuiFontFamily, bool)>;
+	void WLD_API SetStyledMeasureHook(void* owner, WuiStyledMeasureFn fn);
 	void WLD_API SetTextMeasureHook(void* owner, WuiTextMeasureFn fn);
 	void WLD_API ClearTextMeasureHook(void* owner);
-	float WLD_API MeasureTextWithHook(std::string_view utf8, float fontSize, WuiFontFamily family);
+	float WLD_API MeasureTextWithHook(std::string_view utf8, float fontSize, WuiFontFamily family, bool bold = false);
 
 	//
 	std::vector<std::string> WLD_API WrapTextLines(std::string_view utf8, float fontSize, float maxWidth,
-		WuiFontFamily family, bool keepEmptyLines = false);
+		WuiFontFamily family, bool keepEmptyLines = false, bool bold = false);
 	float WLD_API MeasureWrappedTextHeight(std::string_view utf8, float fontSize, float maxWidth,
 		WuiFontFamily family = WuiFontFamily::Ui, float lineSpacing = 3.0f);
 

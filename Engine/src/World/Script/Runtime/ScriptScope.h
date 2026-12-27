@@ -66,6 +66,8 @@ namespace World
 		static void NoteStartupSystem(const std::string& systemName);
 		static void NoteTeardownSystem(const std::string& systemName);
 		static void NoteUiDraw(const ScriptFunctionRef& fn);
+		static bool NoteUiAction(const std::string& action, const ScriptFunctionRef& handler, std::string& error);
+		static ScriptScopeId FindUiAction(const std::string& action, ScriptFunctionRef& handler, std::string& path);
 		static void ClearUiDraws(const std::string& logicalPath);
 		static std::vector<std::pair<std::string, ScriptFunctionRef>> CollectUiDraws();
 

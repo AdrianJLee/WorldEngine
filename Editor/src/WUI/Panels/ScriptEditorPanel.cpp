@@ -1,5 +1,6 @@
 #include "wldpch.h"
 #include "WUI/Panels/ScriptEditorPanel.h"
+#include "WUI/Panels/UiDesignerPanel.h"
 
 #include "Core/EditorPreferences.h"
 #include "World/Core/Application.h"
@@ -18,6 +19,7 @@
 #include <cmath>
 #include <cstdio>
 #include <fstream>
+#include <map>
 #include <sstream>
 #include <utility>
 
@@ -25,7 +27,8 @@ namespace World
 {
 	namespace
 	{
-		constexpr float kToolbarButtonHeight = 22.0f;
+		std::map<std::string, size_t> s_LayoutLocations;
+		constexpr float kToolbarButtonHeight = 24.0f;
 		constexpr float kToolbarHeight = 34.0f;
 		constexpr float kStatusHeight = 28.0f;
 
@@ -227,6 +230,44 @@ namespace World
 		m_StatusIsSyntax = false;
 	}
 
+	void ScriptEditorPanel::RequestSourceLocation(const std::string& logicalPath, size_t byteOffset)
+	{
+		s_LayoutLocations[NormalizeLogicalPath(logicalPath)] = byteOffset;
+	}
+
+	void ScriptEditorPanel::SyncLayoutSource()
+	{
+		if (!m_Layout || m_LayoutRevision == m_Layout->Revision()) return;
+		if (m_PublishedBufferRevision != m_Buffer.Revision() && m_LayoutRevision != 0) return;
+		const auto caret = m_Buffer.Caret();
+		if (m_Buffer.Text() != m_Layout->Source())
+		{
+			m_Buffer.SetText(m_Layout->Source());
+			m_Buffer.SetCaret(std::min(caret, m_Buffer.Text().size()));
+		}
+		m_LayoutRevision = m_Layout->Revision();
+		m_PublishedBufferRevision = m_Buffer.Revision();
+		if (!m_Layout->Dirty()) m_Buffer.MarkSaved();
+		if (!m_Layout->Valid()) SetStatus(m_Layout->Diagnostic(), true);
+		else if (m_Layout->HasConflicts()) SetStatus(Wui::Tr("panel.ui_designer.merge.open",
+			"Review conflicts in the UI designer"), true);
+		else SetStatus(Wui::Tr("panel.ui_designer.source.shared", "Shared layout draft") +
+			"  r" + std::to_string(m_LayoutRevision), false);
+	}
+
+	void ScriptEditorPanel::PublishLayoutSource()
+	{
+		if (!m_Layout || m_PublishedBufferRevision == m_Buffer.Revision()) return;
+		std::string error;
+		const bool ok = m_Layout->EditSource(m_Buffer.Text(), m_LayoutRevision, &error);
+		if (ok || m_Layout->Source() == m_Buffer.Text())
+		{
+			m_PublishedBufferRevision = m_Buffer.Revision();
+			SyncLayoutSource();
+		}
+		if (!ok) SetStatus(error, true);
+	}
+
 	void ScriptEditorPanel::LoadFromDisk()
 	{
 		m_DiskPath.clear();
@@ -258,6 +299,19 @@ namespace World
 		}
 		m_DiskPath = resolved;
 		m_DiskBacked = true;
+		if (UiDocumentSession::IsLuau(m_DiskPath))
+		{
+			m_Layout = UiDocumentSession::Open(m_DiskPath, &readError);
+			if (!m_Layout)
+			{
+				m_DiskBacked = false;
+				SetStatus(readError, true);
+				return;
+			}
+			m_LayoutRevision = 0;
+			SyncLayoutSource();
+			return;
+		}
 		m_Buffer.SetText(std::move(text));
 		m_DiskFingerprint = FingerprintText(m_Buffer.Text());
 		SetStatus(Wui::Tr("panel.script.status.loaded", "Loaded from disk ") + m_LogicalPath, false);
@@ -279,6 +333,15 @@ namespace World
 			{
 				LoadFromDisk();
 			}
+			return;
+		}
+
+		if (m_Layout)
+		{
+			PublishLayoutSource();
+			std::string error;
+			if (!m_Layout->Refresh(&error)) SetStatus(error, true);
+			SyncLayoutSource();
 			return;
 		}
 
@@ -322,6 +385,21 @@ namespace World
 		{
 			SetStatus(Wui::Tr("panel.script.status.not_disk_backed", "Not a disk script, cannot save: ")
 				+ m_LogicalPath, true);
+			return;
+		}
+		if (m_Layout)
+		{
+			PublishLayoutSource();
+			if (m_PublishedBufferRevision != m_Buffer.Revision()) return;
+			std::string error;
+			const bool ok = m_Layout->Save(&error);
+			SyncLayoutSource();
+			SetStatus(ok ? Wui::Tr("panel.script.status.saved", "Saved ") + m_LogicalPath : error, !ok);
+			if (m_Layout->HasConflicts())
+			{
+				UiDesignerPanel::RequestOpenPath(m_LogicalPath);
+				host.ActivatePanel("ui_designer");
+			}
 			return;
 		}
 		if (!m_Buffer.Dirty())
@@ -402,6 +480,14 @@ namespace World
 				"Read-only (Play/Simulate): cannot reload from disk"), true);
 			return;
 		}
+		if (m_Layout)
+		{
+			PublishLayoutSource();
+			std::string error;
+			if (!m_Layout->Refresh(&error)) SetStatus(error, true);
+			SyncLayoutSource();
+			return;
+		}
 		std::string text;
 		std::string error;
 		if (!ReadDiskFile(m_DiskPath, text, &error))
@@ -443,7 +529,9 @@ namespace World
 	void ScriptEditorPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host)
 	{
 		const Wui::WuiTheme& theme = host.Theme();
-		const bool readOnly = host.IsReadOnlyMode() || !m_DiskBacked;
+		SyncLayoutSource();
+		const bool readOnly = host.IsReadOnlyMode() || !m_DiskBacked ||
+			(m_Layout && !m_Layout->Valid() && !m_Layout->TextInvalid());
 
 		{
 			const float preferenceFontSize = Editor::EditorPreferences::Get().Data().ScriptFontSize;
@@ -467,7 +555,7 @@ namespace World
 		if (m_PendingFormat)
 		{
 			m_PendingFormat = false;
-			ApplyFormat();
+			if (!readOnly) ApplyFormat();
 		}
 		PollExternalChange();
 
@@ -517,17 +605,23 @@ namespace World
 		};
 		if (button("script.save", 74.0f, "Save", !readOnly))
 			ApplySave(host);
-		if (button("script.revert", 80.0f, "Revert", !readOnly && m_DiskBacked))
+		if (button("script.revert", 80.0f, m_Layout ? "Refresh" : "Revert", !readOnly && m_DiskBacked))
 			ApplyReloadFromDisk(host);
 		if (button("script.format", 82.0f, "Format", !readOnly))
 			ApplyFormat();
+		if (m_Layout && button("script.layout", 88.0f, Wui::Tr("panel.ui_designer.tab.design", "Designer").c_str(), true))
+		{
+			PublishLayoutSource();
+			UiDesignerPanel::RequestOpenPath(m_LogicalPath);
+			host.ActivatePanel("ui_designer");
+		}
 		if (button("script.close", 74.0f, "Close", true))
 			host.CloseEditorPanel(m_PanelId);
 
 		std::string toolbarHint = m_LogicalPath;
 		if (readOnly)
 			toolbarHint += Wui::Tr("panel.script.readonly_tag", "   [read-only]");
-		if (m_Buffer.Dirty())
+		if (m_Layout ? m_Layout->Dirty() : m_Buffer.Dirty())
 			toolbarHint += "   *";
 		Wui::Label(ctx, { x + 4.0f, toolbarY + 4.0f }, TruncateUtf8(toolbarHint, 96),
 			readOnly ? theme.TextMuted : theme.Text, 12.0f);
@@ -538,7 +632,7 @@ namespace World
 		const int column = m_Buffer.ColumnOfOffset(m_Buffer.Caret());
 		std::string status = m_LogicalPath + "  Ln " + std::to_string(line + 1) + ", Col "
 			+ std::to_string(column + 1);
-		if (m_Buffer.Dirty())
+		if (m_Layout ? m_Layout->Dirty() : m_Buffer.Dirty())
 			status += "  *";
 		if (readOnly)
 			status += Wui::Tr("panel.script.readonly_tag_short", "  [read-only]");
@@ -656,8 +750,30 @@ namespace World
 		if (ctx.Focus() == Wui::HashId("script.editor"))
 			ctx.SetFocus(editorStateId);
 
+		if (const auto it = s_LayoutLocations.find(m_LogicalPath); m_Layout && it != s_LayoutLocations.end())
+		{
+			m_Buffer.SetCaret(std::min(it->second, m_Buffer.Text().size()));
+			s_LayoutLocations.erase(it);
+			ctx.SetFocus(editorStateId);
+		}
+		if (ctx.Focus() == editorStateId)
+		{
+			ctx.SetTextInputActive(true);
+			if (m_Layout && !readOnly && ctx.Input().Ctrl &&
+				(ctx.WasKeyTriggered(KeyCodes::Z) || ctx.WasKeyTriggered(KeyCodes::Y)))
+			{
+				PublishLayoutSource();
+				std::string error;
+				const bool redo = ctx.Input().Shift || ctx.WasKeyTriggered(KeyCodes::Y);
+				const bool ok = redo ? m_Layout->Redo(&error) : m_Layout->Undo(&error);
+				SyncLayoutSource();
+				if (!ok) SetStatus(error, true);
+				options.ReadOnly = true; // Prevent the local code buffer from also consuming Ctrl+Z/Y.
+			}
+		}
 		const Wui::WuiCodeEditorResult result =
 			Wui::CodeEditor(ctx, editorStateId, editorRect, m_Buffer, options);
+		PublishLayoutSource();
 		editorNode.Focused = (ctx.Focus() == editorStateId || ctx.Focus() == Wui::HashId("script.editor"));
 		accessibility.Register(editorNode);
 		if (result.SaveRequested)

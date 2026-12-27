@@ -1,0 +1,50 @@
+FormatVersion: 2
+DocumentKey: 4b669939feb7457f8985f3037fe95f29
+Screen: MainMenu
+Design:
+  Resolution: [1280, 720]
+  ScaleMode: Shrink
+SafeArea:
+  Enabled: true
+  Insets: [16, 16, 16, 16]
+Theme: Ember
+Nodes:
+  - Id: root
+    NodeKey: 812225bdd84a4f7382ff998981f5fb9c
+    Type: Panel
+    Anchor: { Min: [0.5,0.5], Max: [0.5,0.5], Pivot: [0.5,0.5], Offset: [0,0], Size: [396,392] }
+    Children:
+      - Id: crest
+        NodeKey: 3674f6ed8ffd48cb8d676b85b7c27335
+        Type: Image
+        Props: { sprite: "star", label: "@player.crest|Trial crest" }
+        Anchor: { Min: [0.5,0], Max: [0.5,0], Pivot: [0.5,0], Offset: [0,24], Size: [52,52] }
+      - Id: title
+        NodeKey: 17f253b8ce7a4ff9b9360df64a59c876
+        Type: Label
+        Props: { text: "@player.title|The Warden’s Trial", fontSize: 26, bold: true, align: "center" }
+        Anchor: { Min: [0,0], Max: [0,0], Pivot: [0,0], Offset: [20,84], Size: [356,40] }
+      - Id: continue_button
+        NodeKey: 6f8dc92990ad41caae47ea574a70f3bd
+        Type: Button
+        Props: { label: "@player.resume|Return to battle", fontSize: 15 }
+        Anchor: { Min: [0,0], Max: [0,0], Pivot: [0,0], Offset: [36,144], Size: [324,44] }
+        On: { Click: duel.hud }
+      - Id: inventory_button
+        NodeKey: b08a07c92656489ea06563f5b1eedc9d
+        Type: Button
+        Props: { label: "@inventory.title|Inventory", fontSize: 15 }
+        Anchor: { Min: [0,0], Max: [0,0], Pivot: [0,0], Offset: [36,200], Size: [324,44] }
+        On: { Click: duel.inventory }
+      - Id: world_button
+        NodeKey: e98fd8ed8f0c489ca4cbad35e45a2393
+        Type: Button
+        Props: { label: "@player.watch|Watch the warden", fontSize: 15 }
+        Anchor: { Min: [0,0], Max: [0,0], Pivot: [0,0], Offset: [36,256], Size: [324,44] }
+        On: { Click: duel.world }
+      - Id: restart_button
+        NodeKey: e0d338b9d28441009f15f11d9b7c8480
+        Type: Button
+        Props: { label: "@player.restart|Restart duel", fontSize: 15 }
+        Anchor: { Min: [0,0], Max: [0,0], Pivot: [0,0], Offset: [36,312], Size: [324,44] }
+        On: { Click: duel.restart }

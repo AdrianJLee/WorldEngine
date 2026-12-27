@@ -1,6 +1,7 @@
 #include "wldpch.h"
 #include "World/RHI/RhiFramebufferBridge.h"
 #include "World/WUI/WuiRhiBackend.h"
+#include "World/UI/UiResources.h"
 
 #include "World/Core/Application.h"
 #include "World/Renderer/Renderer.h"
@@ -63,25 +64,12 @@ namespace World::Wui
 			}
 		}
 
-		bool LoadFile(const std::filesystem::path& path, std::vector<unsigned char>& bytes)
-		{
-			std::ifstream stream(path, std::ios::binary);
-			if (!stream)
-				return false;
-			stream.seekg(0, std::ios::end);
-			const std::streamsize size = stream.tellg();
-			stream.seekg(0, std::ios::beg);
-			if (size <= 0)
-				return false;
-			bytes.resize(static_cast<size_t>(size));
-			stream.read(reinterpret_cast<char*>(bytes.data()), size);
-			return stream.good();
-		}
+
 	}
 
 	WuiRhiBackend::WuiRhiBackend()
 	{
-		m_Faces.resize(5);
+		m_Faces.resize(6);
 		++s_LiveInstances;
 	}
 
@@ -366,14 +354,13 @@ namespace World::Wui
 		const unsigned char white[4] = { 255, 255, 255, 255 };
 		m_WhiteTexture->SetData(white, 4);
 
-		const std::string fontPaths[5][2] = {
-			{ std::string(WLD_EDITOR_DIR) + "assets/fonts/Inter/Inter-Regular.ttf",
-			  std::string(WLD_EDITOR_DIR) + "assets/fonts/Montserrat/static/Montserrat-Regular.ttf" },
-			{ std::string(WLD_EDITOR_DIR) + "assets/fonts/Inter/Inter-Bold.ttf",
-			  std::string(WLD_EDITOR_DIR) + "assets/fonts/Montserrat/static/Montserrat-Bold.ttf" },
-			{ std::string(WLD_EDITOR_DIR) + "assets/fonts/NotoSansSC/NotoSansSC-Subset.ttf", "" },
-			{ std::string(WLD_EDITOR_DIR) + "assets/fonts/JetBrainsMono/JetBrainsMono-Regular.ttf", "" },
-			{ std::string(WLD_EDITOR_DIR) + "assets/fonts/JetBrainsMono/JetBrainsMono-Bold.ttf", "" },
+		const std::string fontPaths[6][2] = {
+			{ "engine/ui/fonts/UiRegular.ttf", "" },
+			{ "engine/ui/fonts/UiBold.ttf", "engine/ui/fonts/UiRegular.ttf" },
+			{ "engine/ui/fonts/CjkRegular.ttf", "" },
+			{ "engine/ui/fonts/MonoRegular.ttf", "engine/ui/fonts/UiRegular.ttf" },
+			{ "engine/ui/fonts/MonoBold.ttf", "engine/ui/fonts/UiBold.ttf" },
+			{ "engine/ui/fonts/CjkBold.ttf", "engine/ui/fonts/CjkRegular.ttf" }
 		};
 		for (size_t i = 0; i < m_Faces.size(); ++i)
 		{
@@ -386,7 +373,7 @@ namespace World::Wui
 			{
 				if (candidate.empty())
 					continue;
-				if (!LoadFile(candidate, face.Ttf))
+				if (!World::UI::ReadUiBytes(candidate, face.Ttf) || face.Ttf.size() < 12)
 					continue;
 				if (stbtt_InitFont(face.Info, face.Ttf.data(), stbtt_GetFontOffsetForIndex(face.Ttf.data(), 0)))
 				{
@@ -407,6 +394,10 @@ namespace World::Wui
 				continue;
 			}
 			face.ScaleFor1Px = stbtt_ScaleForPixelHeight(face.Info, 1.0f);
+			// CJK line metrics include large ascender/descender gaps. Match the
+			// game text's em box to the line while keeping editor metrics intact.
+			face.GameSizeFactor = (i == 2 || i == 5) && face.ScaleFor1Px > 0.0f
+				? 0.86f * stbtt_ScaleForMappingEmToPixels(face.Info, 1.0f) / face.ScaleFor1Px : 1.0f;
 			face.GlyphIndexLut.assign(65536, -2);
 			face.RawAdvanceLut.assign(65536, -1);
 			face.Index = static_cast<uint32_t>(i);
@@ -424,10 +415,10 @@ namespace World::Wui
 			atlasDesc.Usage = Rhi::TextureUsageSampled;
 			face.AtlasTexture = device->CreateTexture(atlasDesc);
 		}
-		SetTextMeasureHook(this, [this](std::string_view text, float fontSize, WuiFontFamily family)
+		SetStyledMeasureHook(this, [this](std::string_view text, float fontSize, WuiFontFamily family, bool bold)
 		{
 			const float scale = UiScale() > 0.0f ? UiScale() : 1.0f;
-			return MeasureText(text, fontSize * scale, family, false) / scale;
+			return MeasureText(text, fontSize * scale, family, bold) / scale;
 		});
 		m_VertexCount = 0;
 		m_SubmittedIndices = 0;
@@ -469,6 +460,8 @@ namespace World::Wui
 			return primary;
 		if (primary && primary->Info && FindGlyphIndexFast(*primary, codepoint) != 0)
 			return primary;
+		if (bold && m_Faces.size() > 5 && m_Faces[5].Info && FindGlyphIndexFast(m_Faces[5], codepoint))
+			return &m_Faces[5];
 		FontFace* fallback = m_Faces.size() > 2 ? &m_Faces[2] : nullptr;
 		if (fallback && fallback->Info)
 			return fallback;
@@ -663,7 +656,9 @@ namespace World::Wui
 		{
 			if (byteOffset >= 0 && tlsMeasureOffsets[i] >= byteOffset)
 				break;
-			width += AdvanceOf(FaceForCodepoint(family, bold, tlsMeasureCodepoints[i]), tlsMeasureCodepoints[i], fontSize);
+			auto* face = FaceForCodepoint(family, bold, tlsMeasureCodepoints[i]);
+			const float size = family == WuiFontFamily::Game && face ? fontSize * face->GameSizeFactor : fontSize;
+			width += AdvanceOf(face, tlsMeasureCodepoints[i], size);
 		}
 		return width;
 	}
@@ -869,7 +864,8 @@ namespace World::Wui
 			for (uint32_t cp : tlsCodepoints)
 			{
 				FontFace* face = FaceForCodepoint(command.Family, command.Bold, cp);
-				const float advance = AdvanceOf(face, cp, pixelSize) / scale;
+				const float faceSize = command.Family == WuiFontFamily::Game && face ? pixelSize * face->GameSizeFactor : pixelSize;
+				const float advance = AdvanceOf(face, cp, faceSize) / scale;
 				if (face && face->Info && cp != '\t' && cp != '\r' && cp != '\n')
 				{
 					if (FindGlyphIndexFast(*face, cp) == 0)
@@ -896,8 +892,8 @@ namespace World::Wui
 						pen += advance;
 						continue;
 					}
-					Glyph& glyph = Bake(*face, cp, pixelSize);
-					const float sizeRatio = pixelSize / (glyph.PixelSize > 0.0f ? glyph.PixelSize : face->BaseSize);
+					Glyph& glyph = Bake(*face, cp, faceSize);
+					const float sizeRatio = faceSize / (glyph.PixelSize > 0.0f ? glyph.PixelSize : face->BaseSize);
 					const float snapPen = std::round(pen * scale) / scale;
 					const float snapBase = std::round(passBaseline * scale) / scale;
 					const float w = glyph.W * sizeRatio / scale;
@@ -1179,62 +1175,70 @@ namespace World::Wui
 		}
 		SetActiveTexture(texture);
 
-		const glm::vec4& s = command.NineSlice;
-		if (s.x > 0.0f || s.y > 0.0f || s.z > 0.0f || s.w > 0.0f)
+		const auto& r = command.Rect;
+		const auto& uv = command.Uv;
+		if (r.W <= 0 || r.H <= 0) return;
+		const auto& extent = texture->GetDesc().Extent;
+		const float tw = static_cast<float>(std::max(1u, extent.Width));
+		const float th = static_cast<float>(std::max(1u, extent.Height));
+		auto dst = glm::max(command.NineSlice, glm::vec4(0));
+		auto src = command.SourceSlice.x < 0 ? dst : glm::max(command.SourceSlice, glm::vec4(0));
+		const auto fit = [](float& first, float& second, float available) {
+			if (first + second <= available || first + second <= 0) return;
+			const float f = available / (first + second);
+			first *= f;
+			second *= f;
+		};
+		fit(dst.x, dst.z, r.W);
+		fit(dst.y, dst.w, r.H);
+		fit(src.x, src.z, tw * std::abs(uv.W));
+		fit(src.y, src.w, th * std::abs(uv.H));
+		const float xs[4] = { r.X, r.X + dst.x, r.X + r.W - dst.z, r.X + r.W };
+		const float ys[4] = { r.Y, r.Y + dst.y, r.Y + r.H - dst.w, r.Y + r.H };
+		const float us[4] = { uv.X, uv.X + src.x / tw, uv.X + uv.W - src.z / tw, uv.X + uv.W };
+		const float vs[4] = { uv.Y, uv.Y + src.y / th, uv.Y + uv.H - src.w / th, uv.Y + uv.H };
+		// Clip each atlas patch to the same rounded rectangle. UVs follow the
+		// clipped vertices, so a cut corner never stretches the neighbouring texels.
+		const float radius = std::clamp(command.Rounding, 0.0f, 0.5f * std::min(r.W, r.H));
+		const auto inset = [&](float y) {
+			const float d = std::max(0.0f, radius - std::min(y - r.Y, r.Y + r.H - y));
+			return radius - std::sqrt(std::max(0.0f, radius * radius - d * d));
+		};
+		for (int row = 0; row < 3; ++row)
 		{
-			const WuiRect& r = command.Rect;
-			const WuiRect& uv = command.Uv;
-			const auto& ext = texture->GetDesc().Extent;
-			const float texW = static_cast<float>(std::max(1u, ext.Width));
-			const float texH = static_cast<float>(std::max(1u, ext.Height));
-
-			float left = std::max(0.0f, s.x);
-			float top = std::max(0.0f, s.y);
-			float right = std::max(0.0f, s.z);
-			float bottom = std::max(0.0f, s.w);
-			if (left + right > r.W && (left + right) > 0.0f)
+			const float h = ys[row+1] - ys[row];
+			if (h <= 0) continue;
+			float y = ys[row];
+			while (y < ys[row+1])
 			{
-				const float scaleX = r.W / (left + right);
-				left *= scaleX;
-				right *= scaleX;
-			}
-			if (top + bottom > r.H && (top + bottom) > 0.0f)
-			{
-				const float scaleY = r.H / (top + bottom);
-				top *= scaleY;
-				bottom *= scaleY;
-			}
-
-			const float uLeft = std::clamp((s.x / texW) * uv.W, 0.0f, uv.W * 0.49f);
-			const float uRight = std::clamp((s.z / texW) * uv.W, 0.0f, uv.W * 0.49f);
-			const float vTop = std::clamp((s.y / texH) * uv.H, 0.0f, uv.H * 0.49f);
-			const float vBottom = std::clamp((s.w / texH) * uv.H, 0.0f, uv.H * 0.49f);
-
-			const float xs[4] = { r.X, r.X + left, r.X + r.W - right, r.X + r.W };
-			const float ys[4] = { r.Y, r.Y + top, r.Y + r.H - bottom, r.Y + r.H };
-			const float us[4] = { uv.X, uv.X + uLeft, uv.X + uv.W - uRight, uv.X + uv.W };
-			const float vs[4] = { uv.Y, uv.Y + vTop, uv.Y + uv.H - vBottom, uv.Y + uv.H };
-
-			for (int row = 0; row < 3; ++row)
-			{
-				const float cellH = ys[row + 1] - ys[row];
-				if (cellH <= 0.001f)
-					continue;
+				const float end = ys[row+1];
+				const float y1 = radius <= 0 ? end : (y < r.Y + radius || y >= r.Y + r.H - radius)
+					? std::min(end, y + std::max(1.0f, radius / 10.0f)) : std::min(end, r.Y + r.H - radius);
+				if (y1 <= y) break;
 				for (int col = 0; col < 3; ++col)
 				{
-					const float cellW = xs[col + 1] - xs[col];
-					if (cellW <= 0.001f)
-						continue;
-					PushQuad(
-						{ xs[col], ys[row], cellW, cellH },
-						command.Color,
-						{ us[col], vs[row], us[col + 1] - us[col], vs[row + 1] - vs[row] });
+					const float width = xs[col+1] - xs[col];
+					if (width <= 0) continue;
+					const auto& c = command.Color;
+					const float a = inset(y), b = inset(y1);
+					auto left = [&](float i) { return std::clamp(r.X + i, xs[col], xs[col+1]); };
+					auto right = [&](float i) { return std::clamp(r.X + r.W - i, xs[col], xs[col+1]); };
+					if (left(a) >= right(a) && left(b) >= right(b)) continue;
+					Vertex* quad = AllocateQuad();
+					if (!quad) return;
+					auto vertex = [&](float x, float py) -> Vertex {
+						return {x, py, c.R, c.G, c.B, c.A,
+							us[col] + (x - xs[col]) / width * (us[col+1] - us[col]),
+							vs[row] + (py - ys[row]) / h * (vs[row+1] - vs[row])};
+					};
+					quad[0] = vertex(left(a), y);
+					quad[1] = vertex(right(a), y);
+					quad[2] = vertex(right(b), y1);
+					quad[3] = vertex(left(b), y1);
 				}
+				y = y1;
 			}
-			return;
 		}
-
-		PushQuad(command.Rect, command.Color, command.Uv);
 	}
 
 	void WuiRhiBackend::DrawList(const std::vector<WuiDrawCommand>& commands)

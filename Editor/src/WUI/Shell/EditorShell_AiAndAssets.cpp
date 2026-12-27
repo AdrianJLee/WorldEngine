@@ -926,7 +926,7 @@ void EditorShell::OpenAsset(const std::string& rawPath)
 		OpenParticleEditor(logical);
 		Notify("Opened in the Particle System Editor: " + logical);
 	}
-	else if (ext == ".lua" || ext == ".luau")
+	else if (ext == ".lua" || (ext == ".luau" && !UiDocumentSession::IsLuau(logical)))
 	{
 		OpenScriptEditor(logical);
 		Notify("Opened in the Script Editor: " + logical);
@@ -993,7 +993,7 @@ void EditorShell::OpenAsset(const std::string& rawPath)
 		Audio::AudioSystem::Get().PostEvent2D(playPath, 1.0f, 1.0f, false);
 		Notify("Previewing: " + logical);
 	}
-	else if (ext == ".wui")
+	else if (UiDocumentSession::IsLayout(logical))
 	{
 		UiDesignerPanel::RequestOpenPath(logical);
 		AiActivatePanel("ui_designer", nullptr);

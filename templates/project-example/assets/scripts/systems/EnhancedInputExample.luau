@@ -1,20 +1,11 @@
--- =============================================================================
--- =============================================================================
---
---
--- =============================================================================
+-- InputAndUiShowcase binds its authored pawn by persistent ID, so renaming it is safe.
+local pawn = ecs:ResolveEntity("984000000000000006")
+if not pawn then return end
 
-local SceneScope = nil
-local okScope, scopeLib = pcall(function() return ecs:RequireLib("scene_scope") end)
-if okScope and type(scopeLib) == "table" then
-    SceneScope = scopeLib
-end
-
-local inScope: boolean? = nil
 local lastMoveSign = 0
 local registered = false
-local lastKeyI = false
-local lastKeyU = false
+local keys = { { "I", "inventory" }, { "U", "world" }, { "M", "menu" } }
+local held = {}
 
 local function demo(tag: string, detail: string?)
     if detail then
@@ -25,21 +16,7 @@ local function demo(tag: string, detail: string?)
 end
 
 ecs:AddSystem("PlayerInputSystem", "Update", function(dt: number)
-    if inScope == nil then
-        if SceneScope and type(SceneScope.owns) == "function" then
-            inScope = SceneScope.owns("Input Demo Stage")
-        else
-            local found = false
-            local q = ecs:Query({ "TagComponent" })
-            q:Each(function(_e, tag)
-                if tag.Tag == "Input Demo Stage" then
-                    found = true
-                end
-            end)
-            inScope = found
-        end
-    end
-    if not inScope then
+    if not pawn:IsValid() then
         return
     end
     if not registered then
@@ -99,50 +76,29 @@ ecs:AddSystem("PlayerInputSystem", "Update", function(dt: number)
             demo("Interact (tap)", "Enter vehicle -> push Vehicle context (Space becomes handbrake)")
             Input.Rumble(0.4, 0.6, 0.25)
         end
-        if ui.isOpen() then
-            ui.close()
-            demo("UI", "Close HUD ('ui/hud.wui')")
-        else
-            if ui.open("ui/hud.wui") then
-                demo("UI", "Open HUD ('ui/hud.wui')")
-            else
-                demo("UI", "Failed to open HUD (check the document path)")
-            end
-        end
+        events.emit("InputShowcaseNavigate", "toggle")
+        demo("UI", "Toggle HUD")
     end
 
-    local iDown = Input.IsKeyPressed and (Input.IsKeyPressed("I") or Input.IsKeyPressed(73)) or false
-    if iDown and not lastKeyI then
-        if ui.open("ui/inventory.wui") then
-            demo("UI", "Open Inventory ('ui/inventory.wui')")
+    for _, binding in ipairs(keys) do
+        local key, page = binding[1], binding[2]
+        local down = Input.IsKeyPressed(key)
+        if down and not held[key] then
+            events.emit("InputShowcaseNavigate", page)
+            demo("UI", "Toggle " .. page)
         end
+        held[key] = down
     end
-    lastKeyI = iDown
 
-    local uDown = Input.IsKeyPressed and (Input.IsKeyPressed("U") or Input.IsKeyPressed(85)) or false
-    if uDown and not lastKeyU then
-        if ui.open("ui/world_hud.wui") then
-            demo("UI", "Open World HUD ('ui/world_hud.wui')")
-        end
+    if math.abs(moveAxis) > 0.05 then
+        local speed = isSprinting and 8.0 or 4.0
+        pawn:Translate(moveAxis * speed * dt, 0.0, 0.0)
     end
-    lastKeyU = uDown
-
-    local query = ecs:Query({ "TagComponent", "TransformComponent" })
-    query:Each(function(e, tag, t)
-        if tag.Tag == "Input Controlled Entity" or tag.Tag == "Input Demo Character" then
-            if math.abs(moveAxis) > 0.05 then
-                local speed = isSprinting and 8.0 or 4.0
-                t.Location = t.Location + vec3.new(moveAxis * speed * dt, 0.0, 0.0)
-            end
-        end
-    end)
 end)
 
 print("[INPUT-DEMO] PlayerInputSystem registered (7 actions / 1 axis / 2 contexts from input.weinput)")
 
 ecs:AddTeardownSystem("EnhancedInputTeardown", function()
-    inScope = nil
     registered = false
-    lastKeyI = false
-    lastKeyU = false
+    table.clear(held)
 end)

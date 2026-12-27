@@ -2269,14 +2269,32 @@ void EditorShell::DrawModals(Wui::WuiContext& ctx){
 			bool escapePressed = false;
 			Wui::ModalFrameDesc frameDesc;
 			frameDesc.Id = unsaved;
-			frameDesc.Title = Wui::Tr("modal.unsaved.title", "Unsaved Changes");
-			frameDesc.Size = { 460.0f, 150.0f };
+			const auto* draft = m_Editor.PendingUiDraft();
+			frameDesc.Title = draft ? Wui::Tr("panel.ui_designer.exit.title", "Unsaved UI draft")
+				: Wui::Tr("modal.unsaved.title", "Unsaved Changes");
+			frameDesc.Size = { 460.0f, draft ? 184.0f : 150.0f };
 			if (Wui::BeginModalFrame(ctx, frameDesc, &panel, &escapePressed, m_Theme))
 			{
-				Label(ctx, { panel.X + 16, panel.Y + 48 },
+				if (draft)
+				{
+					std::error_code ec;
+					auto relative = std::filesystem::relative(draft->File(), Paths::ProjectDir(), ec);
+					const auto path = (ec || relative.empty() ? draft->File() : relative).generic_u8string();
+					const float width = std::max(1.0f, panel.W - 32);
+					Label(ctx, { panel.X + 16, panel.Y + 44 },
+						Wui::EllipsizeMiddleToWidth(ctx, path, width, m_Theme.FontSizeBody),
+						m_Theme.TextBright, m_Theme.FontSizeBody);
+					const auto hint = draft->HasConflicts()
+						? Wui::Tr("panel.ui_designer.exit.pending", "Save to review conflicts, or discard this draft and pending changes.")
+						: Wui::Tr("panel.ui_designer.exit.prompt", "Save the changes to this file before leaving the project?");
+					Wui::LabelWrapped(ctx, { panel.X + 16, panel.Y + 72 }, hint, width,
+						m_Theme.Text, m_Theme.FontSizeBody, m_Theme);
+				}
+				else Label(ctx, { panel.X + 16, panel.Y + 48 },
 					Wui::Tr("modal.unsaved.body", "The current scene has unsaved changes."), m_Theme.Text, 14.0f);
 				const std::string saveLabel = Wui::Tr("modal.unsaved.save", "Save");
-				const std::string noSaveLabel = Wui::Tr("modal.unsaved.nosave", "Don't Save");
+				const std::string noSaveLabel = draft ? Wui::Tr("panel.ui_designer.exit.discard", "Discard draft")
+					: Wui::Tr("modal.unsaved.nosave", "Don't Save");
 				const std::string cancelLabel = Wui::Tr("modal.unsaved.cancel", "Cancel");
 				const Wui::ModalButtonDesc buttons[3] = {
 					{ saveLabel.c_str(), Wui::HashId("modal.unsaved.save"), true },

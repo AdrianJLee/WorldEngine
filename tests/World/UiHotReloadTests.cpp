@@ -578,6 +578,11 @@ Nodes:
 		CHECK(CommandIndex(ctx, "ModalCBody") > CommandIndex(ctx, "PageBBody"));
 
 		const UI::UiScreen* topScreenBefore = host.Navigator().Top()->Screen;
+		const uint64_t pageBefore = host.Navigator().Top()->Instance;
+		const uint64_t modalBefore = host.Navigator().TopModal()->Instance;
+		std::vector<std::string> callbacks;
+		const auto record = [&](const UiPage& page) { callbacks.push_back(page.Name); };
+		host.Navigator().SetPageCallbacks({ record, record, record, record });
 		CHECK_STR(ScreenPropValue(*topScreenBefore, "page_label", "text"), "PageBBody");
 		project.WriteDocumentFile(pageB, kDocPageBReloaded, __LINE__);
 		host.PollDocumentChanges();
@@ -587,6 +592,10 @@ Nodes:
 		CHECK_STR(host.Navigator().Stack()[0].Name, "PageA");
 		CHECK_STR(host.Navigator().Top()->Name, "PageB");
 		CHECK(host.Navigator().Top()->Screen == topScreenBefore);
+		CHECK(callbacks.empty());
+		CHECK(host.Navigator().Top()->Instance == pageBefore);
+		CHECK(host.Navigator().TopModal()->Instance == modalBefore);
+		CHECK(host.FindPage(pageBefore) == topScreenBefore);
 		CHECK_STR(ScreenPropValue(*host.Navigator().Top()->Screen, "page_label", "text"), "PageBReloaded");
 		DrawOneFrame(host, ctx);
 		CHECK(HasTextCommand(ctx, "PageBReloaded"));
@@ -600,9 +609,16 @@ Nodes:
 		CHECK(UiCommandRouter::Dispatch(close, events, &host.Navigator()).Navigations == 1);
 		CHECK(host.Navigator().ModalCount() == 0);
 		CHECK(host.Navigator().Count() == 2);
+		CHECK(host.FindPage(modalBefore) == nullptr);
 		CHECK(UiCommandRouter::Dispatch(close, events, &host.Navigator()).Navigations == 1);
 		CHECK(host.Navigator().Count() == 1);
 		CHECK_STR(host.Navigator().Top()->Name, "PageA");
+		CHECK(!host.FindPage(pageBefore));
+		CHECK(callbacks.size() == 3);
+		CHECK_STR(callbacks[0], "ModalC");
+		CHECK_STR(callbacks[1], "PageB");
+		CHECK_STR(callbacks[2], "PageA");
+		host.Navigator().SetPageCallbacks({});
 		CHECK(events.DispatchPending() == 2);
 		CHECK(received == 2);
 
@@ -635,6 +651,101 @@ Nodes:
 		std::printf("  [ok] page stack: 2 pages + 1 modal drawn by layer, ui.close closed the modal then popped, "
 			"reload kept depth/top and re-read the page document\n");
 	}
+
+	void TestShowcaseStableReloadAndTextFocus()
+	{
+		UiDocument document;
+		CHECK(UiDocumentIO::LoadFile(std::filesystem::absolute(
+			"templates/project-example/assets/ui/showcase_actions.wui"), document));
+		CHECK(document.FormatVersion == kUiDocumentIdentityVersion && !document.Nodes.empty());
+		auto& control = document.Nodes.front();
+		CHECK_STR(control.Id, "showcase_activate");
+		const std::string key = control.NodeKey;
+		TempUiProject project(UiDocumentIO::Serialize(document));
+		UiHost host;
+		host.Initialize(project.Root(), true);
+		CHECK(host.Enabled());
+		Wui::WuiContext ctx;
+		DrawOneFrame(host, ctx);
+		const uint64_t instance = host.PageInstance(host.Screen());
+		const auto& screen = host.Screen();
+		const auto center = [&] {
+			const auto box = screen.Viewport().DesignRectToPhysical(screen.RectOf(control.Id));
+			CHECK(box.W > 0 && box.H > 0);
+			return glm::vec2 { box.X + box.W * 0.5f, box.Y + box.H * 0.5f };
+		};
+		Wui::WuiInputState press;
+		press.MousePos = center();
+		press.MouseClicked[0] = press.MouseDown[0] = true;
+		CHECK(host.RouteInput(press));
+		CHECK(host.InputRouter().HasCapture() && host.Commands().Empty());
+		CHECK(host.SetPageProperty(instance, key, "label", "Opening..."));
+		control.Id = "renamed_showcase_switch";
+		control.Anchor.Offset.y += control.Anchor.Size.y * 2.0f;
+		project.Write(UiDocumentIO::Serialize(document) + "\n# rename and move\n", __LINE__);
+		host.PollDocumentChanges();
+		CHECK(host.LastReloadError().empty() && host.PageInstance(screen) == instance);
+		CHECK(!host.InputRouter().HasCapture());
+		CHECK_STR(host.InputRouter().FocusedId(), control.Id);
+		CHECK_STR(host.GetProperty(control.Id, "label"), "Opening...");
+		DrawOneFrame(host, ctx);
+		Wui::WuiInputState release;
+		release.MouseReleased[0] = true;
+		release.MousePos = center();
+		CHECK(release.MousePos != press.MousePos);
+		host.RouteInput(release);
+		CHECK(host.Commands().Empty());
+		CHECK(!host.RouteInput(press));
+		CHECK(host.Commands().Empty());
+		press.MousePos = release.MousePos;
+		CHECK(host.RouteInput(press));
+		CHECK(host.RouteInput(release) && host.Commands().Size() == 1);
+		CHECK_STR(host.Commands().Commands().front().NodeKey, key);
+
+		// Same alias and same key, incompatible widget type. Neither the button
+		// override nor its pending action may be applied to an editor.
+		control.Type = "TextField";
+		control.Props = { { "value", "" } };
+		control.On = { { "Commit", "ShowcaseName" } };
+		project.Write(UiDocumentIO::Serialize(document) + "\n# change type\n", __LINE__);
+		host.PollDocumentChanges();
+		CHECK(host.LastReloadError().empty());
+		CHECK(host.InputRouter().FocusedId().empty() && host.Commands().Empty());
+		CHECK(host.GetProperty(control.Id, "label").empty());
+		DrawOneFrame(host, ctx);
+		press.MousePos = center();
+		CHECK(host.RouteInput(press));
+		CHECK(host.InputRouter().IsEditing() && Wui::WuiTextFocus::Get().Active());
+		DrawOneFrame(host, ctx);
+		CHECK(ctx.IsTextInputActive() && Wui::WuiTextFocus::Get().Active());
+		auto type = KeyInput(World::KP1);
+		type.TextInput = { 0x95f8, 0x95e8 };
+		host.RouteInput(type);
+		CHECK(host.BlocksGameplayKey(World::KP1) && host.BlocksGameplayKey(World::Delete));
+		CHECK(host.BlocksGameplayKey(World::W));
+		CHECK_STR(host.InputRouter().EditingText(), "\xE9\x97\xB8\xE9\x97\xA8");
+		host.FilterUnderlyingInput(type);
+		CHECK(type.KeyPressed.empty() && type.TextInput.empty() && type.KeyDown.empty());
+		DrawOneFrame(host, ctx);
+		CHECK(ctx.IsTextInputActive());
+		host.RouteInput(KeyInput(World::Enter));
+		CHECK(!host.InputRouter().IsEditing() && host.Commands().Size() == 1);
+		CHECK_STR(host.Commands().Commands().front().Value, "\xE9\x97\xB8\xE9\x97\xA8");
+		DrawOneFrame(host, ctx);
+		CHECK(!ctx.IsTextInputActive() && !Wui::WuiTextFocus::Get().Active());
+
+		control.NodeKey = NewUiKey();
+		project.Write(UiDocumentIO::Serialize(document) + "\n# different key, same alias and type\n", __LINE__);
+		host.PollDocumentChanges();
+		CHECK(host.LastReloadError().empty() && host.InputRouter().FocusedId().empty());
+		CHECK(!host.SetPageProperty(instance, key, "value", "wrong instance"));
+		document.DocumentKey = NewUiKey();
+		project.Write(UiDocumentIO::Serialize(document) + "\n# replace document\n", __LINE__);
+		host.PollDocumentChanges();
+		CHECK(host.LastReloadError().empty() && host.PageInstance(screen) != instance);
+		CHECK(!host.FindPage(instance));
+		host.Shutdown();
+	}
 }
 
 int main()
@@ -652,6 +763,7 @@ int main()
 		TestRuntimeStateMigratesById();
 		TestDisabledHostIsInert();
 		TestPageStackDrawingNavigationAndReload();
+		TestShowcaseStableReloadAndTextFocus();
 	}
 	catch (const std::exception& e)
 	{

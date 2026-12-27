@@ -5,7 +5,7 @@
 --   2) Native immutable vector (vec3) math (zero in-place .x/.y/.z mutation)
 --   3) Frame-synchronized stackful coroutines (task.spawn / task.wait / task.waitForEvent / Entity:StartTask)
 --   4) Leak-free hot reload via ScriptScope + ecs:HotState state persistence
---   5) Immediate-mode HUD controls (ui.onDraw) & dual Guardian AI patrol/heal loop
+--   5) A movable document action (ui.onAction), immediate HUD and guardian patrol/heal loop
 
 local state = ecs:HotState("scripting_showcase", {
     switchesActive = 0,
@@ -13,6 +13,9 @@ local state = ecs:HotState("scripting_showcase", {
     gateLifting = false,
     gateBaseY = 1.5,
     gateCurrentY = 1.5,
+    gateOpenHeight = 0,
+    gateDelayRemaining = 0,
+    gateElapsed = 0,
     phase = "AwaitingSwitches",
     gateOpenEvents = 0,
     bannerText = "Step on both switches [1][2] or press [E]",
@@ -56,25 +59,54 @@ local function ActivateEncounter()
     end
 end
 
-local function BeginGateLift(door: Entity, triggerDelay: number, liftDuration: number, openHeight: number)
+local function RememberActionButton(page: string, node: string)
+    state.actionPage = page
+    state.actionNode = node
+    state.actionLabel = ui.getPage(page, node, "label") or ""
+    state.actionDisabled = ui.getPage(page, node, "disabled") or "false"
+end
+
+local function UpdateActionButton(label: string, disabled: boolean)
+    if disabled and not state.actionPage then
+        -- Keyboard or pressure-plate activation has no source event. Use this document's stable key.
+        local page = ui.pageInstance()
+        local key = "17d09de3c73c46bdabeb029d338b5d34"
+        if page and ui.getPage(page, key, "label") then
+            RememberActionButton(page, key)
+        end
+    end
+    -- The source can be closed or replaced while the animation is running.
+    if state.actionPage and state.actionNode then
+        ui.setPage(state.actionPage, state.actionNode, "label", label)
+        ui.setPage(state.actionPage, state.actionNode, "disabled", if disabled then "true" else state.actionDisabled)
+    end
+end
+
+local function BeginGateLift(door: Entity, triggerDelay: number, liftDuration: number, openHeight: number,
+    resume: boolean?)
     if not door or not door:IsValid() then
         return
     end
-    if state.gateLifting or state.gateOpened then
+    if (state.gateLifting and not resume) or state.gateOpened then
         return
     end
 
+    if not resume then
+        state.gateBaseY = door:GetPosition().y
+        state.gateCurrentY = state.gateBaseY
+        state.gateOpenHeight = openHeight
+        state.gateDelayRemaining = triggerDelay
+        state.gateElapsed = 0
+    end
     state.gateLifting = true
     state.phase = "GateLifting"
     state.bannerText = "Both switches armed - lifting Arena Gate..."
+    UpdateActionButton("Opening Gate...", true)
 
     door:StartTask(function(selfDoor: Entity)
         local startPos = selfDoor:GetPosition()
-        state.gateBaseY = startPos.y
-        state.gateCurrentY = startPos.y
-
-        if triggerDelay > 0.0 then
-            task.wait(triggerDelay)
+        while state.gateDelayRemaining > 0.0 do
+            state.gateDelayRemaining = math.max(0, state.gateDelayRemaining - task.wait())
         end
         if not selfDoor:IsValid() then
             state.gateLifting = false
@@ -82,28 +114,28 @@ local function BeginGateLift(door: Entity, triggerDelay: number, liftDuration: n
         end
 
         local duration = math.max(0.05, liftDuration)
-        local elapsed = 0.0
-        while elapsed < duration do
+        while state.gateElapsed < duration do
             local stepDt = task.wait()
             if not selfDoor:IsValid() then
                 state.gateLifting = false
                 return
             end
-            elapsed = math.min(duration, elapsed + stepDt)
-            local t = elapsed / duration
+            state.gateElapsed = math.min(duration, state.gateElapsed + stepDt)
+            local t = state.gateElapsed / duration
             local eased = t * t * (3.0 - 2.0 * t)
-            local nextY = startPos.y + openHeight * eased
+            local nextY = state.gateBaseY + state.gateOpenHeight * eased
             selfDoor:SetPosition(startPos.x, nextY, startPos.z)
             state.gateCurrentY = nextY
         end
 
         if selfDoor:IsValid() then
-            local finalY = startPos.y + openHeight
+            local finalY = state.gateBaseY + state.gateOpenHeight
             selfDoor:SetPosition(startPos.x, finalY, startPos.z)
             state.gateCurrentY = finalY
             state.gateOpened = true
             state.gateLifting = false
             state.phase = "GateOpened"
+            UpdateActionButton("Gate Open", true)
             events.emit("ArenaGateOpened", selfDoor)
         end
     end)
@@ -132,6 +164,7 @@ local function ActivateSwitch(switchEntity: Entity)
     if total > 0 and active >= total then
         local door = mech.TargetDoor
         if door and door:IsValid() then
+            state.gateSwitchIndex = mech.SwitchIndex
             BeginGateLift(door, mech.TriggerDelay, mech.LiftDuration, mech.OpenHeight)
         end
     else
@@ -147,6 +180,14 @@ local function ActivateSwitchByIndex(targetIndex: number?)
         end
     end
 end
+
+ui.onAction("ShowcaseActivateSwitch", function(event)
+    if event.event ~= "Click" or state.gateOpened or state.gateLifting then
+        return
+    end
+    RememberActionButton(event.pageInstance, event.nodeKey)
+    ActivateSwitchByIndex(nil)
+end)
 
 local function DamageGuardians()
     for entity, _bt, _health, _tr in guardianQuery:Iter() do
@@ -172,7 +213,7 @@ local function ResetArena()
     if doorToReset and doorToReset:IsValid() then
         doorToReset:CancelTasks()
         local pos = doorToReset:GetPosition()
-        doorToReset:SetPosition(pos.x, 1.5, pos.z)
+        doorToReset:SetPosition(pos.x, state.gateBaseY, pos.z)
     end
 
     for _entity, spawner, _tr in encounterQuery:Iter() do
@@ -201,8 +242,14 @@ local function ResetArena()
     state.switchesActive = 0
     state.gateOpened = false
     state.gateLifting = false
-    state.gateBaseY = 1.5
-    state.gateCurrentY = 1.5
+    state.gateCurrentY = state.gateBaseY
+    state.gateElapsed = 0
+    state.gateDelayRemaining = 0
+    UpdateActionButton(state.actionLabel or "", false)
+    state.actionPage = nil
+    state.actionNode = nil
+    state.actionLabel = nil
+    state.actionDisabled = nil
     state.phase = "AwaitingSwitches"
     state.bannerText = "Step on both switches [1][2] or press [E]"
 end
@@ -219,8 +266,29 @@ task.spawn(function()
     end
 end)
 
+local resumeGate = state.gateLifting
+local unlockCursor = false
 ecs:AddStartupSystem("ScriptingShowcase_Start", function()
     SyncSwitchCounter()
+    if not ui.isOpen() then
+        ui.open("ui/showcase_actions.wui")
+    end
+    unlockCursor = ui.isOpen()
+    for _, mech, _tr in switchQuery:Iter() do
+        local door = mech.TargetDoor
+        if door and door:IsValid() then
+            if resumeGate and mech.SwitchIndex == state.gateSwitchIndex then
+                -- Scope disposal cancelled the previous task. Resume its physical trajectory once.
+                resumeGate = false
+                BeginGateLift(door, mech.TriggerDelay, mech.LiftDuration, mech.OpenHeight, true)
+                break
+            elseif not state.gateLifting and not state.gateOpened then
+                state.gateBaseY = door:GetPosition().y
+                state.gateCurrentY = state.gateBaseY
+                break
+            end
+        end
+    end
     print("[ScriptingShowcase] Level script ready. Press [1]/[2]/[E] or click HUD buttons to trigger dual switches.")
 end)
 
@@ -253,6 +321,11 @@ end)
 
 -- Main per-frame update: handles interactive keys, ExplorerPawn movement, and dual Guardian AI loop.
 ecs:AddSystem("ScriptingShowcase_Update", function(dt: number)
+    if unlockCursor then
+        -- Runtime applies its default cursor capture after loading the level.
+        Input.SetCursorLocked(false)
+        unlockCursor = false
+    end
     if Input and Input.IsKeyPressed then
         local keyE = Input.IsKeyPressed(69) or Input.IsKeyPressed("E")
         if keyE and not state.lastKeyE then
@@ -394,7 +467,7 @@ ui.onDraw(function()
         string.format("Switches: %d / 2   |   Gate Y: %.2fm", state.switchesActive, state.gateCurrentY),
         13, "#93C5FDFF")
 
-    local gateProgress = math.clamp((state.gateCurrentY - state.gateBaseY) / 4.2, 0.0, 1.0)
+    local gateProgress = math.clamp((state.gateCurrentY - state.gateBaseY) / math.max(0.01, state.gateOpenHeight), 0.0, 1.0)
     ui.progressBar(panelX + 12, panelY + 74, panelW - 24, 10, gateProgress, "#22C55EFF", "#1E293BFF", 4)
 
     local hpSummary = ""
@@ -411,9 +484,7 @@ ui.onDraw(function()
     ui.text(panelX + 12, panelY + 112, tostring(state.bannerText), 12, "#FDE68AFF")
 
     local btnY = panelY + 138
-    if ui.button("showcase_activate", panelX + 12, btnY, 152, 28, "Activate Switches") then
-        ActivateSwitchByIndex(nil)
-    end
+    ui.text(panelX + 12, btnY + 6, "[E] Activate switches", 13, "#93C5FDFF")
     if ui.button("showcase_damage", panelX + 172, btnY, 156, 28, "Damage Guardians") then
         DamageGuardians()
     end

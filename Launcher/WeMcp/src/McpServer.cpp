@@ -4,6 +4,7 @@
 #include "World/Utils/Paths.h"
 #include <algorithm>
 #include <chrono>
+#include <cctype>
 #include <cmath>
 #include <sstream>
 #include <thread>
@@ -128,7 +129,10 @@ Mandatory loop:
 3. Use 'manage_tools' to activate domain-specific tool groups (e.g. vfx, audio, navmesh, ui, profiling) as needed.
 4. Read MCP resources (worldengine://project/info, worldengine://schemas, worldengine://api/stubs) to inspect capabilities without consuming tool rounds.
 5. Author the level with high-level one-shot commands (scene.spawn_whitebox, scene.spawn_sprite2d, scene.spawn_tilemap2d, scene.spawn_light) or fine-grained commands (scene.open, scene.create_entity, scene.add_component, scene.set). Persist with scene.save.
-6. Write Luau scripts through changeset.begin -> changeset.stage_write -> changeset.apply.
+6. Write gameplay scripts through changeset.begin -> changeset.stage_write -> changeset.apply.
+   For .wui and .ui.luau layouts, activate the ui group and use ui.authoring.snapshot -> ui.authoring.propose.
+   Use ui.art.status and ui.art.request with a unique requestId. External artwork is submitted with ui.art.submit.
+   Review ui.art.preview before ui.art.apply. Layout and image paths are relative to the active project assets.
 7. Verify with playtest.run on the saved level.
 )raw") });
 
@@ -361,6 +365,8 @@ Mandatory loop:
 		bool* outShouldNotifyListChanged)
 	{
 		std::string cmd = inputCmd;
+		if (cmd.rfind("ui_art_", 0) == 0 || cmd.rfind("ui_authoring_", 0) == 0)
+			std::replace(cmd.begin(), cmd.end(), '_', '.');
 		if (!Ai::CommandRegistry::Get().HasCommand(cmd))
 		{
 			const size_t firstUnderscore = cmd.find('_');
@@ -376,6 +382,36 @@ Mandatory loop:
 		}
 
 		std::map<std::string, std::string> args = inArgs;
+		if (cmd.rfind("ui.art.", 0) == 0 || cmd.rfind("ui.authoring.", 0) == 0)
+		{
+			const bool read = cmd == "ui.authoring.snapshot" || cmd == "ui.art.status" || cmd == "ui.art.preview";
+			if (!read)
+			{
+				auto& core = Agent::WeAgentCore::Get();
+				const auto policy = core.GetPolicy();
+				std::string role = m_CurrentRole;
+				std::transform(role.begin(), role.end(), role.begin(), [](unsigned char ch) {
+					return static_cast<char>(std::tolower(ch));
+				});
+				// Discovery filters are not an authorization check. Enforce the
+				// same restrictions for direct calls and batch_execute.
+				if (!m_Bridge || m_Bridge->IsReadOnlyFallback() || m_CurrentRole.empty() ||
+					m_CurrentSessionToken.empty() || (args.count("session") && args.at("session") != m_CurrentSessionToken) ||
+					core.GetRoleState(m_CurrentRole) != Agent::RoleRuntimeState::Active ||
+					role.find("qa") != std::string::npos || role.find("tester") != std::string::npos ||
+					(policy && !policy->CanRoleExecuteCommand(m_CurrentRole, core.GetCurrentStage(), cmd)))
+				{
+					outError = "UI authoring requires session.open with an active, permitted role and a writable Editor.";
+					return false;
+				}
+			}
+			// CommandRegistry applies WriteGuard to paths relative to the project.
+			// The editor's public command accepts paths relative to assets.
+			auto path = args.find("path");
+			if (path != args.end() && !path->second.empty() && path->second.rfind("assets/", 0) != 0 &&
+				path->second.rfind("assets\\", 0) != 0)
+				path->second = "assets/" + path->second;
+		}
 		if (!m_CurrentSessionToken.empty() && !args.count("session"))
 		{
 			args["session"] = m_CurrentSessionToken;
@@ -384,6 +420,8 @@ Mandatory loop:
 		bool ok = false;
 		// Performance: engine-built-in static read commands and validators (project.validate, asset.validate, schema.*, project.info, asset.list, etc.)
 		// run in-process in microseconds, avoiding a cross-process socket and a blocking Editor launch (from 5000 ms down to 15 ms).
+		if (cmd == "session.open" && m_Bridge)
+			m_Bridge->EnsureInitialized(); // The editor that owns drafts also owns this session token.
 		const auto* localDesc = Ai::CommandRegistry::Get().GetDescriptor(cmd);
 		const bool isFastLocal = localDesc && (localDesc->effect == Ai::CommandEffect::Read || localDesc->owner == "engine")
 			&& cmd != "capture.scene" && cmd != "capture.screen" && cmd != "capture.float" && cmd != "capture.texture"

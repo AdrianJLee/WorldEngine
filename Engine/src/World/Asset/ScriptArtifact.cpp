@@ -110,7 +110,9 @@ namespace World::Asset
 		std::string bytecode;
 		try
 		{
-			bytecode = Luau::compile(std::string(source), {});
+			// Keep the fingerprint over the original file, including its UTF-8 BOM.
+			const auto code = source.substr(0, 3) == "\xEF\xBB\xBF" ? source.substr(3) : source;
+			bytecode = Luau::compile(std::string(code), {});
 		}
 		catch (const std::exception& exception)
 		{

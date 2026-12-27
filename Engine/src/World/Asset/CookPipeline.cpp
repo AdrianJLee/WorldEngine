@@ -1,23 +1,54 @@
 #include "wldpch.h"
 #include "World/Asset/CookPipeline.h"
 #include "World/Core/Log.h"
+#include "World/Core/Vfs/Vfs.h"
 #include "World/WUI/WuiJson.h"
 
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
 #include <iterator>
+#include <algorithm>
+#include <cctype>
 #include <unordered_map>
 
 namespace World::Asset
 {
 	namespace
 	{
+		bool IsAuthoringScratch(const std::filesystem::path& path)
+		{
+			auto name = path.filename().u8string();
+			std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+			return name.find(".wui.") != std::string::npos || name.find(".luau.") != std::string::npos ||
+				name.find(".lua.") != std::string::npos;
+		}
+
+		// A cached output list is data, never an instruction to remove files.
+		// Reject aliases, ADS, traversal and redirects out of the cache.
+		bool CachePath(const std::filesystem::path& outputDir, const std::string& logical,
+			std::filesystem::path& target)
+		{
+			namespace fs = std::filesystem;
+			std::error_code ec;
+			Vfs::Path normalized;
+			if (!Vfs::Normalize(logical, normalized, ec) || normalized != logical ||
+				logical.find_first_of(":\r\n") != std::string::npos) return false;
+			const fs::path relative(logical);
+			for (const auto& part : relative)
+				if (part.empty() || part.native().back() == '.' || part.native().back() == ' ') return false;
+			const auto base = fs::weakly_canonical(fs::absolute(outputDir), ec);
+			if (ec || base.empty()) return false;
+			target = base / "cooked" / relative;
+			return fs::weakly_canonical(target, ec) == target && !ec;
+		}
+
 		struct DatabaseEntry
 		{
 			uint64_t Fingerprint = 0;
 			uint64_t Size = 0;
 			std::vector<std::string> Warnings;
+			std::vector<std::string> Outputs;
 		};
 
 		uint64_t Fnv1a64(const void* data, size_t size)
@@ -77,13 +108,18 @@ namespace World::Asset
 			{
 				const std::string path = node.Find("path") ? node.Find("path")->AsString("") : "";
 				const std::string fingerprint = node.Find("fingerprint") ? node.Find("fingerprint")->AsString("") : "";
-				const uint64_t size = node.Find("size") ?
-					static_cast<uint64_t>(node.Find("size")->AsNumber(0)) : 0;
+				const auto* sizeValue = node.Find("size");
+				const uint64_t size = !sizeValue ? 0 : sizeValue->type == Wui::JsonValue::Type::String
+					? std::strtoull(sizeValue->AsString("").c_str(), nullptr, 10)
+					: static_cast<uint64_t>(sizeValue->AsNumber(0));
 				if (path.empty() || fingerprint.size() != 16)
 					continue;
 				DatabaseEntry entry;
 				entry.Fingerprint = std::strtoull(fingerprint.c_str(), nullptr, 16);
 				entry.Size = size;
+				if (const auto* outputs = node.Find("outputs"))
+					for (const auto& item : outputs->Array)
+						entry.Outputs.push_back(item.AsString(""));
 				if (const Wui::JsonValue* warnings = node.Find("warnings"))
 					for (const Wui::JsonValue& item : warnings->Array)
 						entry.Warnings.push_back(item.AsString(""));
@@ -106,6 +142,11 @@ namespace World::Asset
 				node.Object.push_back({ "path", Wui::JsonValue::MakeString(logical) });
 				node.Object.push_back({ "fingerprint", Wui::JsonValue::MakeString(Hex(entry.Fingerprint)) });
 				node.Object.push_back({ "size", Wui::JsonValue::MakeString(std::to_string(entry.Size)) });
+				Wui::JsonValue outputs;
+				outputs.type = Wui::JsonValue::Type::Array;
+				for (const auto& output : entry.Outputs)
+					outputs.Array.push_back(Wui::JsonValue::MakeString(output));
+				node.Object.push_back({ "outputs", std::move(outputs) });
 				if (!entry.Warnings.empty())
 				{
 					Wui::JsonValue warnings;
@@ -122,10 +163,13 @@ namespace World::Asset
 			std::filesystem::create_directories(path.parent_path(), ec);
 			if (ec)
 				return false;
+			if (std::filesystem::is_symlink(path) ||
+				(std::filesystem::exists(path) && std::filesystem::hard_link_count(path) > 1)) return false;
 			std::ofstream stream(path, std::ios::binary | std::ios::trunc);
 			if (!stream)
 				return false;
 			stream << root.Dump();
+			stream.close();
 			return static_cast<bool>(stream);
 		}
 
@@ -133,7 +177,9 @@ namespace World::Asset
 			const std::vector<uint8_t>& data)
 		{
 			std::error_code ec;
-			const std::filesystem::path target = outputDir / "cooked" / logical;
+			std::filesystem::path target;
+			if (!CachePath(outputDir, logical, target) || std::filesystem::is_symlink(target) ||
+				(std::filesystem::exists(target) && std::filesystem::hard_link_count(target) > 1)) return false;
 			std::filesystem::create_directories(target.parent_path(), ec);
 			if (ec)
 				return false;
@@ -142,6 +188,7 @@ namespace World::Asset
 				return false;
 			stream.write(reinterpret_cast<const char*>(data.data()),
 				static_cast<std::streamsize>(data.size()));
+			stream.close();
 			return static_cast<bool>(stream);
 		}
 	}
@@ -162,6 +209,8 @@ namespace World::Asset
 
 		std::unordered_map<std::string, DatabaseEntry> database;
 		LoadDatabase(outputDir / "cook.db.json", database);
+		// Stale files are never enumerated for publication. Only this cook's
+		// successful importer outputs are recorded in the new database.
 		std::unordered_map<std::string, DatabaseEntry> nextDatabase;
 
 		const std::filesystem::path contentRoot = manifest.ResolveContentRoot(manifestPath);
@@ -187,7 +236,7 @@ namespace World::Asset
 				break;
 			const std::filesystem::directory_entry& entry = *it;
 			std::error_code fileEc;
-			if (!entry.is_regular_file(fileEc))
+			if (!entry.is_regular_file(fileEc) || IsAuthoringScratch(entry.path()))
 				continue;
 			std::filesystem::path relative;
 			{
@@ -231,7 +280,13 @@ namespace World::Asset
 			const uint64_t fingerprint = CompositeFingerprint(*importer, sourceBytes, entry.path());
 
 			const auto existing = database.find(logical);
-			if (!force && existing != database.end() && existing->second.Fingerprint == fingerprint)
+			if (!force && existing != database.end() && existing->second.Fingerprint == fingerprint &&
+				!existing->second.Outputs.empty() &&
+				std::all_of(existing->second.Outputs.begin(), existing->second.Outputs.end(), [&](const auto& output) {
+					std::filesystem::path cached;
+					return CachePath(outputDir, output, cached) && std::filesystem::is_regular_file(cached) &&
+						!IsAuthoringScratch(cached) && std::filesystem::hard_link_count(cached) == 1;
+				}))
 			{
 				nextDatabase[logical] = existing->second;
 				result.Changed = false;
@@ -321,13 +376,22 @@ namespace World::Asset
 			stored.Size = imported.Outputs.empty() ? imported.Data.size()
 				: static_cast<uint64_t>(imported.Outputs.size());
 			stored.Warnings = result.Warnings;
+			for (const auto& artifact : artifacts) stored.Outputs.push_back(artifact.first);
 			nextDatabase[logical] = stored;
 			result.Changed = true;
 			++stats.Changed;
 			results.push_back(std::move(result));
 		}
 
-		SaveDatabase(outputDir / "cook.db.json", nextDatabase);
+		if (walkEc || !SaveDatabase(outputDir / "cook.db.json", nextDatabase))
+		{
+			CookEntryResult failure;
+			failure.Path = outputDir.u8string();
+			failure.Failed = true;
+			failure.Error = walkEc ? walkEc.message() : "cannot save the current cook output list";
+			results.push_back(std::move(failure));
+			++stats.Failed;
+		}
 		if (stats.Warnings)
 		{
 			WLD_CORE_WARN("[cook] import warnings: {0} of {1} asset(s), {2} message(s) "

@@ -1,0 +1,47 @@
+FormatVersion: 1
+Id: f4eb9f9114a6463a856a09cce9188406
+Name: Ember
+Radius: 6
+DurationMs: 165
+Palette:
+  Panel: "#1D1A1DF5"
+  Surface: "#100F15FF"
+  Button: "#683628FF"
+  Hover: "#884830FF"
+  Pressed: "#51291FFF"
+  Border: "#986640FF"
+  StrongBorder: "#F6BE72FF"
+  Text: "#FFF0D3FF"
+  Muted: "#D2BEA0FF"
+  Disabled: "#A28D7AFF"
+  Accent: "#E39042FF"
+  Focus: "#FFE19CFF"
+Controls:
+  Panel:
+    skin: "engine/ui/themes/Ember.watlas"
+    sprite: "panel"
+    shadowSize: 8
+    bevel: 0.24
+  Button:
+    skin: "engine/ui/themes/Ember.watlas"
+    sprite: "button"
+    sliceLeft: 12
+    sliceRight: 12
+    sliceTop: 10
+    sliceBottom: 10
+    fontSize: 20
+    bold: true
+    bevel: 0.24
+    shadowSize: 5
+    bg.focus: "#683628FF"
+    border.focus: "#FFE19CFF"
+    border.disabled: "#A28D7AFF"
+    text.disabled: "#A28D7AFF"
+  Label:
+    fontSize: 18
+    shadow: true
+  ProgressBar:
+    radius: 3
+    bevel: 0.24
+  Image:
+    atlas: "engine/ui/themes/Ember.watlas"

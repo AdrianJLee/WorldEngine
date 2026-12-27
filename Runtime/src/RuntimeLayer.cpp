@@ -134,9 +134,19 @@ namespace World
 		auto& context = Application::Get().GetContext();
 		const auto project = Paths::ProjectDir();
 		const bool networkPackage = std::filesystem::is_regular_file(project / "network.role");
+		const bool ordinaryPackage = std::filesystem::is_regular_file(project / "runtime.package");
+		const bool published = networkPackage || ordinaryPackage;
+		if (ordinaryPackage)
+		{
+			Vfs::StatInfo entry;
+			std::error_code ec;
+			if (!context.Vfs().Resolve("scripts/runtime.index", entry, ec) || entry.source != Vfs::Source::Package)
+				throw std::runtime_error("Missing scripts/runtime.index in published runtime archive");
+			WLD_CORE_INFO("[package] script index source={0}", entry.mountId);
+		}
 		if (!Asset::ValidateNetworkRole(context, project, nullptr, &moduleError))
 			throw std::runtime_error("Network package rejected: " + moduleError);
-		if (networkPackage)
+		if (published)
 		{
 			if (context.Modules().Load(project / "bin" / "Game.dll", context, &moduleError)
 				!= Modules::ModuleManager::Status::Ok || !context.Modules().FindById("game"))
@@ -150,7 +160,7 @@ namespace World
 		{
 			std::vector<std::string> diagnostics;
 			ScriptComponentRegistry::SyncProjectComponents(context, &diagnostics);
-			if (networkPackage && !diagnostics.empty()) throw std::runtime_error(diagnostics.front());
+			if (published && !diagnostics.empty()) throw std::runtime_error(diagnostics.front());
 			for (const auto& diagnostic : diagnostics)
 				WLD_CORE_WARN("[Luau Component Registry] {}", diagnostic);
 		}
@@ -256,7 +266,7 @@ namespace World
 		}
 		else
 		{
-			const std::filesystem::path pluginLibraryDir = (networkPackage ? project : ExecutableDirectory()) / "bin" / "plugins";
+			const std::filesystem::path pluginLibraryDir = (published ? project : ExecutableDirectory()) / "bin" / "plugins";
 			std::string pluginError;
 			const Plugins::PluginManager::Status pluginStatus = m_PluginManager->LoadPackaged(
 				pluginLibraryDir, shippedPlugins, Application::Get().GetContext(), &pluginError);
@@ -306,9 +316,8 @@ namespace World
 		m_UiHost.Initialize(desc.ContentRoot);
 		// GameUI(M11): world-space UI default position resolver (entity name -> world position) is set **once** here —
 		// it is a `std::function`; rebuilding it every frame allocates. The resolver caches entity names per tick and invalidates on scene change.
-		// Only the camera is fed per frame (see OnUiFrame). This call can be skipped when `.wui` is disabled.
-		if (m_UiHost.Enabled())
-			m_UiHost.SetWorldPositionResolver(m_Host.GetWorldPositionResolver());
+		// The startup system can open a page later, during LoadLevel.
+		m_UiHost.SetWorldPositionResolver(m_Host.GetWorldPositionResolver());
 
 		// Debug HUD is off by default to show the game as authored; enable it with WLD_RUNTIME_HUD or --hud.
 		if (const char* hudEnv = std::getenv("WLD_RUNTIME_HUD"))
@@ -325,7 +334,8 @@ namespace World
 		}
 
 		// Inside GameHost: use LevelService (load state machine/progress) when the manifest has the same scene, otherwise fall back to path loading.
-		m_Host.LoadLevel(scenePath, true);
+		if (!m_Host.LoadLevel(scenePath, true) && ordinaryPackage)
+			throw std::runtime_error("Unable to load the published start level: " + scenePath);
 
 		// Play cursor policy: match editor Play (F5) defaults; capture and hide the cursor when entering the game.
 		// If a project needs the mouse visible at start (main menu, click-driven UI), the game script/system can call Input:SetCursorLocked(false).
@@ -379,6 +389,7 @@ namespace World
 		// contract.ui-runtime §5: the script/AI injection snapshot window for this frame starts here (game UI sampling and UI frame
 		// read the same snapshot; the phase advances once per frame). With no pending events this is a pure counter with zero side effects.
 		Wui::WuiScriptedInput::Get().BeginFrame();
+		m_GameUiRouted = false;
 		// Window resize: wait for the size to settle (~0.1s) before rebuilding render targets (per-frame rebuilds during drag would
 		// contend with in-flight frames under Vulkan; same throttle strategy as the editor).
 		if (m_SceneRenderer)
@@ -409,19 +420,28 @@ namespace World
 			}
 		}
 		Renderer2D::ResetStats();
-		// GameUI(M9): UI consumes input first — build a **minimal** input state before GameHost::Tick (the first gameplay sample)
-		// and route it; pointers that hit UI do not enter gameplay this frame (contract.ui-runtime §5). With `.wui` disabled => no-op.
-		// Routing uses rectangles from the previous UI frame Layout; order: RouteInput -> Tick -> OnUiFrame(DrawFrame).
+		// Snapshot the main event collector before gameplay. The lower script
+		// layer receives only events not claimed by the last presented UI.
 		if (m_UiHost.Enabled())
 		{
 			const uint32_t windowWidth = Application::Get().GetWindow().GetWidth();
 			const uint32_t windowHeight = Application::Get().GetWindow().GetHeight();
 			// When gameplay captures the pointer, the device mouse no longer drives game HUD hover/click (script and AI injection still work).
 			const bool pointerCaptured = Application::Get().GetWindow().IsCursorLocked();
-			const Wui::WuiInputState uiInput = m_UiInputSampler.Sample(
+			m_GameUiInput = m_UiInputSampler.Sample(
 				glm::vec2(static_cast<float>(windowWidth), static_cast<float>(windowHeight)),
 				m_UiHost.WindowKey(), /*applyScriptedInput=*/true, pointerCaptured);
-			m_Host.SetPointerCaptured(m_UiHost.RouteInput(uiInput));
+			if (m_UiInputSampler.LostFocus())
+				m_UiHost.CancelInput();
+			m_UiHost.SetSurface({ m_GameUiInput.ViewportSize, 1.0f });
+			const Scene* source = m_Host.GetScene().get();
+			m_UiHost.SetBindingRuntime({ source, Gameplay::GameApp::TryGet() },
+				source ? source->CurrentWorldTick() : 0);
+			m_UiHost.PollDocumentChanges();
+			m_Host.SetPointerCaptured(m_UiHost.RouteInput(m_GameUiInput));
+			m_UnclaimedUiInput = m_GameUiInput;
+			m_UiHost.FilterUnderlyingInput(m_UnclaimedUiInput);
+			m_GameUiRouted = true;
 			// GameUI(M26): command outlet = `UiCommandRouter` -> `EventBus` (`UiCommandEvent`) —
 			// project Lua/C++ systems subscribe to it to respond (this is the "UI -> logic" outlet); the engine does not invent gameplay semantics.
 			// M39: hand the host's `UiNavigator` to the router => `ui.close` (close modal first, otherwise pop the page stack)
@@ -505,26 +525,21 @@ namespace World
 		Wui::WuiInputState input;
 		if (wuiBackend.BeginFrame(input))
 		{
-			// Same as above: while capturing, move the device pointer out of the layout so a hidden pointer cannot hover UI.
-			if (Application::Get().GetWindow().IsCursorLocked())
-			{
-				input.MousePos = { -10000.0f, -10000.0f };
-				input.Wheel = 0.0f;
-				for (int button = 0; button < 3; ++button)
-				{
-					input.MouseDown[button] = false;
-					input.MouseClicked[button] = false;
-					input.MouseReleased[button] = false;
-					input.MouseDoubleClicked[button] = false;
-				}
-			}
-			// Development hook: script click injection -> this window's input state. Must run after BeginFrame and before widget drawing,
-			// through the same input path as the mouse (not a test-only branch).
+			// BeginFrame drains the collector peeked before Tick. Reuse that
+			// snapshot even when the action closed/replaced its source document.
 			ApplyDevUiActions();
-			// contract.ui-runtime §5: script/AI injection uses **the same input path as the mouse**. This frame's snapshot has already
-			// advanced once in game UI input sampling (`UiPlatformInputSampler::Sample`); here we read **the same**
-			// snapshot => both sides see the same click, and the injection phase advances once per frame (see WuiScriptedInput::BeginFrame).
-			Wui::WuiScriptedInput::Get().Apply(m_UiHost.WindowKey(), input);
+			if (m_GameUiRouted)
+			{
+				const float fps = input.FPS;
+				input = m_UnclaimedUiInput;
+				input.FPS = fps;
+			}
+			else
+			{
+				if (Application::Get().GetWindow().IsCursorLocked())
+					UiPlatformInputSampler::SuppressPointer(input);
+				Wui::WuiScriptedInput::Get().Apply(m_UiHost.WindowKey(), input);
+			}
 			wuiContext.BeginFrame(input);
 			if (Wui::WuiAccessibility::Get().Enabled())
 				Wui::WuiAccessibility::Get().BeginFrame(m_UiHost.WindowKey(), input.ViewportSize);
@@ -553,7 +568,7 @@ namespace World
 			if (m_UiHost.Enabled())
 			{
 				// GameUI(M26): bind runtime data sources — scene = current running scene, version = scene tick
-				// (not re-evaluated within the same tick). Binding evaluation happens between Layout and Paint in `UiHost::DrawFrame`.
+				// The tick version avoids re-evaluating bindings before layout when gameplay has not advanced.
 				const Scene* bindingScene = m_Host.GetScene().get();
 				m_UiHost.SetBindingRuntime(
 					UI::UiBindingContext { bindingScene, Gameplay::GameApp::TryGet() },
@@ -570,10 +585,7 @@ namespace World
 					m_UiHost.SetWorldSpace(false);
 				}
 			}
-			// GameUI(M34): `.wui` hot reload — use file stamps to detect changes and reload (keep the last good version on failure).
-			// When `.wui` is disabled this call costs nothing (no stat).
-			m_UiHost.PollDocumentChanges();
-			m_UiHost.DrawFrame(wuiContext, input);
+			m_UiHost.DrawFrame(wuiContext, m_GameUiRouted ? m_GameUiInput : input);
 			// Game as authored: the top-left sample debug HUD is off by default; show it only when enabled (F3 or --hud/WLD_RUNTIME_HUD).
 			if (m_ShowGameHud)
 			{
@@ -887,6 +899,11 @@ namespace World
 		EventDispatcher dispatcher(event);
 		// Intercept window Resize events to update the camera projection matrix dynamically.
 		dispatcher.Dispatch<WindowResizeEvent>(WLD_BIND_EVENT_FN(RuntimeLayer::OnWindowResize));
+		if (event.IsInCategory(EventCategoryKeyboard) && m_UiHost.InputRouter().IsEditing())
+		{
+			event.m_Handled = true;
+			return;
+		}
 		dispatcher.Dispatch<KeyPressedEvent>(WLD_BIND_EVENT_FN(RuntimeLayer::OnKeyPressed));
 	}
 	bool RuntimeLayer::OnWindowResize(WindowResizeEvent& e)

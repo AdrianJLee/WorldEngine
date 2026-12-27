@@ -29,11 +29,11 @@ namespace World
 	namespace
 	{
 // ----------------------------------------------------------------------------
-		constexpr float kToolbarRowHeight = 26.0f;
+		constexpr float kToolbarRowHeight = 24.0f;
 		constexpr float kToolbarPadY = 4.0f;
-		constexpr float kToolbarRowGap = 2.0f;
-		constexpr float kToolbarHeightSingle = 34.0f;
-		constexpr float kToolbarHeightDouble = 62.0f;
+		constexpr float kToolbarRowGap = 4.0f;
+		constexpr float kToolbarHeightSingle = 32.0f;
+		constexpr float kToolbarHeightDouble = 60.0f;
 		constexpr float kToolbarSingleRowMinWidth = 860.0f;
 
 		float ToolbarNeededHeight(float panelWidth)
@@ -42,9 +42,9 @@ namespace World
 		}
 
 		constexpr float kSplitterWidth = 5.0f;
-		constexpr float kColumnPad = 6.0f;
+		constexpr float kColumnPad = 8.0f;
 		constexpr float kStatusHeight = 20.0f;
-		constexpr float kTreeRowHeight = 22.0f;
+		constexpr float kTreeRowHeight = 24.0f;
 		constexpr float kMinColumnWidth = 120.0f;
 		constexpr float kMinCanvasWidth = 140.0f;
 		constexpr float kLocalizationPreviewHeight = 16.0f;
@@ -212,7 +212,7 @@ namespace World
 			if (incomplete)
 			{
 				hints.push_back(Wui::Tr("panel.ui_designer.bind.incomplete",
-					"Empty Target/Source rows are not written to disk."));
+					"Complete or remove each binding before saving."));
 			}
 			if (missesScheme)
 			{
@@ -233,7 +233,7 @@ namespace World
 			if (incomplete)
 			{
 				hints.push_back(Wui::Tr("panel.ui_designer.on.incomplete",
-					"Empty Event/Command rows are not written to disk."));
+					"Complete or remove each command before saving."));
 			}
 			return hints;
 		}
@@ -523,6 +523,7 @@ namespace World
 		{
 			node.Id = MakeUniqueNodeId(document, reserved, parentPath, node.Type, index);
 			node.IdWasGenerated = false;
+			node.NodeKey = document.FormatVersion >= 2 ? UI::NewUiKey() : std::string();
 			reserved.insert(node.Id);
 			const std::string path = parentPath.empty() ? node.Id : (parentPath + "." + node.Id);
 			for (std::size_t child = 0; child < node.Children.size(); ++child)
@@ -898,91 +899,78 @@ namespace World
 
 	bool UiDesignerPanel::LoadFrom(const std::filesystem::path& path)
 	{
-		std::error_code error;
-		if (!std::filesystem::exists(path, error))
+		CommitNodeEdit();
+		std::string error;
+		auto session = UiDocumentSession::Open(path, &error);
+		if (!session)
 		{
-			m_Status = Wui::Tr("panel.ui_designer.load_missing", "File not found: ") + path.string();
+			m_Status = Wui::Tr("panel.ui_designer.load_failed", "Load failed: ") + error;
 			return false;
 		}
-
-		UI::UiDocument document;
-		std::string parseError;
-		if (!UI::UiDocumentIO::LoadFile(path, document, &parseError))
+		session->Refresh(&error);
+		if (session->TextInvalid() && !UiDocumentSession::IsLuau(path))
 		{
-			m_Status = Wui::Tr("panel.ui_designer.load_failed", "Load failed: ") + parseError;
+			m_Status = Wui::Tr("panel.ui_designer.load_failed", "Load failed: ") + session->Diagnostic();
 			return false;
 		}
-
-		m_Document = std::move(document);
+		m_Session = std::move(session);
+		m_SessionRevision = 0;
+		m_GameMotion.Reset();
+		m_GameProbe.Reset();
+		m_GameSampleActive = false;
+		m_GameSampleId.clear();
+		m_GameAssetOwner.clear();
+		m_GamePreviewState = 0;
+		m_GameToolsScroll = 0;
+		m_SourceDetails = false;
 		m_Path = path;
 		m_PathBuffer = path.string();
-		m_SelectedId.clear();
-		m_BufferNodeId.clear();
-		m_Undo.Clear();
+		ClearSelection();
 		CancelDrag();
 		CancelNodeEdit();
 		CancelOutlineRename();
 		m_Collapsed.clear();
-		m_OutlineScroll = 0.0f;
-		m_PropertyScroll = 0.0f;
-		m_RecentScroll = 0.0f;
-		m_HasDocument = true;
-		m_ScreenDirty = true;
-		m_Dirty = false;
-		RebuildScreen();
-		m_Status = Wui::Tr("panel.ui_designer.loaded", "Loaded ") + path.filename().string()
-			+ " (" + std::to_string(m_Document.NodeCount()) + " nodes)";
+		m_OutlineScroll = m_PropertyScroll = m_RecentScroll = 0.0f;
+		m_ConfirmUpgrade = false;
+		m_Status = error.empty() ? Wui::Tr("panel.ui_designer.loaded", "Loaded ") + path.filename().string() : error;
+		SyncSession();
+		if (!m_Document.Nodes.empty()) m_SelectedId = m_Document.Nodes.front().Id;
 		return true;
 	}
 
 	bool UiDesignerPanel::SaveTo(const std::filesystem::path& path)
 	{
-		if (path.empty())
-		{
-			m_Status = Wui::Tr("panel.ui_designer.need_path", "Enter a .wui path first");
-			return false;
-		}
-		std::error_code error;
-		if (path.has_parent_path())
-			std::filesystem::create_directories(path.parent_path(), error);
-
-		UI::UiDocument outgoing = m_Document;
-		std::size_t droppedRows = 0;
-		outgoing.ForEachNode([&droppedRows](UI::UiNode& node, const std::string&)
-		{
-			const std::size_t before = node.Bind.size() + node.On.size();
-			node.Bind.erase(std::remove_if(node.Bind.begin(), node.Bind.end(),
-				[](const UI::UiBindingDecl& binding) { return BindingRowIncomplete(binding); }),
-				node.Bind.end());
-			node.On.erase(std::remove_if(node.On.begin(), node.On.end(),
-				[](const UI::UiCommandDecl& command) { return CommandRowIncomplete(command); }),
-				node.On.end());
-			droppedRows += before - (node.Bind.size() + node.On.size());
-		});
-
-		std::string saveError;
-		if (!UI::UiDocumentIO::SaveFile(path, outgoing, &saveError))
-		{
-			m_Status = Wui::Tr("panel.ui_designer.save_failed", "Save failed: ") + saveError;
-			return false;
-		}
-		m_Path = path;
-		m_PathBuffer = path.string();
-		m_Dirty = false;
-		m_Status = Wui::Tr("panel.ui_designer.saved", "Saved ") + path.filename().string();
-		if (droppedRows > 0)
-		{
-			m_Status += " - " + std::to_string(droppedRows) + " " + Wui::Tr(
-				"panel.ui_designer.saved_dropped", "empty binding/command row(s) not written");
-		}
-		return true;
+		if (!m_Session || path != m_Path || m_ReadOnly) return false;
+		CommitNodeEdit();
+		std::string error;
+		const bool ok = m_Session->Save(&error);
+		SyncSession();
+		m_ReviewConflicts = m_Session->HasConflicts();
+		m_Status = ok ? Wui::Tr("panel.ui_designer.saved", "Saved ") + path.filename().string()
+			: Wui::Tr("panel.ui_designer.save_failed", "Save failed: ") + error;
+		return ok;
 	}
 
 	void UiDesignerPanel::RebuildScreen()
 	{
 		m_ScreenDirty = false;
 		std::string error;
-		if (!m_Screen.Build(m_Document, &error))
+		// Preview transient data on a private copy. Half-entered inspector rows
+		// remain in the editor draft and still block Save until complete.
+		auto preview = m_Document;
+		preview.ForEachNode([&](UI::UiNode& node, const std::string&)
+		{
+			node.Bind.erase(std::remove_if(node.Bind.begin(), node.Bind.end(), BindingRowIncomplete), node.Bind.end());
+			node.On.erase(std::remove_if(node.On.begin(), node.On.end(), CommandRowIncomplete), node.On.end());
+			if (m_GameSampleActive && node.Id == m_GameSampleId)
+			{
+				if (node.Type == "Label") WritePropOverride(node, "text", m_GameSampleText);
+				else if (node.Type == "Button") WritePropOverride(node, "label", m_GameSampleText);
+				else if (node.Type == "ProgressBar" || node.Type == "Slider")
+					WritePropOverride(node, "value", FormatFloat(m_GameSampleValue));
+			}
+		});
+		if (!m_Screen.Build(preview, &error))
 			m_Status = Wui::Tr("panel.ui_designer.build_failed", "Cannot build screen: ") + error;
 	}
 
@@ -1019,8 +1007,23 @@ namespace World
 			return;
 
 		ConsumeOpenRequest();
-
-		HandleShortcuts(ctx);
+		if (m_InspectorTab != 1 && m_GamePreviewState == 5)
+		{
+			m_GamePreviewState = 0;
+			m_GameProbe.Reset();
+		}
+		if (m_Session && !m_PendingEditValid && m_Drag == CanvasDrag::None)
+		{
+			if (ctx.Frame() >= m_LastDiskCheck + 60 && !m_TextFocusLatched)
+			{
+				m_LastDiskCheck = ctx.Frame();
+				std::string error;
+				if (!m_Session->Refresh(&error) && !m_Session->HasConflicts()) m_Status = error;
+			}
+			SyncSession();
+		}
+		m_ReadOnly = host.IsReadOnlyMode() || (m_Session && m_Session->TextInvalid());
+		if (!m_ReadOnly && !m_ReviewConflicts && !m_SourceDetails) HandleShortcuts(ctx);
 
 		const Wui::WuiTheme& theme = host.Theme();
 		Wui::PanelBackground(ctx, rect, theme.WindowBg, 0.0f);
@@ -1028,12 +1031,20 @@ namespace World
 		const float toolbarHeight = std::min(ToolbarNeededHeight(rect.W), rect.H);
 		const float statusHeight = rect.H > 120.0f ? kStatusHeight : 0.0f;
 		RenderToolbar(ctx, Wui::WuiRect { rect.X, rect.Y, rect.W, toolbarHeight }, host);
+		m_ReadOnly = host.IsReadOnlyMode() || (m_Session && m_Session->TextInvalid());
 
-		const Wui::WuiRect body { rect.X, rect.Y + toolbarHeight, rect.W,
-			std::max(0.0f, rect.H - toolbarHeight - statusHeight) };
+		const float barHeight = std::min(32.0f, std::max(0.0f, rect.H - toolbarHeight - statusHeight));
+		if (barHeight >= 24.0f)
+			RenderSourceBar(ctx, { rect.X, rect.Y + toolbarHeight, rect.W, barHeight }, host);
+		const Wui::WuiRect body { rect.X, rect.Y + toolbarHeight + barHeight, rect.W,
+			std::max(0.0f, rect.H - toolbarHeight - statusHeight - barHeight) };
 
 		const float innerWidth = std::max(0.0f, body.W - kColumnPad * 2.0f - kSplitterWidth * 2.0f);
-		if (innerWidth < kMinColumnWidth * 2.0f + kMinCanvasWidth || body.H < 48.0f)
+		if (m_ReviewConflicts && m_Session && m_Session->HasConflicts())
+			RenderConflicts(ctx, body, host);
+		else if (m_SourceDetails && m_Session)
+			RenderSourceDetails(ctx, body, host);
+		else if (m_ReadOnly || innerWidth < kMinColumnWidth * 2.0f + kMinCanvasWidth || body.H < 48.0f)
 		{
 			RenderCanvas(ctx, body, host);
 		}
@@ -1067,7 +1078,7 @@ namespace World
 			if (paletteRect.H > 0.0f)
 				RenderNodePalette(ctx, paletteRect, host);
 			RenderCanvas(ctx, canvasRect, host);
-			RenderProperties(ctx, propertiesRect, host);
+			RenderInspectorTabs(ctx, propertiesRect, host);
 
 			Wui::Splitter(ctx, Wui::HashId("ui_designer.split.left"), leftSplitter, true,
 				m_LeftWidth, kMinColumnWidth, maxLeft, theme);
@@ -1083,23 +1094,30 @@ namespace World
 			if (text.empty())
 			{
 				text = m_HasDocument
-					? (m_Dirty ? std::string("* ") : std::string()) + m_Path.filename().string()
+					? m_Path.filename().string()
 						+ "  ·  " + std::to_string(m_Document.NodeCount()) + " nodes"
 					: Wui::Tr("panel.ui_designer.status_idle", "No document open");
 			}
+			if (m_Session && !m_Session->Valid()) text = m_Session->Diagnostic();
+			if (m_Session && m_Session->Dirty()) text = "*  " + text;
+			Wui::ClipScope statusClip(ctx, status);
 			Wui::Label(ctx, glm::vec2 { status.X + 8.0f, status.Y + 4.0f }, text,
 				theme.TextMuted, theme.FontSizeSmall);
 		}
 
 		if (m_PendingEditValid && !ctx.Input().MouseDown[0])
 			CommitNodeEdit();
-		m_TextFocusLatched = Wui::WuiTextFocus::Get().Active();
+		if (m_Session && !m_ReadOnly && !m_PendingEditValid && m_Drag == CanvasDrag::None &&
+			m_SessionRevision == m_Session->Revision() && !UI::UiDocumentsEquivalent(m_Document, m_Session->Document()))
+			PushDocumentUndo(Wui::Tr("panel.ui_designer.edit", "Edit"), m_Session->Document());
+		m_TextFocusLatched = ctx.IsTextInputActive() || Wui::WuiTextFocus::Get().Active();
 
 		if (m_PendingSave)
 		{
 			m_PendingSave = false;
 			SaveTo(m_Path.empty() ? ResolveInputPath(m_PathBuffer) : m_Path);
 		}
+		PublishArtSelection();
 	}
 
 	void UiDesignerPanel::RenderToolbar(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host)
@@ -1123,7 +1141,7 @@ namespace World
 		float x = left;
 
 		if (Wui::ButtonEx(ctx, Wui::HashId("ui_designer.undo"), Wui::WuiRect { x, row1Y, iconWidth, height },
-			Wui::Tr("panel.ui_designer.undo", "Undo"), theme, m_Undo.CanUndo(), false,
+			Wui::Tr("panel.ui_designer.undo", "Undo"), theme, !m_ReadOnly && m_Session && m_Session->CanUndo(), false,
 			Wui::Tr("panel.ui_designer.undo.tip", "Undo the last designer edit (Ctrl+Z)")))
 		{
 			UndoDocument();
@@ -1131,7 +1149,7 @@ namespace World
 		x += iconWidth + gap;
 
 		if (Wui::ButtonEx(ctx, Wui::HashId("ui_designer.redo"), Wui::WuiRect { x, row1Y, iconWidth, height },
-			Wui::Tr("panel.ui_designer.redo", "Redo"), theme, m_Undo.CanRedo(), false,
+			Wui::Tr("panel.ui_designer.redo", "Redo"), theme, !m_ReadOnly && m_Session && m_Session->CanRedo(), false,
 			Wui::Tr("panel.ui_designer.redo.tip", "Redo the last undone edit (Ctrl+Y)")))
 		{
 			RedoDocument();
@@ -1152,11 +1170,11 @@ namespace World
 
 		if (Wui::ButtonEx(ctx, Wui::HashId("ui_designer.open"), Wui::WuiRect { x, row1Y, buttonWidth, height },
 			Wui::Tr("panel.ui_designer.open", "Open"), theme, true, false,
-			Wui::Tr("panel.ui_designer.open.tip", "Load the .wui document at this path")))
+			Wui::Tr("panel.ui_designer.open.tip", "Open a .wui or declarative .ui.luau layout")))
 		{
 			const std::filesystem::path path = ResolveInputPath(m_PathBuffer);
 			if (path.empty())
-				m_Status = Wui::Tr("panel.ui_designer.need_path", "Enter a .wui path first");
+				m_Status = Wui::Tr("panel.ui_designer.need_path", "Enter a .wui or .ui.luau path first");
 			else
 				LoadFrom(path);
 		}
@@ -1164,17 +1182,17 @@ namespace World
 
 		if (Wui::ButtonEx(ctx, Wui::HashId("ui_designer.reload"), Wui::WuiRect { x, row1Y, buttonWidth, height },
 			Wui::Tr("panel.ui_designer.reload", "Reload"), theme, true, false,
-			Wui::Tr("panel.ui_designer.reload.tip", "Discard in-memory edits and re-read the file from disk")))
+			Wui::Tr("panel.ui_designer.reload.tip", "Check the file for changes and merge with the shared draft")))
 		{
 			if (m_Path.empty())
-				m_Status = Wui::Tr("panel.ui_designer.need_path", "Enter a .wui path first");
+				m_Status = Wui::Tr("panel.ui_designer.need_path", "Enter a .wui or .ui.luau path first");
 			else
 				LoadFrom(m_Path);
 		}
 		x += buttonWidth + gap;
 
 		if (Wui::ButtonEx(ctx, Wui::HashId("ui_designer.save"), Wui::WuiRect { x, row1Y, buttonWidth, height },
-			Wui::Tr("panel.ui_designer.save", "Save"), theme, m_HasDocument, true,
+			Wui::Tr("panel.ui_designer.save", "Save"), theme, !m_ReadOnly && m_HasDocument, true,
 			Wui::Tr("panel.ui_designer.save.tip", "Write the document back to disk (atomic)")))
 		{
 			m_PendingSave = true;
@@ -1199,16 +1217,16 @@ namespace World
 
 		if (Wui::ButtonEx(ctx, Wui::HashId("ui_designer.new"),
 			Wui::WuiRect { editX, editY, buttonWidth, height },
-			Wui::Tr("panel.ui_designer.new", "New"), theme, true, false,
+			Wui::Tr("panel.ui_designer.new", "New"), theme, !host.IsReadOnlyMode(), false,
 			Wui::Tr("panel.ui_designer.new.tip",
-				"Create a minimal document (Panel + Label); uses the path box, else <content-root>/ui/untitled.wui")))
+				"Create the selected HUD or menu template at a new path")))
 		{
 			CreateNewDocument();
 		}
 		editX += buttonWidth + gap;
 
 
-		const bool canDelete = CanDeleteSelected();
+		const bool canDelete = !m_ReadOnly && CanDeleteSelected();
 		if (Wui::ButtonEx(ctx, Wui::HashId("ui_designer.delete"),
 			Wui::WuiRect { editX, editY, deleteWidth, height },
 			Wui::Tr("panel.ui_designer.delete", "Delete"), theme, canDelete, false,
@@ -1221,7 +1239,7 @@ namespace World
 		}
 		editX += deleteWidth + gap;
 
-		const bool canDuplicate = CanDuplicateSelected();
+		const bool canDuplicate = !m_ReadOnly && CanDuplicateSelected();
 		if (Wui::ButtonEx(ctx, Wui::HashId("ui_designer.duplicate"),
 			Wui::WuiRect { editX, editY, duplicateWidth, height },
 			Wui::Tr("panel.ui_designer.duplicate", "Duplicate"), theme, canDuplicate, false,
@@ -1241,7 +1259,7 @@ namespace World
 			Wui::Tr("panel.ui_designer.outline", "Outline"), theme.TextMuted, theme.FontSizeCaption);
 
 		{
-			constexpr float headerHeight = 16.0f;
+			constexpr float headerHeight = 20.0f;
 			constexpr float moveWidth = 20.0f;
 			const float headerY = rect.Y + 1.0f;
 			float buttonX = rect.X + rect.W - 4.0f - moveWidth;
@@ -1289,8 +1307,8 @@ namespace World
 			}
 		}
 
-		const Wui::WuiRect area { rect.X + 2.0f, rect.Y + 18.0f,
-			std::max(0.0f, rect.W - 4.0f), std::max(0.0f, rect.H - 20.0f) };
+		const Wui::WuiRect area { rect.X + 4.0f, rect.Y + 24.0f,
+			std::max(0.0f, rect.W - 8.0f), std::max(0.0f, rect.H - 28.0f) };
 
 		m_OutlineIds.clear();
 		std::vector<Wui::TreeViewItem> items;
@@ -1385,7 +1403,9 @@ namespace World
 				}
 				const bool cancelRequested = ctx.Focus() == renameId
 					&& ctx.IsKeyPressed(KeyCodes::Escape);
-				const std::string error = OutlineRenameError(m_OutlineRenameNodeId, TrimCopy(m_OutlineRenameBuffer));
+				if (ctx.Focus() == renameId) ctx.SetTextInputActive(true);
+				const std::string error = TrimCopy(m_OutlineRenameBuffer).empty()
+					? Wui::Tr("panel.ui_designer.rename.error.empty", "Name cannot be empty") : std::string();
 				const bool submitted = Wui::TextFieldEx(ctx, renameId, field,
 					m_OutlineRenameBuffer, theme, error);
 				if (cancelRequested)
@@ -1584,11 +1604,11 @@ namespace World
 			const bool collapsed = IsCollapsed(node.Id);
 			Wui::TreeViewItem item;
 			item.Id = Wui::HashId(("ui_designer.tree." + node.Id).c_str());
-			item.Label = ComponentDisplayName(node.Type) + "  " + node.Id;
+			item.Label = ComponentDisplayName(node.Type) + "  " + (node.DisplayName.empty() ? node.Id : node.DisplayName);
 			item.Depth = depth;
 			item.HasChildren = hasChildren;
 			item.Expanded = hasChildren && !collapsed;
-			item.Selected = (node.Id == m_SelectedId);
+			item.Selected = IsSelected(node.Id);
 			out.push_back(item);
 			m_OutlineIds.push_back(node.Id);
 			if (hasChildren && !collapsed)
@@ -1605,7 +1625,7 @@ namespace World
 			return;
 		m_OutlineRenameActive = true;
 		m_OutlineRenameNodeId = nodeId;
-		m_OutlineRenameBuffer = node->Id;
+		m_OutlineRenameBuffer = node->DisplayName.empty() ? node->Id : node->DisplayName;
 		m_OutlineRenameFocusPending = true;
 		m_OutlineRenameHadFocus = false;
 		m_OutlineRenameFocusTries = 0;
@@ -1690,9 +1710,23 @@ namespace World
 	{
 		if (!m_OutlineRenameActive)
 			return false;
-		std::string error;
-		if (!RenameNode(m_OutlineRenameNodeId, newId, &error))
-			return false;
+		if (m_Document.FormatVersion < 2)
+		{
+			m_ConfirmUpgrade = true;
+			m_Status = Wui::Tr("panel.ui_designer.upgrade.required", "Upgrade to v2 to rename without changing the script alias");
+			CancelOutlineRename();
+			return true;
+		}
+		const auto name = TrimCopy(newId);
+		auto* node = FindNodeMutable(m_Document.Nodes, m_OutlineRenameNodeId);
+		if (!node || name.empty()) return false;
+		if (name != node->DisplayName)
+		{
+			const auto before = m_Document;
+			node->DisplayName = name;
+			m_ScreenDirty = true;
+			PushDocumentUndo(Wui::Tr("panel.ui_designer.rename", "Rename node"), before);
+		}
 		CancelOutlineRename();
 		return true;
 	}
@@ -1811,13 +1845,6 @@ namespace World
 		else if (node->Id != m_BufferNodeId)
 		{
 			m_BufferNodeId = node->Id;
-			for (const UI::UiProp& prop : node->Props)
-			{
-				ctx.ErasePersist(Wui::HashId(
-					("ui_designer.prop." + node->Id + "." + prop.Name + ".buf").c_str()));
-			}
-			ctx.ErasePersist(Wui::HashId(
-				("ui_designer.world.target." + node->Id + ".buf").c_str()));
 			++m_RowBufferGen;
 			m_PropState = "default";
 		}
@@ -1896,7 +1923,35 @@ namespace World
 			}
 		};
 
-		const auto textRow = [&](const std::string& idBase, const std::string& bufferBase,
+		// The live document is the only text buffer. Persist only enough state
+		// for Escape to undo the current focus session. A reset, reload or switch
+		// to a different document can reuse the same widget id and node alias.
+		const auto editText = [&](const std::string& key, Wui::WuiId fieldId, const Wui::WuiRect& field,
+			const std::string& value, const Wui::TextFieldA11y& a11y)
+		{
+			struct FocusEdit
+			{
+				uint64_t Generation = 0;
+				bool Active = false;
+				std::string Original, Last;
+			};
+			auto& edit = ctx.Persist<FocusEdit>(Wui::HashId((key + ".focusEdit").c_str()), {});
+			if (!edit.Active || edit.Generation != m_RowBufferGen || edit.Last != value)
+			{
+				if (edit.Active) ctx.ErasePersist(fieldId);
+				edit.Generation = m_RowBufferGen;
+				edit.Original = value;
+			}
+			std::string buffer = value;
+			bool cancelled = false;
+			Wui::TextField(ctx, fieldId, field, buffer, theme, &cancelled, &a11y);
+			if (cancelled) buffer = edit.Original;
+			edit.Active = ctx.Focus() == fieldId;
+			edit.Last = buffer;
+			return buffer;
+		};
+
+		const auto textRow = [&](const std::string& idBase,
 			const std::string& label, const std::string& a11yLabel, const std::string& placeholder,
 			const std::string& tooltip, const Wui::WuiRect& rowRect, std::string& value)
 		{
@@ -1909,26 +1964,18 @@ namespace World
 			desc.Tooltip = tooltip;
 			const Wui::PropertyRowResult row = Wui::PropertyRow(ctx,
 				Wui::HashId((idBase + ".row").c_str()), rowRect, desc, theme);
-			std::string& buffer = ctx.Persist<std::string>(
-				Wui::HashId((bufferBase + ".buf").c_str()), value);
 			Wui::TextFieldA11y a11y;
 			a11y.Label = a11yLabel;
 			a11y.Placeholder = placeholder;
 			const Wui::WuiId fieldId = Wui::HashId((idBase + ".field").c_str());
-			bool cancelled = false;
-			const bool committed = Wui::TextField(ctx, fieldId, row.FieldRect, buffer, theme, &cancelled, &a11y);
-			if (cancelled)
+			const auto buffer = editText(idBase, fieldId, row.FieldRect, value, a11y);
+			// Publish the actual partial value, even when the user switches panels
+			// without first pressing Enter. Validation blocks any incomplete write.
+			if (buffer != value)
 			{
-				buffer = value;
-			}
-			else if (committed || (ctx.Focus() != fieldId && buffer != value))
-			{
-				if (value != buffer)
-				{
-					value = buffer;
-					m_ScreenDirty = true;
-					NoteNodeEdit(label);
-				}
+				NoteNodeEdit(label);
+				value = buffer;
+				m_ScreenDirty = true;
 			}
 			if (buffer.empty() && ctx.Focus() != fieldId)
 			{
@@ -2326,17 +2373,10 @@ namespace World
 				}
 				default:
 				{
-					std::string& buffer = ctx.Persist<std::string>(
-						Wui::HashId((base + ".buf").c_str()), value);
 					Wui::TextFieldA11y a11y;
 					a11y.Label = ref.Name;
-					bool cancelled = false;
-					const bool committed = Wui::TextField(ctx, fieldId, rowResult.FieldRect,
-						buffer, theme, &cancelled, &a11y);
-					if (cancelled)
-						buffer = value;
-					else if (committed || (ctx.Focus() != fieldId && buffer != value))
-						apply(buffer);
+					const auto buffer = editText(base, fieldId, rowResult.FieldRect, value, a11y);
+					if (buffer != value) apply(buffer);
 					break;
 				}
 				}
@@ -2391,8 +2431,7 @@ namespace World
 				desc.A11yValue = node->Id;
 				desc.LabelWidth = labelWidth;
 				desc.Tooltip = Wui::Tr("panel.ui_designer.node.id.doc",
-					"Stable identity of this node: bindings, events, hot reload and AI/script addressing "
-					"all use it. Press Enter to apply; an invalid or duplicate name is refused.");
+					"Script alias. Update references if changed. Double-click in the hierarchy to edit the display name.");
 				const Wui::PropertyRowResult idRow = Wui::PropertyRow(ctx,
 					Wui::HashId("panel.ui_designer.node.id.row"), nextRow(rowHeight), desc, theme);
 				Wui::TextFieldA11y idA11y;
@@ -2410,6 +2449,11 @@ namespace World
 						m_Status = renameError;
 					}
 				}
+			}
+			if (!node->NodeKey.empty())
+			{
+				inlineRow("panel.ui_designer.display_name", "Display name", "Display name", node->DisplayName);
+				inlineRow("panel.ui_designer.node_key", "Node key", "Node key", node->NodeKey);
 			}
 			inlineRow("panel.ui_designer.node.type", "Type", "Type", ComponentDisplayName(node->Type));
 		}
@@ -2613,6 +2657,7 @@ namespace World
 			if (Wui::Checkbox(ctx, Wui::HashId("ui_designer.world.enabled.field"), enabledRow.FieldRect,
 				std::string(), node->World.Enabled, theme))
 			{
+				if (!node->World.Enabled) node->World = {};
 				m_ScreenDirty = true;
 				NoteNodeEdit(enabledDesc.Label);
 			}
@@ -2651,26 +2696,15 @@ namespace World
 					Wui::HashId((base + ".row").c_str()), nextRow(rowHeight), targetDesc, theme);
 				if (node->World.Enabled)
 				{
-					std::string& buffer = ctx.Persist<std::string>(
-						Wui::HashId((base + ".buf").c_str()), node->World.Target);
 					Wui::TextFieldA11y a11y;
 					a11y.Label = targetDesc.Label;
 					const Wui::WuiId fieldId = Wui::HashId((base + ".field").c_str());
-					bool cancelled = false;
-					const bool committed =
-						Wui::TextField(ctx, fieldId, targetRow.FieldRect, buffer, theme, &cancelled, &a11y);
-					if (cancelled)
+					const auto buffer = editText(base, fieldId, targetRow.FieldRect, node->World.Target, a11y);
+					if (buffer != node->World.Target)
 					{
-						buffer = node->World.Target;
-					}
-					else if (committed || (ctx.Focus() != fieldId && buffer != node->World.Target))
-					{
-						if (node->World.Target != buffer)
-						{
-							node->World.Target = buffer;
-							m_ScreenDirty = true;
-							NoteNodeEdit(targetDesc.Label);
-						}
+						NoteNodeEdit(targetDesc.Label);
+						node->World.Target = buffer;
+						m_ScreenDirty = true;
 					}
 				}
 			}
@@ -2729,20 +2763,19 @@ namespace World
 				UI::UiBindingDecl& binding = node->Bind[i];
 				const std::string ordinal = std::to_string(i + 1);
 				const std::string idBase = "ui_designer.bind." + node->Id + "." + std::to_string(i);
-				const std::string bufferBase = idBase + ".g" + std::to_string(m_RowBufferGen);
 				const Wui::WuiRect targetRow = nextRow(rowHeight);
 				const Wui::WuiRect sourceRow = nextRow(rowHeight);
 				const Wui::WuiRect targetField { targetRow.X, targetRow.Y,
 					std::max(0.0f, targetRow.W - kRowActionWidth - 2.0f), targetRow.H };
 				const Wui::WuiRect sourceField { sourceRow.X, sourceRow.Y,
 					std::max(0.0f, sourceRow.W - kRowActionWidth - 2.0f), sourceRow.H };
-				textRow(idBase + ".target", bufferBase + ".target", targetLabel,
+				textRow(idBase + ".target", targetLabel,
 					bindPrefix + " " + ordinal + " " + targetLabel,
 					Wui::Tr("panel.ui_designer.bind.target.hint", "Value"),
 					Wui::Tr("panel.ui_designer.bind.target.tip",
 						"Node property driven by the data source (Bind)."),
 					targetField, binding.Target);
-				textRow(idBase + ".source", bufferBase + ".source", sourceLabel,
+				textRow(idBase + ".source", sourceLabel,
 					bindPrefix + " " + ordinal + " " + sourceLabel,
 					Wui::Tr("panel.ui_designer.bind.source.hint", "service:player.hp"),
 					Wui::Tr("panel.ui_designer.bind.source.tip",
@@ -2773,7 +2806,7 @@ namespace World
 			const bool addBind = Wui::ButtonEx(ctx, Wui::HashId("ui_designer.bind.add"),
 				nextRow(rowHeight), Wui::Tr("panel.ui_designer.bind.add", "+ Add binding"), theme,
 				true, false, Wui::Tr("panel.ui_designer.bind.add_tip",
-					"Append an empty binding row; empty rows are not written to disk"));
+					"Append an empty binding row; complete or remove it before saving"));
 			if (removeBind >= 0)
 			{
 				UI::UiBindingDecl& victim = node->Bind[static_cast<std::size_t>(removeBind)];
@@ -2784,7 +2817,7 @@ namespace World
 					m_Dirty = true;
 					++m_RowBufferGen;
 					m_Status = Wui::Tr("panel.ui_designer.bind.dropped_empty",
-						"Removed an empty binding row (no undo step)");
+						"Removed an empty binding row");
 				}
 				else
 				{
@@ -2824,20 +2857,19 @@ namespace World
 				UI::UiCommandDecl& command = node->On[i];
 				const std::string ordinal = std::to_string(i + 1);
 				const std::string idBase = "ui_designer.on." + node->Id + "." + std::to_string(i);
-				const std::string bufferBase = idBase + ".g" + std::to_string(m_RowBufferGen);
 				const Wui::WuiRect eventRow = nextRow(rowHeight);
 				const Wui::WuiRect commandRow = nextRow(rowHeight);
 				const Wui::WuiRect eventField { eventRow.X, eventRow.Y,
 					std::max(0.0f, eventRow.W - kRowActionWidth - 2.0f), eventRow.H };
 				const Wui::WuiRect commandField { commandRow.X, commandRow.Y,
 					std::max(0.0f, commandRow.W - kRowActionWidth - 2.0f), commandRow.H };
-				textRow(idBase + ".event", bufferBase + ".event", eventLabel,
+				textRow(idBase + ".event", eventLabel,
 					onPrefix + " " + ordinal + " " + eventLabel,
 					Wui::Tr("panel.ui_designer.on.event.hint", "Click"),
 					Wui::Tr("panel.ui_designer.on.event.tip",
 						"UI event that triggers the command (e.g. Click)."),
 					eventField, command.Event);
-				textRow(idBase + ".command", bufferBase + ".command", commandLabel,
+				textRow(idBase + ".command", commandLabel,
 					onPrefix + " " + ordinal + " " + commandLabel,
 					Wui::Tr("panel.ui_designer.on.command.hint", "ui.close"),
 					Wui::Tr("panel.ui_designer.on.command.tip",
@@ -2868,7 +2900,7 @@ namespace World
 			const bool addOn = Wui::ButtonEx(ctx, Wui::HashId("ui_designer.on.add"),
 				nextRow(rowHeight), Wui::Tr("panel.ui_designer.on.add", "+ Add command"), theme,
 				true, false, Wui::Tr("panel.ui_designer.on.add_tip",
-					"Append an empty command row; empty rows are not written to disk"));
+					"Append an empty command row; complete or remove it before saving"));
 			if (removeOn >= 0)
 			{
 				UI::UiCommandDecl& victim = node->On[static_cast<std::size_t>(removeOn)];
@@ -2879,7 +2911,7 @@ namespace World
 					m_Dirty = true;
 					++m_RowBufferGen;
 					m_Status = Wui::Tr("panel.ui_designer.on.dropped_empty",
-						"Removed an empty On row (no undo step)");
+						"Removed an empty On row");
 				}
 				else
 				{
@@ -2927,38 +2959,48 @@ namespace World
 			RebuildScreen();
 
 		LayoutCanvas(rect);
-		HandleCanvasInput(ctx, rect);
+		if (!m_ReadOnly && m_GamePreviewState != 5) HandleCanvasInput(ctx, rect);
+		if (m_ScreenDirty)
+		{
+			RebuildScreen();
+			LayoutCanvas(rect);
+		}
 		{
 			Wui::ClipScope clip(ctx, rect);
 			DrawCanvas(ctx, rect, host);
 		}
 	}
 
+	glm::vec2 UiDesignerPanel::PreviewResolution() const
+	{
+		return m_PreviewPixels.x > 0 && m_PreviewPixels.y > 0 ? m_PreviewPixels
+			: glm::max(m_Document.Design.Resolution, glm::vec2(1));
+	}
+
 	void UiDesignerPanel::LayoutCanvas(const Wui::WuiRect& rect)
 	{
-		const float designWidth = std::max(m_Document.Design.Resolution.x, 1.0f);
-		const float designHeight = std::max(m_Document.Design.Resolution.y, 1.0f);
-		const float fit = CanvasFitScale(rect);
-
-		UI::UiViewport viewport = UI::ComputeUiViewport(m_Document.Design, m_Document.SafeArea,
-			UI::UiSurface { glm::vec2 { designWidth, designHeight }, 1.0f });
-		viewport.Scale = std::max(0.02f, fit * m_CanvasZoom);
-		viewport.PhysicalSize = glm::vec2 { rect.W, rect.H };
+		const auto pixels = PreviewResolution();
+		auto viewport = UI::ComputeUiViewport(m_Document.Design, m_Document.SafeArea,
+			UI::UiSurface { pixels, m_DeviceDpi });
+		// Match runtime scaling and safe insets at the simulated pixel size first.
+		// Canvas zoom affects the projection only, not the document's content rect.
+		const float projection = CanvasFitScale(rect) * m_CanvasZoom;
+		viewport.Scale *= projection;
+		viewport.PhysicalSize = pixels * projection;
 		viewport.PhysicalOrigin = glm::vec2 {
-			rect.X + (rect.W - designWidth * viewport.Scale) * 0.5f + m_CanvasPan.x,
-			rect.Y + (rect.H - designHeight * viewport.Scale) * 0.5f + m_CanvasPan.y };
+			rect.X + (rect.W - viewport.PhysicalSize.x) * 0.5f,
+			rect.Y + (rect.H - viewport.PhysicalSize.y) * 0.5f } + m_CanvasPan;
+		m_DeviceBox = { viewport.PhysicalOrigin.x, viewport.PhysicalOrigin.y,
+			viewport.PhysicalSize.x, viewport.PhysicalSize.y };
 		m_Viewport = viewport;
 		m_Screen.Layout(viewport);
 	}
 
 	float UiDesignerPanel::CanvasFitScale(const Wui::WuiRect& rect) const
 	{
-		const float designWidth = std::max(m_Document.Design.Resolution.x, 1.0f);
-		const float designHeight = std::max(m_Document.Design.Resolution.y, 1.0f);
-		constexpr float pad = 14.0f;
-		const float fitWidth = std::max(1.0f, rect.W - pad * 2.0f) / designWidth;
-		const float fitHeight = std::max(1.0f, rect.H - pad * 2.0f) / designHeight;
-		return std::max(0.01f, std::min(fitWidth, fitHeight));
+		const auto pixels = PreviewResolution();
+		return std::min(std::max(1.0f, rect.W - 32.0f) / pixels.x,
+			std::max(1.0f, rect.H - 32.0f) / pixels.y);
 	}
 
 	void UiDesignerPanel::HandleCanvasInput(Wui::WuiContext& ctx, const Wui::WuiRect& rect)
@@ -2968,23 +3010,17 @@ namespace World
 // ----------------------------------------------------------------------------
 		if (ctx.IsHovered(rect) && input.Wheel != 0.0f)
 		{
-			const glm::vec2 anchorDesign = m_Viewport.PhysicalToDesign(input.MousePos);
-			m_CanvasZoom = std::clamp(m_CanvasZoom * (input.Wheel > 0.0f ? 1.1f : (1.0f / 1.1f)), 0.25f, 8.0f);
-			//   pan = mousePos - anchorDesign*scale - centerTerm
-			const float designWidth = std::max(m_Document.Design.Resolution.x, 1.0f);
-			const float designHeight = std::max(m_Document.Design.Resolution.y, 1.0f);
-			const float fit = CanvasFitScale(rect);
-			const float scale = std::max(0.02f, fit * m_CanvasZoom);
-			const glm::vec2 center {
-				rect.X + (rect.W - designWidth * scale) * 0.5f,
-				rect.Y + (rect.H - designHeight * scale) * 0.5f };
-			m_CanvasPan = input.MousePos - anchorDesign * scale - center;
+			const float previous = m_CanvasZoom;
+			m_CanvasZoom = std::clamp(previous * (input.Wheel > 0.0f ? 1.1f : (1.0f / 1.1f)), 0.25f, 8.0f);
+			const glm::vec2 center { rect.X + rect.W * 0.5f, rect.Y + rect.H * 0.5f };
+			m_CanvasPan += (input.MousePos - center - m_CanvasPan) * (1.0f - m_CanvasZoom / previous);
+			LayoutCanvas(rect);
 			m_Status = Wui::Tr("panel.ui_designer.zoom", "Zoom ")
 				+ std::to_string(static_cast<int>(m_CanvasZoom * 100.0f)) + "%";
 			ctx.ConsumePointerClick();
 		}
 
-		const bool panButton = input.MouseDown[2] || (input.MouseDown[0] && input.KeyDown.end() !=
+		const bool panButton = input.MouseDown[2] || (!m_TextFocusLatched && !ctx.IsTextInputActive() && input.MouseDown[0] && input.KeyDown.end() !=
 			std::find(input.KeyDown.begin(), input.KeyDown.end(), static_cast<uint32_t>(KeyCodes::Space)));
 		if (!m_CanvasPanning && ctx.IsHovered(rect) && panButton)
 		{
@@ -3022,7 +3058,7 @@ namespace World
 			{
 				if (selInst->Source != nullptr)
 				{
-					const Wui::WuiRect pRect = selInst->Parent >= 0
+					const Wui::WuiRect pRect = selInst->Parent >= 0 && !selInst->Source->Anchor.RelativeToSafeArea
 						? m_Screen.Nodes()[static_cast<std::size_t>(selInst->Parent)].Rect
 						: m_Viewport.ContentRect;
 					const glm::vec2 pMin { pRect.X, pRect.Y };
@@ -3073,7 +3109,7 @@ namespace World
 			}
 			else
 			{
-				const UI::UiNodeInstance* hit = m_Screen.HitTest(input.MousePos);
+				const UI::UiNodeInstance* hit = m_DeviceBox.Contains(input.MousePos) ? m_Screen.HitTest(input.MousePos) : nullptr;
 				if (hit != nullptr)
 				{
 					CommitNodeEdit();
@@ -3106,7 +3142,31 @@ namespace World
 			{
 				const glm::vec2 design = m_Viewport.PhysicalToDesign(input.MousePos);
 				const glm::vec2 delta = design - m_DragStartDesign;
-				if (m_Drag == CanvasDrag::Move)
+				if (m_Drag == CanvasDrag::DragAnchorMin || m_Drag == CanvasDrag::DragAnchorMax)
+				{
+					const auto* instance = m_Screen.Find(m_DragNodeId);
+					const auto* original = m_DragBefore.FindNode(m_DragNodeId);
+					if (!instance || !original) return;
+					const auto& start = original->Anchor;
+					const auto parent = instance->Parent < 0 || start.RelativeToSafeArea ? m_Viewport.ContentRect
+						: m_Screen.Nodes()[static_cast<size_t>(instance->Parent)].Rect;
+					if (parent.W <= 0 || parent.H <= 0) return;
+					const glm::vec2 span { parent.W, parent.H };
+					const glm::vec2 origin { parent.X, parent.Y };
+					const auto originalBox = UI::ResolveAnchor(start, parent);
+					const glm::vec2 size { originalBox.W, originalBox.H };
+					const glm::vec2 pos { originalBox.X, originalBox.Y };
+					auto& anchor = node->Anchor;
+					if (m_Drag == CanvasDrag::DragAnchorMin)
+						anchor.Min = glm::clamp(start.Min + delta / span, glm::vec2(0), start.Max);
+					else anchor.Max = glm::clamp(start.Max + delta / span, start.Min, glm::vec2(1));
+					anchor.Size = size - (anchor.Max - anchor.Min) * span;
+					anchor.Offset = pos - origin - anchor.Min * span;
+					if (anchor.Min.x == anchor.Max.x) anchor.Offset.x += size.x * anchor.Pivot.x;
+					if (anchor.Min.y == anchor.Max.y) anchor.Offset.y += size.y * anchor.Pivot.y;
+					m_ScreenDirty = true;
+				}
+				else if (m_Drag == CanvasDrag::Move)
 				{
 					glm::vec2 next { m_DragStartOffset.x + delta.x, m_DragStartOffset.y + delta.y };
 					if (!input.Alt)
@@ -3218,29 +3278,59 @@ namespace World
 	void UiDesignerPanel::DrawCanvas(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host)
 	{
 		const Wui::WuiTheme& theme = host.Theme();
-		const float designWidth = std::max(m_Document.Design.Resolution.x, 1.0f);
-		const float designHeight = std::max(m_Document.Design.Resolution.y, 1.0f);
+		Wui::PanelBackground(ctx, m_DeviceBox, theme.ContentBg);
+		Wui::HighlightOutline(ctx, m_DeviceBox, theme.Border, 0.0f, 1.0f);
+		const auto now = std::chrono::steady_clock::now();
+		const float elapsed = std::chrono::duration<float>(now - m_LastPreviewTime).count();
+		m_LastPreviewTime = now;
+		m_GameMotion.Advance(std::clamp(elapsed, 0.0f, 0.25f));
 
-		const Wui::WuiRect designRect = m_Viewport.DesignRectToPhysical(
-			Wui::WuiRect { 0.0f, 0.0f, designWidth, designHeight });
-		Wui::PanelBackground(ctx, designRect, theme.ContentBg, 0.0f);
-		Wui::HighlightOutline(ctx, designRect, theme.Border, 0.0f, 1.0f);
-
-// ----------------------------------------------------------------------------
 		UI::UiPaintOptions paintOptions;
 		paintOptions.RegisterAccessibility = false;
-		const UI::UiPaintResult paint = UI::UiPainter::Paint(ctx, m_Screen, paintOptions);
+		paintOptions.Motion = &m_GameMotion;
+		paintOptions.ReducedMotion = m_PreviewReducedMotion;
+		UI::UiPropertyOverrideTable previewOverrides;
+		if (m_GamePreviewState >= 1 && m_GamePreviewState <= 4 && !m_SelectedId.empty())
+		{
+			previewOverrides.Set(m_SelectedId, "disabled", m_GamePreviewState == 4 ? "true" : "false");
+			paintOptions.Overrides = &previewOverrides;
+		}
+		if (m_GamePreviewState == 1) paintOptions.HoveredNodeId = m_SelectedId;
+		if (m_GamePreviewState == 2) paintOptions.PressedNodeId = m_SelectedId;
+		if (m_GamePreviewState == 3) paintOptions.FocusedNodeId = m_SelectedId;
+		if (m_GamePreviewState == 5)
+		{
+			// Isolated input router, never connected to the running game's action queue.
+			Wui::WuiInputState pointer;
+			pointer.MousePos = ctx.Input().MousePos;
+			const bool inside = ctx.IsHovered(rect) && m_DeviceBox.Contains(pointer.MousePos);
+			if (!inside) pointer.MousePos = { -1e7f, -1e7f };
+			pointer.MouseDown[0] = ctx.Input().MouseDown[0];
+			pointer.MouseClicked[0] = inside && ctx.Input().MouseClicked[0];
+			pointer.MouseReleased[0] = ctx.Input().MouseReleased[0];
+			m_GameProbe.UpdatePage(m_Screen, pointer, 1, false);
+			paintOptions.HoveredNodeId = m_GameProbe.LastFrame().HitId;
+			paintOptions.FocusedNodeId = m_GameProbe.FocusedId();
+			if (!m_GameProbe.PressCancelled()) paintOptions.PressedNodeId = m_GameProbe.PressedId();
+		}
+		UI::UiPaintResult paint;
+		{
+			Wui::ClipScope deviceClip(ctx, m_DeviceBox);
+			const auto editorFocus = ctx.Focus();
+			paint = UI::UiPainter::Paint(ctx, m_Screen, paintOptions);
+			// A simulated focus ring must not take focus from the editor itself.
+			ctx.SetFocus(editorFocus);
+		}
+		DrawGameDiagnostics(ctx, rect, host, paint);
 
 		const bool dragging = m_Drag != CanvasDrag::None;
 
-		std::size_t fallbackNodes = 0;
 		if (!paint.Ok())
 		{
 			for (const UI::UiNodeInstance& node : m_Screen.Nodes())
 			{
 				if (UI::UiNodeRegistry::Find(node.Type) != nullptr)
 					continue;
-				++fallbackNodes;
 				const Wui::WuiRect box = NodeBoxPhysical(m_Viewport, node.Rect);
 				Wui::WuiColor fill;
 				if (CanvasNodeColor(node, "bg", "bg.default", fill))
@@ -3259,6 +3349,7 @@ namespace World
 			}
 		}
 
+		if (m_GamePreviewState == 5) return;
 		for (const UI::UiNodeInstance& node : m_Screen.Nodes())
 		{
 			if (!IsSelected(node.Id))
@@ -3277,10 +3368,13 @@ namespace World
 		if (dragging && SelectedNodeBox(selectedBox))
 			DrawAlignmentGuides(ctx, theme, selectedBox);
 
-		const Wui::WuiRect safeRect = m_Viewport.DesignRectToPhysical(m_Viewport.ContentRect);
-		DashedRectOutline(ctx, safeRect, theme.Warning, 1.0f);
-		Wui::Label(ctx, glm::vec2 { safeRect.X + 4.0f, safeRect.Y + 3.0f },
-			Wui::Tr("panel.ui_designer.safe_area", "Safe Area"), theme.Warning, theme.FontSizeCaption);
+		if (m_ShowSafeArea)
+		{
+			const auto safeRect = m_Viewport.DesignRectToPhysical(m_Viewport.ContentRect);
+			DashedRectOutline(ctx, safeRect, theme.Warning, 1.0f);
+			Wui::Label(ctx, glm::vec2 { safeRect.X + 4.0f, safeRect.Y + 3.0f },
+				Wui::Tr("panel.ui_designer.safe_area", "Safe Area"), theme.Warning, theme.FontSizeCaption);
+		}
 
 		if (const UI::UiNodeInstance* selected = m_Screen.Find(m_SelectedId))
 		{
@@ -3295,23 +3389,6 @@ namespace World
 			}
 		}
 
-		if (!paint.Ok())
-		{
-			std::string message = "Paint: " + std::to_string(paint.Errors.size()) + " error(s)";
-			if (fallbackNodes > 0)
-				message += " - " + std::to_string(fallbackNodes) + " unknown-type node(s)";
-			message += ": " + paint.Errors.front().Message;
-			constexpr std::size_t kMaxBytes = 150;
-			if (message.size() > kMaxBytes)
-				message = World::Utf8::TrimToBytes(message, kMaxBytes) + "...";
-			const float barWidth = std::min(std::max(rect.W - 12.0f, 0.0f),
-				ctx.MeasureTextWidth(message, theme.FontSizeCaption) + 10.0f);
-			const Wui::WuiRect bar { rect.X + 6.0f, rect.Y + rect.H - 20.0f, barWidth, 16.0f };
-			Wui::PanelBackground(ctx, bar, theme.WindowBg, 2.0f);
-			Wui::Label(ctx, glm::vec2 { bar.X + 4.0f, bar.Y + 1.0f }, message,
-				theme.Danger, theme.FontSizeCaption);
-		}
-
 		Wui::HighlightOutline(ctx, rect, theme.Border, 2.0f, 1.0f);
 	}
 
@@ -3321,7 +3398,7 @@ namespace World
 		if (node.Source == nullptr)
 			return;
 
-		const Wui::WuiRect parentRect = node.Parent >= 0
+		const Wui::WuiRect parentRect = node.Parent >= 0 && !node.Source->Anchor.RelativeToSafeArea
 			? m_Screen.Nodes()[static_cast<std::size_t>(node.Parent)].Rect
 			: m_Viewport.ContentRect;
 		const UI::UiAnchor& anchor = node.Source->Anchor;
@@ -3405,7 +3482,7 @@ namespace World
 			Wui::WuiAccessibility::Get().Register(presetNode);
 			if (hovered && !tooltip.empty())
 				Wui::Tooltip(ctx, presetRect, tooltip);
-			if (ctx.IsClicked(presetRect, 0))
+			if (!m_ReadOnly && ctx.IsClicked(presetRect, 0))
 			{
 				if (target == nullptr)
 					target = FindNodeMutable(m_Document.Nodes, node.Id);
@@ -3429,7 +3506,7 @@ namespace World
 
 	void UiDesignerPanel::HandleShortcuts(Wui::WuiContext& ctx)
 	{
-		if (!m_HasDocument || m_TextFocusLatched)
+		if (!m_HasDocument || m_TextFocusLatched || ctx.IsTextInputActive() || Wui::WuiTextFocus::Get().Active())
 			return;
 		const Wui::WuiInputState& input = ctx.Input();
 		if (!input.Ctrl)
@@ -3488,34 +3565,41 @@ namespace World
 
 	void UiDesignerPanel::UndoDocument()
 	{
-		if (!m_Undo.CanUndo())
-		{
-			m_Status = Wui::Tr("panel.ui_designer.undo_empty", "Nothing to undo");
-			return;
-		}
-		const std::string name = m_Undo.UndoName();
-		if (m_Undo.Undo())
-			m_Status = Wui::Tr("panel.ui_designer.undone", "Undo: ") + name;
+		CommitNodeEdit();
+		std::string error;
+		if (m_Session && m_Session->Undo(&error)) m_Status = Wui::Tr("panel.ui_designer.undo", "Undo");
+		else m_Status = error;
+		SyncSession();
 	}
 
 	void UiDesignerPanel::RedoDocument()
 	{
-		if (!m_Undo.CanRedo())
-		{
-			m_Status = Wui::Tr("panel.ui_designer.redo_empty", "Nothing to redo");
-			return;
-		}
-		const std::string name = m_Undo.RedoName();
-		if (m_Undo.Redo())
-			m_Status = Wui::Tr("panel.ui_designer.redone", "Redo: ") + name;
+		std::string error;
+		if (m_Session && m_Session->Redo(&error)) m_Status = Wui::Tr("panel.ui_designer.redo", "Redo");
+		else m_Status = error;
+		SyncSession();
 	}
 
 	void UiDesignerPanel::PushDocumentUndo(const std::string& name, const UI::UiDocument& before)
 	{
-		UI::UiDocument after = m_Document;
-		m_Undo.Push(name,
-			[this, before]() { RestoreDocument(before); },
-			[this, after]() { RestoreDocument(after); });
+		if (!m_Session || m_ReadOnly) return;
+		if (m_Document.FormatVersion >= 2) UI::EnsureUiDocumentIdentity(m_Document);
+		std::string error;
+		const bool current = m_SessionRevision == m_Session->Revision();
+		const bool editingDuringReview = current && m_Session->HasConflicts() && !m_ReviewConflicts;
+		const bool ok = current
+			? m_Session->Edit(m_Document, name, m_SessionRevision, &error)
+			: m_Session->EditDelta(before, m_Document, name, &error);
+		if (!ok) m_Status = error;
+		m_Dirty = m_Session->Dirty();
+		// A user who dismissed the comparison can keep typing while it is
+		// recomputed. Never carry an old selection into that new comparison.
+		if ((editingDuringReview || !m_Session->HasConflicts()) &&
+			UI::UiDocumentsEquivalent(m_Document, m_Session->Document()))
+		{
+			m_Choices.clear();
+			m_SessionRevision = m_Session->Revision();
+		}
 	}
 
 	void UiDesignerPanel::RestoreDocument(const UI::UiDocument& document)
@@ -3558,10 +3642,7 @@ namespace World
 		if (batchEdit)
 			batchBefore = m_PendingEditBeforeDoc;
 		CancelNodeEdit();
-		if (nodeId.empty())
-			return;
-		const UI::UiNode* current = m_Document.FindNode(nodeId);
-		if (current == nullptr)
+		if (!batchEdit && (nodeId.empty() || !m_Document.FindNode(nodeId)))
 			return;
 		const UI::UiDocument after = m_Document;
 		UI::UiDocument beforeDoc;
@@ -3611,6 +3692,7 @@ namespace World
 
 	void UiDesignerPanel::ToggleSelected(const std::string& nodeId)
 	{
+		if (m_SelectedId.empty()) { m_SelectedId = nodeId; return; }
 		const auto found = std::find(m_SelectedIds.begin(), m_SelectedIds.end(), nodeId);
 		if (found != m_SelectedIds.end())
 		{
@@ -3618,7 +3700,11 @@ namespace World
 			return;
 		}
 		if (nodeId == m_SelectedId)
+		{
+			if (m_SelectedIds.empty()) m_SelectedId.clear();
+			else { m_SelectedId = m_SelectedIds.back(); m_SelectedIds.pop_back(); }
 			return;
+		}
 		m_SelectedIds.push_back(nodeId);
 	}
 
@@ -3741,11 +3827,22 @@ namespace World
 
 	bool UiDesignerPanel::CanMoveSelected(int direction) const
 	{
-		std::size_t index = 0;
-		std::size_t count = 0;
-		if (m_SelectedId.empty() || !LocateSiblingIndex(m_Document.Nodes, m_SelectedId, &index, &count))
+		if (m_SelectedId.empty()) return false;
+		std::function<bool(const std::vector<UI::UiNode>&)> movable = [&](const auto& siblings)
+		{
+			for (size_t i = 0; i < siblings.size(); ++i)
+			{
+				if (!IsSelected(siblings[i].Id))
+				{
+					if (movable(siblings[i].Children)) return true;
+					continue;
+				}
+				if (direction < 0 && i > 0 && !IsSelected(siblings[i - 1].Id)) return true;
+				if (direction > 0 && i + 1 < siblings.size() && !IsSelected(siblings[i + 1].Id)) return true;
+			}
 			return false;
-		return direction < 0 ? index > 0 : index + 1 < count;
+		};
+		return movable(m_Document.Nodes);
 	}
 
 	bool UiDesignerPanel::CanIndentSelected() const
@@ -3851,21 +3948,23 @@ namespace World
 
 	void UiDesignerPanel::MoveSelectedNode(int direction)
 	{
-		if (m_SelectedId.empty())
-			return;
-		std::vector<UI::UiNode>* list = nullptr;
-		std::size_t index = 0;
-		if (!LocateSibling(m_Document.Nodes, m_SelectedId, &list, &index) || list == nullptr)
-			return;
-		if (direction < 0 && index == 0)
-			return;
-		const std::size_t target = direction < 0 ? index - 1 : index + 1;
-		if (target >= list->size())
-			return;
-
+		if (!CanMoveSelected(direction)) return;
 		CommitNodeEdit();
 		const UI::UiDocument before = m_Document;
-		std::swap((*list)[index], (*list)[target]);
+		std::function<void(std::vector<UI::UiNode>&)> reorder = [&](auto& siblings)
+		{
+			for (auto& child : siblings)
+				if (!IsSelected(child.Id)) reorder(child.Children);
+			// Walk in the movement direction so selected runs keep their order.
+			for (size_t step = 1; step < siblings.size(); ++step)
+			{
+				const size_t i = direction < 0 ? step : siblings.size() - step - 1;
+				const size_t j = direction < 0 ? i - 1 : i + 1;
+				if (IsSelected(siblings[i].Id) && !IsSelected(siblings[j].Id))
+					std::swap(siblings[i], siblings[j]);
+			}
+		};
+		reorder(m_Document.Nodes);
 		m_ScreenDirty = true;
 		m_Dirty = true;
 		PushDocumentUndo(direction < 0
@@ -3917,7 +4016,7 @@ namespace World
 				std::string extension = iterator->path().extension().string();
 				std::transform(extension.begin(), extension.end(), extension.begin(),
 					[](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-				if (extension == UI::kUiDocumentExtension)
+				if (extension == UI::kUiDocumentExtension || UiDocumentSession::IsLuau(iterator->path()))
 					found.push_back(iterator->path());
 			}
 			iterator.increment(error);
@@ -3955,9 +4054,9 @@ namespace World
 		const std::string title = Wui::Tr("panel.ui_designer.no_document", "No UI document open");
 		const std::string hint = hasFiles
 			? Wui::Tr("panel.ui_designer.no_document_hint_browse",
-				"Pick a .wui found in the content root below, or press New to start a blank one.")
+				"Choose a .wui or .ui.luau layout below, or press New.")
 			: Wui::Tr("panel.ui_designer.no_document_hint_none",
-				"No .wui found under the content root - press New to create one.");
+				"No UI layouts found. Press New to create one.");
 
 		const float headerHeight = std::min(std::max(96.0f, rect.H * 0.38f), rect.H);
 		Wui::EmptyState(ctx, Wui::WuiRect { rect.X, rect.Y, rect.W, headerHeight }, std::string(),
@@ -3984,7 +4083,7 @@ namespace World
 			const Wui::WuiId id = Wui::HashId(("ui_designer.recent." + std::to_string(index)).c_str());
 			const std::string label = Wui::Tr("panel.ui_designer.open", "Open") + " " + entry.RelativePath;
 			if (Wui::ActionButton(ctx, id, row, label, theme, true,
-				Wui::Tr("panel.ui_designer.recent.tip", "Load this .wui document")))
+				Wui::Tr("panel.ui_designer.recent.tip", "Open this UI layout")))
 			{
 				LoadFrom(entry.Path);
 			}
@@ -3995,87 +4094,27 @@ namespace World
 
 	bool UiDesignerPanel::CreateNewDocument()
 	{
-		std::error_code error;
-		std::filesystem::path target = ResolveInputPath(m_PathBuffer);
-		if (!target.empty() && std::filesystem::exists(target, error))
+		std::error_code ec;
+		auto path = ResolveInputPath(m_PathBuffer);
+		const std::string extension = m_NewLuau ? ".ui.luau" : ".wui";
+		if (path.empty() || path == m_Path)
 		{
-			m_Status = Wui::Tr("panel.ui_designer.new_refused",
-				"New refuses to reuse an existing file — clear the path box or pick another name");
+			const auto root = ContentRoot() / "ui";
+			const std::string stem = m_NewMenu ? "menu" : "hud";
+			path = root / (stem + extension);
+			for (int i = 1; i < 10000 && std::filesystem::exists(path, ec); ++i)
+				path = root / (stem + "-" + std::to_string(i) + extension);
+		}
+		else if (!path.has_extension()) path += extension;
+		std::string error;
+		auto created = UiDocumentSession::Create(path, UiDocumentSession::Starter(m_NewMenu), &error);
+		if (!created)
+		{
+			m_Status = Wui::Tr("panel.ui_designer.save_failed", "Save failed: ") + error;
 			return false;
 		}
-		if (target.empty())
-		{
-			std::filesystem::path root = ContentRoot();
-			if (root.empty())
-				root = std::filesystem::current_path(error);
-			if (root.empty())
-			{
-				m_Status = Wui::Tr("panel.ui_designer.new_no_root",
-					"Cannot resolve a content root for the new document");
-				return false;
-			}
-			const std::filesystem::path directory = root / "ui";
-			target = directory / "untitled.wui";
-			for (int suffix = 1; suffix < 10000 && std::filesystem::exists(target, error); ++suffix)
-				target = directory / ("untitled-" + std::to_string(suffix) + ".wui");
-		}
-		else if (!target.has_extension())
-		{
-			target += UI::kUiDocumentExtension;
-		}
-
-		UI::UiDocument document;
-		std::string screenName;
-		for (const char c : target.stem().string())
-		{
-			if (std::isalnum(static_cast<unsigned char>(c)) != 0 || c == '_' || c == '-')
-				screenName.push_back(c);
-		}
-		document.Screen = screenName.empty() ? std::string("Screen") : screenName;
-		document.Design.Resolution = glm::vec2 { 1920.0f, 1080.0f };
-
-		UI::UiNode root;
-		root.Id = "root";
-		root.Type = "Panel";
-		root.Anchor.Min = glm::vec2 { 0.0f, 0.0f };
-		root.Anchor.Max = glm::vec2 { 1.0f, 1.0f };
-		root.Anchor.Pivot = glm::vec2 { 0.5f, 0.5f };
-		root.Anchor.Offset = glm::vec2 { 0.0f, 0.0f };
-		root.Anchor.Size = glm::vec2 { 0.0f, 0.0f };
-
-		UI::UiNode label;
-		label.Type = "Label";
-		label.Id = UI::MakeStableId(root.Id, label.Type, 0);
-		label.Props.push_back(UI::UiProp { "text", "Label" });
-		label.Anchor.Min = glm::vec2 { 0.0f, 0.0f };
-		label.Anchor.Max = glm::vec2 { 0.0f, 0.0f };
-		label.Anchor.Pivot = glm::vec2 { 0.0f, 0.0f };
-		label.Anchor.Offset = glm::vec2 { 40.0f, 40.0f };
-		label.Anchor.Size = glm::vec2 { 240.0f, 40.0f };
-		root.Children.push_back(std::move(label));
-		document.Nodes.push_back(std::move(root));
-
-		m_Document = std::move(document);
-		m_Path = target;
-		m_PathBuffer = target.string();
-		m_SelectedId = m_Document.Nodes.empty() ? std::string() : m_Document.Nodes.front().Id;
-		m_BufferNodeId.clear();
-		m_Undo.Clear();
-		CancelDrag();
-		CancelNodeEdit();
-		CancelOutlineRename();
-		m_Collapsed.clear();
-		m_OutlineScroll = 0.0f;
-		m_PropertyScroll = 0.0f;
-		m_RecentScroll = 0.0f;
-		m_HasDocument = true;
-		m_ScreenDirty = true;
-		m_Dirty = true;
-		RebuildScreen();
-		m_Status = Wui::Tr("panel.ui_designer.new_unsaved", "New (unsaved): ")
-			+ target.filename().string()
-			+ Wui::Tr("panel.ui_designer.new_unsaved_hint", " - press Save to write it");
-		return true;
+		m_RecentScanned = false;
+		return LoadFrom(path);
 	}
 
 	bool UiDesignerPanel::AddNode(const std::string& type)

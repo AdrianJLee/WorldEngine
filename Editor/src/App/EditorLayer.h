@@ -18,6 +18,7 @@
 #include "World/WUI/WuiCommand.h"
 #include "World/WUI/WuiGizmo.h"
 #include "WUI/Shell/EditorShell.h"
+#include "WUI/UiDocumentSession.h"
 #include "App/NetworkPlaySession.h"
 #include "AiControl/AiControlServer.h"
 #include "Build/ProjectBuildRunner.h"
@@ -172,6 +173,7 @@ namespace World
 
 // ----------------------------------------------------------------------------
 		bool& ShowUnsavedModal() { return m_ShowUnsavedModal; }
+		const UiDocumentSession* PendingUiDraft() const { return m_PendingUiDraft.get(); }
 		bool& ShowErrorModal() { return m_ShowErrorModal; }
 		std::string& ErrorText() { return m_ErrorText; }
 		enum class SceneLoadPhase : uint8_t
@@ -326,6 +328,8 @@ namespace World
 		void DoOpenPrefab(const std::string& logicalPath);
 		bool TrySave();
 		void RequestAction(std::function<void()> action);
+		void RequestProjectExit(std::function<void()> action);
+		void ReviewUiDraft(const UiDocumentSession& draft);
 		void ProcessPendingRendererChange();
 		void RestartForRendererChange();
 		void DoRelaunchWithProject(const std::filesystem::path& projectRoot);
@@ -478,6 +482,8 @@ namespace World
 
 		// Unsaved changes confirmation and error notices
 		std::function<void()> m_PendingAction;
+		UiDocumentSession::Ptr m_PendingUiDraft;
+		uint64_t m_PendingUiRevision = 0;
 		bool m_ShowUnsavedModal = false;
 		bool m_ShowErrorModal = false;
 		std::string m_ErrorText;
@@ -493,6 +499,10 @@ namespace World
 		EditorShell m_Shell;
 		UiHost m_UiHost;
 		UiPlatformInputSampler m_UiInputSampler;
+		Wui::WuiInputState m_GameUiInput;
+		Wui::WuiInputState m_UnclaimedUiInput;
+		bool m_GameUiRouted = false;
+		bool m_GameUiOwnsKeyboard = false;
 		bool m_ProjectExplicit = false;
 		bool m_LauncherMode = false;
 		bool m_LauncherExitLogged = false;

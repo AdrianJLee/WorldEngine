@@ -1,5 +1,7 @@
 #include "wldpch.h"
 #include "World/UI/UiPainter.h"
+#include "World/UI/UiResources.h"
+#include "World/Renderer/TextureAtlas.h"
 
 #include "World/Core/Log.h"
 #include "World/WUI/Widgets/WuiChrome.h"
@@ -13,6 +15,39 @@
 
 namespace World::UI
 {
+	void UiMotionState::Reset()
+	{
+		m_Animator.Clear();
+		m_Targets.clear();
+	}
+
+	void UiMotionState::Advance(float seconds)
+	{
+		if (std::isfinite(seconds) && seconds > 0) m_Animator.Update(seconds);
+	}
+
+	float UiMotionState::Sample(const std::string& node, const std::string& property, float target,
+		float durationMs, std::string_view curve)
+	{
+		auto& props = m_Targets[node];
+		auto [entry, created] = props.emplace(property, target);
+		if (created)
+		{
+			if (!m_Animator.HasNode(node)) m_Animator.RegisterNode(node);
+			m_Animator.Tween(node, property, target, target, 0);
+			return target;
+		}
+		float current = entry->second;
+		m_Animator.Current(node, property, current);
+		if (entry->second != target || (durationMs <= 0 && current != target))
+		{
+			entry->second = target;
+			if (!UiAnimator::FindCurve(curve)) curve = kUiCurveEaseInOut;
+			m_Animator.Tween(node, property, current, target, std::clamp(durationMs, 0.0f, 2000.0f) / 1000, curve);
+		}
+		return durationMs > 0 ? current : target;
+	}
+
 	namespace
 	{
 		using Wui::WuiColor;
@@ -34,7 +69,7 @@ namespace World::UI
 				return fallback;
 			char* end = nullptr;
 			const float parsed = std::strtof(value->c_str(), &end);
-			return end != value->c_str() ? parsed : fallback;
+			return end != value->c_str() && std::isfinite(parsed) ? parsed : fallback;
 		}
 
 		//
@@ -77,7 +112,7 @@ namespace World::UI
 				return fallback;
 			char* end = nullptr;
 			const float parsed = std::strtof(value->c_str(), &end);
-			return end != value->c_str() ? parsed : fallback;
+			return end != value->c_str() && std::isfinite(parsed) ? parsed : fallback;
 		}
 
 		WuiColor TokenColor(const UiNodePaintContext& ctx, std::string_view name, const WuiColor& fallback)
@@ -185,7 +220,7 @@ namespace World::UI
 			command.Text = text;
 			command.FontSize = fontSize;
 			command.Bold = bold;
-			command.Family = Wui::WuiFontFamily::Ui;
+			command.Family = Wui::WuiFontFamily::Game;
 			command.TextShadowOffset = shadowOffset;
 			command.TextShadowColor = shadowColor;
 			command.TextOutlineSize = outlineSize;
@@ -232,6 +267,49 @@ namespace World::UI
 		}
 
 
+		bool DrawSkin(const UiNodePaintContext& ctx, std::string path, const std::string& sprite, float radius,
+			WuiColor tint, uint64_t handle = 0)
+		{
+			Wui::WuiDrawCommand command;
+			command.Kind = Wui::WuiDrawKind::Image;
+			command.Rect = ctx.Rect;
+			command.Color = tint;
+			command.Rounding = radius;
+			command.Uv = WuiRect { 0, 0, 1, 1 };
+			glm::vec4 edge{};
+			if (!sprite.empty())
+			{
+				const auto atlas = TextureAtlas::GetOrLoad(path);
+				const auto* sub = atlas ? atlas->FindSubTexture(sprite) : nullptr;
+				if (!sub) { ctx.Warn("missing atlas sprite: " + path + "#" + sprite); return false; }
+				const auto& p = sub->PixelRect;
+				const float width = float(atlas->GetWidth()), height = float(atlas->GetHeight());
+				if (p.x < 0 || p.y < 0 || p.z <= 0 || p.w <= 0 || p.x + p.z > width || p.y + p.w > height)
+				{ ctx.Warn("invalid sprite bounds: " + path + "#" + sprite); return false; }
+				command.Uv = { p.x / width, p.y / height, p.z / width, p.w / height };
+				edge = { sub->Border.x, sub->Border.z, sub->Border.y, sub->Border.w };
+				path = atlas->GetTexturePath();
+			}
+			if (!path.empty()) handle = ResolveUiTexture(path);
+			if (!handle) { if (!path.empty()) ctx.Warn("missing texture: " + path); return false; }
+			command.Image = handle;
+			const glm::vec4 dest { TokenNumber(ctx, "sliceLeft", edge.x), TokenNumber(ctx, "sliceTop", edge.y),
+				TokenNumber(ctx, "sliceRight", edge.z), TokenNumber(ctx, "sliceBottom", edge.w) };
+			command.SourceSlice = { TokenNumber(ctx, "sourceLeft", sprite.empty() ? dest.x : edge.x),
+				TokenNumber(ctx, "sourceTop", sprite.empty() ? dest.y : edge.y),
+				TokenNumber(ctx, "sourceRight", sprite.empty() ? dest.z : edge.z),
+				TokenNumber(ctx, "sourceBottom", sprite.empty() ? dest.w : edge.w) };
+			command.NineSlice = dest * ctx.Scale;
+			ctx.Context.Commands().push_back(std::move(command));
+			return true;
+		}
+
+		void AddSkin(const UiNodePaintContext& ctx, float radius)
+		{
+			const auto path = TokenText(ctx, "skin");
+			if (!path.empty()) DrawSkin(ctx, path, TokenText(ctx, "sprite"), radius, {1,1,1,1});
+		}
+
 		void PaintPanel(UiNodePaintContext& ctx)
 		{
 			const Wui::WuiTheme& theme = ctx.Theme;
@@ -245,6 +323,7 @@ namespace World::UI
 			AddStyledRect(ctx, ctx.Rect, bg, radius, bevel,
 				shadowSize, { 0.0f, 3.0f * ctx.Scale }, shadowColor);
 			AddRectOutline(ctx, ctx.Rect, border, radius, 1.0f);
+			AddSkin(ctx, radius);
 
 			const std::string title = Localized(TokenText(ctx, "title"));
 			if (!title.empty())
@@ -293,7 +372,7 @@ namespace World::UI
 			if (!wrap && text.find('\n') == std::string::npos && text.find('\r') == std::string::npos)
 			{
 				const float y = ctx.Rect.Y + std::max(0.0f, (ctx.Rect.H - font) * 0.5f);
-				const float width = ctx.Context.MeasureTextWidth(text, font, Wui::WuiFontFamily::Ui);
+				const float width = Wui::MeasureTextWithHook(text, font, Wui::WuiFontFamily::Game, bold);
 				AddStyledText(ctx, AlignedTextX(ctx, text, font, width), y, text, color, font, bold,
 					shadowOff, effShadowCol, outlineSize, outlineColor);
 				ctx.Label = text;
@@ -302,14 +381,14 @@ namespace World::UI
 			}
 
 			const std::vector<std::string> lines = Wui::WrapTextLines(text, font,
-				wrap ? ctx.Rect.W : 0.0f, Wui::WuiFontFamily::Ui, /*keepEmptyLines*/ true);
+				wrap ? ctx.Rect.W : 0.0f, Wui::WuiFontFamily::Game, /*keepEmptyLines*/ true, bold);
 			const float blockH = static_cast<float>(lines.size()) * lineStep;
 			float y = ctx.Rect.Y + std::max(0.0f, (ctx.Rect.H - blockH) * 0.5f);
 			for (const std::string& line : lines)
 			{
 				if (!line.empty())
 				{
-					const float width = ctx.Context.MeasureTextWidth(line, font, Wui::WuiFontFamily::Ui);
+					const float width = Wui::MeasureTextWithHook(line, font, Wui::WuiFontFamily::Game, bold);
 					AddStyledText(ctx, AlignedTextX(ctx, line, font, width), y, line, color, font, bold,
 						shadowOff, effShadowCol, outlineSize, outlineColor);
 				}
@@ -317,6 +396,21 @@ namespace World::UI
 			}
 			ctx.Label = text;
 			ctx.Value = text;
+		}
+
+		float Animated(const UiNodePaintContext& ctx, const std::string& property, float target)
+		{
+			if (!ctx.Options.Motion || (ctx.Document->FormatVersion == 1 && !ctx.Node.Source->FindProp("durationMs")))
+				return target;
+			const float ms = ctx.Options.ReducedMotion || TokenBool(ctx, "reducedMotion", false)
+				? 0 : TokenNumber(ctx, "durationMs", ctx.Theme.AnimFastMs);
+			return ctx.Options.Motion->Sample(ctx.Node.Id, property, target, ms, TokenText(ctx, "curve", kUiCurveEaseInOut));
+		}
+
+		WuiColor AnimatedColor(const UiNodePaintContext& ctx, const std::string& key, WuiColor color)
+		{
+			return { Animated(ctx, key + ".r", color.R), Animated(ctx, key + ".g", color.G),
+				Animated(ctx, key + ".b", color.B), Animated(ctx, key + ".a", color.A) };
 		}
 
 		void PaintButton(UiNodePaintContext& ctx)
@@ -350,34 +444,35 @@ namespace World::UI
 			WuiColor stateTx = disabled ? txDis : (pressed ? txPrs : (hovered ? txHov : (focused ? txFoc : txDef)));
 
 			std::string scratch;
-			if (!disabled && ResolvedProp(ctx, "bg", scratch) != nullptr)
+			const std::string state = disabled ? "disabled" : pressed ? "pressed" : hovered ? "hover" : focused ? "focus" : "default";
+			if (!disabled && !ResolvedProp(ctx, "bg." + state, scratch) && ResolvedProp(ctx, "bg", scratch))
 			{
-				const WuiColor baseBg = TokenColor(ctx, "bg", stateBg);
-				stateBg = pressed ? TintColor(baseBg, 0.84f) : (hovered ? TintColor(baseBg, 1.14f, 0.02f) : baseBg);
+				const auto base = TokenColor(ctx, "bg", stateBg);
+				stateBg = pressed ? TintColor(base, 0.84f) : (hovered ? TintColor(base, 1.14f, 0.02f) : base);
 			}
-			else
-			{
-				stateBg = disabled ? bgDis : TokenColor(ctx, "bg", stateBg);
-			}
-			stateBd = disabled ? bdDis : TokenColor(ctx, "border", stateBd);
-			stateTx = disabled ? txDis : TokenColor(ctx, "text", stateTx);
+			if (!disabled && !ResolvedProp(ctx, "border." + state, scratch)) stateBd = TokenColor(ctx, "border", stateBd);
+			if (!disabled && !ResolvedProp(ctx, "text." + state, scratch)) stateTx = TokenColor(ctx, "text", stateTx);
 
+			stateBg = AnimatedColor(ctx, "background", stateBg);
+			stateBd = AnimatedColor(ctx, "border", stateBd);
+			stateTx = AnimatedColor(ctx, "text", stateTx);
 			const float radius = ScaledProp(ctx, "radius", theme.Radius);
 			const float shadowSize = disabled ? 0.0f : ScaledProp(ctx, "shadowSize", 5.0f);
 			const float bevel = disabled ? 0.15f : std::clamp(TokenNumber(ctx, "bevel", 0.55f), 0.0f, 1.0f);
 			const float effShadow = pressed ? shadowSize * 0.35f : (hovered ? shadowSize * 1.15f : shadowSize);
 			const float effBevel = pressed ? bevel * 0.25f : (hovered ? std::min(1.0f, bevel * 1.15f) : bevel);
-			const float pressOffsetY = pressed ? 1.0f * ctx.Scale : 0.0f;
+			const float pressOffsetY = Animated(ctx, "pressOffset", pressed ? ctx.Scale : 0.0f);
 
 			AddStyledRect(ctx, ctx.Rect, stateBg, radius, effBevel,
 				effShadow, { 0.0f, (pressed ? 1.0f : 2.0f) * ctx.Scale },
 				{ 0.0f, 0.0f, 0.0f, 0.38f });
 			AddRectOutline(ctx, ctx.Rect, stateBd, radius, hovered || focused ? 1.25f : 1.0f);
+			AddSkin(ctx, radius);
 
 			const std::string label = Localized(TokenText(ctx, "label"));
 			const float font = ScaledProp(ctx, "fontSize", 15.0f);
 			const float padding = ScaledProp(ctx, "padding", 8.0f);
-			const float width = ctx.Context.MeasureTextWidth(label, font, Wui::WuiFontFamily::Ui);
+			const float width = Wui::MeasureTextWithHook(label, font, Wui::WuiFontFamily::Game, TokenBool(ctx, "bold", false));
 			const float x = ctx.Rect.X + std::max(padding, (ctx.Rect.W - width) * 0.5f);
 			const float y = ctx.Rect.Y + std::max(0.0f, (ctx.Rect.H - font) * 0.5f) + pressOffsetY;
 			AddText(ctx, x, y, label, stateTx, font, TokenBool(ctx, "bold", false));
@@ -398,44 +493,17 @@ namespace World::UI
 
 		void PaintImage(UiNodePaintContext& ctx)
 		{
-			const Wui::WuiTheme& theme = ctx.Theme;
-			uint64_t handle = 0;
-			const std::string texturePath = TokenText(ctx, "texture");
-			if (!texturePath.empty())
-				handle = Wui::ResolveTextureWithHook(texturePath);
-			if (handle == 0)
+			const auto path = TokenText(ctx, "texture", TokenText(ctx, "atlas"));
+			const auto sprite = TokenText(ctx, "sprite");
+			const float radius = ScaledProp(ctx, "radius", 0);
+			const auto handle = std::strtoull(TokenText(ctx, "textureId").c_str(), nullptr, 10);
+			if (!DrawSkin(ctx, path, sprite, radius, TokenColor(ctx, "tint", {1,1,1,1}), handle))
 			{
-				const float numeric = TokenNumber(ctx, "textureId", 0.0f);
-				if (numeric > 0.0f)
-					handle = static_cast<uint64_t>(numeric);
-			}
-
-			const float radius = ScaledProp(ctx, "radius", theme.Radius);
-			const float sliceLeft = ScaledProp(ctx, "sliceLeft", 0.0f);
-			const float sliceTop = ScaledProp(ctx, "sliceTop", 0.0f);
-			const float sliceRight = ScaledProp(ctx, "sliceRight", 0.0f);
-			const float sliceBottom = ScaledProp(ctx, "sliceBottom", 0.0f);
-
-			if (handle > 0)
-			{
-				Wui::WuiDrawCommand command;
-				command.Kind = Wui::WuiDrawKind::Image;
-				command.Rect = ctx.Rect;
-				command.Color = TokenColor(ctx, "tint", WuiColor { 1, 1, 1, 1 });
-				command.Rounding = radius;
-				command.Image = handle;
-				command.Uv = WuiRect { 0, 0, 1, 1 };
-				command.NineSlice = glm::vec4 { sliceLeft, sliceTop, sliceRight, sliceBottom };
-				ctx.Context.Commands().push_back(std::move(command));
-			}
-			else
-			{
-				AddStyledRect(ctx, ctx.Rect, theme.ContentBg, radius, 0.2f);
-				AddRectOutline(ctx, ctx.Rect, theme.Border, radius, 1.0f);
+				AddStyledRect(ctx, ctx.Rect, ctx.Theme.ContentBg, radius, 0.2f);
+				AddRectOutline(ctx, ctx.Rect, ctx.Theme.Border, radius, 1);
 			}
 			ctx.Label = Localized(TokenText(ctx, "label"));
-			ctx.Value = !texturePath.empty() ? texturePath
-				: (handle > 0 ? std::to_string(static_cast<long long>(handle)) : std::string());
+			ctx.Value = path.empty() ? (handle ? std::to_string(handle) : std::string()) : path;
 		}
 
 		void PaintProgressBar(UiNodePaintContext& ctx)
@@ -450,13 +518,14 @@ namespace World::UI
 
 			AddStyledRect(ctx, ctx.Rect, trackCol, radius, 0.2f,
 				3.0f * ctx.Scale, { 0.0f, 1.5f * ctx.Scale }, { 0.0f, 0.0f, 0.0f, 0.35f });
-			if (value > 0.0f)
+			const float shown = Animated(ctx, "value", value);
+			if (shown > 0.0f)
 			{
 				const WuiColor fill = disabled ? theme.TextDisabled
 					: TokenColor(ctx, "fillColor", theme.Accent);
-				const float fillW = ctx.Rect.W * value;
+				const float fillW = ctx.Rect.W * shown;
 				AddStyledRect(ctx, WuiRect { ctx.Rect.X, ctx.Rect.Y, fillW, ctx.Rect.H }, fill, radius, bevel);
-				if (!disabled && value > 0.02f && value < 0.99f && fillW > 3.0f * ctx.Scale)
+				if (!disabled && shown > 0.02f && shown < 0.99f && fillW > 3.0f * ctx.Scale)
 				{
 					const float edgeW = std::min(2.0f * ctx.Scale, fillW);
 					AddRect(ctx, WuiRect { ctx.Rect.X + fillW - edgeW, ctx.Rect.Y + 1.0f,
@@ -569,7 +638,7 @@ namespace World::UI
 			{
 				AddText(ctx, ctx.Rect.X, ctx.Rect.Y, label, theme.Text, font, false);
 				const float valueWidth =
-					ctx.Context.MeasureTextWidth(std::string(buffer), font, Wui::WuiFontFamily::Ui);
+					ctx.Context.MeasureTextWidth(std::string(buffer), font, Wui::WuiFontFamily::Game);
 				AddText(ctx, ctx.Rect.X + std::max(ctx.Rect.W - valueWidth, 0.0f), ctx.Rect.Y,
 					buffer, theme.Text, font, false);
 			}
@@ -667,12 +736,12 @@ namespace World::UI
 			if (!label.empty())
 			{
 				AddText(ctx, x, y, label, theme.TextDisabled, font, false);
-				x += ctx.Context.MeasureTextWidth(label, font, Wui::WuiFontFamily::Ui) + 6.0f * ctx.Scale;
+				x += Wui::MeasureTextWithHook(label, font, Wui::WuiFontFamily::Game, TokenBool(ctx, "bold", false)) + 6.0f * ctx.Scale;
 			}
 			AddText(ctx, x, y, shown, color, font, false);
 			if (!empty || editing)
 			{
-				const float textW = empty ? 0.0f : ctx.Context.MeasureTextWidth(shown, font, Wui::WuiFontFamily::Ui);
+				const float textW = empty ? 0.0f : ctx.Context.MeasureTextWidth(shown, font, Wui::WuiFontFamily::Game);
 				const float caretX = x + textW + 1.0f * ctx.Scale;
 				AddRect(ctx, WuiRect { caretX, ctx.Rect.Y + 4.0f * ctx.Scale, 1.5f * ctx.Scale,
 					std::max(ctx.Rect.H - 8.0f * ctx.Scale, 0.0f) },
@@ -870,7 +939,7 @@ namespace World::UI
 				current.clear();
 				if (label.empty())
 					return;
-				const float width = ctx.Context.MeasureTextWidth(label, font, Wui::WuiFontFamily::Ui) + pad * 2.0f;
+				const float width = Wui::MeasureTextWithHook(label, font, Wui::WuiFontFamily::Game, TokenBool(ctx, "bold", false)) + pad * 2.0f;
 				if (static_cast<int>(index) == active)
 				{
 					Wui::PanelBackground(ctx.Context, WuiRect { x, ctx.Rect.Y, width, font + pad },
@@ -914,7 +983,7 @@ namespace World::UI
 	void RegisterBuiltinUiNodeTypes()
 	{
 		auto add = [](UiNodeTypeDesc desc, const char* doc) {
-			for (const char* scrollProp : { "scrollable", "scroll", "overflow" })
+			for (const char* scrollProp : { "scrollable", "scroll", "overflow", "basis", "grow", "style", "durationMs", "curve", "reducedMotion", "allowOverlap", "artRole", "skin", "sprite", "atlas", "sliceLeft", "sliceRight", "sliceTop", "sliceBottom", "sourceLeft", "sourceRight", "sourceTop", "sourceBottom" })
 				desc.ExtraProps.emplace_back(scrollProp);
 			desc.Doc = doc != nullptr ? doc : "";
 			glm::vec2 preferred { 0.0f, 0.0f };
@@ -1035,7 +1104,8 @@ namespace World::UI
 	{
 		UiPaintResult result;
 
-		const Wui::WuiTheme& theme = Wui::CurrentTheme();
+		const Wui::WuiTheme& theme = screen.GameTheme();
+		if (!screen.ThemeDiagnostic().empty()) result.Warnings.push_back({screen.Document().Screen, screen.ThemeDiagnostic()});
 		const UiViewport& viewport = screen.Viewport();
 		const UiDocument& document = screen.Document();
 
@@ -1152,19 +1222,21 @@ namespace World::UI
 			if (registerAccessibility)
 			{
 				Wui::WuiAccessNode access;
-				access.Id = Wui::HashId(node.Id.c_str());
+				const auto& key = node.Source && !node.Source->NodeKey.empty() ? node.Source->NodeKey : node.Id;
+				access.Id = options.PageInstance ? Wui::HashId((std::to_string(options.PageInstance) + "/" + key).c_str())
+					: Wui::HashId(node.Id.c_str());
 				access.Window = options.WindowKey;
 				access.Panel = panel;
 				access.Kind = type->ComponentId;
 				access.Label = paint.Label;
 				access.Value = paint.Value;
 				access.Rect = paint.Rect;
-				access.Enabled = !paint.Disabled;
-				access.Interactive = type->Interactive && !paint.Disabled;
-				access.Focused = !options.FocusedNodeId.empty() && node.Id == options.FocusedNodeId;
+				access.Enabled = options.InteractivePage && !paint.Disabled;
+				access.Interactive = type->Interactive && access.Enabled;
+				access.Focused = access.Enabled && !options.FocusedNodeId.empty() && node.Id == options.FocusedNodeId;
 				access.Role = type->Role;
 				access.States = paint.States;
-				access.Actions = type->Interactive ? std::string("click") : std::string();
+				access.Actions = access.Interactive ? std::string("click") : std::string();
 				access.Path = path;
 				access.Page = page;
 				access.Layer = options.Layer;

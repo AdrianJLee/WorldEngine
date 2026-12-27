@@ -1,68 +1,78 @@
-FormatVersion: 1
+FormatVersion: 2
+DocumentKey: 62f2c6e97c65429c96ff1fe89fc26d60
 Screen: WorldHud
 Design:
-  Resolution: [1920, 1080]
-  ScaleMode: ScaleWithScreenSize
-  Match: 0.5
-Theme: ui/default
-Tokens:
-  - Id: plate.bg
-    Props:
-      fill: "#14182099"
-  - Id: hp.fill
-    Props:
-      fill: "#3FD46A"
-  - Id: hp.track
-    Props:
-      fill: "#00000066"
-  - Id: label.text
-    Props:
-      fill: "#F2F5F8"
-Parameters:
-  - Name: BossName
-    Type: Text
-    Default: "@world.boss.name|Stone Warden"
+  Resolution: [1280, 720]
+  ScaleMode: Shrink
+SafeArea:
+  Enabled: true
+  Insets: [16, 16, 16, 16]
+Theme: Ember
 Nodes:
-  - Id: root
+  - Id: bossNameplate
+    NodeKey: 9cd6f339e4c64003910512c6bc3d09e2
     Type: Panel
-    Anchor: { Min: [0, 0], Max: [1, 1], Pivot: [1, 1], Offset: [0, 0], Size: [0, 0] }
-    Layout: { Kind: Absolute }
+    Anchor: { Min: [0.5,0.5], Max: [0.5,0.5], Pivot: [0.5,1], Offset: [0,0], Size: [244,72] }
+    World: { Target: "Target Cube", Offset: [0,1.1,0], KeepOnScreen: true }
     Children:
-      - Id: bossNameplate
-        Type: Panel
-        Props:
-          bg: "$plate.bg"
-          radius: "6"
-          padding: "8 8 8 8"
-        World:
-          Target: "Target Cube"
-          Offset: [0, 1.1, 0]
-          KeepOnScreen: true
-        Anchor: { Min: [0.5, 0.5], Max: [0.5, 0.5], Pivot: [0.5, 1], Offset: [0, -8], Size: [240, 64] }
-        Layout: { Kind: Column, Gap: 4, Padding: [8, 6, 8, 6] }
-        Children:
-          - Id: bossName
-            Type: Label
-            Props:
-              text: "@world.boss.name|Stone Warden"
-              color: "$label.text"
-              fontSize: "15"
-            Anchor: { Min: [0, 0], Max: [1, 0], Pivot: [0, 0], Size: [0, 20] }
-          - Id: bossHp
-            Type: ProgressBar
-            Props:
-              track: "$hp.track"
-              trackColor: "$hp.track"
-              fill: "$hp.fill"
-              fillColor: "$hp.fill"
-              label: "@world.boss.hp|Health"
-              value: "0.62"
-              max: "1"
-            Anchor: { Min: [0, 0], Max: [1, 0], Pivot: [0, 0], Size: [0, 14] }
-      - Id: hint
+      - Id: bossName
+        NodeKey: 5fd8f75eaabc4b458872df5ffbb904b5
         Type: Label
-        Props:
-          text: "@world.hint|World-space anchor: the plate stays pinned to the entity"
-          color: "$label.text"
-          fontSize: "13"
-        Anchor: { Min: [0.5, 1], Max: [0.5, 1], Pivot: [0.5, 1], Offset: [0, -16], Size: [420, 20] }
+        Props: { text: "@world.boss.name|Stone Warden", fontSize: 15, bold: true }
+        Anchor: { Min: [0,0], Max: [0,0], Pivot: [0,0], Offset: [16,12], Size: [132,24] }
+      - Id: bossValue
+        NodeKey: be4f785c92da4717b53bb67284933d14
+        Type: Label
+        Props: { text: "120 / 120", fontSize: 14, align: "right" }
+        Anchor: { Min: [0,0], Max: [0,0], Pivot: [0,0], Offset: [148,12], Size: [80,24] }
+      - Id: bossHp
+        NodeKey: 1de1af6af759408ca0bdfd143bd51ce7
+        Type: ProgressBar
+        Props: { label: "@world.boss.hp|Health", value: 1, durationMs: 240, curve: "EaseInOut" }
+        Anchor: { Min: [0,0], Max: [0,0], Pivot: [0,0], Offset: [16,44], Size: [212,12] }
+  - Id: root
+    NodeKey: 1284fa243b17407bbb286b073fe90450
+    Type: Panel
+    Anchor: { Min: [0,0], Max: [0,0], Pivot: [0,0], Offset: [8,8], Size: [248,80] }
+    Children:
+      - Id: hp_icon
+        NodeKey: 705319aa98c94a2798b9835b7416b523
+        Type: Image
+        Props: { sprite: "heart", label: "@player.health|Health" }
+        Anchor: { Min: [0,0], Max: [0,0], Pivot: [0,0], Offset: [16,12], Size: [24,24] }
+      - Id: hp_label
+        NodeKey: 9909058248674c55a10e1b89f1303b35
+        Type: Label
+        Props: { text: "@player.name|Wayfarer", fontSize: 15, bold: true }
+        Anchor: { Min: [0,0], Max: [0,0], Pivot: [0,0], Offset: [48,12], Size: [92,24] }
+      - Id: hp_value
+        NodeKey: 022e710a16cf48139736a319d25b4d17
+        Type: Label
+        Props: { text: "100 / 100", fontSize: 14, align: "right" }
+        Anchor: { Min: [0,0], Max: [0,0], Pivot: [0,0], Offset: [140,12], Size: [92,24] }
+      - Id: hp_bar
+        NodeKey: 5432fc5e5e9c459f9626be8b4a622add
+        Type: ProgressBar
+        Props: { label: "@player.health|Health", value: 1, durationMs: 240, curve: "EaseInOut" }
+        Anchor: { Min: [0,0], Max: [0,0], Pivot: [0,0], Offset: [16,48], Size: [216,12] }
+  - Id: footer
+    NodeKey: 136e839a16384c359f7683a5350ed318
+    Type: Panel
+    Anchor: { Min: [0.5,1], Max: [0.5,1], Pivot: [0.5,1], Offset: [0,-8], Size: [488,68] }
+    Layout: { Kind: "Row", Gap: 8, Padding: [12,12,12,12] }
+    Children:
+      - Id: attack_button
+        NodeKey: 8616b3ffae9344ba99f907108f574d03
+        Type: Button
+        Props: { label: "@player.attack|Strike", fontSize: 15, grow: 1 }
+        On: { Click: duel.attack }
+      - Id: heal_button
+        NodeKey: cc51a06394684af6b59484aa6c595773
+        Type: Button
+        Props: { label: "@player.heal|Heal", fontSize: 15, basis: 128 }
+        On: { Click: duel.heal }
+      - Id: back_button
+        NodeKey: f2d0a8691206476ca6492686e18cc4e0
+        Type: Button
+        Props: { label: "@player.back|Back", fontSize: 15, basis: 128 }
+        On: { Click: duel.back }

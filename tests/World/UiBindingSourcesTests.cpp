@@ -2,13 +2,19 @@
 //
 
 #include "World/Core/Log.h"
+#include "World/Core/KeyCodes.h"
+#include "World/Core/Timestep.h"
 #include "World/Core/WorldContext.h"
 #include "World/Gameplay/Framework/EventBus.h"
 #include "World/Gameplay/Runtime/GameApp.h"
+#include "World/Level/Authoring/LevelPackage.h"
 #include "World/Scene/Components.h"
 #include "World/Scene/Entity.h"
 #include "World/Scene/Scene.h"
+#include "World/Schema/SchemaRegistry.h"
+#include "World/Script/Runtime/ScriptComponentRegistry.h"
 #include "World/Script/Runtime/ScriptEngine.h"
+#include "World/Script/Vm/LuauVm.h"
 #include "World/UI/UiBinding.h"
 #include "World/UI/UiBindingSources.h"
 #include "World/UI/UiCommandRouter.h"
@@ -21,6 +27,8 @@
 #include "World/Utils/Paths.h"
 #include "World/WUI/WuiContext.h"
 
+#include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -586,6 +594,209 @@ namespace
 		CHECK_STR(std::string(received[3].Value), std::string(kUiCommandEventValueCapacity - 1, 'v'));
 	}
 
+	Schema::Value ReadSwitchField(WorldContext& context, Entity plate, const std::string& name)
+	{
+		const auto* type = context.Schemas().Find("Script::SwitchMechanism");
+		CHECK(type && type->Storage && plate.HasComponent(type->Storage->ComponentId));
+		for (const auto& field : type->Fields)
+			if (field.Name == name)
+				return Schema::ReadSchemaField(field, plate.GetComponent(type->Storage->ComponentId));
+		throw std::runtime_error("missing SwitchMechanism field " + name);
+	}
+
+	void TestShowcaseDocumentAction()
+	{
+		// CTest runs this executable at the repository root. Source assets stay read-only.
+		const auto assets = std::filesystem::current_path() / "templates" / "project-example" / "assets";
+		const auto documentPath = assets / "ui" / "showcase_actions.wui";
+		CHECK(std::filesystem::is_regular_file(documentPath));
+		WorldContext context;
+		UiHost host;
+		Ref<Scene> scene;
+		struct Guard
+		{
+			WorldContext& Context;
+			UiHost& Host;
+			Ref<Scene>& Active;
+			std::filesystem::path PreviousRoot;
+			~Guard()
+			{
+				if (Active && Active->IsActive())
+					Active->OnRuntimeStop();
+				Host.Shutdown();
+				ScriptEngine::SetActiveScene(nullptr);
+				ScriptEngine::Shutdown();
+				Active.reset();
+				ScriptComponentRegistry::UnregisterAll(Context);
+				Paths::SetAssetRootOverride(PreviousRoot);
+			}
+		} guard { context, host, scene, Paths::AssetRoot() };
+		Paths::SetAssetRootOverride(assets);
+		ScriptEngine::Init();
+		ScriptEngine::Init(context);
+		ScriptEngine::ClearScriptErrors();
+		std::vector<std::string> diagnostics;
+		CHECK(ScriptComponentRegistry::SyncProjectComponents(context, assets / "scripts" / "components", &diagnostics) >= 2);
+		CHECK(diagnostics.empty());
+		Level::LevelPackage level;
+		std::string error;
+		CHECK(level.Load(assets / "scenes" / "ScriptingShowcase.wlevel", &error));
+		scene = level.Instantiate(context);
+		CHECK(scene);
+		host.SetAccessibilityMode(UiHostAccessibilityMode::SharedChannel);
+		host.Initialize(assets);
+		scene->OnRuntimeStart();
+		CHECK(host.Enabled() && host.Screen().Document().Screen == "ShowcaseActions");
+		const auto script = scene->GetWorldSettings().LevelScript;
+		CHECK(script == "scripts/levels/ScriptingShowcase.luau");
+		const auto* button = host.Screen().Document().FindNode("showcase_activate");
+		CHECK(button && !button->NodeKey.empty() && button->FindProp("label"));
+		const auto nodeKey = button->NodeKey;
+		const auto idleLabel = button->FindProp("label")->Value;
+		const auto mainId = host.PageInstance(host.Screen());
+		CHECK(mainId != 0);
+		const auto lua = [&](const std::string& source) {
+			if (!ScriptEngine::GetState().RunString(source, "=showcase-action", &error))
+				throw std::runtime_error(error);
+		};
+
+		// Identical document, control alias and key in two instances must not share overrides.
+		CHECK(host.Navigator().PushModal(MakeUiPage(host.Screen())));
+		const auto modalId = host.Navigator().TopModal()->Instance;
+		CHECK(modalId != 0 && modalId != mainId);
+		const std::string bindings = "local page, key = '" + std::to_string(modalId) + "', '" + nodeKey + "'\n";
+		lua("assert(ui.pageInstance() == '" + std::to_string(mainId) + "')");
+		lua(bindings + R"luau(
+			local original = ui.get("showcase_activate", "label")
+			assert(original and ui.getPage(page, key, "label") == original)
+			assert(ui.setPage(page, key, "label", "Modal action"))
+			assert(ui.getPage(page, key, "label") == "Modal action")
+			assert(ui.get("showcase_activate", "label") == original)
+			assert(not ui.setPage(page, "showcase_activate", "label", "alias is not a v2 key"))
+			assert(not ui.setPage(page .. "junk", key, "label", "bad instance"))
+			assert(not ui.setPage("18446744073709551616", key, "label", "overflow"))
+			assert(not ui.setPage(page, key, "disabled", "invalid"))
+			assert(not ui.set("showcase_activate", "fontSize", "nan"))
+			assert(not ui.set("showcase_activate", "fontSize", "12px"))
+			assert(not ui.set("showcase_activate", "bg", "#QQQQQQ"))
+			assert(not ui.set("showcase_activate", "label", 42))
+			assert(not ui.set("showcase_activate", "label", "bad", "extra"))
+			assert(not ui.set("missing", "label", "bad"))
+			assert(not ui.set("showcase_activate", "unknownProperty", "bad"))
+			assert(ui.get("showcase_activate", "unknownProperty") == nil)
+			assert(ui.set("showcase_activate", "label", ""))
+			assert(ui.get("showcase_activate", "label") == "")
+			assert(ui.set("showcase_activate", "label", original))
+		)luau");
+		CHECK(host.Navigator().PopModal());
+		lua(bindings + R"luau(
+			assert(ui.getPage(page, key, "label") == nil)
+			assert(not ui.setPage(page, key, "label", "closed page"))
+		)luau");
+
+		Entity door = scene->GetEntityByUUID(995000000000000004ull);
+		Entity alpha = scene->GetEntityByUUID(995000000000000005ull);
+		Entity beta = scene->GetEntityByUUID(995000000000000006ull);
+		CHECK(door.IsValid() && alpha.IsValid() && beta.IsValid());
+		const float baseY = door.GetComponent<TransformComponent>().Location.y;
+		const float height = std::get<float>(ReadSwitchField(context, alpha, "OpenHeight"));
+		const float duration = std::get<float>(ReadSwitchField(context, alpha, "LiftDuration"));
+		const float delay = std::get<float>(ReadSwitchField(context, alpha, "TriggerDelay"));
+		CHECK(height > 0 && duration > 0 && delay >= 0);
+		CHECK(height == std::get<float>(ReadSwitchField(context, beta, "OpenHeight")));
+		const auto checkPlates = [&](bool expected) {
+			CHECK(std::get<bool>(ReadSwitchField(context, alpha, "IsActivated")) == expected);
+			CHECK(std::get<bool>(ReadSwitchField(context, beta, "IsActivated")) == expected);
+		};
+		checkPlates(false);
+
+		Wui::WuiContext ctx;
+		Wui::WuiInputState input;
+		input.ViewportSize = host.Screen().Document().Design.Resolution;
+		const auto draw = [&](const std::string& label) {
+			ctx.BeginFrame(input);
+			// A docked Play viewport is offset from the main window. Immediate
+			// labels and panels must stay together when the viewport moves.
+			const glm::vec2 origin{461, 76};
+			ctx.SetScriptUiOrigin(origin);
+			CHECK(ScriptEngine::DrawScriptUi(*scene, ctx) == 0);
+			ctx.SetScriptUiOrigin({});
+			const auto phase = std::find_if(ctx.Commands().begin(), ctx.Commands().end(), [](const auto& command) {
+				return command.Kind == Wui::WuiDrawKind::Text && command.Text.rfind("Phase: ", 0) == 0;
+			});
+			CHECK(phase != ctx.Commands().end());
+			CHECK(phase->Rect.X == origin.x + 28 && phase->Rect.Y == origin.y + 48);
+			host.DrawFrame(ctx, input);
+			CHECK(std::count_if(ctx.Commands().begin(), ctx.Commands().end(), [&](const auto& command) {
+				return command.Kind == Wui::WuiDrawKind::Text && command.Text == label;
+			}) == 1);
+			ctx.EndFrame();
+		};
+		draw(idleLabel);
+		const auto rect = host.Screen().RectOf("showcase_activate");
+		CHECK(rect.W > 0 && rect.H > 0);
+		input.MousePos = host.Screen().Viewport().DesignToPhysical({ rect.X + rect.W / 2, rect.Y + rect.H / 2 });
+		input.MouseDown[0] = input.MouseClicked[0] = true;
+		CHECK(host.RouteInput(input));
+		CHECK(host.Commands().Empty());
+		checkPlates(false);
+		draw(idleLabel);
+		input.MouseDown[0] = input.MouseClicked[0] = false;
+		input.MouseReleased[0] = true;
+		CHECK(host.RouteInput(input));
+		CHECK(host.Commands().Size() == 1);
+		const auto& action = host.Commands().Commands().front();
+		CHECK(action.Command == "ShowcaseActivateSwitch" && action.PageInstance == mainId);
+		CHECK(action.NodeKey == nodeKey && action.DocumentKey == host.Screen().Document().DocumentKey);
+		Gameplay::EventBus events;
+		CHECK(UiCommandRouter::Dispatch(host.Commands(), events, &host.Navigator()).Dispatched == 1);
+		CHECK(events.GetPendingCount() == 0);
+		host.ClearCommands();
+		input.MouseReleased[0] = false;
+		checkPlates(true);
+		CHECK_STR(host.GetProperty("showcase_activate", "disabled"), "true");
+		draw("Opening Gate...");
+		input.KeyPressed = { KeyCodes::Enter };
+		host.RouteInput(input);
+		CHECK(host.Commands().Empty());
+		input.KeyPressed.clear();
+
+		// A scope reload must resume the in-flight lift without adding the height twice.
+		constexpr float dt = 1.0f / 60.0f;
+		float previous = baseY;
+		bool reloaded = false;
+		const int frames = static_cast<int>(std::ceil((duration + delay) / dt)) + 8;
+		for (int i = 0; i < frames; ++i)
+		{
+			scene->OnUpdateRuntime(Timestep(dt));
+			const float y = door.GetComponent<TransformComponent>().Location.y;
+			CHECK(y >= previous - 0.0001f && y <= baseY + height + 0.01f);
+			if (!reloaded && y > baseY + height * 0.25f && y < baseY + height * 0.75f)
+			{
+				CHECK(ScriptEngine::LoadLevelScript(*scene, script));
+				CHECK(ScriptEngine::LoadLevelScript(*scene, script));
+				CHECK(host.PageInstance(host.Screen()) == mainId);
+				reloaded = true;
+			}
+			previous = y;
+		}
+		CHECK(reloaded && std::abs(previous - baseY - height) < 0.01f);
+		draw("Gate Open");
+		lua("events.emit('ShowcaseResetArena')");
+		checkPlates(false);
+		CHECK(std::abs(door.GetComponent<TransformComponent>().Location.y - baseY) < 0.01f);
+		draw(idleLabel);
+		input.KeyPressed = { KeyCodes::Tab };
+		host.RouteInput(input);
+		CHECK(host.InputRouter().FocusedId() == "showcase_activate");
+		input.KeyPressed = { KeyCodes::Enter };
+		host.RouteInput(input);
+		CHECK(host.Commands().Size() == 1);
+		CHECK(UiCommandRouter::Dispatch(host.Commands(), events, &host.Navigator()).Dispatched == 1);
+		CHECK(events.GetPendingCount() == 0 && ScriptEngine::GetScriptErrorCount() == 0);
+		checkPlates(true);
+	}
+
 
 	void TestUiHostRejectsUnknownNodeType()
 	{
@@ -688,6 +899,7 @@ int main()
 		TestScriptResolver();
 		TestCommandEventCarriesValue();
 		TestUiHostRejectsUnknownNodeType();
+		TestShowcaseDocumentAction();
 	}
 	catch (const std::exception& e)
 	{

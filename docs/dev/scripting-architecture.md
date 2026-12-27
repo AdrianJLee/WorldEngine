@@ -49,11 +49,11 @@ WorldEngine 坚持 **纯 ECS 数据与逻辑分离**，同时允许玩法策划�
   - `AddSystem`（帧系统）、`AddStartupSystem`、`AddTeardownSystem`；
   - `ecs:OnAdd` / `ecs:OnRemove` / `ecs:OnChange` 组件观察者；
   - `ecs:OnContact` / `ecs:OnTrigger` / `ecs:OnAnimationEvent`、`events.on`、`timers.after` / `timers.every` 外部订阅句柄；
-  - `ui.onDraw` 绘制回调；
+  - `ui.onDraw` 绘制回调与 `ui.onAction` 文档动作；
   - `task.spawn` / `task.defer` / `task.delay` / `Entity:StartTask` 协程任务。
 - **零泄漏热重载**：
   - `ScriptEngine::PollSystemScriptReload(scene, dt)` 监视 `scripts/systems/**`、`scripts/lib/**`、`scripts/components/**` 及当前活跃 `LevelScript`（内容哈希优先，150ms 消抖）。
-  - 重载前先调用 `ScriptScopeManager::DisposeScope` 逆序撤销旧作用域内所有系统、观察者、事件、定时器、UI 与协程，再在全新独立环境中执行新版本；若新版本编译或运行失败则立即回滚，不残留半成品。
+  - 重载前先调用 `ScriptScopeManager::DisposeScope` 逆序撤销旧作用域内所有系统、观察者、事件、定时器、UI 与协程，再在全新独立环境中执行新版本。若新版本编译或运行失败，引擎清理新作用域，旧订阅不会恢复。
   - **共享库级联热重载**：`ecs:RequireLib` 记录传递无环反向依赖图；当 `scripts/lib/` 下任意文件变更时，自动清缓存并级联重载依赖它的全部系统/关卡脚本。
   - **热状态保留**：`ecs:HotState(key, defaultTable?)` 返回跨重载持久化的 Lua 表，供脚本保存运行时阶段或计数器；场景停止调用 `UnloadSystemScripts` 时统一清空。
 
@@ -68,13 +68,40 @@ WorldEngine 坚持 **纯 ECS 数据与逻辑分离**，同时允许玩法策划�
   - `ScriptAction` 完整执行 `OnEnter(entity, btComponent, blackboard)` → `OnTick(entity, btComponent, blackboard, dt)`（返回 `"Running"|"Success"|"Failure"`）→ `OnExit(entity, btComponent, blackboard, reason)`（`"Completed"|"Failure"|"Aborted"`）。
   - 按 `(Scene*, Entity)` 复合键隔离多实体并发执行状态，并与 `Blackboard` 双向同步（原生支持 `LUA_TVECTOR`）。
 
-## 6. `ecs` 全局表与 `ui.onDraw` 生命周期
+## 6. `ecs` 全局表与 UI 回调生命周期
 
 - `ecs`（别名 `world`）除 `Query` / `AddSystem` / `RemoveSystem` / `AddStartupSystem` / `AddTeardownSystem` / `CreateEntity` / `DestroyEntity` / `FindByTag` / `OnAdd` / `OnRemove` / `OnChange` / `OnContact` / `OnTrigger` / `OnAnimationEvent` / `Off` / `RequireLib` 之外，新增：
   - `ecs:HotState(key, defaultTable?)`：跨热重载保留的命名状态表；
   - `ecs:ResolveEntity(uuid)`：按持久 64 位 UUID（整数或十进制字符串）解析活跃场景中的 `Entity`。
 - `Comp` / `Components` 与 `Entity:GetComponent` / `HasComponent` / `AddComponent` 均支持省略 `"World::"` 与 `"Script::"` 前缀（例如 `"SwitchMechanism"` 等价 `"Script::SwitchMechanism"`）。
 - `ui.onDraw(fn)` 已完整启用：在系统/关卡脚本加载作用域内注册，每帧由 `ScriptEngine::DrawScriptUi` 在带脚本路径前缀的 `ScriptUiScope` 内执行，单回调异常隔离，随 `ScriptScope` 热重载自动清理重建。
+
+### 文档动作
+
+在设计器里给按钮的 `On.Click` 填写动作名，然后在系统或关卡脚本顶层注册回调。以下示例只更新发出动作的页面实例。
+
+```luau
+ui.onAction("Inventory.Equip", function(event)
+    if event.event == "Click" then
+        ui.setPage(event.pageInstance, event.nodeKey, "label", "Equipped")
+        ui.setPage(event.pageInstance, event.nodeKey, "disabled", "true")
+    end
+end)
+```
+
+同一场景的每个完整动作名只有一个所有者。重复注册、空名称、回调内注册以及占用内建的 `ui.close`、`ui.back`、`app.quit`、`game.quit` 都会报错。宿主把输入命令交给 `UiCommandRouter::Dispatch`。已订阅的动作在 VM 所在线程同步调用一次，回调抛错会记录脚本路径和动作名。只有未接管的命令进入原有的延迟 `UiCommandEvent` 通道，保留 Game DLL 所用的 352 字节布局。动作回调内创建的协程归注册脚本的作用域管理。
+
+| `UiActionEvent` 字段 | 含义 |
+| --- | --- |
+| `version` | 数值 `1`，独立于文档格式版本 |
+| `activationId`、`pageInstance` | 本次激活和来源实例的十进制字符串，保留完整 64 位精度 |
+| `documentKey`、`nodeKey` | 文档及节点的稳定键，旧文档无键时分别回退到 `Screen` 和 `Id` |
+| `nodeId` | 脚本别名，显示名可以独立修改 |
+| `action`、`event`、`value` | 完整动作名、输入事件名（如 `Click`、`Change`、`Commit`）和未截断的字符串值 |
+
+`ui.pageInstance()` 返回主文档的实例字符串，未打开时返回 `nil`。主文档仍支持 `ui.get(id, prop)` 和 `ui.set(id, prop, value)`。重复打开同一文档或使用模态页时，调用 `ui.getPage(pageInstance, nodeKey, prop)` 与 `ui.setPage(pageInstance, nodeKey, prop, value)`。关闭后保留的旧实例号不能写入新页。读取缺失目标或属性返回 `nil`，有效空文本返回空字符串。写入仅接受已注册属性及有效的文档格式字符串，成功返回 `true`，错误类型、越界数值和失效目标返回 `false`。运行时覆盖留在实例内。
+
+示例关卡 `scenes/ScriptingShowcase.wlevel` 用 `ui/showcase_actions.wui` 中的 `ShowcaseActivateSwitch` 动作触发两个真实踏板。关卡脚本用 `ecs:HotState` 保存当前延迟、升闸进度及按钮来源，重载后从原高度继续。左侧伤害与重置控件仍由 `ui.onDraw` 绘制。编辑文本时，脚本按键轮询和映射动作同时受焦点限制。
 
 ## 7. ABI 与存根漂移门禁
 

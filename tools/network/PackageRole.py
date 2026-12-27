@@ -79,7 +79,9 @@ def package_entries(archive):
             payload = stream.read(length)
             require(len(payload) == length and zlib.crc32(payload) == int(item["crc32"]),
                     f"Damaged package entry: {name}")
-            if name.startswith("scripts/") and name.endswith((".luau", ".lua")):
+            if name.lower().endswith(".ui.luau"):
+                require(payload.startswith(b"# WLD-UI-COOKED-1\n"), f"Uncooked UI declaration: {name}")
+            elif name.startswith("scripts/") and name.lower().endswith((".luau", ".lua")):
                 require(payload.startswith(b"WSL1"), f"Uncooked script: {name}")
             entries[name] = {"bytes": length, "sha256": hashlib.sha256(payload).hexdigest()}
         return entries
@@ -169,7 +171,8 @@ def publish(args):
         required = {"scripts/network.index", "network/levels.index", "network/protocol.index", "network.role"}
         require(required <= entries.keys(), "Missing mandatory package index")
         index = (staging / "assets/scripts/network.index").read_text(encoding="utf-8").splitlines()
-        scripts = {item for item in entries if item.startswith("scripts/") and item != "scripts/network.index"}
+        scripts = {item for item in entries if item.startswith("scripts/") and
+                   item != "scripts/network.index" and not item.lower().endswith(".ui.luau")}
         require(set(index) == scripts and len(index) == len(scripts), "Script index disagrees with WPAK")
 
         (staging / "bin").mkdir(exist_ok=True)

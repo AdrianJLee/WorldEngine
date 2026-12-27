@@ -14,5 +14,13 @@ Entity:
     Color: [1.0, 1.0, 1.0, 1.0]
     Mesh: ""
     Material: "materials/examples/ShowcaseMaterial.wmat"
+  World::HealthComponent:
+    CurrentHealth: 120
+    MaxHealth: 120
+    Shield: 0
+    MaxShield: 0
+    Armor: 0
+    InvulnerableDuration: 0
+    IsDead: false
   World::LevelEntityComponent:
     DataLayerMask: 1

@@ -1,5 +1,6 @@
 #include "EditorLayer_Internal.h"
 #include "World/Terrain/TerrainRenderer.h"
+#include "World/WUI/WuiLocalization.h"
 
 namespace World
 {
@@ -299,9 +300,46 @@ std::string EditorLayer::CppModuleStatusJson() const{
 	}
 
 
+void EditorLayer::RequestProjectExit(std::function<void()> action){
+		if (m_ShowUnsavedModal) return;
+		// Re-enumerate after every decision. Closed panels retain their draft,
+		// and a proposal can arrive while a scene or cloth prompt is open.
+		auto resume = [this, action] { RequestProjectExit(action); };
+		if (m_Shell.InterceptClothExit(resume)) return;
+		auto drafts = UiDocumentSession::PendingForProject(Paths::ProjectDir());
+		if (drafts.empty()) drafts = UiDocumentSession::PendingForProject(Paths::AssetRoot());
+		if (drafts.empty())
+		{
+			action();
+			return;
+		}
+		m_PendingUiDraft = drafts.front();
+		m_PendingUiRevision = m_PendingUiDraft->Revision();
+		m_PendingAction = std::move(resume);
+		m_ShowUnsavedModal = true;
+	}
+
+
+void EditorLayer::ReviewUiDraft(const UiDocumentSession& draft){
+		const auto& file = draft.File();
+		if (draft.TextInvalid() && UiDocumentSession::IsLuau(file))
+		{
+			std::error_code ec;
+			const auto relative = std::filesystem::relative(file, Paths::AssetRoot(), ec);
+			if (!ec && !relative.empty() && *relative.begin() != "..")
+			{
+				m_Shell.OpenScriptEditor(relative.generic_string());
+				return;
+			}
+		}
+		UiDesignerPanel::RequestOpenPath(file.generic_string());
+		m_Shell.AiActivatePanel("ui_designer", nullptr);
+	}
+
+
 void EditorLayer::CloseAction(){
-		if (m_Shell.InterceptClothExit()) return;
-		RequestAction([this]() { World::Application::Get().Close(); });
+		if (m_ShowUnsavedModal || m_Shell.InterceptClothExit()) return;
+		RequestAction([this] { RequestProjectExit([] { World::Application::Get().Close(); }); });
 	}
 
 
@@ -357,10 +395,10 @@ void EditorLayer::DuplicateSelectedEntity(){
 
 
 void EditorLayer::ApplyRendererChange(const std::string& name){
-		if (m_Shell.InterceptClothExit([this, name] { ApplyRendererChange(name); })) return;
-		if (!Renderer::SetRequestedRenderer(name))
-			return;
-		RestartForRendererChange();
+		RequestProjectExit([this, name]
+		{
+			if (Renderer::SetRequestedRenderer(name)) RestartForRendererChange();
+		});
 	}
 
 
@@ -471,13 +509,15 @@ void EditorLayer::RestartForRendererChange(){
 void EditorLayer::RelaunchWithProject(const std::filesystem::path& projectRoot){
 		if (projectRoot.empty())
 			return;
-		RequestAction([this, projectRoot]() { DoRelaunchWithProject(projectRoot); });
+		RequestAction([this, projectRoot]
+		{
+			RequestProjectExit([this, projectRoot] { DoRelaunchWithProject(projectRoot); });
+		});
 	}
 
 
 void EditorLayer::DoRelaunchWithProject(const std::filesystem::path& projectRoot){
 #ifdef WLD_PLATFORM_WINDOWS
-		if (m_Shell.InterceptClothExit([this, projectRoot] { DoRelaunchWithProject(projectRoot); })) return;
 		std::error_code absoluteError;
 		const std::filesystem::path root = std::filesystem::absolute(projectRoot, absoluteError);
 		if (absoluteError || !std::filesystem::is_directory(root))
@@ -830,7 +870,21 @@ void EditorLayer::ResolveUnsavedModal(bool save){
 		std::function<void()> action = std::move(m_PendingAction);
 		m_PendingAction = nullptr;
 		m_ShowUnsavedModal = false;
-		if (save && !TrySave())
+		if (auto draft = std::move(m_PendingUiDraft))
+		{
+			std::string detail;
+			const bool stale = draft->Revision() != m_PendingUiRevision;
+			if (stale || !(save ? draft->Save(&detail) : draft->Discard(m_PendingUiRevision, &detail)))
+			{
+				ReviewUiDraft(*draft);
+				if (!detail.empty()) WLD_CORE_WARN("[ui] {0}", detail);
+				ShowError(stale ? Wui::Tr("panel.ui_designer.exit.stale", "The UI draft changed. Review it before closing.")
+					: draft->HasConflicts() ? Wui::Tr("panel.ui_designer.exit.conflict", "Resolve the UI conflicts before closing.")
+					: Wui::Tr("panel.ui_designer.exit.failed", "Could not save the UI draft. Review the source and file access."));
+				return;
+			}
+		}
+		else if (save && !TrySave())
 		{
 			if (!m_Document.GetLastError().empty())
 				WLD_CORE_ERROR("{0}", m_Document.GetLastError());
@@ -844,6 +898,7 @@ void EditorLayer::ResolveUnsavedModal(bool save){
 void EditorLayer::CancelUnsavedModal(){
 		m_PendingAction = nullptr;
 		m_ShowUnsavedModal = false;
+		if (auto draft = std::move(m_PendingUiDraft)) ReviewUiDraft(*draft);
 	}
 
 

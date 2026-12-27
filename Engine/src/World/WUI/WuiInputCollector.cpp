@@ -128,9 +128,25 @@ namespace World::Wui
 		m_Wheel = 0.0f;
 	}
 
-	void WuiInputCollector::BeginFrame(WuiInputState& out, glm::vec2 viewport, float fps)
+	void WuiInputCollector::Reset()
 	{
-		SyncButtonsWithSystem();
+		m_SnapshotRead = false;
+		ResetMouseState();
+		m_Down.clear();
+		m_Pressed.clear();
+		m_Repeated.clear();
+		m_Chars.clear();
+		for (double& time : m_LastClickTime)
+			time = -1.0;
+	}
+
+	void WuiInputCollector::PeekFrame(WuiInputState& out, glm::vec2 viewport, float fps)
+	{
+		if (!m_SnapshotRead)
+		{
+			SyncButtonsWithSystem();
+			m_SnapshotRead = true;
+		}
 		out.MousePos = m_MousePos;
 		out.ViewportSize = viewport;
 		out.FPS = fps;
@@ -141,14 +157,10 @@ namespace World::Wui
 			out.MouseClicked[i] = m_MouseClicked[i] || (m_MouseDown[i] && !m_PrevMouseDown[i]);
 			out.MouseReleased[i] = m_MouseReleased[i] || (!m_MouseDown[i] && m_PrevMouseDown[i]);
 			out.MouseDoubleClicked[i] = m_MouseDoubleClicked[i];
-			m_MouseClicked[i] = false;
-			m_MouseReleased[i] = false;
 		}
 		out.KeyDown.assign(m_Down.begin(), m_Down.end());
 		out.KeyPressed = m_Pressed;
 		out.KeyRepeated = m_Repeated;
-		m_Pressed.clear();
-		m_Repeated.clear();
 		out.TextInput = m_Chars;
 		out.Ctrl = Has(m_Down, KeyCodes::LeftControl) || Has(m_Down, KeyCodes::RightControl);
 		out.Shift = Has(m_Down, KeyCodes::LeftShift) || Has(m_Down, KeyCodes::RightShift);
@@ -156,8 +168,21 @@ namespace World::Wui
 		out.WantKeyboard = false;
 	}
 
+	void WuiInputCollector::BeginFrame(WuiInputState& out, glm::vec2 viewport, float fps)
+	{
+		PeekFrame(out, viewport, fps);
+		for (int i = 0; i < 3; ++i)
+		{
+			m_MouseClicked[i] = false;
+			m_MouseReleased[i] = false;
+		}
+		m_Pressed.clear();
+		m_Repeated.clear();
+	}
+
 	void WuiInputCollector::EndFrame()
 	{
+		m_SnapshotRead = false;
 		for (int i = 0; i < 3; ++i)
 		{
 			m_PrevMouseDown[i] = m_MouseDown[i];

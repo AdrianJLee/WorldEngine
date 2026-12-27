@@ -33,6 +33,10 @@
 #include "World/Audio/SoundEvent.h"
 #include "World/Audio/AudioNullBackend.h"
 #include "World/Ai/CommandRegistry.h"
+#include "World/Ai/UiSourceGuard.h"
+#include "World/Agent/WeAgentCore.h"
+#include "AiControl/UiArtJobs.h"
+#include "WUI/UiDocumentSession.h"
 #include "World/Ai/ClothCommands.h"
 #include "World/Physics/PhysicsMaterial.h"
 
@@ -947,6 +951,11 @@ namespace World
 
 	void EditorLayer::StartAiRecording(const std::string& path)
 	{
+		if (Ai::IsUiSourceTarget(std::filesystem::u8path(path)))
+		{
+			WLD_CORE_WARN("[ai] {0}", Ai::UiSourceWriteDiagnostic);
+			return;
+		}
 		m_AiRecordPath = path;
 		m_AiRecordCount = 0;
 		std::ofstream file(path, std::ios::trunc);
@@ -966,6 +975,11 @@ namespace World
 			return;
 		if (cmd == "record.start" || cmd == "record.stop" || cmd == "replay" || cmd == "quit")
 			return;
+		if (Ai::IsUiSourceTarget(std::filesystem::u8path(m_AiRecordPath)))
+		{
+			m_AiRecordPath.clear();
+			return;
+		}
 		std::ofstream file(m_AiRecordPath, std::ios::app);
 		if (!file)
 		{
@@ -1075,6 +1089,11 @@ namespace World
 		using World::Ai::CommandEffect;
 		using World::Ai::CommandScope;
 
+		UiArtJobs::RegisterCommands([&](const std::string& name, const std::string& help, CommandEffect effect,
+			const std::string& schema) {
+			addCmd(name, help, effect, CommandScope::EditorOnly, schema);
+		});
+
 		Ai::ClothCommands::RegisterAll([&](const char* name, const char* help, CommandEffect effect, const std::string& schema)
 		{
 			addCmd(name, help, effect, CommandScope::EditorOnly, schema);
@@ -1172,6 +1191,17 @@ namespace World
 	{
 		EnsureAiCommandsRegistered();
 
+		if (cmd.rfind("ui.art.", 0) == 0 || cmd.rfind("ui.authoring.", 0) == 0)
+		{
+			if (!s_InEditorCommandDispatch)
+				return Ai::CommandRegistry::Get().Dispatch(cmd, args, result, error);
+			// Only registry clients inherit the active agent session. A local
+			// designer gesture does not act on behalf of a connected agent.
+			auto remote = args;
+			if (!remote.count("session") || remote["session"].empty())
+				remote["session"] = Agent::WeAgentCore::Get().GetActiveSessionToken();
+			return UiArtJobs::Execute(cmd, remote, result, error);
+		}
 		if (cmd.rfind("cloth.", 0) == 0)
 		{
 			// Route direct socket requests through the same role and stage checks
@@ -1196,6 +1226,19 @@ namespace World
 				panel = "material:" + panel;
 			return panel;
 		};
+		const bool genericSave = cmd.rfind("asset.create_", 0) == 0 || cmd == "scene.save" ||
+			cmd == "scene.create_level" || cmd == "material.set" || cmd == "asset.save_prefab" ||
+			cmd == "asset.atlas_add_sprite" || cmd == "asset.anim_add_frame" || cmd == "asset.tilemap_paint";
+		const bool exportFile = cmd == "asset.export_model" || cmd == "asset.export_texture";
+		if (genericSave || exportFile || cmd.rfind("capture.", 0) == 0)
+		{
+			const auto destination = arg(exportFile ? "dest" : "path");
+			if (!destination.empty() && Ai::IsUiSourceTarget(std::filesystem::u8path(destination)))
+			{
+				error = Ai::UiSourceWriteDiagnostic;
+				return false;
+			}
+		}
 		auto resolveNode = [&](std::string& message) -> const Wui::WuiAccessNode*
 		{
 			const Wui::WuiAccessibility& tree = Wui::WuiAccessibility::Get();
@@ -1927,6 +1970,12 @@ namespace World
 		}
 		if (cmd == "quit")
 		{
+			if (!UiDocumentSession::PendingForProject(Paths::ProjectDir()).empty() ||
+				!UiDocumentSession::PendingForProject(Paths::AssetRoot()).empty())
+			{
+				error = "Save or discard pending UI drafts in the designer before quitting.";
+				return false;
+			}
 			result = "closing";
 			Application::Get().Close();
 			return true;
@@ -4558,6 +4607,11 @@ namespace World
 				if (path.empty())
 				{
 					error = "missing path";
+					return false;
+				}
+				if (Ai::IsUiSourceTarget(std::filesystem::u8path(path)))
+				{
+					error = Ai::UiSourceWriteDiagnostic;
 					return false;
 				}
 				StartAiRecording(path);

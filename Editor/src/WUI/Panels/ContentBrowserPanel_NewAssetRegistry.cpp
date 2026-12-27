@@ -19,12 +19,28 @@
 #include "ContentBrowserPanel_Internal.h"
 #include "WUI/Panels/ClothAuthoring.h"
 
-#include "World/UI/UiDocument.h"
+#include "WUI/UiDocumentSession.h"
+#include "WUI/Panels/UiDesignerPanel.h"
 
 namespace World
 {
 
 using namespace ContentBrowserPanelDetail;
+
+namespace
+{
+	std::string NewAssetMenuLabel(const AssetTypeDesc& desc)
+	{
+		if (desc.Id == "ui_theme") return Wui::Tr("panel.ui_designer.theme.asset", "Game theme (.wuitheme)");
+		if (desc.Id == "ui" || desc.Id == "ui_luau" || desc.Id == "ui_menu" || desc.Id == "ui_luau_menu")
+		{
+			const bool menu = desc.Id == "ui_menu" || desc.Id == "ui_luau_menu";
+			return (menu ? Wui::Tr("panel.ui_designer.new.menu", "Menu") : std::string("HUD"))
+				+ " (" + desc.Extension + ")";
+		}
+		return Wui::Tr(("asset.type." + desc.Id).c_str(), desc.Label.c_str());
+	}
+}
 
 
 void ContentBrowserPanel::RegisterDefaultAssetTypes(){
@@ -396,35 +412,29 @@ void ContentBrowserPanel::RegisterDefaultAssetTypes(){
 				m_NewShaderPendingOpen = true;
 				return true;
 			});
-		add("ui", "UI Document", ".wui", 25, false,
+		auto layout = [this, &add](const char* id, const char* label, const char* extension, int order, bool menu)
+		{
+			add(id, label, extension, order, false,
+				[this, extension, menu](const std::filesystem::path& dir, std::string* error)
+				{
+					const auto target = MakeUniqueAssetPath(dir, menu ? "menu" : "hud", extension);
+					if (!UiDocumentSession::Create(target, UiDocumentSession::Starter(menu), error)) return false;
+					NotifyAssetWritten(target);
+					SelectCreated(target, "new-ui-document");
+					return true;
+				});
+		};
+		layout("ui", "HUD (.wui)", ".wui", 25, false);
+		layout("ui_menu", "Menu (.wui)", ".wui", 26, true);
+		layout("ui_luau", "HUD (.ui.luau)", ".ui.luau", 27, false);
+		layout("ui_luau_menu", "Menu (.ui.luau)", ".ui.luau", 28, true);
+		add("ui_theme", "Game theme", ".wuitheme", 29, false,
 			[this](const std::filesystem::path& dir, std::string* error)
 			{
-				UI::UiDocument document;
-				document.Screen = "HUD";
-				document.Design.Resolution = { 1920.0f, 1080.0f };
-				document.Design.ScaleMode = UI::UiScaleMode::ScaleWithScreenSize;
-				document.Design.Match = 0.5f;
-				UI::UiNode root;
-				root.Id = "root";
-				root.Type = "Panel";
-				root.Anchor.Min = { 0.0f, 0.0f };
-				root.Anchor.Max = { 1.0f, 1.0f };
-				root.Anchor.Pivot = { 0.5f, 0.5f };
-				root.Layout.Kind = UI::UiLayoutKind::Column;
-				root.Layout.Gap = 8.0f;
-				document.Nodes.push_back(root);
-
-				const std::filesystem::path target = MakeUniqueAssetPath(dir, "screen", ".wui");
-				std::string localError;
-				if (!UI::UiDocumentIO::SaveFile(target, document, &localError))
-				{
-					WLD_CORE_ERROR("Could not create UI document: {0}", localError);
-					if (error) *error = localError.empty()
-						? ("could not write " + target.string()) : localError;
-					return false;
-				}
+				const auto target = MakeUniqueAssetPath(dir, "GameTheme", ".wuitheme");
+				if (!UiDesignerPanel::CreateThemeAsset("Ember", target, error)) return false;
 				NotifyAssetWritten(target);
-				SelectCreated(target, "new-ui-document");
+				SelectCreated(target, "new-ui-theme");
 				return true;
 			});
 		add("script", "Lua Script…", ".luau", 30, false,
@@ -704,7 +714,7 @@ void ContentBrowserPanel::UnregisterDefaultAssetTypes(){
 			return;
 		m_AssetTypesRegistered = false;
 		AssetTypeRegistry& registry = AssetTypeRegistry::Get();
-		for (const char* id : { "folder", "material", "shader", "scene", "ui", "script", "sound_event", "behaviortree", "sprite_atlas", "sprite_animation", "tilemap", "vfx" })
+		for (const char* id : { "folder", "material", "shader", "scene", "ui", "ui_menu", "ui_luau", "ui_luau_menu", "ui_theme", "script", "sound_event", "behaviortree", "sprite_atlas", "sprite_animation", "tilemap", "vfx" })
 			registry.Unregister(id);
 	}
 
@@ -868,7 +878,7 @@ bool ContentBrowserPanel::RenderNewAssetRow(Wui::WuiContext& ctx, Wui::WuiId row
 		{ "pcg", "PCG & Procedural", { "pcggraph" } },
 		{ "ai", "AI & Behavior Tree", { "behaviortree", "blackboard", "eqsquery" } },
 		{ "script", "Scripts & Logic", { "script" } },
-		{ "ui", "User Interface", { "ui" } }
+		{ "ui", "User Interface", { "ui", "ui_menu", "ui_luau", "ui_luau_menu", "ui_theme" } }
 	};
 
 	Wui::WuiRect ContentBrowserPanel::RenderNewAssetSubmenu(Wui::WuiContext& ctx, const char* idPrefix,
@@ -891,7 +901,7 @@ bool ContentBrowserPanel::RenderNewAssetRow(Wui::WuiContext& ctx, Wui::WuiId row
 		float subW = 230.0f;
 		for (const auto* desc : items)
 		{
-			const std::string lbl = Wui::Tr(("asset.type." + desc->Id).c_str(), desc->Label.c_str());
+			const std::string lbl = NewAssetMenuLabel(*desc);
 			const float lw = ctx.MeasureTextWidth(lbl, 15.0f);
 			const float ew = desc->Extension.empty() ? 0.0f : (ctx.MeasureTextWidth(desc->Extension, 12.0f) + 16.0f);
 			subW = std::max(subW, lw + ew + 28.0f);
@@ -920,7 +930,7 @@ bool ContentBrowserPanel::RenderNewAssetRow(Wui::WuiContext& ctx, Wui::WuiId row
 		{
 			const auto* desc = items[i];
 			const Wui::WuiRect row { subPanel.X + 4.0f, subPanel.Y + 4.0f + itemH * static_cast<float>(i), subPanel.W - 8.0f, itemH };
-			const std::string label = Wui::Tr(("asset.type." + desc->Id).c_str(), desc->Label.c_str());
+			const std::string label = NewAssetMenuLabel(*desc);
 			const Wui::WuiId itemId = Wui::HashId((std::string(idPrefix) + "sub." + desc->Id).c_str());
 
 			const bool clicked = Wui::MenuItem(ctx, itemId, row, label, true, theme);
@@ -994,7 +1004,7 @@ bool ContentBrowserPanel::RenderNewAssetRow(Wui::WuiContext& ctx, Wui::WuiId row
 		}
 		for (const auto* desc : uncategorized)
 		{
-			const std::string label = Wui::Tr(("asset.type." + desc->Id).c_str(), desc->Label.c_str());
+			const std::string label = NewAssetMenuLabel(*desc);
 			menuW = std::max(menuW, ctx.MeasureTextWidth(label, 15.0f) + 28.0f);
 		}
 		menuW = std::min(menuW, std::max(240.0f, clampArea.W - 12.0f));
@@ -1119,7 +1129,7 @@ return panel;
 				{
 					m_ActiveNewAssetCategory.clear();
 				}
-				const std::string label = Wui::Tr(("asset.type." + desc->Id).c_str(), desc->Label.c_str());
+				const std::string label = NewAssetMenuLabel(*desc);
 				const Wui::WuiId itemId = Wui::HashId((std::string(idPrefix) + "uncat." + desc->Id).c_str());
 				if (Wui::MenuItem(ctx, itemId, row, label, true, theme))
 				{

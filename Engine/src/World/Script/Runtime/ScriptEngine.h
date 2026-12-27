@@ -20,6 +20,10 @@ namespace World
 
 	namespace Schema { class SchemaRegistry; }
 	namespace Wui { class WuiContext; }
+	namespace UI { struct UiInputCommand; }
+
+	// Internal WorldRuntime path. No strings or callbacks cross the Game DLL ABI.
+	bool DispatchScriptUiAction(const UI::UiInputCommand& command, std::uint64_t activationId);
 
 	struct LuaPropDesc
 	{

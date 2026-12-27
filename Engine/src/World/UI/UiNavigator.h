@@ -35,6 +35,7 @@ namespace World::UI
 	{
 		std::string Name;
 		const UiScreen* Screen = nullptr;
+		uint64_t Instance = 0;
 	};
 
 	WLD_API UiPage MakeUiPage(const UiScreen& screen, std::string name = std::string());
@@ -65,6 +66,11 @@ namespace World::UI
 	class WLD_API UiNavigator
 	{
 	public:
+		static uint64_t AllocateInstance();
+		const UiPage* TopInteractivePage() const;
+		const UiPage* FindInstance(uint64_t instance) const;
+		uint64_t RenewInstance(uint64_t instance);
+		uint64_t Revision() const { return m_Revision; }
 		bool Push(UiPage page);
 		bool Pop();
 		bool Replace(UiPage page);
@@ -115,5 +121,6 @@ namespace World::UI
 		std::string m_TransitionFromName;
 		float m_TransitionProgress = 0.0f;
 		bool m_TransitionActive = false;
+		uint64_t m_Revision = 0;
 	};
 }

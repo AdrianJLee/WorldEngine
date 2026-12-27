@@ -1,0 +1,24 @@
+{
+  "$format": "wld-localization/1",
+  "$layer": "project",
+  "$language": "en",
+  "$owns": [
+    "player."
+  ],
+  "player.title": "The Warden’s Trial",
+  "player.name": "Wayfarer",
+  "player.health": "Health",
+  "player.bag": "Inventory [I]",
+  "player.target": "Target [U]",
+  "player.menu": "Menu [M]",
+  "player.hide": "Hide",
+  "player.attack": "Strike",
+  "player.heal": "Heal",
+  "player.win": "Victory",
+  "player.defeat": "Defeated",
+  "player.crest": "Trial crest",
+  "player.resume": "Return to battle",
+  "player.watch": "Watch the warden",
+  "player.restart": "Restart duel",
+  "player.back": "Back"
+}

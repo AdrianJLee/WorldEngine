@@ -6,6 +6,7 @@
 #include "World/Gameplay/Runtime/GameApp.h"
 #include "World/Core/Application.h"
 #include "World/Core/Input.h"
+#include "World/UI/UiHost.h"
 
 #ifdef WLD_PLATFORM_WINDOWS
 #include "World/Platform/Windows/WindowsRawInput.h"
@@ -33,6 +34,11 @@ namespace World::Gameplay
 			return;
 
 		const bool focused = Application::Get().GetWindow().IsForegroundApp();
+		const UiHost* ui = UiHost::GetActive();
+		const auto readKey = [focused, ui](int key) {
+			return focused && !Wui::WuiTextFocus::Get().Active() &&
+				(!ui || !ui->BlocksGameplayKey(key)) && Input::IsKeyPressed(key);
+		};
 
 		if (GameApp* app = GameApp::TryGet())
 		{
@@ -49,7 +55,7 @@ namespace World::Gameplay
 				{
 					if (b.Device == InputDevice::Key)
 					{
-						outState.SetKey(b.Code, Input::IsKeyPressed(b.Code));
+						outState.SetKey(b.Code, readKey(b.Code));
 					}
 					else if (b.Device == InputDevice::Mouse)
 					{
@@ -63,7 +69,7 @@ namespace World::Gameplay
 				{
 					if (cfg.Binding.Device == InputDevice::Key)
 					{
-						outState.SetKey(cfg.Binding.Code, Input::IsKeyPressed(cfg.Binding.Code));
+						outState.SetKey(cfg.Binding.Code, readKey(cfg.Binding.Code));
 					}
 					else if (cfg.Binding.Device == InputDevice::Mouse)
 					{

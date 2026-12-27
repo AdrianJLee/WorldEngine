@@ -2,6 +2,7 @@
 #include "World/UI/UiNavigator.h"
 
 #include <algorithm>
+#include <atomic>
 #include <mutex>
 #include <utility>
 
@@ -62,6 +63,7 @@ namespace World::UI
 				return false;
 			if (page.Name.empty())
 				page.Name = page.Screen->Document().Screen;
+			page.Instance = UiNavigator::AllocateInstance();
 			return true;
 		}
 	}
@@ -295,15 +297,48 @@ namespace World::UI
 		return UiLayer::Page;
 	}
 
-	const UiScreen* UiNavigator::TopInteractiveScreen() const
+	uint64_t UiNavigator::AllocateInstance()
+	{
+		static std::atomic<uint64_t> next { 1 };
+		return next.fetch_add(1, std::memory_order_relaxed);
+	}
+
+	const UiPage* UiNavigator::FindInstance(uint64_t instance) const
+	{
+		for (const auto& layer : m_Layers)
+			for (const UiPage& page : layer)
+				if (page.Instance == instance)
+					return &page;
+		return nullptr;
+	}
+
+	const UiPage* UiNavigator::TopInteractivePage() const
 	{
 		for (int layer = kUiLayerCount - 1; layer >= 0; --layer)
 		{
 			const std::vector<UiPage>& pages = m_Layers[static_cast<std::size_t>(layer)];
 			if (!pages.empty())
-				return pages.back().Screen;
+				return &pages.back();
 		}
 		return nullptr;
+	}
+
+	uint64_t UiNavigator::RenewInstance(uint64_t instance)
+	{
+		for (auto& layer : m_Layers)
+			for (auto& page : layer)
+				if (page.Instance == instance)
+				{
+					++m_Revision;
+					return page.Instance = AllocateInstance();
+				}
+		return 0;
+	}
+
+	const UiScreen* UiNavigator::TopInteractiveScreen() const
+	{
+		const UiPage* page = TopInteractivePage();
+		return page ? page->Screen : nullptr;
 	}
 
 
@@ -397,6 +432,7 @@ namespace World::UI
 
 	void UiNavigator::BeginTransition(std::string fromName)
 	{
+		++m_Revision;
 		m_TransitionFromName = std::move(fromName);
 		m_TransitionProgress = 0.0f;
 		const UiTransitionFn fn = FindTransition(m_TransitionName);

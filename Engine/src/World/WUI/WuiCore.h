@@ -68,6 +68,7 @@ namespace World::Wui
 	{
 		Ui,
 		Monospace,
+		Game,
 	};
 
 	struct WuiStyle

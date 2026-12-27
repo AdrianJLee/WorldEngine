@@ -6,6 +6,7 @@
 #include "World/Core/KeyCodes.h"
 #include <GLFW/glfw3.h>
 #include "World/WUI/WuiContext.h"
+#include "World/UI/UiHost.h"
 #include <cctype>
 
 #include "World/Gameplay/Runtime/GameApp.h"
@@ -112,6 +113,9 @@ namespace World
 			if ((static_cast<uint32_t>(accepted) & static_cast<uint32_t>(ScriptServiceArgType::Table)) &&
 				value.IsTable())
 				return true;
+			if ((static_cast<uint32_t>(accepted) & static_cast<uint32_t>(ScriptServiceArgType::Function)) &&
+				value.IsFunction())
+				return true;
 			return false;
 		}
 
@@ -201,6 +205,20 @@ namespace World
 		}
 
 
+		bool GameplayActionsBlocked()
+		{
+			const UiHost* host = UiHost::GetActive();
+			return Wui::WuiTextFocus::Get().Active() ||
+				(host && (host->InputRouter().IsEditing() || host->Navigator().ModalCount() != 0));
+		}
+
+		bool GameplayKeyBlocked(int keyCode)
+		{
+			const UiHost* host = UiHost::GetActive();
+			return keyCode < 0 || Wui::WuiTextFocus::Get().Active() ||
+				(host && host->BlocksGameplayKey(static_cast<uint32_t>(keyCode)));
+		}
+
 		ScriptValue InputDownImpl(const ScriptValue* args, std::size_t count)
 		{
 			NormalizeArgs(args, count);
@@ -209,7 +227,7 @@ namespace World
 			const uint32_t player = RequirePlayer("Input", method, args, count, 1);
 			bool down = false;
 			GameApp* session = GameApp::TryGet();
-			if (session)
+			if (session && !GameplayActionsBlocked())
 				down = session->Input().ActionDown(action, player);
 			return ScriptValue::Boolean(down);
 		}
@@ -221,7 +239,7 @@ namespace World
 			const std::string action = RequireString("Input", method, args, count, 0);
 			const uint32_t player = RequirePlayer("Input", method, args, count, 1);
 			bool pressed = false;
-			if (GameApp* app = GameApp::TryGet())
+			if (GameApp* app = GameApp::TryGet(); app && !GameplayActionsBlocked())
 				pressed = app->Input().ActionPressed(action, player);
 			return ScriptValue::Boolean(pressed);
 		}
@@ -233,7 +251,7 @@ namespace World
 			const std::string action = RequireString("Input", method, args, count, 0);
 			const uint32_t player = RequirePlayer("Input", method, args, count, 1);
 			bool released = false;
-			if (GameApp* app = GameApp::TryGet())
+			if (GameApp* app = GameApp::TryGet(); app && !GameplayActionsBlocked())
 				released = app->Input().ActionReleased(action, player);
 			return ScriptValue::Boolean(released);
 		}
@@ -245,7 +263,7 @@ namespace World
 			const std::string axis = RequireString("Input", method, args, count, 0);
 			const uint32_t player = RequirePlayer("Input", method, args, count, 1);
 			float value = 0.0f;
-			if (GameApp* app = GameApp::TryGet())
+			if (GameApp* app = GameApp::TryGet(); app && !GameplayActionsBlocked())
 				value = app->Input().Axis(axis, player);
 			return ScriptValue::Number(static_cast<double>(value));
 		}
@@ -1081,6 +1099,8 @@ namespace World
 			{
 				double num = 0.0;
 				arg.AsNumber(&num);
+				if (!std::isfinite(num) || num < 0 || num > GLFW_KEY_LAST || std::trunc(num) != num)
+					return -1;
 				return static_cast<int>(num);
 			}
 			if (arg.IsString())
@@ -1121,43 +1141,22 @@ namespace World
 		ScriptValue InputIsKeyPressedImpl(const ScriptValue* args, std::size_t count)
 		{
 			NormalizeArgs(args, count);
-			if (Wui::WuiTextFocus::Get().Active())
-				return ScriptValue::Boolean(false);
-
 			const int keyCode = ParseKeyCodeArgument(args, count);
-			if (keyCode >= 0)
-			{
-				return ScriptValue::Boolean(World::Input::IsKeyPressed(keyCode));
-			}
-			return ScriptValue::Boolean(false);
+			return ScriptValue::Boolean(!GameplayKeyBlocked(keyCode) && World::Input::IsKeyPressed(keyCode));
 		}
 
 		ScriptValue InputIsKeyJustPressedImpl(const ScriptValue* args, std::size_t count)
 		{
 			NormalizeArgs(args, count);
-			if (Wui::WuiTextFocus::Get().Active())
-				return ScriptValue::Boolean(false);
-
 			const int keyCode = ParseKeyCodeArgument(args, count);
-			if (keyCode >= 0)
-			{
-				return ScriptValue::Boolean(World::Input::IsKeyJustPressed(keyCode));
-			}
-			return ScriptValue::Boolean(false);
+			return ScriptValue::Boolean(!GameplayKeyBlocked(keyCode) && World::Input::IsKeyJustPressed(keyCode));
 		}
 
 		ScriptValue InputIsKeyJustReleasedImpl(const ScriptValue* args, std::size_t count)
 		{
 			NormalizeArgs(args, count);
-			if (Wui::WuiTextFocus::Get().Active())
-				return ScriptValue::Boolean(false);
-
 			const int keyCode = ParseKeyCodeArgument(args, count);
-			if (keyCode >= 0)
-			{
-				return ScriptValue::Boolean(World::Input::IsKeyJustReleased(keyCode));
-			}
-			return ScriptValue::Boolean(false);
+			return ScriptValue::Boolean(!GameplayKeyBlocked(keyCode) && World::Input::IsKeyJustReleased(keyCode));
 		}
 
 		ScriptValue InputUiMousePositionImpl(const ScriptValue* args, std::size_t count)

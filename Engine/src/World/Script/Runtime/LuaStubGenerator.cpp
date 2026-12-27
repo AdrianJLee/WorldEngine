@@ -363,7 +363,9 @@ namespace World
 				}
 				if (method.ReturnType && method.ReturnType[0])
 					block << "---@return " << method.ReturnType << "\n";
-				block << "function " << name << (memberSeparator ? memberSeparator : ":")
+				const bool uiActionApi = location == "ui.onAction" || location == "ui.pageInstance" ||
+					location == "ui.getPage" || location == "ui.setPage";
+				block << "function " << name << (uiActionApi ? "." : (memberSeparator ? memberSeparator : ":"))
 					<< method.Name << "(";
 				for (std::size_t paramIndex = 0; paramIndex < method.ParamCount; ++paramIndex)
 				{
@@ -416,6 +418,19 @@ namespace World
 	{
 		error.clear();
 		std::set<std::string> knownTypes { "any", "unknown", "nil", "boolean", "number", "integer", "string", "table", "function", "thread", "userdata" };
+		const bool hasUiActions = std::any_of(uiTables.begin(), uiTables.end(), [](const ScriptServiceBinding* table) {
+			if (!table || !table->Name || std::string_view(table->Name) != "ui" || !table->Methods)
+				return false;
+			for (std::size_t i = 0; i < table->MethodCount; ++i)
+				if (table->Methods[i].Name && std::string_view(table->Methods[i].Name) == "onAction")
+					return true;
+			return false;
+		});
+		if (hasUiActions)
+		{
+			knownTypes.insert("UiActionEvent");
+			knownTypes.insert("UiActionHandler");
+		}
 		std::map<std::string, const LuaTypeReflection*> sortedTypes;
 		for (const auto& type : types)
 		{
@@ -538,6 +553,18 @@ namespace World
 					: "read-only; there is no runtime constructor.",
 				dotService ? "." : ":", error)) return false;
 		}
+		if (hasUiActions)
+			rendered << "---@class UiActionEvent\n"
+				<< "---@field version integer Payload version (1).\n"
+				<< "---@field activationId string Unique decimal activation ID.\n"
+				<< "---@field pageInstance string Decimal ID of the source page instance.\n"
+				<< "---@field documentKey string Document identity.\n"
+				<< "---@field nodeKey string Stable node identity within the document.\n"
+				<< "---@field nodeId string Original script alias.\n"
+				<< "---@field action string Full command name.\n"
+				<< "---@field event string Input event name, such as Click, Change or Commit.\n"
+				<< "---@field value string Untruncated event value.\n"
+				<< "---@alias UiActionHandler fun(event: UiActionEvent)\n\n";
 		for (const ScriptServiceBinding* table : uiTables)
 			if (!WriteServiceBlock(rendered, *table, knownTypes, "Global script UI table",
 				"read-only; there is no runtime constructor.", ":", error)) return false;

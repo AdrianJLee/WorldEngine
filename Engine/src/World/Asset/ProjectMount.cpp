@@ -81,6 +81,7 @@ namespace World::Asset
 	void MountProjectContent(World::WorldContext& context)
 	{
 		World::Vfs::Vfs& vfs = context.Vfs();
+		bool published = false;
 
 		std::filesystem::path manifestPath;
 		if (World::Asset::ProjectManifest::Locate(std::filesystem::current_path(), &manifestPath))
@@ -91,7 +92,10 @@ namespace World::Asset
 			{
 				const std::filesystem::path contentRoot = manifest.ResolveContentRoot(manifestPath);
 				std::error_code dirEc;
-				if (std::filesystem::is_directory(contentRoot, dirEc))
+				published = std::filesystem::is_regular_file(manifestPath.parent_path() / "runtime.package", dirEc);
+				// LevelCatalog and the input map loader use the native filesystem.
+				// Their small boot directory must never mask packaged resources.
+				if (!published && std::filesystem::is_directory(contentRoot, dirEc))
 					vfs.Mount("dir:game-assets",
 						std::make_shared<World::Vfs::DirectoryProvider>(contentRoot), 100);
 
@@ -99,7 +103,7 @@ namespace World::Asset
 				{
 					std::filesystem::path pakPath = manifestPath.parent_path() / package;
 					std::error_code existsEc;
-					if (!std::filesystem::is_regular_file(pakPath, existsEc))
+					if (!published && !std::filesystem::is_regular_file(pakPath, existsEc))
 						pakPath = std::filesystem::current_path() / package;
 					if (!std::filesystem::is_regular_file(pakPath, existsEc))
 					{
@@ -134,7 +138,7 @@ namespace World::Asset
 		// resolve shipped assets from .wpak while dev builds still see Engine/content.
 		const std::filesystem::path engineContentRoot = World::Paths::EngineContentRoot();
 		std::error_code engineEc;
-		if (!engineContentRoot.empty() && std::filesystem::is_directory(engineContentRoot, engineEc))
+		if (!published && !engineContentRoot.empty() && std::filesystem::is_directory(engineContentRoot, engineEc))
 		{
 			vfs.Mount("dir:engine-content",
 				std::make_shared<EngineContentProvider>(engineContentRoot), 5);

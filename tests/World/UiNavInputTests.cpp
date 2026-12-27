@@ -616,7 +616,7 @@ namespace
 
 		const Wui::WuiInputState arrow = KeyInput(World::Right);
 		router.Update(screen, arrow);
-		CHECK(!router.LastFrame().KeyboardConsumed);
+		CHECK(router.LastFrame().KeyboardConsumed);
 		CHECK_STR(router.FocusedId(), "b0");
 
 		const Wui::WuiInputState tab = KeyInput(World::Tab);
@@ -649,6 +649,10 @@ namespace
 		CHECK(queue.Size() == 1);
 		CHECK_STR(queue.Commands()[0].NodeId, "ok");
 		CHECK_STR(queue.Commands()[0].Command, "ui.ok");
+		Wui::WuiInputState repeat;
+		repeat.KeyRepeated.push_back(World::Enter);
+		router.Update(screen, repeat);
+		CHECK(queue.Size() == 1);
 	}
 }
 

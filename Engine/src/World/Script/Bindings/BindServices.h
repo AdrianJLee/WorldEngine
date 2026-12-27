@@ -20,6 +20,7 @@ namespace World
 		Number = 1u << 1,
 		String = 1u << 2,
 		Table = 1u << 3,
+		Function = 1u << 4,
 	};
 
 	inline constexpr ScriptServiceArgType operator|(ScriptServiceArgType left, ScriptServiceArgType right)

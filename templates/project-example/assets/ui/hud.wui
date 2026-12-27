@@ -1,75 +1,99 @@
-#
-#
-FormatVersion: 1
+FormatVersion: 2
+DocumentKey: 9c7b449e958a4499aa99361de413c014
 Screen: HUD
 Design:
-  Resolution: [1920, 1080]
-  ScaleMode: ScaleWithScreenSize
-  Match: 0.5
+  Resolution: [1280, 720]
+  ScaleMode: Shrink
 SafeArea:
-  Enabled: false
-Theme: ui/default
+  Enabled: true
+  Insets: [16, 16, 16, 16]
+Theme: Ember
 Nodes:
   - Id: root
+    NodeKey: ed05a10bcd6d429ea76c0ab2730274ca
     Type: Panel
-    Props:
-      title: Game HUD (.wui document)
-      bg: "#1E232BEE"
-      border: "#3C4450FF"
-      radius: 6
-    Anchor:
-      Min: [1, 0]
-      Max: [1, 0]
-      Pivot: [1, 0]
-      Offset: [-32, 32]
-      Size: [460, 232]
+    Anchor: { Min: [0,0], Max: [0,0], Pivot: [0,0], Offset: [8,8], Size: [288,88] }
     Children:
+      - Id: hp_icon
+        NodeKey: b1312ccae2db4cffba4b4286ac18bf36
+        Type: Image
+        Props: { sprite: "heart", label: "@player.health|Health" }
+        Anchor: { Min: [0,0], Max: [0,0], Pivot: [0,0], Offset: [16,14], Size: [28,28] }
       - Id: hp_label
+        NodeKey: d5cfe94515fd4cc09e2509bff1fe3a1f
         Type: Label
-        Props:
-          text: Health
-          fontSize: 16
-        Anchor:
-          Min: [0, 0]
-          Max: [0, 0]
-          Pivot: [0, 0]
-          Offset: [20, 52]
-          Size: [300, 24]
+        Props: { text: "@player.name|Wayfarer", fontSize: 16, bold: true }
+        Anchor: { Min: [0,0], Max: [0,0], Pivot: [0,0], Offset: [52,16], Size: [112,24] }
+      - Id: hp_value
+        NodeKey: 01c44361609a43b39bd4a215d6fde2a8
+        Type: Label
+        Props: { text: "100 / 100", fontSize: 15, align: "right" }
+        Anchor: { Min: [0,0], Max: [0,0], Pivot: [0,0], Offset: [164,16], Size: [108,24] }
       - Id: hp_bar
+        NodeKey: 5dec3dd239dd4a95a1dabb952fa023e6
         Type: ProgressBar
-        Props:
-          value: 0.72
-          label: HP
-          radius: 3
-          fillColor: "#4CC38AFF"
-          trackColor: "#2A313AFF"
-        Anchor:
-          Min: [0, 0]
-          Max: [1, 0]
-          Pivot: [0, 0]
-          Offset: [20, 84]
-          Size: [-40, 22]
-      - Id: hint
-        Type: Label
-        Props:
-          text: Written in .wui - edits hot-reload automatically
-          fontSize: 13
-          color: "#9AA4B2FF"
-        Anchor:
-          Min: [0, 0]
-          Max: [0, 0]
-          Pivot: [0, 0]
-          Offset: [20, 124]
-          Size: [420, 22]
-      - Id: close
+        Props: { label: "@player.health|Health", value: 1, durationMs: 240, curve: "EaseInOut" }
+        Anchor: { Min: [0,0], Max: [0,0], Pivot: [0,0], Offset: [16,52], Size: [256,16] }
+  - Id: navigation
+    NodeKey: a634ac38ec294beeb9c87206fa71030a
+    Type: Panel
+    Anchor: { Min: [1,0], Max: [1,0], Pivot: [1,0], Offset: [-8,8], Size: [396,68] }
+    Layout: { Kind: "Row", Gap: 8, Padding: [12,12,12,12] }
+    Children:
+      - Id: inventory_button
+        NodeKey: 3ac4a740628b43ba8897493bb6029d8e
         Type: Button
-        Props:
-          label: Close
-        On:
-          Click: ui.close
-        Anchor:
-          Min: [0, 0]
-          Max: [0, 0]
-          Pivot: [0, 0]
-          Offset: [20, 166]
-          Size: [132, 40]
+        Props: { label: "@player.bag|Inventory [I]", fontSize: 15, grow: 1 }
+        On: { Click: duel.inventory }
+      - Id: world_button
+        NodeKey: effb2e118f5749869bbe4f1fe5549102
+        Type: Button
+        Props: { label: "@player.target|Target [U]", fontSize: 15, basis: 96 }
+        On: { Click: duel.world }
+      - Id: menu_button
+        NodeKey: 367f09489dbb443297e95f5a5fc66f5e
+        Type: Button
+        Props: { label: "@player.menu|Menu [M]", fontSize: 15, basis: 92 }
+        On: { Click: duel.menu }
+      - Id: close
+        NodeKey: 7d5861bda707404abe3b4297e94d4589
+        Type: Button
+        Props: { label: "@player.hide|Hide", fontSize: 15, basis: 60 }
+        On: { Click: duel.hide }
+  - Id: combat
+    NodeKey: 3ba343654135496a9964aa5b19d7f9f5
+    Type: Panel
+    Anchor: { Min: [0.5,1], Max: [0.5,1], Pivot: [0.5,1], Offset: [0,-8], Size: [472,104] }
+    Children:
+      - Id: warden_icon
+        NodeKey: 089c2e49da954366bcf5465587b28e6d
+        Type: Image
+        Props: { sprite: "shield", label: "@world.boss.name|Stone Warden" }
+        Anchor: { Min: [0,0], Max: [0,0], Pivot: [0,0], Offset: [20,12], Size: [24,24] }
+      - Id: hint
+        NodeKey: 59448bdf06dd4e5c83c4cf82144a47f5
+        Type: Label
+        Props: { text: "@world.boss.name|Stone Warden", fontSize: 16, bold: true }
+        Anchor: { Min: [0,0], Max: [0,0], Pivot: [0,0], Offset: [52,12], Size: [240,24] }
+      - Id: enemy_value
+        NodeKey: 1e1b14bbdb77430d9811db171ce69440
+        Type: Label
+        Props: { text: "120 / 120", fontSize: 15, align: "right" }
+        Anchor: { Min: [0,0], Max: [0,0], Pivot: [0,0], Offset: [296,12], Size: [156,24] }
+      - Id: attack_button
+        NodeKey: 104f90e45bf94ee9b6c2914433d43dfe
+        Type: Button
+        Props: { label: "@player.attack|Strike", fontSize: 15 }
+        Anchor: { Min: [0,0], Max: [0,0], Pivot: [0,0], Offset: [16,44], Size: [212,44] }
+        On: { Click: duel.attack }
+      - Id: heal_button
+        NodeKey: ee0ccc3470fc40faba47c46f68b18e4c
+        Type: Button
+        Props: { label: "@player.heal|Heal", fontSize: 15 }
+        Anchor: { Min: [0,0], Max: [0,0], Pivot: [0,0], Offset: [236,44], Size: [160,44] }
+        On: { Click: duel.heal }
+      - Id: heal_count
+        NodeKey: 0f1efcd687cd492484ef351fdace1b51
+        Type: Label
+        Props: { text: "x 3", fontSize: 15, align: "center", bold: true }
+        Anchor: { Min: [0,0], Max: [0,0], Pivot: [0,0], Offset: [400,44], Size: [56,44] }

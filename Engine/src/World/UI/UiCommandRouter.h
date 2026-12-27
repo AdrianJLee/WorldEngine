@@ -33,6 +33,7 @@ namespace World::UI
 
 	static_assert(std::is_trivially_copyable_v<UiCommandEvent>,
 		"UiCommandEvent is copied byte-wise by EventBus::EmitDeferred");
+	static_assert(sizeof(UiCommandEvent) == 352, "The Game DLL consumes the original v1 payload");
 
 	static_assert(sizeof(UiCommandEvent) ==
 		kUiCommandEventNodeIdCapacity + kUiCommandEventEventCapacity + kUiCommandEventCommandCapacity +
@@ -57,6 +58,8 @@ namespace World::UI
 	class WLD_API UiCommandRouter
 	{
 	public:
+		// Built-in navigation is always handled by the host, never by a script action.
+		static bool CanBindAction(const std::string& command);
 		static UiCommandDispatchResult Dispatch(const UiCommandQueue& queue, Gameplay::EventBus& events,
 			UiNavigator* navigator = nullptr);
 	};

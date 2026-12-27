@@ -10,7 +10,7 @@ namespace World::Wui
 	{
 		struct TextMeasureHookState
 		{
-			std::vector<std::pair<void*, WuiTextMeasureFn>> Entries;
+			std::vector<std::pair<void*, WuiStyledMeasureFn>> Entries;
 		};
 
 		TextMeasureHookState& MeasureHook()
@@ -115,6 +115,15 @@ namespace World::Wui
 
 	void SetTextMeasureHook(void* owner, WuiTextMeasureFn fn)
 	{
+		if (!fn) return ClearTextMeasureHook(owner);
+		SetStyledMeasureHook(owner, [fn = std::move(fn)](std::string_view text, float size, WuiFontFamily family, bool)
+		{
+			return fn(text, size, family);
+		});
+	}
+
+	void SetStyledMeasureHook(void* owner, WuiStyledMeasureFn fn)
+	{
 		auto& entries = MeasureHook().Entries;
 		entries.erase(std::remove_if(entries.begin(), entries.end(),
 			[&](const auto& entry) { return entry.first == owner; }), entries.end());
@@ -129,7 +138,7 @@ namespace World::Wui
 	}
 
 	std::vector<std::string> WrapTextLines(std::string_view utf8, float fontSize, float maxWidth,
-		WuiFontFamily family, bool keepEmptyLines)
+		WuiFontFamily family, bool keepEmptyLines, bool bold)
 	{
 		std::vector<std::string> lines;
 		const auto emit = [&](std::string_view paragraph)
@@ -158,7 +167,7 @@ namespace World::Wui
 					codepoint = (codepoint << 6) | (static_cast<unsigned char>(paragraph[index + bi]) & 0x3Fu);
 
 				std::string candidate = current + std::string(paragraph.substr(index, length));
-				if (!current.empty() && MeasureTextWithHook(candidate, fontSize, family) > maxWidth)
+				if (!current.empty() && MeasureTextWithHook(candidate, fontSize, family, bold) > maxWidth)
 				{
 					if (lastBreakInCurrent != std::string::npos && lastBreakInCurrent > 0)
 					{
@@ -231,11 +240,11 @@ namespace World::Wui
 		return static_cast<float>(lines.size()) * lineHeight;
 	}
 
-	float MeasureTextWithHook(std::string_view utf8, float fontSize, WuiFontFamily family)
+	float MeasureTextWithHook(std::string_view utf8, float fontSize, WuiFontFamily family, bool bold)
 	{
 		const auto& entries = MeasureHook().Entries;
 		if (!entries.empty() && entries.back().second)
-			return entries.back().second(utf8, fontSize, family);
+			return entries.back().second(utf8, fontSize, family, bold);
 		float width = 0;
 		ForEachCodepoint(utf8, [&](uint32_t cp) { width += FallbackAdvance(cp, fontSize); });
 		return width;

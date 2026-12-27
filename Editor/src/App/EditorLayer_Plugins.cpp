@@ -679,6 +679,7 @@ void EditorLayer::OnUpdate(Timestep ts){
 			return;
 		LayerTimingScope updateScope(LayerTimingState().Update);
 		Wui::WuiScriptedInput::Get().BeginFrame();
+		m_GameUiRouted = false;
 		m_LastDeltaSeconds = ts.GetSeconds();
 		ProcessPendingRendererChange();
 		Audio::AudioSystem::Get().Update(ts.GetSeconds(), m_ActiveScene.get());
@@ -704,7 +705,8 @@ void EditorLayer::OnUpdate(Timestep ts){
 		if (m_SceneState == SceneState::Play)
 		{
 			const bool escapeHeld = Input::IsKeyPressed(KeyCodes::Escape);
-			if (escapeHeld && !m_PlayPointerEscHeld)
+			if (escapeHeld && !m_PlayPointerEscHeld && !Wui::WuiTextFocus::Get().Active() &&
+				!m_UiHost.BlocksGameplayKey(KeyCodes::Escape))
 			{
 				auto& window = Application::Get().GetWindow();
 				if (window.IsCursorLocked())
@@ -893,10 +895,26 @@ void EditorLayer::OnUpdate(Timestep ts){
 						const uint32_t windowHeight = Application::Get().GetWindow().GetHeight();
 						const bool pointerCaptured = m_SceneState == SceneState::Play
 							&& Application::Get().GetWindow().IsCursorLocked();
-						const Wui::WuiInputState uiInput = m_UiInputSampler.Sample(
+						m_GameUiInput = m_UiInputSampler.Sample(
 							glm::vec2(static_cast<float>(windowWidth), static_cast<float>(windowHeight)),
-							m_UiHost.WindowKey(), /*applyScriptedInput=*/true, pointerCaptured);
-						m_PlayHost.SetPointerCaptured(m_UiHost.RouteInput(uiInput));
+							m_UiHost.WindowKey(), true, pointerCaptured || IsFlyNavigating());
+						if (m_UiInputSampler.LostFocus())
+							m_UiHost.CancelInput();
+						const bool editing = m_UiHost.InputRouter().IsEditing();
+						const bool shellEditing = !editing && (Wui::WuiTextFocus::Get().Active() ||
+							m_Shell.WuiContextRef().IsTextInputActive());
+						if (shellEditing || (!editing && !m_ViewportFocused && !m_ViewportHovered &&
+							!m_GameUiInput.WantKeyboard))
+							UiPlatformInputSampler::SuppressKeyboard(m_GameUiInput);
+						const Scene* source = m_ActiveScene.get();
+						m_UiHost.SetBindingRuntime({ source, Gameplay::GameApp::TryGet() },
+							source ? source->CurrentWorldTick() : 0);
+						m_UiHost.PollDocumentChanges();
+						m_PlayHost.SetPointerCaptured(m_UiHost.RouteInput(m_GameUiInput));
+						m_UnclaimedUiInput = m_GameUiInput;
+						m_UiHost.FilterUnderlyingInput(m_UnclaimedUiInput);
+						m_GameUiOwnsKeyboard = !shellEditing && m_UiHost.InputRouter().LastFrame().KeyboardConsumed;
+						m_GameUiRouted = true;
 						if (Gameplay::GameApp* app = Gameplay::GameApp::TryGet())
 						{
 							const UI::UiCommandDispatchResult dispatched =
@@ -1329,6 +1347,8 @@ void EditorLayer::OnUiFrame(){
 				}
 			}
 			Wui::WuiScriptedInput::Get().Apply(m_UiHost.WindowKey(), input);
+			if (m_GameUiRouted && m_GameUiOwnsKeyboard)
+				UiPlatformInputSampler::SuppressKeyboard(input);
 			m_WuiContext.BeginFrame(input);
 			if (Wui::WuiTextureRegistry::Get().Generation() != m_UiTextureGeneration)
 				RegisterUiTextures();
@@ -1433,23 +1453,22 @@ void EditorLayer::DrawPlayModeGameUi(Wui::WuiContext& ctx, const Wui::WuiInputSt
 		UI::UiSurface surface;
 		surface.PhysicalSize = size;
 		surface.DpiScale = 1.0f;
-		if (!m_UiHost.Enabled())
+		Wui::ClipScope clip(ctx, panelRect);
+		if (m_ActiveScene)
 		{
-			// Script UI (`ui.onDraw`) is immediate-mode and must not depend on a declarative .wui document.
-			// Translate its commands + a11y nodes into viewport space so the HUD lands inside the viewport
-			// and stays addressable/clickable through the AI control channel.
-			if (m_ActiveScene)
-			{
-				Wui::ClipScope scriptClip(ctx, panelRect);
-				// Script UI is immediate-mode: its rects are declared in viewport-local space, so the
-				// context applies the viewport origin once (hit-testing, drawing and a11y all agree).
-				ctx.ClearPointerClickConsumed(0);
-				ctx.SetScriptUiOrigin(origin);
-				ScriptEngine::DrawScriptUi(*m_ActiveScene, ctx);
-				ctx.SetScriptUiOrigin({ 0.0f, 0.0f });
-			}
-			return;
+			// Immediate script UI is below the document. Its custom controls can
+			// read raw input directly, so masking only Wui::IsClicked is insufficient.
+			const auto saved = ctx.Input();
+			if (m_GameUiRouted)
+				ctx.Input() = m_UnclaimedUiInput;
+			ctx.ClearPointerClickConsumed(0);
+			ctx.SetScriptUiOrigin(origin);
+			ScriptEngine::DrawScriptUi(*m_ActiveScene, ctx);
+			ctx.SetScriptUiOrigin({ 0.0f, 0.0f });
+			ctx.Input() = saved;
 		}
+		if (!m_UiHost.Enabled())
+			return;
 		m_UiHost.SetSurface(surface);
 		m_UiHost.SetOrigin(origin);
 
@@ -1487,18 +1506,8 @@ void EditorLayer::DrawPlayModeGameUi(Wui::WuiContext& ctx, const Wui::WuiInputSt
 				UI::UiBindingContext { bindingScene, Gameplay::GameApp::TryGet() },
 				bindingScene != nullptr ? bindingScene->CurrentWorldTick() : 0);
 		}
-		m_UiHost.PollDocumentChanges();
-		Wui::ClipScope clip(ctx, panelRect);
-		m_UiHost.DrawFrame(ctx, input);
-		if (m_ActiveScene)
-		{
-			// Script UI is immediate-mode: its rects are declared in viewport-local space, so the
-			// context applies the viewport origin once (hit-testing, drawing and a11y all agree).
-			ctx.ClearPointerClickConsumed(0);
-			ctx.SetScriptUiOrigin(origin);
-			ScriptEngine::DrawScriptUi(*m_ActiveScene, ctx);
-			ctx.SetScriptUiOrigin({ 0.0f, 0.0f });
-		}
+		m_UiHost.DrawFrame(ctx, m_GameUiRouted ? m_GameUiInput : input);
+		m_UiHost.EndFrame();
 	}
 
 
@@ -1679,6 +1688,13 @@ void EditorLayer::OnEvent(Event& event){
 		EventDispatcher dispatcher(event);
 
 		dispatcher.Dispatch<WindowCloseEvent>(WLD_BIND_EVENT_FN(EditorLayer::OnWindowClose));
+		// Application::OnEvent has already fed the WUI collector. Do not fan a
+		// game text edit out to viewport tools or editor shortcuts as well.
+		if (event.IsInCategory(EventCategoryKeyboard) && m_UiHost.InputRouter().IsEditing())
+		{
+			event.m_Handled = true;
+			return;
+		}
 		dispatcher.Dispatch<KeyPressedEvent>(WLD_BIND_EVENT_FN(EditorLayer::OnKeyPressed));
 	}
 
@@ -1689,18 +1705,9 @@ bool EditorLayer::OnWindowClose(WindowCloseEvent& e){
 			e.m_Handled = true;
 			return true;
 		}
-		if (m_ShowUnsavedModal || m_Shell.InterceptClothExit())
-		{
-			e.m_Handled = true;
-			return true;
-		}
-		if (m_Document.IsDirty())
-		{
-			RequestAction([this]() { World::Application::Get().Close(); });
-			e.m_Handled = true;
-			return true;
-		}
-		return false;
+		CloseAction();
+		e.m_Handled = true;
+		return true;
 	}
 
 void EditorLayer::NewScene(){

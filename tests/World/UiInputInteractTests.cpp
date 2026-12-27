@@ -7,6 +7,7 @@
 #include "World/UI/UiScreen.h"
 #include "World/UI/UiTypes.h"
 #include "World/WUI/WuiContext.h"
+#include "World/WUI/WuiInputCollector.h"
 
 #include <cmath>
 #include <cstdint>
@@ -333,7 +334,7 @@ namespace
 		router.Update(screen, right, queue);
 		CHECK_STR(router.FocusedId(), "tf0");
 		CHECK(router.IsEditing());
-		CHECK(!router.LastFrame().KeyboardConsumed);
+		CHECK(router.LastFrame().KeyboardConsumed);
 	}
 
 
@@ -429,6 +430,39 @@ namespace
 	}
 
 
+	void TestCollectorSnapshotAndFocus()
+	{
+		Wui::WuiInputCollector collector;
+		collector.OnKey(World::LeftShift, true, false);
+		collector.OnKey(World::KPEnter, true, false);
+		collector.OnKey(World::KPEnter, true, true);
+		collector.OnChar(0x95f8);
+		collector.OnMouseMove(100.0f, 50.0f);
+		collector.OnMouseButton(0, true);
+		collector.OnMouseButton(0, false);
+		collector.OnMouseScroll(0.0f, -2.0f);
+		Wui::WuiInputState routed, drawn;
+		collector.PeekFrame(routed, { kW, kH }, 60.0f);
+		collector.BeginFrame(drawn, { kW, kH }, 60.0f);
+		CHECK(routed.MouseClicked[0] && routed.MouseReleased[0] && !routed.MouseDown[0]);
+		CHECK(drawn.MouseClicked[0] && drawn.MouseReleased[0] && !drawn.MouseDown[0]);
+		CHECK(routed.Wheel == -2.0f && drawn.Wheel == routed.Wheel);
+		CHECK(routed.Shift && drawn.Shift);
+		CHECK(routed.KeyPressed == drawn.KeyPressed && routed.KeyPressed.size() == 2);
+		CHECK(routed.KeyRepeated == drawn.KeyRepeated && routed.KeyRepeated.size() == 1);
+		CHECK(routed.KeyRepeated.front() == World::Enter);
+		CHECK(routed.TextInput == drawn.TextInput && routed.TextInput.size() == 1);
+		CHECK(routed.TextInput.front() == 0x95f8);
+		collector.EndFrame();
+		collector.PeekFrame(routed, { kW, kH }, 60.0f);
+		CHECK(!routed.MouseClicked[0] && !routed.MouseReleased[0] && routed.Wheel == 0.0f);
+		CHECK(routed.TextInput.empty() && routed.KeyPressed.empty() && routed.KeyRepeated.empty());
+		CHECK(routed.Shift && !routed.KeyDown.empty());
+		collector.Reset();
+		collector.PeekFrame(routed, { kW, kH }, 60.0f);
+		CHECK(!routed.Shift && routed.KeyDown.empty());
+	}
+
 	void TestSetEditingTextPreset()
 	{
 		UiNode root = MakeNode("root", "Panel");
@@ -475,6 +509,7 @@ int main()
 		TestWheelScrollStep();
 		TestTextFieldUnicodeBackspace();
 		TestSetEditingTextPreset();
+		TestCollectorSnapshotAndFocus();
 	}
 	catch (const std::exception& error)
 	{

@@ -3,22 +3,25 @@
 
 #include "World/Core/Log.h"
 #include "World/Core/Application.h"
-#include "World/Core/Input.h"
+#include "World/Core/KeyCodes.h"
 #include "World/Core/Window.h"
 #include "World/Gameplay/Runtime/GameApp.h"
 #include "World/UI/UiDocument.h"
 #include "World/UI/UiNodeRegistry.h"
 #include "World/UI/UiPainter.h"
+#include "World/UI/UiResources.h"
 #include "World/UI/UiTypes.h"
 #include "World/UI/UiWorldProjector.h"
 #include "World/Utils/Paths.h"
 #include "World/WUI/WuiAccessibility.h"
+#include "World/WUI/WuiRhiBackend.h"
 #include "World/WUI/WuiScriptedInput.h"
 
 #include <GLFW/glfw3.h>
 
 #include <algorithm>
 #include <cstdlib>
+#include <cmath>
 #include <fstream>
 #include <system_error>
 #include <vector>
@@ -28,6 +31,45 @@ namespace World
 	namespace
 	{
 		UiHost* s_ActiveUiHost = nullptr;
+
+		void ApplyPageAlpha(Wui::WuiContext& ctx, size_t start, float alpha)
+		{
+			if (alpha >= 1.0f) return;
+			auto& commands = ctx.Commands();
+			for (size_t i = start; i < commands.size(); ++i)
+			{
+				auto& c = commands[i];
+				c.Color.A *= alpha;
+				c.ShadowColor.A *= alpha;
+				c.TextShadowColor.A *= alpha;
+				c.TextOutlineColor.A *= alpha;
+				for (auto& corner : c.Corners) corner.A *= alpha;
+			}
+		}
+
+		float PageOpacity(const UI::UiScreen& screen, float elapsed)
+		{
+			float duration = screen.GameTheme().AnimFastMs;
+			auto curve = UI::UiAnimator::FindCurve(UI::kUiCurveEaseInOut);
+			if (!screen.Document().Nodes.empty())
+			{
+				const auto& root = screen.Document().Nodes.front();
+				if (const auto* p = root.FindProp("reducedMotion"); p && UI::IsUiPropertyTruthy(p->Value))
+					return 1.0f;
+				if (const auto* p = root.FindProp("durationMs"))
+				{
+					char* end = nullptr;
+					const float ms = std::strtof(p->Value.c_str(), &end);
+					if (end != p->Value.c_str() && !*end && std::isfinite(ms))
+						duration = std::clamp(ms, 0.0f, 2000.0f);
+				}
+				if (const auto* p = root.FindProp("curve"))
+					if (auto custom = UI::UiAnimator::FindCurve(p->Value)) curve = custom;
+			}
+			if (!(duration > 0) || elapsed * 1000 >= duration) return 1.0f;
+			const float t = elapsed * 1000 / duration;
+			return std::clamp(curve ? curve(t) : t, 0.0f, 1.0f);
+		}
 
 		//
 		//
@@ -63,10 +105,24 @@ namespace World
 	std::filesystem::path UiHost::FirstUiDocument(const std::filesystem::path& candidate)
 	{
 		std::error_code error;
-		if (std::filesystem::is_regular_file(candidate, error))
-			return candidate.extension() == UI::kUiDocumentExtension ? candidate : std::filesystem::path {};
-		if (!std::filesystem::is_directory(candidate, error))
+		if (UI::UiResourceExists(candidate))
+			return (candidate.extension() == UI::kUiDocumentExtension || UI::IsUiLayoutModule(candidate))
+				? candidate : std::filesystem::path {};
+		const auto packedHud = [&]() -> std::filesystem::path {
+			if (candidate.filename() != "ui") return {};
+			std::vector<uint8_t> name;
+			if (UI::ReadUiBytes(candidate / ".wui-default", name))
+			{
+				const auto file = std::filesystem::u8path(std::string(name.begin(), name.end()));
+				if (file == file.filename() && (file.extension() == ".wui" || UI::IsUiLayoutModule(file))
+					&& UI::UiResourceExists(candidate / file))
+					return candidate / file;
+			}
+			if (UI::UiResourceExists(candidate / "hud.wui")) return candidate / "hud.wui";
 			return {};
+		};
+		if (UI::UiPackageOnly() || !std::filesystem::is_directory(candidate, error))
+			return packedHud();
 
 		std::vector<std::filesystem::path> documents;
 		std::filesystem::directory_iterator iterator(candidate, error);
@@ -75,11 +131,11 @@ namespace World
 		{
 			const std::filesystem::directory_entry& entry = *iterator;
 			std::error_code entryError;
-			if (entry.path().extension() == UI::kUiDocumentExtension && entry.is_regular_file(entryError))
+			if ((entry.path().extension() == UI::kUiDocumentExtension || UI::IsUiLayoutModule(entry.path())) && entry.is_regular_file(entryError))
 				documents.push_back(entry.path());
 		}
 		if (documents.empty())
-			return {};
+			return packedHud();
 		std::sort(documents.begin(), documents.end());
 		return documents.front();
 	}
@@ -87,6 +143,13 @@ namespace World
 	UiHost* UiHost::GetActive()
 	{
 		return s_ActiveUiHost;
+	}
+
+	UiHost::~UiHost()
+	{
+		if (s_ActiveUiHost == this)
+			s_ActiveUiHost = nullptr;
+		Wui::WuiTextFocus::Get().BeginContextFrame(this);
 	}
 
 	std::filesystem::path UiHost::ResolveDocumentPath() const
@@ -131,24 +194,18 @@ namespace World
 		if (documentPath.is_relative())
 			documentPath = m_ContentRoot / documentPath;
 
-		if (!std::filesystem::exists(documentPath))
-		{
-			std::filesystem::path alt = m_ContentRoot / "ui" / path.filename();
-			if (std::filesystem::exists(alt))
-				documentPath = alt;
-			else
-			{
-				WLD_CORE_WARN("[ui] cannot open UI document '{0}': file not found", documentPath.string());
-				return false;
-			}
-		}
-
 		UI::UiDocument document;
 		std::string error;
 		if (!UI::UiDocumentIO::LoadFile(documentPath, document, &error))
 		{
-			WLD_CORE_WARN("[ui] game UI disabled: cannot load '{0}': {1}", documentPath.string(), error);
-			return false;
+			const auto alt = m_ContentRoot / "ui" / path.filename();
+			if (UI::UiResourceExists(documentPath) || alt == documentPath ||
+				!UI::UiDocumentIO::LoadFile(alt, document, &error))
+			{
+				WLD_CORE_WARN("[ui] cannot load '{0}': {1}", documentPath.string(), error);
+				return false;
+			}
+			documentPath = alt;
 		}
 
 		std::string typeError;
@@ -160,16 +217,22 @@ namespace World
 		}
 
 		std::string buildError;
-		if (!m_Screen.Build(document, &buildError))
+		UI::UiScreen replacement;
+		if (!replacement.Build(document, &buildError))
 		{
 			WLD_CORE_WARN("[ui] game UI disabled: {0} (document '{1}')",
 				buildError, documentPath.string());
 			return false;
 		}
 
+		EndDocument(m_Presented && !m_ReducedMotion && !m_Navigator.TopInteractivePage() &&
+			m_Screen.Document().FormatVersion >= 2 && document.FormatVersion >= 2 &&
+			document.DocumentKey != m_Screen.Document().DocumentKey);
+		m_Screen = std::move(replacement);
 		m_DocumentPath = documentPath.string();
-		m_Bindings.Attach(m_Screen);
-		m_Overrides.Clear();
+		m_MainFrame.Attach(m_Screen, UI::UiNavigator::AllocateInstance());
+		m_A11yDumpWritten = false;
+		m_Presented = false;
 		m_BindingProblemReported = false;
 		if (const char* dump = std::getenv("WLD_UI_A11Y_DUMP"))
 			if (dump[0] != '\0')
@@ -190,6 +253,13 @@ namespace World
 
 	void UiHost::CloseDocument()
 	{
+		EndDocument(false);
+	}
+
+	void UiHost::EndDocument(bool fadeOut)
+	{
+		m_Outgoing.reset();
+		m_FadeTime = 0;
 		if (!m_Enabled)
 			return;
 
@@ -205,15 +275,18 @@ namespace World
 			Wui::WuiAccessibility::Get().ClearPanel(m_WindowKey, panel);
 		}
 
+		CancelInput();
 		ClearPages();
+		m_MainFrame = {};
+		if (fadeOut) m_Outgoing = std::make_unique<UI::UiScreen>(std::move(m_Screen));
 		m_Screen = UI::UiScreen {};
 		m_DocumentPath.clear();
 		m_A11yDumpPath.clear();
 		m_Enabled = false;
 		m_DocumentStamp = DocumentStamp {};
-		m_Bindings.Reset();
-		m_Overrides.Clear();
-		m_ScriptOverrides.Clear();
+		m_Presented = false;
+		m_BindingRuntime = {};
+		m_HasBindingRuntime = false;
 		WLD_CORE_INFO("[ui] game UI document closed");
 	}
 
@@ -237,149 +310,169 @@ namespace World
 
 	void UiHost::SetSurface(const UI::UiSurface& surface)
 	{
+		if (!m_HasSurface || m_Surface.PhysicalSize != surface.PhysicalSize || m_Surface.DpiScale != surface.DpiScale)
+			m_Presented = false;
 		m_Surface = surface;
 		m_HasSurface = true;
 	}
 
 	void UiHost::SetOrigin(glm::vec2 origin)
 	{
+		if (m_Origin != origin)
+			m_Presented = false;
 		m_Origin = origin;
 	}
 
 	void UiHost::ClearSurface()
 	{
+		m_Presented = false;
 		m_HasSurface = false;
 		m_Origin = glm::vec2 { 0.0f, 0.0f };
 	}
 
-	void UiHost::DrawFrame(Wui::WuiContext& ctx, const Wui::WuiInputState& input)
+	void UiHost::ResolveProperties(UI::UiFrameState& frame)
 	{
-		if (!m_Enabled)
-			return;
-
-		if (m_Router.IsEditing())
+		const UI::UiBindingDataSource source { m_BindingVersion, &m_BindingRuntime };
+		frame.Resolve(m_HasBindingRuntime ? &source : nullptr);
+		if (!frame.Bindings.Warnings().empty() && !m_BindingProblemReported)
 		{
-			ctx.SetTextInputActive(true);
+			m_BindingProblemReported = true;
+			const auto& first = frame.Bindings.Warnings().front();
+			WLD_CORE_WARN("[ui] binding '{0}' (node '{1}', target '{2}') not resolved: {3}",
+				first.Source, first.NodeId, first.Target, first.Message);
 		}
+	}
 
-		UI::UiSurface surface;
-		if (m_HasSurface)
-			surface = m_Surface;
-		else
-		{
-			surface.PhysicalSize = input.ViewportSize;
-			surface.DpiScale = PlatformContentScale();
-		}
-
-		const UI::UiDocument& document = m_Screen.Document();
+	bool UiHost::PreparePage(UI::UiScreen& screen, UI::UiFrameState& frame, const UI::UiSurface& surface)
+	{
+		ResolveProperties(frame);
+		const auto& document = screen.Document();
 		UI::UiViewport viewport = UI::ComputeUiViewport(document.Design, document.SafeArea, surface);
 		viewport.PhysicalOrigin = m_Origin;
-		if (!m_Screen.Layout(viewport))
-			return;
-
+		if (!screen.Layout(viewport))
+			return false;
 		if (m_WorldSpaceEnabled)
 		{
 			UI::UiWorldCamera worldCamera = m_WorldCamera;
-			const float uiScale = Wui::UiScale() > 0.0f ? Wui::UiScale() : 1.0f;
-			worldCamera.ScreenSize /= uiScale;
-			const UI::UiWorldResult world = UI::ApplyWorldAnchors(
-				m_Screen, viewport, worldCamera, m_WorldResolver);
+			// Project NDC into the same coordinate space as the presented page.
+			// Host framebuffers may use another scale or a docked sub-viewport.
+			worldCamera.ScreenSize = surface.PhysicalSize;
+			const UI::UiWorldResult world = UI::ApplyWorldAnchors(screen, viewport, worldCamera, m_WorldResolver);
 			if (!world.Warnings.empty() && !m_WorldProblemReported)
 			{
 				m_WorldProblemReported = true;
 				WLD_CORE_WARN("[ui] world-space anchor: {0}", world.Warnings.front());
 			}
 		}
+		return true;
+	}
 
-		if (m_Bindings.Count() > 0 && m_HasBindingRuntime)
-		{
-			m_Bindings.Refresh(UI::UiBindingDataSource { m_BindingVersion, &m_BindingRuntime });
-			m_Overrides.Clear();
-			for (const UI::UiBinding& binding : m_Bindings.Entries())
-			{
-				std::string value;
-				if (m_Bindings.Value(binding.NodeId, binding.Target, value))
-					m_Overrides.Set(binding.NodeId, binding.Target, std::move(value));
-			}
-			for (const auto& entry : m_ScriptOverrides.Entries())
-			{
-				m_Overrides.Set(entry.NodeId, entry.Property, entry.Value);
-			}
-			if (!m_Bindings.Warnings().empty() && !m_BindingProblemReported)
-			{
-				m_BindingProblemReported = true;
-				const UI::UiBindingWarning& first = m_Bindings.Warnings().front();
-				WLD_CORE_WARN("[ui] binding '{0}' (node '{1}', target '{2}') not resolved: {3}",
-					first.Source, first.NodeId, first.Target, first.Message);
-			}
-		}
-		else if (!m_ScriptOverrides.Empty())
-		{
-			for (const auto& entry : m_ScriptOverrides.Entries())
-				m_Overrides.Set(entry.NodeId, entry.Property, entry.Value);
-		}
+	void UiHost::DrawFrame(Wui::WuiContext& ctx, const Wui::WuiInputState& input)
+	{
+		const auto now = std::chrono::steady_clock::now();
+		const float dt = m_LastPaint.time_since_epoch().count() ? std::chrono::duration<float>(now - m_LastPaint).count() : 0;
+		m_LastPaint = now;
+		DrawFrame(ctx, input, dt);
+	}
 
+	void UiHost::DrawFrame(Wui::WuiContext& ctx, const Wui::WuiInputState& input, float elapsedSeconds)
+	{
+		const float dt = std::isfinite(elapsedSeconds) ? std::max(0.0f, elapsedSeconds) : 0;
+		if (!m_Enabled)
+			return;
+		if (!m_Presented || m_PresentedRevision != m_Navigator.Revision())
+		{
+			m_Router.CancelCapture();
+			if (m_PresentedRevision != m_Navigator.Revision())
+				m_Router.Reset();
+		}
+		SyncPages();
+		const UI::UiSurface surface = m_HasSurface ? m_Surface : UI::UiSurface { input.ViewportSize, 1.0f };
+		const std::string panel = m_PanelId.empty() ? m_Screen.Document().Screen : m_PanelId;
 		if (m_A11yMode == UiHostAccessibilityMode::OwnChannel)
-		{
-			const std::string panel = m_PanelId.empty() ? document.Screen : m_PanelId;
 			Wui::WuiAccessibility::Get().ClearPanel(m_WindowKey, panel);
-		}
 
-		UI::UiPaintOptions options;
-		options.WindowKey = m_WindowKey;
-		options.PanelId = m_PanelId.empty() ? document.Screen : m_PanelId;
-		options.RegisterAccessibility = true;
-		options.Overrides = &m_Overrides;
-		options.HoveredNodeId = m_Router.LastFrame().HitId;
-		if (input.MouseDown[0] && !options.HoveredNodeId.empty())
-			options.PressedNodeId = options.HoveredNodeId;
-		options.FocusedNodeId = m_Router.FocusedId();
-		if (m_Router.IsDragging())
-			options.DraggingNodeId = m_Router.DraggingId();
-		if (m_Router.IsEditing())
+		const auto* top = m_Navigator.TopInteractivePage();
+		const uint64_t interactive = top ? top->Instance : m_MainFrame.Instance;
+		m_Presented = false;
+		float opacity = 1;
+		if (m_Outgoing)
 		{
-			options.EditingNodeId = m_Router.EditingNodeId();
-			options.EditingText = m_Router.EditingText();
-		}
-
-		const std::vector<UI::UiDrawItem> layers = m_Navigator.Layers();
-		if (!layers.empty())
-		{
-			for (const HostedPage& hosted : m_Pages)
+			const auto& vp = m_Outgoing->Viewport();
+			m_FadeTime += dt;
+			if (!top && !m_ReducedMotion && vp.PhysicalOrigin == m_Origin && vp.PhysicalSize == surface.PhysicalSize)
+				opacity = PageOpacity(m_Screen, m_FadeTime);
+			if (opacity < 1)
 			{
-				if (hosted.Screen != nullptr)
-					hosted.Screen->Layout(viewport);
+				UI::UiPaintOptions retired;
+				retired.RegisterAccessibility = false;
+				retired.InteractivePage = false;
+				const auto start = ctx.Commands().size();
+				UI::UiPainter::Paint(ctx, *m_Outgoing, retired);
+				ApplyPageAlpha(ctx, start, 1 - opacity);
 			}
-			for (const UI::UiDrawItem& item : layers)
+			else m_Outgoing.reset();
+		}
+		const auto paint = [&](UI::UiScreen& screen, UI::UiFrameState& frame, const std::string& page, int layer) {
+			if (!PreparePage(screen, frame, surface))
+				return;
+			UI::UiPaintOptions options;
+			options.WindowKey = m_WindowKey;
+			options.PanelId = panel;
+			options.Page = page;
+			options.Layer = layer;
+			frame.Motion.Advance(dt);
+			options.Motion = &frame.Motion;
+			options.ReducedMotion = m_ReducedMotion;
+			options.PageInstance = frame.Instance;
+			options.InteractivePage = interactive == frame.Instance && opacity > 0;
+			options.RegisterAccessibility = true;
+			options.Overrides = &frame.Overrides;
+			if (options.InteractivePage)
 			{
-				if (item.Page == nullptr || item.Page->Screen == nullptr)
-					continue;
-				UI::UiPaintOptions pageOptions = options;
-				pageOptions.Page = item.Page->Name;
-				pageOptions.Layer = static_cast<int>(item.Layer);
-				const UI::UiPaintResult pageResult =
-					UI::UiPainter::Paint(ctx, *item.Page->Screen, pageOptions);
-				if (!pageResult.Ok() && !m_PaintProblemReported)
+				m_Presented = true;
+				m_Router.Refresh(screen, input.MousePos);
+				options.HoveredNodeId = m_Router.LastFrame().HitId;
+				if (!m_Router.PressCancelled())
+					options.PressedNodeId = m_Router.PressedId();
+				options.FocusedNodeId = m_Router.FocusedId();
+				if (m_Router.IsDragging())
+					options.DraggingNodeId = m_Router.DraggingId();
+				if (m_Router.IsEditing())
 				{
-					m_PaintProblemReported = true;
-					const std::string first = pageResult.Errors.empty() ? std::string("(unknown)")
-						: pageResult.Errors.front().Message;
-					WLD_CORE_WARN("[ui] {0} node(s) skipped while painting page '{1}': {2}",
-						pageResult.SkippedNodes, item.Page->Name, first);
+					options.EditingNodeId = m_Router.EditingNodeId();
+					options.EditingText = m_Router.EditingText();
+					ctx.SetFocus(Wui::HashId(options.EditingNodeId.c_str()));
+					ctx.SetTextInputActive(true);
 				}
 			}
-			return;
-		}
+			const auto start = ctx.Commands().size();
+			const auto result = UI::UiPainter::Paint(ctx, screen, options);
+			ApplyPageAlpha(ctx, start, opacity);
+			if (!result.Ok() && !m_PaintProblemReported)
+			{
+				m_PaintProblemReported = true;
+				WLD_CORE_WARN("[ui] {0} node(s) skipped while painting '{1}': {2}", result.SkippedNodes,
+					page, result.Errors.empty() ? std::string("(unknown)") : result.Errors.front().Message);
+			}
+		};
 
-		const UI::UiPaintResult result = UI::UiPainter::Paint(ctx, m_Screen, options);
-		if (!result.Ok() && !m_PaintProblemReported)
+		if (!top)
+			paint(m_Screen, m_MainFrame, m_Screen.Document().Screen, 0);
+		else
 		{
-			m_PaintProblemReported = true;
-			const std::string first = result.Errors.empty() ? std::string("(unknown)")
-				: result.Errors.front().Message;
-			WLD_CORE_WARN("[ui] {0} node(s) skipped while painting '{1}': {2}",
-				result.SkippedNodes, m_DocumentPath, first);
+			for (const auto& item : m_Navigator.Layers())
+			{
+				if (!item.Page)
+					continue;
+				for (auto& hosted : m_Pages)
+					if (hosted.Frame.Instance == item.Page->Instance)
+						paint(*hosted.Screen, hosted.Frame, item.Page->Name, static_cast<int>(item.Layer));
+			}
 		}
+		m_PresentedRevision = m_Navigator.Revision();
+		// The context now owns text focus until the next BeginFrame.
+		Wui::WuiTextFocus::Get().BeginContextFrame(this);
 	}
 
 	bool UiHost::WriteAccessibilityDump(const std::filesystem::path& path) const
@@ -432,141 +525,111 @@ namespace World
 		return stamp;
 	}
 
+	bool UiHost::RebuildPage(UI::UiScreen& screen, UI::UiFrameState& frame,
+		const UI::UiDocument& document, std::string& error)
+	{
+		UI::UiScreen next;
+		if (!ValidateNodeTypes(document, &error) || !next.Build(document, &error))
+			return false;
+
+		const auto& previous = screen.Document();
+		const bool sameDocument = document.FormatVersion == previous.FormatVersion &&
+			(document.DocumentKey.empty() ? document.Screen == previous.Screen :
+				document.DocumentKey == previous.DocumentKey);
+		const auto migrated = [&](std::string_view alias) -> const UI::UiNodeInstance* {
+			const auto* old = sameDocument ? screen.Find(alias) : nullptr;
+			if (!old || !old->Source || (old->Source->NodeKey.empty() && old->Source->IdWasGenerated))
+				return nullptr;
+			const auto* replacement = UI::FindUiNodeByKey(next,
+				old->Source->NodeKey.empty() ? old->Id : old->Source->NodeKey);
+			return replacement && replacement->Type == old->Type ? replacement : nullptr;
+		};
+
+		const bool hadInput = frame.Instance == m_Router.PageInstance();
+		const auto* focus = hadInput ? migrated(m_Router.FocusedId()) : nullptr;
+		const std::string focusId = focus ? focus->Id : std::string();
+		std::vector<std::pair<std::string, glm::vec2>> scroll;
+		for (const auto& node : screen.Nodes())
+		{
+			if (!screen.IsScrollContainer(node))
+				continue;
+			const auto* target = migrated(node.Id);
+			if (target && next.IsScrollContainer(*target))
+				scroll.emplace_back(target->Id, screen.ScrollOffset(node.Id));
+		}
+		UI::UiPropertyOverrideTable overrides;
+		for (const auto& entry : frame.ScriptOverrides.Entries())
+			if (const auto* target = migrated(entry.NodeId))
+				overrides.Set(target->Id, entry.Property, entry.Value);
+
+		uint64_t instance = frame.Instance;
+		if (!sameDocument)
+			instance = &screen == &m_Screen ? UI::UiNavigator::AllocateInstance() : m_Navigator.RenewInstance(instance);
+		const auto viewport = screen.Viewport();
+		screen = std::move(next);
+		frame.Attach(screen, instance);
+		frame.ScriptOverrides = std::move(overrides);
+		ResolveProperties(frame);
+		screen.Layout(viewport);
+		for (const auto& [alias, offset] : scroll)
+			screen.SetScrollOffset(alias, offset);
+		if (hadInput)
+		{
+			m_Router.Reset();
+			if (!focusId.empty())
+				m_Router.RestoreFocus(screen, focusId, instance);
+		}
+		return true;
+	}
+
 	bool UiHost::Reload(std::string* error)
 	{
-		const auto fail = [error](const std::string& message) {
-			if (error)
-				*error = message;
-			return false;
-		};
-
 		if (!m_Enabled || m_DocumentPath.empty())
-			return fail("no .wui document is loaded");
-
-		const std::filesystem::path documentPath(m_DocumentPath);
-		const DocumentStamp stampBefore = ReadDocumentStamp(documentPath);
-
-		std::vector<std::pair<std::string, glm::vec2>> scrollOffsets;
-		for (const UI::UiNodeInstance& node : m_Screen.Nodes())
 		{
-			const glm::vec2 offset = m_Screen.ScrollOffset(node.Id);
-			if (offset.x != 0.0f || offset.y != 0.0f)
-				scrollOffsets.emplace_back(node.Id, offset);
+			if (error)
+				*error = "no UI document is loaded";
+			return false;
 		}
-		const std::string focusedId = m_Router.FocusedId();
-		const UI::UiFocusDomain focusDomain = m_Router.FocusDomain();
-
-		struct PageRecord
-		{
-			UI::UiLayer Layer = UI::UiLayer::Page;
-			std::string Name;
-			const UI::UiScreen* Screen = nullptr;
-		};
-		std::vector<PageRecord> recordedPages;
-		for (int layer = 0; layer < UI::kUiLayerCount; ++layer)
-		{
-			const UI::UiLayer current = static_cast<UI::UiLayer>(layer);
-			for (const UI::UiPage& page : m_Navigator.LayerPages(current))
-				recordedPages.push_back(PageRecord { current, page.Name, page.Screen });
-		}
-
-		UI::UiDocument document;
-		std::string loadError;
-		if (!UI::UiDocumentIO::LoadFile(documentPath, document, &loadError))
-		{
-			m_DocumentStamp = stampBefore;
-			m_LastReloadError = loadError.empty()
-				? "cannot read '" + m_DocumentPath + "'" : loadError;
-			return fail(m_LastReloadError);
-		}
-
-		std::string typeError;
-		if (!ValidateNodeTypes(document, &typeError))
-		{
-			m_DocumentStamp = stampBefore;
-			m_LastReloadError = typeError;
-			return fail(m_LastReloadError);
-		}
-
-		std::string buildError;
-		if (!m_Screen.Build(document, &buildError))
-		{
-			m_DocumentStamp = stampBefore;
-			m_LastReloadError = buildError.empty() ? std::string("cannot build UI screen") : buildError;
-			return fail(m_LastReloadError);
-		}
-
-		m_DocumentStamp = ReadDocumentStamp(documentPath);
+		SyncPages();
 		m_LastReloadError.clear();
-
-		m_Bindings.Attach(m_Screen);
-		m_Overrides.Clear();
-		m_BindingProblemReported = false;
-		m_PaintProblemReported = false;
-		m_WorldProblemReported = false;
-
-		if (m_Screen.Viewport().Scale > 0.0f)
-			m_Screen.Layout(m_Screen.Viewport());
-
-		for (const auto& [id, offset] : scrollOffsets)
-			m_Screen.SetScrollOffset(id, offset);
-		if (!focusedId.empty() && !m_Router.SetFocus(m_Screen, focusedId, focusDomain))
-			m_Router.ClearFocus();
-
-		std::size_t reloadedPages = 0;
-		for (HostedPage& hosted : m_Pages)
-		{
-			if (hosted.Screen == nullptr || hosted.DocumentPath.empty())
-				continue;
-			UI::UiDocument pageDocument;
-			std::string pageError;
-			const bool pageLoaded = UI::UiDocumentIO::LoadFile(hosted.DocumentPath, pageDocument, &pageError)
-				&& ValidateNodeTypes(pageDocument, &pageError)
-				&& hosted.Screen->Build(pageDocument, &pageError);
-			hosted.Stamp = ReadDocumentStamp(hosted.DocumentPath);
-			if (!pageLoaded)
+		const auto reload = [&](const std::filesystem::path& path, DocumentStamp& stamp,
+			UI::UiScreen& screen, UI::UiFrameState& frame) {
+			stamp = ReadDocumentStamp(path);
+			UI::UiDocument document;
+			std::string problem;
+			if (!UI::UiDocumentIO::LoadFile(path, document, &problem) ||
+				!RebuildPage(screen, frame, document, problem))
 			{
-				WLD_CORE_WARN("[ui] page document '{0}' kept the previous version: {1}",
-					hosted.DocumentPath.string(), pageError);
-				continue;
+				if (m_LastReloadError.empty())
+					m_LastReloadError = path.string() + ": " + (problem.empty() ? "reload failed" : problem);
+				return false;
 			}
-			++reloadedPages;
-		}
+			return true;
+		};
 
-		if (!recordedPages.empty())
+		// The navigator stores addresses of the hosted screens. Replace their
+		// contents in place: no Reset/Push, transition restart or lifecycle callbacks.
+		const bool primary = reload(m_DocumentPath, m_DocumentStamp, m_Screen, m_MainFrame);
+		bool changed = primary;
+		for (auto& hosted : m_Pages)
+			if (!hosted.DocumentPath.empty())
+				changed |= reload(hosted.DocumentPath, hosted.Stamp, *hosted.Screen, hosted.Frame);
+		if (changed)
 		{
-			m_Navigator.Reset();
-			std::size_t restoredPages = 0;
-			for (int layer = 0; layer < UI::kUiLayerCount; ++layer)
-			{
-				const UI::UiLayer current = static_cast<UI::UiLayer>(layer);
-				for (const PageRecord& record : recordedPages)
-				{
-					if (record.Layer != current || record.Screen == nullptr)
-						continue;
-					const UI::UiPage page = UI::MakeUiPage(*record.Screen, record.Name);
-					const bool pushed = current == UI::UiLayer::Page ? m_Navigator.Push(page)
-						: current == UI::UiLayer::Modal ? m_Navigator.PushModal(page)
-						: m_Navigator.PushLayer(current, page);
-					if (pushed)
-						++restoredPages;
-				}
-			}
-			WLD_CORE_INFO("[ui] page stack migrated across reload: {0}/{1} page(s) restored, "
-				"{2} page document(s) re-read, {3} modal(s), top '{4}'",
-				restoredPages, recordedPages.size(), reloadedPages, m_Navigator.ModalCount(),
-				m_Navigator.Top() != nullptr ? m_Navigator.Top()->Name : std::string("(none)"));
+			m_Presented = false;
+			m_Router.CancelCapture();
+			m_Commands.Clear();
+			Wui::WuiTextFocus::Get().BeginContextFrame(this);
+			m_BindingProblemReported = m_PaintProblemReported = m_WorldProblemReported = false;
 		}
-
-		WLD_CORE_INFO("[ui] document reloaded: '{0}' (screen '{1}', {2} nodes, {3} scroll offset(s) kept, focus '{4}')",
-			m_DocumentPath, m_Screen.Document().Screen, m_Screen.Count(), scrollOffsets.size(),
-			m_Router.FocusedId());
-		return true;
+		if (error)
+			*error = m_LastReloadError;
+		return primary && m_LastReloadError.empty();
 	}
 
 	void UiHost::PollDocumentChanges()
 	{
-		if (!m_Enabled || m_DocumentPath.empty())
+		if (!m_Enabled || m_DocumentPath.empty() || UI::UiPackageOnly())
 			return;
 
 		bool dirty = false;
@@ -610,6 +673,26 @@ namespace World
 		return xScale;
 	}
 
+	void UiPlatformInputSampler::SuppressPointer(Wui::WuiInputState& input)
+	{
+		input.MousePos = { -10000.0f, -10000.0f };
+		input.Wheel = 0.0f;
+		for (int button = 0; button < 3; ++button)
+		{
+			input.MouseDown[button] = input.MouseClicked[button] = false;
+			input.MouseReleased[button] = input.MouseDoubleClicked[button] = false;
+		}
+	}
+
+	void UiPlatformInputSampler::SuppressKeyboard(Wui::WuiInputState& input)
+	{
+		input.KeyPressed.clear();
+		input.KeyDown.clear();
+		input.KeyRepeated.clear();
+		input.TextInput.clear();
+		input.Shift = input.Ctrl = input.Alt = input.WantKeyboard = false;
+	}
+
 	Wui::WuiInputState UiPlatformInputSampler::Sample(glm::vec2 viewportSize, const std::string& windowKey,
 		bool applyScriptedInput, bool suppressDevicePointer)
 	{
@@ -618,38 +701,42 @@ namespace World
 		if (!Application::HasInstance())
 			return state;
 
-		if (suppressDevicePointer)
-		{
-			if (applyScriptedInput)
-			{
-				Wui::WuiScriptedInput::Get().Apply(windowKey, state);
-			}
-			for (int button = 0; button < 3; ++button)
-				m_PrevDown[button] = state.MouseDown[button];
-			return state;
-		}
-
+		const auto& window = Application::Get().GetWindow();
+		const bool focused = window.IsFocused();
+		m_LostFocus = !focused && m_Focused;
+		m_Focused = focused;
 		const float scale = Wui::UiScale() > 0.0f ? Wui::UiScale() : 1.0f;
-		const auto position = Input::GetMousePosition();
-		state.MousePos = glm::vec2(position.first, position.second) / scale;
-
-		for (int button = 0; button < 3; ++button)
-		{
-			const bool down = Input::IsMouseButtonPressed(button);
-			state.MouseDown[button] = down;
-			state.MouseClicked[button] = down && !m_PrevDown[button];
-				m_PrevDown[button] = down;
-		}
-
-		state.Wheel = Input::GetScrollDelta().second;
-
+		Wui::WuiRhiBackend::PeekMainInput(state, viewportSize / scale, focused);
+		if (suppressDevicePointer || !focused)
+			SuppressPointer(state);
 		if (applyScriptedInput)
-		{
 			Wui::WuiScriptedInput::Get().Apply(windowKey, state);
-			for (int button = 0; button < 3; ++button)
-				m_PrevDown[button] = state.MouseDown[button];
-		}
 		return state;
+	}
+
+	void UiHost::CancelInput()
+	{
+		m_Router.Reset();
+		m_Commands.Clear();
+		m_ConsumedKeys.clear();
+		m_BlockKeyboard = m_BlockPointer = m_BlockWheel = false;
+		Wui::WuiTextFocus::Get().BeginContextFrame(this);
+	}
+
+	bool UiHost::BlocksGameplayKey(uint32_t key) const
+	{
+		return m_Enabled && (m_BlockKeyboard || m_Router.IsEditing() || m_Navigator.ModalCount() > 0 ||
+			std::find(m_ConsumedKeys.begin(), m_ConsumedKeys.end(), key) != m_ConsumedKeys.end());
+	}
+
+	void UiHost::FilterUnderlyingInput(Wui::WuiInputState& input) const
+	{
+		if (m_BlockPointer)
+			UiPlatformInputSampler::SuppressPointer(input);
+		else if (m_BlockWheel)
+			input.Wheel = 0.0f;
+		if (m_BlockKeyboard || m_Router.LastFrame().KeyboardConsumed)
+			UiPlatformInputSampler::SuppressKeyboard(input);
 	}
 
 	bool UiHost::RouteInput(const Wui::WuiInputState& input)
@@ -657,39 +744,195 @@ namespace World
 		if (!m_Enabled)
 			return false;
 
-		const UI::UiScreen* top = m_Navigator.TopInteractiveScreen();
-		if (top != nullptr && top != &m_Screen)
+		m_Commands.Clear();
+		Wui::WuiTextFocus::Get().BeginContextFrame(this);
+		SyncPages();
+		const auto* page = m_Navigator.TopInteractivePage();
+		const uint64_t instance = page ? page->Instance : m_MainFrame.Instance;
+		const bool modal = m_Navigator.TopLayer() != UI::UiLayer::Page;
+		const bool hadCapture = m_Router.HasCapture();
+		m_BlockPointer = m_BlockWheel = m_BlockKeyboard = modal;
+		m_ConsumedKeys.erase(std::remove_if(m_ConsumedKeys.begin(), m_ConsumedKeys.end(), [&](uint32_t key) {
+			return std::find(input.KeyDown.begin(), input.KeyDown.end(), key) == input.KeyDown.end();
+		}), m_ConsumedKeys.end());
+
+		// Never route a press to an unpresented page, or against geometry from
+		// before a surface/stack change. A pending release belongs to the old page.
+		if (!m_Presented || m_PresentedRevision != m_Navigator.Revision())
 		{
-			m_Router.SetCommandQueue(&m_Commands);
-			m_Router.Update(m_Navigator, input);
-			const UI::UiInputFrame& pageFrame = m_Router.LastFrame();
-			return pageFrame.PointerConsumed || pageFrame.WheelConsumed;
+			if (m_PresentedRevision != m_Navigator.Revision())
+				m_Router.Reset();
+			else
+				m_Router.CancelCapture();
+			m_BlockPointer |= hadCapture || input.MouseClicked[0] || input.MouseReleased[0];
+			return m_BlockPointer;
 		}
-		m_Router.Update(m_Screen, input, m_Commands);
-		const UI::UiInputFrame& frame = m_Router.LastFrame();
-		return frame.PointerConsumed || frame.WheelConsumed;
+
+		UI::UiScreen* screen = &m_Screen;
+		UI::UiFrameState* frame = &m_MainFrame;
+		if (page)
+		{
+			const auto found = std::find_if(m_Pages.begin(), m_Pages.end(),
+				[instance](const HostedPage& hosted) { return hosted.Frame.Instance == instance; });
+			if (found == m_Pages.end())
+			{
+				m_Router.Reset();
+				return modal;
+			}
+			screen = found->Screen.get();
+			frame = &found->Frame;
+		}
+		ResolveProperties(*frame);
+		const bool wasEditing = m_Router.IsEditing();
+		m_Router.SetCommandQueue(&m_Commands);
+		m_Router.UpdatePage(*screen, input, instance, modal, screen);
+		const auto& routed = m_Router.LastFrame();
+		m_BlockPointer |= routed.PointerConsumed || !routed.HitId.empty() || m_Router.HasCapture();
+		m_BlockWheel |= routed.WheelConsumed;
+		m_BlockKeyboard |= wasEditing || m_Router.IsEditing();
+		if (m_Router.IsEditing())
+			Wui::WuiTextFocus::Get().Set(this, Wui::HashId(m_Router.EditingNodeId().c_str()), m_WindowKey, m_PanelId);
+		if (routed.KeyboardConsumed)
+		{
+			for (uint32_t key : input.KeyPressed)
+			{
+				if (m_BlockKeyboard || key == Tab || key == Enter || key == KPEnter || key == Space ||
+					key == Up || key == Down || key == Left || key == Right)
+					if (std::find(m_ConsumedKeys.begin(), m_ConsumedKeys.end(), key) == m_ConsumedKeys.end())
+						m_ConsumedKeys.push_back(key);
+			}
+		}
+		return modal || routed.PointerConsumed || routed.WheelConsumed;
+	}
+
+	uint64_t UiHost::PageInstance(const UI::UiScreen& screen) const
+	{
+		if (!m_Enabled)
+			return 0;
+		if (&screen == &m_Screen)
+			return m_MainFrame.Instance;
+		for (const auto& hosted : m_Pages)
+			if (hosted.Screen.get() == &screen && m_Navigator.FindInstance(hosted.Frame.Instance))
+				return hosted.Frame.Instance;
+		const auto layers = m_Navigator.Layers();
+		for (auto item = layers.rbegin(); item != layers.rend(); ++item)
+			if (item->Page && item->Page->Screen == &screen)
+				return item->Page->Instance;
+		return 0;
+	}
+
+	const UI::UiScreen* UiHost::FindPage(uint64_t instance) const
+	{
+		if (!m_Enabled || !instance)
+			return nullptr;
+		if (m_MainFrame.Instance == instance)
+			return &m_Screen;
+		const auto* page = m_Navigator.FindInstance(instance);
+		if (!page)
+			return nullptr;
+		for (const auto& hosted : m_Pages)
+			if (hosted.Frame.Instance == instance)
+				return hosted.Screen.get();
+		return page->Screen;
+	}
+
+	UI::UiFrameState* UiHost::FindFrame(uint64_t instance)
+	{
+		if (instance == m_MainFrame.Instance)
+			return &m_MainFrame;
+		for (auto& hosted : m_Pages)
+			if (hosted.Frame.Instance == instance)
+				return &hosted.Frame;
+		return nullptr;
+	}
+
+	void UiHost::SyncPages()
+	{
+		const auto layers = m_Navigator.Layers();
+		m_Pages.erase(std::remove_if(m_Pages.begin(), m_Pages.end(), [&](const HostedPage& hosted) {
+			// A client can re-push an existing hosted screen. Keep that source
+			// alive until its last navigator reference has gone away.
+			return std::none_of(layers.begin(), layers.end(), [&](const auto& item) {
+				return item.Page && (item.Page->Instance == hosted.Frame.Instance ||
+					item.Page->Screen == hosted.Screen.get());
+			});
+		}), m_Pages.end());
+		// Public navigator clients can push the same const screen more than once.
+		// Each instance gets independent scroll, bindings and property storage.
+		for (const auto& item : layers)
+		{
+			if (!item.Page || !item.Page->Screen || FindFrame(item.Page->Instance))
+				continue;
+			HostedPage hosted;
+			hosted.Layer = item.Layer;
+			hosted.Screen = std::make_unique<UI::UiScreen>();
+			if (!hosted.Screen->Build(item.Page->Screen->Document()))
+				continue;
+			hosted.Frame.Attach(*hosted.Screen, item.Page->Instance);
+			m_Pages.push_back(std::move(hosted));
+		}
+	}
+
+	bool UiHost::SetPageProperty(uint64_t instance, std::string_view nodeKey, std::string_view prop,
+		std::string_view value)
+	{
+		if (!m_Enabled || !instance || prop.empty())
+			return false;
+		SyncPages();
+		auto* frame = FindFrame(instance);
+		const auto* screen = FindPage(instance);
+		const auto* node = screen ? UI::FindUiNodeByKey(*screen, nodeKey) : nullptr;
+		if (!frame || !node)
+			return false;
+		frame->ScriptOverrides.Set(node->Id, std::string(prop), std::string(value));
+		return true;
+	}
+
+	bool UiHost::GetPageProperty(uint64_t instance, std::string_view nodeKey,
+		std::string_view prop, std::string& value) const
+	{
+		const auto* screen = FindPage(instance);
+		const auto* node = screen ? UI::FindUiNodeByKey(*screen, nodeKey) : nullptr;
+		if (!node || !node->Source || prop.empty())
+			return false;
+		const UI::UiFrameState* frame = instance == m_MainFrame.Instance ? &m_MainFrame : nullptr;
+		for (const auto& hosted : m_Pages)
+			if (hosted.Frame.Instance == instance)
+				frame = &hosted.Frame;
+		if (const auto* script = frame ? frame->ScriptOverrides.Find(node->Id, prop) : nullptr)
+			value = *script;
+		else if (const auto* source = node->Source->FindProp(prop))
+			value = source->Value;
+		else
+			return false;
+		return true;
 	}
 
 	void UiHost::SetProperty(std::string nodeId, std::string prop, std::string value)
 	{
-		m_Overrides.Set(nodeId, prop, value);
-		m_ScriptOverrides.Set(std::move(nodeId), std::move(prop), std::move(value));
+		if (m_Enabled && m_Screen.Find(nodeId) && !prop.empty())
+			m_MainFrame.ScriptOverrides.Set(std::move(nodeId), std::move(prop), std::move(value));
 	}
 
 	std::string UiHost::GetProperty(std::string_view nodeId, std::string_view prop) const
 	{
-		if (const std::string* over = m_Overrides.Find(nodeId, prop))
+		if (const auto* over = m_MainFrame.ScriptOverrides.Find(nodeId, prop))
 			return *over;
-		if (const UI::UiNodeInstance* node = m_Screen.Find(nodeId))
-			if (node->Source)
-				if (const UI::UiProp* p = node->Source->FindProp(prop))
-					return p->Value;
+		if (const auto* node = m_Screen.Find(nodeId); node && node->Source)
+			if (const auto* p = node->Source->FindProp(prop))
+				return p->Value;
 		return {};
 	}
 
 	void UiHost::ClearScriptOverrides()
 	{
-		m_ScriptOverrides.Clear();
+		m_MainFrame.ScriptOverrides.Clear();
+		ResolveProperties(m_MainFrame);
+		for (auto& hosted : m_Pages)
+		{
+			hosted.Frame.ScriptOverrides.Clear();
+			ResolveProperties(hosted.Frame);
+		}
 	}
 
 	void UiHost::SetEditingText(std::string_view nodeId, std::string text)
@@ -716,9 +959,9 @@ namespace World
 		std::filesystem::path candidate = documentPath;
 		if (candidate.is_relative())
 			candidate = m_ContentRoot / candidate;
-		const std::filesystem::path resolved = FirstUiDocument(candidate);
+		const auto resolved = FirstUiDocument(candidate);
 		if (resolved.empty())
-			return fail("no .wui document at '" + candidate.string() + "'");
+			return fail("no UI document at '" + candidate.string() + "'");
 
 		UI::UiDocument document;
 		std::string loadError;
@@ -738,7 +981,13 @@ namespace World
 			: m_Navigator.PushLayer(layer, page);
 		if (!pushed)
 			return fail("navigator rejected the page");
-		m_Pages.push_back(HostedPage { layer, resolved, ReadDocumentStamp(resolved), std::move(screen) });
+		HostedPage hosted;
+		hosted.Layer = layer;
+		hosted.DocumentPath = resolved;
+		hosted.Stamp = ReadDocumentStamp(resolved);
+		hosted.Screen = std::move(screen);
+		hosted.Frame.Attach(*hosted.Screen, m_Navigator.LayerPages(layer).back().Instance);
+		m_Pages.push_back(std::move(hosted));
 		WLD_CORE_INFO("[ui] page loaded from '{0}' (screen '{1}', layer {2}, {3} nodes)",
 			resolved.string(), page.Name, UI::UiLayerName(layer), m_Pages.back().Screen->Count());
 		return true;

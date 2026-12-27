@@ -148,7 +148,9 @@ namespace World::Editor
             codex.Id = "codex";
             codex.Label = "Codex";
             codex.Toml = true;
-            codex.ConfigPaths = { profile / ".codex" / "config.toml" };
+            // A project-scoped MCP installation and a user installation both
+            // point at the same editor-side authoring session.
+            codex.ConfigPaths = { projectDir / ".codex" / "config.toml", profile / ".codex" / "config.toml" };
             codex.InstallProbes = {
                 profile / ".codex" / "config.toml",
                 profile / ".codex"

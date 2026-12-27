@@ -8,6 +8,8 @@
 
 #include "World/Core/Export.h"
 #include "World/UI/UiNodeRegistry.h"
+#include "World/UI/UiAnimator.h"
+#include <unordered_map>
 #include "World/UI/UiScreen.h"
 #include "World/WUI/WuiAccessibility.h"
 #include "World/WUI/WuiContext.h"
@@ -43,6 +45,20 @@ namespace World::UI
 		std::vector<UiPropertyOverride> m_Entries;
 	};
 
+	// Tracks are owned by the page or an isolated designer preview. A reversal
+	// starts at the currently displayed value, including for interpolated colours.
+	class WLD_API UiMotionState
+	{
+	public:
+		void Advance(float seconds);
+		float Sample(const std::string& node, const std::string& property, float target,
+			float durationMs, std::string_view curve);
+		void Reset();
+	private:
+		UiAnimator m_Animator;
+		std::unordered_map<std::string, std::unordered_map<std::string, float>> m_Targets;
+	};
+
 	struct UiPaintOptions
 	{
 		std::string WindowKey = "main";
@@ -57,6 +73,10 @@ namespace World::UI
 		std::string DraggingNodeId;
 		std::string EditingNodeId;
 		std::string EditingText;
+		uint64_t PageInstance = 0;
+		bool InteractivePage = true;
+		UiMotionState* Motion = nullptr;
+		bool ReducedMotion = false;
 	};
 
 	struct UiPaintError

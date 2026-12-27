@@ -1,5 +1,7 @@
 #include "wldpch.h"
 #include "World/UI/UiDocument.h"
+#include "World/UI/UiLuauDocument.h"
+#include "World/UI/UiResources.h"
 
 #include <yaml-cpp/yaml.h>
 
@@ -165,6 +167,8 @@ namespace World::UI
 			if (out.Type.empty())
 				return ctx.Fail(parentPath + ": 'Type' must not be empty");
 
+			if (const auto key = node["NodeKey"]) out.NodeKey = key.as<std::string>();
+			if (const auto name = node["DisplayName"]) out.DisplayName = name.as<std::string>();
 			if (const YAML::Node idNode = node["Id"])
 			{
 				if (!idNode.IsScalar())
@@ -263,6 +267,8 @@ namespace World::UI
 		{
 			out << YAML::BeginMap;
 			out << YAML::Key << "Id" << YAML::Value << node.Id;
+			if (!node.NodeKey.empty()) out << YAML::Key << "NodeKey" << YAML::Value << node.NodeKey;
+			if (!node.DisplayName.empty()) out << YAML::Key << "DisplayName" << YAML::Value << node.DisplayName;
 			out << YAML::Key << "Type" << YAML::Value << node.Type;
 
 			if (!node.Props.empty())
@@ -294,9 +300,9 @@ namespace World::UI
 				out << YAML::Key << "Padding" << YAML::Value << YAML::Flow << YAML::BeginSeq
 					<< node.Layout.Padding[0] << node.Layout.Padding[1]
 					<< node.Layout.Padding[2] << node.Layout.Padding[3] << YAML::EndSeq;
-				if (node.Layout.Kind == UiLayoutKind::Grid)
+				if (node.Layout.Columns != 2 || node.Layout.Kind == UiLayoutKind::Grid)
 					out << YAML::Key << "Columns" << YAML::Value << node.Layout.Columns;
-				if (node.Layout.Kind == UiLayoutKind::Flex)
+				if (node.Layout.RowMajor || node.Layout.Kind == UiLayoutKind::Flex)
 					out << YAML::Key << "RowMajor" << YAML::Value << node.Layout.RowMajor;
 				if (node.Layout.AutoSize)
 					out << YAML::Key << "AutoSize" << YAML::Value << true;
@@ -342,8 +348,9 @@ namespace World::UI
 	}
 
 
-	bool UiDocumentIO::Parse(std::string_view text, UiDocument& out, std::string* error)
+	bool UiDocumentIO::Parse(std::string_view text, UiDocument& result, std::string* error)
 	{
+		UiDocument out;
 		ParseCtx ctx { error };
 		try
 		{
@@ -356,13 +363,9 @@ namespace World::UI
 			else
 				out.FormatVersion = 0;
 
-			if (out.FormatVersion != kUiDocumentFormatVersion)
-			{
-				return ctx.Fail("Unsupported UI document format version " +
-					std::to_string(out.FormatVersion) + " (expected " +
-					std::to_string(kUiDocumentFormatVersion) +
-					"); this build does not migrate older documents");
-			}
+			if (out.FormatVersion != kUiDocumentFormatVersion && out.FormatVersion != kUiDocumentIdentityVersion)
+				return ctx.Fail("Unsupported UI document format version " + std::to_string(out.FormatVersion));
+			if (const auto key = root["DocumentKey"]) out.DocumentKey = key.as<std::string>();
 
 			const YAML::Node screen = root["Screen"];
 			if (!screen || !screen.IsScalar() || screen.Scalar().empty())
@@ -495,6 +498,7 @@ namespace World::UI
 				return ctx.Fail(message);
 			}
 
+			result = std::move(out);
 			return true;
 		}
 		catch (const std::exception& e)
@@ -505,16 +509,16 @@ namespace World::UI
 
 	bool UiDocumentIO::LoadFile(const std::filesystem::path& path, UiDocument& out, std::string* error)
 	{
-		std::ifstream file(path, std::ios::binary);
-		if (!file)
+		std::vector<uint8_t> bytes;
+		if (!ReadUiBytes(path, bytes))
 		{
-			if (error)
-				*error = "cannot open UI document: " + path.string();
+			if (error) *error = "cannot read UI layout: " + path.u8string();
 			return false;
 		}
-		std::ostringstream buffer;
-		buffer << file.rdbuf();
-		return Parse(buffer.str(), out, error);
+		const std::string_view source(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+		if (IsUiLayoutModule(path) && source.rfind("# WLD-UI-COOKED-1\n", 0) != 0)
+			return UiLuauDocument::Parse(source, out, error);
+		return Parse(source, out, error);
 	}
 
 	std::string UiDocumentIO::Serialize(const UiDocument& doc)
@@ -524,6 +528,7 @@ namespace World::UI
 
 		out << YAML::BeginMap;
 		out << YAML::Key << "FormatVersion" << YAML::Value << doc.FormatVersion;
+		if (!doc.DocumentKey.empty()) out << YAML::Key << "DocumentKey" << YAML::Value << doc.DocumentKey;
 		out << YAML::Key << "Screen" << YAML::Value << doc.Screen;
 
 		out << YAML::Key << "Design" << YAML::Value << YAML::BeginMap;
@@ -613,44 +618,109 @@ namespace World::UI
 
 	bool UiDocumentIO::SaveFile(const std::filesystem::path& path, const UiDocument& doc, std::string* error)
 	{
-		const std::string text = Serialize(doc);
-
-		std::error_code ec;
-		std::filesystem::path tmp = path;
-		tmp += ".tmp";
-		std::filesystem::path bak = path;
-		bak += ".bak";
-
+		if (path.extension() == ".luau")
 		{
-			std::ofstream file(tmp, std::ios::binary | std::ios::trunc);
-			if (!file)
-			{
-				if (error)
-					*error = "cannot write temporary UI document: " + tmp.string();
-				return false;
-			}
-			file << text;
-			if (!file.good())
-			{
-				if (error)
-					*error = "failed while writing UI document: " + tmp.string();
-				return false;
-			}
-		}
-
-		if (std::filesystem::exists(path, ec))
-		{
-			std::filesystem::remove(bak, ec);
-			std::filesystem::copy_file(path, bak, std::filesystem::copy_options::overwrite_existing, ec);
-		}
-		std::filesystem::remove(path, ec);
-		std::filesystem::rename(tmp, path, ec);
-		if (ec)
-		{
-			if (error)
-				*error = "failed to commit UI document: " + ec.message();
+			if (error) *error = "Save Luau layouts with their source";
 			return false;
 		}
+		std::string previous;
+		std::error_code ec;
+		const bool exists = std::filesystem::exists(path, ec);
+		if (ec) { if (error) *error = ec.message(); return false; }
+		if (exists)
+		{
+			std::ifstream file(path, std::ios::binary);
+			previous.assign(std::istreambuf_iterator<char>(file), {});
+			UiDocument old;
+			if (!file || !Parse(previous, old, error)) return false;
+		}
+		std::vector<UiValidationIssue> issues;
+		if (!ValidateUiDocument(doc, &issues))
+		{
+			if (error) *error = issues.front().Message;
+			return false;
+		}
+		const auto source = Serialize(doc);
+		UiDocument check;
+		if (!Parse(source, check, error) || !UiDocumentsEquivalent(doc, check))
+		{
+			if (error) *error = "Document cannot round-trip without changes";
+			return false;
+		}
+		return WriteSource(path, source, exists ? &previous : nullptr, error);
+	}
+
+	bool UiDocumentIO::WriteSource(const std::filesystem::path& path, const std::string& text,
+		const std::string* expected, std::string* error)
+	{
+		namespace fs = std::filesystem;
+		const fs::path temp = path.wstring() + L"." + fs::path(NewUiKey()).wstring() + L".tmp";
+		const auto fail = [&](std::string message)
+		{
+			std::error_code ignored;
+			fs::remove(temp, ignored);
+			if (error) *error = std::move(message);
+			return false;
+		};
+
+		const auto parse = [&](std::string_view input, UiDocument& doc, std::string* detail) {
+			return IsUiLayoutModule(path) ? UiLuauDocument::Parse(input, doc, detail) : Parse(input, doc, detail);
+		};
+		UiDocument doc;
+		if (!parse(text, doc, error)) return false;
+		std::error_code ec;
+		const bool existed = fs::exists(path, ec);
+		if (ec) return fail(ec.message());
+		std::string previous;
+		auto readOriginal = [&path](std::string& value)
+		{
+			std::ifstream in(path, std::ios::binary);
+			if (!in) return false;
+			value.assign(std::istreambuf_iterator<char>(in), {});
+			return !in.bad();
+		};
+		if (existed)
+		{
+			if (!expected || !readOriginal(previous) || *expected != previous)
+				return fail("UI source changed since it was opened");
+		}
+		else if (expected) return fail("UI source was removed");
+		{
+			std::ofstream file(temp, std::ios::binary | std::ios::trunc);
+			if (!file) return fail("Cannot create temporary UI document");
+			file.write(text.data(), static_cast<std::streamsize>(text.size()));
+			file.close();
+			if (!file) return fail("Failed to flush UI document");
+		}
+		UiDocument check;
+		std::string detail;
+		std::string reloaded;
+		{
+			std::ifstream in(temp, std::ios::binary);
+			reloaded.assign(std::istreambuf_iterator<char>(in), {});
+		}
+		if (text != reloaded || !parse(reloaded, check, &detail) || !UiDocumentsEquivalent(doc, check))
+			return fail("UI round-trip verification failed: " + detail);
+		if (existed)
+		{
+			std::string latest;
+			if (!readOriginal(latest) || latest != previous) return fail("UI source changed during save");
+			auto backup = path;
+			backup += ".bak";
+			if (!fs::copy_file(path, backup, fs::copy_options::overwrite_existing, ec))
+				return fail("Cannot back up UI document: " + ec.message());
+			if (!readOriginal(latest) || latest != previous) return fail("UI source changed during backup");
+		}
+		else if (fs::exists(path, ec) || ec) return fail("UI destination changed during save");
+		// Same volume rename replaces the directory entry atomically on Windows and POSIX.
+		if (existed) fs::rename(temp, path, ec);
+		else
+		{
+			// A concurrent creator must win even if it appears after our final check.
+			fs::create_hard_link(temp, path, ec);
+			if (!ec) { std::error_code ignored; fs::remove(temp, ignored); }
+		}
+		if (ec) return fail("Cannot replace UI document: " + ec.message());
 		return true;
 	}
 }

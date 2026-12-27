@@ -2218,10 +2218,13 @@ namespace World::Asset
 	{
 		std::error_code ec;
 		const std::filesystem::path workingManifest = workingDirectory / "project.we.yaml";
-		// A shortcut can supply an unrelated working directory. Keep all of a
-		// published game's manifest lookups anchored to its selected role.
+		// A shortcut can supply an unrelated working directory. A published
+		// game stays anchored to its own project. Conversely, an explicit dev
+		// project must not inherit the release manifest from the launch cwd.
 		if (std::filesystem::is_regular_file(workingManifest, ec) &&
-			!std::filesystem::is_regular_file(World::Paths::ProjectFile("network.role"), ec))
+			!std::filesystem::is_regular_file(World::Paths::ProjectFile("network.role"), ec) &&
+			!std::filesystem::is_regular_file(World::Paths::ProjectFile("runtime.package"), ec) &&
+			!std::filesystem::is_regular_file(workingDirectory / "runtime.package", ec))
 		{
 			if (manifestPath)
 				*manifestPath = workingManifest;

@@ -28,9 +28,11 @@ namespace World::UI
 		const auto hideNode = [&](std::size_t index)
 		{
 			Wui::WuiRect rect = nodes[index].Rect;
+			const glm::vec2 old { rect.X, rect.Y };
 			rect.X = viewport.ContentRect.X + viewport.ContentRect.W + 1.0e5f;
 			rect.Y = viewport.ContentRect.Y + viewport.ContentRect.H + 1.0e5f;
 			screen.SetNodeRect(index, rect);
+			screen.TranslateSubtree(index, glm::vec2{ rect.X, rect.Y } - old);
 		};
 
 		for (std::size_t index = 0; index < nodes.size(); ++index)

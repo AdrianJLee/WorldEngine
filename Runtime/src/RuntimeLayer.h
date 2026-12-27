@@ -54,6 +54,9 @@ namespace World
 		Ref<SceneRenderer> m_SceneRenderer;
 		UiHost m_UiHost;
 		UiPlatformInputSampler m_UiInputSampler;
+		Wui::WuiInputState m_GameUiInput;
+		Wui::WuiInputState m_UnclaimedUiInput;
+		bool m_GameUiRouted = false;
 		uint64_t m_SceneTextureId = 0;
 		std::unique_ptr<Plugins::PluginManager> m_PluginManager;
 		struct RuntimeAiServerState;

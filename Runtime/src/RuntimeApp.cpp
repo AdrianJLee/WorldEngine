@@ -14,6 +14,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <stdexcept>
 
 namespace World
@@ -127,6 +128,35 @@ namespace World
 			const bool packaged = Asset::HasNetworkPackage(root);
 			const auto& selected = Paths::ProjectDir();
 			std::error_code ec;
+			const auto ordinary = explicitProject || !fs::is_regular_file(root / "runtime.package", ec) ? selected : root;
+			if (!packaged && !ordinary.empty() && fs::is_regular_file(ordinary / "runtime.package", ec))
+			{
+				Asset::ProjectManifest manifest;
+				std::string error, header;
+				std::ifstream marker(ordinary / "runtime.package", std::ios::binary);
+				if (!std::getline(marker, header) || header != "WorldRuntime/1" ||
+					!Asset::ProjectManifest::Load(ordinary / "project.we.yaml", &manifest, &error) ||
+					manifest.ContentRoot != "assets" || manifest.Packages.size() != 1 ||
+					!fs::is_regular_file(ordinary / "bin/Game.dll") || Asset::HasNetworkPackage(ordinary))
+					throw std::runtime_error("invalid runtime package: " + error);
+				const auto archive = fs::u8path(manifest.Packages.front()).lexically_normal();
+				if (archive.empty() || archive.has_root_path() || *archive.begin() == ".." ||
+					!fs::is_regular_file(ordinary / archive))
+					throw std::runtime_error("missing or invalid runtime archive");
+				for (std::string line; std::getline(marker, line);)
+				{
+					const auto file = fs::u8path(line).lexically_normal();
+					if (file.empty() || file.has_root_path() || *file.begin() == ".." ||
+						!fs::is_regular_file(ordinary / "assets" / file))
+						throw std::runtime_error("missing or invalid runtime boot file: " + line);
+				}
+				if (marker.bad()) throw std::runtime_error("unable to read the runtime boot manifest");
+				Paths::SetProjectDirOverride(ordinary);
+				Paths::SetAssetRootOverride(ordinary / "assets");
+				Paths::SetEngineContentRootOverride(ordinary / "Engine/content");
+				WLD_CORE_INFO("[runtime] published project={0} archive={1}", ordinary.u8string(), archive.u8string());
+				return true;
+			}
 			if ((packaged && explicitProject && !fs::equivalent(root, selected, ec)) ||
 				(!packaged && (Asset::HasNetworkPackage(selected) ||
 					(fs::exists("project.we.yaml") && Asset::HasNetworkPackage(fs::current_path())))))
@@ -152,15 +182,21 @@ namespace World
 		// a single project language directory (`<current project root>/assets/localization`).
 		void RegisterRuntimeLocalizationLayers()
 		{
-			const std::filesystem::path executableDirectory = ExecutableDirectory();
+			const bool ordinary = std::filesystem::is_regular_file(Paths::ProjectFile("runtime.package"));
+			const std::filesystem::path executableDirectory = ordinary ? Paths::ProjectDir() : ExecutableDirectory();
 			std::error_code ec;
 			const std::filesystem::path engineLayer = executableDirectory / "localization" / "engine";
-			const std::filesystem::path projectLayer = executableDirectory / "localization" / "project";
+			// Role packages keep the project layer under their own assets root.
+			// Never pick up localization from the caller's working directory.
+			const bool network = !ordinary && Asset::HasNetworkPackage(executableDirectory);
+			const auto projectLayer = network ? executableDirectory / "assets" / "localization"
+				: executableDirectory / "localization" / "project";
 			const bool enginePresent = !executableDirectory.empty()
 				&& std::filesystem::is_directory(engineLayer, ec);
 			const bool projectPresent = !executableDirectory.empty()
 				&& std::filesystem::is_directory(projectLayer, ec);
-			if (!enginePresent && !projectPresent && !Asset::HasNetworkPackage(executableDirectory))
+			const bool developerOverride = !ordinary && std::filesystem::is_regular_file(executableDirectory / "runtime.package", ec);
+			if (developerOverride || (!enginePresent && !projectPresent && !ordinary && !network))
 			{
 				const std::filesystem::path sourceEngine =
 					std::filesystem::path(WLD_WORLD_DIR) / "assets" / "localization";
@@ -232,7 +268,7 @@ namespace World
 			std::error_code ec;
 			const bool hasLocalManifest = !exeDir.empty() && std::filesystem::is_regular_file(exeDir / "project.we.yaml", ec);
 			const bool hasDevBuildRoot = std::filesystem::is_directory(exeDir / "../../../Engine", ec);
-			if (published || (hasLocalManifest && !hasDevBuildRoot))
+			if (published || (hasLocalManifest && !hasDevBuildRoot && !std::filesystem::is_regular_file(exeDir / "runtime.package", ec)))
 				EngineEnvironment::SetHostMode(EngineHostMode::Packaged);
 			else
 				EngineEnvironment::SetHostMode(EngineHostMode::Runtime);

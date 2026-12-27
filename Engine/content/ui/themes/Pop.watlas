@@ -1,0 +1,28 @@
+TexturePath: engine/ui/themes/Pop.wtex
+Width: 256
+Height: 128
+Sprites:
+  - Name: panel
+    Rect: [0, 0, 128, 64]
+    Pivot: [0.5, 0.5]
+    Border: [30, 30, 24, 24]
+  - Name: button
+    Rect: [0, 64, 128, 64]
+    Pivot: [0.5, 0.5]
+    Border: [30, 30, 24, 24]
+  - Name: heart
+    Rect: [128, 0, 64, 64]
+    Pivot: [0.5, 0.5]
+    Border: [0, 0, 0, 0]
+  - Name: shield
+    Rect: [192, 0, 64, 64]
+    Pivot: [0.5, 0.5]
+    Border: [0, 0, 0, 0]
+  - Name: star
+    Rect: [128, 64, 64, 64]
+    Pivot: [0.5, 0.5]
+    Border: [0, 0, 0, 0]
+  - Name: bag
+    Rect: [192, 64, 64, 64]
+    Pivot: [0.5, 0.5]
+    Border: [0, 0, 0, 0]

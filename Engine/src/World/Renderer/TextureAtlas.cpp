@@ -1,5 +1,6 @@
 #include "World/Utils/Paths.h"
 #include "TextureAtlas.h"
+#include "World/UI/UiResources.h"
 #include "World/Core/Log.h"
 
 #include <filesystem>
@@ -201,6 +202,13 @@ namespace World
 
 	std::shared_ptr<TextureAtlas> TextureAtlas::LoadFromFile(const std::string& filepath)
 	{
+		std::vector<uint8_t> bytes;
+		if (UI::ReadUiBytes(std::filesystem::u8path(filepath), bytes))
+		{
+			auto atlas = std::make_shared<TextureAtlas>();
+			return atlas->DeserializeYaml(std::string(bytes.begin(), bytes.end())) ? atlas : nullptr;
+		}
+		if (UI::UiPackageOnly()) return nullptr;
 		const auto resolved = ResolvePhysicalPath(filepath);
 		std::ifstream file(resolved.string());
 		if (!file.is_open())

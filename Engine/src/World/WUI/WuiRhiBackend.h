@@ -27,6 +27,12 @@ namespace World::Wui
 		static void FeedMouseMove(float x, float y);
 		static void FeedMouseScroll(float dx, float dy);
 		static void ResetMouseState();
+		static void PeekMainInput(WuiInputState& out, glm::vec2 viewport, bool focused)
+		{
+			if (!focused)
+				s_Input.Reset();
+			s_Input.PeekFrame(out, viewport, 0.0f);
+		}
 
 		void UseLocalInput(glm::vec2 viewport);
 		void SetViewportSize(glm::vec2 viewport)
@@ -70,6 +76,7 @@ namespace World::Wui
 			stbtt_fontinfo* Info = nullptr;
 			float BaseSize = 16.0f;
 			float ScaleFor1Px = 0.0f;
+			float GameSizeFactor = 1.0f;
 			std::vector<int32_t> GlyphIndexLut;
 			std::vector<int32_t> RawAdvanceLut;
 			uint32_t AtlasW = 2048, AtlasH = 2048;

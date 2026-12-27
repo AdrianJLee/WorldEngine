@@ -3069,6 +3069,18 @@ function task.waitForEvent(eventName, timeoutSeconds) end
 ---@return boolean
 function task.cancel(taskHandle) end
 
+---@class UiActionEvent
+---@field version integer Payload version (1).
+---@field activationId string Unique decimal activation ID.
+---@field pageInstance string Decimal ID of the source page instance.
+---@field documentKey string Document identity.
+---@field nodeKey string Stable node identity within the document.
+---@field nodeId string Original script alias.
+---@field action string Full command name.
+---@field event string Input event name, such as Click, Change or Commit.
+---@field value string Untruncated event value.
+---@alias UiActionHandler fun(event: UiActionEvent)
+
 -- Global script UI table 'ui': read-only; there is no runtime constructor.
 ---Immediate-mode script UI table and declarative .wui document control.
 ---@class ui
@@ -3292,6 +3304,30 @@ function ui:floatingText2D(worldX, worldY, text, colorHex, duration, fontSize) e
 ---@param colorHex string? Trail RGBA hex color.
 ---@return boolean
 function ui:trail2D(pointsTable, width, colorHex) end
+
+---Claim a document action at script load. The owner is removed on reload or unload.
+---@param action string Exact action name from the node's On entry.
+---@param handler UiActionHandler Receives one UiActionEvent with the full action and page identity.
+function ui.onAction(action, handler) end
+
+---Return the main document's decimal page ID, or nil when no document is open.
+---@return string|nil
+function ui.pageInstance() end
+
+---Read the active page's effective property. Missing or expired targets return nil.
+---@param pageInstance string Decimal page ID from UiActionEvent.
+---@param nodeKey string Stable node key, or the Id for a v1 document.
+---@param prop string Registered control property name.
+---@return string|nil
+function ui.getPage(pageInstance, nodeKey, prop) end
+
+---Set an override on one live page. Invalid properties, values or expired targets return false.
+---@param pageInstance string Decimal page ID from UiActionEvent.
+---@param nodeKey string Stable node key, or the Id for a v1 document.
+---@param prop string Registered control property name.
+---@param value string New value in the property's document format.
+---@return boolean
+function ui.setPage(pageInstance, nodeKey, prop, value) end
 
 -- Component fields are exposed through Entity:GetComponent("AimIkComponent"); there is no runtime global named AimIkComponent.
 ---@class AimIkComponent

@@ -152,6 +152,19 @@ int main()
 		CHECK(guard.CanWrite("assets/data/loot.json", tempProj.string(), &prodPerm, reason));
 		CHECK(!guard.CanWrite("assets/scripts/systems/GameplaySystems.luau", tempProj.string(), &prodPerm, reason));
 		CHECK(!guard.CanWrite("src/GameProject.cpp", tempProj.string(), &prodPerm, reason));
+		CHECK(!guard.CanWrite("assets/ui/showcase_actions.wui", tempProj.string(), &prodPerm, reason));
+		CHECK(!guard.CanWrite("assets/textures/ui/button.png", tempProj.string(), &prodPerm, reason));
+
+		const WritePermission uiPerm = WriteGuard::GetDefaultPermissionForRole("ui_artist");
+		CHECK(guard.CanWrite("assets/ui/showcase_actions.wui", tempProj.string(), &uiPerm, reason));
+		CHECK(guard.CanWrite("assets/ui/showcase_actions.ui.luau", tempProj.string(), &uiPerm, reason));
+		CHECK(guard.CanWrite("assets/textures/ui/generated/button.png", tempProj.string(), &uiPerm, reason));
+		CHECK(guard.CanWrite("assets/textures/ui/generated/button.watlas", tempProj.string(), &uiPerm, reason));
+		CHECK(!guard.CanWrite("assets/textures/ui_extra/button.png", tempProj.string(), &uiPerm, reason));
+		CHECK(!guard.CanWrite("assets/ui/../scripts/Player.luau", tempProj.string(), &uiPerm, reason));
+		CHECK(!guard.CanWrite("assets/levels/Test.wlevel", tempProj.string(), &uiPerm, reason));
+		CHECK(!guard.CanWrite("src/GameProject.cpp", tempProj.string(), &uiPerm, reason));
+		CHECK(!guard.CanWrite("project.we.yaml", tempProj.string(), &uiPerm, reason));
 
 		const WritePermission artPerm = WriteGuard::GetDefaultPermissionForRole("2d_artist");
 		CHECK(guard.CanWrite("assets/textures/sprites/hero.png", tempProj.string(), &artPerm, reason));

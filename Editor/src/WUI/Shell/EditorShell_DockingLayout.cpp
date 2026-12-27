@@ -402,7 +402,7 @@ void EditorShell::OnRender(Wui::WuiContext& ctx){
 		auto* settings = dynamic_cast<SettingsPanel*>(focusPanelAtFrameStart);
 		const bool clothHistory = settings && settings->OwnsClothHistory();
 		if (clothHistory && !m_TextFocusLatched) settings->HandleClothHistoryKeys(ctx);
-		const bool sceneUndoAllowed = !m_TextFocusLatched && !scriptEditorFocused && !uiDesignerFocused && !clothHistory
+		const bool sceneUndoAllowed = !m_TextFocusLatched && !ctx.IsTextInputActive() && !scriptEditorFocused && !uiDesignerFocused && !clothHistory
 			&& !dynamic_cast<ClothAssetEditorPanel*>(focusPanelAtFrameStart);
 		const bool undoKey = sceneUndoAllowed && ctx.Input().Ctrl && !ctx.Input().Shift
 			&& ctx.IsKeyPressed(KeyCodes::Z);

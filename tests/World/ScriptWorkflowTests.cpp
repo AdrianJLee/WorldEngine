@@ -298,6 +298,15 @@ namespace
 		CHECK(normalizeEol(ReadText(committed)) == normalizeEol(rendered));
 		CHECK(rendered.find("---@field OnUI? fun(self: WorldScript)") != std::string::npos);
 		CHECK(rendered.find("---@field OnCreate? fun(self: WorldScript)") != std::string::npos);
+		CHECK(rendered.find("---@class UiActionEvent\n") != std::string::npos);
+		CHECK(rendered.find("---@field pageInstance string") != std::string::npos);
+		CHECK(rendered.find("---@field activationId string") != std::string::npos);
+		CHECK(rendered.find("---@alias UiActionHandler fun(event: UiActionEvent)") != std::string::npos);
+		CHECK(rendered.find("---@param handler UiActionHandler") != std::string::npos);
+		CHECK(rendered.find("function ui.onAction(action, handler)") != std::string::npos);
+		CHECK(rendered.find("function ui.pageInstance()") != std::string::npos);
+		CHECK(rendered.find("function ui.getPage(pageInstance, nodeKey, prop)") != std::string::npos);
+		CHECK(rendered.find("function ui.setPage(pageInstance, nodeKey, prop, value)") != std::string::npos);
 
 		CHECK(!fs::exists(fs::path(WLD_TEST_ASSETPATH) / "scripts" / "intermediate" / "WorldEngineAPI.lua"));
 	}

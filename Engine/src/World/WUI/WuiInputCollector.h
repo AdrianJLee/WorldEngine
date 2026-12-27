@@ -17,7 +17,10 @@ namespace World::Wui
 		void OnMouseMove(float x, float y);
 		void OnMouseScroll(float dx, float dy);
 		void ResetMouseState();
+		void Reset();
 
+		// Preview the same edges and Unicode input that BeginFrame will drain.
+		void PeekFrame(WuiInputState& out, glm::vec2 viewport, float fps);
 		void BeginFrame(WuiInputState& out, glm::vec2 viewport, float fps);
 		void EndFrame();
 		//
@@ -27,6 +30,7 @@ namespace World::Wui
 		static constexpr double kInjectedHoldTimeoutSeconds = 5.0;
 
 		std::unordered_set<uint32_t> m_Down;
+		bool m_SnapshotRead = false;
 		bool m_PrevMouseDown[3] = { false, false, false };
 		bool m_MouseDown[3] = { false, false, false };
 		bool m_MouseClicked[3] = { false, false, false };

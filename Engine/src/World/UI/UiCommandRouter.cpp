@@ -3,8 +3,11 @@
 
 #include "World/Core/Application.h"
 #include "World/Gameplay/Framework/EventBus.h"
+#include "World/Script/Runtime/ScriptEngine.h"
+#include "World/UI/UiHost.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <string>
 
@@ -36,20 +39,38 @@ namespace World::UI
 		}
 	}
 
+	bool UiCommandRouter::CanBindAction(const std::string& command)
+	{
+		const std::string trimmed = TrimAscii(command);
+		return !trimmed.empty() && command.find('\0') == std::string::npos && !IsNavigationCommand(trimmed);
+	}
+
 	UiCommandDispatchResult UiCommandRouter::Dispatch(const UiCommandQueue& queue,
 		Gameplay::EventBus& events, UiNavigator* navigator)
 	{
 		UiCommandDispatchResult result;
-		for (const UiInputCommand& command : queue.Commands())
+		// A script can synchronously close or replace its page, clearing the host's queue.
+		const auto commands = queue.Commands();
+		for (const UiInputCommand& command : commands)
 		{
+			if (const auto* host = UiHost::GetActive(); host && navigator == &host->Navigator() &&
+				command.PageInstance != 0 && !host->FindPage(command.PageInstance))
+				continue;
+
+			static std::atomic<uint64_t> nextActivation { 1 };
+			const uint64_t activation = nextActivation.fetch_add(1, std::memory_order_relaxed);
+			++result.Dispatched;
+			// Match the original strings. A claimed command never reaches the legacy
+			// deferred channel, including when its handler raised an error.
+			if (DispatchScriptUiAction(command, activation))
+				continue;
+
 			UiCommandEvent event;
 			CopyTruncated(event.NodeId, command.NodeId);
 			CopyTruncated(event.Event, command.Event);
 			CopyTruncated(event.Command, command.Command);
 			CopyTruncated(event.Value, command.Value);
 			events.EmitDeferred(event);
-			++result.Dispatched;
-
 			if (navigator == nullptr)
 				continue;
 			const std::string commandText = TrimAscii(command.Command);

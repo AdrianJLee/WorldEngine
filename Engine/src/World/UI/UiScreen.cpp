@@ -1,5 +1,6 @@
 #include "wldpch.h"
 #include "World/UI/UiScreen.h"
+#include "World/UI/UiThemeResolver.h"
 
 #include "World/UI/UiNodeRegistry.h"
 
@@ -52,7 +53,7 @@ namespace World::UI
 				return fallback;
 			char* end = nullptr;
 			const float parsed = std::strtof(value->c_str(), &end);
-			return end != value->c_str() ? parsed : fallback;
+			return end != value->c_str() && std::isfinite(parsed) ? parsed : fallback;
 		}
 
 		bool BoolPropValue(const UiNodeInstance& node, std::string_view name, bool fallback)
@@ -101,6 +102,7 @@ namespace World::UI
 		}
 
 		m_Document = doc;
+		m_GameTheme = ResolveGameTheme(m_Document, m_ThemeDiagnostic);
 		m_Nodes.clear();
 		m_Nodes.reserve(m_Document.NodeCount());
 		for (const UiNode& root : m_Document.Nodes)
@@ -150,13 +152,52 @@ namespace World::UI
 	{
 		m_Nodes[static_cast<std::size_t>(index)].Rect = rect;
 
-		const std::vector<int> children = m_Nodes[static_cast<std::size_t>(index)].Children;
+		const auto& children = m_Nodes[static_cast<std::size_t>(index)].Children;
 		if (children.empty())
 			return;
 
 		const UiNode& source = *m_Nodes[static_cast<std::size_t>(index)].Source;
 		const UiLayoutSpec& spec = source.Layout;
 		const std::size_t count = children.size();
+
+		// Legacy layouts retain their equal slots. A basis is in design units,
+		// "content" uses measured glyphs, and grow divides only the remainder.
+		if ((spec.Kind == UiLayoutKind::Row || spec.Kind == UiLayoutKind::Column || spec.Kind == UiLayoutKind::Flex)
+			&& std::any_of(children.begin(), children.end(), [&](int child) {
+				return FindPropValue(m_Nodes[child], "basis") || FindPropValue(m_Nodes[child], "grow");
+			}))
+		{
+			const bool row = spec.Kind == UiLayoutKind::Row || (spec.Kind == UiLayoutKind::Flex && spec.RowMajor);
+			const auto inner = ApplyPadding(spec, rect);
+			std::vector<float> sizes(count), grow(count);
+			float fixed = 0, weight = 0;
+			const float space = std::max(0.0f, (row ? inner.W : inner.H) - spec.Gap * float(count - 1));
+			for (size_t i = 0; i < count; ++i)
+			{
+				auto& item = m_Nodes[children[i]];
+				item.Rect = inner;
+				const auto* basis = FindPropValue(item, "basis");
+				glm::vec2 measured{};
+				if (basis && *basis == "content" && ComputeAutoSizeContent(item, measured))
+					sizes[i] = row ? measured.x : measured.y;
+				else sizes[i] = std::max(0.0f, NumberPropValue(item, "basis", 0));
+				grow[i] = std::max(0.0f, NumberPropValue(item, "grow", basis ? 0.0f : 1.0f));
+				fixed += sizes[i];
+				weight += grow[i];
+			}
+			float cursor = row ? inner.X : inner.Y;
+			for (size_t i = 0; i < count; ++i)
+			{
+				const float main = sizes[i] + (weight > 0 ? grow[i] * std::max(0.0f, space - fixed) / weight : 0);
+				auto slot = inner;
+				if (row) { slot.X = cursor; slot.W = main; }
+				else { slot.Y = cursor; slot.H = main; }
+				const auto& anchor = m_Nodes[children[i]].Source->Anchor;
+				PlaceNode(children[i], IsDefaultAnchor(anchor) ? slot : ResolveAnchor(anchor, slot));
+				cursor += main + spec.Gap;
+			}
+			return;
+		}
 
 		switch (spec.Kind)
 		{
@@ -165,7 +206,7 @@ namespace World::UI
 			for (const int child : children)
 			{
 				const UiNode& childSource = *m_Nodes[static_cast<std::size_t>(child)].Source;
-				PlaceNode(child, ResolveAnchor(childSource.Anchor, rect));
+				PlaceNode(child, ResolveAnchor(childSource.Anchor, childSource.Anchor.RelativeToSafeArea ? m_Viewport.ContentRect : rect));
 			}
 			return;
 		}
@@ -279,8 +320,10 @@ namespace World::UI
 		//
 		const std::string typeName = node.Type;
 		const float font = NumberPropValue(node, "fontSize", 15.0f);
+		const bool bold = BoolPropValue(node, "bold", false);
+		const float scale = m_Viewport.Scale;
 		const auto measure = [&](const std::string& text) {
-			return text.empty() ? 0.0f : Wui::MeasureTextWithHook(text, font, Wui::WuiFontFamily::Ui);
+			return text.empty() ? 0.0f : Wui::MeasureTextWithHook(text, font * scale, Wui::WuiFontFamily::Game, bold) / scale;
 		};
 		const auto propText = [&](const char* name) -> std::string {
 			const std::string* raw = FindPropValue(node, name);
@@ -320,8 +363,8 @@ namespace World::UI
 			const bool wrap = BoolPropValue(node, "wrap", false);
 			const float lineStep = std::max(font, 0.0f)
 				* std::max(1.0f, NumberPropValue(node, "lineHeight", 1.25f));
-			const std::vector<std::string> lines = Wui::WrapTextLines(shown, font,
-				wrap ? node.Rect.W : 0.0f, Wui::WuiFontFamily::Ui, /*keepEmptyLines*/ true);
+			const std::vector<std::string> lines = Wui::WrapTextLines(shown, font * scale,
+				wrap ? node.Rect.W * scale : 0.0f, Wui::WuiFontFamily::Game, true, bold);
 			float widest = 0.0f;
 			for (const std::string& line : lines)
 				widest = std::max(widest, measure(line));

@@ -2,6 +2,7 @@
 #include "World/UI/UiDocument.h"
 
 #include <algorithm>
+#include <random>
 #include <unordered_set>
 
 namespace World::UI
@@ -103,6 +104,36 @@ namespace World::UI
 	}
 
 
+	std::string NewUiKey()
+	{
+		thread_local std::mt19937_64 random{std::random_device{}()};
+		std::string key(32, '0');
+		constexpr char hex[] = "0123456789abcdef";
+		for (size_t i = 0; i < key.size(); i += 16)
+		{
+			auto word = random();
+			for (size_t j = 0; j < 16; ++j, word >>= 4)
+				key[i + j] = hex[word & 15];
+		}
+		key[12] = '4';
+		key[16] = hex[8 + (random() & 3)];
+		return key;
+	}
+
+	void EnsureUiDocumentIdentity(UiDocument& doc)
+	{
+		if (doc.FormatVersion != 1 && doc.FormatVersion != kUiDocumentIdentityVersion)
+			return;
+		doc.FormatVersion = kUiDocumentIdentityVersion;
+		if (doc.DocumentKey.empty())
+			doc.DocumentKey = NewUiKey();
+		doc.ForEachNode([](UiNode& node, const std::string&)
+		{
+			if (node.NodeKey.empty())
+				node.NodeKey = NewUiKey();
+		});
+	}
+
 	bool ValidateUiDocument(const UiDocument& doc, std::vector<UiValidationIssue>* issues)
 	{
 		bool ok = true;
@@ -115,17 +146,26 @@ namespace World::UI
 				issues->push_back({ path, message });
 		};
 
-		if (doc.FormatVersion != kUiDocumentFormatVersion)
-			report("", "FormatVersion must be " + std::to_string(kUiDocumentFormatVersion));
+		std::unordered_set<std::string> keys;
+		if (doc.FormatVersion != kUiDocumentFormatVersion && doc.FormatVersion != kUiDocumentIdentityVersion)
+			report("", "unsupported UI document version");
+		if (doc.FormatVersion == kUiDocumentIdentityVersion && doc.DocumentKey.empty())
+			report("", "version 2 requires DocumentKey");
 		if (doc.Screen.empty())
 			report("", "'Screen' must not be empty");
-		if (doc.Design.Resolution.x <= 0.0f || doc.Design.Resolution.y <= 0.0f)
+		if (!std::isfinite(doc.Design.Resolution.x) || !std::isfinite(doc.Design.Resolution.y) ||
+			!std::isfinite(doc.Design.Match) || doc.Design.Resolution.x <= 0.0f || doc.Design.Resolution.y <= 0.0f)
 			report("", "Design.Resolution must be positive");
 
 		doc.ForEachNode([&](const UiNode& node, const std::string& path)
 		{
 			if (!IsValidUiNodeId(node.Id))
 				report(path, "invalid node Id");
+			if (doc.FormatVersion == kUiDocumentIdentityVersion && (node.NodeKey.empty() || !keys.emplace(node.NodeKey).second))
+				report(path, "version 2 requires a unique nonempty NodeKey");
+			for (auto v : {node.Anchor.Min, node.Anchor.Max, node.Anchor.Pivot, node.Anchor.Size, node.Anchor.Offset})
+				if (!std::isfinite(v.x) || !std::isfinite(v.y))
+					report(path, "anchor must be finite");
 			if (!seen.insert(node.Id).second)
 				report(path, "duplicate node Id '" + node.Id + "'");
 			if (node.Type.empty())
@@ -265,7 +305,7 @@ namespace World::UI
 
 		bool LayoutEq(const UiLayoutSpec& a, const UiLayoutSpec& b)
 		{
-			if (a.Kind != b.Kind || a.Gap != b.Gap || a.Columns != b.Columns || a.AutoSize != b.AutoSize)
+			if (a.Kind != b.Kind || a.Gap != b.Gap || a.Columns != b.Columns || a.RowMajor != b.RowMajor || a.AutoSize != b.AutoSize)
 				return false;
 			for (int i = 0; i < 4; ++i)
 			{
@@ -289,7 +329,8 @@ namespace World::UI
 
 		bool NodeEq(const UiNode& a, const UiNode& b)
 		{
-			if (a.Id != b.Id || a.Type != b.Type || !PropsEq(a.Props, b.Props) || !AnchorEq(a.Anchor, b.Anchor) ||
+			if (a.NodeKey != b.NodeKey || a.DisplayName != b.DisplayName ||
+				a.Id != b.Id || a.Type != b.Type || !PropsEq(a.Props, b.Props) || !AnchorEq(a.Anchor, b.Anchor) ||
 				!LayoutEq(a.Layout, b.Layout) || a.Bind.size() != b.Bind.size() || a.On.size() != b.On.size() ||
 				a.Children.size() != b.Children.size())
 				return false;
@@ -317,7 +358,7 @@ namespace World::UI
 
 	bool UiDocumentsEquivalent(const UiDocument& a, const UiDocument& b)
 	{
-		if (a.FormatVersion != b.FormatVersion || a.Screen != b.Screen || a.Theme != b.Theme)
+		if (a.FormatVersion != b.FormatVersion || a.DocumentKey != b.DocumentKey || a.Screen != b.Screen || a.Theme != b.Theme)
 			return false;
 		if (!VecEq(a.Design.Resolution, b.Design.Resolution) || a.Design.ScaleMode != b.Design.ScaleMode ||
 			a.Design.Match != b.Design.Match)

@@ -203,6 +203,10 @@ namespace World::Ai
 				"AGENTS.md"
 			};
 		}
+		else if (lowerRole == "ui_artist")
+		{
+			perm.allowedGlobs = { "assets/ui/**", "assets/textures/ui/**" };
+		}
 		else if (lowerRole == "2d_artist" || lowerRole == "3d_artist" ||
 			lowerRole == "artist" || lowerRole == "animator" || lowerRole == "vfx_artist")
 		{

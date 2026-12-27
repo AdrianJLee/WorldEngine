@@ -4,6 +4,7 @@
 
 #include "World/Core/Export.h"
 #include "World/UI/UiDocument.h"
+#include "World/WUI/WuiWidgets.h"
 #include "World/UI/UiTypes.h"
 
 #include <cstddef>
@@ -31,6 +32,8 @@ namespace World::UI
 		bool Build(const UiDocument& doc, std::string* error = nullptr);
 
 		const UiDocument& Document() const { return m_Document; }
+		const Wui::WuiTheme& GameTheme() const { return m_GameTheme; }
+		const std::string& ThemeDiagnostic() const { return m_ThemeDiagnostic; }
 
 		bool Layout(const UiViewport& viewport);
 		const UiViewport& Viewport() const { return m_Viewport; }
@@ -62,6 +65,7 @@ namespace World::UI
 		bool EnsureScrollVisible(std::string_view containerId, std::string_view targetId);
 
 	private:
+		friend class UiFrameState;
 		void PlaceNode(int index, const Wui::WuiRect& rect);
 		void ApplyScrollOffsets();
 		void TightenAutoSizeNodes();
@@ -73,6 +77,8 @@ namespace World::UI
 		bool IsScrollContainerIndex(std::size_t index) const;
 
 		UiDocument m_Document;
+		Wui::WuiTheme m_GameTheme;
+		std::string m_ThemeDiagnostic;
 		std::vector<UiNodeInstance> m_Nodes;
 		UiViewport m_Viewport;
 		std::unordered_map<std::string, glm::vec2> m_ScrollOffsets;

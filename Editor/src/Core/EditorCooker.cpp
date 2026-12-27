@@ -7,7 +7,12 @@
 #include "World/Level/Authoring/LevelPackage.h"
 #include "World/Level/Cooking/LevelCooker.h"
 #include "World/Asset/ProjectManifest.h"
+#include "World/Asset/ScriptArtifact.h"
 #include "World/Core/Vfs/PackageProvider.h"
+#include "World/Core/Vfs/Crc32.h"
+#include "World/WUI/WuiJson.h"
+#include "World/Script/Runtime/ScriptComponentRegistry.h"
+#include "World/UI/UiResources.h"
 #include "World/Plugins/PluginPackaging.h"
 #include "World/Renderer/MaterialLibrary.h"
 #include "World/Renderer/MaterialSurface.h"
@@ -16,12 +21,18 @@
 #include "World/Utils/Paths.h"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <chrono>
 #include <fstream>
+#include <iterator>
+#include <map>
 #include <memory>
+#include <set>
 #include <sstream>
 #include <stdexcept>
+#include <string_view>
+#include <tuple>
 #include <vector>
 
 namespace World::Editor
@@ -535,9 +546,8 @@ namespace World::Editor
 		class CookCheckScratch
 		{
 		public:
-			CookCheckScratch()
+			explicit CookCheckScratch(const fs::path& tempRoot = fs::temp_directory_path())
 			{
-				const fs::path tempRoot = fs::temp_directory_path();
 				for (int attempt = 0; attempt < 64; ++attempt)
 				{
 					const auto tick = std::chrono::steady_clock::now().time_since_epoch().count();
@@ -558,17 +568,407 @@ namespace World::Editor
 			~CookCheckScratch()
 			{
 				std::error_code removeEc;
-				fs::remove_all(m_Path, removeEc);
+				if (!m_Keep) fs::remove_all(m_Path, removeEc);
 			}
 
 			CookCheckScratch(const CookCheckScratch&) = delete;
 			CookCheckScratch& operator=(const CookCheckScratch&) = delete;
 
 			const fs::path& Path() const { return m_Path; }
+			void Keep() { m_Keep = true; }
 
 		private:
 			fs::path m_Path;
+			bool m_Keep = false;
 		};
+
+		void WriteReleaseText(const fs::path& path, const std::string& text)
+		{
+			fs::create_directories(path.parent_path());
+			std::ofstream output(path, std::ios::binary | std::ios::trunc);
+			output.write(text.data(), static_cast<std::streamsize>(text.size()));
+			output.close();
+			if (!output) throw std::runtime_error("Cannot write release file: " + path.u8string());
+		}
+
+		std::string ReleaseText(const fs::path& file)
+		{
+			std::ifstream in(file, std::ios::binary);
+			if (!in) throw std::runtime_error("Missing release input: " + file.u8string());
+			std::string text((std::istreambuf_iterator<char>(in)), {});
+			if (in.bad()) throw std::runtime_error("Cannot read release input: " + file.u8string());
+			return text;
+		}
+
+		std::string LowerAscii(std::string text)
+		{
+			for (auto& c : text) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+			return text;
+		}
+
+		bool IsAuthoringScratch(const fs::path& relative)
+		{
+			for (const auto& part : relative)
+			{
+				const auto name = LowerAscii(part.u8string());
+				if (name.find(".wui.") != std::string::npos || name.find(".lua.") != std::string::npos ||
+					name.find(".luau.") != std::string::npos) return true;
+			}
+			return false;
+		}
+
+		bool SameOrBelow(const fs::path& candidate, const fs::path& root)
+		{
+			auto it = candidate.begin();
+			for (const auto& part : root)
+			{
+				if (it == candidate.end() ||
+					::CompareStringOrdinal(it->c_str(), -1, part.c_str(), -1, TRUE) != CSTR_EQUAL) return false;
+				++it;
+			}
+			return true;
+		}
+
+		bool Redirected(const fs::path& file)
+		{
+			const auto flags = ::GetFileAttributesW(file.c_str());
+			return flags == INVALID_FILE_ATTRIBUTES || (flags & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+		}
+
+		fs::path ValidateDestination(const fs::path& requested, const fs::path& manifest, const fs::path& content,
+			const fs::path& cache)
+		{
+			if (requested.empty()) throw std::runtime_error("Empty publish directory");
+			const auto absolute = fs::absolute(requested).lexically_normal();
+			auto target = fs::weakly_canonical(absolute);
+			while (!target.has_filename() && target != target.root_path()) target = target.parent_path();
+			const auto project = fs::canonical(manifest).parent_path();
+			const auto assets = fs::canonical(content);
+			const auto staging = fs::weakly_canonical(fs::absolute(cache));
+			const auto overlaps = [&](const fs::path& other) {
+				return SameOrBelow(target, other) || SameOrBelow(other, target);
+			};
+			// A project's build/publish directory is a valid destination, but
+			// never the project itself, an ancestor, or part of its content tree.
+			if (target == target.root_path() || SameOrBelow(project, target) || overlaps(assets) || overlaps(staging) ||
+				(fs::exists(absolute) && (Redirected(absolute) || !fs::is_directory(absolute))) ||
+				(SameOrBelow(target, project) && !SameOrBelow(target, project / "build") &&
+					!SameOrBelow(target, project / "publish")))
+				throw std::runtime_error("Unsafe publish directory: " + requested.u8string());
+			return target;
+		}
+
+		// File names in a previous marker never direct a copy, move or delete.
+		// Recompute the inventory from actual entries before replacing a release.
+		std::string ReleaseInventory(const fs::path& root)
+		{
+			std::map<std::string, std::string> rows;
+			for (const auto& entry : fs::recursive_directory_iterator(root))
+			{
+				const auto path = entry.path();
+				if (Redirected(path)) throw std::runtime_error("Linked release entry: " + path.u8string());
+				const auto name = path.lexically_relative(root).generic_u8string();
+				if (entry.is_directory())
+				{
+					rows[name] = "dir";
+					continue;
+				}
+				if (!entry.is_regular_file() || fs::hard_link_count(path) != 1)
+					throw std::runtime_error("Unmanaged release entry: " + path.u8string());
+				if (name == "runtime.files") continue;
+				std::ifstream input(path, std::ios::binary);
+				std::array<char, 65536> block;
+				Vfs::Crc32 crc;
+				while (input)
+				{
+					input.read(block.data(), block.size());
+					crc.Update(block.data(), static_cast<size_t>(input.gcount()));
+				}
+				if (!input.eof()) throw std::runtime_error("Cannot verify release entry: " + path.u8string());
+				rows[name] = std::to_string(entry.file_size()) + "\t" + std::to_string(crc.Final());
+			}
+			std::string result = "WorldRelease/1\n";
+			for (const auto& [name, value] : rows) result += value + "\t" + name + "\n";
+			return result;
+		}
+
+		struct PriorRelease
+		{
+			bool Exists = false;
+			bool Legacy = false;
+			std::string Inventory;
+		};
+
+		PriorRelease InspectDestination(const fs::path& root)
+		{
+			if (!fs::exists(root)) return {};
+			if (Redirected(root) || !fs::is_directory(root))
+				throw std::runtime_error("Not a dedicated publish directory: " + root.u8string());
+			if (fs::is_empty(root)) return { true, false, {} };
+			const auto marker = root / "runtime.package";
+			Asset::ProjectManifest manifest;
+			std::string error;
+			if (!fs::is_regular_file(marker) || Redirected(marker) || !fs::is_regular_file(root / "project.we.yaml") ||
+				Redirected(root / "project.we.yaml") || !Asset::ProjectManifest::Load(root / "project.we.yaml", &manifest, &error) ||
+				manifest.ContentRoot != "assets" || manifest.Packages.size() != 1 ||
+				!fs::is_regular_file(root / "Runtime.exe") || !fs::is_regular_file(root / "WorldRuntime.dll") ||
+				!fs::is_regular_file(root / "bin/Game.dll") || !fs::is_regular_file(root / manifest.Packages.front()))
+				throw std::runtime_error("Unmanaged publish directory: " + root.u8string());
+			std::istringstream managed(ReleaseText(marker));
+			std::string version;
+			if (!std::getline(managed, version) || version != "WorldRuntime/1")
+				throw std::runtime_error("Unknown runtime package marker: " + root.u8string());
+			const auto inventory = ReleaseInventory(root);
+			if (fs::is_regular_file(root / "runtime.files"))
+			{
+				if (inventory != ReleaseText(root / "runtime.files"))
+					throw std::runtime_error("Modified or unmanaged files in publish directory: " + root.u8string());
+				return { true, false, inventory };
+			}
+			// Previous releases listed only boot files. Permit a one-time migration
+			// of their known layout, retaining the original beside the new release.
+			std::set<std::string> known { "runtime.package", "Runtime.exe", "WorldRuntime.dll", "bin/Game.dll",
+				"project.we.yaml", manifest.Packages.front() };
+			for (std::string line; std::getline(managed, line);) known.insert("assets/" + line);
+			for (const auto& entry : fs::recursive_directory_iterator(root))
+			{
+				if (!entry.is_regular_file()) continue;
+				const auto name = entry.path().lexically_relative(root).generic_u8string();
+				if (known.count(name) || (name.rfind("bin/plugins/", 0) == 0 && entry.path().extension() == ".dll") ||
+					((name.rfind("localization/engine/", 0) == 0 || name.rfind("localization/project/", 0) == 0) &&
+						entry.path().extension() == ".json")) continue;
+				throw std::runtime_error("Unmanaged legacy release file: " + name);
+			}
+			return { true, true, inventory };
+		}
+
+		void InstallRelease(CookCheckScratch& transaction, const fs::path& output, const PriorRelease& prior)
+		{
+			const auto next = transaction.Path() / "next";
+			const auto backup = transaction.Path() / "previous";
+			WriteReleaseText(next / "runtime.files", ReleaseInventory(next));
+			if (prior.Exists) fs::rename(output, backup);
+			try
+			{
+				if (prior.Exists)
+				{
+					const auto moved = InspectDestination(backup);
+					if (prior.Legacy != moved.Legacy || prior.Inventory != moved.Inventory)
+						throw std::runtime_error("Publish directory changed during cook");
+				}
+				fs::rename(next, output);
+			}
+			catch (...)
+			{
+				if (prior.Exists)
+				{
+					std::error_code ec;
+					fs::rename(backup, output, ec);
+					if (ec)
+					{
+						transaction.Keep();
+						throw std::runtime_error("Could not restore the previous release. Original retained at " + backup.u8string());
+					}
+				}
+				throw;
+			}
+			if (prior.Legacy)
+			{
+				transaction.Keep();
+				WLD_CORE_WARN("[cook] retained pre-inventory release at {0}", backup.u8string());
+			}
+		}
+
+		// Build all non-importer products (shaders, textures, levels and engine
+		// content) in a fresh directory seeded only with this run's exact outputs.
+		void SeedCookedContent(const fs::path& cache, const fs::path& current)
+		{
+			const auto db = Wui::JsonValue::Parse(ReleaseText(cache / "cook.db.json"), nullptr);
+			const auto* entries = db ? db->Find("entries") : nullptr;
+			if (!entries || entries->type != Wui::JsonValue::Type::Array)
+				throw std::runtime_error("Missing current cook output list");
+			fs::create_directories(current);
+			const auto base = fs::canonical(cache) / "cooked";
+			std::set<std::string> copied;
+			for (const auto& entry : entries->Array)
+			{
+				const auto* outputs = entry.Find("outputs");
+				if (!outputs || outputs->Array.empty()) throw std::runtime_error("Incomplete cook output list");
+				for (const auto& item : outputs->Array)
+				{
+					const auto name = item.AsString("");
+					Vfs::Path normalized;
+					std::error_code ec;
+					if (!Vfs::Normalize(name, normalized, ec) || normalized != name || name.find_first_of(":\r\n") != std::string::npos)
+						throw std::runtime_error("Invalid cached output path");
+					const auto relative = fs::path(name);
+					if (IsAuthoringScratch(relative) || !copied.insert(name).second) continue;
+					const auto input = base / relative;
+					if (fs::canonical(input) != input || Redirected(input) || fs::hard_link_count(input) != 1)
+						throw std::runtime_error("Redirected cook output: " + name);
+					fs::create_directories((current / relative).parent_path());
+					fs::copy_file(input, current / relative);
+				}
+			}
+		}
+
+		bool SameDeclaration(const ScriptComponentDecl& a, const ScriptComponentDecl& b)
+		{
+			if (std::tie(a.Name, a.QualifiedName, a.LogicalPath, a.CategoryPath, a.Doc, a.UsedBytes) !=
+				std::tie(b.Name, b.QualifiedName, b.LogicalPath, b.CategoryPath, b.Doc, b.UsedBytes) ||
+				a.Fields.size() != b.Fields.size()) return false;
+			const auto metadata = [](const Schema::FieldMetadata& m) {
+				return std::tie(m.DisplayName, m.Group, m.Min, m.Max, m.ReadOnly, m.Transient,
+					m.Doc, m.Color, m.AssetType, m.Choices, m.Unit, m.Step);
+			};
+			for (size_t i = 0; i < a.Fields.size(); ++i)
+			{
+				const auto& left = a.Fields[i];
+				const auto& right = b.Fields[i];
+				if (std::tie(left.Name, left.Kind, left.IsEntityRef, left.Offset, left.ByteSize, left.Default) !=
+					std::tie(right.Name, right.Kind, right.IsEntityRef, right.Offset, right.ByteSize, right.Default) ||
+					metadata(left.Meta) != metadata(right.Meta)) return false;
+			}
+			return true;
+		}
+
+		void StageComponentDeclaration(const fs::path& source, const fs::path& archive, const std::string& logical)
+		{
+			const auto original = ReleaseText(source);
+			ScriptComponentDecl before, after;
+			std::vector<std::string> diagnostics;
+			if (!ScriptComponentRegistry::ParseComponentDeclaration(original, logical, &before, &diagnostics))
+				throw std::runtime_error(diagnostics.empty() ? "Invalid component: " + logical : diagnostics.front());
+			// Match the registry's UTF-8 BOM, trimming, optional horizontal
+			// whitespace after --- and case-insensitive directive tokens.
+			std::istringstream input(original.compare(0, 3, "\xef\xbb\xbf") == 0 ? original.substr(3) : original);
+			std::string metadata;
+			for (std::string line; std::getline(input, line);)
+			{
+				std::string_view text(line);
+				while (!text.empty() && std::isspace(static_cast<unsigned char>(text.front()))) text.remove_prefix(1);
+				while (!text.empty() && std::isspace(static_cast<unsigned char>(text.back()))) text.remove_suffix(1);
+				if (text.substr(0, 3) != "---") continue;
+				text.remove_prefix(3);
+				while (!text.empty() && (text.front() == ' ' || text.front() == '\t')) text.remove_prefix(1);
+				size_t end = 0;
+				while (end < text.size() && !std::isspace(static_cast<unsigned char>(text[end]))) ++end;
+				const auto token = LowerAscii(std::string(text.substr(0, end)));
+				if (token == "@component" || token == "@field")
+					metadata += "---" + token + std::string(text.substr(end)) + "\n";
+			}
+			if (!ScriptComponentRegistry::ParseComponentDeclaration(metadata, logical, &after, &diagnostics) ||
+				!SameDeclaration(before, after))
+				throw std::runtime_error("Published component metadata differs from the source: " + logical);
+			WriteReleaseText(archive / "metadata" / fs::u8path(logical), metadata);
+		}
+
+		// Build a fresh archive view without changing the incremental cache. Hard
+		// links keep large cooked assets on the same volume and avoid a second bake.
+		void StageRuntimeArchive(const fs::path& source, const fs::path& cooked, const fs::path& archive,
+			const std::vector<Asset::CookEntryResult>& results, bool stripTextures)
+		{
+			std::set<std::string> current, scripts;
+			for (const auto& result : results)
+			{
+				const auto relative = fs::path(result.Path);
+				if (relative.empty() || relative.has_root_path() || *relative.begin() == "..")
+					throw std::runtime_error("Invalid asset path: " + result.Path);
+				current.insert(relative.generic_u8string());
+			}
+			for (const auto& entry : fs::recursive_directory_iterator(cooked))
+			{
+				if (entry.is_symlink()) throw std::runtime_error("Unexpected link in cooked assets: " + entry.path().u8string());
+				if (!entry.is_regular_file()) continue;
+				const auto relative = entry.path().lexically_relative(cooked);
+				const auto path = relative.generic_u8string();
+				const auto ext = LowercaseExtension(relative);
+				if (IsAuthoringScratch(relative) || path == "scripts/runtime.index" || path == "ui/.wui-default" ||
+					path.rfind("metadata/scripts/components/", 0) == 0 || path.rfind("scripts/intermediate/", 0) == 0 ||
+					path.rfind("scripts/templates/", 0) == 0 || ext == ".bak" || ext == ".tmp" || ext == ".orig" ||
+					ext == ".cpp" || ext == ".h" || ext == ".hpp" || ext == ".c" ||
+					(stripTextures && ext == ".wtex"))
+					continue;
+				const bool lua = ext == ".luau" || ext == ".lua";
+				if ((lua || ext == ".wui" || ext == ".entity" || ext == ".wlevel" || ext == ".weinput") &&
+					!current.count(path)) continue;
+				if (lua)
+				{
+					const auto bytes = ReleaseText(entry.path());
+					const auto lower = LowerAscii(path);
+					if (lower.size() >= 8 && lower.compare(lower.size() - 8, 8, ".ui.luau") == 0)
+					{
+						if (bytes.rfind("# WLD-UI-COOKED-1\n", 0) != 0)
+							throw std::runtime_error("Uncompiled UI layout: " + path);
+					}
+					else
+					{
+						std::vector<uint8_t> payload;
+						std::string error;
+						if (!Asset::ScriptArtifact::Unpack(path, reinterpret_cast<const uint8_t*>(bytes.data()),
+							bytes.size(), payload, &error))
+							throw std::runtime_error("Invalid runtime script: " + error);
+						if (path.rfind("scripts/", 0) == 0) scripts.insert(path);
+						if (path.rfind("scripts/components/", 0) == 0)
+							StageComponentDeclaration(source / relative, archive, path);
+					}
+				}
+				const auto target = archive / relative;
+				fs::create_directories(target.parent_path());
+				std::error_code ec;
+				fs::create_hard_link(entry.path(), target, ec);
+				if (ec) fs::copy_file(entry.path(), target);
+			}
+			std::string index;
+			for (const auto& path : scripts) index += path + "\n";
+			WriteReleaseText(archive / "scripts/runtime.index", index);
+			UI::StageUiResources(archive, false);
+			WLD_CORE_INFO("[cook] staged {0} runtime scripts in scripts/runtime.index", scripts.size());
+		}
+
+		// Native readers enumerate scenes and entity files and open the input map
+		// directly. Give them only those files. All UI and scripts stay in VFS.
+		void PublishBootFiles(const fs::path& source, const fs::path& output,
+			const Asset::ProjectManifest& manifest, const std::vector<Level::LevelInfo>& levels)
+		{
+			const auto marker = output / "runtime.package";
+			const auto staged = output / "assets";
+			fs::create_directories(staged);
+			std::set<std::string> files;
+			const auto copy = [&](const fs::path& relative) {
+				const auto from = source / relative;
+				if (relative.empty() || relative.has_root_path() || *relative.begin() == ".." ||
+					fs::canonical(from) != fs::canonical(source) / relative)
+					throw std::runtime_error("Invalid native asset: " + from.u8string());
+				fs::create_directories((staged / relative).parent_path());
+				fs::copy_file(from, staged / relative);
+				files.insert(relative.generic_u8string());
+			};
+			for (const auto& level : levels)
+			{
+				copy(level.EntryPath.lexically_relative(source));
+				const auto entities = level.ContentDir / "entities";
+				fs::create_directories(staged / entities.lexically_relative(source));
+				if (!fs::is_directory(entities)) continue;
+				for (const auto& entry : fs::directory_iterator(entities))
+					if (entry.is_regular_file() && entry.path().extension() == ".entity")
+						copy(entry.path().lexically_relative(source));
+			}
+			const auto map = fs::u8path(manifest.Input.MapPath.empty() ? "input.weinput" : manifest.Input.MapPath).lexically_normal();
+			if (map.has_root_path() || *map.begin() == ".." || LowercaseExtension(map) != ".weinput")
+				throw std::runtime_error("Invalid runtime input map: " + map.u8string());
+			if (fs::is_regular_file(source / map)) copy(map);
+			const auto scene = fs::u8path(manifest.StartScene);
+			std::string detail;
+			if (scene.extension() == ".wlevel" && !Level::LevelCatalog::Resolve(staged, scene.stem().u8string(), nullptr, &detail))
+				throw std::runtime_error("Missing published start level: " + detail);
+
+
+			std::string list = "WorldRuntime/1\n";
+			for (const auto& path : files) list += path + "\n";
+			WriteReleaseText(marker, list);
+			WLD_CORE_INFO("[cook] published {0} native boot files for {1} levels", files.size(), levels.size());
+		}
 
 		//
 		struct LocalizationCopyResult
@@ -662,7 +1062,7 @@ namespace World::Editor
 		{
 			LocalizationCopyResult result;
 			const fs::path engineLayer = fs::path(WLD_WORLD_DIR) / "assets" / "localization";
-			const fs::path projectLayer = World::Paths::AssetRoot() / "localization";
+			const fs::path projectLayer = manifest.ResolveContentRoot(World::Paths::ProjectFile("project.we.yaml")) / "localization";
 
 			std::vector<std::string> languages = options.Languages;
 			if (languages.empty() && !manifest.Localization.SupportedLocales.empty())
@@ -693,6 +1093,8 @@ namespace World::Editor
 			{
 				if (language.empty())
 					continue;
+				if (language == "." || language == ".." || language.find_first_of("/\\:") != std::string::npos)
+					throw std::runtime_error("Invalid localization language directory");
 				const size_t engineFiles = CopyLocalizationLanguage(engineLayer, language,
 					options.PublishDir / "localization" / "engine" / language, result.Error);
 				const size_t projectFiles = CopyLocalizationLanguage(projectLayer, language,
@@ -709,15 +1111,14 @@ namespace World::Editor
 		}
 	}
 
-	CookResult CookProject(const CookOptions& options)
+	CookResult CookProject(const CookOptions& requested)
 	{
 		CookResult result;
 		try
 		{
+			CookOptions options = requested;
 			if (options.CheckOnly)
 				WLD_CORE_INFO("Check-only cook: shader bake, package, runtime copy and release manifest are skipped");
-			else
-				fs::create_directories(options.PublishDir);
 
 			const fs::path projectManifestPath = World::Paths::ProjectFile("project.we.yaml");
 			World::Asset::ProjectManifest manifest;
@@ -736,6 +1137,24 @@ namespace World::Editor
 				manifest.StartScene = options.StartSceneOverride.generic_string();
 
 			fs::path cookedDir = fs::absolute(std::string(WLD_OUTPUT_DIR) + "cooked");
+			fs::path destination;
+			PriorRelease prior;
+			std::unique_ptr<CookCheckScratch> transaction;
+			const auto relativePak = fs::u8path(manifest.Packages.front()).lexically_normal();
+			if (!options.CheckOnly)
+			{
+				// No cache, plugin, package or manifest writes before validation.
+				if (relativePak.empty() || relativePak.has_root_path() || *relativePak.begin() == ".." ||
+					relativePak == "network.wpak" || relativePak.extension() != ".wpak")
+					throw std::runtime_error("Invalid runtime archive name: " + relativePak.u8string());
+				destination = ValidateDestination(requested.PublishDir, projectManifestPath,
+					manifest.ResolveContentRoot(projectManifestPath), cookedDir);
+				prior = InspectDestination(destination);
+				fs::create_directories(destination.parent_path());
+				transaction = std::make_unique<CookCheckScratch>(destination.parent_path());
+				options.PublishDir = transaction->Path() / "next";
+				fs::create_directory(options.PublishDir);
+			}
 			std::unique_ptr<CookCheckScratch> checkScratch;
 			if (options.CheckOnly)
 			{
@@ -804,7 +1223,9 @@ namespace World::Editor
 			}
 
 			const fs::path engineShaderDir = fs::absolute(std::string(WLD_WORLD_DIR) + "assets/shaders");
-			const fs::path cookedContentDir = cookedDir / "cooked";
+			CookCheckScratch active(cookedDir);
+			const fs::path cookedContentDir = active.Path();
+			SeedCookedContent(cookedDir, cookedContentDir);
 			const World::ShaderCompiler::BakeResult baked =
 				World::ShaderCompiler::BakeDirectory(engineShaderDir, cookedContentDir);
 			WLD_CORE_INFO("Baked {0} shaders ({1} artifacts, {2} failed)",
@@ -870,9 +1291,9 @@ namespace World::Editor
 				result.StrippedSourceTextures = stripped.Stripped;
 			}
 
+			const auto releaseLevels = World::Level::LevelCatalog::Discover(surfaceContentRoot);
 			{
-				const fs::path levelContentRoot = manifest.ResolveContentRoot(projectManifestPath);
-				for (const World::Level::LevelInfo& level : World::Level::LevelCatalog::Discover(levelContentRoot))
+				for (const World::Level::LevelInfo& level : releaseLevels)
 				{
 					World::Level::LevelPackage levelPackage;
 					std::string levelError;
@@ -894,20 +1315,22 @@ namespace World::Editor
 				}
 			}
 
-						{
+			{
 				size_t engineFilesCopied = 0;
 				StageEngineContent(cookedContentDir, textureCacheDir, engineFilesCopied, options.StripSourceTextures);
 				WLD_CORE_INFO("[cook] staged {0} built-in engine content file(s) under engine/", engineFilesCopied);
 			}
 
-			const fs::path outPakFile = options.PublishDir / manifest.Packages[0];
+			const fs::path outPakFile = options.PublishDir / relativePak;
 			fs::create_directories(outPakFile.parent_path());
 			std::error_code pakEc;
-			if (!World::Vfs::PackageProvider::BuildFromDirectory(cookedDir / "cooked", outPakFile, pakEc))
+			CookCheckScratch archive(cookedDir);
+			StageRuntimeArchive(surfaceContentRoot, cookedContentDir, archive.Path(), results, options.StripSourceTextures);
+			if (!World::Vfs::PackageProvider::BuildFromDirectory(archive.Path(), outPakFile, pakEc))
 				throw std::runtime_error("Package build failed: " +
 					(pakEc ? pakEc.message() : outPakFile.string()));
 
-			const fs::path srcRuntimeOutputDir = fs::absolute(std::string(WLD_OUTPUT_DIR) + "Runtime/" + WLD_BUILD_TYPE);
+			const fs::path srcRuntimeOutputDir = fs::u8path(WLD_COOK_RUNTIME_DIR);
 			const fs::path srcRuntimeExe = srcRuntimeOutputDir / "Runtime.exe";
 			if (!fs::is_regular_file(srcRuntimeExe))
 				throw std::runtime_error("Runtime.exe could not be located: " + srcRuntimeExe.string());
@@ -922,7 +1345,7 @@ namespace World::Editor
 
 			fs::path srcGameDll;
 			{
-				std::string buildType(WLD_BUILD_TYPE);
+				std::string buildType(WLD_COOK_CONFIG);
 				while (!buildType.empty() && (buildType.back() == '/' || buildType.back() == '\\'))
 					buildType.pop_back();
 				const fs::path projectRoot = World::Paths::ProjectDir();
@@ -944,8 +1367,7 @@ namespace World::Editor
 			}
 			if (srcGameDll.empty())
 			{
-				srcGameDll = fs::absolute(std::string(WLD_OUTPUT_DIR) +
-					"bin/" + WLD_BUILD_TYPE + "/Game/" + WLD_BUILD_TYPE + "/Game.dll");
+				srcGameDll = fs::u8path(WLD_COOK_GAME_DLL);
 				WLD_CORE_INFO("[cook] Game.dll source: engine build {0}", srcGameDll.string());
 			}
 			if (!fs::is_regular_file(srcGameDll))
@@ -974,11 +1396,18 @@ namespace World::Editor
 			result.LocalizationLanguages = localization.Languages.size();
 			result.LocalizationFiles = localization.Files;
 
+			PublishBootFiles(surfaceContentRoot, options.PublishDir, manifest, releaseLevels);
+			manifest.ContentRoot = "assets";
+			manifest.Packages = { relativePak.generic_u8string() };
+			manifest.Packaging = {};
+			manifest.Scripting.HotReloadEnabled = false;
+			manifest.Scripting.GenerateLuaStubsOnStart = false;
 			std::string saveError;
 			if (!World::Asset::ProjectManifest::Save(options.PublishDir / "project.we.yaml", manifest, &saveError))
 				throw std::runtime_error("Project manifest save failed: " + saveError);
 
-			WLD_CORE_INFO("Game Cooked Successfully to {0}", options.PublishDir.string());
+			InstallRelease(*transaction, destination, prior);
+			WLD_CORE_INFO("Game Cooked Successfully to {0}", destination.string());
 			result.Ok = true;
 		}
 		catch (const std::exception& error)

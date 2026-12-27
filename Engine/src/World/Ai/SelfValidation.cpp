@@ -1,5 +1,6 @@
 #include "wldpch.h"
 #include "World/Ai/SelfValidation.h"
+#include "World/Ai/UiSourceGuard.h"
 #include "World/Ai/CommandRegistry.h"
 #include "World/WUI/WuiJson.h"
 #include "World/Script/Tooling/LuauSyntax.h"
@@ -811,6 +812,13 @@ namespace World::Ai
 		if (cleanRel.rfind("assets/", 0) == 0 || cleanRel.rfind("assets\\", 0) == 0)
 			cleanRel = cleanRel.substr(7);
 
+		if (!cleanRel.empty() && IsUiSourceTarget(assetsDir / fs::u8path(cleanRel)))
+		{
+			root.Object.push_back({ "ok", JsonValue::MakeBool(false) });
+			root.Object.push_back({ "error", JsonValue::MakeString(UiSourceWriteDiagnostic) });
+			return root.Dump();
+		}
+
 		std::string ext = srcFile.extension().string();
 		std::transform(ext.begin(), ext.end(), ext.begin(),
 			[](unsigned char c) { return static_cast<char>(std::tolower(c)); });
@@ -983,6 +991,12 @@ namespace World::Ai
 
 		fs::path relTarget = !cleanRel.empty() ? fs::u8path(cleanRel) : (fs::path(subDir) / srcFile.filename());
 		fs::path dstFile = assetsDir / relTarget;
+		if (IsUiSourceTarget(dstFile))
+		{
+			root.Object.push_back({ "ok", JsonValue::MakeBool(false) });
+			root.Object.push_back({ "error", JsonValue::MakeString(UiSourceWriteDiagnostic) });
+			return root.Dump();
+		}
 		fs::create_directories(dstFile.parent_path(), ec);
 		if (!fs::equivalent(srcFile, dstFile, ec))
 			fs::copy_file(srcFile, dstFile, fs::copy_options::overwrite_existing, ec);

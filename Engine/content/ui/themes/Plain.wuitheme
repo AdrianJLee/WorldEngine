@@ -1,0 +1,47 @@
+FormatVersion: 1
+Id: 589338814c9f464fb70e81e027484877
+Name: Plain
+Radius: 10
+DurationMs: 128
+Palette:
+  Panel: "#162524F5"
+  Surface: "#0D1819FF"
+  Button: "#20574CFF"
+  Hover: "#2B7664FF"
+  Pressed: "#16483DFF"
+  Border: "#40625BFF"
+  StrongBorder: "#80DAB8FF"
+  Text: "#F1FAF7FF"
+  Muted: "#B2C9BFFF"
+  Disabled: "#819B92FF"
+  Accent: "#56D8AFFF"
+  Focus: "#A1FFE7FF"
+Controls:
+  Panel:
+    skin: "engine/ui/themes/Plain.watlas"
+    sprite: "panel"
+    shadowSize: 5
+    bevel: 0
+  Button:
+    skin: "engine/ui/themes/Plain.watlas"
+    sprite: "button"
+    sliceLeft: 12
+    sliceRight: 12
+    sliceTop: 10
+    sliceBottom: 10
+    fontSize: 18
+    bold: false
+    bevel: 0
+    shadowSize: 2
+    bg.focus: "#20574CFF"
+    border.focus: "#A1FFE7FF"
+    border.disabled: "#819B92FF"
+    text.disabled: "#819B92FF"
+  Label:
+    fontSize: 17
+    shadow: false
+  ProgressBar:
+    radius: 8
+    bevel: 0
+  Image:
+    atlas: "engine/ui/themes/Plain.watlas"

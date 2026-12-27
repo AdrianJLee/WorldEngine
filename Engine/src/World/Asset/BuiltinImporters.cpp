@@ -1,5 +1,6 @@
 #include "wldpch.h"
 #include "World/Asset/BuiltinImporters.h"
+#include "World/UI/UiResources.h"
 #include "World/Asset/ClothAsset.h"
 
 #include "World/Asset/FbxImporter.h"
@@ -145,6 +146,18 @@ namespace World::Asset
 			{
 			}
 
+			bool Matches(const std::filesystem::path& source) const override
+			{
+				return UI::IsUiLayoutModule(source) || ExtensionImporter::Matches(source);
+			}
+
+			// Only layout modules changed representation. Preserve warm bytecode caches
+			// for unrelated scripts when the UI layout compiler changes.
+			uint64_t SettingsFingerprint(const std::filesystem::path& source) const override
+			{
+				return UI::IsUiLayoutModule(source) ? 1u : 0u;
+			}
+
 			ImportResult Import(const ImportRequest& request, std::error_code& ec) const override
 			{
 				ImportResult result;
@@ -156,6 +169,14 @@ namespace World::Asset
 				if (!source.empty())
 					sourceView = std::string_view(reinterpret_cast<const char*>(source.data()), source.size());
 				std::string packError;
+				if (UI::IsUiLayoutModule(std::filesystem::u8path(request.LogicalPath)))
+				{
+					std::string cooked;
+					result.Ok = UI::CompileUiLayout(sourceView, cooked, result.Error);
+					if (result.Ok) result.Data.assign(cooked.begin(), cooked.end());
+					else ec = std::make_error_code(std::errc::invalid_argument);
+					return result;
+				}
 				if (!ScriptArtifact::Pack(request.LogicalPath, sourceView, result.Data, &packError))
 				{
 					result.Error = packError;

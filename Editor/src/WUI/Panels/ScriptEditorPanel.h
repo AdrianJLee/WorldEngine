@@ -1,6 +1,7 @@
 #pragma once
 
 #include "WUI/Common/EditorPanel.h"
+#include "WUI/UiDocumentSession.h"
 
 #include "World/Script/Tooling/LuauCompletion.h"
 #include "World/Script/Tooling/LuauHighlighter.h"
@@ -29,9 +30,16 @@ namespace World
 		bool IsDiskBacked() const { return m_DiskBacked; }
 		const std::string& StatusText() const { return m_Status; }
 		void LoadFromDisk();
+		static void RequestSourceLocation(const std::string& logicalPath, size_t byteOffset);
 
 	private:
 		void PollExternalChange();
+		void SyncLayoutSource();
+		void PublishLayoutSource();
+
+		UiDocumentSession::Ptr m_Layout;
+		uint64_t m_LayoutRevision = 0;
+		uint64_t m_PublishedBufferRevision = 0;
 		void ApplySave(PanelHost& host);
 		void ApplyReloadFromDisk(PanelHost& host);
 

@@ -33,10 +33,33 @@ def prepare(work, runtime, server):
                            creationflags=subprocess.CREATE_NO_WINDOW)
 
         tool("CreateExample.py", "--language", "luau", "--mode", "vault", "--output", project)
+        # A declaration is a layout, even under scripts/. It must never run as a system.
+        fixtures = TOOLS.parents[1] / "templates/project-example/assets/ui"
+        ui = project / "assets/ui"
+        ui.mkdir(exist_ok=True)
+        shutil.copy2(fixtures / "main_menu.wui", ui / "game_menu.wui")
+        chinese = project / "assets/localization/zh-CN"
+        chinese.mkdir(parents=True, exist_ok=True)
+        for filename in ("player_ui.json", "inventory.json"):
+            shutil.copy2(fixtures.parent / "localization/zh-CN" / filename, chinese / filename)
+        declaration = project / "assets/scripts/lib/switch.ui.luau"
+        declaration.parent.mkdir(exist_ok=True)
+        shutil.copy2(fixtures / "showcase_actions.ui.luau", declaration)
+        sys.path.insert(0, str(TOOLS))
+        from PackageRole import package_entries
         for role in ("client", "host"):
             tool("PackageRole.py", "--server", server, "--runtime", runtime, "--module", "skeleton",
                  "--project", project, "--role", role, "--output", work / role)
             require((work / role / "network.role").read_text(encoding="utf-8").strip() == role, role)
+            release = work / role
+            entries = package_entries(release / "network.wpak")
+            for path in ("ui/game_menu.wui", "scripts/lib/switch.ui.luau", "engine/ui/fonts/CjkBold.ttf",
+                         "engine/ui/fonts/CjkRegular.ttf", "engine/ui/themes/Ember.wuitheme",
+                         "engine/ui/themes/Ember.watlas", "engine/ui/themes/Ember.wtex"):
+                require(path in entries and entries[path]["bytes"] > 0, f"Missing packaged {path}")
+                require(not (release / "assets" / path).exists(), f"Unexpected loose override {path}")
+            index = (release / "assets/scripts/network.index").read_text(encoding="utf-8")
+            require("switch.ui.luau" not in index, "Declarative layout in executable script index")
     return project
 
 
@@ -47,6 +70,8 @@ def launch(case, cwd, command, *, project_env=None):
     env["WLD_LOG_FILE"] = str(case / "engine.log")
     if project_env:
         env["WLD_PROJECT_DIR"] = str(project_env)
+        env.update(WLD_UI_DOC="ui/game_menu.wui", WLD_UI_A11Y_DUMP=str(case / "ui.json"),
+                   WLD_LANG="zh-CN", WLD_WUI_FONT_STATS="1")
     startup = subprocess.STARTUPINFO()
     startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
     startup.wShowWindow = subprocess.SW_HIDE
@@ -148,6 +173,13 @@ def run_host(work, project):
         stop.touch()
         require(proc.wait(timeout=15) == 0, f"Host exited {proc.returncode}")
     check_host_log(case, host)
+    tree = json.loads((case / "ui.json").read_text(encoding="utf-8"))
+    require(any(n["page"] == "MainMenu" and n["path"].endswith(".continue_button")
+                and n["label"] == "返回战斗" for n in tree),
+            "The packaged host did not render its own menu")
+    log = (case / "engine.log").read_text(encoding="utf-8-sig", errors="replace")
+    require(not any(x in log for x in ("failed to load font", "unresolved image id=", "missing U+")),
+            "Invalid font or image in packaged host")
     print(f"PASS: three mixed roots rejected, packaged Vault host ticks {first['tick']}..{last['tick']}")
 
 

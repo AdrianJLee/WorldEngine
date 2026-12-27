@@ -62,7 +62,8 @@ target_include_directories(Editor PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
 )
 
-target_link_libraries(Editor PRIVATE 
+target_link_libraries(Editor PRIVATE
+    yaml-cpp
     World
     # AI 控制通道(TCP 回环,JSON 行协议):winsock2。
     ws2_32
@@ -77,3 +78,9 @@ add_custom_command(TARGET Editor POST_BUILD
     COMMENT "Copying WorldRuntime.dll next to Editor.exe"
     VERBATIM
 )
+
+# Publish the binaries for this build tree and configuration, even for an isolated verification build.
+set_property(SOURCE src/Core/EditorCooker.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+    WLD_COOK_RUNTIME_DIR="$<TARGET_FILE_DIR:Runtime>"
+    WLD_COOK_GAME_DLL="$<TARGET_FILE:Game>"
+    WLD_COOK_CONFIG="$<CONFIG>")

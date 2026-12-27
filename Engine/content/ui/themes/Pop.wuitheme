@@ -1,0 +1,47 @@
+FormatVersion: 1
+Id: 64172bd7bf5c4189840394d782281c5c
+Name: Pop
+Radius: 16
+DurationMs: 200
+Palette:
+  Panel: "#302957F9"
+  Surface: "#211D40FF"
+  Button: "#A03456FF"
+  Hover: "#C34352FF"
+  Pressed: "#7C284EFF"
+  Border: "#A487C3FF"
+  StrongBorder: "#FFC678FF"
+  Text: "#FFF3DAFF"
+  Muted: "#E9D8F6FF"
+  Disabled: "#AC97BEFF"
+  Accent: "#FFA256FF"
+  Focus: "#FFE46AFF"
+Controls:
+  Panel:
+    skin: "engine/ui/themes/Pop.watlas"
+    sprite: "panel"
+    shadowSize: 7
+    bevel: 0.38
+  Button:
+    skin: "engine/ui/themes/Pop.watlas"
+    sprite: "button"
+    sliceLeft: 12
+    sliceRight: 12
+    sliceTop: 10
+    sliceBottom: 10
+    fontSize: 22
+    bold: true
+    bevel: 0.38
+    shadowSize: 6
+    bg.focus: "#A03456FF"
+    border.focus: "#FFE46AFF"
+    border.disabled: "#AC97BEFF"
+    text.disabled: "#AC97BEFF"
+  Label:
+    fontSize: 19
+    shadow: false
+  ProgressBar:
+    radius: 10
+    bevel: 0.38
+  Image:
+    atlas: "engine/ui/themes/Pop.watlas"

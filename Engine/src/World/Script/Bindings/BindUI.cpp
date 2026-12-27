@@ -1,7 +1,9 @@
-#include "World/UI/UiHost.h"
 #include "wldpch.h"
 
-#include "World/Renderer/Texture/TextureLibrary.h"
+#include "World/UI/UiCommandRouter.h"
+#include "World/UI/UiFrameState.h"
+#include "World/UI/UiHost.h"
+#include "World/UI/UiNodeRegistry.h"
 #include "World/Script/Bindings/BindUI.h"
 #include "World/Core/Application.h"
 
@@ -20,6 +22,7 @@
 #include "World/WUI/WuiWidgets.h"
 
 #include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <cstdio>
 #include <cstdint>
@@ -141,6 +144,9 @@ namespace World
 				return true;
 			if ((static_cast<uint32_t>(accepted) & static_cast<uint32_t>(ScriptServiceArgType::Table)) &&
 				value.IsTable())
+				return true;
+			if ((static_cast<uint32_t>(accepted) & static_cast<uint32_t>(ScriptServiceArgType::Function)) &&
+				value.IsFunction())
 				return true;
 			return false;
 		}
@@ -330,10 +336,11 @@ namespace World
 				args[4].AsString(&colorHex);
 				TryParseHexColor(colorHex, textColor);
 			}
-			Wui::Label(CurrentUiContext(), position, text, textColor, fontSize);
+			Wui::Label(CurrentUiContext(), position + CurrentUiContext().ScriptUiOrigin(), text, textColor, fontSize);
 			if (!CurrentUiContext().Commands().empty() && CurrentUiContext().Commands().back().Kind == Wui::WuiDrawKind::Text)
 			{
 				auto& cmd = CurrentUiContext().Commands().back();
+				cmd.Family = Wui::WuiFontFamily::Game;
 				cmd.TextShadowOffset = { 1.0f, 1.0f };
 				cmd.TextShadowColor = { 0.0f, 0.0f, 0.0f, 0.50f * textColor.A };
 			}
@@ -454,10 +461,11 @@ namespace World
 				{
 					cmds.push_back({ Wui::WuiDrawKind::RectOutline, rect, borderCol, radius, borderThick });
 				}
-				const float measuredTextWidth = ctx.MeasureTextWidth(label, fontSize, Wui::WuiFontFamily::Ui);
+				const float measuredTextWidth = Wui::MeasureTextWithHook(label, fontSize, Wui::WuiFontFamily::Game, true);
 				const float textX = std::max(rect.X + 4.0f, rect.X + (rect.W - measuredTextWidth) * 0.5f);
 				const float textY = rect.Y + (rect.H - fontSize) * 0.5f + (pressed ? 1.0f : 0.0f);
 				Wui::WuiDrawCommand textCmd { Wui::WuiDrawKind::Text, { textX, textY, 0, 0 }, textCol, 0, 1.0f, label, fontSize, true };
+				textCmd.Family = Wui::WuiFontFamily::Game;
 				textCmd.TextShadowOffset = { 1.0f, 1.0f };
 				textCmd.TextShadowColor = { 0.0f, 0.0f, 0.0f, 0.50f * textCol.A };
 				cmds.push_back(std::move(textCmd));
@@ -641,7 +649,8 @@ namespace World
 				Wui::WuiDrawCommand command;
 				command.Kind = Wui::WuiDrawKind::Quad;
 				command.Color = color;
-				command.Vertices = { from + normal, to + normal, to - normal, from - normal };
+				const auto offset = CurrentUiContext().ScriptUiOrigin();
+				command.Vertices = { offset + from + normal, offset + to + normal, offset + to - normal, offset + from - normal };
 				CurrentUiContext().Commands().push_back(std::move(command));
 			}
 			return ScriptValue::Nil();
@@ -692,21 +701,153 @@ namespace World
 			return ScriptValue::Nil();
 		}
 
-		ScriptValue UiSetImpl(const ScriptValue* args, std::size_t count)
+		bool ParseUiNumber(const std::string& text, float& number)
+		{
+			const auto end = text.data() + text.size();
+			const auto parsed = std::from_chars(text.data(), end, number);
+			return parsed.ec == std::errc() && parsed.ptr == end && std::isfinite(number);
+		}
+
+		bool ValidUiProperty(const UI::UiNodeTypeDesc& type, const std::string& prop,
+			const std::string* value, const UiHost& host, uint64_t page, const std::string& nodeKey)
+		{
+			const bool commonFlag = prop == "visible" || prop == "enabled" || prop == "disabled";
+			if (!commonFlag && !UI::UiNodeRegistry::DeclaresProperty(type, prop))
+				return false;
+			if (!value)
+				return true;
+
+			using Kind = Wui::WuiComponentProperty::Kind;
+			const auto* component = Wui::WuiComponentRegistry::Find(type.ComponentId);
+			const Wui::WuiComponentProperty* descriptor = nullptr;
+			if (component)
+				for (const auto& property : component->Properties)
+					if (property.Name == prop)
+					{
+						descriptor = &property;
+						break;
+					}
+
+			// UI node types can extend their WUI component with document-only slots.
+			Kind kind = Kind::Text;
+			if (descriptor)
+				kind = descriptor->Type;
+			else if (commonFlag || prop == "scrollable" || prop == "scroll" || prop == "rowMajor")
+				kind = Kind::Bool;
+			else if (prop == "bg" || prop == "border" || prop == "color" ||
+				(prop.size() > 5 && prop.compare(prop.size() - 5, 5, "Color") == 0))
+				kind = Kind::Color;
+			else if (prop == "rowCount" || prop == "columns")
+				kind = Kind::Int;
+			else if (prop == "radius" || prop == "fontSize" || prop == "padding" ||
+				prop == "gap" || prop == "cellW" || prop == "cellH" || prop == "rowHeight" ||
+				prop == "trackHeight" || prop == "knobSize" || prop == "boxSize" || prop == "thickness")
+				kind = Kind::Float;
+
+			switch (kind)
+			{
+			case Kind::Bool:
+				return *value == "true" || *value == "True" || *value == "1" || *value == "yes" ||
+					*value == "on" || *value == "false" || *value == "False" || *value == "0" ||
+					*value == "no" || *value == "off";
+			case Kind::Float:
+			case Kind::Int:
+			{
+				float number = 0.0f;
+				if (!ParseUiNumber(*value, number) || (kind == Kind::Int && std::trunc(number) != number))
+					return false;
+				if (type.Type == "Slider" && (prop == "value" || prop == "min" || prop == "max"))
+				{
+					float minimum = 0.0f, maximum = 1.0f;
+					std::string bound;
+					if (host.GetPageProperty(page, nodeKey, "min", bound) && !ParseUiNumber(bound, minimum))
+						return false;
+					if (host.GetPageProperty(page, nodeKey, "max", bound) && !ParseUiNumber(bound, maximum))
+						return false;
+					if (prop == "value")
+						return number >= minimum && number <= maximum;
+					if ((prop == "min" && number >= maximum) || (prop == "max" && number <= minimum))
+						return false;
+				}
+				if (descriptor)
+					return number >= descriptor->Min && number <= descriptor->Max;
+				return number >= (prop == "columns" ? 1.0f : 0.0f) &&
+					(kind != Kind::Int || number < static_cast<float>(std::numeric_limits<int>::max()));
+			}
+			case Kind::Color:
+			{
+				Wui::WuiColor color;
+				return value->find('#', 1) == std::string::npos && Wui::ParseComponentColor(*value, color);
+			}
+			case Kind::Size2:
+			{
+				float width = 0, height = 0;
+				return Wui::ParseComponentSize(*value, width, height) && width >= 0 && height >= 0;
+			}
+			case Kind::Enum:
+				return descriptor && std::find(descriptor->Options.begin(), descriptor->Options.end(), *value)
+					!= descriptor->Options.end();
+			case Kind::Text:
+				if (prop == "overflow")
+					return *value == "scroll" || *value == "Scroll" || *value == "auto" ||
+						*value == "visible" || *value == "hidden" || *value == "clip";
+				return true;
+			}
+			return false;
+		}
+
+		ScriptValue AccessUiProperty(const ScriptValue* args, std::size_t count, bool byPage, bool write)
 		{
 			NormalizeArgs(args, count);
-			if (count < 3 || !args[0].IsString() || !args[1].IsString() || !args[2].IsString())
-				return ScriptValue::Boolean(false);
-			std::string nodeId, prop, val;
-			args[0].AsString(&nodeId);
-			args[1].AsString(&prop);
-			args[2].AsString(&val);
-			if (UiHost* host = UiHost::GetActive())
+			const auto failure = write ? ScriptValue::Boolean(false) : ScriptValue::Nil();
+			const std::size_t first = byPage ? 1 : 0;
+			UiHost* host = UiHost::GetActive();
+			if (!host || !host->Enabled() || count != first + (write ? 3 : 2))
+				return failure;
+			uint64_t page = host->PageInstance(host->Screen());
+			if (byPage)
 			{
-				host->SetProperty(nodeId, prop, val);
-				return ScriptValue::Boolean(true);
+				std::string id;
+				if (!args[0].AsString(&id) || id.empty() || id.front() == '0')
+					return failure;
+				const auto parsed = std::from_chars(id.data(), id.data() + id.size(), page);
+				if (parsed.ec != std::errc() || parsed.ptr != id.data() + id.size())
+					return failure;
 			}
-			return ScriptValue::Boolean(false);
+			const auto* screen = host->FindPage(page);
+			std::string id, prop, value;
+			if (!screen || !args[first].AsString(&id) || id.empty() || id.find('\0') != std::string::npos ||
+				!args[first + 1].AsString(&prop) || prop.empty() || prop.find('\0') != std::string::npos ||
+				(write && (!args[first + 2].AsString(&value) || value.find('\0') != std::string::npos)))
+				return failure;
+			const auto* node = byPage ? UI::FindUiNodeByKey(*screen, id) : screen->Find(id);
+			if (!node || !node->Source)
+				return failure;
+			const auto& key = node->Source->NodeKey.empty() ? node->Id : node->Source->NodeKey;
+			const auto* type = UI::UiNodeRegistry::Find(node->Type);
+			if (!type)
+				return failure;
+			if (write && UI::IsUiTokenRef(value))
+			{
+				auto resolved = UI::ResolveUiToken(screen->Document(), prop, value);
+				if (!resolved.Ok)
+					return failure;
+				value = std::move(resolved.Value);
+			}
+			if (!ValidUiProperty(*type, prop, write ? &value : nullptr, *host, page, key))
+				return failure;
+			if (write)
+				return ScriptValue::Boolean(host->SetPageProperty(page, key, prop, value));
+			if (!host->GetPageProperty(page, key, prop, value))
+				return failure;
+			if (UI::IsUiTokenRef(value))
+			{
+				auto resolved = UI::ResolveUiToken(screen->Document(), prop, value);
+				if (!resolved.Ok)
+					return failure;
+				value = std::move(resolved.Value);
+			}
+			return ScriptValue::String(value);
 		}
 
 		ScriptValue UiAnchorImpl(const ScriptValue* args, std::size_t count)
@@ -790,10 +931,11 @@ namespace World
 				if (radVal.AsNumber(&n)) radius = static_cast<float>(n);
 			}
 
-			float textW = CurrentUiContext().MeasureTextWidth(text, fontSize, Wui::WuiFontFamily::Ui);
+			float textW = Wui::MeasureTextWithHook(text, fontSize, Wui::WuiFontFamily::Game, true);
 			float totalW = textW + padX * 2.0f;
 			float totalH = fontSize + padY * 2.0f;
-			Wui::WuiRect rect{ static_cast<float>(x), static_cast<float>(y), totalW, totalH };
+			const auto offset = CurrentUiContext().ScriptUiOrigin();
+			Wui::WuiRect rect{ static_cast<float>(x) + offset.x, static_cast<float>(y) + offset.y, totalW, totalH };
 
 			auto& cmds = CurrentUiContext().Commands();
 			Wui::WuiDrawCommand bgCmd { Wui::WuiDrawKind::Rect, rect, bgCol, radius };
@@ -804,6 +946,7 @@ namespace World
 			cmds.push_back(std::move(bgCmd));
 			cmds.push_back({ Wui::WuiDrawKind::RectOutline, rect, { 1.0f, 1.0f, 1.0f, 0.14f }, radius, 1.0f });
 			Wui::WuiDrawCommand textCmd { Wui::WuiDrawKind::Text, { rect.X + padX, rect.Y + padY, 0, 0 }, textCol, 0, 1.0f, text, fontSize, true };
+			textCmd.Family = Wui::WuiFontFamily::Game;
 			textCmd.TextShadowOffset = { 1.0f, 1.0f };
 			textCmd.TextShadowColor = { 0.0f, 0.0f, 0.0f, 0.45f * textCol.A };
 			cmds.push_back(std::move(textCmd));
@@ -830,8 +973,8 @@ namespace World
 
 			const float radius = static_cast<float>(r);
 			const Wui::WuiRect rect{
-				static_cast<float>(cx - radius),
-				static_cast<float>(cy - radius),
+				static_cast<float>(cx - radius) + CurrentUiContext().ScriptUiOrigin().x,
+				static_cast<float>(cy - radius) + CurrentUiContext().ScriptUiOrigin().y,
 				radius * 2.0f,
 				radius * 2.0f
 			};
@@ -1006,22 +1149,6 @@ namespace World
 			return ScriptValue::Boolean(false);
 		}
 
-		ScriptValue UiGetImpl(const ScriptValue* args, std::size_t count)
-		{
-			NormalizeArgs(args, count);
-			if (count < 2 || !args[0].IsString() || !args[1].IsString())
-				return ScriptValue::Nil();
-			std::string nodeId, prop;
-			args[0].AsString(&nodeId);
-			args[1].AsString(&prop);
-			if (UiHost* host = UiHost::GetActive())
-			{
-				const std::string val = host->GetProperty(nodeId, prop);
-				if (!val.empty())
-					return ScriptValue::String(val);
-			}
-			return ScriptValue::Nil();
-		}
 		ScriptValue UiAxisSplitImpl(const ScriptValue* args, std::size_t count, bool rows)
 		{
 			NormalizeArgs(args, count);
@@ -1122,6 +1249,21 @@ namespace World
 			if (!error.empty())
 				throw std::logic_error(error);
 			return ScriptValue();
+		}
+
+		ScriptValue UiOnActionImpl(const ScriptValue* args, std::size_t count)
+		{
+			NormalizeArgs(args, count);
+			std::string action;
+			ScriptFunctionRef handler;
+			if (count != 2 || !args[0].AsString(&action) || !args[1].AsFunction(&handler) || !handler.IsValid())
+				throw std::logic_error("ui.onAction expects (action: string, handler: function)");
+			if (!UI::UiCommandRouter::CanBindAction(action))
+				throw std::logic_error("ui.onAction requires a non-empty action other than built-in navigation");
+			std::string error;
+			if (!ScriptScopeManager::NoteUiAction(action, handler, error))
+				throw std::logic_error(error);
+			return ScriptValue::Nil();
 		}
 
 		bool RegisterUiTable(ScriptBindingContext& bindings, const ScriptServiceBinding& table, std::string* error)
@@ -1227,8 +1369,8 @@ namespace World
 				if (ProjectWorldToScreen(scene, glm::vec3(tr.WorldPoints[i], 0.0f), true, p0) &&
 				    ProjectWorldToScreen(scene, glm::vec3(tr.WorldPoints[i + 1], 0.0f), true, p1))
 				{
-					p0 /= uiScale;
-					p1 /= uiScale;
+					p0 = p0 / uiScale + context.ScriptUiOrigin();
+					p1 = p1 / uiScale + context.ScriptUiOrigin();
 					const float alphaFactor = static_cast<float>(i + 1) / static_cast<float>(n);
 					Wui::WuiColor segCol = tr.Color;
 					segCol.A *= alphaFactor;
@@ -1264,17 +1406,18 @@ namespace World
 			glm::vec2 screenPx(0.0f);
 			if (ProjectWorldToScreen(scene, ft.WorldPos, ft.Is2D, screenPx))
 			{
-				screenPx /= uiScale;
+				screenPx = screenPx / uiScale + context.ScriptUiOrigin();
 				const float driftY = -36.0f * (1.0f - (1.0f - t) * (1.0f - t));
 				const float alpha = (t > 0.65f) ? std::clamp((1.0f - t) / 0.35f, 0.0f, 1.0f) : 1.0f;
 				Wui::WuiColor col = ft.Color;
 				col.A *= alpha;
-				const float textW = context.MeasureTextWidth(ft.Text, ft.FontSize, Wui::WuiFontFamily::Ui);
+				const float textW = Wui::MeasureTextWithHook(ft.Text, ft.FontSize, Wui::WuiFontFamily::Game, true);
 				Wui::WuiDrawCommand textCmd {
 					Wui::WuiDrawKind::Text,
 					{ screenPx.x - textW * 0.5f, screenPx.y + driftY - ft.FontSize * 0.5f, 0.0f, 0.0f },
 					col, 0.0f, 1.0f, ft.Text, ft.FontSize, true
 				};
+				textCmd.Family = Wui::WuiFontFamily::Game;
 				textCmd.TextShadowOffset = { 1.5f, 1.5f };
 				textCmd.TextShadowColor = { 0.0f, 0.0f, 0.0f, 0.75f * col.A };
 				textCmd.TextOutlineSize = 1.0f;
@@ -1361,8 +1504,13 @@ namespace World
 			{ "selectedIndex", "integer", ScriptServiceArgType::Number, true, "1-based selected cell used for highlighting." },
 		};
 		static const ScriptServiceParam onDrawParams[] = {
-			{ "draw", "function", ScriptServiceArgType::Table, true,
+			{ "draw", "function", ScriptServiceArgType::Function, true,
 				"UI draw callback; it runs every frame during the UI phase, after script systems have updated." },
+		};
+		static const ScriptServiceParam onActionParams[] = {
+			{ "action", "string", ScriptServiceArgType::String, true, "Exact action name from the node's On entry." },
+			{ "handler", "UiActionHandler", ScriptServiceArgType::Function, true,
+				"Receives one UiActionEvent with the full action and page identity." },
 		};
 				static const ScriptServiceParam openParams[] = {
 			{ "path", "string", ScriptServiceArgType::String, true, "Relative or absolute path to the .wui document." },
@@ -1411,6 +1559,12 @@ namespace World
 		static const ScriptServiceParam getPropParams[] = {
 			{ "nodeId", "string", ScriptServiceArgType::String, true, "Node ID in active .wui document." },
 			{ "prop", "string", ScriptServiceArgType::String, true, "Property name to query." },
+		};
+		static const ScriptServiceParam pagePropParams[] = {
+			{ "pageInstance", "string", ScriptServiceArgType::String, true, "Decimal page ID from UiActionEvent." },
+			{ "nodeKey", "string", ScriptServiceArgType::String, true, "Stable node key, or the Id for a v1 document." },
+			{ "prop", "string", ScriptServiceArgType::String, true, "Registered control property name." },
+			{ "value", "string", ScriptServiceArgType::String, true, "New value in the property's document format." },
 		};
 		static const ScriptServiceParam anchorParams[] = {
 			{ "anchor", "string", ScriptServiceArgType::String, false, "Screen anchor name ('top_center', 'center', 'bottom_right', etc.)." },
@@ -1543,12 +1697,12 @@ namespace World
 				"Draw a smooth health/mana/progress bar." },
 			{ "set", [](const ScriptValue* args, std::size_t count) -> ScriptValue
 			{
-				return UiSetImpl(args, count);
+				return AccessUiProperty(args, count, false, true);
 			}, setPropParams, 3, 3, "boolean",
 				"Dynamically override a property on an active .wui document node." },
 			{ "get", [](const ScriptValue* args, std::size_t count) -> ScriptValue
 			{
-				return UiGetImpl(args, count);
+				return AccessUiProperty(args, count, false, false);
 			}, getPropParams, 2, 2, "string|nil",
 				"Get the effective property value of an active .wui document node." },
 			{ "anchor", [](const ScriptValue* args, std::size_t count) -> ScriptValue
@@ -1581,6 +1735,26 @@ namespace World
 				return UiTrail2DImpl(args, count);
 			}, trail2DParams, 3, 1, "boolean",
 				"Queue and render a 2D world-space glowing ribbon trail across an array of {x, y} world points." },
+			{ "onAction", UiOnActionImpl, onActionParams, 2, 2, "",
+				"Claim a document action at script load. The owner is removed on reload or unload." },
+			{ "pageInstance", [](const ScriptValue* args, std::size_t count) -> ScriptValue
+			{
+				NormalizeArgs(args, count);
+				const auto* host = UiHost::GetActive();
+				const uint64_t id = host && !count ? host->PageInstance(host->Screen()) : 0;
+				return id ? ScriptValue::String(std::to_string(id)) : ScriptValue::Nil();
+			}, nullptr, 0, 0, "string|nil",
+				"Return the main document's decimal page ID, or nil when no document is open." },
+			{ "getPage", [](const ScriptValue* args, std::size_t count) -> ScriptValue
+			{
+				return AccessUiProperty(args, count, true, false);
+			}, pagePropParams, 3, 3, "string|nil",
+				"Read the active page's effective property. Missing or expired targets return nil." },
+			{ "setPage", [](const ScriptValue* args, std::size_t count) -> ScriptValue
+			{
+				return AccessUiProperty(args, count, true, true);
+			}, pagePropParams, 4, 4, "boolean",
+				"Set an override on one live page. Invalid properties, values or expired targets return false." },
 		};
 		static const ScriptServiceBinding uiTables[] = {
 			{ "ui", "Immediate-mode script UI table and declarative .wui document control.",

@@ -1,0 +1,50 @@
+-- Alternate source for the showcase layout. Open this page instead of showcase_actions.wui.
+-- The level script owns the switch action and updates this button using its page instance.
+return {
+    FormatVersion = 2,
+    DocumentKey = "a4683745c221488e86143e78ec26d67c",
+    Screen = "ShowcaseActions",
+    Design = {
+        Resolution = { 1280, 720 },
+        ScaleMode = "ScaleWithScreenSize",
+        Match = 0.5,
+    },
+    SafeArea = { Enabled = true },
+    Nodes = {
+        {
+            Id = "showcase_activate",
+            NodeKey = "a6d6442c33014927a7dbf68ae0bc9647",
+            DisplayName = "Arena switches",
+            Type = "Button",
+            Props = {
+                label = "Activate Switches",
+                fontSize = 16,
+                bold = true,
+                radius = 8,
+                ["bg.default"] = "#134C46FF",
+                ["bg.hover"] = "#11665AFF",
+                ["bg.pressed"] = "#0F3735FF",
+                ["bg.focus"] = "#155950FF",
+                ["bg.disabled"] = "#273C44FF",
+                ["border.default"] = "#53BCA6FF",
+                ["border.hover"] = "#84EAD0FF",
+                ["border.pressed"] = "#52A597FF",
+                ["border.focus"] = "#F9DD8AFF",
+                ["text.default"] = "#F2FFFAFF",
+                ["text.hover"] = "#FFFFFFFF",
+                ["text.focus"] = "#FFFFFFFF",
+                ["text.pressed"] = "#D4F8EFFF",
+                ["text.disabled"] = "#B8D3D6FF",
+                disabled = false,
+            },
+            On = { Click = "ShowcaseActivateSwitch" },
+            Anchor = {
+                Min = { 1, 0 },
+                Max = { 1, 0 },
+                Pivot = { 1, 0 },
+                Offset = { -24, 24 },
+                Size = { 200, 44 },
+            },
+        },
+    },
+}
