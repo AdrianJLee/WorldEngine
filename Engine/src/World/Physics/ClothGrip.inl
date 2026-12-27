@@ -34,6 +34,7 @@ void State::ReleaseGrip()
 	// velocity from the remaining cursor error or a stale spring multiplier.
 	Grab = Invalid;
 	GripPoints.clear();
+	GripAnchors.clear();
 	GripArea = GripBearing = 0.f;
 	GripLambda = GripTravel = vec3(0);
 	GripBlocked = GripPeeling = false;
@@ -48,6 +49,7 @@ void State::BuildGrip(float radius)
 	GripWidth = radius;
 	GripPoints.clear();
 	GripQueue.clear();
+	GripAnchors.clear();
 	GripDistance.assign(Nodes.size(), std::numeric_limits<float>::max());
 	GripDistance[Grab] = 0.f;
 	GripQueue.emplace_back(0.f, Grab);
@@ -66,6 +68,7 @@ void State::BuildGrip(float radius)
 		const auto [d, i] = GripQueue.back();
 		GripQueue.pop_back();
 		if (d > GripDistance[i]) continue;
+		if (traceLoad && Tethers[i].Anchor == i) GripAnchors.push_back(i);
 		if (d < support && Nodes[i].InvMass > 0.f)
 		{
 			const float r = d / support;
@@ -167,6 +170,34 @@ void State::PrepareGrip(float dt)
 		}
 	}
 	else GripOverload = 0.f;
+	// Pulling sideways can exhaust the path to the opposite shoulder
+	// before the nearest tether is taut. Otherwise the palm and the
+	// support can demand incompatible lengths on every contact pass.
+	// Project the request, never the particles. Let a yielding yarn
+	// reach its fracture strain and preserve the ordinary slip test.
+	if (GripAnchors.size() > 1 && !CanTear())
+	{
+		const vec3 centre = GrabStart - GripOffset;
+		for (int pass = 0; pass < 3; ++pass)
+		{
+			bool changed = false;
+			for (const uint32_t i : GripAnchors)
+			{
+				const auto& anchor = Mesh.Particles[i].Target;
+				const float path = GripDistance[i];
+				const float reach = path + std::min(.02f * path, Thickness);
+				// Allow the existing strain to relax under the solver. A
+				// stationary cursor must not kick an already loaded panel.
+				const float max2 = std::max(reach * reach, Square(centre - anchor));
+				const vec3 chord = requested - anchor;
+				const float d2 = Square(chord);
+				if (d2 <= max2 || d2 < 1.e-16f) continue;
+				requested = anchor + chord * std::sqrt(max2 / d2);
+				changed = true;
+			}
+			if (!changed) break;
+		}
+	}
 	// Bound the work of a discontinuous pointer sample, independently of
 	// render cadence. A tear does not apply the outstanding error as a kick
 	// to the much lighter fragment on the next tick.

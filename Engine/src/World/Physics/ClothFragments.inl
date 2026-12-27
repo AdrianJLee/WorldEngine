@@ -50,6 +50,8 @@ void State::CountPieces()
 {
 	// Repartitioning may renumber a bearing even when the counts match.
 	SettlingCached = PieceCountsDirty = StableBearings = false;
+	CheckedSupports = false;
+	RestSkin = 0.f;
 	RestBounds = {vec3(std::numeric_limits<float>::max()),vec3(-std::numeric_limits<float>::max())};
 	Mesh.ActiveVertices = static_cast<uint32_t>(Mesh.Particles.size());
 	Mesh.ActiveFragments = Mesh.SleepingFragments = Mesh.RecycledFragments = 0;
@@ -59,6 +61,7 @@ void State::CountPieces()
 		{
 			Mesh.ActiveVertices -= piece.Count;
 			RestBounds = RestBounds.Union(piece.Box);
+			RestSkin = std::max(RestSkin,piece.SupportSkin);
 		}
 		if (piece.Retired) ++Mesh.RecycledFragments;
 		else if (piece.Asleep) ++Mesh.SleepingFragments;
@@ -353,11 +356,21 @@ void State::PreparePieces()
 	// again just to discover that no collider reached it.
 	constexpr uint8_t wakeNeeded = 1, checkRound = 2;
 	std::array<uint8_t,MaxMaterialJobs> checks {};
-	MaterialRanges(Pieces.size(),1024,[&](size_t begin, size_t end, uint32_t job)
+	// The last support pass checked every omitted island under this gravity.
+	// A capsule can graze the skin without entering the material bounds.
+	// Fall back to the full query on any possible hit or change of support.
+	const Bounds receivers {RestBounds.Lo-RestSkin,RestBounds.Hi+RestSkin};
+	const bool reuse = SettlingCached && CheckedSupports && enabled && CheckedGravity == Step->Gravity &&
+		ChangedSolids.empty() && std::none_of(MovingRounds.begin(),MovingRounds.end(),[&](uint32_t index)
+		{
+			return WakeBounds[index].second.Overlaps(receivers);
+		});
+	MaterialRanges(reuse ? Settling.size() : Pieces.size(),1024,[&](size_t begin, size_t end, uint32_t job)
 	{
 		uint8_t pending = 0;
-		for (size_t id=begin; id<end; ++id)
+		for (size_t slot=begin; slot<end; ++slot)
 		{
+			const size_t id = reuse ? Settling[slot] : slot;
 			auto& piece = Pieces[id];
 			piece.NeedsWake = piece.CheckRounds = false;
 			if (piece.Retired) continue;
@@ -418,6 +431,8 @@ void State::PreparePieces()
 			}
 		}
 	}
+	CheckedGravity = Step->Gravity;
+	CheckedSupports = enabled && !(pending & wakeNeeded);
 	if (pending & wakeNeeded)
 		for (auto& piece : Pieces)
 			if (piece.NeedsWake) WakeVertex(Members[piece.First]);
@@ -922,7 +937,10 @@ void State::Settle(float dt)
 	// the physical dust limit cannot change here, even if the camera or
 	// thickness changes. A wake or new membership invalidates the list.
 	constexpr float maxDustDiameter = .008f;
-	const bool compact = Pieces.size() >= 512 && Mesh.SleepingFragments > Pieces.size()/2 && Mesh.Dust.empty();
+	// Dust is allocated on the first fade and survives its cancellation.
+	// Only the affected pieces need continued visibility checks. The age
+	// and diameter tests below keep those in the work list.
+	const bool compact = Pieces.size() >= 512 && Mesh.SleepingFragments > Pieces.size()/2;
 	const bool reuse = compact && SettlingCached;
 	if (!reuse) Settling.clear();
 	const size_t scheduled = reuse ? Settling.size() : Pieces.size();

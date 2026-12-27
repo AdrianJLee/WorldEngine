@@ -58,14 +58,19 @@ std::vector<uint32_t> ColorAndPartition(std::vector<T>& constraints, uint32_t bl
 			lo = std::min(lo, id);
 			hi = std::max(hi, id);
 		}
-		uint32_t color = 0;
-		while (color < 64 && (mask & (uint64_t(1) << color)))
-			++color;
-		if (color == 64)
+		// Select the first free colour in the same order as the greedy
+		// walk. findLSB returns -1 when all 64 slots are occupied.
+		const int available = glm::findLSB(~mask);
+		uint32_t color;
+		if (available < 0)
 			color = overflow++; // high-valence fan: isolate without wrapping a bit
 		else
+		{
+			color = uint32_t(available);
+			const uint64_t bit = uint64_t(1) << color;
 			for (int j = 0; j < c.V.length(); ++j)
-				used[c.V[j]] |= uint64_t(1) << color;
+				used[c.V[j]] |= bit;
+		}
 		if (color + 2 > colors.size()) colors.resize(color + 2);
 		const uint32_t group = blocks && hi / BlockSize <= lo / BlockSize + 1 ? lo / BlockSize : blocks;
 		++colors[color + 1];
@@ -450,7 +455,9 @@ void State::Rebuild(float density, bool patch)
 			}
 		}
 	};
-	const bool split = !Dormant.empty() && count >= 8192 && JobSystem::IsRunning() &&
+	// A freshly cut, still airborne panel has no dormant vertices. Its
+	// active faces already justify building links and membranes in parallel.
+	const bool split = (activeFaces >= 1024 || (!Dormant.empty() && count >= 8192)) && JobSystem::IsRunning() &&
 		JobSystem::ParallelAllowed() && JobSystem::WorkerCount();
 	auto materialFaces = [&](auto membrane, auto links)
 	{
@@ -684,7 +691,7 @@ void State::RefreshTethers(bool useWarmSurfaces)
 		if (!exposed.empty())
 		{
 			LipExposure.resize(count, 0.f);
-			std::vector<uint32_t> panel;
+			auto& panel = MaterialVisit;
 			// The graph contains only active edges. Cold components cannot
 			// have a pinned path, and have contributed no exposed length.
 			for (size_t k = 0; k < live; ++k)
@@ -737,21 +744,39 @@ void State::RefreshTethers(bool useWarmSurfaces)
 				direction[b] -= d;
 			}
 		}
-		std::vector<uint8_t> ring(count, 0);
+		// Multi-source breadth-first traversal visits only surviving yarns
+		// within the six rings. The final scan keeps the projection order
+		// identical for overlapping tips, including a slit through a fold.
+		auto& ring = NotchRing;
+		ring.assign(count, 0);
+		auto& front = MaterialVisit;
+		front.clear();
 		for (size_t k = 0; k < live; ++k)
 		{
 			const auto i = materialId(k);
-			if (Square(direction[i]) > 3.f && Tethers[i].Anchor != Invalid) ring[i] = 1;
-		}
-		constexpr int influenceRings = 6;
-		for (int k = 1; k < influenceRings; ++k)
-			for (const auto& e : Edges)
+			if (Square(direction[i]) > 3.f && Tethers[i].Anchor != Invalid)
 			{
-				if (ring[e.A] == k && !ring[e.B]) ring[e.B] = uint8_t(k+1);
-				if (ring[e.B] == k && !ring[e.A]) ring[e.A] = uint8_t(k+1);
+				ring[i] = 1;
+				front.push_back(i);
 			}
-		for (uint32_t i = 0; i < Edges.size(); ++i)
-			if (ring[Edges[i].A] && ring[Edges[i].B]) NotchEdges.push_back(i);
+		}
+		constexpr uint8_t influenceRings = 6;
+		for (size_t j = 0; j < front.size(); ++j)
+		{
+			const auto i = front[j];
+			if (ring[i] == influenceRings) break;
+			const auto row = NeighbourRows[i];
+			for (uint32_t k = row.Begin; k < row.End; ++k)
+			{
+				const auto next = Neighbours[k].second;
+				if (ring[next]) continue;
+				ring[next] = uint8_t(ring[i] + 1);
+				front.push_back(next);
+			}
+		}
+		if (!front.empty())
+			for (uint32_t i = 0; i < Edges.size(); ++i)
+				if (ring[Edges[i].A] && ring[Edges[i].B]) NotchEdges.push_back(i);
 	}
 	// Only a supported path can transmit load to an attached slit tip.
 	// Keep the detached pile out of the repeated long-range sweeps.
@@ -794,7 +819,8 @@ void State::LabelIslands(bool useWarmSurfaces)
 	// Label only newly unsupported components. A collision on one scrap
 	// must not change the response of the hanging cloth or another scrap.
 	LooseIsland.assign(count, Invalid);
-	std::vector<uint32_t> pending;
+	auto& pending = MaterialVisit;
+	pending.clear();
 	for (uint32_t start = 0; start < count; ++start)
 	{
 		if (Tethers[start].Anchor!=Invalid || LooseIsland[start] != Invalid) continue;

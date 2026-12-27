@@ -353,6 +353,8 @@ namespace World::ClothDetail
 		std::vector<vec2> HemScratch;
 		std::vector<vec3> DirectionScratch;
 		std::vector<float> ExposureScratch;
+		std::vector<uint32_t> MaterialVisit;
+		std::vector<uint8_t> NotchRing;
 		std::vector<uint32_t> WarmSurfaces, WarmToFace;
 		// Valid only for the current Rebuild. A later paint edit scans all vertices.
 		std::vector<uint32_t> RebuildVertices;
@@ -398,9 +400,13 @@ namespace World::ClothDetail
 		std::vector<uint32_t> SupportOrder;
 		uint32_t SupportId(uint32_t i) const { return SupportOrder.empty() ? i : SupportOrder[i]; }
 		// Ordered subset still requiring the end-of-tick settle/dust pass.
-		// The support, wind and collision queries always see every island.
+		// An unchanged support neighbourhood may reuse it as well. Wind,
+		// grabs and moving cloth still reach all sleeping receivers.
 		std::vector<uint32_t> Settling;
 		bool SettlingCached = false, PieceCountsDirty = false, StableBearings = false;
+		bool CheckedSupports = false;
+		float RestSkin = 0.f;
+		vec3 CheckedGravity {0.f};
 		// A sleeping vertex is reusable only after a complete input snapshot
 		// in that pose. WakeVertex revokes it even for a one-tick wake.
 		std::vector<uint8_t> FrozenInputs;
@@ -1208,27 +1214,27 @@ namespace World
 					const auto [s, slot] = contactJobs[i - rigidJobs];
 					auto& task = s->Work[slot];
 					auto& back = task.Other == s ? task.Forward : task.Back;
-					// A fully moving branch still uses the short self-sweep path
-					// when another part of the same sheet has settled. A retired
-					// leaf has zero mask and must still be checked individually.
-					const bool localSelf = !Pass::value && s == task.Other && !s->Mesh.RecycledFragments;
+					// A fully moving branch needs no sleep checks, even in an
+					// inner sweep. Retired leaves have a zero mask, so a parent
+					// with mask 1 alone cannot rule them out.
+					const bool localSelf = s == task.Other && !s->Mesh.RecycledFragments;
 					for (uint32_t k = task.Begin; k < task.End; ++k)
 					{
 						const auto [left, right] = s->Roots[k];
 						if (localSelf && (!s->HasRest || (s->TreeMotion[left] == 1 && s->TreeMotion[right] == 1)))
-							s->FindContacts<false, true>(*s, left, right, task.Forward, back);
+							s->FindContacts<Pass::value, true>(*s, left, right, task.Forward, back);
 						else
 							s->FindContacts<Pass::value>(*task.Other, left, right, task.Forward, back);
 					}
 				};
-				// Short sweeps rarely cover the cost of waking more workers.
-				// Expand only when the current swept bounds have produced
-				// enough batches to keep each additional worker occupied.
+				// A compact pile can give a few dozen batches most of the
+				// work. Aim for four batches per lane so workers can steal
+				// the remaining dense regions as they finish.
 				const auto jobs = static_cast<uint32_t>(rigidJobs + contactJobs.size());
 				if (parallel && jobs > 1 && particleCount >= 512)
 				{
 					alignas(64) std::atomic<uint32_t> cursor {0};
-					const auto lanes = std::clamp(jobs / 16u, 10u, 18u);
+					const auto lanes = std::clamp(1u + (jobs - 1u) / 4u, 10u, 18u);
 					RunBlocks(std::min({jobs, JobSystem::WorkerCount() + 1u, lanes}), [&](uint32_t)
 					{
 						for (;;)

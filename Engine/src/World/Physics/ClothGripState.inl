@@ -9,6 +9,9 @@ std::vector<NeighbourRange> NeighbourRows;
 std::vector<Path> Neighbours, GripQueue;
 std::vector<float> GripDistance;
 std::vector<GripPoint> GripPoints;
+// Reachable pins in surface-distance order. A pose update moves these
+// supports without changing the paths to them.
+std::vector<uint32_t> GripAnchors;
 vec3 GripOffset {0}, GripGoal {0}, GripLambda {0}, GripTravel {0};
 vec3 GripContactOffset {0};
 float GripPitch = 0.0f, GripWidth = 0.0f, GripOverload = 0.0f;

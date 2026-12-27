@@ -767,10 +767,11 @@ bool SeparatedCharts(const State& s, uint32_t i, uint32_t j)
 // A sleeping triangle still receives active queries. For a mixed subtree,
 // the only possible pairs are (query A, all B) or (all A, query B).
 // An inner sweep further restricts the initiators to redirected faces.
-template<bool secondary>
+template<bool secondary, bool dynamicSelf = false>
 inline bool CandidatePair(const State& a, uint32_t i, const State& b, uint32_t j)
 {
-	if (a.SkipPair(i, b, j)) return false;
+	if constexpr (!dynamicSelf)
+		if (a.SkipPair(i, b, j)) return false;
 	const uint8_t x = secondary ? a.RedirectedTree[i] : a.HasRest ? a.TreeMotion[i] : 1;
 	const uint8_t y = secondary ? b.RedirectedTree[j] : b.HasRest ? b.TreeMotion[j] : 1;
 	if constexpr (secondary)
@@ -791,7 +792,10 @@ void State::QueueContacts(State& other)
 	// unstructured mesh takes the same path even when it has no chart at all.
 	const bool self = this == &other;
 	constexpr uint32_t maxPairCost = 1024;
-	constexpr uint32_t batchCost = 4096;
+	// A redirected sweep has fewer initiators, but they often cluster
+	// around a single impact. Split those jobs more finely. Keep primary
+	// batch boundaries stable for the worker-local duplicate filter.
+	const uint32_t batchCost = secondary && (EditingDamage || LoadedHeap()) ? 2048u : 4096u;
 	uint32_t cost = 0;
 	auto queue = [&](auto&& recurse, uint32_t a, uint32_t b) -> void
 	{
@@ -1319,21 +1323,20 @@ bool SeparatedByFace(const State& a, const State& b, uint32_t face, const uvec3&
 	return true;
 }
 
-// Keep the recursive walk small. During a primary self sweep on a fully
-// active sheet both query masks are identically one, even if the cloth has
-// been cut. Keep the same split and visit order as the general traversal.
+// The primary masks are both one in an entirely active self pair. Inner
+// sweeps still need the redirected masks and their tighter query bounds.
+// Keep the same split and visit order as the general traversal.
 template<bool secondary, bool dynamicSelf>
 void State::FindContacts(State& other, uint32_t a, uint32_t b, std::vector<Contact>& forward, std::vector<Contact>& back)
 {
-	static_assert(!dynamicSelf || !secondary);
 	const bool self = dynamicSelf || this == &other;
 	const auto& left = Tree[a];
 	const auto& right = other.Tree[b];
-	if constexpr (dynamicSelf)
+	if constexpr (dynamicSelf && !secondary)
 	{
 		if (a == b ? left.Right == Invalid : !left.Box.Overlaps(right.Box)) return;
 	}
-	else if (!CandidatePair<secondary>(*this, a, other, b)) return;
+	else if (!CandidatePair<secondary, dynamicSelf>(*this, a, other, b)) return;
 	if (self && a == b)
 	{
 		FindContacts<secondary, dynamicSelf>(other, left.Left, left.Left, forward, back);

@@ -1176,15 +1176,17 @@ namespace
 	}
 
 	glm::uvec3 ReleaseGrain(ClothSolver& s, const std::vector<ClothParticle>& p,
-		const ClothMaterial& material, uint32_t copies)
+		const ClothMaterial& material, uint32_t copies, uint32_t columns = 0)
 	{
 		const float shell = material.Thickness, span = glm::distance(p[2].Rest,p[1].Rest);
 		std::vector<ClothParticle> linen;
 		std::vector<uint32_t> indices;
+		if (!columns) columns = copies;
 		for (uint32_t i=0; i<copies; ++i)
 			for (auto vertex : p)
 			{
-				vertex.Position.x += 2.f*span*i;
+				vertex.Position.x += 2.f*span*(i%columns);
+				vertex.Position.z += 2.f*span*(i/columns);
 				vertex.Target = vertex.PreviousTarget = vertex.Position;
 				indices.push_back(uint32_t(linen.size()));
 				linen.push_back(vertex);
@@ -1286,6 +1288,57 @@ namespace
 		}
 	}
 
+	// Cross the large-pile threshold with the same real linen triangle and
+	// blade as the visibility test. The tiny corner keeps changing while
+	// the supported neighbours have left the settling work list.
+	void CheckSleepingDustPile(const std::vector<ClothParticle>& p, ClothStep step,
+		uint32_t pixels, const glm::mat4& nearView, const glm::mat4& farView)
+	{
+		constexpr uint32_t side = 24, count = side*side;
+		const float span = glm::distance(p[2].Rest,p[1].Rest);
+		auto& table = step.Colliders.front();
+		const float halfWidth = span*(side-1);
+		table.A.x = table.A.z = halfWidth;
+		table.OldA = table.A;
+		// Enclose the square of patches even in the rotated support frame.
+		table.HalfExtents.x = table.HalfExtents.z = std::sqrt(2.f)*(halfWidth+2.f*span);
+		ClothSolver s;
+		const auto grain = ReleaseGrain(s,p,step.Material,count,side);
+		s.Performance.Pressure = 1.f;
+		s.Performance.RecycleDust = true;
+		s.ViewHeight = pixels;
+		s.ViewProjection = nearView;
+		auto advance = [&](int frames) { while (frames-- > 0) Tick(s,step); };
+		advance(180);
+		Require(s.SleepingFragments==count+1 && !s.ActiveVertices, "linen pile did not settle on the table");
+		const auto farCorner = 3*(count-1);
+		const vec3 rest = s.Particles[farCorner].Position;
+		s.ViewProjection = farView;
+		advance(12);
+		Require(s.Dust.at(0).w>0.f && s.Dust.at(0).w<1.f, "resting grain did not start fading");
+		s.ViewProjection = nearView;
+		advance(2);
+		Require(s.Dust.at(0).w==1.f && !s.RecycledFragments, "cached pile did not cancel a visible fade");
+		s.ViewProjection = farView;
+		advance(90);
+		Require(s.RecycledFragments==1 && s.SleepingFragments==count && s.Particles[farCorner].Position==rest,
+			"retirement disturbed the large sleeping neighbours");
+		for (int i=0; i<3; ++i)
+			Require(s.Resting[grain[i]]==2 && s.Dust.at(grain[i]).w==0.f, "grain retirement was incomplete");
+		s.SetGrab(3,s.Particles[3].Position+vec3(0,span,0));
+		advance(20);
+		Require(!s.Resting[3] && s.Particles[3].Position.y>rest.y+.25f*span &&
+			s.Resting[farCorner]==1 && s.Particles[farCorner].Position==rest,
+			"grabbing one sleeping patch failed or disturbed the opposite corner");
+		s.ReleaseGrab();
+		advance(120);
+		Require(s.SleepingFragments==count, "released patch failed to rejoin the sleeping pile");
+		step.Colliders.clear();
+		advance(6);
+		Require(!s.SleepingFragments && s.Particles[farCorner].Position.y<rest.y-.25f*span &&
+			s.RecycledFragments==1 && s.Resting[0]==2, "cached pile floated after its support disappeared");
+	}
+
 	void CheckDustVisibility(const Asset::ClothAsset& data, bool receiverOnly=false)
 	{
 		// Cut a real corner slightly beyond the material skin. The other
@@ -1318,6 +1371,7 @@ namespace
 			return glm::ortho(-height*.5f,height*.5f,-height*.5f,height*.5f,shell,8.f*span)*view;
 		};
 		CheckRetiredReceiver(data,p,step,pixels,frame(farSpan));
+		CheckSleepingDustPile(p,step,pixels,frame(close),frame(farSpan));
 		if (receiverOnly) return;
 		ClothSolver s;
 		const auto chip = ReleaseGrain(s,p,data.Fabric,1);
@@ -1852,6 +1906,22 @@ namespace
 				s.Particles[to].Position.x>before.x && s.Particles[to].Velocity.x>0.f,
 				"impact missed its sleeping neighbour or woke an unrelated patch");
 			Tick(s,step); // reuse both paths after the impact
+
+			// Drive alternate pairs through the same measured clearance while
+			// lifting one corner. Exercise parallel contact batches against
+			// a mix of sleeping and moving receivers on the same sheet.
+			const auto start = s.Particles[0].Position;
+			s.SetGrab(0, start+vec3(speed*Dt,skin,0));
+			for (uint32_t i=0; i<points.size(); i+=12)
+				for (uint32_t j=0; j<3; ++j) s.Particles[i+j].Velocity.x = speed;
+			Tick(s,step);
+			Require(s.ActiveVertices>=512 && s.SleepingFragments && s.Particles[0].Position.x>start.x,
+				"held linen did not produce a mixed moving and sleeping pile");
+			for (uint32_t i=12; i<points.size(); i+=12)
+				Require(!s.Resting[i+3] && s.Particles[i+3].Position.x>points[i+3].Position.x &&
+					s.Particles[i+3].Velocity.x>0.f, "a swept linen pair lost its contact impulse");
+			s.ReleaseGrab();
+			Tick(s,step);
 		};
 		ClothSolver serial, parallel;
 		run(serial);
@@ -2060,6 +2130,83 @@ namespace
 		Require(maxDepth < 2.0f * data.Fabric.Thickness, "torn layers crossed through both contact skins");
 		std::cout << "repeated tears=" << cloth.TornEdges << ", peak speed=" << maxSpeed
 			<< " m/s, peak depth=" << maxDepth << " m, released/loaded kinetic energy=" << relaxed / peakEnergy << '\n';
+	}
+
+	// A sideways pull stays within the nearest support's reach while
+	// loading the opposite shoulder. Audit intact edges at both pins
+	// independently of the solver's tether and grip caches.
+	void CheckCrossShoulderGrip(const Asset::ClothAsset& data)
+	{
+		const auto sheet = Particles(data);
+		uint32_t cols = 1;
+		while (cols < sheet.size() && sheet[cols].UV.y == sheet.front().UV.y) ++cols;
+		const auto rows = uint32_t(sheet.size()/cols);
+		Require(cols >= 9 && rows >= 12 && cols*rows == sheet.size(), "cape grip lattice");
+		const float width = glm::distance(sheet[0].Rest,sheet[cols-1].Rest);
+		const float drop = glm::distance(sheet[0].Rest,sheet[(rows-1)*cols].Rest);
+		const uint32_t row = rows/2;
+		std::vector<vec3> stroke;
+		for (uint32_t x=cols/2-2; x<=cols/2+2; ++x)
+			stroke.push_back(glm::mix(sheet[row*cols+x].Rest,sheet[(row+1)*cols+x].Rest,.45f));
+		for (int side : {-1,1})
+		{
+			ClothSolver s;
+			Require(s.Initialize(sheet,data.Indices,data.Fabric), "cape shoulder setup");
+			ClothStep step;
+			step.Material = data.Fabric;
+			step.Substeps = 2;
+			step.Iterations = 3;
+			step.Tearing = false;
+			s.Performance.Pressure = 1.f;
+			Require(s.CutStroke(stroke,.012f)>0 && Islands(s)==1, "missing connected cape slit");
+			const auto cuts = s.CutSegments;
+			const auto grip = (rows-4)*cols+(side<0 ? 2u : cols-3);
+			for (int i=0; i<62; ++i) Tick(s,step);
+			const auto start = s.Particles[grip].Position;
+			const vec3 pull(side*1.1f*width,.14f*drop,.085f*drop);
+			const vec3 direction = glm::normalize(pull);
+			float progress = 0.f, shoulder = 0.f, extension = 0.f, settled = 0.f;
+			size_t pinnedEdges = 0;
+			for (int i=0; i<160; ++i)
+			{
+				const float t = std::min(1.f,i/42.f);
+				if (i<72) s.SetGrab(grip,start+pull*(t*t*(3.f-2.f*t)));
+				else if (i==72) s.ReleaseGrab();
+				Tick(s,step);
+				Require(!s.GripSlipped(), "ordinary diagonal drag slipped");
+				if (i<72)
+					progress = std::max(progress,glm::dot(s.Particles[grip].Position-start,direction));
+				if (i<36 || (i>=72 && i<138)) continue;
+				for (size_t j=0; j<s.Indices.size(); ++j)
+				{
+					const auto& a = s.Particles[s.Indices[j]];
+					const auto& b = s.Particles[s.Indices[j%3==2 ? j-2 : j+1]];
+					const float rest = glm::distance(a.Rest,b.Rest);
+					const float length = glm::distance(a.Position,b.Position);
+					Require(std::isfinite(length), "invalid loaded cape edge");
+					if (i>=138) settled = std::max(settled,length-rest);
+					else
+					{
+						if (rest>2.f*step.Material.Thickness)
+							extension = std::max(extension,length/rest-1.f);
+						if ((a.Weights.Pin>=1.f) != (b.Weights.Pin>=1.f))
+						{
+							++pinnedEdges;
+							shoulder = std::max(shoulder,length-rest);
+						}
+					}
+				}
+			}
+			const float remaining = glm::dot(s.Particles[grip].Position-start,direction);
+			std::cout << "Cross-shoulder pull " << side << ": travel=" << progress
+				<< " m, excess at pin=" << shoulder << " m, extension=" << extension
+				<< ", settled excess=" << settled << " m, remaining travel=" << remaining << " m\n";
+			Require(progress>.7f*glm::length(pull) && std::abs(remaining)<.2f*progress,
+				"cape failed to follow and recover from a diagonal lift");
+			Require(pinnedEdges && shoulder<step.Material.Thickness && extension<.12f &&
+				settled<step.Material.Thickness, "diagonal grip overextended the shoulder");
+			Require(s.CutSegments==cuts && !s.TornEdges && Islands(s)==1, "diagonal lift changed cape topology");
+		}
 	}
 
 	// Leave one cell at the selvage, or two cells between two opposed cuts.
@@ -2973,6 +3120,7 @@ int main(int argc, char** argv)
 		if (!World::Asset::ClothAssetIO::ReadFile(std::filesystem::absolute(path).u8string(), cape, &error))
 			throw std::runtime_error("cape.wcloth: " + error);
 		CheckNotchLoad(cape);
+		CheckCrossShoulderGrip(cape);
 		World::Asset::ClothAsset skirt;
 		path = path.parent_path() / "skirt.wcloth";
 		if (!World::Asset::ClothAssetIO::ReadFile(std::filesystem::absolute(path).u8string(), skirt, &error))
