@@ -1357,7 +1357,10 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 			ctx.OpenPopup(toolbarPopup);
 		}
 		Wui::WuiRect tbPanel {};
-		if (Wui::BeginAutoPopup(ctx, toolbarPopup, m_ToolbarMenuPos, 236.0f, &tbPanel, theme, 4.0f, 7.0f * 22.0f + 8.0f))
+		const bool toolbarSourcesScope = m_Model.Scope == BrowserRootScope::ProjectSources;
+		const bool toolbarPluginsScope = m_Model.Scope == BrowserRootScope::ProjectPlugins;
+		if (!(m_NewMenuOwner == 1 && CompactNewMenu(ctx))
+			&& Wui::BeginAutoPopup(ctx, toolbarPopup, m_ToolbarMenuPos, 236.0f, &tbPanel, theme, 4.0f, 7.0f * 22.0f + 8.0f))
 		{
 			const float itemH = 22.0f;
 			const auto goForward = [this]
@@ -1375,13 +1378,10 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 				if (m_Model.Search[0])
 					UpdateSearch();
 			};
-			int hoveredIndex = -1;
 			auto item = [&](int index, const std::string& label, bool enabled, std::function<void()> action)
 			{
 				const Wui::WuiRect row { tbPanel.X + 4.0f,
 					tbPanel.Y + 4.0f + itemH * static_cast<float>(index), tbPanel.W - 8.0f, itemH };
-				if (enabled && ctx.IsHovered(row))
-					hoveredIndex = index;
 				const Wui::WuiId itemId = Wui::HashId(("browser.toolbar.menu." + std::to_string(index)).c_str());
 				if (Wui::MenuItem(ctx, itemId, row, label, enabled, theme) && enabled)
 				{
@@ -1390,8 +1390,6 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 				}
 			};
 			const Wui::WuiRect newRow { tbPanel.X + 4.0f, tbPanel.Y + 4.0f, tbPanel.W - 8.0f, itemH };
-			const bool toolbarSourcesScope = m_Model.Scope == BrowserRootScope::ProjectSources;
-			const bool toolbarPluginsScope = m_Model.Scope == BrowserRootScope::ProjectPlugins;
 			const std::string readOnlyLockedReason = Wui::Tr("panel.content_browser.src.locked_reason",
 				"C++ sources are built by CMake — rename or delete them in Visual Studio or File Explorer.");
 			if (toolbarSourcesScope)
@@ -1411,9 +1409,7 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 					RegisterDisabledMenuItem(ctx, newLockedId, newRow, newLockedLabel, readOnlyLockedReason);
 			}
 			else if (RenderNewAssetRow(ctx, Wui::HashId("browser.toolbar.menu.0"), newRow, theme))
-				m_NewMenuOwner = (m_NewMenuOwner == 1) ? 0 : 1;
-			if (ctx.IsHovered(newRow))
-				hoveredIndex = 0;
+				SetNewMenuOwner(m_NewMenuOwner == 1 ? 0 : 1);
 			item(1, Wui::Tr("panel.content_browser.refresh", "Refresh"), true, [this]
 				{
 					InvalidateContents();
@@ -1432,40 +1428,14 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 				m_Model.HistoryIndex < static_cast<int>(m_Model.History.size()) - 1, goForward);
 			item(6, Wui::Tr("panel.content_browser.menu.up", "Up") + "   (Alt+↑)",
 				m_Model.Current != m_Model.Root, [this] { GoUp(); });
-			const Wui::WuiRect finalTbPanel = Wui::EndAutoPopup(ctx, toolbarPopup, theme, false, nullptr);
-			Wui::WuiRect newMenuRect;
-			if (m_NewMenuOwner == 1 && !toolbarSourcesScope && !toolbarPluginsScope)
-			{
-				ctx.PushOverlay();
-								const glm::vec2 vSize = ctx.ViewportSize();
-				const Wui::WuiRect windowClamp { 0.0f, 0.0f, vSize.x, vSize.y };
-				newMenuRect = RenderNewAssetItems(ctx, "browser.toolbar.menu.new.", finalTbPanel, windowClamp, theme);
-				ctx.PopOverlay();
-			}
-			if (m_NewMenuOwner == 1 && hoveredIndex > 0)
-				m_NewMenuOwner = 0;
-			if (ctx.IsKeyPressed(KeyCodes::Escape))
-			{
-				if (m_NewMenuOwner == 1)
-					m_NewMenuOwner = 0;
-				else
-					ctx.ClosePopup(toolbarPopup);
-			}
-			Wui::WuiRect clickBlock = finalTbPanel;
-			if (newMenuRect.W > 0.0f)
-			{
-				const float right = std::max(finalTbPanel.X + finalTbPanel.W, newMenuRect.X + newMenuRect.W);
-				const float bottom = std::max(finalTbPanel.Y + finalTbPanel.H, newMenuRect.Y + newMenuRect.H);
-				clickBlock.X = std::min(clickBlock.X, newMenuRect.X);
-				clickBlock.Y = std::min(clickBlock.Y, newMenuRect.Y);
-				clickBlock.W = right - clickBlock.X;
-				clickBlock.H = bottom - clickBlock.Y;
-			}
-			ctx.ClosePopupsOnOutsideClick({ toolbarPopup }, clickBlock);
+			tbPanel = Wui::EndAutoPopup(ctx, toolbarPopup, theme, false, nullptr);
 		}
+		if (ctx.IsPopupOpen(toolbarPopup))
+			RenderNewAssetMenu(ctx, toolbarPopup, 1, !toolbarSourcesScope && !toolbarPluginsScope,
+				"browser.toolbar.menu.new.", m_ToolbarMenuPos, tbPanel, theme);
 		else if (m_NewMenuOwner == 1)
 		{
-			m_NewMenuOwner = 0;
+			SetNewMenuOwner(0);
 		}
 
 		const Wui::WuiId treePopup = Wui::HashId("browser.tree.context");
@@ -2271,16 +2241,18 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 
 		if (ctx.Input().MouseClicked[1] && ctx.IsHovered(content) && !itemRightClicked)
 		{
+			SetNewMenuOwner(0);
 			m_Model.BlankMenuPos = ctx.Input().MousePos;
 			ctx.OpenPopup(Wui::HashId("browser.blankcontext"));
 		}
 		const Wui::WuiId blankPopup = Wui::HashId("browser.blankcontext");
 		Wui::WuiRect menuPanel {};
-		if (Wui::BeginAutoPopup(ctx, blankPopup, m_Model.BlankMenuPos, 200.0f, &menuPanel, theme, 4.0f, 108.0f))
+		const bool blankSourcesScope = m_Model.Scope == BrowserRootScope::ProjectSources;
+		const bool blankPluginsScope = m_Model.Scope == BrowserRootScope::ProjectPlugins;
+		if (!(m_NewMenuOwner == 2 && CompactNewMenu(ctx))
+			&& Wui::BeginAutoPopup(ctx, blankPopup, m_Model.BlankMenuPos, 200.0f, &menuPanel, theme, 4.0f, 108.0f))
 		{
 			const Wui::WuiRect newRow { menuPanel.X + 4, menuPanel.Y + 4, menuPanel.W - 8, 22 };
-			const bool blankSourcesScope = m_Model.Scope == BrowserRootScope::ProjectSources;
-			const bool blankPluginsScope = m_Model.Scope == BrowserRootScope::ProjectPlugins;
 			if (blankSourcesScope)
 			{
 				const std::string newCppLabel = Wui::Tr("panel.content_browser.toolbar.new_cpp", "New C++ …");
@@ -2297,7 +2269,7 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 							"C++ sources are built by CMake — rename or delete them in Visual Studio or File Explorer."));
 			}
 			else if (RenderNewAssetRow(ctx, Wui::HashId("browser.blank.new"), newRow, theme))
-				m_NewMenuOwner = (m_NewMenuOwner == 2) ? 0 : 2;
+				SetNewMenuOwner(m_NewMenuOwner == 2 ? 0 : 2);
 			struct BlankItem { std::string Key; std::string Label; std::function<void()> Action; };
 			const std::vector<BlankItem> items = {
 				{ "ImportTexture", Wui::Tr("panel.content_browser.menu.import_texture", "Import Texture…"),
@@ -2321,38 +2293,14 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 					ctx.SetTooltip(Wui::Tr("panel.content_browser.src.locked_reason",
 						"C++ sources are built by CMake — rename or delete them in Visual Studio or File Explorer."));
 			}
-			const Wui::WuiRect finalBlankPanel = Wui::EndAutoPopup(ctx, blankPopup, theme, false, nullptr);
-			Wui::WuiRect newMenuRect;
-			if (m_NewMenuOwner == 2 && !blankSourcesScope && !blankPluginsScope)
-			{
-				ctx.PushOverlay();
-								const glm::vec2 vSize = ctx.ViewportSize();
-				const Wui::WuiRect windowClamp { 0.0f, 0.0f, vSize.x, vSize.y };
-				newMenuRect = RenderNewAssetItems(ctx, "browser.blank.new.", finalBlankPanel, windowClamp, theme);
-				ctx.PopOverlay();
-			}
-			Wui::WuiRect clickBlock = finalBlankPanel;
-			if (newMenuRect.W > 0.0f)
-			{
-				const float right = std::max(finalBlankPanel.X + finalBlankPanel.W, newMenuRect.X + newMenuRect.W);
-				const float bottom = std::max(finalBlankPanel.Y + finalBlankPanel.H, newMenuRect.Y + newMenuRect.H);
-				clickBlock.X = std::min(clickBlock.X, newMenuRect.X);
-				clickBlock.Y = std::min(clickBlock.Y, newMenuRect.Y);
-				clickBlock.W = right - clickBlock.X;
-				clickBlock.H = bottom - clickBlock.Y;
-			}
-			ctx.ClosePopupsOnOutsideClick({ blankPopup }, clickBlock);
-			if (ctx.IsKeyPressed(KeyCodes::Escape))
-			{
-				if (m_NewMenuOwner == 2)
-					m_NewMenuOwner = 0;
-				else
-					ctx.ClosePopup(blankPopup);
-			}
+			menuPanel = Wui::EndAutoPopup(ctx, blankPopup, theme, false, nullptr);
 		}
+		if (ctx.IsPopupOpen(blankPopup))
+			RenderNewAssetMenu(ctx, blankPopup, 2, !blankSourcesScope && !blankPluginsScope,
+				"browser.blank.new.", m_Model.BlankMenuPos, menuPanel, theme);
 		else if (m_NewMenuOwner == 2)
 		{
-			m_NewMenuOwner = 0;
+			SetNewMenuOwner(0);
 		}
 
 		const Wui::WuiId deleteModal = Wui::HashId("browser.delete");
@@ -2435,7 +2383,7 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 			else
 			{
 				m_ToolbarMenuOpen = true;
-				m_NewMenuOwner = 1;
+				SetNewMenuOwner(1);
 			}
 		}
 	}

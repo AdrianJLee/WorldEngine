@@ -214,7 +214,7 @@ bool ContentBrowserPanel::SwitchRoot(RootScope scope){
 		m_Model.Clipboard.clear();
 		m_Model.ClipboardCut = false;
 		m_Model.PendingDropDest.clear();
-		m_NewMenuOwner = 0;
+		SetNewMenuOwner(0);
 		m_TreeMenuPath.clear();
 		const bool hadReadyState = m_RootStatesReady[static_cast<int>(scope)];
 		ApplyRootState(scope);

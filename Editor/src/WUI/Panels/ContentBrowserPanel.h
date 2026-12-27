@@ -177,11 +177,15 @@ namespace World
 			std::filesystem::path* outPath);
 		bool RenderNewAssetRow(Wui::WuiContext& ctx, Wui::WuiId rowId, const Wui::WuiRect& row,
 			const Wui::WuiTheme& theme);
-		Wui::WuiRect RenderNewAssetItems(Wui::WuiContext& ctx, const char* idPrefix,
+		void SetNewMenuOwner(int owner);
+		static bool CompactNewMenu(const Wui::WuiContext& ctx);
+		void RenderNewAssetMenu(Wui::WuiContext& ctx, Wui::WuiId popup, int owner, bool canCreate,
+			const char* idPrefix, glm::vec2& origin, const Wui::WuiRect& parent, const Wui::WuiTheme& theme);
+		bool RenderNewAssetItems(Wui::WuiContext& ctx, const char* idPrefix, glm::vec2& origin,
 			const Wui::WuiRect& parentMenu, const Wui::WuiRect& clampArea, const Wui::WuiTheme& theme);
 		Wui::WuiRect RenderNewAssetSubmenu(Wui::WuiContext& ctx, const char* idPrefix,
 			const Wui::WuiRect& parentRow, const std::vector<std::string>& typeIds,
-			const Wui::WuiRect& clampArea, const Wui::WuiTheme& theme);
+			float subX, float subW, const Wui::WuiRect& clampArea, const Wui::WuiTheme& theme);
 		void NotifyAssetFailure(const std::string& error);
 		// ---- U25-M2 ---- 
 		void CloseNewMaterialModal(Wui::WuiContext& ctx);
@@ -397,6 +401,9 @@ namespace World
 		glm::vec2 m_ToolbarMenuPos { 0, 0 };
 		int m_NewMenuOwner = 0;
 		std::string m_ActiveNewAssetCategory;
+		glm::vec2 m_NewAssetPointer {};
+		Wui::WuiRect m_NewAssetSubmenuRect {};
+		std::chrono::steady_clock::time_point m_NewAssetSwitchAfter {};
 		float m_NewAssetScrollY = 0.0f;
 		int m_PendingNewShortcut = 0;
 		bool m_PendingLuaWizard = false;
