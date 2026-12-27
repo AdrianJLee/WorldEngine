@@ -1,0 +1,26 @@
+ChunkID: 0
+Entity:
+  World::UUIDComponent:
+    ID:
+      m_UUID: 985000000000000007
+  World::TagComponent:
+    Tag: "Target Cube"
+  World::TransformComponent:
+    Location: [3.5, 0.75, -2.0]
+    Rotation: [0.0, 0.4, 0.0]
+    Scale: [1.5, 1.5, 1.5]
+  World::MeshRendererComponent:
+    Primitive: 0
+    Color: [1.0, 1.0, 1.0, 1.0]
+    Mesh: ""
+    Material: "materials/examples/ShowcaseMaterial.wmat"
+  World::HealthComponent:
+    CurrentHealth: 120
+    MaxHealth: 120
+    Shield: 0
+    MaxShield: 0
+    Armor: 0
+    InvulnerableDuration: 0
+    IsDead: false
+  World::LevelEntityComponent:
+    DataLayerMask: 1

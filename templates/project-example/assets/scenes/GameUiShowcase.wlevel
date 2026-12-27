@@ -1,0 +1,9 @@
+Id: GameUiShowcase
+Name: "Game UI Showcase · 守卫试炼"
+GridCellSize: 64
+World:
+  level_script: scripts/levels/GameUiShowcase.luau
+DataLayers:
+  - Mask: 1
+    Name: Duel
+    DefaultActive: true

@@ -82,7 +82,7 @@ def main():
     parser.add_argument("--build", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--backend", default="opengl", choices=["opengl", "vulkan"])
-    parser.add_argument("--case", choices=["hud", "attack", "inventory", "menu", "world", "switch", "luau", "skins", "all"], default="all")
+    parser.add_argument("--case", choices=["hud", "attack", "inventory", "menu", "world", "showcase", "switch", "luau", "skins", "all"], default="all")
     parser.add_argument("--moved-wui", type=Path, help="Designer-saved variant of showcase_actions.wui")
     parser.add_argument("--moved-luau", type=Path, help="Designer-saved variant of showcase_actions.ui.luau")
     args = parser.parse_args()
@@ -98,20 +98,26 @@ def main():
         summary.append(item)
         print(item["name"], item["renderer"], item["pages"], item["nodes"], flush=True)
         (out / "smoke.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
-    if args.case in ("hud", "all", "attack"):
-        capture("hud")
-        read_node(out, "hud", "hp_bar")
-    if args.case in ("attack", "all"):
-        x, y, w, h = read_node(out, "hud", "attack_button")["rect"]
-        capture("attack", click=f"{x+w/2},{y+h/2}")
-        before = float(read_node(out, "hud", "hp_bar")["value"])
-        after = float(read_node(out, "attack", "hp_bar")["value"])
-        if not 0 < after < before:
-            raise RuntimeError("Strike did not change the player's health")
-    for name, key, suffix in [("inventory", "I", "capacity_bar"), ("menu", "M", "continue_button"), ("world", "U", "bossHp")]:
-        if args.case in (name, "all"):
-            capture(name, keys="12:" + key + ":3")
-            read_node(out, name, suffix)
+    def duel(level, prefix, case):
+        if case in ("hud", "all", "attack"):
+            capture(prefix + "hud", level)
+            read_node(out, prefix + "hud", "hp_bar")
+        if case in ("attack", "all"):
+            x, y, w, h = read_node(out, prefix + "hud", "attack_button")["rect"]
+            capture(prefix + "attack", level, click=f"{x+w/2},{y+h/2}")
+            before = float(read_node(out, prefix + "hud", "hp_bar")["value"])
+            after = float(read_node(out, prefix + "attack", "hp_bar")["value"])
+            enemy = read_node(out, prefix + "attack", "enemy_value")["value"]
+            if before != 1 or abs(after - .79) > .001 or enemy != "96 / 120":
+                raise RuntimeError(f"{level}: unexpected strike result {before} -> {after}, enemy {enemy}")
+        for name, key, suffix in [("inventory", "I", "capacity_bar"), ("menu", "M", "continue_button"), ("world", "U", "bossHp")]:
+            if case in (name, "all"):
+                capture(prefix + name, level, keys="12:" + key + ":3")
+                read_node(out, prefix + name, suffix)
+
+    duel(scene, "", args.case)
+    if args.case in ("showcase", "all"):
+        duel("GameUiShowcase", "showcase-", "all")
     for name, suffix in (("switch", ".wui"), ("luau", ".ui.luau")):
         if args.case not in (name, "all"):
             continue
