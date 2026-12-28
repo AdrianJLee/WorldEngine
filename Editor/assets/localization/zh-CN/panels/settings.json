@@ -71,6 +71,8 @@
   "settings.footer.render_summary": "渲染: 剔除={culling} 阴影={shadows} 垂直同步={vsync} 合批={instancing} 阴影图={shadow_size} 光源={dir_lights}+{point_lights} 各向异性={anisotropy}",
   "settings.footer.runtime_summary": "物理: {fixed_hz}Hz 重力={gravity} | 音频: 主音量={master_vol} 物理声道={voices} | 默认语言: {locale}",
 
+  "settings.ui_entry.choose": "选择 UI 文档",
+  "settings.ui_entry.document": "UI 文档",
   "settings.ui_entry.inherit": "继承工程默认设置",
   "settings.ui_entry.legacy": "沿用现有启动行为",
   "settings.ui_entry.script": "由脚本接管",
@@ -229,6 +231,7 @@
   "settings.streaming.max_concurrent_loads.tooltip": "最大并发加载数\n同时在后台预读取区块的最大任务数（1-32）。\n默认：4。",
   "settings.streaming.max_concurrent_loads.error": "最大并发加载数必须在 1-32 之间",
 
+  "settings.input.map_path.invalid": "无法加载此输入映射。",
   "settings.input.map_path": "输入映射资产路径",
   "settings.input.map_path.tooltip": "输入映射资产路径\n相对于内容根的输入映射文件（动作/轴/上下文）路径。\n默认：input.weinput。",
   "settings.input.map_path.error": "输入映射路径必须是合法的相对路径",

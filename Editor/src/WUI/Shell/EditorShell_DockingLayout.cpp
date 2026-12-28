@@ -1,3 +1,4 @@
+#include "WUI/Common/AssetReferenceField.h"
 #include "EditorShell_Internal.h"
 #include "World/Renderer/GIProbeSolver.h"
 #include "World/Core/Utf8.h"
@@ -655,6 +656,7 @@ void EditorShell::OnRender(Wui::WuiContext& ctx){
 		DrawStatusBar(ctx, statusBar);
 		DrawRestorePrompt(ctx, statusBar);
 		FlushDeferredMenuDraws(ctx);
+		Editor::FinishAssetFields(ctx);
 		Wui::DrawTooltip(ctx, m_Theme);
 		RenderIndependentWindows(ctx);
 		m_TextFocusLatched = Wui::WuiTextFocus::Get().Active();
@@ -674,6 +676,7 @@ void EditorShell::RenderLauncherPage(Wui::WuiContext& ctx){
 
 		const glm::vec2 viewport = ctx.ViewportSize();
 		DrawStatusNotice(ctx, { 0.0f, viewport.y - 22.0f, viewport.x, 22.0f });
+		Editor::FinishAssetFields(ctx);
 		Wui::DrawTooltip(ctx, m_Theme);
 
 		m_TextFocusLatched = Wui::WuiTextFocus::Get().Active();

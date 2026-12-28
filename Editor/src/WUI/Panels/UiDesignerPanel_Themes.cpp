@@ -1,5 +1,6 @@
 #include "WUI/Panels/UiDesignerPanel.h"
 
+#include "WUI/Common/AssetReferenceField.h"
 #include "World/UI/UiThemePackages.h"
 #include "World/UI/UiBehavior.h"
 #include "World/UI/UiEntryResolver.h"
@@ -209,12 +210,18 @@ namespace World
 			}
 			const auto field = id("dynamic.path");
 			const auto pathTip = Wui::Tr("panel.ui_themes.path_tip", "Project-relative .wui, .ui.luau or scripts/ui/*.luau path");
-			const Wui::TextFieldA11y a11y {pathTip, pathTip};
-			const auto box = row();
-			Wui::TextFieldEx(ctx, field, box, keep.Draft, theme, {}, &a11y);
-			if (ctx.Focus() == field) ctx.SetTextInputActive(true);
-			Wui::Tooltip(ctx, box, pathTip);
 			const bool editable = !m_ReadOnly && keep.Error.empty();
+			Editor::AssetFieldOptions options;
+			options.Owner = owner + "dynamic." + keep.Selection;
+			options.Extensions = ".wui|.luau";
+			options.AllowEngine = false;
+			options.Enabled = editable;
+			options.Tooltip = pathTip;
+			options.AcceptPath = [](const std::string& path) {
+				return UI::IsUiBehaviorPath(path) || UI::ResolveUiEntry(path, {}).Mode == UI::UiEntryMode::Document;
+			};
+			if (Editor::AssetReferenceField(ctx, field, row(), dynamic.Label, keep.Draft, options, host))
+				keep.Diagnostic.clear();
 			if (Wui::ButtonEx(ctx, id("dynamic.current"), row(),
 				Wui::Tr("panel.ui_themes.current_page", "Use current page"), theme, editable && !m_Path.empty(), false, pathTip))
 				keep.Draft = m_Path.lexically_relative(ContentRoot()).generic_u8string();
@@ -276,7 +283,6 @@ namespace World
 				{
 					edit();
 					m_Document.Theme = logical;
-					m_GameAssetOwner.clear();
 					m_Status = Wui::Tr("panel.ui_themes.installed", "Installed locked theme") + "  " + logical;
 					host.SelectContentAsset(logical, "ui-theme-installed");
 				}

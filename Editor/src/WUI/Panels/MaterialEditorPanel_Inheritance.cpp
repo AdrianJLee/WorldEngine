@@ -857,7 +857,6 @@ void MaterialEditorPanel::SaveCurrent(PanelHost& host){
 		m_Path = m_Material->GetPath();
 		SetMaterialPathForPanel(m_Path);
 		host.RefreshAssetCatalog(m_Path);
-		RefreshMaterialPickIndex();
 		m_ValidationRevision = 0;
 		m_Status = Wui::Tr("panel.material.status.saved", "Saved ") + m_Path;
 		m_StatusIsError = false;

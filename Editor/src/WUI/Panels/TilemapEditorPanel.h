@@ -3,6 +3,8 @@
 #pragma once
 
 #include "WUI/Common/EditorPanel.h"
+#include <array>
+#include "WUI/Panels/AssetBindingHistory.h"
 #include "World/Renderer/Tilemap.h"
 #include "World/Renderer/TextureAtlas.h"
 #include "World/RHI/Rhi.h"
@@ -33,6 +35,10 @@ namespace World
 		const char* Title() const override { return m_PanelTitle.c_str(); }
 
 		void OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host) override;
+		bool OnShortcut(uint32_t keyCode, bool ctrl, bool shift, bool alt) override
+		{
+			return m_AssetHistory.OnShortcut(keyCode, ctrl, shift, alt);
+		}
 
 		const std::string& LogicalPath() const noexcept { return m_LogicalPath; }
 		bool HasUnsavedChanges() const noexcept { return m_Dirty; }
@@ -60,8 +66,9 @@ namespace World
 
 	private:
 		std::filesystem::path ResolvePhysicalPath() const;
-		void EnsureAtlasAndTextureLoaded();
+		void EnsureAtlasAndTextureLoaded(std::shared_ptr<TextureAtlas> validated = {});
 
+		Editor::AssetBindingHistory m_AssetHistory;
 		std::string m_LogicalPath;
 		std::string m_PanelId;
 		std::string m_PanelTitle;
@@ -82,10 +89,10 @@ namespace World
 		bool m_ShowCollisionOverlay { true };
 		bool m_AutoTileMode { false };
 		std::shared_ptr<RuleTile> m_ActiveRuleTile { nullptr };
-		uint16_t m_RuleSlotTiles[11] { 2, 6, 3, 8, 1, 9, 4, 7, 5, 16, 10 };
+		std::array<uint16_t, 11> m_RuleSlotTiles { 2, 6, 3, 8, 1, 9, 4, 7, 5, 16, 10 };
 		void RebuildRuleTileFromSlots();
 		std::string m_ActiveRuleTilePath;
-		bool LoadRuleTileAsset(const std::string& path, std::string* message = nullptr);
+		void BindRuleTile(const std::string& path, std::shared_ptr<RuleTile> rule, bool apply);
 		bool m_Dirty { false };
 		std::string m_StatusFeedback;
 
@@ -105,6 +112,5 @@ namespace World
 		uint64_t m_UiTextureId { 0 };
 		Rhi::Handle<Rhi::Texture> m_GpuTexture { nullptr };
 		std::string m_LoadedAtlasPath;
-		std::string m_LoadedTexturePath;
 	};
 }

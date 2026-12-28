@@ -2,6 +2,7 @@
 #include "WUI/Modals/AssetPickerModal.h"
 #include "WUI/Common/AssetThumbnailRenderer.h"
 #include "WUI/Common/EditorPanel.h"
+#include "WUI/Common/AssetSearchIndex.h"
 #include "World/WUI/WuiWidgets.h"
 #include "World/WUI/Widgets/WuiChrome.h"
 #include "World/WUI/WuiLocalization.h"
@@ -110,78 +111,28 @@ namespace World
 			"(Cloth)"
 		})
 	{
-		PopulateProjectAssets();
 	}
 
 	void AssetPickerModal::PopulateProjectAssets()
 	{
+		// The standalone Open command and inline reference fields share an
+		// immutable directory snapshot. Only visible rows request thumbnails.
+		const auto view = Editor::AssetSearch::Current();
+		m_IndexPending = view.Pending && !view.Data;
+		if (m_IndexGeneration == view.Generation) return;
+		m_IndexGeneration = view.Generation;
 		m_AllAssets.clear();
-		std::error_code ec;
-		struct SearchRoot
+		if (!view.Data) return;
+
+		for (const auto& file : view.Data->Files)
 		{
-			std::filesystem::path Path;
-			bool IsEngineContent = false;
-		};
-		std::vector<SearchRoot> searchRoots;
-
-		std::filesystem::path primary = World::Paths::AssetRoot();
-		if (!primary.empty() && std::filesystem::exists(primary, ec))
-			searchRoots.push_back({ primary, false });
-
-		std::filesystem::path engineRoot = World::Paths::EngineContentRoot();
-		if (!engineRoot.empty() && std::filesystem::exists(engineRoot, ec))
-			searchRoots.push_back({ engineRoot, true });
-
-		if (searchRoots.empty())
-			return;
-
-		auto& thumbCache = AssetThumbnailCache::Get();
-		std::unordered_set<std::string> seenPaths;
-
-		for (const auto& root : searchRoots)
-		{
-			std::error_code iterEc;
-			for (const auto& entry : std::filesystem::recursive_directory_iterator(root.Path,
-				std::filesystem::directory_options::skip_permission_denied, iterEc))
-			{
-				if (iterEc)
-					break;
-				std::error_code entryEc;
-				if (!entry.is_regular_file(entryEc))
-					continue;
-
-				const std::filesystem::path rel = std::filesystem::relative(entry.path(), root.Path, entryEc);
-				if (entryEc || rel.empty())
-					continue;
-
-				std::string logical = root.IsEngineContent ? ("engine/" + rel.generic_string()) : rel.generic_string();
-				if (seenPaths.count(logical))
-					continue;
-				seenPaths.insert(logical);
-
-				std::string ext = entry.path().extension().string();
-				std::transform(ext.begin(), ext.end(), ext.begin(),
-					[](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-				if (ext == ".gltf" || ext == ".glb" || ext == ".obj" || ext == ".fbx"
-					|| ext == ".png" || ext == ".jpg" || ext == ".jpeg"
-					|| ext == ".tga" || ext == ".bmp" || ext == ".wtexc")
-					continue;
-				AssetCategory cat = AssetThumbnailCache::DetectCategory(logical);
-				if (cat == AssetCategory::Unknown && ext == ".wpsd")
-					cat = AssetCategory::MotionMatching;
-				if (cat == AssetCategory::Unknown)
-					continue;
-
-				AssetItem item;
-				item.Path = logical;
-				item.Name = rel.filename().string();
-				item.Category = cat;
-				m_AllAssets.push_back(std::move(item));
-
-				thumbCache.GetOrCreateThumbnail(logical);
-			}
+			if (Editor::AssetSearch::Matches(file.Path, ".gltf|.glb|.obj|.fbx|.png|.jpg|.jpeg|.tga|.bmp")) continue;
+			auto category = AssetThumbnailCache::DetectCategory(file.Path);
+			if (file.Extension == ".wpsd") category = AssetCategory::MotionMatching;
+			if (category == AssetCategory::Unknown) continue;
+			m_AllAssets.push_back({ file.Path, std::filesystem::u8path(file.Path).filename().generic_u8string(), category });
 		}
-
+		if (!m_SelectedItem.empty() && !view.Data->Find(m_SelectedItem)) m_SelectedItem.clear();
 		std::sort(m_AllAssets.begin(), m_AllAssets.end(), [](const AssetItem& a, const AssetItem& b) {
 			if (a.Category != b.Category)
 				return static_cast<int>(a.Category) < static_cast<int>(b.Category);
@@ -222,6 +173,7 @@ namespace World
 
 	bool AssetPickerModal::MatchesFilter(const AssetItem& item) const
 	{
+		if (m_FilterCategory != AssetCategory::Unknown && item.Category != m_FilterCategory) return false;
 		const bool wantsPsdOnly = (m_SelectedCategoryIndex == 0 && m_FilterCategory == AssetCategory::Unknown)
 			&& (CaseInsensitiveFind(m_Title, "PoseSpaceDeformer") || CaseInsensitiveFind(m_Title, ".wpsd"));
 		if (wantsPsdOnly)
@@ -256,6 +208,7 @@ namespace World
 		if (!m_IsOpen)
 			return;
 
+		PopulateProjectAssets();
 		const Wui::WuiTheme& theme = host.Theme();
 		const float pad = theme.Pad;
 		const float gap = theme.PadSmall;
@@ -270,7 +223,7 @@ namespace World
 
 		auto commitSelection = [this, &host]()
 		{
-			if (m_SelectedItem.empty())
+			if (m_SelectedItem.empty() || !Editor::AssetSearch::Normalize(m_SelectedItem, true))
 				return;
 			if (m_OnSelect)
 				m_OnSelect(m_SelectedItem);
@@ -372,7 +325,8 @@ namespace World
 				pillH
 			};
 			const bool isSelected = (m_SelectedCategoryIndex == i);
-			if (Wui::ButtonEx(ctx, baseId++, pillRect, catLabels[static_cast<size_t>(i)], theme, true, isSelected))
+			if (Wui::ButtonEx(ctx, baseId++, pillRect, catLabels[static_cast<size_t>(i)], theme,
+				m_FilterCategory == AssetCategory::Unknown || static_cast<int>(m_FilterCategory) == i, isSelected))
 			{
 				m_SelectedCategoryIndex = i;
 				m_ScrollOffset = 0.0f;
@@ -398,8 +352,8 @@ namespace World
 		if (visibleAssets.empty())
 		{
 			Wui::EmptyState(ctx, listRect, "DIR",
-				Wui::Tr("modal.asset_picker.empty.title", "No Matching Assets"),
-				Wui::Tr("modal.asset_picker.empty.hint", "Try a different search keyword or switch to the All category."),
+				m_IndexPending ? Wui::Tr("asset.field.loading", "Indexing assets...") : Wui::Tr("modal.asset_picker.empty.title", "No Matching Assets"),
+				m_IndexPending ? "" : Wui::Tr("modal.asset_picker.empty.hint", "Try a different search keyword or switch to the All category."),
 				"", 0, theme);
 		}
 		else if (m_ViewMode == 0)

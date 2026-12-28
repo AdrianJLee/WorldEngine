@@ -30,7 +30,6 @@ namespace World
 		void RefreshUiEntry(const std::function<void(std::string&)>& remap)
 		{
 			remap(m_Manifest.UiEntry);
-			m_UiDocumentsDirty = true;
 		}
 		bool FlushPendingSave(std::string* message = nullptr);
 
@@ -75,10 +74,6 @@ namespace World
 		bool m_CollisionTriangleOnly = false;
 		bool m_ShowAllChannels = false;
 
-		std::vector<std::string> m_SceneOptions;
-		std::vector<std::string> m_UiDocuments;
-		std::string m_UiWorldSelection;
-		bool m_UiDocumentsDirty = true;
 		std::string m_NewPluginIdBuffer;
 		std::string m_NewTolerateIdBuffer;
 		std::string m_NewShippedIdBuffer;

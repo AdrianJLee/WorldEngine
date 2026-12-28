@@ -29,7 +29,8 @@
 #include "WUI/Panels/ClothAuthoring.h"
 #include "WUI/Panels/DeformableInspector.inl"
 #include "WUI/Panels/BehaviorTreeEditorPanel.h"
-#include "WUI/Common/AssetThumbnailRenderer.h"
+#include "WUI/Common/AssetReferenceField.h"
+#include "WUI/Common/AssetSearchIndex.h"
 #include "NavMeshPanel.h"
 #include "World/Level/WhiteboxBuilder.h"
 #include "World/Level/Spline3D.h"
@@ -109,6 +110,108 @@ namespace
 
 	template<typename T>
 	struct HasCollisionMember<T, std::void_t<decltype(std::declval<T>().Collision)>> : std::true_type {};
+
+	// A picker can trigger a component reallocation or a script reload. History
+	// owns values and resolves the destination again, never a component pointer.
+	class InspectorAssetChange final : public IEditorCommand
+	{
+	public:
+		using Apply = std::function<void(Entity, bool)>;
+		InspectorAssetChange(const Ref<Scene>& scene, uint64_t uuid, Apply change)
+			: m_Scene(scene), m_Uuid(uuid), m_Change(std::move(change)) {}
+		void Execute() override { Restore(true); }
+		void Undo() override { Restore(false); }
+		std::string_view GetName() const override { return m_Name; }
+
+	private:
+		void Restore(bool forward)
+		{
+			auto scene = m_Scene.lock();
+			if (!scene || scene->IsActive()) return;
+			Entity owner = scene->GetEntityByUUID(m_Uuid);
+			if (owner.IsValid()) m_Change(owner, forward);
+		}
+		std::weak_ptr<Scene> m_Scene;
+		uint64_t m_Uuid;
+		Apply m_Change;
+		std::string m_Name = Wui::Tr("panel.properties.asset.edit", "Change asset reference");
+	};
+
+	void RememberAssetEdit(PanelHost& host, Entity owner, InspectorAssetChange::Apply change)
+	{
+		const auto scene = host.GetActiveScene();
+		if (!scene || !owner.IsValid() || owner.GetScene() != scene.get() || !owner.HasComponent<UUIDComponent>()) return;
+		host.PushCommand(std::make_unique<InspectorAssetChange>(scene,
+			static_cast<uint64_t>(owner.GetComponent<UUIDComponent>().ID), std::move(change)));
+	}
+
+	void RememberSchemaAssetEdit(PanelHost& host, Entity owner, const Schema::TypeSchema& schema,
+		const void* component, const Schema::ValueMap& before)
+	{
+		// Include the sprite name and imported physics coefficients in the same
+		// operation, without rolling back unrelated edits made after this one.
+		Schema::ValueMap previous, next;
+		const auto after = std::get<Schema::ValueMap>(Schema::ReadStructValue(schema, component));
+		for (const auto& field : schema.Fields)
+		{
+			const auto a = before.find(field.Name), b = after.find(field.Name);
+			if (a == before.end() || b == after.end() || a->second == b->second) continue;
+			previous.emplace(*a);
+			next.emplace(*b);
+			if (!field.GetAssetIdentity) continue;
+			const auto key = field.Name + "Id";
+			if (const auto id = before.find(key); id != before.end()) previous.emplace(*id);
+			if (const auto id = after.find(key); id != after.end()) next.emplace(*id);
+		}
+		if (previous.empty()) return;
+		RememberAssetEdit(host, owner, [type = schema.Id.Name, previous = std::move(previous),
+			next = std::move(next)](Entity entity, bool forward) {
+			const auto* current = entity.GetScene()->GetContext().Schemas().Find(type);
+			if (!current || !current->Storage) return;
+			void* target = entity.GetComponent(current->Storage->ComponentId);
+			if (!target) return;
+			const auto& expected = forward ? previous : next;
+			const auto live = std::get<Schema::ValueMap>(Schema::ReadStructValue(*current, target));
+			for (const auto& [name, value] : expected)
+			{
+				const auto field = live.find(name);
+				if (field == live.end() || field->second != value) return;
+			}
+			Schema::WriteStructValue(*current, target, Schema::Value(forward ? next : previous));
+		});
+	}
+
+	template <typename Component, typename T>
+	void SetAssetMember(PanelHost& host, Entity owner, Component& component, T Component::*member,
+		T value, const char* field, std::vector<std::string>* changes)
+	{
+		const T previous = component.*member;
+		component.*member = value;
+		if (changes) changes->push_back(field);
+		RememberAssetEdit(host, owner, [member, previous, value](Entity target, bool forward) {
+			if (target.HasComponent<Component>())
+				target.GetComponent<Component>().*member = forward ? value : previous;
+		});
+		host.MarkDocumentDirty();
+	}
+
+	template <typename Component>
+	void DrawAssetMember(PanelHost& host, Wui::WuiContext& ctx, const Wui::WuiRect& rect, Entity entity,
+		Component& component, AssetRef Component::*member, const char* field, const char* key,
+		const std::string& label, const std::string& extensions, const std::string& hint,
+		std::vector<std::string>* changes, bool allowEngine = true)
+	{
+		const auto& ref = component.*member;
+		std::string path = ref.HasPath() ? StringPool::Get().PathOf(ref.Path) : std::string();
+		Editor::AssetFieldOptions options;
+		options.Extensions = extensions;
+		options.Owner = key;
+		options.Enabled = !host.IsReadOnlyMode();
+		options.AllowEngine = allowEngine;
+		options.Tooltip = hint;
+		if (Editor::AssetReferenceField(ctx, Wui::HashId(key), rect, label, path, options, host) && options.Enabled)
+			SetAssetMember(host, entity, component, member, path.empty() ? AssetRef{} : AssetRef::FromPath(path), field, changes);
+	}
 
 	struct CachedBakedCollision
 	{
@@ -262,13 +365,13 @@ static uint32_t s_LODGenEntityId = 0;
 		}
 		curY += 26.0f;
 
-		// Associated asset
-		std::string assetPath = Wui::Tr("panel.properties.terrain.unbound", "(Unbound)");
-		if (comp->TerrainAsset.HasPath())
-			assetPath = StringPool::Get().PathOf(comp->TerrainAsset.Path);
-		const std::string assetLine = Wui::Tr("panel.properties.terrain.asset_prefix", "Terrain Asset: ") + assetPath;
-		Wui::Label(ctx, { startX, curY }, Wui::EllipsizeMiddleToWidth(ctx, assetLine, contentW, theme.FontSizeSmall), theme.TextMuted, theme.FontSizeSmall);
-		curY += 22.0f;
+		const auto terrainLabel = Wui::Tr("panel.properties.terrain.asset", "Terrain asset");
+		Wui::Label(ctx, { startX, curY }, terrainLabel, theme.TextMuted, theme.FontSizeSmall);
+		curY += 20.0f;
+		DrawAssetMember(host, ctx, { startX, curY, contentW, theme.ControlHeight }, entity, *comp,
+			&TerrainComponent::TerrainAsset, "TerrainAsset", "inspect.terrain.asset", terrainLabel, ".wterrain",
+			Wui::Tr("panel.properties.terrain.asset.tip", "Select a terrain file. Clear to remove this binding."), changedFields, false);
+		curY += theme.ControlHeight + theme.PadSmall;
 
 		return curY - rect.Y;
 	}
@@ -997,45 +1100,11 @@ static uint32_t s_LODGenEntityId = 0;
 		}
 
 		{
-			const std::vector<std::string>& meshPaths = Editor::AssetCatalog::PathsForName("Mesh");
-			const float pickBtnW = 26.0f;
-			const std::string curCustom = lod->CustomMeshOverride.HasPath() ? std::string(StringPool::Get().PathOf(lod->CustomMeshOverride.Path)) : "";
-			std::vector<std::string> opts;
-			opts.push_back("(None / auto-inherit)");
-			opts.insert(opts.end(), meshPaths.begin(), meshPaths.end());
-			int sel = 0;
-			auto it = std::find(meshPaths.begin(), meshPaths.end(), curCustom);
-			if (it != meshPaths.end())
-				sel = static_cast<int>(it - meshPaths.begin()) + 1;
-			else if (!curCustom.empty())
-			{
-				opts.push_back(curCustom);
-				sel = static_cast<int>(opts.size()) - 1;
-			}
-			const int beforeSel = sel;
-			Wui::Label(ctx, { startX, curY + 2.0f }, "Mesh Override (Optional):", theme.Text, theme.FontSizeSmall);
-			const Wui::WuiRect comboRect { startX + paramLabelW, curY, paramFieldW - pickBtnW - 4.0f, 22.0f };
-			const Wui::WuiRect pickRect { startX + paramLabelW + paramFieldW - pickBtnW, curY, pickBtnW, 22.0f };
-			if (Wui::Combo(ctx, Wui::HashId("inspect.lod.custom_combo"), comboRect, "", opts, sel, theme))
-			{
-				if (sel != beforeSel)
-				{
-					if (sel == 0)
-						lod->CustomMeshOverride = AssetRef{};
-					else
-						lod->CustomMeshOverride = AssetRef{ StringPool::Get().InternPath(opts[sel]), AssetId{} };
-					if (changedFields) changedFields->push_back("CustomMeshOverride");
-					host.MarkDocumentDirty();
-				}
-			}
-			if (Wui::Button(ctx, Wui::HashId("inspect.lod.custom_btn"), pickRect, "...", theme))
-			{
-				host.OpenAssetPicker("Select Custom Override Mesh", AssetCategory::Mesh, [lod, &host, changedFields](const std::string& picked) {
-					lod->CustomMeshOverride = AssetRef{ StringPool::Get().InternPath(picked), AssetId{} };
-					if (changedFields) changedFields->push_back("CustomMeshOverride");
-					host.MarkDocumentDirty();
-				});
-			}
+			const auto label = Wui::Tr("panel.properties.lod.mesh_override", "Mesh override");
+			Wui::Label(ctx, { startX, curY + 2.0f }, label, theme.Text, theme.FontSizeSmall);
+			DrawAssetMember(host, ctx, { startX + paramLabelW, curY, paramFieldW, 22.0f }, entity, *lod,
+				&MeshLODComponent::CustomMeshOverride, "CustomMeshOverride", "inspect.lod.custom_combo", label,
+				".wmodel", Wui::Tr("panel.properties.lod.mesh_override.tip", "Clear to inherit the matching LOD meshes."), changedFields);
 			curY += 26.0f;
 		}
 
@@ -1099,97 +1168,13 @@ static uint32_t s_LODGenEntityId = 0;
 		const float contentW = rect.W - pad * 2.0f;
 		float curY = rect.Y + 4.0f;
 
-		Wui::Label(ctx, { startX, curY + 2.0f }, "Decal Material / Texture:", theme.Accent, theme.FontSizeSmall);
+		const auto label = Wui::Tr("panel.properties.decal.asset", "Decal material or texture");
+		Wui::Label(ctx, { startX, curY + 2.0f }, label, theme.Accent, theme.FontSizeSmall);
 		curY += 20.0f;
-
-		const std::vector<std::string>& matPaths = Editor::AssetCatalog::PathsForName("Material");
-		const std::vector<std::string>& texPaths = Editor::AssetCatalog::PathsForName("Texture");
-		std::vector<std::string> decalOptions;
-		decalOptions.reserve(matPaths.size() + texPaths.size() + 2);
-		decalOptions.push_back("(Default Decal)");
-		for (const auto& p : matPaths)
-			decalOptions.push_back(p);
-		for (const auto& p : texPaths)
-			decalOptions.push_back(p);
-
-		const std::string curMat = comp->DecalMaterial.HasPath()
-			? std::string(StringPool::Get().PathOf(comp->DecalMaterial.Path)) : "";
-
-		int selectedMatIdx = 0;
-		if (!curMat.empty())
-		{
-			const auto found = std::find(decalOptions.begin() + 1, decalOptions.end(), curMat);
-			if (found != decalOptions.end())
-			{
-				selectedMatIdx = static_cast<int>(found - decalOptions.begin());
-			}
-			else
-			{
-				decalOptions.push_back(curMat);
-				selectedMatIdx = static_cast<int>(decalOptions.size()) - 1;
-			}
-		}
-
-		const float thumbSize = 22.0f;
-		const float pickBtnW = 26.0f;
-		const float clearBtnW = 22.0f;
-		const float comboW = contentW - thumbSize - pickBtnW - clearBtnW - 12.0f;
-
-		const Wui::WuiRect thumbRect { startX, curY, thumbSize, thumbSize };
-		if (!curMat.empty())
-		{
-			const bool isWmat = curMat.size() >= 5 && curMat.compare(curMat.size() - 5, 5, ".wmat") == 0;
-			Editor::AssetThumbnailRenderer::DrawThumbnail(ctx, thumbRect, curMat,
-				isWmat ? AssetCategory::Material : AssetCategory::Texture, theme);
-			Wui::HighlightOutline(ctx, thumbRect, theme.BorderStrong, 3.0f, 1.0f);
-		}
-		else
-		{
-			Wui::PanelBackground(ctx, thumbRect, theme.ContentBg, 3.0f);
-			Wui::HighlightOutline(ctx, thumbRect, theme.Border, 3.0f, 1.0f);
-			Wui::Label(ctx, { thumbRect.X + 7.0f, thumbRect.Y + 4.0f }, "*", theme.Accent, 12.0f);
-		}
-		Wui::Tooltip(ctx, thumbRect, curMat.empty() ? "Using the engine default decal" : curMat);
-
-		const Wui::WuiRect comboRect { startX + thumbSize + 4.0f, curY, comboW, 22.0f };
-		Wui::Tooltip(ctx, comboRect, "Select a decal material (.wmat)");
-		const int beforeMatIdx = selectedMatIdx;
-		if (Wui::SearchableCombo(ctx, Wui::HashId("inspect.decal.mat_combo"), comboRect, "",
-			decalOptions, selectedMatIdx, theme, "", true) && selectedMatIdx != beforeMatIdx)
-		{
-			if (selectedMatIdx <= 0)
-			{
-				comp->DecalMaterial = AssetRef{};
-			}
-			else if (static_cast<size_t>(selectedMatIdx) < decalOptions.size())
-			{
-				comp->DecalMaterial = AssetRef{ StringPool::Get().InternPath(decalOptions[selectedMatIdx]), AssetId{} };
-			}
-			if (changedFields) changedFields->push_back("DecalMaterial");
-			host.MarkDocumentDirty();
-		}
-
-		const Wui::WuiRect pickBtnRect { startX + thumbSize + 4.0f + comboW + 4.0f, curY, pickBtnW, 22.0f };
-		if (Wui::Button(ctx, Wui::HashId("inspect.decal.mat_pick"), pickBtnRect, "...", theme))
-		{
-			host.OpenAssetPicker("Select Decal Material or Texture", AssetCategory::Material,
-				[comp, &host, changedFields](const std::string& picked)
-				{
-					comp->DecalMaterial = AssetRef{ StringPool::Get().InternPath(picked), AssetId{} };
-					if (changedFields) changedFields->push_back("DecalMaterial");
-					host.MarkDocumentDirty();
-				});
-		}
-		Wui::Tooltip(ctx, pickBtnRect, "Select a material (.wmat) or texture (.png/.jpg)");
-
-		const Wui::WuiRect clearBtnRect { startX + thumbSize + 4.0f + comboW + 4.0f + pickBtnW + 4.0f, curY, clearBtnW, 22.0f };
-		if (Wui::Button(ctx, Wui::HashId("inspect.decal.mat_clear"), clearBtnRect, "x", theme))
-		{
-			comp->DecalMaterial = AssetRef{};
-			if (changedFields) changedFields->push_back("DecalMaterial");
-			host.MarkDocumentDirty();
-		}
-		Wui::Tooltip(ctx, clearBtnRect, "Clear the custom asset and restore the engine default decal");
+		DrawAssetMember(host, ctx, { startX, curY, contentW, 24.0f }, entity, *comp,
+			&DecalComponent::DecalMaterial, "DecalMaterial", "inspect.decal.mat_combo", label,
+			".wmat|" + Editor::AssetExtensionsForType("Image"),
+			Wui::Tr("panel.properties.decal.asset.tip", "Clear to use the engine default decal."), changedFields);
 		curY += 28.0f;
 
 		Wui::Label(ctx, { startX, curY + 2.0f }, "Extents (X/Z face width, Y depth in meters):", theme.Text, theme.FontSizeSmall);
@@ -1388,44 +1373,12 @@ static uint32_t s_LODGenEntityId = 0;
 			}
 		}
 
-		Wui::Label(ctx, { startX, curY + 2.0f }, "(Source Mesh Asset):", theme.Accent, theme.FontSizeSmall);
+		const auto label = Wui::Tr("panel.properties.convex.source", "Source mesh");
+		Wui::Label(ctx, { startX, curY + 2.0f }, label, theme.Accent, theme.FontSizeSmall);
 		curY += 20.0f;
-
-		const std::string curMesh = comp->MeshSource.HasPath()
-			? std::string(StringPool::Get().PathOf(comp->MeshSource.Path)) : "";
-		const float pickBtnW = 26.0f;
-		const float clearBtnW = 24.0f;
-		const float meshFieldW = contentW - pickBtnW - clearBtnW - 8.0f;
-
-		const Wui::WuiRect meshTextRect { startX, curY, meshFieldW, 22.0f };
-		const Wui::WuiRect pickBtnRect { startX + meshFieldW + 4.0f, curY, pickBtnW, 22.0f };
-		const Wui::WuiRect clearBtnRect { startX + meshFieldW + pickBtnW + 8.0f, curY, clearBtnW, 22.0f };
-
-		const std::string displayMesh = curMesh.empty() ? "(Use Entity Mesh)" : curMesh;
-		Wui::Label(ctx, { startX + 4.0f, curY + 3.0f }, displayMesh, curMesh.empty() ? theme.TextMuted : theme.Text, theme.FontSizeSmall);
-		Wui::Tooltip(ctx, meshTextRect, curMesh.empty()
-			? ", MeshRendererComponent"
-			: ("Convex decomposition source: " + curMesh));
-
-		if (Wui::Button(ctx, Wui::HashId("inspect.convex.mesh_pick"), pickBtnRect, "...", theme))
-		{
-			host.OpenAssetPicker("Select Source Mesh for Convex Decomposition", AssetCategory::Mesh,
-				[comp, &host, changedFields](const std::string& picked)
-				{
-					comp->MeshSource = AssetRef{ StringPool::Get().InternPath(picked), AssetId{} };
-					if (changedFields) changedFields->push_back("MeshSource");
-					host.MarkDocumentDirty();
-				});
-		}
-		Wui::Tooltip(ctx, pickBtnRect, ".wmodel / .gltf");
-
-		if (Wui::Button(ctx, Wui::HashId("inspect.convex.mesh_clear"), clearBtnRect, "x", theme))
-		{
-			comp->MeshSource = AssetRef{};
-			if (changedFields) changedFields->push_back("MeshSource");
-			host.MarkDocumentDirty();
-		}
-		Wui::Tooltip(ctx, clearBtnRect, "Clear the mesh override and revert to the entity mesh");
+		DrawAssetMember(host, ctx, { startX, curY, contentW, 22.0f }, entity, *comp,
+			&ConvexCollider3DComponent::MeshSource, "MeshSource", "inspect.convex.mesh_pick", label, ".wmodel",
+			Wui::Tr("panel.properties.convex.source.tip", "Clear to use the mesh on this entity."), changedFields);
 		curY += 26.0f;
 
 		Wui::Label(ctx, { startX, curY + 2.0f }, "(Hull Count 1~16):", theme.Text, theme.FontSizeSmall);
@@ -1744,6 +1697,16 @@ static uint32_t s_LODGenEntityId = 0;
 
 		Wui::Label(ctx, { startX, curY + 2.0f }, "Spline Road Settings:", theme.Accent, theme.FontSizeSmall);
 		curY += 20.0f;
+
+		// SceneRenderer resolves the extruded road's surface as a material
+		// despite the historical SplineMeshAsset name in the schema.
+		const auto surfaceLabel = Wui::Tr("panel.properties.spline.surface", "Road material");
+		Wui::Label(ctx, { startX, curY + 2.0f }, surfaceLabel, theme.TextMuted, theme.FontSizeSmall);
+		curY += 20.0f;
+		DrawAssetMember(host, ctx, { startX, curY, contentW, theme.ControlHeight }, entity, *comp,
+			&SplineComponent::SplineMeshAsset, "SplineMeshAsset", "inspect.spline.surface", surfaceLabel, ".wmat",
+			Wui::Tr("panel.properties.spline.surface.tip", "Clear to inherit the renderer material on this entity."), changedFields);
+		curY += theme.ControlHeight + theme.PadSmall;
 
 		Wui::Label(ctx, { startX, curY + 2.0f }, "(Road Width):", theme.Text, theme.FontSizeSmall);
 		curY += 20.0f;
@@ -4987,7 +4950,7 @@ static uint32_t s_LODGenEntityId = 0;
 		const float pad = theme.Pad;
 		const float gap = theme.PadSmall;
 		const float rowH = theme.ControlHeight;
-		const float cardH = 116.0f;
+		const float cardH = 116.0f + rowH + gap;
 		const Wui::WuiRect cardRect { rect.X + pad, rect.Y + gap, std::max(140.0f, rect.W - pad * 2.0f), cardH };
 
 		const std::string activeClip = entity.IsValid() ? MotionMatchingSystem::GetActiveClipName(static_cast<entt::entity>(entity)) : "";
@@ -5036,29 +4999,47 @@ static uint32_t s_LODGenEntityId = 0;
 
 		const float aw = std::max(48.0f, (innerW - gap) * 0.5f);
 		const std::string dbPath = comp.DatabaseAsset.HasPath() ? StringPool::Get().PathOf(comp.DatabaseAsset.Path) : "";
-		const bool hasDb = !dbPath.empty();
-		if (Wui::ButtonEx(ctx, Wui::HashId("inspect.mm.add_clip"), { innerX, y, aw, rowH },
-			Wui::Tr("panel.properties.mm.add_clip", "+ Add Clip..."), theme, hasDb, false,
-			hasDb ? Wui::Tr("panel.properties.mm.add_clip.tip", "Append a .wclip asset into the bound .wmm database file and rebuild feature index.")
-				: Wui::Tr("panel.properties.mm.add_clip.disabled", "Assign a .wmm DatabaseAsset first (or create one in Content Browser).")))
+		const bool writable = !host.IsReadOnlyMode() && !dbPath.empty() && dbPath.rfind("engine/", 0) != 0;
+		struct ClipDraft
 		{
-			host.OpenAssetPicker(Wui::Tr("panel.properties.mm.picker_title", "Add Animation Clip to Motion Matching DB"), AssetCategory::Unknown,
-				[&host, dbPath](const std::string& picked)
+			Wui::WuiContext::EditBinding Binding {};
+			std::string Database, Clip;
+		};
+		auto& draft = ctx.Persist<ClipDraft>(Wui::HashId("inspect.mm.clip.draft"), {});
+		if (draft.Binding != ctx.CurrentEditBinding() || draft.Database != dbPath)
+			draft = { ctx.CurrentEditBinding(), dbPath, {} };
+		Editor::AssetFieldOptions options;
+		options.Extensions = ".wclip";
+		options.Owner = "inspect.mm.clip/" + dbPath;
+		options.Enabled = writable;
+		options.EmptyLabel = Wui::Tr("panel.properties.mm.clip.choose", "Choose a clip");
+		options.Tooltip = writable
+			? Wui::Tr("panel.properties.mm.add_clip.tip", "Append a .wclip asset into the bound .wmm database file and rebuild feature index.")
+			: Wui::Tr("panel.properties.mm.clip.readonly", "Bind an editable project motion database first.");
+		Editor::AssetReferenceField(ctx, Wui::HashId("inspect.mm.clip"), { innerX, y, innerW, rowH },
+			Wui::Tr("panel.properties.mm.picker_title", "Add Animation Clip to Motion Matching DB"), draft.Clip, options, host);
+		y += rowH + gap;
+		if (Wui::ButtonEx(ctx, Wui::HashId("inspect.mm.add_clip"), { innerX, y, aw, rowH },
+			Wui::Tr("panel.properties.mm.append", "Add clip"), theme, writable && !draft.Clip.empty(), false, options.Tooltip))
+		{
+			MotionMatchingAssetData data;
+			Asset::WAnimationClipData clip;
+			std::string err;
+			if (!MotionMatchingIO::ReadFile(dbPath, data, &err) || !Asset::WAnimationClipIO::ReadFile(draft.Clip, clip, &err))
+				host.Notify(err);
+			else if (std::find(data.ClipPaths.begin(), data.ClipPaths.end(), draft.Clip) != data.ClipPaths.end())
+				host.Notify(Wui::Tr("panel.properties.mm.clip.duplicate", "This clip is already in the database."));
+			else
+			{
+				data.ClipPaths.push_back(draft.Clip);
+				if (MotionMatchingIO::WriteFile(dbPath, data, &err))
 				{
-					if (picked.empty()) return;
-					MotionMatchingAssetData data;
-					std::string err;
-					if (MotionMatchingIO::ReadFile(dbPath, data, &err))
-					{
-						if (std::find(data.ClipPaths.begin(), data.ClipPaths.end(), picked) == data.ClipPaths.end())
-							data.ClipPaths.push_back(picked);
-						if (MotionMatchingIO::WriteFile(dbPath, data, &err))
-						{
-							MotionMatchingSystem::ClearCache();
-							host.Notify(Wui::TrFormat("panel.properties.mm.notify.added_clip", "Added clip and rebuilt Motion Matching DB: {path}", { { "path", picked } }));
-						}
-					}
-				});
+					MotionMatchingSystem::ClearCache();
+					host.Notify(Wui::TrFormat("panel.properties.mm.notify.added_clip", "Added clip and rebuilt Motion Matching DB: {path}", { { "path", draft.Clip } }));
+					draft.Clip.clear();
+				}
+				else host.Notify(err);
+			}
 		}
 
 		if (Wui::ButtonEx(ctx, Wui::HashId("inspect.mm.rebuild"), { innerX + aw + gap, y, aw, rowH },
@@ -5648,8 +5629,6 @@ static uint32_t s_LODGenEntityId = 0;
 		// PsdAsset (.wpsd) asset picker slot
 		{
 			const Wui::WuiRect rowRect = nextRowRect();
-			const std::string currentAsset = comp.PsdAsset.HasPath()
-				? StringPool::Get().PathOf(comp.PsdAsset.Path) : std::string();
 			const std::string assetLabel = Wui::Tr("panel.properties.psd.asset", "PSD Asset (.wpsd)");
 			const std::string assetTip = Wui::Tr("panel.properties.psd.asset.tip",
 				"Bind a .wpsd RBF pose space deformer asset; falls back to DriverBone0/1 procedural driving when empty. Default: none.");
@@ -5659,76 +5638,11 @@ static uint32_t s_LODGenEntityId = 0;
 			assetDesc.Tooltip = assetTip;
 			assetDesc.LabelWidth = Wui::PropertyRowLabelWidth(rowRect);
 			assetDesc.A11yLabel = assetLabel;
-			if (!writable)
-			{
-				assetDesc.A11yKind = "text";
-				assetDesc.A11yValue = currentAsset.empty() ? Wui::Tr("panel.properties.asset_none", "(none)") : currentAsset;
-				assetDesc.A11yEnabled = false;
-				assetDesc.InlineValue = true;
-				assetDesc.InlineValueText = assetDesc.A11yValue;
-				Wui::PropertyRow(ctx, Wui::HashId("inspect.psd.row.PsdAsset"), rowRect, assetDesc, theme);
-			}
-			else
-			{
-				assetDesc.A11yKind = "label";
-				assetDesc.A11yEnabled = false;
-				const Wui::PropertyRowResult rowRes = Wui::PropertyRow(ctx, Wui::HashId("inspect.psd.row.PsdAsset"), rowRect, assetDesc, theme);
-				const std::vector<std::string>& psdPaths = Editor::AssetCatalog::PathsForName("PoseSpaceDeformer");
-				std::vector<std::string> options;
-				options.reserve(psdPaths.size() + 2);
-				options.push_back(Wui::Tr("panel.properties.asset_none", "(none)"));
-				options.insert(options.end(), psdPaths.begin(), psdPaths.end());
-				int selected = 0;
-				const auto found = std::find(psdPaths.begin(), psdPaths.end(), currentAsset);
-				if (found != psdPaths.end())
-					selected = static_cast<int>(found - psdPaths.begin()) + 1;
-				else if (!currentAsset.empty())
-				{
-					options.push_back(currentAsset);
-					selected = static_cast<int>(options.size()) - 1;
-				}
-				const int beforePick = selected;
-				const float pickBtnW = 26.0f;
-				const Wui::WuiRect comboRect { rowRes.FieldRect.X, rowRes.FieldRect.Y,
-					std::max(36.0f, rowRes.FieldRect.W - pickBtnW - 3.0f), rowRes.FieldRect.H };
-				const Wui::WuiRect pickBtnRect { rowRes.FieldRect.X + rowRes.FieldRect.W - pickBtnW,
-					rowRes.FieldRect.Y, pickBtnW, rowRes.FieldRect.H };
-				const Wui::WuiId comboId = Wui::HashId("inspect.psd.PsdAsset");
-				if (Wui::SearchableCombo(ctx, comboId, comboRect, "", options, selected, theme, "", true)
-					&& selected != beforePick)
-				{
-					const std::string chosen = selected <= 0 ? std::string() : options[static_cast<size_t>(selected)];
-					comp.PsdAsset = chosen.empty() ? AssetRef{} : AssetRef::FromPath(chosen);
-					if (changedFields) changedFields->push_back("PsdAsset");
-					host.MarkDocumentDirty();
-				}
-				Wui::Tooltip(ctx, comboRect, assetTip);
-				const bool reachable = rowRes.FieldRect.X + rowRes.FieldRect.W * 0.5f >= visibleRect.X
-					&& rowRes.FieldRect.X + rowRes.FieldRect.W * 0.5f <= visibleRect.X + visibleRect.W
-					&& rowRes.FieldRect.Y + rowRes.FieldRect.H * 0.5f >= visibleRect.Y
-					&& rowRes.FieldRect.Y + rowRes.FieldRect.H * 0.5f <= visibleRect.Y + visibleRect.H;
-				RegisterNode(comboId, "searchable-combo", comboRect, assetLabel, currentAsset, reachable, assetTip);
-
-				const std::string browseTip = Wui::Tr("panel.properties.browse_asset", "Open Asset Picker to browse and select a .wpsd asset");
-				Wui::Tooltip(ctx, pickBtnRect, browseTip);
-				Scene* scene = entity.GetScene();
-				const entt::entity entHandle = static_cast<entt::entity>(entity);
-				if (Wui::Button(ctx, Wui::HashId("inspect.psd.PsdAsset.pick"), pickBtnRect, "...", theme))
-				{
-					host.OpenAssetPicker(Wui::Tr("panel.properties.psd.pick_title", "Select PoseSpaceDeformer (.wpsd)"),
-						AssetCategory::Unknown,
-						[scene, entHandle, &host](const std::string& picked)
-						{
-							if (!scene || !scene->GetRegistry().valid(entHandle))
-								return;
-							if (auto* target = scene->GetRegistry().try_get<PoseSpaceDeformerComponent>(entHandle))
-							{
-								target->PsdAsset = picked.empty() ? AssetRef{} : AssetRef::FromPath(picked);
-								host.MarkDocumentDirty();
-							}
-						});
-				}
-			}
+			assetDesc.A11yKind = "label";
+			assetDesc.A11yEnabled = false;
+			const auto rowRes = Wui::PropertyRow(ctx, Wui::HashId("inspect.psd.row.PsdAsset"), rowRect, assetDesc, theme);
+			DrawAssetMember(host, ctx, rowRes.FieldRect, entity, comp, &PoseSpaceDeformerComponent::PsdAsset,
+				"PsdAsset", "inspect.psd.PsdAsset", assetLabel, ".wpsd", assetTip, changedFields);
 		}
 
 		// KernelType combo (0=Gaussian, 1=Thin-Plate)
@@ -6825,100 +6739,32 @@ static uint32_t s_LODGenEntityId = 0;
 		Wui::Label(ctx, { startX, curY + 2.0f }, "PCG (.wpcggraph):", theme.Accent, theme.FontSizeSmall);
 		curY += 20.0f;
 
-		std::string rulePath = comp->RuleAsset.HasPath() ? StringPool::Get().PathOf(comp->RuleAsset.Path) : "";
-		static std::vector<std::string> s_CachedPcgGraphs;
-		static std::filesystem::path s_LastPcgAssetRoot;
-		static uint32_t s_PcgGraphFrameCounter = 0;
-		s_PcgGraphFrameCounter++;
-		const std::filesystem::path pcgAssetRoot = Paths::AssetRoot();
-		if (s_CachedPcgGraphs.empty() || s_LastPcgAssetRoot != pcgAssetRoot || (s_PcgGraphFrameCounter % 180 == 0))
-		{
-			// timer reset
-			s_LastPcgAssetRoot = pcgAssetRoot;
-			s_CachedPcgGraphs.clear();
-			s_CachedPcgGraphs.push_back("(Blank Graph)");
-			std::error_code ec;
-			if (!pcgAssetRoot.empty() && std::filesystem::exists(pcgAssetRoot, ec))
-			{
-				std::error_code iterEc;
-				for (const auto& entry : std::filesystem::recursive_directory_iterator(pcgAssetRoot, std::filesystem::directory_options::skip_permission_denied, iterEc))
-				{
-					if (iterEc) break;
-					std::error_code entryEc;
-					if (!entry.is_regular_file(entryEc)) continue;
-					std::string ext = entry.path().extension().string();
-					std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-					if (ext == ".wpcggraph" || ext == ".wpcg")
-					{
-						std::string relP = std::filesystem::relative(entry.path(), pcgAssetRoot, entryEc).generic_string();
-						if (!entryEc && !relP.empty())
-						{
-							bool exists = false;
-							for (const auto& opt : s_CachedPcgGraphs) { if (opt == relP) { exists = true; break; } }
-							if (!exists) s_CachedPcgGraphs.push_back(relP);
-						}
-					}
-				}
-			}
-		}
-		std::vector<std::string> ruleGraphOptions = s_CachedPcgGraphs;
+		DrawAssetMember(host, ctx, { startX, curY, std::max(0.0f, contentW - 92.0f), 24.0f }, entity, *comp,
+			&BiomePCGComponent::RuleAsset, "RuleAsset", "inspect.pcg.rule_combo",
+			Wui::Tr("panel.properties.pcg.graph", "PCG graph"), ".wpcggraph|.wpcg",
+			Wui::Tr("panel.properties.pcg.graph.tip", "Choose a project rule graph or clear to use a blank graph."), changedFields, false);
 
-		int curRuleIdx = 0;
-		for (size_t ri = 0; ri < ruleGraphOptions.size(); ++ri)
+		if (Wui::ButtonEx(ctx, Wui::HashId("inspect.pcg.btn_new_asset"),
+			{ startX + contentW - 88.0f, curY, 88.0f, 24.0f }, Wui::Tr("panel.properties.pcg.new", "New asset"),
+			theme, !host.IsReadOnlyMode(), false, Wui::Tr("panel.properties.pcg.new.tip", "Create and bind a project rule graph.")))
 		{
-			if (ruleGraphOptions[ri] == rulePath)
-			{
-				curRuleIdx = static_cast<int>(ri);
-				break;
-			}
-		}
-		if (curRuleIdx == 0 && !rulePath.empty() && rulePath != ruleGraphOptions[0])
-		{
-			ruleGraphOptions.push_back(rulePath);
-			curRuleIdx = static_cast<int>(ruleGraphOptions.size() - 1);
-		}
-
-		const Wui::WuiRect ruleComboRect { startX, curY, contentW - 175.0f, 22.0f };
-		if (Wui::SearchableCombo(ctx, Wui::HashId("inspect.pcg.rule_combo"), ruleComboRect, "", ruleGraphOptions, curRuleIdx, theme))
-		{
-			if (curRuleIdx <= 0)
-			{
-				comp->RuleAsset = AssetRef{};
-			}
-			else
-			{
-				comp->RuleAsset = AssetRef::FromPath(ruleGraphOptions[curRuleIdx]);
-			}
-			if (changedFields) changedFields->push_back("RuleAsset");
-			if (!host.IsReadOnlyMode()) host.MarkDocumentDirty();
-		}
-
-		if (Wui::Button(ctx, Wui::HashId("inspect.pcg.btn_pick_asset"), { startX + contentW - 170.0f, curY, 80.0f, 22.0f }, "Select asset...", theme))
-		{
-			host.OpenAssetPicker("PCG (PCG Graph)", AssetCategory::Unknown, [comp, changedFields, &host](const std::string& picked) {
-				comp->RuleAsset = picked.empty() ? AssetRef{} : AssetRef::FromPath(picked);
-				if (changedFields) changedFields->push_back("RuleAsset");
-				if (!host.IsReadOnlyMode()) host.MarkDocumentDirty();
-			});
-		}
-
-		if (Wui::Button(ctx, Wui::HashId("inspect.pcg.btn_new_asset"), { startX + contentW - 85.0f, curY, 85.0f, 22.0f }, "+ New Asset", theme))
-		{
-			const std::string newPath = "pcg/custom_rules.wpcggraph";
-			std::filesystem::path fullPath = Paths::AssetRoot() / newPath;
+			std::string newPath = "pcg/custom_rules.wpcggraph";
 			std::error_code dirEc;
-			std::filesystem::create_directories(fullPath.parent_path(), dirEc);
+			for (size_t n = 2; std::filesystem::exists(Paths::AssetRoot() / newPath, dirEc) && !dirEc; ++n)
+				newPath = "pcg/custom_rules_" + std::to_string(n) + ".wpcggraph";
+			const auto fullPath = Paths::AssetRoot() / newPath;
+			if (!dirEc) std::filesystem::create_directories(fullPath.parent_path(), dirEc);
 			PCGGraphAsset newAsset;
 			newAsset.Name = "CustomRules";
 			newAsset.RuleGraph = PCGRuleGraphDesc::CreateBlank();
-			if (newAsset.SaveToFile(fullPath.string()))
+			if (!dirEc && newAsset.SaveToFile(fullPath.string()))
 			{
 				PCGGraphAsset::ClearCache();
-				comp->RuleAsset = AssetRef::FromPath(newPath);
-				if (changedFields) changedFields->push_back("RuleAsset");
-				s_CachedPcgGraphs.clear();
-				if (!host.IsReadOnlyMode()) host.MarkDocumentDirty();
+				SetAssetMember(host, entity, *comp, &BiomePCGComponent::RuleAsset,
+					AssetRef::FromPath(newPath), "RuleAsset", changedFields);
+				host.RefreshAssetCatalog(newPath);
 			}
+			else host.Notify(Wui::Tr("panel.properties.pcg.create_error", "Could not create the project rule graph."));
 		}
 		curY += 28.0f;
 
@@ -7876,6 +7722,7 @@ float PropertiesPanel::DrawComponentInspector(Wui::WuiContext& ctx, const Wui::W
 		std::vector<std::string> changedFields;
 		float height = 0.0f;
 
+		m_AssetBefore = Schema::Value{};
 		ResetScriptRowArenas();
 		{
 			Scene* rowScene = entity.IsValid() ? entity.GetScene() : nullptr;
@@ -8146,6 +7993,11 @@ float PropertiesPanel::DrawComponentInspector(Wui::WuiContext& ctx, const Wui::W
 			height = DrawSchemaFields(ctx, base, rect, instance, schema.DisplayName, schema, visibleRect,
 				&changedFields);
 
+		if (const auto* before = std::get_if<Schema::ValueMap>(&m_AssetBefore))
+		{
+			RememberSchemaAssetEdit(m_Host, entity, schema, instance, *before);
+			m_AssetBefore = Schema::Value{};
+		}
 		RegisterPrefabOverrides(entity, changedFields);
 		return height;
 	}
@@ -8586,26 +8438,24 @@ float PropertiesPanel::DrawPhysicsMaterialInspector(Wui::WuiContext& ctx, const 
 			currentPath = StringPool::Get().PathOf(comp->Material.Path);
 		}
 
-		if (!currentPath.empty() && currentPath != oldPath)
-		{
-			std::filesystem::path full = currentPath;
-			if (!full.is_absolute())
-			{
-				if (currentPath.rfind("assets/", 0) == 0 || currentPath.rfind("assets\\", 0) == 0)
-					full = World::Paths::AssetRoot() / currentPath.substr(7);
-				else
-					full = World::Paths::AssetRoot() / full;
-			}
+		const auto syncMaterial = [&] {
+			auto logical = currentPath;
+			if (!Editor::AssetSearch::Normalize(logical, true)) return;
 			PhysicsMaterial mat;
-			if (PhysicsMaterial::LoadFromFile(full.string(), mat))
+			if (!PhysicsMaterial::LoadFromFile(Editor::AssetSearch::DiskPath(logical).string(), mat))
 			{
-				comp->Friction = mat.Friction;
-				comp->Restitution = mat.Restitution;
-				comp->FrictionCombine = mat.FrictionCombine;
-				comp->RestitutionCombine = mat.RestitutionCombine;
-				m_Host.MarkDocumentDirty();
+				m_Host.Notify(Wui::Tr("panel.properties.pmat.invalid", "Could not load this physics material."));
+				return;
 			}
-		}
+			comp->Friction = mat.Friction;
+			comp->Restitution = mat.Restitution;
+			comp->FrictionCombine = mat.FrictionCombine;
+			comp->RestitutionCombine = mat.RestitutionCombine;
+			if (changedFields)
+				changedFields->insert(changedFields->end(), { "Friction", "Restitution", "FrictionCombine", "RestitutionCombine" });
+			m_Host.MarkDocumentDirty();
+		};
+		if (!currentPath.empty() && currentPath != oldPath) syncMaterial();
 
 		if (!currentPath.empty())
 		{
@@ -8618,26 +8468,12 @@ float PropertiesPanel::DrawPhysicsMaterialInspector(Wui::WuiContext& ctx, const 
 			}
 
 			const Wui::WuiRect syncBtnRect { rect.X + 8.0f + btnW + 6.0f, y, 130.0f, 22.0f };
-			Wui::Tooltip(ctx, syncBtnRect, "Reload friction and restitution values from the asset file");
-			if (Wui::Button(ctx, Wui::HashId("pmat.inspector.sync"), syncBtnRect, Wui::Tr("panel.properties.pmat.sync", "Sync from Asset"), theme))
+			if (Wui::ButtonEx(ctx, Wui::HashId("pmat.inspector.sync"), syncBtnRect,
+				Wui::Tr("panel.properties.pmat.sync", "Sync from Asset"), theme, !m_ReadOnly, false,
+				Wui::Tr("panel.properties.pmat.sync.tip", "Reload friction and restitution values from the asset.")))
 			{
-				std::filesystem::path full = currentPath;
-				if (!full.is_absolute())
-				{
-					if (currentPath.rfind("assets/", 0) == 0 || currentPath.rfind("assets\\", 0) == 0)
-						full = World::Paths::AssetRoot() / currentPath.substr(7);
-					else
-						full = World::Paths::AssetRoot() / full;
-				}
-				PhysicsMaterial mat;
-			if (PhysicsMaterial::LoadFromFile(full.string(), mat))
-			{
-				comp->Friction = mat.Friction;
-				comp->Restitution = mat.Restitution;
-				comp->FrictionCombine = mat.FrictionCombine;
-				comp->RestitutionCombine = mat.RestitutionCombine;
-				m_Host.MarkDocumentDirty();
-			}
+				m_AssetBefore = Schema::ReadStructValue(schema, instance);
+				syncMaterial();
 			}
 			y += 26.0f;
 		}
@@ -8661,45 +8497,15 @@ float PropertiesPanel::DrawAudioSourceInspector(Wui::WuiContext& ctx, const Wui:
 		soundPath = StringPool::Get().PathOf(comp->Sound.Path);
 	}
 
-	bool hasSound = !soundPath.empty();
-	std::string soundEventId = soundPath;
-
-	if (hasSound)
-	{
-		auto& audio = Audio::AudioSystem::Get();
-		if (!audio.FindSoundEvent(soundEventId))
-		{
-			std::filesystem::path p(soundPath);
-			std::string stem = p.stem().string();
-			if (audio.FindSoundEvent(stem))
-			{
-				soundEventId = stem;
-			}
-			else
-			{
-				std::ifstream in(p);
-				if (!in.is_open() && !p.is_absolute())
-				{
-					std::filesystem::path candidate = World::Paths::AssetRoot() / p;
-					if (std::filesystem::exists(candidate)) in.open(candidate);
-				}
-				if (in.is_open())
-				{
-					std::stringstream ss;
-					ss << in.rdbuf();
-					Audio::SoundEvent ev;
-					if (ev.DeserializeYaml(ss.str()))
-					{
-						audio.RegisterSoundEvent(ev);
-						soundEventId = ev.GetId();
-					}
-				}
-			}
-		}
-	}
-
-	std::string soundDisplay = hasSound ? soundEventId : "(No Sound Assigned)";
-	Wui::Label(ctx, { rect.X + 12.0f, y + 2.0f }, "Bound sound: " + soundDisplay, hasSound ? theme.Accent : theme.TextMuted, 11.5f);
+	const bool hasSound = !soundPath.empty();
+	const bool event = Editor::AssetSearch::Matches(soundPath, ".wsound");
+	// PostEvent resolves both saved events and raw audio buffers. Do not
+	// attempt to deserialize a selected audio file as YAML during painting.
+	const std::string& soundEventId = soundPath;
+	const auto display = hasSound ? std::filesystem::u8path(soundPath).stem().u8string()
+		: Wui::Tr("panel.properties.asset_none", "(none)");
+	Wui::Label(ctx, { rect.X + 12.0f, y + 2.0f }, Wui::EllipsizeMiddleToWidth(ctx, display,
+		std::max(0.0f, rect.W - 24.0f), theme.FontSizeSmall), hasSound ? theme.Accent : theme.TextMuted, theme.FontSizeSmall);
 	y += 22.0f;
 
 	const Wui::WuiRect btnPlay { rect.X + 12.0f, y, 80.0f, 24.0f };
@@ -8731,8 +8537,8 @@ float PropertiesPanel::DrawAudioSourceInspector(Wui::WuiContext& ctx, const Wui:
 	}
 
 	const Wui::WuiRect btnEdit { rect.X + 184.0f, y, 96.0f, 24.0f };
-	Wui::Tooltip(ctx, btnEdit, ".wsound");
-	if (Wui::Button(ctx, Wui::HashId("prop.audiosrc.edit"), btnEdit, Wui::Tr("panel.properties.audio.edit_event", "Edit Event"), theme))
+	if (Wui::ButtonEx(ctx, Wui::HashId("prop.audiosrc.edit"), btnEdit,
+		Wui::Tr("panel.properties.audio.edit_event", "Edit Event"), theme, !hasSound || event, false, ".wsound"))
 	{
 		if (hasSound)
 		{
@@ -8848,55 +8654,6 @@ float PropertiesPanel::DrawSpriteInspector(Wui::WuiContext& ctx, const Wui::WuiR
 	{
 		sprite->SortingLayer = 20;
 		if (changedFields) changedFields->push_back("SortingLayer");
-	}
-	y += 28.0f;
-
-	// Normal Map Selector (2D Lighting Relief)
-	Wui::Label(ctx, { rect.X + 12.0f, y + 2.0f }, "(Normal Map):", theme.TextMuted, 11.5f);
-	y += 20.0f;
-
-	const std::vector<std::string>& texPaths = Editor::AssetCatalog::PathsForName("Texture2D");
-	std::vector<std::string> normalMapOptions;
-	normalMapOptions.reserve(texPaths.size() + 2);
-	normalMapOptions.push_back("(None / no normal map)");
-	for (const auto& p : texPaths)
-		normalMapOptions.push_back(p);
-
-	const std::string currentNormalMap = sprite->NormalMap.IsValid()
-		? World::StringPool::Get().NameOf(sprite->NormalMap)
-		: std::string();
-	int selectedNormalIdx = 0;
-	if (!currentNormalMap.empty())
-	{
-		const auto found = std::find(normalMapOptions.begin() + 1, normalMapOptions.end(), currentNormalMap);
-		if (found != normalMapOptions.end())
-		{
-			selectedNormalIdx = static_cast<int>(found - normalMapOptions.begin());
-		}
-		else
-		{
-			normalMapOptions.push_back(currentNormalMap);
-			selectedNormalIdx = static_cast<int>(normalMapOptions.size()) - 1;
-		}
-	}
-
-	const Wui::WuiRect normalComboRect { rect.X + 12.0f, y, std::max(140.0f, rect.W - 24.0f), 22.0f };
-	Wui::Tooltip(ctx, normalComboRect, "Normal map for the sprite");
-	const int beforeNormalIdx = selectedNormalIdx;
-	if (Wui::SearchableCombo(ctx, Wui::HashId("prop.sprite.normal_map"), normalComboRect, "",
-		normalMapOptions, selectedNormalIdx, theme) && selectedNormalIdx != beforeNormalIdx)
-	{
-		if (selectedNormalIdx <= 0)
-		{
-			sprite->NormalMap = World::NameId{};
-		}
-		else
-		{
-			const std::string& selectedPath = normalMapOptions[static_cast<size_t>(selectedNormalIdx)];
-			sprite->NormalMap = World::StringPool::Get().InternName(selectedPath);
-		}
-		m_Host.MarkDocumentDirty();
-		if (changedFields) changedFields->push_back("NormalMap");
 	}
 	y += 28.0f;
 
@@ -10447,8 +10204,6 @@ float PropertiesPanel::DrawBehaviorTreeInspector(Wui::WuiContext& ctx, const Wui
 	const float startX = rect.X + pad;
 	const float contentW = rect.W - pad * 2.0f;
 	float curY = rect.Y + 4.0f;
-	const float paramLabelW = 120.0f;
-	const float paramFieldW = contentW - paramLabelW;
 
 	// =========================================================================
 	// =========================================================================
@@ -10465,201 +10220,80 @@ float PropertiesPanel::DrawBehaviorTreeInspector(Wui::WuiContext& ctx, const Wui
 	}
 	curY += 26.0f;
 
-	const std::vector<std::string>& btAssets = Editor::AssetCatalog::PathsFor(EditorAssetKind::BehaviorTree);
-	std::vector<std::string> assetOptions;
-	assetOptions.push_back("(None)");
-	for (const auto& btPath : btAssets)
-	{
-		assetOptions.push_back(btPath);
-	}
+	// Behavior-tree components store the hash of a logical path. An incomplete
+	// index, a missing file or a built-in tree must never replace that ID.
+	const auto treeDefault = Wui::Tr("panel.behaviortree.inspect.demo", "Built-in demo tree");
+	const auto hashOf = [](const std::string& path) { return static_cast<uint32_t>(std::hash<std::string>{}(path)); };
+	auto hashedField = [&](const char* key, const char* field, const std::string& label, EditorAssetKind kind,
+		const std::string& extensions, uint32_t BehaviorTreeComponent::*member) {
+		const uint32_t id = bt->*member;
+		const bool demo = kind == EditorAssetKind::BehaviorTree && id == 1;
+		const auto& paths = Editor::AssetCatalog::PathsFor(kind);
+		auto found = id && !demo ? std::find_if(paths.begin(), paths.end(),
+			[&](const auto& path) { return hashOf(path) == id; }) : paths.end();
+		std::string result = found == paths.end() ? std::string() : *found;
+		std::string path = result;
+		if (id && path.empty())
+			path = demo ? treeDefault : Wui::TrFormat("panel.behaviortree.inspect.unresolved",
+				"Unresolved ID {id}", { { "id", std::to_string(id) } });
+		const Wui::WuiRect row { startX, curY, contentW, theme.ControlHeight };
+		Wui::PropertyRowDesc desc;
+		desc.Label = desc.A11yLabel = label;
+		desc.A11yEnabled = false;
+		desc.LabelWidth = Wui::PropertyRowLabelWidth(row);
+		const auto fieldRect = Wui::PropertyRow(ctx, Wui::HashId((std::string(key) + ".row").c_str()), row, desc, theme).FieldRect;
+		Editor::AssetFieldOptions options;
+		options.Extensions = extensions;
+		options.Owner = std::string(key) + "/" + std::to_string(id);
+		options.Enabled = !m_ReadOnly;
+		options.Tooltip = label;
+		if (kind == EditorAssetKind::BehaviorTree) options.LocalValues.push_back(treeDefault);
+		if (Editor::AssetReferenceField(ctx, Wui::HashId(key), fieldRect, label, path, options, m_Host) && options.Enabled)
+		{
+			const bool builtin = kind == EditorAssetKind::BehaviorTree && path == treeDefault;
+			const uint32_t next = path.empty() ? 0u : builtin ? 1u : hashOf(path);
+			if (next != id) SetAssetMember(m_Host, entity, *bt, member, next, field, changedFields);
+			result = builtin ? std::string() : path;
+		}
+		curY += theme.ControlHeight + theme.PadSmall;
+		return result;
+	};
+	const auto currentPath = hashedField("inspect.bt.asset_combo", "TreeAssetId",
+		Wui::Tr("panel.behaviortree.inspect.label_wbt", "Behavior Tree (.wbt):"), EditorAssetKind::BehaviorTree,
+		".wbt|.wbehaviortree", &BehaviorTreeComponent::TreeAssetId);
+	const auto blackboard = hashedField("inspect.bt.bb_asset_combo", "BlackboardAssetId",
+		Wui::Tr("panel.behaviortree.inspect.label_wbb", "Blackboard (.wbb):"), EditorAssetKind::Blackboard,
+		".wbb|.wblackboard", &BehaviorTreeComponent::BlackboardAssetId);
 
-	std::string currentPath = assetOptions[0];
-	int selectedAssetIdx = -1;
-	for (size_t i = 1; i < assetOptions.size(); ++i)
-	{
-		uint32_t h = static_cast<uint32_t>(std::hash<std::string>{}(assetOptions[i]));
-		if (h == bt->TreeAssetId)
+	const auto eqsLabel = Wui::Tr("panel.behaviortree.inspect.label_weqs", "EQS Query (.weqs):");
+	Wui::PropertyRowDesc eqsDesc;
+	eqsDesc.Label = eqsDesc.A11yLabel = eqsLabel;
+	eqsDesc.A11yEnabled = false;
+	const Wui::WuiRect eqsRow { startX, curY, contentW, theme.ControlHeight };
+	eqsDesc.LabelWidth = Wui::PropertyRowLabelWidth(eqsRow);
+	const auto eqsRect = Wui::PropertyRow(ctx, Wui::HashId("inspect.bt.eqs.row"), eqsRow, eqsDesc, theme).FieldRect;
+	Editor::AssetFieldOptions eqsOptions;
+	eqsOptions.Extensions = ".weqs|.weqsquery";
+	eqsOptions.Owner = "inspect.bt.eqs.preview";
+	eqsOptions.Tooltip = Wui::Tr("panel.behaviortree.inspect.tip_open_eqs", "Open in EQS Query Editor (.weqs)");
+	// EQS belongs to the preview workspace and does not modify this scene.
+	Editor::AssetReferenceField(ctx, Wui::HashId("inspect.bt.eqs_asset_combo"), eqsRect, eqsLabel,
+		g_EQSPreviewState.BoundAssetPath, eqsOptions, m_Host);
+	curY += theme.ControlHeight + theme.PadSmall;
+	const float editWidth = (contentW - theme.PadSmall) * 0.5f;
+	auto editButton = [&](float x, const char* id, const std::string& name, const std::string& path, const std::string& tip) {
+		if (Wui::ButtonEx(ctx, Wui::HashId(id), { x, curY, editWidth, theme.ControlHeight },
+			Wui::EllipsizeMiddleToWidth(ctx, name, editWidth - theme.Pad, theme.FontSizeBody), theme, true, false, tip))
 		{
-			currentPath = assetOptions[i];
-			selectedAssetIdx = static_cast<int>(i);
-			break;
-		}
-	}
-	if (selectedAssetIdx < 0)
-	{
-		if (bt->TreeAssetId != 0)
-		{
-			std::string customEntry = "ID: 0x" + std::to_string(bt->TreeAssetId);
-			assetOptions.insert(assetOptions.begin() + 1, customEntry);
-			selectedAssetIdx = 1;
-			currentPath = customEntry;
-		}
-		else
-		{
-			selectedAssetIdx = 0;
-			currentPath = assetOptions[0];
-		}
-	}
-
-	Wui::Label(ctx, { startX, curY + 2.0f }, Wui::Tr("panel.behaviortree.inspect.label_wbt", "Behavior Tree (.wbt):"), theme.Text, theme.FontSizeSmall);
-	int chosenIdx = selectedAssetIdx;
-	if (Wui::Combo(ctx, Wui::HashId("inspect.bt.asset_combo"),
-		{ startX + paramLabelW, curY, paramFieldW, 22.0f }, "Behavior Tree Asset", assetOptions, chosenIdx, theme))
-	{
-		if (chosenIdx >= 0 && chosenIdx < static_cast<int>(assetOptions.size()))
-		{
-			if (chosenIdx == 0)
-			{
-				bt->TreeAssetId = 0;
-				if (changedFields) changedFields->push_back("TreeAssetId");
-				m_Host.MarkDocumentDirty();
-			}
-			else if (assetOptions[chosenIdx].rfind("ID: 0x", 0) != 0)
-			{
-				currentPath = assetOptions[chosenIdx];
-				bt->TreeAssetId = static_cast<uint32_t>(std::hash<std::string>{}(currentPath));
-				if (changedFields) changedFields->push_back("TreeAssetId");
-				m_Host.MarkDocumentDirty();
-			}
-		}
-	}
-	curY += 28.0f;
-
-	Wui::Label(ctx, { startX, curY + 2.0f }, "TreeAssetId hash:", theme.TextMuted, theme.FontSizeSmall);
-	int64_t treeId = static_cast<int64_t>(bt->TreeAssetId);
-	if (Wui::DragInt(ctx, Wui::HashId("inspect.bt.tree_asset_id"),
-		{ startX + paramLabelW, curY, paramFieldW, 20.0f }, treeId, 0, 0xFFFFFFFF, theme))
-	{
-		bt->TreeAssetId = static_cast<uint32_t>(treeId);
-		if (changedFields) changedFields->push_back("TreeAssetId");
-		m_Host.MarkDocumentDirty();
-	}
-	curY += 28.0f;
-
-	const std::vector<std::string>& bbAssets = Editor::AssetCatalog::PathsFor(EditorAssetKind::Blackboard);
-	std::vector<std::string> bbOptions;
-	bbOptions.push_back("(None)");
-	for (const auto& bbPath : bbAssets)
-	{
-		bbOptions.push_back(bbPath);
-	}
-	int selectedBbIdx = -1;
-	for (size_t i = 1; i < bbOptions.size(); ++i)
-	{
-		uint32_t h = static_cast<uint32_t>(std::hash<std::string>{}(bbOptions[i]));
-		if (h == bt->BlackboardAssetId)
-		{
-			selectedBbIdx = static_cast<int>(i);
-			break;
-		}
-	}
-	if (selectedBbIdx < 0)
-	{
-		if (bt->BlackboardAssetId != 0)
-		{
-			std::string customEntry = "ID: 0x" + std::to_string(bt->BlackboardAssetId);
-			bbOptions.insert(bbOptions.begin() + 1, customEntry);
-			selectedBbIdx = 1;
-		}
-		else
-		{
-			selectedBbIdx = 0;
-		}
-	}
-	Wui::Label(ctx, { startX, curY + 2.0f }, Wui::Tr("panel.behaviortree.inspect.label_wbb", "Blackboard (.wbb):"), theme.Text, theme.FontSizeSmall);
-	int chosenBbIdx = selectedBbIdx;
-	const std::string bbBtnText = Wui::Tr("panel.behaviortree.inspect.btn_edit_bb", "[Edit Blackboard]");
-	const float bbBtnW = std::max(80.0f, ctx.MeasureTextWidth(bbBtnText, theme.FontSizeSmall) + 16.0f);
-	const float bbComboW = std::max(60.0f, paramFieldW - bbBtnW - 6.0f);
-	if (Wui::Combo(ctx, Wui::HashId("inspect.bt.bb_asset_combo"),
-		{ startX + paramLabelW, curY, bbComboW, 22.0f }, "Blackboard Asset", bbOptions, chosenBbIdx, theme))
-	{
-		if (chosenBbIdx >= 0 && chosenBbIdx < static_cast<int>(bbOptions.size()))
-		{
-			if (chosenBbIdx == 0)
-			{
-				bt->BlackboardAssetId = 0;
-				if (changedFields) changedFields->push_back("BlackboardAssetId");
-				m_Host.MarkDocumentDirty();
-			}
-			else if (bbOptions[chosenBbIdx].rfind("ID: 0x", 0) != 0)
-			{
-				bt->BlackboardAssetId = static_cast<uint32_t>(std::hash<std::string>{}(bbOptions[chosenBbIdx]));
-				if (changedFields) changedFields->push_back("BlackboardAssetId");
-				m_Host.MarkDocumentDirty();
-			}
-		}
-	}
-	Wui::WuiTheme bbBtnTheme = theme;
-	bbBtnTheme.ButtonBg = Wui::WuiColor { 0.15f, 0.40f, 0.50f, 0.90f };
-	if (Wui::Button(ctx, Wui::HashId("inspect.bt.btn_open_bb"),
-		{ startX + paramLabelW + bbComboW + 6.0f, curY, bbBtnW, 22.0f }, bbBtnText, bbBtnTheme))
-	{
-		if (chosenBbIdx > 0 && chosenBbIdx < static_cast<int>(bbOptions.size())
-			&& bbOptions[chosenBbIdx].rfind("ID: 0x", 0) != 0)
-		{
-			const std::string& targetBbPath = bbOptions[chosenBbIdx];
-			BehaviorTreeEditorPanel::RequestOpenPath(targetBbPath);
+			if (!path.empty()) BehaviorTreeEditorPanel::RequestOpenPath(path);
 			m_Host.ActivatePanel("behaviortree");
-			m_Host.Notify("Opened in the Blackboard Editor: " + targetBbPath);
 		}
-		else
-		{
-			m_Host.ActivatePanel("behaviortree");
-			m_Host.Notify("No blackboard asset (.wbb) selected or found in project.");
-		}
-	}
-	Wui::Tooltip(ctx, { startX + paramLabelW + bbComboW + 6.0f, curY, bbBtnW, 22.0f }, Wui::Tr("panel.behaviortree.inspect.tip_open_bb", "Open in Blackboard Editor (.wbb)"));
-	const std::vector<std::string>& eqsAssets = Editor::AssetCatalog::PathsFor(EditorAssetKind::EQSQuery);
-	std::vector<std::string> eqsOptions;
-	eqsOptions.push_back("(None)");
-	for (const auto& eqsPath : eqsAssets)
-	{
-		eqsOptions.push_back(eqsPath);
-	}
-	int selectedEqsIdx = 0;
-	for (size_t i = 1; i < eqsOptions.size(); ++i)
-	{
-		if (eqsOptions[i] == g_EQSPreviewState.BoundAssetPath)
-		{
-			selectedEqsIdx = static_cast<int>(i);
-			break;
-		}
-	}
-	Wui::Label(ctx, { startX, curY + 2.0f }, Wui::Tr("panel.behaviortree.inspect.label_weqs", "EQS Query (.weqs):"), theme.Text, theme.FontSizeSmall);
-	int chosenEqsIdx = selectedEqsIdx;
-	const std::string eqsBtnText = Wui::Tr("panel.behaviortree.inspect.btn_edit_eqs", "[Edit EQS]");
-	const float eqsBtnW = std::max(80.0f, ctx.MeasureTextWidth(eqsBtnText, theme.FontSizeSmall) + 16.0f);
-	const float eqsComboW = std::max(60.0f, paramFieldW - eqsBtnW - 6.0f);
-	if (Wui::Combo(ctx, Wui::HashId("inspect.bt.eqs_asset_combo"),
-		{ startX + paramLabelW, curY, eqsComboW, 22.0f }, "EQS", eqsOptions, chosenEqsIdx, theme))
-	{
-		if (chosenEqsIdx >= 0 && chosenEqsIdx < static_cast<int>(eqsOptions.size()))
-		{
-			g_EQSPreviewState.BoundAssetPath = (chosenEqsIdx == 0) ? std::string() : eqsOptions[chosenEqsIdx];
-			m_Host.MarkDocumentDirty();
-		}
-	}
-	Wui::WuiTheme eqsBtnTheme = theme;
-	eqsBtnTheme.ButtonBg = Wui::WuiColor { 0.50f, 0.30f, 0.15f, 0.90f };
-	if (Wui::Button(ctx, Wui::HashId("inspect.bt.btn_open_eqs"),
-		{ startX + paramLabelW + eqsComboW + 6.0f, curY, eqsBtnW, 22.0f }, eqsBtnText, eqsBtnTheme))
-	{
-		if (chosenEqsIdx > 0 && chosenEqsIdx < static_cast<int>(eqsOptions.size()))
-		{
-			const std::string& targetEqsPath = eqsOptions[chosenEqsIdx];
-			BehaviorTreeEditorPanel::RequestOpenPath(targetEqsPath);
-			m_Host.ActivatePanel("behaviortree");
-			m_Host.Notify("Opened in the EQS Editor: " + targetEqsPath);
-		}
-		else
-		{
-			m_Host.ActivatePanel("behaviortree");
-			m_Host.Notify("No EQS query asset (.weqs) selected or found in project.");
-		}
-	}
-	Wui::Tooltip(ctx, { startX + paramLabelW + eqsComboW + 6.0f, curY, eqsBtnW, 22.0f }, Wui::Tr("panel.behaviortree.inspect.tip_open_eqs", "Open in EQS Query Editor (.weqs)"));
-	curY += 30.0f;
+	};
+	editButton(startX, "inspect.bt.btn_open_bb", Wui::Tr("panel.behaviortree.inspect.btn_edit_bb", "[Edit Blackboard]"),
+		blackboard, Wui::Tr("panel.behaviortree.inspect.tip_open_bb", "Open in Blackboard Editor (.wbb)"));
+	editButton(startX + editWidth + theme.PadSmall, "inspect.bt.btn_open_eqs",
+		Wui::Tr("panel.behaviortree.inspect.btn_edit_eqs", "[Edit EQS]"), g_EQSPreviewState.BoundAssetPath, eqsOptions.Tooltip);
+	curY += theme.ControlHeight + theme.PadSmall;
 
 	// =========================================================================
 	// =========================================================================
@@ -10670,14 +10304,8 @@ float PropertiesPanel::DrawBehaviorTreeInspector(Wui::WuiContext& ctx, const Wui
 	const std::string openEditorText = Wui::Tr("panel.behaviortree.inspect.btn_open_editor", "Open in BT Editor");
 	if (Wui::Button(ctx, Wui::HashId("inspect.bt.btn_open_editor"), openBtnRect, openEditorText, openTheme))
 	{
-		std::string targetPath = currentPath;
-		if (targetPath.find(".wbt") == std::string::npos && !btAssets.empty())
-		{
-			targetPath = btAssets[0];
-		}
-		BehaviorTreeEditorPanel::RequestOpenPath(targetPath);
+		if (!currentPath.empty()) BehaviorTreeEditorPanel::RequestOpenPath(currentPath);
 		m_Host.ActivatePanel("behaviortree");
-		m_Host.Notify("Loaded in the Behavior Tree Editor: " + targetPath);
 	}
 	Wui::Tooltip(ctx, openBtnRect, Wui::Tr("panel.behaviortree.inspect.tip_open_editor", "Open the Behavior Tree workspace to author the tree outline, properties, and blackboard variables"));
 	curY += 34.0f;

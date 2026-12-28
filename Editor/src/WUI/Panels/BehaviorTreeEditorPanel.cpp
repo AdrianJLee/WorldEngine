@@ -9,7 +9,7 @@
 #include "World/Scene/Components.h"
 #include "World/Scene/Entity.h"
 #include "World/Scene/Scene.h"
-#include "WUI/Common/EditorAssetCatalog.h"
+#include "WUI/Common/AssetReferenceField.h"
 #include "WUI/Shell/EditorShell.h"
 #include "WUI/Common/EQSPreviewState.h"
 #include "World/Level/AI/EQS/EQSAsset.h"
@@ -236,6 +236,37 @@ namespace World
 		m_SelectedNodeId = 1;
 		m_StatusFeedback = BTTr("status.clean_bt", "Clean Behavior Tree initialized");
 		UpdateTitle();
+	}
+
+	void BehaviorTreeEditorPanel::ReadBlackboardKeys()
+	{
+		m_BlackboardKeys.clear();
+		for (const auto& k : m_BlackboardAsset.GetKeys())
+		{
+			std::string valStr = "0.0";
+			if (std::holds_alternative<bool>(k.DefaultValue)) valStr = std::get<bool>(k.DefaultValue) ? "true" : "false";
+			else if (std::holds_alternative<int32_t>(k.DefaultValue)) valStr = std::to_string(std::get<int32_t>(k.DefaultValue));
+			else if (std::holds_alternative<float>(k.DefaultValue)) valStr = std::to_string(std::get<float>(k.DefaultValue));
+			else if (std::holds_alternative<glm::vec3>(k.DefaultValue))
+			{
+				const auto& v = std::get<glm::vec3>(k.DefaultValue);
+				valStr = "[" + std::to_string(v.x) + ", " + std::to_string(v.y) + ", " + std::to_string(v.z) + "]";
+			}
+			else if (std::holds_alternative<uint32_t>(k.DefaultValue)) valStr = std::to_string(std::get<uint32_t>(k.DefaultValue));
+			else if (std::holds_alternative<std::string>(k.DefaultValue)) valStr = std::get<std::string>(k.DefaultValue);
+
+			std::string typeStr = "Float";
+			switch (k.Type)
+			{
+			case Gameplay::BlackboardKeyType::Bool: typeStr = "Bool"; break;
+			case Gameplay::BlackboardKeyType::Int32: typeStr = "Int"; break;
+			case Gameplay::BlackboardKeyType::Float: typeStr = "Float"; break;
+			case Gameplay::BlackboardKeyType::Vector3: typeStr = "Vector3"; break;
+			case Gameplay::BlackboardKeyType::Entity: typeStr = "Entity"; break;
+			case Gameplay::BlackboardKeyType::String: typeStr = "String"; break;
+			}
+			m_BlackboardKeys.push_back({ k.Name, typeStr, valStr });
+		}
 	}
 
 	std::filesystem::path BehaviorTreeEditorPanel::ResolvePhysicalPath(const std::string& logicalPath) const
@@ -481,33 +512,7 @@ namespace World
 				return true;
 			}
 
-			m_BlackboardKeys.clear();
-			for (const auto& k : m_BlackboardAsset.GetKeys())
-			{
-				std::string valStr = "0.0";
-				if (std::holds_alternative<bool>(k.DefaultValue)) valStr = std::get<bool>(k.DefaultValue) ? "true" : "false";
-				else if (std::holds_alternative<int32_t>(k.DefaultValue)) valStr = std::to_string(std::get<int32_t>(k.DefaultValue));
-				else if (std::holds_alternative<float>(k.DefaultValue)) valStr = std::to_string(std::get<float>(k.DefaultValue));
-				else if (std::holds_alternative<glm::vec3>(k.DefaultValue))
-				{
-					const auto& v = std::get<glm::vec3>(k.DefaultValue);
-					valStr = "[" + std::to_string(v.x) + ", " + std::to_string(v.y) + ", " + std::to_string(v.z) + "]";
-				}
-				else if (std::holds_alternative<uint32_t>(k.DefaultValue)) valStr = std::to_string(std::get<uint32_t>(k.DefaultValue));
-				else if (std::holds_alternative<std::string>(k.DefaultValue)) valStr = std::get<std::string>(k.DefaultValue);
-
-				std::string typeStr = "Float";
-				switch (k.Type)
-				{
-				case Gameplay::BlackboardKeyType::Bool: typeStr = "Bool"; break;
-				case Gameplay::BlackboardKeyType::Int32: typeStr = "Int"; break;
-				case Gameplay::BlackboardKeyType::Float: typeStr = "Float"; break;
-				case Gameplay::BlackboardKeyType::Vector3: typeStr = "Vector3"; break;
-				case Gameplay::BlackboardKeyType::Entity: typeStr = "Entity"; break;
-				case Gameplay::BlackboardKeyType::String: typeStr = "String"; break;
-				}
-				m_BlackboardKeys.push_back({ k.Name, typeStr, valStr });
-			}
+			ReadBlackboardKeys();
 
 			m_Dirty = false;
 			m_StatusFeedback = BTTr("status.loaded_bb", "Loaded Blackboard Asset (.wbb): ") + m_LogicalPath;
@@ -540,33 +545,7 @@ namespace World
 			std::string bbErr;
 			if (m_BlackboardAsset.LoadFromFile(bbPhys.string(), &bbErr))
 			{
-				m_BlackboardKeys.clear();
-				for (const auto& k : m_BlackboardAsset.GetKeys())
-				{
-					std::string valStr = "0.0";
-					if (std::holds_alternative<bool>(k.DefaultValue)) valStr = std::get<bool>(k.DefaultValue) ? "true" : "false";
-					else if (std::holds_alternative<int32_t>(k.DefaultValue)) valStr = std::to_string(std::get<int32_t>(k.DefaultValue));
-					else if (std::holds_alternative<float>(k.DefaultValue)) valStr = std::to_string(std::get<float>(k.DefaultValue));
-					else if (std::holds_alternative<glm::vec3>(k.DefaultValue))
-					{
-						const auto& v = std::get<glm::vec3>(k.DefaultValue);
-						valStr = "[" + std::to_string(v.x) + ", " + std::to_string(v.y) + ", " + std::to_string(v.z) + "]";
-					}
-					else if (std::holds_alternative<uint32_t>(k.DefaultValue)) valStr = std::to_string(std::get<uint32_t>(k.DefaultValue));
-					else if (std::holds_alternative<std::string>(k.DefaultValue)) valStr = std::get<std::string>(k.DefaultValue);
-
-					std::string typeStr = "Float";
-					switch (k.Type)
-					{
-					case Gameplay::BlackboardKeyType::Bool: typeStr = "Bool"; break;
-					case Gameplay::BlackboardKeyType::Int32: typeStr = "Int"; break;
-					case Gameplay::BlackboardKeyType::Float: typeStr = "Float"; break;
-					case Gameplay::BlackboardKeyType::Vector3: typeStr = "Vector3"; break;
-					case Gameplay::BlackboardKeyType::Entity: typeStr = "Entity"; break;
-					case Gameplay::BlackboardKeyType::String: typeStr = "String"; break;
-					}
-					m_BlackboardKeys.push_back({ k.Name, typeStr, valStr });
-				}
+				ReadBlackboardKeys();
 			}
 			else
 			{
@@ -942,7 +921,7 @@ namespace World
 		}
 		else
 		{
-			RenderBlackboard(ctx, centerRect);
+			RenderBlackboard(ctx, centerRect, host);
 		}
 
 		if (m_Mode == EditorMode::BehaviorTree)
@@ -1455,48 +1434,24 @@ namespace World
 				const float btnW = 100.0f;
 				const float scriptInputW = std::max(80.0f, inputW - 16.0f - btnW - 6.0f);
 
-				std::vector<std::string> scriptOptions = Editor::AssetCatalog::PathsFor(EditorAssetKind::Script);
-				if (scriptOptions.empty())
-				{
-					scriptOptions.push_back("assets/scripts/ai/conditions/SampleCustomCondition.luau");
-				}
-				int selectedScriptIdx = -1;
-				for (size_t s = 0; s < scriptOptions.size(); ++s)
-				{
-					if (scriptOptions[s] == node->StringParam)
-					{
-						selectedScriptIdx = static_cast<int>(s);
-						break;
-					}
-				}
-				if (selectedScriptIdx < 0)
-				{
-					if (!node->StringParam.empty())
-					{
-						scriptOptions.insert(scriptOptions.begin(), node->StringParam);
-						selectedScriptIdx = 0;
-					}
-					else
-					{
-						selectedScriptIdx = 0;
-						node->StringParam = scriptOptions[0];
-					}
-				}
+				Editor::AssetFieldOptions script;
+				script.Extensions = ".lua|.luau";
+				script.Enabled = !host.IsReadOnlyMode();
+				script.Owner = m_LogicalPath + "/cnd/" + std::to_string(node->Id);
+				script.Tooltip = BTTr("condition.script_tip", "Implement a boolean predicate in Evaluate(ctx).");
+				if (Editor::AssetReferenceField(ctx, Wui::HashId(("bt.cnd.script_combo." + std::to_string(node->Id)).c_str()),
+					{ startX + labelW, cardY, scriptInputW, 22.0f }, BTTr("action.script_selection", "Select a script"),
+					node->StringParam, script, host))
+					m_Dirty = true;
 
-				int chosenScript = selectedScriptIdx;
-				if (Wui::Combo(ctx, Wui::HashId((std::string("bt.cnd.script_combo.") + std::to_string(node->Id)).c_str()),
-					{ startX + labelW, cardY, scriptInputW, 22.0f }, BTTr("action.script_selection", "选择脚本文件"), scriptOptions, chosenScript, theme))
+				if (Wui::ActionButton(ctx, Wui::HashId((std::string("bt.cnd.open_script.") + std::to_string(node->Id)).c_str()),
+					{ startX + labelW + scriptInputW + 6.0f, cardY, btnW, 22.0f }, BTTr("condition.btn_open_script", "[</>] 编辑脚本"), theme, script.Enabled))
 				{
-					if (chosenScript >= 0 && chosenScript < static_cast<int>(scriptOptions.size()))
+					if (node->StringParam.empty())
 					{
-						node->StringParam = scriptOptions[static_cast<size_t>(chosenScript)];
+						node->StringParam = "assets/scripts/ai/conditions/SampleCustomCondition.luau";
 						m_Dirty = true;
 					}
-				}
-
-				if (Wui::Button(ctx, Wui::HashId((std::string("bt.cnd.open_script.") + std::to_string(node->Id)).c_str()),
-					{ startX + labelW + scriptInputW + 6.0f, cardY, btnW, 22.0f }, BTTr("condition.btn_open_script", "[</>] 编辑脚本"), theme))
-				{
 					EnsureScriptFileExists(node->StringParam, ScriptTemplateKind::Condition);
 					host.OpenScriptEditor(node->StringParam);
 					m_StatusFeedback = BTTr("action.opened_script", "已在脚本编辑器中打开：") + node->StringParam;
@@ -1734,41 +1689,25 @@ namespace World
 
 				if (g_EQSPreviewState.ConfigTab == 0)
 				{
-					std::vector<std::string> availableWeqs = Editor::AssetCatalog::PathsFor(EditorAssetKind::EQSQuery);
-					availableWeqs.insert(availableWeqs.begin(), BTTr("action.eqs_weqs_none", "(无 / 未指定)"));
-					int currentWeqsIdx = -1;
-					for (size_t wi = 1; wi < availableWeqs.size(); ++wi)
-					{
-						if (availableWeqs[wi] == node->StringParam)
-						{
-							currentWeqsIdx = static_cast<int>(wi);
-							break;
-						}
-					}
-					if (currentWeqsIdx < 0)
-					{
-						if (!node->StringParam.empty() && node->StringParam.rfind(".weqs") != std::string::npos)
-						{
-							availableWeqs.insert(availableWeqs.begin() + 1, node->StringParam);
-							currentWeqsIdx = 1;
-						}
-						else
-						{
-							currentWeqsIdx = 0;
-						}
-					}
-
-					Wui::Label(ctx, { startX + 8.0f, cardY + 2.0f }, BTTr("action.eqs_weqs_label", "EQS 资产 (.weqs):"), theme.Accent, theme.FontSizeSmall);
-					int chosenWeqs = currentWeqsIdx;
+					const auto eqsLabel = BTTr("action.eqs_weqs_label", "EQS asset (.weqs):");
+					Wui::Label(ctx, { startX + 8.0f, cardY + 2.0f }, eqsLabel, theme.Accent, theme.FontSizeSmall);
 					const float pickComboW = inputW - 16.0f - 110.0f;
-					if (Wui::Combo(ctx, Wui::HashId((std::string("bt.act.eqs_pick_combo.") + std::to_string(node->Id)).c_str()),
-						{ startX + labelW, cardY, pickComboW, 22.0f }, ".weqs", availableWeqs, chosenWeqs, theme))
+					Editor::AssetFieldOptions eqs;
+					eqs.Extensions = ".weqs|.weqsquery";
+					eqs.AllowEngine = false; // EQSAsset::GetOrLoad only resolves project paths.
+					eqs.Enabled = !host.IsReadOnlyMode();
+					eqs.Owner = m_LogicalPath + "/" + node->ActionType + "/" + std::to_string(node->Id);
+					eqs.EmptyLabel = BTTr("action.eqs_weqs_none", "(None)");
+					eqs.Tooltip = BTTr("action.eqs_asset_tip", "Share an EQS query between behavior trees.");
+					eqs.ValidateCommit = [&](const std::string& path) {
+						EQS::EQSAsset loaded;
+						return path.empty() || loaded.LoadFromFile(ResolvePhysicalPath(path).string());
+					};
+					if (Editor::AssetReferenceField(ctx, Wui::HashId(("bt.act.eqs_pick_combo." + std::to_string(node->Id)).c_str()),
+						{ startX + labelW, cardY, pickComboW, 22.0f }, eqsLabel, node->StringParam, eqs, host))
 					{
-						if (chosenWeqs >= 0 && chosenWeqs < static_cast<int>(availableWeqs.size()))
-						{
-							node->StringParam = (chosenWeqs == 0) ? std::string() : availableWeqs[chosenWeqs];
-							m_Dirty = true;
-						}
+						g_EQSPreviewState.Evaluated = false;
+						m_Dirty = true;
 					}
 					std::string weqsPath = node->StringParam;
 
@@ -2055,48 +1994,24 @@ namespace World
 				const float btnW = 100.0f;
 				const float scriptInputW = std::max(80.0f, inputW - 16.0f - btnW - 6.0f);
 
-				std::vector<std::string> scriptOptions = Editor::AssetCatalog::PathsFor(EditorAssetKind::Script);
-				if (scriptOptions.empty())
-				{
-					scriptOptions.push_back("assets/scripts/ai/actions/SampleCustomAction.luau");
-				}
-				int selectedScriptIdx = -1;
-				for (size_t s = 0; s < scriptOptions.size(); ++s)
-				{
-					if (scriptOptions[s] == node->StringParam)
-					{
-						selectedScriptIdx = static_cast<int>(s);
-						break;
-					}
-				}
-				if (selectedScriptIdx < 0)
-				{
-					if (!node->StringParam.empty())
-					{
-						scriptOptions.insert(scriptOptions.begin(), node->StringParam);
-						selectedScriptIdx = 0;
-					}
-					else
-					{
-						selectedScriptIdx = 0;
-						node->StringParam = scriptOptions[0];
-					}
-				}
+				Editor::AssetFieldOptions script;
+				script.Extensions = ".lua|.luau";
+				script.Enabled = !host.IsReadOnlyMode();
+				script.Owner = m_LogicalPath + "/act/" + std::to_string(node->Id);
+				script.Tooltip = BTTr("action.script_tip", "Implement OnEnter, OnTick and OnExit in Luau.");
+				if (Editor::AssetReferenceField(ctx, Wui::HashId(("bt.act.script_combo." + std::to_string(node->Id)).c_str()),
+					{ startX + labelW, cardY, scriptInputW, 22.0f }, BTTr("action.script_selection", "Select a script"),
+					node->StringParam, script, host))
+					m_Dirty = true;
 
-				int chosenScript = selectedScriptIdx;
-				if (Wui::Combo(ctx, Wui::HashId((std::string("bt.act.script_combo.") + std::to_string(node->Id)).c_str()),
-					{ startX + labelW, cardY, scriptInputW, 22.0f }, BTTr("action.script_selection", "选择脚本文件"), scriptOptions, chosenScript, theme))
+				if (Wui::ActionButton(ctx, Wui::HashId((std::string("bt.act.open_script.") + std::to_string(node->Id)).c_str()),
+					{ startX + labelW + scriptInputW + 6.0f, cardY, btnW, 22.0f }, BTTr("action.btn_edit_script", "[</>] 编写脚本"), theme, script.Enabled))
 				{
-					if (chosenScript >= 0 && chosenScript < static_cast<int>(scriptOptions.size()))
+					if (node->StringParam.empty())
 					{
-						node->StringParam = scriptOptions[static_cast<size_t>(chosenScript)];
+						node->StringParam = "assets/scripts/ai/actions/SampleCustomAction.luau";
 						m_Dirty = true;
 					}
-				}
-
-				if (Wui::Button(ctx, Wui::HashId((std::string("bt.act.open_script.") + std::to_string(node->Id)).c_str()),
-					{ startX + labelW + scriptInputW + 6.0f, cardY, btnW, 22.0f }, BTTr("action.btn_edit_script", "[</>] 编写脚本"), theme))
-				{
 					EnsureScriptFileExists(node->StringParam, ScriptTemplateKind::Action);
 					host.OpenScriptEditor(node->StringParam);
 					m_StatusFeedback = BTTr("action.opened_script", "已在脚本编辑器中打开：") + node->StringParam;
@@ -2381,7 +2296,7 @@ namespace World
 		curY += 36.0f;
 	}
 
-void BehaviorTreeEditorPanel::RenderBlackboard(Wui::WuiContext& ctx, const Wui::WuiRect& rect)
+	void BehaviorTreeEditorPanel::RenderBlackboard(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host)
 	{
 		const Wui::WuiTheme& theme = Wui::CurrentTheme();
 		Wui::PanelBackground(ctx, rect, theme.PanelBg, 0.0f);
@@ -2400,42 +2315,28 @@ void BehaviorTreeEditorPanel::RenderBlackboard(Wui::WuiContext& ctx, const Wui::
 			Wui::Label(ctx, { headRect.X + 10.0f, curY + 7.0f }, boundBbLabel.c_str(), theme.Text, theme.FontSizeSmall);
 			float bx = headRect.X + 10.0f + ctx.MeasureTextWidth(boundBbLabel, theme.FontSizeSmall) + 10.0f;
 
-			std::vector<std::string> bbAssets = Editor::AssetCatalog::PathsFor(EditorAssetKind::Blackboard);
-			bbAssets.insert(bbAssets.begin(), BTTr("toolbar.embedded_bb", "(None / embedded fallback blackboard)"));
-
-			int currentBbIdx = 0;
-			std::string normBoundBb = m_BoundBlackboardPath;
-			std::replace(normBoundBb.begin(), normBoundBb.end(), '\\', '/');
-			if (normBoundBb.rfind("assets/", 0) == 0)
-				normBoundBb = normBoundBb.substr(7);
-			for (size_t b = 1; b < bbAssets.size(); ++b)
+			const float comboW = std::min(240.0f, std::max(0.0f, headRect.X + headRect.W - bx - 12.0f));
+			Editor::AssetFieldOptions blackboard;
+			blackboard.Extensions = ".wbb|.wblackboard";
+			blackboard.AllowEngine = false; // InstantiateBlackboard resolves against the project asset root.
+			blackboard.Enabled = !host.IsReadOnlyMode();
+			blackboard.Owner = m_LogicalPath;
+			blackboard.EmptyLabel = BTTr("toolbar.embedded_bb", "(None / embedded fallback blackboard)");
+			Gameplay::BlackboardAsset loaded;
+			blackboard.ValidateCommit = [&](const std::string& path) {
+				return path.empty() || loaded.LoadFromFile(ResolvePhysicalPath(path).string());
+			};
+			const bool wasEmbedded = m_BoundBlackboardPath.empty();
+			if (Editor::AssetReferenceField(ctx, Wui::HashId("bt.tb.bound_bb_combo"),
+				{ bx, curY + 4.0f, comboW, 24.0f }, boundBbLabel, m_BoundBlackboardPath, blackboard, host))
 			{
-				std::string normCand = bbAssets[b];
-				std::replace(normCand.begin(), normCand.end(), '\\', '/');
-				if (normCand.rfind("assets/", 0) == 0)
-					normCand = normCand.substr(7);
-				if (bbAssets[b] == m_BoundBlackboardPath || (!normBoundBb.empty() && normCand == normBoundBb))
-				{
-					currentBbIdx = static_cast<int>(b);
-					break;
-				}
-			}
-
-			const float comboW = 240.0f;
-			if (Wui::Combo(ctx, Wui::HashId("bt.tb.bound_bb_combo"), { bx, curY + 4.0f, comboW, 24.0f }, "", bbAssets, currentBbIdx, theme))
-			{
-				if (currentBbIdx == 0)
-				{
-					m_BoundBlackboardPath.clear();
-					m_Dirty = true;
-				}
-				else if (currentBbIdx < static_cast<int>(bbAssets.size()))
-				{
-					m_BoundBlackboardPath = bbAssets[currentBbIdx];
-					m_Dirty = true;
-					std::filesystem::path bbPhys = ResolvePhysicalPath(m_BoundBlackboardPath);
-					m_BlackboardAsset.LoadFromFile(bbPhys.string());
-				}
+				// Keep unsaved embedded keys available when detaching the external blackboard.
+				if (wasEmbedded) m_Asset.BlackboardKeys() = m_BlackboardKeys;
+				m_BlackboardAsset.GetKeys().swap(loaded.GetKeys());
+				if (m_BoundBlackboardPath.empty()) m_BlackboardKeys = m_Asset.BlackboardKeys();
+				else ReadBlackboardKeys();
+				m_Asset.SetBlackboardAssetPath(m_BoundBlackboardPath);
+				m_Dirty = true;
 			}
 			bx += comboW + 12.0f;
 
@@ -2808,7 +2709,9 @@ void BehaviorTreeEditorPanel::RenderLiveDebugger(Wui::WuiContext& ctx, const Wui
 		const float presetCardH = 40.0f;
 		const float genCardH = 126.0f;
 		const float stackCardH = 46.0f + static_cast<float>(numRules) * 28.0f + 38.0f;
-		const float ruleCardH = 195.0f;
+		const bool scripted = m_SelectedRuleIdx >= 0 && size_t(m_SelectedRuleIdx) < numRules &&
+			g_EQSPreviewState.PipelineTests[m_SelectedRuleIdx].Type == 8;
+		const float ruleCardH = 196.0f + (scripted ? theme.ControlHeight + theme.PadSmall : 0.f);
 		const float leftContentH = presetCardH + 10.0f + genCardH + 10.0f + stackCardH + 10.0f + ruleCardH;
 
 		const float simBtnH = 32.0f;
@@ -3167,7 +3070,7 @@ void BehaviorTreeEditorPanel::RenderLiveDebugger(Wui::WuiContext& ctx, const Wui
 					else if (addRuleIdx == 7) { newItem.Type = 7; newItem.Purpose = 1; newItem.Weight = 0.0f; newItem.IdealValue = 1.5f; newItem.Context = 0; }
 					else if (addRuleIdx == 8) { newItem.Type = 9; newItem.Purpose = 2; newItem.Weight = 1.0f; newItem.IdealValue = 20.0f; newItem.FilterMax = 50.0f; newItem.Context = 1; }
 					else if (addRuleIdx == 9) { newItem.Type = 10; newItem.Purpose = 0; newItem.Weight = 1.5f; newItem.IdealValue = 90.0f; newItem.Context = 1; }
-					else if (addRuleIdx == 10) { newItem.Type = 8; newItem.Purpose = 2; newItem.Weight = 1.0f; newItem.ScriptPath = "assets/scripts/ai/eqs/CustomRule.luau"; newItem.Context = 1; }
+					else if (addRuleIdx == 10) { newItem.Type = 8; newItem.Purpose = 2; newItem.Weight = 1.0f; newItem.Context = 1; }
 
 					g_EQSPreviewState.PipelineTests.push_back(newItem);
 					m_SelectedRuleIdx = static_cast<int>(g_EQSPreviewState.PipelineTests.size()) - 1;
@@ -3204,6 +3107,21 @@ void BehaviorTreeEditorPanel::RenderLiveDebugger(Wui::WuiContext& ctx, const Wui
 					m_Dirty = true;
 				}
 				ry += 26.0f;
+
+				if (curRule.Type == 8)
+				{
+					const auto label = BTTr("eqs.rule_script", "Rule script");
+					Wui::Label(ctx, { leftStartX + 8.f, ry + theme.PadSmall }, label, theme.Text, theme.FontSizeSmall);
+					Editor::AssetFieldOptions script;
+					script.Extensions = ".lua|.luau";
+					script.Enabled = !host.IsReadOnlyMode();
+					script.Owner = m_LogicalPath + "/eqs/" + std::to_string(m_SelectedRuleIdx) + "/" + curRule.Name;
+					script.Tooltip = BTTr("eqs.rule_script_tip", "Save the script reference with this query. Evaluation requires a registered evaluator.");
+					if (Editor::AssetReferenceField(ctx, Wui::HashId("bt.eqs.rule_script"),
+						{ leftStartX + labelW, ry, fieldW, theme.ControlHeight }, label, curRule.ScriptPath, script, host))
+						m_Dirty = true;
+					ry += theme.ControlHeight + theme.PadSmall;
+				}
 
 				// Row 2: Context Target
 				Wui::Label(ctx, { leftStartX + 8.0f, ry + 2.0f },

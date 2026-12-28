@@ -198,6 +198,18 @@ namespace World
 		}
 
 		Wui::LayoutWidgetTree(m_Root, { rect.X + 8, rect.Y + 8, rect.W - 16, rect.H - 16 });
+		if (!scene || scene->GetFrameSystemTimings().empty())
+		{
+			const auto& status = m_Lines.back();
+			Wui::WuiAccessNode node;
+			node.Id = Wui::HashId("systems.pipeline");
+			node.Kind = "status";
+			node.Label = Wui::Tr("panel.systems", "Systems Pipeline");
+			node.Value = status->Text;
+			node.Rect = ctx.ClippedRect(status->Rect());
+			node.Interactive = false;
+			Wui::WuiAccessibility::Get().Register(node);
+		}
 		Wui::WuiPaintContext paint(ctx);
 		m_Root->Paint(paint);
 	}

@@ -50,10 +50,14 @@ namespace World
 			void* WriteInstance = nullptr;
 			const Schema::FieldSchema* WriteField = nullptr;
 		};
+		// Captured only when an asset is explicitly committed, before setters run.
+		// The enclosing component inspector finishes the edit after dependent fields.
+		Schema::Value m_AssetBefore;
 		float DrawSchemaFields(Wui::WuiContext& ctx, Wui::WuiId base, const Wui::WuiRect& rect, void* instance,
 			const std::string& typeName, const Schema::TypeSchema& schema, const Wui::WuiRect& visibleRect,
 			std::vector<std::string>* changedFields = nullptr, bool scriptPropertyRow = false,
-			ScriptCollectionRows* collectionRows = nullptr, int depth = 0);
+			ScriptCollectionRows* collectionRows = nullptr, int depth = 0,
+			const Schema::TypeSchema* componentSchema = nullptr, const std::string& parentPath = {});
 		float DrawComponentInspector(Wui::WuiContext& ctx, const Wui::WuiRect& rect, Entity entity,
 			const Schema::TypeSchema& schema, const Wui::WuiRect& visibleRect);
 		float DrawNetworkIdentityInspector(Wui::WuiContext& ctx, const Wui::WuiRect& rect, Entity entity,

@@ -1,6 +1,7 @@
 #include "PropertiesPanel_Internal.h"
-#include "WUI/Common/AssetThumbnailRenderer.h"
-#include "WUI/Common/PanelTargets.h"
+#include "WUI/Common/AssetReferenceField.h"
+#include "WUI/Common/AssetSearchIndex.h"
+#include "World/Physics/PhysicsMaterial.h"
 #include "World/Core/StringPool.h"
 #include "World/Script/Runtime/ScriptComponentRegistry.h"
 #include <cstdio>
@@ -37,7 +38,16 @@ namespace
 }
 
 
-float PropertiesPanel::DrawSchemaFields(Wui::WuiContext& ctx, Wui::WuiId base, const Wui::WuiRect& rect, void* instance, const std::string& typeName, const Schema::TypeSchema& schema, const Wui::WuiRect& visibleRect, std::vector<std::string>* changedFields, bool scriptPropertyRow, ScriptCollectionRows* collectionRows, int depth){
+float PropertiesPanel::DrawSchemaFields(Wui::WuiContext& ctx, Wui::WuiId base, const Wui::WuiRect& rect, void* instance, const std::string& typeName, const Schema::TypeSchema& schema, const Wui::WuiRect& visibleRect, std::vector<std::string>* changedFields, bool scriptPropertyRow, ScriptCollectionRows* collectionRows, int depth, const Schema::TypeSchema* componentSchema, const std::string& parentPath){
+		if (!componentSchema) componentSchema = &schema;
+		const bool sprite = schema.Id.Name == "World::SpriteComponent";
+		const auto captureAsset = [&] {
+			if (!componentSchema->Storage || !std::holds_alternative<std::monostate>(m_AssetBefore)) return;
+			Entity owner = m_Host.GetSelectedEntity();
+			if (owner.IsValid())
+				if (void* component = owner.GetComponent(componentSchema->Storage->ComponentId))
+					m_AssetBefore = Schema::ReadStructValue(*componentSchema, component);
+		};
 		const Wui::WuiTheme& theme = m_Host.Theme();
 		float y = 0;
 		bool changed = false;
@@ -88,10 +98,64 @@ float PropertiesPanel::DrawSchemaFields(Wui::WuiContext& ctx, Wui::WuiId base, c
 		};
 		for (const Schema::FieldSchema& field : schema.Fields)
 		{
-			if (field.Meta.Transient)
-				continue;
+			if (field.Meta.Transient) continue;
+			// Atlas slices belong to the paired picker. Plain sprite sheets
+			// still accept the renderer's __grid:columns:rows:frame notation.
+			if (sprite && field.Name == "SubTextureName")
+			{
+				const auto& texture = static_cast<SpriteComponent*>(instance)->Texture;
+				if (texture.HasPath() && Editor::AssetSearch::Matches(StringPool::Get().PathOf(texture.Path), ".watlas"))
+					continue;
+			}
 			const Wui::WuiId fid = Wui::HashId(("f." + typeName + "." + field.Name).c_str()) ^ base;
 			const std::string rowIdText = propId(typeName, field.Name);
+			const bool spriteImage = sprite && field.Name == "Texture";
+			std::string assetType = field.Meta.AssetType;
+			if (field.K == Schema::Kind::Asset && assetType.empty())
+				assetType = field.AssetTypeName && *field.AssetTypeName ? field.AssetTypeName : "Asset";
+			if (spriteImage || (sprite && field.Name == "NormalMap")) assetType = "Image";
+			const bool assetField = !assetType.empty() && !ScriptComponentRegistry::IsEntityReferenceField(field)
+				&& (field.K == Schema::Kind::Asset || field.K == Schema::Kind::String
+					|| field.K == Schema::Kind::Name || field.K == Schema::Kind::Text);
+			const std::string assetPath = (parentPath.empty() ? componentSchema->Id.Name : parentPath)
+				+ "/" + std::to_string(field.Name.size()) + "/" + field.Name;
+			auto drawAsset = [&](const Wui::WuiRect& area, std::string& path, const std::string& text,
+				const std::string& doc, bool enabled) {
+				Editor::AssetFieldOptions options;
+				options.Extensions = Editor::AssetExtensionsForType(assetType);
+				options.Owner = assetPath + "/" + assetType;
+				options.Tooltip = doc;
+				if (schema.Id.Name == "World::AudioSourceComponent" && field.Name == "Sound")
+					options.AllowEngine = false;
+				if (schema.Id.Name == "World::PhysicsMaterialComponent" && field.Name == "Material")
+					options.ValidateCommit = [&](const std::string& candidate) {
+						if (candidate.empty()) return true;
+						PhysicsMaterial material;
+						if (PhysicsMaterial::LoadFromFile(Editor::AssetSearch::DiskPath(candidate).string(), material))
+							return true;
+						m_Host.Notify(Wui::Tr("panel.properties.pmat.invalid", "Could not load this physics material."));
+						return false;
+					};
+				options.Enabled = enabled && !options.Extensions.empty();
+				std::string slice;
+				SpriteComponent* image = spriteImage ? static_cast<SpriteComponent*>(instance) : nullptr;
+				if (image)
+				{
+					if (Editor::AssetSearch::Matches(path, ".watlas"))
+						slice = StringPool::Get().NameOf(image->SubTextureName);
+					options.Extensions += "|.watlas";
+					options.Sprite = &slice;
+				}
+				if (!Editor::AssetReferenceField(ctx, Wui::HashId(assetPath.c_str()), area, text, path, options, m_Host) || !options.Enabled)
+					return false;
+				captureAsset();
+				if (image && slice != StringPool::Get().NameOf(image->SubTextureName))
+				{
+					image->SubTextureName = slice.empty() ? NameId{} : StringPool::Get().InternName(slice);
+					if (changedFields) changedFields->push_back(typeName + ".SubTextureName");
+				}
+				return true;
+			};
 			const Wui::WuiId rowNodeId = Wui::HashId(rowIdText.c_str());
 			const Wui::WuiId resetId = Wui::HashId((rowIdText + ".reset").c_str());
 			const bool resetEnabled = scriptPropertyRow && !m_ReadOnly && !field.Meta.ReadOnly;
@@ -111,6 +175,7 @@ float PropertiesPanel::DrawSchemaFields(Wui::WuiContext& ctx, Wui::WuiId base, c
 			{
 				if (!field.Set)
 					return;
+				if (assetField) captureAsset();
 				const bool declared = scriptPropertyRow && ApplyScriptRowDeclaredReset(field.Name);
 				if (!declared)
 					field.Set(instance, Schema::Value {});
@@ -290,10 +355,13 @@ float PropertiesPanel::DrawSchemaFields(Wui::WuiContext& ctx, Wui::WuiId base, c
 					const float actionReserve = nestedRowsPtr ? kCollectionActionWidth : 0.0f;
 					if (m_ScriptInspectingScriptRows)
 						m_ScriptRowPath.push_back(field.Name);
+					const size_t previousChanges = changedFields ? changedFields->size() : 0;
 					y += DrawSchemaFields(ctx, fid ^ 0x9e3779b9u,
 						{ row.X, row.Y + kRowHeight, std::max(40.0f, row.W - actionReserve), 0 },
 						nestedInstance, nested->DisplayName, *nested, visibleRect, changedFields,
-						scriptPropertyRow, nestedRowsPtr, depth + 1);
+						scriptPropertyRow, nestedRowsPtr, depth + 1, componentSchema, assetPath);
+					if (m_PlainContainerRows && changedFields && changedFields->size() != previousChanges)
+						changed = true;
 					if (m_ScriptInspectingScriptRows)
 						m_ScriptRowPath.pop_back();
 				}
@@ -345,7 +413,19 @@ float PropertiesPanel::DrawSchemaFields(Wui::WuiContext& ctx, Wui::WuiId base, c
 				desc.ResetId = resetId;
 				desc.ResetLabel = resetLabel;
 				desc.ResetTooltip = resetDoc;
-				Wui::PropertyRow(ctx, rowNodeId, row, desc, theme);
+				if (assetField && field.Get)
+				{
+					desc.InlineValue = false;
+					desc.A11yKind = "label";
+					const auto result = Wui::PropertyRow(ctx, rowNodeId, row, desc, theme);
+					const auto raw = field.Get(instance);
+					if (const auto* path = std::get_if<std::string>(&raw))
+					{
+						std::string copy = *path;
+						drawAsset(result.FieldRect, copy, labelText, desc.Tooltip, false);
+					}
+				}
+				else Wui::PropertyRow(ctx, rowNodeId, row, desc, theme);
 				y += kRowHeight;
 				continue;
 			}
@@ -762,113 +842,13 @@ float PropertiesPanel::DrawSchemaFields(Wui::WuiContext& ctx, Wui::WuiId base, c
 				case Schema::Kind::Asset:
 				{
 					std::string current = std::get<std::string>(value);
-					const std::string assetType = !field.Meta.AssetType.empty() ? field.Meta.AssetType
-						: (field.K == Schema::Kind::Asset && field.AssetTypeName ? std::string(field.AssetTypeName)
-							: std::string());
-					if (!assetType.empty())
+					if (assetField)
 					{
-						// The modal outlives this frame's component storage and script row
-						// arenas. Only a still-mounted, unchanged field may apply its result.
-						struct AssetPick
+						if (drawAsset(ctrl, current, labelText, fieldDoc, true))
 						{
-							Wui::WuiContext::EditBinding Binding {};
-							uint64_t Frame = 0;
-							std::string Type, Original;
-							std::shared_ptr<std::string> Result;
-						};
-						auto& pick = ctx.Persist<AssetPick>(Wui::HashId("properties.asset.pick") ^ fid, {});
-						if (pick.Result && (pick.Binding != ctx.CurrentEditBinding() || pick.Frame + 1 < ctx.Frame()
-							|| pick.Type != assetType || pick.Original != current))
-							pick = {};
-						if (pick.Result)
-						{
-							pick.Frame = ctx.Frame();
-							if (!pick.Result->empty())
-							{
-								fieldChanged = current != *pick.Result;
-								current = *pick.Result;
-								value = current;
-								pick = {};
-							}
-						}
-						const std::vector<std::string>& paths = Editor::AssetCatalog::PathsForName(assetType);
-						std::vector<std::string> options;
-						options.reserve(paths.size() + 2);
-						options.push_back(Wui::Tr("panel.properties.asset_none", "(none)"));
-						options.insert(options.end(), paths.begin(), paths.end());
-						int selected = 0;
-						const auto found = std::find(paths.begin(), paths.end(), current);
-						if (found != paths.end())
-							selected = static_cast<int>(found - paths.begin()) + 1;
-						else if (!current.empty())
-						{
-							options.push_back(current);
-							selected = static_cast<int>(options.size()) - 1;
-						}
-						const int beforePick = selected;
-						const float btnW = 26.0f;
-
-						AssetCategory cat = AssetCategory::Unknown;
-						if (assetType == "Texture" || assetType == "Texture2D" || assetType == "TextureSource") cat = AssetCategory::Texture;
-						else if (assetType == "Material" || assetType == "PhysicsMaterial") cat = AssetCategory::Material;
-						else if (assetType == "Model" || assetType == "Mesh" || assetType == "ModelSource") cat = AssetCategory::Mesh;
-						else if (assetType == "Prefab") cat = AssetCategory::Prefab;
-						else if (assetType == "Script") cat = AssetCategory::Script;
-						else if (assetType == "Audio" || assetType == "Sound") cat = AssetCategory::Audio;
-						else if (assetType == "Scene" || assetType == "Level") cat = AssetCategory::Level;
-						else if (assetType == "Curve") cat = AssetCategory::Curve;
-						else if (assetType == "VFX") cat = AssetCategory::VFX;
-						else if (assetType == "Sequence" || assetType == "LevelSequence") cat = AssetCategory::Sequence;
-						else if (assetType == "Cloth" || assetType == "WCloth") cat = AssetCategory::Cloth;
-						else if (assetType == "MotionMatching" || assetType == "MotionMatchingDB") cat = AssetCategory::MotionMatching;
-
-						const bool hasVisualThumb = (cat == AssetCategory::Material || cat == AssetCategory::Mesh || cat == AssetCategory::Texture || cat == AssetCategory::Prefab);
-						const float thumbSize = hasVisualThumb ? ctrl.H : 0.0f;
-						const float thumbPad = hasVisualThumb ? 4.0f : 0.0f;
-						const Wui::WuiRect thumbRect { ctrl.X, ctrl.Y, thumbSize, thumbSize };
-						const Wui::WuiRect comboRect { ctrl.X + thumbSize + thumbPad, ctrl.Y, std::max(20.0f, ctrl.W - thumbSize - thumbPad - btnW - 3.0f), ctrl.H };
-						const Wui::WuiRect pickBtnRect { ctrl.X + ctrl.W - btnW, ctrl.Y, btnW, ctrl.H };
-
-						bool openPicker = false;
-						if (hasVisualThumb)
-						{
-							if (!current.empty())
-							{
-								Editor::AssetThumbnailRenderer::DrawThumbnail(ctx, thumbRect, current, cat, theme);
-								Wui::HighlightOutline(ctx, thumbRect, theme.BorderStrong, 3.0f, 1.0f);
-							}
-							else
-							{
-								Wui::PanelBackground(ctx, thumbRect, theme.ContentBg, 3.0f);
-								Wui::HighlightOutline(ctx, thumbRect, theme.Border, 3.0f, 1.0f);
-								Wui::Label(ctx, { thumbRect.X + thumbSize * 0.5f - 4.0f, thumbRect.Y + (thumbSize - 14.0f) * 0.5f }, "+", theme.TextDisabled, 12.0f);
-							}
-							const auto thumbId = Wui::HashId("properties.asset.thumbnail") ^ fid;
-							const std::string tip = current.empty() ? Wui::Tr("panel.properties.pick_asset", "Click to select an asset") : (current + " ");
-							Wui::Tooltip(ctx, thumbRect, tip);
-							openPicker = PanelTargets::Existing(ctx, thumbId, thumbRect, "button", theme).Activated;
-							RegisterNode(thumbId, "button", thumbRect, labelText, current, reachable(thumbRect), tip,
-								ctx.Focus() == thumbId);
-						}
-
-						if (Wui::SearchableCombo(ctx, fid, comboRect, "", options, selected, theme, "", true)
-							&& selected != beforePick)
-						{
-							current = selected <= 0 ? std::string() : options[static_cast<size_t>(selected)];
-							value = current;
+							value = std::move(current);
 							fieldChanged = true;
 						}
-
-						Wui::Tooltip(ctx, pickBtnRect, Wui::Tr("panel.properties.browse_asset", "Open the asset picker to browse and select"));
-						if (Wui::Button(ctx, fid ^ 0xABCD, pickBtnRect, "...", theme) || openPicker)
-						{
-							pick = { ctx.CurrentEditBinding(), ctx.Frame(), assetType, current, std::make_shared<std::string>() };
-							m_Host.OpenAssetPicker("Select " + assetType, cat,
-								[result = pick.Result](const std::string& picked) { *result = picked; });
-						}
-
-						RegisterNode(fid, "searchable-combo", comboRect, labelText,
-							current, reachable(comboRect), fieldDoc, ctx.Focus() == fid);
 						break;
 					}
 					if (!field.Meta.Choices.empty())
@@ -957,6 +937,7 @@ float PropertiesPanel::DrawSchemaFields(Wui::WuiContext& ctx, Wui::WuiId base, c
 			}
 			if (fieldChanged)
 			{
+				if (sprite && field.Name == "SubTextureName") captureAsset();
 				field.Set(instance, value);
 				changed = true;
 				if (changedFields)

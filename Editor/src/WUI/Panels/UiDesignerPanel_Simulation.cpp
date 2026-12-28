@@ -55,7 +55,7 @@ namespace World
 		next->Revision = m_Session->Revision();
 		CancelDrag();
 		m_Simulation = std::move(next);
-		m_SourceDetails = m_ReviewConflicts = false;
+		m_ReviewConflicts = false;
 		m_SimulationTab = true;
 		m_Status = Wui::Tr("panel.ui_designer.sim.local", "Simulation records game requests without sending them.");
 	}

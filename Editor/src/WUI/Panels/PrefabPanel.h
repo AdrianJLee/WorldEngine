@@ -73,7 +73,7 @@ namespace World
 		void DrawPreview(Wui::WuiContext& ctx, const Wui::WuiRect& rect, const Wui::WuiTheme& theme);
 		std::string PreviewUnavailableReason() const;
 
-		void DrawEditableComponents(Wui::WuiContext& ctx, const Wui::WuiRect& rect, const Wui::WuiTheme& theme);
+		void DrawEditableComponents(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host);
 		float DrawVec3Row(Wui::WuiContext& ctx, float x, float y, float width, const char* idPrefix,
 			const std::string& label, const std::string& tooltip, glm::vec3& value, float speed,
 			const Wui::WuiTheme& theme, bool& changed);
@@ -85,7 +85,7 @@ namespace World
 			const Wui::WuiTheme& theme, bool& changed);
 		float DrawAssetRow(Wui::WuiContext& ctx, float x, float y, float width, const char* idText,
 			const std::string& label, const std::string& tooltip, const std::string& assetType,
-			AssetRef& value, const Wui::WuiTheme& theme, bool& changed);
+			AssetRef& value, PanelHost& host, bool& changed);
 		float EstimateEditorHeight() const;
 
 		void DrawEntityTree(Wui::WuiContext& ctx, const Wui::WuiRect& rect, const Wui::WuiTheme& theme);

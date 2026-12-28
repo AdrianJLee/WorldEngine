@@ -1,5 +1,6 @@
 #include "World/Core/KeyCodes.h"
 #include "World/WUI/WuiAccessibility.h"
+#include "World/WUI/WuiComponentRegistry.h"
 #include "World/WUI/WuiInputCollector.h"
 #include "World/WUI/WuiScriptedInput.h"
 #include "World/WUI/WuiWidget.h"
@@ -365,6 +366,146 @@ namespace
 		End(ctx);
 		render(Pointer(b, false, true));
 		CHECK(!r.MouseReleased[0]);
+	}
+
+	void PanelDropdowns(bool searchable, bool flipUp)
+	{
+		WuiContext ctx;
+		Open(ctx, flipUp ? "float:dropdown" : "main");
+		auto& access = WuiAccessibility::Get();
+		const WuiRect trigger { 16, flipUp ? 208.0f : 12.0f, 160, 24 };
+		const glm::vec2 openAt { trigger.X + 24, trigger.Y + 12 };
+		const WuiRect underlay { 184, 8, 104, 224 };
+		// Use the same state choices as the designer's button inspector.
+		const auto* button = WuiComponentRegistry::Find("button");
+		CHECK(button && button->States.size() >= 3 && button->States[1].Id == "hover");
+		std::vector<std::string> options;
+		for (const auto& state : button->States)
+			options.push_back(state.Label.empty() ? state.Id : state.Label);
+		int selection = 0;
+		float scroll = 0;
+		bool underlyingClick = false;
+		const auto paint = [&](WuiInputState input) {
+			input.ViewportSize = { 300, 240 };
+			ctx.BeginFrame(input);
+			bool changed = false;
+			Panel(ctx, 41, trigger, [&] {
+				BeginScrollArea(ctx, trigger, trigger.H * 3, scroll, theme);
+				Tooltip(ctx, trigger, "State hint");
+				changed = searchable ? SearchableCombo(ctx, first, trigger, "State", options, selection, theme)
+					: Combo(ctx, first, trigger, "State", options, selection, theme);
+				CHECK(ctx.BindingScope() == 41 && ctx.ClipAllows(trigger) && !ctx.ClipAllows(underlay));
+				EndScrollArea(ctx);
+			});
+			Panel(ctx, 42, underlay, [&] { underlyingClick |= Button(ctx, second, underlay, "Behind", theme); });
+			// Both EditorShell and FloatWindowHost flush after restoring the window scope.
+			CHECK(ctx.BindingScope() == 0);
+			DrawTooltip(ctx, theme);
+			End(ctx);
+			return changed;
+		};
+		const auto itemCenter = [&](const std::string& name) {
+			const auto* item = access.FindByLabel(name, "combo-option");
+			CHECK(item && item->Visible && item->Interactive && item->Layer > 0);
+			CHECK(item->Panel == "panel-41" && item->Window == ctx.WindowKey());
+			const WuiRect r = item->HitRect;
+			CHECK(flipUp ? r.Y + r.H <= trigger.Y : r.Y >= trigger.Y + trigger.H);
+			const glm::vec2 center { r.X + r.W / 2, r.Y + r.H / 2 };
+			CHECK(access.CanInvoke(*item, center, 0));
+			return center;
+		};
+		const auto painted = [&](const std::string& name) {
+			const auto& commands = ctx.OverlayCommands();
+			return std::count_if(commands.begin(), commands.end(), [&](const auto& command) {
+				return command.Kind == WuiDrawKind::Text && command.Text == name;
+			});
+		};
+
+		CHECK(!paint({}));
+		CHECK(!paint(Pointer(openAt, true, false)));
+		CHECK(ctx.IsPopupOpen(first) && painted(options[1]) == 1 && !painted("State hint"));
+		CHECK(ctx.IsTextInputActive() == searchable);
+		const auto point = itemCenter(options[1]);
+		CHECK(!paint(Pointer(openAt, false, true)) && selection == 0);
+		CHECK(!paint(Pointer(point, true, false)) && selection == 0);
+		CHECK(paint(Pointer(point, false, true)) && selection == 1);
+		CHECK(!ctx.IsPopupOpen(first) && !ctx.IsTextInputActive());
+		CHECK(!painted(options[1]));
+		for (const auto& node : access.Nodes())
+			if (node.Window == ctx.WindowKey() && node.Kind == "combo-option")
+				CHECK(!node.Visible && !node.Interactive);
+		CHECK(!paint({}) && !painted(options[1]));
+		CHECK(access.Find(first) && access.Find(first)->Value == options[1]);
+		selection = 2;
+		CHECK(!paint({}) && access.Find(first) && access.Find(first)->Value == options[2]);
+		CHECK(!paint(Pointer(openAt, true, true)));
+		CHECK(!paint(Pointer({ 200, 20 }, true, false)) && !ctx.IsPopupOpen(first));
+		CHECK(!paint(Pointer({ 200, 20 }, false, true)) && !underlyingClick);
+		CHECK(!ctx.IsTextInputActive() && selection == 2);
+
+		CHECK(!paint(Pointer(openAt, true, true)));
+		WuiInputState escape;
+		escape.KeyPressed = { KeyCodes::Escape };
+		CHECK(!paint(escape) && !ctx.IsPopupOpen(first) && selection == 2);
+		CHECK(!ctx.IsTextInputActive() && !WuiTextFocus::Get().Active());
+		if (!searchable) return;
+
+		CHECK(!paint(Pointer(openAt, true, true)) && ctx.IsTextInputActive());
+		CHECK(WuiTextFocus::Get().Window() == ctx.WindowKey());
+		WuiInputState filter;
+		filter.TextInput = { 'h', 'O' };
+		CHECK(!paint(filter) && ctx.IsTextInputActive());
+		CHECK(painted(options[1]) == 1 && !painted(options[0]) && !painted(options[2]));
+		(void)itemCenter(options[1]);
+		WuiInputState submit;
+		submit.KeyPressed = { KeyCodes::Enter };
+		CHECK(paint(submit) && selection == 1 && !ctx.IsPopupOpen(first));
+		CHECK(!ctx.IsTextInputActive() && !WuiTextFocus::Get().Active());
+		submit.KeyDown = submit.KeyPressed;
+		CHECK(!paint(submit) && ctx.IsPopupOpen(first) && ctx.IsTextInputActive());
+		submit.KeyPressed.clear();
+		CHECK(!paint(submit) && ctx.IsPopupOpen(first) && selection == 1);
+		CHECK(!paint(Pointer(openAt, true, true)) && !ctx.IsPopupOpen(first) && !ctx.IsTextInputActive());
+	}
+
+	void DeferredPopupOrderAndIsolation()
+	{
+		using WuiWidgetsDetail::WuiDeferredPopupScope;
+		WuiContext main, child;
+		Open(main, "main");
+		Open(child, "float:inspector");
+		main.BeginFrame({});
+		Panel(main, 41, left, [&] {
+			WuiDeferredPopupScope parent(main);
+			Label(main, a, "parent", theme.Text, theme.FontSizeBody);
+			main.PushClipRect(left);
+			{
+				WuiDeferredPopupScope nested(main);
+				CHECK(main.ClipAllows(right));
+				Label(main, b, "nested", theme.Text, theme.FontSizeBody);
+			}
+			CHECK(!main.ClipAllows(right));
+			main.PopClipRect();
+			Label(main, b, "footer", theme.Text, theme.FontSizeBody);
+		});
+		CHECK(main.OverlayCommands().empty());
+		child.BeginFrame({});
+		Panel(child, 41, left, [&] {
+			WuiDeferredPopupScope popup(child);
+			Label(child, a, "child", theme.Text, theme.FontSizeBody);
+		});
+		DrawTooltip(child, theme);
+		End(child);
+		CHECK(child.OverlayCommands().size() == 1 && child.OverlayCommands()[0].Text == "child");
+		CHECK(main.OverlayCommands().empty());
+		End(main); // Hosts without a tooltip pass still publish the popup.
+		const auto& commands = main.OverlayCommands();
+		CHECK(commands.size() == 3 && commands[0].Text == "parent" && commands[1].Text == "footer"
+			&& commands[2].Text == "nested");
+		main.BeginFrame({});
+		DrawTooltip(main, theme);
+		End(main);
+		CHECK(main.OverlayCommands().empty());
 	}
 
 	void PanelFocusAndModal()
@@ -925,6 +1066,10 @@ int main()
 		OrderedEdges();
 		NestedWindowsAndAutomation();
 		PanelIsolation();
+		DeferredPopupOrderAndIsolation();
+		for (bool searchable : { false, true })
+			for (bool flipUp : { false, true })
+				PanelDropdowns(searchable, flipUp);
 		PanelFocusAndModal();
 		PanelTransferAndCapture();
 		RoutedControls();

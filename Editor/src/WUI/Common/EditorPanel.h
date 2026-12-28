@@ -48,6 +48,11 @@ namespace World
 				std::string PayloadPrefix;
 				float X = 0.0f, Y = 0.0f, W = 0.0f, H = 0.0f;
 				uint64_t Frame = 0;
+				std::string Window;
+				bool Contains(float x, float y) const
+				{
+					return x >= X && x < X + W && y >= Y && y < Y + H;
+				}
 			};
 			struct Drop
 			{
@@ -56,18 +61,20 @@ namespace World
 				std::string Key;
 				std::string Payload;
 				uint64_t Frame = 0;
+				std::string Window;
+				float X = 0.0f, Y = 0.0f;
 			};
 
 			static AssetDropBridge& Get();
 
 			void BeginFrame(uint64_t frame);
-			void Register(const Target& target);
-			bool DeliverFromScreen(float screenX, float screenY, const std::string& payload);
+			void Register(const std::string& window, Target target);
+			bool DeliverFromScreen(const std::string& window, float screenX, float screenY, const std::string& payload);
 			bool TakeDrop(const std::string& owner, const std::string& sink, const std::string& key, Drop* out);
 			size_t TargetCount() const { return m_Targets.size(); }
 			size_t PendingCount() const { return m_Pending.size(); }
 
-			static constexpr uint64_t kTargetLifetimeFrames = 2;
+			static constexpr uint64_t kTargetLifetimeFrames = 1;
 
 		private:
 			std::vector<Target> m_Targets;
@@ -265,6 +272,7 @@ namespace World
 			if (message) *message = "new-material wizard is not wired to a host";
 			return false;
 		}
+		virtual std::string PanelWindowAtScreen(float, float) const { return {}; }
 		virtual bool PanelWindowScreenOrigin(const Wui::WuiContext& ctx, float* outX, float* outY)
 		{
 			(void)ctx; (void)outX; (void)outY;

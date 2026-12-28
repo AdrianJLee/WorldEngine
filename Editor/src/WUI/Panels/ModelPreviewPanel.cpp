@@ -12,7 +12,8 @@ namespace
 #include "WUI/Panels/ModelPreviewPanel.h"
 #include "World/Asset/AssetThumbnailCache.h"
 #include "WUI/Panels/ViewportPanel.h"
-#include "WUI/Common/EditorAssetCatalog.h"
+#include "WUI/Common/AssetReferenceField.h"
+#include "WUI/Common/EditorAssetTypes.h"
 #include <glm/gtc/quaternion.hpp>
 
 #include "World/Renderer/MaterialLibrary.h"
@@ -396,6 +397,7 @@ namespace World
 
 	void ModelPreviewPanel::Reload()
 	{
+		m_AssetHistory.Clear();
 		++m_AsyncLoadRevision;
 		m_AsyncLoadRunning = false;
 		if (m_AsyncSyncFuture.valid())
@@ -2334,10 +2336,11 @@ namespace World
 				m_LastMouse = position;
 			}
 			if (!orbit.Held) m_Orbiting = false;
-			if ((orbit.Activated && orbit.DoubleClicked) || (hovered && !ctx.IsTextInputActive() && ctx.WasKeyPressed(KeyCodes::F)))
+			const bool shortcuts = !ctx.IsTextInputActive() && !Wui::WuiTextFocus::Get().BlocksShortcuts();
+			if ((orbit.Activated && orbit.DoubleClicked) || (hovered && shortcuts && ctx.WasKeyPressed(KeyCodes::F)))
 				FramePreview();
 
-			if (!ctx.IsTextInputActive() && ctx.WasKeyPressed(KeyCodes::K))
+			if (shortcuts && ctx.WasKeyPressed(KeyCodes::K))
 			{
 				if (ctx.Input().Shift)
 					RecordKeyframeForAllNodes(m_AnimTime);
@@ -2420,37 +2423,21 @@ namespace World
 
 		if (ext == ".wclip" || ext == ".wskeleton" || ext == ".wpsd")
 		{
-			const std::vector<std::string>& modelAssets = Editor::AssetCatalog::PathsFor(EditorAssetKind::Model);
-			int modelIdx = 0;
-			const auto foundModel = std::find(modelAssets.begin(), modelAssets.end(), m_PreviewMeshPath);
-			if (foundModel != modelAssets.end())
-				modelIdx = static_cast<int>(std::distance(modelAssets.begin(), foundModel));
-
 			const std::string previewMeshLbl = Wui::Tr("panel.model.preview_mesh", "Preview Mesh:");
 			const float previewMeshLblW = std::max(56.0f, ctx.MeasureTextWidth(previewMeshLbl, theme.FontSizeCaption) + 8.0f);
 			Wui::Label(ctx, { x, y + 4.0f }, previewMeshLbl, theme.TextMuted, theme.FontSizeCaption);
 			x += previewMeshLblW;
-			const float comboMeshW = 140.0f;
-			std::string shownMeshName = std::filesystem::path(m_PreviewMeshPath).stem().string();
-			if (shownMeshName.empty()) shownMeshName = "(none)";
-			if (Wui::Combo(ctx, Wui::HashId("model.preview.mesh.combo"), { x, y, comboMeshW, 22.0f }, "",
-				modelAssets, modelIdx, theme, shownMeshName))
-			{
-				if (modelIdx >= 0 && static_cast<size_t>(modelIdx) < modelAssets.size())
-				{
-					m_PreviewMeshPath = modelAssets[static_cast<size_t>(modelIdx)];
-					Reload();
-				}
-			}
+			const float comboMeshW = 172.0f;
+			Editor::AssetFieldOptions options;
+			options.Extensions = ".wmodel";
+			options.Owner = "model.preview.mesh/" + m_LogicalPath;
+			options.Enabled = !m_ClipMetaDirty;
+			if (!options.Enabled)
+				options.Tooltip = Wui::Tr("panel.model.preview_mesh.save_clip", "Save clip metadata before changing the preview mesh.");
+			if (Editor::AssetReferenceField(ctx, Wui::HashId(options.Owner.c_str()), { x, y, comboMeshW, 24.0f },
+				previewMeshLbl, m_PreviewMeshPath, options, host))
+				Reload();
 			x += comboMeshW + 4.0f;
-			if (Wui::Button(ctx, Wui::HashId("model.preview.mesh.browse"), { x, y, 26.0f, 22.0f }, "...", theme))
-			{
-				host.OpenAssetPicker("(Model)", AssetCategory::Unknown, [this](const std::string& picked) {
-					m_PreviewMeshPath = picked;
-					Reload();
-				});
-			}
-			x += 32.0f;
 		}
 
 		const float btnH = 24.0f;
@@ -5327,38 +5314,78 @@ namespace World
 		return y - rect.Y;
 	}
 
-	void ModelPreviewPanel::ApplySlotChange(size_t index, const std::string& newPath)
+	bool ModelPreviewPanel::SaveMaterialSlots(const std::vector<std::string>& slots)
 	{
-		if (m_Mesh)
-			m_Mesh->SetMaterialSlot(index, newPath);
+		// Clip, PSD and skeleton tabs also have a preview mesh. They must never
+		// receive a .wmodel payload. A static mesh preview may only hold metadata.
+		if (LowerExtension(std::filesystem::path(m_LogicalPath)) != ".wmodel")
+			return false;
+		std::filesystem::path disk = std::filesystem::u8path(m_LogicalPath);
+		if (!disk.is_absolute())
+		{
+			if (m_LogicalPath.rfind("engine/", 0) == 0 || m_LogicalPath.rfind("Engine/", 0) == 0)
+				disk = Paths::EngineContentRoot() / std::filesystem::u8path(m_LogicalPath.substr(7));
+			else if (m_LogicalPath.rfind("assets/", 0) == 0)
+				disk = Paths::AssetRoot() / std::filesystem::u8path(m_LogicalPath.substr(7));
+			else
+				disk = Paths::AssetRoot() / disk;
+		}
 
-		if (index >= m_Data.MaterialSlots.size())
-			m_Data.MaterialSlots.resize(index + 1);
-		m_Data.MaterialSlots[index] = newPath;
+		Asset::WModelData full;
+		std::string error;
+		if (Asset::WModelIO::ReadFile(disk.string(), full, &error))
+		{
+			if (!m_Mesh || full.MaterialSlots.size() != slots.size()
+				|| (full.MaterialSlots != m_Data.MaterialSlots && full.MaterialSlots != m_Mesh->GetMaterialSlots()))
+				error = Wui::Tr("panel.model.materials.changed", "Material slots changed on disk. Reload the model and try again.");
+			else
+			{
+				// Mesh resolves engine-relative material paths for display. Keep
+				// the serialized spelling of every unchanged slot intact.
+				for (size_t i = 0; i < slots.size(); ++i)
+					if (slots[i] != m_Mesh->GetMaterialSlots()[i])
+						full.MaterialSlots[i] = slots[i];
+				if (Asset::WModelIO::WriteFile(disk.string(), full, &error))
+				{
+					m_Data.MaterialSlots = full.MaterialSlots;
+					m_Status = Wui::Tr("panel.model.materials.saved_ok", "Saved material slots to .wmodel");
+					m_StatusIsError = false;
+					return true;
+				}
+			}
+		}
+		m_Status = Wui::Tr("panel.model.materials.save_failed", "Save failed: ") + error;
+		m_StatusIsError = true;
+		return false;
+	}
 
+	bool ModelPreviewPanel::ApplySlotChange(size_t index, const std::string& newPath, bool recordUndo)
+	{
+		if (!m_Mesh || index >= m_Mesh->GetMaterialSlots().size())
+			return false;
+		auto slots = m_Mesh->GetMaterialSlots();
+		const std::string previous = slots[index];
+		if (previous == newPath)
+			return true;
+		slots[index] = newPath;
+		if (!SaveMaterialSlots(slots))
+			return false;
+		m_Mesh->SetMaterialSlot(index, newPath);
 		if (index >= m_SlotMaterials.size())
 			m_SlotMaterials.resize(index + 1);
 		m_SlotMaterials[index] = newPath.empty() ? nullptr : MaterialLibrary::Get().Load(newPath);
-
-		std::filesystem::path saveDiskPath(m_LogicalPath);
-		if (!saveDiskPath.is_absolute())
+		if (m_SlotMaterials[index])
+			PrefetchMaterialTextures(m_SlotMaterials[index]);
+		if (recordUndo)
 		{
-			if (m_LogicalPath.rfind("engine/", 0) == 0 || m_LogicalPath.rfind("Engine/", 0) == 0)
-				saveDiskPath = World::Paths::EngineContentRoot() / m_LogicalPath.substr(7);
-			else if (!World::Paths::AssetRoot().empty())
-				saveDiskPath = World::Paths::AssetRoot() / m_LogicalPath;
+			m_AssetHistory.Push(Wui::Tr("panel.model.tab.materials", "Materials"), previous, newPath,
+				[this, index](const std::string& expected, const std::string& replacement)
+				{
+					return m_Mesh && index < m_Mesh->GetMaterialSlots().size()
+						&& m_Mesh->GetMaterialSlots()[index] == expected && ApplySlotChange(index, replacement, false);
+				});
 		}
-		std::string err;
-		if (Asset::WModelIO::WriteFile(saveDiskPath.string(), m_Data, &err))
-		{
-			m_Status = "Slot #" + std::to_string(index) + " updated & saved to .wmodel";
-			m_StatusIsError = false;
-		}
-		else
-		{
-			m_Status = "Failed saving slot to .wmodel: " + err;
-			m_StatusIsError = true;
-		}
+		return true;
 	}
 
 	void ModelPreviewPanel::CreateAndAssignMaterial(size_t index)
@@ -5381,9 +5408,6 @@ namespace World
 			}
 		}
 
-		if (index >= m_MaterialSlotBuffers.size())
-			m_MaterialSlotBuffers.resize(index + 1);
-		m_MaterialSlotBuffers[index] = targetPath;
 		ApplySlotChange(index, targetPath);
 	}
 
@@ -5404,12 +5428,9 @@ namespace World
 		}
 
 		const std::vector<std::string>& slots = m_Mesh->GetMaterialSlots();
-		if (m_MaterialSlotBuffers.size() != slots.size())
-		{
-			m_MaterialSlotBuffers.resize(slots.size());
-			for (size_t i = 0; i < slots.size(); ++i)
-				m_MaterialSlotBuffers[i] = slots[i];
-		}
+		const bool writable = LowerExtension(std::filesystem::path(m_LogicalPath)) == ".wmodel";
+		const std::string readOnlyTip = writable ? std::string()
+			: Wui::Tr("panel.model.materials.preview_only", "Open the model to change its material slots.");
 
 		// Header & Save to .wmodel Action Button
 		const float saveSlotsW = 160.0f;
@@ -5418,45 +5439,11 @@ namespace World
 			theme.Accent, theme);
 
 		const Wui::WuiRect saveSlotsBtn { x + width - saveSlotsW, y, saveSlotsW, 22.0f };
-		if (Wui::Button(ctx, Wui::HashId("model.materials.save_all"), saveSlotsBtn,
-			Wui::Tr("panel.model.materials.save_slots", "Save Slots to .wmodel"), theme))
-		{
-			for (size_t i = 0; i < slots.size() && i < m_MaterialSlotBuffers.size(); ++i)
-			{
-				if (i < m_Data.MaterialSlots.size())
-					m_Data.MaterialSlots[i] = m_MaterialSlotBuffers[i];
-				if (m_Mesh)
-					m_Mesh->SetMaterialSlot(i, m_MaterialSlotBuffers[i]);
-			}
-			std::filesystem::path saveDiskPath(m_LogicalPath);
-			if (!saveDiskPath.is_absolute())
-			{
-				if (m_LogicalPath.rfind("engine/", 0) == 0 || m_LogicalPath.rfind("Engine/", 0) == 0)
-					saveDiskPath = World::Paths::EngineContentRoot() / m_LogicalPath.substr(7);
-				else if (!World::Paths::AssetRoot().empty())
-					saveDiskPath = World::Paths::AssetRoot() / m_LogicalPath;
-			}
-			std::string err;
-			if (Asset::WModelIO::WriteFile(saveDiskPath.string(), m_Data, &err))
-			{
-				m_Status = Wui::Tr("panel.model.materials.saved_ok", "Saved material slots to .wmodel");
-				m_StatusIsError = false;
-			}
-			else
-			{
-				m_Status = Wui::Tr("panel.model.materials.save_failed", "Save failed: ") + err;
-				m_StatusIsError = true;
-			}
-		}
-		Wui::Tooltip(ctx, saveSlotsBtn, Wui::Tr("panel.model.materials.save_slots_tip", "Persist all material slot assignments directly into the .wmodel file."));
+		if (Wui::ActionButton(ctx, Wui::HashId("model.materials.save_all"), saveSlotsBtn,
+			Wui::Tr("panel.model.materials.save_slots", "Save Slots to .wmodel"), theme, writable,
+			writable ? Wui::Tr("panel.model.materials.save_slots_tip", "Persist all material slot assignments directly into the .wmodel file.") : readOnlyTip, false))
+			SaveMaterialSlots(slots);
 		y += 28.0f;
-
-		const std::vector<std::string>& matAssets = Editor::AssetCatalog::PathsFor(EditorAssetKind::Material);
-		std::vector<std::string> comboOpts;
-		comboOpts.reserve(matAssets.size() + 2);
-		comboOpts.push_back("(unassigned)");
-		for (const auto& m : matAssets)
-			comboOpts.push_back(m);
 
 		for (size_t index = 0; index < slots.size(); ++index)
 		{
@@ -5466,83 +5453,35 @@ namespace World
 			Wui::PanelBackground(ctx, slotCard, theme.CardBg, 4.0f);
 			Wui::HighlightOutline(ctx, slotCard, Alpha(theme.Border, 0.6f), 4.0f, 1.0f);
 
-			// Line 1: Badge + Editable Material Path text field + Clear + Edit Material
+			// Bind directly to the live mesh. Reopening a model with the same slot count must not reuse stale values.
 			char slotBadge[32];
 			std::snprintf(slotBadge, sizeof(slotBadge), "SLOT #%zu", index);
 			Wui::Badge(ctx, { x + 10.0f, y + 8.0f, 62.0f, 20.0f }, slotBadge, Alpha(theme.Accent, 0.20f),
 				theme.Accent, theme, theme.FontSizeCaption, true, 3.0f);
 
-			const float clearW = 54.0f;
-			const float editW = 92.0f;
-			const float btnRightX = x + width - 10.0f;
-
-			const Wui::WuiRect clearBtnRect { btnRightX - clearW, y + 7.0f, clearW, 22.0f };
-			if (Wui::Button(ctx, Wui::HashId(("model.slot.clear." + std::to_string(index)).c_str()),
-				clearBtnRect, Wui::Tr("panel.model.slot_clear", "Clear"), theme))
-			{
-				m_MaterialSlotBuffers[index].clear();
-				ApplySlotChange(index, "");
-			}
-			Wui::Tooltip(ctx, clearBtnRect, Wui::Tr("panel.model.slot_clear_tip", "Clear this material slot (unassign)."));
-
-			const Wui::WuiRect editBtnRect { clearBtnRect.X - 6.0f - editW, y + 7.0f, editW, 22.0f };
-			if (!slot.empty())
-			{
-				if (Wui::Button(ctx, Wui::HashId(("model.slot.open." + std::to_string(index)).c_str()),
-					editBtnRect, Wui::Tr("panel.model.open_mat", "Edit Material"), theme))
-				{
-					host.OpenMaterialEditor(slot);
-				}
-				Wui::Tooltip(ctx, editBtnRect, Wui::Tr("panel.model.open_mat_tip", "Open this material in the Material Editor."));
-			}
-
-			const float pathFieldX = x + 78.0f;
-			const float pathFieldW = std::max(80.0f, editBtnRect.X - 8.0f - pathFieldX);
-			const Wui::WuiRect pathFieldRect { pathFieldX, y + 7.0f, pathFieldW, 22.0f };
-			const Wui::WuiId pathFieldId = Wui::HashId(("model.slot.path." + std::to_string(index)).c_str());
-
-			Wui::TextFieldA11y pathA11y;
-			pathA11y.Label = "Material Slot " + std::to_string(index);
-			pathA11y.Placeholder = "materials/name.wmat";
-			const bool pathSubmitted = Wui::TextField(ctx, pathFieldId, pathFieldRect, m_MaterialSlotBuffers[index], theme, nullptr, &pathA11y);
-			if (ctx.Focus() == pathFieldId)
-				ctx.SetTextInputActive(true);
-
-			if (pathSubmitted || (ctx.Focus() != pathFieldId && m_MaterialSlotBuffers[index] != slot))
-			{
-				ApplySlotChange(index, m_MaterialSlotBuffers[index]);
-			}
-			Wui::Tooltip(ctx, pathFieldRect, Wui::Tr("panel.model.slot_path_tip", ".wmat logical path. Press Enter or click away to save."));
-
-			// Line 2: Browse Combo + Create .wmat button
-			const float line2Y = y + 36.0f;
-			const float createW = 104.0f;
-			const Wui::WuiRect createBtnRect { x + width - 10.0f - createW, line2Y, createW, 22.0f };
-			if (Wui::Button(ctx, Wui::HashId(("model.slot.create." + std::to_string(index)).c_str()),
-				createBtnRect, Wui::Tr("panel.model.create_wmat", "Create .wmat"), theme))
-			{
-				CreateAndAssignMaterial(index);
-			}
-			Wui::Tooltip(ctx, createBtnRect, Wui::Tr("panel.model.create_wmat_tip", "Create a new PBR material for this slot and assign it."));
-
-			int comboIndex = 0;
-			if (!slot.empty())
-			{
-				const auto it = std::find(matAssets.begin(), matAssets.end(), slot);
-				if (it != matAssets.end())
-					comboIndex = static_cast<int>(std::distance(matAssets.begin(), it)) + 1;
-			}
-			const float comboW = std::max(120.0f, createBtnRect.X - 8.0f - (x + 10.0f));
-			const Wui::WuiRect comboRect { x + 10.0f, line2Y, comboW, 22.0f };
-			if (Wui::Combo(ctx, Wui::HashId(("model.slot.combo." + std::to_string(index)).c_str()), comboRect, "",
-				comboOpts, comboIndex, theme, slot.empty() ? "(Pick Material)" : ShortenPath(slot)))
-			{
-				std::string picked = (comboIndex > 0 && static_cast<size_t>(comboIndex - 1) < matAssets.size())
-					? matAssets[static_cast<size_t>(comboIndex - 1)] : "";
-				m_MaterialSlotBuffers[index] = picked;
+			const float fieldX = x + 80.0f;
+			const Wui::WuiRect fieldRect { fieldX, y + 8.0f, std::max(40.0f, x + width - 12.0f - fieldX), 24.0f };
+			Editor::AssetFieldOptions options;
+			options.Extensions = ".wmat";
+			options.Owner = "model.slot/" + m_LogicalPath + "/" + std::to_string(index);
+			options.Enabled = writable;
+			options.Tooltip = writable ? Wui::Tr("panel.model.pick_mat_tip", "Select an existing .wmat material from the project catalog.") : readOnlyTip;
+			std::string picked = slot;
+			const std::string slotLabel = Wui::TrFormat("panel.model.materials.slot_label", "Material Slot {index}", { { "index", std::to_string(index) } });
+			if (Editor::AssetReferenceField(ctx, Wui::HashId(options.Owner.c_str()), fieldRect, slotLabel, picked, options, host))
 				ApplySlotChange(index, picked);
-			}
-			Wui::Tooltip(ctx, comboRect, Wui::Tr("panel.model.pick_mat_tip", "Select an existing .wmat material from the project catalog."));
+
+			const float actionW = std::max(40.0f, (width - 28.0f) * 0.5f);
+			const Wui::WuiRect editBtnRect { x + 12.0f, y + 36.0f, actionW, 24.0f };
+			const Wui::WuiRect createBtnRect { editBtnRect.X + actionW + 4.0f, editBtnRect.Y, actionW, 24.0f };
+			if (Wui::ActionButton(ctx, Wui::HashId(("model.slot.open." + std::to_string(index)).c_str()), editBtnRect,
+				Wui::Tr("panel.model.open_mat", "Edit Material"), theme, !slot.empty(),
+				Wui::Tr("panel.model.open_mat_tip", "Open this material in the Material Editor."), false))
+				host.OpenMaterialEditor(slot);
+			if (Wui::ActionButton(ctx, Wui::HashId(("model.slot.create." + std::to_string(index)).c_str()), createBtnRect,
+				Wui::Tr("panel.model.create_wmat", "Create .wmat"), theme, writable,
+				writable ? Wui::Tr("panel.model.create_wmat_tip", "Create a new PBR material for this slot and assign it.") : readOnlyTip, false))
+				CreateAndAssignMaterial(index);
 
 			// Line 3: Material load status / albedo / normal info
 			const float line3Y = y + 64.0f;
@@ -6887,27 +6826,18 @@ float ModelPreviewPanel::DrawTabClips(Wui::WuiContext& ctx, const Wui::WuiRect& 
 		const float ix = x + pad;
 		const float iw = std::max(120.0f, width - pad * 2.0f);
 
-		const std::string pickLbl = Wui::Tr("panel.model.retarget.pick", "Pick…");
-		const float pickW = std::max(64.0f, std::ceil((ctx.MeasureTextWidth(pickLbl, theme.FontSizeSmall) + 20.0f) / 4.0f) * 4.0f);
-		const float pathW = std::max(80.0f, iw - pickW - gap);
-		const Wui::WuiId skelFieldId = Wui::HashId("model.retarget.target_skel");
-		Wui::TextFieldA11y skelA11y { Wui::Tr("panel.model.retarget.target_skel.label", "Target Skeleton (.wskeleton)"), Wui::Tr("panel.model.retarget.target_skel.label", "Target Skeleton (.wskeleton)") };
-		Wui::TextField(ctx, skelFieldId, { ix, cy, pathW, rowH }, m_RetargetTargetSkelPath, theme, nullptr, &skelA11y);
-		if (ctx.Focus() == skelFieldId) ctx.SetTextInputActive(true);
-		Wui::Tooltip(ctx, { ix, cy, pathW, rowH }, Wui::Tr("panel.model.retarget.target_skel.tip", "Target .wskeleton logical path (e.g. engine/models/characters/mannequin.wskeleton)."));
-
-		if (Wui::ButtonEx(ctx, Wui::HashId("model.retarget.pick_skel"), { ix + pathW + gap, cy, pickW, rowH }, pickLbl, theme, true, false,
-			Wui::Tr("panel.model.retarget.pick.tip", "Open Asset Picker to choose the target .wskeleton asset.")))
+		Editor::AssetFieldOptions options;
+		options.Extensions = ".wskeleton";
+		options.Owner = "model.retarget.target_skel/" + m_LogicalPath;
+		options.Tooltip = Wui::Tr("panel.model.retarget.target_skel.tip", "Select the target skeleton.");
+		if (Editor::AssetReferenceField(ctx, Wui::HashId(options.Owner.c_str()), { ix, cy, iw, rowH },
+			Wui::Tr("panel.model.retarget.target_skel.label", "Target Skeleton (.wskeleton)"), m_RetargetTargetSkelPath, options, host))
 		{
-			host.OpenAssetPicker(Wui::Tr("panel.model.retarget.picker_title", "Select Target Skeleton (.wskeleton)"), AssetCategory::Unknown,
-				[this](const std::string& picked)
-				{
-					if (!picked.empty())
-					{
-						m_RetargetTargetSkelPath = picked;
-						m_RetargetMapComputed = false;
-					}
-				});
+			m_RetargetMapComputed = false;
+			m_RetargetMap = SkeletonRetargetMap();
+			m_RetargetStatus.clear();
+			m_RetargetStatusError = false;
+			m_LastRetargetedClipPath.clear();
 		}
 		cy += rowH + gap;
 

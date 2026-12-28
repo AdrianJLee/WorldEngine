@@ -30,7 +30,7 @@ foreach ($name in @(
     'EditorPanelInputSmoke', 'EditorWindowLifecycleSmoke', 'EditorWorkspaceSmoke',
     'EditorPluginPanelSmoke',
     'UiDesignerWorkflowSmoke', 'UiDesignerSimulationSmoke', 'UiExternalImagesSmoke',
-    'UiDesignerMoveSmoke'
+    'UiDesignerMoveSmoke', 'UiDesignerDropdownSmoke', 'AssetReferenceSmoke', 'AssetPreviewSmoke'
 )) {
     Invoke-WorldUiSmoke $name $name $editor
 }
@@ -59,6 +59,8 @@ Invoke-WorldUiSmoke 'UiPackageSmoke' 'offline' @(
 | Check | Evidence to inspect |
 | --- | --- |
 | Menu and document workflow | The intended new file exists exactly once. Cancel leaves the directory unchanged. An independent Editor reads the saved document. |
+| Dropdown visibility | Compare the six painted state options and hover feedback in the main, narrow and detached windows. Selecting a state shows its actual colors and leaves the document unchanged. |
+| Asset selection | Inspect the atlas and sprite after selection, undo, redo, save and reload. Check the model, material, audio waveform and sprite animation captures. The material field and scene component must agree after both Inspector and scene edits. |
 | Scene and terrain | `scene-input.json` pairs real component values with inspector readings. `brush.json` and the saved terrain rasters show the changed footprint and exact undo/redo. |
 | Foliage and physics | `foliage.json` checks instances against the saved terrain, reloads the layer, erases the stroke and checks that an empty erase leaves the file alone. `physics.json` tracks the spawned entities, their transforms and colliders across an independent reload. |
 | Windows input | `ime.json` distinguishes directed Windows messages on a private desktop from any conversion observed from the installed IME. Check the recorded candidate and composition bounds, one UTF-16 commit, cancellation and keypad handling. |

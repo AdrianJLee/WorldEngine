@@ -1,6 +1,7 @@
 #pragma once
 
 #include "WUI/Common/EditorPanel.h"
+#include "WUI/Panels/AssetBindingHistory.h"
 #include "World/Renderer/SpriteAnimation.h"
 #include "World/Renderer/TextureAtlas.h"
 #include "World/RHI/Rhi.h"
@@ -21,6 +22,10 @@ namespace World
 		const char* Title() const override { return m_PanelTitle.c_str(); }
 
 		void OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host) override;
+		bool OnShortcut(uint32_t keyCode, bool ctrl, bool shift, bool alt) override
+		{
+			return m_AssetHistory.OnShortcut(keyCode, ctrl, shift, alt);
+		}
 
 		const std::string& LogicalPath() const noexcept { return m_LogicalPath; }
 		bool HasUnsavedChanges() const noexcept { return m_Dirty; }
@@ -44,8 +49,9 @@ namespace World
 		void SyncFromSelectedFrame();
 		void CommitToSelectedFrame();
 		std::filesystem::path ResolvePhysicalPath() const;
-		void EnsureAnimationAtlasLoaded();
+		void EnsureAnimationAtlasLoaded(std::shared_ptr<TextureAtlas> validated = {});
 
+		Editor::AssetBindingHistory m_AssetHistory;
 		std::string m_LogicalPath;
 		std::string m_PanelId;
 		std::string m_PanelTitle;

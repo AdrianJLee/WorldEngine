@@ -608,7 +608,14 @@ bool TableHeader(WuiContext& ctx, WuiId id, const WuiRect& table, const std::vec
 			std::string sortInfo;
 			if (sortColumn >= 0 && sortColumn < static_cast<int>(columns.size()))
 				sortInfo = "sort=" + columns[static_cast<size_t>(sortColumn)] + (ascending ? " asc" : " desc");
-			RegisterAccessNode(id, "table-header-row", table, std::string(), sortInfo, true, true);
+			// Even before sorting, the row needs a name for assistive clients.
+			std::string heading;
+			for (const auto& column : columns)
+			{
+				if (!heading.empty()) heading += " · ";
+				heading += column;
+			}
+			RegisterAccessNode(id, "table-header-row", table, heading, sortInfo, true, true);
 		}
 
 		const float fontSize = theme.FontSizeBody;

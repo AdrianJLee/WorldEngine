@@ -27,7 +27,9 @@ namespace World::Editor
 
 	{
 
-				static std::unordered_map<std::string, std::filesystem::path> s_ResolvedDiskPathCache;
+		static std::unordered_map<std::string, std::filesystem::path> s_ResolvedDiskPathCache;
+		static std::unordered_map<std::string, CubicBezierCurve> s_CurveThumbCache;
+		static std::unordered_map<std::string, std::string> s_AtlasTexCache;
 
 		std::filesystem::path ResolveAssetDiskPath(const std::string& logicalPath)
 		{
@@ -349,7 +351,6 @@ namespace World::Editor
 				{ 0.20f, 0.28f, 0.35f, 0.30f }, 1.0f);
 
 
-			static std::unordered_map<std::string, CubicBezierCurve> s_CurveThumbCache;
 			auto curveIt = s_CurveThumbCache.find(logicalPath);
 			if (curveIt == s_CurveThumbCache.end())
 			{
@@ -673,6 +674,19 @@ namespace World::Editor
 	}
 
 
+	void AssetThumbnailRenderer::Invalidate(const std::string& path)
+	{
+		auto drop = [&](auto& cache) {
+			if (path.empty()) cache.clear();
+			else cache.erase(path);
+		};
+		drop(s_ResolvedDiskPathCache);
+		drop(s_MaterialPropsCache);
+		drop(s_MeshWireframeCache);
+		drop(s_AtlasTexCache);
+		drop(s_CurveThumbCache);
+	}
+
 	void AssetThumbnailRenderer::DrawThumbnail(Wui::WuiContext& ctx, const Wui::WuiRect& rect,
 		const std::string& logicalPath, AssetCategory category, const Wui::WuiTheme& theme)
 	{
@@ -711,7 +725,6 @@ namespace World::Editor
 				&& logicalPath.rfind(".watlas") == logicalPath.size() - 7;
 			if (isAtlas)
 			{
-				static std::unordered_map<std::string, std::string> s_AtlasTexCache;
 				auto atlasIt = s_AtlasTexCache.find(logicalPath);
 				if (atlasIt == s_AtlasTexCache.end())
 				{

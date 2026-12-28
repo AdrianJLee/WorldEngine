@@ -3611,8 +3611,8 @@ namespace World
 		WE_SCHEMA_BODY(World, SplineComponent, Component)
 			WE_SCHEMA_META(Category("Rendering"),
 				Doc("3D parametric spline path for roads, rivers, fences and patrol rails."))
-			WE_FIELD(SplineMeshAsset, Asset, Of("Mesh"),
-				Doc("Mesh repeated or extruded along the spline curve."));
+			WE_FIELD(SplineMeshAsset, Asset, Of("Material"),
+				Doc("Material applied to the extruded road surface."));
 			WE_FIELD(MeshSpacing, Float, Range(0.1f, 100.0f), Default(2.0f),
 				Doc("Distance spacing between extruded mesh segments."));
 			WE_FIELD(RoadWidth, Float, Range(0.1f, 50.0f), Default(4.0f),
@@ -4065,6 +4065,8 @@ namespace World
 				Doc("Generic numerical blackboard value."));
 			WE_FIELD(TreeAssetId, UInt32,
 				Doc("Stable identifier of assigned behavior tree asset."));
+			WE_FIELD(BlackboardAssetId, UInt32, Default(0),
+				Doc("Stable identifier of the assigned blackboard asset."));
 			WE_FIELD(TargetEntity, UInt32,
 				Doc("Target entity handle in blackboard context."));
 			WE_FIELD(BlackboardTag, UInt32,

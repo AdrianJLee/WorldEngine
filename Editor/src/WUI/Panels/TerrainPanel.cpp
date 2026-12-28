@@ -1,9 +1,7 @@
 #include "World/Environment/PCGBiome.h"
-#include "WUI/Common/PanelTargets.h"
+#include "WUI/Common/AssetReferenceField.h"
 #include "World/Scene/Hierarchy.h"
 #include "WUI/Panels/TerrainPanel.h"
-#include "WUI/Common/EditorAssetCatalog.h"
-#include "WUI/Common/AssetThumbnailRenderer.h"
 #include "World/WUI/Widgets/WuiChrome.h"
 #include "World/WUI/WuiWidgets.h"
 #include "World/WUI/WuiLocalization.h"
@@ -122,6 +120,48 @@ namespace World
 		}
 	}
 
+	// A layer has no persistent ID in the terrain file. Keep a session identity that
+	// survives vector reallocations, and invalidate it on removal or file reload.
+	struct TerrainPanel::LayerTarget
+	{
+		std::weak_ptr<TerrainData> Terrain;
+		uint32_t Index;
+		uint64_t Id;
+
+		struct Edit final : IEditorCommand
+		{
+			Edit(const std::shared_ptr<LayerTarget>& target, const TerrainLayer& before, const TerrainLayer& after)
+				: Target(target), Before(before), After(after) {}
+
+			void Execute() override { Apply(After); }
+			void Undo() override { Apply(Before); }
+			std::string_view GetName() const override { return "Edit Terrain Layer Textures"; }
+
+			void Apply(const TerrainLayer& value)
+			{
+				const auto target = Target.lock();
+				if (!target) return;
+				const auto terrain = target->Terrain.lock();
+				if (!terrain || target->Index >= terrain->GetLayerCount()) return;
+				TerrainLayer layer = terrain->GetLayer(target->Index);
+				if (Before.AlbedoTexture.Path != After.AlbedoTexture.Path
+					|| Before.AlbedoTexture.Identity != After.AlbedoTexture.Identity)
+					layer.AlbedoTexture = value.AlbedoTexture;
+				if (Before.NormalTexture.Path != After.NormalTexture.Path
+					|| Before.NormalTexture.Identity != After.NormalTexture.Identity)
+					layer.NormalTexture = value.NormalTexture;
+				// Presets also edit the name and surface parameters in this same command.
+				if (Before.Name != After.Name) layer.Name = value.Name;
+				if (Before.Roughness != After.Roughness) layer.Roughness = value.Roughness;
+				if (Before.Tiling != After.Tiling) layer.Tiling = value.Tiling;
+				terrain->SetLayer(target->Index, layer);
+			}
+
+			std::weak_ptr<LayerTarget> Target;
+			TerrainLayer Before, After;
+		};
+	};
+
 	TerrainPanel::TerrainPanel()
 	{
 		CreateDefaultTerrain(256, 256, 1.0f);
@@ -133,26 +173,26 @@ namespace World
 		if (m_Terrain)
 		{
 			m_Terrain->GetLayer(0).Name = TPTr("paint.preset_grass", "草地");
-			m_Terrain->GetLayer(0).AlbedoTexture = AssetRef { StringPool::Get().InternPath("engine/textures/terrain/grass_albedo.png"), AssetId{} };
-			m_Terrain->GetLayer(0).NormalTexture = AssetRef { StringPool::Get().InternPath("engine/textures/terrain/grass_normal.png"), AssetId{} };
+			m_Terrain->GetLayer(0).AlbedoTexture = AssetRef { StringPool::Get().InternPath("engine/textures/terrain/grass_albedo.wtex"), AssetId{} };
+			m_Terrain->GetLayer(0).NormalTexture = AssetRef { StringPool::Get().InternPath("engine/textures/terrain/grass_normal.wtex"), AssetId{} };
 			m_Terrain->GetLayer(0).Roughness = 0.8f;
 			m_Terrain->GetLayer(0).Tiling = glm::vec2(10.0f, 10.0f);
 
 			m_Terrain->GetLayer(1).Name = TPTr("paint.preset_dirt", "泥土");
-			m_Terrain->GetLayer(1).AlbedoTexture = AssetRef { StringPool::Get().InternPath("engine/textures/terrain/dirt_albedo.png"), AssetId{} };
-			m_Terrain->GetLayer(1).NormalTexture = AssetRef { StringPool::Get().InternPath("engine/textures/terrain/dirt_normal.png"), AssetId{} };
+			m_Terrain->GetLayer(1).AlbedoTexture = AssetRef { StringPool::Get().InternPath("engine/textures/terrain/dirt_albedo.wtex"), AssetId{} };
+			m_Terrain->GetLayer(1).NormalTexture = AssetRef { StringPool::Get().InternPath("engine/textures/terrain/dirt_normal.wtex"), AssetId{} };
 			m_Terrain->GetLayer(1).Roughness = 0.9f;
 			m_Terrain->GetLayer(1).Tiling = glm::vec2(10.0f, 10.0f);
 
 			m_Terrain->GetLayer(2).Name = TPTr("paint.preset_rock", "岩石");
-			m_Terrain->GetLayer(2).AlbedoTexture = AssetRef { StringPool::Get().InternPath("engine/textures/terrain/rock_albedo.png"), AssetId{} };
-			m_Terrain->GetLayer(2).NormalTexture = AssetRef { StringPool::Get().InternPath("engine/textures/terrain/rock_normal.png"), AssetId{} };
+			m_Terrain->GetLayer(2).AlbedoTexture = AssetRef { StringPool::Get().InternPath("engine/textures/terrain/rock_albedo.wtex"), AssetId{} };
+			m_Terrain->GetLayer(2).NormalTexture = AssetRef { StringPool::Get().InternPath("engine/textures/terrain/rock_normal.wtex"), AssetId{} };
 			m_Terrain->GetLayer(2).Roughness = 0.6f;
 			m_Terrain->GetLayer(2).Tiling = glm::vec2(5.0f, 5.0f);
 
 			m_Terrain->GetLayer(3).Name = TPTr("paint.preset_sand", "河砂");
-			m_Terrain->GetLayer(3).AlbedoTexture = AssetRef { StringPool::Get().InternPath("engine/textures/terrain/sand_albedo.png"), AssetId{} };
-			m_Terrain->GetLayer(3).NormalTexture = AssetRef { StringPool::Get().InternPath("engine/textures/terrain/sand_normal.png"), AssetId{} };
+			m_Terrain->GetLayer(3).AlbedoTexture = AssetRef { StringPool::Get().InternPath("engine/textures/terrain/sand_albedo.wtex"), AssetId{} };
+			m_Terrain->GetLayer(3).NormalTexture = AssetRef { StringPool::Get().InternPath("engine/textures/terrain/sand_normal.wtex"), AssetId{} };
 			m_Terrain->GetLayer(3).Roughness = 0.9f;
 			m_Terrain->GetLayer(3).Tiling = glm::vec2(10.0f, 10.0f);
 		}
@@ -169,6 +209,8 @@ namespace World
 
 		if (m_Terrain->LoadFromFile(path))
 		{
+			m_LayerTargets.erase(std::remove_if(m_LayerTargets.begin(), m_LayerTargets.end(),
+				[this](const auto& target) { return target->Terrain.lock() == m_Terrain; }), m_LayerTargets.end());
 			m_LoadedPath = path;
 			m_Dirty = false;
 			m_StatusFeedback = TPFmt("status.loaded", "已加载地形资产: {path}", { { "path", path } });
@@ -558,16 +600,16 @@ namespace World
 				TerrainLayer newLayer;
 				static const char* kDefaultNames[4] = { "草地", "泥土", "岩石", "河砂" };
 				static const char* kDefaultAlbedo[4] = {
-					"engine/textures/terrain/grass_albedo.png",
-					"engine/textures/terrain/dirt_albedo.png",
-					"engine/textures/terrain/rock_albedo.png",
-					"engine/textures/terrain/sand_albedo.png"
+					"engine/textures/terrain/grass_albedo.wtex",
+					"engine/textures/terrain/dirt_albedo.wtex",
+					"engine/textures/terrain/rock_albedo.wtex",
+					"engine/textures/terrain/sand_albedo.wtex"
 				};
 				static const char* kDefaultNormal[4] = {
-					"engine/textures/terrain/grass_normal.png",
-					"engine/textures/terrain/dirt_normal.png",
-					"engine/textures/terrain/rock_normal.png",
-					"engine/textures/terrain/sand_normal.png"
+					"engine/textures/terrain/grass_normal.wtex",
+					"engine/textures/terrain/dirt_normal.wtex",
+					"engine/textures/terrain/rock_normal.wtex",
+					"engine/textures/terrain/sand_normal.wtex"
 				};
 				newLayer.Name = kDefaultNames[idx % 4];
 				newLayer.AlbedoTexture = AssetRef { StringPool::Get().InternPath(kDefaultAlbedo[idx % 4]), AssetId{} };
@@ -577,6 +619,11 @@ namespace World
 				m_Terrain->AddLayer(newLayer);
 			}
 		}
+
+		if (m_Terrain && m_ActivePaintLayer >= m_Terrain->GetLayerCount())
+			SetActivePaintLayer(0);
+		m_LayerTargets.erase(std::remove_if(m_LayerTargets.begin(), m_LayerTargets.end(),
+			[](const auto& target) { return target->Terrain.expired(); }), m_LayerTargets.end());
 
 		// 1. 动态增加与移除材质层入口
 		const float halfBtnW = (contentWidth - theme.PadSmall) * 0.5f;
@@ -592,22 +639,21 @@ namespace World
 				newLayer.Roughness = 0.85f;
 				newLayer.Tiling = glm::vec2(10.0f, 10.0f);
 				static const char* kDefaultAlbedo[4] = {
-					"engine/textures/terrain/grass_albedo.png",
-					"engine/textures/terrain/dirt_albedo.png",
-					"engine/textures/terrain/rock_albedo.png",
-					"engine/textures/terrain/sand_albedo.png"
+					"engine/textures/terrain/grass_albedo.wtex",
+					"engine/textures/terrain/dirt_albedo.wtex",
+					"engine/textures/terrain/rock_albedo.wtex",
+					"engine/textures/terrain/sand_albedo.wtex"
 				};
 				static const char* kDefaultNormal[4] = {
-					"engine/textures/terrain/grass_normal.png",
-					"engine/textures/terrain/dirt_normal.png",
-					"engine/textures/terrain/rock_normal.png",
-					"engine/textures/terrain/sand_normal.png"
+					"engine/textures/terrain/grass_normal.wtex",
+					"engine/textures/terrain/dirt_normal.wtex",
+					"engine/textures/terrain/rock_normal.wtex",
+					"engine/textures/terrain/sand_normal.wtex"
 				};
 				newLayer.AlbedoTexture = AssetRef { StringPool::Get().InternPath(kDefaultAlbedo[newIdx % 4]), AssetId{} };
 				newLayer.NormalTexture = AssetRef { StringPool::Get().InternPath(kDefaultNormal[newIdx % 4]), AssetId{} };
 				m_Terrain->AddLayer(newLayer);
 				SetActivePaintLayer(newIdx);
-				m_CachedPaintLayer = -1;
 				m_StatusFeedback = TPFmt("status.layer_added", "已添加地表材质层: {name}", { { "name", newLayer.Name } });
 				host.MarkDocumentDirty();
 			}
@@ -623,10 +669,17 @@ namespace World
 			TPTr("paint.btn_remove_layer", "- 移除选中层"), remTheme) && canRemove)
 		{
 			const uint32_t toRemove = m_ActivePaintLayer;
-			m_Terrain->RemoveLayer(toRemove);
-			if (m_ActivePaintLayer >= m_Terrain->GetLayerCount())
-				m_ActivePaintLayer = m_Terrain->GetLayerCount() - 1;
-			m_CachedPaintLayer = -1;
+			if (m_Terrain->RemoveLayer(toRemove))
+			{
+				m_LayerTargets.erase(std::remove_if(m_LayerTargets.begin(), m_LayerTargets.end(),
+					[&](const auto& target) {
+						if (target->Terrain.lock() != m_Terrain) return false;
+						if (target->Index == toRemove) return true;
+						if (target->Index > toRemove) --target->Index;
+						return false;
+					}), m_LayerTargets.end());
+				SetActivePaintLayer(std::min(toRemove, m_Terrain->GetLayerCount() - 1));
+			}
 			m_StatusFeedback = TPFmt("status.layer_removed", "已移除材质层 #{index}", { { "index", std::to_string(toRemove + 1) } });
 			host.MarkDocumentDirty();
 		}
@@ -667,7 +720,6 @@ namespace World
 			if (Wui::Button(ctx, Wui::HashId(("terrain.paint.layer." + std::to_string(i)).c_str()), itemRect, title, itemTheme))
 			{
 				SetActivePaintLayer(i);
-				m_CachedPaintLayer = -1;
 			}
 		}
 		const int totalGridRows = static_cast<int>((layerCount + 1) / 2);
@@ -700,194 +752,111 @@ namespace World
 		for (const auto& p : presets)
 			presetLabels.push_back(p.Label);
 
-		int curPresetIdx = 0;
-		if (Wui::Combo(ctx, Wui::HashId("terrain.layer.preset_combo"), presetRect, "", presetLabels, curPresetIdx, theme) && curPresetIdx > 0)
-		{
-			if (m_Terrain && m_ActivePaintLayer < m_Terrain->GetLayerCount())
-			{
-				auto& layer = m_Terrain->GetLayer(m_ActivePaintLayer);
-				const auto& p = presets[curPresetIdx];
-				layer.Name = p.LocalizedName;
-				layer.AlbedoTexture.Path = StringPool::Get().InternPath(p.Albedo);
-				layer.NormalTexture.Path = StringPool::Get().InternPath(p.Normal);
-				layer.Roughness = p.Roughness;
-				layer.Tiling = p.Tiling;
-				m_CachedPaintLayer = -1;
-				m_StatusFeedback = TPFmt("status.preset_applied", "已为材质层 #{index} 应用预设: {name}",
-					{ { "index", std::to_string(m_ActivePaintLayer + 1) }, { "name", layer.Name } });
-				host.MarkDocumentDirty();
-			}
-		}
-		currentY += 28.0f;
-
 		if (m_Terrain && m_ActivePaintLayer < m_Terrain->GetLayerCount())
 		{
-			TerrainLayer& layer = m_Terrain->GetLayer(m_ActivePaintLayer);
-			if (m_CachedPaintLayer != static_cast<int>(m_ActivePaintLayer))
+			auto found = std::find_if(m_LayerTargets.begin(), m_LayerTargets.end(), [&](const auto& target) {
+				return target->Index == m_ActivePaintLayer && target->Terrain.lock() == m_Terrain;
+			});
+			if (found == m_LayerTargets.end())
 			{
-				m_EditLayerName = layer.Name;
-				m_EditLayerAlbedo = layer.AlbedoTexture.Path.IsValid() ? std::string(StringPool::Get().PathOf(layer.AlbedoTexture.Path)) : "";
-				m_EditLayerNormal = layer.NormalTexture.Path.IsValid() ? std::string(StringPool::Get().PathOf(layer.NormalTexture.Path)) : "";
-				m_CachedPaintLayer = static_cast<int>(m_ActivePaintLayer);
+				m_LayerTargets.push_back(std::make_shared<LayerTarget>(
+					LayerTarget{ m_Terrain, m_ActivePaintLayer, ++m_NextLayerId }));
+				found = m_LayerTargets.end() - 1;
 			}
+			const auto target = *found;
+			const std::string owner = std::to_string(static_cast<uint32_t>(m_BoundEntity))
+				+ "/" + std::to_string(target->Id);
+			TerrainLayer& layer = m_Terrain->GetLayer(m_ActivePaintLayer);
+			const auto commit = [&](const TerrainLayer& changed) {
+				auto command = std::make_unique<LayerTarget::Edit>(target, layer, changed);
+				command->Execute();
+				host.PushCommand(std::move(command));
+				host.MarkDocumentDirty();
+			};
+			int curPresetIdx = 0;
+			if (Wui::Combo(ctx, Wui::HashId(("terrain.layer.preset_combo/" + owner).c_str()), presetRect,
+				"", presetLabels, curPresetIdx, theme) && curPresetIdx > 0 && !host.IsReadOnlyMode())
+			{
+				const auto& p = presets[curPresetIdx];
+				TerrainLayer changed = layer;
+				changed.Name = p.LocalizedName;
+				changed.AlbedoTexture = AssetRef::FromPath(p.Albedo);
+				changed.NormalTexture = AssetRef::FromPath(p.Normal);
+				changed.Roughness = p.Roughness;
+				changed.Tiling = p.Tiling;
+				commit(changed);
+				m_StatusFeedback = TPFmt("status.preset_applied", "Applied preset {name} to layer #{index}",
+					{ { "index", std::to_string(m_ActivePaintLayer + 1) }, { "name", layer.Name } });
+			}
+			currentY += 28.0f;
 
 			Wui::Label(ctx, { startX, currentY + 4.0f }, TPTr("paint.inspector_title", "材质层参数检视"), theme.Accent, theme.FontSizeSmall);
 			currentY += 24.0f;
 
 			const float fieldLabelW = 85.0f;
 			Wui::Label(ctx, { startX, currentY + 4.0f }, TPTr("paint.name", "层名称:"), theme.TextMuted, theme.FontSizeSmall);
-			if (Wui::TextField(ctx, Wui::HashId("terrain.layer.name"), { startX + fieldLabelW, currentY, contentWidth - fieldLabelW, 22.0f }, m_EditLayerName, theme))
+			const auto nameId = Wui::HashId(("terrain.layer.name/" + owner).c_str());
+			if (ctx.Focus() != nameId)
+				m_EditLayerName = layer.Name;
+			if (Wui::TextField(ctx, nameId, { startX + fieldLabelW, currentY, contentWidth - fieldLabelW, 22.0f }, m_EditLayerName, theme))
 			{
 				layer.Name = m_EditLayerName;
 				host.MarkDocumentDirty();
 			}
 			currentY += 26.0f;
 
-			Wui::Label(ctx, { startX, currentY + 3.0f }, TPTr("paint.albedo", "漫反射贴图:"), theme.TextMuted, theme.FontSizeSmall);
-			const float thumbSize = 22.0f;
-			const float thumbPad = 4.0f;
-			const Wui::WuiRect albThumbRect { startX + fieldLabelW, currentY, thumbSize, thumbSize };
-			const Wui::WuiRect albComboRect { startX + fieldLabelW + thumbSize + thumbPad, currentY, contentWidth - fieldLabelW - thumbSize - thumbPad, 22.0f };
+			const auto textureRow = [&](bool albedo)
+			{
+				const std::string label = albedo ? TPTr("paint.albedo", "Albedo:") : TPTr("paint.normal", "Normal:");
+				Wui::Label(ctx, { startX, currentY + 3.0f }, label, theme.TextMuted, theme.FontSizeSmall);
+				const Wui::WuiRect field { startX + fieldLabelW, currentY, contentWidth - fieldLabelW, 24.0f };
+				currentY += 28.0f;
 
-			if (!m_EditLayerAlbedo.empty() && m_EditLayerAlbedo != "(none)")
-			{
-				Editor::AssetThumbnailRenderer::DrawThumbnail(ctx, albThumbRect, m_EditLayerAlbedo, AssetCategory::Texture, theme);
-				Wui::HighlightOutline(ctx, albThumbRect, theme.BorderStrong, 3.0f, 1.0f);
-			}
-			else
-			{
-				Wui::PanelBackground(ctx, albThumbRect, theme.ContentBg, 3.0f);
-				Wui::HighlightOutline(ctx, albThumbRect, theme.Border, 3.0f, 1.0f);
-				Wui::Label(ctx, { albThumbRect.X + thumbSize * 0.5f - 4.0f, albThumbRect.Y + (thumbSize - 14.0f) * 0.5f }, "+", theme.TextDisabled, 12.0f);
-			}
-			Wui::Tooltip(ctx, albThumbRect, m_EditLayerAlbedo.empty() || m_EditLayerAlbedo == "(none)" ? "Albedo" : (m_EditLayerAlbedo + " "));
-			if (PanelTargets::Action(ctx, "terrain.albedo.thumbnail", albThumbRect, "Albedo", theme,
-					!host.IsReadOnlyMode(), PanelTargets::Id(m_LoadedPath + "/" + std::to_string(m_ActivePaintLayer) + "/" + m_EditLayerAlbedo), "asset").Activated)
-			{
-				host.OpenAssetPicker("Albedo", AssetCategory::Texture, [this, &layer, &host](const std::string& picked) {
-					const auto& texPaths = Editor::AssetCatalog::PathsFor(EditorAssetKind::TextureAsset);
-					layer.AlbedoTexture.Path = picked.empty() ? PathId() : StringPool::Get().InternPath(picked);
-					m_EditLayerAlbedo = picked;
-					if (picked.find("_albedo") != std::string::npos)
+				const AssetRef& ref = albedo ? layer.AlbedoTexture : layer.NormalTexture;
+				const std::string current = ref.HasPath() ? StringPool::Get().PathOf(ref.Path) : std::string();
+				std::string picked = current;
+				Editor::AssetFieldOptions options;
+				options.Extensions = ".wtex";
+				options.Enabled = !host.IsReadOnlyMode();
+				options.Owner = owner;
+				options.Tooltip = albedo
+					? TPTr("paint.albedo_tip", "Select an albedo texture. A matching _normal texture in the same folder is applied with it.")
+					: TPTr("paint.normal_tip", "Select a linear normal map. Clear to use the layer default.");
+				const auto id = Wui::HashId(albedo ? "terrain.layer.albedo_combo" : "terrain.layer.normal_combo");
+				if (!Editor::AssetReferenceField(ctx, id, field, label, picked, options, host)
+					|| !options.Enabled || picked == current)
+					return;
+
+				TerrainLayer changed = layer;
+				(albedo ? changed.AlbedoTexture : changed.NormalTexture) =
+					picked.empty() ? AssetRef{} : AssetRef::FromPath(picked);
+				if (albedo && !picked.empty())
+				{
+					// Match only a sibling of the selected file, never a same-named file in the other root.
+					const auto path = std::filesystem::u8path(picked);
+					std::string stem = path.stem().u8string();
+					const auto tag = stem.rfind("_albedo");
+					if (tag != std::string::npos)
 					{
-						std::string pairedNorm = picked;
-						size_t pPos = pairedNorm.find("_albedo");
-						pairedNorm.replace(pPos, 7, "_normal");
-						if (std::find(texPaths.begin(), texPaths.end(), pairedNorm) != texPaths.end())
-						{
-							layer.NormalTexture.Path = StringPool::Get().InternPath(pairedNorm);
-							m_EditLayerNormal = pairedNorm;
-						}
-					}
-					m_StatusFeedback = TPFmt("status.albedo_set", "已设置漫反射贴图: {path}", { { "path", picked.empty() ? "(none)" : picked } });
-					host.MarkDocumentDirty();
-				});
-			}
-
-			const auto& texPaths = Editor::AssetCatalog::PathsFor(EditorAssetKind::TextureAsset);
-			std::vector<std::string> albOptions;
-			albOptions.push_back("(none)");
-			for (const auto& tp : texPaths)
-				albOptions.push_back(tp);
-
-			int curAlbIdx = 0;
-			if (!m_EditLayerAlbedo.empty())
-			{
-				std::string normAlb = (m_EditLayerAlbedo.rfind("engine/", 0) == 0) ? m_EditLayerAlbedo.substr(7) : m_EditLayerAlbedo;
-				for (size_t ai = 0; ai < albOptions.size(); ++ai) {
-					std::string optNorm = (albOptions[ai].rfind("engine/", 0) == 0) ? albOptions[ai].substr(7) : albOptions[ai];
-					if (optNorm == normAlb) {
-						curAlbIdx = static_cast<int>(ai);
-						break;
+						stem.replace(tag, 7, "_normal");
+						const auto paired = path.parent_path() / std::filesystem::u8path(stem + path.extension().u8string());
+						const auto logical = paired.generic_u8string();
+						const bool engine = logical.rfind("engine/", 0) == 0;
+						const auto& root = engine ? Paths::EngineContentRoot() : Paths::AssetRoot();
+						std::error_code ec;
+						if (!root.empty() && std::filesystem::is_regular_file(root /
+							(engine ? std::filesystem::u8path(logical.substr(7)) : paired), ec))
+							changed.NormalTexture = AssetRef::FromPath(logical);
 					}
 				}
-				if (curAlbIdx == 0 && m_EditLayerAlbedo != "(none)")
-				{
-					albOptions.push_back(m_EditLayerAlbedo);
-					curAlbIdx = static_cast<int>(albOptions.size() - 1);
-				}
-			}
-
-			if (Wui::SearchableCombo(ctx, Wui::HashId("terrain.layer.albedo_combo"), albComboRect, "", albOptions, curAlbIdx, theme))
-			{
-				const std::string picked = (curAlbIdx <= 0) ? "" : albOptions[curAlbIdx];
-				layer.AlbedoTexture.Path = picked.empty() ? PathId() : StringPool::Get().InternPath(picked);
-				m_EditLayerAlbedo = picked;
-				if (picked.find("_albedo") != std::string::npos)
-				{
-					std::string pairedNorm = picked;
-					size_t pPos = pairedNorm.find("_albedo");
-					pairedNorm.replace(pPos, 7, "_normal");
-					if (std::find(texPaths.begin(), texPaths.end(), pairedNorm) != texPaths.end())
-					{
-						layer.NormalTexture.Path = StringPool::Get().InternPath(pairedNorm);
-						m_EditLayerNormal = pairedNorm;
-					}
-				}
-				m_StatusFeedback = TPFmt("status.albedo_set", "已设置漫反射贴图: {path}", { { "path", picked.empty() ? "(none)" : picked } });
-				host.MarkDocumentDirty();
-			}
-			currentY += 26.0f;
-
-			Wui::Label(ctx, { startX, currentY + 3.0f }, TPTr("paint.normal", "法线贴图:"), theme.TextMuted, theme.FontSizeSmall);
-			const Wui::WuiRect normThumbRect { startX + fieldLabelW, currentY, thumbSize, thumbSize };
-			const Wui::WuiRect normComboRect { startX + fieldLabelW + thumbSize + thumbPad, currentY, contentWidth - fieldLabelW - thumbSize - thumbPad, 22.0f };
-
-			if (!m_EditLayerNormal.empty() && m_EditLayerNormal != "(none)")
-			{
-				Editor::AssetThumbnailRenderer::DrawThumbnail(ctx, normThumbRect, m_EditLayerNormal, AssetCategory::Texture, theme);
-				Wui::HighlightOutline(ctx, normThumbRect, theme.BorderStrong, 3.0f, 1.0f);
-			}
-			else
-			{
-				Wui::PanelBackground(ctx, normThumbRect, theme.ContentBg, 3.0f);
-				Wui::HighlightOutline(ctx, normThumbRect, theme.Border, 3.0f, 1.0f);
-				Wui::Label(ctx, { normThumbRect.X + thumbSize * 0.5f - 4.0f, normThumbRect.Y + (thumbSize - 14.0f) * 0.5f }, "+", theme.TextDisabled, 12.0f);
-			}
-			Wui::Tooltip(ctx, normThumbRect, m_EditLayerNormal.empty() || m_EditLayerNormal == "(none)" ? "Normal" : (m_EditLayerNormal + " "));
-			if (PanelTargets::Action(ctx, "terrain.normal.thumbnail", normThumbRect, "Normal", theme,
-					!host.IsReadOnlyMode(), PanelTargets::Id(m_LoadedPath + "/" + std::to_string(m_ActivePaintLayer) + "/" + m_EditLayerNormal), "asset").Activated)
-			{
-				host.OpenAssetPicker("Normal", AssetCategory::Texture, [this, &layer, &host](const std::string& picked) {
-					layer.NormalTexture.Path = picked.empty() ? PathId() : StringPool::Get().InternPath(picked);
-					m_EditLayerNormal = picked;
-					m_StatusFeedback = TPFmt("status.normal_set", "已设置法线贴图: {path}", { { "path", picked.empty() ? "(none)" : picked } });
-					host.MarkDocumentDirty();
-				});
-			}
-
-			std::vector<std::string> normOptions;
-			normOptions.push_back("(none)");
-			for (const auto& tp : texPaths)
-				normOptions.push_back(tp);
-
-			int curNormIdx = 0;
-			if (!m_EditLayerNormal.empty())
-			{
-				std::string normNorm = (m_EditLayerNormal.rfind("engine/", 0) == 0) ? m_EditLayerNormal.substr(7) : m_EditLayerNormal;
-				for (size_t ni = 0; ni < normOptions.size(); ++ni) {
-					std::string optNorm = (normOptions[ni].rfind("engine/", 0) == 0) ? normOptions[ni].substr(7) : normOptions[ni];
-					if (optNorm == normNorm) {
-						curNormIdx = static_cast<int>(ni);
-						break;
-					}
-				}
-				if (curNormIdx == 0 && m_EditLayerNormal != "(none)")
-				{
-					normOptions.push_back(m_EditLayerNormal);
-					curNormIdx = static_cast<int>(normOptions.size() - 1);
-				}
-			}
-
-			if (Wui::SearchableCombo(ctx, Wui::HashId("terrain.layer.normal_combo"), normComboRect, "", normOptions, curNormIdx, theme))
-			{
-				const std::string picked = (curNormIdx <= 0) ? "" : normOptions[curNormIdx];
-				layer.NormalTexture.Path = picked.empty() ? PathId() : StringPool::Get().InternPath(picked);
-				m_EditLayerNormal = picked;
-				m_StatusFeedback = TPFmt("status.normal_set", "已设置法线贴图: {path}", { { "path", picked.empty() ? "(none)" : picked } });
-				host.MarkDocumentDirty();
-			}
-			currentY += 26.0f;
+				commit(changed);
+				const std::string name = picked.empty() ? TPTr("paint.none", "(none)")
+					: std::filesystem::u8path(picked).filename().u8string();
+				m_StatusFeedback = albedo ? TPFmt("status.albedo_set", "Albedo set to {path}", { { "path", name } })
+					: TPFmt("status.normal_set", "Normal set to {path}", { { "path", name } });
+			};
+			textureRow(true);
+			textureRow(false);
 
 			const float halfW = (contentWidth - 65.0f - theme.PadSmall) * 0.5f;
 			Wui::Label(ctx, { startX, currentY + 4.0f }, TPTr("paint.roughness_tiling", "粗糙度 / 平铺:"), theme.TextMuted, theme.FontSizeSmall);

@@ -641,6 +641,7 @@ void AppendCollectionElementFields(std::vector<PropertyNode>& out, const Schema:
 				row.Name = field.Name;
 				row.Type = field.K;
 				row.Doc = field.Meta.Doc;
+				row.ReadOnly = field.Meta.ReadOnly;
 				if (field.Collection != Schema::CollectionKind::None)
 				{
 					row.Type = Schema::Kind::Object;
@@ -663,8 +664,9 @@ void AppendCollectionElementFields(std::vector<PropertyNode>& out, const Schema:
 						else
 							row.ReadOnly = true;
 					}
-					else if (field.ElementKind == Schema::Kind::Asset)
-						row.TypeName = field.AssetTypeName ? field.AssetTypeName : "";
+					else if (field.ElementKind == Schema::Kind::Asset || !field.Meta.AssetType.empty())
+						row.TypeName = !field.Meta.AssetType.empty() ? field.Meta.AssetType
+							: (field.AssetTypeName ? field.AssetTypeName : "");
 					else if (ComponentPropertyModel::IsSummaryKind(field.ElementKind))
 						row.ReadOnly = true;
 				}
@@ -689,8 +691,9 @@ void AppendCollectionElementFields(std::vector<PropertyNode>& out, const Schema:
 						else
 							row.ReadOnly = true;
 					}
-					else if (field.K == Schema::Kind::Asset)
-						row.TypeName = field.AssetTypeName ? field.AssetTypeName : "";
+					else if (field.K == Schema::Kind::Asset || !field.Meta.AssetType.empty())
+						row.TypeName = !field.Meta.AssetType.empty() ? field.Meta.AssetType
+							: (field.AssetTypeName ? field.AssetTypeName : "");
 					else if (ComponentPropertyModel::IsSummaryKind(field.K))
 						row.ReadOnly = true;
 					row.Value = CollectionElementLeafSeed(field);
@@ -856,7 +859,8 @@ size_t BuildScriptTableSchema(const PropertyNode& property, const std::string& i
 					if (!field.GetEnum)
 						field.Meta.ReadOnly = true;
 				}
-				else if (child.Type == Schema::Kind::Asset)
+				else if (child.Type == Schema::Kind::Asset
+					|| (child.Type == Schema::Kind::UInt64 && child.TypeName == kScriptEntityRefAssetType))
 				{
 					field.Meta.AssetType = child.TypeName;
 				}
@@ -869,26 +873,26 @@ size_t BuildScriptTableSchema(const PropertyNode& property, const std::string& i
 						|| property.Collection == PropertyCollection::Map);
 				if (declared && elementRow)
 				{
+					if (!declared->Meta.AssetType.empty())
+						field.Meta.AssetType = declared->Meta.AssetType;
+					else if (declared->AssetTypeName && child.Type == Schema::Kind::Asset)
+						field.Meta.AssetType = declared->AssetTypeName;
 					field.Meta.Min = declared->Meta.Min;
 					field.Meta.Max = declared->Meta.Max;
 					field.Meta.Unit = declared->Meta.Unit;
 					field.Meta.Step = declared->Meta.Step;
 				}
+				// A plain string's TypeName can be "String". Only the actual
+				// declaration may promote it to an asset or an entity reference.
+				const Schema::FieldSchema* childDeclared = nullptr;
+				if (schemas && property.Collection == PropertyCollection::Struct && !property.TypeName.empty())
+					if (const Schema::TypeSchema* owner = schemas->Find(property.TypeName))
+						childDeclared = FindScriptSchemaField(*owner, child.Name);
+				if (childDeclared && !childDeclared->Meta.AssetType.empty())
+					field.Meta.AssetType = childDeclared->Meta.AssetType;
 				if (child.Type == Schema::Kind::Object)
 				{
 					field.Meta.DisplayName = PropertyNodeTypeText(child);
-					const Schema::FieldSchema* childDeclared = nullptr;
-					if (schemas && property.Collection == PropertyCollection::Struct
-						&& !property.TypeName.empty())
-					{
-						if (const Schema::TypeSchema* owner = schemas->Find(property.TypeName))
-							for (const Schema::FieldSchema& candidate : owner->Fields)
-								if (candidate.Name == child.Name)
-								{
-									childDeclared = &candidate;
-									break;
-								}
-					}
 					const size_t childNode = PropertyNodeExpandable(child)
 						? BuildScriptTableSchema(child, idPath + "." + child.Name, depth + 1, schemas, childDeclared)
 						: kScriptTableNoNode;
@@ -999,7 +1003,12 @@ PropertyNode HydratePlainContainer(const Schema::FieldSchema& field, const Schem
 				? PropertyCollection::Map : PropertyCollection::Array;
 			container.ElementKind = field.ElementKind;
 			container.KeyKind = field.KeyKind;
-			if (field.ElementTypeName)
+			if (!field.Meta.AssetType.empty())
+				container.TypeName = field.Meta.AssetType;
+			else if (field.ElementKind == Schema::Kind::Asset && field.AssetTypeName)
+				container.TypeName = field.AssetTypeName;
+			else if (field.ElementTypeName && (field.ElementKind == Schema::Kind::Asset
+				|| field.ElementKind == Schema::Kind::Object || field.ElementKind == Schema::Kind::Enum))
 				container.TypeName = field.ElementTypeName;
 			const Schema::TypeSchema* elementSchema = field.GetElementNested ? field.GetElementNested() : nullptr;
 			if (!elementSchema && schemas && !container.TypeName.empty())

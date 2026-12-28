@@ -238,7 +238,6 @@ EditorShell::EditorShell(EditorLayer& editor, bool launcherMode) : m_Editor(edit
 		m_PanelRegistry.emplace("levels", std::make_unique<LevelPanel>());
 		m_PanelRegistry.emplace("data_layers", std::make_unique<DataLayersPanel>());
 		m_PanelRegistry.emplace("input", std::make_unique<InputMapPanel>());
-		m_PanelRegistry.emplace("gallery", std::make_unique<WidgetGalleryPanel>());
 		m_PanelRegistry.emplace("texture_settings", std::make_unique<TextureSettingsPanel>());
 		m_PanelRegistry.emplace("scripts", std::make_unique<ScriptsPanel>());
 		m_PanelRegistry.emplace("ui_designer", std::make_unique<UiDesignerPanel>());
@@ -1485,7 +1484,6 @@ std::string EditorShell::PanelTitle(const std::string& id) const{
 			{ "save",            { "panel.save", "Save" } },
 			{ "levels",          { "panel.levels", "Levels" } },
 			{ "data_layers",     { "panel.data_layers", "Data Layers" } },
-			{ "gallery",         { "panel.gallery", "Widget Gallery" } },
 			{ "input",           { "panel.input", "Input Map" } },
 			{ "scripts",         { "panel.scripts", "Scripts" } },
 			{ "plugins",         { "panel.plugins.title", "Plugins" } },

@@ -1,6 +1,7 @@
 #include "WUI/Panels/UiDesignerPanel.h"
 #include "WUI/Panels/UiDesignerPanel_Effects.h"
 
+#include "WUI/Common/AssetReferenceField.h"
 #include "WUI/Common/AssetThumbnailRenderer.h"
 #include "World/Asset/AssetThumbnailCache.h"
 #include "World/Renderer/UiMaterialCompiler.h"
@@ -241,17 +242,20 @@ namespace World
 		{
 			if (draft.SavedTexture != pass.Texture) draft.Texture = draft.SavedTexture = pass.Texture;
 			const auto choose = tr("choose", "Choose texture");
-			if (button("choose", choose, tr("texture_tip", "Preview a project texture before enabling it.")))
+			Editor::AssetFieldOptions options;
+			options.Owner = owner + pass.Key + "/texture";
+			options.Extensions = ".wtex|.png|.jpg|.jpeg|.tga|.bmp";
+			options.Tooltip = tr("texture_tip", "Preview a project texture before enabling it.");
+			if (Editor::AssetReferenceField(ctx, fieldId("choose"), row(), choose, draft.Texture, options, host)
+				&& draft.Texture.empty() && !pass.Texture.empty())
 			{
-				std::weak_ptr<EffectDraft> weak = holder;
-				host.OpenAssetPicker(choose, AssetCategory::Texture, [weak](const std::string& path)
-				{
-					if (auto selected = weak.lock()) selected->Texture = path;
-				});
+				// An enabled texture pass cannot reference an empty texture.
+				pass.Texture.clear();
+				pass.Enabled = false;
+				changed = true;
 			}
 			if (!draft.Texture.empty())
 			{
-				note(draft.Texture, theme.TextMuted);
 				const float size = std::min(96.0f, width);
 				Editor::AssetThumbnailRenderer::DrawThumbnail(ctx, { x, y, size, size }, draft.Texture, AssetCategory::Texture, theme);
 				y += size + 8;

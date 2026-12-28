@@ -29,7 +29,7 @@ target_compile_definitions(Editor PRIVATE
 
 
 
-file(GLOB_RECURSE EDITOR_SOURCES 
+file(GLOB_RECURSE EDITOR_SOURCES CONFIGURE_DEPENDS
     "src/*.h"
     "src/*.cpp"
 )

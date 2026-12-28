@@ -38,6 +38,8 @@ namespace World
 		void PopulateProjectAssets();
 		bool MatchesFilter(const AssetItem& item) const;
 
+		uint64_t m_IndexGeneration = 0;
+		bool m_IndexPending = false;
 		bool m_IsOpen = false;
 		std::string m_Title = "Select Asset";
 		AssetCategory m_FilterCategory = AssetCategory::Unknown;

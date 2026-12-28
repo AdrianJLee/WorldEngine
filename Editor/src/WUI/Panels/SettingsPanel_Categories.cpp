@@ -98,7 +98,7 @@ namespace World
 				if (error) *error = "Path must use '/' separators";
 				return false;
 			}
-			const std::filesystem::path path(trimmed);
+			const auto path = std::filesystem::u8path(trimmed);
 			if (path.is_absolute() || path.has_root_name())
 			{
 				if (error) *error = "Path must be relative";
@@ -117,7 +117,7 @@ namespace World
 			{
 				if (!cleaned.empty() && cleaned.back() != '/')
 					cleaned += '/';
-				cleaned += part.string();
+				cleaned += part.generic_u8string();
 			}
 			if (normalized)
 				*normalized = cleaned.empty() ? trimmed : cleaned;
@@ -392,21 +392,10 @@ namespace World
 			[this] { return m_Manifest.Renderer == "opengl"; },
 			FlagFn {});
 
-		std::vector<SettingOption> sceneOptions;
-		for (const std::string& scene : m_SceneOptions)
-			sceneOptions.push_back(SettingOption { scene, scene });
-		if (!m_Manifest.StartScene.empty() &&
-			std::none_of(sceneOptions.begin(), sceneOptions.end(), [this](const SettingOption& opt)
-				{ return opt.Value == m_Manifest.StartScene; }))
 		{
-			sceneOptions.push_back(SettingOption { m_Manifest.StartScene, m_Manifest.StartScene });
-		}
-		{
-			SettingDescriptor startScene = describe("project.start_scene", "Startup", SettingType::Enum,
+			SettingDescriptor startScene = describe("project.start_scene", "Startup", SettingType::Path,
 				SettingApply::NextPlay, "Start Scene",
 				"Start scene\nDefault .wlevel loaded when launching Runtime or packaged builds (relative to content root).\nTakes effect on the next Runtime launch.");
-			startScene.Searchable = true;
-			startScene.Options = std::move(sceneOptions);
 			startScene.Read = [this] { return m_Manifest.StartScene; };
 			startScene.Write = [this, markChanged](const std::string& value, std::string* error)
 			{
@@ -416,13 +405,10 @@ namespace World
 					if (error) *error = Wui::Tr("settings.project.start_scene.error", "Start scene must be a valid relative path");
 					return false;
 				}
+				if (m_Host && !m_Host->SaveProjectStartupSettings(m_Manifest.Renderer, normalized,
+					m_Manifest.ContentRoot.generic_u8string(), error))
+					return false;
 				m_Manifest.StartScene = normalized;
-				if (m_Host)
-				{
-					std::string ignored;
-					m_Host->SaveProjectStartupSettings(m_Manifest.Renderer, m_Manifest.StartScene,
-						m_Manifest.ContentRoot.generic_string(), &ignored);
-				}
 				markChanged();
 				return true;
 			};

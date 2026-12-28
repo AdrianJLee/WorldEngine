@@ -196,11 +196,6 @@ namespace World
 		std::string m_Status;
 		bool m_StatusIsError = false;
 		std::string m_LoadError;
-		std::vector<std::string> m_MaterialPaths;
-// ----------------------------------------------------------------------------
-		//
-		int m_MaterialPickIndex = -1;
-		double m_CatalogRefreshTime = 0.0;
 		std::string m_TextureChoiceNote;
 
 // ----------------------------------------------------------------------------
@@ -435,10 +430,9 @@ namespace World
 		void DrawSaveAsModal(Wui::WuiContext& ctx, PanelHost& host);
 		std::string SaveAsTarget() const;
 		std::string SaveAsNameError() const;
-		void RegisterSlotDrop(const Wui::WuiContext& ctx, PanelHost& host, const std::string& key,
-			const Wui::WuiRect& rect);
-		bool TakeSlotDrop(PanelHost& host, const std::string& key, std::string* outLogical);
-		std::string ResolvedTextureRefFor(const std::string& key) const;
+		bool DrawTextureReference(Wui::WuiContext& ctx, PanelHost& host, Wui::WuiId id,
+			const Wui::WuiRect& rect, const std::string& label, const std::string& tooltip,
+			const std::string& current, std::string& assigned);
 		void RegisterHeaderDrop(const Wui::WuiContext& ctx, PanelHost& host, const Wui::WuiRect& rect);
 		bool TakeHeaderDrop(Wui::WuiContext& ctx, PanelHost& host);
 		void RequestOpenMaterial(Wui::WuiContext& ctx, const std::string& path, PanelHost& host);
@@ -462,13 +456,7 @@ namespace World
 		void ResetAllMaterialFields();
 		void RefreshValidation(double now);
 		void SaveCurrent(PanelHost& host);
-		void RefreshCatalog();
-		void PollCatalogScan();
-		void RefreshMaterialPickIndex();
-		std::future<std::vector<std::string>> m_CatalogScanFuture;
-		bool m_CatalogScanRunning = false;
 		bool TextureFieldHasIssue(const std::string& key) const;
-		void RevealTextureRef(PanelHost& host, const std::string& logical);
 		void ResetFocusAfterPanelBlankClick(Wui::WuiContext& ctx, const Wui::WuiRect& panelRect,
 			Wui::WuiId focusAtFrameStart);
 		void NoteFocusOwningRect(const Wui::WuiRect& rect) { m_FocusOwningRects.push_back(rect); }

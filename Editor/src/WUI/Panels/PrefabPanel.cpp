@@ -4,7 +4,7 @@
 #include "WUI/Panels/PrefabPanel.h"
 #include "WUI/Panels/ViewportPanel.h"
 
-#include "WUI/Common/EditorAssetCatalog.h"
+#include "WUI/Common/AssetReferenceField.h"
 
 #include "World/Core/Application.h"
 #include "World/Asset/ScenePrefetch.h"
@@ -1171,7 +1171,7 @@ namespace World
 
 		DrawPreview(ctx, previewRect, theme);
 		DrawEntityTree(ctx, treeRect, theme);
-		DrawEditableComponents(ctx, editorRect, theme);
+		DrawEditableComponents(ctx, editorRect, host);
 		DrawAssets(ctx, assetsRect, theme);
 		DrawInstances(ctx, instancesRect, host, scene, theme);
 	}
@@ -1553,39 +1553,29 @@ namespace World
 
 	float PrefabPanel::DrawAssetRow(Wui::WuiContext& ctx, float x, float y, float width, const char* idText,
 		const std::string& label, const std::string& tooltip, const std::string& assetType,
-		AssetRef& value, const Wui::WuiTheme& theme, bool& changed)
+		AssetRef& value, PanelHost& host, bool& changed)
 	{
+		const auto& theme = host.Theme();
 		const float labelWidth = std::clamp(width * 0.32f, 56.0f, 120.0f);
 		Wui::Label(ctx, { x, y + 3.0f }, TruncateUtf8(label, 48), theme.TextMuted, 12.0f);
-		const Wui::WuiRect ctrl { x + labelWidth, y, std::max(80.0f, width - labelWidth), 18.0f };
-		const std::vector<std::string>& paths = Editor::AssetCatalog::PathsForName(assetType);
-		std::vector<std::string> options;
-		options.reserve(paths.size() + 2);
-		options.push_back(Wui::Tr("panel.prefab.asset_none", "(none)"));
-		options.insert(options.end(), paths.begin(), paths.end());
-		const std::string current = StringPool::Get().PathOf(value.Path);
-		int selected = 0;
-		const auto found = std::find(paths.begin(), paths.end(), current);
-		if (found != paths.end())
-			selected = static_cast<int>(found - paths.begin()) + 1;
-		else if (!current.empty())
+		const Wui::WuiRect ctrl { x + labelWidth, y, std::max(0.0f, width - labelWidth), 20.0f };
+		Editor::AssetFieldOptions options;
+		options.Extensions = Editor::AssetExtensionsForType(assetType);
+		options.Enabled = !host.IsReadOnlyMode();
+		options.Owner = m_LogicalPath + "/" + std::to_string(reinterpret_cast<uintptr_t>(m_Staging.get()))
+			+ "/" + std::to_string(static_cast<uint32_t>(m_Rows[m_SelectedRow].Handle));
+		options.EmptyLabel = Wui::Tr("panel.prefab.asset_none", "(none)");
+		options.Tooltip = tooltip;
+		std::string picked = StringPool::Get().PathOf(value.Path);
+		if (Editor::AssetReferenceField(ctx, Wui::HashId(idText), ctrl, label, picked, options, host))
 		{
-			options.push_back(current);
-			selected = static_cast<int>(options.size()) - 1;
+			const auto next = picked.empty() ? AssetRef{} : AssetRef::FromPath(picked);
+			if (next.Path != value.Path)
+			{
+				value = next;
+				changed = true;
+			}
 		}
-		const int beforePick = selected;
-		if (Wui::SearchableCombo(ctx, Wui::HashId(idText), ctrl, "", options, selected, theme)
-			&& selected != beforePick)
-		{
-			const std::string picked = selected <= 0 ? std::string() : options[static_cast<std::size_t>(selected)];
-			const PathId next = picked.empty() ? PathId() : StringPool::Get().InternPath(picked);
-			if (next != value.Path)
-				value.Identity = AssetId();
-			value.Path = next;
-			changed = true;
-		}
-		RegisterNode(Wui::HashId(idText), "searchable-combo", ctrl, label, StringPool::Get().PathOf(value.Path), true, tooltip, true);
-		Wui::Tooltip(ctx, ctrl, tooltip);
 		return kFieldRowHeight;
 	}
 
@@ -1628,8 +1618,9 @@ namespace World
 	}
 
 	void PrefabPanel::DrawEditableComponents(Wui::WuiContext& ctx, const Wui::WuiRect& rect,
-		const Wui::WuiTheme& theme)
+		PanelHost& host)
 	{
+		const auto& theme = host.Theme();
 		const bool rowSelected = m_DocumentValid && m_SelectedRow >= 0
 			&& m_SelectedRow < static_cast<int>(m_Rows.size());
 		std::vector<std::string> summary;
@@ -1672,7 +1663,7 @@ namespace World
 			}
 		}
 		Wui::BeginScrollArea(ctx, viewport, std::max(viewport.H, contentHeight), m_DetailsScroll, theme);
-		float y = viewport.Y + 2.0f;
+		float y = viewport.Y - m_DetailsScroll + 2.0f;
 		if (!rowSelected || !m_Staging)
 		{
 			Wui::Label(ctx, { x, y }, Wui::Tr("panel.prefab.select_entity",
@@ -1772,12 +1763,12 @@ namespace World
 				Wui::Tr("panel.prefab.field.mesh_path", "Mesh Path"),
 				Wui::Tr("panel.prefab.field.mesh_path.tooltip",
 					"Imported model asset (.wmodel) relative to the project content root; empty = use Primitive. glTF/GLB must be imported first."),
-				"Model", mesh->Mesh, theme, changed);
+				"Model", mesh->Mesh, host, changed);
 			y += DrawAssetRow(ctx, x, y, width, "prefab.field.MeshRendererComponent.MaterialPath",
 				Wui::Tr("panel.prefab.field.material_path", "Material Path"),
 				Wui::Tr("panel.prefab.field.material_path.tooltip",
 					"Material asset (.wmat); overrides the entity Color and the model's own material slots."),
-				"Material", mesh->Material, theme, changed);
+				"Material", mesh->Material, host, changed);
 			{
 				const float labelWidth = std::clamp(width * 0.32f, 56.0f, 120.0f);
 				Wui::Label(ctx, { x, y + 3.0f },

@@ -75,7 +75,8 @@ namespace World
 		void RenderTreeOutline(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host);
 		void RenderNodeCard(Wui::WuiContext& ctx, uint32_t nodeId, int depth, float& curY, const Wui::WuiRect& rect, PanelHost& host);
 		void RenderNodeDetails(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host);
-		void RenderBlackboard(Wui::WuiContext& ctx, const Wui::WuiRect& rect);
+		void RenderBlackboard(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host);
+		void ReadBlackboardKeys();
 		void RenderEQSQueryEditor(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host);
 		void RenderLiveDebugger(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host);
 

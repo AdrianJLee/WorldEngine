@@ -170,10 +170,13 @@ namespace World
 		UiMergeChoices m_Choices;
 		float m_ConflictScroll = 0.0f;
 		bool m_ReviewConflicts = false;
-		bool m_SourceDetails = false;
-		float m_SourceScroll = 0.0f;
-		void RenderSourceDetails(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host);
+		bool m_ShowDocumentInfo = false;
+		bool m_ShowRuntime = false;
+		float m_DocumentMenuScroll = 0;
+		void RenderDocumentMenu(Wui::WuiContext&, const Wui::WuiRect& anchor, PanelHost&);
+		void DrawSelectionDetails(Wui::WuiContext&, const Wui::WuiRect&, PanelHost&, float& y, bool readOnly);
 		bool m_ConfirmUpgrade = false;
+		bool m_RequestUpgrade = false;
 		std::filesystem::path m_ConversionPath;
 		bool m_ChoosingTemplate = false;
 		bool m_ReadOnly = false;
@@ -212,9 +215,6 @@ namespace World
 		bool m_GameSliceOpen = false;
 		bool m_GameLayoutOpen = false;
 		std::vector<std::string> m_GameDiagnostics;
-		std::string m_GameThemeInput;
-		std::string m_GameAssetInput;
-		std::string m_GameAssetOwner;
 		std::string m_GameSampleText;
 		std::string m_GameSampleId;
 		float m_GameSampleValue = 0.65f;
@@ -223,7 +223,7 @@ namespace World
 		std::string m_ArtJob, m_ArtMessage;
 
 		void SyncSession();
-		void RenderSourceBar(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host);
+		float RenderSourceBar(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host);
 		void RenderConflicts(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host);
 		void DrawEffectProperties(Wui::WuiContext&, const Wui::WuiRect&, PanelHost&, float& y);
 		void DrawTimelineProperties(Wui::WuiContext&, const Wui::WuiRect&, PanelHost&, float& y);
@@ -242,7 +242,10 @@ namespace World
 			const UI::UiPaintResult& paint);
 		void GameAssetTarget(Wui::WuiContext& ctx, PanelHost& host, const std::string& nodeId,
 			const Wui::WuiRect& box, const std::string& sink);
-		bool SetGameAsset(UI::UiNode& node, const std::string& path);
+		void DrawArtworkField(Wui::WuiContext&, const Wui::WuiRect&, PanelHost&,
+			const std::vector<UI::UiNode*>& targets, const std::string& selectionKey);
+		bool SetGameAsset(UI::UiNode& node, const std::string& path, const std::string& selectedSprite = {},
+			bool batch = false);
 		void DrawImageProperties(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host, float& y);
 		bool m_TextFocusLatched = false;
 

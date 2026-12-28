@@ -1,5 +1,6 @@
 #include "wldpch.h"
 #include "WUI/Common/PanelTargets.h"
+#include "WUI/Common/AssetReferenceField.h"
 #include "WUI/Panels/ParticleEditorPanel.h"
 #include "World/WUI/WuiLocalization.h"
 #include "WUI/Language/SlangHighlight.h"
@@ -334,6 +335,7 @@ void ParticleEditorPanel::RequestOpenAsset(const std::string& path)
 
 void ParticleEditorPanel::PushUndoSnapshot()
 	{
+		++m_AssetBindingRevision;
 		m_UndoStack.push_back(m_Asset);
 		m_UndoExtendedStack.push_back(m_EmitterExtended);
 		if (m_UndoStack.size() > 50)
@@ -351,6 +353,7 @@ void ParticleEditorPanel::Undo()
 		if (m_UndoStack.empty()) return;
 		m_RedoStack.push_back(m_Asset);
 		m_RedoExtendedStack.push_back(m_EmitterExtended);
+		++m_AssetBindingRevision;
 		m_Asset = std::move(m_UndoStack.back());
 		m_UndoStack.pop_back();
 		if (!m_UndoExtendedStack.empty())
@@ -370,6 +373,7 @@ void ParticleEditorPanel::Redo()
 		if (m_RedoStack.empty()) return;
 		m_UndoStack.push_back(m_Asset);
 		m_UndoExtendedStack.push_back(m_EmitterExtended);
+		++m_AssetBindingRevision;
 		m_Asset = std::move(m_RedoStack.back());
 		m_RedoStack.pop_back();
 		if (!m_RedoExtendedStack.empty())
@@ -390,6 +394,7 @@ void ParticleEditorPanel::NewAsset()
 		m_RedoStack.clear();
 		m_UndoExtendedStack.clear();
 		m_RedoExtendedStack.clear();
+		++m_AssetBindingRevision;
 		m_Asset = ParticleAsset();
 		m_Asset.Name = "NewVFXSystem";
 		m_Asset.Seed = 1337;
@@ -860,48 +865,6 @@ void ParticleEditorPanel::NewAsset()
 	}
 
 
-	void ParticleEditorPanel::RefreshAvailableAssets()
-	{
-		m_AvailableAssets.clear();
-		std::error_code ec;
-		std::unordered_set<std::string> seen;
-
-		std::filesystem::path assetRoot = World::Paths::AssetRoot();
-		if (std::filesystem::exists(assetRoot, ec))
-		{
-			for (const auto& entry : std::filesystem::recursive_directory_iterator(assetRoot, ec))
-			{
-				if (entry.is_regular_file(ec) && entry.path().extension() == ".wvfx")
-				{
-					std::string rel = std::filesystem::relative(entry.path(), assetRoot, ec).generic_string();
-					if (!seen.count(rel))
-					{
-						seen.insert(rel);
-						m_AvailableAssets.push_back(rel);
-					}
-				}
-			}
-		}
-
-		std::filesystem::path engineRoot = World::Paths::EngineContentRoot();
-		if (!engineRoot.empty() && std::filesystem::exists(engineRoot, ec))
-		{
-			for (const auto& entry : std::filesystem::recursive_directory_iterator(engineRoot, ec))
-			{
-				if (entry.is_regular_file(ec) && entry.path().extension() == ".wvfx")
-				{
-					std::string rel = "engine/" + std::filesystem::relative(entry.path(), engineRoot, ec).generic_string();
-					if (!seen.count(rel))
-					{
-						seen.insert(rel);
-						m_AvailableAssets.push_back(rel);
-					}
-				}
-			}
-		}
-	}
-
-
 	void ParticleEditorPanel::EnsurePreviewResources()
 	{
 		const Rhi::Handle<Rhi::Device>& device = Renderer::GetDevice();
@@ -1151,6 +1114,7 @@ void ParticleEditorPanel::NewAsset()
 			m_RedoStack.clear();
 			m_UndoExtendedStack.clear();
 			m_RedoExtendedStack.clear();
+			++m_AssetBindingRevision;
 			m_Asset = std::move(loaded);
 			m_LoadedPath = normalized;
 			m_Dirty = false;
@@ -1214,7 +1178,6 @@ void ParticleEditorPanel::NewAsset()
 		{
 			m_Dirty = false;
 			m_StatusFeedback = VfxTr("status_saved_ok", "已成功保存特效资产: ") + m_LoadedPath;
-			RefreshAvailableAssets();
 		}
 		else
 		{
@@ -1290,12 +1253,6 @@ void ParticleEditorPanel::NewAsset()
 			std::string p = s_PendingOpenPath;
 			s_PendingOpenPath.clear();
 			LoadAsset(p);
-		}
-
-
-		if (m_AvailableAssets.empty() && m_LoadedPath.empty())
-		{
-			RefreshAvailableAssets();
 		}
 
 
@@ -5453,210 +5410,45 @@ Wui::Label(ctx, { hx, hy + 3.0f }, localizedModName, mod.Enabled ? theme.Text : 
 		{
 			auto& em = m_Asset.Emitters[m_SelectedEmitterIndex];
 			const bool isLocked = IsEmitterLocked(m_SelectedEmitterIndex);
-			const float ctrlW = cardRect.W - 125.0f;
-			const float locBtnW = 22.0f;
-			const float clrBtnW = 18.0f;
-			const float comboW = ctrlW - locBtnW - clrBtnW - 8.0f;
-
-			Wui::Label(ctx, { cardRect.X + 10.0f, fieldY + 3.0f }, VfxTr("lbl_material", "材质资产:"), theme.TextMuted, 10.0f);
-			const Wui::WuiRect matComboRect { cardRect.X + 110.0f, fieldY, comboW, 20.0f };
-
-			std::vector<std::string> matLabels;
-			std::vector<std::string> matValues;
-			matLabels.push_back("(Default material)");
-			matValues.push_back("");
-			matLabels.push_back("particle_additive.wmat ");
-			matValues.push_back("materials/particles/particle_additive.wmat");
-			matLabels.push_back("particle_alpha.wmat ");
-			matValues.push_back("materials/particles/particle_alpha.wmat");
-
-			for (const auto& assetPath : m_AvailableAssets)
+			const float comboW = std::max(1.0f, cardRect.W - 124.0f);
+			const auto assetRow = [&](bool texture)
 			{
-				if (assetPath.find(".wmat") != std::string::npos)
-				{
-					std::string filename = std::filesystem::path(assetPath).filename().string();
-					matLabels.push_back(filename);
-					matValues.push_back(assetPath);
-				}
-			}
+				const std::string label = texture ? VfxTr("lbl_texture", "Main texture:")
+					: VfxTr("lbl_material", "Material:");
+				Wui::Label(ctx, { cardRect.X + 10.0f, fieldY + 3.0f }, label, theme.TextMuted, 10.0f);
+				const Wui::WuiRect field { cardRect.X + 110.0f, fieldY, comboW, 20.0f };
+				fieldY += 24.0f;
 
-			matLabels.push_back("[Browse assets...]");
-			matValues.push_back("__browse__");
+				std::string& path = texture ? em.Material.TexturePath : em.Material.MaterialPath;
+				std::string picked = path;
+				Editor::AssetFieldOptions options;
+				options.Extensions = texture ? ".wtex|.png" : ".wmat";
+				options.Enabled = !isLocked && !host.IsReadOnlyMode();
+				options.Owner = m_LoadedPath + "/" + std::to_string(m_AssetBindingRevision) + "/"
+					+ std::to_string(m_SelectedEmitterIndex) + "/" + em.Name + "/" + modKey;
+				options.EmptyLabel = texture ? VfxTr("texture_default", "White (1 × 1)")
+					: VfxTr("material_default", "Default material");
+				options.Tooltip = texture
+					? VfxTr("texture_tip", "Clear to use a white texture. The fire flipbook uses a 4 × 4 grid.")
+					: VfxTr("material_tip", "Clear to use the default particle material.");
+				const std::string key = (texture ? "vfx.rend.tex_combo_" : "vfx.rend.mat_combo_")
+					+ std::to_string(modIdx);
+				if (!Editor::AssetReferenceField(ctx, Wui::HashId(key.c_str()), field, label, picked, options, host)
+					|| picked == path || !options.Enabled)
+					return;
 
-			int curMatIdx = 0;
-			for (size_t mi = 0; mi < matValues.size() - 1; ++mi)
-			{
-				if (!matValues[mi].empty() && matValues[mi] == em.Material.MaterialPath)
-				{
-					curMatIdx = static_cast<int>(mi);
-					break;
-				}
-			}
-			if (curMatIdx == 0 && !em.Material.MaterialPath.empty())
-			{
-				matLabels.insert(matLabels.end() - 1, em.Material.MaterialPath);
-				matValues.insert(matValues.end() - 1, em.Material.MaterialPath);
-				curMatIdx = static_cast<int>(matValues.size() - 2);
-			}
-
-			Wui::Tooltip(ctx, matComboRect, em.Material.MaterialPath.empty() ? "Select a material asset (default pipeline)" : ("Current material: " + em.Material.MaterialPath));
-			if (!isLocked && Wui::Combo(ctx, Wui::HashId((std::string("vfx.rend.mat_combo_") + std::to_string(modIdx)).c_str()), matComboRect, "", matLabels, curMatIdx, theme))
-			{
-				if (matValues[curMatIdx] == "__browse__")
-				{
-					host.OpenAssetPicker("(Particle Material)", AssetCategory::Material, [this](const std::string& picked) {
-						if (m_SelectedEmitterIndex < m_Asset.Emitters.size())
-						{
-							PushUndoSnapshot();
-							m_Asset.Emitters[m_SelectedEmitterIndex].Material.MaterialPath = picked;
-							m_Dirty = true;
-							UpdateLiveSimulationSettings();
-						}
-					});
-				}
-				else
-				{
-					PushUndoSnapshot();
-					em.Material.MaterialPath = matValues[curMatIdx];
-					m_Dirty = true;
-					UpdateLiveSimulationSettings();
-				}
-			}
-
-			const Wui::WuiRect locMatBtn { matComboRect.X + matComboRect.W + 4.0f, fieldY, locBtnW, 20.0f };
-			Wui::Tooltip(ctx, locMatBtn, em.Material.MaterialPath.empty() ? "No linked material to locate" : ("Locate this material in the Content Browser: " + em.Material.MaterialPath));
-			if (Wui::Button(ctx, Wui::HashId((std::string("vfx.rend.loc_mat_") + std::to_string(modIdx)).c_str()), locMatBtn, "◎", theme))
-			{
-				if (!em.Material.MaterialPath.empty())
-				{
-					host.SelectContentAsset(em.Material.MaterialPath, "vfx-material");
-				}
-			}
-
-			const Wui::WuiRect clrMatBtn { locMatBtn.X + locBtnW + 4.0f, fieldY, clrBtnW, 20.0f };
-			Wui::Tooltip(ctx, clrMatBtn, "Clear material (restore default pipeline)");
-			if (!isLocked && Wui::Button(ctx, Wui::HashId((std::string("vfx.rend.clr_mat_") + std::to_string(modIdx)).c_str()), clrMatBtn, "X", theme))
-			{
 				PushUndoSnapshot();
-				em.Material.MaterialPath.clear();
+				path = picked;
+				if (texture && std::filesystem::u8path(picked).stem() == "fire_flipbook_4x4")
+				{
+					em.Material.SubUVTilesX = 4;
+					em.Material.SubUVTilesY = 4;
+				}
 				m_Dirty = true;
 				UpdateLiveSimulationSettings();
-			}
-			fieldY += 24.0f;
-
-			Wui::Label(ctx, { cardRect.X + 10.0f, fieldY + 3.0f }, VfxTr("lbl_texture", "主纹理贴图:"), theme.TextMuted, 10.0f);
-			const Wui::WuiRect texComboRect { cardRect.X + 110.0f, fieldY, comboW, 20.0f };
-
-			std::vector<std::string> texLabels;
-			std::vector<std::string> texValues;
-			texLabels.push_back("(No texture / 1x1 white)");
-			texValues.push_back("");
-
-			texLabels.push_back("flame_soft.wtex ");
-			texValues.push_back("textures/particles/flame_soft.wtex");
-
-			texLabels.push_back("spark_glow.wtex ");
-			texValues.push_back("textures/particles/spark_glow.wtex");
-
-			texLabels.push_back("smoke_puff.wtex ");
-			texValues.push_back("textures/particles/smoke_puff.wtex");
-
-			texLabels.push_back("magic_rune.wtex ");
-			texValues.push_back("textures/particles/magic_rune.wtex");
-
-			texLabels.push_back("shockwave_ring.wtex ");
-			texValues.push_back("textures/particles/shockwave_ring.wtex");
-
-			texLabels.push_back("electric_beam.wtex ");
-			texValues.push_back("textures/particles/electric_beam.wtex");
-
-			texLabels.push_back("ice_crystal.wtex ");
-			texValues.push_back("textures/particles/ice_crystal.wtex");
-
-			texLabels.push_back("fire_flipbook_4x4.wtex ");
-			texValues.push_back("textures/particles/fire_flipbook_4x4.wtex");
-
-			for (const auto& assetPath : m_AvailableAssets)
-			{
-				if (assetPath.find(".wtex") != std::string::npos || assetPath.find(".png") != std::string::npos)
-				{
-					if (assetPath.find("textures/particles/") == std::string::npos)
-					{
-						std::string filename = std::filesystem::path(assetPath).filename().string();
-						texLabels.push_back(filename);
-						texValues.push_back(assetPath);
-					}
-				}
-			}
-
-			texLabels.push_back("[Browse assets...]");
-			texValues.push_back("__browse__");
-
-			int curTexIdx = 0;
-			for (size_t ti = 0; ti < texValues.size() - 1; ++ti)
-			{
-				if (!texValues[ti].empty() && texValues[ti] == em.Material.TexturePath)
-				{
-					curTexIdx = static_cast<int>(ti);
-					break;
-				}
-			}
-			if (curTexIdx == 0 && !em.Material.TexturePath.empty())
-			{
-				texLabels.insert(texLabels.end() - 1, em.Material.TexturePath);
-				texValues.insert(texValues.end() - 1, em.Material.TexturePath);
-				curTexIdx = static_cast<int>(texValues.size() - 2);
-			}
-
-			Wui::Tooltip(ctx, texComboRect, em.Material.TexturePath.empty() ? "Select particle texture (default 1x1 white)" : ("Current texture: " + em.Material.TexturePath));
-			if (!isLocked && Wui::Combo(ctx, Wui::HashId((std::string("vfx.rend.tex_combo_") + std::to_string(modIdx)).c_str()), texComboRect, "", texLabels, curTexIdx, theme))
-			{
-				if (texValues[curTexIdx] == "__browse__")
-				{
-					host.OpenAssetPicker("(Particle Texture)", AssetCategory::Texture, [this](const std::string& picked) {
-						if (m_SelectedEmitterIndex < m_Asset.Emitters.size())
-						{
-							PushUndoSnapshot();
-							m_Asset.Emitters[m_SelectedEmitterIndex].Material.TexturePath = picked;
-							m_Dirty = true;
-							UpdateLiveSimulationSettings();
-						}
-					});
-				}
-				else
-				{
-					PushUndoSnapshot();
-					em.Material.TexturePath = texValues[curTexIdx];
-					if (texValues[curTexIdx].find("fire_flipbook_4x4") != std::string::npos)
-					{
-						em.Material.SubUVTilesX = 4;
-						em.Material.SubUVTilesY = 4;
-					}
-					m_Dirty = true;
-					UpdateLiveSimulationSettings();
-				}
-			}
-
-			const Wui::WuiRect locTexBtn { texComboRect.X + texComboRect.W + 4.0f, fieldY, locBtnW, 20.0f };
-			Wui::Tooltip(ctx, locTexBtn, em.Material.TexturePath.empty() ? "No linked texture to locate" : ("Locate this texture in the Content Browser: " + em.Material.TexturePath));
-			if (Wui::Button(ctx, Wui::HashId((std::string("vfx.rend.loc_tex_") + std::to_string(modIdx)).c_str()), locTexBtn, "◎", theme))
-			{
-				if (!em.Material.TexturePath.empty())
-				{
-					host.SelectContentAsset(em.Material.TexturePath, "vfx-texture");
-				}
-			}
-
-			const Wui::WuiRect clrTexBtn { locTexBtn.X + locBtnW + 4.0f, fieldY, clrBtnW, 20.0f };
-			Wui::Tooltip(ctx, clrTexBtn, "Clear texture (restore default white)");
-			if (!isLocked && Wui::Button(ctx, Wui::HashId((std::string("vfx.rend.clr_tex_") + std::to_string(modIdx)).c_str()), clrTexBtn, "X", theme))
-			{
-				PushUndoSnapshot();
-				em.Material.TexturePath.clear();
-				m_Dirty = true;
-				UpdateLiveSimulationSettings();
-			}
-			fieldY += 24.0f;
+			};
+			assetRow(false);
+			assetRow(true);
 
 			Wui::Label(ctx, { cardRect.X + 10.0f, fieldY + 3.0f }, "(Blend):", theme.TextMuted, 10.0f);
 			static const std::vector<std::string> s_RendBlendOpts = {

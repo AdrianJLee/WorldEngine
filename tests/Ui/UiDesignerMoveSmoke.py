@@ -17,8 +17,8 @@ def controls(send, path):
     # The two files intentionally share both the logical button alias and its
     # canvas widget ID. Only use nodes from the frame showing this exact file.
     nodes = [n for n in send("ui.tree") if n["panel"] == "ui_designer" and n["visible"]]
-    if not any(n["id"] == widget("ui_designer.path.field") and
-               n["value"].replace("\\", "/").endswith("/" + path) for n in nodes):
+    if not any(n["id"] == widget("ui_designer.status") and n["path"] == path
+               and n["value"].startswith(Path(path).name + "  ") for n in nodes):
         return []
     return nodes
 

@@ -15605,8 +15605,8 @@ struct GeneratedAccess<World::SplineComponent>
             nullptr,
             nullptr,
             nullptr,
-            "Mesh",
-            FieldMetadata{ "", "", std::nullopt, std::nullopt, false, false, "Mesh repeated or extruded along the spline curve.", false, "", {  }, "", std::nullopt },
+            "Material",
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, false, false, "Material applied to the extruded road surface.", false, "", {  }, "", std::nullopt },
             Value(),
             CollectionKind::None,
             Kind::None,
@@ -17825,6 +17825,16 @@ struct GeneratedAccess<World::BehaviorTreeComponent>
         World::BehaviorTreeComponent* self = static_cast<World::BehaviorTreeComponent*>(instance);
         self->TreeAssetId = std::get<uint32_t>(value);
     }
+    static Value Get_BlackboardAssetId(const void* instance)
+    {
+        const World::BehaviorTreeComponent* self = static_cast<const World::BehaviorTreeComponent*>(instance);
+        return Value(self->BlackboardAssetId);
+    }
+    static void Set_BlackboardAssetId(void* instance, const Value& value)
+    {
+        World::BehaviorTreeComponent* self = static_cast<World::BehaviorTreeComponent*>(instance);
+        self->BlackboardAssetId = std::get<uint32_t>(value);
+    }
     static Value Get_TargetEntity(const void* instance)
     {
         const World::BehaviorTreeComponent* self = static_cast<const World::BehaviorTreeComponent*>(instance);
@@ -17961,6 +17971,24 @@ struct GeneratedAccess<World::BehaviorTreeComponent>
         };
         return schema;
     }
+    static const FieldSchema& Field_BlackboardAssetId()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x98D3FE5E696E9A88ull },
+            "BlackboardAssetId",
+            Kind::UInt32,
+            &Get_BlackboardAssetId,
+            &Set_BlackboardAssetId,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, false, false, "Stable identifier of the assigned blackboard asset.", false, "", {  }, "", std::nullopt },
+            Value(0),
+        };
+        return schema;
+    }
     static const FieldSchema& Field_TargetEntity()
     {
         static const FieldSchema schema = {
@@ -18087,6 +18115,7 @@ struct GeneratedAccess<World::BehaviorTreeComponent>
                 Field_ExecutionTimer(),
                 Field_BlackboardValue(),
                 Field_TreeAssetId(),
+                Field_BlackboardAssetId(),
                 Field_TargetEntity(),
                 Field_BlackboardTag(),
                 Field_CurrentNodeIndex(),

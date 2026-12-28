@@ -1,6 +1,8 @@
 #include "WUI/Panels/UiDesignerPanel.h"
 
-#include "World/Asset/AssetThumbnailCache.h"
+#include "WUI/Common/AssetReferenceField.h"
+#include "World/Renderer/TextureAtlas.h"
+#include "World/UI/UiThemeResolver.h"
 #include "World/UI/UiComponents.h"
 #include "World/UI/UiEntryResolver.h"
 #include "World/UI/UiNodeRegistry.h"
@@ -14,6 +16,7 @@
 #include <cstdlib>
 #include <map>
 #include <set>
+#include <utility>
 
 namespace World
 {
@@ -87,7 +90,7 @@ namespace World
 	{
 		struct Selection
 		{
-			std::string Path, Detail, SlotName;
+			std::string Path, BoundSource, CreatePath, Detail, SlotName;
 			bool Open = false;
 			std::map<std::string, std::string> Edits, SlotTypes;
 		};
@@ -147,11 +150,16 @@ namespace World
 		{
 			if (node)
 			{
-				state.Path = linked ? source : "ui/components/" + node->Id + ".wui";
+				state.CreatePath = "ui/components/" + node->Id + ".wui";
 				state.SlotName = ComponentProp(*node, "componentSlot");
 				if (state.SlotName.empty()) state.SlotName = node->Id;
 			}
 			state.Open = !node || linked || (!m_Document.Nodes.empty() && m_Document.Nodes.front().FindProp("componentDefinition"));
+		}
+		if (state.BoundSource != source)
+		{
+			state.Path = state.BoundSource = source;
+			state.Edits.clear();
 		}
 		const auto row = [&]()
 		{
@@ -186,7 +194,7 @@ namespace World
 			&& m_SessionRevision == m_Session->Revision() && !m_PendingEditValid;
 		if (m_Document.FormatVersion < UI::kUiDocumentIdentityVersion || (node && node->NodeKey.empty()))
 		{
-			note(tr("upgrade", "Upgrade this layout in Source details before linking components."), theme.TextMuted);
+			note(tr("upgrade_document", "Upgrade this layout in the Document menu before linking components."), theme.TextMuted);
 			return;
 		}
 		if (!state.Detail.empty()) note(state.Detail, theme.TextBright);
@@ -220,11 +228,11 @@ namespace World
 			m_Status = name;
 			return true;
 		};
-		auto validPath = [&](fs::path& logical)
+		auto validPath = [&](const std::string& path, fs::path& logical)
 		{
 			try
 			{
-				if (UI::UiDocumentLogicalPath(ContentRoot(), fs::u8path(state.Path), logical, &state.Detail) &&
+				if (UI::UiDocumentLogicalPath(ContentRoot(), fs::u8path(path), logical, &state.Detail) &&
 					logical.generic_u8string().rfind("engine/", 0) != 0) return true;
 			}
 			catch (const std::exception& e) { state.Detail = e.what(); return false; }
@@ -234,7 +242,6 @@ namespace World
 
 		if (linked)
 		{
-			note(source, theme.Text);
 			if (button("open", tr("open", "Open source"), tr("open_tip", "Edit the shared source. This page keeps its draft.")))
 			{
 				fs::path relative;
@@ -251,25 +258,27 @@ namespace World
 				return;
 			}
 		}
-		note(tr("path", "Source path relative to assets"), theme.TextMuted);
-		field("path", tr("path_tip", "Use ui/components/Name.wui or ui/components/Name.ui.luau"), state.Path);
-		if (button("browse", tr("browse", "Browse UI assets"), tr("browse_tip", "Choose a source layout containing a component.")))
-		{
-			std::weak_ptr<ComponentState> weak = m_Components;
-			host.OpenAssetPicker(tr("choose", "Choose component source"), AssetCategory::UI,
-				[weak, owner](const std::string& path)
-				{
-					if (auto current = weak.lock()) current->Selections[owner].Path = path;
-				});
-			return;
-		}
+		const auto choose = tr("choose", "Choose component source");
+		Editor::AssetFieldOptions options;
+		options.Owner = owner + ".source";
+		options.Extensions = ".wui|.ui.luau";
+		options.AllowEngine = false;
+		options.AllowClear = !linked;
+		options.Enabled = writable;
+		options.Tooltip = tr("browse_tip", "Choose a source layout containing a component.");
+		options.EmptyLabel = choose;
+		options.AcceptPath = [](const std::string& path) {
+			return UI::ResolveUiEntry(path, {}).Mode == UI::UiEntryMode::Document;
+		};
+		if (Editor::AssetReferenceField(ctx, id("path"), row(), choose, state.Path, options, host))
+			state.Detail.clear();
 		if (linked)
 		{
 			if (button("locate", tr("locate", "Relink moved source"),
-				tr("locate_tip", "The document key, root key and control type must still match."), writable && state.Path != source))
+				tr("locate_tip", "The document key, root key and control type must still match."), writable && !state.Path.empty() && state.Path != source))
 			{
 				fs::path logical;
-				if (!validPath(logical)) return;
+				if (!validPath(state.Path, logical)) return;
 				auto candidate = m_Document;
 				auto* target = EditableComponentNode(candidate, node->Id);
 				for (auto& prop : target->Props) if (prop.Name == "componentSource") prop.Value = logical.generic_u8string();
@@ -300,10 +309,86 @@ namespace World
 				const auto& key = item.Override;
 				known.insert(key);
 				const auto* local = node->FindProp(key);
+				const auto sibling = [&](const char* name) -> const UI::UiComponentField* {
+					for (const auto& other : fields)
+						if (other.NodeKey == item.NodeKey && other.Kind == Kind::Property && other.Name == name) return &other;
+					return nullptr;
+				};
+				const bool asset = item.Kind == Kind::Property &&
+					(item.Name == "atlas" || item.Name == "skin" || item.Name == "texture");
+				const auto* companion = asset && item.Name != "texture" ? sibling("sprite") : nullptr;
+				if (item.Kind == Kind::Property && item.Name == "sprite" && (sibling("atlas") || sibling("skin")))
+					continue; // The paired field below owns both overrides.
 				const auto fill = std::find_if(node->Children.begin(), node->Children.end(), [&](const auto& child)
 					{ return ComponentProp(child, "componentFill") == key; });
-				const bool overridden = local || fill != node->Children.end();
+				const bool overridden = local || fill != node->Children.end() || (companion && node->FindProp(companion->Override));
 				note(item.Label + "  ·  " + (overridden ? tr("local", "Local") : tr("inherited", "Inherited")), theme.Text);
+				if (asset || (item.Kind == Kind::Property && item.Name == "sprite"))
+				{
+					const auto* original = definition.FindNode(item.NodeId);
+					auto value = local ? local->Value : item.DefaultValue;
+					Editor::AssetFieldOptions fieldOptions;
+					fieldOptions.Owner = owner + "." + key;
+					fieldOptions.Enabled = writable;
+					fieldOptions.AllowClear = overridden;
+					fieldOptions.Tooltip = item.Label;
+					std::string sprite;
+					if (companion)
+					{
+						const auto* name = node->FindProp(companion->Override);
+						sprite = name ? name->Value : companion->DefaultValue;
+						fieldOptions.Sprite = &sprite;
+					}
+					const auto textureTypes = ".wtex|.png|.jpg|.jpeg|.bmp|.tga";
+					if (item.Name == "sprite")
+					{
+						if (original) fieldOptions.BoundAtlas = ComponentProp(*original, item.NodeType == "Image" ? "atlas" : "skin");
+						if (fieldOptions.BoundAtlas.empty())
+						{
+							auto& themeAtlas = ctx.Persist<std::pair<std::string, std::string>>(id("themeAtlas"), {});
+							if (themeAtlas.first != m_Document.Theme)
+								themeAtlas = {m_Document.Theme, UI::UiThemeAtlas(m_Document.Theme)};
+							fieldOptions.BoundAtlas = themeAtlas.second;
+						}
+						fieldOptions.Extensions = ".watlas";
+						fieldOptions.Enabled = writable && !fieldOptions.BoundAtlas.empty();
+					}
+					else if (item.Name == "texture") fieldOptions.Extensions = textureTypes;
+					else if (companion)
+						fieldOptions.Extensions = item.Name == "atlas" ? ".watlas" : std::string(textureTypes) + "|.watlas";
+					else
+					{
+						// A private sprite is fixed by the component author.
+						const auto fixed = original ? ComponentProp(*original, "sprite") : std::string();
+						fieldOptions.Extensions = fixed.empty() && item.Name == "skin" ? textureTypes : ".watlas";
+						if (!fixed.empty()) fieldOptions.ValidateCommit = [fixed](const std::string& path) {
+							if (path.empty()) return true;
+							const auto atlas = TextureAtlas::GetOrLoad(path);
+							return atlas && atlas->FindSubTexture(fixed);
+						};
+					}
+					if (!fieldOptions.Enabled && writable && overridden && button(key + ".reset", tr("reset", "Restore inheritance"),
+						tr("reset_tip", "Remove this local override and use the source value again.")))
+					{
+						reset(key);
+						return;
+					}
+					if (Editor::AssetReferenceField(ctx, id(key), row(), item.Label, value, fieldOptions, host))
+					{
+						auto candidate = m_Document;
+						auto* instance = EditableComponentNode(candidate, node->Id);
+						if (value.empty())
+						{
+							UI::ResetUiComponentOverride(*instance, key);
+							if (companion) UI::ResetUiComponentOverride(*instance, companion->Override);
+						}
+						else if (!UI::SetUiComponentOverride(*instance, definition, key, value, &state.Detail) ||
+							(companion && !UI::SetUiComponentOverride(*instance, definition, companion->Override, sprite, &state.Detail))) return;
+						commit(std::move(candidate), tr("applied", "Updated component override"), m_SelectedId);
+						return;
+					}
+					continue;
+				}
 				if (item.Kind == Kind::Slot)
 				{
 					if (fill != node->Children.end() && button(key + ".edit", tr("edit_slot", "Edit slot content"), tr("edit_slot_tip", "Select the local subtree in the outline.")))
@@ -422,10 +507,10 @@ namespace World
 		}
 
 		if (button("insert", node ? tr("insert", "Insert linked child") : tr("insert_root", "Insert linked root"),
-			tr("insert_tip", "Insert a separate instance without replacing existing content."), writable))
+			tr("insert_tip", "Insert a separate instance without replacing existing content."), writable && !state.Path.empty()))
 		{
 			fs::path logical;
-			if (!validPath(logical)) return;
+			if (!validPath(state.Path, logical)) return;
 			UI::UiDocument definition;
 			UI::UiNode instance;
 			if (!loader(logical.generic_u8string(), definition, &state.Detail) ||
@@ -438,12 +523,16 @@ namespace World
 			return;
 		}
 		if (!node) return;
+		// Extraction creates a new file, so its destination is intentionally
+		// independent of the existing-asset picker used by insert and relink.
+		note(tr("destination", "New component file"), theme.TextMuted);
+		field("destination", tr("path_tip", "Use ui/components/Name.wui or ui/components/Name.ui.luau"), state.CreatePath);
 		if (button("create", tr("create", "Create source and link this node"),
 			tr("create_tip", "Write a new source file. Keep this node's position and identity. Existing files are never replaced."),
 			writable && !node->FindProp("componentFill") && !node->FindProp("componentDefinition")))
 		{
 			fs::path logical;
-			if (!validPath(logical)) return;
+			if (!validPath(state.CreatePath, logical)) return;
 			UI::UiDocument definition;
 			UI::UiNode instance;
 			if (!UI::MakeUiComponentDefinition(m_Document, *node, definition, &state.Detail) ||

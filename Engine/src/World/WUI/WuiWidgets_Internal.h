@@ -73,51 +73,6 @@ float MeasureWrappedTextHeight(const std::string& text, float maxWidth, float fo
 	namespace WuiWidgetsDetail
 	{
 std::vector<std::string> WrapTooltipText(WuiContext& ctx, const std::string& text, float fontSize, float maxWidth);
-
-
-		//
-		//
-		struct WuiDeferredPopupLayer
-		{
-			uint64_t Frame = 0;
-			std::vector<WuiDrawCommand> Commands;
-		};
-WuiDeferredPopupLayer& DeferredPopupLayer(WuiContext& ctx);
-
-
-		class WuiDeferredPopupScope
-		{
-		public:
-			explicit WuiDeferredPopupScope(WuiContext& ctx) : m_Ctx(ctx)
-			{
-				m_Ctx.PushOverlay();
-				m_Commands = &m_Ctx.Commands();
-				m_Mark = m_Commands->size();
-			}
-
-			~WuiDeferredPopupScope()
-			{
-				Collect();
-			}
-
-			void Collect()
-			{
-				if (m_Commands == nullptr)
-					return;
-				std::vector<WuiDrawCommand>& deferred = DeferredPopupLayer(m_Ctx).Commands;
-				deferred.insert(deferred.end(), m_Commands->begin() + m_Mark, m_Commands->end());
-				m_Commands->resize(m_Mark);
-				m_Commands = nullptr;
-				m_Ctx.PopOverlay();
-			}
-
-		private:
-			WuiContext& m_Ctx;
-			std::vector<WuiDrawCommand>* m_Commands = nullptr;
-			size_t m_Mark = 0;
-		};
-void FlushDeferredPopupDraws(WuiContext& ctx);
-
 	}
 void Tooltip(WuiContext& ctx, const WuiRect& hoverRect, const std::string& text);
 
@@ -313,7 +268,7 @@ bool OpenInEditorButton(WuiContext& ctx, WuiId id, const WuiRect& rect, const Wu
 
 	namespace WuiWidgetsDetail
 	{
-bool TextFieldCore(WuiContext& ctx, WuiId id, const WuiRect& rect, std::string& buffer, const WuiTheme& theme, bool* cancelledOut, const std::string& error, const TextFieldA11y* a11y = nullptr);
+bool TextFieldCore(WuiContext& ctx, WuiId id, const WuiRect& rect, std::string& buffer, const WuiTheme& theme, bool* cancelledOut, const std::string& error, const TextFieldA11y* a11y = nullptr, bool activationKey = false);
 
 	}
 bool TextField(WuiContext& ctx, WuiId id, const WuiRect& rect, std::string& buffer, const WuiTheme& theme, bool* cancelledOut, const TextFieldA11y* a11y);

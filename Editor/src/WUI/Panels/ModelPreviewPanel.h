@@ -1,6 +1,7 @@
 #pragma once
 
 #include "WUI/Common/EditorPanel.h"
+#include "WUI/Panels/AssetBindingHistory.h"
 #include "World/Asset/ModelImportSettings.h"
 #include "World/Asset/WModelIO.h"
 #include "World/Asset/WAnimationClipIO.h"
@@ -63,6 +64,10 @@ namespace World
 		const char* Id() const override { return m_PanelId.c_str(); }
 		const char* Title() const override { return m_PanelTitle.c_str(); }
 		void OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host) override;
+		bool OnShortcut(uint32_t keyCode, bool ctrl, bool shift, bool alt) override
+		{
+			return m_AssetHistory.OnShortcut(keyCode, ctrl, shift, alt);
+		}
 
 		const std::string& LogicalPath() const { return m_LogicalPath; }
 		void Reload();
@@ -127,7 +132,8 @@ namespace World
 		float DrawTabCollision(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host,
 			const Wui::WuiTheme& theme);
 
-		void ApplySlotChange(size_t index, const std::string& newPath);
+		bool SaveMaterialSlots(const std::vector<std::string>& slots);
+		bool ApplySlotChange(size_t index, const std::string& newPath, bool recordUndo = true);
 		void CreateAndAssignMaterial(size_t index);
 		void DrawNodeInspector(Wui::WuiContext& ctx, const Wui::WuiRect& bounds, const Wui::WuiTheme& theme);
 		void RecordKeyframeForNode(uint32_t nodeIndex, float time);
@@ -161,6 +167,7 @@ namespace World
 		std::string m_PendingPreviewCapture;
 		std::string m_PanelId = "model:";
 		std::string m_PanelTitle = "Model";
+		Editor::AssetBindingHistory m_AssetHistory;
 		std::string m_LogicalPath;
 		std::string m_Status;
 		bool m_StatusIsError = false;
@@ -299,8 +306,6 @@ namespace World
 		std::chrono::high_resolution_clock::time_point m_AsyncSaveStartTime {};
 
 		void PollAsyncLODTasks(PanelHost& host);
-
-		std::vector<std::string> m_MaterialSlotBuffers;
 
 		int m_SelectedNode = -1;
 		std::string m_SelectedNodeNameBuffer;

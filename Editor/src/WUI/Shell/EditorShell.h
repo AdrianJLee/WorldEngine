@@ -14,7 +14,6 @@
 #include "WUI/Panels/ScriptEditorPanel.h"
 #include "WUI/Panels/ScriptsPanel.h"
 #include "WUI/Panels/ViewportPanel.h"
-#include "WUI/Panels/WidgetGalleryPanel.h"
 #include "WUI/Panels/WindowsPanel.h"
 #include "WUI/Panels/AttachSlotPanel.h"
 #include "WUI/Panels/PluginsPanel.h"
@@ -264,6 +263,7 @@ namespace World
 		bool SetEntityMaterialPath(Entity entity, const std::string& materialPath,
 			std::string* message = nullptr) override;
 		bool OpenNewMaterialWizard(bool fromSelection, std::string* message = nullptr) override;
+		std::string PanelWindowAtScreen(float x, float y) const override;
 		bool PanelWindowScreenOrigin(const Wui::WuiContext& ctx, float* outX, float* outY) override;
 		bool PrefabInstanceInfo(Entity entity, std::string* sourcePath, size_t* overrideCount,
 			Entity* root) override;

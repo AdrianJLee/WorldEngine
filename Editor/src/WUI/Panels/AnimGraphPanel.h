@@ -113,8 +113,8 @@ namespace World
 
 		void RefreshModel(PanelHost& host);
 		std::string ModelLogicalPathForSelected(PanelHost& host) const;
-		std::vector<std::string> ClipOptionsForCombo(const std::string& current) const;
-		std::string ClipDisplayLabel(const std::string& pathOrName) const;
+		bool RenderClipField(Wui::WuiContext& ctx, PanelHost& host, const Wui::WuiRect& rect,
+			const std::string& key, const std::string& label, std::string& clip, const std::string& tooltip) const;
 
 		void EnsurePreviewMesh(const std::string& logicalPath);
 		void EnsurePreviewGpuResources();

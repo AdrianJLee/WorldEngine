@@ -1,10 +1,8 @@
 #include "World/WUI/WuiLocalization.h"
-#include "WUI/Common/PanelTargets.h"
+#include "WUI/Common/AssetReferenceField.h"
 #include "World/Environment/PCGBiome.h"
 #include "World/Foliage/FoliageInteraction.h"
 #include "WUI/Panels/FoliagePanel.h"
-#include "WUI/Common/EditorAssetCatalog.h"
-#include "WUI/Common/AssetThumbnailRenderer.h"
 #include "World/WUI/Widgets/WuiChrome.h"
 #include "World/Scene/Components.h"
 #include "World/Foliage/FoliageRenderer.h"
@@ -537,8 +535,6 @@ namespace World
 				if (m_CachedTypeIdx != static_cast<int>(i))
 				{
 					m_EditName = type.Name;
-					m_EditMeshPath = type.MeshAsset.Path.IsValid() ? std::string(StringPool::Get().PathOf(type.MeshAsset.Path)) : "engine/models/foliage/grass_cluster.wmodel";
-					m_EditMatPath = type.MaterialAsset.Path.IsValid() ? std::string(StringPool::Get().PathOf(type.MaterialAsset.Path)) : (i == 1 ? "engine/textures/foliage/wild_flower.wtex" : "engine/textures/foliage/grass_tuft.wtex");
 					m_CachedTypeIdx = static_cast<int>(i);
 				}
 
@@ -550,160 +546,33 @@ namespace World
 				}
 				curY += 26.0f;
 
-				Wui::Label(ctx, { inspX, curY + 3.0f }, Wui::Tr("panel.foliage.prop.mesh", "静态网格模型:"), theme.TextMuted, theme.FontSizeSmall);
-				const float thumbSize = 22.0f;
-				const float thumbPad = 4.0f;
-				const Wui::WuiRect meshThumbRect { propFieldX, curY, thumbSize, thumbSize };
-				const Wui::WuiRect meshComboRect { propFieldX + thumbSize + thumbPad, curY, propFieldW - thumbSize - thumbPad, 22.0f };
-
-				if (!m_EditMeshPath.empty() && m_EditMeshPath != "(none)")
+				const auto drawReference = [&](const char* field, const std::string& label, const std::string& tooltip,
+					const char* extensions, AssetRef& reference)
 				{
-					Editor::AssetThumbnailRenderer::DrawThumbnail(ctx, meshThumbRect, m_EditMeshPath, AssetCategory::Mesh, theme);
-					Wui::HighlightOutline(ctx, meshThumbRect, theme.BorderStrong, 3.0f, 1.0f);
-				}
-				else
-				{
-					Wui::PanelBackground(ctx, meshThumbRect, theme.ContentBg, 3.0f);
-					Wui::HighlightOutline(ctx, meshThumbRect, theme.Border, 3.0f, 1.0f);
-					Wui::Label(ctx, { meshThumbRect.X + thumbSize * 0.5f - 4.0f, meshThumbRect.Y + (thumbSize - 14.0f) * 0.5f }, "+", theme.TextDisabled, 12.0f);
-				}
-				Wui::Tooltip(ctx, meshThumbRect, m_EditMeshPath.empty() || m_EditMeshPath == "(none)" ? "3D Mesh" : (m_EditMeshPath + " "));
-				if (PanelTargets::Action(ctx, "foliage.mesh.thumbnail", meshThumbRect, "Mesh", theme,
-					!host.IsReadOnlyMode(), PanelTargets::Id(m_LoadedPath + "/" + std::to_string(m_ActiveTypeIdx) + "/" + m_EditMeshPath), "asset").Activated)
-				{
-					host.OpenAssetPicker("Mesh", AssetCategory::Mesh, [this, &type, &host](const std::string& picked) {
-						type.MeshAsset.Path = picked.empty() ? PathId() : StringPool::Get().InternPath(picked);
-						m_EditMeshPath = picked;
-						m_StatusFeedback = "Mesh:" + picked;
-						host.MarkDocumentDirty();
-					});
-				}
-
-				const auto& modelAssets = Editor::AssetCatalog::PathsFor(EditorAssetKind::Model);
-				std::vector<std::string> meshOptions;
-				meshOptions.push_back("(none)");
-				auto addUniqueMesh = [&](const std::string& opt) {
-					std::string optNorm = (opt.rfind("engine/", 0) == 0) ? opt.substr(7) : opt;
-					for (const auto& existing : meshOptions) {
-						std::string exNorm = (existing.rfind("engine/", 0) == 0) ? existing.substr(7) : existing;
-						if (exNorm == optNorm) return;
-					}
-					meshOptions.push_back(opt);
-				};
-				addUniqueMesh("engine/models/foliage/grass_cluster.wmodel");
-				addUniqueMesh("engine/models/foliage/wild_flower.wmodel");
-				addUniqueMesh("engine/models/foliage/bush_cluster.wmodel");
-				addUniqueMesh("engine/models/foliage/fern_cluster.wmodel");
-				addUniqueMesh("engine/models/foliage/scatter_pebble.wmodel");
-				for (const auto& mp : modelAssets) addUniqueMesh(mp);
-
-				int curMeshIdx = 0;
-				if (!m_EditMeshPath.empty())
-				{
-					std::string normCur = (m_EditMeshPath.rfind("engine/", 0) == 0) ? m_EditMeshPath.substr(7) : m_EditMeshPath;
-					for (size_t mi = 0; mi < meshOptions.size(); ++mi) {
-						std::string optNorm = (meshOptions[mi].rfind("engine/", 0) == 0) ? meshOptions[mi].substr(7) : meshOptions[mi];
-						if (optNorm == normCur) {
-							curMeshIdx = static_cast<int>(mi);
-							break;
-						}
-					}
-					if (curMeshIdx == 0 && m_EditMeshPath != "(none)")
+					Wui::Label(ctx, { inspX, curY + 4.0f }, label, theme.TextMuted, theme.FontSizeSmall);
+					Editor::AssetFieldOptions options;
+					options.Extensions = extensions;
+					options.Enabled = !host.IsReadOnlyMode();
+					options.AllowClear = false; // FoliageData::LoadFromFile replaces empty references with built-ins.
+					options.Owner = m_LoadedPath + "/" + std::to_string(reinterpret_cast<uintptr_t>(m_Foliage.get()))
+						+ "/" + std::to_string(static_cast<uint32_t>(m_BoundEntity))
+						+ "/" + std::to_string(i) + "/" + type.Name;
+					options.Tooltip = tooltip;
+					std::string path = StringPool::Get().PathOf(reference.Path);
+					if (Editor::AssetReferenceField(ctx, Wui::HashId((std::string(field) + std::to_string(i)).c_str()),
+						{ propFieldX, curY, propFieldW, 24.0f }, label, path, options, host))
 					{
-						meshOptions.push_back(m_EditMeshPath);
-						curMeshIdx = static_cast<int>(meshOptions.size() - 1);
-					}
-				}
-
-				if (Wui::SearchableCombo(ctx, Wui::HashId(("foliage.insp.mesh_combo." + std::to_string(i)).c_str()), meshComboRect, "", meshOptions, curMeshIdx, theme))
-				{
-					const std::string picked = (curMeshIdx <= 0) ? "" : meshOptions[curMeshIdx];
-					type.MeshAsset.Path = picked.empty() ? PathId() : StringPool::Get().InternPath(picked);
-					m_EditMeshPath = picked;
-					m_StatusFeedback = "Mesh:" + picked;
-					host.MarkDocumentDirty();
-				}
-				curY += 26.0f;
-
-				Wui::Label(ctx, { inspX, curY + 3.0f }, Wui::Tr("panel.foliage.prop.material", "覆写材质:"), theme.TextMuted, theme.FontSizeSmall);
-				const Wui::WuiRect matThumbRect { propFieldX, curY, thumbSize, thumbSize };
-				const Wui::WuiRect matComboRect { propFieldX + thumbSize + thumbPad, curY, propFieldW - thumbSize - thumbPad, 22.0f };
-
-				if (!m_EditMatPath.empty() && m_EditMatPath != "(none)")
-				{
-					Editor::AssetThumbnailRenderer::DrawThumbnail(ctx, matThumbRect, m_EditMatPath, AssetCategory::Unknown, theme);
-					Wui::HighlightOutline(ctx, matThumbRect, theme.BorderStrong, 3.0f, 1.0f);
-				}
-				else
-				{
-					Wui::PanelBackground(ctx, matThumbRect, theme.ContentBg, 3.0f);
-					Wui::HighlightOutline(ctx, matThumbRect, theme.Border, 3.0f, 1.0f);
-					Wui::Label(ctx, { matThumbRect.X + thumbSize * 0.5f - 4.0f, matThumbRect.Y + (thumbSize - 14.0f) * 0.5f }, "+", theme.TextDisabled, 12.0f);
-				}
-				Wui::Tooltip(ctx, matThumbRect, m_EditMatPath.empty() || m_EditMatPath == "(none)" ? "Select foliage material" : (m_EditMatPath + " "));
-				if (PanelTargets::Action(ctx, "foliage.material.thumbnail", matThumbRect, "Material", theme,
-					!host.IsReadOnlyMode(), PanelTargets::Id(m_LoadedPath + "/" + std::to_string(m_ActiveTypeIdx) + "/" + m_EditMatPath), "asset").Activated)
-				{
-					host.OpenAssetPicker("Select a foliage material or texture", AssetCategory::Material, [this, &type, &host](const std::string& picked) {
-						type.MaterialAsset.Path = picked.empty() ? PathId() : StringPool::Get().InternPath(picked);
-						m_EditMatPath = picked;
-						m_StatusFeedback = "Selected foliage material: " + picked;
+						reference = path.empty() ? AssetRef{} : AssetRef::FromPath(path);
+						m_StatusFeedback = label + " " + path;
 						host.MarkDocumentDirty();
-					});
-				}
-
-				const auto& texAssets = Editor::AssetCatalog::PathsFor(EditorAssetKind::TextureAsset);
-				const auto& matAssets = Editor::AssetCatalog::PathsFor(EditorAssetKind::Material);
-				std::vector<std::string> matOptions;
-				matOptions.push_back("(none)");
-				auto addUniqueMat = [&](const std::string& opt) {
-					std::string optNorm = (opt.rfind("engine/", 0) == 0) ? opt.substr(7) : opt;
-					for (const auto& existing : matOptions) {
-						std::string exNorm = (existing.rfind("engine/", 0) == 0) ? existing.substr(7) : existing;
-						if (exNorm == optNorm) return;
 					}
-					matOptions.push_back(opt);
+					curY += 26.0f;
 				};
-				addUniqueMat("engine/textures/foliage/grass_tuft.wtex");
-				addUniqueMat("engine/textures/foliage/wild_flower.wtex");
-				addUniqueMat("engine/textures/foliage/bush_leaves.wtex");
-				addUniqueMat("engine/textures/foliage/fern_fronds.wtex");
-				addUniqueMat("engine/materials/foliage/grass_tuft.wmat");
-				addUniqueMat("engine/materials/foliage/wild_flower.wmat");
-				addUniqueMat("engine/materials/foliage/bush_leaves.wmat");
-				addUniqueMat("engine/materials/foliage/fern_fronds.wmat");
-				addUniqueMat("engine/textures/terrain/grass_albedo.wtex");
-				addUniqueMat("engine/textures/terrain/rock_albedo.wtex");
-				for (const auto& tp : texAssets) addUniqueMat(tp);
-				for (const auto& mp : matAssets) addUniqueMat(mp);
-
-				int curMatIdx = 0;
-				if (!m_EditMatPath.empty())
-				{
-					std::string normCur = (m_EditMatPath.rfind("engine/", 0) == 0) ? m_EditMatPath.substr(7) : m_EditMatPath;
-					for (size_t mi = 0; mi < matOptions.size(); ++mi) {
-						std::string optNorm = (matOptions[mi].rfind("engine/", 0) == 0) ? matOptions[mi].substr(7) : matOptions[mi];
-						if (optNorm == normCur) {
-							curMatIdx = static_cast<int>(mi);
-							break;
-						}
-					}
-					if (curMatIdx == 0 && m_EditMatPath != "(none)")
-					{
-						matOptions.push_back(m_EditMatPath);
-						curMatIdx = static_cast<int>(matOptions.size() - 1);
-					}
-				}
-
-				if (Wui::SearchableCombo(ctx, Wui::HashId(("foliage.insp.mat_combo." + std::to_string(i)).c_str()), matComboRect, "", matOptions, curMatIdx, theme))
-				{
-					const std::string picked = (curMatIdx <= 0) ? "" : matOptions[curMatIdx];
-					type.MaterialAsset.Path = picked.empty() ? PathId() : StringPool::Get().InternPath(picked);
-					m_EditMatPath = picked;
-					m_StatusFeedback = "Selected foliage material: " + picked;
-					host.MarkDocumentDirty();
-				}
-				curY += 26.0f;
+				drawReference("foliage.insp.mesh_combo.", Wui::Tr("panel.foliage.prop.mesh", "Static mesh:"),
+					Wui::Tr("panel.foliage.prop.mesh_tip", "Model used by this foliage type."), ".wmodel", type.MeshAsset);
+				drawReference("foliage.insp.mat_combo.", Wui::Tr("panel.foliage.prop.material", "Material override:"),
+					Wui::Tr("panel.foliage.prop.material_tip", "Use a material or a texture for the foliage surface."),
+					".wmat|.wtex", type.MaterialAsset);
 
 				Wui::Label(ctx, { inspX, curY + 4.0f }, Wui::Tr("panel.foliage.prop.density", "散布密度权重:"), theme.TextMuted, theme.FontSizeSmall);
 				if (Wui::DragFloat(ctx, Wui::HashId(("foliage.insp.dens." + std::to_string(i)).c_str()), { propFieldX, curY, propFieldW, 22.0f }, type.Density, 0.1f, 0.1f, 10.0f, theme))

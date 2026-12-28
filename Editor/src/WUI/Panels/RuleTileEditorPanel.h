@@ -1,6 +1,7 @@
 #pragma once
 
 #include "WUI/Common/EditorPanel.h"
+#include "WUI/Panels/AssetBindingHistory.h"
 #include "World/Renderer/RuleTile.h"
 #include "World/Renderer/TextureAtlas.h"
 #include "World/Renderer/Tilemap.h"
@@ -20,13 +21,18 @@ namespace World
 		const char* Title() const override { return m_PanelTitle.c_str(); }
 
 		void OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host) override;
+		bool OnShortcut(uint32_t keyCode, bool ctrl, bool shift, bool alt) override
+		{
+			return m_AssetHistory.OnShortcut(keyCode, ctrl, shift, alt);
+		}
 		bool Save(std::string* message = nullptr);
 		bool Reload(std::string* message = nullptr);
 
 	private:
 		std::filesystem::path ResolvePhysicalPath() const;
-		void EnsureAtlasLoaded();
+		void EnsureAtlasLoaded(std::shared_ptr<TextureAtlas> validated = {});
 
+		Editor::AssetBindingHistory m_AssetHistory;
 		std::string m_LogicalPath;
 		std::string m_PanelId;
 		std::string m_PanelTitle;

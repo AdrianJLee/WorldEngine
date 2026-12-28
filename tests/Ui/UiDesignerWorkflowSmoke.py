@@ -108,15 +108,21 @@ def exercise(send, project, out):
     check(not any(n["id"] == error_id for n in nodes()), "stale diagnostic after repair")
     check(not snapshot(dependent)["dirty"] and (root / path).read_bytes() == original, "cross-document write")
     send("asset.open", path=path)
-    wait("original document", lambda: any(n["id"] == widget("ui_designer.path.field")
-                                          and n["value"].endswith("/" + path) for n in nodes()))
+    wait("original document", lambda: any(n["id"] == widget("ui_designer.status")
+                                          and n["path"] == path and n["value"].startswith(Path(path).name + "  ")
+                                          for n in nodes()))
     print("PASS: stale canvas blocked and component preview recovered", flush=True)
     mark = wait("keyframe diamond", lambda: next((n for n in nodes() if n["kind"] == "button"
                  and "fontSize =" in n["tooltip"]), None))
     use(mark)
     wait("font keyframe in shared draft", lambda: re.search(r"timeline\.[^\n]*\.fontSize", snapshot(path)["layout"]))
     capture("timeline")
-    press("jump.effects")
+    if find("jump.effects"):
+        press("jump.effects")
+    else:
+        press("jump")
+        use(wait("effects section in compact navigation", lambda: next((n for n in nodes()
+                 if n["kind"] == "combo-option" and n["label"] in ("效果", "Effects")), None)))
     doc = snapshot(path)["layout"]
     owner = "ui.effects.editor." + re.search(r"DocumentKey: (\w+)", doc)[1] + "\n/" + re.search(r"NodeKey: (\w+)", doc)[1] + "/"
 

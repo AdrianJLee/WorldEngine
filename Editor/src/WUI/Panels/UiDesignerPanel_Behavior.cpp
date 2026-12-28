@@ -1,6 +1,8 @@
 #include "wldpch.h"
 #include "WUI/Panels/UiDesignerPanel.h"
+#include "WUI/Common/AssetReferenceField.h"
 #include "World/UI/UiBehavior.h"
+#include "World/UI/UiEntryResolver.h"
 #include "World/UI/UiComponents.h"
 #include "World/UI/UiNodeRegistry.h"
 #include "World/WUI/WuiLocalization.h"
@@ -29,8 +31,6 @@ namespace World
 			bool Open = false;
 			int Trigger = -1;
 			int NewOperation = 0;
-			bool Scanned = false;
-			std::vector<std::string> Scripts;
 			std::string Error;
 		};
 
@@ -44,22 +44,16 @@ namespace World
 			return !ec && expected == actual;
 		}
 
-		void ListModules(const fs::path& root, InteractionEditor& state)
+		bool SavedUiScript(const fs::path& root, const std::string& logical)
 		{
-			state.Scanned = true;
-			state.Scripts.clear();
-			if (!SafeScriptFolder(root)) return;
+			if (!UI::IsUiBehaviorPath(logical)) return false;
 			std::error_code ec;
-			fs::recursive_directory_iterator it(root / "scripts/ui", fs::directory_options::skip_permission_denied, ec);
-			for (const fs::recursive_directory_iterator end; !ec && it != end; it.increment(ec))
-			{
-				const auto path = it->path().lexically_relative(root).generic_u8string();
-				if (!it->is_regular_file(ec) || !UI::IsUiBehaviorPath(path)) continue;
-				const auto canonical = fs::weakly_canonical(it->path(), ec);
-				if (!ec && canonical == fs::weakly_canonical(root, ec) / fs::u8path(path))
-					state.Scripts.push_back(path);
-			}
-			std::sort(state.Scripts.begin(), state.Scripts.end());
+			const auto base = fs::weakly_canonical(root, ec);
+			if (ec) return false;
+			const auto path = base / fs::u8path(logical);
+			if (!fs::is_regular_file(path, ec)) return false;
+			const auto resolved = fs::canonical(path, ec);
+			return !ec && resolved == path;
 		}
 
 		bool WriteNewModule(const fs::path& root, std::string& logical)
@@ -129,7 +123,6 @@ namespace World
 		if (Wui::PropertyGroupHeader(ctx, id("group"), row(), group, theme).Toggled)
 		{
 			state.Open = !state.Open;
-			state.Scanned = false;
 		}
 		if (!state.Open) return;
 		if (m_ReadOnly || host.IsReadOnlyMode())
@@ -188,23 +181,27 @@ namespace World
 		const bool supported = type->Type == "TextField" ? event == "Commit" :
 			type->Type == "Slider" ? event != "Click" : event == "Click";
 		if (!supported) note(Text("unsupported", "This control does not emit that event."), true);
-		if (!state.Scanned) ListModules(root, state);
 		const auto* script = node->FindProp("uiScript");
 		auto module = script ? script->Value : std::string();
-		std::vector<std::string> scripts { Text("none", "No behavior script") };
-		scripts.insert(scripts.end(), state.Scripts.begin(), state.Scripts.end());
-		auto selected = std::find(scripts.begin(), scripts.end(), module);
-		const bool missing = !module.empty() && selected == scripts.end();
-		int index = module.empty() ? 0 : static_cast<int>(selected - scripts.begin());
-		if (missing) scripts.push_back(Text("missing", "Missing") + " · " + module);
 		const auto scriptLabel = Text("module", "UI script");
-		const auto scriptRect = field("script", scriptLabel, Text("moduleTip", "Choose a saved .luau file from scripts/ui."), module);
-		if (Wui::SearchableCombo(ctx, id("script"), scriptRect, scriptLabel, scripts, index, theme) &&
-			index >= 0 && static_cast<size_t>(index) <= state.Scripts.size())
+		Editor::AssetFieldOptions scriptOptions;
+		scriptOptions.Extensions = ".luau";
+		scriptOptions.Owner = prefix + "script";
+		scriptOptions.AllowEngine = false;
+		scriptOptions.AcceptPath = [](const std::string& path) { return UI::IsUiBehaviorPath(path); };
+		scriptOptions.ValidateCommit = [root](const std::string& path) { return path.empty() || SavedUiScript(root, path); };
+		scriptOptions.Tooltip = Text("moduleTip", "Choose a saved .luau file from scripts/ui.");
+		const auto scriptRect = field("script", scriptLabel, scriptOptions.Tooltip, module);
+		auto picked = module;
+		if (Editor::AssetReferenceField(ctx, id("script"), scriptRect, scriptLabel, picked, scriptOptions, host))
 		{
-			module = index ? state.Scripts[index - 1] : std::string();
-			setModule(module);
-			state.Error.clear();
+			if (picked.empty() || SavedUiScript(root, picked))
+			{
+				module = picked;
+				setModule(module);
+				state.Error.clear();
+			}
+			else state.Error = scriptOptions.Tooltip;
 		}
 		if (button("new", Text("new", "Create UI script"), supported,
 			Text("newTip", "Create and link a module in scripts/ui. An empty trigger also gets an activate step.")))
@@ -223,16 +220,13 @@ namespace World
 				}
 				state.NewOperation = 1;
 				host.RefreshAssetCatalog(module);
-				ListModules(root, state);
 				state.Error.clear();
 				host.OpenScriptEditor(module);
 			}
 			else state.Error = Text("createFailed", "Could not create and verify the UI script.");
 		}
-		if (button("edit", Text("edit", "Edit linked script"), !module.empty() &&
-			std::find(state.Scripts.begin(), state.Scripts.end(), module) != state.Scripts.end(), module))
+		if (button("edit", Text("edit", "Edit linked script"), SavedUiScript(root, module), module))
 			host.OpenScriptEditor(module);
-		if (button("scan", Text("scan", "Refresh script list"), true, "scripts/ui")) ListModules(root, state);
 		if (!state.Error.empty()) note(state.Error, true);
 
 		auto found = std::find_if(node->On.begin(), node->On.end(), [&](const auto& on) { return on.Event == event; });
@@ -348,7 +342,21 @@ namespace World
 				if (Wui::Combo(ctx, id(keyBase + ".prop"), field(keyBase + ".prop", property, group.Tooltip, step[2]),
 					property, props, prop, theme) && prop >= 0 && static_cast<size_t>(prop) < props.size())
 				{ step[2] = props[prop]; dirty = true; }
-				dirty |= edit(keyBase + ".value", Text("value", "Value"), group.Tooltip, step[3]);
+				const auto valueLabel = Text("value", "Value");
+				const auto* resolved = target >= 0 && size_t(target) < targets.size() ?
+					m_Screen.Document().FindNode(targets[target]) : nullptr;
+				const auto* atlas = step[2] == "sprite" && resolved ?
+					resolved->FindProp(resolved->Type == "Image" ? "atlas" : "skin") : nullptr;
+				if (atlas && fs::u8path(atlas->Value).extension() == ".watlas")
+				{
+					Editor::AssetFieldOptions options;
+					options.Extensions = ".watlas";
+					options.Owner = prefix + keyBase + ".sprite." + step[1];
+					options.BoundAtlas = atlas->Value;
+					const auto box = field(keyBase + ".value", valueLabel, group.Tooltip, step[3]);
+					dirty |= Editor::AssetReferenceField(ctx, id(keyBase + ".value"), box, valueLabel, step[3], options, host);
+				}
+				else dirty |= edit(keyBase + ".value", valueLabel, group.Tooltip, step[3]);
 			}
 			else if (operation == 1)
 			{
@@ -368,7 +376,19 @@ namespace World
 				}
 			}
 			else if (operation == 3)
-				dirty |= edit(keyBase + ".page", Text("page", "UI page"), "ui/inventory.wui", step[1]);
+			{
+				Editor::AssetFieldOptions options;
+				options.Owner = prefix + keyBase + ".page";
+				options.Extensions = ".wui|.ui.luau";
+				options.AllowEngine = false;
+				options.AllowClear = false;
+				options.AcceptPath = [](const std::string& path) {
+					return UI::ResolveUiEntry(path, {}).Mode == UI::UiEntryMode::Document;
+				};
+				const auto label = Text("page", "UI page");
+				const auto box = field(keyBase + ".page", label, group.Tooltip, step[1]);
+				dirty |= Editor::AssetReferenceField(ctx, id(keyBase + ".page"), box, label, step[1], options, host);
+			}
 			else if (operation >= 6)
 			{
 				const auto title = Text("clip", "Animation");

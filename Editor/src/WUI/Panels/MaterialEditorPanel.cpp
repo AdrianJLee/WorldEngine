@@ -89,12 +89,6 @@ std::string LowerExtension(const std::string& path){
 		}
 
 
-bool IsTextureRefExtension(const std::string& extension){
-			return extension == ".png" || extension == ".jpg" || extension == ".jpeg"
-				|| extension == ".tga" || extension == ".bmp" || extension == ".wtex";
-		}
-
-
 std::string MaterialBaseName(const std::string& raw){
 			std::string name = raw;
 			const auto notSpace = [](unsigned char character) { return std::isspace(character) == 0; };
@@ -660,8 +654,6 @@ void MaterialEditorPanel::SetMaterialPathForPanel(const std::string& path){
 
 
 MaterialEditorPanel::~MaterialEditorPanel(){
-		if (m_CatalogScanFuture.valid())
-			m_CatalogScanFuture.wait();
 		if (m_RefsFuture.valid())
 			m_RefsFuture.wait();
 		{
@@ -733,38 +725,7 @@ void MaterialEditorPanel::OpenMaterial(const std::string& path){
 				}
 			}
 		}
-		RefreshCatalog();
-		RefreshMaterialPickIndex();
 		WLD_CORE_INFO("[material-ui] opened material '{0}'", m_Path);
-	}
-
-
-void MaterialEditorPanel::PollCatalogScan(){
-		using namespace std::chrono_literals;
-		if (m_CatalogScanFuture.valid()
-			&& m_CatalogScanFuture.wait_for(0ms) == std::future_status::ready)
-		{
-			m_MaterialPaths = m_CatalogScanFuture.get();
-			m_CatalogScanRunning = false;
-			RefreshMaterialPickIndex();
-		}
-	}
-
-
-void MaterialEditorPanel::RefreshCatalog(){
-		PollCatalogScan();
-		if (m_Orbiting)
-			return;
-		const double now = std::chrono::duration<double>(
-			std::chrono::steady_clock::now().time_since_epoch()).count();
-		if (now - m_CatalogRefreshTime < 1.5 || m_CatalogScanRunning)
-			return;
-		m_CatalogRefreshTime = now;
-		m_CatalogScanRunning = true;
-		m_CatalogScanFuture = std::async(std::launch::async, []()
-		{
-			return MaterialLibrary::Get().ScanMaterials();
-		});
 	}
 
 
@@ -774,16 +735,6 @@ bool MaterialEditorPanel::TextureFieldHasIssue(const std::string& key) const{
 				|| entry.Severity == "unreferenced"))
 				return true;
 		return false;
-	}
-
-
-void MaterialEditorPanel::RefreshMaterialPickIndex(){
-		if (!m_Material)
-			return;
-		m_MaterialPickIndex = -1;
-		for (size_t i = 0; i < m_MaterialPaths.size(); ++i)
-			if (m_MaterialPaths[i] == m_Path)
-				m_MaterialPickIndex = static_cast<int>(i);
 	}
 
 
@@ -923,7 +874,6 @@ float MaterialEditorPanel::DrawHeader(Wui::WuiContext& ctx, const Wui::WuiRect& 
 						std::string error;
 						if (MaterialLibrary::Get().Reload(m_Path, &error))
 						{
-							RefreshMaterialPickIndex();
 							m_ValidationRevision = 0;
 							m_SyncNameBuffer = true;
 							m_Status = Wui::Tr("panel.material.status.reloaded", "Reloaded from disk ") + m_Path;
@@ -1109,7 +1059,6 @@ void MaterialEditorPanel::OpenShaderDocument(const std::string& path){
 		m_ShaderRequestedRevision = ~0ull;
 		m_ShaderEditTime = 0.0;
 		m_Material = MaterialLibrary::Get().CreateDefault("Shader Preview");
-		RefreshCatalog();
 		LoadShaderFromDisk();
 	}
 

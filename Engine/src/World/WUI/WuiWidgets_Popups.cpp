@@ -7,35 +7,6 @@ namespace World::Wui
 
 using namespace WuiWidgetsDetail;
 
-namespace WuiWidgetsDetail
-{
-
-WuiDeferredPopupLayer& DeferredPopupLayer(WuiContext& ctx){
-			WuiDeferredPopupLayer& layer = ctx.Persist<WuiDeferredPopupLayer>(
-				HashId("world.wui.deferred-popup"), {});
-			if (layer.Frame != ctx.Frame())
-			{
-				layer.Commands.clear();
-				layer.Frame = ctx.Frame();
-			}
-			return layer;
-		}
-
-
-void FlushDeferredPopupDraws(WuiContext& ctx){
-			WuiDeferredPopupLayer& layer = DeferredPopupLayer(ctx);
-			if (layer.Frame != ctx.Frame() || layer.Commands.empty())
-				return;
-			ctx.PushOverlay();
-			std::vector<WuiDrawCommand>& target = ctx.Commands();
-			for (WuiDrawCommand& command : layer.Commands)
-				target.push_back(command);
-			ctx.PopOverlay();
-			layer.Commands.clear();
-		}
-
-}
-
 void Tooltip(WuiContext& ctx, const WuiRect& hoverRect, const std::string& text){
 		if (text.empty() || !ctx.IsHovered(hoverRect))
 			return;
@@ -44,7 +15,7 @@ void Tooltip(WuiContext& ctx, const WuiRect& hoverRect, const std::string& text)
 
 
 void DrawTooltip(WuiContext& ctx, const WuiTheme& theme){
-		FlushDeferredPopupDraws(ctx);
+		WuiDeferredPopupScope::Flush(ctx);
 		const std::string& text = ctx.Tooltip();
 		if (text.empty())
 			return;

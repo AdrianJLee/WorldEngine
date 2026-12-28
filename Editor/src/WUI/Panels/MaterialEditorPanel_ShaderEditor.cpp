@@ -703,26 +703,9 @@ bool MaterialEditorPanel::DrawShaderParamControl(Wui::WuiContext& ctx, PanelHost
 				const std::string label = decl.Label.empty() ? decl.Name : decl.Label;
 				const std::string inlineWarning = Editor::TextureInlineWarning(current);
 				const float width = std::max(40.0f, controlRect.W);
-				RegisterSlotDrop(ctx, host, decl.Name, controlRect);
-				std::string dropped;
-				const bool consumedDrop = TakeSlotDrop(host, decl.Name, &dropped);
-				auto options = Editor::TexturePickerOptions(current, label,
-					"material.shader.params." + decl.Name, consumedDrop ? dropped : std::string(),
-					false, ctx.IsPopupOpen(id));
-				bool revealRequested = false;
-				options.RevealRequested = &revealRequested;
-				std::string value = current;
-				const bool changed = Wui::WuiTexturePicker(ctx, id, controlRect, value, options, theme);
-				if (changed)
-				{
-					std::string importNote;
-					const std::string assigned = Editor::NormalizeTextureChoice(value, &importNote);
-					m_TextureChoiceNote = importNote;
-					*outText = assigned;
-					return assigned != current;
-				}
-				if (revealRequested)
-					RevealTextureRef(host, value.empty() ? current : value);
+				if (DrawTextureReference(ctx, host, id, controlRect, label,
+					ShaderParamRowTooltip(decl, Editor::TextureRefDoc(current)), current, *outText))
+					return true;
 				if (!inlineWarning.empty())
 				{
 					const float warningY = controlRect.Y + kTextureControlLineHeight + kTextureWarningGap;
@@ -922,6 +905,7 @@ float MaterialEditorPanel::DrawShaderParams(Wui::WuiContext& ctx, const Wui::Wui
 		float cursor = content.Y + 2.0f - m_ScrollY;
 		std::string currentGroup;
 		bool groupOpen = true;
+		bool textureCommitted = false;
 		for (const MaterialParamDecl& decl : paramRows)
 		{
 			const std::string group = decl.Group.empty()
@@ -965,7 +949,7 @@ float MaterialEditorPanel::DrawShaderParams(Wui::WuiContext& ctx, const Wui::Wui
 			const float labelWidth = layout.StackLabel ? std::max(40.0f, content.W - 8.0f) : labelWidthIn;
 			const float controlX = layout.StackLabel ? content.X : content.X + labelWidth + 8.0f;
 			const float controlHeight = decl.Type == ParamType::Texture2D
-				? 22.0f : std::max(22.0f, rowHeight - 4.0f);
+				? 20.0f : std::max(22.0f, rowHeight - 4.0f);
 			const Wui::WuiRect controlRect { controlX, cursor + (layout.StackLabel ? 18.0f : 0.0f),
 				layout.StackLabel ? std::max(40.0f, content.W)
 					: std::max(60.0f, content.W - labelWidth - 16.0f), controlHeight };
@@ -984,7 +968,9 @@ float MaterialEditorPanel::DrawShaderParams(Wui::WuiContext& ctx, const Wui::Wui
 					m_ShaderPendingParamName = decl.Name;
 					m_ShaderPendingParamValue = valueText;
 				}
-				if (ctx.Input().MouseDown[0])
+				if (decl.Type == ParamType::Texture2D)
+					textureCommitted = true;
+				else if (ctx.Input().MouseDown[0])
 					ApplyShaderParamLivePreview(decl, valueText);
 			}
 			std::string doc = Wui::Tr("panel.material.shader.param.type", "Type: ")
@@ -1052,31 +1038,20 @@ float MaterialEditorPanel::DrawShaderParams(Wui::WuiContext& ctx, const Wui::Wui
 		}
 		// The public numeric controls own their gestures. Coalesce a held
 		// edit into one source rewrite, including a release outside the row.
-		if (!m_ShaderPendingParamName.empty() && !ctx.Input().MouseDown[0])
+		if (!m_ShaderPendingParamName.empty() && (textureCommitted || !ctx.Input().MouseDown[0]))
 		{
 			const std::string pendingName = m_ShaderPendingParamName;
 			std::string pendingValue = m_ShaderPendingParamValue;
 			m_ShaderPendingParamName.clear();
 			m_ShaderPendingParamValue.clear();
 			const MaterialParamDecl* pendingDecl = FindParamDecl(m_ShaderParams, pendingName);
-			if (pendingDecl != nullptr && pendingDecl->Type == ParamType::Texture2D)
-			{
-				std::string importNote;
-				pendingValue = Editor::NormalizeTextureChoice(pendingValue, &importNote);
-				if (!importNote.empty())
-				{
-					m_ShaderStatus = importNote;
-					m_ValidationRevision = 0;
-				}
-				else if (!m_TextureChoiceNote.empty())
-				{
-					m_ShaderStatus = m_TextureChoiceNote;
-					m_ValidationRevision = 0;
-				}
-			}
+			// Texture choices were already validated and (for source images) imported on commit.
+			const std::string importNote = std::move(m_TextureChoiceNote);
 			m_TextureChoiceNote.clear();
 			const bool written = pendingDecl != nullptr
 				&& WriteShaderParamDefault(*pendingDecl, pendingValue);
+			if (written && !importNote.empty())
+				m_ShaderStatus = importNote;
 			if (!written)
 				ApplyShaderDefaultsToPreview();
 		}
@@ -1159,7 +1134,6 @@ float MaterialEditorPanel::DrawShaderParams(Wui::WuiContext& ctx, const Wui::Wui
 
 
 void MaterialEditorPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host){
-		PollCatalogScan();
 		PollReferencesScan();
 		if (std::getenv("WLD_TRACE_3D"))
 		{

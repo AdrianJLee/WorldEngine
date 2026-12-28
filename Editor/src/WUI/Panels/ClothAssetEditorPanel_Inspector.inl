@@ -51,10 +51,8 @@ float ClothAuthoring::DrawAssetFields(PanelHost& host, Wui::WuiContext& ctx, Wui
 	}
 	else if (fields.Tab == AssetTab::Binding)
 	{
-		AssetRef model = fields.PreviewModel.empty() ? AssetRef {} : AssetRef::FromPath(fields.PreviewModel);
-		if (ui.AssetChoice({ "PreviewModel", "Preview character", "Pose the cloth on a model in this window only. Defaults to the source model or a mannequin for garments." },
-			model, EditorAssetKind::Model, Wui::Tr("panel.cloth.no_model", "No character")))
-			fields.PreviewModel = model.HasPath() ? std::string(StringPool::Get().PathOf(model.Path)) : "";
+		// The toolbar owns preview-character selection on every tab. This page
+		// only reads the chosen model to resolve joints in the private preview.
 		if (!asset.Model.empty())
 		{
 			ui.Read({ "SourceModel", "Source model", "Original garment mesh and skin weights. Changing the preview character keeps this mapping." }, asset.Model);

@@ -28,6 +28,45 @@ namespace World
 		}
 	}
 
+	std::string EditorShell::PanelWindowAtScreen(float x, float y) const
+	{
+		if (!Application::HasInstance()) return {};
+		const auto main = static_cast<HWND>(Application::Get().GetWindow().GetPlatformWindowHandle());
+		const POINT point{ static_cast<LONG>(std::floor(x)), static_cast<LONG>(std::floor(y)) };
+		if (main && !IsWindowVisible(main))
+		{
+			// A hidden host receives directed pointer events without participating
+			// in desktop hit testing. Use its own client areas, not another app.
+			const auto contains = [point](HWND handle) {
+				POINT client = point;
+				RECT rect{};
+				return handle && !IsIconic(handle) && ScreenToClient(handle, &client) &&
+					GetClientRect(handle, &rect) && PtInRect(&rect, client);
+			};
+			std::string front;
+			for (const auto& host : m_FloatHosts)
+			{
+				if (!host || host->IsHidden() || host->Empty() || !host->NativeWindow() ||
+					!contains(static_cast<HWND>(host->NativeWindow()->GetPlatformWindowHandle()))) continue;
+				if (!front.empty()) return {}; // No native z-order for overlapping hidden windows.
+				front = host->NativeWindow()->GetWindowKey();
+			}
+			if (!front.empty()) return front;
+			return contains(main) ? "main" : "";
+		}
+		// During capture the mouse events still belong to the source window.
+		// Resolve the actual window under the release point, including occlusion.
+		const HWND hit = WindowFromPoint(point);
+		const HWND top = hit ? GetAncestor(hit, GA_ROOT) : nullptr;
+		if (!top) return {};
+		if (main == top) return "main";
+		for (const auto& host : m_FloatHosts)
+			if (host && !host->IsHidden() && !host->Empty() && host->NativeWindow() &&
+				host->NativeWindow()->GetPlatformWindowHandle() == top)
+				return host->NativeWindow()->GetWindowKey();
+		return {};
+	}
+
 	Wui::WuiRect EditorShell::VisibleWindowRect(Wui::WuiRect rect)
 	{
 		const float scale = Wui::UiScale();

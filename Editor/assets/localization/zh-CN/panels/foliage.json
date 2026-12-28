@@ -29,6 +29,8 @@
   "panel.foliage.palette.clear_pcg": "清空 PCG 生成实例",
   "panel.foliage.palette.clear_pcg_tip": "仅清除由 PCG 程序化生成的植被，100% 保留手工涂抹植物",
   "panel.foliage.palette.empty": "生态植物列表为空。点击 [+ 添加植物种类] 开始配置。",
+  "panel.foliage.prop.material_tip": "使用材质或纹理覆盖植被表面。",
+  "panel.foliage.prop.mesh_tip": "此植被类型使用的模型。",
   "panel.foliage.prop.name": "种类名称:",
   "panel.foliage.prop.mesh": "静态网格模型:",
   "panel.foliage.prop.material": "覆写材质:",

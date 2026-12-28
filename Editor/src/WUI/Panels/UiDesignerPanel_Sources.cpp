@@ -1,5 +1,7 @@
 #include "WUI/Panels/UiDesignerPanel.h"
 #include "World/UI/UiNodeRemap.h"
+#include "World/UI/UiComponents.h"
+#include "World/Core/KeyCodes.h"
 #include "WUI/Panels/ScriptEditorPanel.h"
 #include "World/UI/UiHost.h"
 #include "World/UI/UiLuauDocument.h"
@@ -45,18 +47,20 @@ namespace World
 		m_ConversionPath.clear();
 		m_ReviewConflicts = m_Session->HasConflicts() && m_Session->Valid();
 		if (m_ReviewConflicts) m_ConflictScroll = 0;
-		if (m_Session->TextInvalid()) m_SourceDetails = true;
+		m_ConfirmUpgrade = false;
 		if (m_HasDocument && m_Session->Valid()) RebuildScreen();
 	}
 
-	void UiDesignerPanel::RenderSourceBar(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host)
+	float UiDesignerPanel::RenderSourceBar(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host)
 	{
 		const auto& theme = host.Theme();
-		Wui::PanelBackground(ctx, rect, theme.PanelBg);
+		if (rect.H < 24 || rect.W < 24 || (!m_Session && !m_ChoosingTemplate)) return 0;
 		Wui::ClipScope clip(ctx, rect);
 		if (m_ChoosingTemplate)
 		{
 			const bool wide = rect.W >= 568;
+			const float height = std::min(rect.H, wide ? 32.0f : 60.0f);
+			Wui::PanelBackground(ctx, {rect.X, rect.Y, rect.W, height}, theme.PanelBg);
 			const auto menu = Wui::Tr("panel.ui_designer.new.menu", "Menu");
 			const auto cancel = Wui::Tr("panel.ui_designer.new.cancel", "Cancel");
 			const float available = std::max(0.0f, rect.W - 16 - 64);
@@ -82,14 +86,21 @@ namespace World
 				{origin + (wide ? 4 : 2) * (width + 4), rect.Y + 4, 64, 24},
 				cancel, theme, true, false, cancel + " (Esc)"))
 				m_ChoosingTemplate = false;
-			return;
+			return height;
 		}
-		float x = rect.X + 8;
+		float x = rect.X + 8, y = rect.Y + 4;
+		float height = 0;
 		auto button = [&](const char* id, const std::string& name, float width, bool selected, const std::string& hint,
 			bool enabled = true)
 		{
-			if (x + width > rect.X + rect.W - 4) return false;
-			const Wui::WuiRect box { x, rect.Y + 4, width, 24 };
+			width = std::min(width, rect.W - 16);
+			if (x + width > rect.X + rect.W - 8) { x = rect.X + 8; y += 28; }
+			if (x == rect.X + 8)
+			{
+				height = std::min(rect.H, y - rect.Y + 28);
+				Wui::PanelBackground(ctx, {rect.X, y - 4, rect.W, 32}, theme.PanelBg);
+			}
+			const Wui::WuiRect box { x, y, width, 24 };
 			x += width + 4;
 			return Wui::ButtonEx(ctx, Wui::HashId(id), box, name, theme, enabled, selected, hint);
 		};
@@ -106,7 +117,7 @@ namespace World
 			if (button("ui_designer.sim.design", Wui::Tr("panel.ui_designer.sim.design", "Design"), 64,
 				!m_SimulationTab, Wui::Tr("panel.ui_designer.sim.design.tip", "Edit this layout without losing the running UI")))
 			{
-				m_SimulationTab = m_SourceDetails = false;
+				m_SimulationTab = false;
 				if (m_Simulation) { m_Simulation->Host.CancelInput(); m_Simulation->Keyboard = false; m_Simulation->LastPaint = {}; }
 			}
 			if (button("ui_designer.sim.run", Wui::Tr("panel.ui_designer.sim.run", "Simulate"), 88, m_SimulationTab,
@@ -115,7 +126,6 @@ namespace World
 			{
 				if (!m_Simulation) StartSimulation(host);
 				m_SimulationTab = m_Simulation != nullptr;
-				m_SourceDetails = false;
 			}
 			if (m_Simulation)
 			{
@@ -153,183 +163,305 @@ namespace World
 				if (!sim.Requests.empty() && button("ui_designer.sim.locate", Wui::Tr("panel.ui_designer.sim.locate", "Go to source"), 104, false,
 					Wui::Tr("panel.ui_designer.sim.locate.tip", "Select the control that sent the last recorded request")))
 					ShowSimulationSource();
-				return;
-			}
-			if (button("ui_designer.entry.project", Wui::Tr("panel.ui_designer.entry.project", "Project UI"), 92, false,
-				Wui::Tr("panel.ui_designer.entry.project.tip", "Choose a default UI for this project. Layout edits do not affect startup.")))
-				host.OpenUiEntry(false);
-			if (button("ui_designer.entry.level", Wui::Tr("panel.ui_designer.entry.level", "Level UI"), 84, false,
-				Wui::Tr("panel.ui_designer.entry.level.tip", "Inherit the project setting, override this level or use script control")))
-				host.OpenUiEntry(true);
-		}
-		if (m_Session)
-		{
-			const bool luau = UiDocumentSession::IsLuau(m_Path);
-			const std::string source = (luau ? "Luau" : ".wui") + std::string("  v") + std::to_string(m_Document.FormatVersion);
-			if (button("ui_designer.source", source, 84, m_SourceDetails,
-				Wui::Tr("panel.ui_designer.source.tip", "Inspect the source, bindings and active game values")))
-			{
-				m_SourceDetails = !m_SourceDetails;
-				m_ReviewConflicts = false;
-			}
-			if (luau && button("ui_designer.source.jump", Wui::Tr("panel.ui_designer.source.jump", "Edit code"),
-				88, false, Wui::Tr("panel.ui_designer.source.jump.tip", "Open the selected declaration in the script editor")))
-			{
-				std::error_code ec;
-				auto logical = std::filesystem::relative(m_Path, ContentRoot(), ec).generic_string();
-				if (ec || logical.empty() || logical.find("../") == 0)
-					m_Status = Wui::Tr("panel.ui_designer.source.outside", "The source is outside the project content folder");
-				else
-				{
-					const auto* node = SelectedNode();
-					const auto offset = node ? UI::UiLuauDocument::NodeOffset(m_Session->Source(),
-						node->NodeKey.empty() ? node->Id : node->NodeKey) : 0;
-					ScriptEditorPanel::RequestSourceLocation(logical, offset == std::string::npos ? 0 : offset);
-					host.OpenScriptEditor(logical);
-				}
-			}
-			if (m_HasDocument && !m_ConfirmUpgrade && button("ui_designer.source.convert",
-				Wui::Tr("panel.ui_designer.source.convert", "Convert copy"), 108, !m_ConversionPath.empty(),
-				Wui::Tr("panel.ui_designer.source.convert.tip", "Review a separate layout in the other format. The original stays unchanged."),
-				!m_ReadOnly && m_Session->Valid() && !m_Session->HasConflicts()))
-			{
-				if (!m_ConversionPath.empty()) m_ConversionPath.clear();
-				else
-				{
-					const auto stem = luau ? m_Path.stem().stem() : m_Path.stem();
-					const std::string extension = luau ? ".wui" : ".ui.luau";
-					auto candidate = m_Path.parent_path() / stem;
-					candidate += extension;
-					std::error_code ec;
-					for (int i = 1; i < 10000 && std::filesystem::exists(candidate, ec); ++i)
-					{
-						candidate = m_Path.parent_path() / stem;
-						candidate += "-" + std::to_string(i) + extension;
-					}
-					m_ConversionPath = std::move(candidate);
-				}
-			}
-			if (!m_ConversionPath.empty())
-			{
-				const auto preview = m_ConversionPath.filename().string() + "    " +
-					Wui::Tr("panel.ui_designer.source.copy.detail",
-						"New document and node keys. Keep aliases, bindings and actions. Handwritten code stays in the original.");
-				if (button("ui_designer.source.convert.confirm", Wui::Tr("panel.ui_designer.source.copy", "Create copy"),
-					100, true, preview, !m_ReadOnly && m_Session->Valid() && !m_Session->HasConflicts()))
-				{
-					const auto path = m_ConversionPath;
-					auto copy = m_Document;
-					std::string error;
-					auto created = UI::RekeyUiDocument(copy, &error)
-						? UiDocumentSession::Create(path, copy, &error) : nullptr;
-					if (!created) m_Status = error;
-					else
-					{
-						m_SourceDetails = false;
-						m_RecentScanned = false;
-						LoadFrom(path);
-					}
-				}
-				Wui::Label(ctx, { x + 4, rect.Y + 8 }, preview, theme.Warning, theme.FontSizeSmall);
-				return;
-			}
-			if (m_HasDocument && m_Document.FormatVersion == 1)
-			{
-				if (button("ui_designer.upgrade", Wui::Tr("panel.ui_designer.upgrade", "Upgrade v2"), 104,
-					m_ConfirmUpgrade, Wui::Tr("panel.ui_designer.upgrade.tip", "Preview stable keys before applying the upgrade"), !m_ReadOnly))
-					m_ConfirmUpgrade = !m_ConfirmUpgrade;
-				if (m_ConfirmUpgrade)
-				{
-					if (button("ui_designer.upgrade.confirm", Wui::Tr("panel.ui_designer.upgrade.confirm", "Add keys"),
-						88, true, Wui::Tr("panel.ui_designer.upgrade.detail", "Add document and node keys. Save keeps the original as .bak."), !m_ReadOnly))
-					{
-						auto before = m_Document;
-						UI::EnsureUiDocumentIdentity(m_Document);
-						PushDocumentUndo(Wui::Tr("panel.ui_designer.upgrade", "Upgrade v2"), before);
-						m_ConfirmUpgrade = false;
-					}
-					Wui::Label(ctx, { x + 4, rect.Y + 8 }, Wui::Tr("panel.ui_designer.upgrade.detail",
-						"Add document and node keys. Save keeps the original as .bak."), theme.Warning, theme.FontSizeSmall);
-					return;
-				}
 			}
 		}
-		if (m_Session)
-		{
-			const std::string status = m_Path.filename().u8string() + "    r" + std::to_string(m_SessionRevision)
-				+ (m_Session->Dirty() ? "  *" : "");
-			Wui::Label(ctx, { x + 8, rect.Y + 8 }, status, theme.TextMuted, theme.FontSizeSmall);
-		}
+		return height;
 	}
 
-	void UiDesignerPanel::RenderSourceDetails(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host)
+	void UiDesignerPanel::RenderDocumentMenu(Wui::WuiContext& ctx, const Wui::WuiRect& anchor, PanelHost& host)
 	{
-		const auto& theme = host.Theme();
-		if (rect.W < 80 || rect.H < 24) return;
-		std::vector<std::pair<std::string, std::string>> entries;
-		entries.emplace_back(Wui::Tr("panel.ui_designer.source.file", "Source"), m_Path.u8string());
-		if (!m_Session->Valid()) entries.emplace_back(Wui::Tr("panel.ui_designer.source.issue", "Diagnostic"), m_Session->Diagnostic());
-		entries.emplace_back(Wui::Tr("panel.ui_designer.source.document", "Document"), m_Document.DocumentKey);
-		entries.emplace_back(Wui::Tr("panel.ui_designer.source.theme", "Theme"), m_Document.Theme);
-		if (const auto* node = SelectedNode())
+		const auto menu = Wui::HashId("ui_designer.document.menu");
+		if (m_RequestUpgrade)
 		{
-			entries.emplace_back(Wui::Tr("panel.ui_designer.node_key", "Node key"), node->NodeKey);
-			entries.emplace_back(Wui::Tr("panel.ui_designer.node.id", "Id"), node->Id);
-			for (const auto& binding : node->Bind) entries.emplace_back("Bind." + binding.Target, binding.Source);
-			for (const auto& command : node->On) entries.emplace_back("On." + command.Event, command.Command);
-			auto* live = UiHost::GetActive();
-			std::error_code ec;
-			const bool same = live && live->Enabled() && std::filesystem::equivalent(m_Path, std::filesystem::u8path(live->DocumentPath()), ec)
-				&& live->Screen().Document().DocumentKey == m_Document.DocumentKey;
-			std::set<std::string> properties;
-			for (const auto& p : node->Props) properties.insert(p.Name);
-			for (const auto& b : node->Bind) properties.insert(b.Target);
-			for (const auto& key : properties)
+			m_RequestUpgrade = false;
+			if (m_Session && !m_ReadOnly && m_Document.FormatVersion == 1)
 			{
-				const auto* prop = node->FindProp(key);
-				const auto inherited = Wui::Tr("panel.ui_designer.source.inherited", "Inherited");
-				std::string value = prop ? prop->Value : inherited;
-				if (prop && UI::IsUiTokenRef(prop->Value))
-				{
-					const auto resolved = UI::ResolveUiToken(m_Document, key, prop->Value);
-					if (resolved.Ok) value += " → " + resolved.Value;
-				}
-				if (same)
-				{
-					const auto* active = live->Screen().Document().FindNode(node->Id);
-					if (active && active->NodeKey == node->NodeKey)
-						if (const auto* runtime = live->PropertyOverrides().Find(node->Id, key))
-							value += "    " + Wui::Tr("panel.ui_designer.source.live", "Live") + "  " + *runtime;
-				}
-				entries.emplace_back("Props." + key, std::move(value));
+				m_ShowDocumentInfo = false;
+				m_ConversionPath.clear();
+				m_ConfirmUpgrade = true;
+				m_DocumentMenuScroll = 0;
+				ctx.OpenPopup(menu);
 			}
 		}
-		const float labelWidth = std::min(192.0f, rect.W * 0.36f);
-		const float width = std::max(24.0f, rect.W - labelWidth - 40.0f);
-		std::vector<float> heights;
-		float content = 8;
+		if (!ctx.IsPopupOpen(menu)) return;
+		if (!m_Session || ctx.WasKeyPressed(KeyCodes::Escape))
+		{
+			ctx.ClosePopup(menu);
+			return;
+		}
+		const auto& theme = host.Theme();
+		const bool luau = UiDocumentSession::IsLuau(m_Path);
+		const bool editable = m_HasDocument && !m_ReadOnly && m_Session->Valid() && !m_Session->HasConflicts();
+		const auto viewport = ctx.ViewportSize();
+		const float width = std::clamp(viewport.x - 8, 80.0f, 352.0f);
+		const float textWidth = width - 40;
+		enum class Action { None, Info, Code, Copy, ConfirmCopy, Upgrade, ConfirmUpgrade };
+		struct Entry
+		{
+			Action Command;
+			const char* Key;
+			std::string Label, Value;
+			bool Enabled;
+			float Height;
+		};
+		std::vector<Entry> entries;
+		auto detail = [&](const char* key, const std::string& label, const std::string& value) {
+			const float h = Wui::MeasureWrappedTextHeight(value, textWidth, theme.FontSizeSmall);
+			entries.push_back({Action::None, key, label, value, false, h + 32});
+		};
+		entries.push_back({Action::Info, "ui_designer.source",
+			Wui::Tr("panel.ui_designer.document.info", "Source and document information"), {}, true, 28});
+		if (m_ShowDocumentInfo)
+		{
+			detail("ui_designer.source.file", Wui::Tr("panel.ui_designer.source.file", "Source"), m_Path.generic_u8string());
+			if (!m_Session->Valid())
+				detail("ui_designer.source.issue", Wui::Tr("panel.ui_designer.source.issue", "Diagnostic"), m_Session->Diagnostic());
+			detail("ui_designer.source.document", Wui::Tr("panel.ui_designer.source.document", "Document"), m_Document.DocumentKey);
+			detail("ui_designer.source.theme", Wui::Tr("panel.ui_designer.source.theme", "Theme"), m_Document.Theme);
+		}
+		if (luau) entries.push_back({Action::Code, "ui_designer.source.jump", Wui::Tr("panel.ui_designer.source.jump", "Edit code"),
+			Wui::Tr("panel.ui_designer.source.jump.tip", "Open the selected declaration in the script editor"), true, 28});
+		if (m_HasDocument)
+			entries.push_back({Action::Copy, "ui_designer.source.convert",
+				Wui::Tr("panel.ui_designer.document.save_copy", "Save a copy as") + (luau ? " .wui" : " .ui.luau"),
+				Wui::Tr("panel.ui_designer.source.convert.tip", "Review a separate layout in the other format. The original stays unchanged."), editable, 28});
+		if (!m_ConversionPath.empty())
+		{
+			detail("ui_designer.source.preview", m_ConversionPath.filename().u8string(),
+				Wui::Tr("panel.ui_designer.source.copy.detail", "New document and node keys. Keep aliases, bindings and actions. Handwritten code stays in the original."));
+			entries.push_back({Action::ConfirmCopy, "ui_designer.source.convert.confirm",
+				Wui::Tr("panel.ui_designer.source.copy", "Create copy"), m_ConversionPath.generic_u8string(), editable, 28});
+		}
+		if (m_HasDocument && m_Document.FormatVersion == 1)
+		{
+			entries.push_back({Action::Upgrade, "ui_designer.upgrade", Wui::Tr("panel.ui_designer.upgrade", "Upgrade v2"),
+				Wui::Tr("panel.ui_designer.upgrade.tip", "Preview stable keys before applying the upgrade"), editable, 28});
+			if (m_ConfirmUpgrade)
+			{
+				detail("ui_designer.upgrade.preview", Wui::Tr("panel.ui_designer.upgrade", "Upgrade v2"),
+					Wui::Tr("panel.ui_designer.upgrade.detail", "Add document and node keys. Save keeps the original as .bak."));
+				entries.push_back({Action::ConfirmUpgrade, "ui_designer.upgrade.confirm",
+					Wui::Tr("panel.ui_designer.upgrade.confirm", "Add keys"), {}, editable, 28});
+			}
+		}
+
+		float total = 0;
+		for (const auto& entry : entries) total += entry.Height;
+		const float height = std::min(total + 8, std::max(32.0f, viewport.y - 8));
+		const float x = std::clamp(anchor.X, 4.0f, std::max(4.0f, viewport.x - width - 4));
+		const float y = std::clamp(anchor.Y + anchor.H + 4, 4.0f, std::max(4.0f, viewport.y - height - 4));
+		const Wui::WuiRect panel {x, y, width, height};
+		const Wui::WuiRect content {x + 4, y + 4, width - 8, height - 8};
+		using namespace Wui;
+		WuiWidgetsDetail::WuiDeferredPopupScope popup(ctx);
+		ctx.RegisterOverlayRect(panel);
+		Wui::DrawPanelSurface(ctx, panel, theme);
+		Wui::BeginScrollArea(ctx, content, total, m_DocumentMenuScroll, theme, Wui::HashId("ui_designer.document.scroll"));
+		float top = content.Y - m_DocumentMenuScroll;
+		Action picked = Action::None;
 		for (const auto& entry : entries)
 		{
-			heights.push_back(std::max(28.0f, Wui::MeasureWrappedTextHeight(entry.second, width, theme.FontSizeBody) + 12.0f));
-			content += heights.back();
-		}
-		Wui::BeginScrollArea(ctx, rect, content, m_SourceScroll, theme, Wui::HashId("ui_designer.sources.scroll"));
-		float y = rect.Y + 4 - m_SourceScroll;
-		for (size_t i = 0; i < entries.size(); ++i)
-		{
-			const auto& [name, value] = entries[i];
-			const Wui::WuiRect row { rect.X + 8, y, rect.W - 24, heights[i] };
-			Wui::LabelWithTerm(ctx, { row.X, y + 4 }, name, {}, theme.TextMuted, theme.FontSizeBody, theme, labelWidth - 4);
-			Wui::LabelWrapped(ctx, { row.X + labelWidth, y + 4 }, value, width, theme.Text, theme.FontSizeBody, theme);
-			Wui::WuiAccessNode item;
-			item.Id = Wui::HashId(("ui_designer.source." + name).c_str());
-			item.Window = Wui::WuiAccessibility::Get().CurrentWindow();
-			item.Panel = Wui::WuiAccessibility::Get().CurrentPanel();
-			item.Kind = "property"; item.Label = name; item.Value = value; item.Rect = row;
-			item.Interactive = false;
-			Wui::WuiAccessibility::Get().Register(item);
-			y += heights[i];
+			const Wui::WuiRect row {content.X, top, content.W - 12, entry.Height};
+			const auto id = Wui::HashId(entry.Key);
+			if (entry.Command == Action::None)
+			{
+				Wui::Label(ctx, {row.X + 8, top + 4}, Wui::EllipsizeMiddleToWidth(ctx, entry.Label, textWidth, theme.FontSizeSmall),
+					theme.TextMuted, theme.FontSizeSmall);
+				Wui::LabelWrapped(ctx, {row.X + 8, top + 24}, entry.Value, textWidth, theme.Text, theme.FontSizeSmall, theme);
+				Wui::WuiAccessNode info;
+				info.Id = id; info.Kind = "property"; info.Label = entry.Label; info.Value = entry.Value;
+				info.Rect = row; info.Interactive = false;
+				Wui::WuiAccessibility::Get().Register(info);
+				Wui::Tooltip(ctx, row, entry.Label + "\n" + entry.Value);
+			}
+			else
+			{
+				if (Wui::MenuItem(ctx, id, row, Wui::EllipsizeMiddleToWidth(ctx, entry.Label, textWidth, theme.FontSizeBody),
+					entry.Enabled, theme)) picked = entry.Command;
+				Wui::Tooltip(ctx, row, entry.Value.empty() ? entry.Label : entry.Value);
+			}
+			top += row.H;
 		}
 		Wui::EndScrollArea(ctx);
+		ctx.PushHoverBlocker(panel);
+		popup.Collect();
+		if (!ctx.HitTestRaw(anchor, ctx.Input().MousePos)) ctx.ClosePopupsOnOutsideClick({menu}, panel);
+
+		switch (picked)
+		{
+		case Action::None: return;
+		case Action::Info:
+			m_ShowDocumentInfo = !m_ShowDocumentInfo;
+			m_DocumentMenuScroll = 0;
+			return;
+		case Action::Code:
+		{
+			std::error_code ec;
+			const auto logical = std::filesystem::relative(m_Path, ContentRoot(), ec).generic_u8string();
+			if (ec || logical.empty() || logical.find("../") == 0)
+				m_Status = Wui::Tr("panel.ui_designer.source.outside", "The source is outside the project content folder");
+			else
+			{
+				const auto* node = SelectedNode();
+				const auto offset = node ? UI::UiLuauDocument::NodeOffset(m_Session->Source(),
+					node->NodeKey.empty() ? node->Id : node->NodeKey) : 0;
+				ScriptEditorPanel::RequestSourceLocation(logical, offset == std::string::npos ? 0 : offset);
+				host.OpenScriptEditor(logical);
+			}
+			break;
+		}
+		case Action::Copy:
+		{
+			m_ConfirmUpgrade = false;
+			if (!m_ConversionPath.empty()) { m_ConversionPath.clear(); return; }
+			const auto stem = luau ? m_Path.stem().stem() : m_Path.stem();
+			const std::string extension = luau ? ".wui" : ".ui.luau";
+			auto candidate = m_Path.parent_path() / stem;
+			candidate += extension;
+			std::error_code ec;
+			for (int i = 1; i < 10000 && std::filesystem::exists(candidate, ec); ++i)
+			{
+				candidate = m_Path.parent_path() / stem;
+				candidate += "-" + std::to_string(i) + extension;
+			}
+			m_ConversionPath = std::move(candidate);
+			return;
+		}
+		case Action::ConfirmCopy:
+		{
+			CommitNodeEdit();
+			const auto path = m_ConversionPath;
+			auto copy = m_Document;
+			std::string error;
+			auto created = UI::RekeyUiDocument(copy, &error) ? UiDocumentSession::Create(path, copy, &error) : nullptr;
+			if (!created) m_Status = error;
+			else { m_RecentScanned = false; LoadFrom(path); }
+			break;
+		}
+		case Action::Upgrade:
+			m_ConversionPath.clear();
+			m_ConfirmUpgrade = !m_ConfirmUpgrade;
+			return;
+		case Action::ConfirmUpgrade:
+		{
+			CommitNodeEdit();
+			const auto before = m_Document;
+			UI::EnsureUiDocumentIdentity(m_Document);
+			PushDocumentUndo(Wui::Tr("panel.ui_designer.upgrade", "Upgrade v2"), before);
+			m_ScreenDirty = true;
+			break;
+		}
+		}
+		ctx.ClosePopup(menu);
+	}
+
+	void UiDesignerPanel::DrawSelectionDetails(Wui::WuiContext& ctx, const Wui::WuiRect& rect,
+		PanelHost& host, float& y, bool readOnly)
+	{
+		const auto& theme = host.Theme();
+		const auto* node = SelectedNode();
+		const float width = std::max(16.0f, rect.W - 16);
+		const auto note = [&](const std::string& message, const Wui::WuiColor& color) {
+			y += Wui::LabelWrapped(ctx, {rect.X + 4, y + 4}, message, width, color, theme.FontSizeSmall, theme) + 12;
+		};
+		if (readOnly && m_Session && !m_Session->Valid()) note(m_Session->Diagnostic(), theme.Warning);
+		if (!node)
+		{
+			note(Wui::Tr("panel.ui_designer.inspect_hint", "Select a control in the outline to inspect it."), theme.TextMuted);
+			return;
+		}
+		if (UI::IsUiComponentInstance(*node))
+			if (const auto* expanded = m_Screen.Document().FindNode(node->Id)) node = expanded;
+		const auto owner = "ui_designer.details." + LayoutIdentity() + (node->NodeKey.empty() ? node->Id : node->NodeKey) + ".";
+		const auto group = [&](const char* key, const std::string& label, bool& open) {
+			Wui::PropertyGroupHeaderDesc desc;
+			desc.Label = desc.A11yLabel = label;
+			desc.Open = open;
+			if (Wui::PropertyGroupHeader(ctx, Wui::HashId(key), {rect.X, y, width, 24}, desc, theme).Toggled) open = !open;
+			y += 28;
+			return open;
+		};
+		const auto field = [&](const std::string& key, const std::string& label, const std::string& value) {
+			const float labelW = std::floor(width * 0.36f);
+			const float valueW = std::max(8.0f, width - labelW - 8);
+			const float h = std::max(24.0f, Wui::MeasureWrappedTextHeight(value, valueW, theme.FontSizeSmall) + 8);
+			const Wui::WuiRect row {rect.X + 4, y, width, h};
+			Wui::Label(ctx, {row.X, y + 4}, Wui::EllipsizeMiddleToWidth(ctx, label, labelW, theme.FontSizeSmall),
+				theme.TextMuted, theme.FontSizeSmall);
+			Wui::LabelWrapped(ctx, {row.X + labelW + 8, y + 4}, value, valueW, theme.Text, theme.FontSizeSmall, theme);
+			Wui::WuiAccessNode item;
+			item.Id = Wui::HashId((owner + key).c_str());
+			item.Kind = "property"; item.Label = label; item.Value = value; item.Rect = row; item.Interactive = false;
+			item.Tooltip = label + "\n" + value;
+			Wui::WuiAccessibility::Get().Register(item);
+			Wui::Tooltip(ctx, row, item.Tooltip);
+			y += h;
+		};
+		if (readOnly)
+		{
+			field("id", Wui::Tr("panel.ui_designer.node.id", "Id"), node->Id);
+			if (!node->NodeKey.empty()) field("key", Wui::Tr("panel.ui_designer.node_key", "Node key"), node->NodeKey);
+			if (group("panel.ui_designer.section.bind", Wui::Tr("panel.ui_designer.section.bind", "Bind"), m_ShowBindSection))
+			{
+				if (node->Bind.empty()) note(Wui::Tr("panel.ui_designer.bind.empty", "No bindings."), theme.TextMuted);
+				for (size_t i = 0; i < node->Bind.size(); ++i)
+					field("bind." + std::to_string(i), node->Bind[i].Target, node->Bind[i].Source);
+			}
+			if (group("panel.ui_designer.section.on", Wui::Tr("panel.ui_designer.section.on", "On"), m_ShowOnSection))
+			{
+				if (node->On.empty()) note(Wui::Tr("panel.ui_designer.on.empty", "No commands."), theme.TextMuted);
+				for (size_t i = 0; i < node->On.size(); ++i)
+					field("on." + std::to_string(i), node->On[i].Event, node->On[i].Command);
+			}
+		}
+		if (!group("ui_designer.runtime", Wui::Tr("panel.ui_designer.runtime", "Live values"), m_ShowRuntime)) return;
+
+		// A simulation can navigate to another document. Match the file and stable
+		// identities before exposing any overrides, even if the aliases coincide.
+		const auto* live = m_SimulationTab && m_Simulation ? &m_Simulation->Host : UiHost::GetActive();
+		std::error_code ec;
+		const bool same = live && live->Enabled() && live->Screen().Document().DocumentKey == m_Document.DocumentKey &&
+			(m_Path.u8string() == live->DocumentPath() ||
+				std::filesystem::equivalent(m_Path, std::filesystem::u8path(live->DocumentPath()), ec));
+		const auto* active = same ? live->Screen().Document().FindNode(node->Id) : nullptr;
+		if (active && active->NodeKey != node->NodeKey) active = nullptr;
+		if (!active) note(Wui::Tr("panel.ui_designer.runtime.inactive",
+			"Showing authored values. Run this page in Play or Simulate to compare live values."), theme.TextMuted);
+
+		std::set<std::string> properties;
+		for (const auto& prop : node->Props) properties.insert(prop.Name);
+		for (const auto& binding : node->Bind) properties.insert(binding.Target);
+		if (active)
+		{
+			for (const auto& prop : active->Props) properties.insert(prop.Name);
+			for (const auto& entry : live->PropertyOverrides().Entries())
+				if (entry.NodeId == node->Id) properties.insert(entry.Property);
+		}
+		if (properties.empty()) note(Wui::Tr("panel.ui_designer.no_props", "No properties are declared for this type."), theme.TextMuted);
+		const auto inherited = Wui::Tr("panel.ui_designer.source.inherited", "Inherited");
+		const auto liveLabel = Wui::Tr("panel.ui_designer.source.live", "Live");
+		for (const auto& key : properties)
+		{
+			const auto* prop = node->FindProp(key);
+			std::string value = prop ? prop->Value : inherited;
+			if (prop && UI::IsUiTokenRef(prop->Value))
+			{
+				const auto resolved = UI::ResolveUiToken(m_Document, key, prop->Value);
+				if (resolved.Ok) value += " → " + resolved.Value;
+			}
+			if (active)
+			{
+				const auto* runtime = live->PropertyOverrides().Find(node->Id, key);
+				const auto* base = active->FindProp(key);
+				std::string actual = runtime ? *runtime : base ? base->Value : inherited;
+				if (UI::IsUiTokenRef(actual))
+				{
+					const auto resolved = UI::ResolveUiToken(live->Screen().Document(), key, actual);
+					if (resolved.Ok) actual = resolved.Value;
+				}
+				value += "\n" + liveLabel + "  " + actual;
+			}
+			field("prop." + key, key, value);
+		}
 	}
 }

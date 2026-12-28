@@ -10,6 +10,7 @@
 #include <array>
 #include <cstring>
 #include <functional>
+#include <iterator>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -25,6 +26,7 @@ namespace World::Wui
 	class WuiEventRouter;
 	class WuiAccessibility;
 	class WuiPanelInputScope;
+	namespace WuiWidgetsDetail { class WuiDeferredPopupScope; class WuiComboPopupScope; }
 	template<class T> class WuiNumericSession;
 
 	enum class WuiTargetIntent : uint8_t { Activate, Press, Drag, Text };
@@ -297,12 +299,19 @@ namespace World::Wui
 		template <typename T>
 		T& Persist(WuiId id, const T& initial)
 		{
+			return PersistImpl(id, initial, false);
+		}
+
+	private:
+		template <typename T>
+		T& PersistImpl(WuiId id, const T& initial, bool windowLocal)
+		{
 			struct Holder : WuiStateBase
 			{
 				Holder() { TypeName = typeid(T).name(); }
 				T Value;
 			};
-			auto& state = StateForScope();
+			auto& state = windowLocal ? m_State : StateForScope();
 			auto it = state.find(id);
 			if (it == state.end())
 			{
@@ -322,6 +331,7 @@ namespace World::Wui
 			return static_cast<Holder*>(it->second.get())->Value;
 		}
 
+	public:
 		void PushStyle(const WuiStyle& style);
 		void PopStyle();
 		WuiStyle CurrentStyle() const;
@@ -332,6 +342,8 @@ namespace World::Wui
 		void PushClipRect(const WuiRect& rect);
 		void PopClipRect();
 		bool ClipAllows(const WuiRect& rect) const;
+		// Screen-space drag bridges must use the same clipped target as local input.
+		WuiRect ClippedRect(WuiRect rect) const;
 		void SetWindowKey(std::string windowKey);
 		void SetPanelId(std::string panelId);
 		const std::string& WindowKey() const { return m_WindowKey; }
@@ -411,6 +423,7 @@ namespace World::Wui
 		void ClosePopup(WuiId id);
 		void CloseAllPopups() { m_OpenPopups.clear(); m_PopupOpenFrame.clear(); m_PopupOwners.clear(); }
 		bool IsPopupOpen(WuiId id) const;
+		bool HasOpenPopup() const { return !m_OpenPopups.empty(); }
 		bool ClosePopupsOnOutsideClick(const std::vector<WuiId>& popups, const WuiRect& ignoreRect);
 		void SetModal(WuiId id);
 		void ClearModal() { SetModal(0); }
@@ -434,12 +447,13 @@ namespace World::Wui
 	private:
 		friend class WuiAccessibility;
 		friend class WuiPanelInputScope;
+		friend class WuiWidgetsDetail::WuiDeferredPopupScope;
+		friend class WuiWidgetsDetail::WuiComboPopupScope;
 		friend class WuiEventRouter;
 		template<class T> friend class WuiNumericSession;
 		void NotifyPresented(bool success) noexcept;
 		EditBinding m_EditBinding {}, m_FocusBinding {}, m_PreModalBinding {};
 		std::vector<std::function<void(bool)>> m_PresentCallbacks;
-		WuiRect ClippedRect(WuiRect rect) const;
 		bool IsRoutedPointer(int button) const;
 		std::unique_ptr<WuiTree> m_Tree;
 		std::unique_ptr<WuiEventRouter> m_Router;
@@ -507,6 +521,75 @@ namespace World::Wui
 		WuiOperationLog m_Ops;
 		WuiUndoStack m_History;
 	};
+
+	namespace WuiWidgetsDetail
+	{
+		// A popup belongs to its panel for input and editing, but to the window
+		// for painting. Only its own clips apply to hits and accessibility.
+		class WuiDeferredPopupScope
+		{
+		public:
+			explicit WuiDeferredPopupScope(WuiContext& ctx)
+				: m_Context(&ctx), m_Start(ctx.m_OverlayCommands.size()), m_InsertAt(Pending(ctx).size())
+			{
+				m_ParentClips.swap(ctx.m_ClipStack);
+				// A hint from the trigger or its property row would cover the
+				// first choices. Items may still supply their own tooltip.
+				ctx.m_Tooltip.clear();
+				ctx.PushOverlay();
+			}
+			WuiDeferredPopupScope(const WuiDeferredPopupScope&) = delete;
+			WuiDeferredPopupScope& operator=(const WuiDeferredPopupScope&) = delete;
+			~WuiDeferredPopupScope() { Collect(); }
+
+			void Collect()
+			{
+				if (!m_Context) return;
+				auto& commands = m_Context->m_OverlayCommands;
+				auto& pending = Pending(*m_Context);
+				// Nested popups finish first but must paint above their parent.
+				pending.insert(pending.begin() + m_InsertAt, std::make_move_iterator(commands.begin() + m_Start),
+					std::make_move_iterator(commands.end()));
+				commands.resize(m_Start);
+				m_Context->PopOverlay();
+				m_ParentClips.swap(m_Context->m_ClipStack);
+				m_Context = nullptr;
+			}
+
+			static void Flush(WuiContext& ctx)
+			{
+				if (!ctx.m_State.count(LayerId())) return;
+				auto& pending = Pending(ctx);
+				if (pending.empty()) return;
+				auto& commands = ctx.m_OverlayCommands;
+				commands.insert(commands.end(), std::make_move_iterator(pending.begin()),
+					std::make_move_iterator(pending.end()));
+				pending.clear();
+			}
+
+		private:
+			struct Layer
+			{
+				uint64_t Frame = 0;
+				std::vector<WuiDrawCommand> Commands;
+			};
+			static WuiId LayerId() { return HashId("world.wui.deferred-popup"); }
+			static std::vector<WuiDrawCommand>& Pending(WuiContext& ctx)
+			{
+				auto& layer = ctx.PersistImpl(LayerId(), Layer {}, true);
+				if (layer.Frame != ctx.Frame())
+				{
+					layer.Commands.clear();
+					layer.Frame = ctx.Frame();
+				}
+				return layer.Commands;
+			}
+
+			WuiContext* m_Context;
+			size_t m_Start, m_InsertAt;
+			std::vector<WuiRect> m_ParentClips;
+		};
+	}
 
 	// PanelId and BindingScope must be set by the owning host first. Legacy
 	// readers of Input() then see only edges owned by this presented panel.

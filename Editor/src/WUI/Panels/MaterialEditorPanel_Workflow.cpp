@@ -1,5 +1,6 @@
 #include "MaterialEditorPanel_Internal.h"
 #include "WUI/Common/PanelTargets.h"
+#include "WUI/Common/AssetReferenceField.h"
 
 namespace World
 {
@@ -656,95 +657,53 @@ bool MaterialEditorPanel::PayloadToLogical(const std::string& payload, std::stri
 	}
 
 
-void MaterialEditorPanel::RegisterSlotDrop(const Wui::WuiContext& ctx, PanelHost& host, const std::string& key, const Wui::WuiRect& rect){
-		float originX = 0.0f, originY = 0.0f;
-		if (!host.PanelWindowScreenOrigin(ctx, &originX, &originY))
-			return;
-		const float scale = Wui::UiScale() > 0.0f ? Wui::UiScale() : 1.0f;
-		Editor::AssetDropBridge::Target target;
-		target.Owner = m_PanelId;
-		target.Sink = "texture-slot";
-		target.Key = key;
-		target.PayloadPrefix = "file:";
-		target.X = originX + rect.X * scale;
-		target.Y = originY + rect.Y * scale;
-		target.W = rect.W * scale;
-		target.H = rect.H * scale;
-		Editor::AssetDropBridge::Get().Register(target);
+bool MaterialEditorPanel::DrawTextureReference(Wui::WuiContext& ctx, PanelHost& host, Wui::WuiId id,
+	const Wui::WuiRect& rect, const std::string& label, const std::string& tooltip,
+	const std::string& current, std::string& assigned)
+{
+	Editor::AssetFieldOptions options;
+	options.Extensions = ".wtex|.png|.jpg|.jpeg|.tga|.bmp";
+	options.Enabled = !host.IsReadOnlyMode() && !HasPanelModal();
+	options.Owner = m_PanelId + "/" + (m_ShaderMode ? m_ShaderPath : m_Path) + "/"
+		+ std::to_string(m_ShaderMode ? m_ShaderBuffer.Revision() : m_Material->GetRevision());
+	options.Tooltip = tooltip;
+	std::string picked = current;
+	std::string note;
+	bool prepared = false;
+	// The common field calls this synchronously on explicit selection, before updating recents.
+	// Neither search nor preview may create a sibling .wtex.
+	options.ValidateCommit = [&](const std::string& logical)
+	{
+		if (!options.Enabled) return false;
+		prepared = Editor::NormalizeTextureChoice(logical, assigned, note);
+		if (!prepared)
+		{
+			(m_ShaderMode ? m_ShaderStatus : m_Status) = note;
+			(m_ShaderMode ? m_ShaderStatusIsError : m_StatusIsError) = true;
+		}
+		return prepared;
+	};
+	const bool changed = Editor::AssetReferenceField(ctx, id, rect, label, picked, options, host);
+	if (!options.Enabled) return false;
+	if (prepared && !note.empty())
+	{
+		host.RefreshAssetCatalog(assigned);
+		Editor::InvalidateTextureRefCatalog();
+		if (assigned == current && m_Material)
+			m_Material->InvalidateTextures();
 	}
-
-
-bool MaterialEditorPanel::TakeSlotDrop(PanelHost& host, const std::string& key, std::string* outLogical){
-		(void)host;
-		if (outLogical)
-			outLogical->clear();
-		Editor::AssetDropBridge::Drop drop;
-		if (!Editor::AssetDropBridge::Get().TakeDrop(m_PanelId, "texture-slot", key, &drop))
-			return false;
-		std::string logical;
-		if (!PayloadToLogical(drop.Payload, &logical) || !m_Material)
-			return false;
-		const std::string extension = LowerExtension(logical);
-		if (extension == ".wmat")
-		{
-			m_Status = Wui::Tr("panel.material.status.drop_wmat_on_slot",
-				"This row is a texture slot: drop a texture asset (.wtex) or an image "
-				"(.png/.jpg/.jpeg/.tga/.bmp) here, or drop the .wmat on the title to open it");
-			m_StatusIsError = true;
-			return true;
-		}
-		if (!IsTextureRefExtension(extension))
-		{
-			m_Status = Wui::Tr("panel.material.status.drop_type", "Unsupported drop type: ") + logical;
-			m_StatusIsError = true;
-			return true;
-		}
-		const std::string normalized = MaterialLibrary::NormalizePath(logical);
-		const std::string& current = ResolvedTextureRefFor(key);
-		if (MaterialLibrary::NormalizePath(current) == normalized)
-		{
-			m_Status = Wui::Tr("panel.material.status.drop_same", "Already uses this texture: ") + logical;
-			m_StatusIsError = false;
-			return true;
-		}
-		if (outLogical)
-			*outLogical = normalized;
-		return true;
+	if (!changed) return false;
+	if (!prepared)
+	{
+		// A clear does not require a file validation callback.
+		if (!picked.empty()) return false;
+		assigned.clear();
 	}
-
-
-std::string MaterialEditorPanel::ResolvedTextureRefFor(const std::string& key) const{
-		if (!m_Material)
-			return {};
-		const MaterialDesc& desc = m_Material->GetDesc();
-		if (key == "normal") return desc.NormalTexture;
-		if (key == "albedo") return desc.AlbedoTexture;
-		if (key == "mr_tex") return desc.MetallicRoughnessTexture;
-		if (key == "occ_tex") return desc.OcclusionTexture;
-		if (key == "emissive_tex") return desc.EmissiveTexture;
-		if (key == "height_tex") return desc.HeightTexture;
-		if (key == "wrinkle_normal_tex") return desc.WrinkleNormalTexture;
-		return m_Material->ResolvedParamValue(key);
-	}
-
-
-	//
-void MaterialEditorPanel::RevealTextureRef(PanelHost& host, const std::string& logical){
-		if (logical.empty())
-			return;
-		if (host.SelectContentAsset(logical, "material-texture"))
-		{
-			m_Status = Wui::Tr("panel.material.status.texture_located",
-				"Selected in the Content Browser: ") + logical;
-			m_StatusIsError = false;
-		}
-		else
-		{
-			m_Status = Wui::Tr("panel.material.status.texture_locate_failed",
-				"Cannot locate this texture in the Content Browser (missing on disk?): ") + logical;
-			m_StatusIsError = true;
-		}
-	}
+	if (assigned == current) return false;
+	m_TextureChoiceNote = std::move(note);
+	m_ValidationRevision = 0;
+	return true;
+}
 
 
 void MaterialEditorPanel::RegisterHeaderDrop(const Wui::WuiContext& ctx, PanelHost& host, const Wui::WuiRect& rect){
@@ -760,7 +719,8 @@ void MaterialEditorPanel::RegisterHeaderDrop(const Wui::WuiContext& ctx, PanelHo
 		target.Y = originY + rect.Y * scale;
 		target.W = rect.W * scale;
 		target.H = rect.H * scale;
-		Editor::AssetDropBridge::Get().Register(target);
+		if (!ctx.HasOpenPopup())
+			Editor::AssetDropBridge::Get().Register(ctx.WindowKey(), std::move(target));
 	}
 
 

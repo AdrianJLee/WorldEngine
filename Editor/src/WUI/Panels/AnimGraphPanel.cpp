@@ -1,6 +1,6 @@
 #include "WUI/Panels/AnimGraphPanel.h"
 #include "WUI/Common/PanelTargets.h"
-#include "WUI/Common/EditorAssetCatalog.h"
+#include "WUI/Common/AssetReferenceField.h"
 
 #include "World/Animation/AnimGraphCondition.h"
 #include "World/Core/KeyCodes.h"
@@ -810,6 +810,7 @@ namespace World
 		const int previousTransition = m_SelectedTransition;
 
 		m_Graph = std::move(snapshot);
+		m_TargetModelPath = m_Graph.GetModelHint();
 		m_InitialStateHint = initialStateHint;
 		if (!m_InitialStateHint.empty() && m_Graph.FindState(m_InitialStateHint) != nullptr)
 			m_Graph.SetInitialState(m_InitialStateHint);
@@ -1125,43 +1126,22 @@ namespace World
 		m_ModelValid = true;
 	}
 
-	std::string AnimGraphPanel::ClipDisplayLabel(const std::string& pathOrName) const
+	bool AnimGraphPanel::RenderClipField(Wui::WuiContext& ctx, PanelHost& host, const Wui::WuiRect& rect,
+		const std::string& key, const std::string& label, std::string& clip, const std::string& tooltip) const
 	{
-		if (pathOrName.empty() || pathOrName == "(no clips)")
-			return pathOrName;
-		if (pathOrName.find(".wclip") != std::string::npos)
-		{
-			std::filesystem::path p(pathOrName);
-			return p.stem().string() + " (.wclip)";
-		}
-		return pathOrName + " (Model)";
-	}
-
-	std::vector<std::string> AnimGraphPanel::ClipOptionsForCombo(const std::string& current) const
-	{
-		std::vector<std::string> options;
-
-		const auto& clipAssets = Editor::AssetCatalog::PathsFor(EditorAssetKind::AnimationClip);
-		for (const auto& path : clipAssets)
-		{
-			if (std::find(options.begin(), options.end(), path) == options.end())
-				options.push_back(path);
-		}
-
+		Editor::AssetFieldOptions options;
+		options.Extensions = ".wclip";
+		options.Owner = "animgraph/" + m_LoadedPath + "/" + m_ModelKey + "/" + key;
+		options.Tooltip = tooltip;
 		if (m_ModelValid)
 		{
-			for (const Asset::WModelAnimation& animation : m_Model.Animations)
-			{
-				if (std::find(options.begin(), options.end(), animation.Name) == options.end())
-					options.push_back(animation.Name);
-			}
+			options.LocalValues.reserve(m_Model.Animations.size());
+			for (const auto& animation : m_Model.Animations)
+				if (!animation.Name.empty() && std::find(options.LocalValues.begin(), options.LocalValues.end(),
+					animation.Name) == options.LocalValues.end())
+					options.LocalValues.push_back(animation.Name);
 		}
-
-		if (!current.empty() && std::find(options.begin(), options.end(), current) == options.end())
-			options.insert(options.begin(), current);
-		if (options.empty())
-			options.push_back("(no clips)");
-		return options;
+		return Editor::AssetReferenceField(ctx, Wui::HashId(options.Owner.c_str()), rect, label, clip, options, host);
 	}
 
 	void AnimGraphPanel::RefreshLiveBinding(PanelHost& host)
@@ -1319,7 +1299,7 @@ namespace World
 
 	bool AnimGraphPanel::OnShortcut(uint32_t keyCode, bool ctrl, bool shift, bool alt)
 	{
-		if (!ctrl || alt)
+		if (!ctrl || alt || Wui::WuiTextFocus::Get().BlocksShortcuts())
 			return false;
 		if (keyCode == KeyCodes::S && !shift)
 		{
@@ -1331,8 +1311,6 @@ namespace World
 			ReloadAsset();
 			return true;
 		}
-		if (Wui::WuiTextFocus::Get().Active())
-			return false;
 		if (keyCode == KeyCodes::Z)
 		{
 			if (shift)
@@ -1656,75 +1634,28 @@ namespace World
 		Wui::LabelWithTerm(ctx, { row.X + theme.Pad, row.Y + 5.0f },
 			AGTr("target_model.label", "Target Model:"), "", theme.TextMuted, theme.FontSizeCaption, theme, labelW - theme.Pad - 4.0f);
 
-		const float browseW = 28.0f;
-		const float inspectW = 74.0f;
-		const float clearW = 54.0f;
-		const float controlsW = browseW + inspectW + clearW + theme.PadSmall * 3.0f;
-		const float comboW = std::max(140.0f, row.W - labelW - controlsW - theme.Pad * 2.0f);
-
-		const auto& modelAssets = Editor::AssetCatalog::PathsFor(EditorAssetKind::Model);
-		std::vector<std::string> comboOpts;
-		comboOpts.reserve(modelAssets.size() + 2);
-		comboOpts.push_back(AGTr("target_model.pick", "(Auto / Entity Binding)"));
-		for (const auto& m : modelAssets)
-			comboOpts.push_back(m);
-		const std::string effectivePath = !m_TargetModelPath.empty() ? m_TargetModelPath : ModelLogicalPathForSelected(host);
-		int comboIdx = 0;
-		if (!m_TargetModelPath.empty())
-		{
-			const auto it = std::find(modelAssets.begin(), modelAssets.end(), m_TargetModelPath);
-			if (it != modelAssets.end())
-				comboIdx = static_cast<int>(std::distance(modelAssets.begin(), it)) + 1;
-			else
-			{
-				comboOpts.push_back(m_TargetModelPath);
-				comboIdx = static_cast<int>(comboOpts.size()) - 1;
-			}
-		}
-		else if (!effectivePath.empty())
-		{
-			const auto it = std::find(modelAssets.begin(), modelAssets.end(), effectivePath);
-			if (it != modelAssets.end())
-				comboIdx = static_cast<int>(std::distance(modelAssets.begin(), it)) + 1;
-		}
-
+		const float inspectW = 76.0f;
+		const float comboW = std::max(40.0f, row.W - labelW - inspectW - theme.PadSmall - theme.Pad * 2.0f);
 		const Wui::WuiRect comboRect { row.X + labelW + theme.Pad, row.Y + 2.0f, comboW, kRowH };
-		if (Wui::SearchableCombo(ctx, Wui::HashId("animgraph.target_model.combo"), comboRect,
-			AGTr("target_model.label", "Target Model"), comboOpts, comboIdx, theme, "", true))
+		Editor::AssetFieldOptions options;
+		options.Extensions = ".wmodel";
+		options.Owner = "animgraph.target_model/" + m_LoadedPath;
+		options.EmptyLabel = AGTr("target_model.pick", "Auto / Entity Binding");
+		options.Tooltip = AGTr("target_model.tooltip",
+			"Specify a .wmodel to preview this AnimGraph in real time and populate clip pickers.");
+		std::string model = m_TargetModelPath;
+		if (Editor::AssetReferenceField(ctx, Wui::HashId(options.Owner.c_str()), comboRect,
+			AGTr("target_model.label", "Target Model"), model, options, host))
 		{
-			if (comboIdx == 0)
-			{
-				m_TargetModelPath.clear();
-				m_Graph.SetModelHint("");
-			}
-			else if (comboIdx > 0 && static_cast<size_t>(comboIdx) < comboOpts.size())
-			{
-				m_TargetModelPath = comboOpts[static_cast<size_t>(comboIdx)];
-				m_Graph.SetModelHint(m_TargetModelPath);
-			}
-			m_ModelKey.clear();
+			PushUndo();
+			m_TargetModelPath = std::move(model);
+			m_Graph.SetModelHint(m_TargetModelPath);
 			RefreshModel(host);
 			MarkDirty();
 		}
-		Wui::Tooltip(ctx, comboRect, AGTr("target_model.tooltip",
-			"Specify a .wmodel to preview this AnimGraph in real time and populate clip pickers."));
 
-		const Wui::WuiRect browseBtnRect { comboRect.X + comboRect.W + theme.PadSmall, row.Y + 2.0f, browseW, kRowH };
-		if (Wui::ActionButton(ctx, Wui::HashId("animgraph.target_model.browse"), browseBtnRect,
-			"...", theme, true, AGTr("target_model.browse.tooltip", "Browse .wmodel assets in project"), false))
-		{
-			host.OpenAssetPicker(AGTr("target_model.pick", "Select .wmodel"), AssetCategory::Mesh,
-				[this, &host](const std::string& picked)
-				{
-					m_TargetModelPath = picked;
-					m_Graph.SetModelHint(picked);
-					m_ModelKey.clear();
-					RefreshModel(host);
-					MarkDirty();
-				});
-		}
-
-		const Wui::WuiRect previewBtnRect { browseBtnRect.X + browseBtnRect.W + theme.PadSmall, row.Y + 2.0f, inspectW, kRowH };
+		const std::string effectivePath = ModelLogicalPathForSelected(host);
+		const Wui::WuiRect previewBtnRect { comboRect.X + comboRect.W + theme.PadSmall, row.Y + 2.0f, inspectW, kRowH };
 		const bool hasValidModel = !effectivePath.empty() || m_ModelValid;
 		const std::string previewPath = !effectivePath.empty() ? effectivePath : m_ModelKey;
 		if (Wui::ActionButton(ctx, Wui::HashId("animgraph.target_model.preview"), previewBtnRect,
@@ -1736,18 +1667,6 @@ namespace World
 				host.OpenModelPreview(previewPath);
 				host.FocusIndependentWindow("model:" + previewPath);
 			}
-		}
-
-		const Wui::WuiRect clearBtnRect { previewBtnRect.X + previewBtnRect.W + theme.PadSmall, row.Y + 2.0f, clearW, kRowH };
-		if (Wui::ActionButton(ctx, Wui::HashId("animgraph.target_model.clear"), clearBtnRect,
-			AGTr("target_model.clear", "Clear"), theme, !m_TargetModelPath.empty(),
-			AGTr("target_model.clear_tip", "Unbind target model override and revert to entity / skeleton binding"), false))
-		{
-			m_TargetModelPath.clear();
-			m_Graph.SetModelHint("");
-			m_ModelKey.clear();
-			RefreshModel(host);
-			MarkDirty();
 		}
 	}
 
@@ -2229,7 +2148,6 @@ namespace World
 	void AnimGraphPanel::RenderStateCard(Wui::WuiContext& ctx, const Wui::WuiRect& area, PanelHost& host,
 		const Wui::WuiTheme& theme)
 	{
-		(void)host;
 		Wui::PanelBackground(ctx, area, theme.CardBg, theme.Radius);
 		Wui::SectionHeader(ctx, { area.X + theme.Pad, area.Y + 2.0f, area.W - theme.Pad * 2.0f, kRowH },
 			AGTr("state.title", "State"), theme.Text, theme, theme.FontSizeTitle);
@@ -2322,48 +2240,17 @@ namespace World
 		Wui::Label(ctx, { area.X + theme.Pad, y + 4.0f }, AGTr("state.clip", "Clip"), theme.TextMuted, theme.FontSizeSmall);
 		if (state->Kind == AnimStateKind::SingleClip)
 		{
-			const std::vector<std::string> clips = ClipOptionsForCombo(state->ClipName);
-			std::vector<std::string> clipLabels;
-			clipLabels.reserve(clips.size());
-			for (const auto& c : clips)
-				clipLabels.push_back(ClipDisplayLabel(c));
-
-			int clipIndex = 0;
-			const auto found = std::find(clips.begin(), clips.end(), state->ClipName);
-			if (found != clips.end())
-				clipIndex = static_cast<int>(std::distance(clips.begin(), found));
-
-			const float browseBtnW = 28.0f;
-			const float comboW = std::max(60.0f, controlW - browseBtnW - 4.0f);
-			const Wui::WuiRect comboRect { controlX, y, comboW, kRowH };
-			const Wui::WuiRect browseRect { controlX + comboW + 4.0f, y, browseBtnW, kRowH };
-
-			if (Wui::SearchableCombo(ctx, Wui::HashId("animgraph.state.clip.combo"), comboRect, "",
-				clips, clipIndex, theme, "", true))
+			std::string clip = state->ClipName;
+			if (RenderClipField(ctx, host, { controlX, y, controlW, kRowH }, "state/" + stateName,
+				AGTr("state.clip", "Clip"), clip,
+				AGTr("state.clip_tooltip", "Select an animation clip asset (.wclip) or embedded model clip.")))
 			{
-				if (clipIndex >= 0 && static_cast<size_t>(clipIndex) < clips.size())
-				{
-					AnimState updated = *state;
-					updated.ClipName = clips[static_cast<size_t>(clipIndex)];
-					ReplaceState(stateName, updated);
-				}
-			}
-			Wui::Tooltip(ctx, comboRect, AGTr("state.clip_tooltip", "Select an animation clip asset (.wclip) or embedded model clip."));
-
-			if (Wui::ActionButton(ctx, Wui::HashId("animgraph.state.clip.browse"), browseRect, "...", theme, true,
-				AGTr("state.clip_browse_tip", "Browse animation clip asset in project..."), false))
-			{
-				host.OpenAssetPicker("(Animation Clip)", AssetCategory::Unknown,
-					[this, stateName](const std::string& picked)
-					{
-						const AnimState* cur = m_Graph.FindState(stateName);
-						if (cur)
-						{
-							AnimState updated = *cur;
-							updated.ClipName = picked;
-							ReplaceState(stateName, updated);
-						}
-					});
+				AnimState updated = *state;
+				updated.ClipName = std::move(clip);
+				ReplaceState(stateName, updated);
+				state = SelectedState();
+				if (!state)
+					return;
 			}
 
 			y += kRowH + 4.0f;
@@ -2372,7 +2259,7 @@ namespace World
 				std::string metaLine;
 				if (state->ClipName.find(".wclip") != std::string::npos)
 				{
-					metaLine = AGTr("state.clip.asset_prefix", "动画片段资产 - ") + state->ClipName;
+					metaLine = AGTr("state.clip.asset_prefix", "Clip asset - ") + ShortenPath(state->ClipName);
 				}
 				else
 				{
@@ -2466,7 +2353,7 @@ namespace World
 		const std::string modelHint = m_ModelKey.empty() ? m_Graph.GetModelHint() : m_ModelKey;
 		if (!modelHint.empty())
 		{
-			const std::string line = AGTr("state.model_line", "Model: ") + modelHint;
+			const std::string line = AGTr("state.model_line", "Model: ") + ShortenPath(modelHint);
 			const float modelY = std::max(y, area.Y + area.H - 20.0f);
 			Wui::Label(ctx, { area.X + theme.Pad, modelY },
 				Wui::EllipsizeMiddleToWidth(ctx, line, area.W - theme.Pad * 2.0f, theme.FontSizeCaption),
@@ -2984,7 +2871,6 @@ namespace World
 	void AnimGraphPanel::RenderLayerCard(Wui::WuiContext& ctx, const Wui::WuiRect& area, PanelHost& host,
 		const Wui::WuiTheme& theme)
 	{
-		(void)host;
 		Wui::PanelBackground(ctx, area, theme.CardBg, theme.Radius);
 		Wui::SectionHeader(ctx, { area.X + theme.Pad, area.Y + 2.0f, area.W - theme.Pad * 2.0f, kRowH },
 			AGTr("layer.title", "Layer"), theme.Text, theme, theme.FontSizeTitle);
@@ -3012,50 +2898,17 @@ namespace World
 
 		Wui::LabelWithTerm(ctx, { area.X + theme.Pad, y + 4.0f }, AGTr("layer.clip", "Clip"), "", theme.TextMuted, theme.FontSizeSmall, theme, labelW - 4.0f);
 		{
-			const std::vector<std::string> clips = ClipOptionsForCombo(layer->ClipName);
-			std::vector<std::string> clipLabels;
-			clipLabels.reserve(clips.size());
-			for (const std::string& name : clips)
-				clipLabels.push_back(ClipDisplayLabel(name));
-
-			int clipIndex = 0;
-			const auto found = std::find(clips.begin(), clips.end(), layer->ClipName);
-			if (found != clips.end())
-				clipIndex = static_cast<int>(std::distance(clips.begin(), found));
-
-			const float browseBtnW = 28.0f;
-			const float comboW = std::max(90.0f, controlW - browseBtnW - 4.0f);
-			const Wui::WuiRect comboRect { controlX, y, comboW, kRowH };
-			const Wui::WuiRect browseRect { controlX + comboW + 4.0f, y, browseBtnW, kRowH };
-
-			if (Wui::SearchableCombo(ctx, Wui::HashId("animgraph.layer.clip"), comboRect, "",
-				clips, clipIndex, theme, "", true))
+			std::string clip = layer->ClipName;
+			if (RenderClipField(ctx, host, { controlX, y, controlW, kRowH }, "layer/" + m_SelectedLayer,
+				AGTr("layer.clip", "Clip"), clip, AGTr("layer.clip.tooltip", "Clip sampled by this layer.")))
 			{
 				PushUndo();
 				std::vector<AnimLayer> updated = m_Graph.GetLayers();
 				for (AnimLayer& candidate : updated)
 					if (candidate.Name == m_SelectedLayer)
-						candidate.ClipName = clips[static_cast<size_t>(clipIndex)];
+						candidate.ClipName = clip;
 				m_Graph.SetLayers(std::move(updated));
 				MarkDirty();
-			}
-			Wui::Tooltip(ctx, comboRect, AGTr("layer.clip.tooltip", "Clip sampled by this layer."));
-
-			if (Wui::ActionButton(ctx, Wui::HashId("animgraph.layer.clip.browse"), browseRect, "...", theme, true,
-				AGTr("layer.clip.browse_tooltip", "Browse animation clip asset in project..."), false))
-			{
-				const std::string layerName = m_SelectedLayer;
-				host.OpenAssetPicker("(Animation Clip)", AssetCategory::Unknown,
-					[this, layerName](const std::string& picked)
-					{
-						PushUndo();
-						std::vector<AnimLayer> updated = m_Graph.GetLayers();
-						for (AnimLayer& candidate : updated)
-							if (candidate.Name == layerName)
-								candidate.ClipName = picked;
-						m_Graph.SetLayers(std::move(updated));
-						MarkDirty();
-					});
 			}
 		}
 		y += kRowH + 2.0f;
@@ -4230,11 +4083,6 @@ namespace World
 				montageOn ? theme.Success : theme.TextMuted, theme.FontSizeSmall);
 			y += 18.0f;
 
-			const std::vector<std::string> mClips = ClipOptionsForCombo(m_MontageClipBuffer);
-			int mClipIdx = 0;
-			for (size_t ci = 0; ci < mClips.size(); ++ci)
-				if (mClips[ci] == m_MontageClipBuffer) { mClipIdx = static_cast<int>(ci); break; }
-
 			const std::string addLbl = AGTr("montage.additive", "Additive");
 			const std::string playLbl = AGTr("montage.play", "Play");
 			const std::string stopLbl = AGTr("montage.stop", "Stop");
@@ -4297,15 +4145,14 @@ namespace World
 				y += kRowH + 4.0f;
 			}
 
-			if (Wui::SearchableCombo(ctx, Wui::HashId("animgraph.montage.clip"), clipRect, "", mClips, mClipIdx, theme, "", true))
-				m_MontageClipBuffer = mClips[static_cast<size_t>(mClipIdx)];
-			Wui::Tooltip(ctx, clipRect, AGTr("montage.clip.tooltip", "One-shot animation clip to overlay on top of the active state machine."));
+			RenderClipField(ctx, host, clipRect, "montage", AGTr("montage.clip", "Montage Clip"), m_MontageClipBuffer,
+				AGTr("montage.clip.tooltip", "One-shot animation clip to overlay on top of the active state machine."));
 
 			Wui::Checkbox(ctx, Wui::HashId("animgraph.montage.additive"), addRect, addLbl, m_MontageAdditive, theme);
 			Wui::Tooltip(ctx, addRect, AGTr("montage.additive.tooltip", "Play montage as an additive delta relative to its frame-0 reference pose (default: on)."));
 
 			if (Wui::ButtonEx(ctx, Wui::HashId("animgraph.montage.play"), playRect,
-				threeRows ? AGTr("montage.play_full", "Play Montage") : playLbl, theme, true, !montageOn,
+				threeRows ? AGTr("montage.play_full", "Play Montage") : playLbl, theme, !m_MontageClipBuffer.empty(), !montageOn,
 				AGTr("montage.play.tooltip", "Trigger a one-shot AnimMontage overlay (BlendIn -> Hold -> BlendOut) on preview and bound entity.")))
 			{
 				EnsureSimulationGraph();
@@ -4318,7 +4165,7 @@ namespace World
 				m_SimGraph.PlayMontage(req);
 				if (m_BoundScene && m_BoundEntity != entt::null)
 					AnimGraphSystem::PlayMontage(*m_BoundScene, m_BoundEntity, req);
-				SetStatus(AGFmt("status.montage_triggered", "Triggered montage: {clip}", { { "clip", req.ClipName } }), false);
+				SetStatus(AGFmt("status.montage_triggered", "Triggered montage: {clip}", { { "clip", ShortenPath(req.ClipName) } }), false);
 			}
 
 			if (Wui::ButtonEx(ctx, Wui::HashId("animgraph.montage.stop"), stopRect,

@@ -2,6 +2,7 @@
 
 
 #include "WUI/Common/EditorAssetTypes.h"
+#include "WUI/Common/AssetSearchIndex.h"
 #include "World/Utils/Paths.h"
 
 #include <algorithm>
@@ -61,6 +62,8 @@ namespace World
 		{
 			switch (kind)
 			{
+				case EditorAssetKind::Prefab: return LowerExtension(path) == ".wprefab";
+				case EditorAssetKind::Audio: return AssetSearch::Matches(path.generic_u8string(), ".waudio|.wsound|.wav|.ogg|.mp3|.flac");
 				case EditorAssetKind::Material: return LowerExtension(path) == ".wmat";
 				case EditorAssetKind::Shader: return LowerExtension(path) == ".slang";
 				case EditorAssetKind::Model: return LowerExtension(path) == ".wmodel";
@@ -163,19 +166,9 @@ namespace World
 		{
 			struct CatalogCacheEntry
 			{
-				std::chrono::steady_clock::time_point Stamp {};
+				uint64_t Generation = 0;
 				std::vector<std::string> Paths;
-				std::future<std::vector<std::string>> PendingScan;
-				bool Loaded = false;
-				bool Scanning = false;
-				bool Dirty = false;
 			};
-
-			inline std::map<EditorAssetKind, CatalogCacheEntry>& PathsCache()
-			{
-				static std::map<EditorAssetKind, CatalogCacheEntry> cache;
-				return cache;
-			}
 
 			struct DirCacheEntry
 			{
@@ -196,44 +189,24 @@ namespace World
 
 		inline void InvalidateAll()
 		{
-			for (auto& [kind, entry] : Detail::PathsCache())
-			{
-				(void)kind;
-				entry.Dirty = true;
-			}
+			AssetSearch::Invalidate();
 			Detail::DirsCache().Dirty = true;
 		}
 
-		inline const std::vector<std::string>& PathsFor(EditorAssetKind kind, double ttlSeconds = 10.0)
+		inline const std::vector<std::string>& PathsFor(EditorAssetKind kind, double = 10.0)
 		{
-			using Clock = std::chrono::steady_clock;
-			auto& entry = Detail::PathsCache()[kind];
-			if (entry.Scanning && entry.PendingScan.valid()
-				&& entry.PendingScan.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready)
+			static std::map<EditorAssetKind, Detail::CatalogCacheEntry> cache;
+			auto& entry = cache[kind];
+			const auto view = AssetSearch::Current();
+			if (view.Generation != entry.Generation)
 			{
-				entry.Paths = entry.PendingScan.get();
-				entry.Stamp = Clock::now();
-				entry.Scanning = false;
-				entry.Loaded = true;
-			}
-			if (!entry.Loaded)
-			{
-				entry.Paths = Scan(kind);
-				entry.Stamp = Clock::now();
-				entry.Loaded = true;
-				entry.Dirty = false;
-				return entry.Paths;
-			}
-			const double elapsed = std::chrono::duration<double>(Clock::now() - entry.Stamp).count();
-			if ((entry.Dirty || elapsed > ttlSeconds) && !entry.Scanning)
-			{
-				const std::filesystem::path primaryRoot = World::Paths::AssetRoot();
-				const std::filesystem::path engineRoot = World::Paths::EngineContentRoot();
-				entry.Dirty = false;
-				entry.Scanning = true;
-				entry.PendingScan = std::async(std::launch::async, [kind, primaryRoot, engineRoot]() {
-					return ScanRoots(kind, primaryRoot, engineRoot);
-				});
+				entry.Paths.clear();
+				if (view.Data)
+					for (const auto& file : view.Data->Files)
+						if (MatchesKind(kind, std::filesystem::u8path(file.Path)))
+							entry.Paths.push_back(file.Path);
+				std::sort(entry.Paths.begin(), entry.Paths.end());
+				entry.Generation = view.Generation;
 			}
 			return entry.Paths;
 		}

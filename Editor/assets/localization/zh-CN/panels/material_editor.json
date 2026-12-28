@@ -6,6 +6,7 @@
     "panel.material.",
     "material."
   ],
+  "panel.material.status.texture_invalid": "无法使用此纹理，请检查纹理资产及其源图。{detail}",
   "panel.material.status.load_failed": "加载失败: ",
   "panel.material.status.unsaved_switch": "当前材质有未保存改动(已切到新材质,原改动保留在内存)",
   "panel.material.status.opened": "已打开 ",

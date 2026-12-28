@@ -8,12 +8,11 @@
   "panel.ui_art.target": "目标",
   "panel.ui_art.page": "只替换整页背景",
   "panel.ui_art.select": "请在画布选择一个或多个控件。",
-  "panel.ui_art.path": "PNG 或 JPEG 图片路径（相对 assets）",
-  "panel.ui_art.submit": "预览图片",
+  "panel.ui_art.submit": "提交候选图片",
   "panel.ui_art.apply": "应用到草稿",
   "panel.ui_art.cancel": "取消任务",
   "panel.ui_art.applied": "已应用到草稿。可在设计器中检查、撤销或保存。",
   "panel.ui_art.history": "图片候选记录",
   "panel.ui_art.images": "图片与背景",
-  "panel.ui_art.choose": "从项目添加图片"
+  "panel.ui_art.choose": "选择项目图片"
 }

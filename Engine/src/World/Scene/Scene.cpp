@@ -3129,6 +3129,9 @@ namespace World
 	{
 		AssertOwnerThread();
 		if (m_State == SceneState::Stopping) return;
+		// Passive asset stages never load system scripts. Unloading them here
+		// would also dispose the running scene's shared script scheduler.
+		const bool assetPreview = ClothSystem::IsAssetPreview(*this);
 		LocalVolumeSystem::Clear(*this);
 		ClothSystem::Clear(*this);
 		if (m_State == SceneState::Running)
@@ -3139,7 +3142,7 @@ namespace World
 		m_State = SceneState::Stopping;
 		m_StopRequested = false;
 		m_Changes.clear();
-		if (ScriptEngine::IsInitialized())
+		if (!assetPreview && ScriptEngine::IsInitialized())
 			ScriptEngine::UnloadSystemScripts(*this);
 		OnPhysics2DStop();
 		OnPhysics3DStop();

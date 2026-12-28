@@ -315,7 +315,6 @@ namespace World
 		auto& page = world ? m_WorldPage : m_Page;
 		page = {};
 		page.Search = "ui_entry";
-		m_UiDocumentsDirty = true;
 	}
 
 	void SettingsPanel::RegisterUiEntry(bool world)
@@ -327,7 +326,6 @@ namespace World
 		descriptor.Scope = world ? SettingScope::World : SettingScope::Project;
 		descriptor.Apply = SettingApply::NextPlay;
 		descriptor.Type = SettingType::Enum;
-		descriptor.Searchable = true;
 		descriptor.Label = world ? "Level UI entry" : "Default UI entry";
 		descriptor.Tooltip = world
 			? "First UI page when this level becomes primary. Inherit the project by default, choose a saved layout, or let scripts open it. Save the level to keep changes."
@@ -345,13 +343,6 @@ namespace World
 		descriptor.Options.push_back({ "", world ? Wui::Tr("settings.ui_entry.inherit", "Inherit project")
 			: Wui::Tr("settings.ui_entry.legacy", "Keep existing startup") });
 		descriptor.Options.push_back({ "script", Wui::Tr("settings.ui_entry.script", "Script managed") });
-		for (const auto& path : m_UiDocuments)
-			descriptor.Options.push_back({ path, path });
-		const auto selected = descriptor.Read();
-		if (world) m_UiWorldSelection = selected;
-		if (!selected.empty() && selected != "script" &&
-			!std::binary_search(m_UiDocuments.begin(), m_UiDocuments.end(), selected))
-			descriptor.Options.push_back({ selected, Wui::Tr("settings.ui_entry.missing", "Missing") + " · " + selected });
 		descriptor.Write = [this, world, enabled](const std::string& value, std::string* error)
 		{
 			const auto fail = [&](const std::string& message) {
@@ -383,7 +374,6 @@ namespace World
 			{
 				m_Host->GetActiveScene()->GetWorldSettings().UiEntry = normalized;
 				m_Host->MarkDocumentDirty();
-				m_UiWorldSelection = normalized;
 				return true;
 			}
 			const auto previous = m_Manifest.UiEntry;
@@ -1533,6 +1523,7 @@ namespace World
 		m_PanelTitle = Wui::Tr("panel.settings", "Project Settings");
 		const Wui::WuiTheme& theme = host.Theme();
 		m_Host = &host;
+		m_Page.Host = m_WorldPage.Host = &host;
 
 		if (!m_Initialized)
 		{
@@ -1600,34 +1591,12 @@ namespace World
 
 			EnsureDefaultProfiles();
 			Asset::ModelImportSettings::SetProjectDefaults(m_Manifest.ImportDefaults);
-			m_SceneOptions = host.ListProjectScenes();
 			m_Status = Wui::Tr("settings.status.loaded", "project.we.yaml");
 			m_Initialized = true;
 		}
 
 		SyncFromEngine();
 
-		if (m_UiDocumentsDirty)
-		{
-			namespace fs = std::filesystem;
-			const auto& root = Paths::AssetRoot();
-			m_UiDocuments.clear();
-			std::error_code ec;
-			fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied, ec);
-			for (const fs::recursive_directory_iterator end; !ec && it != end; it.increment(ec))
-			{
-				const auto& path = it->path();
-				auto suffix = path.extension().u8string();
-				std::transform(suffix.begin(), suffix.end(), suffix.begin(), [](unsigned char c) { return char(std::tolower(c)); });
-				if (suffix != ".wui" && suffix != ".luau") continue;
-				std::error_code fileError;
-				fs::path logical;
-				if (it->is_regular_file(fileError) && UI::UiDocumentLogicalPath(root, path, logical))
-					m_UiDocuments.push_back(logical.generic_u8string());
-			}
-			std::sort(m_UiDocuments.begin(), m_UiDocuments.end());
-			m_UiDocumentsDirty = m_Registered = m_WorldRegistered = false;
-		}
 		if (!m_Registered)
 		{
 			RegisterProjectSettings();
@@ -1649,7 +1618,6 @@ namespace World
 				m_Page.Search.clear();
 				m_ImportPage.Search.clear();
 				m_WorldPage.Search.clear();
-				if (m_Tab == 0 || m_Tab == 3) m_UiDocumentsDirty = true;
 			}
 		}
 
@@ -1745,8 +1713,7 @@ namespace World
 		}
 		else
 		{
-			const auto scene = host.GetActiveScene();
-			if (!m_WorldRegistered || (scene && m_UiWorldSelection != scene->GetWorldSettings().UiEntry))
+			if (!m_WorldRegistered)
 			{
 				RegisterWorldSettings();
 				m_WorldRegistered = true;

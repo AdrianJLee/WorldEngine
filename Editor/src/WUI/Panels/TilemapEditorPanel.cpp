@@ -10,7 +10,8 @@
 #include "World/WUI/Widgets/WuiChrome.h"
 #include "World/Renderer/Texture/TextureLibrary.h"
 #include "World/WUI/WuiTextureRegistry.h"
-#include "WUI/Common/EditorAssetCatalog.h"
+#include "WUI/Common/AssetReferenceField.h"
+#include "World/WUI/WuiLocalization.h"
 #include "World/Core/StringPool.h"
 
 #include <filesystem>
@@ -21,6 +22,40 @@
 
 namespace World
 {
+	namespace
+	{
+		std::string TileAssetPath(std::string path)
+		{
+			std::replace(path.begin(), path.end(), '\\', '/');
+			if (path.rfind("assets/", 0) == 0)
+				path.erase(0, 7);
+			return path;
+		}
+
+		bool RuleMatchesAtlas(const RuleTile& rule, const std::string& path, size_t count)
+		{
+			if (!path.empty() && !rule.GetAtlasPath().empty() && TileAssetPath(rule.GetAtlasPath()) != TileAssetPath(path))
+				return false;
+			return rule.GetDefaultTileId() > 0 && rule.GetDefaultTileId() <= count
+				&& std::all_of(rule.GetRules().begin(), rule.GetRules().end(), [count](const RuleTileRule& item) {
+					return item.OutputTileId > 0 && item.OutputTileId <= count;
+				});
+		}
+
+		std::shared_ptr<RuleTile> ReadMapRule(const std::string& path, const std::string& atlasPath,
+			const std::shared_ptr<TextureAtlas>& atlas)
+		{
+			if (path.empty() || !atlas)
+				return {};
+			const auto logical = TileAssetPath(path);
+			const auto disk = logical.rfind("engine/", 0) == 0
+				? Paths::EngineContentRoot() / std::filesystem::u8path(logical.substr(7))
+				: Paths::AssetRoot() / std::filesystem::u8path(logical);
+			auto rule = RuleTile::LoadFromFile(disk.string());
+			return rule && RuleMatchesAtlas(*rule, atlasPath, atlas->GetSubTextureCount()) ? rule : nullptr;
+		}
+	}
+
 	TilemapEditorPanel::TilemapEditorPanel(std::string logicalPath)
 		: m_LogicalPath(std::move(logicalPath))
 	{
@@ -59,52 +94,39 @@ namespace World
 		return p;
 	}
 
-	void TilemapEditorPanel::EnsureAtlasAndTextureLoaded()
+	void TilemapEditorPanel::EnsureAtlasAndTextureLoaded(std::shared_ptr<TextureAtlas> validated)
 	{
-		if (!m_Tilemap || m_Tilemap->GetAtlasPath().empty())
+		m_EditAtlasPath = m_Tilemap ? m_Tilemap->GetAtlasPath() : std::string();
+		if (!validated && m_EditAtlasPath == m_LoadedAtlasPath)
 			return;
-
-		const std::string atlasPath = m_Tilemap->GetAtlasPath();
-		if (atlasPath != m_LoadedAtlasPath || !m_Atlas)
+		m_LoadedAtlasPath = m_EditAtlasPath;
+		m_Atlas = validated ? std::move(validated) : (m_EditAtlasPath.empty() ? nullptr : TextureAtlas::LoadFromFile(m_EditAtlasPath));
+		m_PaletteScrollY = 0.0f;
+		m_HasRectStart = false;
+		m_UiTextureId = 0;
+		m_GpuTexture.reset();
+		if (!m_Atlas || m_SelectedTileId < 1 || static_cast<size_t>(m_SelectedTileId) > m_Atlas->GetSubTextureCount())
+			m_SelectedTileId = 1;
+		if (m_ActiveRuleTilePath.empty())
+			m_ActiveRuleTile.reset();
+		if (m_Atlas && !m_Atlas->GetTexturePath().empty())
 		{
-			std::filesystem::path p(atlasPath);
-			std::filesystem::path resolved = p;
-			if (!std::filesystem::exists(resolved))
-			{
-				resolved = Paths::ProjectDir() / p;
-				if (!std::filesystem::exists(resolved))
-					resolved = Paths::AssetRoot() / p;
-			}
-			m_Atlas = TextureAtlas::LoadFromFile(resolved.string());
-			m_LoadedAtlasPath = atlasPath;
-		}
-
-		if (!m_Atlas || m_Atlas->GetTexturePath().empty())
-			return;
-
-		const std::string texPath = m_Atlas->GetTexturePath();
-		if (texPath == m_LoadedTexturePath && m_UiTextureId != 0)
-			return;
-
-		std::string logical = texPath;
-		if (logical.rfind("assets/", 0) == 0 || logical.rfind("assets\\", 0) == 0)
-			logical = logical.substr(7);
-
-		PathId pid = StringPool::Get().InternPath(logical);
-		auto gpu = TextureLibrary::Get().Get(pid, true);
-		if (gpu)
-		{
-			m_GpuTexture = gpu;
-			m_LoadedTexturePath = texPath;
-			if (m_UiTextureId == 0)
-				m_UiTextureId = Wui::WuiTextureRegistry::Get().Register(gpu);
-			else
-				Wui::WuiTextureRegistry::Get().Update(m_UiTextureId, gpu);
+			m_GpuTexture = TextureLibrary::Get().Get(m_Atlas->GetTexturePath(), true);
+			if (m_GpuTexture)
+				m_UiTextureId = Wui::WuiTextureRegistry::Get().Register(m_GpuTexture);
 		}
 	}
 
 	bool TilemapEditorPanel::Reload(std::string* message)
 	{
+		m_AssetHistory.Clear();
+		m_ActiveRuleTile.reset();
+		m_ActiveRuleTilePath.clear();
+		m_AutoTileMode = false;
+		m_Atlas.reset();
+		m_LoadedAtlasPath.clear();
+		m_GpuTexture.reset();
+		m_UiTextureId = 0;
 		const auto phys = ResolvePhysicalPath();
 		m_Tilemap = Tilemap::LoadFromFile(phys.string());
 		if (!m_Tilemap)
@@ -122,19 +144,14 @@ namespace World
 		m_EditCellH = m_Tilemap->GetCellSize().y;
 
 		EnsureAtlasAndTextureLoaded();
-		if (m_Tilemap && !m_Tilemap->GetRuleTilePath().empty())
-		{
-			LoadRuleTileAsset(m_Tilemap->GetRuleTilePath());
-		}
-		if (m_Atlas && m_Atlas->GetSubTextureCount() > 0)
-		{
-			if (m_SelectedTileId < 1 || m_SelectedTileId > static_cast<int>(m_Atlas->GetSubTextureCount()))
-				m_SelectedTileId = 1;
-		}
+		const auto& rulePath = m_Tilemap->GetRuleTilePath();
+		if (!rulePath.empty())
+			BindRuleTile(rulePath, ReadMapRule(rulePath, m_EditAtlasPath, m_Atlas), false);
 		m_HasRectStart = false;
 		m_Dirty = false;
-		m_StatusFeedback = "Ready: Loaded " + std::to_string(m_Tilemap->GetWidth()) + "x"
-			+ std::to_string(m_Tilemap->GetHeight()) + " tilemap";
+		if (rulePath.empty() || m_ActiveRuleTile)
+			m_StatusFeedback = "Ready: Loaded " + std::to_string(m_Tilemap->GetWidth()) + "x"
+				+ std::to_string(m_Tilemap->GetHeight()) + " tilemap";
 		if (message) *message = m_StatusFeedback;
 		return true;
 	}
@@ -175,8 +192,11 @@ namespace World
 
 	void TilemapEditorPanel::RebuildRuleTileFromSlots()
 	{
+		// A bound rule takes precedence over the editable local slots.
+		if (!m_ActiveRuleTilePath.empty())
+			return;
 		const uint16_t maxTile = (m_Atlas && m_Atlas->GetSubTextureCount() > 0)
-			? static_cast<uint16_t>(m_Atlas->GetSubTextureCount())
+			? static_cast<uint16_t>(std::min<size_t>(m_Atlas->GetSubTextureCount(), 65535u))
 			: 16u;
 		auto clampTile = [maxTile](uint16_t id) -> uint16_t {
 			if (id < 1) return 1;
@@ -230,32 +250,23 @@ namespace World
 		m_ActiveRuleTile = std::make_shared<RuleTile>(std::move(rt));
 	}
 
-	
-	bool TilemapEditorPanel::LoadRuleTileAsset(const std::string& path, std::string* message)
+	void TilemapEditorPanel::BindRuleTile(const std::string& path, std::shared_ptr<RuleTile> rule, bool apply)
 	{
-		std::string normalized = path;
-		std::replace(normalized.begin(), normalized.end(), '\\', '/');
-		if (normalized.rfind("assets/", 0) == 0 || normalized.rfind("assets\\", 0) == 0)
-			normalized = normalized.substr(7);
-
-		std::filesystem::path p(normalized);
-		std::filesystem::path phys;
-		if (std::filesystem::exists(p)) phys = p;
-		else if (std::filesystem::exists(Paths::AssetRoot() / p)) phys = Paths::AssetRoot() / p;
-		else if (std::filesystem::exists(Paths::ProjectDir() / p)) phys = Paths::ProjectDir() / p;
-
-		auto rt = RuleTile::LoadFromFile(phys.string());
-		if (!rt)
+		m_ActiveRuleTile = std::move(rule);
+		m_ActiveRuleTilePath = path;
+		if (apply)
+			m_Tilemap->SetRuleTilePath(path);
+		if (!m_ActiveRuleTile)
 		{
-			m_StatusFeedback = "Failed to load rule tile asset: " + normalized;
-			if (message) *message = m_StatusFeedback;
-			return false;
+			if (!path.empty())
+			{
+				m_AutoTileMode = false;
+				m_StatusFeedback = Wui::Tr("panel.tilemap.rule.invalid", "The rule tile is missing or incompatible with this atlas.");
+			}
+			else
+				m_StatusFeedback = Wui::Tr("panel.tilemap.rule.local", "Local 3x3 rules");
+			return;
 		}
-
-		m_ActiveRuleTile = rt;
-		m_ActiveRuleTilePath = normalized;
-		if (m_Tilemap)
-			m_Tilemap->SetRuleTilePath(normalized);
 
 		const auto& rules = m_ActiveRuleTile->GetRules();
 		for (const auto& rule : rules)
@@ -289,15 +300,10 @@ namespace World
 		}
 
 		m_AutoTileMode = true;
-		if (m_Tilemap)
-		{
+		// Reopening a saved map must not repaint cells.
+		if (apply)
 			m_Tilemap->ApplyRuleTile(*m_ActiveRuleTile);
-			m_Dirty = true;
-		}
-
-		m_StatusFeedback = "Bound rule tile asset: " + std::filesystem::path(normalized).filename().string();
-		if (message) *message = m_StatusFeedback;
-		return true;
+		m_StatusFeedback = Wui::Tr("panel.tilemap.rule.bound", "Bound rule tile") + " " + std::filesystem::u8path(path).filename().u8string();
 	}
 
 	void TilemapEditorPanel::PaintCell(uint32_t x, uint32_t y, uint16_t tileId, bool setSolid)
@@ -310,7 +316,8 @@ namespace World
 		{
 			if (!m_ActiveRuleTile)
 				RebuildRuleTileFromSlots();
-			m_Tilemap->ApplyRuleTileAt(static_cast<int>(x), static_cast<int>(y), *m_ActiveRuleTile);
+			if (m_ActiveRuleTile)
+				m_Tilemap->ApplyRuleTileAt(static_cast<int>(x), static_cast<int>(y), *m_ActiveRuleTile);
 		}
 		m_Dirty = true;
 	}
@@ -351,7 +358,13 @@ namespace World
 				std::filesystem::path(m_LogicalPath).stem().string(),
 				static_cast<uint32_t>(m_EditGridW), static_cast<uint32_t>(m_EditGridH));
 
+		const bool changedAtlas = m_EditAtlasPath != m_Tilemap->GetAtlasPath();
 		EnsureAtlasAndTextureLoaded();
+		if (m_Tilemap->GetRuleTilePath() != m_ActiveRuleTilePath || (changedAtlas && !m_ActiveRuleTilePath.empty()))
+		{
+			const auto& rulePath = m_Tilemap->GetRuleTilePath();
+			BindRuleTile(rulePath, ReadMapRule(rulePath, m_EditAtlasPath, m_Atlas), false);
+		}
 
 		float curY = rect.Y + 6.0f;
 
@@ -508,9 +521,12 @@ namespace World
 		if (Wui::Button(ctx, Wui::HashId("tilemap.btn.apply_all"), btnApplyAll, "⚡ Auto-tile Whole Map", theme))
 		{
 			RebuildRuleTileFromSlots();
-			m_Tilemap->ApplyRuleTile(*m_ActiveRuleTile);
-			m_Dirty = true;
-			m_StatusFeedback = "Auto-tiled the entire map using the 3x3 rule set";
+			if (m_ActiveRuleTile)
+			{
+				m_Tilemap->ApplyRuleTile(*m_ActiveRuleTile);
+				m_Dirty = true;
+				m_StatusFeedback = Wui::Tr("panel.tilemap.rule.applied", "Applied the current rules to the entire map.");
+			}
 		}
 		tX += 140.0f;
 
@@ -559,34 +575,50 @@ namespace World
 		}
 		lY += 26.0f;
 
-		// Atlas path SearchableCombo + Open Atlas button
-		Wui::Label(ctx, { leftCol.X + 10.0f, lY + 3.0f }, "Tile Atlas:", theme.TextMuted, 11.0f);
-		const float openBtnW = 68.0f;
-		const Wui::WuiRect atlasFieldRect { leftCol.X + 68.0f, lY, leftCol.W - 76.0f - openBtnW - 4.0f, 22.0f };
-		Wui::Tooltip(ctx, atlasFieldRect, "Select the sprite atlas (.watlas) linked to this map");
-
-		const auto& atlasPaths = Editor::AssetCatalog::PathsForName("SpriteAtlas");
-		std::vector<std::string> atlasOptions;
-		atlasOptions.push_back("(none)");
-		for (const auto& p : atlasPaths) atlasOptions.push_back(p);
-		int atlasSelected = 0;
-		const auto foundAtlas = std::find(atlasOptions.begin(), atlasOptions.end(), m_EditAtlasPath);
-		if (foundAtlas != atlasOptions.end())
-			atlasSelected = static_cast<int>(foundAtlas - atlasOptions.begin());
-		else if (!m_EditAtlasPath.empty())
+		const std::string atlasLabel = Wui::Tr("panel.tilemap.atlas", "Tile atlas");
+		const float fieldLabelW = std::min(72.0f, leftCol.W * 0.28f);
+		const float openBtnW = std::min(72.0f, leftCol.W * 0.24f);
+		const float fieldW = leftCol.W - fieldLabelW - openBtnW - 20.0f;
+		Wui::LabelWithTerm(ctx, { leftCol.X + 8.0f, lY + 4.0f }, atlasLabel, "", theme.TextMuted,
+			theme.FontSizeCaption, theme, fieldLabelW - 4.0f);
+		const Wui::WuiRect atlasFieldRect { leftCol.X + 8.0f + fieldLabelW, lY, fieldW, 24.0f };
+		Editor::AssetFieldOptions atlasOptions;
+		atlasOptions.Extensions = ".watlas";
+		atlasOptions.Owner = m_PanelId + "/atlas";
+		atlasOptions.AllowClear = m_ActiveRuleTilePath.empty();
+		atlasOptions.Tooltip = Wui::Tr("panel.tilemap.atlas.tip", "The atlas must provide all painted tiles and rule outputs. Clear external rules before unlinking it.");
+		std::shared_ptr<TextureAtlas> validatedAtlas;
+		atlasOptions.ValidateCommit = [this, &validatedAtlas](const std::string& path)
 		{
-			atlasOptions.push_back(m_EditAtlasPath);
-			atlasSelected = static_cast<int>(atlasOptions.size()) - 1;
-		}
-		const int beforeAtlasPick = atlasSelected;
-		if (Wui::SearchableCombo(ctx, Wui::HashId("tilemap.field.atlas_path"), atlasFieldRect, "", atlasOptions, atlasSelected, theme)
-			&& atlasSelected != beforeAtlasPick)
+			if (path.empty())
+				return m_ActiveRuleTilePath.empty();
+			validatedAtlas = TextureAtlas::LoadFromFile(path);
+			const size_t count = validatedAtlas ? validatedAtlas->GetSubTextureCount() : 0;
+			const auto& tiles = m_Tilemap->GetRawTiles();
+			if (validatedAtlas && std::all_of(tiles.begin(), tiles.end(), [count](uint16_t id) { return id <= count; })
+				&& (m_ActiveRuleTilePath.empty() ? (!m_ActiveRuleTile || RuleMatchesAtlas(*m_ActiveRuleTile, {}, count))
+					: (m_ActiveRuleTile && RuleMatchesAtlas(*m_ActiveRuleTile, path, count))))
+				return true;
+			m_StatusFeedback = Wui::Tr("panel.tilemap.atlas.invalid", "This atlas does not match the map tiles or the bound rules.");
+			return false;
+		};
+		std::string atlasPath = m_EditAtlasPath;
+		if (Editor::AssetReferenceField(ctx, Wui::HashId(atlasOptions.Owner.c_str()), atlasFieldRect, atlasLabel, atlasPath, atlasOptions, host))
 		{
-			m_EditAtlasPath = atlasSelected <= 0 ? "" : atlasOptions[static_cast<size_t>(atlasSelected)];
-			m_Tilemap->SetAtlasPath(m_EditAtlasPath);
-			m_LoadedAtlasPath.clear();
-			EnsureAtlasAndTextureLoaded();
+			m_AssetHistory.Push(atlasLabel, m_EditAtlasPath, atlasPath,
+				[this](const std::string& expected, const std::string& replacement)
+				{
+					if (!m_Tilemap || m_Tilemap->GetAtlasPath() != expected)
+						return false;
+					m_Tilemap->SetAtlasPath(replacement);
+					EnsureAtlasAndTextureLoaded();
+					m_Dirty = true;
+					return true;
+				});
+			m_Tilemap->SetAtlasPath(atlasPath);
+			EnsureAtlasAndTextureLoaded(std::move(validatedAtlas));
 			m_Dirty = true;
+			m_StatusFeedback.clear();
 		}
 
 		const Wui::WuiRect btnOpenAtlas { atlasFieldRect.X + atlasFieldRect.W + 4.0f, lY, openBtnW, 22.0f };
@@ -639,71 +671,74 @@ namespace World
 		}
 		lY += 28.0f;
 
-		Wui::Label(ctx, { leftCol.X + 10.0f, lY + 3.0f }, "Rule Asset:", theme.TextMuted, 11.0f);
-		const float openRtBtnW = 60.0f;
-		const float clearRtBtnW = 22.0f;
-		const Wui::WuiRect rtComboRect { leftCol.X + 66.0f, lY, leftCol.W - 74.0f - openRtBtnW - clearRtBtnW - 6.0f, 22.0f };
-		Wui::Tooltip(ctx, rtComboRect, "Select the rule tile asset (.wruletile)");
-
-		const auto& rtPaths = Editor::AssetCatalog::PathsForName("RuleTile");
-		std::vector<std::string> rtOptions;
-		rtOptions.push_back("(none - use in-memory 3x3 rules)");
-		for (const auto& p : rtPaths)
-			rtOptions.push_back(p);
-		int rtSelected = 0;
-		if (!m_ActiveRuleTilePath.empty())
+		const std::string ruleLabel = Wui::Tr("panel.tilemap.rule", "Rule tile");
+		Wui::LabelWithTerm(ctx, { leftCol.X + 8.0f, lY + 4.0f }, ruleLabel, "", theme.TextMuted,
+			theme.FontSizeCaption, theme, fieldLabelW - 4.0f);
+		const Wui::WuiRect rtComboRect { atlasFieldRect.X, lY, fieldW, 24.0f };
+		std::shared_ptr<RuleTile> validatedRule;
+		Editor::AssetFieldOptions ruleOptions;
+		ruleOptions.Extensions = ".wruletile";
+		ruleOptions.Owner = m_PanelId + "/rules/" + m_EditAtlasPath;
+		ruleOptions.EmptyLabel = Wui::Tr("panel.tilemap.rule.local", "Local 3x3 rules");
+		ruleOptions.Tooltip = Wui::Tr("panel.tilemap.rule.tip", "Use a rule tile for this atlas, or clear it to edit local 3x3 rules.");
+		ruleOptions.ValidateCommit = [this, &validatedRule](const std::string& path)
 		{
-			const auto foundRt = std::find(rtOptions.begin() + 1, rtOptions.end(), m_ActiveRuleTilePath);
-			if (foundRt != rtOptions.end())
-			{
-				rtSelected = static_cast<int>(foundRt - rtOptions.begin());
-			}
-			else
-			{
-				rtOptions.push_back(m_ActiveRuleTilePath);
-				rtSelected = static_cast<int>(rtOptions.size()) - 1;
-			}
-		}
-		const int beforeRtPick = rtSelected;
-		if (Wui::SearchableCombo(ctx, Wui::HashId("tilemap.field.ruletile_combo"), rtComboRect, "", rtOptions, rtSelected, theme)
-			&& rtSelected != beforeRtPick)
+			if (path.empty())
+				return true;
+			validatedRule = ReadMapRule(path, m_EditAtlasPath, m_Atlas);
+			if (!validatedRule)
+				m_StatusFeedback = Wui::Tr("panel.tilemap.rule.invalid", "The rule tile is missing or incompatible with this atlas.");
+			return validatedRule != nullptr;
+		};
+		std::string rulePath = m_ActiveRuleTilePath;
+		if (Editor::AssetReferenceField(ctx, Wui::HashId(ruleOptions.Owner.c_str()), rtComboRect, ruleLabel, rulePath, ruleOptions, host))
 		{
-			if (rtSelected <= 0)
+			// A binding and the resulting tile IDs are one edit. Don't overwrite later painting or a resize.
+			struct RuleBinding
 			{
-				m_ActiveRuleTilePath.clear();
-				m_ActiveRuleTile.reset();
-				if (m_Tilemap) m_Tilemap->SetRuleTilePath("");
-				m_Dirty = true;
-				m_StatusFeedback = "Restored in-memory 3x3 rule mode";
-			}
-			else
+				std::string Path;
+				std::shared_ptr<RuleTile> Rule;
+				std::array<uint16_t, 11> Slots;
+				bool AutoTile;
+				uint32_t Width;
+				std::vector<uint16_t> Tiles;
+			};
+			const auto capture = [this]() -> RuleBinding
 			{
-				const std::string& pickedPath = rtOptions[static_cast<size_t>(rtSelected)];
-				LoadRuleTileAsset(pickedPath);
-			}
-		}
-
-		const Wui::WuiRect btnOpenRt { rtComboRect.X + rtComboRect.W + 3.0f, lY, openRtBtnW, 22.0f };
-		Wui::Tooltip(ctx, btnOpenRt, "Open the rule tile in the rule tile editor");
-		if (Wui::Button(ctx, Wui::HashId("tilemap.btn.open_ruletile"), btnOpenRt, "Open Rules", theme))
-		{
-			if (!m_ActiveRuleTilePath.empty())
-				host.OpenRuleTileEditor(m_ActiveRuleTilePath);
-		}
-
-		const Wui::WuiRect btnClearRt { btnOpenRt.X + btnOpenRt.W + 3.0f, lY, clearRtBtnW, 22.0f };
-		Wui::Tooltip(ctx, btnClearRt, "Clear the rule tile asset binding and restore in-memory 3x3 rules");
-		if (Wui::Button(ctx, Wui::HashId("tilemap.btn.clear_ruletile"), btnClearRt, "✕", theme))
-		{
-			m_ActiveRuleTilePath.clear();
-			m_ActiveRuleTile.reset();
-			if (m_Tilemap) m_Tilemap->SetRuleTilePath("");
+				return { m_ActiveRuleTilePath, m_ActiveRuleTile, m_RuleSlotTiles, m_AutoTileMode,
+					m_Tilemap->GetWidth(), m_Tilemap->GetRawTiles() };
+			};
+			auto before = capture();
+			BindRuleTile(rulePath, std::move(validatedRule), true);
 			m_Dirty = true;
-			m_StatusFeedback = "Restored in-memory 3x3 rule mode";
+			m_AssetHistory.Push(ruleLabel, std::move(before), capture(), [this](const RuleBinding& expected, const RuleBinding& replacement)
+			{
+				if (!m_Tilemap || m_Tilemap->GetRuleTilePath() != expected.Path || m_Tilemap->GetWidth() != expected.Width
+					|| m_Tilemap->GetRawTiles() != expected.Tiles || m_RuleSlotTiles != expected.Slots)
+					return false;
+				m_Tilemap->SetRuleTilePath(replacement.Path);
+				m_ActiveRuleTilePath = replacement.Path;
+				m_ActiveRuleTile = replacement.Rule;
+				m_RuleSlotTiles = replacement.Slots;
+				m_AutoTileMode = replacement.AutoTile;
+				for (uint32_t y = 0; y < m_Tilemap->GetHeight(); ++y)
+					for (uint32_t x = 0; x < replacement.Width; ++x)
+						m_Tilemap->SetTile(x, y, replacement.Tiles[static_cast<size_t>(y) * replacement.Width + x]);
+				m_Dirty = true;
+				m_StatusFeedback.clear();
+				return true;
+			});
 		}
-		lY += 26.0f;
 
-		Wui::Label(ctx, { leftCol.X + 10.0f, lY }, "⚡ Auto-tile 3x3 rules (select a tile below, then click a direction to bind):", theme.Accent, 11.0f);
+		const Wui::WuiRect btnOpenRt { rtComboRect.X + rtComboRect.W + 4.0f, lY, openBtnW, 24.0f };
+		if (Wui::ActionButton(ctx, Wui::HashId("tilemap.btn.open_ruletile"), btnOpenRt, "Open Rules", theme,
+			!m_ActiveRuleTilePath.empty(), "Open the rule tile in the rule tile editor", false))
+			host.OpenRuleTileEditor(m_ActiveRuleTilePath);
+		lY += 28.0f;
+
+		const bool localRules = m_ActiveRuleTilePath.empty();
+		const std::string localTip = Wui::Tr("panel.tilemap.rule.unlink", "Clear the rule tile to edit local rules.");
+		Wui::Label(ctx, { leftCol.X + 10.0f, lY }, localRules ? "⚡ Auto-tile 3x3 rules (select a tile below, then click a direction to bind):" : localTip, theme.Accent, 11.0f);
 		lY += 18.0f;
 		Wui::Label(ctx, { leftCol.X + 10.0f, lY }, "Logic: check neighbors up/down/left/right and switch to edge/corner tiles where no neighbor exists", theme.TextMuted, 10.0f);
 		lY += 16.0f;
@@ -739,7 +774,7 @@ namespace World
 					Wui::Tooltip(ctx, slotRect, spec.ruleTip);
 					auto slotTheme = theme;
 					if (spec.slotIdx == 4) slotTheme.Border = theme.Accent;
-					if (Wui::Button(ctx, Wui::HashId(spec.id), slotRect, slotLabel, slotTheme))
+					if (Wui::ActionButton(ctx, Wui::HashId(spec.id), slotRect, slotLabel, slotTheme, localRules, localRules ? spec.ruleTip : localTip, false))
 					{
 						m_RuleSlotTiles[spec.slotIdx] = static_cast<uint16_t>(std::max(1, m_SelectedTileId));
 						RebuildRuleTileFromSlots();
@@ -776,7 +811,7 @@ namespace World
 			const Wui::WuiRect seqRect   { matX + 2.0f * (cellW3 + 4.0f), lY, cellW3, cellH3 };
 
 			Wui::Tooltip(ctx, isoRect, "[Isolated Tile] Used when there are no neighbors on any side. Click to bind the selected tile.");
-			if (Wui::Button(ctx, Wui::HashId("tilemap.rule.iso"), isoRect, "● Isolated #" + std::to_string(m_RuleSlotTiles[9]), theme))
+			if (Wui::ActionButton(ctx, Wui::HashId("tilemap.rule.iso"), isoRect, "● Isolated #" + std::to_string(m_RuleSlotTiles[9]), theme, localRules, localRules ? "" : localTip, false))
 			{
 				m_RuleSlotTiles[9] = static_cast<uint16_t>(std::max(1, m_SelectedTileId));
 				RebuildRuleTileFromSlots();
@@ -784,7 +819,7 @@ namespace World
 			}
 
 			Wui::Tooltip(ctx, innerRect, "[Inner Corner] Used when all four sides have tiles but a diagonal is missing. Click to bind the selected tile.");
-			if (Wui::Button(ctx, Wui::HashId("tilemap.rule.inner"), innerRect, "✚ Inner Corner #" + std::to_string(m_RuleSlotTiles[10]), theme))
+			if (Wui::ActionButton(ctx, Wui::HashId("tilemap.rule.inner"), innerRect, "✚ Inner Corner #" + std::to_string(m_RuleSlotTiles[10]), theme, localRules, localRules ? "" : localTip, false))
 			{
 				m_RuleSlotTiles[10] = static_cast<uint16_t>(std::max(1, m_SelectedTileId));
 				RebuildRuleTileFromSlots();
@@ -792,12 +827,12 @@ namespace World
 			}
 
 			Wui::Tooltip(ctx, seqRect, "Assign the selected tiles to the rule slots in sequence");
-			if (Wui::Button(ctx, Wui::HashId("tilemap.rule.seq"), seqRect, "↻ Assign Sequentially", theme))
+			if (Wui::ActionButton(ctx, Wui::HashId("tilemap.rule.seq"), seqRect, "↻ Assign Sequentially", theme, localRules, localRules ? "" : localTip, false))
 			{
 				const uint16_t base = static_cast<uint16_t>(std::max(1, m_SelectedTileId));
 				const uint16_t maxT = (m_Atlas && m_Atlas->GetSubTextureCount() > 0)
-					? static_cast<uint16_t>(m_Atlas->GetSubTextureCount()) : 16u;
-				auto wrapT = [maxT](uint16_t v) -> uint16_t { return static_cast<uint16_t>(((v - 1) % maxT) + 1); };
+					? static_cast<uint16_t>(std::min<size_t>(m_Atlas->GetSubTextureCount(), 65535u)) : 16u;
+				auto wrapT = [maxT](unsigned v) -> uint16_t { return static_cast<uint16_t>(((v - 1) % maxT) + 1); };
 				m_RuleSlotTiles[4]  = wrapT(base);
 				m_RuleSlotTiles[0]  = wrapT(base + 1);
 				m_RuleSlotTiles[2]  = wrapT(base + 2);
@@ -828,14 +863,15 @@ namespace World
 		{
 			const auto& allSubs = m_Atlas->GetAllSubTextures();
 			const float rowH = 34.0f;
-			const float totalH = static_cast<float>(allSubs.size()) * rowH + 8.0f;
+			const size_t tileCount = std::min<size_t>(allSubs.size(), 65535u);
+			const float totalH = static_cast<float>(tileCount) * rowH + 8.0f;
 			Wui::BeginScrollArea(ctx, palRect, totalH, m_PaletteScrollY, theme, Wui::HashId("tilemap.scroll.palette"));
 
 			float itemY = palRect.Y - m_PaletteScrollY + 4.0f;
 			const float invAtlasW = m_Atlas->GetWidth() > 0 ? (1.0f / static_cast<float>(m_Atlas->GetWidth())) : 1.0f;
 			const float invAtlasH = m_Atlas->GetHeight() > 0 ? (1.0f / static_cast<float>(m_Atlas->GetHeight())) : 1.0f;
 
-			for (size_t i = 0; i < allSubs.size(); ++i)
+			for (size_t i = 0; i < tileCount; ++i)
 			{
 				const int tileId = static_cast<int>(i) + 1;
 				const bool selected = (m_SelectedTileId == tileId);
@@ -861,7 +897,7 @@ namespace World
 					+ " [" + std::to_string(static_cast<int>(sub.PixelRect.z)) + "x"
 					+ std::to_string(static_cast<int>(sub.PixelRect.w)) + "]";
 
-				const std::string itemId = "tilemap.palette.item." + std::to_string(i);
+				const std::string itemId = m_PanelId + "/palette/" + m_EditAtlasPath + "/" + std::to_string(i);
 				if (Wui::Button(ctx, Wui::HashId(itemId.c_str()), itemBtnRect, itemLabel, theme))
 				{
 					m_SelectedTileId = tileId;
@@ -1240,7 +1276,8 @@ namespace World
 						if (m_AutoTileMode)
 						{
 							RebuildRuleTileFromSlots();
-							m_Tilemap->ApplyRuleTile(*m_ActiveRuleTile);
+							if (m_ActiveRuleTile)
+								m_Tilemap->ApplyRuleTile(*m_ActiveRuleTile);
 						}
 					}
 					else if (m_ActiveTool == TilePaintTool::RectFill && clicked)
@@ -1258,7 +1295,8 @@ namespace World
 							if (m_AutoTileMode)
 							{
 								RebuildRuleTileFromSlots();
-								m_Tilemap->ApplyRuleTile(*m_ActiveRuleTile);
+								if (m_ActiveRuleTile)
+									m_Tilemap->ApplyRuleTile(*m_ActiveRuleTile);
 							}
 							m_HasRectStart = false;
 							m_StatusFeedback = "Rectangle fill complete";

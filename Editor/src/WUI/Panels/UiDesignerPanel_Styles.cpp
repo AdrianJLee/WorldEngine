@@ -1,4 +1,6 @@
 #include "WUI/Panels/UiDesignerPanel.h"
+#include "WUI/Common/AssetReferenceField.h"
+#include "World/UI/UiComponents.h"
 
 #include "World/Utils/Paths.h"
 #include "World/Renderer/TextureAtlas.h"
@@ -16,12 +18,13 @@
 #include <cstdlib>
 #include <filesystem>
 #include <sstream>
+#include <utility>
 
 namespace World
 {
 	namespace
 	{
-		const std::vector<std::string> kBuiltInThemes { "ui/soft", "ui/flat", "ui/contrast" };
+		const std::vector<std::string> kBuiltInThemes { "ui/soft", "ui/flat", "ui/contrast", "ui/default" };
 
 		void SetLocal(UI::UiNode& node, const std::string& name, const std::string& value)
 		{
@@ -109,9 +112,14 @@ namespace World
 		return copied;
 	}
 
-	bool UiDesignerPanel::SetGameAsset(UI::UiNode& node, const std::string& path)
+	bool UiDesignerPanel::SetGameAsset(UI::UiNode& node, const std::string& path,
+		const std::string& selectedSprite, bool batch)
 	{
-		if (!CanSkin(node.Type) || m_ReadOnly) return false;
+		if (m_ReadOnly || !m_Session) return false;
+		auto targets = batch ? SelectedNodesMutable() : std::vector<UI::UiNode*> {&node};
+		if (targets.empty() || std::any_of(targets.begin(), targets.end(), [](const auto* target) {
+			return !target || !CanSkin(target->Type) || UI::IsUiComponentInstance(*target);
+		})) return false;
 		std::string logical = path;
 		std::replace(logical.begin(), logical.end(), '\\', '/');
 		const auto file = fs::u8path(logical);
@@ -119,9 +127,9 @@ namespace World
 		std::transform(extension.begin(), extension.end(), extension.begin(),
 			[](unsigned char c) { return static_cast<char>(std::tolower(c)); });
 		std::error_code ec;
-		if (!RelativeAsset(file) || !fs::is_regular_file(ResourceDiskPath(logical), ec) ||
+		if (!logical.empty() && (!RelativeAsset(file) || !fs::is_regular_file(ResourceDiskPath(logical), ec) ||
 			(extension != ".wtex" && extension != ".png" && extension != ".jpg" && extension != ".jpeg" &&
-				extension != ".bmp" && extension != ".tga" && extension != ".watlas"))
+				extension != ".bmp" && extension != ".tga" && extension != ".watlas")))
 		{
 			m_Status = Wui::Tr("panel.ui_designer.game.bad_image", "Choose a project image or texture atlas") + "  " + logical;
 			return false;
@@ -135,25 +143,99 @@ namespace World
 				m_Status = Wui::Tr("panel.ui_designer.game.bad_atlas", "No usable atlas sprites") + "  " + logical;
 				return false;
 			}
-			sprite = Property(&node, "sprite");
-			if (!atlas->FindSubTexture(sprite))
+			// A canvas drop carries a file only. Explicit picker selections must
+			// never silently switch to another sprite when the atlas has changed.
+			sprite = selectedSprite.empty() ? Property(&node, "sprite") : selectedSprite;
+			if (selectedSprite.empty() && !atlas->FindSubTexture(sprite))
 				sprite = node.Type == "Panel" ? "panel" : node.Type == "Button" ? "button" : atlas->GetAllSubTextures().front().Name;
-			if (!atlas->FindSubTexture(sprite)) sprite = atlas->GetAllSubTextures().front().Name;
+			if (selectedSprite.empty() && !atlas->FindSubTexture(sprite)) sprite = atlas->GetAllSubTextures().front().Name;
+			const auto* sub = atlas->FindSubTexture(sprite);
+			if (!sub || sub->PixelRect.x < 0 || sub->PixelRect.y < 0 || sub->PixelRect.z <= 0 || sub->PixelRect.w <= 0 ||
+				sub->PixelRect.x + sub->PixelRect.z > atlas->GetWidth() || sub->PixelRect.y + sub->PixelRect.w > atlas->GetHeight())
+			{
+				m_Status = Wui::Tr("panel.ui_designer.game.bad_atlas", "No usable atlas sprites") + "  " + logical + "#" + sprite;
+				return false;
+			}
 		}
 		CommitNodeEdit();
 		const auto before = m_Document;
-		if (node.Type == "Image")
+		for (auto* target : targets)
 		{
-			ClearLocal(node, "textureId");
-			ClearLocal(node, sprite.empty() ? "atlas" : "texture");
-			SetLocal(node, sprite.empty() ? "texture" : "atlas", logical);
+			const auto* resolved = m_Screen.Document().FindNode(target->Id);
+			const char* atlasKey = target->Type == "Image" ? "atlas" : "skin";
+			if (!selectedSprite.empty() && !sprite.empty() && !target->FindProp(atlasKey) &&
+				!target->FindProp("texture") && Property(resolved, atlasKey) == logical)
+			{
+				// Picking another sprite in the same inherited atlas should
+				// preserve its link to the active theme or style.
+				SetLocal(*target, "sprite", sprite);
+				continue;
+			}
+			if (target->Type == "Image")
+			{
+				ClearLocal(*target, "textureId");
+				ClearLocal(*target, sprite.empty() ? "atlas" : "texture");
+				if (logical.empty()) ClearLocal(*target, "texture");
+				else SetLocal(*target, sprite.empty() ? "texture" : "atlas", logical);
+			}
+			else if (logical.empty()) ClearLocal(*target, "skin");
+			else SetLocal(*target, "skin", logical);
+			if (sprite.empty()) ClearLocal(*target, "sprite"); else SetLocal(*target, "sprite", sprite);
 		}
-		else SetLocal(node, "skin", logical);
-		if (sprite.empty()) ClearLocal(node, "sprite"); else SetLocal(node, "sprite", sprite);
-		m_ScreenDirty = true;
-		m_GameAssetOwner.clear();
-		PushDocumentUndo(Wui::Tr("panel.ui_designer.game.apply_image", "Set image"), before);
+		if (!UI::UiDocumentsEquivalent(before, m_Document))
+		{
+			m_ScreenDirty = true;
+			PushDocumentUndo(Wui::Tr("panel.ui_designer.game.apply_image", "Set image"), before);
+		}
 		return true;
+	}
+
+	void UiDesignerPanel::DrawArtworkField(Wui::WuiContext& ctx, const Wui::WuiRect& rect,
+		PanelHost& host, const std::vector<UI::UiNode*>& targets, const std::string& selectionKey)
+	{
+		if (targets.empty()) return;
+		auto* node = targets.front();
+		const auto artwork = [&](const UI::UiNode& target) {
+			const auto* resolved = m_Screen.Document().FindNode(target.Id);
+			if (!resolved || m_ScreenDirty) resolved = &target;
+			const auto get = [&](const char* key) {
+				const auto raw = Property(resolved, key);
+				if (UI::IsUiTokenRef(raw))
+				{
+					const auto token = UI::ResolveUiToken(m_Document, key, raw);
+					if (token.Ok) return token.Value;
+				}
+				return raw;
+			};
+			auto path = target.Type == "Image" ? get("texture") : get("skin");
+			if (path.empty() && target.Type == "Image") path = get("atlas");
+			return std::make_pair(path, get("sprite"));
+		};
+		auto value = artwork(*node);
+		const bool mixed = std::any_of(targets.begin() + 1, targets.end(),
+			[&](const auto* other) { return artwork(*other) != value; });
+		if (mixed) value = {};
+		const auto identity = selectionKey.empty() ? LayoutIdentity() + (node->NodeKey.empty() ? node->Id : node->NodeKey) : selectionKey;
+		const auto key = "ui_designer.artwork." + identity;
+		const auto& theme = host.Theme();
+		Wui::PropertyRowDesc desc;
+		desc.Label = desc.A11yLabel = Wui::Tr("panel.ui_designer.game.image", "Image or atlas");
+		desc.A11yValue = mixed ? Wui::Tr("panel.ui_designer.props.mixed", "Multiple values") :
+			value.first + (value.second.empty() ? "" : "#" + value.second);
+		desc.Tooltip = Wui::Tr("panel.ui_designer.game.artwork_tip",
+			"Choose an image or atlas sprite, or drop it here. Clearing restores inherited artwork.");
+		desc.LabelWidth = Wui::PropertyRowLabelWidth(rect);
+		desc.FieldHeight = 24;
+		const auto field = Wui::PropertyRow(ctx, Wui::HashId((key + ".row").c_str()), rect, desc, theme);
+		Editor::AssetFieldOptions options;
+		options.Owner = identity;
+		options.Extensions = ".wtex|.png|.jpg|.jpeg|.bmp|.tga|.watlas";
+		options.Sprite = &value.second;
+		if (mixed) options.EmptyLabel = desc.A11yValue;
+		options.Enabled = !m_ReadOnly;
+		options.Tooltip = desc.Tooltip;
+		if (Editor::AssetReferenceField(ctx, Wui::HashId(key.c_str()), field.FieldRect, desc.Label, value.first, options, host))
+			SetGameAsset(*node, value.first, value.second, targets.size() > 1);
 	}
 
 	void UiDesignerPanel::GameAssetTarget(Wui::WuiContext& ctx, PanelHost& host, const std::string& nodeId,
@@ -163,11 +245,12 @@ namespace World
 		float originX = 0, originY = 0;
 		const std::string key = m_Path.generic_u8string() + "#" + nodeId;
 		auto& bridge = Editor::AssetDropBridge::Get();
-		if (host.PanelWindowScreenOrigin(ctx, &originX, &originY))
+		if (!ctx.HasOpenPopup() && host.PanelWindowScreenOrigin(ctx, &originX, &originY))
 		{
 			const float scale = Wui::UiScale() > 0 ? Wui::UiScale() : 1.0f;
-			bridge.Register({ Id(), sink, key, "file:", originX + box.X * scale, originY + box.Y * scale,
-				box.W * scale, box.H * scale });
+			const auto hit = ctx.ClippedRect(box);
+			bridge.Register(ctx.WindowKey(), { Id(), sink, key, "file:", originX + hit.X * scale, originY + hit.Y * scale,
+				hit.W * scale, hit.H * scale });
 		}
 		Editor::AssetDropBridge::Drop drop;
 		std::string payload;
@@ -454,11 +537,12 @@ namespace World
 			std::vector<std::string> options {
 				Wui::Tr("panel.ui_themes.soft", "Soft layers"),
 				Wui::Tr("panel.ui_themes.flat", "Minimal flat"),
-				Wui::Tr("panel.ui_themes.contrast", "High contrast") };
-			const auto found = std::find(kBuiltInThemes.begin(), kBuiltInThemes.end(), m_Document.Theme);
+				Wui::Tr("panel.ui_themes.contrast", "High contrast"),
+				Wui::Tr("panel.ui_designer.game.default", "Default") };
+			const auto found = std::find(kBuiltInThemes.begin(), kBuiltInThemes.end(),
+				m_Document.Theme.empty() ? std::string("ui/default") : m_Document.Theme);
 			int selected = int(found - kBuiltInThemes.begin());
-			if (found == kBuiltInThemes.end()) options.push_back(m_Document.Theme.empty() ?
-				Wui::Tr("panel.ui_designer.game.default", "Default") : m_Document.Theme);
+			if (found == kBuiltInThemes.end()) options.push_back(Wui::Tr("panel.ui_designer.game.custom", "Custom"));
 			if (combo("theme.select", Wui::Tr("panel.ui_designer.source.theme", "Theme"), options, selected,
 				Wui::Tr("panel.ui_designer.game.theme_tip", "Change the whole page without altering its actions or bindings.")) &&
 				!m_ReadOnly && selected >= 0 && size_t(selected) < kBuiltInThemes.size())
@@ -466,29 +550,27 @@ namespace World
 				edit();
 				m_Document.Theme = kBuiltInThemes[selected];
 				UI::SetUiHighContrast(m_Document, false);
-				m_GameThemeInput.clear();
-				m_GameAssetOwner.clear();
 			}
-			const std::string themePath = m_Document.Theme;
-			if (ctx.Focus() != id("theme.path")) m_GameThemeInput = themePath;
-			if (textField("theme.path", Wui::Tr("panel.ui_designer.game.theme_file", "Theme file"), m_GameThemeInput, "ui/My.wuitheme"))
+			std::string themePath = m_Document.Theme;
+			if (UI::IsNeutralUiTheme(themePath) || themePath == "ui/default") themePath.clear();
+			else if (!themePath.empty() && !fs::u8path(themePath).has_extension())
+				themePath = "engine/ui/themes/" + themePath + ".wuitheme";
+			const auto label = Wui::Tr("panel.ui_designer.game.theme_file", "Theme file");
+			Editor::AssetFieldOptions themeOptions;
+			themeOptions.Owner = LayoutIdentity() + "theme";
+			themeOptions.Extensions = ".wuitheme";
+			themeOptions.Enabled = !m_ReadOnly;
+			themeOptions.Tooltip = Wui::Tr("panel.ui_designer.game.theme_tip", "Change the whole page without altering its actions or bindings.");
+			const auto field = property("theme.path", label, themePath, themeOptions.Tooltip);
+			if (Editor::AssetReferenceField(ctx, id("theme.path"), field, label, themePath, themeOptions, host))
 			{
-				std::replace(m_GameThemeInput.begin(), m_GameThemeInput.end(), '\\', '/');
-				const auto path = fs::u8path(m_GameThemeInput);
-				const bool builtIn = UI::IsNeutralUiTheme(m_GameThemeInput) || m_GameThemeInput == "ui/default"
-					|| m_GameThemeInput == "Ember" || m_GameThemeInput == "Orbit" || m_GameThemeInput == "Plain" || m_GameThemeInput == "Pop";
-				if (!m_ReadOnly && (builtIn || (RelativeAsset(path) && path.extension() == ".wuitheme")))
-				{
-					edit();
-					m_Document.Theme = m_GameThemeInput;
-					m_GameAssetOwner.clear();
-				}
-				else m_Status = Wui::Tr("panel.ui_designer.game.theme_path", "Choose a project .wuitheme path");
+				edit();
+				m_Document.Theme = themePath;
 			}
 			if (button("theme.duplicate", Wui::Tr("panel.ui_designer.game.copy", "Copy to project and apply"),
 				Wui::Tr("panel.ui_themes.copy_tip", "Copy the theme and all referenced artwork into this project with a new identity."), !m_ReadOnly))
 			{
-				const std::string source = themePath.empty() || themePath == "ui/default" ? "ui/soft" : themePath;
+				const std::string source = m_Document.Theme.empty() || m_Document.Theme == "ui/default" ? "ui/soft" : m_Document.Theme;
 				const auto stem = fs::u8path(source).stem().u8string();
 				auto path = ContentRoot() / "ui" / fs::u8path(stem + ".wuitheme");
 				std::error_code ec;
@@ -626,65 +708,36 @@ namespace World
 			const bool image = node->Type == "Image";
 			const auto asset = image ? Property(resolved, "texture", Property(resolved, "atlas")) : Property(resolved, "skin");
 			const auto sprite = Property(resolved, "sprite");
-			const auto imageId = owner + ":" + asset + ":" + sprite;
-			if (m_GameAssetOwner != imageId)
-			{
-				m_GameAssetOwner = imageId;
-				m_GameAssetInput = asset;
-			}
-			if (textField("skin.path", Wui::Tr("panel.ui_designer.game.image", "Image or atlas"), m_GameAssetInput,
-				Wui::Tr("panel.ui_designer.game.image_tip", "Project path to an image, .wtex or .watlas. Enter to apply.")))
-				SetGameAsset(*node, m_GameAssetInput);
-			const auto box = row();
-			if (Wui::ButtonEx(ctx, id("skin.drop"), box, Wui::Tr("panel.ui_designer.game.drop", "Drop an image or atlas here"), theme,
-				true, false, Wui::Tr("panel.ui_designer.game.drop_tip", "Drag from Content Browser onto this row or the control in the canvas.")))
-				SetGameAsset(*node, m_GameAssetInput);
-			GameAssetTarget(ctx, host, node->Id, Intersection(box, rect), "ui-style");
+			const auto atlas = IsAtlas(asset) ? TextureAtlas::GetOrLoad(asset) : nullptr;
+			const auto* sub = atlas ? atlas->FindSubTexture(sprite) : nullptr;
 			if (image)
 			{
-				// A blank Image does not inherit the atlas until a sprite is
-				// chosen. Ask the active theme for its image catalog directly.
+				// Theme icons deliberately store the name only. They must follow
+				// theme changes instead of pinning the resolved atlas on the node.
 				auto& catalog = ctx.Persist<std::pair<std::string, std::string>>(id("theme.catalog"), {});
 				if (catalog.first != m_Document.Theme)
 					catalog = { m_Document.Theme, UI::UiThemeAtlas(m_Document.Theme) };
-				const auto source = catalog.second.empty() ? nullptr : TextureAtlas::GetOrLoad(catalog.second);
-				if (source && source->GetSubTextureCount())
+				if (!catalog.second.empty())
 				{
-					std::vector<std::string> options { Wui::Tr("panel.ui_designer.game.custom", "Custom") };
-					int icon = 0;
-					for (const auto& item : source->GetAllSubTextures())
-					{
-						if (!node->FindProp("texture") && !node->FindProp("atlas") && item.Name == sprite)
-							icon = static_cast<int>(options.size());
-						options.push_back(item.Name);
-					}
-					if (combo("icon", Wui::Tr("panel.ui_designer.game.icon", "Theme icon"), options, icon,
-						Wui::Tr("panel.ui_designer.game.icon_tip", "Use the active theme's atlas. Changing theme will also update this icon.")) &&
-						icon > 0 && size_t(icon) < options.size())
+					std::string icon = node->FindProp("texture") || node->FindProp("atlas") ? std::string() : sprite;
+					const auto label = Wui::Tr("panel.ui_designer.game.icon", "Theme icon");
+					Editor::AssetFieldOptions options;
+					options.Extensions = ".watlas";
+					options.Owner = owner + ".themeIcon";
+					options.BoundAtlas = catalog.second;
+					options.Enabled = !m_ReadOnly;
+					options.Tooltip = Wui::Tr("panel.ui_designer.game.icon_tip", "Use the active theme's atlas. Changing theme will also update this icon.");
+					const auto box = property("icon", label, icon, options.Tooltip);
+					if (Editor::AssetReferenceField(ctx, id("icon"), box, label, icon, options, host))
 					{
 						edit();
-						for (const char* key : { "texture", "atlas", "textureId" }) ClearLocal(*node, key);
-						SetLocal(*node, "sprite", options[icon]);
+						if (icon.empty()) ClearLocal(*node, "sprite");
+						else
+						{
+							for (const char* key : { "texture", "atlas", "textureId" }) ClearLocal(*node, key);
+							SetLocal(*node, "sprite", icon);
+						}
 					}
-				}
-			}
-			const auto atlas = IsAtlas(asset) ? TextureAtlas::GetOrLoad(asset) : nullptr;
-			const auto* sub = atlas ? atlas->FindSubTexture(sprite) : nullptr;
-			if (atlas && atlas->GetSubTextureCount() > 0)
-			{
-				std::vector<std::string> names;
-				int selected = 0;
-				for (const auto& item : atlas->GetAllSubTextures())
-				{
-					if (item.Name == sprite) selected = static_cast<int>(names.size());
-					names.push_back(item.Name);
-				}
-				if (combo("sprite", Wui::Tr("panel.ui_designer.game.sprite", "Atlas sprite"), names, selected,
-					Wui::Tr("panel.ui_designer.game.sprite_tip", "Use a named sub-image from this texture atlas.")) &&
-					selected >= 0 && size_t(selected) < names.size())
-				{
-					edit();
-					SetLocal(*node, "sprite", names[selected]);
 				}
 			}
 			if (button("skin.reset", Wui::Tr("panel.ui_designer.game.reset_skin", "Restore inherited artwork"),
@@ -693,7 +746,6 @@ namespace World
 				edit();
 				for (const char* key : { "skin", "texture", "atlas", "sprite", "textureId", "sliceLeft", "sliceTop",
 					"sliceRight", "sliceBottom", "sourceLeft", "sourceTop", "sourceRight", "sourceBottom" }) ClearLocal(*node, key);
-				m_GameAssetOwner.clear();
 			}
 			if (group("slice", Wui::Tr("panel.ui_designer.game.borders", "Nine-slice"), m_GameSliceOpen))
 			{

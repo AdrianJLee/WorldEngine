@@ -99,10 +99,10 @@ namespace World
 		uint32_t m_ActivePaintLayer { 0 };
 		int m_PaintLayerIdx { 0 };
 
-		int m_CachedPaintLayer { -1 };
+		struct LayerTarget;
+		std::vector<std::shared_ptr<LayerTarget>> m_LayerTargets;
+		uint64_t m_NextLayerId = 0;
 		std::string m_EditLayerName;
-		std::string m_EditLayerAlbedo;
-		std::string m_EditLayerNormal;
 
 		int64_t m_WizardResolution { 255 };
 		float m_WizardCellSize { 1.0f };

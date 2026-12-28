@@ -1288,6 +1288,8 @@ namespace World::Wui
 
 	void WuiContext::EndFrame()
 	{
+		// Hosts without a tooltip pass must still paint their popup targets.
+		WuiWidgetsDetail::WuiDeferredPopupScope::Flush(*this);
 		for (int button = 0; button < 3; ++button)
 			if (!m_Input.MouseDown[button])
 			{

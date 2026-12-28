@@ -87,8 +87,6 @@ namespace World
 
 		int m_CachedTypeIdx { -1 };
 		std::string m_EditName;
-		std::string m_EditMeshPath;
-		std::string m_EditMatPath;
 
 		float m_PcgMinElev { 0.0f };
 		float m_PcgMaxElev { 1000.0f };

@@ -5,6 +5,7 @@
   "$owns": [
     "panel.script."
   ],
+  "panel.script.verify": "验证",
   "panel.script.error.open_failed": "无法读取脚本文件: ",
   "panel.script.error.read_failed": "读取脚本文件失败: ",
   "panel.script.error.replace_failed": "保存失败(替换目标失败,文件可能被占用): ",

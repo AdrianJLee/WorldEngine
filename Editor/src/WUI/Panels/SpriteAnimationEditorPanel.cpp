@@ -1,7 +1,8 @@
 #include "wldpch.h"
 #include "WUI/Panels/SpriteAnimationEditorPanel.h"
 #include "World/Scene/Components.h"
-#include "WUI/Common/EditorAssetCatalog.h"
+#include "WUI/Common/AssetReferenceField.h"
+#include "World/WUI/WuiLocalization.h"
 #include "World/Core/Log.h"
 #include "World/Utils/Paths.h"
 #include "World/WUI/WuiWidgets.h"
@@ -56,26 +57,17 @@ namespace World
 		return p;
 	}
 
-	void SpriteAnimationEditorPanel::EnsureAnimationAtlasLoaded()
+	void SpriteAnimationEditorPanel::EnsureAnimationAtlasLoaded(std::shared_ptr<TextureAtlas> validated)
 	{
-		if (!m_Animation || m_EditAtlasPath.empty())
+		const std::string path = m_Animation ? m_Animation->GetAtlasPath() : std::string();
+		m_EditAtlasPath = path;
+		if (!validated && path == m_LoadedAtlasPath)
 			return;
 
-		std::string atlasPath = m_EditAtlasPath;
-		if (atlasPath == m_LoadedAtlasPath && m_Atlas)
-			return;
-
-		std::string logical = atlasPath;
-		if (logical.rfind("assets/", 0) == 0 || logical.rfind("assets\\", 0) == 0)
-			logical = logical.substr(7);
-
-		std::filesystem::path phys = Paths::AssetRoot() / logical;
-		if (!std::filesystem::exists(phys))
-			phys = Paths::ProjectDir() / atlasPath;
-
-		m_Atlas = TextureAtlas::GetOrLoad(phys.string());
-		m_LoadedAtlasPath = atlasPath;
-
+		m_LoadedAtlasPath = path;
+		m_Atlas = validated ? std::move(validated) : (path.empty() ? nullptr : TextureAtlas::LoadFromFile(path));
+		m_UiTextureId = 0;
+		m_GpuTexture.reset();
 		if (m_Atlas && !m_Atlas->GetTexturePath().empty())
 		{
 			std::string texPath = m_Atlas->GetTexturePath();
@@ -86,16 +78,18 @@ namespace World
 			if (gpu)
 			{
 				m_GpuTexture = gpu;
-				if (m_UiTextureId == 0)
-					m_UiTextureId = Wui::WuiTextureRegistry::Get().Register(gpu);
-				else
-					Wui::WuiTextureRegistry::Get().Update(m_UiTextureId, gpu);
+				m_UiTextureId = Wui::WuiTextureRegistry::Get().Register(gpu);
 			}
 		}
 	}
 
 	bool SpriteAnimationEditorPanel::Reload(std::string* message)
 	{
+		m_AssetHistory.Clear();
+		m_Atlas.reset();
+		m_LoadedAtlasPath.clear();
+		m_UiTextureId = 0;
+		m_GpuTexture.reset();
 		const auto phys = ResolvePhysicalPath();
 		m_Animation = SpriteAnimation::LoadFromFile(phys.string());
 		if (!m_Animation)
@@ -130,7 +124,8 @@ namespace World
 		}
 
 		m_Animation->SetAtlasPath(m_EditAtlasPath);
-		m_Animation->SetFrameRate(m_FrameRate);
+		// SetFrameRate rewrites every frame's duration. The FPS control already
+		// applies it explicitly, so a reference-only save must not call it.
 		m_Animation->SetLoopMode(m_LoopMode);
 
 		const auto phys = ResolvePhysicalPath();
@@ -233,6 +228,7 @@ namespace World
 		if (!m_Animation)
 			m_Animation = std::make_shared<SpriteAnimation>("new_anim", m_FrameRate, m_LoopMode);
 
+		m_AssetHistory.Clear();
 		CommitToSelectedFrame();
 		m_Animation->AddFrame(SpriteAnimationFrame(subTexture, duration, eventTag));
 		m_SelectedFrameIndex = static_cast<int>(m_Animation->GetFrameCount()) - 1;
@@ -247,6 +243,7 @@ namespace World
 		if (!m_Animation || index >= m_Animation->GetFrameCount())
 			return false;
 
+		m_AssetHistory.Clear();
 		std::vector<SpriteAnimationFrame> frames = m_Animation->GetAllFrames();
 		frames.erase(frames.begin() + static_cast<std::ptrdiff_t>(index));
 
@@ -282,6 +279,7 @@ namespace World
 		if (!m_Animation)
 			m_Animation = std::make_shared<SpriteAnimation>("new_anim", m_FrameRate, m_LoopMode);
 
+		m_AssetHistory.Clear();
 		m_Animation->ClearFrames();
 		const float dur = m_FrameRate > 0.0f ? (1.0f / m_FrameRate) : 0.0833f;
 		for (const auto& sub : m_Atlas->GetAllSubTextures())
@@ -301,6 +299,9 @@ namespace World
 		Wui::PanelBackground(ctx, rect, theme.PanelBg);
 
 		EnsureAnimationAtlasLoaded();
+		if (m_Animation && m_SelectedFrameIndex >= 0)
+			if (const auto* current = m_Animation->GetFrame(static_cast<size_t>(m_SelectedFrameIndex)))
+				m_EditFrameSub = current->NameString;
 
 		// Frame timing & Playback sampling
 		const auto now = std::chrono::steady_clock::now();
@@ -478,31 +479,50 @@ namespace World
 		Wui::Label(ctx, { leftCol.X + 10.0f, alY }, "Atlas Binding", theme.Text, 12.0f);
 		alY += 22.0f;
 
-		// Atlas path dropdown
-		Wui::Label(ctx, { leftCol.X + 10.0f, alY + 3.0f }, "Linked atlas:", theme.TextMuted, 11.0f);
-		const Wui::WuiRect atlasRect { leftCol.X + 70.0f, alY, leftCol.W - 78.0f, 22.0f };
-		Wui::Tooltip(ctx, atlasRect, "Select the sprite atlas (.watlas) that provides the frames");
-		const auto& atlasPaths = Editor::AssetCatalog::PathsForName("SpriteAtlas");
-		std::vector<std::string> atlasOptions;
-		atlasOptions.push_back("(none)");
-		for (const auto& p : atlasPaths) atlasOptions.push_back(p);
-		int atlasSelected = 0;
-		const auto foundAtlas = std::find(atlasOptions.begin(), atlasOptions.end(), m_EditAtlasPath);
-		if (foundAtlas != atlasOptions.end())
-			atlasSelected = static_cast<int>(foundAtlas - atlasOptions.begin());
-		else if (!m_EditAtlasPath.empty())
+		const std::string atlasLabel = Wui::Tr("panel.sprite_animation.atlas", "Linked atlas");
+		const float atlasLabelW = std::min(ctx.MeasureTextWidth(atlasLabel, theme.FontSizeCaption) + 8.0f, leftCol.W * 0.40f);
+		Wui::LabelWithTerm(ctx, { leftCol.X + 8.0f, alY + 4.0f }, atlasLabel, "", theme.TextMuted,
+			theme.FontSizeCaption, theme, atlasLabelW - 4.0f);
+		const Wui::WuiRect atlasRect { leftCol.X + 8.0f + atlasLabelW, alY, leftCol.W - 16.0f - atlasLabelW, 24.0f };
+		std::shared_ptr<TextureAtlas> validated;
+		Editor::AssetFieldOptions atlasOptions;
+		atlasOptions.Extensions = ".watlas";
+		atlasOptions.Owner = m_PanelId + "/atlas";
+		atlasOptions.Enabled = m_Animation != nullptr;
+		atlasOptions.Tooltip = Wui::Tr("panel.sprite_animation.atlas.tip", "The atlas must contain every sprite used by the animation.");
+		atlasOptions.ValidateCommit = [this, &validated](const std::string& path)
 		{
-			atlasOptions.push_back(m_EditAtlasPath);
-			atlasSelected = static_cast<int>(atlasOptions.size()) - 1;
-		}
-		const int beforeAtlasPick = atlasSelected;
-		if (Wui::SearchableCombo(ctx, Wui::HashId("anim.field.atlas_path"), atlasRect, "", atlasOptions, atlasSelected, theme)
-			&& atlasSelected != beforeAtlasPick)
+			if (path.empty())
+				return true;
+			validated = TextureAtlas::LoadFromFile(path);
+			if (validated && m_Animation)
+			{
+				const auto& frames = m_Animation->GetAllFrames();
+				if (std::all_of(frames.begin(), frames.end(), [&](const auto& frame) {
+					return validated->FindSubTexture(frame.NameString) != nullptr;
+				}))
+					return true;
+			}
+			m_StatusFeedback = Wui::Tr("panel.sprite_animation.atlas.invalid", "Cannot read the atlas or one or more frames are missing.");
+			return false;
+		};
+		std::string atlasPath = m_EditAtlasPath;
+		if (Editor::AssetReferenceField(ctx, Wui::HashId(atlasOptions.Owner.c_str()), atlasRect, atlasLabel, atlasPath, atlasOptions, host))
 		{
-			m_EditAtlasPath = atlasSelected <= 0 ? "" : atlasOptions[static_cast<size_t>(atlasSelected)];
-			if (m_Animation) m_Animation->SetAtlasPath(m_EditAtlasPath);
+			m_AssetHistory.Push(atlasLabel, m_EditAtlasPath, atlasPath,
+				[this](const std::string& expected, const std::string& replacement)
+				{
+					if (!m_Animation || m_Animation->GetAtlasPath() != expected)
+						return false;
+					m_Animation->SetAtlasPath(replacement);
+					EnsureAnimationAtlasLoaded();
+					m_Dirty = true;
+					return true;
+				});
+			m_Animation->SetAtlasPath(atlasPath);
+			EnsureAnimationAtlasLoaded(std::move(validated));
 			m_Dirty = true;
-			EnsureAnimationAtlasLoaded();
+			m_StatusFeedback.clear();
 		}
 		alY += 26.0f;
 
@@ -527,10 +547,12 @@ namespace World
 		const float fBtnHalfW = (leftCol.W - 20.0f) * 0.5f;
 
 		const Wui::WuiRect btnAddF { leftCol.X + 6.0f, alY, fBtnHalfW, 22.0f };
-		Wui::Tooltip(ctx, btnAddF, "Add a new frame");
-		if (Wui::Button(ctx, Wui::HashId("anim.btn.add_frame"), btnAddF, "+ Add Frame", theme))
+		const bool canAddFrame = m_Atlas && m_Atlas->GetSubTextureCount() > 0;
+		if (Wui::ActionButton(ctx, Wui::HashId("anim.btn.add_frame"), btnAddF, "+ Add Frame", theme, canAddFrame,
+			Wui::Tr("panel.sprite_animation.add.tip", "Add a frame from the linked atlas. Link a nonempty atlas first."), false))
 		{
-			std::string defSub = m_EditFrameSub.empty() ? ("frame_" + std::to_string(fCount)) : m_EditFrameSub;
+			const std::string defSub = m_Atlas->FindSubTexture(m_EditFrameSub)
+				? m_EditFrameSub : m_Atlas->GetAllSubTextures().front().Name;
 			float dur = m_FrameRate > 0.0f ? (1.0f / m_FrameRate) : 0.0833f;
 			AddFrame(defSub, dur, "");
 		}
@@ -672,37 +694,47 @@ namespace World
 			{
 				bool fieldsChanged = false;
 
-				// SubTexture Name input
-				Wui::Label(ctx, { inspBox.X + 12.0f, fieldY + 3.0f }, "SubTexture:", theme.TextMuted, 11.5f);
-				const Wui::WuiRect subRect { inspBox.X + 140.0f, fieldY, std::min(240.0f, inspBox.W - 160.0f), 22.0f };
-				std::string oldSub = m_EditFrameSub;
-				if (Wui::TextField(ctx, Wui::HashId("anim.field.sub"), subRect, m_EditFrameSub, theme) || m_EditFrameSub != oldSub)
+				const std::string spriteLabel = Wui::Tr("panel.sprite_animation.sprite", "Frame sprite");
+				Wui::LabelWithTerm(ctx, { inspBox.X + 12.0f, fieldY + 4.0f }, spriteLabel, "", theme.TextMuted,
+					theme.FontSizeCaption, theme, 120.0f);
+				const Wui::WuiRect subRect { inspBox.X + 140.0f, fieldY, std::min(240.0f, inspBox.W - 160.0f), 24.0f };
+				Editor::AssetFieldOptions spriteOptions;
+				spriteOptions.Extensions = ".watlas";
+				spriteOptions.BoundAtlas = m_EditAtlasPath;
+				std::replace(spriteOptions.BoundAtlas.begin(), spriteOptions.BoundAtlas.end(), '\\', '/');
+				if (spriteOptions.BoundAtlas.rfind("assets/", 0) == 0)
+					spriteOptions.BoundAtlas.erase(0, 7);
+				spriteOptions.AllowClear = false;
+				spriteOptions.Enabled = m_Atlas && m_Atlas->GetSubTextureCount() != 0;
+				spriteOptions.ValidateCommit = [this](const std::string& name)
 				{
+					return m_Atlas && m_Atlas->FindSubTexture(name) != nullptr;
+				};
+				const auto index = static_cast<size_t>(m_SelectedFrameIndex);
+				spriteOptions.Owner = m_PanelId + "/frame/" + std::to_string(index) + "/" + m_EditAtlasPath;
+				const std::string before = m_EditFrameSub;
+				std::string picked = before;
+				if (Editor::AssetReferenceField(ctx, Wui::HashId(spriteOptions.Owner.c_str()), subRect, spriteLabel,
+					picked, spriteOptions, host) && m_Atlas && m_Atlas->FindSubTexture(picked))
+				{
+					m_AssetHistory.Push(spriteLabel, before, picked, [this, index](const std::string& expected, const std::string& replacement)
+					{
+						const auto* current = m_Animation ? m_Animation->GetFrame(index) : nullptr;
+						if (!current || current->NameString != expected)
+							return false;
+						auto frames = m_Animation->GetAllFrames();
+						frames[index] = SpriteAnimationFrame(replacement, current->Duration, current->EventTag);
+						m_Animation->ClearFrames();
+						for (const auto& frame : frames)
+							m_Animation->AddFrame(frame);
+						SyncFromSelectedFrame();
+						m_Dirty = true;
+						return true;
+					});
+					m_EditFrameSub = std::move(picked);
 					fieldsChanged = true;
 				}
-				fieldY += 26.0f;
-
-				// Quick SubTexture selector buttons from bound atlas
-				if (m_Atlas && m_Atlas->GetSubTextureCount() > 0)
-				{
-					Wui::Label(ctx, { inspBox.X + 12.0f, fieldY + 2.0f }, "Quick atlas slice picker:", theme.TextMuted, 10.5f);
-					float chipX = inspBox.X + 140.0f;
-					const auto& allSubs = m_Atlas->GetAllSubTextures();
-					for (size_t si = 0; si < std::min<size_t>(6, allSubs.size()); ++si)
-					{
-						const float chipW = 75.0f;
-						if (chipX + chipW > inspBox.X + inspBox.W - 10.0f) break;
-						const Wui::WuiRect chipRect { chipX, fieldY, chipW, 20.0f };
-						const std::string chipId = "anim.chip." + std::to_string(si);
-						if (Wui::Button(ctx, Wui::HashId(chipId.c_str()), chipRect, allSubs[si].Name, theme))
-						{
-							m_EditFrameSub = allSubs[si].Name;
-							fieldsChanged = true;
-						}
-						chipX += chipW + 4.0f;
-					}
-					fieldY += 24.0f;
-				}
+				fieldY += 28.0f;
 
 				// Duration (s) input
 				Wui::Label(ctx, { inspBox.X + 12.0f, fieldY + 3.0f }, "Duration (s):", theme.TextMuted, 11.5f);

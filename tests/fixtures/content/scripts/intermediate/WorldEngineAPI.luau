@@ -3427,6 +3427,7 @@ function ui.setPage(pageInstance, nodeKey, prop, value) end
 ---@field TargetEntity number
 ---@field StateMachineState number
 ---@field BlackboardTag number
+---@field BlackboardAssetId number
 ---@field BlackboardValue number
 ---@field BlackboardTargetPos vec3
 ---@field Status number

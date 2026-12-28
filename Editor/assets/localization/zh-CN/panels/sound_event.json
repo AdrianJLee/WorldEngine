@@ -63,6 +63,8 @@
   "panel.sound_event.spatial.min_dist": "全音量内径:",
   "panel.sound_event.spatial.max_dist": "静音外径:",
   "panel.sound_event.card.container": "容器架构与音频切片 (Container & Audio Slices)",
+  "panel.sound_event.container.slice": "音频切片",
+  "panel.sound_event.container.invalid_slice": "请先选择可用的项目音频切片。",
   "panel.sound_event.container.mode_label": "容器组织模式:",
   "panel.sound_event.container.single": "单音 (Single)",
   "panel.sound_event.container.random": "随机 (Random)",

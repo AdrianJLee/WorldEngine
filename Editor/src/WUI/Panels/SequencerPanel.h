@@ -1,6 +1,7 @@
 #pragma once
 
 #include "WUI/Common/EditorPanel.h"
+#include "WUI/Panels/AssetBindingHistory.h"
 #include "World/Animation/Sequencer.h"
 
 #include <chrono>
@@ -128,6 +129,7 @@ namespace World
 
 		static SequencerPanel* s_ActiveInstance;
 		static std::string s_PendingOpenPath;
+		Editor::AssetBindingHistory m_AssetHistory;
 		std::string m_LoadedPath;
 		SequenceAssetData m_Sequence;
 		bool m_Dirty = false;

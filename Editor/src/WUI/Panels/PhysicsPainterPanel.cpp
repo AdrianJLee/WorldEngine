@@ -1,6 +1,7 @@
 #include "World/WUI/WuiLocalization.h"
 #include "wldpch.h"
 #include "WUI/Panels/PhysicsPainterPanel.h"
+#include "WUI/Common/AssetReferenceField.h"
 
 #include "World/WUI/WuiWidgets.h"
 #include "World/WUI/Widgets/WuiChrome.h"
@@ -172,14 +173,15 @@ namespace World
 
 		if (s_PresetModelIdx == 3)
 		{
-			const Wui::WuiRect pickBtnRect { modelCardRect.X + cardPad, modelCardRect.Y + cardPad + 26.0f, modelCardRect.W - cardPad * 2.0f, 22.0f };
-			const std::string btnLabel = s_CustomModelPath.empty() ? Wui::Tr("panel.physics_painter.model.pick_btn", "选择模型资产 (.wmodel)...") : s_CustomModelPath;
-			if (Wui::Button(ctx, Wui::HashId("painter.pick_custom_model"), pickBtnRect, btnLabel.c_str(), theme))
-			{
-				host.OpenAssetPicker("Select Scatter Model Asset", AssetCategory::Mesh,
-					[](const std::string& path) { s_CustomModelPath = path; });
-			}
-			Wui::Tooltip(ctx, pickBtnRect, "Choose a static mesh from the project assets for brush scattering");
+			Editor::AssetFieldOptions model;
+			model.Extensions = ".wmodel";
+			model.Enabled = !host.IsReadOnlyMode();
+			model.Owner = "physics-painter/custom-model";
+			model.EmptyLabel = Wui::Tr("panel.physics_painter.model.pick_btn", "Choose a model (.wmodel)");
+			model.Tooltip = Wui::Tr("panel.physics_painter.model.custom_tip", "Choose a static model for brush scattering.");
+			Editor::AssetReferenceField(ctx, Wui::HashId("painter.pick_custom_model"),
+				{ modelCardRect.X + cardPad, modelCardRect.Y + cardPad + 28.0f, modelCardRect.W - cardPad * 2.0f, 24.0f },
+				Wui::Tr("panel.physics_painter.model.opt_custom", "Custom model"), s_CustomModelPath, model, host);
 		}
 		curY += modelCardRect.H + 12.0f;
 

@@ -1,0 +1,32 @@
+{
+  "$format": "wld-localization/1",
+  "$layer": "editor",
+  "$language": "zh-CN",
+  "$owns": [
+    "panel.atlas.",
+    "panel.ruletile.",
+    "panel.sprite_animation.",
+    "panel.tilemap."
+  ],
+  "panel.atlas.source_texture": "源纹理",
+  "panel.ruletile.atlas": "规则瓦片图集",
+  "panel.ruletile.atlas.invalid": "该图集缺少规则所需的瓦片。",
+  "panel.ruletile.atlas.tip": "图集必须包含默认瓦片和所有规则的输出瓦片。",
+  "panel.ruletile.template.tip": "从选中子图开始，使用连续 16 张子图生成拓扑规则。",
+  "panel.ruletile.workbench": "规则瓦片工作台",
+  "panel.sprite_animation.add.tip": "从关联图集添加一帧。请先关联包含子图的图集。",
+  "panel.sprite_animation.atlas": "关联图集",
+  "panel.sprite_animation.atlas.invalid": "无法读取图集，或部分帧所用的子图缺失。",
+  "panel.sprite_animation.atlas.tip": "图集必须包含动画使用的全部子图。",
+  "panel.sprite_animation.sprite": "帧子图",
+  "panel.tilemap.atlas": "瓦片图集",
+  "panel.tilemap.atlas.invalid": "该图集与地图瓦片或已绑定的规则不匹配。",
+  "panel.tilemap.atlas.tip": "图集必须包含已绘制的瓦片和规则输出。解除关联前请先清除外部规则。",
+  "panel.tilemap.rule": "规则瓦片",
+  "panel.tilemap.rule.applied": "已将当前规则应用到整张地图。",
+  "panel.tilemap.rule.bound": "已绑定规则瓦片",
+  "panel.tilemap.rule.invalid": "规则瓦片缺失或与当前图集不兼容。",
+  "panel.tilemap.rule.local": "本地 3×3 规则",
+  "panel.tilemap.rule.tip": "选择适用于该图集的规则瓦片，或清空后编辑本地 3×3 规则。",
+  "panel.tilemap.rule.unlink": "请先清空规则瓦片，再编辑本地规则。"
+}

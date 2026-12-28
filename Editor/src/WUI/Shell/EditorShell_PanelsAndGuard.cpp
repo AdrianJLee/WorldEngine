@@ -1854,7 +1854,7 @@ void EditorShell::DrawMenuBar(Wui::WuiContext& ctx){
 
 		// 7. Settings & Tools
 		const std::vector<std::string> kToolPanels = {
-			"settings", "prefs", "plugins", "gallery"
+			"settings", "prefs", "plugins"
 		};
 		std::vector<MenuEntry> toolSubs;
 		for (const auto& pid : kToolPanels)
@@ -2505,88 +2505,6 @@ void EditorShell::DrawModals(Wui::WuiContext& ctx){
 		}
 
 	}
-
-namespace Editor
-{
-AssetDropBridge& AssetDropBridge::Get(){
-			static AssetDropBridge bridge;
-			return bridge;
-		}
-
-
-void AssetDropBridge::BeginFrame(uint64_t frame){
-			m_Frame = frame;
-			m_Targets.erase(std::remove_if(m_Targets.begin(), m_Targets.end(),
-				[frame](const Target& target)
-				{
-					return target.Frame + kTargetLifetimeFrames < frame;
-				}), m_Targets.end());
-			const uint64_t oldest = frame > 4 ? frame - 4 : 0;
-			m_Pending.erase(std::remove_if(m_Pending.begin(), m_Pending.end(),
-				[oldest](const Drop& drop) { return drop.Frame < oldest; }), m_Pending.end());
-		}
-
-
-void AssetDropBridge::Register(const Target& target){
-			if (target.Owner.empty() || target.W <= 0.0f || target.H <= 0.0f)
-				return;
-			Target entry = target;
-			entry.Frame = m_Frame;
-			for (Target& existing : m_Targets)
-			{
-				if (existing.Owner == target.Owner && existing.Sink == target.Sink
-					&& existing.Key == target.Key)
-				{
-					existing = entry;
-					return;
-				}
-			}
-			m_Targets.push_back(std::move(entry));
-		}
-
-
-bool AssetDropBridge::DeliverFromScreen(float screenX, float screenY, const std::string& payload){
-			for (const Target& target : m_Targets)
-			{
-				if (!target.PayloadPrefix.empty() && payload.rfind(target.PayloadPrefix, 0) != 0)
-					continue;
-				if (target.Frame + kTargetLifetimeFrames < m_Frame)
-					continue;
-				if (screenX < target.X || screenY < target.Y
-					|| screenX > target.X + target.W || screenY > target.Y + target.H)
-					continue;
-				Drop drop;
-				drop.Owner = target.Owner;
-				drop.Sink = target.Sink;
-				drop.Key = target.Key;
-				drop.Payload = payload;
-				drop.Frame = m_Frame;
-				WLD_CORE_INFO("[wui-drop] bridge '{0}' -> panel '{1}' ({2}:{3})", payload, target.Owner,
-					target.Sink, target.Key);
-				m_Pending.push_back(std::move(drop));
-				return true;
-			}
-			return false;
-		}
-
-
-bool AssetDropBridge::TakeDrop(const std::string& owner, const std::string& sink, const std::string& key, Drop* out){
-			for (size_t index = 0; index < m_Pending.size(); ++index)
-			{
-				const Drop& drop = m_Pending[index];
-				if (drop.Owner != owner || drop.Sink != sink)
-					continue;
-				if (!key.empty() && drop.Key != key)
-					continue;
-				if (out)
-					*out = drop;
-				m_Pending.erase(m_Pending.begin() + static_cast<std::ptrdiff_t>(index));
-				return true;
-			}
-			return false;
-		}
-
-}
 
 void EditorShell::DrawAssetPickerModal(Wui::WuiContext& ctx){
 		const Wui::WuiId modalId = Wui::HashId("modal.asset_picker");

@@ -1,5 +1,6 @@
 #include "wldpch.h"
 #include "WUI/Panels/UiDesignerPanel.h"
+#include "WUI/Common/AssetReferenceField.h"
 #include "AiControl/UiArtJobs.h"
 #include "World/WUI/WuiLocalization.h"
 #include "World/WUI/WuiTextureRegistry.h"
@@ -39,7 +40,6 @@ namespace World
 			m_ArtMessage.clear();
 		}
 		auto& page = ctx.Persist<bool>(Wui::HashId("ui.art.whole"), false);
-		auto& image = ctx.Persist<std::string>(Wui::HashId("ui.art.candidate"), "");
 		const float width = std::max(0.0f, rect.W - 24);
 		if (width < 48 || rect.H < 24) return;
 		const float x = rect.X + 8;
@@ -59,12 +59,6 @@ namespace World
 		};
 		const auto button = [&](const char* id, const std::string& label, bool enabled, bool primary = false) {
 			return Wui::ButtonEx(ctx, Wui::HashId(id), row(), label, theme, enabled, primary);
-		};
-		const auto field = [&](const char* id, const std::string& label, std::string& buffer) {
-			Wui::TextFieldA11y a11y{label, label};
-			const auto key = Wui::HashId(id);
-			Wui::TextField(ctx, key, row(), buffer, theme, nullptr, &a11y);
-			if (ctx.Focus() == key) ctx.SetTextInputActive(true);
 		};
 		const auto run = [&](const std::string& cmd, UiArtJobs::Args args) {
 			std::string result;
@@ -124,9 +118,16 @@ namespace World
 			line(UiArtJobs::TargetLabel(m_ArtJob), theme.TextMuted);
 			if (status == "queued")
 			{
-				line(Wui::Tr("panel.ui_art.path", "PNG or JPEG path relative to assets"), theme.TextMuted);
-				field("ui.art.path", Wui::Tr("panel.ui_art.path", "PNG or JPEG path relative to assets"), image);
-				if (button("ui.art.submit", Wui::Tr("panel.ui_art.submit", "Submit candidate"), !image.empty()))
+				Editor::AssetFieldOptions options;
+				options.Owner = LayoutIdentity() + "art." + m_ArtJob;
+				options.Extensions = ".png|.jpg|.jpeg";
+				options.AllowEngine = false;
+				options.Enabled = available;
+				const auto key = Wui::HashId(options.Owner.c_str());
+				auto& image = ctx.Persist<std::string>(key, "");
+				Editor::AssetReferenceField(ctx, Wui::HashId("ui.art.path"), row(),
+					Wui::Tr("panel.ui_art.choose", "Choose a project image"), image, options, host);
+				if (button("ui.art.submit", Wui::Tr("panel.ui_art.submit", "Submit candidate"), available && !image.empty()))
 					run("ui.art.submit", {{"jobId", m_ArtJob}, {"image", image}});
 			}
 			if (ready)

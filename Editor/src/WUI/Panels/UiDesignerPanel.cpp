@@ -5,12 +5,11 @@
 #include "WUI/UiAssetOperations.h"
 #include "World/Utils/PlatformUtils.h"
 
-#include "WUI/Common/TextureRefCatalog.h"
-
 #include "World/Asset/ProjectManifest.h"
 #include "World/Core/KeyCodes.h"
 #include "World/Utils/Paths.h"
 #include "World/UI/UiPainter.h"
+#include "World/UI/UiComponents.h"
 #include "World/UI/UiResponsive.h"
 #include "World/UI/UiTimeline.h"
 #include "World/UI/UiEffectStack.h"
@@ -35,23 +34,35 @@ namespace World
 	namespace
 	{
 // ----------------------------------------------------------------------------
-		constexpr float kToolbarRowHeight = 24.0f;
-		constexpr float kToolbarPadY = 4.0f;
-		constexpr float kToolbarRowGap = 4.0f;
-		constexpr float kToolbarHeightSingle = 32.0f;
-		constexpr float kToolbarHeightDouble = 60.0f;
-		constexpr float kToolbarSingleRowMinWidth = 860.0f;
-
-		float ToolbarNeededHeight(float panelWidth)
+		struct DesignerToolbar
 		{
-			return panelWidth >= kToolbarSingleRowMinWidth ? kToolbarHeightSingle : kToolbarHeightDouble;
-		}
+			Wui::WuiRect Document, Undo, Redo, Open, Reload, Save, SaveAs, Fit, New, Delete, Duplicate;
+			float Height;
+
+			explicit DesignerToolbar(const Wui::WuiRect& panel)
+			{
+				const float left = panel.X + 8, right = panel.X + panel.W - 8;
+				float x = left, y = panel.Y + 4;
+				const auto slot = [&](float width) {
+					if (x > left && x + width > right) { x = left; y += 28; }
+					const Wui::WuiRect result {x, y, std::min(width, std::max(0.0f, right - x)), 24};
+					x += width + 4;
+					return result;
+				};
+				Document = slot(104);
+				Undo = slot(52); Redo = slot(52);
+				Open = slot(60); Reload = slot(68); Save = slot(64); SaveAs = slot(76);
+				Fit = slot(48); New = slot(64); Delete = slot(68); Duplicate = slot(88);
+				Height = y + 28 - panel.Y;
+			}
+		};
 
 		constexpr float kSplitterWidth = 5.0f;
 		constexpr float kColumnPad = 8.0f;
 		constexpr float kStatusHeight = 20.0f;
 		constexpr float kTreeRowHeight = 24.0f;
-		constexpr float kMinColumnWidth = 120.0f;
+		constexpr float kMinColumnWidth = 176.0f;
+		constexpr float kMinInspectorWidth = 256.0f;
 		constexpr float kMinCanvasWidth = 140.0f;
 		constexpr float kLocalizationPreviewHeight = 16.0f;
 
@@ -909,9 +920,8 @@ namespace World
 		m_SimulationTab = false;
 		m_GameSampleActive = false;
 		m_GameSampleId.clear();
-		m_GameAssetOwner.clear();
 		m_GamePreviewState = 0;
-		m_SourceDetails = false;
+		m_ShowDocumentInfo = false;
 		m_Path = path;
 
 		ClearSelection();
@@ -920,8 +930,8 @@ namespace World
 		CancelOutlineRename();
 		m_Collapsed.clear();
 		m_OutlineScroll = m_PropertyScroll = m_RecentScroll = 0.0f;
-		m_ConfirmUpgrade = false;
-		m_Status = error.empty() ? Wui::Tr("panel.ui_designer.loaded", "Loaded ") + path.filename().string() : error;
+		m_ConfirmUpgrade = m_RequestUpgrade = false;
+		m_Status = error.empty() ? Wui::Tr("panel.ui_designer.loaded", "Loaded ") : error;
 		SyncSession();
 		if (!m_Document.Nodes.empty()) m_SelectedId = m_Document.Nodes.front().Id;
 		return true;
@@ -951,7 +961,7 @@ namespace World
 		const bool ok = m_Session->Save(&error);
 		SyncSession();
 		m_ReviewConflicts = m_Session->HasConflicts();
-		m_Status = ok ? Wui::Tr("panel.ui_designer.saved", "Saved ") + path.filename().u8string()
+		m_Status = ok ? Wui::Tr("panel.ui_designer.saved", "Saved ")
 			: Wui::Tr("panel.ui_designer.save_failed", "Save failed: ") + error;
 		return ok;
 	}
@@ -1017,7 +1027,7 @@ namespace World
 
 	void UiDesignerPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host)
 	{
-		m_PanelTitle = Wui::Tr("panel.ui_designer", "UI 设计器");
+		m_PanelTitle = Wui::Tr("panel.ui_designer", "UI Designer");
 		if (!(rect.W > 1.0f) || !(rect.H > 1.0f))
 			return;
 
@@ -1033,64 +1043,68 @@ namespace World
 			SyncSession();
 		}
 		m_ReadOnly = host.IsReadOnlyMode() || (m_Session && m_Session->TextInvalid());
+		if (m_ReadOnly && m_Drag != CanvasDrag::None)
+		{
+			if (m_DragBeforeValid) RestoreDocument(m_DragBefore);
+			CancelDrag();
+		}
 		if (m_ChoosingTemplate && (host.IsReadOnlyMode() || ctx.WasKeyTriggered(KeyCodes::Escape)))
 			m_ChoosingTemplate = false;
-		if (!m_ChoosingTemplate && !m_ReadOnly && !m_ReviewConflicts && !m_SourceDetails && host.PanelHasEditingFocus(Id()) &&
+		if (!m_ChoosingTemplate && !m_ReadOnly && !m_ReviewConflicts &&
+			!ctx.IsPopupOpen(Wui::HashId("ui_designer.document.menu")) &&
+			!ctx.IsPopupOpen(Wui::HashId("ui_designer.props.state.field")) &&
+			!ctx.IsPopupOpen(Wui::HashId("ui_designer.jump")) && host.PanelHasEditingFocus(Id()) &&
 			!(m_SimulationTab && m_Simulation && m_Simulation->Keyboard)) HandleShortcuts(ctx);
 
 		const Wui::WuiTheme& theme = host.Theme();
 		Wui::PanelBackground(ctx, rect, theme.WindowBg, 0.0f);
 
-		const float toolbarHeight = std::min(ToolbarNeededHeight(rect.W), rect.H);
+		const DesignerToolbar toolbar(rect);
+		const float toolbarHeight = std::min(toolbar.Height, rect.H);
 		const float statusHeight = rect.H > 120.0f ? kStatusHeight : 0.0f;
 		RenderToolbar(ctx, Wui::WuiRect { rect.X, rect.Y, rect.W, toolbarHeight }, host);
 		m_ReadOnly = host.IsReadOnlyMode() || (m_Session && m_Session->TextInvalid());
 
-		const float barHeight = std::min(m_ChoosingTemplate && rect.W < 568 ? 60.0f : 32.0f,
-			std::max(0.0f, rect.H - toolbarHeight - statusHeight));
-		if (barHeight >= 24.0f)
-			RenderSourceBar(ctx, { rect.X, rect.Y + toolbarHeight, rect.W, barHeight }, host);
+		RenderDocumentMenu(ctx, toolbar.Document, host);
+		const float barHeight = RenderSourceBar(ctx, { rect.X, rect.Y + toolbarHeight, rect.W,
+			std::max(0.0f, rect.H - toolbarHeight - statusHeight) }, host);
 		const Wui::WuiRect body { rect.X, rect.Y + toolbarHeight + barHeight, rect.W,
 			std::max(0.0f, rect.H - toolbarHeight - statusHeight - barHeight) };
 
 		const float innerWidth = std::max(0.0f, body.W - kColumnPad * 2.0f - kSplitterWidth * 2.0f);
 		if (m_ReviewConflicts && m_Session && m_Session->HasConflicts())
 			RenderConflicts(ctx, body, host);
-		else if (m_SourceDetails && m_Session)
-			RenderSourceDetails(ctx, body, host);
-		else if (m_ReadOnly || innerWidth < kMinColumnWidth * 2.0f + kMinCanvasWidth || body.H < 48.0f)
-		{
+		else if (body.W < 160 || body.H < 48 || !m_HasDocument)
 			RenderCanvas(ctx, body, host);
-		}
 		else
 		{
-			const float maxLeft = std::max(kMinColumnWidth, innerWidth - kMinCanvasWidth - kMinColumnWidth);
-			const float leftWidth = std::clamp(m_LeftWidth, kMinColumnWidth, maxLeft);
-			const float maxRight = std::max(kMinColumnWidth, innerWidth - kMinCanvasWidth - leftWidth);
-			const float rightWidth = std::clamp(m_RightWidth, kMinColumnWidth, maxRight);
-			const float canvasWidth = std::max(kMinCanvasWidth, innerWidth - leftWidth - rightWidth);
-
+			// In a narrow dock the tree and canvas share the top row. Keep the
+			// inspector full width below them so its value fields remain usable.
+			const bool stacked = innerWidth < kMinColumnWidth + kMinInspectorWidth + kMinCanvasWidth;
 			const float columnTop = body.Y + kColumnPad;
 			const float columnHeight = std::max(0.0f, body.H - kColumnPad * 2.0f);
-			float x = body.X + kColumnPad;
-			const float paletteHeight = columnHeight > 260.0f
-				? std::clamp(columnHeight * 0.42f, 140.0f, 320.0f) : 0.0f;
-			const Wui::WuiRect outlineRect { x, columnTop, leftWidth,
-				std::max(0.0f, columnHeight - paletteHeight) };
-			const Wui::WuiRect paletteRect { x, columnTop + outlineRect.H + 4.0f, leftWidth,
-				std::max(0.0f, paletteHeight - 4.0f) };
-			x += leftWidth;
-			const Wui::WuiRect leftSplitter { x, columnTop, kSplitterWidth, columnHeight };
-			x += kSplitterWidth;
-			const Wui::WuiRect canvasRect { x, columnTop, canvasWidth, columnHeight };
-			x += canvasWidth;
-			const Wui::WuiRect rightSplitter { x, columnTop, kSplitterWidth, columnHeight };
-			x += kSplitterWidth;
-			const Wui::WuiRect propertiesRect { x, columnTop, rightWidth, columnHeight };
+			const float available = body.W - 2 * kColumnPad;
+			const float maxLeft = std::max(kMinColumnWidth, innerWidth - kMinCanvasWidth - kMinInspectorWidth);
+			const float leftWidth = stacked ? std::min(kMinColumnWidth, std::floor(available * 0.40f))
+				: std::clamp(m_LeftWidth, kMinColumnWidth, maxLeft);
+			const float maxRight = std::max(kMinInspectorWidth, innerWidth - kMinCanvasWidth - leftWidth);
+			const float rightWidth = stacked ? available : std::clamp(m_RightWidth, kMinInspectorWidth, maxRight);
+			const float canvasWidth = stacked ? available - leftWidth - kSplitterWidth : innerWidth - leftWidth - rightWidth;
+			const float topHeight = stacked ? std::floor(columnHeight * 0.48f) : columnHeight;
+			const float paletteHeight = !m_ReadOnly && topHeight > 260.0f
+				? std::clamp(topHeight * 0.42f, 140.0f, 320.0f) : 0.0f;
+			const float left = body.X + kColumnPad;
+			const Wui::WuiRect outlineRect {left, columnTop, leftWidth, topHeight - paletteHeight};
+			const Wui::WuiRect paletteRect {left, columnTop + outlineRect.H + 4, leftWidth, paletteHeight - 4};
+			const Wui::WuiRect leftSplitter {left + leftWidth, columnTop, kSplitterWidth, topHeight};
+			const Wui::WuiRect canvasRect {leftSplitter.X + kSplitterWidth, columnTop, canvasWidth, topHeight};
+			const Wui::WuiRect rightSplitter {canvasRect.X + canvasWidth, columnTop, kSplitterWidth, topHeight};
+			const Wui::WuiRect propertiesRect = stacked
+				? Wui::WuiRect {left, columnTop + topHeight + 4, rightWidth, columnHeight - topHeight - 4}
+				: Wui::WuiRect {rightSplitter.X + kSplitterWidth, columnTop, rightWidth, columnHeight};
 
 			RenderOutline(ctx, outlineRect, host);
-			if (paletteRect.H > 0.0f)
-				RenderNodePalette(ctx, paletteRect, host);
+			if (paletteRect.H > 0.0f) RenderNodePalette(ctx, paletteRect, host);
 			RenderCanvas(ctx, canvasRect, host);
 			std::vector<std::string> keys;
 			for (const auto& id : EffectiveSelection())
@@ -1105,30 +1119,52 @@ namespace World
 			m_PendingNumbers = ctx.PendingNumericDrafts(document) != 0;
 			ctx.SetEditBinding(binding);
 
-			Wui::Splitter(ctx, Wui::HashId("ui_designer.split.left"), leftSplitter, true,
-				m_LeftWidth, kMinColumnWidth, maxLeft, theme);
-			Wui::Splitter(ctx, Wui::HashId("ui_designer.split.right"), rightSplitter, true,
-				m_RightWidth, kMinColumnWidth, maxRight, theme, /*reverse=*/true);
+			if (!stacked)
+			{
+				Wui::Splitter(ctx, Wui::HashId("ui_designer.split.left"), leftSplitter, true,
+					m_LeftWidth, kMinColumnWidth, maxLeft, theme);
+				Wui::Splitter(ctx, Wui::HashId("ui_designer.split.right"), rightSplitter, true,
+					m_RightWidth, kMinInspectorWidth, maxRight, theme, /*reverse=*/true);
+			}
 		}
 
 		if (statusHeight > 0.0f)
 		{
 			const Wui::WuiRect status { rect.X, rect.Y + rect.H - statusHeight, rect.W, statusHeight };
 			Wui::PanelBackground(ctx, status, theme.PanelHeader, 0.0f);
-			std::string text = m_Status;
-			if (m_Simulation && !m_Simulation->Error.empty()) text = m_Simulation->Error;
-			if (text.empty())
-			{
-				text = m_HasDocument
-					? m_Path.filename().u8string()
-						+ "  ·  " + std::to_string(m_Document.NodeCount()) + " nodes"
-					: Wui::Tr("panel.ui_designer.status_idle", "No document open");
-			}
-			if (m_Session && !m_Session->Valid()) text = m_Session->Diagnostic();
-			if (m_Session && m_Session->Dirty()) text = "*  " + text;
+			std::string message = m_Status;
+			if (m_Simulation && !m_Simulation->Error.empty()) message = m_Simulation->Error;
+			if (m_Session && !m_Session->Valid()) message = m_Session->Diagnostic();
+			if (!m_Session && message.empty()) message = Wui::Tr("panel.ui_designer.status_idle", "No document open");
+			const std::string version = m_Session ? (UiDocumentSession::IsLuau(m_Path) ? "Luau  v" : ".wui  v")
+				+ std::to_string(m_Document.FormatVersion) + "  r" + std::to_string(m_SessionRevision)
+				+ (m_Session->Dirty() ? "  *" : "") : std::string();
+			const std::string file = m_Session ? m_Path.filename().u8string() : std::string();
+			const float width = std::max(0.0f, status.W - 16);
+			const float font = theme.FontSizeSmall;
+			const float versionW = std::min(width, ctx.MeasureTextWidth(version, font));
+			const float rest = std::max(0.0f, width - versionW - (versionW > 0 ? 12 : 0));
+			const float fileW = file.empty() ? 0 : std::min(ctx.MeasureTextWidth(file, font),
+				message.empty() ? rest : std::floor(rest * 0.52f));
+			const float msgX = fileW > 0 ? fileW + 12 : 0;
 			Wui::ClipScope statusClip(ctx, status);
-			Wui::Label(ctx, glm::vec2 { status.X + 8.0f, status.Y + 4.0f }, text,
-				theme.TextMuted, theme.FontSizeSmall);
+			if (fileW > 0) Wui::Label(ctx, {status.X + 8, status.Y + 4},
+				Wui::EllipsizeMiddleToWidth(ctx, file, fileW, font), theme.Text, font);
+			if (rest > msgX) Wui::Label(ctx, {status.X + 8 + msgX, status.Y + 4},
+				Wui::EllipsizeMiddleToWidth(ctx, message, rest - msgX, font),
+				m_Session && !m_Session->Valid() ? theme.Warning : theme.TextMuted, font);
+			if (versionW > 0) Wui::Label(ctx, {status.X + 8 + width - versionW, status.Y + 4}, version, theme.TextMuted, font);
+			Wui::WuiAccessNode item;
+			item.Id = Wui::HashId("ui_designer.status");
+			item.Kind = "label";
+			if (m_Session) item.Path = m_Path.lexically_relative(ContentRoot()).generic_u8string();
+			item.Rect = status;
+			item.Interactive = false;
+			item.Label = Wui::Tr("panel.ui_designer.path", "Layout file");
+			item.Value = file + "  " + version + "  " + message;
+			item.Tooltip = item.Value;
+			Wui::WuiAccessibility::Get().Register(item);
+			Wui::Tooltip(ctx, status, item.Tooltip);
 		}
 
 		if (m_PendingEditValid && !ctx.Input().MouseDown[0])
@@ -1152,59 +1188,39 @@ namespace World
 		Wui::PanelBackground(ctx, rect, theme.PanelHeader, 0.0f);
 
 		Wui::ClipScope clip(ctx, rect);
-		constexpr float iconWidth = 48.0f;
-		constexpr float buttonWidth = 64.0f;
-		constexpr float deleteWidth = 64.0f;
-		constexpr float duplicateWidth = 84.0f;
-		constexpr float gap = 4.0f;
+		const DesignerToolbar slots(rect);
+		const auto menu = Wui::HashId("ui_designer.document.menu");
+		if (Wui::ButtonEx(ctx, Wui::HashId("ui_designer.document"), slots.Document,
+			Wui::Tr("panel.ui_designer.document", "Document"), theme, m_Session != nullptr,
+			ctx.IsPopupOpen(menu), Wui::Tr("panel.ui_designer.document.tip", "Source, document information and format options")))
+		{
+			if (ctx.IsPopupOpen(menu)) ctx.ClosePopup(menu);
+			else
+			{
+				ctx.CloseAllPopups();
+				m_ShowDocumentInfo = m_Session && !m_Session->Valid();
+				m_ConfirmUpgrade = false;
+				m_ConversionPath.clear();
+				m_DocumentMenuScroll = 0;
+				ctx.OpenPopup(menu);
+			}
+		}
 
-		const float height = kToolbarRowHeight;
-		const float left = rect.X + 8.0f;
-		const float right = rect.X + rect.W - 8.0f;
-		const float row1Y = rect.Y + kToolbarPadY;
-		const bool twoRows = rect.W < kToolbarSingleRowMinWidth;
-		const float row2Y = row1Y + (twoRows ? height + kToolbarRowGap : 0.0f);
-
-		float x = left;
-
-		if (Wui::ButtonEx(ctx, Wui::HashId("ui_designer.undo"), Wui::WuiRect { x, row1Y, iconWidth, height },
+		if (Wui::ButtonEx(ctx, Wui::HashId("ui_designer.undo"), slots.Undo,
 			Wui::Tr("panel.ui_designer.undo", "Undo"), theme, !m_ReadOnly && m_Session && m_Session->CanUndo(), false,
 			Wui::Tr("panel.ui_designer.undo.tip", "Undo the last designer edit (Ctrl+Z)")))
 		{
 			UndoDocument();
 		}
-		x += iconWidth + gap;
 
-		if (Wui::ButtonEx(ctx, Wui::HashId("ui_designer.redo"), Wui::WuiRect { x, row1Y, iconWidth, height },
+		if (Wui::ButtonEx(ctx, Wui::HashId("ui_designer.redo"), slots.Redo,
 			Wui::Tr("panel.ui_designer.redo", "Redo"), theme, !m_ReadOnly && m_Session && m_Session->CanRedo(), false,
 			Wui::Tr("panel.ui_designer.redo.tip", "Redo the last undone edit (Ctrl+Y)")))
 		{
 			RedoDocument();
 		}
-		x += iconWidth + gap;
 
-		float tailWidth = gap + buttonWidth * 5.0f + gap * 4.0f;
-		if (!twoRows)
-			tailWidth += gap + buttonWidth + gap + deleteWidth + gap + duplicateWidth;
-		const float fieldWidth = std::max(80.0f, right - x - tailWidth);
-
-		const Wui::WuiRect pathRect { x, row1Y, fieldWidth, height };
-		const auto source = m_Session ? m_Session->File().lexically_relative(ContentRoot()).generic_u8string() :
-			Wui::Tr("panel.ui_designer.no_document", "No UI document open");
-		Wui::Label(ctx, { x + 4, row1Y + 4 }, Wui::EllipsizeMiddleToWidth(ctx, source, fieldWidth - 8, theme.FontSizeBody),
-			theme.Text, theme.FontSizeBody);
-		Wui::WuiAccessNode target;
-		target.Id = Wui::HashId("ui_designer.path.field");
-		target.Kind = "label";
-		target.Interactive = false;
-		target.Rect = pathRect;
-		target.Label = Wui::Tr("panel.ui_designer.path", "Layout file");
-		target.Value = target.Tooltip = m_Path.generic_u8string();
-		Wui::WuiAccessibility::Get().Register(target);
-		if (m_Session) Wui::Tooltip(ctx, pathRect, target.Tooltip);
-		x += fieldWidth + gap;
-
-		if (Wui::ButtonEx(ctx, Wui::HashId("ui_designer.open"), Wui::WuiRect { x, row1Y, buttonWidth, height },
+		if (Wui::ButtonEx(ctx, Wui::HashId("ui_designer.open"), slots.Open,
 			Wui::Tr("panel.ui_designer.open", "Open"), theme, true, false,
 			Wui::Tr("panel.ui_designer.open.tip", "Open a .wui or declarative .ui.luau layout")))
 		{
@@ -1216,9 +1232,8 @@ namespace World
 					LoadFrom(ContentRoot() / logical);
 			}
 		}
-		x += buttonWidth + gap;
 
-		if (Wui::ButtonEx(ctx, Wui::HashId("ui_designer.reload"), Wui::WuiRect { x, row1Y, buttonWidth, height },
+		if (Wui::ButtonEx(ctx, Wui::HashId("ui_designer.reload"), slots.Reload,
 			Wui::Tr("panel.ui_designer.reload", "Reload"), theme, true, false,
 			Wui::Tr("panel.ui_designer.reload.tip", "Check the file for changes and merge with the shared draft")))
 		{
@@ -1227,9 +1242,8 @@ namespace World
 			else
 				LoadFrom(m_Path);
 		}
-		x += buttonWidth + gap;
 
-		if (Wui::ButtonEx(ctx, Wui::HashId("ui_designer.save"), Wui::WuiRect { x, row1Y, buttonWidth, height },
+		if (Wui::ButtonEx(ctx, Wui::HashId("ui_designer.save"), slots.Save,
 			m_Session && m_Session->LastSaveState() == UiDocumentSession::SaveState::AwaitingVerification
 				? Wui::Tr("panel.ui_designer.verify", "Verify") : Wui::Tr("panel.ui_designer.save", "Save"),
 			theme, !m_ReadOnly && m_HasDocument, true,
@@ -1237,9 +1251,8 @@ namespace World
 		{
 			m_PendingSave = true;
 		}
-		x += buttonWidth + gap;
 
-		if (Wui::ButtonEx(ctx, Wui::HashId("ui_designer.save_as"), {x, row1Y, buttonWidth, height},
+		if (Wui::ButtonEx(ctx, Wui::HashId("ui_designer.save_as"), slots.SaveAs,
 			Wui::Tr("panel.ui_designer.save_as", "Save as"), theme, m_Session && !m_ReadOnly && m_Session->Valid()
 				&& !m_Session->HasConflicts(), false, Wui::Tr("panel.ui_designer.save_as.tip", "Create a new layout with independent identities. Existing files are never replaced.")))
 		{
@@ -1257,10 +1270,8 @@ namespace World
 					LoadFrom(path);
 			}
 		}
-		x += buttonWidth + gap;
 
-		if (Wui::ButtonEx(ctx, Wui::HashId("ui_designer.fit"),
-			Wui::WuiRect { x, row1Y, buttonWidth, height },
+		if (Wui::ButtonEx(ctx, Wui::HashId("ui_designer.fit"), slots.Fit,
 			Wui::Tr("panel.ui_designer.fit", "Fit"), theme, m_HasDocument, false,
 			Wui::Tr("panel.ui_designer.fit.tip",
 				"Fit the whole design into the canvas (F); wheel zooms, middle/space drag pans")))
@@ -1269,26 +1280,19 @@ namespace World
 			m_CanvasPan = glm::vec2 { 0.0f, 0.0f };
 			m_Status = Wui::Tr("panel.ui_designer.view_reset", "Canvas view reset");
 		}
-		x += buttonWidth + gap;
 
 // ----------------------------------------------------------------------------
-		float editX = twoRows ? left : x;
-		const float editY = twoRows ? row2Y : row1Y;
-
-		if (Wui::ButtonEx(ctx, Wui::HashId("ui_designer.new"),
-			Wui::WuiRect { editX, editY, buttonWidth, height },
+		if (Wui::ButtonEx(ctx, Wui::HashId("ui_designer.new"), slots.New,
 			Wui::Tr("panel.ui_designer.new", "New…"), theme, !host.IsReadOnlyMode(), m_ChoosingTemplate,
 			Wui::Tr("panel.ui_designer.new.tip",
 				"Choose a template and file format before creating a layout")))
 		{
 			m_ChoosingTemplate = !m_ChoosingTemplate;
 		}
-		editX += buttonWidth + gap;
 
 
 		const bool canDelete = !m_ReadOnly && CanDeleteSelected();
-		if (Wui::ButtonEx(ctx, Wui::HashId("ui_designer.delete"),
-			Wui::WuiRect { editX, editY, deleteWidth, height },
+		if (Wui::ButtonEx(ctx, Wui::HashId("ui_designer.delete"), slots.Delete,
 			Wui::Tr("panel.ui_designer.delete", "Delete"), theme, canDelete, false,
 			canDelete
 				? Wui::Tr("panel.ui_designer.delete.tip", "Remove the selected node (and its children)")
@@ -1297,11 +1301,9 @@ namespace World
 		{
 			DeleteSelectedNode();
 		}
-		editX += deleteWidth + gap;
 
 		const bool canDuplicate = !m_ReadOnly && CanDuplicateSelected();
-		if (Wui::ButtonEx(ctx, Wui::HashId("ui_designer.duplicate"),
-			Wui::WuiRect { editX, editY, duplicateWidth, height },
+		if (Wui::ButtonEx(ctx, Wui::HashId("ui_designer.duplicate"), slots.Duplicate,
 			Wui::Tr("panel.ui_designer.duplicate", "Duplicate"), theme, canDuplicate, false,
 			canDuplicate
 				? Wui::Tr("panel.ui_designer.duplicate.tip", "Deep-copy the selected subtree and select the copy")
@@ -1318,6 +1320,7 @@ namespace World
 		Wui::Label(ctx, glm::vec2 { rect.X + 6.0f, rect.Y + 4.0f },
 			Wui::Tr("panel.ui_designer.outline", "Outline"), theme.TextMuted, theme.FontSizeCaption);
 
+		if (!m_ReadOnly && rect.W >= kMinColumnWidth)
 		{
 			constexpr float headerHeight = 20.0f;
 			constexpr float moveWidth = 20.0f;
@@ -1391,14 +1394,14 @@ namespace World
 			m_Collapsed[*id] = !IsCollapsed(*id);
 		if (const std::string* id = nodeIdAt(result.Clicked))
 		{
-			if (ctx.Input().Ctrl)
+			if (!m_ReadOnly && ctx.Input().Ctrl)
 				ToggleSelected(*id);
 			else
 			{
 				m_SelectedId = *id;
 				m_SelectedIds.clear();
 			}
-			if (!m_OutlineRenameActive)
+			if (!m_ReadOnly && !m_OutlineRenameActive)
 			{
 				m_OutlineDragActive = false;
 				m_OutlineDragId = *id;
@@ -1409,7 +1412,7 @@ namespace World
 		{
 			m_SelectedId = *id;
 			m_SelectedIds.clear();
-			BeginOutlineRename(*id);
+			if (!m_ReadOnly) BeginOutlineRename(*id);
 		}
 		if (const std::string* id = nodeIdAt(result.KeyActivate))
 		{
@@ -1420,6 +1423,13 @@ namespace World
 		{
 			m_SelectedId = *id;
 			m_SelectedIds.clear();
+		}
+		if (m_ReadOnly)
+		{
+			if (m_OutlineRenameActive) CancelOutlineRename();
+			m_OutlineDragActive = false;
+			m_OutlineDragId.clear();
+			return;
 		}
 		if (m_SelectedId != selectionBefore)
 			CommitNodeEdit();
@@ -1757,7 +1767,7 @@ namespace World
 			return false;
 		if (m_Document.FormatVersion < 2)
 		{
-			m_ConfirmUpgrade = true;
+			m_RequestUpgrade = true;
 			m_Status = Wui::Tr("panel.ui_designer.upgrade.required", "Upgrade to v2 to rename without changing the script alias");
 			CancelOutlineRename();
 			return true;
@@ -1849,6 +1859,12 @@ namespace World
 	{
 		std::vector<PropertyRowRef> rows;
 		if (UI::IsUiComponentInstance(node)) return rows;
+		// The artwork field owns the mutually exclusive file references and
+		// their sprite. A second text editor here would bypass paired validation.
+		const auto artwork = [&](const std::string& name) {
+			if (node.Type == "Image") return name == "texture" || name == "atlas" || name == "sprite";
+			return (node.Type == "Panel" || node.Type == "Button") && (name == "skin" || name == "sprite");
+		};
 		const Wui::WuiComponentDesc* component = UI::UiNodeRegistry::Component(node.Type);
 		if (component != nullptr)
 		{
@@ -1858,7 +1874,7 @@ namespace World
 			{
 				if (filterByState && meta.StateScoped && StateScopeSuffix(meta.Name) != m_PropState)
 					continue;
-				if (meta.EditorHidden)
+				if (meta.EditorHidden || artwork(meta.Name))
 					continue;
 				if (meta.Name == "label" && node.Type == "Label")
 					continue;
@@ -1867,7 +1883,7 @@ namespace World
 		}
 		for (const UI::UiProp& prop : node.Props)
 		{
-			if (prop.Name == "uiScript" || UI::IsUiComponentMetadata(prop.Name) || UI::IsUiResponsiveMetadata(prop.Name) ||
+			if (artwork(prop.Name) || prop.Name == "uiScript" || UI::IsUiComponentMetadata(prop.Name) || UI::IsUiResponsiveMetadata(prop.Name) ||
 				UI::IsUiTimelineMetadata(prop.Name) || UI::IsUiEffectProperty(prop.Name)) continue;
 			const bool declared = (component != nullptr && std::any_of(component->Properties.begin(),
 				component->Properties.end(),
@@ -1914,17 +1930,25 @@ namespace World
 
 		const float rowHeight = Wui::PropertyRowHeight();
 		const float innerWidth = std::max(0.0f, rect.W - 16.0f);
-		const bool navigate = rect.H >= 144 && m_HasDocument;
+		const bool navigate = rect.H >= 144 && m_HasDocument && !m_ReadOnly;
 		const float navHeight = navigate ? 32.0f : 0.0f;
 		const Wui::WuiRect inner {rect.X + 8, rect.Y + 8 + navHeight, innerWidth,
 			std::max(0.0f, rect.H - 16 - navHeight)};
 		const float labelWidth = Wui::PropertyRowLabelWidth(Wui::WuiRect { 0.0f, 0.0f, innerWidth, rowHeight });
 
-		const float totalScrollContentHeight = std::max(PropertyContentHeight(node) + 60.0f, m_ActualPropertyContentHeight + 35.0f);
+		const float totalScrollContentHeight = m_ReadOnly ? m_ActualPropertyContentHeight + 12
+			: std::max(PropertyContentHeight(node) + 60.0f, m_ActualPropertyContentHeight + 35.0f);
 		Wui::BeginScrollArea(ctx, inner, totalScrollContentHeight, m_PropertyScroll, theme,
 			Wui::HashId("ui_designer.props.scroll"));
 
 		float y = inner.Y - m_PropertyScroll;
+		if (m_ReadOnly)
+		{
+			DrawSelectionDetails(ctx, inner, host, y, true);
+			m_ActualPropertyContentHeight = y - inner.Y + m_PropertyScroll;
+			Wui::EndScrollArea(ctx);
+			return;
+		}
 		// Measure the real headings while laying out this selection. A link is
 		// omitted if that section has no editable content for this selection.
 		struct Jump { const char* Key; const char* Label; float Offset; };
@@ -2220,7 +2244,7 @@ namespace World
 			const Wui::PropertyRowResult stateRow = Wui::PropertyRow(ctx,
 				Wui::HashId("ui_designer.props.state.row"), nextRow(rowHeight), stateDesc, theme);
 			if (Wui::Combo(ctx, Wui::HashId("ui_designer.props.state.field"), stateRow.FieldRect,
-				"Props state", stateOptions, stateSelected, theme))
+				stateDesc.Label, stateOptions, stateSelected, theme))
 			{
 				pendingPropState = (*states)[static_cast<std::size_t>(stateSelected)].Id;
 			}
@@ -2243,7 +2267,12 @@ namespace World
 			Wui::WuiAccessibility::Get().Register(stateDocNode);
 		}
 		{
-			if (propRows.empty() && !linked)
+			const bool hasArtwork = std::all_of(editTargets.begin(), editTargets.end(), [](const auto* target) {
+				return !UI::IsUiComponentInstance(*target) &&
+					(target->Type == "Image" || target->Type == "Panel" || target->Type == "Button");
+			});
+			if (hasArtwork) DrawArtworkField(ctx, nextRow(28), host, editTargets, selectionKey);
+			if (propRows.empty() && !linked && !hasArtwork)
 			{
 				Wui::Label(ctx, glm::vec2 { inner.X + 2.0f, y + 2.0f },
 					Wui::Tr("panel.ui_designer.no_props", "No properties are declared for this type."),
@@ -2296,8 +2325,6 @@ namespace World
 				desc.A11yLabel = ref.Name;
 				desc.A11yValue = mixed ? Wui::Tr("panel.ui_designer.props.mixed", "Multiple values") : value;
 				desc.LabelWidth = labelWidth;
-				if (ref.Name == std::string("texture"))
-					desc.TrailingReserve = 10.0f;
 				desc.Enabled = true;
 				desc.Tooltip = Wui::Tr(propDocKey,
 					Wui::Tr("wui.prop." + ref.Name + ".doc", meta != nullptr ? meta->Doc : std::string()));
@@ -2424,29 +2451,6 @@ namespace World
 					}
 					if (const auto pending = m_FieldDrafts.find(base); pending != m_FieldDrafts.end() && pending->second.Invalid)
 						Wui::HighlightOutline(ctx, rowResult.FieldRect, theme.Danger, theme.Radius, 1.0f);
-					continue;
-				}
-				if (ref.Name == std::string("texture"))
-				{
-					std::string picked = value;
-					auto options = Editor::TexturePickerOptions(picked,
-						Wui::Tr("wui.prop.texture.name", "Texture"),
-						"ui_designer.prop." + node->Id + "." + ref.Name, std::string(),
-						false, ctx.IsPopupOpen(fieldId));
-					bool revealRequested = false;
-					options.RevealRequested = &revealRequested;
-					if (Wui::WuiTexturePicker(ctx, fieldId, rowResult.FieldRect, picked, options, theme))
-						apply(picked);
-					if (revealRequested)
-					{
-						const std::string shown = picked.empty() ? value : picked;
-						if (host.SelectContentAsset(shown, "ui-designer-texture"))
-							m_Status = Wui::Tr("panel.ui_designer.texture.located",
-								"Selected in the Content Browser: ") + shown;
-						else
-							m_Status = Wui::Tr("panel.ui_designer.texture.locate_failed",
-								"Cannot locate this texture in the Content Browser: ") + shown;
-					}
 					continue;
 				}
 				switch (kind)
@@ -2719,6 +2723,7 @@ namespace World
 
 		if (linked)
 		{
+			section("bindings", "Bindings and events", [&] { DrawSelectionDetails(ctx, inner, host, y, true); });
 			section("component", "Component", [&] { DrawComponentProperties(ctx, inner, host, y); });
 			finish();
 			return;
@@ -2844,6 +2849,7 @@ namespace World
 		}
 
 // ----------------------------------------------------------------------------
+		jumps.push_back({"bindings", "Bindings and events", y - inner.Y + m_PropertyScroll});
 		groupHeader("panel.ui_designer.section.bind", "Bind",
 			"(" + std::to_string(node->Bind.size()) + ")", m_ShowBindSection);
 		if (m_ShowBindSection)
@@ -3031,6 +3037,7 @@ namespace World
 			}
 		}
 
+		DrawSelectionDetails(ctx, inner, host, y, false);
 		m_PropState = pendingPropState;
 		section("behavior", "Actions", [&] { DrawBehaviorProperties(ctx, inner, host, y); });
 		section("animation", "Animation", [&] { DrawTimelineProperties(ctx, inner, host, y); });
@@ -3048,6 +3055,13 @@ namespace World
 		const Wui::WuiTheme& theme = host.Theme();
 		Wui::PanelBackground(ctx, rect, theme.WindowBg, 2.0f);
 
+		if (!m_HasDocument && m_Session && m_Session->TextInvalid())
+		{
+			Wui::ClipScope clip(ctx, rect);
+			Wui::LabelWrapped(ctx, {rect.X + 12, rect.Y + 12}, m_Session->Diagnostic(),
+				std::max(8.0f, rect.W - 24), theme.Warning, theme.FontSizeBody, theme);
+			return;
+		}
 		if (!m_HasDocument)
 		{
 			RenderDocumentBrowser(ctx, rect, host);
@@ -3070,7 +3084,7 @@ namespace World
 		if (m_CanvasError.empty())
 		{
 			LayoutCanvas(canvas);
-			if (!m_ReadOnly) HandleCanvasInput(ctx, canvas);
+			HandleCanvasInput(ctx, canvas);
 			if (m_ScreenDirty)
 			{
 				RebuildScreen();
@@ -3174,7 +3188,7 @@ namespace World
 			access.Value = handle ? std::to_string(handle) : instance.Type;
 			access.Rect = box;
 			access.States = IsSelected(instance.Id) ? "selected" : "";
-			access.Actions = handle ? "drag" : "select,drag";
+			access.Actions = m_ReadOnly ? "select" : handle ? "drag" : "select,drag";
 			Wui::WuiAccessibility::Get().Register(access);
 		};
 		// Match UiScreen::HitTest, including nested scroll viewports. Declare
@@ -3192,6 +3206,19 @@ namespace World
 					box = Wui::IntersectRect(box, m_Viewport.DesignRectToPhysical(ancestor.Rect));
 			}
 			target(child, HandleNone, box);
+		}
+		if (m_ReadOnly)
+		{
+			// Read-only inspection uses the same clipped foreground hit target,
+			// without creating resize handles or entering a document gesture.
+			if (gesture.Pressed)
+			{
+				while (pressed && !m_Document.FindNode(pressed->Id))
+					pressed = pressed->Parent < 0 ? nullptr : &m_Screen.Nodes()[pressed->Parent];
+				ClearSelection();
+				if (pressed) m_SelectedId = pressed->Id;
+			}
+			return;
 		}
 		Wui::WuiRect selectedBox;
 		if (const auto* selected = m_Screen.Find(m_SelectedId); selected && selected->Source &&

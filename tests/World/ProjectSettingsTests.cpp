@@ -1,4 +1,5 @@
 #include "WUI/Panels/SettingsPanel.h"
+#include "WUI/Common/AssetReferenceField.h"
 #include "WUI/Shell/SettingsUi.h"
 #include "World/Ai/ProjectPackager.h"
 #include "World/Asset/ProjectManifest.h"
@@ -43,6 +44,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -253,6 +255,7 @@ namespace
 		Wui::WuiScriptedInput::Get().Apply("settings-test", input);
 		ctx.BeginFrame(input);
 		panel.OnRender(ctx, { 0.0f, 0.0f, viewport.x, viewport.y }, host);
+		Editor::FinishAssetFields(ctx);
 		ctx.EndFrame();
 	}
 
@@ -797,11 +800,24 @@ namespace
 		struct RootGuard
 		{
 			fs::path Previous = Paths::AssetRoot();
-			~RootGuard() { Paths::SetAssetRootOverride(Previous); }
+			std::string Layout = std::getenv("WLD_WUI_LAYOUT_PATH") ? std::getenv("WLD_WUI_LAYOUT_PATH") : "";
+			static void SetLayout(const std::string& value)
+			{
+#ifdef _WIN32
+				_putenv_s("WLD_WUI_LAYOUT_PATH", value.c_str());
+#else
+				if (value.empty()) unsetenv("WLD_WUI_LAYOUT_PATH");
+				else setenv("WLD_WUI_LAYOUT_PATH", value.c_str(), 1);
+#endif
+			}
+			~RootGuard() { Paths::SetAssetRootOverride(Previous); SetLayout(Layout); }
 		} guard;
+		RootGuard::SetLayout((root / "picker-layout.json").generic_u8string());
 		const auto content = root / "assets";
 		fs::create_directories(content);
 		fs::copy(assets / "ui", content / "ui", fs::copy_options::recursive);
+		fs::copy_file(assets / "input.weinput", content / "input.weinput");
+		fs::copy_file(assets / "input.weinput", content / "alternate.weinput");
 		Paths::SetAssetRootOverride(content);
 		Asset::ProjectManifest manifest;
 		std::string error;
@@ -846,17 +862,49 @@ namespace
 		auto& settings = Settings::SettingsRegistry::Get();
 		const auto choose = [&](const char* fieldId, const char* option)
 		{
+			const auto* source = Wui::WuiAccessibility::Get().Find(Wui::HashId(fieldId));
+			CHECK(source && source->Kind == "asset-reference");
+			const std::string previous = source->Value;
 			ClickAccessNode(panel, host, ctx, fieldId);
-			const auto& nodes = Wui::WuiAccessibility::Get().Nodes();
-			const auto row = std::find_if(nodes.begin(), nodes.end(), [&](const auto& node) {
-				return node.Kind == "combo-option" && node.Label == option && node.Visible;
-			});
-			CHECK(row != nodes.end());
-			const glm::vec2 center { row->Rect.X + row->Rect.W * .5f, row->Rect.Y + row->Rect.H * .5f };
-			Wui::WuiScriptedInput::Get().QueueClick("settings-test", center);
+			// The project index is populated asynchronously. Resolve the visible,
+			// clickable row by logical path, never its translated display name.
+			const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+			for (;;)
+			{
+				const auto& nodes = Wui::WuiAccessibility::Get().Nodes();
+				const auto row = std::find_if(nodes.begin(), nodes.end(), [&](const auto& node) {
+					return node.Kind == "asset-option" && node.Value == option && node.Visible && node.Interactive;
+				});
+				if (row != nodes.end())
+				{
+					const auto& hit = row->HitRect;
+					CHECK(hit.W > 0 && hit.H > 0);
+					Wui::WuiScriptedInput::Get().QueueClick("settings-test", { hit.X + hit.W * .5f, hit.Y + hit.H * .5f });
+					break;
+				}
+				CHECK(std::chrono::steady_clock::now() < deadline);
+				std::this_thread::sleep_for(std::chrono::milliseconds(2));
+				RunPanelFrame(panel, host, ctx);
+			}
+			const auto* unchanged = Wui::WuiAccessibility::Get().Find(Wui::HashId(fieldId));
+			CHECK(unchanged && unchanged->Value == previous);
 			RunPanelFrame(panel, host, ctx);
 			RunPanelFrame(panel, host, ctx);
+			RunPanelFrame(panel, host, ctx);
+			const auto* accepted = Wui::WuiAccessibility::Get().Find(Wui::HashId(fieldId));
+			CHECK(accepted && accepted->Kind == "asset-reference" && accepted->Value == option);
 		};
+		RunPanelFrame(panel, host, ctx);
+		ClickAccessNode(panel, host, ctx, "settings.category.input");
+		choose("settings.input.map_path", "alternate.weinput");
+		CHECK(InputSettings::Get().MapPath == "alternate.weinput");
+		CHECK(panel.FlushPendingSave(&error));
+		CHECK(Asset::ProjectManifest::Load(manifestPath, &manifest, &error));
+		CHECK(manifest.Input.MapPath == "alternate.weinput");
+		CHECK(settings.Reset("input.map_path", &error));
+		RunPanelFrame(panel, host, ctx);
+		const auto* resetMap = Wui::WuiAccessibility::Get().Find(Wui::HashId("settings.input.map_path"));
+		CHECK(resetMap && resetMap->Value == "input.weinput");
 		panel.OpenUiEntry(false);
 		RunPanelFrame(panel, host, ctx);
 		choose("settings.project.ui_entry", "ui/showcase_actions.ui.luau");
@@ -1146,6 +1194,8 @@ namespace
 	}
 }
 
+void RunAssetReferenceFieldTests();
+
 int main()
 {
 	World::Log::Init();
@@ -1156,6 +1206,7 @@ int main()
 		TestSubsystemLinkages();
 		TestSettingsPanelTwoWayAndPersistence();
 		TestUiEntrySettings();
+		RunAssetReferenceFieldTests();
 		std::printf("World.ProjectSettings: all checks passed\n");
 		return 0;
 	}

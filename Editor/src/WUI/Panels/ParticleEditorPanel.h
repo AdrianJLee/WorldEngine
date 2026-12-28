@@ -159,7 +159,6 @@ namespace World
 
 	private:
 		std::string m_PanelTitle { "粒子特效编辑器 (WorldVFX 2.0)" };
-		void RefreshAvailableAssets();
 		void SyncSimulationFromAsset();
 		void StepSimulation(float dt);
 		void EnsurePerEmitterState();
@@ -187,7 +186,8 @@ namespace World
 		bool m_Dirty = false;
 		std::string m_StatusFeedback;
 		std::string m_PendingPreviewCapture;
-		std::vector<std::string> m_AvailableAssets;
+		// Emitter indices can be reused after a load, reorder, undo or removal.
+		uint64_t m_AssetBindingRevision = 0;
 		size_t m_SelectedEmitterIndex = 0;
 
 		std::vector<ParticleAsset> m_UndoStack;

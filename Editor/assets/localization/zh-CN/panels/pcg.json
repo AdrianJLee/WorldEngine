@@ -69,6 +69,8 @@
   "panel.pcg.road.transition": "开挖填方过渡带宽度 (m):",
   "panel.pcg.road.clear_foliage_chk": "清除路面上的生成物体与植被",
   "panel.pcg.road.btn_deform": "沿样条线开挖/平整地形",
+  "panel.pcg.script.template_target": "模板输出路径",
+  "panel.pcg.script.output_invalid": "请在项目资产目录中指定尚不存在的 .luau 或 .lua 文件。",
   "panel.pcg.script.title": "Luau 高级算法扩展",
   "panel.pcg.script.sub_title": "Luau 自定义规则算子沙盒",
   "panel.pcg.script.desc1": "用于高度定制化的生成需求（生物群系竞争、流体侵蚀、斐波那契螺旋等）：",
@@ -77,7 +79,8 @@
   "panel.pcg.script.pick_btn": "选择脚本...",
   "panel.pcg.script.pick_title": "选择 PCG Luau 脚本资产",
   "panel.pcg.script.gen_template": "生成脚本模板",
-  "panel.pcg.script.execute": "执行脚本算子过滤",
+  "panel.pcg.script.open": "打开脚本",
+  "panel.pcg.script.open_tip": "在脚本编辑器中打开所选的算子脚本。",
   "panel.pcg.script.attr_title": "PCG 属性集 (PCGAttributeSet):",
   "panel.pcg.telemetry.title": "点云统计与遥测",
   "panel.pcg.telemetry.sub_title": "PCG 统计指标与运行时遥测",
@@ -101,6 +104,5 @@
   "panel.pcg.status.cleared_layers": "已清空所有规则图层并恢复空白画布。",
   "panel.pcg.status.refreshed_assets": "已刷新工程网格模型与材质资产清单。",
   "panel.pcg.status.layer_removed": "已移除所选规则图层。",
-  "panel.pcg.status.template_generated": "已生成算子脚本模板: {path}",
-  "panel.pcg.status.script_executed": "算子执行成功: 动态属性集已就绪，点云已按脚本规则完成二次过滤！"
+  "panel.pcg.status.template_generated": "已生成算子脚本模板: {path}"
 }

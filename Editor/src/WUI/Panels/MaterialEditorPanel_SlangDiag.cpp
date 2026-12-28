@@ -751,7 +751,7 @@ bool MaterialEditorPanel::WriteShaderParamDefault(MaterialParamDecl decl, const 
 				const char c = view[valueLength];
 				if (c == '"')
 					inQuotes = !inQuotes;
-				if (c == '[' || c == '\r' || c == '\n')
+				if ((!inQuotes && c == '[') || c == '\r' || c == '\n')
 					break;
 				if (c == ' ' && !inQuotes)
 				{
@@ -769,12 +769,11 @@ bool MaterialEditorPanel::WriteShaderParamDefault(MaterialParamDecl decl, const 
 			const size_t replaceLength = valueLength;
 			const std::string updated = text.substr(0, replaceStart) + normalized
 				+ text.substr(replaceStart + replaceLength);
-			const std::string before = text;
-			m_ShaderBuffer.ReplaceAll(updated);
+			// Validate the proposed rewrite before adding a single entry to the editor undo stack.
 			std::vector<MaterialParamDecl> check;
 			std::string checkError;
 			const MaterialParamDecl* found = nullptr;
-			if (ParseMaterialParams(m_ShaderBuffer.Text(), &check, &checkError))
+			if (ParseMaterialParams(updated, &check, &checkError))
 				found = FindParamDecl(check, decl.Name);
 			bool valueMatches = false;
 			if (found != nullptr)
@@ -791,13 +790,13 @@ bool MaterialEditorPanel::WriteShaderParamDefault(MaterialParamDecl decl, const 
 			}
 			if (!valueMatches)
 			{
-				m_ShaderBuffer.ReplaceAll(before);
 				m_ShaderStatus = Wui::Tr("panel.material.shader.status.write_back_failed",
 					"Could not write the default back into the annotation")
 					+ (checkError.empty() ? std::string() : (": " + checkError));
 				m_ShaderStatusIsError = true;
 				return false;
 			}
+			m_ShaderBuffer.ReplaceAll(updated);
 			RefreshShaderParams();
 			m_ShaderStatus = Wui::Tr("panel.material.shader.status.default_changed",
 				"Default updated in the annotation: ") + decl.Name + " = " + normalized

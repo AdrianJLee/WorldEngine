@@ -434,7 +434,7 @@ bool OpenInEditorButton(WuiContext& ctx, WuiId id, const WuiRect& rect, const Wu
 
 namespace WuiWidgetsDetail
 {
-bool TextFieldCore(WuiContext& ctx, WuiId id, const WuiRect& rect, std::string& buffer, const WuiTheme& theme, bool* cancelledOut, const std::string& error, const TextFieldA11y* a11y ){
+bool TextFieldCore(WuiContext& ctx, WuiId id, const WuiRect& rect, std::string& buffer, const WuiTheme& theme, bool* cancelledOut, const std::string& error, const TextFieldA11y* a11y, bool activationKey){
 			ctx.RegisterFocusable(id, rect);
 			WuiEditState& state = ctx.Persist<WuiEditState>(id, {});
 			constexpr float kTextInsetX = 6.0f;
@@ -483,9 +483,9 @@ bool TextFieldCore(WuiContext& ctx, WuiId id, const WuiRect& rect, std::string& 
 				// paint. Claim the keyboard before EditUpdate can end the edit.
 				ctx.SetTextInputActive(true, /*releaseOnTab=*/true);
 				bool cancelled = false;
-				if (EditUpdate(ctx, buffer, state.Cursor, state.SelStart, state.SelEnd, submitted, cancelled))
+				if (!activationKey && EditUpdate(ctx, buffer, state.Cursor, state.SelStart, state.SelEnd, submitted, cancelled))
 					ctx.SetFocus(0);
-				else if (ctx.Input().MouseClicked[0] && !ctx.IsHovered(rect))
+				else if (!ctx.IsPointerClickConsumed() && ctx.Input().MouseClicked[0] && !ctx.IsHovered(rect))
 					ctx.SetFocus(0);
 				if (cancelledOut)
 					*cancelledOut = cancelled;
@@ -638,6 +638,39 @@ std::string EllipsizeMiddleToWidth(const WuiContext& ctx, std::string_view text,
 		return best;
 	}
 
+
+namespace WuiWidgetsDetail
+{
+	// An option can commit in the middle of painting the list. Retire only
+	// this popup's work, so a partial list cannot survive into the next pick.
+	class WuiComboPopupScope
+	{
+	public:
+		WuiComboPopupScope(WuiContext& ctx, WuiId id)
+			: m_Context(ctx), m_Id(id), m_Popup(ctx), m_Commands(ctx.Commands().size()),
+			  m_Focusables(ctx.m_Focusables.size()), m_Nodes(ctx.m_Tree->Candidate.Nodes.size()),
+			  m_Access(ctx.m_Tree->Candidate.AccessBindings.size()) {}
+
+		~WuiComboPopupScope()
+		{
+			if (m_Context.IsPopupOpen(m_Id)) return;
+			m_Context.Commands().resize(m_Commands);
+			m_Context.m_Focusables.resize(m_Focusables);
+			m_Context.SetTooltip({});
+			auto& frame = m_Context.m_Tree->Candidate;
+			for (size_t i = m_Nodes; i < frame.Nodes.size(); ++i)
+				frame.Nodes[i].HitRect = {};
+			for (size_t i = m_Access; i < frame.AccessBindings.size(); ++i)
+				frame.Access[i].Visible = frame.Access[i].Interactive = false;
+		}
+
+	private:
+		WuiContext& m_Context;
+		WuiId m_Id;
+		WuiDeferredPopupScope m_Popup;
+		size_t m_Commands, m_Focusables, m_Nodes, m_Access;
+	};
+}
 
 namespace
 {
@@ -937,6 +970,37 @@ namespace
 		return std::clamp(maxRowW, rect.W, std::max(rect.W, std::min(560.0f, vpW)));
 	}
 
+	struct ComboPopupLayout
+	{
+		WuiRect Panel;
+		size_t Capacity;
+	};
+
+	ComboPopupLayout LayoutComboPopup(const WuiContext& ctx, const WuiRect& rect,
+		const std::vector<std::string>& options, float rowH, bool icons, bool locate, bool searchable)
+	{
+		// Reserve the search results region before editing. Filtering must not
+		// move the search field under the pointer or delay matches by one frame.
+		const glm::vec2 vp = ctx.ViewportSize();
+		const float above = rect.Y - 6.0f;
+		const float below = vp.y - rect.Y - rect.H - 6.0f;
+		size_t capacity = std::min<size_t>(options.size(), 10);
+		const auto height = [&] {
+			const float rows = rowH * static_cast<float>(capacity);
+			if (!searchable) return std::max(28.0f, rows + 8.0f);
+			return 36.0f + rows + ((options.size() > capacity || options.empty()) ? 20.0f : 0.0f);
+		};
+		if (vp.y > 16.0f)
+			while (capacity > 1 && height() > std::max(above, below)) --capacity;
+		const float h = height();
+		float w = ComputeDropdownWidth(ctx, rect, options, icons, locate, options.size() > capacity);
+		if (vp.x > 16.0f) w = std::min(w, vp.x - 8.0f);
+		const float x = vp.x > 16.0f ? std::clamp(rect.X, 4.0f, std::max(4.0f, vp.x - w - 4.0f)) : rect.X;
+		float y = below < h && above > below ? rect.Y - h - 2.0f : rect.Y + rect.H + 2.0f;
+		if (vp.y > 16.0f) y = std::clamp(y, 4.0f, std::max(4.0f, vp.y - h - 4.0f));
+		return { { x, y, w, h }, capacity };
+	}
+
 	bool DrawComboTriggerCommon(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::vector<std::string>& options,
 		int selected, const WuiTheme& theme, const std::string& displayText, bool showAssetIcons,
 		bool isSearchable, bool& outRenderAssetIcons, bool& outHasAssetPaths, bool& triggerPressed)
@@ -1042,6 +1106,7 @@ namespace
 
 		const size_t first = static_cast<size_t>(scroll / rowH);
 		ctx.Commands().push_back({ WuiDrawKind::ClipPush, listRect });
+		ctx.PushClipRect(listRect);
 		for (size_t row = 0; row < visible; ++row)
 		{
 			const size_t matchIndex = first + row;
@@ -1111,10 +1176,12 @@ namespace
 				changed = true;
 				ctx.ConsumePointerClick();
 				ctx.ClosePopup(id);
+				ctx.SetFocus(id);
 				break;
 			}
 		}
 		ctx.Commands().push_back({ WuiDrawKind::ClipPop });
+		ctx.PopClipRect();
 		if (scrollable && maxScroll > 0.0f)
 		{
 			const WuiRect track { panel.X + panel.W - 6.0f, listRect.Y, 3.0f, listRect.H };
@@ -1139,30 +1206,28 @@ bool Combo(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::string& la
 		const bool keyToggle = focused && (ctx.WasKeyPressed(KeyCodes::Enter) || ctx.WasKeyPressed(KeyCodes::Space));
 		if ((!locateClicked && triggerPressed) || keyToggle)
 		{
-			if (ctx.IsPopupOpen(id)) ctx.ClosePopup(id);
+			ctx.SetFocus(id);
+			if (ctx.IsPopupOpen(id))
+			{
+				if (triggerPressed) ctx.ConsumePointerClick();
+				ctx.ClosePopup(id);
+			}
 			else ctx.OpenPopup(id);
 		}
 
 		bool changed = false;
 		if (ctx.IsPopupOpen(id))
 		{
-			WuiDeferredPopupScope deferred(ctx);
+			WuiComboPopupScope deferred(ctx, id);
 			const float rowH = hasAssetPaths ? 24.0f : 22.0f;
-			constexpr size_t kMaxVisible = 10;
+			const auto [panel, visible] = LayoutComboPopup(ctx, rect, options, rowH,
+				renderAssetIcons, renderAssetIcons || hasAssetPaths, false);
+			ctx.ClosePopupsOnOutsideClick({ id }, panel);
+			if (ctx.WasKeyPressed(KeyCodes::Escape)) ctx.ClosePopup(id);
+			if (!ctx.IsPopupOpen(id)) return false;
 			std::vector<int> allMatches(options.size());
 			for (size_t i = 0; i < options.size(); ++i) allMatches[i] = static_cast<int>(i);
-			const size_t visible = std::min(options.size(), kMaxVisible);
 			const bool scrollable = options.size() > visible;
-			const float panelW = ComputeDropdownWidth(ctx, rect, options, renderAssetIcons, renderAssetIcons || hasAssetPaths, scrollable);
-			const float panelH = std::max(28.0f, rowH * static_cast<float>(visible) + 8.0f);
-			const glm::vec2 vp = ctx.ViewportSize();
-			const float vpW = vp.x > 16.0f ? vp.x : ctx.Input().ViewportSize.x;
-			const float vpH = vp.y > 16.0f ? vp.y : ctx.Input().ViewportSize.y;
-			const float panelX = vpW > 16.0f ? std::clamp(rect.X, 4.0f, std::max(4.0f, vpW - panelW - 4.0f)) : rect.X;
-			const bool flipUp = (rect.Y + rect.H + panelH + 4.0f > vpH) && (rect.Y - panelH - 4.0f >= 4.0f);
-			float panelY = flipUp ? rect.Y - panelH - 2.0f : rect.Y + rect.H + 2.0f;
-			if (vpH > 16.0f) panelY = std::clamp(panelY, 4.0f, std::max(4.0f, vpH - panelH - 4.0f));
-			const WuiRect panel { panelX, panelY, panelW, panelH };
 			DrawPanelSurface(ctx, panel, theme);
 
 			float& scroll = ctx.Persist<float>(id ^ 0x5A1Du, 0.0f);
@@ -1170,8 +1235,6 @@ bool Combo(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::string& la
 			changed = DrawComboPopupList(ctx, id, panel, listRect, options, allMatches, selected, rowH, visible, scroll,
 				renderAssetIcons, hasAssetPaths, false, theme);
 
-			ctx.ClosePopupsOnOutsideClick({ id }, panel);
-			if (ctx.WasKeyPressed(KeyCodes::Escape)) ctx.ClosePopup(id);
 			if (ctx.IsPopupOpen(id)) { ctx.PushHoverBlocker(panel); ctx.RegisterOverlayRect(panel); }
 		}
 		return changed;
@@ -1185,21 +1248,59 @@ bool SearchableCombo(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::
 		ctx.RegisterFocusable(id, rect);
 		const WuiId filterId = id ^ 0x5A17u;
 		const WuiId editId = id ^ 0x5A19u;
-		std::string& filter = ctx.Persist<std::string>(filterId, std::string());
 		const bool open = ctx.IsPopupOpen(id);
 		bool renderAssetIcons = false, hasAssetPaths = false;
 		bool triggerPressed = false;
 		const bool locateClicked = DrawComboTriggerCommon(ctx, id, rect, options, selected, theme, displayText, showAssetIcons, true, renderAssetIcons, hasAssetPaths, triggerPressed);
 
-		if (!locateClicked && triggerPressed && !open) { filter.clear(); ctx.OpenPopup(id); ctx.SetFocus(editId); }
-		else if (focused && !open && (ctx.WasKeyPressed(KeyCodes::Enter) || ctx.WasKeyPressed(KeyCodes::Space))) { filter.clear(); ctx.OpenPopup(id); ctx.SetFocus(editId); }
+		const bool keyToggle = focused && (ctx.WasKeyPressed(KeyCodes::Enter) || ctx.WasKeyPressed(KeyCodes::Space));
+		const bool toggle = (!locateClicked && triggerPressed) || keyToggle;
+		if (!toggle && !open) return false;
+		if (toggle && open)
+		{
+			if (triggerPressed) ctx.ConsumePointerClick();
+			ctx.ClosePopup(id);
+			ctx.SetFocus(id);
+			return false;
+		}
+		std::string& filter = ctx.Persist<std::string>(filterId, {});
+		float& scroll = ctx.Persist<float>(id ^ 0x5A1Bu, 0.0f);
+		if (!open)
+		{
+			filter.clear();
+			scroll = 0;
+			ctx.ErasePersist(editId);
+			ctx.OpenPopup(id);
+			ctx.SetFocus(editId);
+		}
 
-		bool changed = false;
-		if (!open) return false;
-
-		WuiDeferredPopupScope deferred(ctx);
+		WuiComboPopupScope deferred(ctx, id);
 		const float rowH = hasAssetPaths ? 24.0f : 22.0f;
-		constexpr size_t kMaxVisible = 10;
+		const auto [panel, capacity] = LayoutComboPopup(ctx, rect, options, rowH,
+			renderAssetIcons, renderAssetIcons || hasAssetPaths, true);
+		ctx.ClosePopupsOnOutsideClick({ id }, panel);
+		if (ctx.WasKeyPressed(KeyCodes::Escape)) ctx.ClosePopup(id);
+		if (!ctx.IsPopupOpen(id))
+		{
+			if (ctx.Focus() == editId) ctx.SetFocus(0);
+			return false;
+		}
+		DrawPanelSurface(ctx, panel, theme);
+		const WuiRect searchRect { panel.X + 4.0f, panel.Y + 4.0f, panel.W - 8.0f, 22.0f };
+		TextFieldA11y searchA11y;
+		searchA11y.Label = label.empty() ? "Filter" : label;
+		searchA11y.Placeholder = Tr("wui.combo.search_hint", "Search path or name...");
+		// Snapshot-only hosts may deliver just KeyDown. Holding the key that
+		// opened the popup must not immediately select the first item.
+		bool& enterHeld = ctx.Persist<bool>(id ^ 0x5A1Fu, false);
+		const bool enterDown = ctx.IsKeyPressed(KeyCodes::Enter);
+		const bool snapshotSubmit = open && ctx.Focus() == editId && enterDown && !enterHeld && ctx.Input().Events.empty();
+		enterHeld = enterDown;
+		const std::string previousFilter = filter;
+		const bool submitted = TextFieldCore(ctx, editId, searchRect, filter, theme, nullptr, {}, &searchA11y, keyToggle)
+			|| snapshotSubmit;
+		if (previousFilter != filter) scroll = 0;
+
 		std::string needle = filter;
 		std::transform(needle.begin(), needle.end(), needle.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
 		std::vector<int> matches;
@@ -1212,37 +1313,20 @@ bool SearchableCombo(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::
 			if (haystack.find(needle) != std::string::npos) matches.push_back(i);
 		}
 
-		const size_t visible = std::min(matches.size(), kMaxVisible);
+		if (submitted)
+		{
+			ctx.ClosePopup(id);
+			ctx.SetFocus(id);
+			if (matches.empty()) return false;
+			selected = matches.front();
+			return true;
+		}
+		const size_t visible = std::min(matches.size(), capacity);
 		const bool scrollable = matches.size() > visible;
-		const float footerH = (scrollable || matches.empty()) ? 20.0f : 0.0f;
-		const float panelW = ComputeDropdownWidth(ctx, rect, options, renderAssetIcons, renderAssetIcons || hasAssetPaths, scrollable);
-		const float panelH = 30.0f + rowH * static_cast<float>(visible) + footerH + 6.0f;
-		const glm::vec2 vp = ctx.ViewportSize();
-		const float vpW = vp.x > 16.0f ? vp.x : ctx.Input().ViewportSize.x;
-		const float vpH = vp.y > 16.0f ? vp.y : ctx.Input().ViewportSize.y;
-		const float panelX = vpW > 16.0f ? std::clamp(rect.X, 4.0f, std::max(4.0f, vpW - panelW - 4.0f)) : rect.X;
-		const bool flipUp = (rect.Y + rect.H + panelH + 4.0f > vpH) && (rect.Y - panelH - 4.0f >= 4.0f);
-		float panelY = flipUp ? rect.Y - panelH - 2.0f : rect.Y + rect.H + 2.0f;
-		if (vpH > 16.0f) panelY = std::clamp(panelY, 4.0f, std::max(4.0f, vpH - panelH - 4.0f));
-		const WuiRect panel { panelX, panelY, panelW, panelH };
-		DrawPanelSurface(ctx, panel, theme);
-
-		const WuiRect searchRect { panel.X + 4.0f, panel.Y + 4.0f, panel.W - 8.0f, 22.0f };
-		const bool searchFocused = ctx.Focus() == static_cast<WuiId>(editId);
-		TextFieldA11y searchA11y;
-		searchA11y.Label = label.empty() ? "Filter" : label;
-		searchA11y.Placeholder = Tr("wui.combo.search_hint", "Search path or name...");
-		TextField(ctx, editId, searchRect, filter, theme, nullptr, &searchA11y);
-		if (searchFocused) ctx.SetTextInputActive(true);
-		const bool submitted = searchFocused && ctx.IsKeyPressed(KeyCodes::Enter);
-
-		float& scroll = ctx.Persist<float>(id ^ 0x5A1Bu, 0.0f);
 		const WuiRect listRect { panel.X + 4.0f, panel.Y + 30.0f, panel.W - 8.0f - (scrollable ? 6.0f : 0.0f), rowH * static_cast<float>(visible) };
-		changed = DrawComboPopupList(ctx, id, panel, listRect, options, matches, selected, rowH, visible, scroll,
+		const bool changed = DrawComboPopupList(ctx, id, panel, listRect, options, matches, selected, rowH, visible, scroll,
 			renderAssetIcons, hasAssetPaths, true, theme);
 
-		if (submitted && !matches.empty()) { selected = matches.front(); changed = true; ctx.ClosePopup(id); }
-		else if (submitted) { ctx.ClosePopup(id); }
 		if (visible < matches.size() && !changed)
 		{
 			const std::string countMsg = TrFormat("wui.combo.showing_count",
@@ -1255,8 +1339,6 @@ bool SearchableCombo(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::
 			ctx.Commands().push_back({ WuiDrawKind::Text, { panel.X + 6.0f, panel.Y + 34.0f, 0, 0 },
 				theme.TextMuted, 0, 1.0f, Tr("wui.combo.no_matches", "(no matches)"), 13.0f, false });
 
-		ctx.ClosePopupsOnOutsideClick({ id }, panel);
-		if (ctx.WasKeyPressed(KeyCodes::Escape)) ctx.ClosePopup(id);
 		if (ctx.IsPopupOpen(id)) { ctx.PushHoverBlocker(panel); ctx.RegisterOverlayRect(panel); }
 		return changed;
 	}

@@ -1,10 +1,15 @@
 #include "wldpch.h"
 #include "WUI/Shell/SettingsUi.h"
+#include "WUI/Common/AssetReferenceField.h"
+#include "WUI/Common/EditorPanel.h"
+#include "World/Utils/Paths.h"
+#include "World/Gameplay/Framework/InputMap.h"
 
 #include "World/WUI/WuiAccessibility.h"
 #include "World/WUI/WuiLocalization.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cstdio>
 #include <cstdlib>
 
@@ -75,9 +80,25 @@ namespace World::Editor
 			}
 		}
 
-		bool DrawSettingRow(Wui::WuiContext& ctx, const Wui::WuiTheme& theme, const SettingDescriptor& descriptor,
-			float x, float y, float width, std::string* error, bool narrow = false)
+		bool IsUiEntry(const SettingDescriptor& descriptor)
 		{
+			return descriptor.Id == "world.ui_entry" || descriptor.Id == "project.ui_entry";
+		}
+
+		const char* AssetExtensions(const SettingDescriptor& descriptor)
+		{
+			if (IsUiEntry(descriptor)) return ".wui|.ui.luau";
+			if (descriptor.Id == "project.start_scene") return ".wlevel";
+			if (descriptor.Id == "input.map_path") return ".weinput";
+			if (descriptor.Id == "world.scripting.level_script") return ".luau|.lua";
+			return nullptr;
+		}
+
+		bool DrawSettingRow(Wui::WuiContext& ctx, const Wui::WuiTheme& theme, const SettingDescriptor& descriptor,
+			float x, float y, float width, PanelHost* host, std::string* error, bool narrow = false)
+		{
+			const char* extensions = host ? AssetExtensions(descriptor) : nullptr;
+			const bool uiEntry = extensions && IsUiEntry(descriptor);
 			const std::string key = SettingKey(descriptor);
 			const Wui::WuiId id = SettingAccessId(descriptor);
 			const Wui::LocalizedLabel label = Wui::TrLabel(key, descriptor.Label);
@@ -95,7 +116,7 @@ namespace World::Editor
 
 			Wui::Tooltip(ctx, { x, y, width, kRowHeight }, tooltip);
 
-			if (!enabled)
+			if (!enabled && !extensions)
 			{
 				Wui::LabelWithTerm(ctx, { x, labelY }, label.Text, label.Term, theme.TextDisabled, 13.0f, theme,
 					labelWidth);
@@ -121,8 +142,93 @@ namespace World::Editor
 			}
 
 			bool changed = false;
+			bool referenceWritten = false;
+			const auto write = [&](const std::string& value) {
+				std::string writeError;
+				if (SettingsRegistry::Get().Set(descriptor.Id, value, &writeError)) return true;
+				if (error) *error = writeError;
+				if (extensions && !writeError.empty()) host->Notify(writeError);
+				return false;
+			};
 			std::string newValue = current;
-			switch (descriptor.Type)
+			Wui::WuiRect assetRect = controlRect;
+			if (extensions)
+			{
+				Wui::LabelWithTerm(ctx, { x, labelY }, label.Text, label.Term,
+					enabled ? theme.Text : theme.TextDisabled, 13.0f, theme, labelWidth);
+				AssetFieldOptions options;
+				options.Extensions = extensions;
+				options.AllowEngine = false;
+				options.AllowClear = uiEntry || descriptor.Id == "world.scripting.level_script";
+				options.Enabled = enabled;
+				options.Tooltip = tooltip;
+				options.Owner = key + "/" + Paths::AssetRoot().generic_u8string();
+				if (descriptor.Id == "world.scripting.level_script")
+					options.AcceptPath = [](const std::string& path) {
+						// A .ui.luau document describes a layout, not a level script.
+						if (path.size() < 8) return true;
+						auto suffix = path.substr(path.size() - 8);
+						std::transform(suffix.begin(), suffix.end(), suffix.begin(),
+							[](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+						return suffix != ".ui.luau";
+					};
+				// Reject invalid layouts before the picker records recent usage.
+				options.ValidateCommit = [&](const std::string& path) {
+					if (descriptor.Id == "input.map_path")
+					{
+						Gameplay::InputMap map;
+						std::string reason;
+						if (!Gameplay::InputMap::Load(Paths::AssetRoot() / std::filesystem::u8path(path), &map, &reason))
+						{
+							host->Notify(reason.empty() ? Wui::Tr("settings.input.map_path.invalid", "Could not load this input map.") : reason);
+							return false;
+						}
+					}
+					referenceWritten = write(path);
+					return referenceWritten;
+				};
+				if (descriptor.Scope == SettingScope::World)
+					options.Owner += "/" + std::to_string(reinterpret_cast<uintptr_t>(host->GetActiveScene().get()));
+				std::string asset = current;
+				std::string assetLabel = AccessLabel(label);
+				if (uiEntry)
+				{
+					// Only persisted modes belong to the enum. Picking a document
+					// below switches mode atomically, so cancel never clears an entry.
+					const bool document = !current.empty() && current != "script";
+					std::vector<std::string> modes;
+					for (const auto& option : descriptor.Options) modes.push_back(option.Label);
+					if (document) modes.push_back(Wui::Tr("settings.ui_entry.document", "UI document"));
+					int mode = document ? static_cast<int>(modes.size()) - 1 : OptionIndex(descriptor, current);
+					if (enabled)
+					{
+						if (Wui::Combo(ctx, Wui::HashId((key + ".mode").c_str()), controlRect, label.Text, modes, mode, theme)
+							&& mode >= 0 && static_cast<size_t>(mode) < descriptor.Options.size())
+						{
+							newValue = descriptor.Options[static_cast<size_t>(mode)].Value;
+							changed = newValue != current;
+						}
+					}
+					else if (mode >= 0 && static_cast<size_t>(mode) < modes.size())
+						Wui::Label(ctx, { controlRect.X, controlRect.Y + 4.0f },
+							Wui::EllipsizeMiddleToWidth(ctx, modes[mode], controlRect.W, theme.FontSizeBody),
+							theme.TextDisabled, theme.FontSizeBody);
+					options.Owner += document ? "/document" : "/" + current;
+					options.Enabled = enabled && !changed;
+					if (!document) asset.clear();
+					assetRect.Y += kRowHeight;
+					assetLabel = Wui::Tr("settings.ui_entry.document", "UI document");
+					options.EmptyLabel = Wui::Tr("settings.ui_entry.choose", "Choose a UI document");
+					if (!narrow)
+						Wui::Label(ctx, { x, labelY + kRowHeight }, assetLabel, theme.TextMuted, theme.FontSizeBody);
+				}
+				if (AssetReferenceField(ctx, id, assetRect, assetLabel, asset, options, *host) && options.Enabled)
+				{
+					newValue = asset;
+					changed = newValue != current;
+				}
+			}
+			else switch (descriptor.Type)
 			{
 				case SettingType::Bool:
 				{
@@ -204,15 +310,8 @@ namespace World::Editor
 				}
 			}
 
-			if (changed)
-			{
-				std::string writeError;
-				if (!SettingsRegistry::Get().Set(descriptor.Id, newValue, &writeError))
-				{
-					if (error) *error = writeError;
-					changed = false;
-				}
-			}
+			if (changed && !referenceWritten)
+				changed = write(newValue);
 
 			const float unitReserve = descriptor.Unit.empty()
 				? 12.0f
@@ -223,7 +322,7 @@ namespace World::Editor
 
 			const std::string badge = ApplyBadgeText(descriptor.Apply);
 			const float badgeWidth = badge.empty() ? 0.0f : ctx.MeasureTextWidth(badge, 11.0f);
-			if (!isDefault && descriptor.Reset)
+			if (enabled && !isDefault && descriptor.Reset)
 			{
 				const float resetX = controlRect.X + controlRect.W + unitReserve;
 				const float maxRight = badge.empty() ? (x + width) : (x + width - badgeWidth - 8.0f);
@@ -235,18 +334,18 @@ namespace World::Editor
 						Wui::Tr("settings.reset_row", "Reset"), theme))
 					{
 						std::string resetError;
-						if (!SettingsRegistry::Get().Reset(descriptor.Id, &resetError))
+						changed = SettingsRegistry::Get().Reset(descriptor.Id, &resetError);
+						if (!changed)
 						{
 							if (error) *error = resetError;
 						}
-						else if (descriptor.Type == SettingType::Path || descriptor.Type == SettingType::Text)
+						else if (!extensions && (descriptor.Type == SettingType::Path || descriptor.Type == SettingType::Text))
 						{
 							std::string& buffer = ctx.Persist<std::string>(
 								Wui::HashId((key + ".buffer").c_str()), current);
 							if (descriptor.Read)
 								buffer = descriptor.Read();
 						}
-						changed = true;
 					}
 				}
 			}
@@ -258,6 +357,20 @@ namespace World::Editor
 
 			const std::string finalValue = descriptor.Read ? descriptor.Read() : current;
 			const Wui::WuiAccessNode* live = Wui::WuiAccessibility::Get().Find(id);
+			if (extensions)
+			{
+				// Keep the reference widget's geometry and kind while exposing
+				// the accepted registry value (including the "script" sentinel).
+				if (live)
+				{
+					auto node = *live;
+					node.Value = finalValue;
+					node.Label = AccessLabel(label);
+					node.Tooltip = tooltip;
+					Wui::WuiAccessibility::Get().Register(node);
+				}
+				return changed;
+			}
 			Wui::WuiAccessNode node;
 			node.Id = id;
 			node.Window = Wui::WuiAccessibility::Get().CurrentWindow();
@@ -293,7 +406,9 @@ namespace World::Editor
 
 		const bool narrowToolbar = rect.W < 560.0f;
 		const bool narrowRows = rect.W < (kLabelColumn + kControlWidth + 80.0f);
-		const float rowHeight = narrowRows ? 52.0f : kRowHeight;
+		const auto heightOf = [&](const SettingDescriptor& row) {
+			return (narrowRows ? 52.0f : kRowHeight) + (state.Host && IsUiEntry(row) ? kRowHeight : 0.0f);
+		};
 		const float toolbarHeight = narrowToolbar ? kToolbarHeight * 2.0f : kToolbarHeight;
 		const float toolbarY = rect.Y;
 		const float secondRowY = toolbarY + kToolbarHeight;
@@ -345,15 +460,12 @@ namespace World::Editor
 		float contentHeight = 8.0f;
 		for (const std::string& group : groups)
 		{
-			bool hasAny = false;
+			float groupHeight = 0.0f;
 			for (const SettingDescriptor* descriptor : rows)
 				if (descriptor->Group == group)
-					hasAny = true;
-			if (!hasAny)
-				continue;
-			const size_t count = static_cast<size_t>(std::count_if(rows.begin(), rows.end(),
-				[&group](const SettingDescriptor* descriptor) { return descriptor->Group == group; }));
-			contentHeight += kGroupHeaderHeight + rowHeight * static_cast<float>(count) + 6.0f;
+					groupHeight += heightOf(*descriptor);
+			if (groupHeight > 0.0f)
+				contentHeight += kGroupHeaderHeight + groupHeight + 6.0f;
 		}
 
 		Wui::BeginScrollArea(ctx, content, contentHeight, state.ScrollY, theme);
@@ -372,8 +484,9 @@ namespace World::Editor
 			y += kGroupHeaderHeight;
 			for (const SettingDescriptor* descriptor : groupRows)
 			{
+				const float rowHeight = heightOf(*descriptor);
 				const bool rowVisible = (y + rowHeight > content.Y) && (y < content.Y + content.H);
-				if (rowVisible && DrawSettingRow(ctx, theme, *descriptor, rect.X, y, rect.W, &error, narrowRows))
+				if (rowVisible && DrawSettingRow(ctx, theme, *descriptor, rect.X, y, rect.W, state.Host, &error, narrowRows))
 					changed = true;
 				y += rowHeight;
 			}

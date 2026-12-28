@@ -683,10 +683,18 @@ void ContentBrowserPanel::DeliverCrossWindowDrop(Wui::WuiContext& ctx, glm::vec2
 		float screenX = 0.0f, screenY = 0.0f;
 		if (!GlobalCursorScreen(ctx, release, &screenX, &screenY))
 			return;
-		if (Editor::AssetDropBridge::Get().DeliverFromScreen(screenX, screenY, payload))
+		const auto window = m_Host.PanelWindowAtScreen(screenX, screenY);
+		if (Editor::AssetDropBridge::Get().DeliverFromScreen(window, screenX, screenY, payload))
 		{
 			if (m_Ctx)
 				m_Ctx->RecordOp("browser", "drop-to-window", payload, "cross-window");
+			m_Model.PendingDropDest.clear();
+			ctx.EndDrag();
+		}
+		else if (window != ctx.WindowKey())
+		{
+			// Releasing over another window's blank space must not move a file
+			// to a folder underneath the window.
 			m_Model.PendingDropDest.clear();
 			ctx.EndDrag();
 		}

@@ -183,18 +183,17 @@ namespace
 		}
 		bool AssetChoice(const FabricField& f, AssetRef& ref, EditorAssetKind kind, const std::string& fallback)
 		{
-			auto paths = Editor::AssetCatalog::PathsFor(kind);
-			const std::string current = ref.HasPath() ? std::string(StringPool::Get().PathOf(ref.Path)) : "";
-			paths.insert(paths.begin(), fallback);
-			int index = 0;
-			if (!current.empty())
-			{
-				auto it = std::find(paths.begin() + 1, paths.end(), current);
-				index = static_cast<int>(it - paths.begin());
-				if (it == paths.end()) paths.push_back(current);
-			}
-			if (!Choice(f, paths, index, true)) return false;
-			ref = index > 0 ? AssetRef::FromPath(paths[index]) : AssetRef {};
+			std::string path = ref.HasPath() ? StringPool::Get().PathOf(ref.Path) : std::string();
+			Editor::AssetFieldOptions options;
+			options.Extensions = kind == EditorAssetKind::Cloth ? ".wcloth" : ".wmat";
+			options.Owner = std::string(Prefix) + "." + f.Key;
+			options.Tooltip = f.Hint;
+			options.EmptyLabel = fallback;
+			if (!DisabledHint.empty()) options.Tooltip += "\n" + DisabledHint;
+			options.Enabled = Writable && DisabledHint.empty();
+			if (!Editor::AssetReferenceField(Ctx, Id(f.Key), Field(f), TermText(f.Label), path, options, Host)
+				|| !options.Enabled) return false;
+			ref = path.empty() ? AssetRef{} : AssetRef::FromPath(path);
 			Changes.push_back(f.Key);
 			return true;
 		}

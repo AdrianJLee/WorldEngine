@@ -227,7 +227,7 @@ void ContentBrowserPanel::RenderGridSlices(Wui::WuiContext& ctx, const Wui::WuiR
 				cellW, cellH };
 			if (cell.Y + cell.H < area.Y || cell.Y > area.Y + area.H)
 				continue;
-			RegisterSliceNode(slice, cell);
+			RegisterSliceNode(slice, ctx.ClippedRect(cell));
 			const bool selected = m_Model.Selected.find(slice.Path) != m_Model.Selected.end();
 			const bool hovered = ctx.IsHovered(cell);
 
@@ -421,7 +421,7 @@ void ContentBrowserPanel::RenderListSlices(Wui::WuiContext& ctx, const Wui::WuiR
 				body.W, kListRowHeight };
 			if (row.Y + row.H < body.Y || row.Y > body.Y + body.H)
 				continue;
-			RegisterSliceNode(slice, row);
+			RegisterSliceNode(slice, ctx.ClippedRect(row));
 			const bool selected = m_Model.Selected.find(slice.Path) != m_Model.Selected.end();
 			const bool hovered = ctx.IsHovered(row);
 			if (selected)

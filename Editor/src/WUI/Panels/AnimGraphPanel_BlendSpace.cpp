@@ -740,7 +740,6 @@ namespace World
 	void AnimGraphPanel::RenderSamplesCard(Wui::WuiContext& ctx, const Wui::WuiRect& area, PanelHost& host,
 		const Wui::WuiTheme& theme)
 	{
-		(void)host;
 		Wui::PanelBackground(ctx, area, theme.CardBg, theme.Radius);
 		const AnimState* selected = SelectedState();
 		if (selected == nullptr || selected->Kind == AnimStateKind::SingleClip)
@@ -822,21 +821,11 @@ namespace World
 					{ { "axis", AxisTitle(parameterY, defY) } }));
 			}
 
-			const std::string currentClip = blend2d ? samples2d[i].ClipName : samples1d[i].ClipName;
-			const std::vector<std::string> clips = ClipOptionsForCombo(currentClip);
-			std::vector<std::string> clipLabels;
-			clipLabels.reserve(clips.size());
-			for (const auto& c : clips)
-				clipLabels.push_back(ClipDisplayLabel(c));
-
-			int clipIndex = 0;
-			const auto found = std::find(clips.begin(), clips.end(), currentClip);
-			if (found != clips.end())
-				clipIndex = static_cast<int>(std::distance(clips.begin(), found));
-			const bool clipChanged = Wui::SearchableCombo(ctx,
-				Wui::HashId(("animgraph.sample.clip." + std::to_string(i)).c_str()), clipRect, "", clips,
-				clipIndex, theme, "", true);
-			Wui::Tooltip(ctx, clipRect, AGTr("blend.sample.clip.tooltip", "Clip sampled at this point."));
+			std::string clip = sampleName;
+			const std::string key = (blend2d ? "sample2d/" : "sample1d/") + stateName + "/" + std::to_string(i)
+				+ "/" + std::to_string(originalX) + "/" + std::to_string(originalY);
+			const bool clipChanged = RenderClipField(ctx, host, clipRect, key,
+				AGTr("state.clip", "Clip"), clip, AGTr("blend.sample.clip.tooltip", "Clip sampled at this point."));
 
 			if (Wui::ActionButton(ctx,
 				Wui::HashId(("animgraph.sample.delete." + std::to_string(i)).c_str()), deleteRect, "-", theme,
@@ -882,9 +871,6 @@ namespace World
 				{
 					PushUndo();
 				}
-				const std::string clip = (clipChanged && clipIndex >= 0 && static_cast<size_t>(clipIndex) < clips.size())
-					? clips[static_cast<size_t>(clipIndex)]
-					: currentClip;
 				AnimState updated = copyState();
 				if (blend2d)
 				{

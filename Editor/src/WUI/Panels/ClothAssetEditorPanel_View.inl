@@ -86,8 +86,9 @@ void ClothAssetEditorPanel::Document::DrawPrompt(Context& ctx, Rect area, PanelH
 }
 
 ClothAssetEditorPanel::Document::Browse ClothAssetEditorPanel::Document::DrawBrowser(
-	Context& ctx, Rect row, const Wui::WuiTheme& t, bool editable)
+	Context& ctx, Rect row, PanelHost& host, bool editable)
 {
+	const auto& t = host.Theme();
 	Browse action;
 	const float gap = t.PadSmall, pad = t.Pad, h = t.ControlHeight;
 	const bool stacked = row.W < 720.f;
@@ -111,11 +112,16 @@ ClothAssetEditorPanel::Document::Browse ClothAssetEditorPanel::Document::DrawBro
 	const auto choose = ClothText("choose_cloth", "Open cloth");
 	const auto hint = hasOther ? ClothText("choose_cloth_tip", "Open another project cloth in its own tab. This draft stays open.")
 		: ClothText("only_cloth", "No other project cloth found. Use Create Cloth in the hierarchy, then Save As and Bind.");
-	const auto title = choose + " (" + std::to_string(cloths.size()) + ")   " + fs::u8path(Logical).stem().u8string();
-	if (Wui::SearchableCombo(ctx, Wui::HashId("cloth.openCloth"), clothBox, choose, cloths, index, t, title)
-		&& index >= 0 && size_t(index) < cloths.size() && cloths[index] != Logical)
-		action.Open = cloths[index];
-	Wui::Tooltip(ctx, clothBox, Logical + "\n" + hint);
+	Editor::AssetFieldOptions clothOptions;
+	clothOptions.Extensions = ".wcloth";
+	clothOptions.AllowClear = false;
+	clothOptions.AllowEngine = false;
+	clothOptions.Owner = PanelId;
+	clothOptions.Tooltip = hint;
+	std::string opened = Logical;
+	if (Editor::AssetReferenceField(ctx, Wui::HashId("cloth.openCloth"), clothBox, choose, opened, clothOptions, host)
+		&& !opened.empty() && opened != Logical)
+		action.Open = opened;
 	Buttons next(ctx, t, { row.X + left - nextW, row.Y, nextW, h }, 1);
 	if (next.Add("cloth.nextCloth", ClothText("next_cloth", "Next cloth"), hint, hasOther))
 		action.Open = cloths[(size_t(index + 1)) % cloths.size()];
@@ -125,27 +131,19 @@ ClothAssetEditorPanel::Document::Browse ClothAssetEditorPanel::Document::DrawBro
 	const auto noModel = ClothText("no_model", "No character");
 	const auto modelTip = ClothText("character_tip", "Choose a skinned .wmodel for this preview only. Changing it resets the simulation and recording. The garment mesh stays unchanged.");
 	const std::string model = Preview ? Preview->Model() : std::string();
-	const auto display = model.empty() ? noModel : fs::u8path(model).stem().u8string();
-	const auto trigger = label + "   " + display;
-	if (editable && Preview)
-	{
-		std::vector<std::string> models { noModel, mannequin };
-		for (const auto& path : Editor::AssetCatalog::PathsFor(EditorAssetKind::Model))
-			if (path != mannequin && path.rfind("engine/models/characters/mannequin_LOD", 0) != 0)
-				models.push_back(path);
-		int choice = 0;
-		if (!model.empty())
-		{
-			const auto selected = std::find(models.begin() + 1, models.end(), model);
-			choice = int(selected - models.begin());
-			if (selected == models.end()) models.push_back(model);
-		}
-		if (Wui::SearchableCombo(ctx, Wui::HashId("cloth.previewCharacter"), characterBox, label, models, choice, t, trigger)
-			&& choice >= 0 && size_t(choice) < models.size())
-			action.Model = choice ? models[choice] : std::string();
-	}
-	else Caption(ctx, characterBox, trigger, t.TextMuted, t.FontSizeBody, "cloth.previewCharacter");
-	Wui::Tooltip(ctx, characterBox, (model.empty() ? noModel : model) + "\n" + modelTip);
+	Editor::AssetFieldOptions modelOptions;
+	modelOptions.Extensions = ".wmodel";
+	modelOptions.Enabled = editable && Preview;
+	modelOptions.Owner = PanelId + "/preview";
+	modelOptions.Tooltip = modelTip;
+	modelOptions.EmptyLabel = noModel;
+	modelOptions.AcceptPath = [](const std::string& path) {
+		return path.rfind("engine/models/characters/mannequin_LOD", 0) != 0;
+	};
+	std::string selected = model;
+	if (Editor::AssetReferenceField(ctx, Wui::HashId("cloth.previewCharacter"), characterBox, label, selected, modelOptions, host)
+		&& modelOptions.Enabled)
+		action.Model = selected;
 	Buttons rig(ctx, t, { characterBox.X + characterBox.W + gap, characterBox.Y, 2 * buttonW + gap, h }, 2);
 	if (rig.Add("cloth.mannequin", model == mannequin ? ClothText("remove_character", "Remove") :
 		ClothText("mannequin", "Mannequin"), modelTip, editable && Preview, model == mannequin))
@@ -202,7 +200,7 @@ void ClothAssetEditorPanel::Document::Draw(Context& ctx, Rect area, PanelHost& h
 		Caption(ctx, { toolbar.X + actionsW + pad, toolbar.Y, toolbar.W - actionsW - pad, h },
 			(Dirty() ? "*  " : "") + Logical, Dirty() ? t.Warning : t.TextMuted, t.FontSizeBody, "cloth.file");
 
-	auto browse = DrawBrowser(ctx, { toolbar.X, browserY, toolbar.W, h }, t, editable);
+	auto browse = DrawBrowser(ctx, { toolbar.X, browserY, toolbar.W, h }, host, editable);
 	if (!ready)
 	{
 		if (!browse.Open.empty()) { host.OpenAsset(browse.Open); return; }
@@ -436,7 +434,6 @@ void ClothAssetEditorPanel::Document::Draw(Context& ctx, Rect area, PanelHost& h
 			if (ContentHeight > scroll.H)
 				Wui::ScrollBar(ctx, Wui::HashId("cloth.scrollbar"), { scroll.X + width - pad, y, pad, scroll.H },
 					ContentHeight, scroll.H, Scroll, t, false);
-			if (fields.PreviewModel != Preview->Model()) browse.Model = fields.PreviewModel;
 			// Numeric widgets route their own edges. Keep the last edit on
 			// release in the same undo record, then close the transaction.
 			const bool held = ctx.Input().MouseDown[0];

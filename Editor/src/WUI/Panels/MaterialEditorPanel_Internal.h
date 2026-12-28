@@ -113,8 +113,6 @@ bool ActionButton(Wui::WuiContext& ctx, Wui::WuiId id, const Wui::WuiRect& rect,
 
 std::string LowerExtension(const std::string& path);
 
-bool IsTextureRefExtension(const std::string& extension);
-
 std::string MaterialBaseName(const std::string& raw);
 
 int PreviewTabFor(const std::string& key);

@@ -36,6 +36,7 @@ namespace World
 		void RefreshAssetCaches();
 
 	private:
+		void ResetGraphPreview();
 		float EstimateTabContentHeight() const;
 
 		void RenderRulesTab(Wui::WuiContext& ctx, float startX, float& curY, float contentW, const Wui::WuiTheme& theme, PanelHost& host);
@@ -50,7 +51,10 @@ namespace World
 		entt::entity m_BoundEntity { entt::null };
 
 		std::string m_GraphAssetPath;
+		std::string m_ObservedRuleBinding;
+		bool m_ExplicitGraphOpen = false;
 		std::string m_ScriptOperatorPath;
+		std::string m_ScriptTemplatePath { "scripts/pcg/custom_filter.luau" };
 
 		float m_BoundsRadius { 50.0f };
 		float m_BoundsHeight { 40.0f };
@@ -75,11 +79,6 @@ namespace World
 		std::vector<PCGSpawnPoint> m_CachedPoints;
 		std::string m_StatusFeedback;
 
-		std::vector<std::string> m_CachedMeshOptions;
-		std::vector<std::string> m_CachedMaterialOptions;
-		std::vector<std::string> m_CachedRuleGraphOptions;
-		std::vector<std::string> m_CachedScriptOptions;
-		bool m_AssetCachesInitialized { false };
 		std::string m_PanelTitle { "PCG 程序化生成工作台" };
 	};
 }

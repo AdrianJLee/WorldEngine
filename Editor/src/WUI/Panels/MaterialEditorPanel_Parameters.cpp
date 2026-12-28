@@ -1,5 +1,8 @@
 #include "MaterialEditorPanel_Internal.h"
 #include "WUI/Common/PanelTargets.h"
+#include "World/Command/CommandHistory.h"
+
+#include <optional>
 
 namespace World
 {
@@ -8,6 +11,75 @@ using namespace MaterialEditorPanelDetail;
 
 namespace
 {
+	// An empty string explicitly unbinds a texture. No override means inherit instead.
+	class TextureOverrideEdit final : public IEditorCommand
+	{
+	public:
+		using Value = std::optional<std::string>;
+
+		TextureOverrideEdit(const Ref<Material>& material, MaterialField field, const std::string& param,
+			Value before, Value after)
+			: m_Target(material), m_Field(field), m_Param(param), m_Shader(material->ShaderPath()),
+			  m_Before(std::move(before)), m_After(std::move(after)) {}
+
+		void Execute() override { Apply(m_After); }
+		void Undo() override { Apply(m_Before); }
+		std::string_view GetName() const override { return "Edit Material Texture"; }
+
+	private:
+		void Apply(const Value& value)
+		{
+			const auto material = m_Target.lock();
+			if (!material) return;
+			if (!m_Param.empty())
+			{
+				const auto* decl = FindParamDecl(material->Params(), m_Param);
+				if (m_Shader != material->ShaderPath() || !decl || decl->Type != ParamType::Texture2D)
+					return;
+				if (value) material->SetParamOverride(m_Param, *value);
+				else material->RevertParam(m_Param);
+			}
+			else if (!value)
+				material->RevertField(m_Field);
+			else
+			{
+				switch (m_Field)
+				{
+					case MaterialField::AlbedoTexture: material->SetAlbedoTexture(*value); break;
+					case MaterialField::NormalTexture: material->SetNormalTexture(*value); break;
+					case MaterialField::MetallicRoughnessTexture: material->SetMetallicRoughnessTexture(*value); break;
+					case MaterialField::OcclusionTexture: material->SetOcclusionTexture(*value); break;
+					case MaterialField::EmissiveTexture: material->SetEmissiveTexture(*value); break;
+					case MaterialField::HeightTexture: material->SetHeightTexture(*value); break;
+					case MaterialField::WrinkleNormalTexture: material->SetWrinkleNormalTexture(*value); break;
+					default: return;
+				}
+			}
+			material->MarkDirty(true);
+			Editor::InvalidateTextureRefCatalog();
+		}
+
+		std::weak_ptr<Material> m_Target;
+		MaterialField m_Field;
+		std::string m_Param, m_Shader;
+		Value m_Before, m_After;
+	};
+
+	void CommitTextureOverride(PanelHost& host, const Ref<Material>& material, MaterialField field,
+		const std::string& param, const std::string& current, TextureOverrideEdit::Value next)
+	{
+		if (host.IsReadOnlyMode()) return;
+		TextureOverrideEdit::Value before;
+		if (param.empty() ? material->HasOverride(field) : material->HasParamOverride(param))
+			before = current;
+		if (before == next) return;
+		const uint32_t revision = material->GetRevision();
+		auto edit = std::make_unique<TextureOverrideEdit>(material, field, param, std::move(before), std::move(next));
+		edit->Execute();
+		if (material->GetRevision() != revision)
+			host.PushCommand(std::move(edit));
+	}
+
 	bool IsV4CharacterField(const std::string& key, MaterialField* outField = nullptr)
 	{
 		struct V4Entry { const char* Key; MaterialField Field; };
@@ -239,7 +311,7 @@ float MaterialEditorPanel::DrawShaderParamSection(Wui::WuiContext& ctx, PanelHos
 				const Wui::WuiRect controlRect { controlX,
 					y + (layout.StackLabel ? 18.0f : 0.0f),
 					layout.StackLabel ? stackedControlWidth : inlineControlWidth,
-					textureDecl ? 22.0f : std::max(22.0f, rowHeight - 4.0f) };
+					textureDecl ? 20.0f : std::max(22.0f, rowHeight - 4.0f) };
 				const Wui::WuiRect resetRect { rowX + rowWidth - kResetWidth - 2.0f, y + 1.0f,
 					kResetWidth, kResetWidth };
 				NoteFocusOwningRect(controlRect);
@@ -260,7 +332,10 @@ float MaterialEditorPanel::DrawShaderParamSection(Wui::WuiContext& ctx, PanelHos
 					if (NormalizeParamValue(decl.Type, normalized, &normalized, &valueError))
 					{
 						const uint32_t revision = m_Material->GetRevision();
-						m_Material->SetParamOverride(decl.Name, normalized);
+						if (textureDecl)
+							CommitTextureOverride(host, m_Material, MaterialField::Count, decl.Name, resolved, normalized);
+						else
+							m_Material->SetParamOverride(decl.Name, normalized);
 						if (m_Material->GetRevision() != revision)
 							m_Material->MarkDirty(true);
 						m_Status = m_TextureChoiceNote.empty()
@@ -287,7 +362,10 @@ float MaterialEditorPanel::DrawShaderParamSection(Wui::WuiContext& ctx, PanelHos
 					theme, label, resetDoc))
 				{
 					const uint32_t revision = m_Material->GetRevision();
-					m_Material->RevertParam(decl.Name);
+					if (textureDecl)
+						CommitTextureOverride(host, m_Material, MaterialField::Count, decl.Name, resolved, std::nullopt);
+					else
+						m_Material->RevertParam(decl.Name);
 					if (m_Material->GetRevision() != revision)
 						m_Material->MarkDirty(true);
 				}
@@ -400,7 +478,6 @@ void MaterialEditorPanel::DrawParameterRow(Wui::WuiContext& ctx, PanelHost& host
 				: std::min(kLabelColumnMax, std::max(84.0f, width * 0.36f)));
 		const float labelY = stacked ? y + 1.0f : y + 4.0f;
 		const float controlY = stacked ? y + 20.0f : y;
-		const float controlHeight = stacked ? 20.0f : 22.0f;
 		const RowControl control = RowControlForParam(row.Key);
 		const bool hasResetSlot = row.HasReset && !row.ReadOnly && control != RowControl::Button;
 		const bool reserveResetSlot = hasResetSlot || (gridCell && row.ReadOnly);
@@ -408,6 +485,7 @@ void MaterialEditorPanel::DrawParameterRow(Wui::WuiContext& ctx, PanelHost& host
 			|| row.Key == std::string("mr_tex") || row.Key == std::string("occ_tex")
 			|| row.Key == std::string("emissive_tex") || row.Key == std::string("height_tex")
 			|| row.Key == std::string("wrinkle_normal_tex");
+		const float controlHeight = stacked || textureRow ? 20.0f : 22.0f;
 		const float controlX = stacked ? x : x + labelWidth + 8.0f;
 		const float reserved = reserveResetSlot ? kResetWidth + 6.0f : 0.0f;
 		const float controlWidth = std::max(60.0f, width - (controlX - x) - reserved);
@@ -686,52 +764,18 @@ void MaterialEditorPanel::DrawParameterRow(Wui::WuiContext& ctx, PanelHost& host
 		else if (textureRow)
 		{
 			const std::string current = resolveTexSlot(row.Key);
-			RegisterSlotDrop(ctx, host, row.Key, controlRect);
-			std::string dropped;
-			const bool consumedDrop = TakeSlotDrop(host, row.Key, &dropped);
-			auto options = Editor::TexturePickerOptions(current, row.Label, "material." + row.Key,
-				consumedDrop ? dropped : std::string(), false, ctx.IsPopupOpen(controlId));
-			bool revealRequested = false;
-			options.RevealRequested = &revealRequested;
-			std::string value = current;
-			const bool changed = Wui::WuiTexturePicker(ctx, controlId, controlRect, value, options, theme);
-			if (changed)
+			std::string chosen;
+			if (DrawTextureReference(ctx, host, controlId, controlRect, row.Label, rowDoc, current, chosen))
 			{
-				std::string importNote;
-				const std::string chosen = Editor::NormalizeTextureChoice(value, &importNote);
-				m_TextureChoiceNote.clear();
-				if (chosen != current)
+				CommitTextureOverride(host, m_Material, row.Field, {}, current, chosen);
+				if (!m_TextureChoiceNote.empty())
 				{
-					applyEdit([&]
-					{
-						if (row.Key == "normal") m_Material->SetNormalTexture(chosen);
-						else if (row.Key == "mr_tex") m_Material->SetMetallicRoughnessTexture(chosen);
-						else if (row.Key == "occ_tex") m_Material->SetOcclusionTexture(chosen);
-						else if (row.Key == "emissive_tex") m_Material->SetEmissiveTexture(chosen);
-						else if (row.Key == "height_tex") m_Material->SetHeightTexture(chosen);
-						else if (row.Key == "wrinkle_normal_tex") m_Material->SetWrinkleNormalTexture(chosen);
-						else m_Material->SetAlbedoTexture(chosen);
-					});
-					Editor::InvalidateTextureRefCatalog();
-					m_ValidationRevision = 0;
-					if (!importNote.empty())
-					{
-						m_Status = importNote;
-						m_StatusIsError = false;
-					}
-					else if (consumedDrop)
-					{
-						m_Status = Wui::Tr("panel.material.status.texture_dropped",
-							"Texture assigned by drop: ") + chosen;
-						m_StatusIsError = false;
-					}
-					WLD_CORE_INFO("[material-ui] texture pick '{0}' -> slot '{1}' (assigned '{2}')", value,
-						row.Key, chosen);
+					m_Status = std::move(m_TextureChoiceNote);
+					m_TextureChoiceNote.clear();
+					m_StatusIsError = false;
 				}
 			}
-			if (revealRequested)
-				RevealTextureRef(host, value.empty() ? current : value);
-			const std::string shown = changed ? value : current;
+			const std::string& shown = resolveTexSlot(row.Key);
 			if (!shown.empty() && a11yOn)
 			{
 				Wui::WuiAccessNode node;
@@ -862,30 +906,28 @@ void MaterialEditorPanel::DrawParameterRow(Wui::WuiContext& ctx, PanelHost& host
 			if (Wui::ResetDefaultButton(ctx, resetWuiId, resetRect, row.Modified,
 				theme, resetLabel, resetDoc))
 			{
-				if (row.HasField)
-				{
+				if (textureRow)
+					CommitTextureOverride(host, m_Material, row.Field, {}, resolveTexSlot(row.Key), std::nullopt);
+				else if (row.HasField)
 					m_Material->RevertField(row.Field);
-					if (textureRow)
-					{
-						Editor::InvalidateTextureRefCatalog();
-						m_ValidationRevision = 0;
-					}
-				}
 				else
-				{
 					SetFieldToDefault(row.Key);
-				}
 			}
 			AnnotateNode(ctx, resetWuiId, resetLabel, resetDoc);
-			if (PanelTargets::Press(ctx, resetId, rowRect, PanelTargets::Id(m_Path), 1,
+			// Keep the existing right-click reset on the label, leaving the asset field's menu exclusive.
+			Wui::WuiRect resetTarget = rowRect;
+			if (textureRow)
+			{
+				if (stacked) resetTarget.H = controlY - y;
+				else resetTarget.W = controlX - x;
+			}
+			if (PanelTargets::Press(ctx, resetId, resetTarget, PanelTargets::Id(m_Path), 1,
 				!host.IsReadOnlyMode() && row.HasField && row.Modified).Pressed)
 			{
-				m_Material->RevertField(row.Field);
 				if (textureRow)
-				{
-					Editor::InvalidateTextureRefCatalog();
-					m_ValidationRevision = 0;
-				}
+					CommitTextureOverride(host, m_Material, row.Field, {}, resolveTexSlot(row.Key), std::nullopt);
+				else
+					m_Material->RevertField(row.Field);
 			}
 		}
 		AnnotateNode(ctx, controlId, row.Label, rowDoc);

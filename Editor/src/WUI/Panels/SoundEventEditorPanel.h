@@ -6,6 +6,7 @@
 #include "World/WUI/WuiCodeEditor.h"
 #include "World/WUI/WuiTextBuffer.h"
 
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -60,6 +61,7 @@ namespace World
 
 		// Sidebar & Layout
 		float m_SidebarWidth { 230.0f };
+		float m_VisualScrollY = 0.0f;
 		std::string m_SearchFilter;
 		std::vector<std::string> m_AvailableSoundFiles;
 
@@ -70,19 +72,15 @@ namespace World
 		bool m_CodeStatusIsError { false };
 		bool m_CodeInitialized { false };
 
-		// Available audio slices for picker
-		std::vector<std::string> m_AvailableSliceAssets;
-		int m_SelectedSliceAssetIndex { 0 };
+		uint64_t m_AudioIndexGeneration = 0;
+		std::string m_SelectedSlicePath;
+		std::string m_DefaultSlicePath;
 		bool m_InitialScanDone { false };
 
 		// Temporary input buffers for dynamic containers
 		std::string m_EventIdBuffer;
 		std::string m_NewBranchName { "Default" };
-		std::string m_NewBranchPath;
 		float m_NewBlendThreshold { 1000.0f };
-		std::string m_NewBlendPath;
-		float m_NewLayerVol { 1.0f };
-		std::string m_NewLayerPath;
 
 		// Visual Properties State
 		int m_SelectedBusIndex { 2 }; // Default SFX

@@ -3075,7 +3075,15 @@ add_dependencies(WorldScriptOverhaulTests WeCopyRuntimeDllForTests)
 
 # Project Settings: schema backward compatibility, YAML round-trip, subsystem linkages, and headless SettingsPanel two-way penetration.
 add_executable(WorldProjectSettingsTests
+    World/AssetReferenceFieldTests.cpp
     World/ProjectSettingsTests.cpp
+    "${CMAKE_SOURCE_DIR}/Editor/src/WUI/Common/AssetImageInspection.cpp"
+    "${CMAKE_SOURCE_DIR}/Editor/src/WUI/Common/AssetMediaInspection.cpp"
+    "${CMAKE_SOURCE_DIR}/Editor/src/WUI/Common/AssetSceneInspection.cpp"
+    "${CMAKE_SOURCE_DIR}/Editor/src/WUI/Common/AssetDropBridge.cpp"
+    "${CMAKE_SOURCE_DIR}/Editor/src/WUI/Common/AssetReferenceField.cpp"
+    "${CMAKE_SOURCE_DIR}/Editor/src/WUI/Common/AssetSearchIndex.cpp"
+    "${CMAKE_SOURCE_DIR}/Editor/src/WUI/Common/AssetThumbnailRenderer.cpp"
     "${CMAKE_SOURCE_DIR}/Editor/src/WUI/Shell/SettingsUi.cpp"
     "${CMAKE_SOURCE_DIR}/Editor/src/WUI/Panels/SettingsPanel.cpp"
     "${CMAKE_SOURCE_DIR}/Editor/src/WUI/Panels/SettingsPanel_Categories.cpp"

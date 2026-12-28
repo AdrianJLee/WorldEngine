@@ -4,6 +4,8 @@
 #include "World/WUI/WuiWidgets.h"
 #include "World/WUI/Widgets/WuiChrome.h"
 #include "WUI/Common/EditorPanel.h"
+#include "WUI/Common/AssetReferenceField.h"
+#include "WUI/Common/AssetSearchIndex.h"
 #include "World/Terrain/Terrain.h"
 #include "World/Terrain/TerrainRenderer.h"
 #include "World/Foliage/Foliage.h"
@@ -18,6 +20,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <sstream>
 
 namespace World
@@ -98,129 +101,96 @@ namespace World
 			asset.RuleGraph = graph;
 			return asset.SaveToFile(fullPath.string(), error);
 		}
+
+		bool CreatePcgScript(std::string target, std::string& logicalPath)
+		{
+			std::replace(target.begin(), target.end(), '\\', '/');
+			if (target.rfind("assets/", 0) == 0) target.erase(0, 7);
+			const auto& root = Paths::AssetRoot();
+			if (root.empty() || target.empty() || target.front() == '/' || target.find_first_of(":\r\n\t") != std::string::npos
+				|| target.find('\0') != std::string::npos || target.rfind("engine/", 0) == 0
+				|| !Editor::AssetSearch::Matches(target, ".luau|.lua"))
+				return false;
+			const auto requested = std::filesystem::u8path(target);
+			for (const auto& component : requested)
+				if (component.empty() || component == "." || component == "..") return false;
+			const auto path = root / requested;
+			std::error_code ec;
+			const auto relative = std::filesystem::relative(path, root, ec);
+			if (ec || relative.empty() || relative.is_absolute() || *relative.begin() == "..") return false;
+			std::filesystem::create_directories(path.parent_path(), ec);
+			if (ec) return false;
+
+			static constexpr char source[] =
+				"-- PCG Custom Operator Sandbox\n"
+				"-- Process points stream with dynamic attributes\n"
+				"local Operator = {}\n\n"
+				"function Operator.Process(pointData)\n"
+				"    local points = pointData.Points\n"
+				"    local filtered = {}\n"
+				"    for i, pt in ipairs(points) do\n"
+				"        -- Custom distance attenuation, clustering or aspect filter\n"
+				"        if pt.Steepness < 35.0 and pt.Position.y > 5.0 then\n"
+				"            table.insert(filtered, pt)\n"
+				"        end\n"
+				"    end\n"
+				"    pointData.Points = filtered\n"
+				"    pointData.GlobalAttributes:SetFloat(\"CustomFilteredCount\", #filtered)\n"
+				"    return pointData\n"
+				"end\n\n"
+				"return Operator\n";
+#ifdef _WIN32
+			auto* file = _wfopen(path.c_str(), L"wbx");
+#else
+			auto* file = std::fopen(path.c_str(), "wbx");
+#endif
+			if (!file) return false;
+			const auto count = std::fwrite(source, 1, sizeof(source) - 1, file);
+			if (std::fclose(file) != 0 || count != sizeof(source) - 1) return false;
+			std::ifstream verify(path, std::ios::binary);
+			if (!verify || std::string(std::istreambuf_iterator<char>(verify), {}) != source) return false;
+			logicalPath = relative.generic_u8string();
+			return true;
+		}
 	}
 
-	PCGEditorPanel::PCGEditorPanel()
-	{
-		RefreshAssetCaches();
-	}
+	PCGEditorPanel::PCGEditorPanel() = default;
 
 	void PCGEditorPanel::RefreshAssetCaches()
 	{
-		m_CachedMeshOptions.clear();
-		m_CachedMeshOptions.push_back(Wui::Tr("panel.pcg.opts.no_model", "(无网格模型)"));
-		auto addMesh = [this](const std::string& p) {
-			if (p.empty()) return;
-			for (const auto& ex : m_CachedMeshOptions) { if (ex == p) return; }
-			m_CachedMeshOptions.push_back(p);
-		};
+		Editor::AssetSearch::Invalidate();
+	}
 
-		addMesh("engine/models/foliage/grass_cluster.wmodel");
-		addMesh("engine/models/foliage/wild_flower.wmodel");
-		addMesh("engine/models/foliage/bush_cluster.wmodel");
-		addMesh("engine/models/foliage/fern_cluster.wmodel");
-		addMesh("engine/models/foliage/scatter_pebble.wmodel");
-		addMesh("engine/models/primitives/sphere.wmodel");
-		addMesh("engine/models/primitives/cube.wmodel");
-		addMesh("engine/models/primitives/plane.wmodel");
-		addMesh("engine/models/characters/mannequin.wmodel");
-		addMesh("engine/models/debris_shard.wmodel");
-
-		m_CachedMaterialOptions.clear();
-		m_CachedMaterialOptions.push_back(Wui::Tr("panel.pcg.opts.default_mat", "(默认材质)"));
-		auto addMat = [this](const std::string& p) {
-			if (p.empty()) return;
-			for (const auto& ex : m_CachedMaterialOptions) { if (ex == p) return; }
-			m_CachedMaterialOptions.push_back(p);
-		};
-
-		addMat("engine/materials/particles/particle_alpha.wmat");
-		addMat("engine/materials/particles/particle_additive.wmat");
-		addMat("engine/materials/debris_rock.wmat");
-		addMat("engine/materials/foliage/grass_tuft.wmat");
-		addMat("engine/materials/foliage/bush_leaves.wmat");
-		addMat("engine/materials/foliage/fern_fronds.wmat");
-		addMat("engine/materials/foliage/wild_flower.wmat");
-		addMat("engine/materials/foliage/scatter_pebble.wmat");
-
-		m_CachedRuleGraphOptions.clear();
-		m_CachedRuleGraphOptions.push_back(Wui::Tr("panel.pcg.opts.blank_graph", "(空白规则图)"));
-		auto addGraph = [this](const std::string& p) {
-			if (p.empty()) return;
-			for (const auto& ex : m_CachedRuleGraphOptions) { if (ex == p) return; }
-			m_CachedRuleGraphOptions.push_back(p);
-		};
-
-		m_CachedScriptOptions.clear();
-		m_CachedScriptOptions.push_back(Wui::Tr("panel.pcg.opts.no_script", "(无脚本算子)"));
-		auto addScript = [this](const std::string& p) {
-			if (p.empty()) return;
-			for (const auto& ex : m_CachedScriptOptions) { if (ex == p) return; }
-			m_CachedScriptOptions.push_back(p);
-		};
-
-		std::error_code ec;
-		struct ScanRoot
-		{
-			std::filesystem::path Path;
-			bool IsEngineContent = false;
-		};
-		std::vector<ScanRoot> roots = {
-			{ Paths::AssetRoot(), false },
-			{ Paths::EngineContentRoot(), true }
-		};
-		for (const auto& root : roots)
-		{
-			if (root.Path.empty() || !std::filesystem::exists(root.Path, ec)) continue;
-			std::error_code iterEc;
-			for (const auto& entry : std::filesystem::recursive_directory_iterator(root.Path, std::filesystem::directory_options::skip_permission_denied, iterEc))
-			{
-				if (iterEc) break;
-				std::error_code entryEc;
-				if (!entry.is_regular_file(entryEc)) continue;
-				std::string ext = entry.path().extension().string();
-				std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-				std::filesystem::path rel = std::filesystem::relative(entry.path(), root.Path, entryEc);
-				if (entryEc || rel.empty()) continue;
-				std::string logical = root.IsEngineContent ? ("engine/" + rel.generic_string()) : rel.generic_string();
-
-				if (ext == ".wmodel" || ext == ".obj" || ext == ".fbx" || ext == ".gltf" || ext == ".glb")
-					addMesh(logical);
-				else if (ext == ".wmat" || ext == ".mat" || ext == ".material")
-					addMat(logical);
-				else if (ext == ".wpcggraph" || ext == ".wpcg")
-					addGraph(logical);
-				else if (ext == ".luau" || ext == ".lua")
-					addScript(logical);
-			}
-		}
-
-		m_AssetCachesInitialized = true;
+	void PCGEditorPanel::ResetGraphPreview()
+	{
+		m_CachedPoints.clear();
+		PCGBiomeGenerator::GetSharedPreviewPoints().clear();
+		PCGBiomeGenerator::SetSharedPreviewActive(false);
+		m_ExpandedLayerIdx = PCGBiomeGenerator::GetActiveRuleGraph().Layers.empty() ? -1 : 0;
 	}
 
 	void PCGEditorPanel::LoadGraphAsset(const std::string& logicalOrPhysicalPath)
 	{
 		if (logicalOrPhysicalPath.empty()) return;
-		m_GraphAssetPath = logicalOrPhysicalPath;
-		std::filesystem::path physical = ResolvePcgAssetPath(logicalOrPhysicalPath);
-		std::error_code ec;
-		if (!physical.empty() && std::filesystem::exists(physical, ec))
+		PCGRuleGraphDesc loaded;
+		std::string err;
+		if (!LoadRuleGraphFromPath(ResolvePcgAssetPath(logicalOrPhysicalPath), loaded, &err))
 		{
-			std::string err;
-			if (LoadRuleGraphFromPath(physical, PCGBiomeGenerator::GetMutableRuleGraph(), &err))
-			{
-				m_StatusFeedback = Wui::TrFormat("panel.pcg.status.loaded_graph", "已成功加载 PCG 规则图资产: {path}", {{"path", logicalOrPhysicalPath}});
-			}
-			else
-			{
-				m_StatusFeedback = Wui::TrFormat("panel.pcg.status.load_graph_failed", "加载 PCG 规则图资产失败: {err}", {{"err", err}});
-			}
+			m_StatusFeedback = Wui::TrFormat("panel.pcg.status.load_graph_failed", "加载 PCG 规则图资产失败: {err}", {{"err", err}});
+			return;
 		}
+		m_ExplicitGraphOpen = true;
+		m_GraphAssetPath = logicalOrPhysicalPath;
+		PCGBiomeGenerator::GetMutableRuleGraph() = std::move(loaded);
+		ResetGraphPreview();
+		m_StatusFeedback = Wui::TrFormat("panel.pcg.status.loaded_graph", "已成功加载 PCG 规则图资产: {path}", {{"path", logicalOrPhysicalPath}});
 	}
 
 	void PCGEditorPanel::BindEntity(entt::entity e)
 	{
 		m_BoundEntity = e;
+		m_ObservedRuleBinding.clear();
+		m_ExplicitGraphOpen = false;
 	}
 
 	float PCGEditorPanel::EstimateTabContentHeight() const
@@ -271,10 +241,6 @@ namespace World
 		if (rect.W <= 16.0f || rect.H <= 16.0f)
 			return;
 		m_PanelTitle = Wui::Tr("panel.pcg.title", "PCG 程序化生成工作台");
-		if (!m_AssetCachesInitialized)
-		{
-			RefreshAssetCaches();
-		}
 
 		const Wui::WuiTheme& theme = host.Theme();
 		const float pad = theme.Pad;
@@ -366,7 +332,27 @@ namespace World
 			m_Seed = static_cast<int32_t>(comp.Seed);
 			m_AutoDeformTerrain = comp.AutoDeformTerrain;
 			m_LivePreview = comp.LivePreview;
+
+			// Follow Inspector edits and entity changes without replacing an explicitly opened graph.
+			const auto& rulePath = StringPool::Get().PathOf(comp.RuleAsset.Path);
+			const auto binding = std::to_string(reinterpret_cast<uintptr_t>(activeScene.get())) + "/"
+				+ std::to_string(static_cast<uint32_t>(m_BoundEntity)) + "/" + rulePath;
+			if (binding != m_ObservedRuleBinding)
+			{
+				m_ObservedRuleBinding = binding;
+				if (!m_ExplicitGraphOpen)
+				{
+					// Do not expose the last entity's layers or spawn points if the
+					// new reference is empty or could not be loaded.
+					m_GraphAssetPath = rulePath;
+					PCGBiomeGenerator::ResetRuleGraphToDefault(comp);
+					ResetGraphPreview();
+					m_StatusFeedback.clear();
+					if (!rulePath.empty()) LoadGraphAsset(rulePath);
+				}
+			}
 		}
+		m_ExplicitGraphOpen = false;
 
 		Wui::Label(ctx, { startX, curY }, m_StatusFeedback.c_str(), theme.Accent, theme.FontSizeSmall);
 		curY += 20.0f;
@@ -390,7 +376,7 @@ namespace World
 
 		if (Wui::BeginScrollArea(ctx, scrollAreaRect, contentH, m_TabScrollY, theme, Wui::HashId("pcg.scroll_area")))
 		{
-			float tabCurY = scrollAreaRect.Y;
+			float tabCurY = scrollAreaRect.Y - m_TabScrollY;
 			const float tabContentW = contentW - 12.0f;
 
 			switch (m_ActiveTab)
@@ -479,10 +465,12 @@ namespace World
 			else
 			{
 				std::filesystem::path fullPath = ResolvePcgAssetPath(m_GraphAssetPath);
-				if (!fullPath.empty() && LoadRuleGraphFromPath(fullPath, graph))
+				PCGRuleGraphDesc reloaded;
+				if (!fullPath.empty() && LoadRuleGraphFromPath(fullPath, reloaded))
 				{
+					graph = std::move(reloaded);
 					if (boundCompPtr) boundCompPtr->RuleAsset = AssetRef::FromPath(m_GraphAssetPath);
-					m_ExpandedLayerIdx = 0;
+					ResetGraphPreview();
 					m_StatusFeedback = Wui::TrFormat("panel.pcg.status.loaded_graph", "已成功加载 PCG 规则图资产: {path}", {{"path", m_GraphAssetPath}});
 					host.MarkDocumentDirty();
 				}
@@ -496,7 +484,7 @@ namespace World
 		if (Wui::Button(ctx, Wui::HashId("pcg.btn.clear_all_layers"), { startX + (btnW4 + theme.PadSmall) * 3.0f, curY, btnW4, 24.0f }, Wui::Tr("panel.pcg.rules.clear_canvas", "清空画布"), theme))
 		{
 			graph.Layers.clear();
-			m_ExpandedLayerIdx = -1;
+			ResetGraphPreview();
 			m_StatusFeedback = Wui::Tr("panel.pcg.status.cleared_layers", "已清空所有规则图层并恢复空白画布。");
 			host.MarkDocumentDirty();
 		}
@@ -508,61 +496,45 @@ namespace World
 		}
 		curY += 30.0f;
 
-		Wui::Label(ctx, { startX, curY + 2.0f }, Wui::Tr("panel.pcg.rules.graph_file", "PCG 规则图资产 (.wpcggraph):").c_str(), theme.TextMuted, theme.FontSizeSmall);
-		auto& graphOptions = m_CachedRuleGraphOptions;
-		int curGraphIdx = 0;
-		for (size_t gi = 0; gi < graphOptions.size(); ++gi)
+		const auto owner = std::to_string(reinterpret_cast<uintptr_t>(activeScene.get())) + "/"
+			+ std::to_string(static_cast<uint32_t>(m_BoundEntity));
+		const auto graphLabel = Wui::Tr("panel.pcg.rules.graph_file", "PCG rule graph (.wpcggraph):");
+		Wui::Label(ctx, { startX, curY + 4.0f }, graphLabel, theme.TextMuted, theme.FontSizeSmall);
+		Editor::AssetFieldOptions graphOptions;
+		graphOptions.Extensions = ".wpcggraph|.wpcg";
+		graphOptions.AllowEngine = false; // PCGGraphAsset::GetOrLoad resolves project paths.
+		graphOptions.Owner = owner;
+		graphOptions.Enabled = !host.IsReadOnlyMode();
+		graphOptions.EmptyLabel = Wui::Tr("panel.pcg.opts.blank_graph", "(Blank rule graph)");
+		graphOptions.Tooltip = Wui::Tr("panel.pcg.rules.pick_title", "Choose a PCG rule graph");
+		PCGRuleGraphDesc loaded;
+		graphOptions.ValidateCommit = [&](const std::string& picked) {
+			if (picked.empty()) return true;
+			std::string error;
+			if (LoadRuleGraphFromPath(ResolvePcgAssetPath(picked), loaded, &error)) return true;
+			m_StatusFeedback = Wui::TrFormat("panel.pcg.status.load_graph_failed", "Failed to load the rule graph: {err}", {{"err", error}});
+			return false;
+		};
+		if (Editor::AssetReferenceField(ctx, Wui::HashId("pcg.combo.graph_path"),
+			{ startX + 160.0f, curY, contentW - 160.0f, 24.0f }, graphLabel, m_GraphAssetPath, graphOptions, host))
 		{
-			if (graphOptions[gi] == m_GraphAssetPath)
+			if (!m_GraphAssetPath.empty())
 			{
-				curGraphIdx = static_cast<int>(gi);
-				break;
-			}
-		}
-		if (curGraphIdx == 0 && !m_GraphAssetPath.empty() && m_GraphAssetPath != graphOptions[0])
-		{
-			graphOptions.push_back(m_GraphAssetPath);
-			curGraphIdx = static_cast<int>(graphOptions.size() - 1);
-		}
-
-		const Wui::WuiRect graphComboRect { startX + 160.0f, curY, contentW - 260.0f, 22.0f };
-		if (Wui::SearchableCombo(ctx, Wui::HashId("pcg.combo.graph_path"), graphComboRect, "", graphOptions, curGraphIdx, theme))
-		{
-			if (curGraphIdx <= 0)
-			{
-				m_GraphAssetPath.clear();
-				if (boundCompPtr) boundCompPtr->RuleAsset = AssetRef{};
-				host.MarkDocumentDirty();
+				graph = std::move(loaded);
+				m_StatusFeedback = Wui::TrFormat("panel.pcg.status.loaded_graph", "Loaded PCG rule graph: {path}", {{"path", m_GraphAssetPath}});
 			}
 			else
 			{
-				m_GraphAssetPath = graphOptions[curGraphIdx];
-				if (boundCompPtr) boundCompPtr->RuleAsset = AssetRef::FromPath(m_GraphAssetPath);
-				std::filesystem::path fullPath = ResolvePcgAssetPath(m_GraphAssetPath);
-				if (!fullPath.empty() && LoadRuleGraphFromPath(fullPath, graph))
-				{
-					m_StatusFeedback = Wui::TrFormat("panel.pcg.status.loaded_graph", "已成功加载 PCG 规则图资产: {path}", {{"path", m_GraphAssetPath}});
-				}
+				graph = PCGRuleGraphDesc::CreateBlank();
+				m_StatusFeedback.clear();
+			}
+			ResetGraphPreview();
+			if (boundCompPtr)
+			{
+				boundCompPtr->RuleAsset = m_GraphAssetPath.empty() ? AssetRef{} : AssetRef::FromPath(m_GraphAssetPath);
+				m_ObservedRuleBinding = owner + "/" + m_GraphAssetPath;
 				host.MarkDocumentDirty();
 			}
-		}
-
-		if (Wui::Button(ctx, Wui::HashId("pcg.btn.pick_graph"), { startX + contentW - 95.0f, curY, 95.0f, 22.0f }, Wui::Tr("panel.pcg.rules.pick_btn", "选择资产...").c_str(), theme))
-		{
-			host.OpenAssetPicker(Wui::Tr("panel.pcg.rules.pick_title", "选择 PCG 规则图资产"), AssetCategory::Unknown, [this, &host, boundCompPtr](const std::string& picked) {
-				if (!picked.empty())
-				{
-					m_GraphAssetPath = picked;
-					if (boundCompPtr) boundCompPtr->RuleAsset = AssetRef::FromPath(picked);
-					auto& graph = PCGBiomeGenerator::GetMutableRuleGraph();
-					std::filesystem::path fullPath = ResolvePcgAssetPath(picked);
-					if (!fullPath.empty() && LoadRuleGraphFromPath(fullPath, graph))
-					{
-						m_StatusFeedback = Wui::TrFormat("panel.pcg.status.loaded_graph", "已成功加载 PCG 规则图资产: {path}", {{"path", picked}});
-					}
-					host.MarkDocumentDirty();
-				}
-			});
 		}
 		curY += 26.0f;
 
@@ -726,85 +698,30 @@ namespace World
 					}
 					entSubY += 24.0f;
 
-					Wui::Label(ctx, { innerX, entSubY + 2.0f }, Wui::Tr("panel.pcg.entry.mesh", "静态网格模型:").c_str(), theme.TextMuted, theme.FontSizeSmall);
-					std::string meshPath = entry.MeshAsset.HasPath() ? StringPool::Get().PathOf(entry.MeshAsset.Path) : "";
-					auto& meshOptions = m_CachedMeshOptions;
-					int curMeshIdx = 0;
-					for (size_t mi = 0; mi < meshOptions.size(); ++mi)
+					const auto suffix = std::to_string(i) + "." + std::to_string(j);
+					const auto entryOwner = owner + "/" + m_GraphAssetPath + "/" + suffix + "/" + layer.LayerName + "/" + entry.Name;
+					const auto drawEntryAsset = [&](const char* key, const std::string& label, const std::string& empty,
+						const char* extensions, AssetRef& reference)
 					{
-						if (meshOptions[mi] == meshPath)
+						Wui::Label(ctx, { innerX, entSubY + 2.0f }, label, theme.TextMuted, theme.FontSizeSmall);
+						Editor::AssetFieldOptions options;
+						options.Extensions = extensions;
+						options.Owner = entryOwner;
+						options.Enabled = !host.IsReadOnlyMode();
+						options.EmptyLabel = empty;
+						std::string path = StringPool::Get().PathOf(reference.Path);
+						if (Editor::AssetReferenceField(ctx, Wui::HashId((std::string(key) + suffix).c_str()),
+							{ innerX + 130.0f, entSubY, innerW - 130.0f, 20.0f }, label, path, options, host))
 						{
-							curMeshIdx = static_cast<int>(mi);
-							break;
+							reference = path.empty() ? AssetRef{} : AssetRef::FromPath(path);
+							host.MarkDocumentDirty();
 						}
-					}
-					if (curMeshIdx == 0 && !meshPath.empty() && meshPath != meshOptions[0])
-					{
-						meshOptions.push_back(meshPath);
-						curMeshIdx = static_cast<int>(meshOptions.size() - 1);
-					}
-
-					const Wui::WuiRect meshComboRect { innerX + 130.0f, entSubY, innerW - 230.0f, 20.0f };
-					if (Wui::SearchableCombo(ctx, Wui::HashId(("pcg.ent.mesh_combo." + std::to_string(i) + "." + std::to_string(j)).c_str()),
-						meshComboRect, "", meshOptions, curMeshIdx, theme))
-					{
-						const std::string picked = (curMeshIdx <= 0) ? "" : meshOptions[curMeshIdx];
-						entry.MeshAsset = AssetRef::FromPath(picked);
-						host.MarkDocumentDirty();
-					}
-
-					if (Wui::Button(ctx, Wui::HashId(("pcg.ent.pick_mesh." + std::to_string(i) + "." + std::to_string(j)).c_str()),
-						{ innerX + innerW - 95.0f, entSubY, 95.0f, 20.0f }, Wui::Tr("panel.pcg.entry.pick_model_btn", "选择模型...").c_str(), theme))
-					{
-						host.OpenAssetPicker(Wui::Tr("panel.pcg.entry.pick_mesh_title", "选择静态网格模型资产"), AssetCategory::Mesh, [&layer, j, &host](const std::string& picked) {
-							if (j < layer.Entries.size())
-							{
-								layer.Entries[j].MeshAsset = AssetRef::FromPath(picked);
-								host.MarkDocumentDirty();
-							}
-						});
-					}
-					entSubY += 24.0f;
-
-					Wui::Label(ctx, { innerX, entSubY + 2.0f }, Wui::Tr("panel.pcg.entry.mat", "覆写材质:").c_str(), theme.TextMuted, theme.FontSizeSmall);
-					std::string matPath = entry.MaterialAsset.HasPath() ? StringPool::Get().PathOf(entry.MaterialAsset.Path) : "";
-					auto& matOptions = m_CachedMaterialOptions;
-					int curMatIdx = 0;
-					for (size_t mai = 0; mai < matOptions.size(); ++mai)
-					{
-						if (matOptions[mai] == matPath)
-						{
-							curMatIdx = static_cast<int>(mai);
-							break;
-						}
-					}
-					if (curMatIdx == 0 && !matPath.empty() && matPath != matOptions[0])
-					{
-						matOptions.push_back(matPath);
-						curMatIdx = static_cast<int>(matOptions.size() - 1);
-					}
-
-					const Wui::WuiRect matComboRect { innerX + 130.0f, entSubY, innerW - 230.0f, 20.0f };
-					if (Wui::SearchableCombo(ctx, Wui::HashId(("pcg.ent.mat_combo." + std::to_string(i) + "." + std::to_string(j)).c_str()),
-						matComboRect, "", matOptions, curMatIdx, theme))
-					{
-						const std::string picked = (curMatIdx <= 0) ? "" : matOptions[curMatIdx];
-						entry.MaterialAsset = AssetRef::FromPath(picked);
-						host.MarkDocumentDirty();
-					}
-
-					if (Wui::Button(ctx, Wui::HashId(("pcg.ent.pick_mat." + std::to_string(i) + "." + std::to_string(j)).c_str()),
-						{ innerX + innerW - 95.0f, entSubY, 95.0f, 20.0f }, Wui::Tr("panel.pcg.entry.pick_mat_btn", "选择材质...").c_str(), theme))
-					{
-						host.OpenAssetPicker(Wui::Tr("panel.pcg.entry.pick_mat_title", "选择覆写材质贴图资产"), AssetCategory::Material, [&layer, j, &host](const std::string& picked) {
-							if (j < layer.Entries.size())
-							{
-								layer.Entries[j].MaterialAsset = AssetRef::FromPath(picked);
-								host.MarkDocumentDirty();
-							}
-						});
-					}
-					entSubY += 24.0f;
+						entSubY += 24.0f;
+					};
+					drawEntryAsset("pcg.ent.mesh_combo.", Wui::Tr("panel.pcg.entry.mesh", "Static mesh:"),
+						Wui::Tr("panel.pcg.opts.no_model", "(No mesh)"), ".wmodel", entry.MeshAsset);
+					drawEntryAsset("pcg.ent.mat_combo.", Wui::Tr("panel.pcg.entry.mat", "Material override:"),
+						Wui::Tr("panel.pcg.opts.default_mat", "(Default material)"), ".wmat|.wtex", entry.MaterialAsset);
 
 					Wui::Label(ctx, { innerX, entSubY + 2.0f }, Wui::Tr("panel.pcg.entry.scale", "缩放范围 (最小/最大):").c_str(), theme.TextMuted, theme.FontSizeSmall);
 					Wui::DragFloat(ctx, Wui::HashId(("pcg.ent.smin." + std::to_string(i) + "." + std::to_string(j)).c_str()),
@@ -1057,7 +974,7 @@ namespace World
 		curY += 30.0f;
 	}
 
-		void PCGEditorPanel::RenderScriptingTab(Wui::WuiContext& ctx, float startX, float& curY, float contentW, const Wui::WuiTheme& theme, PanelHost& host)
+	void PCGEditorPanel::RenderScriptingTab(Wui::WuiContext& ctx, float startX, float& curY, float contentW, const Wui::WuiTheme& theme, PanelHost& host)
 	{
 		Wui::Label(ctx, { startX, curY + 2.0f }, Wui::Tr("panel.pcg.script.sub_title", "Luau 自定义规则算子沙盒").c_str(), theme.Accent, theme.FontSizeBody);
 		curY += 24.0f;
@@ -1070,60 +987,45 @@ namespace World
 		Wui::Label(ctx, { startX + 12.0f, curY + 32.0f }, Wui::Tr("panel.pcg.script.desc2", "通过动态属性集 (PCGAttributeSet) 与 Luau 脚本对点流进行二次运算过滤。").c_str(), theme.TextMuted, theme.FontSizeSmall);
 		curY += 74.0f;
 
-		Wui::Label(ctx, { startX, curY + 2.0f }, Wui::Tr("panel.pcg.script.file", "Luau 脚本文件 (.luau):").c_str(), theme.TextMuted, theme.FontSizeSmall);
-		Wui::TextField(ctx, Wui::HashId("pcg.script.path"), { startX + 180.0f, curY, contentW - 280.0f, 22.0f }, m_ScriptOperatorPath, theme);
-		if (Wui::Button(ctx, Wui::HashId("pcg.btn.pick_script"), { startX + contentW - 95.0f, curY, 95.0f, 22.0f }, Wui::Tr("panel.pcg.script.pick_btn", "选择脚本...").c_str(), theme))
-		{
-			host.OpenAssetPicker(Wui::Tr("panel.pcg.script.pick_title", "选择 PCG Luau 脚本资产"), AssetCategory::Script, [this, &host](const std::string& picked) {
-				if (!picked.empty())
-				{
-					m_ScriptOperatorPath = picked;
-					host.MarkDocumentDirty();
-				}
-			});
-		}
+		const auto scriptLabel = Wui::Tr("panel.pcg.script.file", "Luau script file (.luau):");
+		const auto templateLabel = Wui::Tr("panel.pcg.script.template_target", "Template output");
+		const float labelWidth = std::min(180.0f, contentW * 0.4f);
+		Wui::Label(ctx, { startX, curY + 4.0f }, scriptLabel, theme.TextMuted, theme.FontSizeSmall);
+		Editor::AssetFieldOptions options;
+		options.Extensions = ".lua|.luau";
+		options.Enabled = !host.IsReadOnlyMode();
+		options.Owner = m_GraphAssetPath + "/" + std::to_string(reinterpret_cast<uintptr_t>(host.GetActiveScene().get()))
+			+ "/" + std::to_string(static_cast<uint32_t>(m_BoundEntity));
+		options.EmptyLabel = Wui::Tr("panel.pcg.opts.no_script", "(No script operator)");
+		options.Tooltip = Wui::Tr("panel.pcg.script.pick_title", "Choose a PCG Luau script");
+		Editor::AssetReferenceField(ctx, Wui::HashId("pcg.script.path"),
+			{ startX + labelWidth, curY, contentW - labelWidth, 24.0f }, scriptLabel, m_ScriptOperatorPath, options, host);
+		curY += 28.0f;
+
+		// The output can name a new file. Selecting an operator must never turn it into a write target.
+		Wui::Label(ctx, { startX, curY + 4.0f }, templateLabel, theme.TextMuted, theme.FontSizeSmall);
+		const Wui::TextFieldA11y a11y { templateLabel, "scripts/pcg/custom_filter.luau" };
+		Wui::TextField(ctx, Wui::HashId("pcg.script.template_target"),
+			{ startX + labelWidth, curY, contentW - labelWidth, 24.0f }, m_ScriptTemplatePath, theme, nullptr, &a11y);
 		curY += 28.0f;
 
 		const float halfW = (contentW - theme.PadSmall) * 0.5f;
-		if (Wui::Button(ctx, Wui::HashId("pcg.script.gen_template"), { startX, curY, halfW, 26.0f }, Wui::Tr("panel.pcg.script.gen_template", "生成脚本模板").c_str(), theme))
+		const auto outputTip = Wui::Tr("panel.pcg.script.output_invalid", "Choose a new .luau or .lua file inside project assets.");
+		if (Wui::ActionButton(ctx, Wui::HashId("pcg.script.gen_template"), { startX, curY, halfW, 26.0f },
+			Wui::Tr("panel.pcg.script.gen_template", "Generate script template"), theme, options.Enabled, outputTip))
 		{
-			if (m_ScriptOperatorPath.empty())
-				m_ScriptOperatorPath = "scripts/pcg/custom_filter.luau";
-			std::filesystem::path fullPath = ResolvePcgAssetPath(m_ScriptOperatorPath, /*forWrite=*/true);
-			std::error_code ec;
-			std::filesystem::create_directories(fullPath.parent_path(), ec);
-			std::ofstream ofs(fullPath);
-			if (ofs.is_open())
+			if (CreatePcgScript(m_ScriptTemplatePath, m_ScriptOperatorPath))
 			{
-				ofs << "-- PCG Custom Operator Sandbox\n"
-					<< "-- Process points stream with dynamic attributes\n"
-					<< "local Operator = {}\n\n"
-					<< "function Operator.Process(pointData)\n"
-					<< "    local points = pointData.Points\n"
-					<< "    local filtered = {}\n"
-					<< "    for i, pt in ipairs(points) do\n"
-					<< "        -- Custom distance attenuation, clustering or aspect filter\n"
-					<< "        if pt.Steepness < 35.0 and pt.Position.y > 5.0 then\n"
-					<< "            table.insert(filtered, pt)\n"
-					<< "        end\n"
-					<< "    end\n"
-					<< "    pointData.Points = filtered\n"
-					<< "    pointData.GlobalAttributes:SetFloat(\"CustomFilteredCount\", #filtered)\n"
-					<< "    return pointData\n"
-					<< "end\n\n"
-					<< "return Operator\n";
-				ofs.close();
 				RefreshAssetCaches();
-				m_StatusFeedback = Wui::TrFormat("panel.pcg.status.template_generated", "已生成算子脚本模板: {path}", {{"path", m_ScriptOperatorPath}});
+				m_StatusFeedback = Wui::TrFormat("panel.pcg.status.template_generated", "Generated operator script template: {path}", {{"path", m_ScriptOperatorPath}});
 			}
-			host.MarkDocumentDirty();
+			else m_StatusFeedback = outputTip;
 		}
 
-		if (Wui::Button(ctx, Wui::HashId("pcg.script.execute"), { startX + halfW + theme.PadSmall, curY, halfW, 26.0f }, Wui::Tr("panel.pcg.script.execute", "执行脚本算子过滤"), theme))
-		{
-			m_StatusFeedback = Wui::Tr("panel.pcg.status.script_executed", "算子执行成功: 动态属性集已就绪，点云已按脚本规则完成二次过滤！");
-			host.MarkDocumentDirty();
-		}
+		if (Wui::ActionButton(ctx, Wui::HashId("pcg.script.open"), { startX + halfW + theme.PadSmall, curY, halfW, 26.0f },
+			Wui::Tr("panel.pcg.script.open", "Open script"), theme, !m_ScriptOperatorPath.empty(),
+			Wui::Tr("panel.pcg.script.open_tip", "Open the selected operator in the script editor.")))
+			host.OpenScriptEditor(m_ScriptOperatorPath);
 		curY += 32.0f;
 
 		Wui::Label(ctx, { startX, curY + 2.0f }, Wui::Tr("panel.pcg.script.attr_title", "PCG 属性集 (PCGAttributeSet):").c_str(), theme.Accent, theme.FontSizeSmall);

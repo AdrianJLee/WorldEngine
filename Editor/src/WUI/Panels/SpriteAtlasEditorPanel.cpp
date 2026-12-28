@@ -1,7 +1,8 @@
 #include "wldpch.h"
 #include "WUI/Panels/SpriteAtlasEditorPanel.h"
 #include "World/Renderer/SpriteAnimation.h"
-#include "WUI/Common/EditorAssetCatalog.h"
+#include "WUI/Common/AssetReferenceField.h"
+#include "World/WUI/WuiLocalization.h"
 #include "World/Scene/Components.h"
 #include "World/Core/Log.h"
 #include "World/Utils/Paths.h"
@@ -61,10 +62,13 @@ namespace World
 
 	void SpriteAtlasEditorPanel::EnsureTextureLoaded()
 	{
-		if (!m_Atlas || m_Atlas->GetTexturePath().empty())
-			return;
-		std::string texPath = m_Atlas->GetTexturePath();
+		const std::string texPath = m_Atlas ? m_Atlas->GetTexturePath() : std::string();
 		if (texPath == m_LoadedTexturePath && m_UiTextureId != 0)
+			return;
+		m_GpuTexture.reset();
+		m_UiTextureId = 0;
+		m_LoadedTexturePath.clear();
+		if (texPath.empty())
 			return;
 
 		std::string logical = texPath;
@@ -77,15 +81,13 @@ namespace World
 		{
 			m_GpuTexture = gpu;
 			m_LoadedTexturePath = texPath;
-			if (m_UiTextureId == 0)
-				m_UiTextureId = Wui::WuiTextureRegistry::Get().Register(gpu);
-			else
-				Wui::WuiTextureRegistry::Get().Update(m_UiTextureId, gpu);
+			m_UiTextureId = Wui::WuiTextureRegistry::Get().Register(gpu);
 		}
 	}
 
 	bool SpriteAtlasEditorPanel::Reload(std::string* message)
 	{
+		m_AssetHistory.Clear();
 		const auto phys = ResolvePhysicalPath();
 		m_Atlas = TextureAtlas::LoadFromFile(phys.string());
 		if (!m_Atlas)
@@ -275,7 +277,9 @@ namespace World
 		std::filesystem::path texPhys;
 		{
 			std::filesystem::path p(texPath);
-			if (std::filesystem::exists(p))
+			if (texPath.rfind("engine/", 0) == 0)
+				texPhys = Paths::EngineContentRoot() / std::filesystem::u8path(texPath.substr(7));
+			else if (std::filesystem::exists(p))
 				texPhys = std::filesystem::absolute(p);
 			else if (std::filesystem::exists(Paths::ProjectDir() / p))
 				texPhys = std::filesystem::absolute(Paths::ProjectDir() / p);
@@ -425,6 +429,8 @@ namespace World
 		const Wui::WuiTheme& theme = host.Theme();
 		Wui::PanelBackground(ctx, rect, theme.PanelBg);
 
+		if (m_Atlas)
+			m_EditTexturePath = m_Atlas->GetTexturePath();
 		EnsureTextureLoaded();
 
 		float curY = rect.Y + 6.0f;
@@ -489,31 +495,32 @@ namespace World
 		Wui::Label(ctx, { leftCol.X + 10.0f, lY }, "Texture Configuration", theme.Text, 12.0f);
 		lY += 22.0f;
 
-		// Texture path dropdown
-		Wui::Label(ctx, { leftCol.X + 10.0f, lY + 3.0f }, "Source texture:", theme.TextMuted, 11.0f);
-		const Wui::WuiRect texRect { leftCol.X + 70.0f, lY, leftCol.W - 78.0f, 22.0f };
-		Wui::Tooltip(ctx, texRect, "Source texture");
-		const auto& texAssets = Editor::AssetCatalog::PathsFor(EditorAssetKind::TextureAsset);
-		std::vector<std::string> texOptions;
-		texOptions.push_back("(none)");
-		for (const auto& p : texAssets) texOptions.push_back(p);
-		int texSelected = 0;
-		const auto foundTex = std::find(texOptions.begin(), texOptions.end(), m_EditTexturePath);
-		if (foundTex != texOptions.end())
-			texSelected = static_cast<int>(foundTex - texOptions.begin());
-		else if (!m_EditTexturePath.empty())
+		const std::string textureLabel = Wui::Tr("panel.atlas.source_texture", "Source texture");
+		const float textureLabelW = std::min(ctx.MeasureTextWidth(textureLabel, theme.FontSizeCaption) + 8.0f, leftCol.W * 0.40f);
+		Wui::LabelWithTerm(ctx, { leftCol.X + 8.0f, lY + 4.0f }, textureLabel, "", theme.TextMuted,
+			theme.FontSizeCaption, theme, textureLabelW - 4.0f);
+		const Wui::WuiRect texRect { leftCol.X + 8.0f + textureLabelW, lY, leftCol.W - 16.0f - textureLabelW, 24.0f };
+		Editor::AssetFieldOptions textureOptions;
+		textureOptions.Extensions = ".wtex";
+		textureOptions.Owner = m_PanelId + "/source";
+		textureOptions.Enabled = m_Atlas != nullptr;
+		const auto setTexture = [this](const std::string& expected, const std::string& replacement)
 		{
-			texOptions.push_back(m_EditTexturePath);
-			texSelected = static_cast<int>(texOptions.size()) - 1;
-		}
-		const int beforeTexPick = texSelected;
-		if (Wui::SearchableCombo(ctx, Wui::HashId("atlas.field.tex_path"), texRect, "", texOptions, texSelected, theme)
-			&& texSelected != beforeTexPick)
-		{
-			m_EditTexturePath = texSelected <= 0 ? "" : texOptions[static_cast<size_t>(texSelected)];
-			if (m_Atlas) m_Atlas->SetTexturePath(m_EditTexturePath);
+			if (!m_Atlas || m_Atlas->GetTexturePath() != expected)
+				return false;
+			m_EditTexturePath = replacement;
+			m_Atlas->SetTexturePath(replacement);
 			m_Dirty = true;
 			EnsureTextureLoaded();
+			return true;
+		};
+		std::string texture = m_EditTexturePath;
+		if (Editor::AssetReferenceField(ctx, Wui::HashId(textureOptions.Owner.c_str()), texRect,
+			textureLabel, texture, textureOptions, host))
+		{
+			const std::string previous = m_EditTexturePath;
+			if (setTexture(previous, texture))
+				m_AssetHistory.Push(textureLabel, previous, texture, setTexture);
 		}
 		lY += 26.0f;
 

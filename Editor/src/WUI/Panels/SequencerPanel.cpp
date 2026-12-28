@@ -1,5 +1,6 @@
 #include "wldpch.h"
 #include "WUI/Common/PanelTargets.h"
+#include "WUI/Common/AssetReferenceField.h"
 #include "WUI/Panels/SequencerPanel.h"
 
 #include "World/Core/KeyCodes.h"
@@ -225,6 +226,7 @@ namespace World
 			return;
 		}
 
+		m_AssetHistory.Clear();
 		m_LoadedPath = logical;
 		m_CurrentTime = 0.0f;
 		m_Playing = false;
@@ -784,6 +786,7 @@ namespace World
 		case TrackKind::ClipSpan:
 			if (m_SelectedTrackIdx < m_Sequence.AnimationSpans.size())
 			{
+				m_AssetHistory.Clear();
 				m_Sequence.AnimationSpans.erase(m_Sequence.AnimationSpans.begin() + static_cast<std::ptrdiff_t>(m_SelectedTrackIdx));
 				m_Dirty = true;
 				EnsureValidSelection();
@@ -832,9 +835,10 @@ namespace World
 
 	bool SequencerPanel::OnShortcut(uint32_t keyCode, bool ctrl, bool shift, bool alt)
 	{
-		(void)shift; (void)alt;
-		if (m_HostReadOnly)
+		if (m_HostReadOnly || Wui::WuiTextFocus::Get().BlocksShortcuts())
 			return false;
+		if (m_AssetHistory.OnShortcut(keyCode, ctrl, shift, alt))
+			return true;
 		if (keyCode == KeyCodes::Space)
 		{
 			m_Playing = !m_Playing;
@@ -1759,6 +1763,7 @@ namespace World
 		const float maxT = std::max(0.1f, m_Sequence.Duration);
 		const float labelW = 80.0f;
 		Wui::WuiId nestedColorPopupId = 0;
+		bool assetPopupActive = false;
 
 		auto drawHeader = [&](const std::string& title)
 		{
@@ -2032,29 +2037,34 @@ namespace World
 			drawTargetField(MakeSeqId("seq.pop.cl.name", m_SelectedTrackIdx), cl.TargetEntityName);
 
 			{
-				const Wui::WuiRect fieldArea = drawLabelledField(Wui::Tr("panel.sequencer.field.clip", "Clip (.wclip)"));
-				const std::string pickLbl = Wui::Tr("panel.sequencer.btn.pick_clip", "…");
-				const float pickW = rowH;
-				const float pathW = std::max(64.0f, fieldArea.W - pickW - gap);
-				const Wui::WuiId clipId = MakeSeqId("seq.pop.cl.path", m_SelectedTrackIdx);
-				if (Wui::TextField(ctx, clipId, { fieldArea.X, fieldArea.Y, pathW, rowH }, cl.ClipPath, theme))
-					m_Dirty = true;
-				if (ctx.Focus() == clipId)
-					ctx.SetTextInputActive(true);
-				const size_t capturedIdx = m_SelectedTrackIdx;
-				if (Wui::CollectionActionButton(ctx, MakeSeqId("seq.pop.cl.pick", m_SelectedTrackIdx), { fieldArea.X + pathW + gap, fieldArea.Y, pickW, rowH },
-					pickLbl, Wui::Tr("panel.sequencer.btn.pick_clip.tip", "Browse for a .wclip animation asset."), true, theme, false))
+				const std::string label = Wui::Tr("panel.sequencer.field.clip", "Clip (.wclip)");
+				const Wui::WuiRect fieldArea = drawLabelledField(label);
+				Editor::AssetFieldOptions options;
+				options.Extensions = ".wclip";
+				options.Owner = "seq.pop.cl.path/" + m_LoadedPath + "/" + std::to_string(m_SelectedTrackIdx)
+					+ "/" + cl.TargetEntityName + "/" + std::to_string(cl.StartTime) + "/" + std::to_string(cl.EndTime);
+				const Wui::WuiId clipId = Wui::HashId(options.Owner.c_str());
+				const Wui::WuiId childId = Editor::AssetFieldPopupId(clipId);
+				assetPopupActive = ctx.IsPopupOpen(childId);
+				const std::string previous = cl.ClipPath;
+				if (Editor::AssetReferenceField(ctx, clipId, fieldArea, label, cl.ClipPath, options, host))
 				{
-					host.OpenAssetPicker(Wui::Tr("panel.sequencer.picker.clip_title", "Select Animation Clip (.wclip)"), AssetCategory::Unknown,
-						[this, capturedIdx](const std::string& picked)
+					m_AssetHistory.Push(label, previous, cl.ClipPath,
+						[this, index = m_SelectedTrackIdx](const std::string& expected, const std::string& replacement)
 						{
-							if (!picked.empty() && capturedIdx < m_Sequence.AnimationSpans.size())
-							{
-								m_Sequence.AnimationSpans[capturedIdx].ClipPath = picked;
-								m_Dirty = true;
-							}
+							if (index >= m_Sequence.AnimationSpans.size() || m_Sequence.AnimationSpans[index].ClipPath != expected)
+								return false;
+							m_Sequence.AnimationSpans[index].ClipPath = replacement;
+							m_Dirty = true;
+							m_PendingEvaluateOnLoad = true;
+							return true;
 						});
+					m_Dirty = true;
+					if (!m_YieldedToComponents)
+						EvaluateScene(host, m_CurrentTime, m_CurrentTime, m_Playing);
 				}
+				// A dismissal or selection also belongs to the child on its closing frame.
+				assetPopupActive = assetPopupActive || ctx.IsPopupOpen(childId);
 			}
 
 			float startVal = cl.StartTime;
@@ -2342,8 +2352,8 @@ namespace World
 		}
 
 		const Wui::WuiRect finalRect = Wui::EndAutoPopup(ctx, popupId, theme, false, nullptr);
-		const bool nestedOpen = nestedColorPopupId != 0 && ctx.IsPopupOpen(nestedColorPopupId);
-		if (closeAfterAction || (!nestedOpen && ctx.IsKeyPressed(KeyCodes::Escape)))
+		const bool nestedOpen = assetPopupActive || (nestedColorPopupId != 0 && ctx.IsPopupOpen(nestedColorPopupId));
+		if (closeAfterAction || (!nestedOpen && ctx.WasKeyPressed(KeyCodes::Escape)))
 			ctx.ClosePopup(popupId);
 		else if (!nestedOpen)
 			ctx.ClosePopupsOnOutsideClick({ popupId }, finalRect);
@@ -2520,7 +2530,8 @@ namespace World
 		}
 
 	s_ActiveInstance = this;
-		if (!isReadOnly && !ctx.IsTextInputActive() && ctx.IsHovered(rect) && ctx.WasKeyPressed(KeyCodes::K))
+		if (!isReadOnly && !ctx.IsTextInputActive() && !Wui::WuiTextFocus::Get().BlocksShortcuts()
+			&& ctx.IsHovered(rect) && ctx.WasKeyPressed(KeyCodes::K))
 		{
 			if (curSel.IsValid() && curSel.HasComponent<TransformComponent>())
 				RecordPoseKeyForEntity(curSel, -1.0f, &host);
@@ -3378,6 +3389,7 @@ namespace World
 					cl.TargetEntityName, cl.TargetEntityName, false, [] {}, deleted);
 				if (deleted)
 				{
+					m_AssetHistory.Clear();
 					m_Sequence.AnimationSpans.erase(m_Sequence.AnimationSpans.begin() + static_cast<std::ptrdiff_t>(trackIndex));
 					m_Dirty = true;
 					EnsureValidSelection();

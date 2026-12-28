@@ -1,5 +1,6 @@
 #include "wldpch.h"
 #include "WUI/Shell/FloatWindowHost.h"
+#include "WUI/Common/AssetReferenceField.h"
 
 #include "World/Core/Application.h"
 #include "World/Events/ApplicationEvent.h"
@@ -139,6 +140,7 @@ namespace World
 		Wui::WuiScriptedInput::Get().Apply(windowKey, input);
 		m_Context.BeginFrame(input);
 		RenderTabBar(m_Context, { 0.0f, 0.0f, designSize.x, designSize.y });
+		Editor::FinishAssetFields(m_Context);
 		Wui::DrawTooltip(m_Context, m_Callbacks.Theme);
 		m_Context.EndFrame();
 
