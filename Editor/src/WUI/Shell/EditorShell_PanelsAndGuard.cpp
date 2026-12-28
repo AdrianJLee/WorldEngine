@@ -65,14 +65,13 @@ void EditorShell::ClosePluginPanelsNotInRegistry(){
 					== staleHosts.end())
 					staleHosts.push_back(panelId);
 		for (const std::string& panelId : staleHosts)
-			CloseFloatWindow(panelId, true, m_Ctx);
+			HideFloatPanel(panelId, m_Ctx);
 		m_AttachedPanels.erase(std::remove_if(m_AttachedPanels.begin(), m_AttachedPanels.end(),
 			[&isGone](const std::string& panelId) { return isGone(panelId); }), m_AttachedPanels.end());
 		if (isGone(m_ActiveWindowTag))
 			m_ActiveWindowTag.clear();
-		for (const Wui::DockFloat& entry : m_Layout.Floating)
-			if (isGone(entry.Panel))
-				m_Layout.CloseFloating(entry.Panel);
+		m_Layout.Floating.erase(std::remove_if(m_Layout.Floating.begin(), m_Layout.Floating.end(),
+			[&isGone](const Wui::DockFloat& entry) { return isGone(entry.Panel); }), m_Layout.Floating.end());
 		m_Layout.FloatMemory.erase(std::remove_if(m_Layout.FloatMemory.begin(), m_Layout.FloatMemory.end(),
 			[&isGone](const Wui::DockFloat& entry) { return isGone(entry.Panel); }), m_Layout.FloatMemory.end());
 		m_Panels.erase(std::remove_if(m_Panels.begin(), m_Panels.end(),
@@ -85,7 +84,10 @@ void EditorShell::ClosePluginPanelsNotInRegistry(){
 		for (auto it = m_PanelRegistry.begin(); it != m_PanelRegistry.end(); )
 		{
 			if (pluginPanelGone(it->first))
+			{
+				ForgetPanelState(it->second.get());
 				it = m_PanelRegistry.erase(it);
+			}
 			else
 				++it;
 		}
@@ -101,10 +103,16 @@ void EditorShell::DrawPluginPanel(Wui::WuiContext& ctx, const Wui::WuiRect& rect
 				m_Theme.TextMuted, m_Theme.FontSizeBody);
 			return;
 		}
+		struct RestorePluginContext
+		{
+			Wui::WuiContext*& Context;
+			Wui::WuiRect& Bounds;
+			~RestorePluginContext() { Context = nullptr; Bounds = {}; }
+		} restore { m_CurrentPluginContext, m_CurrentPluginPanelRect };
+		m_CurrentPluginContext = &ctx;
 		m_CurrentPluginPanelRect = rect;
 		if (manager->RenderEditorPanel(panelId) != 0)
 			WLD_CORE_WARN("[plugin] editor panel '{0}' draw failed", panelId);
-		m_CurrentPluginPanelRect = Wui::WuiRect { 0, 0, 0, 0 };
 	}
 
 
@@ -748,6 +756,7 @@ bool EditorShell::SaveProjectSettingsSnapshot(const Asset::ProjectManifest& sett
 		manifest.DisplayName = settings.DisplayName;
 		manifest.ContentRoot = settings.ContentRoot;
 		manifest.StartScene = settings.StartScene;
+		manifest.UiEntry = settings.UiEntry;
 		manifest.Renderer = settings.Renderer;
 		manifest.Packages = settings.Packages;
 		manifest.Plugins = settings.Plugins;
@@ -834,29 +843,29 @@ void EditorShell::OnAsyncModelImportCompleted(bool success, const std::string& m
 	}
 
 
+std::string EditorShell::EditingPanelId() const{
+		for (const auto& host : m_FloatHosts)
+			if (host && !host->IsHidden() && host->IsFocused()) return host->ActivePanel();
+		if (!m_ActiveWindowTag.empty()) return m_ActiveWindowTag;
+		const auto& text = Wui::WuiTextFocus::Get();
+		if (text.Window() == "main" && !text.Panel().empty() && m_Layout.IsActive(text.Panel()))
+			return text.Panel();
+		if (m_Layout.IsActive(m_LastEditingPanel)) return m_LastEditingPanel;
+		return {};
+	}
+
+
+bool EditorShell::UsesSceneHistory(const std::string& panel){
+		return panel == "view" || panel == "hierarchy" || panel == "properties" ||
+			panel == "levels" || panel == "data_layers" ||
+			panel == "terrain_editor" || panel == "foliage_editor" || panel == "pcg_editor" ||
+			panel == "navmesh" || panel == "physicspainter" || panel == "sequencer_panel";
+	}
+
+
 EditorPanel* EditorShell::FocusedPanel(){
-		if (!m_ActiveWindowTag.empty())
-		{
-			const auto found = m_PanelRegistry.find(m_ActiveWindowTag);
-			if (found != m_PanelRegistry.end())
-				return found->second.get();
-		}
-		for (const std::unique_ptr<FloatWindowHost>& host : m_FloatHosts)
-		{
-			if (host->IsHidden() || !host->IsFocused())
-				continue;
-			const auto found = m_PanelRegistry.find(host->ActivePanel());
-			if (found != m_PanelRegistry.end())
-				return found->second.get();
-		}
-		const std::string& textPanel = Wui::WuiTextFocus::Get().Panel();
-		if (!textPanel.empty())
-		{
-			const auto found = m_PanelRegistry.find(textPanel);
-			if (found != m_PanelRegistry.end())
-				return found->second.get();
-		}
-		return nullptr;
+		const auto found = m_PanelRegistry.find(EditingPanelId());
+		return found == m_PanelRegistry.end() ? nullptr : found->second.get();
 	}
 
 
@@ -868,8 +877,9 @@ void EditorShell::DockBackIndependentWindow(const std::string& panel){
 		const Wui::WuiRect rect = host->ScreenRect();
 		for (const std::string& id : panels)
 			m_LastFloatRects[id] = rect;
-		for (const std::string& id : panels)
-			host->RemovePanel(id);
+		if (m_Ctx)
+			for (const auto& id : panels) MovePanelState(id, *m_Ctx);
+		for (auto it = panels.rbegin(); it != panels.rend(); ++it) host->RemovePanel(*it);
 		host->SetHidden(true);
 
 		const Wui::PanelId anchor = m_Layout.FirstPanel();
@@ -895,12 +905,15 @@ void EditorShell::AttachIndependentWindowToSlot(const std::string& panel){
 		const std::vector<std::string> panels = host->Panels();
 		const Wui::WuiRect rect = host->ScreenRect();
 		for (const std::string& id : panels)
+		{
 			m_LastFloatRects[id] = rect;
+			if (m_Ctx) MovePanelState(id, *m_Ctx);
+			if (auto* entry = m_Layout.FindFloat(id)) entry->Rect = rect;
+			if (std::find(m_AttachedPanels.begin(), m_AttachedPanels.end(), id) == m_AttachedPanels.end())
+				m_AttachedPanels.push_back(id);
+		}
+		for (auto it = panels.rbegin(); it != panels.rend(); ++it) host->RemovePanel(*it);
 		host->SetHidden(true);
-		for (const std::string& id : panels)
-			m_AttachedPanels.erase(std::remove(m_AttachedPanels.begin(), m_AttachedPanels.end(), id),
-				m_AttachedPanels.end());
-		m_AttachedPanels.push_back(panel);
 		m_ActiveWindowTag = panel;
 		WLD_CORE_INFO("Independent window attached as switch tab: {0} (still in dock tree: {1})",
 			panel, m_Layout.Contains(panel) ? "yes" : "no");
@@ -926,9 +939,14 @@ void EditorShell::HideFloatPanel(const std::string& panel, Wui::WuiContext* ctx)
 			if (Wui::DockFloat* entry = m_Layout.FindFloat(panel))
 				entry->Rect = rect;
 			m_LastFloatRects[panel] = rect;
+			// Removing the owner of a multi-tab window remounts its input context.
+			if (m_Ctx)
+				for (const auto& id : host->Panels()) MovePanelState(id, *m_Ctx);
 			host->RemovePanel(panel);
 			if (host->Empty())
 				host->SetHidden(true);
+			else if (m_Ctx)
+				for (const auto& id : host->Panels()) MovePanelState(id, host->Context());
 		}
 		m_LastFloatScreenRects.erase(panel);
 		const bool changed = IsIndependentPanel(panel)
@@ -953,9 +971,12 @@ void EditorShell::CloseFloatWindow(const std::string& panel, bool recordChange, 
 			return;
 		}
 		const std::vector<std::string> panels = host->Panels();
+		for (const auto& id : panels)
+			if (id != panel && (InterceptClothClose(id, true) || InterceptPrefabUnsaved(id, PrefabPendingAction::Close))) return;
 		const Wui::WuiRect rect = host->ScreenRect();
-		for (const std::string& id : panels)
-			host->RemovePanel(id);
+		if (m_Ctx)
+			for (const auto& id : panels) MovePanelState(id, *m_Ctx);
+		for (auto it = panels.rbegin(); it != panels.rend(); ++it) host->RemovePanel(*it);
 		host->SetHidden(true);
 		bool changed = false;
 		for (const std::string& id : panels)
@@ -979,7 +1000,8 @@ void EditorShell::CloseFloatWindow(const std::string& panel, bool recordChange, 
 
 float EditorShell::CurrentMenuBarHeight() const
 {
-		if (m_ActiveWindowTag.empty())
+		if (m_ActiveWindowTag.empty() || m_ActiveWindowTag == "ui_designer" ||
+			m_ActiveWindowTag.rfind(kScriptPanelPrefix, 0) == 0)
 			return 26.0f;
 		const auto found = m_PanelRegistry.find(m_ActiveWindowTag);
 		if (found != m_PanelRegistry.end() && found->second && found->second->HasPanelMenuBar())
@@ -991,13 +1013,20 @@ float EditorShell::CurrentMenuBarHeight() const
 void EditorShell::DrawMenuBar(Wui::WuiContext& ctx){
 		const glm::vec2 viewport = ctx.ViewportSize();
 
-		if (!m_ActiveWindowTag.empty())
+		if (!m_ActiveWindowTag.empty() && m_ActiveWindowTag != "ui_designer" &&
+			m_ActiveWindowTag.rfind(kScriptPanelPrefix, 0) != 0)
 		{
 			const auto found = m_PanelRegistry.find(m_ActiveWindowTag);
 			if (found != m_PanelRegistry.end() && found->second && found->second->HasPanelMenuBar())
 				found->second->DrawPanelMenuBar(ctx, { 0.0f, m_AttachBarHeight, viewport.x, 26.0f }, *this);
 			return;
 		}
+
+		// Clicking the main menu can transfer OS focus from a floating document
+		// before its command is selected. Keep the last editing target for the menu.
+		if (!m_OpenMenu && !(ctx.Input().MousePos.y < m_AttachBarHeight + CurrentMenuBarHeight() &&
+			(ctx.Input().MouseDown[0] || ctx.Input().MouseReleased[0] || ctx.Input().MouseClicked[0])))
+			m_MenuEditingPanel = EditingPanelId();
 
 		struct MenuEntry
 		{
@@ -1162,6 +1191,7 @@ void EditorShell::DrawMenuBar(Wui::WuiContext& ctx){
 
 		Wui::PanelBackground(ctx, { 0, 26, viewport.x, 26 }, m_Theme.PanelHeader);
 		Wui::WuiAccessibility::Get().SetPanel("shell");
+		ctx.SetPanelId("shell");
 		Wui::LayoutWidgetTree(m_MenuBar, { 8, 28, viewport.x - 16, 22 });
 		Wui::WuiPaintContext paint(ctx);
 		m_MenuBar->Paint(paint);
@@ -1663,11 +1693,22 @@ void EditorShell::DrawMenuBar(Wui::WuiContext& ctx){
 
 		std::vector<MenuEntry> editEntries;
 		auto& cmdHistory = m_Editor.GetCommandHistory();
-		const bool canUndo = cmdHistory.CanUndo();
-		const bool canRedo = cmdHistory.CanRedo();
-
-		const std::string undoneName = Wui::LocalizeLiteral(cmdHistory.GetUndoName());
-		const std::string redoneName = Wui::LocalizeLiteral(cmdHistory.GetRedoName());
+		const std::string owner = m_MenuEditingPanel;
+		const bool sceneHistory = UsesSceneHistory(owner) && m_ActiveWindowTag.empty() && m_Layout.IsActive(owner);
+		const auto doc = m_PanelRegistry.find(owner);
+		const auto* ownerWindow = FindFloatHost(owner);
+		const bool mounted = owner == m_ActiveWindowTag || (ownerWindow && !ownerWindow->IsHidden()
+			&& ownerWindow->ActivePanel() == owner);
+		const auto canEdit = [&](bool redo)
+		{
+			if (ctx.Modal() || Wui::WuiTextFocus::Get().BlocksShortcuts()) return false;
+			if (sceneHistory) return redo ? cmdHistory.CanRedo() : cmdHistory.CanUndo();
+			return mounted && doc != m_PanelRegistry.end() && doc->second->CanDocumentHistory(redo);
+		};
+		const bool canUndo = canEdit(false);
+		const bool canRedo = canEdit(true);
+		const std::string undoneName = sceneHistory ? Wui::LocalizeLiteral(cmdHistory.GetUndoName()) : "";
+		const std::string redoneName = sceneHistory ? Wui::LocalizeLiteral(cmdHistory.GetRedoName()) : "";
 		const std::string undoLabel = canUndo && !undoneName.empty()
 			? Wui::TrFormat("menu.edit.undo_format", "Undo {name} (Ctrl+Z)", { { "name", undoneName } })
 			: std::string(Wui::Tr("menu.edit.undo", "Undo")) + " (Ctrl+Z)";
@@ -1675,49 +1716,30 @@ void EditorShell::DrawMenuBar(Wui::WuiContext& ctx){
 			? Wui::TrFormat("menu.edit.redo_format", "Redo {name} (Ctrl+Y)", { { "name", redoneName } })
 			: std::string(Wui::Tr("menu.edit.redo", "Redo")) + " (Ctrl+Y)";
 
-		editEntries.push_back({
-			undoLabel, false,
-			[this]
+		auto applyHistory = [this, owner, sceneHistory](bool redo)
+		{
+			if (sceneHistory)
 			{
 				auto& history = m_Editor.GetCommandHistory();
-				if (history.CanUndo())
-				{
-					const std::string name(history.GetUndoName());
-					if (history.Undo())
-					{
-						m_Editor.MarkDocumentDirty();
-						WLD_CORE_INFO("Undo: {0}", name);
-					}
-				}
-			},
-			false, "", Wui::HashId("menu.edit.undo"), canUndo
-		});
-
-		editEntries.push_back({
-			redoLabel, false,
-			[this]
-			{
-				auto& history = m_Editor.GetCommandHistory();
-				if (history.CanRedo())
-				{
-					const std::string name(history.GetRedoName());
-					if (history.Redo())
-					{
-						m_Editor.MarkDocumentDirty();
-						WLD_CORE_INFO("Redo: {0}", name);
-					}
-				}
-			},
-			false, "", Wui::HashId("menu.edit.redo"), canRedo
-		});
+				if (redo ? history.Redo() : history.Undo()) m_Editor.MarkDocumentDirty();
+				return;
+			}
+			const auto document = m_PanelRegistry.find(owner);
+			if (document != m_PanelRegistry.end() && document->second->CanDocumentHistory(redo))
+				document->second->HandleDocumentHistory(redo);
+		};
+		editEntries.push_back({ undoLabel, false, [applyHistory] { applyHistory(false); },
+			false, "", Wui::HashId("menu.edit.undo"), canUndo });
+		editEntries.push_back({ redoLabel, false, [applyHistory] { applyHistory(true); },
+			false, "", Wui::HashId("menu.edit.redo"), canRedo });
 
 		editEntries.push_back({
 			Wui::Tr("menu.edit.clear_history", "Clear History"), false,
 			[this] { m_Editor.GetCommandHistory().Clear(); },
-			false, "", Wui::HashId("menu.edit.clear_history"), canUndo || canRedo
+			false, "", Wui::HashId("menu.edit.clear_history"), sceneHistory && (canUndo || canRedo)
 		});
 
-		const bool hasSelected = m_Editor.GetSelectedEntity().IsValid();
+		const bool hasSelected = sceneHistory && m_Editor.GetSelectedEntity().IsValid();
 		editEntries.push_back({
 			Wui::Tr("menu.edit.duplicate", "Duplicate Selected (Ctrl+D)"), false,
 			[this] { m_Editor.DuplicateSelectedEntity(); },
@@ -1867,7 +1889,44 @@ void EditorShell::DrawMenuBar(Wui::WuiContext& ctx){
 			}
 		}
 
+		std::vector<MenuEntry> workspaces;
+		workspaces.push_back({ Wui::Tr("panel.workspace.scene", "Scene"), false,
+			[this] { SelectWorkspace(Wui::WorkspacePreset::Scene); }, false,
+			Wui::Tr("panel.workspace.scene_tip", "Hierarchy, viewport and properties above the Content Browser."),
+			Wui::HashId("workspace.scene") });
+		workspaces.push_back({ Wui::Tr("panel.workspace.wide", "Wide viewport"), false,
+			[this] { SelectWorkspace(Wui::WorkspacePreset::WideViewport); }, false,
+			Wui::Tr("panel.workspace.wide_tip", "Narrow the side panels and collapse the bottom dock."),
+			Wui::HashId("workspace.wide") });
+		workspaces.push_back({ Wui::Tr("panel.workspace.animation", "Animation"), false,
+			[this] { SelectWorkspace(Wui::WorkspacePreset::Animation); }, false,
+			Wui::Tr("panel.workspace.animation_tip", "Open the timeline below the scene."),
+			Wui::HashId("workspace.animation") });
+		workspaces.push_back(makeToggle(Wui::Tr("panel.workspace.collapse", "Collapse bottom dock"),
+			m_Layout.ContentCollapsed, [this]
+			{
+				m_Layout.ContentCollapsed = !m_Layout.ContentCollapsed;
+				if (!m_Layout.ContentCollapsed) m_Layout.Activate("content_browser");
+				SaveLayout();
+			}, Wui::Tr("panel.workspace.collapse_tip", "Click a bottom tab to expand it again."),
+			Wui::HashId("workspace.collapse")));
+		workspaces.back().Enabled = m_Layout.HasContentStrip();
+		workspaces.push_back({ "---", false, {}, true });
+		workspaces.push_back({ Wui::Tr("panel.workspace.load", "Open personal workspace"), false,
+			[this, &ctx] { OpenWorkspaceDialog(ctx, WorkspaceDialog::Load); }, false, "", Wui::HashId("workspace.load") });
+		workspaces.push_back({ Wui::Tr("panel.workspace.save_as", "Save as personal workspace"), false,
+			[this, &ctx] { OpenWorkspaceDialog(ctx, WorkspaceDialog::SaveAs); }, false, "", Wui::HashId("workspace.save_as") });
+		workspaces.push_back({ Wui::Tr("panel.workspace.update", "Update personal workspace"), false,
+			[this, &ctx] { OpenWorkspaceDialog(ctx, WorkspaceDialog::Update); }, false, "", Wui::HashId("workspace.update") });
+		if (!m_LegacyLayoutPath.empty())
+			workspaces.push_back({ Wui::Tr("panel.workspace.legacy", "Restore previous layout"), false,
+				[this] { RestoreLegacyWorkspace(); }, false,
+				Wui::Tr("panel.workspace.legacy_tip", "Import the previous dock layout without closing documents."),
+				Wui::HashId("workspace.legacy") });
+
 		// Assemble Window top-level menu
+		windowEntries.push_back({ Wui::Tr("panel.workspace.menu", "Workspace"), false, {}, false,
+			"", Wui::HashId("menu.window.workspace"), true, std::move(workspaces) });
 		windowEntries.push_back({ Wui::Tr("menu.window.cat.general", "General Views"), false, {}, false, "", 0, true, std::move(generalSubs) });
 		windowEntries.push_back({ Wui::Tr("menu.window.cat.world", "World Building"), false, {}, false, "", 0, true, std::move(worldSubs) });
 		windowEntries.push_back({ Wui::Tr("menu.window.cat.logic", "Animation & Logic"), false, {}, false, "", 0, true, std::move(logicSubs) });
@@ -2243,6 +2302,7 @@ void EditorShell::DrawBuildEntryModal(Wui::WuiContext& ctx){
 
 
 void EditorShell::DrawModals(Wui::WuiContext& ctx){
+		DrawWorkspaceDialog(ctx);
 		DrawPrefabUnsavedModal(ctx);
 
 		RenderImportDestinationModal(ctx);
@@ -2270,12 +2330,23 @@ void EditorShell::DrawModals(Wui::WuiContext& ctx){
 			Wui::ModalFrameDesc frameDesc;
 			frameDesc.Id = unsaved;
 			const auto* draft = m_Editor.PendingUiDraft();
-			frameDesc.Title = draft ? Wui::Tr("panel.ui_designer.exit.title", "Unsaved UI draft")
+			const bool fields = m_Editor.ReviewingFields();
+			const bool saving = m_Editor.SavingAppliedFields();
+			frameDesc.Title = fields ? Wui::Tr("panel.ui_designer.fields.title", "Unfinished input")
+				: draft ? Wui::Tr("panel.ui_designer.exit.title", "Unsaved UI draft")
 				: Wui::Tr("modal.unsaved.title", "Unsaved Changes");
-			frameDesc.Size = { 460.0f, draft ? 184.0f : 150.0f };
+			frameDesc.Size = { 460.0f, draft || fields ? 184.0f : 150.0f };
 			if (Wui::BeginModalFrame(ctx, frameDesc, &panel, &escapePressed, m_Theme))
 			{
-				if (draft)
+				if (fields)
+				{
+					const auto hint = saving
+						? Wui::Tr("panel.ui_designer.fields.save_hint", "Save applied changes only? Unfinished input stays in this session.")
+						: Wui::Tr("panel.ui_designer.fields.leave_hint", "Unfinished input will be lost when leaving. Cancel to continue editing.");
+					Wui::LabelWrapped(ctx, {panel.X + 16, panel.Y + 44}, hint, panel.W - 32,
+						m_Theme.Text, m_Theme.FontSizeBody, m_Theme);
+				}
+				else if (draft)
 				{
 					std::error_code ec;
 					auto relative = std::filesystem::relative(draft->File(), Paths::ProjectDir(), ec);
@@ -2292,7 +2363,10 @@ void EditorShell::DrawModals(Wui::WuiContext& ctx){
 				}
 				else Label(ctx, { panel.X + 16, panel.Y + 48 },
 					Wui::Tr("modal.unsaved.body", "The current scene has unsaved changes."), m_Theme.Text, 14.0f);
-				const std::string saveLabel = Wui::Tr("modal.unsaved.save", "Save");
+				const std::string saveLabel = fields ? (saving
+					? Wui::Tr("panel.ui_designer.fields.save", "Save applied changes")
+					: Wui::Tr("panel.ui_designer.fields.discard", "Discard unfinished input"))
+					: Wui::Tr("modal.unsaved.save", "Save");
 				const std::string noSaveLabel = draft ? Wui::Tr("panel.ui_designer.exit.discard", "Discard draft")
 					: Wui::Tr("modal.unsaved.nosave", "Don't Save");
 				const std::string cancelLabel = Wui::Tr("modal.unsaved.cancel", "Cancel");
@@ -2301,18 +2375,20 @@ void EditorShell::DrawModals(Wui::WuiContext& ctx){
 					{ noSaveLabel.c_str(), Wui::HashId("modal.unsaved.nosave"), true },
 					{ cancelLabel.c_str(), Wui::HashId("modal.unsaved.cancel"), true },
 				};
-				const int clicked = Wui::ModalButtons(ctx, panel, buttons, 3, m_Theme);
+				const Wui::ModalButtonDesc fieldButtons[2] = { buttons[0], buttons[2] };
+				const int clicked = fields ? Wui::ModalButtons(ctx, panel, fieldButtons, 2, m_Theme)
+					: Wui::ModalButtons(ctx, panel, buttons, 3, m_Theme);
 				if (clicked == 0)
 				{
 					m_Editor.ResolveUnsavedModal(true);
 					ctx.ClearModal();
 				}
-				else if (clicked == 1)
+				else if (clicked == 1 && !fields)
 				{
 					m_Editor.ResolveUnsavedModal(false);
 					ctx.ClearModal();
 				}
-				else if (clicked == 2 || escapePressed)
+				else if (clicked == 2 || (fields && clicked == 1) || escapePressed)
 				{
 					m_Editor.CancelUnsavedModal();
 					ctx.ClearModal();

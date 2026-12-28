@@ -1,4 +1,5 @@
 #include "wldpch.h"
+#include "WUI/Common/PanelTargets.h"
 namespace
 {
 	template<typename T, typename = void>
@@ -2320,21 +2321,20 @@ namespace World
 				m_CameraDistance = std::clamp(m_CameraDistance - ctx.Input().Wheel * step,
 					m_MinDistance, m_MaxDistance);
 			}
-			if (hovered && ctx.Input().MouseClicked[0])
+			const auto orbit = PanelTargets::Drag(ctx, "model.preview.orbit", previewRect, m_LogicalPath, PanelTargets::Id(m_LogicalPath));
+			if (orbit.Pressed)
 			{
-				m_Orbiting = true;
-				m_LastMouse = ctx.Input().MousePos;
+				m_Orbiting = !orbit.DoubleClicked;
+				m_LastMouse = orbit.PressPosition;
 			}
-			if (m_Orbiting && ctx.Input().MouseDown[0] && !ctx.IsDoubleClicked(previewRect))
+			if (m_Orbiting && PanelTargets::Tracking(orbit))
 			{
-				const glm::vec2 delta = ctx.Input().MousePos - m_LastMouse;
-				m_LastMouse = ctx.Input().MousePos;
-				ViewChrome::ApplyOrbitDrag(m_OrbitYaw, m_OrbitPitch, delta);
+				const glm::vec2 position = PanelTargets::Position(orbit, ctx);
+				ViewChrome::ApplyOrbitDrag(m_OrbitYaw, m_OrbitPitch, position - m_LastMouse);
+				m_LastMouse = position;
 			}
-			if (m_Orbiting && !ctx.Input().MouseDown[0])
-				m_Orbiting = false;
-
-			if (ctx.IsDoubleClicked(previewRect) || (hovered && ctx.WasKeyPressed(KeyCodes::F)))
+			if (!orbit.Held) m_Orbiting = false;
+			if ((orbit.Activated && orbit.DoubleClicked) || (hovered && !ctx.IsTextInputActive() && ctx.WasKeyPressed(KeyCodes::F)))
 				FramePreview();
 
 			if (!ctx.IsTextInputActive() && ctx.WasKeyPressed(KeyCodes::K))
@@ -2877,7 +2877,8 @@ namespace World
 			bool Valid = false;
 		};
 		std::vector<ScreenJoint> sc;
-		bool clickingOverlayUi = false;
+		const auto displayPopup = PanelTargets::Id("model.overlay.display_modes");
+		const auto cameraPopup = PanelTargets::Id("model.overlay.camera");
 
 		if (m_ShowBones && m_DataValid && !m_Data.Nodes.empty())
 		{
@@ -3021,6 +3022,25 @@ namespace World
 			}
 		}
 
+		if (m_ShowBones && m_DataValid)
+		{
+			for (size_t i = 0; i < sc.size() && i < m_Data.Nodes.size(); ++i)
+			{
+				if (!sc[i].Valid) continue;
+				const auto& node = m_Data.Nodes[i];
+				const auto joint = PanelTargets::Action(ctx, "model.joint." + std::to_string(i),
+					PanelTargets::Around(sc[i].Pos, 14.0f, previewRect), node.Name, theme,
+					true, PanelTargets::Id(m_LogicalPath + "/" + node.Name), "tree-item");
+				if (!joint.Activated) continue;
+				m_SelectedNode = static_cast<int>(i);
+				m_SelectedNodeNameBuffer = node.Name;
+				m_SelectedNodeParent = node.Parent;
+				m_SelectedNodeTranslation = node.Translation;
+				m_SelectedNodeRotationEuler = glm::degrees(glm::eulerAngles(node.Rotation));
+				m_SelectedNodeScale = node.Scale;
+			}
+		}
+
 		const float btnH = 22.0f;
 		const float gap = 4.0f;
 
@@ -3028,7 +3048,7 @@ namespace World
 		{
 			const float expandW = 60.0f;
 			const Wui::WuiRect miniPill { previewRect.X + 8.0f, previewRect.Y + 8.0f, expandW, btnH + 6.0f };
-			if (ctx.IsHovered(miniPill)) clickingOverlayUi = true;
+			PanelTargets::Press(ctx, "model.overlay.miniPill", miniPill, 0, 0);
 			Wui::PanelBackground(ctx, miniPill, Alpha(theme.PanelBg, 0.88f), 4.0f);
 			Wui::HighlightOutline(ctx, miniPill, Alpha(theme.BorderStrong, 0.70f), 4.0f, 1.0f);
 
@@ -3055,7 +3075,7 @@ namespace World
 			const float toolW = dispBtnW + camBtnW + lodBtnW + frameBtnW + colBtnW + gap * 6.0f;
 			const float toolH = btnH + 6.0f;
 			const Wui::WuiRect pill { previewRect.X + 8.0f, previewRect.Y + 8.0f, toolW, toolH };
-			if (ctx.IsHovered(pill)) clickingOverlayUi = true;
+			PanelTargets::Press(ctx, "model.overlay.pill", pill, 0, 0);
 			Wui::PanelBackground(ctx, pill, Alpha(theme.PanelBg, 0.88f), 4.0f);
 			Wui::HighlightOutline(ctx, pill, Alpha(theme.BorderStrong, 0.70f), 4.0f, 1.0f);
 
@@ -3067,6 +3087,8 @@ namespace World
 				Wui::Tr("panel.model.overlay.display_modes.tip", "Toggle viewport visual overlays and shading modes.")))
 			{
 				m_DisplayModesOpen = !m_DisplayModesOpen;
+				PanelTargets::PopupOpen(ctx, displayPopup, m_DisplayModesOpen);
+				ctx.ClosePopup(cameraPopup);
 				m_CameraMenuOpen = false;
 			}
 			bx += dispBtnW + gap;
@@ -3076,6 +3098,8 @@ namespace World
 				Wui::Tr("panel.model.overlay.camera.tip", "Select camera perspective or standard orthographic angles.")))
 			{
 				m_CameraMenuOpen = !m_CameraMenuOpen;
+				PanelTargets::PopupOpen(ctx, cameraPopup, m_CameraMenuOpen);
+				ctx.ClosePopup(displayPopup);
 				m_DisplayModesOpen = false;
 			}
 			bx += camBtnW + gap;
@@ -3100,6 +3124,8 @@ namespace World
 				Wui::Tr("panel.model.overlay.collapse.tip", "Collapse viewport overlay controls.")))
 			{
 				m_ToolbarCollapsed = true;
+				ctx.ClosePopup(displayPopup);
+				ctx.ClosePopup(cameraPopup);
 				m_DisplayModesOpen = false;
 				m_CameraMenuOpen = false;
 			}
@@ -3110,26 +3136,27 @@ namespace World
 				const float itemH = 22.0f;
 				const float popH = itemH * 9.0f + 12.0f;
 				const Wui::WuiRect popRect { pill.X, pill.Y + pill.H + 4.0f, popW, popH };
-				Wui::DrawPanelSurface(ctx, popRect, theme);
-
-				float py = popRect.Y + 6.0f;
-				auto drawCheck = [&](Wui::WuiId id, const std::string& label, bool& val)
+				PanelTargets::Menu menu(ctx, displayPopup, m_DisplayModesOpen, popRect, dispRect);
+				if (m_DisplayModesOpen)
 				{
-					Wui::Checkbox(ctx, id, { popRect.X + 8.0f, py, popW - 16.0f, itemH }, label, val, theme);
-					py += itemH;
-				};
-				drawCheck(Wui::HashId("model.disp.mesh"), Wui::Tr("panel.model.overlay.mesh", "Mesh"), m_ShowMesh);
-				drawCheck(Wui::HashId("model.disp.grid"), Wui::Tr("panel.model.overlay.grid", "Grid"), m_ShowGrid);
-				drawCheck(Wui::HashId("model.disp.axes"), Wui::Tr("panel.model.overlay.gizmo", "Axes"), m_ShowGizmo);
-				drawCheck(Wui::HashId("model.disp.bones"), Wui::Tr("panel.model.overlay.bones", "Bones"), m_ShowBones);
-				drawCheck(Wui::HashId("model.disp.bone_names"), Wui::Tr("panel.model.overlay.bone_names", "Bone Names"), m_ShowBoneNames);
-				drawCheck(Wui::HashId("model.disp.joint_axes"), Wui::Tr("panel.model.overlay.joint_axes", "Joint Axes"), m_ShowJointAxes);
-				drawCheck(Wui::HashId("model.disp.bounds"), Wui::Tr("panel.model.overlay.wire", "Bounds"), m_ShowBounds);
-				drawCheck(Wui::HashId("model.disp.occlude"), Wui::Tr("panel.model.overlay.occlude_back", "Occlude Back"), m_OccludeBackBounds);
-				drawCheck(Wui::HashId("model.disp.collision"), "Collision Wireframe", m_ShowCollisionWireframe);
+					Wui::DrawPanelSurface(ctx, popRect, theme);
 
-				if (ctx.Input().MouseClicked[0] && !ctx.IsHovered(popRect) && !ctx.IsHovered(dispRect))
-					m_DisplayModesOpen = false;
+					float py = popRect.Y + 6.0f;
+					auto drawCheck = [&](Wui::WuiId id, const std::string& label, bool& val)
+					{
+						Wui::Checkbox(ctx, id, { popRect.X + 8.0f, py, popW - 16.0f, itemH }, label, val, theme);
+						py += itemH;
+					};
+					drawCheck(Wui::HashId("model.disp.mesh"), Wui::Tr("panel.model.overlay.mesh", "Mesh"), m_ShowMesh);
+					drawCheck(Wui::HashId("model.disp.grid"), Wui::Tr("panel.model.overlay.grid", "Grid"), m_ShowGrid);
+					drawCheck(Wui::HashId("model.disp.axes"), Wui::Tr("panel.model.overlay.gizmo", "Axes"), m_ShowGizmo);
+					drawCheck(Wui::HashId("model.disp.bones"), Wui::Tr("panel.model.overlay.bones", "Bones"), m_ShowBones);
+					drawCheck(Wui::HashId("model.disp.bone_names"), Wui::Tr("panel.model.overlay.bone_names", "Bone Names"), m_ShowBoneNames);
+					drawCheck(Wui::HashId("model.disp.joint_axes"), Wui::Tr("panel.model.overlay.joint_axes", "Joint Axes"), m_ShowJointAxes);
+					drawCheck(Wui::HashId("model.disp.bounds"), Wui::Tr("panel.model.overlay.wire", "Bounds"), m_ShowBounds);
+					drawCheck(Wui::HashId("model.disp.occlude"), Wui::Tr("panel.model.overlay.occlude_back", "Occlude Back"), m_OccludeBackBounds);
+					drawCheck(Wui::HashId("model.disp.collision"), "Collision Wireframe", m_ShowCollisionWireframe);
+				}
 			}
 
 			if (m_CameraMenuOpen)
@@ -3138,40 +3165,41 @@ namespace World
 				const float itemH = 22.0f;
 				const float popH = itemH * 6.0f + 12.0f;
 				const Wui::WuiRect popRect { pill.X + dispBtnW + gap, pill.Y + pill.H + 4.0f, popW, popH };
-				Wui::DrawPanelSurface(ctx, popRect, theme);
-
-				float py = popRect.Y + 6.0f;
-				auto drawItem = [&](Wui::WuiId id, const std::string& label, auto action)
+				PanelTargets::Menu menu(ctx, cameraPopup, m_CameraMenuOpen, popRect, camRect);
+				if (m_CameraMenuOpen)
 				{
-					if (Wui::MenuItem(ctx, id, { popRect.X + 4.0f, py, popW - 8.0f, itemH }, label, true, theme))
+					Wui::DrawPanelSurface(ctx, popRect, theme);
+
+					float py = popRect.Y + 6.0f;
+					auto drawItem = [&](Wui::WuiId id, const std::string& label, auto action)
 					{
-						action();
-						m_CameraMenuOpen = false;
-					}
-					py += itemH;
-				};
+						if (Wui::MenuItem(ctx, id, { popRect.X + 4.0f, py, popW - 8.0f, itemH }, label, true, theme))
+						{
+							action();
+							m_CameraMenuOpen = false;
+						}
+						py += itemH;
+					};
 
-				drawItem(Wui::HashId("model.cam.persp"), Wui::Tr("panel.model.overlay.cam_persp", "Perspective"), [&] {
-					m_OrbitYaw = 0.6f; m_OrbitPitch = 0.25f; FramePreview();
-				});
-				drawItem(Wui::HashId("model.cam.top"), Wui::Tr("panel.model.overlay.cam_top", "Top (KP7)"), [&] {
-					m_OrbitYaw = 0.0f; m_OrbitPitch = 1.57f; FramePreview();
-				});
-				drawItem(Wui::HashId("model.cam.front"), Wui::Tr("panel.model.overlay.cam_front", "Front (KP1)"), [&] {
-					m_OrbitYaw = 0.0f; m_OrbitPitch = 0.0f; FramePreview();
-				});
-				drawItem(Wui::HashId("model.cam.side"), Wui::Tr("panel.model.overlay.cam_side", "Side (KP3)"), [&] {
-					m_OrbitYaw = 1.57f; m_OrbitPitch = 0.0f; FramePreview();
-				});
-				drawItem(Wui::HashId("model.cam.frame"), Wui::Tr("panel.model.overlay.frame", "Frame (F)"), [&] {
-					FramePreview();
-				});
-				drawItem(Wui::HashId("model.cam.reset"), Wui::Tr("panel.model.overlay.reset", "Reset View"), [&] {
-					m_OrbitYaw = 0.6f; m_OrbitPitch = 0.25f; FramePreview();
-				});
-
-				if (ctx.Input().MouseClicked[0] && !ctx.IsHovered(popRect) && !ctx.IsHovered(camRect))
-					m_CameraMenuOpen = false;
+					drawItem(Wui::HashId("model.cam.persp"), Wui::Tr("panel.model.overlay.cam_persp", "Perspective"), [&] {
+						m_OrbitYaw = 0.6f; m_OrbitPitch = 0.25f; FramePreview();
+					});
+					drawItem(Wui::HashId("model.cam.top"), Wui::Tr("panel.model.overlay.cam_top", "Top (KP7)"), [&] {
+						m_OrbitYaw = 0.0f; m_OrbitPitch = 1.57f; FramePreview();
+					});
+					drawItem(Wui::HashId("model.cam.front"), Wui::Tr("panel.model.overlay.cam_front", "Front (KP1)"), [&] {
+						m_OrbitYaw = 0.0f; m_OrbitPitch = 0.0f; FramePreview();
+					});
+					drawItem(Wui::HashId("model.cam.side"), Wui::Tr("panel.model.overlay.cam_side", "Side (KP3)"), [&] {
+						m_OrbitYaw = 1.57f; m_OrbitPitch = 0.0f; FramePreview();
+					});
+					drawItem(Wui::HashId("model.cam.frame"), Wui::Tr("panel.model.overlay.frame", "Frame (F)"), [&] {
+						FramePreview();
+					});
+					drawItem(Wui::HashId("model.cam.reset"), Wui::Tr("panel.model.overlay.reset", "Reset View"), [&] {
+						m_OrbitYaw = 0.6f; m_OrbitPitch = 0.25f; FramePreview();
+					});
+				}
 			}
 		}
 
@@ -3180,7 +3208,7 @@ namespace World
 			statsPill += "  " + FormatNumber(m_Mesh->GetVertexCount()) + " v";
 		const float pillWidth = ctx.MeasureTextWidth(statsPill, theme.FontSizeCaption) + 12.0f;
 		const Wui::WuiRect infoBadge { previewRect.X + 8.0f, previewRect.Y + previewRect.H - 22.0f, pillWidth, 18.0f };
-		if (ctx.IsHovered(infoBadge)) clickingOverlayUi = true;
+		PanelTargets::Press(ctx, "model.overlay.infoBadge", infoBadge, 0, 0);
 		Wui::PanelBackground(ctx, infoBadge, Alpha(theme.PanelBg, 0.75f), 3.0f);
 		Wui::Label(ctx, { infoBadge.X + 6.0f, infoBadge.Y + 3.0f }, statsPill, theme.TextDisabled, theme.FontSizeCaption);
 
@@ -3205,7 +3233,7 @@ namespace World
 			const float badgeX = previewRect.X + previewRect.W - lodBadgeW - 8.0f;
 			const float badgeY = previewRect.Y + previewRect.H - 22.0f - (m_ShowGizmo ? 74.0f : 0.0f);
 			const Wui::WuiRect lodBadgeRect { badgeX, badgeY, lodBadgeW, 18.0f };
-			if (ctx.IsHovered(lodBadgeRect)) clickingOverlayUi = true;
+			PanelTargets::Press(ctx, "model.overlay.lodBadgeRect", lodBadgeRect, 0, 0);
 
 			Wui::WuiColor badgeBorder = (m_PreviewLODIndex == 0)
 				? theme.Accent
@@ -3225,40 +3253,9 @@ namespace World
 				Wui::Tr("panel.model.axis", "Preview axes"),
 				ViewChrome::AxisReadout(glm::degrees(m_OrbitYaw), glm::degrees(m_OrbitPitch), false),
 				Wui::Tr("panel.model.axis.tooltip", "World axes: X red, Y green, Z blue."));
-			if (ctx.IsHovered(axisRect)) clickingOverlayUi = true;
+			PanelTargets::Press(ctx, "model.overlay.axisRect", axisRect, 0, 0);
 		}
 
-		if (m_ShowBones && m_DataValid && !sc.empty() && ctx.Input().MouseClicked[0]
-			&& ctx.IsHovered(previewRect) && !clickingOverlayUi)
-		{
-			const glm::vec2 mousePos = ctx.Input().MousePos;
-			float minDistance = 14.0f;
-			int closestIndex = -1;
-			for (size_t i = 0; i < sc.size(); ++i)
-			{
-				if (!sc[i].Valid)
-					continue;
-				const float dist = glm::distance(mousePos, sc[i].Pos);
-				if (dist <= minDistance)
-				{
-					minDistance = dist;
-					closestIndex = static_cast<int>(i);
-				}
-			}
-			if (closestIndex >= 0)
-			{
-				m_SelectedNode = closestIndex;
-				if (static_cast<size_t>(closestIndex) < m_Data.Nodes.size())
-				{
-					const auto& node = m_Data.Nodes[static_cast<size_t>(closestIndex)];
-					m_SelectedNodeNameBuffer = node.Name;
-					m_SelectedNodeParent = node.Parent;
-					m_SelectedNodeTranslation = node.Translation;
-					m_SelectedNodeRotationEuler = glm::degrees(glm::eulerAngles(node.Rotation));
-					m_SelectedNodeScale = node.Scale;
-				}
-			}
-		}
 	}
 
 	float ModelPreviewPanel::DrawTransportBar(Wui::WuiContext& ctx, float x, float y, float width,
@@ -3277,16 +3274,15 @@ namespace World
 		const Wui::WuiRect trackRect { x + trackPad, curY, width - trackPad * 2.0f, trackH };
 
 		const bool trackHovered = ctx.IsHovered(trackRect);
-		if (trackHovered && ctx.Input().MouseClicked[0])
-			m_Scrubbing = true;
-		if (m_Scrubbing && ctx.Input().MouseDown[0])
+		const auto scrub = ctx.RouteDragTarget(Wui::HashId("model.anim.time"), trackRect, "slider",
+			clip && duration > 0, PanelTargets::Id(m_LogicalPath + "/" + std::to_string(m_AnimClipIndex)));
+		m_Scrubbing = scrub.Held;
+		if (PanelTargets::Tracking(scrub))
 		{
-			const float mouseX = ctx.Input().MousePos.x;
+			const float mouseX = PanelTargets::Position(scrub, ctx).x;
 			const float frac = std::clamp((mouseX - trackRect.X) / std::max(1.0f, trackRect.W), 0.0f, 1.0f);
 			m_AnimTime = frac * (duration > 0.0f ? duration : 0.0f);
 		}
-		if (m_Scrubbing && !ctx.Input().MouseDown[0])
-			m_Scrubbing = false;
 
 		if (trackHovered || m_Scrubbing)
 			ctx.SetCursor(Wui::WuiCursor::Hand);
@@ -3386,7 +3382,7 @@ namespace World
 			ctx.SetCursor(Wui::WuiCursor::Hand);
 			Wui::Tooltip(ctx, timeClickRect, "Click to toggle Seconds vs Frames display.");
 		}
-		if (ctx.IsClicked(timeClickRect))
+		if (PanelTargets::Action(ctx, "model.anim.time.unit", timeClickRect, timeStr, theme).Activated)
 			m_TimelineShowFrames = !m_TimelineShowFrames;
 		bx += timeTextW + 10.0f;
 
@@ -6074,14 +6070,15 @@ void ModelPreviewPanel::DrawNodeInspector(Wui::WuiContext& ctx, const Wui::WuiRe
 
 				const float indent = static_cast<float>(depth) * 14.0f;
 				float nodeX = rowRect.X + indent;
-				bool foldClicked = false;
+				const auto rowId = PanelTargets::Id("model.skel.node." + std::to_string(index));
+				const auto select = PanelTargets::Existing(ctx, rowId, rowRect, "tree-item", theme,
+					true, PanelTargets::Id(m_LogicalPath + "/" + node.Name));
 				if (hasChildren)
 				{
 					const Wui::WuiRect foldRect { nodeX, rowRect.Y + 2.0f, 16.0f, 18.0f };
 					const char* foldIcon = isCollapsed ? ">" : "v";
 					if (Wui::Button(ctx, Wui::HashId(("model.skel.fold." + std::to_string(index)).c_str()), foldRect, foldIcon, theme))
 					{
-						foldClicked = true;
 						if (isCollapsed) m_SkeletonCollapsedNodes.erase(static_cast<int>(index));
 						else m_SkeletonCollapsedNodes.insert(static_cast<int>(index));
 					}
@@ -6091,7 +6088,7 @@ void ModelPreviewPanel::DrawNodeInspector(Wui::WuiContext& ctx, const Wui::WuiRe
 				const std::string nameText = node.Name.empty() ? ("node_" + std::to_string(index)) : node.Name;
 				
 				Wui::WuiAccessNode rowNode;
-				rowNode.Id = Wui::HashId(("model.skel.node." + std::to_string(index)).c_str());
+				rowNode.Id = rowId;
 				rowNode.Window = Wui::WuiAccessibility::Get().CurrentWindow();
 				rowNode.Panel = Wui::WuiAccessibility::Get().CurrentPanel();
 				rowNode.Kind = "tree-item";
@@ -6105,7 +6102,7 @@ void ModelPreviewPanel::DrawNodeInspector(Wui::WuiContext& ctx, const Wui::WuiRe
 				if (rowCenterY >= treeViewport.Y && rowCenterY <= treeViewport.Y + treeViewport.H)
 					Wui::WuiAccessibility::Get().Register(rowNode);
 
-				if (!foldClicked && ctx.IsClicked(rowRect))
+				if (select.Activated)
 				{
 					m_SelectedNode = static_cast<int>(index);
 					m_SelectedNodeNameBuffer = node.Name;

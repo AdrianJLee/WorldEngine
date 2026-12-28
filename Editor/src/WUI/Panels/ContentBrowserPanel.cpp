@@ -107,8 +107,8 @@ std::filesystem::path MakeUniqueFileName(const std::filesystem::path& dir, const
 			int counter = 1;
 			std::error_code existsError;
 			while (std::filesystem::exists(candidate, existsError))
-				candidate = dir / (name.stem().string() + "-" + std::to_string(counter++)
-					+ name.extension().string());
+				candidate = dir / (UiAssetOperations::Stem(name).string() + "-" + std::to_string(counter++)
+					+ UiAssetOperations::Extension(name).string());
 			return candidate;
 		}
 
@@ -155,9 +155,7 @@ void AppendInjectedDroppedFiles(std::vector<std::string>& dropped){
 
 
 std::string RenameNameWithExtension(const std::filesystem::path& target, const std::string& stemEdit){
-			if (target.extension().empty() || std::filesystem::path(stemEdit).has_extension())
-				return stemEdit;
-			return stemEdit + target.extension().string();
+			return UiAssetOperations::RenamedFile(target, std::filesystem::u8path(stemEdit)).u8string();
 		}
 
 
@@ -190,12 +188,16 @@ std::string RenameErrorFor(const std::filesystem::path& target, const std::strin
 					return Wui::Tr("panel.content_browser.rename.error.illegal",
 						"Name contains illegal characters (\\ / : * ? \" < > |)");
 			}
-			if (!EqualsNoCaseAscii(newName, target.filename().string()))
+			const auto finalName = RenameNameWithExtension(target, newName);
+			if (newName == "." || newName == ".." || newName.back() == ' ' || newName.back() == '.')
+				return Wui::Tr("panel.content_browser.rename.error.invalid", "Choose a valid file name");
+			if (!EqualsNoCaseAscii(finalName, target.filename().u8string()))
 			{
 				std::error_code existsError;
-				if (std::filesystem::exists(target.parent_path() / newName, existsError))
+				if (std::filesystem::exists(target.parent_path() / std::filesystem::u8path(finalName), existsError))
 					return Wui::Tr("panel.content_browser.rename.error.duplicate",
 						"An item with this name already exists in this folder");
+				if (existsError) return existsError.message();
 			}
 			return {};
 		}

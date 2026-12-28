@@ -5,19 +5,15 @@
   "$owns": [
     "panel.ui_art."
   ],
-  "panel.ui_art.target": "生成目标",
-  "panel.ui_art.page": "整页生成",
+  "panel.ui_art.target": "目标",
+  "panel.ui_art.page": "只替换整页背景",
   "panel.ui_art.select": "请在画布选择一个或多个控件。",
-  "panel.ui_art.prompt": "美术描述",
-  "panel.ui_art.sending": "生成时发送提示词和目标描述。不会上传项目目录。",
-  "panel.ui_art.setup": "本机尚未配置 WLD_UI_ART_URL。配置后重启可连接生成服务，也可以直接提交外部候选图。",
-  "panel.ui_art.test": "检查服务连接",
-  "panel.ui_art.generate": "生成美术",
-  "panel.ui_art.external": "发起外部美术请求",
-  "panel.ui_art.path": "候选 PNG 或 JPEG 相对 assets 的路径",
-  "panel.ui_art.submit": "提交候选图",
+  "panel.ui_art.path": "PNG 或 JPEG 图片路径（相对 assets）",
+  "panel.ui_art.submit": "预览图片",
   "panel.ui_art.apply": "应用到草稿",
   "panel.ui_art.cancel": "取消任务",
   "panel.ui_art.applied": "已应用到草稿。可在设计器中检查、撤销或保存。",
-  "panel.ui_art.history": "项目生成历史"
+  "panel.ui_art.history": "图片候选记录",
+  "panel.ui_art.images": "图片与背景",
+  "panel.ui_art.choose": "从项目添加图片"
 }

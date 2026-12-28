@@ -1,5 +1,6 @@
 #include "PluginManager_Internal.h"
 #include "World/Network/OnlineProvider.h"
+#include "World/UI/UiNativeControls.h"
 
 namespace World::Plugins
 {
@@ -340,6 +341,8 @@ PluginManager::Status PluginManager::LoadRecord(size_t index, WorldContext& cont
 		try
 		{
 			registered = plugin->Register(context, host->Api);
+			if (registered && !UI::RegisterNativeControls(*plugin, host.get(), registerFailure))
+				registered = false;
 		}
 		catch (const std::exception& exception)
 		{
@@ -352,6 +355,7 @@ PluginManager::Status PluginManager::LoadRecord(size_t index, WorldContext& cont
 
 		if (!registerFailure.empty())
 		{
+			UI::RemoveNativeControls(host.get());
 			if (plugin->Unregister)
 			{
 				try { plugin->Unregister(context); }
@@ -624,6 +628,7 @@ PluginManager::Status PluginManager::UnloadRecord(Record& record, WorldContext& 
 			record.Host->Context = &context;
 		}
 		{
+			UI::RemoveNativeControls(record.Host.get());
 			Network::ProviderModules::Scope closing(record.Library.get());
 			if (record.Plugin && record.Plugin->Unregister)
 			{

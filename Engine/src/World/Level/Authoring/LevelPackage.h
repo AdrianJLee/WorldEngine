@@ -64,8 +64,9 @@ namespace World::Level
 		float Gravity{ -9.81f };
 		bool PhysicsDebug{ false };
 		std::string LevelScript;
+		std::string UiEntry;
 
-		bool IsDefault() const { return !HasGravityOverride && !PhysicsDebug && LevelScript.empty(); }
+		bool IsDefault() const { return !HasGravityOverride && !PhysicsDebug && LevelScript.empty() && UiEntry.empty(); }
 	};
 
 	//

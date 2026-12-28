@@ -1,4 +1,7 @@
 #include "ContentBrowserPanel_Internal.h"
+#include "World/WUI/WuiLayoutStore.h"
+#include <cmath>
+#include <limits>
 #include <cstdlib>
 #include <unordered_set>
 
@@ -167,12 +170,15 @@ bool ModalActionButton(Wui::WuiContext& ctx, Wui::WuiId id, const Wui::WuiRect& 
 				if (!tooltip.empty())
 					ctx.SetTooltip(tooltip);
 			}
-			return enabled && ctx.IsClicked(rect);
+			return ctx.RouteActionTarget(id, rect, "button", enabled).Activated;
 		}
 
 }
 
-ContentBrowserPanel::ContentBrowserPanel(PanelHost& host) : m_Host(host), m_StatePath(std::string(WLD_LOCAL_DIR) + "wui-browser.json"){
+ContentBrowserPanel::ContentBrowserPanel(PanelHost& host) : m_Host(host){
+		const char* isolated = std::getenv("WLD_WUI_LAYOUT_PATH");
+		m_StatePath = Wui::WuiLayoutStore::PathsFor(WLD_LOCAL_DIR, Paths::ProjectDir(),
+			isolated && *isolated ? std::filesystem::u8path(isolated) : std::filesystem::path {}).Browser;
 		m_Model.ContentRoot = World::Paths::AssetRoot();
 		m_Model.SourceRoot = ProjectSourceRoot();
 		m_Model.PluginsRoot = ProjectPluginsRoot();
@@ -199,8 +205,7 @@ ContentBrowserPanel::~ContentBrowserPanel(){
 
 void ContentBrowserPanel::UpdateSearch(){
 		m_Model.SearchResults.clear();
-		std::string query = m_Model.Search;
-		std::transform(query.begin(), query.end(), query.begin(), ::tolower);
+		const std::string query = LowerAscii(m_Model.Search);
 		std::error_code searchError;
 		for (const auto& entry : std::filesystem::recursive_directory_iterator(m_Model.Current, std::filesystem::directory_options::skip_permission_denied, searchError))
 		{
@@ -208,8 +213,7 @@ void ContentBrowserPanel::UpdateSearch(){
 				break;
 			if (IsHiddenContentArtifact(entry.path()))
 				continue;
-			std::string name = entry.path().filename().string();
-			std::transform(name.begin(), name.end(), name.begin(), ::tolower);
+			const std::string name = LowerAscii(entry.path().filename().u8string());
 			if (name.find(query) != std::string::npos)
 				m_Model.SearchResults.push_back(entry.path());
 		}
@@ -387,7 +391,8 @@ void ContentBrowserPanel::FlushSaveState(){
 		m_StateDirty = false;
 		// A background command host must not replace the artist's persisted
 		// folder, expansion and scroll positions when the service exits.
-		if (std::getenv("WLD_HEADLESS"))
+		const auto* isolated = std::getenv("WLD_WUI_LAYOUT_PATH");
+		if (m_StatePath.empty() || (std::getenv("WLD_HEADLESS") && !(isolated && *isolated)))
 			return;
 		{
 			std::error_code rootError;
@@ -404,13 +409,14 @@ void ContentBrowserPanel::FlushSaveState(){
 				Wui::JsonValue node;
 				node.type = Wui::JsonValue::Type::Object;
 				node.Object.push_back({ "current",
-					Wui::JsonValue::MakeString(state.Current.lexically_relative(root).generic_string()) });
+					Wui::JsonValue::MakeString(state.Current.lexically_relative(root).generic_u8string()) });
+				node.Object.push_back({ "search", Wui::JsonValue::MakeString(state.Search) });
 				node.Object.push_back({ "treeScroll", Wui::JsonValue::MakeNumber(state.TreeScroll) });
 				node.Object.push_back({ "contentScroll", Wui::JsonValue::MakeNumber(state.ContentScroll) });
 				Wui::JsonValue open;
 				open.type = Wui::JsonValue::Type::Array;
 				for (const auto& path : state.TreeOpen)
-					open.Array.push_back(Wui::JsonValue::MakeString(path.lexically_relative(root).generic_string()));
+					open.Array.push_back(Wui::JsonValue::MakeString(path.lexically_relative(root).generic_u8string()));
 				node.Object.push_back({ "treeOpen", std::move(open) });
 				return node;
 			};
@@ -431,9 +437,9 @@ void ContentBrowserPanel::FlushSaveState(){
 			if (m_RootStatesReady[static_cast<int>(BrowserRootScope::EngineContent)])
 				roots.Object.push_back({ "engineContent", writeBucket(BrowserRootScope::EngineContent) });
 			root.Object.push_back({ "roots", std::move(roots) });
-			std::ofstream stream(m_StatePath, std::ios::binary | std::ios::trunc);
-			if (stream)
-				stream << root.Dump();
+			std::string error;
+			if (!Wui::WuiLayoutStore::SaveJson(m_StatePath, root.Dump(), &error))
+				WLD_CORE_WARN("Failed to save content browser state: {0}", error);
 		}
 		catch (const std::exception& error)
 		{
@@ -443,58 +449,66 @@ void ContentBrowserPanel::FlushSaveState(){
 
 
 void ContentBrowserPanel::LoadState(){
-		if (!std::filesystem::exists(m_StatePath))
-			return;
 		try
 		{
+			if (!std::filesystem::exists(m_StatePath)) return;
 			std::ifstream stream(m_StatePath, std::ios::binary);
-			if (!stream)
-				return;
+			if (!stream) throw std::runtime_error("Cannot open browser state");
 			std::string text((std::istreambuf_iterator<char>(stream)), std::istreambuf_iterator<char>());
 			std::string error;
 			const auto parsed = Wui::JsonValue::Parse(text, &error);
-			if (!parsed)
-				return;
+			if (!parsed || stream.bad() || parsed->type != Wui::JsonValue::Type::Object)
+				throw std::runtime_error("Invalid browser state: " + error);
 			if (const Wui::JsonValue* value = parsed->Find("listMode"))
 				m_Model.ListMode = value->AsBool(false);
 			if (const Wui::JsonValue* value = parsed->Find("typeFilterMask"))
-				m_Model.TypeFilterMask = static_cast<uint32_t>(std::max(0.0, value->AsNumber(0)));
-			if (const Wui::JsonValue* value = parsed->Find("lodFilter")){
-				const int lodVal = static_cast<int>(value->AsNumber(0));
-				if (lodVal >= 0 && lodVal <= 2) m_Model.LodFilter = static_cast<BrowserLodFilter>(lodVal);
+			{
+				const auto mask = value->AsNumber(0);
+				if (mask >= 0 && mask <= std::numeric_limits<uint32_t>::max() && std::floor(mask) == mask)
+					m_Model.TypeFilterMask = static_cast<uint32_t>(mask);
+			}
+			if (const auto* value = parsed->Find("lodFilter"))
+			{
+				const auto lod = value->AsNumber(0);
+				if (lod >= 0 && lod <= 2 && std::floor(lod) == lod)
+					m_Model.LodFilter = static_cast<BrowserLodFilter>(static_cast<int>(lod));
 			}
 			const auto readBucket = [this](const Wui::JsonValue& object, BrowserRootScope scope)
 			{
 				const int index = static_cast<int>(scope);
 				RootState& state = m_RootStates[index];
 				const std::filesystem::path root = RootPathFor(scope);
-				if (const Wui::JsonValue* value = object.Find("current"))
+				const auto restoredDirectory = [&root](const std::string& relative) -> std::filesystem::path
 				{
-					const std::string relative = value->AsString("");
-					if (!relative.empty())
-					{
-						const std::filesystem::path target = (relative == ".")
-							? root.lexically_normal()
-							: (root / std::filesystem::path(relative)).lexically_normal();
-						std::error_code dirError;
-						if (std::filesystem::is_directory(target, dirError))
-							state.Current = target;
-					}
+					if (root.empty() || relative.empty()) return {};
+					const auto suffix = std::filesystem::u8path(relative);
+					if (suffix.has_root_path()) return {};
+					const auto target = (root / suffix).lexically_normal();
+					std::error_code ec;
+					if (!std::filesystem::is_directory(target, ec)) return {};
+					const auto inside = std::filesystem::relative(target, root, ec);
+					if (ec || inside.empty() || *inside.begin() == "..") return {};
+					return inside == "." ? root : target;
+				};
+				if (const auto* value = object.Find("current"))
+					state.Current = restoredDirectory(value->AsString());
+				if (const auto* value = object.Find("search"))
+				{
+					const auto search = value->AsString();
+					if (search.size() < sizeof(m_Model.Search)) state.SearchEdit = state.Search = search;
 				}
-				if (const Wui::JsonValue* value = object.Find("treeScroll"))
-					state.TreeScroll = static_cast<float>(value->AsNumber(0));
-				if (const Wui::JsonValue* value = object.Find("contentScroll"))
-					state.ContentScroll = static_cast<float>(value->AsNumber(0));
+				const auto scroll = [](const Wui::JsonValue* value)
+				{
+					const auto offset = value ? value->AsNumber(0) : 0;
+					return std::isfinite(offset) ? static_cast<float>(std::clamp(offset, 0.0, 1.0e8)) : 0.0f;
+				};
+				state.TreeScroll = scroll(object.Find("treeScroll"));
+				state.ContentScroll = scroll(object.Find("contentScroll"));
 				state.TreeOpen.clear();
-				if (const Wui::JsonValue* value = object.Find("treeOpen"))
-				{
+				if (const auto* value = object.Find("treeOpen"))
 					for (const auto& item : value->Array)
-					{
-						const std::string relative = item.AsString("");
-						if (!relative.empty())
-							state.TreeOpen.insert(root / std::filesystem::path(relative));
-					}
-				}
+						if (auto target = restoredDirectory(item.AsString()); !target.empty())
+							state.TreeOpen.insert(std::move(target));
 				m_RootStatesReady[index] = true;
 			};
 			const Wui::JsonValue* roots = parsed->Find("roots");
@@ -517,14 +531,22 @@ void ContentBrowserPanel::LoadState(){
 			m_Model.SourceRoot = ProjectSourceRoot();
 			m_Model.PluginsRoot = ProjectPluginsRoot();
 			m_Model.EngineContentRoot = World::Paths::EngineContentRoot();
+			if (const auto* value = parsed->Find("scope"))
+				for (auto scope : { BrowserRootScope::ProjectSources, BrowserRootScope::ProjectPlugins, BrowserRootScope::EngineContent })
+				{
+					std::error_code ec;
+					if (value->AsString() == ScopeKey(scope) && m_RootStatesReady[static_cast<int>(scope)] &&
+						std::filesystem::is_directory(RootPathFor(scope), ec))
+						m_Model.Scope = scope;
+				}
 			m_Model.Root = RootPathFor(m_Model.Scope);
-			if (m_Model.Root.empty())
-				m_Model.Root = m_Model.ContentRoot;
 			ApplyRootState(m_Model.Scope);
+			if (m_Model.Search[0]) UpdateSearch();
 		}
 		catch (const std::exception& error)
 		{
 			WLD_CORE_WARN("Failed to load content browser state: {0}", error.what());
+			m_StatePath.clear(); // Preserve an unreadable original for recovery.
 		}
 	}
 

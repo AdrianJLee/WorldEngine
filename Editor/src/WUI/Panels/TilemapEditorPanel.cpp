@@ -1,4 +1,5 @@
 #include "wldpch.h"
+#include "WUI/Common/PanelTargets.h"
 #include "WUI/Panels/TilemapEditorPanel.h"
 #include "World/Renderer/TextureAtlas.h"
 #include "World/Scene/Components.h"
@@ -962,27 +963,26 @@ namespace World
 			}
 
 			// Handle Right-Click or Middle-Click Pan Drag
-			if (ctx.Input().MouseClicked[1] || ctx.Input().MouseClicked[2])
-			{
-				m_IsPanning = true;
-				m_PanStartMouse = ctx.Input().MousePos;
-				m_PanStartPanX = m_PanX;
-				m_PanStartPanY = m_PanY;
-			}
 		}
 
-		if (m_IsPanning)
+		const auto document = PanelTargets::Id(m_LogicalPath);
+		const auto right = PanelTargets::Drag(ctx, "tilemap.pan", innerCanvas, {}, document, 1);
+		const auto middle = PanelTargets::Drag(ctx, "tilemap.pan", innerCanvas, {}, document, 2);
+		const auto& pan = middle.Pressed || PanelTargets::Tracking(middle) ? middle : right;
+		if (pan.Pressed)
 		{
-			if (ctx.Input().MouseDown[1] || ctx.Input().MouseDown[2])
-			{
-				m_PanX = m_PanStartPanX + (ctx.Input().MousePos.x - m_PanStartMouse.x);
-				m_PanY = m_PanStartPanY + (ctx.Input().MousePos.y - m_PanStartMouse.y);
-			}
-			else
-			{
-				m_IsPanning = false;
-			}
+			m_IsPanning = true;
+			m_PanStartMouse = pan.PressPosition;
+			m_PanStartPanX = m_PanX;
+			m_PanStartPanY = m_PanY;
 		}
+		if (m_IsPanning && PanelTargets::Tracking(pan))
+		{
+			const glm::vec2 delta = PanelTargets::Position(pan, ctx) - m_PanStartMouse;
+			m_PanX = m_PanStartPanX + delta.x;
+			m_PanY = m_PanStartPanY + delta.y;
+		}
+		m_IsPanning = pan.Held;
 
 		const uint32_t gridW = std::max(1u, m_Tilemap->GetWidth());
 		const uint32_t gridH = std::max(1u, m_Tilemap->GetHeight());
@@ -1151,9 +1151,12 @@ namespace World
 				}
 			}
 
-			if (ctx.IsHovered(innerCanvas) && !m_IsPanning)
+			const auto paint = PanelTargets::Drag(ctx, "tilemap.paint", innerCanvas, "Tile canvas",
+				PanelTargets::Id(m_LogicalPath + "/" + std::to_string(static_cast<int>(m_ActiveTool)) + "/"
+					+ std::to_string(gridW) + "x" + std::to_string(gridH) + "/" + std::to_string(m_SelectedTileId)));
+			const glm::vec2 mouse = paint.Pressed ? paint.PressPosition : PanelTargets::Position(paint, ctx);
+			if ((paint.Pressed || paint.Released ? innerCanvas.Contains(mouse) : ctx.IsHovered(innerCanvas)) && !m_IsPanning)
 			{
-				const glm::vec2 mouse = ctx.Input().MousePos;
 				bool hasHoveredCell = false;
 				uint32_t gx = 0;
 				uint32_t gy = 0;
@@ -1219,8 +1222,8 @@ namespace World
 						Wui::HighlightOutline(ctx, { rx, ry, rw, rh }, theme.Accent, 2.0f, 2.0f);
 					}
 
-					const bool clicked = ctx.Input().MouseClicked[0];
-					const bool held = ctx.Input().MouseDown[0];
+					const bool clicked = paint.Pressed;
+					const bool held = PanelTargets::Tracking(paint);
 					const uint16_t activeTile = static_cast<uint16_t>(std::max(1, m_SelectedTileId));
 
 					if (m_ActiveTool == TilePaintTool::Brush && (clicked || held))

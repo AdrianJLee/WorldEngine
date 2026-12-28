@@ -7,6 +7,7 @@
 
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 
 namespace World
@@ -40,6 +41,7 @@ namespace World
 		void ApplyDevUiActions();
 		// W3c: UI end-of-frame hooks (confirm capture written + auto-quit); must run after FlushPresentCaptures.
 		void FinishDevUiFrame();
+		void SettleUiPresentation();
 
 		// Runtime AI control channel (--ai-control=<port>)
 		void StartAiControlServer();
@@ -53,6 +55,8 @@ namespace World
 		Gameplay::GameHost m_Host;
 		Ref<SceneRenderer> m_SceneRenderer;
 		UiHost m_UiHost;
+		Wui::WuiContext m_WuiContext;
+		std::optional<uint64_t> m_UiSubmission;
 		UiPlatformInputSampler m_UiInputSampler;
 		Wui::WuiInputState m_GameUiInput;
 		Wui::WuiInputState m_UnclaimedUiInput;

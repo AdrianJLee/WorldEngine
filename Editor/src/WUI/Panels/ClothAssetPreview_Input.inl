@@ -85,13 +85,26 @@ Draft ClothAssetPreview::State::Interact(Wui::WuiContext& ctx, const Wui::WuiRec
 	const bool over = ctx.IsHovered(rect);
 	const bool eligible = interactive && !ctx.Modal() && !ctx.IsDragActive(nullptr) &&
 		!ctx.IsTextInputActive() && !Wui::WuiTextFocus::Get().Active();
-	if (!eligible || (!over && Action == Drag::None)) return Finish();
-	const auto local = input.MousePos - glm::vec2(rect.X, rect.Y);
-	const auto delta = local - Previous;
-	Previous = local;
+	const auto binding = Wui::HashId(Logical.c_str());
+	const std::array gestures {
+		ctx.RouteDragTarget(PreviewId, rect, "viewport", eligible, binding),
+		ctx.RouteDragTarget(Wui::HashId("cloth.preview.cut"), rect, "viewport", eligible, binding, 1),
+		ctx.RouteDragTarget(Wui::HashId("cloth.preview.pan"), rect, "viewport", eligible, binding, 2)
+	};
+	if (!eligible) return Finish();
+	const int pressedButton = gestures[2].Pressed ? 2 : gestures[1].Pressed ? 1 : gestures[0].Pressed ? 0 : -1;
 	if (Action != Drag::None && (LastFrame + 1 != ctx.Frame() || ctx.Focus() != PreviewId ||
-		input.MouseClicked[Button] || (!input.MouseDown[Button] && !input.MouseReleased[Button])))
+		gestures[Button].Pressed || gestures[Button].Cancelled || (!gestures[Button].Held && !gestures[Button].Released)))
 		return Finish();
+	const bool press = Action == Drag::None && pressedButton >= 0;
+	if (press) Button = pressedButton;
+	if (!press && !over && Action == Drag::None) return Finish();
+	const auto& gesture = gestures[Button];
+	const glm::vec2 origin(rect.X, rect.Y);
+	const auto pointer = gesture.Released ? gesture.ReleasePosition : input.MousePos;
+	const auto local = (press && Button != 2 && !input.Alt ? gesture.PressPosition : pointer) - origin;
+	const auto delta = local - (press ? gesture.PressPosition - origin : Previous);
+	Previous = local;
 	LastFrame = ctx.Frame();
 	if (ctx.WasKeyPressed(KeyCodes::Escape)) return Finish();
 	if (Action == Drag::None && over && !input.WantKeyboard && ctx.WasKeyPressed(KeyCodes::F))
@@ -103,13 +116,9 @@ Draft ClothAssetPreview::State::Interact(Wui::WuiContext& ctx, const Wui::WuiRec
 			Orbit.Span * 24.f);
 		Orbit.Update(rect.W / rect.H);
 	}
-	const bool press = Action == Drag::None && over &&
-		(ctx.IsClicked(rect, 2) || ctx.IsClicked(rect, 1) || ctx.IsClicked(rect, 0));
 	if (press)
 	{
-		Button = input.MouseClicked[2] ? 2 : input.MouseClicked[1] ? 1 : 0;
 		ctx.SetFocus(PreviewId);
-		ctx.ConsumePointerClick(Button);
 		if (Button == 2) Action = Drag::Pan;
 		else if (input.Alt) Action = Drag::Orbit;
 	}
@@ -117,7 +126,7 @@ Draft ClothAssetPreview::State::Interact(Wui::WuiContext& ctx, const Wui::WuiRec
 	{
 		Orbit.FramedAspect = 0;
 		ctx.SetCursor(Wui::WuiCursor::Hand);
-		if (!press)
+		if (!press || delta.x != 0.f || delta.y != 0.f)
 		{
 			if (Action == Drag::Orbit)
 			{
@@ -131,12 +140,12 @@ Draft ClothAssetPreview::State::Interact(Wui::WuiContext& ctx, const Wui::WuiRec
 			}
 			Orbit.Update(rect.W / rect.H);
 		}
-		if (!input.MouseDown[Button]) return Finish();
+		if (!gesture.Held) return Finish();
 		return {};
 	}
 	// Never join cuts across two tabs, a popup or a gap outside the surface.
 	const auto* f = Frame();
-	if (!Take.Live() || !over || !f || !f->Error.empty() || f->Positions.empty()) return Finish();
+	if (!Take.Live() || (!press && !over) || !f || !f->Error.empty() || f->Positions.empty()) return Finish();
 	auto& work = ClothAuthoring::For(Cloth);
 	const Tool selected = work.Mode == Tool::Select ? Tool::Grab : work.Mode;
 	const Tool mode = (press || Action == Drag::Tool) && Button == 1 ? Tool::Cut : selected;
@@ -238,7 +247,7 @@ Draft ClothAssetPreview::State::Interact(Wui::WuiContext& ctx, const Wui::WuiRec
 	}
 	else if (mode == Tool::Grab)
 	{
-		if (!f->GripSlipped && !press && input.MouseDown[Button])
+		if (!f->GripSlipped && !press && gesture.Held)
 		{
 			const float t = glm::dot(Stroke.LastPoint - ray.Origin, Stroke.PlaneNormal) /
 				glm::dot(ray.Direction, Stroke.PlaneNormal);
@@ -274,7 +283,7 @@ Draft ClothAssetPreview::State::Interact(Wui::WuiContext& ctx, const Wui::WuiRec
 		Stroke.LastPoint = hit.Point;
 		Stroke.LastCursor = local;
 	}
-	return input.MouseDown[Button] ? Draft{} : Finish();
+	return gesture.Held ? Draft{} : Finish();
 }
 
 void ClothAssetPreview::State::Draw(Wui::WuiContext& ctx, const Wui::WuiRect& rect)
@@ -430,7 +439,12 @@ Draft ClothAssetPreview::Render(Wui::WuiContext& ctx, const Wui::WuiRect& rect, 
 				" qualityReasons=" + std::to_string(frame->QualityReasons) +
 				" channel=" + std::to_string(frame->WeightChannel) + " weights=" + std::to_string(frame->WeightPreview) +
 				" grabbing=" + std::to_string(s.Stroke.Mode == Tool::Grab) + " playing=" + std::to_string(s.Running) +
-				" thickness=" + std::to_string(frame->Thickness);
+				" thickness=" + std::to_string(frame->Thickness) +
+				" yaw=" + std::to_string(s.Orbit.Yaw) + " pitch=" + std::to_string(s.Orbit.Pitch) +
+				" centerX=" + std::to_string(s.Orbit.Center.x) + " centerY=" + std::to_string(s.Orbit.Center.y) +
+				" centerZ=" + std::to_string(s.Orbit.Center.z) + " gesture=" +
+				(s.Action == State::Drag::Pan ? "pan" : s.Action == State::Drag::Orbit ? "orbit" :
+					s.Action == State::Drag::Tool ? "tool" : "none");
 			if (const auto* asset = ClothSystem::PeekAsset(*s.Stage, s.Cloth))
 				node.Value += " density=" + std::to_string(asset->Fabric.Density);
 			if (!frame->Weights.empty() && frame->WeightChannel < 5)

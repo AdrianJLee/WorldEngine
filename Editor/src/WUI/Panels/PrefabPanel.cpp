@@ -1,4 +1,5 @@
 #include "wldpch.h"
+#include "WUI/Common/PanelTargets.h"
 #include "World/Core/StringPool.h"
 #include "WUI/Panels/PrefabPanel.h"
 #include "WUI/Panels/ViewportPanel.h"
@@ -313,7 +314,7 @@ namespace World
 				if (!tooltip.empty())
 					ctx.SetTooltip(tooltip);
 			}
-			return enabled && ctx.IsClicked(rect);
+			return PanelTargets::Existing(ctx, Wui::HashId(idText), rect, "button", theme, enabled).Activated;
 		}
 
 		struct RowSpec
@@ -359,7 +360,8 @@ namespace World
 					if (!rows[i].Tooltip.empty())
 						ctx.SetTooltip(rows[i].Tooltip);
 				}
-				if (rows[i].Interactive && ctx.IsClicked(row))
+				if (PanelTargets::Existing(ctx, PanelTargets::Id(rows[i].Id), row, "list-row", theme,
+					rows[i].Interactive, PanelTargets::Id(rows[i].Label + "/" + rows[i].Value)).Activated)
 					clicked = static_cast<int>(i);
 			}
 			Wui::EndScrollArea(ctx);
@@ -1397,20 +1399,20 @@ namespace World
 				m_CameraDistance = std::clamp(m_CameraDistance - ctx.Input().Wheel * step,
 					m_MinDistance, m_MaxDistance);
 			}
-			if (ctx.IsHovered(view) && ctx.Input().MouseClicked[0])
+			const auto orbit = ctx.RouteDragTarget(Wui::HashId("prefab.preview"), view, "image", true, PanelTargets::Id(m_LogicalPath));
+			if (orbit.Pressed)
 			{
-				m_Orbiting = true;
-				m_LastMouse = ctx.Input().MousePos;
+				m_Orbiting = !orbit.DoubleClicked;
+				m_LastMouse = orbit.PressPosition;
 			}
-			if (m_Orbiting && ctx.Input().MouseDown[0] && !ctx.IsDoubleClicked(view))
+			if (m_Orbiting && PanelTargets::Tracking(orbit))
 			{
-				const glm::vec2 delta = ctx.Input().MousePos - m_LastMouse;
-				m_LastMouse = ctx.Input().MousePos;
-				ViewChrome::ApplyOrbitDrag(m_OrbitYaw, m_OrbitPitch, delta, kPreviewPitchLimit);
+				const glm::vec2 position = PanelTargets::Position(orbit, ctx);
+				ViewChrome::ApplyOrbitDrag(m_OrbitYaw, m_OrbitPitch, position - m_LastMouse, kPreviewPitchLimit);
+				m_LastMouse = position;
 			}
-			if (m_Orbiting && !ctx.Input().MouseDown[0])
-				m_Orbiting = false;
-			if (ctx.IsDoubleClicked(view) || (ctx.IsHovered(view) && ctx.WasKeyPressed(KeyCodes::F)))
+			if (!orbit.Held) m_Orbiting = false;
+			if ((orbit.Activated && orbit.DoubleClicked) || (ctx.IsHovered(view) && !ctx.IsTextInputActive() && ctx.WasKeyPressed(KeyCodes::F)))
 				FramePreview();
 			if (ctx.IsHovered(view))
 				ctx.SetCursor(m_Orbiting ? Wui::WuiCursor::Hand : Wui::WuiCursor::Arrow);
@@ -1442,7 +1444,7 @@ namespace World
 
 		RegisterNode(Wui::HashId("prefab.preview"), "image", view,
 			Wui::Tr("panel.prefab.preview", "Preview"),
-			textureId != 0 ? ("3D preview of " + m_LogicalPath) : reason, textureId != 0, hint, false);
+			textureId != 0 ? ("3D preview of " + m_LogicalPath) : reason, textureId != 0, hint, true);
 		RegisterNode(Wui::HashId("prefab.preview.hint"), "text",
 			{ view.X + 4.0f, view.Y + view.H - 16.0f, std::max(0.0f, view.W - 8.0f), 14.0f },
 			Wui::Tr("panel.prefab.preview.hint", "Drag = orbit, wheel = zoom, double-click or F = frame"),

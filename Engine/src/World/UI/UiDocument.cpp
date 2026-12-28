@@ -1,5 +1,7 @@
 #include "wldpch.h"
 #include "World/UI/UiDocument.h"
+#include "World/UI/UiNodeRemap.h"
+#include "World/UI/UiBehavior.h"
 
 #include <algorithm>
 #include <random>
@@ -118,6 +120,78 @@ namespace World::UI
 		key[12] = '4';
 		key[16] = hex[8 + (random() & 3)];
 		return key;
+	}
+
+	void UiNodeRemap::Bind(const std::string& oldKey, const std::string& oldId, const UiNode& target)
+	{
+		if (!oldKey.empty()) Keys.emplace(oldKey, target.NodeKey);
+		if (!oldId.empty() && oldId != target.Id) Aliases.emplace(oldId, target.Id);
+		LayoutKeys.emplace(oldKey.empty() ? oldId : oldKey, target.NodeKey.empty() ? target.Id : target.NodeKey);
+	}
+
+	std::string UiNodeRemap::PropertyName(const std::string& name) const
+	{
+		for (const std::string_view prefix : { "responsive.order.", "responsive.hidden.",
+			"responsive.compact.order.", "responsive.compact.hidden." })
+		{
+			if (name.rfind(prefix, 0) != 0) continue;
+			const auto it = LayoutKeys.find(name.substr(prefix.size()));
+			if (it != LayoutKeys.end()) return std::string(prefix) + it->second;
+			break;
+		}
+		return name;
+	}
+
+	bool UiNodeRemap::Rewrite(UiNode& subtree, std::string* error) const
+	{
+		for (auto& prop : subtree.Props) prop.Name = PropertyName(prop.Name);
+		for (auto& event : subtree.On)
+		{
+			if (event.Command.rfind(kUiStepsPrefix, 0) != 0) continue;
+			UiBehaviorSteps steps;
+			std::string issue;
+			if (!DecodeUiSteps(event.Command, steps, issue))
+			{
+				if (error) *error = subtree.Id + ": " + issue;
+				return false;
+			}
+			bool changed = false;
+			for (auto& step : steps)
+			{
+				if (step.size() != 4 || step[0] != "set") continue;
+				auto& key = step[1];
+				if (const auto it = Keys.find(key); it != Keys.end()) key = it->second;
+				else if (const auto alias = Aliases.find(key); alias != Aliases.end()) key = alias->second;
+				else continue;
+				changed = true;
+			}
+			if (changed) event.Command = EncodeUiSteps(steps);
+		}
+		for (auto& child : subtree.Children)
+			if (!Rewrite(child, error)) return false;
+		return true;
+	}
+
+	bool UiNodeRemap::Rewrite(UiDocument& document, std::string* error) const
+	{
+		for (auto& style : document.Styles)
+			for (auto& prop : style.Props) prop.Name = PropertyName(prop.Name);
+		for (auto& root : document.Nodes)
+			if (!Rewrite(root, error)) return false;
+		return true;
+	}
+
+	bool RekeyUiDocument(UiDocument& copy, std::string* error)
+	{
+		UiNodeRemap remap;
+		copy.DocumentKey = NewUiKey();
+		copy.FormatVersion = kUiDocumentIdentityVersion;
+		copy.ForEachNode([&](UiNode& node, const std::string&) {
+			const auto old = node.NodeKey;
+			node.NodeKey = NewUiKey();
+			remap.Bind(old, node.Id, node);
+		});
+		return remap.Rewrite(copy, error);
 	}
 
 	void EnsureUiDocumentIdentity(UiDocument& doc)

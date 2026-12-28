@@ -6,6 +6,7 @@
 #include "World/UI/UiScreen.h"
 #include "World/UI/UiPainter.h"
 #include "World/UI/UiInputRouter.h"
+#include "World/UI/UiHost.h"
 
 #include "World/WUI/Widgets/WuiChrome.h"
 #include "World/WUI/WuiComponentRegistry.h"
@@ -13,6 +14,7 @@
 
 #include <chrono>
 #include <filesystem>
+#include <functional>
 #include <cstdint>
 #include <string>
 #include <unordered_map>
@@ -31,7 +33,21 @@ namespace World
 		const char* Title() const override { return m_PanelTitle.c_str(); }
 		void OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host) override;
 
+		bool CanDocumentHistory(bool redo) const override
+		{
+			return !m_ReadOnly && m_Session && !m_Session->HasConflicts() && (redo ? m_Session->CanRedo() : m_Session->CanUndo());
+		}
+		bool HandleDocumentHistory(bool redo) override
+		{
+			if (!m_ReadOnly && m_Session && !m_Session->HasConflicts())
+			{
+				if (redo) RedoDocument(); else UndoDocument();
+			}
+			return true;
+		}
 		static void RequestOpenPath(const std::string& logicalPath);
+		size_t PendingPropertyFields() const { return m_FieldDrafts.size(); }
+		void DiscardPropertyFields() { m_FieldDrafts.clear(); m_SaveWarningRevision = 0; }
 		static bool CreateThemeAsset(const std::string& source, const std::filesystem::path& target, std::string* error);
 
 	private:
@@ -107,7 +123,7 @@ namespace World
 
 		void ScanRecentDocuments();
 		void RenderDocumentBrowser(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host);
-		bool CreateNewDocument();
+		bool CreateNewDocument(bool menu, bool luau);
 		bool AddNode(const std::string& type);
 		void DeleteSelectedNode();
 		void DuplicateSelectedNode();
@@ -119,9 +135,9 @@ namespace World
 		World::UI::UiViewport m_Viewport;
 		bool m_HasDocument = false;
 		bool m_ScreenDirty = false;
+		std::string m_CanvasError;
 
 		std::filesystem::path m_Path;
-		std::string m_PathBuffer;
 		std::string m_Status;
 		std::string m_SelectedId;
 		std::vector<std::string> m_SelectedIds;
@@ -145,6 +161,10 @@ namespace World
 		int m_OutlineRenameFocusTries = 0;
 
 		UiDocumentSession::Ptr m_Session;
+		struct ComponentState;
+		std::shared_ptr<ComponentState> m_Components;
+		bool ExpandComponentPreview(UI::UiDocument& preview, std::string* error);
+		void RefreshComponentPreview();
 		uint64_t m_SessionRevision = 0;
 		uint64_t m_LastDiskCheck = 0;
 		UiMergeChoices m_Choices;
@@ -155,15 +175,28 @@ namespace World
 		void RenderSourceDetails(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host);
 		bool m_ConfirmUpgrade = false;
 		std::filesystem::path m_ConversionPath;
-		bool m_NewMenu = false;
-		bool m_NewLuau = false;
+		bool m_ChoosingTemplate = false;
 		bool m_ReadOnly = false;
-		int m_InspectorTab = 0;
 		int m_GamePreviewState = 0;
-		float m_GameToolsScroll = 0.0f;
-		float m_GameToolsHeight = 960.0f;
 		UI::UiMotionState m_GameMotion;
-		UI::UiInputRouter m_GameProbe;
+		struct Simulation
+		{
+			UiHost Host;
+			UiDocumentSession::Ptr Draft;
+			std::chrono::steady_clock::time_point NextDependencyCheck {};
+			std::chrono::steady_clock::time_point LastPaint {};
+			uint64_t Revision = 0, Presented = 0, Mount = 0;
+			bool RestartRequired = false, Keyboard = false, Captured = false;
+			std::vector<UI::UiInputCommand> Requests;
+			std::filesystem::path RequestFile;
+			std::string Error;
+		};
+		std::unique_ptr<Simulation> m_Simulation;
+		bool m_SimulationTab = false;
+		void StartSimulation(PanelHost& host);
+		void RenderSimulation(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host);
+		void ShowSimulationSource();
+		void UpdateSimulation();
 		std::chrono::steady_clock::time_point m_LastPreviewTime {};
 		Wui::WuiRect m_DeviceBox {};
 		glm::vec2 m_PreviewPixels { 0, 0 };
@@ -186,14 +219,23 @@ namespace World
 		std::string m_GameSampleId;
 		float m_GameSampleValue = 0.65f;
 		bool m_GameSampleActive = false;
-		float m_ArtToolsScroll = 0.0f;
-		std::string m_ArtPrompt, m_ArtJob, m_ArtMessage;
+		bool m_ShowImages = false;
+		std::string m_ArtJob, m_ArtMessage;
 
 		void SyncSession();
 		void RenderSourceBar(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host);
 		void RenderConflicts(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host);
-		void RenderInspectorTabs(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host);
-		void DrawGameTools(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host);
+		void DrawEffectProperties(Wui::WuiContext&, const Wui::WuiRect&, PanelHost&, float& y);
+		void DrawTimelineProperties(Wui::WuiContext&, const Wui::WuiRect&, PanelHost&, float& y);
+		void DrawTimelineShortcut(Wui::WuiContext&, Wui::WuiRect&, PanelHost&, const std::string&, const std::string&);
+		float DrawTimeline(Wui::WuiContext&, const Wui::WuiRect&, PanelHost&);
+		void ApplyTimelinePreview(UI::UiDocument&);
+		struct TimelineEditor;
+		std::shared_ptr<TimelineEditor> m_Timeline;
+		void DrawBehaviorProperties(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host, float& y);
+		void DrawComponentProperties(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host, float& y);
+		void DrawThemePackages(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host, float& y, const std::function<void()>& edit);
+		void DrawGameTools(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host, float& y);
 		void PublishArtSelection();
 		glm::vec2 PreviewResolution() const;
 		void DrawGameDiagnostics(Wui::WuiContext& ctx, const Wui::WuiRect& canvas, PanelHost& host,
@@ -201,7 +243,7 @@ namespace World
 		void GameAssetTarget(Wui::WuiContext& ctx, PanelHost& host, const std::string& nodeId,
 			const Wui::WuiRect& box, const std::string& sink);
 		bool SetGameAsset(UI::UiNode& node, const std::string& path);
-		void DrawArtTools(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host);
+		void DrawImageProperties(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host, float& y);
 		bool m_TextFocusLatched = false;
 
 		bool m_PendingEditValid = false;
@@ -214,7 +256,8 @@ namespace World
 		uint64_t m_RowBufferGen = 0;
 		std::string m_PropState = "default";
 
-		enum class CanvasDrag { None, Move, Resize, DragAnchorMin, DragAnchorMax };
+		enum class CanvasDrag { None, Move, Reorder, Resize, DragAnchorMin, DragAnchorMax };
+		bool m_ReorderCompact = false;
 		CanvasDrag m_Drag = CanvasDrag::None;
 		int m_DragHandle = 0;
 		int m_HoverHandle = 0;
@@ -237,6 +280,10 @@ namespace World
 
 		bool m_ShowNodeSection = true;
 		bool m_ShowAnchorSection = true;
+		void DrawResponsiveProperties(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host, float& y);
+		bool m_EditCompact = false;
+		std::string m_ResponsiveOwner;
+		float m_PreviewTextScale = 1.0f;
 		bool m_ShowWorldSection = false;
 		bool m_ShowBindSection = false;
 		bool m_ShowOnSection = false;
@@ -256,5 +303,10 @@ namespace World
 		float m_RecentScroll = 0.0f;
 		bool m_Dirty = false;
 		bool m_PendingSave = false;
+		bool m_PendingNumbers = false;
+		struct FieldDraft { std::string Text; bool Invalid = false; };
+		std::unordered_map<std::string, FieldDraft> m_FieldDrafts;
+		uint64_t m_SaveWarningRevision = 0;
+		std::string LayoutIdentity() const;
 	};
 }

@@ -141,6 +141,32 @@ void PropertiesPanel::DrawAddComponentPicker(Wui::WuiContext& ctx, Entity entity
 		const Wui::WuiRect listRect { sidebarRect.X + sidebarWidth + 10.0f, listTop,
 			frame.W - 32.0f - sidebarWidth - 10.0f, listHeight };
 
+		// The two tracks have different insets and minimum thumb sizes. Route
+		// each track as one scrollbar, keeping its existing paint and grab offset.
+		const auto handleScrollbar = [&](Wui::WuiId id, const Wui::WuiRect& track, const Wui::WuiRect& thumb,
+			float fraction, float maxScroll, float& scroll, bool& dragging, float& grabOffset)
+		{
+			const auto gesture = ctx.RouteDragTarget(id, track, "scrollbar");
+			RegisterNode(id, "scrollbar", track, Wui::Tr("panel.properties.add.scroll", "Scroll"),
+				std::to_string(static_cast<int>(fraction * 100.0f + 0.5f)) + "%", true);
+			const float travel = std::max(1.0f, track.H - thumb.H);
+			const auto scrollTo = [&](float y, float offset) {
+				scroll = std::clamp((y - offset - track.Y) / travel * maxScroll, 0.0f, maxScroll);
+			};
+			if (gesture.Pressed && !gesture.Cancelled)
+			{
+				dragging = thumb.Contains(gesture.PressPosition);
+				if (dragging)
+					grabOffset = gesture.PressPosition.y - thumb.Y;
+				else
+					scrollTo(gesture.PressPosition.y, thumb.H * 0.5f);
+			}
+			if (dragging && !gesture.Cancelled && (gesture.Held || gesture.Released))
+				scrollTo(gesture.Released ? gesture.ReleasePosition.y : ctx.Input().MousePos.y, grabOffset);
+			if (!gesture.Held || gesture.Cancelled)
+				dragging = false;
+		};
+
 		Wui::TextFieldA11y a11y;
 		a11y.Label = Wui::Tr("panel.properties.add_component", "Add Component");
 		a11y.Placeholder = Wui::Tr("panel.properties.add.search_hint", "Search components…");
@@ -246,24 +272,8 @@ void PropertiesPanel::DrawAddComponentPicker(Wui::WuiContext& ctx, Entity entity
 				Wui::PanelBackground(ctx, thumb,
 					(m_AddCategoryThumbDragging || ctx.IsHovered(thumb)) ? theme.Accent : theme.ButtonHover, 2.0f);
 
-				if (ctx.IsClicked(thumb))
-				{
-					m_AddCategoryThumbDragging = true;
-					m_AddCategoryThumbGrabOffset = ctx.Input().MousePos.y - thumb.Y;
-				}
-				else if (ctx.IsClicked(categoryScrollTrack))
-				{
-					m_AddCategoryScroll = std::clamp((ctx.Input().MousePos.y - categoryScrollTrack.Y - thumbLength * 0.5f)
-						/ std::max(1.0f, travel) * maxCategoryScroll, 0.0f, maxCategoryScroll);
-				}
-				if (m_AddCategoryThumbDragging)
-				{
-					if (!ctx.Input().MouseDown[0])
-						m_AddCategoryThumbDragging = false;
-					else
-						m_AddCategoryScroll = std::clamp((ctx.Input().MousePos.y - m_AddCategoryThumbGrabOffset - categoryScrollTrack.Y)
-							/ std::max(1.0f, travel) * maxCategoryScroll, 0.0f, maxCategoryScroll);
-				}
+				handleScrollbar(Wui::HashId("prop.add.sidebar.scroll"), categoryScrollTrack, thumb, fraction,
+					maxCategoryScroll, m_AddCategoryScroll, m_AddCategoryThumbDragging, m_AddCategoryThumbGrabOffset);
 			}
 			else
 			{
@@ -306,6 +316,7 @@ void PropertiesPanel::DrawAddComponentPicker(Wui::WuiContext& ctx, Entity entity
 
 		const auto activate = [&](const Schema::TypeSchema& schema)
 		{
+			if (!m_AddOpen) return;
 			const uint32_t componentId = schema.Storage->ComponentId;
 			const entt::entity handle = entity;
 			if (schema.Id.Name == "World::DeformableComponent")
@@ -343,6 +354,15 @@ void PropertiesPanel::DrawAddComponentPicker(Wui::WuiContext& ctx, Entity entity
 			const float rowHeight = row.Header ? kPickerGroupHeader : kPickerRow;
 			const Wui::WuiRect item { listClip.X, rowY, listClip.W, rowHeight };
 			rowY += rowHeight;
+			// Keyboard navigation and the footer enumerate all component rows,
+			// including those scrolled out of the clip.
+			if (!row.Header) ++itemIndex;
+			const bool highlighted = !row.Header && itemIndex == m_AddHighlight;
+			if (highlighted)
+			{
+				highlightTop = item.Y;
+				highlightHeight = item.H;
+			}
 			if (!ctx.ClipAllows(item))
 				continue;
 			if (row.Header)
@@ -351,16 +371,9 @@ void PropertiesPanel::DrawAddComponentPicker(Wui::WuiContext& ctx, Entity entity
 				RegisterNode(Wui::HashId(row.NodeId.c_str()), "text", item, row.Text, std::string(), false);
 				continue;
 			}
-			++itemIndex;
-			const bool highlighted = itemIndex == m_AddHighlight;
 			const bool hovered = ctx.IsHovered(item);
 			if (highlighted || hovered)
 				Wui::PanelBackground(ctx, item, highlighted ? theme.ActiveBg : theme.ButtonHover, 2.0f);
-			if (highlighted)
-			{
-				highlightTop = item.Y;
-				highlightHeight = item.H;
-			}
 			const float categoryWidth = ctx.MeasureTextWidth(row.Category, 12.0f);
 			const bool showCategory = categoryWidth <= item.W * 0.45f;
 			const float nameBudget = std::max(40.0f, item.W - 16.0f - (showCategory ? categoryWidth : 0.0f) - 8.0f);
@@ -380,9 +393,11 @@ void PropertiesPanel::DrawAddComponentPicker(Wui::WuiContext& ctx, Entity entity
 				row.Category, true, row.Doc);
 			if (hovered)
 				ctx.SetCursor(Wui::WuiCursor::Hand);
-			if (!justOpened && ctx.IsClicked(item))
+			const auto hit = ctx.RouteDragTarget(Wui::HashId(row.NodeId.c_str()), item, "menu-item",
+				true, row.Schema->Storage->ComponentId);
+			if (!justOpened && hit.Pressed)
 				m_AddHighlight = itemIndex;
-			if (!justOpened && ctx.IsDoubleClicked(item))
+			if (!justOpened && hit.Activated && hit.DoubleClicked)
 			{
 				activate(*row.Schema);
 				break;
@@ -416,26 +431,8 @@ void PropertiesPanel::DrawAddComponentPicker(Wui::WuiContext& ctx, Entity entity
 			Wui::PanelBackground(ctx, scrollTrack, theme.PanelHeader, 3.0f);
 			Wui::PanelBackground(ctx, thumb,
 				(m_AddThumbDragging || ctx.IsHovered(thumb)) ? theme.Accent : theme.ButtonHover, 3.0f);
-			RegisterNode(Wui::HashId("prop.add.scroll"), "scrollbar", scrollTrack,
-				Wui::Tr("panel.properties.add.scroll", "Scroll"), std::to_string(static_cast<int>(fraction * 100.0f + 0.5f)) + "%",
-				false);
-
-			if (ctx.IsClicked(thumb))
-			{
-				m_AddThumbDragging = true;
-				m_AddThumbGrabOffset = ctx.Input().MousePos.y - thumb.Y;
-			}
-			else if (ctx.IsClicked(scrollTrack))
-				m_AddScroll = std::clamp((ctx.Input().MousePos.y - scrollTrack.Y - thumbLength * 0.5f)
-					/ std::max(1.0f, travel) * maxScroll, 0.0f, maxScroll);
-			if (m_AddThumbDragging)
-			{
-				if (!ctx.Input().MouseDown[0])
-					m_AddThumbDragging = false;
-				else
-					m_AddScroll = std::clamp((ctx.Input().MousePos.y - m_AddThumbGrabOffset - scrollTrack.Y)
-						/ std::max(1.0f, travel) * maxScroll, 0.0f, maxScroll);
-			}
+			handleScrollbar(Wui::HashId("prop.add.scroll"), scrollTrack, thumb, fraction,
+				maxScroll, m_AddScroll, m_AddThumbDragging, m_AddThumbGrabOffset);
 		}
 		else
 			m_AddThumbDragging = false;

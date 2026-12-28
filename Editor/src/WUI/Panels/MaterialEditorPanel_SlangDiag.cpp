@@ -1,4 +1,5 @@
 #include "MaterialEditorPanel_Internal.h"
+#include "WUI/Common/PanelTargets.h"
 
 namespace World
 {
@@ -235,8 +236,6 @@ bool MaterialEditorPanel::PreviewParamTableMatchesMaterial() const{
 
 void MaterialEditorPanel::ResetFocusAfterPanelBlankClick(Wui::WuiContext& ctx, const Wui::WuiRect& panelRect, Wui::WuiId focusAtFrameStart){
 		if (focusAtFrameStart == 0 || ctx.Focus() != focusAtFrameStart)
-			return;
-		if (!ctx.Input().MouseClicked[0] || ctx.IsPointerClickConsumed())
 			return;
 		if (!ctx.HitTestRaw(panelRect, ctx.Input().MousePos))
 			return;
@@ -554,7 +553,8 @@ float MaterialEditorPanel::DrawShaderDiagnostics(Wui::WuiContext& ctx, const Wui
 				node.Visible = true;
 				Wui::WuiAccessibility::Get().Register(node);
 			}
-			if (hovered && ctx.IsClicked(rowRect) && canJump)
+			if (PanelTargets::Existing(ctx, PanelTargets::Id("material.shader.diagnostic." + std::to_string(index)),
+				rowRect, "button", theme, canJump, PanelTargets::Id(m_Path + "/" + text)).Activated)
 			{
 				const std::pair<size_t, size_t> range = m_ShaderBuffer.LineRange(diagnostic.Line - 1);
 				m_ShaderBuffer.SetCaret(range.first);

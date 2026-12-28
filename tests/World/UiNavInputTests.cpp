@@ -2,6 +2,7 @@
 //
 
 #include "World/Core/KeyCodes.h"
+#include "World/UI/UiDocument.h"
 #include "World/UI/UiInputRouter.h"
 #include "World/UI/UiNavigator.h"
 #include "World/UI/UiNodeRegistry.h"
@@ -12,6 +13,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <filesystem>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -140,8 +142,10 @@ namespace
 
 	void ClickLeft(Wui::WuiInputState& input)
 	{
-		input.MouseDown[0] = true;
-		input.MouseClicked[0] = true;
+		input.MouseDown[0] = false;
+		input.MouseClicked[0] = input.MouseReleased[0] = true;
+		input.Events.push_back({ 0, input.MousePos, {}, 1.0f, 0, Wui::WuiEventKind::PointerDown });
+		input.Events.push_back({ 0, input.MousePos, {}, 1.0f, 0, Wui::WuiEventKind::PointerUp });
 	}
 
 
@@ -281,6 +285,75 @@ namespace
 		CHECK_STR(log[10], "enter:M1");
 	}
 
+
+	void TestReentrantPageCallbacks()
+	{
+		const auto assets = std::filesystem::absolute("templates/project-example/assets/ui");
+		UiDocument hud, bag;
+		CHECK(UiDocumentIO::LoadFile(assets / "hud.wui", hud));
+		CHECK(UiDocumentIO::LoadFile(assets / "inventory.wui", bag));
+		UiScreen home, inventory;
+		BuildScreen(home, hud);
+		BuildScreen(inventory, bag);
+		UiNavigator nav, independent;
+		CHECK(nav.Push(MakeUiPage(home)));
+		const auto root = nav.Top()->Instance;
+		CHECK(nav.Push(MakeUiPage(inventory)));
+		const auto top = nav.Top()->Instance;
+		std::vector<uint64_t> exits;
+		UiPageCallbacks callbacks;
+		callbacks.OnExit = [&](const UiPage& page) {
+			CHECK(!nav.FindInstance(page.Instance));
+			exits.push_back(page.Instance);
+			if (page.Instance == top)
+			{
+				nav.Reset();
+				CHECK(page.Instance == top && page.Name == bag.Screen);
+			}
+			else
+			{
+				CHECK(!nav.PushModal(MakeUiPage(inventory)));
+				CHECK(independent.Push(MakeUiPage(home)));
+			}
+		};
+		callbacks.OnResume = [](const UiPage&) { CHECK(false); };
+		nav.SetPageCallbacks(callbacks);
+		CHECK(nav.Pop());
+		CHECK(nav.Layers().empty() && independent.Count() == 1);
+		CHECK(exits.size() == 2 && exits[0] == top && exits[1] == root);
+
+		// A pause handler can tear down the document before the candidate enters.
+		callbacks = {};
+		callbacks.OnPause = [&](const UiPage&) { nav.Reset(); };
+		nav.SetPageCallbacks(callbacks);
+		CHECK(nav.Push(MakeUiPage(home)));
+		CHECK(!nav.Push(MakeUiPage(inventory)) && nav.Empty());
+
+		// The exit callback replaces its own subscription and closes all
+		// remaining layers. A replacement must not resurrect the retired page.
+		nav.SetPageCallbacks({});
+		CHECK(nav.Push(MakeUiPage(home)));
+		callbacks = {};
+		callbacks.OnExit = [&](const UiPage& page) {
+			nav.SetPageCallbacks({});
+			nav.Reset();
+			CHECK(page.Name == hud.Screen);
+		};
+		nav.SetPageCallbacks(callbacks);
+		CHECK(!nav.Replace(MakeUiPage(inventory)) && nav.Empty());
+		CHECK(nav.Push(MakeUiPage(home)));
+		CHECK(nav.PushModal(MakeUiPage(inventory)));
+		CHECK(nav.PushLayer(UiLayer::Overlay, MakeUiPage(home)));
+		exits.clear();
+		callbacks.OnExit = [&](const UiPage& page) {
+			exits.push_back(page.Instance);
+			if (exits.size() == 1) nav.Reset();
+		};
+		nav.SetPageCallbacks(callbacks);
+		CHECK(nav.PopLayer(UiLayer::Overlay));
+		CHECK(nav.Layers().empty() && exits.size() == 3);
+		CHECK(exits[0] != exits[1] && exits[1] != exits[2] && exits[0] != exits[2]);
+	}
 
 	void TestTransitionRegistry()
 	{
@@ -457,6 +530,15 @@ namespace
 		CHECK(router.Update(nav, input));
 		CHECK(queue.Size() == 1);
 		CHECK_STR(queue.Commands()[0].NodeId, "pageBtn");
+
+		queue.Clear();
+		auto press = MouseInput(input.MousePos);
+		press.MouseClicked[0] = press.MouseDown[0] = true;
+		CHECK(router.Update(nav, press) && router.HasCapture() && queue.Empty());
+		CHECK(nav.PushModal(MakeUiPage(modalScreen)) && nav.PopModal());
+		auto release = MouseInput(input.MousePos);
+		release.MouseReleased[0] = true;
+		CHECK(router.Update(nav, release) && !router.HasCapture() && queue.Empty());
 
 		nav.PushModal(MakeUiPage(modalScreen));
 		queue.Clear();
@@ -662,6 +744,7 @@ int main()
 	{
 		TestStackAndLayers();
 		TestLifecycleCallbacksAndBack();
+		TestReentrantPageCallbacks();
 		TestTransitionRegistry();
 		TestPointerConsumptionBidirectional();
 		TestDisabledAndInvisibleNotClickable();

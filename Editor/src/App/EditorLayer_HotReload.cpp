@@ -1059,15 +1059,22 @@ void EditorLayer::SetSceneState(SceneState state){
 			Gameplay::GameAppDesc desc;
 			desc.ProjectId = "worldengine-editor-play";
 			desc.FixedStepHz = 60;
+			desc.ContentRoot = World::Paths::AssetRoot();
+			Asset::ProjectManifest manifest;
+			std::filesystem::path manifestPath;
+			std::string manifestError;
+			if (Asset::ProjectManifest::Locate(World::Paths::ProjectDir(), &manifestPath) &&
+				!Asset::ProjectManifest::Load(manifestPath, &manifest, &manifestError))
+				WLD_CORE_WARN("[play] cannot read project UI entry: {}", manifestError);
 			m_PlayHost.Init(desc);
 			m_PlayHost.SetRenderer(m_SceneRenderer);
-			m_UiHost.Initialize(World::Paths::AssetRoot(), /*autoLoadDefault=*/false);
+			m_UiHost.InitializeForLevels(desc.ContentRoot);
+			m_UiHost.SetWorldPositionResolver(m_PlayHost.GetWorldPositionResolver());
+			m_PlayHost.SetUiHost(m_UiHost, manifest.UiEntry);
 			m_PlayHost.SetScene(m_RuntimeScene, /*startRuntime=*/true);
 			if (Gameplay::GameApp* app = Gameplay::GameApp::TryGet())
 				app->SetPaused(false);
 			UpdateSceneContext(m_RuntimeScene);
-			if (m_UiHost.Enabled())
-				m_UiHost.SetWorldPositionResolver(m_PlayHost.GetWorldPositionResolver());
 		}
 		catch (const std::exception& error)
 		{
@@ -1104,13 +1111,18 @@ void EditorLayer::UpdateSceneContext(Ref<Scene> scene){
 void EditorLayer::RequestAction(std::function<void()> action){
 		// A hot reload or another command must not overwrite an active confirmation.
 		if (m_ShowUnsavedModal) return;
+		const uint64_t key = EditorShell::SceneEditKey(m_Document.GetScene().get());
+		auto leave = [this, key, action] {
+			if (key && ConfirmPendingFields(key, false, action)) return;
+			action();
+		};
 		if (m_Document.IsDirty())
 		{
-			m_PendingAction = std::move(action);
+			m_PendingAction = std::move(leave);
 			m_ShowUnsavedModal = true;
 			return;
 		}
-		action();
+		leave();
 	}
 
 

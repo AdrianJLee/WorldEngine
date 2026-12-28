@@ -232,9 +232,15 @@ namespace World::UI
 
 	std::size_t UiBindingTable::Refresh(const UiBindingDataSource& dataSource)
 	{
-		if (m_HasVersion && dataSource.Version == m_Version)
+		if (m_HasVersion && dataSource.Version == m_Version && m_Simulation == dataSource.Simulation)
 			return 0;
 
+		if (m_Simulation != dataSource.Simulation)
+		{
+			m_Resolved.assign(m_Entries.size(), 0);
+			m_Values.assign(m_Entries.size(), {});
+			m_Simulation = dataSource.Simulation;
+		}
 		m_HasVersion = true;
 		m_Version = dataSource.Version;
 		m_Warnings.clear();
@@ -248,7 +254,15 @@ namespace World::UI
 		for (std::size_t i = 0; i < m_Entries.size(); ++i)
 		{
 			const UiBinding& entry = m_Entries[i];
-			const UiBindingResolverFn resolver = UiBinding::FindResolver(UiBindingSchemeName(entry.Source.Scheme));
+			// A null runtime is not an isolation boundary. Legacy resolvers can fall back
+			// to the global GameApp or execute a module in the active gameplay VM.
+			if (m_Simulation && entry.Source.Scheme != UiBindingScheme::Const)
+			{
+				warn(entry, "requires game data, unavailable in UI simulation");
+				continue;
+			}
+			const UiBindingResolverFn resolver = m_Simulation ? &ConstResolver :
+				UiBinding::FindResolver(UiBindingSchemeName(entry.Source.Scheme));
 			if (resolver == nullptr)
 			{
 				warn(entry, std::string("no resolver registered for scheme '") +

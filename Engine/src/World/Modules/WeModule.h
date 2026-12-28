@@ -9,7 +9,9 @@ namespace World
 
 namespace World::Modules
 {
-	constexpr uint32_t WE_MODULE_ABI_VERSION = 9;
+	// v10 adds the per-level UI entry to Scene::WorldSettings. Reject older
+	// game modules before they can access Scene fields at stale offsets.
+	constexpr uint32_t WE_MODULE_ABI_VERSION = 10;
 
 	struct WeModule
 	{

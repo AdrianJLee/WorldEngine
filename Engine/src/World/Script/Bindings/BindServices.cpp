@@ -208,14 +208,14 @@ namespace World
 		bool GameplayActionsBlocked()
 		{
 			const UiHost* host = UiHost::GetActive();
-			return Wui::WuiTextFocus::Get().Active() ||
+			return Wui::WuiTextFocus::Get().BlocksShortcuts() ||
 				(host && (host->InputRouter().IsEditing() || host->Navigator().ModalCount() != 0));
 		}
 
 		bool GameplayKeyBlocked(int keyCode)
 		{
 			const UiHost* host = UiHost::GetActive();
-			return keyCode < 0 || Wui::WuiTextFocus::Get().Active() ||
+			return keyCode < 0 || Wui::WuiTextFocus::Get().BlocksKey(static_cast<uint32_t>(keyCode)) ||
 				(host && host->BlocksGameplayKey(static_cast<uint32_t>(keyCode)));
 		}
 
@@ -426,7 +426,7 @@ namespace World
 			auto* scene = ScriptEngine::GetActiveScene();
 			glm::vec2 point(0.f), extent(0.f);
 			const bool active = scene && Gameplay::InputSystem::ViewportPointer(*scene,point,extent) &&
-				!Wui::WuiTextFocus::Get().Active();
+				!Wui::WuiTextFocus::Get().BlocksShortcuts();
 			auto result = ScriptEngine::GetState().CreateTable();
 			result.SetField("x",ScriptValue::Number(point.x));
 			result.SetField("y",ScriptValue::Number(point.y));

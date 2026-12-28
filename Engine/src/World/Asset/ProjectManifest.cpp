@@ -1,5 +1,6 @@
 #include "wldpch.h"
 #include "World/Asset/ProjectManifest.h"
+#include "World/UI/UiEntryResolver.h"
 #include "World/Utils/Paths.h"
 
 #include <yaml-cpp/yaml.h>
@@ -337,6 +338,14 @@ namespace World::Asset
 			if (manifest.StartScene.empty() ||
 				!ValidateRelativePath(manifest.StartScene, &manifest.StartScene, error))
 				return false;
+			const auto entry = UI::ResolveUiEntry(manifest.UiEntry, {});
+			if (entry.Mode == UI::UiEntryMode::Invalid)
+			{
+				if (error) *error = entry.Error;
+				return false;
+			}
+			if (entry.Mode == UI::UiEntryMode::Document)
+				manifest.UiEntry = entry.Target;
 			if (manifest.Renderer != "opengl" && manifest.Renderer != "vulkan")
 			{
 				if (error) *error = "renderer must be 'opengl' or 'vulkan': " + manifest.Renderer;
@@ -1226,6 +1235,13 @@ namespace World::Asset
 					lines[index].Text = ReplaceKeyLineValue(lines[index].Text, entry.Key, entry.Value);
 			}
 
+			const size_t uiEntryIndex = FindTopLevelKey(lines, "ui_entry");
+			if (uiEntryIndex != kNoLine)
+				lines[uiEntryIndex].Text = ReplaceKeyLineValue(
+					lines[uiEntryIndex].Text, "ui_entry", FormatYamlScalar(manifest.UiEntry));
+			else if (!manifest.UiEntry.empty())
+				appended.push_back({ "ui_entry: " + FormatYamlScalar(manifest.UiEntry), eol });
+
 			const size_t displayNameIndex = FindTopLevelKey(lines, "display_name");
 			if (displayNameIndex != kNoLine)
 			{
@@ -1558,6 +1574,7 @@ namespace World::Asset
 			manifest.DisplayName = root["display_name"] ? root["display_name"].as<std::string>("") : "";
 			manifest.ContentRoot = root["content_root"] ? root["content_root"].as<std::string>("assets") : "assets";
 			manifest.StartScene = root["start_scene"] ? root["start_scene"].as<std::string>("") : "";
+			manifest.UiEntry = root["ui_entry"] ? root["ui_entry"].as<std::string>() : "";
 			manifest.Renderer = root["renderer"] ? root["renderer"].as<std::string>("opengl") : "opengl";
 			if (const YAML::Node packages = root["packages"])
 			{
@@ -1982,6 +1999,8 @@ namespace World::Asset
 				out << YAML::Key << "display_name" << YAML::Value << copy.DisplayName;
 			out << YAML::Key << "content_root" << YAML::Value << copy.ContentRoot.generic_string();
 			out << YAML::Key << "start_scene" << YAML::Value << copy.StartScene;
+			if (!copy.UiEntry.empty())
+				out << YAML::Key << "ui_entry" << YAML::Value << copy.UiEntry;
 			out << YAML::Key << "renderer" << YAML::Value << copy.Renderer;
 			out << YAML::Key << "rendering" << YAML::Value << YAML::BeginMap;
 			for (const std::string& comment : BlockComments("rendering"))

@@ -1,11 +1,40 @@
 #include "wldpch.h"
 #include "World/WUI/WuiCore.h"
+#include "World/WUI/WuiTextLayout.h"
 
 #include <algorithm>
 #include <iterator>
 
 namespace World::Wui
 {
+	uint32_t TextLayout::Decode(std::string_view text, size_t& index)
+	{
+		const auto lead = static_cast<uint8_t>(text[index++]);
+		if (lead < 0x80) return lead;
+		if (lead < 0xC2 || lead > 0xF4) return 0xFFFD;
+		const size_t extra = lead < 0xE0 ? 1 : (lead < 0xF0 ? 2 : 3);
+		if (text.size() - index < extra) return 0xFFFD;
+		uint32_t cp = lead & (0x3Fu >> extra);
+		for (size_t i = 0; i < extra; ++i)
+		{
+			const auto byte = static_cast<uint8_t>(text[index + i]);
+			if ((byte & 0xC0u) != 0x80u) return 0xFFFD;
+			cp = (cp << 6) | (byte & 0x3Fu);
+		}
+		if ((extra == 2 && cp < 0x800) || (extra == 3 && cp < 0x10000)
+			|| (cp >= 0xD800 && cp <= 0xDFFF) || cp > 0x10FFFF)
+			return 0xFFFD;
+		index += extra;
+		return cp;
+	}
+
+	WuiRect IntersectRect(const WuiRect& a, const WuiRect& b)
+	{
+		const float x = std::max(a.X, b.X), y = std::max(a.Y, b.Y);
+		return { x, y, std::max(0.0f, std::min(a.X + a.W, b.X + b.W) - x),
+			std::max(0.0f, std::min(a.Y + a.H, b.Y + b.H) - y) };
+	}
+
 	WuiStyle WuiStyle::Overlay(const WuiStyle& other) const
 	{
 		WuiStyle result = *this;

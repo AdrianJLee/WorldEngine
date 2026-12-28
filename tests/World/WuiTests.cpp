@@ -310,6 +310,71 @@ namespace
 		}
 		return false;
 	}
+
+	void CheckStepperDraftAndKeyOwnership()
+	{
+		WuiContext ctx;
+		const WuiTheme theme {};
+		const WuiId id = HashId("test.stepper.draft");
+		const WuiRect rect { 20, 20, 160, 24 };
+		int value = 12;
+		auto& access = WuiAccessibility::Get();
+		access.SetEnabled(true);
+		auto paint = [&](const WuiInputState& input) {
+			access.BeginFrame("main", { 640, 480 });
+			ctx.BeginFrame(input);
+			const bool changed = StepperInt(ctx, id, rect, value, -100, 100, theme);
+			ctx.EndFrame();
+			return changed;
+		};
+		auto pointer = [&](float x, bool press) {
+			WuiInputState input;
+			input.MousePos = { x, rect.Y + rect.H * 0.5f };
+			input.MouseClicked[0] = input.MouseDown[0] = press;
+			input.MouseReleased[0] = !press;
+			return paint(input);
+		};
+		const float center = rect.X + rect.W * 0.5f;
+		const float increment = rect.X + rect.W - rect.H * 0.5f;
+		paint({});
+		CHECK(!pointer(center, true) && !pointer(center, false));
+		WuiInputState type;
+		type.TextInput = { '-' };
+		CHECK(!paint(type) && ctx.PendingNumericDrafts() == 1);
+		CHECK(!pointer(increment, true) && !pointer(increment, false));
+		CHECK(value == 12 && ctx.IsTextInputActive() && ctx.PendingNumericDrafts() == 1);
+		CHECK(access.Find(id) && access.Find(id)->Value == "-");
+		type.TextInput = { '7' };
+		CHECK(!paint(type) && access.Find(id) && access.Find(id)->Value == "-7");
+		CHECK(!pointer(increment, true) && !pointer(rect.X + rect.W + 8, false));
+		CHECK(value == 12 && ctx.PendingNumericDrafts() == 1);
+		CHECK(!pointer(increment, true) && pointer(increment, false));
+		CHECK(value == -6 && !ctx.PendingNumericDrafts());
+
+		CHECK(!pointer(center, true) && !pointer(center, false));
+		WuiInputCollector collector;
+		const auto keys = [&]() {
+			WuiInputState input;
+			collector.BeginFrame(input, { 640, 480 }, 60);
+			collector.EndFrame();
+			return paint(input);
+		};
+		collector.OnChar('4');
+		collector.OnKey(World::KeyCodes::Right, true, false);
+		collector.OnKey(World::KeyCodes::KPEnter, true, false);
+		CHECK(keys() && value == 4 && !ctx.IsTextInputActive());
+		const auto& focus = WuiTextFocus::Get();
+		CHECK(focus.BlocksKey(World::KeyCodes::KPEnter) && focus.BlocksKey(World::KeyCodes::Right));
+		CHECK(!focus.BlocksKey(World::KeyCodes::KP7));
+		collector.OnKey(World::KeyCodes::Right, false, false);
+		CHECK(!keys() && !focus.BlocksKey(World::KeyCodes::Right) && focus.BlocksKey(World::KeyCodes::KPEnter));
+		collector.OnKey(World::KeyCodes::KPEnter, false, false);
+		CHECK(!keys() && !focus.BlocksShortcuts());
+		value = 19;
+		CHECK(!paint({}) && access.Find(id) && access.Find(id)->Value == "19");
+		access.SetEnabled(false);
+		access.Clear();
+	}
 }
 
 int main()
@@ -317,6 +382,7 @@ int main()
 	std::setvbuf(stdout, nullptr, _IONBF, 0);
 	try
 	{
+		CheckStepperDraftAndKeyOwnership();
 		{
 			const WuiFlexResult result = SolveFlex(
 				{ WuiDirection::Row, WuiAlign::Start, WuiAlign::Start, 0 },
@@ -489,6 +555,10 @@ int main()
 			CHECK(parsed.has_value());
 			CHECK(parsed->Find("title")->AsString() == "a\n\"b\"");
 			CHECK(parsed->Find("count")->AsNumber() == 3);
+			auto unicode = JsonValue::Parse(R"("\u6d4b\u8bd5\ud83c\udfae")", &error);
+			CHECK(unicode && unicode->String == u8"测试🎮");
+			for (const char* invalid : { R"("\ud83c")", R"("\udfae")", R"("\u6dXb")", R"("\ud83c\u1234")" })
+				CHECK(!JsonValue::Parse(invalid, &error));
 			CHECK(!JsonValue::Parse("{bad", &error).has_value());
 			CHECK(!error.empty());
 		}
@@ -788,11 +858,11 @@ int main()
 			{
 				WuiPaintContext paint(ctx);
 				input.MousePos = { 150, 11 };
-				input.MouseClicked[0] = true;
+				input.MouseClicked[0] = input.MouseReleased[0] = true;
 				ctx.BeginFrame(input);
 				toggle->Paint(paint);
 				CHECK(toggleValue);
-				input.MouseClicked[0] = false;
+				input.MouseClicked[0] = input.MouseReleased[0] = false;
 			}
 
 			float sliderValue = 0.0f;
@@ -825,12 +895,12 @@ int main()
 			{
 				WuiPaintContext paint(ctx);
 				input.MousePos = { 160, 13 };
-				input.MouseClicked[0] = true;
+				input.MouseClicked[0] = input.MouseReleased[0] = true;
 				ctx.BeginFrame(input);
 				tabs->Paint(paint);
 				CHECK(selectedTab == 1);
 				CHECK(tabChanges == 1);
-				input.MouseClicked[0] = false;
+				input.MouseClicked[0] = input.MouseReleased[0] = false;
 			}
 
 			int listClicks = 0;
@@ -843,12 +913,12 @@ int main()
 			{
 				WuiPaintContext paint(ctx);
 				input.MousePos = { 90, 11 };
-				input.MouseClicked[0] = true;
+				input.MouseClicked[0] = input.MouseReleased[0] = true;
 				ctx.BeginFrame(input);
 				item->Paint(paint);
 				CHECK(listClicks == 1);
 				CHECK(!ctx.Commands().empty());
-				input.MouseClicked[0] = false;
+				input.MouseClicked[0] = input.MouseReleased[0] = false;
 			}
 
 			bool expanded = false;
@@ -862,12 +932,12 @@ int main()
 			{
 				WuiPaintContext paint(ctx);
 				input.MousePos = { 14, 11 };
-				input.MouseClicked[0] = true;
+				input.MouseClicked[0] = input.MouseReleased[0] = true;
 				ctx.BeginFrame(input);
 				treeItem->Paint(paint);
 				CHECK(expanded);
 				CHECK(treeToggles == 1);
-				input.MouseClicked[0] = false;
+				input.MouseClicked[0] = input.MouseReleased[0] = false;
 			}
 
 			int menuChoice = -1;
@@ -1512,10 +1582,35 @@ int main()
 				CHECK(buffer.find("sat") != std::string::npos);
 			}
 
+			// The previous frame displayed a text box at this very position.
+			// Replacing it cannot transfer its press or release to the combo.
+			{
+				WuiInputState oldPress;
+				oldPress.MousePos = { rect.X + 20, rect.Y + rect.H * 0.5f };
+				oldPress.MouseDown[0] = oldPress.MouseClicked[0] = true;
+				ctx.BeginFrame(oldPress);
+				CHECK(!SearchableCombo(ctx, id, rect, "", options, selected, theme));
+				ctx.EndFrame();
+				CHECK(!ctx.IsPopupOpen(id));
+				WuiInputState oldRelease;
+				oldRelease.MousePos = oldPress.MousePos;
+				oldRelease.MouseReleased[0] = true;
+				ctx.BeginFrame(oldRelease);
+				CHECK(!SearchableCombo(ctx, id, rect, "", options, selected, theme));
+				ctx.EndFrame();
+				CHECK(!ctx.IsPopupOpen(id));
+			}
+
 			{
 				WuiInputState input;
 				input.MousePos = { rect.X + 20, rect.Y + rect.H * 0.5f };
-				input.MouseClicked[0] = true;
+				input.MouseDown[0] = input.MouseClicked[0] = true;
+				ctx.BeginFrame(input);
+				SearchableCombo(ctx, id, rect, "", options, selected, theme);
+				ctx.EndFrame();
+				CHECK(ctx.IsPopupOpen(id));
+				input.MouseDown[0] = input.MouseClicked[0] = false;
+				input.MouseReleased[0] = true;
 				ctx.BeginFrame(input);
 				SearchableCombo(ctx, id, rect, "", options, selected, theme);
 				ctx.EndFrame();
@@ -1566,6 +1661,7 @@ int main()
 				WuiInputState input;
 				input.MousePos = { rect.X + 20, rect.Y + rect.H + 16.0f };
 				input.KeyDown = { World::KeyCodes::Escape };
+				input.KeyPressed = input.KeyDown;
 				ctx.BeginFrame(input);
 				SearchableCombo(ctx, id, rect, "", options, selected, theme);
 				ctx.EndFrame();
@@ -2809,6 +2905,28 @@ int main()
 
 			{
 				WuiContext ctx;
+				std::string buffer;
+				auto draw = [&](const WuiInputState& input) {
+					accessibility.BeginFrame("main", idle.ViewportSize);
+					ctx.BeginFrame(input);
+					const bool submitted = TextField(ctx, fieldId, fieldRect, buffer, theme);
+					ctx.EndFrame();
+					return submitted;
+				};
+				CHECK(!draw(idle));
+				WuiInputState submit = idle;
+				submit.MousePos = { fieldRect.X + 8, fieldRect.Y + 8 };
+				submit.MouseClicked[0] = submit.MouseReleased[0] = true;
+				submit.TextInput = { 0x4f60, 0x597d };
+				submit.KeyDown = submit.KeyPressed = { World::KeyCodes::Enter };
+				CHECK(draw(submit) && buffer == u8"你好");
+				CHECK(!ctx.Focus() && !ctx.IsTextInputActive());
+				CHECK(WuiTextFocus::Get().BlocksKey(World::KeyCodes::Enter));
+				CHECK(!draw(idle) && !WuiTextFocus::Get().BlocksShortcuts());
+			}
+
+			{
+				WuiContext ctx;
 				std::string buffer = "abc";
 				const auto paint = [&](WuiContext& target)
 				{
@@ -3184,7 +3302,7 @@ int main()
 					if (node != nullptr)
 					{
 						CHECK(node->Kind == "button" && node->Label == "Assign");
-						CHECK(!node->Enabled && node->Interactive);
+						CHECK(!node->Enabled && !node->Interactive);
 						CHECK(node->Value == reason && node->Tooltip == reason);
 					}
 				}
@@ -3195,6 +3313,11 @@ int main()
 					click.MouseClicked[0] = true;
 					accessibility.BeginFrame("main", click.ViewportSize);
 					accessibility.SetPanel("showcase");
+					ctx.BeginFrame(click);
+					CHECK(!ButtonEx(ctx, id, rect, "Assign", theme, true, false, reason));
+					ctx.EndFrame();
+					click.MouseClicked[0] = false;
+					click.MouseReleased[0] = true;
 					ctx.BeginFrame(click);
 					CHECK(ButtonEx(ctx, id, rect, "Assign", theme, true, false, reason));
 					ctx.EndFrame();
@@ -3394,7 +3517,7 @@ int main()
 				if (node != nullptr)
 				{
 					CHECK(node->Kind == "button" && node->Label == "Assign");
-					CHECK(!node->Enabled && node->Interactive);
+					CHECK(!node->Enabled && !node->Interactive);
 					CHECK(node->Value == reason && node->Tooltip == reason);
 					CHECK(!node->Focused);
 				}
@@ -4112,6 +4235,7 @@ int main()
 			CHECK(accessibility.Find(barId) != nullptr && accessibility.Find(barId)->Value == "0.45");
 			const float barMidX = barZone.X + barZone.W * 0.5f;
 			CHECK(Draw(Frame({ barMidX, barZone.Y + 11.0f }, true, true, false)));
+			CHECK(ctx.IsTextInputActive() && WuiTextFocus::Get().Id() == barId);
 			CHECK(Near(value, 0.5f));
 			CHECK(Draw(Frame({ barZone.X + barZone.W * 0.9f, barZone.Y + 11.0f }, true, false, false)));
 			CHECK(Near(value, 0.9f));
@@ -4346,8 +4470,11 @@ int main()
 			};
 			PaintDrag(DragInput(true, true, false));
 			PaintDrag(DragInput(false, false, true));
-			PaintDrag(DragInput(false, false, false, false, false,
-				static_cast<uint32_t>(World::KeyCodes::Escape)));
+			WuiInputState cancel = DragInput(false, false, false, false, false, World::KeyCodes::Escape);
+			cancel.KeyPressed.push_back(World::KeyCodes::Up);
+			cancel.KeyDown = cancel.KeyPressed;
+			CHECK(!PaintDrag(cancel));
+			CHECK(!dragCtx.IsTextInputActive() && WuiTextFocus::Get().BlocksKey(World::KeyCodes::Up));
 			CHECK(Near(dragValue, 5.0f));
 			PaintDrag(DragInput(false, false, false));
 			{
@@ -4806,6 +4933,8 @@ int main()
 			enterNext.KeyPressed = { static_cast<uint32_t>(World::KeyCodes::Enter) };
 			Paint(enterNext);
 			CHECK(ctx.Focus() == findId);
+			CHECK(ctx.IsTextInputActive() && WuiTextFocus::Get().Id() == findId);
+			CHECK(WuiTextFocus::Get().ReleaseOnTab() && WuiTextFocus::Get().BlocksKey(World::KeyCodes::KP7));
 			{
 				const auto [selStart, selEnd] = buffer.Selection();
 				CHECK(selStart == 15 && selEnd == 19);
@@ -4830,6 +4959,7 @@ int main()
 			escape.KeyPressed = { static_cast<uint32_t>(World::KeyCodes::Escape) };
 			Paint(escape);
 			CHECK(ctx.Focus() == id);
+			CHECK(ctx.IsTextInputActive() && !WuiTextFocus::Get().ReleaseOnTab());
 			CHECK(accessibility.Find(findId) == nullptr);
 			Paint(idle);
 			CHECK(accessibility.Find(findId) == nullptr);
@@ -5277,7 +5407,9 @@ int main()
 			{
 				ctx.BeginFrame(in);
 				ctx.SetFocus(id);
-				return CodeEditor(ctx, id, editor, buffer, options);
+				const auto result = CodeEditor(ctx, id, editor, buffer, options);
+				ctx.EndFrame();
+				return result;
 			};
 
 			const WuiCodeEditorResult initial = Frame(idle);
@@ -5360,7 +5492,9 @@ int main()
 			{
 				shortCtx.BeginFrame(in);
 				shortCtx.SetFocus(id);
-				return CodeEditor(shortCtx, id, editor, shortBuffer, options);
+				const auto result = CodeEditor(shortCtx, id, editor, shortBuffer, options);
+				shortCtx.EndFrame();
+				return result;
 			};
 			const WuiCodeEditorResult shortPainted = ShortFrame(idle);
 			CHECK(Near(shortPainted.ScrollX, 0.0f));
@@ -6633,6 +6767,33 @@ int main()
 			CHECK(foundFilename);
 			CHECK(foundDir);
 			ctx.EndFrame();
+		}
+
+		// Explicit measurement overrides, nested scopes and unhosted fallback.
+		{
+			const std::string mixed = u8"Wi行者";
+			const auto family = WuiFontFamily::Game;
+			const float natural = MeasureTextWithHook(mixed, 15.0f, family);
+			int outer = 0, inner = 0;
+			SetStyledMeasureHook(&outer, [](std::string_view text, float size, WuiFontFamily f, bool bold) {
+				CHECK(f == WuiFontFamily::Game);
+				return size * (bold ? 2.0f : 1.0f) * static_cast<float>(text.size());
+			});
+			const float width = MeasureTextWithHook(mixed, 15.0f, family, true);
+			CHECK(width == 15.0f * 2 * mixed.size());
+			CHECK(WrapTextLines(mixed, 15, width, family, false, true).size() == 1);
+			const auto narrow = WrapTextLines(mixed, 15, std::nextafter(width, 0.0f), family, false, true);
+			CHECK(narrow.size() == 2 && narrow.front() == u8"Wi行" && narrow.back() == u8"者");
+			SetTextMeasureHook(&inner, [](std::string_view, float size, WuiFontFamily) { return size; });
+			CHECK(MeasureTextWithHook(mixed, 15, family, true) == 15.0f);
+			ClearTextMeasureHook(&inner);
+			CHECK(MeasureTextWithHook(mixed, 15, family, true) == width);
+			ClearTextMeasureHook(&outer);
+			CHECK(MeasureTextWithHook(mixed, 15, family) == natural);
+			CHECK(MeasureTextWithHook("\t\r\n", 15, family) == MeasureTextWithHook("    ", 15, family));
+			const auto paragraphs = WrapTextLines(u8"行\r\n\n者", 15, natural, family, true);
+			CHECK(paragraphs.size() == 3 && paragraphs[0] == u8"行" && paragraphs[1].empty() && paragraphs[2] == u8"者");
+			CHECK(MeasureTextWithHook(std::string("\xE5\x88", 2), 15, family) == 30.0f);
 		}
 
 		// Test: Word-aware wrapping, CJK wrapping, LabelWrapped, and LabelWithTerm budget protection

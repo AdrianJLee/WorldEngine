@@ -24,6 +24,7 @@
 namespace World
 {
 	class WorldContext;
+	class UiHost;
 }
 
 namespace World::Gameplay
@@ -41,6 +42,8 @@ namespace World::Gameplay
 		void Shutdown();
 
 		void SetRenderer(const Ref<SceneRenderer>& renderer);
+		// Inject the game UI before the first activation. A simulation cannot be attached.
+		void SetUiHost(UiHost& host, std::string projectEntry);
 		SceneRenderer* GetRenderer() const { return m_SceneRenderer ? m_SceneRenderer.get() : nullptr; }
 
 		bool LoadLevel(const std::string& scenePath, bool startRuntime = true);

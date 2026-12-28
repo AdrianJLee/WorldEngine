@@ -4,6 +4,7 @@
 
 #include "World/Core/Export.h"
 #include "World/UI/UiDocument.h"
+#include "World/UI/UiComponents.h"
 #include "World/WUI/WuiWidgets.h"
 #include "World/UI/UiTypes.h"
 
@@ -24,12 +25,23 @@ namespace World::UI
 		int Depth = 0;
 		std::vector<int> Children;
 		Wui::WuiRect Rect { 0, 0, 0, 0 };
+		UiLayoutSpec EffectiveLayout;
+		bool Compact = false;
+		bool LayoutVisible = true;
+		bool HasLayoutClip = false;
+		bool LayoutScroll = false;
+		float LocalScale = 1.0f;
+		Wui::WuiRect LayoutClip { 0, 0, 0, 0 };
+		Wui::WuiRect AllocatedRect { 0, 0, 0, 0 };
+		std::vector<std::string> TextLines;
+		std::string LayoutDiagnostic;
 	};
 
 	class WLD_API UiScreen
 	{
 	public:
 		bool Build(const UiDocument& doc, std::string* error = nullptr);
+		bool Build(const UiDocument& doc, std::string* error, const UiComponentLoader& loader);
 
 		const UiDocument& Document() const { return m_Document; }
 		const Wui::WuiTheme& GameTheme() const { return m_GameTheme; }
@@ -37,6 +49,7 @@ namespace World::UI
 
 		bool Layout(const UiViewport& viewport);
 		const UiViewport& Viewport() const { return m_Viewport; }
+		size_t LayoutChanges() const { return m_LayoutChanges; }
 
 		std::size_t Count() const { return m_Nodes.size(); }
 		const std::vector<UiNodeInstance>& Nodes() const { return m_Nodes; }
@@ -66,6 +79,7 @@ namespace World::UI
 
 	private:
 		friend class UiFrameState;
+		friend class UiResponsiveSolver;
 		void PlaceNode(int index, const Wui::WuiRect& rect);
 		void ApplyScrollOffsets();
 		void TightenAutoSizeNodes();
@@ -85,5 +99,17 @@ namespace World::UI
 		std::unordered_map<std::string, glm::vec2> m_ScrollContentSizes;
 		std::vector<glm::vec2> m_AppliedScrollOffsets;
 		std::vector<uint8_t> m_AutoSizeStretchWarned;
+		struct ResponsiveCache
+		{
+			uint64_t Signature = 0;
+			bool Valid = false;
+			Wui::WuiRect Rect {}, Clip {}, Allocation {};
+			glm::vec2 Intrinsic {};
+			float LastWidth = -1, LastScale = -1;
+			uint64_t MeasureSignature = 0;
+		};
+		std::vector<ResponsiveCache> m_ResponsiveCache;
+		size_t m_LayoutChanges = 0;
+		bool m_Responsive = false;
 	};
 }

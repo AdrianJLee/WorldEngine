@@ -55,6 +55,7 @@ namespace World::UI
 	{
 		uint64_t Version = 0;
 		void* Context = nullptr;
+		bool Simulation = false;
 	};
 
 	struct UiBindingWarning
@@ -88,5 +89,6 @@ namespace World::UI
 		std::vector<UiBindingWarning> m_Warnings;
 		uint64_t m_Version = 0;
 		bool m_HasVersion = false;
+		bool m_Simulation = false;
 	};
 }

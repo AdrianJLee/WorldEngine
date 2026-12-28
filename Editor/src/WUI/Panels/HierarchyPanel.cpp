@@ -87,7 +87,7 @@ namespace World
 				if (!tooltip.empty())
 					ctx.SetTooltip(tooltip);
 			}
-			return enabled && ctx.IsClicked(rect);
+			return ctx.RouteActionTarget(id, rect, "button", enabled).Activated;
 		}
 
 		const Gameplay::PrefabInstanceRecord* OwningRecord(const Scene& scene, entt::entity entity)
@@ -380,7 +380,7 @@ namespace World
 		{
 			const Wui::WuiRect rowRect = m_Rows[i]->Rect();
 			const bool hovered = ctx.IsHovered(rowRect);
-			if (ctx.Input().MouseDown[0] && hovered)
+			if (ctx.Input().MouseDown[0] && hovered && ctx.Focus() == m_Rows[i]->Id())
 			{
 				const uint32_t handle = static_cast<uint32_t>(static_cast<entt::entity>(m_RowEntities[i]));
 				ctx.BeginDrag(Wui::HashId(("hierarchy.drag." + std::to_string(handle)).c_str()),
@@ -526,16 +526,25 @@ namespace World
 			if (Hierarchy::ChildrenOf(registry, entity).empty())
 				continue;
 			const Wui::WuiRect rowRect = m_Rows[i]->Rect();
-			const Wui::WuiRect toggle { rowRect.X + m_Rows[i]->Indent, rowRect.Y, 16.0f, rowRect.H };
-			if (ctx.IsClicked(toggle))
+			const auto toggle = Wui::IntersectRect(m_Scroll->Rect(),
+				{ rowRect.X + m_Rows[i]->Indent, rowRect.Y, 16.0f, rowRect.H });
+			if (toggle.W <= 0.0f || toggle.H <= 0.0f) continue;
+			const uint32_t handle = static_cast<uint32_t>(static_cast<entt::entity>(entity));
+			const auto child = Wui::HashId(("hierarchy.expand." + std::to_string(handle)).c_str());
+			const auto disclosure = ctx.RouteActionTarget(child, toggle, "tree-toggle", true,
+				static_cast<uint64_t>(registry.get<UUIDComponent>(entity).ID));
+			ctx.RegisterFocusable(child, toggle);
+			Wui::DrawFocusRing(ctx, toggle, child, theme);
+			if (disclosure.Activated)
 			{
-				const uint32_t handle = static_cast<uint32_t>(static_cast<entt::entity>(entity));
 				if (m_Collapsed.find(handle) != m_Collapsed.end())
 					m_Collapsed.erase(handle);
 				else
 					m_Collapsed.insert(handle);
 				m_LastOrderKey.clear();
 			}
+			RegisterAccessNode(child, "tree-toggle", toggle, m_Rows[i]->Text,
+				m_Collapsed.count(handle) ? "collapsed" : "expanded", true, {}, true);
 		}
 
 		bool itemRightClicked = false;
@@ -1609,7 +1618,7 @@ namespace World
 				{
 					const bool hov = ctx.IsHovered(row);
 
-					if (!inSubmenu && (hov || (ctx.IsHovered(row) && ctx.Input().MouseClicked[0])))
+					if (!inSubmenu && !m_SubmenuPinned && hov && entry.Enabled)
 					{
 						m_ActiveSubmenuKey = entry.SubKey;
 						m_ActiveSubmenuParentRow = row;
@@ -1628,6 +1637,7 @@ namespace World
 					const bool clicked = Wui::MenuItem(ctx, entry.Id, row, entry.Label, entry.Enabled, theme);
 					if (clicked && !inSubmenu)
 					{
+						m_SubmenuPinned = true;
 						m_ActiveSubmenuKey = entry.SubKey;
 						m_ActiveSubmenuParentRow = row;
 					}
@@ -1639,7 +1649,7 @@ namespace World
 				}
 				else // Action
 				{
-					if (!inSubmenu && ctx.IsHovered(row) && mousePos.x < panel.X + panel.W - 10.0f)
+					if (!inSubmenu && !m_SubmenuPinned && ctx.IsHovered(row) && mousePos.x < panel.X + panel.W - 10.0f)
 					{
 						m_ActiveSubmenuKey.clear();
 						m_ActiveSubmenuParentRow = {};
@@ -1647,8 +1657,7 @@ namespace World
 					}
 
 					const bool clicked = Wui::MenuItem(ctx, entry.Id, row, entry.Label, entry.Enabled, theme);
-					const bool directClicked = (entry.Enabled && ctx.IsHovered(row) && (ctx.Input().MouseClicked[0] || ctx.Input().MouseReleased[0]));
-					if (clicked || directClicked)
+					if (clicked && !inSubmenu)
 					{
 						if (entry.Action)
 							entry.Action();
@@ -1701,8 +1710,7 @@ namespace World
 						}
 
 						const bool sClicked = Wui::MenuItem(ctx, sit.Id, sRect, sit.Label, sit.Enabled, theme);
-						const bool sDirect = (sit.Enabled && ctx.IsHovered(sRect) && (ctx.Input().MouseClicked[0] || ctx.Input().MouseReleased[0]));
-						if (sClicked || sDirect)
+						if (sClicked)
 						{
 							if (sit.Action)
 								sit.Action();
@@ -1727,9 +1735,10 @@ namespace World
 			{
 				ctx.ClosePopupsOnOutsideClick({ popupId }, panel);
 			}
-			if (ctx.IsKeyPressed(KeyCodes::Escape))
+			if (ctx.WasKeyPressed(KeyCodes::Escape))
 			{
-				ctx.ClosePopup(popupId);
+				if (m_ActiveSubmenuKey.empty()) ctx.ClosePopup(popupId);
+				m_SubmenuPinned = false;
 				m_ActiveSubmenuKey.clear();
 				m_ActiveSubmenuParentRow = {};
 				m_SubmenuPanel = {};
@@ -1915,6 +1924,7 @@ namespace World
 
 		if (!ctx.IsPopupOpen(popup) && !ctx.IsPopupOpen(blankPopup))
 		{
+			m_SubmenuPinned = false;
 			m_ActiveSubmenuKey.clear();
 			m_ActiveSubmenuParentRow = {};
 			m_SubmenuPanel = {};

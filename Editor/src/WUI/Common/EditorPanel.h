@@ -135,6 +135,8 @@ namespace World
 		virtual void OpenPcgEditorForEntity(Entity entity, const std::string& logicalPath = "") { (void)entity; (void)logicalPath; }
 		virtual void OpenAssetPicker(std::string_view title, AssetCategory category, std::function<void(const std::string&)> onSelect) { (void)title; (void)category; (void)onSelect; }
 		virtual void OpenAsset(const std::string& path) { (void)path; }
+		virtual void OpenUiEntry(bool world) { (void)world; }
+		virtual bool PanelHasEditingFocus(const char* id) const { (void)id; return false; }
 		virtual bool RevealAssetInContentBrowser(const std::string& path) { (void)path; return false; }
 		virtual void OpenPrefabEditor(const std::string& logicalPath) { (void)logicalPath; }
 		virtual void OpenPrefabWindow(const std::string& logicalPath) { (void)logicalPath; }
@@ -302,6 +304,9 @@ namespace World
 			return false;
 		}
 		virtual void OpenScriptEditor(const std::string& logicalPath) { (void)logicalPath; }
+		// True means an open tab owns a draft. A non-empty error then blocks
+		// simulation instead of silently picking a different version on disk.
+		virtual bool ReadUiScriptDraft(const std::filesystem::path&, std::string&, std::string&) const { return false; }
 		virtual bool FocusContentBrowserProjectSources() { return false; }
 		virtual bool RequestNewCppScript() { return false; }
 		virtual void CloseEditorPanel(const std::string& panelId) { (void)panelId; }
@@ -355,6 +360,8 @@ namespace World
 		virtual const char* Id() const = 0;
 		virtual const char* Title() const = 0;
 		virtual void OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host) = 0;
+		virtual bool CanDocumentHistory(bool redo) const { (void)redo; return false; }
+		virtual bool HandleDocumentHistory(bool redo) { (void)redo; return false; }
 		virtual bool HasPanelMenuBar() const { return false; }
 		virtual void DrawPanelMenuBar(Wui::WuiContext& ctx, const Wui::WuiRect& barRect, PanelHost& host)
 		{

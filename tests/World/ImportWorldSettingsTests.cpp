@@ -4,6 +4,7 @@
 #include "World/Asset/ProjectManifest.h"
 #include "World/Asset/WModelIO.h"
 #include "World/Core/WorldContext.h"
+#include "World/Level/Authoring/LevelPackage.h"
 #include "World/Scene/Scene.h"
 #include "World/Scene/SceneSerializer.h"
 
@@ -193,6 +194,35 @@ int main()
 		}
 
 		World::WorldContext context;
+		{
+			const auto assets = std::filesystem::absolute("templates/project-example/assets");
+			Level::LevelPackage level;
+			std::string error;
+			CHECK(level.Load(assets / "scenes/GameUiShowcase.wlevel", &error));
+			auto scene = level.Instantiate(context);
+			CHECK(scene && !scene->GetWorldSettings().LevelScript.empty());
+			const auto script = scene->GetWorldSettings().LevelScript;
+			scene->GetWorldSettings().UiEntry = "ui/hud.wui";
+			auto play = CreateRef<Scene>(context);
+			Scene::CopyScene(scene, play);
+			CHECK(play->GetWorldSettings().UiEntry == "ui/hud.wui");
+			play->GetWorldSettings().UiEntry = "script";
+			CHECK(scene->GetWorldSettings().UiEntry == "ui/hud.wui");
+			const auto saved = root / "assets/scenes/GameUiShowcase.wlevel";
+			Level::LevelPackage local;
+			local.SetId(level.GetId());
+			local.CaptureFromScene(*scene, level.GetName(), level.GetGridCellSize());
+			CHECK(local.Save(saved, &error));
+			Level::LevelPackage reloaded;
+			CHECK(reloaded.Load(saved, &error));
+			auto restored = reloaded.Instantiate(context);
+			CHECK(restored && restored->GetWorldSettings().UiEntry == "ui/hud.wui");
+			CHECK(restored->GetWorldSettings().LevelScript == script);
+			reloaded.GetWorld().UiEntry = "script";
+			CHECK(reloaded.SaveEntry(&error));
+			Level::LevelPackage independent;
+			CHECK(independent.LoadEntry(saved, &error) && independent.GetWorld().UiEntry == "script");
+		}
 		const std::filesystem::path scenePath = root / "WorldSettings.wd";
 		{
 			auto scene = CreateRef<Scene>(context);
@@ -205,6 +235,7 @@ int main()
 
 			scene->GetWorldSettings().PhysicsDebug = true;
 			scene->GetWorldSettings().Gravity = -3.5f;
+			scene->GetWorldSettings().UiEntry = "ui/hud.wui";
 			SceneSerializer serializer(scene);
 			CHECK(serializer.Serialize(scenePath.string()));
 			const std::string withWorld = ReadText(scenePath);
@@ -218,6 +249,7 @@ int main()
 			CHECK(serializer.Deserialize(scenePath.string()));
 			const Scene::WorldSettings& settings = loaded->GetWorldSettings();
 			CHECK(settings.PhysicsDebug);
+			CHECK(settings.UiEntry == "ui/hud.wui");
 			CHECK(settings.HasGravityOverride());
 			CHECK(std::fabs(settings.Gravity - (-3.5f)) < 1e-4f);
 			CHECK(!settings.IsDefault());

@@ -1,4 +1,5 @@
 #include "World/WUI/WuiLocalization.h"
+#include "WUI/Common/PanelTargets.h"
 #include "World/Environment/PCGBiome.h"
 #include "World/Foliage/FoliageInteraction.h"
 #include "WUI/Panels/FoliagePanel.h"
@@ -567,7 +568,8 @@ namespace World
 					Wui::Label(ctx, { meshThumbRect.X + thumbSize * 0.5f - 4.0f, meshThumbRect.Y + (thumbSize - 14.0f) * 0.5f }, "+", theme.TextDisabled, 12.0f);
 				}
 				Wui::Tooltip(ctx, meshThumbRect, m_EditMeshPath.empty() || m_EditMeshPath == "(none)" ? "3D Mesh" : (m_EditMeshPath + " "));
-				if (ctx.IsClicked(meshThumbRect))
+				if (PanelTargets::Action(ctx, "foliage.mesh.thumbnail", meshThumbRect, "Mesh", theme,
+					!host.IsReadOnlyMode(), PanelTargets::Id(m_LoadedPath + "/" + std::to_string(m_ActiveTypeIdx) + "/" + m_EditMeshPath), "asset").Activated)
 				{
 					host.OpenAssetPicker("Mesh", AssetCategory::Mesh, [this, &type, &host](const std::string& picked) {
 						type.MeshAsset.Path = picked.empty() ? PathId() : StringPool::Get().InternPath(picked);
@@ -639,7 +641,8 @@ namespace World
 					Wui::Label(ctx, { matThumbRect.X + thumbSize * 0.5f - 4.0f, matThumbRect.Y + (thumbSize - 14.0f) * 0.5f }, "+", theme.TextDisabled, 12.0f);
 				}
 				Wui::Tooltip(ctx, matThumbRect, m_EditMatPath.empty() || m_EditMatPath == "(none)" ? "Select foliage material" : (m_EditMatPath + " "));
-				if (ctx.IsClicked(matThumbRect))
+				if (PanelTargets::Action(ctx, "foliage.material.thumbnail", matThumbRect, "Material", theme,
+					!host.IsReadOnlyMode(), PanelTargets::Id(m_LoadedPath + "/" + std::to_string(m_ActiveTypeIdx) + "/" + m_EditMatPath), "asset").Activated)
 				{
 					host.OpenAssetPicker("Select a foliage material or texture", AssetCategory::Material, [this, &type, &host](const std::string& picked) {
 						type.MaterialAsset.Path = picked.empty() ? PathId() : StringPool::Get().InternPath(picked);

@@ -1,4 +1,4 @@
-﻿# P2 W1:Luau 运行时封装(沙箱/错误定位),headless 可跑。
+# P2 W1:Luau 运行时封装(沙箱/错误定位),headless 可跑。
 if(WIN32)
     add_executable(WorldHubTests Network/HubTests.cpp)
     target_link_libraries(WorldHubTests PRIVATE WorldNetTransport ws2_32)
@@ -303,6 +303,18 @@ endif()
 if(MSVC)
     target_compile_options(WorldWuiTests PRIVATE /utf-8)
 endif()
+
+foreach(_case WuiEventRouting WuiWorkspace)
+    set(_target World${_case}Tests)
+    add_executable(${_target} World/${_case}Tests.cpp)
+    target_link_libraries(${_target} PRIVATE World)
+    target_compile_features(${_target} PRIVATE cxx_std_17)
+    target_compile_definitions(${_target} PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX $<$<PLATFORM_ID:Windows>:WLD_PLATFORM_WINDOWS>)
+    target_compile_options(${_target} PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/utf-8>)
+    add_test(NAME World.${_case} COMMAND ${_target})
+    set_tests_properties(World.${_case} PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 90)
+    list(APPEND _we_wui_test_targets ${_target})
+endforeach()
 
 add_test(NAME World.Wui COMMAND WorldWuiTests)
 set_tests_properties(World.Wui PROPERTIES
@@ -1650,11 +1662,12 @@ foreach(_we_plugin_target IN LISTS WE_PLUGIN_TEST_DLL_TARGETS)
 endforeach()
 
 # GameUI(M0):`.wui` 文档格式 + 版本门禁 + 锚点/缩放/安全区/命中 + 实例树布局。
-foreach(_ui_case UiSourceRoundTrip UiMerge UiEndToEnd UiTemplate)
+foreach(_ui_case UiSourceRoundTrip UiMerge UiEndToEnd UiTemplate UiBehavior UiComponent UiResponsive UiCompositing UiTimeline UiEffectStack UiDeployment)
     set(_ui_target World${_ui_case}Tests)
     add_executable(${_ui_target} World/${_ui_case}Tests.cpp)
     if(_ui_case MATCHES "^(UiSourceRoundTrip|UiMerge)$")
-        target_sources(${_ui_target} PRIVATE ../Editor/src/WUI/UiDocumentSession.cpp ../Editor/src/WUI/UiDocumentMerge.cpp)
+        target_sources(${_ui_target} PRIVATE ../Editor/src/WUI/UiDocumentSession.cpp ../Editor/src/WUI/UiDocumentMerge.cpp
+            ../Editor/src/WUI/UiAssetOperations.cpp ../Editor/src/WUI/UiAssetReferences.cpp)
     endif()
     target_include_directories(${_ui_target} PRIVATE ../Editor/src)
     target_link_libraries(${_ui_target} PRIVATE World yaml-cpp)
@@ -1666,6 +1679,10 @@ foreach(_ui_case UiSourceRoundTrip UiMerge UiEndToEnd UiTemplate)
     add_test(NAME World.${_ui_case} COMMAND ${_ui_target})
     set_tests_properties(World.${_ui_case} PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 90)
 endforeach()
+
+set_tests_properties(World.UiCompositing PROPERTIES ENVIRONMENT "WLD_WINDOW_HIDDEN=1" TIMEOUT 180)
+add_dependencies(WorldUiDeploymentTests Game)
+target_compile_definitions(WorldUiDeploymentTests PRIVATE WLD_UI_DEPLOYMENT_GAME="$<TARGET_FILE:Game>")
 
 add_executable(WorldUiDocumentTests World/UiDocumentTests.cpp)
 target_link_libraries(WorldUiDocumentTests PRIVATE World)
@@ -2675,7 +2692,7 @@ add_custom_target(WeCopyRuntimeDllForTests
     VERBATIM
 )
 
-foreach(_we_test_target WorldUiTemplateTests WorldUiEndToEndTests WorldUiSourceRoundTripTests WorldUiMergeTests WorldFrameTimeTests WorldSchemaTests WorldWuiTests WorldWuiModalTests WorldWuiTextBufferTests WorldLuauHighlighterTests WorldLuauCompletionTests WorldWuiCompletionTests WorldVfsTests WorldAssetTests WorldRhiContractTests WorldVulkanDeviceTests WorldShaderPipelineTests WorldTextureImportTests WorldTextureRuntimeTests WorldRendererHotswapTests WorldMemoryTests WorldTaskTests WorldGameplayTests WorldLevelTests WorldLevelStreamingTests WorldMeshTests WorldMaterialTests WorldLightingTests WorldModelTests WorldAnimationTests WorldPhysics3DTests WorldPhysicsEventsTests WorldPhysicsJointTests WorldTransformInterpolationTests WorldHierarchyTests WorldQueryTests WorldLuauEcsTests WorldPureEcsExampleTests WorldEventTests WorldSystemTests WorldPrefabTests WorldInputTests WorldSaveTests WorldBehaviorTests WorldProjectSystemsHookTests WorldRuntimeContractTests WorldLuauVmTests WorldLuauBindingTests WorldLuauStubSchemaTests WorldLuauSandboxTests WorldScriptArtifactTests WorldScriptWorkflowTests WorldAssetTypeRegistryTests WorldStringPoolTests WorldAssetRegistryTests WorldAssetIdentityTests WorldAsyncLoaderTests WorldTextureAsyncTests WorldImportWorldSettingsTests WorldPluginTests WorldTelemetryTests WorldUiDocumentTests WorldUiPaintTests WorldUiNavInputTests WorldUiBindAnimTests WorldUiWorldTests WorldUiScrollTests WorldUiPointerGateTests WorldUiInputInteractTests WorldUiThemeTests WorldUiBindingSourcesTests WorldUiPropertyCoverageTests WorldUiHotReloadTests WorldAudioTests WorldTextureAtlasTests WorldSpriteAnimationTests WorldTilemapTests WorldParallaxAndPixelCameraTests WorldPhysics2DExtensionsTests WorldTilemapAdvancedTests WorldLighting2DTests WorldAiCommandTests WorldAiSelfValidationTests WorldAiPlaytestTests WorldAiWriteGuardTests WorldAiAgentCoreTests WorldAiMcpBridgeTests WorldPhysicsMaterialTests WorldPhysicsQueryTests WorldCharacterControllerTests WorldPhysicsScriptTests WorldCameraPostProcessScriptTests WorldVirtualCameraTests WorldPostProcessTests WorldHealthDamageTests WorldSmartObjectTests WorldBehaviorTreeTests WorldGameplayScriptTests WorldSpatialGridStreamingTests WorldSpatialDeltaPersistenceTests WorldGlobalStateWalTests WorldStreamingScriptTests WorldParticleSystemTests WorldCommandHistoryTests WorldCurveEditorTests WorldCurveAssetTests WorldSelectionFilterTests WorldAssetPickerTests WorldParticleScriptTests WorldCollisionMatrixTests WorldCollisionMatrixScriptTests WorldParticleAssetTests WorldVfxAiCommandsTests ${_we_optional_test_targets})
+foreach(_we_test_target WorldUiDeploymentTests WorldUiEffectStackTests WorldUiCompositingTests WorldUiTimelineTests WorldUiResponsiveTests WorldUiBehaviorTests WorldUiComponentTests WorldUiTemplateTests WorldUiEndToEndTests WorldUiSourceRoundTripTests WorldUiMergeTests WorldFrameTimeTests WorldSchemaTests WorldWuiTests ${_we_wui_test_targets} WorldWuiModalTests WorldWuiTextBufferTests WorldLuauHighlighterTests WorldLuauCompletionTests WorldWuiCompletionTests WorldVfsTests WorldAssetTests WorldRhiContractTests WorldVulkanDeviceTests WorldShaderPipelineTests WorldTextureImportTests WorldTextureRuntimeTests WorldRendererHotswapTests WorldMemoryTests WorldTaskTests WorldGameplayTests WorldLevelTests WorldLevelStreamingTests WorldMeshTests WorldMaterialTests WorldLightingTests WorldModelTests WorldAnimationTests WorldPhysics3DTests WorldPhysicsEventsTests WorldPhysicsJointTests WorldTransformInterpolationTests WorldHierarchyTests WorldQueryTests WorldLuauEcsTests WorldPureEcsExampleTests WorldEventTests WorldSystemTests WorldPrefabTests WorldInputTests WorldSaveTests WorldBehaviorTests WorldProjectSystemsHookTests WorldRuntimeContractTests WorldLuauVmTests WorldLuauBindingTests WorldLuauStubSchemaTests WorldLuauSandboxTests WorldScriptArtifactTests WorldScriptWorkflowTests WorldAssetTypeRegistryTests WorldStringPoolTests WorldAssetRegistryTests WorldAssetIdentityTests WorldAsyncLoaderTests WorldTextureAsyncTests WorldImportWorldSettingsTests WorldPluginTests WorldTelemetryTests WorldUiDocumentTests WorldUiPaintTests WorldUiNavInputTests WorldUiBindAnimTests WorldUiWorldTests WorldUiScrollTests WorldUiPointerGateTests WorldUiInputInteractTests WorldUiThemeTests WorldUiBindingSourcesTests WorldUiPropertyCoverageTests WorldUiHotReloadTests WorldAudioTests WorldTextureAtlasTests WorldSpriteAnimationTests WorldTilemapTests WorldParallaxAndPixelCameraTests WorldPhysics2DExtensionsTests WorldTilemapAdvancedTests WorldLighting2DTests WorldAiCommandTests WorldAiSelfValidationTests WorldAiPlaytestTests WorldAiWriteGuardTests WorldAiAgentCoreTests WorldAiMcpBridgeTests WorldPhysicsMaterialTests WorldPhysicsQueryTests WorldCharacterControllerTests WorldPhysicsScriptTests WorldCameraPostProcessScriptTests WorldVirtualCameraTests WorldPostProcessTests WorldHealthDamageTests WorldSmartObjectTests WorldBehaviorTreeTests WorldGameplayScriptTests WorldSpatialGridStreamingTests WorldSpatialDeltaPersistenceTests WorldGlobalStateWalTests WorldStreamingScriptTests WorldParticleSystemTests WorldCommandHistoryTests WorldCurveEditorTests WorldCurveAssetTests WorldSelectionFilterTests WorldAssetPickerTests WorldParticleScriptTests WorldCollisionMatrixTests WorldCollisionMatrixScriptTests WorldParticleAssetTests WorldVfxAiCommandsTests ${_we_optional_test_targets})
     add_dependencies(${_we_test_target} WeCopyRuntimeDllForTests)
 endforeach()
 

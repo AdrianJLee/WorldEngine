@@ -1,0 +1,9 @@
+FormatVersion: 1
+Name: Plain
+Version: 1.0.0
+Source: engine/ui/themes/Plain.wuipackage
+Theme: engine/ui/themes/Plain.wuitheme
+Files:
+  engine/ui/themes/Plain.wuitheme: bb98118994b4258daeba57887bcb88c69d9d6ac7c7da2ccd8b44fb99f89f606c
+  engine/ui/themes/Plain.watlas: fca4982be734cf8e65022ae5496d35c737af64b4454448b204a61852b0de34d9
+  engine/ui/themes/Plain.wtex: 1142973081496ce44e02d9c23c4a0d4aa4b6061c8e7198df33e9bc5d88cc94aa

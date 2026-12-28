@@ -15,6 +15,8 @@ struct stbtt_fontinfo;
 
 namespace World::Wui
 {
+	namespace TextLayout { struct Run; }
+
 	class WLD_API WuiRhiBackend final : public WuiBackend
 	{
 	public:
@@ -55,6 +57,10 @@ namespace World::Wui
 		void LocalResetMouseState() { m_LocalInput.ResetMouseState(); }
 
 		bool BeginFrame(WuiInputState& input) override;
+		bool Submitted() const { return m_Submitted; }
+		// Last submitted linear, premultiplied target. Read only until the next frame.
+		Rhi::Handle<Rhi::Texture> CompositedTexture() const;
+		uint64_t UploadedVertexBytes() const { return m_UploadedVertexBytes; }
 		void Render(const std::vector<WuiDrawCommand>& commands, const std::vector<WuiDrawCommand>& overlayCommands) override;
 		void EndFrame(WuiCursor cursor = WuiCursor::Arrow) override;
 
@@ -63,11 +69,11 @@ namespace World::Wui
 		static uint32_t InvalidateShaders();
 
 	private:
+		bool m_Submitted = false;
 		struct Glyph
 		{
 			float X = 0, Y = 0, W = 0, H = 0;
 			float OffsetX = 0, OffsetY = 0;
-			float Advance = 0;
 			float PixelSize = 16.0f;
 		};
 		struct FontFace
@@ -119,7 +125,14 @@ namespace World::Wui
 		FontFace* FaceForCodepoint(WuiFontFamily family, bool bold, uint32_t codepoint);
 		Glyph& Bake(FontFace& face, uint32_t codepoint, float pixelSize);
 		float AdvanceOf(FontFace* face, uint32_t codepoint, float fontSize);
-		float MeasureText(std::string_view text, float fontSize, WuiFontFamily family, bool bold, int byteOffset = -1);
+		void PrepareFonts();
+		void EndTextLayout();
+		std::shared_ptr<const TextLayout::Run> LayoutText(std::string_view text, float fontSize, WuiFontFamily family, bool bold);
+		friend struct WuiTextLayoutProbe;
+		struct TextCache;
+		std::unique_ptr<TextCache> m_TextCache;
+		uint64_t m_LayoutHits = 0, m_LayoutBuilds = 0, m_LayoutEvictions = 0, m_FontGeneration = 0;
+		float m_FrameScale = 1.0f;
 		void DrawText(const WuiDrawCommand& command);
 		void DrawRectCommand(const WuiDrawCommand& command, bool outline);
 		void DrawImageCommand(const WuiDrawCommand& command);
@@ -162,8 +175,18 @@ namespace World::Wui
 		std::vector<FontFace> m_Faces;
 		glm::mat4 m_Projection { 1.0f };
 
-		struct Vertex { float X, Y; float R, G, B, A; float U, V; };
-		static_assert(sizeof(Vertex) == 32);
+		struct Vertex
+		{
+			float X, Y, R, G, B, A, U, V;
+			glm::vec4 Params {0.0f};
+			glm::vec4 Local {0.0f};
+		};
+		struct Composition;
+		std::shared_ptr<Composition> m_Composition;
+		uint64_t m_UploadedVertexBytes = 0;
+		std::vector<Vertex> m_ResidentVertices[kFramesInFlight];
+		static_assert(sizeof(Vertex) == 64);
+		static_assert(offsetof(Vertex, Params) == 32 && offsetof(Vertex, Local) == 48);
 		static_assert(offsetof(Vertex, X) == 0 && offsetof(Vertex, Y) == 4);
 		static_assert(offsetof(Vertex, R) == 8 && offsetof(Vertex, G) == 12);
 		static_assert(offsetof(Vertex, B) == 16 && offsetof(Vertex, A) == 20);

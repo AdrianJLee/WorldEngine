@@ -1,4 +1,5 @@
 #include "World/WUI/WuiLocalization.h"
+#include "WUI/Common/PanelTargets.h"
 #include "wldpch.h"
 #include "WUI/Panels/CurveEditorPanel.h"
 #include "World/WUI/WuiWidgets.h"
@@ -770,21 +771,22 @@ namespace World
 			Wui::Label(ctx, { hudX + 4.0f, hudY + 2.0f }, hudBuf, theme.Text, theme.FontSizeCaption);
 		}
 
-		if (ctx.Input().MouseClicked[2] && inCanvas)
+		const auto pan = PanelTargets::Drag(ctx, "curve_editor.pan", canvasRect, "Pan", PanelTargets::Id(m_LoadedPath), 2);
+		if (pan.Pressed)
 		{
 			m_IsPanning = true;
-			m_PanStartMouse = mousePos;
+			m_PanStartMouse = pan.PressPosition;
 			m_PanStartMinTime = m_ViewMinTime;
 			m_PanStartMaxTime = m_ViewMaxTime;
 			m_PanStartMinValue = m_ViewMinValue;
 			m_PanStartMaxValue = m_ViewMaxValue;
 		}
-		else if (m_IsPanning)
+		if (m_IsPanning)
 		{
-			if (ctx.Input().MouseDown[2])
+			if (PanelTargets::Tracking(pan))
 			{
-				float dx = mousePos.x - m_PanStartMouse.x;
-				float dy = mousePos.y - m_PanStartMouse.y;
+				float dx = PanelTargets::Position(pan, ctx).x - m_PanStartMouse.x;
+				float dy = PanelTargets::Position(pan, ctx).y - m_PanStartMouse.y;
 				float spanT = m_PanStartMaxTime - m_PanStartMinTime;
 				float spanV = m_PanStartMaxValue - m_PanStartMinValue;
 				float dt = -dx / canvasRect.W * spanT;
@@ -800,8 +802,10 @@ namespace World
 			}
 		}
 
-		if (ctx.Input().MouseDoubleClicked[2] && inCanvas)
+		if (!pan.Held) m_IsPanning = false;
+		if (pan.Pressed && pan.DoubleClicked)
 		{
+			m_IsPanning = false;
 			FrameAll();
 		}
 
@@ -817,93 +821,60 @@ namespace World
 			m_ViewMaxValue = mouseV + (m_ViewMaxValue - mouseV) * zoomFactor;
 		}
 
-		if (ctx.Input().MouseClicked[1] && inCanvas)
-		{
-			m_ContextMenuPos = mousePos;
-			m_ContextMenuTime = ScreenXToTime(mousePos.x, canvasRect);
-			m_ContextMenuValue = ScreenYToValue(mousePos.y, canvasRect);
-
-			m_ContextMenuOnKeyframe = false;
-			for (size_t k = 0; k < m_Curve.KeyframeCount(); ++k)
+		const auto curve = PanelTargets::Curve(ctx, "curve_editor.plot", m_LoadedPath, canvasRect,
+			m_Curve.KeyframeCount(), [&](size_t i)
 			{
-				const auto& kf = m_Curve.GetKeyframe(k);
-				glm::vec2 kfPos { TimeToScreenX(kf.Time, canvasRect), ValueToScreenY(kf.Value, canvasRect) };
-				if (glm::distance(mousePos, kfPos) <= 8.0f)
-				{
-					m_SelectedKeyframeIndex = static_cast<int>(k);
-					m_ContextMenuOnKeyframe = true;
-					break;
-				}
-			}
+				const auto& kf = m_Curve.GetKeyframe(i);
+				return glm::vec2 { TimeToScreenX(kf.Time, canvasRect), ValueToScreenY(kf.Value, canvasRect) };
+			}, hasSelectedKf ? m_SelectedKeyframeIndex : -1, inHandleScreenPos, outHandleScreenPos, 9.0f, 9.0f);
+		if (curve.Context.Pressed)
+		{
+			m_ContextMenuPos = curve.Context.PressPosition;
+			m_ContextMenuTime = ScreenXToTime(m_ContextMenuPos.x, canvasRect);
+			m_ContextMenuValue = ScreenYToValue(m_ContextMenuPos.y, canvasRect);
+			m_ContextMenuOnKeyframe = curve.ContextKey >= 0;
+			if (m_ContextMenuOnKeyframe) m_SelectedKeyframeIndex = curve.ContextKey;
 			ctx.OpenPopup(Wui::HashId("curve_editor.context_menu"));
 		}
 
-		if (ctx.Input().MouseClicked[0] && inCanvas)
+		if (curve.Point.Pressed)
 		{
-			bool hit = false;
-
-			if (hasSelectedKf)
+			m_SelectedKeyframeIndex = curve.Key;
+			m_IsDraggingInHandle = curve.In;
+			m_IsDraggingOutHandle = curve.Out;
+			m_IsDraggingKeyframe = !curve.In && !curve.Out;
+			m_DragStartMouse = curve.Point.PressPosition;
+			const auto& kf = m_Curve.GetKeyframe(curve.Key);
+			m_DragKeyframeStartTime = kf.Time;
+			m_DragKeyframeStartVal = kf.Value;
+		}
+		if (curve.Plot.Activated && curve.Plot.DoubleClicked)
+		{
+			float addT = ScreenXToTime(curve.Plot.ReleasePosition.x, canvasRect);
+			float addV = ScreenYToValue(curve.Plot.ReleasePosition.y, canvasRect);
+			if (m_SnapToGrid)
 			{
-				if (glm::distance(mousePos, inHandleScreenPos) <= 9.0f)
-				{
-					m_IsDraggingInHandle = true;
-					m_DragStartMouse = mousePos;
-					hit = true;
-				}
-				else if (glm::distance(mousePos, outHandleScreenPos) <= 9.0f)
-				{
-					m_IsDraggingOutHandle = true;
-					m_DragStartMouse = mousePos;
-					hit = true;
-				}
+				addT = std::round(addT / m_SnapTimeStep) * m_SnapTimeStep;
+				addV = std::round(addV / m_SnapValStep) * m_SnapValStep;
 			}
-
-			if (!hit)
-			{
-				for (size_t k = 0; k < m_Curve.KeyframeCount(); ++k)
-				{
-					const auto& kf = m_Curve.GetKeyframe(k);
-					glm::vec2 kfPos { TimeToScreenX(kf.Time, canvasRect), ValueToScreenY(kf.Value, canvasRect) };
-					if (glm::distance(mousePos, kfPos) <= 9.0f)
-					{
-						m_SelectedKeyframeIndex = static_cast<int>(k);
-						m_IsDraggingKeyframe = true;
-						m_DragStartMouse = mousePos;
-						m_DragKeyframeStartTime = kf.Time;
-						m_DragKeyframeStartVal = kf.Value;
-						hit = true;
-						break;
-					}
-				}
-			}
-
-			if (!hit && ctx.Input().MouseDoubleClicked[0])
-			{
-				float addT = ScreenXToTime(mousePos.x, canvasRect);
-				float addV = ScreenYToValue(mousePos.y, canvasRect);
-				if (m_SnapToGrid)
-				{
-					addT = std::round(addT / m_SnapTimeStep) * m_SnapTimeStep;
-					addV = std::round(addV / m_SnapValStep) * m_SnapValStep;
-				}
-				Keyframe newKf(addT, addV, 0.0f, 0.0f, TangentMode::Aligned);
-				size_t newIdx = m_Curve.AddKeyframe(newKf);
-				m_Curve.PrecomputeLut(256);
-				m_SelectedKeyframeIndex = static_cast<int>(newIdx);
-				m_IsDirty = true;
-				UpdateTitle();
-				host.MarkDocumentDirty();
-			}
+			Keyframe newKf(addT, addV, 0.0f, 0.0f, TangentMode::Aligned);
+			size_t newIdx = m_Curve.AddKeyframe(newKf);
+			m_Curve.PrecomputeLut(256);
+			m_SelectedKeyframeIndex = static_cast<int>(newIdx);
+			m_IsDirty = true;
+			UpdateTitle();
+			host.MarkDocumentDirty();
 		}
 
-		if (ctx.Input().MouseDown[0] && hasSelectedKf)
+		const auto dragPos = curve.In || curve.Out ? curve.Position : PanelTargets::Position(curve.Point, ctx);
+		if (curve.Moving && curve.Key == m_SelectedKeyframeIndex)
 		{
 			auto& mutKf = m_Curve.GetKeyframeMut(m_SelectedKeyframeIndex);
 
 			if (m_IsDraggingInHandle)
 			{
-				float curT = ScreenXToTime(mousePos.x, canvasRect);
-				float curV = ScreenYToValue(mousePos.y, canvasRect);
+				float curT = ScreenXToTime(dragPos.x, canvasRect);
+				float curV = ScreenYToValue(dragPos.y, canvasRect);
 				float dt = curT - mutKf.Time;
 				float dv = curV - mutKf.Value;
 				if (std::abs(dt) > 1e-4f)
@@ -919,8 +890,8 @@ namespace World
 			}
 			else if (m_IsDraggingOutHandle)
 			{
-				float curT = ScreenXToTime(mousePos.x, canvasRect);
-				float curV = ScreenYToValue(mousePos.y, canvasRect);
+				float curT = ScreenXToTime(dragPos.x, canvasRect);
+				float curV = ScreenYToValue(dragPos.y, canvasRect);
 				float dt = curT - mutKf.Time;
 				float dv = curV - mutKf.Value;
 				if (std::abs(dt) > 1e-4f)
@@ -936,8 +907,8 @@ namespace World
 			}
 			else if (m_IsDraggingKeyframe)
 			{
-				float curT = ScreenXToTime(mousePos.x, canvasRect);
-				float curV = ScreenYToValue(mousePos.y, canvasRect);
+				float curT = ScreenXToTime(dragPos.x, canvasRect);
+				float curV = ScreenYToValue(dragPos.y, canvasRect);
 				float startT = ScreenXToTime(m_DragStartMouse.x, canvasRect);
 				float startV = ScreenYToValue(m_DragStartMouse.y, canvasRect);
 				float dt = curT - startT;
@@ -948,7 +919,7 @@ namespace World
 
 				if (ctx.Input().Shift)
 				{
-					if (std::abs(mousePos.x - m_DragStartMouse.x) > std::abs(mousePos.y - m_DragStartMouse.y))
+					if (std::abs(dragPos.x - m_DragStartMouse.x) > std::abs(dragPos.y - m_DragStartMouse.y))
 						newV = m_DragKeyframeStartVal;
 					else
 						newT = m_DragKeyframeStartTime;
@@ -971,14 +942,14 @@ namespace World
 			}
 		}
 
-		if (ctx.Input().MouseReleased[0])
+		if (!curve.Point.Held)
 		{
 			m_IsDraggingKeyframe = false;
 			m_IsDraggingInHandle = false;
 			m_IsDraggingOutHandle = false;
 		}
 
-		if (inCanvas && (ctx.WasKeyPressed(KeyCodes::Delete) || ctx.WasKeyPressed(KeyCodes::Backspace)))
+		if (inCanvas && !ctx.IsTextInputActive() && (ctx.WasKeyPressed(KeyCodes::Delete) || ctx.WasKeyPressed(KeyCodes::Backspace)))
 		{
 			if (hasSelectedKf)
 			{
@@ -992,7 +963,7 @@ namespace World
 			}
 		}
 
-		if (inCanvas && ctx.WasKeyPressed(KeyCodes::F))
+		if (inCanvas && !ctx.IsTextInputActive() && ctx.WasKeyPressed(KeyCodes::F))
 		{
 			FrameAll();
 		}

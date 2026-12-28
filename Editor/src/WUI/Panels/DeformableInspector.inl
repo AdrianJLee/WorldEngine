@@ -93,6 +93,8 @@ namespace World::DeformableAuthoring
 	struct EditSession
 	{
 		Entity Owner;
+		Wui::WuiContext::EditBinding Binding {};
+		uint64_t Mount = 0;
 		uint64_t Frame = 0;
 		Wui::WuiId DragId = 0;
 		std::weak_ptr<DeformableComponent> DragEnd;
@@ -110,10 +112,13 @@ namespace World::DeformableAuthoring
 		const auto live = Wui::Tr("panel.properties.deform.live", "No restart needed.");
 		const std::string prefix = "properties.DeformableComponent.";
 		auto& session = ctx.Persist<EditSession>(Wui::HashId("properties.deform.session"), {});
-		const bool newSession = session.Owner != entity || session.Frame + 1 < ctx.Frame() || !writable;
-		if (newSession || ctx.Input().MouseClicked[0] || (!ctx.Input().MouseDown[0] && !ctx.Input().MouseReleased[0]))
+		const bool newSession = session.Owner != entity || session.Binding != ctx.CurrentEditBinding()
+			|| session.Mount != ctx.Mount() || session.Frame + 1 != ctx.Frame() || !writable;
+		if (newSession || ctx.Input().MouseClicked[0] || session.DragId != ctx.Focus())
 			session.DragEnd.reset();
 		session.Owner = entity;
+		session.Binding = ctx.CurrentEditBinding();
+		session.Mount = ctx.Mount();
 		session.Frame = ctx.Frame();
 		Wui::WuiId dragged = 0;
 		bool editedField = false;
@@ -213,9 +218,6 @@ namespace World::DeformableAuthoring
 					unit, theme.TextMuted, theme.FontSizeSmall);
 			}
 			const bool numeric = !options && !std::is_same_v<T, bool>;
-			// Establish the owner before DragFloat/DragInt claim text input on
-			// the press frame. The widgets refresh it on each drag/edit frame.
-			if (numeric && ctx.Input().MouseClicked[0] && ctx.IsHovered(rect)) ctx.SetFocus(id);
 			const auto old = value;
 			bool submitted = false;
 			if constexpr (std::is_same_v<T, bool>)
@@ -242,7 +244,7 @@ namespace World::DeformableAuthoring
 			if (value != old && (submitted || result.ResetClicked))
 			{
 				editedField = true;
-				if (numeric && !result.ResetClicked && (ctx.Input().MouseDown[0] || ctx.Input().MouseReleased[0]))
+				if (numeric && !result.ResetClicked && ctx.Focus() == id)
 					dragged = id;
 			}
 			Wui::Tooltip(ctx, rect, desc.Tooltip);
@@ -311,6 +313,12 @@ namespace World::DeformableAuthoring
 		field("Iterations", "Iterations", "Constraint passes per substep. Range 1–32.",
 			volume.Iterations, defaults.Iterations, 1, 32, 1, "");
 
+		// The routed widget consumes mouse-up. Its last sample still belongs
+		// to the previous command, even if no raw release reached the panel.
+		const auto priorEnd = session.DragEnd;
+		const bool held = ctx.Input().MouseDown[0] && ctx.IsTextInputActive();
+		if (!held || ctx.Focus() != session.DragId)
+			session.DragEnd.reset();
 		if (!editedField && !preset && !mirror) return y - bounds.Y;
 		// Apply after the controls have committed any in-progress numeric edit.
 		if (preset)
@@ -343,15 +351,16 @@ namespace World::DeformableAuthoring
 		mark("Iterations", before.Iterations, volume.Iterations);
 		if (writable && !changes.empty())
 		{
-			auto end = dragged && session.DragId == dragged ? session.DragEnd.lock() : nullptr;
+			auto end = dragged && session.DragId == dragged ? priorEnd.lock() : nullptr;
 			if (end)
 				*end = volume;
 			else
 			{
 				end = std::make_shared<DeformableComponent>(volume);
 				host.PushCommand(std::make_unique<Change>(entity, host.GetActiveScene(), before, end));
-				session.DragId = dragged;
-				session.DragEnd = end;
+				session.DragId = held ? dragged : 0;
+				if (session.DragId) session.DragEnd = end;
+				else session.DragEnd.reset();
 			}
 			host.MarkDocumentDirty();
 		}

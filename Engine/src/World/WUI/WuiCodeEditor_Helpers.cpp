@@ -1,4 +1,5 @@
 #include "WuiCodeEditor_Internal.h"
+#include "World/WUI/WuiTextLayout.h"
 
 namespace World::Wui
 {
@@ -165,6 +166,8 @@ std::string TruncateBytes(const std::string& text, std::size_t maxBytes){
 
 
 size_t OffsetAtX(const WuiContext& ctx, std::string_view line, float x, float fontSize){
+			if (const auto run = TextLayout::Lookup(line, fontSize, WuiFontFamily::Monospace, false, ctx.Mount()))
+				return run->ByteAt(x);
 			float pen = 0.0f;
 			size_t offset = 0;
 			while (offset < line.size())

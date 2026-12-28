@@ -1,4 +1,5 @@
 #include "World/Environment/PCGBiome.h"
+#include "WUI/Common/PanelTargets.h"
 #include "World/Scene/Hierarchy.h"
 #include "WUI/Panels/TerrainPanel.h"
 #include "WUI/Common/EditorAssetCatalog.h"
@@ -760,7 +761,8 @@ namespace World
 				Wui::Label(ctx, { albThumbRect.X + thumbSize * 0.5f - 4.0f, albThumbRect.Y + (thumbSize - 14.0f) * 0.5f }, "+", theme.TextDisabled, 12.0f);
 			}
 			Wui::Tooltip(ctx, albThumbRect, m_EditLayerAlbedo.empty() || m_EditLayerAlbedo == "(none)" ? "Albedo" : (m_EditLayerAlbedo + " "));
-			if (ctx.IsClicked(albThumbRect))
+			if (PanelTargets::Action(ctx, "terrain.albedo.thumbnail", albThumbRect, "Albedo", theme,
+					!host.IsReadOnlyMode(), PanelTargets::Id(m_LoadedPath + "/" + std::to_string(m_ActivePaintLayer) + "/" + m_EditLayerAlbedo), "asset").Activated)
 			{
 				host.OpenAssetPicker("Albedo", AssetCategory::Texture, [this, &layer, &host](const std::string& picked) {
 					const auto& texPaths = Editor::AssetCatalog::PathsFor(EditorAssetKind::TextureAsset);
@@ -843,7 +845,8 @@ namespace World
 				Wui::Label(ctx, { normThumbRect.X + thumbSize * 0.5f - 4.0f, normThumbRect.Y + (thumbSize - 14.0f) * 0.5f }, "+", theme.TextDisabled, 12.0f);
 			}
 			Wui::Tooltip(ctx, normThumbRect, m_EditLayerNormal.empty() || m_EditLayerNormal == "(none)" ? "Normal" : (m_EditLayerNormal + " "));
-			if (ctx.IsClicked(normThumbRect))
+			if (PanelTargets::Action(ctx, "terrain.normal.thumbnail", normThumbRect, "Normal", theme,
+					!host.IsReadOnlyMode(), PanelTargets::Id(m_LoadedPath + "/" + std::to_string(m_ActivePaintLayer) + "/" + m_EditLayerNormal), "asset").Activated)
 			{
 				host.OpenAssetPicker("Normal", AssetCategory::Texture, [this, &layer, &host](const std::string& picked) {
 					layer.NormalTexture.Path = picked.empty() ? PathId() : StringPool::Get().InternPath(picked);

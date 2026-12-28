@@ -97,61 +97,22 @@ void EditorShell::TogglePanel(Wui::WuiContext& ctx, const std::string& panel){
 		}
 		if (m_Layout.Contains(panel))
 		{
-			bool isActiveTab = false;
-			std::function<void(const Wui::DockNode&)> checkActive = [&](const Wui::DockNode& node)
-			{
-				if (node.IsTabs())
-				{
-					if (node.Active < node.Panels.size() && node.Panels[node.Active] == panel)
-						isActiveTab = true;
-					return;
-				}
-				for (const Wui::DockNode& child : node.Children)
-					checkActive(child);
-			};
-			checkActive(m_Layout.Root);
-
-			if (isActiveTab)
+			if (m_ActiveWindowTag.empty() && m_Layout.IsActive(panel))
 			{
 				if (m_Layout.RemoveTab(panel))
 					RecordDockChange(ctx, "hide", panel, before);
-				return;
 			}
-			else
+			else if (m_Layout.Activate(panel))
 			{
-				std::function<bool(Wui::DockNode&)> activateTab = [&](Wui::DockNode& node) -> bool
-				{
-					if (node.IsTabs())
-					{
-						for (size_t i = 0; i < node.Panels.size(); ++i)
-						{
-							if (node.Panels[i] == panel)
-							{
-								node.Active = i;
-								return true;
-							}
-						}
-						return false;
-					}
-					for (Wui::DockNode& child : node.Children)
-					{
-						if (activateTab(child))
-							return true;
-					}
-					return false;
-				};
-				if (activateTab(m_Layout.Root))
-				{
-					m_ActiveWindowTag.clear();
-					SaveLayout();
-					RecordDockChange(ctx, "activate", panel, before);
-					if (panel == "terrain_editor")
-						SetEditorToolMode(EditorToolMode::Landscape);
-					else if (panel == "foliage_editor")
-						SetEditorToolMode(EditorToolMode::Foliage);
-					return;
-				}
+				m_ActiveWindowTag.clear();
+				m_LastEditingPanel = panel;
+				RecordDockChange(ctx, "activate", panel, before);
+				if (panel == "terrain_editor")
+					SetEditorToolMode(EditorToolMode::Landscape);
+				else if (panel == "foliage_editor")
+					SetEditorToolMode(EditorToolMode::Foliage);
 			}
+			return;
 		}
 		{
 			std::string anchor;
@@ -183,7 +144,8 @@ void EditorShell::TogglePanel(Wui::WuiContext& ctx, const std::string& panel){
 				Wui::DockLayout fresh;
 				fresh.Root.Panels.push_back(panel);
 				fresh.Root.Active = 0;
-				m_Layout = std::move(fresh);
+				m_Layout.ApplyWorkspace(fresh);
+				m_LastEditingPanel = panel;
 				RecordDockChange(ctx, "show", panel, before);
 				if (panel == "terrain_editor")
 					SetEditorToolMode(EditorToolMode::Landscape);
@@ -193,6 +155,8 @@ void EditorShell::TogglePanel(Wui::WuiContext& ctx, const std::string& panel){
 			else if (m_Layout.AddTab(panel, anchor, dropZone))
 			{
 				m_LastDockAnchors[panel] = anchor;
+				m_LastEditingPanel = panel;
+				m_Layout.Activate(panel);
 				RecordDockChange(ctx, "show", panel, before);
 				if (panel == "terrain_editor")
 					SetEditorToolMode(EditorToolMode::Landscape);
@@ -283,13 +247,8 @@ void EditorShell::OpenPanelAttached(const std::string& panel){
 
 
 void EditorShell::ResetLayout(Wui::WuiContext& ctx){
-		const std::string before = m_Layout.Serialize();
-		std::vector<Wui::PanelId> dockedPanels;
-		for (const PanelSpec& spec : kPanelSpecs)
-			if (spec.Form == PanelForm::Docked)
-				dockedPanels.push_back(spec.Id);
-		m_Layout = Wui::DockLayout::Default(dockedPanels);
-		RecordDockChange(ctx, "reset", "", before);
+		SelectWorkspace(Wui::WorkspacePreset::Scene);
+		ctx.RecordOp("dock", "reset", "", "");
 	}
 
 
@@ -316,6 +275,7 @@ void EditorShell::OnRender(Wui::WuiContext& ctx){
 			}
 		}
 		m_Ctx = &ctx;
+		RestoreStartupWindows();
 		UpdateClothDocuments();
 		const glm::vec2 shellViewport = ctx.ViewportSize();
 		if (shellViewport.x <= 0.0f || shellViewport.y <= 0.0f)
@@ -395,15 +355,13 @@ void EditorShell::OnRender(Wui::WuiContext& ctx){
 		ctx.ClearDropTarget();
 		m_DropPreviewActive = false;
 		EditorPanel* const focusPanelAtFrameStart = FocusedPanel();
-		const bool scriptEditorFocused = focusPanelAtFrameStart
-			&& std::strncmp(focusPanelAtFrameStart->Id(), kScriptPanelPrefix, std::strlen(kScriptPanelPrefix)) == 0;
-		const bool uiDesignerFocused = focusPanelAtFrameStart
-			&& std::strcmp(focusPanelAtFrameStart->Id(), "ui_designer") == 0;
+		const bool keysAvailable = !m_TextFocusLatched && !ctx.IsTextInputActive() &&
+			!Wui::WuiTextFocus::Get().BlocksShortcuts() && !ctx.Modal() && !m_OpenMenu &&
+			m_PanelModalOwner.empty() && m_WorkspaceDialog == WorkspaceDialog::None &&
+			!m_Editor.ShowUnsavedModal() && !m_Editor.ShowErrorModal() && !m_Editor.IsLoadingScene();
 		auto* settings = dynamic_cast<SettingsPanel*>(focusPanelAtFrameStart);
-		const bool clothHistory = settings && settings->OwnsClothHistory();
-		if (clothHistory && !m_TextFocusLatched) settings->HandleClothHistoryKeys(ctx);
-		const bool sceneUndoAllowed = !m_TextFocusLatched && !ctx.IsTextInputActive() && !scriptEditorFocused && !uiDesignerFocused && !clothHistory
-			&& !dynamic_cast<ClothAssetEditorPanel*>(focusPanelAtFrameStart);
+		if (settings && settings->OwnsClothHistory() && keysAvailable) settings->HandleClothHistoryKeys(ctx);
+		const bool sceneUndoAllowed = keysAvailable && UsesSceneHistory(EditingPanelId());
 		const bool undoKey = sceneUndoAllowed && ctx.Input().Ctrl && !ctx.Input().Shift
 			&& ctx.IsKeyPressed(KeyCodes::Z);
 		const bool redoKey = sceneUndoAllowed && ctx.Input().Ctrl
@@ -421,16 +379,6 @@ void EditorShell::OnRender(Wui::WuiContext& ctx){
 					ctx.RecordOp("undo", "undo", name, "");
 				}
 			}
-			else
-			{
-				auto& history = ctx.History();
-				if (history.CanUndo())
-				{
-					const std::string undone = history.UndoName();
-					if (history.Undo())
-						ctx.RecordOp("undo", "undo", undone, "");
-				}
-			}
 		}
 		else if (redoKey)
 		{
@@ -445,16 +393,6 @@ void EditorShell::OnRender(Wui::WuiContext& ctx){
 					ctx.RecordOp("undo", "redo", name, "");
 				}
 			}
-			else
-			{
-				auto& history = ctx.History();
-				if (history.CanRedo())
-				{
-					const std::string redone = history.RedoName();
-					if (history.Redo())
-						ctx.RecordOp("undo", "redo", redone, "");
-				}
-			}
 		}
 		const glm::vec2 viewport = ctx.ViewportSize();
 		if (!m_PendingFloatRestore.empty())
@@ -463,7 +401,7 @@ void EditorShell::OnRender(Wui::WuiContext& ctx){
 			const Wui::WuiRect statusBarRect { 0, viewport.y - statusBarHeight, viewport.x, statusBarHeight };
 			ctx.PushHoverBlocker(RestorePromptRect(statusBarRect));
 		}
-		const bool shellModalOpen = m_ImportModalOpen || m_Editor.ShowUnsavedModal()
+		const bool shellModalOpen = m_WorkspaceDialog != WorkspaceDialog::None || m_ImportModalOpen || m_Editor.ShowUnsavedModal()
 			|| m_Editor.ShowErrorModal() || m_Editor.ShowCookingProgress()
 			|| m_Editor.IsLoadingScene()
 			|| m_PrefabPendingAction != PrefabPendingAction::None
@@ -1112,7 +1050,10 @@ void EditorShell::DrawRestorePrompt(Wui::WuiContext& ctx, const Wui::WuiRect& st
 			if (m_RestoreAskRemember)
 			{
 				preferences.SetRestoreWindows(Editor::RestoreWindowsMode::None);
-				m_Layout.Floating.clear();
+				for (const auto& item : pending)
+					for (const auto& id : item.Panels)
+						if (!FindFloatHost(id) && std::find(m_AttachedPanels.begin(), m_AttachedPanels.end(), id) == m_AttachedPanels.end())
+							m_Layout.CloseFloating(id);
 				SaveLayout();
 			}
 			PushNotice(Wui::Tr("notice.restore.skipped", "Skipped restoring last session's windows"));
@@ -1127,12 +1068,14 @@ void EditorShell::RenderSplit(Wui::WuiContext& ctx, Wui::DockNode& node, const W
 		if (count == 0)
 			return;
 		const float total = row ? area.W : area.H;
+		const bool collapsed = m_Layout.IsCollapsedSplit(node);
+		const float firstSize = collapsed ? std::max(0.0f, total - 24.0f) : total * node.Ratio;
 		float cursor = 0;
 		for (size_t i = 0; i < count; ++i)
 		{
 			float size = 0;
 			if (count == 1) size = total;
-			else if (count == 2) size = i == 0 ? total * node.Ratio : total - total * node.Ratio;
+			else if (count == 2) size = i == 0 ? firstSize : total - firstSize;
 			else size = total / static_cast<float>(count);
 
 			Wui::WuiRect childArea = row
@@ -1141,7 +1084,7 @@ void EditorShell::RenderSplit(Wui::WuiContext& ctx, Wui::DockNode& node, const W
 			RenderNode(ctx, node.Children[i], childArea);
 			cursor += size;
 
-			if (i + 1 < count)
+			if (!collapsed && i + 1 < count)
 			{
 				const Wui::WuiRect splitterArea = row
 					? Wui::WuiRect { area.X + cursor - 2, area.Y, 4, area.H }
@@ -1186,6 +1129,8 @@ void EditorShell::RenderTabs(Wui::WuiContext& ctx, Wui::DockNode& node, const Wu
 		{
 			const std::string clickedPanel = node.Panels[tabResult.Clicked];
 			m_Layout.Activate(clickedPanel);
+			m_LastEditingPanel = clickedPanel;
+			SaveLayout();
 			if (clickedPanel == "terrain_editor")
 				SetEditorToolMode(EditorToolMode::Landscape);
 			else if (clickedPanel == "foliage_editor")
@@ -1208,7 +1153,7 @@ void EditorShell::RenderTabs(Wui::WuiContext& ctx, Wui::DockNode& node, const Wu
 		}
 
 		const Wui::WuiRect content { area.X, area.Y + tabH, area.W, area.H - tabH };
-		if (!node.Panels.empty())
+		if (content.W > 0 && content.H > 0 && !node.Panels.empty())
 		{
 			const std::string& active = node.Panels[node.Active];
 			const bool ownsPanelModal = !m_PanelModalOwner.empty() && m_PanelModalOwner == active;
@@ -1261,13 +1206,30 @@ void EditorShell::RenderPanelContent(Wui::WuiContext& ctx, const std::string& id
 		}();
 		const auto pT0 = s_ShellTiming ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
 		Wui::PanelBackground(ctx, rect, m_Theme.PanelBg);
+		const auto oldPanel = ctx.PanelId();
+		const auto oldScope = ctx.BindingScope();
+		const auto oldAccessPanel = Wui::WuiAccessibility::Get().CurrentPanel();
 		Wui::WuiAccessibility::Get().SetPanel(id);
 		ctx.SetPanelId(id);
 		const auto it = m_PanelRegistry.find(id);
 		if (it != m_PanelRegistry.end())
-			it->second->OnRender(ctx, rect, *this);
+		{
+			auto* instance = it->second.get();
+			auto [scope, created] = m_PanelScopes.try_emplace(instance, m_NextPanelScope);
+			if (created) ++m_NextPanelScope;
+			else MovePanelState(id, ctx);
+			ctx.SetBindingScope(scope->second);
+			if (ctx.KeyboardPanel() == scope->second && &ctx == m_Ctx && m_ActiveWindowTag.empty() && !m_OpenMenu && !ctx.Modal() &&
+				ctx.IsHovered(rect) && (ctx.Input().MouseClicked[0] || ctx.Input().MouseClicked[1]))
+				m_LastEditingPanel = id;
+			Wui::WuiPanelInputScope inputScope(ctx, rect);
+			instance->OnRender(ctx, rect, *this);
+		}
 		else
 			Label(ctx, { rect.X + 8, rect.Y + 8 }, PanelTitle(id), m_Theme.TextMuted, 14.0f);
+		ctx.SetBindingScope(oldScope);
+		ctx.SetPanelId(oldPanel);
+		Wui::WuiAccessibility::Get().SetPanel(oldAccessPanel);
 		if (s_ShellTiming)
 		{
 			const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - pT0).count();
@@ -1980,11 +1942,12 @@ void EditorShell::PerformIndependentWindowDrag(const std::string& panel){
 
 
 void EditorShell::AddFloatWindow(const std::string& panel, const Wui::WuiRect& screenRect, const char* origin, bool startHidden){
+		const auto visibleRect = VisibleWindowRect(screenRect);
 		WLD_CORE_INFO("[float] AddFloatWindow panel={0} origin={1} rect=({2},{3},{4},{5})",
 			panel, origin, screenRect.X, screenRect.Y, screenRect.W, screenRect.H);
 		if (FloatWindowHost* existing = FindFloatHost(panel))
 		{
-			existing->SetScreenPosition(screenRect.X, screenRect.Y);
+			existing->SetScreenPosition(visibleRect.X, visibleRect.Y);
 			existing->ActivatePanel(panel);
 			existing->SetHidden(startHidden);
 			WLD_CORE_INFO("[float] reused existing window for panel={0}", panel);
@@ -1994,7 +1957,8 @@ void EditorShell::AddFloatWindow(const std::string& panel, const Wui::WuiRect& s
 		{
 			if (!host->IsHidden() || !host->Panels().empty())
 				continue;
-			host->SetScreenPosition(screenRect.X, screenRect.Y);
+			host->SetScreenPosition(visibleRect.X, visibleRect.Y);
+			host->SetClientSize(static_cast<uint32_t>(visibleRect.W), static_cast<uint32_t>(visibleRect.H));
 			host->AddPanel(panel, true);
 			host->SetHidden(startHidden);
 			WLD_CORE_INFO("[float] reused hidden window for panel={0}", panel);
@@ -2016,7 +1980,7 @@ void EditorShell::AddFloatWindow(const std::string& panel, const Wui::WuiRect& s
 		callbacks.CanAttach = [this](const std::string& id) { return IsIndependentPanel(id); };
 		try
 		{
-			m_FloatHosts.push_back(std::make_unique<FloatWindowHost>(panel, PanelTitle(panel), screenRect, std::move(callbacks)));
+			m_FloatHosts.push_back(std::make_unique<FloatWindowHost>(panel, PanelTitle(panel), visibleRect, std::move(callbacks)));
 			if (startHidden)
 				m_FloatHosts.back()->SetHidden(true);
 		}
@@ -2033,55 +1997,57 @@ void EditorShell::RestoreIndependentWindows(const std::vector<PendingFloatRestor
 		uint32_t asTabs = 0;
 		for (const PendingFloatRestore& item : items)
 		{
-			if (item.Panels.empty())
-				continue;
-			for (const std::string& panel : item.Panels)
+			std::vector<std::string> available;
+			for (const auto& panel : item.Panels)
 			{
-				EnsureMaterialPanelFromId(panel);
-				EnsureClothPanelFromId(panel);
-				EnsureScriptPanelFromId(panel);
-				EnsureModelPanelFromId(panel);
-				EnsurePrefabPanelFromId(panel);
-				EnsurePluginPanelFromId(panel);
-				EnsureAtlasPanelFromId(panel);
-				EnsureAnimationPanelFromId(panel);
-				EnsureTilemapPanelFromId(panel);
+				if (!EnsurePanelInstance(panel))
+				{
+					m_Layout.CloseFloating(panel);
+					WLD_CORE_WARN("[float] unavailable panel skipped: {0}", panel);
+					continue;
+				}
+				if (std::find(m_AttachedPanels.begin(), m_AttachedPanels.end(), panel) != m_AttachedPanels.end() ||
+					FindFloatHost(panel)) continue;
+				available.push_back(panel);
 			}
+			if (available.empty()) continue;
 			const bool attach = forceTabs || item.Attached;
+			const auto rect = VisibleWindowRect(item.Rect);
+			for (const auto& panel : available)
+			{
+				if (const auto* entry = m_Layout.FindFloat(panel))
+					m_LastFloatRects[panel] = VisibleWindowRect(entry->Rect);
+				else
+				{
+					m_Layout.Floating.push_back({ panel, rect, attach });
+					m_LastFloatRects[panel] = rect;
+				}
+			}
 			if (attach)
 			{
-				for (const std::string& p : item.Panels)
-				{
-					m_LastFloatRects[p] = item.Rect;
-					if (!m_Layout.IsFloating(p))
-						m_Layout.Floating.push_back({ p, item.Rect, true });
-					m_AttachedPanels.erase(std::remove(m_AttachedPanels.begin(), m_AttachedPanels.end(), p),
-						m_AttachedPanels.end());
-					m_AttachedPanels.push_back(p);
-					m_ActiveWindowTag = p;
-				}
+				m_AttachedPanels.insert(m_AttachedPanels.end(), available.begin(), available.end());
+				if (std::find(available.begin(), available.end(), item.Active) != available.end())
+					m_ActiveWindowTag = item.Active;
+				else if (forceTabs && m_ActiveWindowTag.empty())
+					m_ActiveWindowTag = available.front();
 				++asTabs;
 			}
 			else
 			{
-				AddFloatWindow(item.Panels.front(), item.Rect, "restore", true);
-				FloatWindowHost* host = m_FloatHosts.empty() ? nullptr : m_FloatHosts.back().get();
+				AddFloatWindow(available.front(), rect, "restore", true);
+				auto* host = FindFloatHost(available.front());
 				if (!host)
+				{
+					for (const auto& panel : available) m_Layout.CloseFloating(panel);
 					continue;
-				for (size_t i = 1; i < item.Panels.size(); ++i)
-					host->AddPanel(item.Panels[i], false);
-				if (attach)
-				{
-					AttachIndependentWindowToSlot(item.Panels.front());
-					++asTabs;
 				}
-				else
-				{
-					host->ShowWithoutActivation();
-				}
+				for (size_t i = 1; i < available.size(); ++i) host->AddPanel(available[i], false);
+				if (!item.Active.empty()) host->ActivatePanel(item.Active);
+				host->ShowWithoutActivation();
 			}
 			++restored;
 		}
+		SaveLayout();
 		if (restored > 0)
 		{
 			std::string text = Wui::Tr("notice.restore", "Restored last session's windows") + ": "

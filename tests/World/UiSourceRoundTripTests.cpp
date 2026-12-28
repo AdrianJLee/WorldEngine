@@ -1,4 +1,12 @@
 #include "WUI/UiDocumentSession.h"
+#include "WUI/UiAssetOperations.h"
+#include "WUI/UiAssetReferences.h"
+#include "World/Asset/ProjectManifest.h"
+#include "World/Level/Authoring/LevelPackage.h"
+#include "World/UI/UiBehavior.h"
+#include "World/UI/UiHost.h"
+#include "World/UI/UiComponents.h"
+#include "World/UI/UiEntryResolver.h"
 #include "World/UI/UiLuauDocument.h"
 #include "World/UI/UiScreen.h"
 
@@ -28,6 +36,479 @@ namespace
 		std::ifstream stream(path, std::ios::binary);
 		if (!stream) throw std::runtime_error("Missing source: " + path.string());
 		return std::string(std::istreambuf_iterator<char>(stream), {});
+	}
+
+	void Write(const fs::path& path, const std::string& text)
+	{
+		std::ofstream stream(path, std::ios::binary | std::ios::trunc);
+		stream.write(text.data(), static_cast<std::streamsize>(text.size()));
+		stream.close();
+		if (!stream) throw std::runtime_error("Cannot write " + path.string());
+	}
+
+	struct ReferencedProject
+	{
+		Scratch ScratchDir;
+		fs::path Root = ScratchDir.Root / "assets";
+		fs::path Manifest = ScratchDir.Root / "project.we.yaml";
+		fs::path LevelFile = Root / "scenes/GameUiShowcase.wlevel";
+		fs::path Keep = Root / "ui/theme.keep.yaml";
+		fs::path Parts = Root / "ui/Shared";
+		fs::path Layout;
+		fs::path Pages[2] { Root / "ui/shell.wui", Root / "ui/shell.ui.luau" };
+		fs::path Script = Root / "scripts/ui/Actions.luau";
+		std::string Logical;
+		UiDocument Definition;
+		std::string InstanceKey[2], Override;
+
+		static std::string Bytes(const fs::path& path, const UiDocument& doc)
+		{
+			const auto header = UiDocumentSession::IsLuau(path) ? "-- retain this source line\n" : "\xef\xbb\xbf# retain this source line\n";
+			return header + (UiDocumentSession::IsLuau(path) ? UiLuauDocument::Serialize(doc) : UiDocumentIO::Serialize(doc));
+		}
+
+		explicit ReferencedProject(const std::string& extension)
+		{
+			std::string error;
+			const auto project = fs::absolute("templates/project-example");
+			const auto fixture = project / "assets/ui";
+			fs::create_directories(Parts);
+			fs::create_directories(Script.parent_path());
+			fs::create_directories(LevelFile.parent_path());
+			Layout = Parts / ("Action.v2" + extension);
+			Logical = Layout.lexically_relative(Root).generic_u8string();
+			UiDocument source;
+			CHECK(UiDocumentIO::LoadFile(fixture / ("showcase_actions" + extension), source, &error));
+			CHECK(MakeUiComponentDefinition(source, source.Nodes.front(), Definition, &error));
+			auto& root = Definition.Nodes.front();
+			root.On[0].Command = "ui.open:" + Logical;
+			CHECK(SetUiComponentPublic(root, UiComponentKind::Action, "Click", true, &error));
+			std::vector<UiComponentField> fields;
+			CHECK(DescribeUiComponent(Definition, fields, &error) && fields.size() == 1);
+			Override = fields.front().Override;
+			Write(Layout, Bytes(Layout, Definition));
+			for (size_t i = 0; i < 2; ++i)
+			{
+				UiDocument page;
+				CHECK(UiDocumentIO::LoadFile(fixture / (i ? "showcase_actions.ui.luau" : "showcase_actions.wui"), page, &error));
+				UiNode instance;
+				CHECK(MakeUiComponentInstance(Definition, Logical, instance, &error));
+				CHECK(SetUiComponentOverride(instance, Definition, Override, "ui.open:" + Logical, &error));
+				InstanceKey[i] = instance.NodeKey;
+				auto& control = page.Nodes.front();
+				for (auto& prop : control.Props) if (prop.Name == "label") prop.Value = Logical;
+				control.On[0].Command = EncodeUiSteps({ { "set", control.NodeKey, "label", Logical }, { "open", Logical } });
+				control.On.push_back({ "Commit", "ui.open:ui/Other/Action.v2" + extension });
+				page.Nodes.push_back(instance);
+				Write(Pages[i], Bytes(Pages[i], page));
+			}
+			auto level = Read(project / "assets/scenes/GameUiShowcase.wlevel");
+			const auto world = level.find("World:");
+			CHECK(world != std::string::npos);
+			level.insert(world + 6, "\n  ui_entry: '" + Logical + "' # preserve this comment");
+			Write(LevelFile, level);
+			Write(Manifest, "\xef\xbb\xbf" + Read(project / "project.we.yaml") + "\nui_entry: " + Logical + " # preserve this comment\n");
+			Write(Keep, "FormatVersion: 1\nKeep: []\nDynamic: ['" + Logical + "', 'scripts/ui/Actions.luau'] # keep comment\n");
+			Write(Script, "-- ui.open(\"" + Logical + "\")\nlocal label = '" + Logical +
+				"'\nreturn { other = function() ui.open('ui/Other/Action.v2" + extension + "') end }\n");
+		}
+
+		void Verify(const fs::path& current)
+		{
+			std::string error;
+			const auto target = current.lexically_relative(Root).generic_u8string();
+			Asset::ProjectManifest manifest;
+			CHECK(Asset::ProjectManifest::Load(Manifest, &manifest, &error) && manifest.UiEntry == target);
+			Level::LevelPackage package;
+			CHECK(package.LoadEntry(LevelFile, &error) && package.GetWorld().UiEntry == target);
+			CHECK(Read(Manifest).find("# preserve this comment") != std::string::npos);
+			CHECK(Read(Manifest).rfind("\xef\xbb\xbf", 0) == 0 && Read(Pages[0]).rfind("\xef\xbb\xbf", 0) == 0);
+			CHECK(Read(LevelFile).find("# preserve this comment") != std::string::npos);
+			const auto keep = Read(Keep);
+			CHECK(keep.find(target) != std::string::npos && keep.find("'scripts/ui/Actions.luau'] # keep comment") != std::string::npos);
+			UiDocument definition;
+			CHECK(UiDocumentIO::LoadFile(current, definition, &error));
+			CHECK(definition.DocumentKey == Definition.DocumentKey && definition.Nodes[0].NodeKey == Definition.Nodes[0].NodeKey);
+			CHECK(definition.Nodes[0].On[0].Command == "ui.open:" + target);
+			for (size_t i = 0; i < 2; ++i)
+			{
+				UiDocument page;
+				CHECK(UiDocumentIO::LoadFile(Pages[i], page, &error));
+				CHECK(Read(Pages[i]).find("retain this source line") != std::string::npos);
+				CHECK(page.Nodes.at(1).NodeKey == InstanceKey[i]);
+				CHECK(page.Nodes.at(1).FindProp("componentSource")->Value == target);
+				CHECK(page.Nodes.at(1).FindProp("componentKey")->Value == definition.DocumentKey);
+				CHECK(page.Nodes.at(1).FindProp(Override)->Value == "ui.open:" + target);
+				CHECK(page.Nodes[0].FindProp("label")->Value == Logical);
+				CHECK(page.Nodes[0].On[1].Command.find("ui/Other/Action.v2") != std::string::npos);
+				UiBehaviorSteps steps;
+				CHECK(DecodeUiSteps(page.Nodes[0].On[0].Command, steps, error));
+				CHECK(steps.size() == 2 && steps[0][3] == Logical && steps[1][1] == target);
+				CHECK(ExpandUiComponents(page, &error, [&](const auto& path, UiDocument& out, std::string* diagnostic) {
+					return UiDocumentIO::LoadFile(Root / fs::u8path(path), out, diagnostic);
+				}));
+				CHECK(page.Nodes[1].NodeKey == InstanceKey[i] && page.Nodes[1].On[0].Command == "ui.open:" + target);
+			}
+		}
+	};
+
+	void TestReferenceMigration(const std::string& extension)
+	{
+		std::string error;
+		ReferencedProject p(extension);
+		const auto script = Read(p.Script);
+		const auto old = Read(p.Layout);
+		const auto originalManifest = Read(p.Manifest);
+		const auto renamed = p.Parts / (extension == ".wui" ? "action.V2.WUI" : "action.V2.UI.LUAU");
+		const auto spelling = renamed.lexically_relative(p.Root).generic_u8string();
+		CHECK(ResolveUiEntry(spelling, {}).Mode == UiEntryMode::Document);
+		CHECK(ResolveUiEntry({}, spelling).Target == spelling);
+		auto original = UiDocumentSession::Open(p.Layout, &error);
+		auto reference = UiDocumentSession::Open(p.Pages[1], &error);
+		CHECK(original && reference && original->Valid() && reference->Valid());
+		auto edit = reference->Document();
+		edit.Nodes[0].DisplayName += " (unsaved)";
+		CHECK(reference->Edit(edit, "Keep local text", reference->Revision(), &error));
+		auto source = original->Document();
+		source.Nodes[0].DisplayName += " (source draft)";
+		CHECK(original->Edit(source, "Keep source draft", original->Revision(), &error));
+		const auto occupied = p.Parts / ("Occupied" + extension);
+		Write(occupied, old);
+		CHECK(!UiAssetOperations::Move(p.Layout, occupied, &error));
+		CHECK(Read(occupied) == old && Read(p.Manifest) == originalManifest && Read(p.Layout) == old);
+		fs::remove(occupied);
+		CHECK(UiAssetOperations::Move(p.Layout, renamed, &error));
+		p.Verify(renamed);
+		CHECK(original->File() == renamed && original->Dirty());
+		CHECK(original->Document().Nodes[0].DisplayName == source.Nodes[0].DisplayName);
+		CHECK(reference->Dirty() && reference->Document().Nodes[0].DisplayName == edit.Nodes[0].DisplayName);
+		const auto folder = p.Root / "ui" / fs::u8path(u8"菜单.副本");
+		CHECK(UiAssetOperations::Move(p.Parts, folder, &error));
+		const auto current = folder / renamed.filename();
+		p.Verify(current);
+		CHECK(original->File() == current && UiDocumentSession::Find(current) == original);
+		auto cached = renamed.lexically_relative(p.Root).generic_u8string();
+		CHECK(UiAssetOperations::RemapEntry(p.Root, p.Parts, folder, cached));
+		CHECK(cached == current.lexically_relative(p.Root).generic_u8string());
+		std::string different = "ui/Other/" + renamed.filename().u8string();
+		CHECK(!UiAssetOperations::RemapEntry(p.Root, p.Parts, folder, different));
+		CHECK(reference->Undo(&error) && !reference->Dirty());
+		CHECK(reference->Document().Nodes[1].FindProp("componentSource")->Value == cached);
+		CHECK(reference->Redo(&error) && reference->Dirty());
+		CHECK(original->Save(&error) && reference->Save(&error));
+		p.Verify(current);
+		CHECK(Read(p.Script) == script);
+	}
+
+	void TestReferenceGuards()
+	{
+		std::string error;
+		ReferencedProject p(".wui");
+		const auto target = p.Parts / "Other.wui";
+		const auto initial = Read(p.Layout), before = Read(p.Manifest);
+		auto wrong = p.Definition;
+		wrong.DocumentKey = NewUiKey();
+		Write(p.Layout, ReferencedProject::Bytes(p.Layout, wrong));
+		CHECK(!UiAssetOperations::Move(p.Layout, target, &error) && error.find("another component") != std::string::npos);
+		CHECK(Read(p.Manifest) == before && !fs::exists(target));
+		Write(p.Layout, initial);
+		const auto raw = Read(p.Pages[1]);
+		Write(p.Pages[1], "return {");
+		CHECK(!UiAssetOperations::Move(p.Layout, target, &error));
+		CHECK(Read(p.Manifest) == before && Read(p.Layout) == initial && Read(p.Pages[1]) == "return {");
+		Write(p.Pages[1], raw);
+		const auto oldScript = Read(p.Script);
+		Write(p.Script, "local pages = { d = '" + p.Logical + "' }\nui.open(pages[selection])");
+		CHECK(!UiAssetOperations::Move(p.Layout, target, &error) && error.find("Actions.luau:1") != std::string::npos);
+		for (const auto& call : { "ui:open", "ui['open']" })
+		{
+			const auto script = std::string(call) + "([[" + p.Logical + "]])";
+			Write(p.Script, script);
+			CHECK(!UiAssetOperations::Move(p.Layout, target, &error) && error.find("Actions.luau:1") != std::string::npos);
+			CHECK(Read(p.Script) == script && Read(p.Manifest) == before && Read(p.Layout) == initial);
+		}
+		Write(p.Script, oldScript);
+		UiAssetOperations::SetScriptDraftReader([&](const auto& path, std::string& text, std::string&) {
+			if (path != p.Script) return false;
+			text = "ui.open('ui/Shared/' .. 'Action.v2.wui')";
+			return true;
+		});
+		const bool moved = UiAssetOperations::Move(p.Layout, target, &error);
+		UiAssetOperations::SetScriptDraftReader({});
+		CHECK(!moved && error.find("unsaved draft") != std::string::npos);
+		CHECK(Read(p.Manifest) == before && Read(p.Layout) == initial && Read(p.Script) == oldScript);
+		Write(p.Script, "return { show = function(page) ui.open(page) end }");
+		CHECK(UiAssetOperations::Move(p.Layout, target, &error));
+		CHECK(UiAssetOperations::LastMoveWarning().find("Actions.luau:1") != std::string::npos);
+		p.Verify(target);
+	}
+
+	void TestReferenceRollback()
+	{
+		std::string error, warning;
+		ReferencedProject p(".ui.luau");
+		auto draft = UiDocumentSession::Open(p.Pages[0], &error);
+		CHECK(draft && draft->Valid());
+		const auto revision = draft->Revision();
+		const auto manifest = Read(p.Manifest), level = Read(p.LevelFile), source = Read(p.Layout);
+		const auto keep = Read(p.Keep);
+		const auto first = Read(p.Pages[0]), second = Read(p.Pages[1]);
+		const auto target = p.Parts / "Another.ui.luau";
+		bool published = false;
+		// The same exclusive-move adapter as production, with a late creator
+		// winning the final destination after references are already published.
+		const auto lateOwner = [&](const fs::path& a, const fs::path& b, std::string* detail) {
+			if (a == p.Layout && b == target)
+			{
+				published = Read(p.Manifest) != manifest && Read(p.LevelFile) != level && Read(p.Pages[0]) != first && Read(p.Keep) != keep;
+				Write(target, "reserved by another editor");
+			}
+			if (fs::exists(b)) { if (detail) *detail = "Destination occupied"; return false; }
+			fs::rename(a, b);
+			return true;
+		};
+		CHECK(!UiAssetReferences::Move(p.Layout, target, lateOwner, {}, warning, &error) && published);
+		CHECK(Read(target) == "reserved by another editor" && Read(p.Layout) == source);
+		CHECK(Read(p.Manifest) == manifest && Read(p.LevelFile) == level && Read(p.Keep) == keep);
+		CHECK(Read(p.Pages[0]) == first && Read(p.Pages[1]) == second);
+		CHECK(draft->Revision() == revision && draft->Source() == first);
+		fs::remove(target);
+		const auto upper = p.Parts / "ACTION.V2.UI.LUAU";
+		const auto failCase = [&](const fs::path& a, const fs::path& b, std::string*) {
+			if (fs::exists(b)) return false;
+			fs::rename(a, b);
+			if (b == upper) Write(p.LevelFile, level + "# External edit\n");
+			return true;
+		};
+		CHECK(!UiAssetReferences::Move(p.Layout, upper, failCase, {}, warning, &error));
+		CHECK(Read(p.Layout) == source && Read(p.LevelFile) == level + "# External edit\n");
+		CHECK(Read(p.Manifest) == manifest && Read(p.Pages[0]) == first && Read(p.Pages[1]) == second);
+		for (const auto& item : fs::directory_iterator(p.Parts)) CHECK(item.path().filename() == p.Layout.filename());
+		Write(p.LevelFile, level);
+		// A different writer changes one referrer after publication. Recover
+		// everything else but never displace the writer's version on rollback.
+		const auto external = [&](const fs::path& a, const fs::path& b, std::string*) {
+			if (fs::exists(b)) return false;
+			fs::rename(a, b);
+			if (b == target) Write(p.Pages[1], "-- external owner\n" + second);
+			return true;
+		};
+		CHECK(!UiAssetReferences::Move(p.Layout, target, external, {}, warning, &error));
+		CHECK(error.find("retained original") != std::string::npos);
+		CHECK(!fs::exists(target) && Read(p.Layout) == source && Read(p.Manifest) == manifest && Read(p.LevelFile) == level);
+		CHECK(Read(p.Pages[0]) == first && Read(p.Pages[1]) == "-- external owner\n" + second);
+		bool recovered = false;
+		for (const auto& item : fs::directory_iterator(p.Pages[1].parent_path()))
+			if (item.path().extension() == ".original" && Read(item.path()) == second) recovered = true;
+		CHECK(recovered && draft->Revision() == revision && Read(p.Keep) == keep);
+	}
+
+	void TestCopyReferences(const std::string& extension)
+	{
+		std::string error;
+		ReferencedProject project(extension);
+		const auto source = project.Pages[extension == ".ui.luau" ? 1 : 0];
+		const auto dest = project.Root / "ui" / ("copied" + extension);
+		UiDocument original;
+		CHECK(UiDocumentIO::LoadFile(source, original, &error));
+		auto& button = original.Nodes.front();
+		const auto oldKey = button.NodeKey;
+		const auto instanceKey = original.Nodes.back().NodeKey;
+		button.On.resize(1);
+		button.On[0].Command = EncodeUiSteps({ { "set", oldKey, "label", oldKey }, { "open", project.Logical } });
+		const std::string rule = "responsive.compact.hidden.";
+		button.Props.insert(button.Props.begin(), UiProp { rule + instanceKey, "true" });
+		original.Styles.push_back({ "copyStyle", { { "responsive.order." + instanceKey, "2" }, { "radius", "8" } } });
+		auto bytes = ReferencedProject::Bytes(source, original);
+		if (extension == ".ui.luau")
+		{
+			const auto pos = bytes.find("[\"" + rule + instanceKey + "\"]");
+			CHECK(pos != std::string::npos);
+			bytes.insert(pos, "-- keep this breakpoint comment\n                ");
+		}
+		Write(source, bytes);
+		CHECK(UiAssetOperations::Copy(source, dest, &error));
+		UiDocument loaded;
+		CHECK(UiDocumentIO::LoadFile(dest, loaded, &error));
+		CHECK(loaded.DocumentKey != original.DocumentKey && loaded.Nodes.size() == 2);
+		const auto& newButton = loaded.Nodes.front();
+		const auto& newInstance = loaded.Nodes.back();
+		CHECK(newButton.NodeKey != oldKey && newInstance.NodeKey != instanceKey);
+		CHECK(newButton.Props.front().Name == rule + newInstance.NodeKey);
+		CHECK(loaded.Styles.back().Props.front().Name == "responsive.order." + newInstance.NodeKey);
+		CHECK(newInstance.FindProp("componentKey") && newInstance.FindProp("componentKey")->Value == project.Definition.DocumentKey);
+		CHECK(newInstance.FindProp("componentRoot") && newInstance.FindProp("componentRoot")->Value == project.Definition.Nodes.front().NodeKey);
+		CHECK(newInstance.FindProp(project.Override) && newInstance.FindProp(project.Override)->Value == "ui.open:" + project.Logical);
+		UiBehaviorSteps steps;
+		CHECK(DecodeUiSteps(newButton.On[0].Command, steps, error));
+		CHECK(steps.size() == 2 && steps[0][1] == newButton.NodeKey && steps[0][3] == oldKey);
+		CHECK(steps[1][1] == project.Logical && Read(source) == bytes);
+		if (extension == ".ui.luau")
+			CHECK(Read(dest).find("-- keep this breakpoint comment") != std::string::npos);
+		UiHost simulation;
+		simulation.InitializeSimulation(project.Root);
+		CHECK(simulation.OpenDraft(loaded, dest, &error));
+		CHECK(simulation.Screen().Find(button.Id));
+
+		// Reject a bad merged result without losing an existing conflict decision.
+		auto session = UiDocumentSession::Open(dest, &error);
+		CHECK(session && session->Valid());
+		auto local = loaded, proposed = loaded;
+		local.Screen += "Local";
+		proposed.Nodes.front().DisplayName = "Candidate";
+		CHECK(session->Edit(local, "Local name", session->Revision(), &error));
+		const auto rejectCombination = [&](const UiDocument& doc, std::string& detail) {
+			if (doc.Screen != local.Screen || doc.Nodes.front().DisplayName != "Candidate") return true;
+			detail = "incompatible combination";
+			return false;
+		};
+		const auto revision = session->Revision();
+		CHECK(!session->Propose(loaded, proposed, &error, rejectCombination));
+		CHECK(!session->HasConflicts() && session->Revision() == revision && UiDocumentsEquivalent(local, session->Document()));
+		proposed.Screen += "External";
+		CHECK(!session->Propose(loaded, proposed, &error, rejectCombination));
+		CHECK(session->HasConflicts() && session->Conflicts().size() == 1);
+		const auto path = session->Conflicts().front().Path;
+		CHECK(!session->Resolve({ { path, UiMergeChoice::Current } }, session->Revision(), &error));
+		CHECK(session->HasConflicts() && session->Conflicts().size() == 1 && UiDocumentsEquivalent(local, session->Document()));
+		CHECK(session->Resolve({ { path, UiMergeChoice::Candidate } }, session->Revision(), &error));
+		CHECK(UiDocumentsEquivalent(proposed, session->Document()));
+	}
+
+	void TestAssetOperations(const std::string& extension)
+	{
+		std::string error;
+		Scratch scratch;
+		const auto fixture = fs::path("templates/project-example/assets/ui") / ("showcase_actions" + extension);
+		const auto folder = scratch.Root / "UI.Tools";
+		fs::create_directory(folder);
+		const auto path = folder / fixture.filename();
+		const auto occupied = folder / ("occupied" + extension);
+		const auto renamed = folder / ("renamed" + extension);
+		fs::copy_file(fixture, path);
+		fs::copy_file(fixture, occupied);
+		const auto original = Read(path);
+		CHECK(UiAssetOperations::Stem(path) == "showcase_actions");
+		CHECK(UiAssetOperations::Extension(path) == extension);
+		CHECK(UiAssetOperations::Stem(folder) == folder.filename());
+		CHECK(UiAssetOperations::RenamedFile(path, "occupied") == occupied.filename());
+		CHECK(UiAssetOperations::RenamedFile(path, renamed.filename()) == renamed.filename());
+		CHECK(UiAssetOperations::RenamedFile(path, "hud.v2") == "hud.v2" + extension);
+		CHECK(UiAssetOperations::RenamedFile(path, fs::u8path(u8"界面.副本")) == fs::u8path(u8"界面.副本" + extension));
+		auto visual = UiDocumentSession::Open(path, &error);
+		auto code = UiDocumentSession::Open(folder / "." / fixture.filename(), &error);
+		CHECK(visual && code == visual);
+		auto local = visual->Document();
+		local.Nodes.at(0).Anchor.Offset.x -= local.Nodes[0].Anchor.Size.x;
+		CHECK(visual->Edit(local, "Move button", visual->Revision(), &error));
+		const auto revision = visual->Revision();
+		CHECK(!UiAssetOperations::Move(path, occupied, &error));
+		CHECK(!UiAssetOperations::Copy(path, occupied, &error));
+		CHECK(Read(occupied) == original && Read(path) == original && code->Revision() == revision);
+		std::vector<std::pair<fs::path, fs::path>> moves;
+		UiAssetOperations::SetMoveObserver([&](const auto& oldFile, const auto& newFile) {
+			moves.emplace_back(oldFile, newFile);
+		});
+		CHECK(UiAssetOperations::Move(path, renamed, &error));
+		UiAssetOperations::SetMoveObserver({});
+		CHECK(moves.size() == 1 && moves.front().first == path && moves.front().second == renamed);
+		CHECK(!UiDocumentSession::Find(path) && UiDocumentSession::Find(renamed) == visual);
+		CHECK(code->File() == renamed && code->Revision() > revision && code->Dirty());
+		CHECK(!code->EditSource(original, revision, &error));
+		CHECK(UiAssetOperations::Copy(renamed, path, &error));
+		auto other = UiDocumentSession::Open(path, &error);
+		CHECK(other && other != visual && other->Document().DocumentKey != local.DocumentKey);
+		CHECK(other->Document().Nodes[0].NodeKey != local.Nodes[0].NodeKey);
+		CHECK(other->Document().Nodes[0].Anchor.Offset.x == local.Nodes[0].Anchor.Offset.x);
+		const auto otherBytes = Read(path);
+		CHECK(code->Save(&error) && Read(path) == otherBytes);
+		CHECK(Read(renamed) == visual->Source() && Read(occupied) == original);
+		const auto clone = UiAssetOperations::CopyDestination(renamed, folder);
+		CHECK(clone.filename() == "renamed-Copy(1)" + extension);
+		CHECK(UiAssetOperations::Copy(renamed, clone, &error));
+		UiDocument copied;
+		CHECK(UiDocumentIO::LoadFile(clone, copied, &error));
+		CHECK(copied.DocumentKey != local.DocumentKey && copied.DocumentKey != other->Document().DocumentKey);
+		CHECK(copied.Nodes[0].On.at(0).Command == local.Nodes[0].On.at(0).Command);
+		CHECK(!UiAssetOperations::Copy(folder, folder / "invalid", &error));
+		const auto moved = scratch.Root / "Moved";
+		CHECK(UiAssetOperations::Move(folder, moved, &error));
+		CHECK(code->File() == moved / renamed.filename() && other->File() == moved / path.filename());
+		CHECK(UiDocumentSession::Find(code->File()) == code && !UiDocumentSession::Find(renamed));
+		const auto tree = scratch.Root / "Copy";
+		CHECK(UiAssetOperations::Copy(moved, tree, &error));
+		CHECK(UiDocumentIO::LoadFile(tree / renamed.filename(), copied, &error));
+		CHECK(copied.DocumentKey != local.DocumentKey && copied.Nodes[0].NodeKey != local.Nodes[0].NodeKey);
+		// Replacing the source with a different document must not silently rebind the tab.
+		Write(code->File(), otherBytes);
+		CHECK(!code->Refresh(&error) && !code->Save(&error));
+		CHECK(code->Document().DocumentKey == local.DocumentKey && Read(code->File()) == otherBytes);
+	}
+
+	void TestCommitVerification(const std::string& extension)
+	{
+		std::string error;
+		Scratch scratch;
+		const auto fixture = fs::path("templates/project-example/assets/ui") / ("showcase_actions" + extension);
+		const auto path = scratch.Root / fixture.filename();
+		fs::copy_file(fixture, path);
+		auto draft = UiDocumentSession::Open(path, &error);
+		CHECK(draft && draft->Valid());
+		const auto original = Read(path);
+		auto edited = draft->Document();
+		edited.Nodes.at(0).DisplayName += " edited";
+		CHECK(draft->Edit(edited, "Rename", draft->Revision(), &error));
+		using Status = UiDocumentSession::SaveState;
+		auto backup = path;
+		backup += ".bak";
+		fs::create_directory(backup);
+		CHECK(!draft->Save(&error) && draft->LastSaveState() == Status::NotWritten);
+		CHECK(Read(path) == original && draft->Dirty());
+		fs::remove(backup);
+		CHECK(draft->BeginSave(&error) && draft->LastSaveState() == Status::AwaitingVerification);
+		CHECK(Read(backup) == original && Read(path) == draft->Source());
+		const auto offline = scratch.Root / "written.offline";
+		fs::rename(path, offline);
+		CHECK(!draft->VerifyWrite(&error) && draft->Dirty());
+		CHECK(!draft->BeginSave(&error) && !draft->Save(&error) && !fs::exists(path));
+		draft.reset();
+		draft = UiDocumentSession::Open(path, &error);
+		CHECK(draft && draft->LastSaveState() == Status::AwaitingVerification);
+		fs::rename(offline, path);
+		CHECK(draft->Save(&error) && !draft->Dirty() && draft->LastSaveState() == Status::Verified);
+		CHECK(Read(backup) == original);
+		UiDocument reloaded;
+		CHECK(UiDocumentIO::LoadFile(path, reloaded, &error) && UiDocumentsEquivalent(reloaded, edited));
+
+		const auto base = Read(path);
+		auto changed = edited;
+		changed.Nodes[0].Anchor.Offset.y += changed.Nodes[0].Anchor.Size.y;
+		CHECK(draft->Edit(changed, "Move", draft->Revision(), &error) && draft->BeginSave(&error));
+		const auto external = (UiDocumentSession::IsLuau(path) ? "-- external\n" : "# external\n") + base;
+		Write(path, external);
+		CHECK(!draft->Save(&error) && Read(path) == external && draft->Dirty());
+		CHECK(draft->Source().find("external") != std::string::npos);
+		CHECK(draft->Save(&error) && Read(backup) == external);
+		CHECK(UiDocumentIO::LoadFile(path, reloaded, &error) && UiDocumentsEquivalent(reloaded, changed));
+		CHECK(UiDocumentIO::WriteSourceChecked(path, base, &external, &error) == UiWriteResult::NotWritten);
+		CHECK(Read(path) == draft->Source());
+	}
+
+	void TestOpaqueFields()
+	{
+		std::string error;
+		Scratch scratch;
+		const fs::path fixture = "templates/project-example/assets/ui/showcase_actions.wui";
+		const auto path = scratch.Root / fixture.filename();
+		const auto raw = "AuthorData: { note: keep }\n" + Read(fixture);
+		Write(path, raw);
+		auto draft = UiDocumentSession::Open(path, &error);
+		CHECK(draft && draft->Valid());
+		auto changed = draft->Document();
+		changed.Nodes.at(0).Props.push_back({ "tooltip", "Show details" });
+		CHECK(draft->Edit(changed, "Add tooltip", draft->Revision(), &error));
+		CHECK(!draft->Save(&error) && Read(path) == raw && draft->Dirty());
+		CHECK(draft->Discard(draft->Revision(), &error));
 	}
 
 	void TestLegacySource()
@@ -133,6 +614,9 @@ namespace
 		CHECK(session->Undo(&error) && session->Source() == v1);
 		CHECK(session->Redo(&error) && session->Source() == v2);
 		CHECK(session->Save(&error) && Read(path) == v2);
+		const auto clone = scratch.Root / "legacy-copy.ui.luau";
+		CHECK(UiAssetOperations::Copy(path, clone, &error));
+		CHECK(Read(clone).find(note) != std::string::npos && Read(clone).find(prefix) == 0);
 		CHECK(Read(path.string() + ".bak") == raw);
 		session.reset();
 		UiDocument reloaded;
@@ -328,6 +812,23 @@ namespace
 
 int main()
 {
-	try { TestSource(); TestLegacySource(); TestFlexDirection(); std::cout << "UI asset and Luau source round trips passed\n"; return 0; }
+	try
+	{
+		TestSource();
+		TestLegacySource();
+		TestFlexDirection();
+		for (const auto* extension : { ".wui", ".ui.luau" })
+		{
+			TestAssetOperations(extension);
+			TestCopyReferences(extension);
+			TestReferenceMigration(extension);
+			TestCommitVerification(extension);
+		}
+		TestOpaqueFields();
+		TestReferenceGuards();
+		TestReferenceRollback();
+		std::cout << "UI asset and Luau source round trips passed\n";
+		return 0;
+	}
 	catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
 }

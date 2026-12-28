@@ -82,6 +82,28 @@ namespace World
 
 namespace
 {
+	// Routed numeric widgets own the press/release edges. The panel still sees
+	// the held state, and the widget may return a final value on the first
+	// frame without it. Keep that frame in the same undo operation.
+	struct InspectorDrag
+	{
+		Wui::WuiContext::EditBinding Binding {};
+		uint64_t Mount = 0, Frame = 0;
+		Wui::WuiId Field = 0;
+
+		bool Update(const Wui::WuiContext& ctx, Wui::WuiId field)
+		{
+			const bool focused = field && field == ctx.Focus();
+			const bool continued = focused && Field == field && Frame + 1 == ctx.Frame()
+				&& Binding == ctx.CurrentEditBinding() && Mount == ctx.Mount() && !ctx.Input().MouseClicked[0];
+			Binding = ctx.CurrentEditBinding();
+			Mount = ctx.Mount();
+			Frame = ctx.Frame();
+			Field = focused && ctx.Input().MouseDown[0] && ctx.IsTextInputActive() ? field : 0;
+			return continued;
+		}
+	};
+
 	template<typename T, typename = void>
 	struct HasCollisionMember : std::false_type {};
 
@@ -7673,6 +7695,8 @@ float PropertiesPanel::DrawNetworkIdentityInspector(Wui::WuiContext& ctx, const 
 	const auto& theme = m_Host.Theme();
 	const NetworkIdentityComponent before = identity;
 	const NetworkIdentityComponent defaults;
+	auto& drag = ctx.Persist<InspectorDrag>(Wui::HashId("properties.network.drag"), {});
+	Wui::WuiId editedNumber = 0;
 	float y = rect.Y;
 	const bool writable = !m_ReadOnly;
 	const auto row = [&](const char* name, const std::string& label, const std::string& help,
@@ -7752,7 +7776,11 @@ float PropertiesPanel::DrawNetworkIdentityInspector(Wui::WuiContext& ctx, const 
 				access.Register(node);
 			}
 		if (old != value)
+		{
+			if constexpr (!std::is_same_v<T, bool>)
+				if (!result.ResetClicked) editedNumber = id;
 			changedFields.emplace_back(std::string("NetworkIdentityComponent.") + name);
+		}
 	};
 	row("Enabled", Wui::Tr("panel.network.identity.enabled", "Enabled"),
 		Wui::Tr("panel.network.identity.enabled_tip", "Enable replication for this entity. On by default."), identity.Enabled, defaults.Enabled);
@@ -7780,11 +7808,15 @@ float PropertiesPanel::DrawNetworkIdentityInspector(Wui::WuiContext& ctx, const 
 	row("Dormant", Wui::Tr("panel.network.identity.dormant", "Dormant"),
 		Wui::Tr("panel.network.identity.dormant_tip", "Send the initial state and pause updates until awakened. Off by default."),
 		identity.Dormant, defaults.Dormant);
+	const bool continued = drag.Update(ctx, !writable || changedFields.size() > 1 ? 0
+		: (changedFields.empty() ? drag.Field : editedNumber));
+	if (!continued) m_NetworkDrag.reset();
 	if (!changedFields.empty())
 	{
-		RecordNetworkChange(entity, &before, &identity, ctx.Input().MouseDown[0]);
+		RecordNetworkChange(entity, &before, &identity, continued || drag.Field != 0);
 		m_Host.MarkDocumentDirty();
 	}
+	if (!drag.Field) m_NetworkDrag.reset();
 	std::string note;
 	if (!entity.HasComponent<TransformComponent>())
 		note = Wui::Tr("panel.network.identity.missing", "Add a Transform to replicate this entity.");
@@ -8142,8 +8174,25 @@ float PropertiesPanel::DrawTransformInspector(Wui::WuiContext& ctx, const Wui::W
 		const Wui::LocalizedLabel rotationLabel = SchemaFieldLabel(schema, "Rotation");
 		const Wui::LocalizedLabel scaleLabel = SchemaFieldLabel(schema, "Scale");
 
+		struct TransformEdit
+		{
+			InspectorDrag Drag;
+			Entity Owner;
+			TransformComponent Before, After;
+		};
+		auto& edit = ctx.Persist<TransformEdit>(Wui::HashId("properties.transform.edit"), {});
+		const auto commit = [&]() {
+			if (edit.Owner.IsValid() && edit.Owner.GetScene() == m_Host.GetActiveScene().get()
+				&& (edit.Before.Location != edit.After.Location || edit.Before.Rotation != edit.After.Rotation
+					|| edit.Before.Scale != edit.After.Scale))
+				m_Host.PushCommand(std::make_unique<EntityTransformCommand>(
+					edit.Owner, edit.Before, edit.After, "Inspect Transform"));
+		};
+
 		if (!writable)
 		{
+			if (edit.Drag.Field) commit();
+			edit.Drag = {};
 			DrawReadOnlyRow(ctx, PropPath(typeName, "Location"), ComponentRect(rect, 0, 20),
 				locationLabel, FormatFloatText(transform.Location.x, 2) + ", "
 					+ FormatFloatText(transform.Location.y, 2) + ", " + FormatFloatText(transform.Location.z, 2), theme);
@@ -8157,26 +8206,7 @@ float PropertiesPanel::DrawTransformInspector(Wui::WuiContext& ctx, const Wui::W
 			return 66.0f;
 		}
 
-		static struct
-		{
-			bool Active = false;
-			TransformComponent Before;
-			Entity EntityHandle;
-		} s_EditState;
-
-		Entity selectedEntity = m_Host.GetSelectedEntity();
-		if (selectedEntity != s_EditState.EntityHandle)
-		{
-			s_EditState.Active = false;
-			s_EditState.EntityHandle = selectedEntity;
-		}
-
-		if (!s_EditState.Active)
-		{
-			s_EditState.Before = transform;
-		}
-
-		bool changed = false;
+		const auto before = transform;
 		glm::vec3 rotationDegrees = glm::degrees(transform.GetEulerAngles());
 		bool locationChanged = false;
 		const float locationHeight = DrawVec3Row(ctx, PropPath(typeName, "Location"), rect.X, rect.Y, rect.W,
@@ -8187,11 +8217,22 @@ float PropertiesPanel::DrawTransformInspector(Wui::WuiContext& ctx, const Wui::W
 		bool scaleChanged = false;
 		const float scaleHeight = DrawVec3Row(ctx, PropPath(typeName, "Scale"), rect.X,
 			rect.Y + locationHeight + rotationHeight, rect.W, scaleLabel, transform.Scale, theme, scaleChanged);
-		changed |= locationChanged || rotationChanged || scaleChanged;
+		const bool changed = locationChanged || rotationChanged || scaleChanged;
+		const auto priorField = edit.Drag.Field;
+		const auto field = changed ? Wui::HashId(PropPath(typeName,
+			locationChanged ? "Location" : rotationChanged ? "Rotation" : "Scale").c_str()) : priorField;
+		const bool continued = edit.Drag.Update(ctx, field);
+		if (priorField && !continued) commit();
+		if (!continued && !changed) edit.Drag.Field = 0;
 		if (changed)
 		{
-			s_EditState.Active = true;
+			if (!continued)
+			{
+				edit.Owner = m_Host.GetSelectedEntity();
+				edit.Before = before;
+			}
 			transform.SetTransform(transform.Location, glm::radians(rotationDegrees), transform.Scale);
+			edit.After = transform;
 			m_Host.MarkDocumentDirty();
 			if (changedFields)
 			{
@@ -8201,25 +8242,7 @@ float PropertiesPanel::DrawTransformInspector(Wui::WuiContext& ctx, const Wui::W
 			}
 		}
 
-		if (s_EditState.Active)
-		{
-			const bool mouseReleased = ctx.Input().MouseReleased[0];
-			const bool enterPressed = ctx.IsKeyPressed(KeyCodes::Enter) || ctx.WasKeyPressed(KeyCodes::Enter);
-			const bool commitWithoutDrag = !ctx.Input().MouseDown[0] && changed;
-
-			if (mouseReleased || enterPressed || commitWithoutDrag)
-			{
-				if (selectedEntity.IsValid() && (
-					transform.Location != s_EditState.Before.Location ||
-					transform.Rotation != s_EditState.Before.Rotation ||
-					transform.Scale != s_EditState.Before.Scale))
-				{
-					m_Host.PushCommand(std::make_unique<EntityTransformCommand>(
-						selectedEntity, s_EditState.Before, transform, "Inspect Transform"));
-				}
-				s_EditState.Active = false;
-			}
-		}
+		if (!edit.Drag.Field && (continued || changed)) commit();
 		return locationHeight + rotationHeight + scaleHeight;
 	}
 

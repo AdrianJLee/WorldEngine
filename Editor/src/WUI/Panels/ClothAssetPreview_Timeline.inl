@@ -184,20 +184,22 @@ void ClothAssetPreview::DrawTimeline(Wui::WuiContext& ctx, const Wui::WuiRect& r
 		const size_t count = take.Frames.size();
 		const bool enabled = free && count > 0;
 		if (enabled) ctx.RegisterFocusable(id, chart);
-		if (enabled && ctx.IsClicked(chart))
+		const auto scrub = ctx.RouteDragTarget(id, chart, "slider", enabled, Wui::HashId(s.Logical.c_str()));
+		if (scrub.Pressed)
 		{
 			ctx.SetFocus(id);
-			ctx.ConsumePointerClick();
 			take.Dragging = true;
 		}
-		if (!enabled || ctx.Focus() != id) take.Dragging = false;
+		if (!enabled || ctx.Focus() != id || scrub.Cancelled || (!scrub.Held && !scrub.Released)
+			|| ctx.WasKeyPressed(KeyCodes::Escape)) take.Dragging = false;
 		if (take.Dragging)
 		{
-			const float t = std::clamp((ctx.Input().MousePos.x - chart.X) / chart.W, 0.f, 1.f);
+			const auto position = scrub.Released ? scrub.ReleasePosition : ctx.Input().MousePos;
+			const float t = std::clamp((position.x - chart.X) / chart.W, 0.f, 1.f);
 			const auto next = size_t(std::lround(t * float(count - 1)));
 			take.Playing = false;
 			if (take.ShowA || next != take.Cursor) s.Show(next);
-			if (!ctx.Input().MouseDown[0]) take.Dragging = false;
+			if (!scrub.Held) take.Dragging = false;
 		}
 		if (enabled && ctx.Focus() == id)
 		{
@@ -276,7 +278,7 @@ void ClothAssetPreview::DrawTimeline(Wui::WuiContext& ctx, const Wui::WuiRect& r
 	node("cloth.timeline.status", "status", status, tr("timeline", "Cloth timeline"),
 		std::string("mode=") + (take.ShowA ? "A" : take.Live() ? "live" : take.Playing ? "replay" : "review") +
 		" count=" + std::to_string(count) + " index=" + (take.Cursor < count ? std::to_string(take.Cursor) : "-1") +
-		" recording=" + std::to_string(take.Enabled) + " reference=" + std::to_string(bool(take.Reference.Frame)) +
+		" dragging=" + std::to_string(take.Dragging) + " recording=" + std::to_string(take.Enabled) + " reference=" + std::to_string(bool(take.Reference.Frame)) +
 		" bytes=" + std::to_string(take.Bytes) + " debug=" + std::to_string(debug) +
 		" stress=" + std::to_string(peak) + " contacts=" + std::to_string(frame ? frame->ContactConstraints : 0u), tip, false);
 }

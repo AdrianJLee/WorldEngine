@@ -1,4 +1,5 @@
 #include "WUI/Panels/UiDesignerPanel.h"
+#include "World/UI/UiNodeRemap.h"
 #include "WUI/Panels/ScriptEditorPanel.h"
 #include "World/UI/UiHost.h"
 #include "World/UI/UiLuauDocument.h"
@@ -7,13 +8,20 @@
 #include "World/WUI/WuiWidgets.h"
 
 #include <algorithm>
+#include <cmath>
 #include <set>
 
 namespace World
 {
 	void UiDesignerPanel::SyncSession()
 	{
-		if (!m_Session || m_SessionRevision == m_Session->Revision()) return;
+		if (!m_Session) return;
+		if (m_Session->File() != m_Path)
+		{
+			m_Path = m_Session->File();
+			m_RecentScanned = false;
+		}
+		if (m_SessionRevision == m_Session->Revision()) return;
 		// Node keys are scoped to one document. An independently opened copy
 		// can carry the same alias and keys as the previous panel selection.
 		const auto* old = m_SessionRevision == 0 ? nullptr : SelectedNode();
@@ -41,38 +49,41 @@ namespace World
 		if (m_HasDocument && m_Session->Valid()) RebuildScreen();
 	}
 
-	void UiDesignerPanel::RenderInspectorTabs(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host)
-	{
-		if (!m_HasDocument || rect.H < 64 || rect.W < 192)
-		{
-			RenderProperties(ctx, rect, host);
-			return;
-		}
-		const auto& theme = host.Theme();
-		const std::string names[] = { Wui::Tr("panel.ui_designer.tab.properties", "Properties"),
-			Wui::Tr("panel.ui_designer.tab.game", "Game style"), Wui::Tr("panel.ui_designer.tab.art", "AI art") };
-		const float width = (rect.W - 8.0f) / 3.0f;
-		for (int index = 0; index < 3; ++index)
-		{
-			if (Wui::ButtonEx(ctx, Wui::HashId(("ui_designer.tab." + std::to_string(index)).c_str()),
-				{ rect.X + index * (width + 4.0f), rect.Y, width, 24 }, names[index], theme,
-				true, index == m_InspectorTab, names[index]))
-			{
-				CommitNodeEdit();
-				m_InspectorTab = index;
-			}
-		}
-		const Wui::WuiRect area { rect.X, rect.Y + 28, rect.W, rect.H - 28 };
-		if (m_InspectorTab == 1) DrawGameTools(ctx, area, host);
-		else if (m_InspectorTab == 2) DrawArtTools(ctx, area, host);
-		else RenderProperties(ctx, area, host);
-	}
-
 	void UiDesignerPanel::RenderSourceBar(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host)
 	{
 		const auto& theme = host.Theme();
 		Wui::PanelBackground(ctx, rect, theme.PanelBg);
 		Wui::ClipScope clip(ctx, rect);
+		if (m_ChoosingTemplate)
+		{
+			const bool wide = rect.W >= 568;
+			const auto menu = Wui::Tr("panel.ui_designer.new.menu", "Menu");
+			const auto cancel = Wui::Tr("panel.ui_designer.new.cancel", "Cancel");
+			const float available = std::max(0.0f, rect.W - 16 - 64);
+			const float width = std::min(128.0f, std::floor(available / (wide ? 4.0f : 2.0f)) - 4);
+			const float origin = rect.X + 8;
+			const auto option = [&](int index, const char* id, bool isMenu, bool luau) {
+				const int col = wide ? index : index % 2;
+				const int row = wide ? 0 : index / 2;
+				const auto label = (isMenu ? menu : std::string("HUD")) + (luau ? "  .ui.luau" : "  .wui");
+				const auto tooltip = (isMenu ? Wui::Tr("panel.ui_designer.new.menu.tip", "Create a menu layout") :
+					Wui::Tr("panel.ui_designer.new.hud.tip", "Create an in-game overlay")) +
+					(luau ? Wui::Tr("panel.ui_designer.new.luau.tip", " with editable Luau declarations") :
+						Wui::Tr("panel.ui_designer.new.wui.tip", " as a layout asset"));
+				if (Wui::ButtonEx(ctx, Wui::HashId(id), {origin + col * (width + 4), rect.Y + 4 + row * 28,
+					std::max(0.0f, width), 24}, label, theme, !host.IsReadOnlyMode(), false, tooltip))
+					CreateNewDocument(isMenu, luau);
+			};
+			option(0, "ui_designer.new.hud.wui", false, false);
+			option(1, "ui_designer.new.hud.luau", false, true);
+			option(2, "ui_designer.new.menu.wui", true, false);
+			option(3, "ui_designer.new.menu.luau", true, true);
+			if (Wui::ButtonEx(ctx, Wui::HashId("ui_designer.new.cancel"),
+				{origin + (wide ? 4 : 2) * (width + 4), rect.Y + 4, 64, 24},
+				cancel, theme, true, false, cancel + " (Esc)"))
+				m_ChoosingTemplate = false;
+			return;
+		}
 		float x = rect.X + 8;
 		auto button = [&](const char* id, const std::string& name, float width, bool selected, const std::string& hint,
 			bool enabled = true)
@@ -89,6 +100,67 @@ namespace World
 			if (button("ui_designer.conflicts", label, 112, m_ReviewConflicts,
 				Wui::Tr("panel.ui_designer.conflicts.tip", "Compare the shared draft with the incoming changes")))
 				m_ReviewConflicts = !m_ReviewConflicts;
+		}
+		if (m_Session && m_HasDocument && !m_ReviewConflicts)
+		{
+			if (button("ui_designer.sim.design", Wui::Tr("panel.ui_designer.sim.design", "Design"), 64,
+				!m_SimulationTab, Wui::Tr("panel.ui_designer.sim.design.tip", "Edit this layout without losing the running UI")))
+			{
+				m_SimulationTab = m_SourceDetails = false;
+				if (m_Simulation) { m_Simulation->Host.CancelInput(); m_Simulation->Keyboard = false; m_Simulation->LastPaint = {}; }
+			}
+			if (button("ui_designer.sim.run", Wui::Tr("panel.ui_designer.sim.run", "Simulate"), 88, m_SimulationTab,
+				Wui::Tr("panel.ui_designer.sim.run.tip", "Interact with the draft. Gameplay requests are recorded locally."),
+				m_Simulation || (m_Session->Valid() && !m_Session->HasConflicts())))
+			{
+				if (!m_Simulation) StartSimulation(host);
+				m_SimulationTab = m_Simulation != nullptr;
+				m_SourceDetails = false;
+			}
+			if (m_Simulation)
+			{
+				if (button("ui_designer.sim.restart", Wui::Tr("panel.ui_designer.sim.restart", "Restart"), 88,
+					m_Simulation->RestartRequired, Wui::Tr("panel.ui_designer.sim.restart.tip", "Rebuild from the draft. Keep the running version if validation fails.")))
+					StartSimulation(host);
+				if (button("ui_designer.sim.stop", Wui::Tr("panel.ui_designer.sim.stop", "Stop"), 64, false,
+					Wui::Tr("panel.ui_designer.sim.stop.tip", "Discard simulation state and return to layout editing")))
+				{
+					m_Simulation.reset();
+					m_SimulationTab = false;
+					m_Status.clear();
+				}
+			}
+			if (m_SimulationTab && m_Simulation)
+			{
+				auto& sim = *m_Simulation;
+				auto* live = UiHost::GetActive();
+				if (button("ui_designer.sim.capture", sim.Captured ? Wui::Tr("panel.ui_designer.sim.reset", "Clear values") :
+					Wui::Tr("panel.ui_designer.sim.capture", "Capture Play"), 112, sim.Captured,
+					Wui::Tr("panel.ui_designer.sim.capture.tip", "Use visible values from this page in Play for this session only"),
+					sim.Captured || (live && live->Enabled() && !live->IsSimulation())))
+				{
+					if (sim.Captured) { sim.Host.ClearPresentation(); sim.Captured = false; }
+					else if (live)
+					{
+						UI::UiPresentationSnapshot snapshot;
+						sim.Captured = live->CapturePresentation(0, snapshot, &m_Status) && sim.Host.ApplyPresentation(snapshot, &m_Status);
+					}
+				}
+				if (!sim.Requests.empty() && !sim.Requests.back().BehaviorPath.empty() &&
+					button("ui_designer.sim.script", Wui::Tr("panel.ui_designer.sim.script", "Open script"), 100, false,
+						sim.Requests.back().BehaviorPath + " / " + sim.Requests.back().BehaviorFunction))
+					host.OpenScriptEditor(sim.Requests.back().BehaviorPath);
+				if (!sim.Requests.empty() && button("ui_designer.sim.locate", Wui::Tr("panel.ui_designer.sim.locate", "Go to source"), 104, false,
+					Wui::Tr("panel.ui_designer.sim.locate.tip", "Select the control that sent the last recorded request")))
+					ShowSimulationSource();
+				return;
+			}
+			if (button("ui_designer.entry.project", Wui::Tr("panel.ui_designer.entry.project", "Project UI"), 92, false,
+				Wui::Tr("panel.ui_designer.entry.project.tip", "Choose a default UI for this project. Layout edits do not affect startup.")))
+				host.OpenUiEntry(false);
+			if (button("ui_designer.entry.level", Wui::Tr("panel.ui_designer.entry.level", "Level UI"), 84, false,
+				Wui::Tr("panel.ui_designer.entry.level.tip", "Inherit the project setting, override this level or use script control")))
+				host.OpenUiEntry(true);
 		}
 		if (m_Session)
 		{
@@ -147,11 +219,9 @@ namespace World
 				{
 					const auto path = m_ConversionPath;
 					auto copy = m_Document;
-					copy.DocumentKey.clear();
-					copy.ForEachNode([](UI::UiNode& node, const std::string&) { node.NodeKey.clear(); });
-					UI::EnsureUiDocumentIdentity(copy);
 					std::string error;
-					auto created = UiDocumentSession::Create(path, copy, &error);
+					auto created = UI::RekeyUiDocument(copy, &error)
+						? UiDocumentSession::Create(path, copy, &error) : nullptr;
 					if (!created) m_Status = error;
 					else
 					{
@@ -184,15 +254,9 @@ namespace World
 				}
 			}
 		}
-		if (button("ui_designer.new.kind", m_NewMenu ? Wui::Tr("panel.ui_designer.new.menu", "Menu") : "HUD", 72,
-			m_NewMenu, Wui::Tr("panel.ui_designer.new.kind", "New template: switch between HUD and menu")))
-			m_NewMenu = !m_NewMenu;
-		if (button("ui_designer.new.format", m_NewLuau ? ".ui.luau" : ".wui", 84, m_NewLuau,
-			Wui::Tr("panel.ui_designer.new.format", "New layout format. A typed file extension takes priority.")))
-			m_NewLuau = !m_NewLuau;
 		if (m_Session)
 		{
-			const std::string status = m_Path.filename().string() + "    r" + std::to_string(m_SessionRevision)
+			const std::string status = m_Path.filename().u8string() + "    r" + std::to_string(m_SessionRevision)
 				+ (m_Session->Dirty() ? "  *" : "");
 			Wui::Label(ctx, { x + 8, rect.Y + 8 }, status, theme.TextMuted, theme.FontSizeSmall);
 		}
@@ -203,7 +267,7 @@ namespace World
 		const auto& theme = host.Theme();
 		if (rect.W < 80 || rect.H < 24) return;
 		std::vector<std::pair<std::string, std::string>> entries;
-		entries.emplace_back(Wui::Tr("panel.ui_designer.source.file", "Source"), m_Path.string());
+		entries.emplace_back(Wui::Tr("panel.ui_designer.source.file", "Source"), m_Path.u8string());
 		if (!m_Session->Valid()) entries.emplace_back(Wui::Tr("panel.ui_designer.source.issue", "Diagnostic"), m_Session->Diagnostic());
 		entries.emplace_back(Wui::Tr("panel.ui_designer.source.document", "Document"), m_Document.DocumentKey);
 		entries.emplace_back(Wui::Tr("panel.ui_designer.source.theme", "Theme"), m_Document.Theme);
@@ -215,7 +279,7 @@ namespace World
 			for (const auto& command : node->On) entries.emplace_back("On." + command.Event, command.Command);
 			auto* live = UiHost::GetActive();
 			std::error_code ec;
-			const bool same = live && live->Enabled() && std::filesystem::equivalent(m_Path, live->DocumentPath(), ec)
+			const bool same = live && live->Enabled() && std::filesystem::equivalent(m_Path, std::filesystem::u8path(live->DocumentPath()), ec)
 				&& live->Screen().Document().DocumentKey == m_Document.DocumentKey;
 			std::set<std::string> properties;
 			for (const auto& p : node->Props) properties.insert(p.Name);

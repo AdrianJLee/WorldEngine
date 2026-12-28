@@ -3,6 +3,7 @@
 
 #include "wldpch.h"
 #include "AiControl/AiControlServer.h"
+#include "World/WUI/WuiJson.h"
 #include "World/Profiling/ProfilingMacros.h"
 
 #include <chrono>
@@ -116,14 +117,8 @@ namespace World::Editor
 							case 'b': value->push_back('\b'); break;
 							case 'f': value->push_back('\f'); break;
 							case 'u':
-							{
-								if (i + 4 > text.size())
-									return false;
-								unsigned code = static_cast<unsigned>(std::strtoul(text.substr(i, 4).c_str(), nullptr, 16));
-								i += 4;
-								value->push_back(code < 0x80 ? static_cast<char>(code) : '?');
+								if (!Wui::AppendJsonUnicode(text, i, *value)) return false;
 								break;
-							}
 							default: value->push_back(escaped); break;
 						}
 					}

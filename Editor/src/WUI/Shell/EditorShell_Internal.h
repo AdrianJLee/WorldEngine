@@ -137,6 +137,32 @@ void RegisterAttachNode(const std::string& panel, const Wui::WuiRect& rect, cons
 		constexpr const char* kAnimPanelPrefix = "anim:";
 		constexpr const char* kTilemapPanelPrefix = "tilemap:";
 		constexpr const char* kRuleTilePanelPrefix = "ruletile:";
+
+		struct DynamicPanelSpec
+		{
+			const char* Prefix;
+			float Width, Height;
+			void (EditorShell::*Ensure)(const std::string&);
+		};
+
+		inline const DynamicPanelSpec* DynamicPanel(const std::string& id)
+		{
+			static const DynamicPanelSpec specs[] = {
+				{ kMaterialPanelPrefix, 760, 470, &EditorShell::EnsureMaterialPanelFromId },
+				{ kClothPanelPrefix, 1120, 720, &EditorShell::EnsureClothPanelFromId },
+				{ kModelPanelPrefix, 620, 660, &EditorShell::EnsureModelPanelFromId },
+				{ kScriptPanelPrefix, 900, 620, &EditorShell::EnsureScriptPanelFromId },
+				{ kPrefabPanelPrefix, 620, 560, &EditorShell::EnsurePrefabPanelFromId },
+				{ kPluginPanelPrefix, 540, 520, &EditorShell::EnsurePluginPanelFromId },
+				{ kAtlasPanelPrefix, 820, 540, &EditorShell::EnsureAtlasPanelFromId },
+				{ kAnimPanelPrefix, 820, 540, &EditorShell::EnsureAnimationPanelFromId },
+				{ kTilemapPanelPrefix, 880, 580, &EditorShell::EnsureTilemapPanelFromId },
+				{ kRuleTilePanelPrefix, 960, 620, &EditorShell::EnsureRuleTilePanelFromId },
+			};
+			for (const auto& spec : specs)
+				if (id.rfind(spec.Prefix, 0) == 0) return &spec;
+			return nullptr;
+		}
 	}
 
 	//

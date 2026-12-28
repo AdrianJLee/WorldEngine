@@ -174,6 +174,8 @@ namespace World
 // ----------------------------------------------------------------------------
 		bool& ShowUnsavedModal() { return m_ShowUnsavedModal; }
 		const UiDocumentSession* PendingUiDraft() const { return m_PendingUiDraft.get(); }
+		bool ReviewingFields() const { return m_FieldDecision != FieldDecision::None; }
+		bool SavingAppliedFields() const { return m_FieldDecision == FieldDecision::Save; }
 		bool& ShowErrorModal() { return m_ShowErrorModal; }
 		std::string& ErrorText() { return m_ErrorText; }
 		enum class SceneLoadPhase : uint8_t
@@ -327,6 +329,7 @@ namespace World
 		void FocusCameraOnLoadedScene(bool wasPendingReopen);
 		void DoOpenPrefab(const std::string& logicalPath);
 		bool TrySave();
+		bool ConfirmPendingFields(uint64_t document, bool save, std::function<void()> action);
 		void RequestAction(std::function<void()> action);
 		void RequestProjectExit(std::function<void()> action);
 		void ReviewUiDraft(const UiDocumentSession& draft);
@@ -483,6 +486,10 @@ namespace World
 		// Unsaved changes confirmation and error notices
 		std::function<void()> m_PendingAction;
 		UiDocumentSession::Ptr m_PendingUiDraft;
+		enum class FieldDecision { None, Save, Leave };
+		FieldDecision m_FieldDecision = FieldDecision::None;
+		uint64_t m_FieldDocument = 0;
+		size_t m_FieldCount = 0;
 		uint64_t m_PendingUiRevision = 0;
 		bool m_ShowUnsavedModal = false;
 		bool m_ShowErrorModal = false;
@@ -555,6 +562,8 @@ namespace World
 		SceneReopenSnapshot m_PendingSceneReopen;
 		Editor::EditorHotReloadHost m_HotReloadHost;
 		Wui::WuiContext m_WuiContext;
+		uint64_t m_WuiPresentationCount = 0;
+		bool m_WuiAwaitingPresent = false;
 		bool m_RendererChangePending = false;
 		std::string m_RendererChangeName;
 		uint64_t m_SceneTextureId = 0;

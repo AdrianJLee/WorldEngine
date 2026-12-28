@@ -300,6 +300,19 @@ std::string EditorLayer::CppModuleStatusJson() const{
 	}
 
 
+bool EditorLayer::ConfirmPendingFields(uint64_t document, bool save, std::function<void()> action)
+{
+		if (m_ShowUnsavedModal) return true;
+		const auto count = m_Shell.PendingFields(document);
+		if (!count) return false;
+		m_FieldCount = count;
+		m_FieldDocument = document;
+		m_FieldDecision = save ? FieldDecision::Save : FieldDecision::Leave;
+		m_PendingAction = std::move(action);
+		m_ShowUnsavedModal = true;
+		return true;
+}
+
 void EditorLayer::RequestProjectExit(std::function<void()> action){
 		if (m_ShowUnsavedModal) return;
 		// Re-enumerate after every decision. Closed panels retain their draft,
@@ -310,6 +323,7 @@ void EditorLayer::RequestProjectExit(std::function<void()> action){
 		if (drafts.empty()) drafts = UiDocumentSession::PendingForProject(Paths::AssetRoot());
 		if (drafts.empty())
 		{
+			if (ConfirmPendingFields(0, false, resume)) return;
 			action();
 			return;
 		}
@@ -870,6 +884,22 @@ void EditorLayer::ResolveUnsavedModal(bool save){
 		std::function<void()> action = std::move(m_PendingAction);
 		m_PendingAction = nullptr;
 		m_ShowUnsavedModal = false;
+		if (ReviewingFields())
+		{
+			const bool saving = SavingAppliedFields();
+			m_FieldDecision = FieldDecision::None;
+			if (!save || m_FieldCount != m_Shell.PendingFields(m_FieldDocument)) return;
+			if (saving)
+			{
+				if (m_FieldDocument == EditorShell::SceneEditKey(m_Document.GetScene().get()) &&
+					!TrySave() && !m_Document.GetLastError().empty())
+					ShowError(m_Document.GetLastError());
+				return;
+			}
+			m_Shell.DiscardPendingFields(m_FieldDocument);
+			if (action) action();
+			return;
+		}
 		if (auto draft = std::move(m_PendingUiDraft))
 		{
 			std::string detail;
@@ -898,6 +928,7 @@ void EditorLayer::ResolveUnsavedModal(bool save){
 void EditorLayer::CancelUnsavedModal(){
 		m_PendingAction = nullptr;
 		m_ShowUnsavedModal = false;
+		m_FieldDecision = FieldDecision::None;
 		if (auto draft = std::move(m_PendingUiDraft)) ReviewUiDraft(*draft);
 	}
 
@@ -942,6 +973,8 @@ bool EditorLayer::OnKeyPressed(KeyPressedEvent& e){
 			}
 			return false;
 		}
+		if (Wui::WuiTextFocus::Get().BlocksKey(static_cast<uint32_t>(e.GetKeyCode())))
+			return false;
 		if (EditorPanel* panel = m_Shell.FocusedPanel())
 		{
 			if (panel->OnShortcut(e.GetKeyCode(), control, shift, alt))

@@ -418,6 +418,7 @@ namespace World
 				{
 					WLD_TRACE_SCOPE("Window.SwapBuffers");
 					m_Context->SwapBuffers();
+					Renderer::MainWindowSwapped();
 				}
 			}
 			else

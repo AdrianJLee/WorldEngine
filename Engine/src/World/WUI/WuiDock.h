@@ -43,12 +43,22 @@ namespace World::Wui
 		PanelId Panel;
 		WuiRect Rect { 220, 140, 480, 320 };
 		bool Attached = false;
+		PanelId Group;
+		bool GroupActive = false;
 	};
+
+	enum class WorkspacePreset : uint8_t { Scene, WideViewport, Animation };
 
 	class WLD_API DockLayout
 	{
 	public:
 		static DockLayout Default(const std::vector<PanelId>& panels);
+		static DockLayout Workspace(const std::vector<PanelId>& panels, WorkspacePreset preset);
+		// Presets describe docking only. Project windows and their live document
+		// instances remain owned by the receiving workspace.
+		void ApplyWorkspace(const DockLayout& preset);
+		bool HasContentStrip() const;
+		bool IsCollapsedSplit(const DockNode& node) const;
 
 		void ComputeRects(const WuiRect& area, std::vector<std::pair<PanelId, WuiRect>>* out) const;
 
@@ -80,6 +90,7 @@ namespace World::Wui
 		DockNode Root;
 		std::vector<DockFloat> Floating;
 		std::vector<DockFloat> FloatMemory;
+		bool ContentCollapsed = false;
 
 	private:
 		static DockNode* FindTabNode(DockNode& node, const PanelId& panel, std::vector<DockNode*>* path);

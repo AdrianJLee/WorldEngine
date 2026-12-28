@@ -7,6 +7,7 @@
 #include "World/Core/KeyCodes.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 
@@ -22,6 +23,7 @@ namespace World::Wui
 		const float x1 = std::min(m_Clip.X + m_Clip.W, rect.X + rect.W);
 		const float y1 = std::min(m_Clip.Y + m_Clip.H, rect.Y + rect.H);
 		m_Clip = { x0, y0, std::max(0.0f, x1 - x0), std::max(0.0f, y1 - y0) };
+		m_Context.PushClipRect(m_Clip);
 		m_Context.Commands().push_back({ WuiDrawKind::ClipPush, m_Clip, { 0, 0, 0, 0 } });
 	}
 
@@ -29,6 +31,7 @@ namespace World::Wui
 	{
 		if (!m_ClipStack.empty())
 		{
+			m_Context.PopClipRect();
 			m_Clip = m_ClipStack.back();
 			m_ClipStack.pop_back();
 		}
@@ -36,6 +39,16 @@ namespace World::Wui
 	}
 
 	// ---- WuiWidget ----
+
+	void WuiWidget::EnsureInstanceId()
+	{
+		// Older retained trees (breadcrumbs and operations) create controls
+		// once without a key. Their identity lasts exactly as long as the
+		// retained object, independent of address reuse or translated labels.
+		static std::atomic<WuiId> next { 0 };
+		if (!m_Id)
+			m_Id = ++next;
+	}
 
 	WuiWidgetPtr WuiWidget::HitTest(glm::vec2 point)
 	{
@@ -204,16 +217,16 @@ namespace World::Wui
 
 	void WuiButton::Paint(WuiPaintContext& context)
 	{
+		EnsureInstanceId();
 		WuiContext& ctx = context.Context();
-		RegisterFocusable(context);
-		const bool focused = Id() != 0 && ctx.Focus() == Id();
+		const bool disabled = Disabled || !Enabled || Style.Disabled;
+		if (!disabled)
+			RegisterFocusable(context);
+		const bool focused = !disabled && Id() != 0 && ctx.Focus() == Id();
 		const WuiTheme& theme = CurrentTheme();
 		const std::string localizedLabel = LocalizeLiteral(Label);
 		const bool hovered = ctx.IsHovered(m_Rect);
 		const bool pressed = hovered && ctx.Input().MouseDown[0];
-		const bool keyActivated = focused
-			&& (ctx.WasKeyPressed(KeyCodes::Enter) || ctx.WasKeyPressed(KeyCodes::Space));
-		const bool disabled = !Enabled || Style.Disabled;
 		const WuiButtonResolvedStyle resolved = ResolveButtonStyle(&Style, disabled, pressed, hovered, focused,
 			disabled ? theme.ContentBg
 				: (pressed ? theme.ActiveBg : (hovered ? theme.ButtonHover : theme.ButtonBg)),
@@ -243,15 +256,15 @@ namespace World::Wui
 			node.Kind = "button";
 			node.Label = localizedLabel;
 			node.Rect = m_Rect;
-			node.Enabled = Enabled;
-			node.Interactive = Enabled;
+			node.Enabled = !disabled;
+			node.Interactive = !disabled;
 			node.Focused = focused;
 			WuiAccessibility::Get().Register(node);
 		}
-		if (Enabled && hovered)
+		if (!disabled && hovered)
 			ctx.SetCursor(WuiCursor::Hand);
-		if (Enabled && (ctx.IsClicked(m_Rect) || keyActivated) && OnClick)
-			OnClick();
+		if (ctx.ActivateButton(Id(), m_Rect, !disabled) && OnClick)
+			ctx.QueueCommand(OnClick);
 	}
 
 	// ---- WuiCheckbox ----
@@ -265,11 +278,10 @@ namespace World::Wui
 
 	void WuiCheckbox::Paint(WuiPaintContext& context)
 	{
+		EnsureInstanceId();
 		WuiContext& ctx = context.Context();
 		RegisterFocusable(context);
-		const bool focused = Id() != 0 && ctx.Focus() == Id();
-		const bool keyToggled = focused
-			&& (ctx.WasKeyPressed(KeyCodes::Enter) || ctx.WasKeyPressed(KeyCodes::Space));
+
 		const WuiRect box { m_Rect.X, m_Rect.Y + (m_Rect.H - 18.0f) * 0.5f, 18, 18 };
 		const bool value = Value ? *Value : false;
 		const WuiTheme& theme = CurrentTheme();
@@ -279,7 +291,7 @@ namespace World::Wui
 		PaintFocusRing(context);
 		if (ctx.IsHovered(m_Rect))
 			ctx.SetCursor(WuiCursor::Hand);
-		if (Value && (ctx.IsClicked(m_Rect) || keyToggled))
+		if (ctx.RouteTarget(Id(), m_Rect, "checkbox", WuiTargetIntent::Activate, !Disabled && Value).Activated)
 			*Value = !*Value;
 	}
 
@@ -301,6 +313,7 @@ namespace World::Wui
 
 	void WuiTextField::Paint(WuiPaintContext& context)
 	{
+		EnsureInstanceId();
 		if (!Buffer)
 			return;
 		RegisterFocusable(context);
@@ -332,6 +345,7 @@ namespace World::Wui
 
 	void WuiDragFloat::Paint(WuiPaintContext& context)
 	{
+		EnsureInstanceId();
 		if (!Value)
 			return;
 		RegisterFocusable(context);
@@ -350,6 +364,7 @@ namespace World::Wui
 
 	void WuiDragInt::Paint(WuiPaintContext& context)
 	{
+		EnsureInstanceId();
 		if (!Value)
 			return;
 		RegisterFocusable(context);
@@ -368,6 +383,7 @@ namespace World::Wui
 
 	void WuiCombo::Paint(WuiPaintContext& context)
 	{
+		EnsureInstanceId();
 		std::vector<std::string> empty;
 		const std::vector<std::string>& options = Options ? *Options : empty;
 		int selected = Selected ? *Selected : -1;
@@ -517,6 +533,7 @@ namespace World::Wui
 
 	void WuiListRow::Paint(WuiPaintContext& context)
 	{
+		EnsureInstanceId();
 		WuiContext& ctx = context.Context();
 		if (!ctx.ClipAllows(m_Rect))
 			return;
@@ -547,15 +564,9 @@ namespace World::Wui
 			WuiAccessibility::Get().Register(node);
 		}
 		PaintFocusRing(context);
-		const bool keyActivated = focused
-			&& (ctx.WasKeyPressed(KeyCodes::Enter) || ctx.WasKeyPressed(KeyCodes::Space));
-		const bool clicked = ctx.IsClicked(m_Rect);
-		if ((clicked || keyActivated) && OnClick)
-		{
-			if (clicked)
-				ctx.ConsumePointerClick(0);
-			OnClick();
-		}
+		if (ctx.RouteTarget(Id(), m_Rect, "list-row", WuiTargetIntent::Activate, !Disabled,
+			HashId(AccessValue.c_str())).Activated && OnClick)
+			ctx.QueueCommand(OnClick);
 	}
 
 	// ---- WuiImageButton ----
@@ -568,8 +579,12 @@ namespace World::Wui
 
 	void WuiImageButton::Paint(WuiPaintContext& context)
 	{
+		EnsureInstanceId();
 		WuiContext& ctx = context.Context();
 		const WuiTheme& theme = CurrentTheme();
+		const bool enabled = !Dim && !Disabled;
+		if (enabled)
+			RegisterFocusable(context);
 		const bool hovered = ctx.IsHovered(m_Rect);
 		if (hovered)
 			ctx.Commands().push_back({ WuiDrawKind::Rect, m_Rect, theme.HoverBg, 2.0f });
@@ -588,19 +603,22 @@ namespace World::Wui
 			node.Tooltip = LocalizeLiteral(Tooltip);
 			node.Localized = true;
 			node.Rect = m_Rect;
-			node.Enabled = !Dim;
-			node.Interactive = !Dim;
+			node.Enabled = enabled;
+			node.Interactive = enabled;
+			node.Focused = enabled && Focused(ctx);
 			WuiAccessibility::Get().Register(node);
 		}
 		if (hovered)
 		{
-			if (!Dim)
+			if (enabled)
 				ctx.SetCursor(WuiCursor::Hand);
 			if (!Tooltip.empty())
 				ctx.SetTooltip(LocalizeLiteral(Tooltip));
 		}
-		if (!Dim && ctx.IsClicked(m_Rect) && OnClick)
-			OnClick();
+		if (enabled)
+			PaintFocusRing(context);
+		if (ctx.ActivateButton(Id(), m_Rect, enabled) && OnClick)
+			ctx.QueueCommand(OnClick);
 	}
 
 	// ---- WuiSection ----
@@ -620,6 +638,7 @@ namespace World::Wui
 
 	void WuiSection::Paint(WuiPaintContext& context)
 	{
+		EnsureInstanceId();
 		WuiContext& ctx = context.Context();
 		const WuiTheme& theme = CurrentTheme();
 		const WuiRect header { m_Rect.X, m_Rect.Y, m_Rect.W, 24 };
@@ -627,7 +646,7 @@ namespace World::Wui
 		ctx.Commands().push_back({ WuiDrawKind::Text,
 			{ header.X + 6, header.Y + 3, 0, 0 },
 			theme.Text, 0, 1.0f, (Open ? "- " : "+ ") + Title, 14.0f, false });
-		if (ctx.IsClicked(header))
+		if (ctx.RouteTarget(Id(), header, "section", WuiTargetIntent::Activate, !Disabled).Activated)
 		{
 			Open = !Open;
 			Invalidate();

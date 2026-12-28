@@ -34,7 +34,7 @@
 #include "World/Script/Vm/ScriptRef.h"
 #include "World/Script/Vm/ScriptValue.h"
 #include "World/Utils/Paths.h"
-#include "World/UI/UiInputRouter.h"
+#include "World/Script/Runtime/UiActionPayload.h"
 #include "World/WUI/WuiContext.h"
 
 #include <any>
@@ -1996,17 +1996,7 @@ namespace World
 		{
 			ScriptScopeManager::CallbackScopeGuard scope(owner, path);
 			ScriptTableRef event = ScriptEngine::GetState().CreateTable();
-			// Decimal strings preserve every bit of both identifiers in double-based VMs.
-			if (!event.IsValid() ||
-				!event.SetField("version", ScriptValue::Number(1)) ||
-				!event.SetField("activationId", ScriptValue::String(std::to_string(activationId))) ||
-				!event.SetField("pageInstance", ScriptValue::String(std::to_string(command.PageInstance))) ||
-				!event.SetField("documentKey", ScriptValue::String(command.DocumentKey)) ||
-				!event.SetField("nodeKey", ScriptValue::String(command.NodeKey)) ||
-				!event.SetField("nodeId", ScriptValue::String(command.NodeId)) ||
-				!event.SetField("action", ScriptValue::String(command.Command)) ||
-				!event.SetField("event", ScriptValue::String(command.Event)) ||
-				!event.SetField("value", ScriptValue::String(command.Value)))
+			if (!LuauDetail::WriteUiActionPayload(event, command, activationId))
 				throw std::runtime_error("could not create the action payload");
 			const ScriptValue payload = event.ToValue();
 			std::string error;

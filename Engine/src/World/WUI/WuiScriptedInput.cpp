@@ -1,5 +1,6 @@
 #include "wldpch.h"
 #include "World/WUI/WuiScriptedInput.h"
+#include "World/WUI/WuiAccessibility.h"
 
 #include "World/Core/KeyCodes.h"
 
@@ -10,6 +11,28 @@ namespace World::Wui
 {
 	namespace
 	{
+		void AppendEdge(WuiInputState& input, WuiEventKind kind, uint32_t code = 0)
+		{
+			input.Events.push_back({ input.SourceMount, input.MousePos, { 0, input.Wheel }, UiScale(),
+				code, kind, input.Ctrl, input.Shift, input.Alt });
+		}
+
+		bool CurrentTarget(const std::string& window, const std::string& panel, WuiId id,
+			const std::string& kind, uint64_t mount, uint64_t generation, glm::vec2 position, int button)
+		{
+			const WuiAccessNode* target = nullptr;
+			for (const auto& node : WuiAccessibility::Get().Nodes())
+			{
+				if (node.Window != window || node.Mount != mount || node.Id != id || node.Panel != panel
+					|| node.Kind != kind || node.Generation != generation)
+					continue;
+				if (target || !node.Enabled || !node.Visible || !node.Interactive || !node.HitRect.Contains(position))
+					return false;
+				target = &node;
+			}
+			return target && WuiAccessibility::Get().CanInvoke(*target, position, button);
+		}
+
 		std::vector<uint32_t> DecodeUtf8(std::string_view text)
 		{
 			std::vector<uint32_t> codepoints;
@@ -71,20 +94,37 @@ namespace World::Wui
 	void WuiScriptedInput::QueueClick(const std::string& windowKey, glm::vec2 position, int button,
 	bool ctrl, bool shift)
 	{
-		Pending& pending = m_Pending[windowKey];
+		Pending& pending = m_Pending[windowKey].emplace_back();
 		pending.Position = position;
 		pending.Button = std::clamp(button, 0, 2);
-	pending.ClickCtrl = ctrl;
-	pending.ClickShift = shift;
+		pending.ClickCtrl = ctrl;
+		pending.ClickShift = shift;
 		pending.Phase = 0;
 		pending.FramesLeft = 2;
 		pending.TextFrames.clear();
 		pending.NextTextFrame = 0;
 	}
 
+	bool WuiScriptedInput::QueueInvoke(const WuiAccessNode& node, int button, bool ctrl, bool shift)
+	{
+		const WuiRect& rect = node.HitRect;
+		const glm::vec2 center { rect.X + rect.W * 0.5f, rect.Y + rect.H * 0.5f };
+		if (button < 0 || button >= 3 || rect.W <= 0 || rect.H <= 0
+			|| !CurrentTarget(node.Window, node.Panel, node.Id, node.Kind, node.Mount, node.Generation, center, button))
+			return false;
+		QueueClick(node.Window, center, button, ctrl, shift);
+		auto& pending = m_Pending[node.Window].back();
+		pending.Mount = node.Mount;
+		pending.Generation = node.Generation;
+		pending.Target = node.Id;
+		pending.Panel = node.Panel;
+		pending.Kind = node.Kind;
+		return true;
+	}
+
 	void WuiScriptedInput::QueueType(const std::string& windowKey, std::string text)
 	{
-		Pending& pending = m_Pending[windowKey];
+		Pending& pending = m_Pending[windowKey].emplace_back();
 		pending.TextFrames.clear();
 		pending.NextTextFrame = 0;
 		size_t lineStart = 0;
@@ -104,18 +144,19 @@ namespace World::Wui
 
 	bool WuiScriptedInput::HasPending() const
 	{
-		for (const auto& entry : m_Pending)
-			if (entry.second.FramesLeft > 0 || entry.second.KeyPhase > 0
-				|| entry.second.WheelFrames > 0
-				|| entry.second.NextTextFrame < entry.second.TextFrames.size())
-				return true;
-		return false;
+		return !m_Pending.empty();
+	}
+
+	void WuiScriptedInput::ClearWindow(const std::string& windowKey)
+	{
+		m_FrameSnapshots.erase(windowKey);
+		m_Pending.erase(windowKey);
 	}
 
 	void WuiScriptedInput::QueueKey(const std::string& windowKey, uint32_t keyCode, bool ctrl, bool shift,
 		int holdFrames)
 	{
-		Pending& pending = m_Pending[windowKey];
+		Pending& pending = m_Pending[windowKey].emplace_back();
 		pending.Key = keyCode;
 		pending.KeyPhase = 1;
 		pending.KeyHoldFrames = std::max(0, holdFrames);
@@ -125,7 +166,7 @@ namespace World::Wui
 
 	void WuiScriptedInput::QueueWheel(const std::string& windowKey, glm::vec2 position, float wheel)
 	{
-		Pending& pending = m_Pending[windowKey];
+		Pending& pending = m_Pending[windowKey].emplace_back();
 		pending.Position = position;
 		pending.Wheel = wheel;
 		pending.WheelFrames = 1;
@@ -158,6 +199,11 @@ void WuiScriptedInput::Apply(const std::string& windowKey, WuiInputState& input)
 void WuiScriptedInput::MergeInjection(const FrameInjection& injection, WuiInputState& input)
 {
 	const WuiInputState& source = injection.State;
+	if (source.SourceMount && input.SourceMount && source.SourceMount != input.SourceMount)
+		return;
+	if (source.SourceMount)
+		input.SourceMount = source.SourceMount;
+	input.Events.insert(input.Events.end(), source.Events.begin(), source.Events.end());
 	if (injection.PointerPosition)
 		input.MousePos = source.MousePos;
 	for (int button = 0; button < 3; ++button)
@@ -180,20 +226,25 @@ void WuiScriptedInput::AdvancePhase(const std::string& windowKey, WuiInputState&
 		auto entry = m_Pending.find(windowKey);
 		if (entry == m_Pending.end())
 			return;
-		Pending& pending = entry->second;
+		auto& queue = entry->second;
+		Pending& pending = queue.front();
+		const auto complete = [&]()
+		{
+			queue.pop_front();
+			if (queue.empty())
+				m_Pending.erase(entry);
+		};
 		if (pending.WheelFrames > 0)
 		{
 			input.MousePos = pending.Position;
 			outPointerPosition = true;
 			input.Wheel = pending.Wheel;
+			AppendEdge(input, WuiEventKind::Wheel);
 			input.WantKeyboard = true;
 			if (std::getenv("WLD_TRACE_UI"))
 				WLD_CORE_INFO("[dev] scripted wheel {0} at ({1},{2}) window={3}", pending.Wheel,
 					static_cast<int>(pending.Position.x), static_cast<int>(pending.Position.y), windowKey);
-			--pending.WheelFrames;
-			if (pending.WheelFrames <= 0 && pending.FramesLeft <= 0 && pending.KeyPhase == 0
-				&& pending.NextTextFrame >= pending.TextFrames.size())
-				m_Pending.erase(entry);
+			complete();
 			return;
 		}
 		if (pending.KeyPhase > 0)
@@ -205,6 +256,7 @@ void WuiScriptedInput::AdvancePhase(const std::string& windowKey, WuiInputState&
 			{
 				input.KeyDown.push_back(pending.Key);
 				input.KeyPressed.push_back(pending.Key);
+				AppendEdge(input, WuiEventKind::KeyDown, pending.Key);
 				pending.KeyPhase = pending.KeyHoldFrames > 0 ? 3 : 2;
 			}
 			else if (pending.KeyPhase == 3)
@@ -215,22 +267,36 @@ void WuiScriptedInput::AdvancePhase(const std::string& windowKey, WuiInputState&
 			}
 			else
 			{
-				pending.KeyPhase = 0;
-				pending.Key = 0;
-				pending.KeyHoldFrames = 0;
-				pending.KeyCtrl = false;
-				pending.KeyShift = false;
+				AppendEdge(input, WuiEventKind::KeyUp, pending.Key);
+				complete();
 			}
 			return;
 		}
 		if (pending.FramesLeft > 0)
 		{
 			const int button = std::clamp(pending.Button, 0, 2);
+			if (pending.Target && !CurrentTarget(windowKey, pending.Panel, pending.Target, pending.Kind,
+				pending.Mount, pending.Generation, pending.Position, button))
+			{
+				if (pending.Phase)
+				{
+					input.SourceMount = pending.Mount;
+					input.MousePos = pending.Position;
+					AppendEdge(input, WuiEventKind::PointerCancel, button);
+				}
+				// Following text and keys may depend on this click establishing
+				// focus. Do not deliver them to the previous or rebound owner.
+				m_Pending.erase(entry);
+				return;
+			}
+			if (pending.Mount)
+				input.SourceMount = pending.Mount;
 			input.Ctrl = pending.ClickCtrl;
 			input.Shift = pending.ClickShift;
 			input.MousePos = pending.Position;
 			outPointerPosition = true;
 			input.WantKeyboard = true;
+			AppendEdge(input, pending.Phase == 0 ? WuiEventKind::PointerDown : WuiEventKind::PointerUp, button);
 			if (pending.Phase == 0)
 			{
 				input.MouseDown[button] = true;
@@ -243,8 +309,8 @@ void WuiScriptedInput::AdvancePhase(const std::string& windowKey, WuiInputState&
 			}
 			++pending.Phase;
 			--pending.FramesLeft;
-			if (pending.FramesLeft <= 0 && pending.NextTextFrame >= pending.TextFrames.size())
-				m_Pending.erase(entry);
+			if (pending.FramesLeft <= 0)
+				complete();
 			return;
 		}
 		if (pending.NextTextFrame < pending.TextFrames.size())
@@ -254,14 +320,17 @@ void WuiScriptedInput::AdvancePhase(const std::string& windowKey, WuiInputState&
 			{
 				input.KeyDown.push_back(KeyCodes::Enter);
 				input.KeyPressed.push_back(KeyCodes::Enter);
+				AppendEdge(input, WuiEventKind::KeyDown, KeyCodes::Enter);
 			}
 			const std::vector<uint32_t>& codepoints = pending.TextFrames[pending.NextTextFrame];
 			input.TextInput.insert(input.TextInput.end(), codepoints.begin(), codepoints.end());
+			for (uint32_t codepoint : codepoints)
+				AppendEdge(input, WuiEventKind::Text, codepoint);
 			++pending.NextTextFrame;
 			if (pending.NextTextFrame >= pending.TextFrames.size())
-				m_Pending.erase(entry);
+				complete();
 			return;
 		}
-		m_Pending.erase(entry);
+		complete();
 	}
 }

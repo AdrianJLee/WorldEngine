@@ -20,6 +20,8 @@
 #include "World/Scene/SceneSerializer.h"
 #include "World/Level/Authoring/LevelCatalog.h"
 #include "World/Network/NetSession.h"
+#include "World/UI/UiHost.h"
+#include "World/UI/UiCommandRouter.h"
 
 #include <algorithm>
 #include <array>
@@ -128,6 +130,8 @@ namespace World::Gameplay
 	{
 		std::unique_ptr<WorldContext> Owned;
 		WorldContext* Context = nullptr;
+		UiHost* GameUi = nullptr;
+		std::string ProjectUiEntry;
 		bool Dedicated = false;
 	};
 
@@ -237,8 +241,10 @@ namespace World::Gameplay
 			}
 			if (report.State == LevelLoadState::Idle && report.Progress >= 1.0f)
 			{
-				if (Ref<Scene> scene = GameApp::Get().Levels().FindScene(report.LevelId))
-					SetScene(scene, true);
+				const auto& service = GameApp::Get().Levels();
+				if (!service.IsAdditiveLoad() && service.GetPrimaryLevel() == report.LevelId)
+					if (auto scene = service.GetPrimaryScene())
+						SetScene(scene, true);
 			}
 		});
 
@@ -258,7 +264,11 @@ namespace World::Gameplay
 		if (m_Initialized)
 		{
 			if (GameApp* app = GameApp::TryGet())
+			{
 				app->SetPhaseCallbacks({}, {}, {});
+				app->Levels().SetProgressCallback({});
+				app->Levels().SetSceneLoader({});
+			}
 			m_Initialized = false;
 		}
 
@@ -273,6 +283,14 @@ namespace World::Gameplay
 	void GameHost::SetRenderer(const Ref<SceneRenderer>& renderer)
 	{
 		m_SceneRenderer = renderer;
+	}
+
+	void GameHost::SetUiHost(UiHost& host, std::string projectEntry)
+	{
+		if (!m_Context || m_Context->Dedicated || host.IsSimulation() || UiHost::GetActive() != &host)
+			return;
+		m_Context->GameUi = &host;
+		m_Context->ProjectUiEntry = std::move(projectEntry);
 	}
 
 	bool GameHost::LoadLevel(const std::string& scenePath, bool startRuntime)
@@ -294,13 +312,20 @@ namespace World::Gameplay
 
 			if (const Level::LevelInfo* match = Level::LevelCatalog::Find(levels.GetLevels(), levelId))
 			{
+				if (levels.IsLoading())
+					return false;
+				if (levels.GetPrimaryLevel() == match->Id && levels.GetPrimaryScene() == m_Scene && m_RuntimeStarted)
+					return true;
 				if (LoadLevelById(match->Id))
 					return true;
 
 				std::string streamingError;
 				if (StartLevelStreaming(match->Id, match->ContentDir, &streamingError))
+				{
+					StartRuntime();
 					return true;
-WLD_CORE_INFO("GameHost::LoadLevel: '{0}' not using streaming ({1}), falling back to direct instantiation",
+				}
+				WLD_CORE_INFO("GameHost::LoadLevel: '{0}' not using streaming ({1}), falling back to direct instantiation",
 					scenePath, streamingError);
 			}
 		}
@@ -385,6 +410,17 @@ WLD_CORE_INFO("GameHost::LoadLevel: '{0}' not using streaming ({1}), falling bac
 		if (!streaming->Initialize(*context, levelId, physicalDir, error))
 			return false;
 
+		Level::LevelWorldSettings world;
+		if (m_Context->GameUi && GameApp::TryGet())
+		{
+			if (const auto* info = GameApp::Get().Levels().FindLevel(levelId))
+			{
+				Level::LevelPackage package;
+				if (!package.LoadEntry(info->EntryPath, error))
+					return false;
+				world = package.GetWorld();
+			}
+		}
 		StopRuntime();
 		m_LevelStreaming.reset();
 		m_LevelDeltaState.reset();
@@ -398,6 +434,14 @@ WLD_CORE_INFO("GameHost::LoadLevel: '{0}' not using streaming ({1}), falling bac
 		m_LevelStreaming = std::move(streaming);
 
 		m_LoadedPath = "levels/" + levelId;
+		if (m_Context->GameUi)
+		{
+			auto& settings = m_Scene->GetWorldSettings();
+			if (world.HasGravityOverride) settings.Gravity = world.Gravity;
+			settings.PhysicsDebug = world.PhysicsDebug;
+			settings.LevelScript = world.LevelScript;
+			settings.UiEntry = world.UiEntry;
+		}
 		WLD_CORE_WARN("[level] Streaming mode: '{0}' ({1} chunks, async={2})",
 			m_LoadedPath, m_LevelStreaming->TotalChunks(), asyncIO ? "on" : "off");
 		return true;
@@ -405,6 +449,8 @@ WLD_CORE_INFO("GameHost::LoadLevel: '{0}' not using streaming ({1}), falling bac
 
 	void GameHost::SetScene(const Ref<Scene>& scene, bool startRuntime)
 	{
+		if (m_Scene == scene && m_RuntimeStarted == startRuntime)
+			return;
 		if (scene)
 			scene->SetPhysicsInterpolationEnabled(true);
 		StopRuntime();
@@ -429,6 +475,21 @@ WLD_CORE_INFO("GameHost::LoadLevel: '{0}' not using streaming ({1}), falling bac
 
 		if (GameApp* app = GameApp::TryGet())
 			Gameplay::TimerSystem::SetFixedDeltaSeconds(*m_Scene, static_cast<float>(app->FixedStepSeconds()));
+		// Only a committed primary scene reaches this point. Install the entry
+		// before startup systems examine ui.isOpen(), with no intermediate default page.
+		if (m_Context && m_Context->GameUi && m_Context->GameUi == UiHost::GetActive())
+		{
+			const auto entry = UI::ResolveUiEntry(m_Context->ProjectUiEntry, m_Scene->GetWorldSettings().UiEntry);
+			std::string error;
+			if (!m_Context->GameUi->ActivateLevel(entry, &error))
+				WLD_CORE_ERROR("[ui] cannot activate entry '{}': {}", entry.Target, error);
+			else if (entry.Mode == UI::UiEntryMode::Document && Application::HasInstance())
+			{
+				auto& window = Application::Get().GetWindow();
+				window.SetCursorLocked(false);
+				window.SetCursorVisible(true);
+			}
+		}
 		m_Scene->OnRuntimeStart();
 		m_RuntimeStarted = true;
 	}
@@ -449,6 +510,10 @@ WLD_CORE_INFO("GameHost::LoadLevel: '{0}' not using streaming ({1}), falling bac
 			return;
 
 		m_Scene->OnRuntimeStop();
+		if (GameApp* app = GameApp::TryGet())
+			app->Events().CancelPending(EventBus::TypeIdOf<UI::UiCommandEvent>());
+		if (m_Context && m_Context->GameUi && m_Context->GameUi == UiHost::GetActive())
+			m_Context->GameUi->CloseDocument();
 		Gameplay::InputSystem::Forget(*m_Scene);
 		if (m_IsRecording)
 		{

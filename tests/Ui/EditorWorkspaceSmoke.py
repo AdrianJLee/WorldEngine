@@ -1,0 +1,336 @@
+"""Exercise Window > Workspace in four hidden Editor sessions, using a fresh private profile.
+
+python -B tests/Ui/EditorWorkspaceSmoke.py --build build/x64-Debug --out build/workspace-smoke
+"""
+import argparse
+from contextlib import contextmanager
+import json
+import os
+from pathlib import Path
+import socket
+import subprocess
+import time
+
+from ContentBrowserMenuSmoke import check, wait, widget
+from EditorWindowLifecycleSmoke import state
+from GameUiSmoke import ROOT, project_copy, stage
+
+
+CASES = {
+    "A": ("script:ui/showcase_actions.ui.luau", "ai", "DefaultFlank", "DefaultFlank.weqs"),
+    "B": ("script:scripts/levels/ScriptingShowcase.luau", "animation", "mannequin", "mannequin_corrective.wpsd"),
+}
+PRESET = "SharedScene"
+
+
+def read(path):
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def checkout_state():
+    # Editor reads these at startup. These scenarios never change preferences, plugins,
+    # recent components or legacy layouts. ProjectLauncher excludes <repo>/build/**.
+    local = ROOT / "local"
+    check(local.is_dir() and local.resolve() == local, "Expected an existing checkout-local directory")
+    return {p.name: (p.stat().st_mtime_ns, p.stat().st_size) for p in local.glob("*.json")}
+
+
+@contextmanager
+def editor(exe, project, out, label, record):
+    # Headless mode suppresses persistence. WLD_WUI_LAYOUT_PATH would sidestep
+    # directory identity and give each project a *different* personal preset folder.
+    profile = out / "profile"
+    local = profile / "AppData/Local"
+    temp = profile / "Temp"
+    check(project.resolve() == project and out in project.parents and local.resolve() == local, project)
+    env = {k: v for k, v in os.environ.items() if not k.upper().startswith("WLD_")}
+    env.update(USERPROFILE=str(profile), HOME=str(profile), HOMEDRIVE=profile.drive,
+               HOMEPATH=str(profile)[len(profile.drive):], LOCALAPPDATA=str(local),
+               APPDATA=str(profile / "AppData/Roaming"), TMP=str(temp), TEMP=str(temp),
+               WLD_PROJECT_DIR=str(project), WLD_WINDOW_HIDDEN="1", WLD_WINDOW_SIZE="1920x1080",
+               WLD_UI_SCALE="1", WLD_LANG="en", WLD_RESTORE_WINDOWS="layout", WLD_MCP_AUTO_LAUNCH="0")
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    scene = project / "assets/scenes/ScriptingShowcase.wlevel"
+    cmd = [str(exe), "--project", str(project), "-scene", str(scene), f"--ai-control={port}"]
+    log = out / (label + ".log")
+    before = checkout_state()
+    with log.open("wb") as stream:
+        process = subprocess.Popen(cmd, cwd=exe.parent, env=env, stdout=stream, stderr=subprocess.STDOUT,
+                                   creationflags=subprocess.CREATE_NO_WINDOW)
+        record.update(pid=process.pid, project=str(project), log=str(log))
+        print(label, process.pid, project, flush=True)
+        seq = 0
+
+        def send(command, **params):
+            nonlocal seq
+            check(process.poll() is None, (process.returncode, log))
+            seq += 1
+            payload = dict(cmd=command, seq=seq, **{k: str(v) for k, v in params.items()})
+            with socket.create_connection(("127.0.0.1", port), timeout=15) as link:
+                link.sendall((json.dumps(payload) + "\n").encode())
+                with link.makefile("rb") as reader:
+                    reply = json.loads(reader.readline(16 * 1024 * 1024))
+            check(reply["seq"] == seq and reply["ok"], (command, reply))
+            value = reply.get("result")
+            if command in ("ui.tree", "ui.layout.get", "state.dump") and isinstance(value, str):
+                return json.loads(value)
+            return value
+
+        def ready():
+            check(process.poll() is None, log)
+            return f"control channel listening on 127.0.0.1:{port}" in log.read_text("utf-8", errors="replace")
+
+        listening = False
+        try:
+            listening = wait("private Editor channel", ready, 150)
+            wait("Window menu", lambda: find(send, "menu.window"), 30)
+            snapshot = send("state.dump")
+            check(Path(snapshot["scene"]) == scene and snapshot["entities"], snapshot["scene"])
+            check("[project] not recording '" in log.read_text("utf-8", errors="replace"), log)
+            check(checkout_state() == before, "Unexpected checkout-local write during startup")
+            record.update(window=snapshot["window"], scene=snapshot["scene"], entities=len(snapshot["entities"]))
+            yield send
+        except Exception:
+            if listening and process.poll() is None:
+                try:
+                    record.update(lastTree=send("ui.tree"), lastLayout=send("ui.layout.get"))
+                except (OSError, ValueError, AssertionError):
+                    pass
+            raise
+        finally:
+            try:
+                if listening and process.poll() is None:
+                    send("quit")
+                    process.wait(timeout=25)
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                    process.wait()
+                record["exitCode"] = process.returncode
+                check(checkout_state() == before, "Unexpected checkout-local write")
+        check(process.returncode == 0, (process.returncode, log))
+
+
+def find(send, key, **attrs):
+    matches = [n for n in send("ui.tree") if int(n["id"]) == widget(key) and n["window"] == "main"
+               and n["visible"] and all(n.get(k) == v for k, v in attrs.items())]
+    # A menu tooltip can repeat its item's target with the same bounds.
+    check(len({tuple(n["rect"]) for n in matches}) <= 1, (key, matches))
+    return matches[-1] if matches else None
+
+
+def node(send, key, **attrs):
+    return wait(f"{key} {attrs}", lambda: find(send, key, **attrs))
+
+
+def center(target):
+    x, y, w, h = target["rect"]
+    check(w > 0 and h > 0, target)
+    return round(x + w / 2), round(y + h / 2)
+
+
+def mouse(send, event, point):
+    send("ui.mouse." + event, window="main", button="left", x=point[0], y=point[1])
+    time.sleep(.06)
+
+
+def click(send, key):
+    point = center(node(send, key, enabled=True, interactive=True))
+    for event in ("move", "press", "release"):
+        mouse(send, event, point)
+
+
+def workspace(send, action):
+    print("Window > Workspace >", action, flush=True)
+    click(send, "menu.window")
+    mouse(send, "move", center(node(send, "menu.window.workspace")))
+    click(send, "workspace." + action)
+    wait("workspace menu dismissed", lambda: not find(send, "menu.window.workspace"))
+
+
+def enter(send, key, text):
+    # An empty search field exposes its localized placeholder as the accessibility value.
+    field = node(send, key, kind="text-field", enabled=True)
+    target = {k: field[k] for k in ("window", "panel", "kind", "id")}
+    send("ui.type", **target, text=text)
+    node(send, key, value=text, focused=True)
+    if key == "browser.search":
+        send("ui.key", **target, key="Enter")
+        node(send, key, value=text, focused=False)
+
+
+def dock(layout):
+    return {key: layout[key] for key in ("version", "root", "content_collapsed") if key in layout}
+
+
+def viewport(send):
+    return node(send, "viewport.surface", kind="viewport", panel="view")["rect"]
+
+
+def resize(send, delta):
+    x, y, width, height = viewport(send)
+    start = (round(x), round(y + height / 2))
+    end = (start[0] + delta, start[1])
+    before = send("ui.layout.get")["root"]["children"][0]["ratio"]
+    mouse(send, "move", start)
+    mouse(send, "press", start)
+    mouse(send, "move", end)
+    mouse(send, "release", end)
+    after = send("ui.layout.get")["root"]["children"][0]["ratio"]
+    check((after - before) * delta > 0, ("split ratio", before, after))
+    rect = viewport(send)
+    check(abs(rect[0] - end[0]) <= 2 and (width - rect[2]) * delta > 0, ("split bounds", x, width, rect))
+    return rect
+
+
+def document(send, case):
+    panel = CASES[case][0]
+    check(state(send, panel) == "attached", ("missing document", panel))
+    check(all(state(send, c[0]) == "hidden" for k, c in CASES.items() if k != case), "Foreign document")
+    send("ui.activate", panel=panel)
+    target = node(send, "script.editor", panel=panel, kind="editor", value=panel.split(":", 1)[1],
+                  enabled=True, interactive=True)
+    click(send, "script.editor")
+    node(send, "script.editor", panel=panel, focused=True)
+    send("ui.activate", panel="view")
+    viewport(send)
+    return target
+
+
+def browser(send, case, edit):
+    _, folder, query, filename = CASES[case]
+    if edit:
+        click(send, "browser.tree." + folder)
+    crumb = node(send, "browser.crumb.1", kind="crumb", label=folder, value="current")
+    if edit:
+        enter(send, "browser.search", query)
+    field = node(send, "browser.search", value=query)
+    result = node(send, f"browser.slice.{folder}/{filename}", kind="asset-slice", interactive=True)
+    return dict(crumb=crumb, search=field, result=result)
+
+
+def private_layout(send, store, known):
+    # Verify a real save by this Editor before ever enabling the personal preset path.
+    files = set((store / "projects").glob("*/layout.json")) - known
+    check(len(files) == 1, ("No unique private project layout", files))
+    path = files.pop()
+    check(path.resolve() == path and (store / "personal").resolve() == store / "personal", path)
+    check(dock(read(path)) == dock(send("ui.layout.get")), path)
+    return path
+
+
+def prepare(send, store, case, known, record):
+    initial = dock(send("ui.layout.get"))
+    check(not initial.get("content_collapsed") and abs(initial["root"]["children"][0]["ratio"] - .20) < .001,
+          ("Expected a fresh Scene layout", initial))
+    check(all(state(send, c[0]) == "hidden" for c in CASES.values()), "Leaked project documents")
+    check(node(send, "browser.search")["value"] not in {c[2] for c in CASES.values()}, "Leaked search")
+    node(send, "browser.crumb.0", kind="crumb", value="current")
+    record["sceneViewport"] = viewport(send)
+    workspace(send, "wide")
+    wait("collapsed dock", lambda: send("ui.layout.get").get("content_collapsed"))
+    wide = viewport(send)
+    record["wideViewport"] = wide
+    check(all(wide[i] > record["sceneViewport"][i] for i in (2, 3)), record)
+    path = private_layout(send, store, known)
+    record["layoutPath"] = str(path)
+    workspace(send, "collapse")
+    node(send, "browser.search")
+    send("ui.open", panel=CASES[case][0])
+    wait("attached document", lambda: state(send, CASES[case][0]) == "attached")
+    document(send, case)
+    preset = store / "personal" / ("preset-" + PRESET + ".json")
+    if case == "A":
+        record["customViewport"] = resize(send, 96)
+        custom = dock(send("ui.layout.get"))
+        check(not list(preset.parent.glob("*")) and not preset.exists(), preset)
+        workspace(send, "save_as")
+        enter(send, "workspace.name", PRESET)
+        click(send, "workspace.confirm")
+        wait("saved private preset", preset.is_file)
+        wait("save dialog dismissed", lambda: not find(send, "workspace.confirm"))
+        check(read(preset) == custom and "script:" not in preset.read_text("utf-8"), read(preset))
+    check(list(preset.parent.iterdir()) == [preset] and preset.resolve() == preset, preset)
+    workspace(send, "scene")
+    wait("built-in Scene restored", lambda: dock(send("ui.layout.get")) == initial)
+    check(state(send, CASES[case][0]) == "attached", case)
+    workspace(send, "load")
+    node(send, "workspace.select", value=PRESET)
+    click(send, "workspace.confirm")
+    wait("personal layout applied", lambda: dock(send("ui.layout.get")) == read(preset))
+    record["presetViewport"] = viewport(send)
+    record["document"] = document(send, case)
+    if case == "B":
+        resize(send, -64)
+    record.update(viewport=viewport(send), layout=dock(send("ui.layout.get")), browser=browser(send, case, True))
+    return path
+
+
+def check_disk(path, case, record):
+    layout = read(path)
+    panel, folder, query, _ = CASES[case]
+    check(dock(layout) == record["layout"], layout)
+    check([w["panel"] for w in layout["floating"] if w.get("attached")] == [panel], layout)
+    bucket = read(path.with_name("browser.json"))["roots"]["content"]
+    check((bucket["current"], bucket["search"]) == (folder, query), bucket)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--build", required=True, type=Path)
+    parser.add_argument("--out", required=True, type=Path)
+    args = parser.parse_args()
+    build, out = args.build.resolve(), args.out.resolve()
+    cache = (build / "CMakeCache.txt").read_text("utf-8").splitlines()
+    check(os.name == "nt" and any(line.startswith("CMAKE_HOME_DIRECTORY:INTERNAL=")
+          and Path(line.split("=", 1)[1]) == ROOT for line in cache), "Use this checkout's Windows Editor build")
+    check((ROOT / "build").resolve() == ROOT / "build" and ROOT / "build" in out.parents,
+          "Use a fresh --out under this checkout's build directory to exclude recent-project writes")
+    checkout_state()
+    out.mkdir(parents=True, exist_ok=False)
+    for subdir in ("AppData/Local", "AppData/Roaming", "Temp"):
+        (out / "profile" / subdir).mkdir(parents=True)
+    store = out / "profile/AppData/Local/WorldEngine/Editor/workspaces"
+    exe = stage(build, out, "Editor")
+    projects = {key: project_copy(out / key) for key in CASES}
+    check(len({(p / "project.we.yaml").read_bytes() for p in projects.values()}) == 1, projects)
+    documents = {p / "assets" / CASES[k][0].split(":", 1)[1] for k, p in projects.items()}
+    protected = {p: p.read_bytes() for p in documents}
+    evidence, paths, previous = {}, {}, {}
+    try:
+        for case in ("A", "B", "A-restart", "B-restart"):
+            key = case[0]
+            record = evidence[case] = {}
+            with editor(exe, projects[key], out, case, record) as send:
+                if case == key:
+                    paths[key] = prepare(send, store, key, set(paths.values()), record)
+                    custom = evidence["A"]["customViewport"]
+                    check(all(abs(x - y) <= 2 for x, y in zip(custom, record["presetViewport"])), record)
+                else:
+                    original = evidence[key]
+                    check(dock(send("ui.layout.get")) == original["layout"], case)
+                    wait("document restored before activation", lambda: state(send, CASES[key][0]) == "attached")
+                    record["document"] = document(send, key)
+                    record.update(viewport=viewport(send), browser=browser(send, key, False))
+                    check(all(abs(x - y) <= 2 for x, y in zip(original["viewport"], record["viewport"])), record)
+            check_disk(paths[key], key, evidence[key])
+            check(set((store / "projects").glob("*/layout.json")) == set(paths.values()), paths)
+            check(all(p.read_bytes() == data for p, data in protected.items()), "Unexpected change outside active project")
+            if case == "A":
+                preset = store / "personal" / ("preset-" + PRESET + ".json")
+                protected[preset] = preset.read_bytes()
+            for p, data in previous.items():
+                if p.parent != paths[key].parent:
+                    check(p.read_bytes() == data, ("Other project changed", p))
+            for p in (paths[key], paths[key].with_name("browser.json")):
+                previous[p] = p.read_bytes()
+        check(evidence["A"]["layout"] != evidence["B"]["layout"], "Projects have identical layouts")
+    finally:
+        (out / "workspaces.json").write_text(json.dumps(evidence, indent=2, ensure_ascii=False), encoding="utf-8")
+    print("PASS: private personal workspace, per-project geometry, documents and browser state after restart")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,5 +1,6 @@
 #include "wldpch.h"
 #include "World/UI/UiInputRouter.h"
+#include "World/UI/UiNativeControls.h"
 
 #include "World/Core/KeyCodes.h"
 #include "World/UI/UiNodeRegistry.h"
@@ -52,7 +53,10 @@ namespace World::UI
 					return true;
 				}
 			}
-			return false;
+			return std::any_of(input.Events.begin(), input.Events.end(), [](const auto& event) {
+				using Kind = Wui::WuiEventKind;
+				return event.Kind == Kind::PointerDown || event.Kind == Kind::PointerUp || event.Kind == Kind::PointerCancel;
+			});
 		}
 
 		glm::vec2 NodeCenter(const UiNodeInstance& node)
@@ -154,30 +158,32 @@ namespace World::UI
 
 	bool UiInputRouter::IsFocusable(const UiNodeInstance& node, const UiViewport& viewport)
 	{
-		return IsInteractiveType(node) && IsNodeEnabled(node) && IsNodeVisible(node, viewport);
+		return node.LayoutVisible && IsInteractiveType(node) && IsNodeEnabled(node) && IsNodeVisible(node, viewport);
 	}
 
 	bool UiInputRouter::CanFocus(const UiScreen& screen, const UiNodeInstance& node)
 	{
-		if (!IsFocusable(node, screen.Viewport()))
+		if (!node.LayoutVisible || !IsFocusable(node, screen.Viewport()))
 			return false;
 		const auto& content = screen.Viewport().ContentRect;
 		float left = std::max(node.Rect.X, content.X);
 		float top = std::max(node.Rect.Y, content.Y);
 		float right = std::min(node.Rect.X + node.Rect.W, content.X + content.W);
 		float bottom = std::min(node.Rect.Y + node.Rect.H, content.Y + content.H);
+		const auto intersect = [&](const Wui::WuiRect& clip) {
+			left = std::max(left, clip.X);
+			top = std::max(top, clip.Y);
+			right = std::min(right, clip.X + clip.W);
+			bottom = std::min(bottom, clip.Y + clip.H);
+		};
+		if (node.HasLayoutClip) intersect(node.LayoutClip);
 		for (int index = node.Parent; index >= 0;)
 		{
 			const auto& ancestor = screen.Nodes()[static_cast<std::size_t>(index)];
-			if (!IsNodeEnabled(ancestor) || !BoolProp(ancestor, "visible", true))
+			if (!ancestor.LayoutVisible || !IsNodeEnabled(ancestor) || !BoolProp(ancestor, "visible", true))
 				return false;
-			if (screen.IsScrollContainer(ancestor))
-			{
-				left = std::max(left, ancestor.Rect.X);
-				top = std::max(top, ancestor.Rect.Y);
-				right = std::min(right, ancestor.Rect.X + ancestor.Rect.W);
-				bottom = std::min(bottom, ancestor.Rect.Y + ancestor.Rect.H);
-			}
+			if (ancestor.HasLayoutClip) intersect(ancestor.LayoutClip);
+			if (screen.IsScrollContainer(ancestor)) intersect(ancestor.Rect);
 			index = ancestor.Parent;
 		}
 		return left < right && top < bottom;
@@ -185,7 +191,7 @@ namespace World::UI
 
 	bool UiInputRouter::IsScrollContainer(const UiNodeInstance& node)
 	{
-		if (BoolProp(node, "scrollable", false) || BoolProp(node, "scroll", false))
+		if (node.LayoutScroll || BoolProp(node, "scrollable", false) || BoolProp(node, "scroll", false))
 			return true;
 		const std::string* overflow = FindProp(node, "overflow");
 		return overflow != nullptr && (*overflow == "scroll" || *overflow == "auto" || *overflow == "Scroll");
@@ -246,8 +252,29 @@ namespace World::UI
 		if (m_FocusedId.empty())
 			return;
 		const UiNodeInstance* node = screen.Find(m_FocusedId);
-		if (node == nullptr || !CanFocus(screen, *node) || (m_Editing && !IsTextFieldNode(*node)))
-			ClearFocus();
+		if (node && CanFocus(screen, *node) && (!m_Editing || IsTextFieldNode(*node))) return;
+		const bool hidden = node && !node->LayoutVisible;
+		ClearFocus();
+		if (!hidden) return;
+		CancelCapture();
+		// A responsive reflow keeps identity. If this control disappears,
+		// prefer its nearest focusable sibling, then the enclosing group.
+		const auto& nodes = screen.Nodes();
+		const auto* owner = node;
+		while (owner->Parent >= 0)
+		{
+			const auto& group = nodes[owner->Parent];
+			const auto& siblings = group.Children;
+			const auto index = std::find(siblings.begin(), siblings.end(), int(owner - nodes.data())) - siblings.begin();
+			for (size_t d = 1; d < siblings.size(); ++d)
+			{
+				if (index + d < siblings.size() && SetFocus(screen, nodes[siblings[index + d]].Id)) return;
+				if (size_t(index) >= d && SetFocus(screen, nodes[siblings[index - d]].Id)) return;
+			}
+			if (SetFocus(screen, group.Id)) return;
+			owner = &group;
+		}
+		MoveFocusLinear(screen, 1);
 	}
 
 	bool UiInputRouter::MoveFocusLinear(const UiScreen& screen, int delta)
@@ -468,6 +495,12 @@ namespace World::UI
 
 	void UiInputRouter::HandleKeyboard(const UiScreen& screen, const Wui::WuiInputState& input)
 	{
+		if (HasCapture() && WasTriggered(input, World::Escape))
+		{
+			CancelCapture();
+			m_Frame.PointerConsumed = m_Frame.KeyboardConsumed = true;
+			return;
+		}
 		const bool tab = WasTriggered(input, World::Tab);
 		const bool activate = PressedOnce(input, World::Enter) ||
 			PressedOnce(input, World::KPEnter) || PressedOnce(input, World::Space);
@@ -476,7 +509,7 @@ namespace World::UI
 		{
 			if (m_Domain == UiFocusDomain::Text)
 				m_Domain = UiFocusDomain::Navigation;
-			m_Frame.KeyboardConsumed = MoveFocusLinear(screen, input.Shift ? -1 : 1);
+			m_Frame.KeyboardConsumed |= MoveFocusLinear(screen, input.Shift ? -1 : 1);
 			return;
 		}
 
@@ -511,7 +544,7 @@ namespace World::UI
 		if (directionPressed && !m_FocusedId.empty())
 			m_Frame.KeyboardConsumed = true;
 
-		if (activate && !HasCapture() && m_Frame.CommandsEmitted == 0)
+		if (activate && !HasCapture())
 		{
 			const UiNodeInstance* focused = m_FocusedId.empty() ? nullptr : screen.Find(m_FocusedId);
 			if (focused != nullptr && CanFocus(screen, *focused))
@@ -557,6 +590,8 @@ namespace World::UI
 		ClearFocus();
 		m_Owner = nullptr;
 		m_PageInstance = 0;
+		m_InputMount = 0;
+		m_NavigatorRevision = 0;
 		m_Frame = {};
 		m_TextPresets.clear();
 		m_EditingText.clear();
@@ -567,7 +602,19 @@ namespace World::UI
 		m_Dragging = false;
 		m_DragNodeId.clear();
 		m_PressedNodeId.clear();
+		m_PressedNodeKey.clear();
+		m_PressedType.clear();
+		m_PressedDocument.clear();
+		m_PressedControlGeneration = 0;
 		m_PressCancelled = false;
+	}
+
+	bool UiInputRouter::SameControl(const UiNodeInstance& node) const
+	{
+		if (!m_Owner || !node.Source || m_PressedType != node.Type || m_PressedNodeKey != node.Source->NodeKey ||
+			m_PressedControlGeneration != NativeControlGeneration(node.Type)) return false;
+		const auto& doc = m_Owner->Document();
+		return m_PressedDocument == (doc.DocumentKey.empty() ? doc.Screen : doc.DocumentKey);
 	}
 
 	void UiInputRouter::Refresh(const UiScreen& screen, glm::vec2 pointer)
@@ -578,31 +625,25 @@ namespace World::UI
 		if (m_Dragging)
 		{
 			const auto* node = screen.Find(m_DragNodeId);
-			if (!node || !IsSliderNode(*node) || !CanFocus(screen, *node))
+			if (!node || !SameControl(*node) || !IsSliderNode(*node) || !CanFocus(screen, *node))
 				CancelCapture();
 			else
 				m_Frame.HitId = m_DragNodeId;
 		}
-		if (!m_PressedNodeId.empty() && m_PressedNodeId != m_Frame.HitId)
+		if (!m_PressedNodeId.empty() && (!target || m_PressedNodeId != target->Id || !SameControl(*target)))
 			m_PressCancelled = true;
 	}
 
-	bool UiInputRouter::Route(const UiScreen& screen, const Wui::WuiInputState& input, UiScreen* scrollTarget)
+	void UiInputRouter::RoutePointer(const UiScreen& screen, glm::vec2 position, bool pressed, bool released,
+		bool held, bool moved, bool otherButton)
 	{
-		m_Frame = {};
-		m_Frame.Focus.From = m_FocusedId;
-		const bool wasEditing = m_Editing;
 		const bool captured = HasCapture();
-		Refresh(screen, input.MousePos);
-		const UiNodeInstance* hit = screen.HitTest(input.MousePos);
-		const UiNodeInstance* target = ResolveTarget(screen, hit);
-		const bool pressed = input.MouseClicked[0] || input.MouseDoubleClicked[0];
-		const bool released = input.MouseReleased[0];
-		const glm::vec2 designPoint = screen.Viewport().PhysicalToDesign(input.MousePos);
-		m_Frame.PointerConsumed = ((captured && !pressed) || target != nullptr) && HasPointerEvent(input);
+		Refresh(screen, position);
+		const auto* target = ResolveTarget(screen, screen.HitTest(position));
+		m_Frame.PointerConsumed |= (captured || target != nullptr) && (pressed || released || held || otherButton);
 
-		// A press edge owns the gesture. Merely moving a held button over a widget
-		// must never acquire focus, begin a drag or commit somebody else's press.
+		// The down edge alone acquires a gesture. Activation requires an up on
+		// that exact control, with no intervening cancellation or exit.
 		if (pressed)
 		{
 			CancelCapture();
@@ -611,75 +652,150 @@ namespace World::UI
 				CommitEditing(screen);
 				m_Frame.PointerConsumed = true;
 			}
-			if (target != nullptr)
+			if (target && IsTextFieldNode(*target))
 			{
-				if (IsTextFieldNode(*target))
+				if (!m_Editing) BeginEditing(*target);
+			}
+			else if (target && target->Source)
+			{
+				SetFocusedInternal(target->Id, UiFocusDomain::Navigation);
+				const auto& doc = screen.Document();
+				m_PressedDocument = doc.DocumentKey.empty() ? doc.Screen : doc.DocumentKey;
+				m_PressedNodeKey = target->Source->NodeKey;
+				m_PressedType = target->Type;
+				m_PressedControlGeneration = NativeControlGeneration(target->Type);
+				if (IsSliderNode(*target))
 				{
-					if (!m_Editing)
-						BeginEditing(*target);
+					m_Dragging = true;
+					m_DragNodeId = target->Id;
 				}
-				else
-				{
-					SetFocusedInternal(target->Id, UiFocusDomain::Navigation);
-					if (IsSliderNode(*target))
-					{
-						m_Dragging = true;
-						m_DragNodeId = target->Id;
-					}
-					else
-					{
-						m_PressedNodeId = target->Id;
-						if (screen.Document().FormatVersion < kUiDocumentIdentityVersion)
-							EmitClick(*target);
-					}
-				}
+				else m_PressedNodeId = target->Id;
 			}
 		}
-
 		if (m_Dragging)
 		{
-			const UiNodeInstance* node = screen.Find(m_DragNodeId);
-			if (node && (pressed || input.MouseDown[0] || released))
+			const auto* node = screen.Find(m_DragNodeId);
+			if (node && (pressed || (moved && held) || released))
 			{
-				const std::string value = FormatNumber(SliderValueFromPointer(*node, designPoint));
-				if (pressed || !released)
-					EmitNodeEvent(*node, ChangeEventName(), value);
-				if (released)
-					EmitNodeEvent(*node, CommitEventName(), value);
+				const auto value = FormatNumber(SliderValueFromPointer(*node, screen.Viewport().PhysicalToDesign(position)));
+				if (pressed || (moved && held && !released)) EmitNodeEvent(*node, ChangeEventName(), value);
+				if (released) EmitNodeEvent(*node, CommitEventName(), value);
 			}
 		}
-		else if (released && !m_PressCancelled && target && target->Id == m_PressedNodeId &&
-			screen.Document().FormatVersion >= kUiDocumentIdentityVersion)
-		{
+		else if (released && !m_PressCancelled && target && target->Id == m_PressedNodeId && SameControl(*target))
 			EmitClick(*target);
-		}
-		if (released || !input.MouseDown[0])
-			CancelCapture();
+		if (released) CancelCapture();
+	}
 
-		if (input.Wheel != 0.0f)
+	void UiInputRouter::RouteWheel(const UiScreen& screen, glm::vec2 position, float delta, UiScreen* scrollTarget)
+	{
+		if (!std::isfinite(delta) || delta == 0.0f) return;
+		const auto* scroller = ResolveScrollContainer(screen, screen.HitTest(position));
+		if (!scroller) return;
+		m_Frame.WheelConsumed = true;
+		m_Frame.WheelTargetId = scroller->Id;
+		if (scrollTarget)
 		{
-			const UiNodeInstance* scroller = ResolveScrollContainer(screen, hit);
-			if (scroller != nullptr)
+			const float step = NumberProp(*scroller, "scrollStep", 40.0f);
+			glm::vec2 offset = screen.ScrollOffset(scroller->Id);
+			offset.y -= delta * step;
+			scrollTarget->SetScrollOffset(scroller->Id, offset);
+		}
+	}
+
+	bool UiInputRouter::Route(const UiScreen& screen, const Wui::WuiInputState& input, UiScreen* scrollTarget)
+	{
+		using Kind = Wui::WuiEventKind;
+		m_Frame = {};
+		m_Frame.Focus.From = m_FocusedId;
+		m_Frame.TextConsumed = m_Editing;
+		ValidateFocus(screen);
+		const auto keyboard = [&](const Wui::WuiInputState& sample) {
+			if (m_Editing) HandleEditingKeyboard(screen, sample);
+			else HandleKeyboard(screen, sample);
+			m_Frame.TextConsumed |= m_Editing;
+		};
+		if (input.Events.empty())
+		{
+			// Standalone callers may only have the legacy scalar snapshot.
+			const bool pressed = input.MouseClicked[0] || input.MouseDoubleClicked[0];
+			const bool wasEditing = m_Editing;
+			RoutePointer(screen, input.MousePos, pressed, input.MouseReleased[0], input.MouseDown[0], true,
+				HasPointerEvent(input));
+			if (!input.MouseDown[0]) CancelCapture();
+			RouteWheel(screen, input.MousePos, input.Wheel, scrollTarget);
+			m_Frame.TextConsumed |= m_Editing;
+			if (!wasEditing || m_Editing) keyboard(input);
+		}
+		else
+		{
+			// Events already carry their collection-time design coordinates.
+			// Do not replay the aggregate click/key bits, nor apply the final
+			// cursor position retroactively to earlier edges in this batch.
+			bool held = HasCapture();
+			bool positioned = false;
+			Wui::WuiInputState key;
+			for (const auto& event : input.Events)
 			{
-				m_Frame.WheelConsumed = true;
-				m_Frame.WheelTargetId = scroller->Id;
-				if (scrollTarget != nullptr)
+				switch (event.Kind)
 				{
-					const float step = NumberProp(*scroller, "scrollStep", 40.0f);
-					glm::vec2 offset = screen.ScrollOffset(scroller->Id);
-					offset.y += -input.Wheel * step;
-					scrollTarget->SetScrollOffset(scroller->Id, offset);
+				case Kind::PointerCancel:
+					if (event.Code == 0)
+					{
+						m_Frame.PointerConsumed |= HasCapture();
+						CancelCapture();
+						held = false;
+					}
+					break;
+				case Kind::PointerMove:
+				case Kind::PointerDown:
+				case Kind::PointerUp:
+				{
+					const bool move = event.Kind == Kind::PointerMove;
+					if (!move && event.Code >= 3) break;
+					const bool down = event.Kind == Kind::PointerDown && event.Code == 0;
+					const bool up = event.Kind == Kind::PointerUp && event.Code == 0;
+					if (down || up) held = down;
+					RoutePointer(screen, event.Position, down, up, held, move, !move && event.Code != 0);
+					positioned = true;
+					m_Frame.TextConsumed |= m_Editing;
+					break;
+				}
+				case Kind::Wheel:
+					Refresh(screen, event.Position);
+					positioned = true;
+					RouteWheel(screen, event.Position, event.Scroll.y, scrollTarget);
+					break;
+				case Kind::KeyDown:
+				case Kind::KeyRepeat:
+				case Kind::Text:
+					key.Ctrl = event.Ctrl;
+					key.Shift = event.Shift;
+					key.Alt = event.Alt;
+					if (event.Kind == Kind::Text) key.TextInput.push_back(event.Code);
+					else if (event.Kind == Kind::KeyRepeat) key.KeyRepeated.push_back(event.Code);
+					else key.KeyPressed.push_back(event.Code);
+					keyboard(key);
+					key.KeyPressed.clear();
+					key.KeyRepeated.clear();
+					key.TextInput.clear();
+					break;
+				case Kind::KeyUp: break;
 				}
 			}
+			if (!positioned)
+			{
+				Refresh(screen, input.MousePos);
+				if (HasCapture() && !input.MouseDown[0])
+				{
+					// Device suppression or a lost up cannot commit a held control.
+					m_Frame.PointerConsumed = true;
+					CancelCapture();
+				}
+			}
+			m_Frame.PointerConsumed |= HasCapture() && held;
 		}
-
-		if (m_Editing)
-			HandleEditingKeyboard(screen, input);
-		else if (wasEditing)
-			m_Frame.KeyboardConsumed = true;
-		else
-			HandleKeyboard(screen, input);
-
+		m_Frame.KeyboardConsumed |= m_Frame.TextConsumed;
 		m_Frame.Focus.To = m_FocusedId;
 		m_Frame.Focus.Changed = m_Frame.Focus.From != m_Frame.Focus.To;
 		return m_Frame.PointerConsumed;
@@ -688,10 +804,26 @@ namespace World::UI
 	bool UiInputRouter::UpdatePage(const UiScreen& screen, const Wui::WuiInputState& input,
 		uint64_t instance, bool modal, UiScreen* scrollTarget)
 	{
-		if (m_Owner && (m_Owner != &screen || (m_PageInstance && m_PageInstance != instance)))
+		uint64_t mount = input.SourceMount;
+		for (const auto& event : input.Events)
+		{
+			if (!event.Mount) continue;
+			if (mount && mount != event.Mount)
+			{
+				const bool captured = HasCapture();
+				Reset();
+				m_Frame.PointerConsumed = captured || (modal && m_ModalBarrier);
+				m_Frame.KeyboardConsumed = modal && m_ModalBarrier;
+				return m_Frame.PointerConsumed;
+			}
+			mount = event.Mount;
+		}
+		if (m_Owner && (m_Owner != &screen || ((m_PageInstance || HasCapture()) && m_PageInstance != instance) ||
+			(m_InputMount && mount && m_InputMount != mount)))
 			Reset();
 		m_Owner = &screen;
 		m_PageInstance = instance;
+		if (mount) m_InputMount = mount;
 		Route(screen, input, scrollTarget);
 		if (modal && m_ModalBarrier)
 		{
@@ -700,7 +832,8 @@ namespace World::UI
 				m_Frame.ModalBarrier = true;
 				m_Frame.PointerConsumed = true;
 			}
-			m_Frame.WheelConsumed |= input.Wheel != 0.0f;
+			m_Frame.WheelConsumed |= input.Wheel != 0.0f || std::any_of(input.Events.begin(), input.Events.end(),
+				[](const auto& event) { return event.Kind == Wui::WuiEventKind::Wheel; });
 			m_Frame.KeyboardConsumed = true;
 		}
 		return m_Frame.PointerConsumed;
@@ -736,6 +869,11 @@ namespace World::UI
 			Reset();
 			return false;
 		}
-		return UpdatePage(*page->Screen, input, page->Instance, navigator.TopLayer() != UiLayer::Page);
+		// A modal may have opened and closed between two samples, exposing
+		// the identical page and instance while invalidating its old gesture.
+		if (m_NavigatorRevision && m_NavigatorRevision != navigator.Revision()) Reset();
+		const bool consumed = UpdatePage(*page->Screen, input, page->Instance, navigator.TopLayer() != UiLayer::Page);
+		m_NavigatorRevision = navigator.Revision();
+		return consumed;
 	}
 }

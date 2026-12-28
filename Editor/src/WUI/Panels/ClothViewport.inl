@@ -153,9 +153,8 @@ namespace
 		const bool overScene = !blocked && ctx.IsHovered(rect) && !input.Alt && !input.MouseDown[1] && !input.MouseDown[2];
 		const bool escape = !textFocus && ctx.WasKeyPressed(KeyCodes::Escape) &&
 			(overScene || ctx.Focus() == Wui::HashId("viewport"));
-		const bool cutRelease = stroke.Mode == Tool::Cut && input.MouseReleased[0] && !input.MouseDown[0];
 		if (stroke.Mode != Tool::Select &&
-			(!eligible || !overScene || textFocus || escape || stroke.Owner != selected || (!input.MouseDown[0] && !cutRelease) ||
+			(!eligible || !overScene || textFocus || escape || stroke.Owner != selected ||
 			 For(selected).Mode != stroke.Mode))
 			EndStroke(host, stroke);
 		if (!eligible) { SyncWeightPreview({}); return false; }
@@ -174,6 +173,26 @@ namespace
 		const bool canGrab = !physical || (physical->Enabled && physical->AllowGrab);
 		const bool canCut = physical && physical->Enabled && physical->Cutting;
 		const bool enabled = brush || (mode == Tool::Grab ? canGrab : canCut);
+		const auto toolId = Wui::HashId("viewport.cloth.tool");
+		const uint64_t owner = selected.HasComponent<UUIDComponent>()
+			? static_cast<uint64_t>(selected.GetComponent<UUIDComponent>().ID) : static_cast<uint64_t>(handle);
+		const auto gesture = ctx.RouteDragTarget(toolId, rect, "viewport", enabled && !textFocus,
+			owner ^ (uint64_t(mode) << 56));
+		if (stroke.Mode != Tool::Select && (gesture.Pressed || gesture.Cancelled ||
+			(!gesture.Held && !gesture.Released) || ctx.Focus() != Wui::HashId("viewport")))
+			EndStroke(host, stroke);
+		// Finalize the last paint sample or grab even if a down/up pair was
+		// delivered together or the final ray leaves the cloth silhouette.
+		struct FinishOnRelease
+		{
+			ViewportHost& Host;
+			Stroke& Active;
+			bool Released;
+			~FinishOnRelease()
+			{
+				if (Released && Active.Mode != Tool::Select) EndStroke(Host, Active);
+			}
+		} finish { host, stroke, gesture.Released };
 		const auto* frame = ClothSystem::GetFrame(*scene, handle);
 		const bool slipped = stroke.Mode == Tool::Grab && frame && frame->GripSlipped;
 
@@ -188,6 +207,23 @@ namespace
 				: smooth ? Wui::Tr("viewport.cloth.smooth", "Smooth  ·  [ ] radius  ·  Esc to exit")
 					: Wui::Tr("viewport.cloth.paint", "Paint  ·  Shift to smooth  ·  [ ] radius  ·  Esc to exit");
 		Wui::ClipScope clip(ctx, rect);
+		auto& access = Wui::WuiAccessibility::Get();
+		if (access.Enabled())
+		{
+			Wui::WuiAccessNode node;
+			node.Id = toolId;
+			node.Window = ctx.WindowKey();
+			node.Panel = ctx.PanelId();
+			node.Kind = "viewport";
+			node.Label = Wui::Tr("panel.properties.fabric.Tool", "Viewport tool");
+			node.Value = "owner=" + std::to_string(owner) + " mode=" + std::to_string(static_cast<int>(mode)) +
+				" held=" + std::to_string(gesture.Held) + " cuts=" + std::to_string(frame ? frame->CutSegments : 0);
+			node.Tooltip = hint;
+			node.Rect = rect;
+			node.Enabled = node.Interactive = enabled && !textFocus;
+			node.Focused = ctx.Focus() == Wui::HashId("viewport");
+			access.Register(node);
+		}
 		const float width = std::min(rect.W - theme.Pad * 2, ctx.MeasureTextWidth(hint, theme.FontSizeSmall) + theme.Pad * 2);
 		// Leave the lower corners for partition, LOD and axis overlays, including in narrow docks.
 		const float top = rect.Y + theme.ControlHeight + theme.Pad * 3;
@@ -208,6 +244,7 @@ namespace
 			if (stroke.Mode != Tool::Select) EndStroke(host, stroke);
 			return true;
 		}
+		if (gesture.Pressed) ctx.SetFocus(Wui::HashId("viewport"));
 		if (mode == Tool::Cut)
 		{
 			// OS focus loss may synthesize a mouse-up. Only accept a real
@@ -222,7 +259,7 @@ namespace
 				return true;
 			}
 			if (stroke.Mode == Tool::Cut && (ctx.Focus() != Wui::HashId("viewport") ||
-				ctx.Frame() != stroke.LastCutFrame + 1 || input.MouseClicked[0]))
+				ctx.Frame() != stroke.LastCutFrame + 1))
 				EndStroke(host, stroke);
 		}
 		// Keep the stroke latched until mouse-up. EndStroke then explicitly
@@ -241,7 +278,9 @@ namespace
 			if (step) radius = std::clamp(radius * (step > 0 ? 1.25f : 0.8f), brush ? 0.005f : 0.001f, brush ? 5.0f : 0.25f);
 		}
 
-		const glm::vec2 local = input.MousePos - glm::vec2(rect.X, rect.Y);
+		const auto pointer = gesture.Pressed && mode != Tool::Cut ? gesture.PressPosition
+			: gesture.Released ? gesture.ReleasePosition : input.MousePos;
+		const glm::vec2 local = pointer - glm::vec2(rect.X, rect.Y);
 		const auto camera = host.GetGizmoCamera();
 		const glm::mat4 inv = glm::inverse(camera.ViewProjection);
 		auto ray = [&](glm::vec2 at, glm::vec3& origin, glm::vec3& direction)
@@ -302,12 +341,11 @@ namespace
 		{
 			// The inspector selects the only editable garment. Arm on blank
 			// space too, so a single event can cross both hems of the cloth.
-			if (ctx.IsClicked(rect) && input.MouseDown[0] && ctx.Focus() == Wui::HashId("viewport"))
+			if (gesture.Pressed && ctx.Focus() == Wui::HashId("viewport"))
 			{
-				ctx.ConsumePointerClick();
 				stroke.Owner = selected;
 				stroke.Mode = Tool::Cut;
-				stroke.LastCursor = local;
+				stroke.LastCursor = gesture.PressPosition - glm::vec2(rect.X, rect.Y);
 				work.Error.clear();
 			}
 			const bool tracking = stroke.Mode == Tool::Cut;
@@ -321,7 +359,7 @@ namespace
 			{
 				// Preserve the press-time ID check for animated geometry which
 				// can differ from the cached, unskinned occluder meshes.
-				if (tracking && input.MouseClicked[0])
+				if (tracking && gesture.Pressed)
 				{
 					const auto front = host.PickEntityAt(local);
 					if (front.IsValid() && front != selected)
@@ -357,7 +395,6 @@ namespace
 				stroke.HasPoint = true;
 				stroke.LastCursor = local;
 			}
-			if (cutRelease) EndStroke(host, stroke);
 			return true;
 		}
 		auto visibleHit = [&](const glm::vec3& start, const glm::vec3& dir, ClothHit& hit)
@@ -381,12 +418,11 @@ namespace
 		if (hit.Vertex >= frame->Positions.size()) return true;
 		drawFootprint(hit.Vertex, mode == Tool::Grab ? frame->Positions[hit.Vertex] : hit.Point);
 
-		if (ctx.IsClicked(rect) && stroke.Mode == Tool::Select)
+		if (gesture.Pressed && stroke.Mode == Tool::Select)
 		{
 			// The rendered entity ID also rejects animated and skinned occluders.
 			const Entity front = host.PickEntityAt(local);
 			if (front.IsValid() && front != selected) return true;
-			ctx.ConsumePointerClick();
 			stroke.Owner = selected;
 			stroke.Mode = mode;
 			stroke.Vertex = hit.Vertex;
@@ -400,7 +436,7 @@ namespace
 			}
 			work.Error.clear();
 		}
-		if (stroke.Mode != mode || !input.MouseDown[0]) return true;
+		if (stroke.Mode != mode || (!gesture.Held && !gesture.Released)) return true;
 		if (brush && (!stroke.HasPoint || glm::distance(hit.Point, stroke.LastPoint) > work.Radius * 0.05f))
 		{
 			if (Paint(stroke, hit, smooth)) host.MarkDocumentDirty();

@@ -1,4 +1,5 @@
 #include "wldpch.h"
+#include "WUI/Common/PanelTargets.h"
 #include "WUI/Panels/ParticleEditorPanel.h"
 #include "World/WUI/WuiLocalization.h"
 #include "WUI/Language/SlangHighlight.h"
@@ -38,6 +39,20 @@ namespace World
 		const std::vector<std::pair<std::string_view, std::string_view>>& args)
 	{
 		return Wui::TrFormat(std::string("panel.particle_editor.") + std::string(key), fallback, args);
+	}
+
+	static std::string InlineCurveOwner(const std::string& path, const ParticleAsset& asset,
+		size_t emitter, size_t module, size_t param)
+	{
+		std::string owner = path + "/" + std::to_string(emitter);
+		if (emitter >= asset.Emitters.size()) return owner;
+		const auto& layer = asset.Emitters[emitter];
+		owner += "/" + layer.Name;
+		if (module >= layer.Modules.size()) return owner;
+		const auto& mod = layer.Modules[module];
+		owner += "/" + mod.Id;
+		if (param < mod.Parameters.size()) owner += "/" + mod.Parameters[param].Name;
+		return owner;
 	}
 
 	static std::string LocalizeParamName(const std::string& name)
@@ -1449,6 +1464,7 @@ void ParticleEditorPanel::NewAsset()
 		if (Wui::DropdownButton(ctx, Wui::HashId("vfx.bar.mod_menu"), modMenuBtn, VfxTr("bar_scratch_menu", "自定义模块菜单"), theme, m_CustomModuleMenuOpen, 12.0f))
 		{
 			m_CustomModuleMenuOpen = !m_CustomModuleMenuOpen;
+			PanelTargets::PopupOpen(ctx, Wui::HashId("vfx.bar.mod_menu"), m_CustomModuleMenuOpen);
 			if (m_CustomModuleMenuOpen)
 			{
 				m_CustomModuleMenuPos = { modMenuBtn.X, barRect.Y + barRect.H + 2.0f };
@@ -1625,7 +1641,8 @@ void ParticleEditorPanel::NewAsset()
 			Wui::BarSurface(ctx, sysRow, theme.PanelHeader, theme.Border);
 		}
 
-		if (ctx.IsHovered(sysRow) && ctx.Input().MouseClicked[0])
+		if (PanelTargets::Action(ctx, "vfx.out.system", sysRow, m_Asset.Name, theme,
+			true, PanelTargets::Id(m_LoadedPath), "tree-item").Activated)
 		{
 			m_SelectedEmitterIndex = static_cast<size_t>(-1);
 		}
@@ -1702,11 +1719,13 @@ void ParticleEditorPanel::NewAsset()
 			{
 				std::string rBufferStr(m_RenameBuffer);
 				const Wui::WuiRect rInputRect { nameRect.X, nameRect.Y + 2.0f, nameRect.W - 4.0f, 22.0f };
-				if (Wui::TextField(ctx, Wui::HashId("vfx.out.rename.field"), rInputRect, rBufferStr, theme))
-				{
-					std::snprintf(m_RenameBuffer, sizeof(m_RenameBuffer), "%s", rBufferStr.c_str());
-				}
-				if (ctx.WasKeyPressed(KeyCodes::Enter) || (ctx.Input().MouseClicked[0] && !ctx.IsHovered(rInputRect)))
+				const auto renameId = Wui::HashId("vfx.out.rename.field");
+				bool cancelled = false;
+				const bool submitted = Wui::TextField(ctx, renameId, rInputRect, rBufferStr, theme, &cancelled);
+				std::snprintf(m_RenameBuffer, sizeof(m_RenameBuffer), "%s", rBufferStr.c_str());
+				if (cancelled)
+					m_RenamingEmitterIndex = -1;
+				else if (submitted || ctx.Focus() != renameId)
 				{
 					if (rBufferStr.empty()) rBufferStr = "Emitter";
 					PushUndoSnapshot();
@@ -1717,14 +1736,17 @@ void ParticleEditorPanel::NewAsset()
 			}
 			else
 			{
-				if (ctx.IsHovered(nameRect))
+				const auto name = PanelTargets::Action(ctx, "vfx.out.name." + std::to_string(i),
+					nameRect, em.Name, theme, true, PanelTargets::Id(m_LoadedPath + "/" + em.Name), "tree-item");
+				if (name.Activated)
 				{
-					if (ctx.Input().MouseDoubleClicked[0])
+					if (name.DoubleClicked)
 					{
 						m_RenamingEmitterIndex = static_cast<int>(i);
+						ctx.SetFocus(Wui::HashId("vfx.out.rename.field"));
 						std::snprintf(m_RenameBuffer, sizeof(m_RenameBuffer), "%s", em.Name.c_str());
 					}
-					else if (ctx.Input().MouseClicked[0])
+					else
 					{
 						if (m_SelectedEmitterIndex != i)
 						{
@@ -1787,11 +1809,14 @@ void ParticleEditorPanel::NewAsset()
 			}
 
 
-			if (ctx.IsHovered(rowRect) && ctx.Input().MouseClicked[1])
+			const auto context = PanelTargets::Press(ctx, "vfx.out.context." + std::to_string(i),
+				rowRect, PanelTargets::Id(m_LoadedPath + "/" + em.Name));
+			if (context.Pressed)
 			{
 				m_SelectedEmitterIndex = i;
 				m_ContextMenuOpen = true;
-				m_ContextMenuPos = ctx.Input().MousePos;
+				m_ContextMenuPos = context.PressPosition;
+				ctx.OpenPopup(Wui::HashId("vfx.out.context"));
 				m_ContextMenuTargetEmitter = i;
 			}
 
@@ -1817,6 +1842,8 @@ void ParticleEditorPanel::NewAsset()
 
 
 		const Wui::WuiRect menuRect { m_ContextMenuPos.x, m_ContextMenuPos.y, 140.0f, 154.0f };
+		PanelTargets::Menu menu(ctx, Wui::HashId("vfx.out.context"), m_ContextMenuOpen, menuRect);
+		if (!m_ContextMenuOpen) return;
 		Wui::BarSurface(ctx, menuRect, theme.PanelHeader, theme.BorderStrong);
 
 
@@ -1833,6 +1860,7 @@ void ParticleEditorPanel::NewAsset()
 		float my = menuRect.Y + 4.0f;
 		menuBtn("vfx.ctx.rename", VfxTr("ctx_rename", "重命名 (F2)").c_str(), my, [&]() {
 			m_RenamingEmitterIndex = static_cast<int>(m_ContextMenuTargetEmitter);
+			ctx.SetFocus(Wui::HashId("vfx.out.rename.field"));
 			if (m_ContextMenuTargetEmitter < m_Asset.Emitters.size())
 				std::snprintf(m_RenameBuffer, sizeof(m_RenameBuffer), "%s", m_Asset.Emitters[m_ContextMenuTargetEmitter].Name.c_str());
 		});
@@ -1871,12 +1899,6 @@ void ParticleEditorPanel::NewAsset()
 			m_SelectedEmitterIndex = m_ContextMenuTargetEmitter;
 			DeleteSelectedEmitter();
 		});
-
-
-		if (ctx.Input().MouseClicked[0] && !ctx.IsHovered(menuRect))
-		{
-			m_ContextMenuOpen = false;
-		}
 	}
 
 	void ParticleEditorPanel::RenderCustomModuleMenu(Wui::WuiContext& ctx, const Wui::WuiTheme& theme)
@@ -1887,6 +1909,9 @@ void ParticleEditorPanel::NewAsset()
 		const float itemH = 24.0f;
 		const float menuH = 68.0f + itemH * (std::max<size_t>(1, m_ProjectCustomModules.size()) + 1);
 		const Wui::WuiRect menuRect { m_CustomModuleMenuPos.x, m_CustomModuleMenuPos.y, menuW, menuH };
+		const Wui::WuiRect triggerBtnRect { m_CustomModuleMenuPos.x, m_CustomModuleMenuPos.y - 30.0f, 160.0f, 28.0f };
+		PanelTargets::Menu menu(ctx, Wui::HashId("vfx.bar.mod_menu"), m_CustomModuleMenuOpen, menuRect, triggerBtnRect);
+		if (!m_CustomModuleMenuOpen) return;
 		Wui::BarSurface(ctx, menuRect, theme.PanelHeader, theme.BorderStrong);
 
 		float my = menuRect.Y + 6.0f;
@@ -1931,12 +1956,6 @@ void ParticleEditorPanel::NewAsset()
 				}
 				my += 24.0f;
 			}
-		}
-
-		const Wui::WuiRect triggerBtnRect { m_CustomModuleMenuPos.x, m_CustomModuleMenuPos.y - 30.0f, 160.0f, 28.0f };
-		if (ctx.Input().MouseClicked[0] && !ctx.IsHovered(menuRect) && !ctx.IsHovered(triggerBtnRect))
-		{
-			m_CustomModuleMenuOpen = false;
 		}
 	}
 
@@ -2001,7 +2020,8 @@ void ParticleEditorPanel::NewAsset()
 			Wui::Tooltip(ctx, handleRect, std::string("Snap orthographic view: +") + ax.Name);
 
 
-			if (isHover && ctx.Input().MouseClicked[0])
+			if (PanelTargets::Action(ctx, "vfx.gimbal." + std::to_string(a),
+				Wui::IntersectRect(vpRect, handleRect), ax.Name, theme).Activated)
 			{
 				m_OrbitYaw = ax.SnapYaw;
 				m_OrbitPitch = ax.SnapPitch;
@@ -2012,7 +2032,7 @@ void ParticleEditorPanel::NewAsset()
 
 
 		const Wui::WuiRect centerRect { gimbalCenter.x - 4.0f, gimbalCenter.y - 4.0f, 8.0f, 8.0f };
-		if (ctx.IsHovered(centerRect) && ctx.Input().MouseClicked[0])
+		if (PanelTargets::Action(ctx, "vfx.gimbal.center", centerRect, "Reset view", theme).Activated)
 		{
 			m_OrbitYaw = 0.785f;
 			m_OrbitPitch = 0.45f;
@@ -2299,6 +2319,33 @@ void ParticleEditorPanel::NewAsset()
 			}
 		}
 
+		const auto document = PanelTargets::Id(m_LoadedPath);
+		const auto orbit = PanelTargets::Drag(ctx, "vfx.viewport", vpRect, "Particle preview", document);
+		const auto right = PanelTargets::Drag(ctx, "vfx.viewport", vpRect, {}, document, 1);
+		const auto middle = PanelTargets::Drag(ctx, "vfx.viewport", vpRect, {}, document, 2);
+		PanelTargets::Input gizmo;
+		int capturedHandle = -1;
+		for (const auto& h : handles)
+		{
+			glm::vec2 point;
+			if (!projectPoint(h.WorldPos, point)) continue;
+			const auto drag = PanelTargets::Drag(ctx, "vfx.gizmo." + std::to_string(h.Id),
+				PanelTargets::Around(point, 12.0f, vpRect), h.Tooltip, PanelTargets::Id(m_LoadedPath + "/"
+					+ std::to_string(m_SelectedEmitterIndex) + "/" + m_Asset.Emitters[m_SelectedEmitterIndex].Name));
+			if (drag.Pressed || PanelTargets::Tracking(drag))
+			{
+				gizmo = drag;
+				capturedHandle = h.Id;
+			}
+		}
+		// Keep padding, readouts and the compass above the camera and handles.
+		for (int button = 0; button < 3; ++button)
+		{
+			PanelTargets::Press(ctx, "vfx.overlay.tools", vIsland, document, button);
+			PanelTargets::Press(ctx, "vfx.overlay.gimbal", gimbalRect, document, button);
+			PanelTargets::Press(ctx, "vfx.overlay.hud", hudRect, document, button);
+			PanelTargets::Press(ctx, "vfx.overlay.hint", hintBarRect, document, button);
+		}
 		int hoveredHandleId = -1;
 		float closestDistSq = 144.0f;
 		if (!m_IsOrbiting && !m_IsPanning && isVpHovered && !isMouseOverViewportUI)
@@ -2319,11 +2366,11 @@ void ParticleEditorPanel::NewAsset()
 		}
 		m_HoveredGizmoHandle = hoveredHandleId;
 
-		if (m_HoveredGizmoHandle != -1 && ctx.Input().MouseClicked[0] && !m_IsDraggingGizmo)
+		if (gizmo.Pressed)
 		{
 			m_IsDraggingGizmo = true;
-			m_ActiveGizmoHandle = m_HoveredGizmoHandle;
-			m_GizmoDragStartPos = mousePos;
+			m_ActiveGizmoHandle = capturedHandle;
+			m_GizmoDragStartPos = gizmo.PressPosition;
 			PushUndoSnapshot();
 			for (const auto& h : handles)
 			{
@@ -2337,7 +2384,7 @@ void ParticleEditorPanel::NewAsset()
 
 		if (m_IsDraggingGizmo)
 		{
-			if (ctx.Input().MouseDown[0])
+			if (PanelTargets::Tracking(gizmo) && m_ActiveGizmoHandle == capturedHandle)
 			{
 				const GizmoHandleItem* activeItem = nullptr;
 				for (const auto& h : handles)
@@ -2370,11 +2417,11 @@ void ParticleEditorPanel::NewAsset()
 					float proj = 0.0f;
 					if (len > 1e-4f)
 					{
-						proj = glm::dot(mousePos - m_GizmoDragStartPos, dir / len);
+						proj = glm::dot(PanelTargets::Position(gizmo, ctx) - m_GizmoDragStartPos, dir / len);
 					}
 					else
 					{
-						const glm::vec2 d = mousePos - m_GizmoDragStartPos;
+						const glm::vec2 d = PanelTargets::Position(gizmo, ctx) - m_GizmoDragStartPos;
 						proj = d.x - d.y;
 					}
 
@@ -2413,7 +2460,7 @@ void ParticleEditorPanel::NewAsset()
 					}
 				}
 			}
-			else
+			if (!gizmo.Held)
 			{
 				m_IsDraggingGizmo = false;
 				m_ActiveGizmoHandle = -1;
@@ -2426,61 +2473,31 @@ void ParticleEditorPanel::NewAsset()
 			m_CameraDistance = std::clamp(m_CameraDistance - ctx.Input().Wheel * zoomStep, 0.5f, 60.0f);
 		}
 
-		if (!m_IsOrbiting && !m_IsPanning && !m_IsDraggingGizmo && isVpHovered && !isMouseOverViewportUI)
+		const auto& camera = middle.Pressed || PanelTargets::Tracking(middle) ? middle
+			: right.Pressed || PanelTargets::Tracking(right) ? right : orbit;
+		if (!m_IsDraggingGizmo && camera.Pressed)
 		{
-			const bool wantOrbit = (ctx.Input().MouseClicked[1] && !ctx.Input().Shift)
-			                    || (ctx.Input().MouseClicked[0] && ctx.Input().Alt);
-			if (wantOrbit)
-			{
-				m_IsOrbiting = true;
-				m_LastMousePos = mousePos;
-			}
+			m_IsPanning = middle.Pressed || (right.Pressed && ctx.Input().Shift);
+			m_IsOrbiting = !m_IsPanning && (right.Pressed || (orbit.Pressed && ctx.Input().Alt));
+			m_LastMousePos = camera.PressPosition;
 		}
-
-		if (!m_IsOrbiting && !m_IsPanning && !m_IsDraggingGizmo && isVpHovered && !isMouseOverViewportUI)
+		if ((m_IsOrbiting || m_IsPanning) && PanelTargets::Tracking(camera))
 		{
-			const bool wantPan = ctx.Input().MouseClicked[2]
-			                  || (ctx.Input().MouseClicked[1] && ctx.Input().Shift);
-			if (wantPan)
-			{
-				m_IsPanning = true;
-				m_LastMousePos = mousePos;
-			}
-		}
-
-		if (m_IsOrbiting)
-		{
-			const bool stillDown = ctx.Input().MouseDown[1] || (ctx.Input().MouseDown[0] && ctx.Input().Alt);
-			if (stillDown)
-			{
-				const glm::vec2 delta = mousePos - m_LastMousePos;
-				m_LastMousePos = mousePos;
+			const auto position = PanelTargets::Position(camera, ctx);
+			const glm::vec2 delta = position - m_LastMousePos;
+			m_LastMousePos = position;
+			if (m_IsOrbiting)
 				ViewChrome::ApplyOrbitDrag(m_OrbitYaw, m_OrbitPitch, delta);
-			}
 			else
 			{
-				m_IsOrbiting = false;
-			}
-		}
-
-		if (m_IsPanning)
-		{
-			const bool stillDown = ctx.Input().MouseDown[2] || (ctx.Input().MouseDown[1] && ctx.Input().Shift);
-			if (stillDown)
-			{
-				const glm::vec2 delta = mousePos - m_LastMousePos;
-				m_LastMousePos = mousePos;
 				const glm::vec3 panDelta = (-camRight * delta.x + camUp * delta.y) * (m_CameraDistance * 0.0015f);
 				m_CameraFocus += panDelta;
 				m_TargetCameraFocus = m_CameraFocus;
 			}
-			else
-			{
-				m_IsPanning = false;
-			}
 		}
+		if (!camera.Held) m_IsOrbiting = m_IsPanning = false;
 
-		if (isVpHovered && !ctx.Input().WantKeyboard && ctx.WasKeyPressed(KeyCodes::F))
+		if (isVpHovered && !ctx.IsTextInputActive() && !ctx.Input().WantKeyboard && ctx.WasKeyPressed(KeyCodes::F))
 		{
 			FocusSelectedEmitter();
 		}
@@ -2864,7 +2881,8 @@ void ParticleEditorPanel::NewAsset()
 			Wui::Label(ctx, { chRow.X + 6.0f, chRow.Y + 4.0f }, "●", ch.Color, 10.0f);
 			Wui::Label(ctx, { chRow.X + 20.0f, chRow.Y + 4.0f }, ch.Label, isCur ? theme.Text : (hasMod ? theme.Text : theme.TextMuted), 9.5f);
 
-			if (ctx.IsHovered(chRow) && ctx.Input().MouseClicked[0])
+			if (PanelTargets::Action(ctx, std::string("vfx.channel.") + ch.Id, chRow, ch.Label, theme, true,
+				PanelTargets::Id(m_LoadedPath + "/" + std::to_string(m_SelectedEmitterIndex)), "list-item").Activated)
 			{
 				m_ActiveCurveTarget = ch.Target;
 				m_SelectedKeyframeIndex = 0;
@@ -2997,7 +3015,6 @@ void ParticleEditorPanel::NewAsset()
 		}
 
 		const glm::vec2 mousePos = ctx.Input().MousePos;
-		const bool inPlot = ctx.IsHovered(plotRect);
 
 		const bool hasSelectedKf = (m_SelectedKeyframeIndex >= 0 && m_SelectedKeyframeIndex < static_cast<int>(activeCurve->KeyframeCount()));
 		glm::vec2 selectedKfScreenPt { 0.0f };
@@ -3051,51 +3068,36 @@ void ParticleEditorPanel::NewAsset()
 			}
 		}
 
-		if (inPlot && ctx.Input().MouseClicked[0])
+		const std::string curveKey = "vfx.workbench." + std::to_string(static_cast<int>(m_ActiveCurveTarget));
+		const auto input = PanelTargets::Curve(ctx, curveKey,
+			m_LoadedPath + "/" + std::to_string(m_SelectedEmitterIndex) + "/" + em.Name + "/" + curveKey, plotRect, activeCurve->KeyframeCount(),
+			[&](size_t i)
+			{
+				const auto& kf = activeCurve->GetKeyframe(i);
+				return glm::vec2 { timeToScreenX(kf.Time), valToScreenY(kf.Value) };
+			}, hasSelectedKf ? m_SelectedKeyframeIndex : -1, inHandleScreenPos, outHandleScreenPos, 8.0f, 4.0f);
+		if (input.Plot.Activated && input.Plot.Released)
 		{
-			bool hit = false;
-			if (hasSelectedKf)
-			{
-				if (m_HoveredInHandle)
-				{
-					m_IsDraggingInHandle = true;
-					hit = true;
-				}
-				else if (m_HoveredOutHandle)
-				{
-					m_IsDraggingOutHandle = true;
-					hit = true;
-				}
-			}
-
-			if (!hit && m_HoveredKeyframeIndex >= 0)
-			{
-				m_SelectedKeyframeIndex = m_HoveredKeyframeIndex;
-				m_IsDraggingKeyframe = true;
-				m_DragStartMouse = mousePos;
-				const auto& selKf = activeCurve->GetKeyframe(m_SelectedKeyframeIndex);
-				m_DragKeyframeStartTime = selKf.Time;
-				m_DragKeyframeStartVal = selKf.Value;
-				hit = true;
-			}
-
-			if (!hit)
-			{
-				PushUndoSnapshot();
-				float newTime = screenXToTime(mousePos.x);
-				float newVal = screenYToVal(mousePos.y);
-				size_t newIdx = activeCurve->AddKeyframe(Keyframe(newTime, newVal));
-				activeCurve->AutoSmoothTangents();
-				activeCurve->PrecomputeLut(256);
-				m_SelectedKeyframeIndex = static_cast<int>(newIdx);
-				m_Dirty = true;
-				SyncSimulationFromAsset();
-			}
+			PushUndoSnapshot();
+			float newTime = screenXToTime(input.Plot.ReleasePosition.x);
+			float newVal = screenYToVal(input.Plot.ReleasePosition.y);
+			size_t newIdx = activeCurve->AddKeyframe(Keyframe(newTime, newVal));
+			activeCurve->AutoSmoothTangents();
+			activeCurve->PrecomputeLut(256);
+			m_SelectedKeyframeIndex = static_cast<int>(newIdx);
+			m_Dirty = true;
+			SyncSimulationFromAsset();
 		}
-
-		if (m_IsDraggingInHandle && ctx.Input().MouseDown[0] && hasSelectedKf)
+		if (input.Point.Pressed)
 		{
-			glm::vec2 delta = mousePos - selectedKfScreenPt;
+			m_SelectedKeyframeIndex = input.Key;
+		}
+		const auto pointer = input.Position;
+		const bool moving = input.Moving && input.Key == m_SelectedKeyframeIndex;
+		if (moving && input.BeginMove) PushUndoSnapshot();
+		if (moving && input.In)
+		{
+			glm::vec2 delta = pointer - selectedKfScreenPt;
 			if (std::abs(delta.x) > 1e-4f)
 			{
 				float slope = -delta.y / (-delta.x);
@@ -3105,9 +3107,9 @@ void ParticleEditorPanel::NewAsset()
 				SyncSimulationFromAsset();
 			}
 		}
-		else if (m_IsDraggingOutHandle && ctx.Input().MouseDown[0] && hasSelectedKf)
+		else if (moving && input.Out)
 		{
-			glm::vec2 delta = mousePos - selectedKfScreenPt;
+			glm::vec2 delta = pointer - selectedKfScreenPt;
 			if (std::abs(delta.x) > 1e-4f)
 			{
 				float slope = -delta.y / delta.x;
@@ -3117,10 +3119,10 @@ void ParticleEditorPanel::NewAsset()
 				SyncSimulationFromAsset();
 			}
 		}
-		else if (m_IsDraggingKeyframe && ctx.Input().MouseDown[0] && hasSelectedKf)
+		else if (moving)
 		{
-			float newTime = screenXToTime(mousePos.x);
-			float newVal = screenYToVal(mousePos.y);
+			float newTime = screenXToTime(pointer.x);
+			float newVal = screenYToVal(pointer.y);
 			auto& kf = activeCurve->GetKeyframeMut(m_SelectedKeyframeIndex);
 			kf.Time = newTime;
 			kf.Value = newVal;
@@ -3128,22 +3130,16 @@ void ParticleEditorPanel::NewAsset()
 			m_Dirty = true;
 			SyncSimulationFromAsset();
 		}
-		else
-		{
-			m_IsDraggingInHandle = false;
-			m_IsDraggingOutHandle = false;
-			m_IsDraggingKeyframe = false;
-		}
 
-		if (inPlot && ctx.Input().MouseClicked[1] && m_HoveredKeyframeIndex >= 0)
+		if (input.Context.Pressed && input.ContextKey >= 0)
 		{
 			if (activeCurve->KeyframeCount() > 2)
 			{
 				PushUndoSnapshot();
-				activeCurve->RemoveKeyframe(static_cast<size_t>(m_HoveredKeyframeIndex));
+				activeCurve->RemoveKeyframe(static_cast<size_t>(input.ContextKey));
 				activeCurve->AutoSmoothTangents();
 				activeCurve->PrecomputeLut(256);
-				m_SelectedKeyframeIndex = std::max(0, m_HoveredKeyframeIndex - 1);
+				m_SelectedKeyframeIndex = std::max(0, input.ContextKey - 1);
 				m_Dirty = true;
 				SyncSimulationFromAsset();
 			}
@@ -3317,24 +3313,16 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 			theme.Warning, 2.0f);
 
 
-		if (ctx.IsHovered(trackAreaRect) && ctx.Input().MouseClicked[0])
+		const auto scrub = PanelTargets::Drag(ctx, "vfx.timeline.scrub", trackAreaRect, "Simulation time",
+			PanelTargets::Id(m_LoadedPath));
+		m_IsScrubbing = scrub.Held;
+		if (PanelTargets::Tracking(scrub))
 		{
-			m_IsScrubbing = true;
+			const float scrubFrac = std::clamp((PanelTargets::Position(scrub, ctx).x - rulerRect.X)
+				/ std::max(1.0f, rulerRect.W), 0.0f, 1.0f);
+			m_SimTime = scrubFrac * m_TimelineDuration;
+			UpdateLiveSimulationSettings();
 		}
-		if (m_IsScrubbing)
-		{
-			if (ctx.Input().MouseDown[0])
-			{
-				const float scrubFrac = std::clamp((ctx.Input().MousePos.x - rulerRect.X) / rulerRect.W, 0.0f, 1.0f);
-				m_SimTime = scrubFrac * m_TimelineDuration;
-				UpdateLiveSimulationSettings();
-			}
-			else
-			{
-				m_IsScrubbing = false;
-			}
-		}
-
 
 	}
 
@@ -4313,7 +4301,8 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 			Wui::BarSurface(ctx, eCard, theme.CardBg, theme.Border);
 			std::string eDesc = e.Name + " (" + std::to_string(e.Modules.size()) + " modules, " + std::to_string(e.MaxParticles) + " particles)";
 			Wui::Label(ctx, { eCard.X + 6.0f, eCard.Y + 3.0f }, eDesc, e.Enabled ? theme.Text : theme.TextMuted, 10.0f);
-			if (ctx.IsHovered(eCard) && ctx.Input().MouseClicked[0])
+			if (PanelTargets::Action(ctx, "vfx.emitter.card." + std::to_string(eIdx), eCard, eDesc, theme,
+				true, PanelTargets::Id(m_LoadedPath + "/" + e.Name), "list-item").Activated)
 			{
 				m_SelectedEmitterIndex = eIdx;
 			}
@@ -4795,7 +4784,6 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 		}
 
 		const glm::vec2 mousePos = ctx.Input().MousePos;
-		const bool inPlot = ctx.IsHovered(plotRect);
 
 		glm::vec2 selectedKfScreenPt { 0.0f };
 		glm::vec2 inHandleScreenPos { 0.0f };
@@ -4828,7 +4816,6 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 			Wui::BarSurface(ctx, outHandleRect, hoveredOutArm ? theme.TextBright : theme.Warning, theme.Border);
 		}
 
-		int hoveredKf = -1;
 		for (size_t k = 0; k < curve.KeyframeCount(); ++k)
 		{
 			const auto& kf = curve.GetKeyframe(k);
@@ -4837,7 +4824,6 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 			const Wui::WuiRect nodeRect { kfPos.x - nodeSize * 0.5f, kfPos.y - nodeSize * 0.5f, nodeSize, nodeSize };
 
 			bool isHovered = ctx.IsHovered(nodeRect);
-			if (isHovered) hoveredKf = static_cast<int>(k);
 
 			Wui::WuiColor nodeBg = (hasSelKf && m_InlineCurveKfIdx == static_cast<int>(k))
 				? theme.Warning
@@ -4845,50 +4831,40 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 			Wui::BarSurface(ctx, nodeRect, nodeBg, theme.Border);
 		}
 
-		static auto s_LastSingleClickTime = std::chrono::steady_clock::now();
-		auto nowTime = std::chrono::steady_clock::now();
-		float elapsedSec = std::chrono::duration<float>(nowTime - s_LastSingleClickTime).count();
-		if (inPlot && ctx.Input().MouseClicked[0] && hoveredKf == -1 && !hoveredInArm && !hoveredOutArm)
-		{
-			if (elapsedSec < 0.35f)
+		const std::string curveKey = "vfx.inline.single." + std::to_string(modIdx) + "." + std::to_string(fullParamId);
+		const auto input = PanelTargets::Curve(ctx, curveKey,
+			InlineCurveOwner(m_LoadedPath, m_Asset, m_SelectedEmitterIndex, modIdx, pIdx), plotRect, curve.KeyframeCount(),
+			[&](size_t i)
 			{
-				PushUndoSnapshot();
-				float newT = screenXToTime(mousePos.x);
-				float newV = screenYToVal(mousePos.y);
-				size_t newIdx = curve.AddKeyframe(Keyframe(newT, newV));
-				curve.AutoSmoothTangents();
-				curve.PrecomputeLut(256);
-				m_InlineCurveModIdx = static_cast<int>(modIdx);
-				m_InlineCurveParamIdx = fullParamId;
-				m_InlineCurveKfIdx = static_cast<int>(newIdx);
-				m_Dirty = true;
-				UpdateLiveSimulationSettings();
-			}
-			s_LastSingleClickTime = nowTime;
+				const auto& kf = curve.GetKeyframe(i);
+				return glm::vec2 { timeToScreenX(kf.Time), valToScreenY(kf.Value) };
+			}, hasSelKf ? m_InlineCurveKfIdx : -1, inHandleScreenPos, outHandleScreenPos, 4.0f, 6.0f);
+		if (input.Plot.Activated && input.Plot.Released && input.Plot.DoubleClicked)
+		{
+			PushUndoSnapshot();
+			float newT = screenXToTime(input.Plot.ReleasePosition.x);
+			float newV = screenYToVal(input.Plot.ReleasePosition.y);
+			size_t newIdx = curve.AddKeyframe(Keyframe(newT, newV));
+			curve.AutoSmoothTangents();
+			curve.PrecomputeLut(256);
+			m_InlineCurveModIdx = static_cast<int>(modIdx);
+			m_InlineCurveParamIdx = fullParamId;
+			m_InlineCurveKfIdx = static_cast<int>(newIdx);
+			m_Dirty = true;
+			UpdateLiveSimulationSettings();
 		}
-
-		if (inPlot && ctx.Input().MouseClicked[0])
+		if (input.Point.Pressed)
 		{
-			if (hoveredInArm)
-			{
-				m_IsDraggingInlineInHandle = true;
-			}
-			else if (hoveredOutArm)
-			{
-				m_IsDraggingInlineOutHandle = true;
-			}
-			else if (hoveredKf >= 0)
-			{
-				m_InlineCurveModIdx = static_cast<int>(modIdx);
-				m_InlineCurveParamIdx = fullParamId;
-				m_InlineCurveKfIdx = hoveredKf;
-				m_IsDraggingInlineKf = true;
-			}
+			m_InlineCurveModIdx = static_cast<int>(modIdx);
+			m_InlineCurveParamIdx = fullParamId;
+			m_InlineCurveKfIdx = input.Key;
 		}
-
-		if (hasSelKf && m_IsDraggingInlineInHandle && ctx.Input().MouseDown[0])
+		const auto pointer = input.Position;
+		const bool moving = input.Moving && input.Key == m_InlineCurveKfIdx;
+		if (moving && input.BeginMove) PushUndoSnapshot();
+		if (moving && input.In)
 		{
-			glm::vec2 delta = mousePos - selectedKfScreenPt;
+			glm::vec2 delta = pointer - selectedKfScreenPt;
 			if (std::abs(delta.x) > 1e-4f)
 			{
 				float slope = -delta.y / (-delta.x);
@@ -4900,9 +4876,9 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 				UpdateLiveSimulationSettings();
 			}
 		}
-		else if (hasSelKf && m_IsDraggingInlineOutHandle && ctx.Input().MouseDown[0])
+		else if (moving && input.Out)
 		{
-			glm::vec2 delta = mousePos - selectedKfScreenPt;
+			glm::vec2 delta = pointer - selectedKfScreenPt;
 			if (std::abs(delta.x) > 1e-4f)
 			{
 				float slope = -delta.y / delta.x;
@@ -4914,10 +4890,10 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 				UpdateLiveSimulationSettings();
 			}
 		}
-		else if (hasSelKf && m_IsDraggingInlineKf && ctx.Input().MouseDown[0])
+		else if (moving)
 		{
-			float newT = screenXToTime(mousePos.x);
-			float newV = screenYToVal(mousePos.y);
+			float newT = screenXToTime(pointer.x);
+			float newV = screenYToVal(pointer.y);
 			auto& kf = curve.GetKeyframeMut(m_InlineCurveKfIdx);
 			kf.Time = newT;
 			kf.Value = newV;
@@ -4925,20 +4901,16 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 			m_Dirty = true;
 			UpdateLiveSimulationSettings();
 		}
-		else if (!ctx.Input().MouseDown[0])
-		{
-			m_IsDraggingInlineInHandle = false;
-			m_IsDraggingInlineOutHandle = false;
-			m_IsDraggingInlineKf = false;
-		}
 
-		if (inPlot && ctx.Input().MouseClicked[1] && hoveredKf >= 0 && curve.KeyframeCount() > 2)
+		if (input.Context.Pressed && input.ContextKey >= 0 && curve.KeyframeCount() > 2)
 		{
 			PushUndoSnapshot();
-			curve.RemoveKeyframe(static_cast<size_t>(hoveredKf));
+			m_InlineCurveModIdx = static_cast<int>(modIdx);
+			m_InlineCurveParamIdx = fullParamId;
+			curve.RemoveKeyframe(static_cast<size_t>(input.ContextKey));
 			curve.AutoSmoothTangents();
 			curve.PrecomputeLut(256);
-			m_InlineCurveKfIdx = std::max(0, hoveredKf - 1);
+			m_InlineCurveKfIdx = std::max(0, input.ContextKey - 1);
 			m_Dirty = true;
 			UpdateLiveSimulationSettings();
 		}
@@ -5180,7 +5152,6 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 		}
 
 		const glm::vec2 mousePos = ctx.Input().MousePos;
-		const bool inPlot = ctx.IsHovered(plotRect);
 
 		glm::vec2 selectedKfScreenPt { 0.0f };
 		glm::vec2 inHandleScreenPos { 0.0f };
@@ -5213,7 +5184,6 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 			Wui::BarSurface(ctx, outHandleRect, hoveredOutArm ? theme.TextBright : theme.Warning, theme.Border);
 		}
 
-		int hoveredKf = -1;
 		for (size_t k = 0; k < curCurve.KeyframeCount(); ++k)
 		{
 			const auto& kf = curCurve.GetKeyframe(k);
@@ -5222,7 +5192,6 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 			const Wui::WuiRect nodeRect { kfPos.x - nodeSize * 0.5f, kfPos.y - nodeSize * 0.5f, nodeSize, nodeSize };
 
 			bool isHovered = ctx.IsHovered(nodeRect);
-			if (isHovered) hoveredKf = static_cast<int>(k);
 
 			Wui::WuiColor nodeBg = (hasSelKf && m_InlineCurveKfIdx == static_cast<int>(k))
 				? theme.Warning
@@ -5230,50 +5199,40 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 			Wui::BarSurface(ctx, nodeRect, nodeBg, theme.Border);
 		}
 
-		static auto s_LastMultiClickTime = std::chrono::steady_clock::now();
-		auto nowTime = std::chrono::steady_clock::now();
-		float elapsedSec = std::chrono::duration<float>(nowTime - s_LastMultiClickTime).count();
-		if (inPlot && ctx.Input().MouseClicked[0] && hoveredKf == -1 && !hoveredInArm && !hoveredOutArm)
-		{
-			if (elapsedSec < 0.35f)
+		const std::string curveKey = "vfx.inline.multi." + std::to_string(modIdx) + "." + std::to_string(fullParamId);
+		const auto input = PanelTargets::Curve(ctx, curveKey,
+			InlineCurveOwner(m_LoadedPath, m_Asset, m_SelectedEmitterIndex, modIdx, pIdx), plotRect, curCurve.KeyframeCount(),
+			[&](size_t i)
 			{
-				PushUndoSnapshot();
-				float newT = screenXToTime(mousePos.x);
-				float newV = screenYToVal(mousePos.y);
-				size_t newIdx = curCurve.AddKeyframe(Keyframe(newT, newV));
-				curCurve.AutoSmoothTangents();
-				curCurve.PrecomputeLut(256);
-				m_InlineCurveModIdx = static_cast<int>(modIdx);
-				m_InlineCurveParamIdx = fullParamId;
-				m_InlineCurveKfIdx = static_cast<int>(newIdx);
-				m_Dirty = true;
-				UpdateLiveSimulationSettings();
-			}
-			s_LastMultiClickTime = nowTime;
+				const auto& kf = curCurve.GetKeyframe(i);
+				return glm::vec2 { timeToScreenX(kf.Time), valToScreenY(kf.Value) };
+			}, hasSelKf ? m_InlineCurveKfIdx : -1, inHandleScreenPos, outHandleScreenPos, 4.0f, 6.0f);
+		if (input.Plot.Activated && input.Plot.Released && input.Plot.DoubleClicked)
+		{
+			PushUndoSnapshot();
+			float newT = screenXToTime(input.Plot.ReleasePosition.x);
+			float newV = screenYToVal(input.Plot.ReleasePosition.y);
+			size_t newIdx = curCurve.AddKeyframe(Keyframe(newT, newV));
+			curCurve.AutoSmoothTangents();
+			curCurve.PrecomputeLut(256);
+			m_InlineCurveModIdx = static_cast<int>(modIdx);
+			m_InlineCurveParamIdx = fullParamId;
+			m_InlineCurveKfIdx = static_cast<int>(newIdx);
+			m_Dirty = true;
+			UpdateLiveSimulationSettings();
 		}
-
-		if (inPlot && ctx.Input().MouseClicked[0])
+		if (input.Point.Pressed)
 		{
-			if (hoveredInArm)
-			{
-				m_IsDraggingInlineInHandle = true;
-			}
-			else if (hoveredOutArm)
-			{
-				m_IsDraggingInlineOutHandle = true;
-			}
-			else if (hoveredKf >= 0)
-			{
-				m_InlineCurveModIdx = static_cast<int>(modIdx);
-				m_InlineCurveParamIdx = fullParamId;
-				m_InlineCurveKfIdx = hoveredKf;
-				m_IsDraggingInlineKf = true;
-			}
+			m_InlineCurveModIdx = static_cast<int>(modIdx);
+			m_InlineCurveParamIdx = fullParamId;
+			m_InlineCurveKfIdx = input.Key;
 		}
-
-		if (hasSelKf && m_IsDraggingInlineInHandle && ctx.Input().MouseDown[0])
+		const auto pointer = input.Position;
+		const bool moving = input.Moving && input.Key == m_InlineCurveKfIdx;
+		if (moving && input.BeginMove) PushUndoSnapshot();
+		if (moving && input.In)
 		{
-			glm::vec2 delta = mousePos - selectedKfScreenPt;
+			glm::vec2 delta = pointer - selectedKfScreenPt;
 			if (std::abs(delta.x) > 1e-4f)
 			{
 				float slope = -delta.y / (-delta.x);
@@ -5285,9 +5244,9 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 				UpdateLiveSimulationSettings();
 			}
 		}
-		else if (hasSelKf && m_IsDraggingInlineOutHandle && ctx.Input().MouseDown[0])
+		else if (moving && input.Out)
 		{
-			glm::vec2 delta = mousePos - selectedKfScreenPt;
+			glm::vec2 delta = pointer - selectedKfScreenPt;
 			if (std::abs(delta.x) > 1e-4f)
 			{
 				float slope = -delta.y / delta.x;
@@ -5299,10 +5258,10 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 				UpdateLiveSimulationSettings();
 			}
 		}
-		else if (hasSelKf && m_IsDraggingInlineKf && ctx.Input().MouseDown[0])
+		else if (moving)
 		{
-			float newT = screenXToTime(mousePos.x);
-			float newV = screenYToVal(mousePos.y);
+			float newT = screenXToTime(pointer.x);
+			float newV = screenYToVal(pointer.y);
 			auto& kf = curCurve.GetKeyframeMut(m_InlineCurveKfIdx);
 			kf.Time = newT;
 			kf.Value = newV;
@@ -5310,20 +5269,16 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 			m_Dirty = true;
 			UpdateLiveSimulationSettings();
 		}
-		else if (!ctx.Input().MouseDown[0])
-		{
-			m_IsDraggingInlineInHandle = false;
-			m_IsDraggingInlineOutHandle = false;
-			m_IsDraggingInlineKf = false;
-		}
 
-		if (inPlot && ctx.Input().MouseClicked[1] && hoveredKf >= 0 && curCurve.KeyframeCount() > 2)
+		if (input.Context.Pressed && input.ContextKey >= 0 && curCurve.KeyframeCount() > 2)
 		{
 			PushUndoSnapshot();
-			curCurve.RemoveKeyframe(static_cast<size_t>(hoveredKf));
+			m_InlineCurveModIdx = static_cast<int>(modIdx);
+			m_InlineCurveParamIdx = fullParamId;
+			curCurve.RemoveKeyframe(static_cast<size_t>(input.ContextKey));
 			curCurve.AutoSmoothTangents();
 			curCurve.PrecomputeLut(256);
-			m_InlineCurveKfIdx = std::max(0, hoveredKf - 1);
+			m_InlineCurveKfIdx = std::max(0, input.ContextKey - 1);
 			m_Dirty = true;
 			UpdateLiveSimulationSettings();
 		}

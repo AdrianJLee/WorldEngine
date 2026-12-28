@@ -1,5 +1,6 @@
 //
 #include "PluginTestSupport.h"
+#include "World/Plugins/WeUiControls.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -98,9 +99,28 @@ namespace
 		return first && second;
 	}
 
+	uint32_t Decorate(const WeUiControlFrame* frame, WeUiControlRect* out, uint32_t capacity)
+	{
+		if (!frame || !frame->Label || !frame->Id || !capacity || frame->Disabled ||
+			frame->Version != WE_UI_CONTROLS_VERSION || frame->Size != sizeof(*frame)) return 0;
+		if (std::string(frame->Id) != "showcase_activate" || std::string(frame->Label) != "Activate Switches") return 0;
+		out[0] = {0, 0, 0.125f, 1, 0, 0.12f, 0.46f, 0.81f, 1};
+		return 1;
+	}
+
+	const WeUiControlDesc* Controls(uint32_t version, uint32_t* count)
+	{
+		if (!count || version != WE_UI_CONTROLS_VERSION) return nullptr;
+		static const WeUiControlDesc button {sizeof(WeUiControlDesc), WE_UI_CONTROLS_VERSION,
+			"test.editorui.Accent", "Button", "Show a marker on the action button.", &Decorate};
+		*count = 1;
+		return &button;
+	}
+
 	const WePluginExport kExports[] =
 	{
 		{ "editorui.unregister", 1, reinterpret_cast<void*>(&UnregisterById) },
+		{ WE_UI_CONTROLS_EXPORT, WE_UI_CONTROLS_VERSION, reinterpret_cast<void*>(&Controls) },
 	};
 
 	bool Register(World::WorldContext&, const WeHostApi& host)
@@ -183,7 +203,7 @@ namespace
 		plugin.Name = "Test Editor UI";
 		plugin.Version = "1.0.0";
 		plugin.Exports = kExports;
-		plugin.ExportCount = 1;
+		plugin.ExportCount = static_cast<uint32_t>(sizeof(kExports) / sizeof(*kExports));
 		plugin.Register = &Register;
 		plugin.Unregister = &Unregister;
 		return plugin;

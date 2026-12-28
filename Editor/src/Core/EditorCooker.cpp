@@ -12,7 +12,9 @@
 #include "World/Core/Vfs/Crc32.h"
 #include "World/WUI/WuiJson.h"
 #include "World/Script/Runtime/ScriptComponentRegistry.h"
+#include "World/UI/UiDependencies.h"
 #include "World/UI/UiResources.h"
+#include "World/UI/UiThemePackages.h"
 #include "World/Plugins/PluginPackaging.h"
 #include "World/Renderer/MaterialLibrary.h"
 #include "World/Renderer/MaterialSurface.h"
@@ -865,8 +867,8 @@ namespace World::Editor
 
 		// Build a fresh archive view without changing the incremental cache. Hard
 		// links keep large cooked assets on the same volume and avoid a second bake.
-		void StageRuntimeArchive(const fs::path& source, const fs::path& cooked, const fs::path& archive,
-			const std::vector<Asset::CookEntryResult>& results, bool stripTextures)
+		std::set<std::string> StageRuntimeArchive(const fs::path& source, const fs::path& cooked, const fs::path& archive,
+			const std::vector<Asset::CookEntryResult>& results, const std::string& projectEntry, bool stripTextures)
 		{
 			std::set<std::string> current, scripts;
 			for (const auto& result : results)
@@ -874,8 +876,18 @@ namespace World::Editor
 				const auto relative = fs::path(result.Path);
 				if (relative.empty() || relative.has_root_path() || *relative.begin() == "..")
 					throw std::runtime_error("Invalid asset path: " + result.Path);
-				current.insert(relative.generic_u8string());
+				const auto logical = relative.generic_u8string();
+				if (IsAuthoringScratch(relative) || logical.rfind("metadata/scripts/components/", 0) == 0 ||
+					logical.rfind("scripts/intermediate/", 0) == 0 || logical.rfind("scripts/templates/", 0) == 0)
+					continue;
+				current.insert(logical);
 			}
+			UI::UiDeployment deployment;
+			std::string diagnostic;
+			if (!UI::CollectUiDependencies(source, current, projectEntry, deployment, diagnostic) ||
+				!UI::StageUiLayouts(source, cooked, archive, deployment, stripTextures, diagnostic))
+				throw std::runtime_error("UI publication: " + diagnostic);
+			const auto& themeResources = deployment.Resources;
 			for (const auto& entry : fs::recursive_directory_iterator(cooked))
 			{
 				if (entry.is_symlink()) throw std::runtime_error("Unexpected link in cooked assets: " + entry.path().u8string());
@@ -883,6 +895,9 @@ namespace World::Editor
 				const auto relative = entry.path().lexically_relative(cooked);
 				const auto path = relative.generic_u8string();
 				const auto ext = LowercaseExtension(relative);
+				if (deployment.Layouts.count(path) || deployment.Excluded.count(path) ||
+					path.rfind("shaders/ui_fx_", 0) == 0) continue;
+				if (UI::IsManagedUiThemeAsset(path) && !themeResources.count(path) && !deployment.Shared.count(path)) continue;
 				if (IsAuthoringScratch(relative) || path == "scripts/runtime.index" || path == "ui/.wui-default" ||
 					path.rfind("metadata/scripts/components/", 0) == 0 || path.rfind("scripts/intermediate/", 0) == 0 ||
 					path.rfind("scripts/templates/", 0) == 0 || ext == ".bak" || ext == ".tmp" || ext == ".orig" ||
@@ -894,6 +909,8 @@ namespace World::Editor
 					!current.count(path)) continue;
 				if (lua)
 				{
+					// Only .ui.luau is declarative. scripts/ui/**/*.luau stays
+					// a WSL1 module; only scripts/systems/ auto-registers.
 					const auto bytes = ReleaseText(entry.path());
 					const auto lower = LowerAscii(path);
 					if (lower.size() >= 8 && lower.compare(lower.size() - 8, 8, ".ui.luau") == 0)
@@ -919,11 +936,43 @@ namespace World::Editor
 				fs::create_hard_link(entry.path(), target, ec);
 				if (ec) fs::copy_file(entry.path(), target);
 			}
+			std::set<std::string> required = deployment.Layouts;
+			required.insert(deployment.Modules.begin(), deployment.Modules.end());
+			required.insert(deployment.Programs.begin(), deployment.Programs.end());
+			for (const auto& path : themeResources)
+			{
+				const auto relative = fs::u8path(path);
+				const auto ext = LowercaseExtension(relative);
+				if ((stripTextures && ext == ".wtex") || World::TextureCompiler::IsTextureSourceExtension(ext)) continue;
+				if (!fs::is_regular_file(archive / relative))
+					throw std::runtime_error("Missing published UI dependency: " + path);
+				required.insert(path);
+			}
+			for (const auto& module : deployment.Modules)
+				if (!scripts.count(module)) throw std::runtime_error("Missing published UI module: " + module);
 			std::string index;
 			for (const auto& path : scripts) index += path + "\n";
 			WriteReleaseText(archive / "scripts/runtime.index", index);
 			UI::StageUiResources(archive, false);
 			WLD_CORE_INFO("[cook] staged {0} runtime scripts in scripts/runtime.index", scripts.size());
+			return required;
+		}
+
+		void VerifyPublishedUi(const fs::path& package, const fs::path& staging, const std::set<std::string>& required)
+		{
+			std::error_code ec;
+			const auto archive = Vfs::PackageProvider::Open(package, ec);
+			if (!archive) throw std::runtime_error("Cannot reopen UI release package: " + ec.message());
+			for (const auto& logical : required)
+			{
+				std::vector<uint8_t> bytes;
+				if (!archive->Open(logical, bytes, ec))
+					throw std::runtime_error("Cannot read UI dependency from release package: " + logical);
+				const auto expected = ReleaseText(staging / fs::u8path(logical));
+				if (expected.size() != bytes.size() || !std::equal(bytes.begin(), bytes.end(),
+					reinterpret_cast<const uint8_t*>(expected.data())))
+					throw std::runtime_error("Changed UI dependency in release package: " + logical);
+			}
 		}
 
 		// Native readers enumerate scenes and entity files and open the input map
@@ -1325,10 +1374,12 @@ namespace World::Editor
 			fs::create_directories(outPakFile.parent_path());
 			std::error_code pakEc;
 			CookCheckScratch archive(cookedDir);
-			StageRuntimeArchive(surfaceContentRoot, cookedContentDir, archive.Path(), results, options.StripSourceTextures);
+			const auto publishedUi = StageRuntimeArchive(surfaceContentRoot, cookedContentDir, archive.Path(), results, manifest.UiEntry,
+				options.StripSourceTextures);
 			if (!World::Vfs::PackageProvider::BuildFromDirectory(archive.Path(), outPakFile, pakEc))
 				throw std::runtime_error("Package build failed: " +
 					(pakEc ? pakEc.message() : outPakFile.string()));
+			VerifyPublishedUi(outPakFile, archive.Path(), publishedUi);
 
 			const fs::path srcRuntimeOutputDir = fs::u8path(WLD_COOK_RUNTIME_DIR);
 			const fs::path srcRuntimeExe = srcRuntimeOutputDir / "Runtime.exe";

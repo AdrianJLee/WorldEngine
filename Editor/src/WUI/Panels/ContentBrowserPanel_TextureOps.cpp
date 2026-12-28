@@ -1,4 +1,5 @@
 #include "ContentBrowserPanel_Internal.h"
+#include "WUI/Common/PanelTargets.h"
 #include "World/Renderer/TextureAtlas.h"
 #include "World/Renderer/SpriteAnimation.h"
 #include "World/Renderer/Tilemap.h"
@@ -662,29 +663,25 @@ void ContentBrowserPanel::ReimportTextureAsset(const std::filesystem::path& asse
 	}
 
 
-bool ContentBrowserPanel::GlobalCursorScreen(const Wui::WuiContext& ctx, float* outX, float* outY) const{
-		if (!Application::HasInstance())
+bool ContentBrowserPanel::GlobalCursorScreen(const Wui::WuiContext& ctx, glm::vec2 position, float* outX, float* outY) const{
+		float windowX = 0.0f, windowY = 0.0f;
+		if (!m_Host.PanelWindowScreenOrigin(ctx, &windowX, &windowY))
 			return false;
-		int windowX = 0, windowY = 0;
-		Application::Get().GetWindow().GetPosition(&windowX, &windowY);
 		const float scale = Wui::UiScale() > 0.0f ? Wui::UiScale() : 1.0f;
-		const glm::vec2 mouse = ctx.Input().MousePos;
 		if (outX)
-			*outX = static_cast<float>(windowX) + mouse.x * scale;
+			*outX = windowX + position.x * scale;
 		if (outY)
-			*outY = static_cast<float>(windowY) + mouse.y * scale;
+			*outY = windowY + position.y * scale;
 		return true;
 	}
 
 
-void ContentBrowserPanel::DeliverCrossWindowDrop(Wui::WuiContext& ctx){
+void ContentBrowserPanel::DeliverCrossWindowDrop(Wui::WuiContext& ctx, glm::vec2 release){
 		std::string payload;
 		if (!ctx.IsDragActive(&payload) || payload.rfind("file:", 0) != 0)
 			return;
-		if (!ctx.Input().MouseReleased[0])
-			return;
 		float screenX = 0.0f, screenY = 0.0f;
-		if (!GlobalCursorScreen(ctx, &screenX, &screenY))
+		if (!GlobalCursorScreen(ctx, release, &screenX, &screenY))
 			return;
 		if (Editor::AssetDropBridge::Get().DeliverFromScreen(screenX, screenY, payload))
 		{
@@ -748,7 +745,6 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 			OpenNewShaderModal(ctx);
 			m_NewShaderPendingDir.clear();
 		}
-		DeliverCrossWindowDrop(ctx);
 		if (Wui::WuiAccessibility::Get().Enabled())
 		{
 			std::string selectedText;
@@ -840,6 +836,39 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 
 		std::string filePayload;
 		const bool fileDrag = ctx.IsDragActive(&filePayload) && filePayload.rfind("file:", 0) == 0;
+		// AcceptDrop is consumed one frame after release. A stale destination
+		// must not claim a payload that was released over a different panel.
+		if (fileDrag)
+			m_Model.PendingDropDest.clear();
+		std::optional<glm::vec2> fileRelease;
+		struct FolderTarget { Wui::WuiRect Rect; std::filesystem::path Path; };
+		std::vector<FolderTarget> folders;
+		const auto dropFolder = [&](const Wui::WuiRect& area, const std::filesystem::path& path, float radius)
+		{
+			if (!fileDrag || m_Model.Scope == BrowserRootScope::ProjectPlugins || area.W <= 0 || area.H <= 0)
+				return;
+			folders.push_back({ area, path });
+			if (ctx.IsHovered(area))
+				Wui::HighlightOutline(ctx, area, theme.Accent, radius, 2.0f);
+		};
+		const auto dragSource = [&](const PanelTargets::Input& input, const std::filesystem::path& path)
+		{
+			if (input.Cancelled)
+				return;
+			if (fileDrag && input.Released)
+				fileRelease = input.ReleasePosition;
+			if (!input.Held || m_Model.Scope == BrowserRootScope::ProjectPlugins
+				|| path == m_Model.Root || (m_Model.RenameActive && m_Model.RenameTarget == path))
+				return;
+			if (input.Pressed)
+			{
+				std::string logical = path.lexically_relative(m_Model.Root).generic_string();
+				if (m_Model.Scope == BrowserRootScope::EngineContent)
+					logical = "engine/" + logical;
+				ctx.BeginDrag(PanelTargets::Id("browser.drag." + logical), "file:" + logical);
+			}
+			ctx.SetCursor(Wui::WuiCursor::Hand);
+		};
 
 		if (!m_Toolbar)
 		{
@@ -1068,6 +1097,7 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 				const Wui::WuiId crumbId = Wui::HashId(("browser.crumb." + std::to_string(i)).c_str());
 				if (Wui::Button(ctx, crumbId, crumb, shownCrumb.empty() ? label : shownCrumb, theme) && !last)
 					Navigate(m_CrumbDests[i]);
+				dropFolder(crumb, m_CrumbDests[i], 2.0f);
 				Wui::WuiAccessNode node;
 				node.Id = crumbId;
 				node.Window = Wui::WuiAccessibility::Get().CurrentWindow();
@@ -1155,17 +1185,6 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 			}
 		}
 
-		if (fileDrag)
-			for (size_t i = 0; i < m_CrumbButtons.size(); ++i)
-				if (ctx.IsHovered(m_CrumbButtons[i]->Rect()))
-				{
-					if (m_Model.Scope == BrowserRootScope::ProjectPlugins)
-						break;
-					ctx.DropTarget(m_CrumbButtons[i]->Rect(), "file:");
-					m_Model.PendingDropDest = m_CrumbDests[i];
-					Wui::HighlightOutline(ctx, m_CrumbButtons[i]->Rect(), theme.Accent, 2.0f, 2.0f);
-				}
-
 		float y = rect.Y + (filtersInSecondRow ? 66.0f : 38.0f);
 
 		const float treeW = 190;
@@ -1228,8 +1247,8 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 				node.Interactive = true;
 				node.Visible = true;
 				Wui::WuiAccessibility::Get().Register(node);
-				ctx.RegisterFocusable(node.Id, row);
-				Wui::DrawFocusRing(ctx, row, node.Id, theme);
+				const auto input = PanelTargets::Existing(ctx, node.Id, row, "list-item", theme, enabled,
+					std::filesystem::hash_value(root));
 				if (hovered)
 				{
 					if (enabled)
@@ -1237,12 +1256,7 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 					if (!tooltip.empty())
 						ctx.SetTooltip(tooltip);
 				}
-				if (!enabled)
-					return false;
-				const bool activated = ctx.IsClicked(row)
-					|| (ctx.Focus() == node.Id
-						&& (ctx.WasKeyTriggered(KeyCodes::Enter) || ctx.WasKeyTriggered(KeyCodes::Space)));
-				return activated;
+				return input.Activated;
 			};
 			if (rootRow(contentRow, BrowserRootScope::Content, "browser.root.content", contentLabel,
 					contentTooltip, m_Model.ContentRoot, true))
@@ -1267,8 +1281,8 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 		};
 		bool treeRenameDrawn = false;
 		{
-			Wui::TreeViewResult tree = Wui::TreeView(ctx, treeListRect, treeItems, 22.0f, m_Model.TreeScroll, theme,
-				Wui::HashId("browser.tree"));
+			const auto treeId = Wui::HashId("browser.tree");
+			Wui::TreeViewResult tree = Wui::TreeView(ctx, treeListRect, treeItems, 22.0f, m_Model.TreeScroll, theme, treeId);
 			if (tree.KeyMoveTo >= 0 && tree.KeyMoveTo < static_cast<int>(visibleNodes.size()))
 			{
 				Navigate(visibleNode(tree.KeyMoveTo).Path);
@@ -1290,59 +1304,63 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 			{
 				Navigate(visibleNode(tree.KeyActivate).Path);
 			}
-			if (tree.ContextClicked >= 0 && tree.ContextClicked < static_cast<int>(visibleNodes.size()))
-			{
-				ctx.CloseAllPopups();
-				m_TreeMenuPath = visibleNode(tree.ContextClicked).Path;
-				m_TreeMenuPos = ctx.Input().MousePos;
-				ctx.OpenPopup(Wui::HashId("browser.tree.context"));
-			}
+			// TreeView owns keyboard navigation and drawing. Its scroll clip is
+			// already popped, so clip the retained pointer targets explicitly.
 			for (size_t i = 0; i < visibleNodes.size(); ++i)
 			{
 				const BrowserDirNode& node = visibleNode(i);
-				if (i >= tree.ItemRects.size())
+				if (i >= tree.ItemRects.size() || i >= tree.ArrowRects.size())
 					break;
 				const Wui::WuiRect& row = tree.ItemRects[i];
-				const bool hovered = ctx.IsHovered(row);
-				if (tree.ClickedArrow == static_cast<int>(i))
+				const auto visible = Wui::IntersectRect(row, treeListRect);
+				if (visible.W <= 0 || visible.H <= 0)
+					continue;
+				const auto& item = treeItems[i];
+				const auto binding = std::filesystem::hash_value(node.Path);
+				const bool renaming = m_Model.RenameActive && m_Model.RenameTarget == node.Path && m_TreeRenameTarget == node.Path;
+				auto label = visible;
+				if (item.HasChildren)
 				{
-					if (node.Depth > 0)
+					const auto arrow = Wui::IntersectRect(tree.ArrowRects[i], visible);
+					label.X += arrow.W;
+					label.W -= arrow.W;
+					const auto toggle = ctx.RouteActionTarget(item.Id, arrow, "tree-arrow", !renaming, binding);
+					if (toggle.Pressed)
+						ctx.SetFocus(treeId);
+					if (toggle.Activated)
 					{
-						if (treeItems[i].Expanded) m_Model.TreeOpen.erase(node.Path);
+						if (item.Expanded) m_Model.TreeOpen.erase(node.Path);
 						else m_Model.TreeOpen.insert(node.Path);
 						SaveState();
 					}
 				}
-				else if (tree.Clicked == static_cast<int>(i))
+				const auto input = ctx.RouteActionTarget(item.Id, label, "tree-item", !renaming, binding);
+				if (input.Pressed)
+					ctx.SetFocus(treeId);
+				dragSource(input, node.Path);
+				if (input.Activated && !fileDrag)
+					ctx.QueueCommand([this, path = node.Path, root = m_Model.Root] {
+						if (m_Model.Root == root) Navigate(path);
+					});
+				const auto context = PanelTargets::ContextPress(ctx, item.Id, visible, binding, !renaming);
+				if (context.Pressed)
 				{
-					if (!(m_Model.RenameActive && m_Model.RenameTarget == node.Path && m_TreeRenameTarget == node.Path))
-						Navigate(node.Path);
+					ctx.CloseAllPopups();
+					m_TreeMenuPath = node.Path;
+					m_TreeMenuPos = context.PressPosition;
+					ctx.OpenPopup(Wui::HashId("browser.tree.context"));
 				}
-				if (!treeRenameDrawn && m_Model.RenameTarget == node.Path && m_TreeRenameTarget == node.Path
-					&& !(row.Y + row.H < treeListRect.Y || row.Y > treeListRect.Y + treeListRect.H))
+				if (m_TreeMenuPath == node.Path && ctx.IsPopupOpen(Wui::HashId("browser.tree.context")))
+					Wui::HighlightOutline(ctx, visible, theme.Accent, theme.Radius, 1.0f);
+				if (!treeRenameDrawn && renaming)
 				{
+					ctx.PushClipRect(treeListRect);
 					RenderRenameField(ctx, node.Path,
 						{ row.X + 18.0f, row.Y + 1.0f, std::max(60.0f, row.W - 22.0f), row.H - 2.0f }, theme);
+					ctx.PopClipRect();
 					treeRenameDrawn = true;
 				}
-				if (ctx.Input().MouseDown[0] && hovered && node.Path != m_Model.Root
-					&& m_Model.Scope != BrowserRootScope::ProjectPlugins)
-				{
-					const std::filesystem::path rel = node.Path.lexically_relative(m_Model.Root);
-					const std::string dragRel = (m_Model.Scope == BrowserRootScope::EngineContent)
-						? ("engine/" + rel.generic_string()) : rel.generic_string();
-					ctx.BeginDrag(Wui::HashId(("browser.drag." + dragRel).c_str()), "file:" + dragRel);
-					ctx.SetCursor(Wui::WuiCursor::Hand);
-				}
-				if (fileDrag && hovered)
-				{
-					if (m_Model.Scope != BrowserRootScope::ProjectPlugins)
-					{
-						ctx.DropTarget(row, "file:");
-						m_Model.PendingDropDest = node.Path;
-						Wui::HighlightOutline(ctx, row, theme.Accent, 2.0f, 2.0f);
-					}
-				}
+				dropFolder(visible, node.Path, 2.0f);
 			}
 		}
 
@@ -1408,8 +1426,8 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 				if (!Wui::MenuItem(ctx, newLockedId, newRow, newLockedLabel, false, theme))
 					RegisterDisabledMenuItem(ctx, newLockedId, newRow, newLockedLabel, readOnlyLockedReason);
 			}
-			else if (RenderNewAssetRow(ctx, Wui::HashId("browser.toolbar.menu.0"), newRow, theme))
-				SetNewMenuOwner(m_NewMenuOwner == 1 ? 0 : 1);
+			else
+				RenderNewAssetRow(ctx, Wui::HashId("browser.toolbar.menu.0"), newRow, theme);
 			item(1, Wui::Tr("panel.content_browser.refresh", "Refresh"), true, [this]
 				{
 					InvalidateContents();
@@ -1594,15 +1612,7 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 		else if (recursiveFilter) RefreshRecursiveListing();
 		const std::vector<std::filesystem::path>& paths = searching ? m_Model.SearchResults : (recursiveFilter ? m_Model.RecursiveListing : m_Model.Listing);
 
-		if (fileDrag && ctx.IsHovered(content))
-		{
-			if (m_Model.Scope != BrowserRootScope::ProjectPlugins)
-			{
-				ctx.DropTarget(content, "file:");
-				m_Model.PendingDropDest = m_Model.Current;
-				Wui::HighlightOutline(ctx, content, theme.Accent, 0.0f, 2.0f);
-			}
-		}
+		dropFolder(content, m_Model.Current, 0.0f);
 
 		int& sortColumn = ctx.Persist<int>(Wui::HashId("browser.list.sort"), -1);
 		bool& sortAscending = ctx.Persist<bool>(Wui::HashId("browser.list.sort.asc"), true);
@@ -1752,7 +1762,10 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 		}
 		const std::vector<BrowserSlice>& slices = m_Model.CachedSlices;
 
-		bool itemRightClicked = false;
+		// Declare the background first. A visible slice is the frontmost
+		// context target even if the pointer moves again before this paint.
+		const auto blankContext = PanelTargets::Press(ctx, "browser.blank", content,
+			std::filesystem::hash_value(m_Model.Current));
 		std::optional<std::filesystem::path> pendingOpen;
 		auto interact = [&](const std::filesystem::path& path, const Wui::WuiRect& itemRect, bool isDir)
 		{
@@ -1773,64 +1786,73 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 						"Raw image file inside Content (should not stay here): right-click to import into a .wtex asset and remove the raw file")
 						+ "  →  " + path.stem().string() + ".wtex");
 			}
-			if (isDir && fileDrag && hovered)
+			if (isDir && fileDrag)
 			{
-				if (m_Model.Scope != BrowserRootScope::ProjectPlugins)
+				auto body = content;
+				if (m_Model.ListMode)
 				{
-					ctx.DropTarget(itemRect, "file:");
-					m_Model.PendingDropDest = path;
-					Wui::HighlightOutline(ctx, itemRect, theme.Accent, 2.0f, 2.0f);
+					body.Y += kTableHeaderHeight;
+					body.H -= kTableHeaderHeight;
 				}
+				dropFolder(Wui::IntersectRect(itemRect, body), path, 2.0f);
 			}
-			if (ctx.Input().MouseDown[0] && hovered
-				&& m_Model.Scope != BrowserRootScope::ProjectPlugins)
-			{
-				const std::filesystem::path rel = path.lexically_relative(m_Model.Root);
-				const std::string dragRel = (m_Model.Scope == BrowserRootScope::EngineContent)
-					? ("engine/" + rel.generic_string()) : rel.generic_string();
-				ctx.BeginDrag(Wui::HashId(("browser.drag." + dragRel).c_str()), "file:" + dragRel);
-				ctx.SetCursor(Wui::WuiCursor::Hand);
-			}
-			if (ctx.IsDoubleClicked(itemRect))
+			const auto rel = path.lexically_relative(m_Model.Root).generic_string();
+			const auto id = PanelTargets::Id("browser.slice." + (rel.empty() || rel.rfind("..", 0) == 0
+				? path.filename().generic_string() : rel));
+			const auto binding = std::filesystem::hash_value(path);
+			const bool renaming = m_Model.RenameActive && m_Model.RenameTarget == path && !treeRenameDrawn;
+			const auto input = PanelTargets::Existing(ctx, id, itemRect, "asset-slice", theme, !renaming, binding);
+			dragSource(input, path);
+			if (input.Activated && input.DoubleClicked && !fileDrag)
 				pendingOpen = path;
-			else if (ctx.IsClicked(itemRect))
+			else if (input.Activated && !fileDrag)
 			{
-				if (ctx.Input().Ctrl)
+				// Several releases can arrive together. Apply selections in
+				// event order, independent of the grid's current sort order.
+				ctx.QueueCommand([this, path, directory = m_Model.Current, ctrl = ctx.Input().Ctrl, shift = ctx.Input().Shift]
 				{
-					if (selected) m_Model.Selected.erase(path);
-					else m_Model.Selected.insert(path);
-				}
-				else if (ctx.Input().Shift && !m_Model.LastSelected.empty())
-				{
-					auto start = std::find_if(slices.begin(), slices.end(),
-						[&](const BrowserSlice& slice) { return slice.Path == m_Model.LastSelected; });
-					auto end = std::find_if(slices.begin(), slices.end(),
-						[&](const BrowserSlice& slice) { return slice.Path == path; });
-					if (start != slices.end() && end != slices.end())
+					if (m_Model.Current != directory)
+						return;
+					if (ctrl)
 					{
-						if (std::distance(start, end) < 0) std::swap(start, end);
-						for (auto it = start; it <= end; ++it)
-							m_Model.Selected.insert(it->Path);
+						if (!m_Model.Selected.erase(path)) m_Model.Selected.insert(path);
 					}
-				}
-				else
+					else if (shift && !m_Model.LastSelected.empty())
+					{
+						const auto& entries = m_Model.CachedSlices;
+						auto start = std::find_if(entries.begin(), entries.end(),
+							[&](const BrowserSlice& slice) { return slice.Path == m_Model.LastSelected; });
+						auto end = std::find_if(entries.begin(), entries.end(),
+							[&](const BrowserSlice& slice) { return slice.Path == path; });
+						if (start != entries.end() && end != entries.end())
+						{
+							if (start > end) std::swap(start, end);
+							for (auto it = start; it <= end; ++it)
+								m_Model.Selected.insert(it->Path);
+						}
+						else
+							m_Model.Selected.insert(path);
+					}
+					else
+					{
+						m_Model.Selected.clear();
+						m_Model.Selected.insert(path);
+					}
+					m_Model.LastSelected = m_Model.Selected.count(path) ? path :
+						(m_Model.Selected.empty() ? std::filesystem::path {} : *m_Model.Selected.begin());
+				});
+			}
+			const auto context = PanelTargets::ContextPress(ctx, id, itemRect, binding, !renaming);
+			if (context.Pressed)
+			{
+				if (!selected)
 				{
 					m_Model.Selected.clear();
 					m_Model.Selected.insert(path);
 				}
 				m_Model.LastSelected = path;
-			}
-			else if (ctx.Input().MouseClicked[1] && hovered)
-			{
-				itemRightClicked = true;
-				if (!selected)
-				{
-					m_Model.Selected.clear();
-					m_Model.Selected.insert(path);
-					m_Model.LastSelected = path;
-				}
 				m_Model.ContextMenuPath = path;
-				m_Model.ContextMenuPos = ctx.Input().MousePos;
+				m_Model.ContextMenuPos = context.PressPosition;
 				ctx.OpenPopup(Wui::HashId("browser.context"));
 			}
 			return selected || hovered;
@@ -1886,10 +1908,26 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 		if (pendingOpen.has_value())
 			OpenItem(*pendingOpen);
 
-		if (ctx.AcceptDrop(&filePayload, "file:"))
+		if (fileRelease)
+			DeliverCrossWindowDrop(ctx, *fileRelease);
+		if (!folders.empty() && ctx.IsDragActive(nullptr))
 		{
-			if (m_Model.Scope != BrowserRootScope::ProjectPlugins
-				&& !m_Model.PendingDropDest.empty())
+			// The legacy drop API samples MousePos synchronously. Test only
+			// the captured up edge, even if a later move is in the same frame.
+			auto& mouse = ctx.Input().MousePos;
+			const auto hover = mouse;
+			if (fileRelease) mouse = *fileRelease;
+			const auto target = std::find_if(folders.rbegin(), folders.rend(),
+				[&](const FolderTarget& folder) { return ctx.IsHovered(folder.Rect); });
+			if (target != folders.rend())
+				ctx.DropTarget(target->Rect, "file:");
+			mouse = hover;
+			if (target != folders.rend())
+				m_Model.PendingDropDest = target->Path;
+		}
+		if (!m_Model.PendingDropDest.empty() && ctx.AcceptDrop(&filePayload, "file:"))
+		{
+			if (m_Model.Scope != BrowserRootScope::ProjectPlugins)
 			{
 				const std::filesystem::path dragged = Editor::ResolveTextureDiskPath(m_Model.Root, filePayload.substr(5));
 				const std::filesystem::path dest = m_Model.PendingDropDest;
@@ -1914,7 +1952,9 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 					const std::filesystem::path movedTo = dest / dragged.filename();
 					try
 					{
-						std::filesystem::rename(dragged, movedTo);
+						std::string moveError;
+						if (!UiAssetOperations::Move(dragged, movedTo, &moveError))
+							throw std::runtime_error(moveError);
 						if (m_Ctx) m_Ctx->RecordOp("browser", "move", dragged.filename().string(), "-> " + dest.string());
 						if (m_Model.Selected.erase(dragged) > 0)
 							m_Model.Selected.insert(movedTo);
@@ -1933,6 +1973,7 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 					catch (const std::exception& error)
 					{
 						WLD_CORE_ERROR("Content browser move failed: {0}", error.what());
+						m_Host.Notify(error.what());
 					}
 				}
 			}
@@ -2239,10 +2280,10 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 				ctx.ClosePopup(popup);
 		}
 
-		if (ctx.Input().MouseClicked[1] && ctx.IsHovered(content) && !itemRightClicked)
+		if (blankContext.Pressed && !ctx.IsPointerClickConsumed(1))
 		{
 			SetNewMenuOwner(0);
-			m_Model.BlankMenuPos = ctx.Input().MousePos;
+			m_Model.BlankMenuPos = blankContext.PressPosition;
 			ctx.OpenPopup(Wui::HashId("browser.blankcontext"));
 		}
 		const Wui::WuiId blankPopup = Wui::HashId("browser.blankcontext");
@@ -2268,8 +2309,8 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 						Wui::Tr("panel.content_browser.src.locked_reason",
 							"C++ sources are built by CMake — rename or delete them in Visual Studio or File Explorer."));
 			}
-			else if (RenderNewAssetRow(ctx, Wui::HashId("browser.blank.new"), newRow, theme))
-				SetNewMenuOwner(m_NewMenuOwner == 2 ? 0 : 2);
+			else
+				RenderNewAssetRow(ctx, Wui::HashId("browser.blank.new"), newRow, theme);
 			struct BlankItem { std::string Key; std::string Label; std::function<void()> Action; };
 			const std::vector<BlankItem> items = {
 				{ "ImportTexture", Wui::Tr("panel.content_browser.menu.import_texture", "Import Texture…"),

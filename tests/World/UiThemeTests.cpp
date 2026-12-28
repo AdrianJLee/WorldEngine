@@ -5,6 +5,7 @@
 #include "World/UI/UiNodeRegistry.h"
 #include "World/UI/UiPainter.h"
 #include "World/UI/UiScreen.h"
+#include "World/UI/UiThemeResolver.h"
 #include "World/UI/UiTypes.h"
 #include "World/WUI/WuiAccessibility.h"
 #include "World/WUI/WuiContext.h"
@@ -519,6 +520,122 @@ Nodes:
 		CHECK(UiDocumentsEquivalent(doc, reparsed));
 	}
 
+	void TestNeutralAppearances()
+	{
+		auto button = MakeNode("action", "Button");
+		button.Anchor = PointAnchor(32, 32, 224, 48);
+		SetProp(button, "label", "Action");
+		auto doc = BaseDocument({ button });
+		struct Appearance { const char* Name; float Radius; bool Shadow, Enhanced; };
+		const Appearance appearances[] {
+			{ "ui/soft", 8, true, false }, { "ui/flat", 0, false, false }, { "ui/contrast", 4, false, true }
+		};
+		for (const auto& expected : appearances)
+		{
+			doc.Theme = expected.Name;
+			const auto source = UiDocumentIO::Serialize(doc);
+			const auto screen = BuildAndLayout(doc);
+			CHECK(screen.ThemeDiagnostic().empty() && UiDocumentIO::Serialize(doc) == source);
+			CHECK(UiHighContrast(screen.Document()) == expected.Enhanced);
+			CHECK_NEAR(screen.GameTheme().Radius, expected.Radius, 0.001f);
+			CHECK(UiThemeAtlas(doc.Theme).empty() && !screen.Find("action")->Source->FindProp("skin"));
+			Wui::WuiContext ctx;
+			BeginContext(ctx);
+			UiPaintOptions paint;
+			paint.RegisterAccessibility = false;
+			paint.FocusedNodeId = "action";
+			const auto result = UiPainter::Paint(ctx, screen, paint);
+			CHECK(result.Ok() && result.Warnings.empty());
+			CHECK(ctx.Focus() == Wui::HashId("action"));
+			CHECK(!FindCommand(ctx, Wui::WuiDrawKind::Image));
+			const auto* rect = FindCommand(ctx, Wui::WuiDrawKind::Rect);
+			CHECK(rect && (rect->ShadowSize > 0) == expected.Shadow && (rect->BevelStrength > 0) == expected.Shadow);
+			CHECK_NEAR(rect->Rounding, expected.Radius * kScale, 0.001f);
+			const auto* text = FindCommand(ctx, Wui::WuiDrawKind::Text);
+			CHECK(text && text->Text == "Action" && (text->TextOutlineSize > 0) == expected.Enhanced);
+			ctx.EndFrame();
+		}
+
+		doc.Theme = "ui/flat";
+		doc.Styles.push_back(TokenDef("Button", "bg", "#2F4F5FFF"));
+		SetProp(doc.Nodes.front(), "bg", "#A06010FF");
+		const auto checkBackground = [&](const char* color)
+		{
+			const auto screen = BuildAndLayout(doc);
+			Wui::WuiContext ctx;
+			BeginContext(ctx);
+			CHECK(UiPainter::Paint(ctx, screen).Ok());
+			const auto* rect = FindCommand(ctx, Wui::WuiDrawKind::Rect);
+			CHECK(rect && ColorEq(rect->Color, ParsedColor(color)));
+			ctx.EndFrame();
+		};
+		checkBackground("#A06010FF");
+		doc.Nodes.front().Props.pop_back();
+		checkBackground("#2F4F5FFF");
+		doc.Styles.clear();
+		checkBackground("#324960FF");
+
+		const auto before = BuildAndLayout(doc);
+		SetUiHighContrast(doc, true);
+		std::string error;
+		UiDocument reloaded;
+		CHECK(UiDocumentIO::Parse(UiDocumentIO::Serialize(doc), reloaded, &error));
+		CHECK(UiHighContrast(reloaded) && UiDocumentsEquivalent(doc, reloaded));
+		const auto after = BuildAndLayout(reloaded);
+		const auto original = before.Viewport().DesignRectToPhysical(before.RectOf("action"));
+		const auto box = after.Viewport().DesignRectToPhysical(after.RectOf("action"));
+		CHECK(box.X == original.X && box.Y == original.Y && box.W == original.W && box.H == original.H);
+		CHECK(after.HitTest({ box.X + box.W / 2, box.Y + box.H / 2 }) == after.Find("action"));
+		Wui::WuiContext ctx;
+		BeginContext(ctx);
+		UiPaintOptions paint;
+		paint.FocusedNodeId = "action";
+		paint.RegisterAccessibility = false;
+		CHECK(UiPainter::Paint(ctx, after, paint).Ok());
+		const auto& commands = ctx.Commands();
+		const auto* text = FindCommand(ctx, Wui::WuiDrawKind::Text);
+		CHECK(text && text != commands.data() && text->TextOutlineSize > 0);
+		const auto& backing = *(text - 1);
+		CHECK(backing.Kind == Wui::WuiDrawKind::Rect && ColorEq(backing.Color, ParsedColor("#000000FF")));
+		CHECK(backing.Rect.W > 0 && backing.Rect.W < box.W && backing.Rect.H <= box.H);
+		CHECK(commands.size() >= 2);
+		const auto& outer = commands[commands.size() - 2];
+		const auto& inner = commands.back();
+		CHECK(outer.Kind == Wui::WuiDrawKind::RectOutline && ColorEq(outer.Color, ParsedColor("#000000FF")));
+		CHECK(inner.Kind == Wui::WuiDrawKind::RectOutline && ColorEq(inner.Color, ParsedColor("#FFFFFFFF")));
+		CHECK(outer.Rect.W == box.W && inner.Rect.W < outer.Rect.W && inner.Rect.X > outer.Rect.X);
+		ctx.EndFrame();
+		SetUiHighContrast(reloaded, false);
+		CHECK(!UiHighContrast(reloaded) && reloaded.Tokens.empty() && reloaded.Theme == "ui/flat");
+		auto toggle = MakeNode("option", "Toggle");
+		toggle.Anchor = button.Anchor;
+		SetProp(toggle, "value", "true");
+		auto options = BaseDocument({ toggle });
+		options.Theme = "ui/flat";
+		SetUiHighContrast(options, true);
+		for (const bool checked : { true, false })
+		{
+			options.Nodes.front().Props.front().Value = checked ? "true" : "false";
+			const auto screen = BuildAndLayout(options);
+			Wui::WuiContext toggleContext;
+			BeginContext(toggleContext);
+			CHECK(UiPainter::Paint(toggleContext, screen).Ok());
+			int strokes = 0;
+			for (const auto& command : toggleContext.Commands())
+			{
+				CHECK(command.ShadowSize == 0 && command.BevelStrength == 0);
+				if (command.Kind != Wui::WuiDrawKind::Quad) continue;
+				CHECK(ColorEq(command.Color, ParsedColor("#FFFFFFFF")));
+				for (const auto& point : command.Vertices)
+					CHECK(point.x > box.X + box.W * 0.5f && point.x < box.X + box.W &&
+						point.y >= box.Y && point.y <= box.Y + box.H);
+				++strokes;
+			}
+			CHECK(strokes == (checked ? 2 : 0));
+			toggleContext.EndFrame();
+		}
+	}
+
 	void TestApplyTokenOverrides()
 	{
 		UiDocument doc = BaseDocument({});
@@ -554,6 +671,7 @@ int main()
 		TestCycleIsReportedAtPaintAndByValidation();
 		TestLegacyDocumentWithoutTokensIsUnchanged();
 		TestDocumentIORoundTripWithTokens();
+		TestNeutralAppearances();
 		TestApplyTokenOverrides();
 	}
 	catch (const std::exception& e)

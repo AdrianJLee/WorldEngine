@@ -1,10 +1,12 @@
 #include "wldpch.h"
 #include "AiControl/UiArtJobs.h"
-#include "AiControl/UiArtProvider.h"
+#include "AiControl/UiImageSubmission.h"
 #include "WUI/UiDocumentSession.h"
 #include "World/Agent/WeAgentCore.h"
 #include "World/Ai/WriteGuard.h"
 #include "World/Renderer/TextureAtlas.h"
+#include "World/UI/UiComponents.h"
+#include "World/UI/UiEntryResolver.h"
 #include "World/UI/UiNodeRegistry.h"
 #include "World/Utils/Paths.h"
 #include "World/WUI/WuiJson.h"
@@ -15,8 +17,8 @@
 #include <cmath>
 #include <cctype>
 #include <fstream>
-#include <future>
 #include <iterator>
+#include <map>
 #include <memory>
 #include <set>
 #include <sstream>
@@ -43,23 +45,24 @@ namespace World
 			Doc Base;
 		};
 
+		struct ArtEdits
+		{
+			std::string Path;
+			std::map<std::string, std::string> SpritesByKey;
+		};
+
 		struct Job
 		{
 			std::string Id, RequestId, Signature, Scope, State, Message;
 			std::string Image, Atlas, Submission;
-			std::string Title, Label, Action;
 			fs::path Root, File, Preview;
 			std::vector<std::string> Keys;
 			std::vector<SubTexture2D> Sprites;
 			Snapshot Original;
 			Doc Candidate;
+			ArtEdits Edits;
 			UiArtImage Art;
 			Clock::time_point Deadline;
-			std::shared_ptr<std::atomic<bool>> Stop = std::make_shared<std::atomic<bool>>(false);
-			std::future<UiArtImage> Task;
-			bool Probe = false;
-			bool External = false;
-			uint64_t AppliedRevision = 0;
 		};
 
 		struct Store
@@ -70,11 +73,6 @@ namespace World
 			std::map<std::string, Job> Jobs;
 			std::vector<std::string> JobOrder;
 			std::vector<Snapshot> Snapshots;
-			~Store()
-			{
-				for (auto& pair : Jobs)
-					pair.second.Stop->store(true);
-			}
 		};
 
 		Store& State()
@@ -279,7 +277,6 @@ namespace World
 			info.Object.emplace_back("status", Json::MakeString(job.State));
 			info.Object.emplace_back("diagnostic", Json::MakeString(job.Message));
 			info.Object.emplace_back("scope", Json::MakeString(job.Scope));
-			if (!job.Probe)
 			{
 				info.Object.emplace_back("path", Json::MakeString(job.File.lexically_relative(job.Root).generic_u8string()));
 				info.Object.emplace_back("revision", Json::MakeString(std::to_string(job.Original.Revision)));
@@ -304,14 +301,14 @@ namespace World
 		{
 			std::error_code ec;
 			const auto size = fs::file_size(path, ec);
-			if (ec || size == 0 || size > UiArtProvider::MaxImageBytes)
+			if (ec || size == 0 || size > UiImageSubmission::MaxImageBytes)
 				return Fail(error, "Image must contain between 1 byte and 16 MiB.");
 			std::ifstream stream(path, std::ios::binary);
 			image.Bytes.resize(static_cast<size_t>(size));
 			if (!stream.read(reinterpret_cast<char*>(image.Bytes.data()), std::streamsize(size)) ||
 				stream.peek() != std::char_traits<char>::eof())
 				return Fail(error, "Image changed while reading.");
-			if (!UiArtProvider::Validate(image))
+			if (!UiImageSubmission::Validate(image))
 				return Fail(error, image.Error);
 			return true;
 		}
@@ -320,7 +317,7 @@ namespace World
 		{
 			std::error_code ec;
 			auto parent = fs::weakly_canonical(path.parent_path(), ec);
-			if (ec || !Within(root, parent))
+			if (ec || parent != path.parent_path() || !Within(root, parent))
 				return Fail(error, "Output directory escapes the active project.");
 			fs::create_directories(parent, ec);
 			if (ec || fs::canonical(parent, ec) != parent || ec)
@@ -375,6 +372,101 @@ namespace World
 			return node.Type == "Image" || node.Type == "Panel" || node.Type == "Button";
 		}
 
+		bool BoundArt(const Node& node)
+		{
+			return std::any_of(node.Bind.begin(), node.Bind.end(), [](const auto& binding) {
+				return binding.Target == "texture" || binding.Target == "textureId" ||
+					binding.Target == "skin" || binding.Target == "atlas" || binding.Target == "sprite";
+			});
+		}
+
+		// Expand a disposable copy only. An open source draft owns the current
+		// contract, including unsaved declarations and bindings.
+		bool ExpandDraft(const fs::path& root, const Doc& document, Doc& expanded, std::string& error,
+			std::map<std::string, Doc>* sources = nullptr)
+		{
+			if (std::any_of(document.Nodes.begin(), document.Nodes.end(),
+				[](const Node& node) { return node.FindProp("componentDefinition") != nullptr; }))
+			{
+				std::vector<UI::UiComponentField> fields;
+				if (!UI::DescribeUiComponent(document, fields, &error)) return false;
+			}
+			expanded = document;
+			return UI::ExpandUiComponents(expanded, &error, [&](const std::string& logical, Doc& source, std::string* issue) {
+				fs::path relative;
+				if (!UI::UiDocumentLogicalPath(root, fs::u8path(logical), relative, issue)) return false;
+				const auto file = root / relative;
+				if (auto draft = UiDocumentSession::Find(file))
+				{
+					if (draft->HasConflicts() || !draft->Refresh(issue) || !draft->Valid() || draft->HasConflicts())
+					{
+						if (issue && issue->empty()) *issue = draft->Diagnostic().empty() ?
+							"Resolve the component source draft first." : draft->Diagnostic();
+						return false;
+					}
+					source = draft->Document();
+				}
+				else if (!UI::UiDocumentIO::LoadFile(file, source, issue)) return false;
+				if (sources) sources->emplace(logical, source);
+				return true;
+			});
+		}
+
+		const UI::UiProp* ArtProp(const Doc& doc, const Node& node, const std::string& name)
+		{
+			if (const auto* prop = node.FindProp(name)) return prop;
+			const auto* named = node.FindProp("style");
+			for (const auto* id : { named ? &named->Value : nullptr, &node.Type })
+				if (id && !id->empty())
+					for (const auto& style : doc.Styles)
+						if (style.Id == *id)
+							for (const auto& prop : style.Props)
+								if (prop.Name == name) return &prop;
+			return nullptr;
+		}
+
+		// The painter prefers Image.texture over Image.atlas even when the
+		// former is empty. A remaining sprite turns a plain image into an atlas.
+		bool ValidateArt(const fs::path& root, const Doc& document, const ArtEdits& edits,
+			bool allowCurrent, std::string& error)
+		{
+			Doc expanded;
+			if (!ExpandDraft(root, document, expanded, error)) return false;
+			for (const auto& [key, sprite] : edits.SpritesByKey)
+			{
+				const auto* authored = FindNode(document, key);
+				if (allowCurrent && (!authored || std::none_of(authored->Props.begin(), authored->Props.end(),
+					[&](const UI::UiProp& prop) { return prop.Value == edits.Path; }))) continue;
+				const auto* node = FindNode(expanded, key);
+				if (!node || !SupportsArt(*node) || BoundArt(*node))
+					return Fail(error, "The image target is missing, incompatible or bound. Review the current draft.");
+				const auto* path = ArtProp(expanded, *node, node->Type == "Image" ? "texture" : "skin");
+				if (!path && node->Type == "Image") path = ArtProp(expanded, *node, "atlas");
+				const auto* actual = ArtProp(expanded, *node, "sprite");
+				if (!path || path->Value != edits.Path || (actual ? actual->Value != sprite : !sprite.empty()))
+					return Fail(error, node->Id + ": the image or sprite is masked by another property. Review the draft.");
+			}
+			return true;
+		}
+
+		bool SetInstanceArt(Node& instance, const Doc& definition, const Doc& expanded, const Node& effective,
+			const std::string& path, const std::string& sprite, std::string& error)
+		{
+			std::vector<UI::UiComponentField> fields;
+			if (!UI::DescribeUiComponent(definition, fields, &error)) return false;
+			const auto set = [&](const std::string& name, const std::string& value) {
+				for (const auto& field : fields)
+					if (field.Kind == UI::UiComponentKind::Property && field.NodeKey == definition.Nodes.front().NodeKey &&
+						field.Name == name)
+						return UI::SetUiComponentOverride(instance, definition, field.Override, value, &error);
+				return Fail(error, instance.Id + ": expose the component root property '" + name + "' before replacing its art.");
+			};
+			const bool atlas = !sprite.empty() && !ArtProp(expanded, effective, "texture");
+			if (!set(instance.Type == "Image" ? (atlas ? "atlas" : "texture") : "skin", path)) return false;
+			const auto* previous = ArtProp(expanded, effective, "sprite");
+			return (sprite.empty() && (!previous || previous->Value.empty())) || set("sprite", sprite);
+		}
+
 		void SetArt(Node& node, const Job& job, size_t index)
 		{
 			const bool image = node.Type == "Image";
@@ -399,33 +491,28 @@ namespace World
 			const auto stem = "textures/ui/generated/" + job.Id;
 			job.Image = stem + job.Art.Extension;
 			job.Atlas = job.Sprites.empty() ? "" : stem + ".watlas";
+			job.Edits = { job.Atlas.empty() ? job.Image : job.Atlas, {} };
 			if (job.Scope == "page")
 			{
-				// Art is only a background. Existing authored controls, actions and
-				// bindings stay separate. Supply real editable controls if absent.
-				bool title = false, button = false;
 				const auto fillsParent = [](const Node& node) {
 					return node.Anchor.Min == glm::vec2(0.0f) && node.Anchor.Max == glm::vec2(1.0f) &&
 						node.Anchor.Offset == glm::vec2(0.0f) && node.Anchor.Size == glm::vec2(0.0f);
 				};
-				doc.ForEachNode([&](Node& node, const std::string&) {
-					if (node.Type == "Label") title = true;
-					if (node.Type == "Button") button = true;
-				});
 				// A generated texture can also belong to an item card or icon.
 				// Reuse only an explicitly reserved page surface, never a descendant
 				// of a smaller panel or an image driven by a binding.
 				const auto reserved = [&](const Node& node) {
 					const auto* role = node.FindProp("artRole");
-					return node.Type == "Image" && fillsParent(node) && role && role->Value == "backdrop" &&
-						std::none_of(node.Bind.begin(), node.Bind.end(), [](const auto& binding) {
-							return binding.Target == "texture" || binding.Target == "atlas" || binding.Target == "sprite";
-						});
+					return node.Type == "Image" && !UI::IsUiComponentInstance(node) && fillsParent(node) &&
+						role && role->Value == "backdrop" && !BoundArt(node);
 				};
 				auto* roots = &doc.Nodes;
 				Node* backdrop = nullptr;
 				for (auto& root : doc.Nodes)
 				{
+					// Instance children are slot fills only. A full-screen instance
+					// gets a background sibling, never an uncontracted child.
+					if (UI::IsUiComponentInstance(root)) continue;
 					if (reserved(root))
 					{
 						backdrop = &root;
@@ -448,7 +535,10 @@ namespace World
 					node.DisplayName.clear();
 				};
 				if (backdrop)
+				{
 					SetArt(*backdrop, job, 0);
+					job.Edits.SpritesByKey.emplace(Key(*backdrop), "");
+				}
 				else
 				{
 					Node image;
@@ -460,50 +550,44 @@ namespace World
 					image.Props.push_back({ "allowOverlap", "true" });
 					image.Props.push_back({ "artRole", "backdrop" });
 					SetArt(image, job, 0);
+					job.Edits.SpritesByKey.emplace(Key(image), "");
 					roots->insert(roots->begin(), std::move(image));
-				}
-				if (!title || !button)
-				{
-					auto menu = UiDocumentSession::Starter(true);
-					auto panel = menu.Nodes.front();
-					identify(panel, "ui_art_menu");
-					auto& heading = panel.Children[0];
-					auto& action = panel.Children[1];
-					identify(heading, "ui_art_title");
-					identify(action, "ui_art_action");
-					if (!job.Title.empty() || button)
-						heading.Props[0].Value = job.Title.empty() ? doc.Screen : job.Title;
-					if (!job.Label.empty()) action.Props[0].Value = job.Label;
-					if (!job.Action.empty()) action.On[0].Command = job.Action;
-					if (title)
-					{
-						action.Anchor.Offset.y = 16.0f;
-						panel.Anchor.Size.y = action.Anchor.Size.y + 32.0f;
-						panel.Children.erase(panel.Children.begin());
-					}
-					else if (button)
-					{
-						panel.Anchor.Size.y = heading.Anchor.Size.y + 32.0f;
-						panel.Anchor.Min.y = panel.Anchor.Max.y = panel.Anchor.Pivot.y = 0.0f;
-						panel.Anchor.Offset.y = 24.0f;
-						panel.Children.pop_back();
-					}
-					doc.Nodes.push_back(std::move(panel));
 				}
 			}
 			else
 			{
+				Doc expanded;
+				std::map<std::string, Doc> sources;
+				if (!ExpandDraft(job.Root, doc, expanded, error, &sources)) return false;
+				bool valid = true;
 				doc.ForEachNode([&](Node& node, const std::string&) {
+					if (!valid) return;
 					const auto target = std::find(job.Keys.begin(), job.Keys.end(), Key(node));
-					if (target != job.Keys.end())
-						SetArt(node, job, size_t(target - job.Keys.begin()));
+					if (target == job.Keys.end()) return;
+					const auto index = size_t(target - job.Keys.begin());
+					const auto* effective = FindNode(expanded, *target);
+					if (!effective || BoundArt(*effective))
+					{
+						valid = Fail(error, node.Id + ": review the missing or bound image target before replacing it.");
+						return;
+					}
+					auto& sprite = job.Edits.SpritesByKey[*target];
+					if (!job.Sprites.empty()) sprite = job.Sprites[job.Sprites.size() == 1 ? 0 : index].Name;
+					if (const auto* source = node.FindProp("componentSource"))
+					{
+						const auto def = sources.find(UI::ResolveUiEntry(source->Value, {}).Target);
+						valid = def == sources.end() ? Fail(error, node.Id + ": the component source is unavailable.") :
+							SetInstanceArt(node, def->second, expanded, *effective, job.Edits.Path, sprite, error);
+					}
+					else SetArt(node, job, index);
 				});
+				if (!valid) return false;
 			}
 			Doc check;
 			if (!UI::UiDocumentIO::Parse(UI::UiDocumentIO::Serialize(doc), check, &error) ||
 				!UI::UiDocumentsEquivalent(doc, check))
 				return Fail(error, "Generated layout failed the independent round-trip check.");
-			return true;
+			return ValidateArt(job.Root, check, job.Edits, false, error);
 		}
 
 		bool Prepare(Job& job, const std::string& sprites, std::string& error)
@@ -520,13 +604,33 @@ namespace World
 			return true;
 		}
 
-		bool Publish(Job& job, const Args& args, std::string& error)
+		struct Publication
+		{
+			std::vector<fs::path> Created;
+
+			bool Write(const fs::path& root, const fs::path& path, const void* data, size_t size, std::string& error)
+			{
+				if (fs::exists(path)) return true; // Must still pass byte-for-byte readback.
+				if (!WriteNew(root, path, data, size, error)) return false;
+				Created.push_back(path);
+				return true;
+			}
+
+			~Publication()
+			{
+				std::error_code ec;
+				for (auto it = Created.rbegin(); it != Created.rend(); ++it)
+					if (fs::canonical(*it, ec) == *it && !ec) fs::remove(*it, ec);
+			}
+		};
+
+		bool Publish(Job& job, const Args& args, Publication& publication, std::string& error)
 		{
 			const auto image = job.Root / job.Image;
 			const auto atlasPath = job.Root / job.Atlas;
 			if (!AllowWrite(args, image, error) || (!job.Atlas.empty() && !AllowWrite(args, atlasPath, error)))
 				return false;
-			if (!fs::exists(image) && !WriteNew(job.Root, image, job.Art.Bytes.data(), job.Art.Bytes.size(), error))
+			if (!publication.Write(job.Root, image, job.Art.Bytes.data(), job.Art.Bytes.size(), error))
 				return false;
 			UiArtImage verified;
 			if (fs::canonical(image) != image || !ReadImage(image, verified, error) || verified.Bytes != job.Art.Bytes)
@@ -535,7 +639,7 @@ namespace World
 			TextureAtlas atlas(job.Image, job.Art.Width, job.Art.Height);
 			for (const auto& sprite : job.Sprites) atlas.AddSubTexture(sprite);
 			const auto text = atlas.SerializeYaml();
-			if (!fs::exists(atlasPath) && !WriteNew(job.Root, atlasPath, text.data(), text.size(), error))
+			if (!publication.Write(job.Root, atlasPath, text.data(), text.size(), error))
 				return false;
 			if (fs::canonical(atlasPath) != atlasPath || fs::file_size(atlasPath) != text.size())
 				return Fail(error, "Published atlas failed validation.");
@@ -576,21 +680,16 @@ namespace World
 
 		bool Apply(Job& job, const Args& args, std::string& error)
 		{
-			if (job.Probe || (job.State != "ready" && job.State != "applied"))
+			if (job.State != "ready" && job.State != "applied")
 				return Fail(error, "A completed image preview is required before applying.");
 			if (!args.count("session") && !State().Selection.empty() && State().Selection != job.File)
 				return Fail(error, "Switch back to the original document before applying this preview.");
 			const auto draft = job.Original.Draft;
 			if (!draft || !AllowWrite(args, job.File, error)) return false;
-			if (job.State == "applied")
-			{
-				if (!SaveRequested(args) || !draft->Dirty()) return true;
-				if (draft->Revision() != job.AppliedRevision)
-					return Fail(error, "The merged draft has changed. Review it before saving.");
-				if (!draft->Save(&error)) return false;
-				job.Message.clear();
-				return true;
-			}
+			if (SaveRequested(args)) return Fail(error, "Apply edits the draft only. Save the reviewed revision with ui.authoring.save.");
+			if (draft->File() != job.File)
+				return Fail(error, "The target moved. Request a preview for the new path.");
+			if (job.State == "applied") return true;
 			if (fs::canonical(job.File) != job.File || fs::canonical(draft->File()) != job.File ||
 				!draft->Refresh(&error) || !draft->Valid() || draft->HasConflicts())
 				return Fail(error, "The source has changed or needs review. Resolve it in the designer first.");
@@ -608,22 +707,33 @@ namespace World
 				if (!before || !after || before->Type != after->Type)
 					return Fail(error, "A selected control was removed or changed type. Request a new preview.");
 			}
-			if (!Publish(job, args, error)) return false;
-			if (!draft->Propose(original, job.Candidate, &error))
+			// Validate both sides before creating any asset. A later manual
+			// conflict resolution can outlive the job, so own all callback state.
+			const auto merged = MergeUiDocuments(original, current, job.Candidate);
+			if (!merged.Error.empty()) return Fail(error, merged.Error);
+			if (!ValidateArt(job.Root, job.Candidate, job.Edits, false, error) ||
+				!ValidateArt(job.Root, merged.Document, job.Edits, !merged.Conflicts.empty(), error)) return false;
+			const auto validate = [root = job.Root, edits = job.Edits, manual = !merged.Conflicts.empty()]
+				(const Doc& document, std::string& issue) {
+					return ValidateArt(root, document, edits, manual, issue);
+				};
+			Publication publication;
+			if (!Publish(job, args, publication, error)) return false;
+			if (!draft->Propose(original, job.Candidate, &error, validate))
 			{
-				if (draft->HasConflicts()) job.State = "conflict";
+				if (draft->HasConflicts())
+				{
+					// The pending proposal still references the generated files.
+					publication.Created.clear();
+					job.State = "conflict";
+				}
 				job.Message = error;
 				return false;
 			}
+			publication.Created.clear();
 			job.State = "applied";
-			job.AppliedRevision = draft->Revision();
 			job.Message.clear();
 			job.Art.Bytes.clear();
-			if (SaveRequested(args) && !draft->Save(&error))
-			{
-				job.Message = "Merged into the draft, but saving failed. " + error;
-				return Fail(error, job.Message);
-			}
 			return true;
 		}
 
@@ -675,26 +785,25 @@ namespace World
 						valid = ResolveInput(AssetRoot(), prop.Value, checked, error);
 				}
 			});
-			if (!valid || !draft->Propose(base->Base, candidate, &error)) return false;
+			const auto validate = [root = AssetRoot()](const Doc& document, std::string& issue) {
+				Doc expanded;
+				return ExpandDraft(root, document, expanded, issue);
+			};
+			if (!valid || !draft->Propose(base->Base, candidate, &error, validate)) return false;
 			if (SaveRequested(args) && !draft->Save(&error)) return false;
 			result = Describe(draft, {}).Dump();
 			return true;
 		}
 
-		bool Request(const Args& args, bool probe, std::string& result, std::string& error)
+		bool Request(const Args& args, std::string& result, std::string& error)
 		{
 			const auto root = AssetRoot();
-			const auto scope = probe ? "check" : Arg(args, "scope", "selection");
-			const auto provider = probe ? "service" : Arg(args, "provider", "service");
-			const auto prompt = Arg(args, "prompt");
+			const auto scope = Arg(args, "scope", "selection");
 			const auto requestId = Arg(args, "requestId");
-			if (requestId.size() > 128 || prompt.size() > 4096 || (!probe && scope != "page" && scope != "selection") ||
-				(provider != "service" && provider != "external"))
-				return Fail(error, "Invalid provider, scope, request ID or prompt length.");
-			if (!probe && provider == "service" && prompt.empty())
-				return Fail(error, "Enter the art prompt to send.");
-			if (provider == "service" && !UiArtProvider::Configured())
-				return Fail(error, "Configure WLD_UI_ART_URL or choose provider=external and submit a local image.");
+			if (Arg(args, "provider", "external") != "external")
+				return Fail(error, "Only external image submission is supported.");
+			if (requestId.size() > 128 || Arg(args, "prompt").size() > 4096 || (scope != "page" && scope != "selection"))
+				return Fail(error, "Invalid scope or request parameters.");
 			Json signature = Object();
 			for (const auto& entry : args)
 				if (entry.first != "session" && entry.first != "seq" && entry.first != "cmd")
@@ -705,10 +814,10 @@ namespace World
 			for (auto& entry : store.Jobs)
 			{
 				const auto& job = entry.second;
-				if (job.Task.valid() || job.State == "queued" || job.State == "ready" || job.State == "conflict") ++live;
+				if (job.State == "queued" || job.State == "ready" || job.State == "conflict") ++live;
 				if (!requestId.empty() && job.Root == root && job.RequestId == requestId)
 				{
-					if (job.Signature != signatureText || job.Probe != probe)
+					if (job.Signature != signatureText)
 						return Fail(error, "This requestId already identifies different art parameters.");
 					store.Current = job.Id;
 					result = Describe(job, false).Dump();
@@ -721,8 +830,8 @@ namespace World
 			{
 				auto expired = std::find_if(store.JobOrder.begin(), store.JobOrder.end(), [&](const auto& id) {
 					const auto& job = store.Jobs.at(id);
-					return !job.Task.valid() && (job.State == "failed" || job.State == "applied" ||
-						job.State == "cancelled" || job.State == "checked");
+					return job.State == "failed" || job.State == "applied" ||
+						job.State == "cancelled";
 				});
 				if (expired == store.JobOrder.end()) return Fail(error, "The project art history is full.");
 				DropPreview(store.Jobs.at(*expired));
@@ -735,43 +844,36 @@ namespace World
 			job.Signature = signatureText;
 			job.Scope = scope;
 			job.Root = root;
-			job.Probe = probe;
-			job.External = provider == "external";
-			if (!probe)
 			{
 				Session draft;
 				if (!Select(args, draft, job.Keys, error) || !AllowWrite(args, draft->File(), error)) return false;
 				if (draft->HasConflicts())
-					return Fail(error, "Resolve the pending UI proposal before generating art.");
+					return Fail(error, "Resolve the pending UI proposal before requesting an image.");
 				const auto& doc = draft->Document();
 				if ((args.count("revision") && Arg(args, "revision") != std::to_string(draft->Revision())) ||
 					(args.count("documentKey") && Arg(args, "documentKey") != doc.DocumentKey))
-					return Fail(error, "The authoring snapshot is stale. Review it before generating.");
+					return Fail(error, "The authoring snapshot is stale. Review it before submitting an image.");
 				if (scope == "page")
 					job.Keys.clear();
 				else
 				{
 					if (job.Keys.empty()) return Fail(error, "Select an Image, Panel or Button.");
+					Doc expanded;
+					if (!ExpandDraft(root, doc, expanded, error)) return false;
 					for (const auto& key : job.Keys)
 					{
 						const auto* node = FindNode(doc, key);
 						if (!node || !SupportsArt(*node) || (node->NodeKey.empty() && node->IdWasGenerated))
 							return Fail(error, "Selection requires Image, Panel or Button controls with stable keys.");
-						for (const auto& binding : node->Bind)
-							if (binding.Target == "texture" || binding.Target == "skin" ||
-								binding.Target == "atlas" || binding.Target == "sprite")
-								return Fail(error, "Review the selected control's bound image property before replacing it.");
+						const auto* effective = FindNode(expanded, key);
+						if (!effective || BoundArt(*effective))
+							return Fail(error, "Review the selected control's missing or bound image property before replacing it.");
 					}
 				}
 				job.File = fs::canonical(draft->File());
 				job.Original = { draft, draft->Revision(), doc };
-				job.Title = Arg(args, "title");
-				job.Label = Arg(args, "label");
-				job.Action = Arg(args, "action");
-				if (job.Title.size() > 256 || job.Label.size() > 128 || job.Action.size() > 127)
-					return Fail(error, "Menu title, button label or action is too long.");
 			}
-			const int maximumMs = probe ? 20000 : job.External ? 1800000 : 120000;
+			constexpr int maximumMs = 1800000;
 			int timeoutMs = maximumMs;
 			if (args.count("timeoutMs"))
 			{
@@ -782,13 +884,7 @@ namespace World
 					return Fail(error, "Timeout must be 100 to " + std::to_string(maximumMs) + " milliseconds.");
 			}
 			job.Deadline = Clock::now() + std::chrono::milliseconds(timeoutMs);
-			job.State = job.External ? "queued" : "running";
-			if (!job.External)
-			{
-				job.Task = std::async(std::launch::async, [prompt, scope, stop = job.Stop, probe] {
-					return UiArtProvider::Fetch(prompt, scope, *stop, probe);
-				});
-			}
+			job.State = "queued";
 			const auto id = job.Id;
 			auto stored = store.Jobs.emplace(id, std::move(job));
 			store.JobOrder.push_back(id);
@@ -823,7 +919,7 @@ namespace World
 		for (auto it = store.JobOrder.rbegin(); it != store.JobOrder.rend(); ++it)
 		{
 			const auto& job = store.Jobs.at(*it);
-			if (!job.Probe && job.Root == root) jobs.push_back(*it);
+			if (job.Root == root) jobs.push_back(*it);
 		}
 		return jobs;
 	}
@@ -831,7 +927,7 @@ namespace World
 	std::string UiArtJobs::TargetLabel(const std::string& jobId)
 	{
 		const auto* job = Lookup(jobId);
-		if (!job || job->Probe) return {};
+		if (!job) return {};
 		std::string label = job->File.filename().u8string() + " / ";
 		if (job->Keys.empty()) return label + "Page";
 		const auto* first = FindNode(job->Original.Base, job->Keys.front());
@@ -858,8 +954,6 @@ namespace World
 		return job ? job->Message : std::string();
 	}
 
-	bool UiArtJobs::ServiceConfigured() { return UiArtProvider::Configured(); }
-
 	void UiArtJobs::Poll()
 	{
 		for (auto& entry : State().Jobs)
@@ -876,36 +970,14 @@ namespace World
 								referenced = true;
 					});
 					job.State = referenced ? "applied" : "cancelled";
-					job.AppliedRevision = job.Original.Draft->Revision();
 					job.Message.clear();
 					if (!referenced) DropPreview(job);
 				}
-				const bool pending = job.State == "running" || job.State == "queued";
+				const bool pending = job.State == "queued";
 				if (pending && (Clock::now() >= job.Deadline || !Lookup(job.Id)))
 				{
-					job.Stop->store(true);
 					job.State = "failed";
 					job.Message = "The request timed out or its project closed.";
-				}
-				if (!job.Task.valid() || job.Task.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
-					continue;
-				auto image = job.Task.get();
-				if (job.State != "running" || job.Stop->load()) continue;
-				if (!image.Error.empty())
-				{
-					job.Message = std::move(image.Error);
-					job.State = "failed";
-				}
-				else if (job.Probe)
-				{
-					job.State = "checked";
-					job.Message = "Art service reached.";
-				}
-				else
-				{
-					job.Art = std::move(image);
-					if (!Prepare(job, {}, job.Message))
-						job.State = "failed";
 				}
 			}
 			catch (const std::exception&)
@@ -928,22 +1000,22 @@ namespace World
 			Poll();
 			if (args.count("version") && Arg(args, "version") != "1")
 				return Fail(error, "Unsupported UI authoring protocol version.");
-			if (cmd == "ui.authoring.snapshot" || cmd == "ui.authoring.propose" ||
+			if (cmd == "ui.authoring.save" || cmd == "ui.authoring.snapshot" || cmd == "ui.authoring.propose" ||
 				cmd == "ui.authoring.undo" || cmd == "ui.authoring.redo")
 			{
 				Session draft;
 				std::vector<std::string> keys;
 				if (!Select(args, draft, keys, error)) return false;
 				if (cmd == "ui.authoring.propose") return Proposal(args, draft, result, error);
-				if (cmd == "ui.authoring.undo" || cmd == "ui.authoring.redo")
+				if (cmd == "ui.authoring.save" || cmd == "ui.authoring.undo" || cmd == "ui.authoring.redo")
 				{
 					if (!AllowWrite(args, draft->File(), error)) return false;
 					if (!args.count("path") || !args.count("documentKey") || draft->HasConflicts() ||
 						Arg(args, "revision") != std::to_string(draft->Revision()) ||
 						Arg(args, "documentKey") != draft->Document().DocumentKey)
-						return Fail(error, "Review the current snapshot and resolve pending changes before navigating history.");
-					if (cmd == "ui.authoring.undo" ? !draft->Undo(&error) : !draft->Redo(&error)) return false;
-					if (SaveRequested(args) && !draft->Save(&error)) return false;
+						return Fail(error, "Review the current snapshot and resolve pending changes before saving or navigating history.");
+					if (cmd != "ui.authoring.save" && (cmd == "ui.authoring.undo" ? !draft->Undo(&error) : !draft->Redo(&error))) return false;
+					if ((cmd == "ui.authoring.save" || SaveRequested(args)) && !draft->Save(&error)) return false;
 					keys.clear();
 				}
 				auto& history = State().Snapshots;
@@ -956,20 +1028,19 @@ namespace World
 			{
 				Json info = Object();
 				info.Object.emplace_back("version", Json::MakeNumber(1));
-				info.Object.emplace_back("configured", Json::MakeBool(ServiceConfigured()));
 				info.Object.emplace_back("external", Json::MakeBool(true));
 				info.Object.emplace_back("jobId", Json::MakeString(CurrentJobId()));
 				result = info.Dump();
 				return true;
 			}
-			if (cmd == "ui.art.request" || cmd == "ui.art.check")
-				return Request(args, cmd == "ui.art.check", result, error);
+			if (cmd == "ui.art.request")
+				return Request(args, result, error);
 
 			auto* job = Lookup(Arg(args, "jobId"));
 			if (!job) return Fail(error, "Unknown job in the active project.");
 			if (cmd == "ui.art.submit")
 			{
-				if (!job->External || (job->State != "queued" && job->State != "ready" && job->State != "applied"))
+				if (job->State != "queued" && job->State != "ready" && job->State != "applied")
 					return Fail(error, "This job is not accepting external results.");
 				if (!AllowWrite(args, job->File, error)) return false;
 				const auto image = Arg(args, "image");
@@ -998,10 +1069,9 @@ namespace World
 			}
 			else if (cmd == "ui.art.cancel")
 			{
-				if (!job->Probe && !AllowWrite(args, job->File, error)) return false;
+				if (!AllowWrite(args, job->File, error)) return false;
 				if (job->State == "conflict" || job->State == "applied")
 					return Fail(error, "The draft owns this proposal. Resolve or undo it in the designer.");
-				job->Stop->store(true);
 				job->State = "cancelled";
 				job->Message.clear();
 				DropPreview(*job);

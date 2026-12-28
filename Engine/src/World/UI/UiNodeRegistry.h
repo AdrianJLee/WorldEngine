@@ -45,11 +45,17 @@ namespace World::UI
 
 		static const Wui::WuiComponentDesc* Component(std::string_view type);
 
+		// Read the existing WUI schema without adding fields to the plugin descriptor.
+		static const Wui::WuiComponentProperty* FindProperty(std::string_view type, std::string_view property);
+		static bool ValidatePropertyValue(std::string_view type, std::string_view property,
+			const std::string& value, std::string* error = nullptr);
+
 		static bool DeclaresProperty(const UiNodeTypeDesc& type, std::string_view property);
 
 		static void EnsureBuiltins();
 
 	private:
+		friend struct NativeControlRegistry;
 		static std::vector<UiNodeTypeDesc>& Types();
 	};
 

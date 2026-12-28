@@ -538,6 +538,8 @@ namespace World
 						out << YAML::Key << "physics_debug" << YAML::Value << true;
 					if (!world.LevelScript.empty())
 						out << YAML::Key << "level_script" << YAML::Value << world.LevelScript;
+					if (!world.UiEntry.empty())
+						out << YAML::Key << "ui_entry" << YAML::Value << world.UiEntry;
 					out << YAML::EndMap;
 				}
 			}
@@ -722,6 +724,8 @@ namespace World
 					settings.PhysicsDebug = world["physics_debug"].as<bool>(false);
 				if (world["level_script"])
 					settings.LevelScript = world["level_script"].as<std::string>(std::string());
+				if (world["ui_entry"])
+					settings.UiEntry = world["ui_entry"].as<std::string>();
 			}
 		}
 

@@ -3203,67 +3203,7 @@ namespace World
 			}
 		}
 		const bool isPainterMode = (m_Host.GetEditorToolMode() == EditorToolMode::PhysicsPainter);
-		if (!play && ctx.IsClicked(sceneRect) && !m_GizmoActive && !gizmoEngaged && !overPreview && !overBanner && isPainterMode && PhysicsPainterPanel::IsActive())
-		{
-			const glm::vec2 mousePos = ctx.Input().MousePos;
-			const Wui::GizmoCamera pickCam = m_Host.GetGizmoCamera();
-			const float ndcX = ((mousePos.x - sceneRect.X) / sceneRect.W) * 2.0f - 1.0f;
-			const float ndcY = 1.0f - ((mousePos.y - sceneRect.Y) / sceneRect.H) * 2.0f;
-			const glm::mat4 invVP = glm::inverse(pickCam.ViewProjection);
-			glm::vec4 nearPointClip(ndcX, ndcY, -1.0f, 1.0f);
-			glm::vec4 farPointClip(ndcX, ndcY, 1.0f, 1.0f);
-			glm::vec4 nearPointWorld = invVP * nearPointClip;
-			glm::vec4 farPointWorld = invVP * farPointClip;
-			if (std::abs(nearPointWorld.w) > 1e-6f) nearPointWorld /= nearPointWorld.w;
-			if (std::abs(farPointWorld.w) > 1e-6f) farPointWorld /= farPointWorld.w;
-			glm::vec3 rayOrigin = pickCam.Position;
-			glm::vec3 rayDir = glm::normalize(glm::vec3(farPointWorld) - rayOrigin);
-
-			glm::vec3 hitPoint { 0.0f };
-			glm::vec3 hitNormal { 0.0f, 1.0f, 0.0f };
-			bool hasHit = false;
-
-			Ref<Scene> activeScene = m_Host.GetActiveScene();
-			if (activeScene)
-			{
-				std::shared_ptr<TerrainData> terrain = nullptr;
-				glm::mat4 terrainWorld { 1.0f };
-				for (auto [h, tc, xf] : std::as_const(*activeScene).GetRegistry().view<TerrainComponent, TransformComponent>().each())
-				{
-					terrain = TerrainRenderer::GetOrCreateTerrainData(tc.TerrainAsset, tc.CellSize, tc.HeightScale);
-					terrainWorld = xf.GetLocalMatrix();
-					break;
-				}
-				if (terrain)
-				{
-					const glm::mat4 invTW = glm::inverse(terrainWorld);
-					const glm::vec3 localOrigin = glm::vec3(invTW * glm::vec4(rayOrigin, 1.0f));
-					const glm::vec3 localDir = glm::normalize(glm::vec3(invTW * glm::vec4(rayDir, 0.0f)));
-					TerrainRaycastHit thit;
-					if (terrain->Raycast(localOrigin, localDir, 2000.0f, thit))
-					{
-						hitPoint = glm::vec3(terrainWorld * glm::vec4(thit.Point, 1.0f));
-						hitNormal = glm::normalize(glm::vec3(terrainWorld * glm::vec4(thit.Normal, 0.0f)));
-						hasHit = true;
-					}
-				}
-				if (!hasHit && std::abs(rayDir.y) > 1e-4f)
-				{
-					const float t = -rayOrigin.y / rayDir.y;
-					if (t > 0.0f && t < 2000.0f)
-					{
-						hitPoint = rayOrigin + rayDir * t;
-						hitNormal = glm::vec3(0.0f, 1.0f, 0.0f);
-						hasHit = true;
-					}
-				}
-				if (hasHit)
-				{
-					PhysicsPainterPanel::PaintAt(*activeScene, hitPoint, hitNormal, m_Host);
-				}
-			}
-		}
-		else if (!clothTool && !play && ctx.IsClicked(sceneRect) && !m_GizmoActive && !gizmoEngaged && !overPreview && !overBanner && m_Host.GetEditorToolMode() == EditorToolMode::Select)
+		if (!clothTool && !play && ctx.IsClicked(sceneRect) && !m_GizmoActive && !gizmoEngaged && !overPreview && !overBanner && m_Host.GetEditorToolMode() == EditorToolMode::Select)
 		{
 			bool poseJointPicked = false;
 			if (showPoseRigBar && m_PoseRigMode && activePoseTarget == PoseRigTargetMode::BoneNode
@@ -3530,6 +3470,47 @@ namespace World
 			}
 		}
 
+		// Each brush starts from the routed press ray. A miss cannot turn into a
+		// stroke by sliding over a surface later, even within the same input batch.
+		const auto brushInput = [&](const char* name, uint64_t binding, bool enabled) {
+			auto input = ctx.RouteDragTarget(Wui::HashId(name), sceneRect, "viewport",
+				enabled && !textFocusActive && !m_Host.IsReadOnlyMode() && !clothTool &&
+				!m_Host.IsFlyNavigating(), binding);
+			if (input.Pressed && !input.Cancelled)
+				ctx.SetFocus(Wui::HashId("viewport"));
+			return input;
+		};
+		const auto inBrushArea = [&](glm::vec2 point) {
+			return sceneRect.W > 0 && sceneRect.H > 0 && sceneRect.Contains(point) &&
+				!(bannerVisible && bannerRect.Contains(point)) && !(previewVisible && previewRect.Contains(point));
+		};
+		const auto finishTerrain = [&]() {
+			if (!m_TerrainStrokeActive) return;
+			m_TerrainStrokeActive = false;
+			if (m_StrokeTerrain && m_StrokeScene == m_Host.GetActiveScene().get())
+			{
+				auto afterHeights = m_StrokeTerrain->GetHeightBuffer();
+				auto afterSplat = m_StrokeTerrain->GetSplatmapBuffer();
+				auto afterHoles = m_StrokeTerrain->GetHoleBuffer();
+				if (afterHeights != m_BeforeHeights || afterSplat != m_BeforeSplatmap || afterHoles != m_BeforeHoles)
+				{
+					m_Host.PushCommand(std::make_unique<TerrainModifyCommand>(
+						m_StrokeTerrain,
+						std::move(m_BeforeHeights),
+						std::move(m_BeforeSplatmap),
+						std::move(m_BeforeHoles),
+						std::move(afterHeights),
+						std::move(afterSplat),
+						std::move(afterHoles),
+						m_StrokeTab == static_cast<uint8_t>(TerrainToolTab::Paint) ? "Terrain Paint" : "Terrain Sculpt"
+					));
+					m_Host.MarkDocumentDirty();
+				}
+			}
+			m_StrokeTerrain.reset();
+			m_StrokeScene = nullptr;
+		};
+		bool terrainHeld = false;
 		if (!play && isLandscapeMode && m_Host.HasRenderedScene())
 		{
 			ViewportOcclusionHelper brushOcc;
@@ -3571,11 +3552,19 @@ namespace World
 
 				TerrainPanel* terrainPanel = m_Host.GetTerrainPanel();
 
-				const glm::vec2 mousePos = ctx.Input().MousePos;
-				const bool mouseInViewport = (mousePos.x >= sceneRect.X && mousePos.x <= sceneRect.X + sceneRect.W &&
-					mousePos.y >= sceneRect.Y && mousePos.y <= sceneRect.Y + sceneRect.H);
-
-				if (terrain && mouseInViewport && !overBanner && !overPreview && !m_Host.IsFlyNavigating())
+				const auto toolTab = terrainPanel ? terrainPanel->GetToolTab() : TerrainToolTab::Sculpt;
+				const auto sculptMode = terrainPanel ? terrainPanel->GetSculptMode() : TerrainSculptMode::Raise;
+				const auto owner = static_cast<uint64_t>(static_cast<entt::entity>(terrainEntity));
+				const auto tool = toolTab == TerrainToolTab::Paint && terrainPanel
+					? uint64_t(terrainPanel->GetActivePaintLayer()) : uint64_t(sculptMode);
+				const auto brush = brushInput("viewport.terrain.brush", owner ^ (tool << 32) ^ (uint64_t(toolTab) << 56)
+					^ reinterpret_cast<uintptr_t>(activeScene.get()) ^ reinterpret_cast<uintptr_t>(terrain.get()),
+					terrain && toolTab != TerrainToolTab::Settings);
+				if (brush.Pressed || brush.Cancelled || !brush.Held || m_StrokeTerrain != terrain)
+					finishTerrain();
+				terrainHeld = brush.Held && !brush.Cancelled;
+				const glm::vec2 mousePos = brush.Pressed ? brush.PressPosition : ctx.Input().MousePos;
+				if (terrain && inBrushArea(mousePos) && !m_Host.IsFlyNavigating())
 				{
 					const Wui::GizmoCamera gizmoCamera = m_Host.GetGizmoCamera();
 					const float ndcX = ((mousePos.x - sceneRect.X) / sceneRect.W) * 2.0f - 1.0f;
@@ -3607,8 +3596,6 @@ namespace World
 					if (hasHit)
 					{
 						const float R = terrainPanel ? terrainPanel->GetBrushRadius() : 15.0f;
-						const TerrainToolTab toolTab = terrainPanel ? terrainPanel->GetToolTab() : TerrainToolTab::Sculpt;
-						const TerrainSculptMode sculptMode = terrainPanel ? terrainPanel->GetSculptMode() : TerrainSculptMode::Raise;
 						const bool shiftPressed = Input::IsKeyPressed(KeyCodes::LeftShift) || Input::IsKeyPressed(KeyCodes::RightShift);
 
 						constexpr int kSegments = 32;
@@ -3757,12 +3744,12 @@ namespace World
 							Wui::Label(ctx, { cardX + 8.0f, cardY + 3.0f }, hudText, theme.Text, fontSz);
 						}
 
-						const bool isMouseDown = ctx.Input().MouseDown[0];
-						if (isMouseDown)
+						if (!brush.Cancelled && (brush.Pressed || (terrainHeld && m_TerrainStrokeActive)))
 						{
 							if (!m_TerrainStrokeActive)
 							{
 								m_TerrainStrokeActive = true;
+								m_StrokeScene = activeScene.get();
 								m_StrokeTerrain = terrain;
 								m_StrokeTab = static_cast<uint8_t>(toolTab);
 								m_BeforeHeights = terrain->GetHeightBuffer();
@@ -3827,51 +3814,28 @@ namespace World
 					}
 				}
 
-				if (m_TerrainStrokeActive && !ctx.Input().MouseDown[0])
-				{
-					m_TerrainStrokeActive = false;
-					if (m_StrokeTerrain)
-					{
-						auto afterHeights = m_StrokeTerrain->GetHeightBuffer();
-						auto afterSplat = m_StrokeTerrain->GetSplatmapBuffer();
-						auto afterHoles = m_StrokeTerrain->GetHoleBuffer();
-						if (afterHeights != m_BeforeHeights || afterSplat != m_BeforeSplatmap || afterHoles != m_BeforeHoles)
-						{
-							m_Host.PushCommand(std::make_unique<TerrainModifyCommand>(
-								m_StrokeTerrain,
-								std::move(m_BeforeHeights),
-								std::move(m_BeforeSplatmap),
-								std::move(m_BeforeHoles),
-								std::move(afterHeights),
-								std::move(afterSplat),
-								std::move(afterHoles),
-								m_StrokeTab == static_cast<uint8_t>(TerrainToolTab::Paint) ? "Terrain Paint" : "Terrain Sculpt"
-							));
-							m_Host.MarkDocumentDirty();
-						}
-					}
-					m_StrokeTerrain.reset();
-				}
+
 			}
 		}
 
 // ----------------------------------------------------------------------------
+		if (!terrainHeld) finishTerrain();
 		const bool isFoliageMode = (m_Host.GetEditorToolMode() == EditorToolMode::Foliage);
-		if (!play && !textFocusActive && !m_Host.IsReadOnlyMode() && isFoliageMode && (focused || hovered))
+		if (!play && !textFocusActive && !m_Host.IsReadOnlyMode() && isFoliageMode)
 		{
 			FoliagePanel* foliagePanel = m_Host.GetFoliagePanel();
 			FoliageData* foliageData = foliagePanel ? foliagePanel->GetActiveFoliage() : nullptr;
 			if (foliagePanel && foliageData)
 			{
 				const bool shift = Input::IsKeyPressed(KeyCodes::LeftShift) || Input::IsKeyPressed(KeyCodes::RightShift);
-				if (ctx.WasKeyTriggered(KeyCodes::LeftBracket))
+				if ((focused || hovered) && ctx.WasKeyTriggered(KeyCodes::LeftBracket))
 				{
 					if (shift)
 						foliagePanel->SetBrushDensity(std::clamp(foliagePanel->GetBrushDensity() - 0.2f, 0.1f, 10.0f));
 					else
 						foliagePanel->SetBrushRadius(std::clamp(foliagePanel->GetBrushRadius() - 1.0f, 1.0f, 100.0f));
 				}
-				else if (ctx.WasKeyTriggered(KeyCodes::RightBracket))
+				else if ((focused || hovered) && ctx.WasKeyTriggered(KeyCodes::RightBracket))
 				{
 					if (shift)
 						foliagePanel->SetBrushDensity(std::clamp(foliagePanel->GetBrushDensity() + 0.2f, 0.1f, 10.0f));
@@ -3898,11 +3862,13 @@ namespace World
 					}
 				}
 
-				const glm::vec2 mousePos = ctx.Input().MousePos;
-				const bool mouseInViewport = (mousePos.x >= sceneRect.X && mousePos.x <= sceneRect.X + sceneRect.W &&
-					mousePos.y >= sceneRect.Y && mousePos.y <= sceneRect.Y + sceneRect.H);
-
-				if (terrain && mouseInViewport && !m_Host.IsFlyNavigating())
+				const auto gesture = brushInput("viewport.foliage.brush",
+					reinterpret_cast<uintptr_t>(foliageData) ^ reinterpret_cast<uintptr_t>(activeScene.get()) ^
+					reinterpret_cast<uintptr_t>(terrain.get()) ^ (uint64_t(foliagePanel->GetTool()) << 56), terrain != nullptr);
+				const glm::vec2 mousePos = gesture.Pressed ? gesture.PressPosition : ctx.Input().MousePos;
+				if (gesture.Pressed || gesture.Cancelled || !gesture.Held || m_FoliageOwner != foliageData)
+					m_FoliageArmed = false;
+				if (terrain && inBrushArea(mousePos) && !m_Host.IsFlyNavigating())
 				{
 					const Wui::GizmoCamera gizmoCamera = m_Host.GetGizmoCamera();
 					const float ndcX = ((mousePos.x - sceneRect.X) / sceneRect.W) * 2.0f - 1.0f;
@@ -4001,15 +3967,17 @@ namespace World
 						Wui::Toolbar(ctx, { cardX, cardY, cardW, cardH }, theme, 4.0f, 0.88f);
 						Wui::Label(ctx, { cardX + 8.0f, cardY + 3.0f }, hudText, theme.Text, fontSz);
 
-						static glm::vec3 s_LastFoliageHit(1e9f);
-						static float s_FoliagePaintCooldown = 0.0f;
-						s_FoliagePaintCooldown += 0.016f;
-
-						if (ctx.Input().MouseDown[0])
+						if (gesture.Pressed && !gesture.Cancelled)
+						{
+							m_FoliageArmed = true;
+							m_FoliageOwner = foliageData;
+						}
+						m_FoliagePaintCooldown += 0.016f;
+						if (m_FoliageArmed && (gesture.Pressed || gesture.Held))
 						{
 							const glm::vec3 worldHitPoint = glm::vec3(terrainWorld * glm::vec4(hit.Point, 1.0f));
 							const float distMoved = glm::distance(glm::vec2(worldHitPoint.x, worldHitPoint.z),
-								glm::vec2(s_LastFoliageHit.x, s_LastFoliageHit.z));
+								glm::vec2(m_LastFoliageHit.x, m_LastFoliageHit.z));
 
 							if (interactMode)
 							{
@@ -4017,7 +3985,7 @@ namespace World
 								FoliageRenderer::AddLocalWind(worldHitPoint, R, foliagePanel->GetInteractStrength() * 2.5f,
 									4.0f, 1.5f, LocalWindType::Radial, glm::vec3(0.0f, 1.0f, 0.0f));
 							}
-							else if (distMoved >= R * 0.25f || s_FoliagePaintCooldown >= 0.10f)
+							else if (gesture.Pressed || distMoved >= R * 0.25f || m_FoliagePaintCooldown >= 0.10f)
 							{
 								if (eraseMode)
 								{
@@ -4043,38 +4011,47 @@ namespace World
 											foliagePanel->GetActiveTypeIndex(), terrain.get(), terrainWorld);
 									}
 								}
-								s_LastFoliageHit = worldHitPoint;
-								s_FoliagePaintCooldown = 0.0f;
+								m_FoliageChanged = true;
+								m_LastFoliageHit = worldHitPoint;
+								m_FoliagePaintCooldown = 0.0f;
 								m_Host.MarkDocumentDirty();
 							}
 						}
-						if (ctx.Input().MouseReleased[0])
-						{
-							s_LastFoliageHit = glm::vec3(1e9f);
-							foliagePanel->SaveCurrentFoliage();
-						}
 					}
+				}
+				if (!gesture.Held || gesture.Cancelled || gesture.Released)
+				{
+					if (m_FoliageChanged && m_FoliageOwner == foliageData) foliagePanel->SaveCurrentFoliage();
+					m_FoliageArmed = m_FoliageChanged = false;
+					m_FoliageOwner = nullptr;
 				}
 			}
 		}
 
 // ----------------------------------------------------------------------------
-		if (!play && !textFocusActive && !m_Host.IsReadOnlyMode() && isPainterMode && (focused || hovered))
+		if (!isFoliageMode || play || textFocusActive || m_Host.IsReadOnlyMode())
 		{
-			if (ctx.WasKeyTriggered(KeyCodes::LeftBracket))
+			if (auto* panel = m_Host.GetFoliagePanel(); m_FoliageChanged && panel && panel->GetActiveFoliage() == m_FoliageOwner)
+				panel->SaveCurrentFoliage();
+			m_FoliageArmed = m_FoliageChanged = false;
+			m_FoliageOwner = nullptr;
+		}
+		if (!play && !textFocusActive && !m_Host.IsReadOnlyMode() && isPainterMode && PhysicsPainterPanel::IsActive())
+		{
+			if ((focused || hovered) && ctx.WasKeyTriggered(KeyCodes::LeftBracket))
 			{
 				PhysicsPainterPanel::SetBrushRadius(std::clamp(PhysicsPainterPanel::GetBrushRadius() - 0.5f, 0.5f, 50.0f));
 			}
-			else if (ctx.WasKeyTriggered(KeyCodes::RightBracket))
+			else if ((focused || hovered) && ctx.WasKeyTriggered(KeyCodes::RightBracket))
 			{
 				PhysicsPainterPanel::SetBrushRadius(std::clamp(PhysicsPainterPanel::GetBrushRadius() + 0.5f, 0.5f, 50.0f));
 			}
 
-			const glm::vec2 mousePos = ctx.Input().MousePos;
-			const bool mouseInViewport = (mousePos.x >= sceneRect.X && mousePos.x <= sceneRect.X + sceneRect.W &&
-				mousePos.y >= sceneRect.Y && mousePos.y <= sceneRect.Y + sceneRect.H);
-
-			if (mouseInViewport && !m_Host.IsFlyNavigating())
+			const auto brush = brushInput("viewport.physics.brush",
+				reinterpret_cast<uintptr_t>(m_Host.GetActiveScene().get()), !m_GizmoActive);
+			if (brush.Pressed || !brush.Held || brush.Cancelled) m_PhysicsBrushArmed = false;
+			const glm::vec2 mousePos = brush.Pressed ? brush.PressPosition : ctx.Input().MousePos;
+			if (inBrushArea(mousePos) && !m_Host.IsFlyNavigating())
 			{
 				const Wui::GizmoCamera gizmoCamera = m_Host.GetGizmoCamera();
 				const float ndcX = ((mousePos.x - sceneRect.X) / sceneRect.W) * 2.0f - 1.0f;
@@ -4185,12 +4162,12 @@ namespace World
 					Wui::HighlightOutline(ctx, hudRect, ringColor, 4.0f, 1.0f);
 					Wui::Label(ctx, { hudRect.X + 8.0f, hudRect.Y + 4.0f }, hudText, ringColor, 12.0f);
 
-					if (ctx.Input().MouseDown[0] && !m_GizmoActive)
+					if (brush.Pressed && !brush.Cancelled) m_PhysicsBrushArmed = true;
+					if (m_PhysicsBrushArmed && (brush.Pressed || brush.Held))
 					{
-						static uint64_t s_LastPaintFrame = 0;
-						if (ctx.Frame() - s_LastPaintFrame >= 6)
+						if (brush.Pressed || ctx.Frame() - m_LastPhysicsPaintFrame >= 6)
 						{
-							s_LastPaintFrame = ctx.Frame();
+							m_LastPhysicsPaintFrame = ctx.Frame();
 							if (activeScene)
 							{
 								PhysicsPainterPanel::PaintAt(*activeScene, worldHitPoint, worldHitNormal, m_Host);

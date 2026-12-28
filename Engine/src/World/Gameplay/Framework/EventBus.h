@@ -65,6 +65,8 @@ namespace World::Gameplay
 		void EmitRaw(uint32_t typeId, const void* data, size_t size, uint64_t source = 0);
 		void EmitDeferredRaw(uint32_t typeId, const void* data, size_t size, uint64_t source = 0);
 		uint32_t DispatchPending();
+		// Also invalidates work already detached into a reentrant dispatch batch.
+		void CancelPending(uint32_t typeId);
 
 		uint64_t GetHandlerErrorCount() const { return m_HandlerErrors; }
 		const std::string& GetLastHandlerError() const { return m_LastHandlerError; }

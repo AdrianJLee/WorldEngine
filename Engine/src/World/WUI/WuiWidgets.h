@@ -393,6 +393,8 @@ namespace World::Wui
 	WLD_API bool ColorField(WuiContext& ctx, WuiId id, const WuiRect& rect, glm::vec4& rgba, const WuiTheme& theme);
 	WLD_API bool Splitter(WuiContext& ctx, WuiId id, const WuiRect& rect, bool vertical, float& value,
 		float minValue, float maxValue, const WuiTheme& theme, bool reverse = false);
+	WLD_API bool Splitter(WuiContext& ctx, WuiId id, const WuiRect& rect, bool vertical, float& value,
+		float minValue, float maxValue, const WuiTheme& theme, bool reverse, bool* doubleClicked);
 
 // ----------------------------------------------------------------------------
 	WLD_API bool Vec3Field(WuiContext& ctx, WuiId id, const WuiRect& rect, glm::vec3& value, float speed,

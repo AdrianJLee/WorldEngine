@@ -57,6 +57,7 @@ namespace World::Gameplay
 		bool IsLoading() const { return m_State != LevelLoadState::Idle && m_State != LevelLoadState::Failed; }
 		LevelLoadState GetState() const { return m_State; }
 		const std::string& GetPendingLevelId() const { return m_PendingLevelId; }
+		bool IsAdditiveLoad() const { return m_PendingAdditive; }
 		const std::string& GetLastError() const { return m_LastError; }
 
 		const std::vector<std::string>& GetActiveLevels() const { return m_ActiveLevelIds; }

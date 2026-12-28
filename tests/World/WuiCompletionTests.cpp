@@ -593,6 +593,11 @@ int main()
 			PressKey(ctx, buffer, editorRect, options, World::KeyCodes::Escape);
 			CHECK(FindSuggest(HashId("test.suggest.status")) == nullptr);
 			CHECK(ctx.Focus() == HashId("test.editor"));
+			WuiInputState repeatEscape;
+			repeatEscape.KeyDown = repeatEscape.KeyRepeated = { World::KeyCodes::Escape };
+			RunFrame(ctx, buffer, editorRect, options, repeatEscape);
+			CHECK(ctx.Focus() == HashId("test.editor") && ctx.IsTextInputActive());
+			CHECK(WuiTextFocus::Get().BlocksKey(World::KeyCodes::KP7));
 			TypeChars(ctx, buffer, editorRect, options, { 'y' });
 			CHECK(buffer.Text() == "ui.y");
 
@@ -663,9 +668,21 @@ int main()
 
 			WuiInputState click;
 			click.MousePos = { secondCenterX, secondCenterY };
-			click.MouseClicked[0] = true;
-			RunFrame(ctx, buffer, editorRect, options, click);
+			click.MouseDown[0] = click.MouseClicked[0] = true;
+			CHECK(!RunFrame(ctx, buffer, editorRect, options, click).Changed);
+			CHECK(buffer.Text() == "ui." && FindSuggest(HashId("test.suggest.status")));
+			const auto* first = FindSuggest(HashId("test.suggest.0"));
+			CHECK(first);
+			WuiInputState release;
+			release.MouseReleased[0] = true;
+			release.MousePos = { secondCenterX, first->Rect.Y + first->Rect.H * 0.5f };
+			CHECK(!RunFrame(ctx, buffer, editorRect, options, release).Changed);
+			CHECK(buffer.Text() == "ui." && FindSuggest(HashId("test.suggest.status")));
+			CHECK(!RunFrame(ctx, buffer, editorRect, options, click).Changed);
+			release.MousePos = click.MousePos;
+			CHECK(RunFrame(ctx, buffer, editorRect, options, release).Changed);
 			CHECK(buffer.Text() == "ui.button");
+			CHECK(ctx.Focus() == HashId("test.editor"));
 			CHECK(FindSuggest(HashId("test.suggest.status")) == nullptr);
 		}
 		WuiAccessibility::Get().Clear();

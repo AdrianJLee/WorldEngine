@@ -26,11 +26,10 @@ namespace World
 		UiArtJobs::SetSelection(m_Session->File(), keys);
 	}
 
-	void UiDesignerPanel::DrawArtTools(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host)
+	void UiDesignerPanel::DrawImageProperties(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host, float& y)
 	{
 		const auto& theme = host.Theme();
 		const bool available = m_Session && m_Session->Valid() && !m_Session->HasConflicts() && !m_ReadOnly;
-		const bool configured = UiArtJobs::ServiceConfigured();
 		const auto current = UiArtJobs::CurrentJobId();
 		auto& observed = ctx.Persist<std::string>(Wui::HashId("ui.art.observed"), "");
 		if (current != observed)
@@ -41,13 +40,17 @@ namespace World
 		}
 		auto& page = ctx.Persist<bool>(Wui::HashId("ui.art.whole"), false);
 		auto& image = ctx.Persist<std::string>(Wui::HashId("ui.art.candidate"), "");
-		auto& height = ctx.Persist<float>(Wui::HashId("ui.art.height"), 640);
 		const float width = std::max(0.0f, rect.W - 24);
 		if (width < 48 || rect.H < 24) return;
 		const float x = rect.X + 8;
-		const float start = rect.Y + 8 - m_ArtToolsScroll;
-		float y = start;
-		Wui::BeginScrollArea(ctx, rect, height, m_ArtToolsScroll, theme, Wui::HashId("ui.art.scroll"));
+		Wui::PropertyGroupHeaderDesc group;
+		group.Label = group.A11yLabel = Wui::Tr("panel.ui_art.images", "Images and backgrounds");
+		group.Open = m_ShowImages;
+		const auto header = Wui::PropertyGroupHeader(ctx, Wui::HashId("ui.images.group"),
+			{ x, y, width, 24 }, group, theme);
+		y += 28;
+		if (header.Toggled) m_ShowImages = !m_ShowImages;
+		if (!m_ShowImages) return;
 		const auto line = [&](const std::string& text, const Wui::WuiColor& color) {
 			y += Wui::LabelWrapped(ctx, {x, y}, text, width, color, theme.FontSizeBody, theme, 4) + 8;
 		};
@@ -67,7 +70,7 @@ namespace World
 			std::string result;
 			m_ArtMessage.clear();
 			if (!UiArtJobs::Execute(cmd, args, result, m_ArtMessage)) return;
-			if (cmd == "ui.art.check" || cmd == "ui.art.request") m_ArtJob = UiArtJobs::CurrentJobId();
+			if (cmd == "ui.art.request") m_ArtJob = UiArtJobs::CurrentJobId();
 			if (cmd == "ui.art.apply")
 			{
 				m_ArtMessage = Wui::Tr("panel.ui_art.applied", "Applied to draft. Review, undo or save in the designer.");
@@ -84,7 +87,7 @@ namespace World
 				if (id == m_ArtJob) active = static_cast<int>(labels.size());
 				labels.push_back(UiArtJobs::TargetLabel(id) + " / " + UiArtJobs::Status(id) + " / " + id.substr(0, 6));
 			}
-			const auto label = Wui::Tr("panel.ui_art.history", "Project jobs");
+			const auto label = Wui::Tr("panel.ui_art.history", "Image deliveries");
 			if (Wui::Combo(ctx, Wui::HashId("ui.art.history"), row(), label, labels, active, theme)
 				&& active >= 0 && static_cast<size_t>(active) < jobs.size())
 			{
@@ -93,10 +96,10 @@ namespace World
 			}
 		}
 		const auto status = UiArtJobs::Status(m_ArtJob);
-		const bool running = status == "running" || status == "queued";
+		const bool running = status == "queued";
 		const bool ready = status == "ready";
 		line(Wui::Tr("panel.ui_art.target", "Target") + "  /  " + m_Document.Screen, theme.TextBright);
-		Wui::Checkbox(ctx, Wui::HashId("ui.art.scope"), row(), Wui::Tr("panel.ui_art.page", "Whole page"), page, theme);
+		Wui::Checkbox(ctx, Wui::HashId("ui.art.scope"), row(), Wui::Tr("panel.ui_art.page", "Page background only"), page, theme);
 		const auto selected = EffectiveSelection();
 		if (!page)
 		{
@@ -108,28 +111,21 @@ namespace World
 			}
 			line(names.empty() ? Wui::Tr("panel.ui_art.select", "Choose one or more controls.") : names, theme.TextMuted);
 		}
-		line(Wui::Tr("panel.ui_art.prompt", "Art direction"), theme.Text);
-		field("ui.art.prompt", Wui::Tr("panel.ui_art.prompt", "Art direction"), m_ArtPrompt);
-		line(Wui::Tr("panel.ui_art.sending", "Generation sends the prompt and target description. No project folder is uploaded."), theme.TextMuted);
-		if (!configured) line(Wui::Tr("panel.ui_art.setup", "Set WLD_UI_ART_URL locally and restart to use a service. External candidates work offline."), theme.Warning);
-		else if (button("ui.art.test", Wui::Tr("panel.ui_art.test", "Check service"), !running))
-			run("ui.art.check", {});
-		const bool canStart = available && !running && !ready && (page || !selected.empty());
-		const auto request = [&](const char* provider) {
-			run("ui.art.request", {{"scope", page ? "page" : "selection"}, {"prompt", m_ArtPrompt}, {"provider", provider}});
-		};
-		if (button("ui.art.request", Wui::Tr("panel.ui_art.generate", "Generate artwork"), canStart && configured && !m_ArtPrompt.empty(), true))
-			request("service");
-		if (button("ui.art.external", Wui::Tr("panel.ui_art.external", "Request external artwork"), canStart && !m_ArtPrompt.empty()))
-			request("external");
+		if (button("ui.images.choose", Wui::Tr("panel.ui_art.choose", "Choose a project image"),
+			available && !running && (page || !selected.empty())))
+		{
+			CommitNodeEdit();
+			PublishArtSelection();
+			run("ui.art.request", {{"scope", page ? "page" : "selection"}});
+		}
 		if (!m_ArtJob.empty())
 		{
 			line(m_ArtJob + "  /  " + status, theme.Text);
 			line(UiArtJobs::TargetLabel(m_ArtJob), theme.TextMuted);
-			if (status == "queued" || status == "waiting")
+			if (status == "queued")
 			{
-				line(Wui::Tr("panel.ui_art.path", "External PNG or JPEG path relative to assets"), theme.TextMuted);
-				field("ui.art.path", Wui::Tr("panel.ui_art.path", "External PNG or JPEG path relative to assets"), image);
+				line(Wui::Tr("panel.ui_art.path", "PNG or JPEG path relative to assets"), theme.TextMuted);
+				field("ui.art.path", Wui::Tr("panel.ui_art.path", "PNG or JPEG path relative to assets"), image);
 				if (button("ui.art.submit", Wui::Tr("panel.ui_art.submit", "Submit candidate"), !image.empty()))
 					run("ui.art.submit", {{"jobId", m_ArtJob}, {"image", image}});
 			}
@@ -152,13 +148,11 @@ namespace World
 				if (button("ui.art.apply", Wui::Tr("panel.ui_art.apply", "Apply to draft"), available, true))
 					run("ui.art.apply", {{"jobId", m_ArtJob}});
 			}
-			if ((running || ready || status == "waiting") && button("ui.art.cancel", Wui::Tr("panel.ui_art.cancel", "Cancel job"), true))
+			if ((running || ready) && button("ui.art.cancel", Wui::Tr("panel.ui_art.cancel", "Cancel job"), true))
 				run("ui.art.cancel", {{"jobId", m_ArtJob}});
 			const auto diagnostic = UiArtJobs::Diagnostic(m_ArtJob);
 			if (!diagnostic.empty()) line(diagnostic, theme.Warning);
 		}
 		if (!m_ArtMessage.empty()) line(m_ArtMessage, theme.Text);
-		height = y - start + 16;
-		Wui::EndScrollArea(ctx);
 	}
 }

@@ -132,7 +132,7 @@ Mandatory loop:
 6. Write gameplay scripts through changeset.begin -> changeset.stage_write -> changeset.apply.
    For .wui and .ui.luau layouts, activate the ui group and use ui.authoring.snapshot -> ui.authoring.propose.
    Use ui.art.status and ui.art.request with a unique requestId. External artwork is submitted with ui.art.submit.
-   Review ui.art.preview before ui.art.apply. Layout and image paths are relative to the active project assets.
+   Review ui.art.preview before ui.art.apply. Apply only changes the draft. Save a reviewed revision separately with ui.authoring.save. Paths are relative to project assets.
 7. Verify with playtest.run on the saved level.
 )raw") });
 

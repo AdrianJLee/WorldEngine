@@ -30,6 +30,7 @@ namespace World::UI
 		case UiScaleMode::ScaleWithScreenSize: return "ScaleWithScreenSize";
 		case UiScaleMode::Expand: return "Expand";
 		case UiScaleMode::Shrink: return "Shrink";
+		case UiScaleMode::Responsive: return "Responsive";
 		}
 		return "ScaleWithScreenSize";
 	}
@@ -41,6 +42,7 @@ namespace World::UI
 		if (text == "ScaleWithScreenSize" || text == "scale-with-screen") { out = UiScaleMode::ScaleWithScreenSize; return true; }
 		if (text == "Expand" || text == "expand") { out = UiScaleMode::Expand; return true; }
 		if (text == "Shrink" || text == "shrink") { out = UiScaleMode::Shrink; return true; }
+		if (text == "Responsive" || text == "responsive") { out = UiScaleMode::Responsive; return true; }
 		return false;
 	}
 
@@ -60,7 +62,12 @@ namespace World::UI
 		const float designH = std::max(design.Resolution.y, 1.0f);
 		const float physicalW = std::max(surface.PhysicalSize.x, 1.0f);
 		const float physicalH = std::max(surface.PhysicalSize.y, 1.0f);
-		const float dpiScale = surface.DpiScale > 0.0f ? surface.DpiScale : 1.0f;
+		const float dpiScale = !surface.LogicalUnits && surface.DpiScale > 0.0f && std::isfinite(surface.DpiScale)
+			? surface.DpiScale : 1.0f;
+		viewport.TextScale = std::isfinite(surface.TextScale) ? std::clamp(surface.TextScale, 0.5f, 4.0f) : 1.0f;
+		const auto device = glm::max(surface.DeviceInsets, glm::vec4(0));
+		const float safeW = std::max(0.0f, physicalW - device.x - device.z);
+		const float safeH = std::max(0.0f, physicalH - device.y - device.w);
 
 		const float ratioW = physicalW / designW;
 		const float ratioH = physicalH / designH;
@@ -77,6 +84,14 @@ namespace World::UI
 		case UiScaleMode::Shrink:
 			strategyScale = std::min(ratioW, ratioH);
 			break;
+		case UiScaleMode::Responsive:
+		{
+			const auto low = std::isfinite(surface.MinScale) ? std::clamp(surface.MinScale, 0.125f, 8.0f) : 1.0f;
+			const auto high = std::isfinite(surface.MaxScale) ? std::clamp(surface.MaxScale, low, 8.0f) : low;
+			const auto requested = std::isfinite(surface.UiScale) ? std::clamp(surface.UiScale, 0.25f, 4.0f) : 1.0f;
+			strategyScale = std::clamp(std::min(safeW / designW, safeH / designH) / dpiScale, low, high) * requested;
+			break;
+		}
 		case UiScaleMode::ScaleWithScreenSize:
 		{
 			// Logarithmic interpolation: Match=0 -> width ratio, Match=1 -> height ratio.
@@ -89,7 +104,9 @@ namespace World::UI
 		}
 
 		viewport.Scale = std::max(strategyScale * dpiScale, 1e-6f);
-		viewport.PhysicalOrigin = glm::vec2 { 0.0f, 0.0f };
+		viewport.PhysicalOrigin = surface.PhysicalOrigin;
+		viewport.LayoutScale = viewport.Scale;
+		viewport.FullRect = { 0, 0, physicalW / viewport.Scale, physicalH / viewport.Scale };
 
 		Wui::WuiRect content { 0.0f, 0.0f, design.Resolution.x, design.Resolution.y };
 		// Adaptive aspect ratio scaler (MatchWidthOrHeight):
@@ -100,18 +117,26 @@ namespace World::UI
 			content.H = surface.PhysicalSize.y / viewport.Scale;
 		}
 
+		if (design.ScaleMode == UiScaleMode::Responsive)
+			content = { device.x / viewport.Scale, device.y / viewport.Scale, safeW / viewport.Scale, safeH / viewport.Scale };
 		if (safe.Enabled)
 		{
-			const float left = safe.Left / viewport.Scale;
-			const float top = safe.Top / viewport.Scale;
-			const float right = safe.Right / viewport.Scale;
-			const float bottom = safe.Bottom / viewport.Scale;
+			const auto inset = [&](float value) {
+				return design.ScaleMode == UiScaleMode::Responsive ? std::max(0.0f, value) : value / viewport.Scale;
+			};
+			const float left = inset(safe.Left);
+			const float top = inset(safe.Top);
+			const float right = inset(safe.Right);
+			const float bottom = inset(safe.Bottom);
 			content.X += left;
 			content.Y += top;
 			content.W = std::max(content.W - left - right, 0.0f);
 			content.H = std::max(content.H - top - bottom, 0.0f);
 		}
 		viewport.ContentRect = content;
+		const float projection = std::isfinite(surface.Projection) && surface.Projection > 0 ? surface.Projection : 1.0f;
+		viewport.Scale *= projection;
+		viewport.PhysicalSize *= projection;
 		return viewport;
 	}
 

@@ -1,6 +1,9 @@
 #include "wldpch.h"
 #include "World/UI/UiPainter.h"
 #include "World/UI/UiResources.h"
+#include "World/UI/UiEffectStack.h"
+#include "World/UI/UiTimeline.h"
+#include "World/UI/UiThemeResolver.h"
 #include "World/Renderer/TextureAtlas.h"
 
 #include "World/Core/Log.h"
@@ -147,7 +150,8 @@ namespace World::UI
 
 		float ScaledProp(const UiNodePaintContext& ctx, std::string_view name, float designFallback)
 		{
-			return TokenNumber(ctx, name, designFallback) * ctx.Scale;
+			return TokenNumber(ctx, name, designFallback) * ctx.Scale *
+				(name == "fontSize" ? ctx.Screen.Viewport().TextScale : 1.0f);
 		}
 
 
@@ -159,6 +163,12 @@ namespace World::UI
 			command.Color = color;
 			command.Rounding = radius;
 			ctx.Context.Commands().push_back(std::move(command));
+		}
+
+		bool FlatSurfaces(const UiNodePaintContext& ctx)
+		{
+			const auto* value = FindUiToken(ctx.Screen.Document(), "ui.appearance.flatSurfaces", "enabled");
+			return value && (*value == "true" || *value == "1");
 		}
 
 		void AddStyledRect(const UiNodePaintContext& ctx, const WuiRect& rect, const WuiColor& color,
@@ -175,6 +185,14 @@ namespace World::UI
 			command.ShadowSize = shadowSize;
 			command.ShadowOffset = shadowOffset;
 			command.ShadowColor = shadowColor;
+			// Toggle knobs, slider tracks and input frames have built-in depth.
+			// Flatten those defaults too, preserving explicitly styled surfaces.
+			if (FlatSurfaces(ctx))
+			{
+				if (!ctx.Node.Source || !ctx.Node.Source->FindProp("shadowSize")) command.ShadowSize = 0;
+				if (!ctx.Node.Source || !ctx.Node.Source->FindProp("bevel")
+					|| (ctx.Node.Type == "ProgressBar" && shadowSize > 0)) command.BevelStrength = 0;
+			}
 			ctx.Context.Commands().push_back(std::move(command));
 		}
 
@@ -225,12 +243,36 @@ namespace World::UI
 			command.TextShadowColor = shadowColor;
 			command.TextOutlineSize = outlineSize;
 			command.TextOutlineColor = outlineColor;
+			if (UiHighContrast(ctx.Screen.Document()) && color.A > 0.0f)
+			{
+				// Keep project text and artwork. Pick the more legible of a
+				// black or white backing using relative luminance in linear RGB.
+				const auto linear = [](float c)
+				{
+					return c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f);
+				};
+				const float luminance = 0.2126f * linear(color.R) + 0.7152f * linear(color.G) + 0.0722f * linear(color.B);
+				const float tint = luminance >= 0.179f ? 0.0f : 1.0f;
+				const WuiColor backing { tint, tint, tint, color.A };
+				const float width = Wui::MeasureTextWithHook(text, fontSize, command.Family, bold);
+				const float inset = 2.0f * ctx.Scale;
+				const auto patch = Wui::IntersectRect(ctx.Rect, { x - inset, y - inset, width + 2 * inset, fontSize + 2 * inset });
+				if (patch.W > 0 && patch.H > 0)
+					AddRect(ctx, patch, backing, inset);
+				command.TextOutlineSize = std::max(outlineSize, ctx.Scale);
+				command.TextOutlineColor = backing;
+			}
 			ctx.Context.Commands().push_back(std::move(command));
 		}
 
 		void AddText(const UiNodePaintContext& ctx, float x, float y, const std::string& text,
 			const WuiColor& color, float fontSize, bool bold)
 		{
+			if (FlatSurfaces(ctx))
+			{
+				AddStyledText(ctx, x, y, text, color, fontSize, bold);
+				return;
+			}
 			AddStyledText(ctx, x, y, text, color, fontSize, bold,
 				{ 1.0f * ctx.Scale, 1.0f * ctx.Scale },
 				{ 0.0f, 0.0f, 0.0f, 0.45f * color.A });
@@ -380,8 +422,12 @@ namespace World::UI
 				return;
 			}
 
-			const std::vector<std::string> lines = Wui::WrapTextLines(text, font,
+			std::vector<std::string> fallback;
+			const bool useLayout = !ctx.Node.TextLines.empty() && (!ctx.Options.Overrides ||
+				(!ctx.Options.Overrides->Find(ctx.Node.Id, "text") && !ctx.Options.Overrides->Find(ctx.Node.Id, "fontSize")));
+			if (!useLayout) fallback = Wui::WrapTextLines(text, font,
 				wrap ? ctx.Rect.W : 0.0f, Wui::WuiFontFamily::Game, /*keepEmptyLines*/ true, bold);
+			const auto& lines = useLayout ? ctx.Node.TextLines : fallback;
 			const float blockH = static_cast<float>(lines.size()) * lineStep;
 			float y = ctx.Rect.Y + std::max(0.0f, (ctx.Rect.H - blockH) * 0.5f);
 			for (const std::string& line : lines)
@@ -400,6 +446,7 @@ namespace World::UI
 
 		float Animated(const UiNodePaintContext& ctx, const std::string& property, float target)
 		{
+			if (ctx.Node.Source && UiTimelineOwnsProperty(*ctx.Node.Source, property)) return target;
 			if (!ctx.Options.Motion || (ctx.Document->FormatVersion == 1 && !ctx.Node.Source->FindProp("durationMs")))
 				return target;
 			const float ms = ctx.Options.ReducedMotion || TokenBool(ctx, "reducedMotion", false)
@@ -472,16 +519,25 @@ namespace World::UI
 			const std::string label = Localized(TokenText(ctx, "label"));
 			const float font = ScaledProp(ctx, "fontSize", 15.0f);
 			const float padding = ScaledProp(ctx, "padding", 8.0f);
-			const float width = Wui::MeasureTextWithHook(label, font, Wui::WuiFontFamily::Game, TokenBool(ctx, "bold", false));
-			const float x = ctx.Rect.X + std::max(padding, (ctx.Rect.W - width) * 0.5f);
-			const float y = ctx.Rect.Y + std::max(0.0f, (ctx.Rect.H - font) * 0.5f) + pressOffsetY;
-			AddText(ctx, x, y, label, stateTx, font, TokenBool(ctx, "bold", false));
+			const auto& lines = ctx.Node.TextLines;
+			const bool useLayout = !lines.empty() && (!ctx.Options.Overrides || !ctx.Options.Overrides->Find(ctx.Node.Id, "label"));
+			const size_t count = useLayout ? lines.size() : 1;
+			const float step = font * std::max(1.0f, TokenNumber(ctx, "lineHeight", 1.25f));
+			float y = ctx.Rect.Y + std::max(0.0f, (ctx.Rect.H - font - (count - 1) * step) * 0.5f) + pressOffsetY;
+			for (size_t i = 0; i < count; ++i, y += step)
+			{
+				const auto& line = useLayout ? lines[i] : label;
+				const bool bold = TokenBool(ctx, "bold", false);
+				const float width = Wui::MeasureTextWithHook(line, font, Wui::WuiFontFamily::Game, bold);
+				AddText(ctx, ctx.Rect.X + std::max(padding, (ctx.Rect.W - width) * 0.5f), y, line, stateTx, font, bold);
+			}
 
 			if (focused)
 			{
 				const Wui::WuiId fid = Wui::HashId(ctx.Node.Id.c_str());
 				ctx.Context.SetFocus(fid);
-				Wui::DrawFocusRing(ctx.Context, ctx.Rect, fid, theme, &bdFoc);
+				if (!UiHighContrast(ctx.Screen.Document()))
+					Wui::DrawFocusRing(ctx.Context, ctx.Rect, fid, theme, &bdFoc);
 			}
 
 			ctx.Label = label;
@@ -525,7 +581,7 @@ namespace World::UI
 					: TokenColor(ctx, "fillColor", theme.Accent);
 				const float fillW = ctx.Rect.W * shown;
 				AddStyledRect(ctx, WuiRect { ctx.Rect.X, ctx.Rect.Y, fillW, ctx.Rect.H }, fill, radius, bevel);
-				if (!disabled && shown > 0.02f && shown < 0.99f && fillW > 3.0f * ctx.Scale)
+				if (!disabled && !FlatSurfaces(ctx) && shown > 0.02f && shown < 0.99f && fillW > 3.0f * ctx.Scale)
 				{
 					const float edgeW = std::min(2.0f * ctx.Scale, fillW);
 					AddRect(ctx, WuiRect { ctx.Rect.X + fillW - edgeW, ctx.Rect.Y + 1.0f,
@@ -584,7 +640,8 @@ namespace World::UI
 			{
 				const Wui::WuiId fid = Wui::HashId(ctx.Node.Id.c_str());
 				ctx.Context.SetFocus(fid);
-				Wui::DrawFocusRing(ctx.Context, pillRect, fid, theme);
+				if (!UiHighContrast(ctx.Screen.Document()))
+					Wui::DrawFocusRing(ctx.Context, pillRect, fid, theme);
 			}
 
 			ctx.Label = label;
@@ -647,7 +704,8 @@ namespace World::UI
 			{
 				const Wui::WuiId fid = Wui::HashId(ctx.Node.Id.c_str());
 				ctx.Context.SetFocus(fid);
-				Wui::DrawFocusRing(ctx.Context, ctx.Rect, fid, theme);
+				if (!UiHighContrast(ctx.Screen.Document()))
+					Wui::DrawFocusRing(ctx.Context, ctx.Rect, fid, theme);
 			}
 
 			ctx.Label = label;
@@ -695,7 +753,8 @@ namespace World::UI
 			{
 				const Wui::WuiId fid = Wui::HashId(ctx.Node.Id.c_str());
 				ctx.Context.SetFocus(fid);
-				Wui::DrawFocusRing(ctx.Context, boxRect, fid, theme);
+				if (!UiHighContrast(ctx.Screen.Document()))
+					Wui::DrawFocusRing(ctx.Context, boxRect, fid, theme);
 			}
 
 			ctx.Label = label;
@@ -752,7 +811,8 @@ namespace World::UI
 			{
 				const Wui::WuiId fid = Wui::HashId(ctx.Node.Id.c_str());
 				ctx.Context.SetFocus(fid);
-				Wui::DrawFocusRing(ctx.Context, ctx.Rect, fid, theme);
+				if (!UiHighContrast(ctx.Screen.Document()))
+					Wui::DrawFocusRing(ctx.Context, ctx.Rect, fid, theme);
 			}
 
 			ctx.Label = label;
@@ -1136,6 +1196,23 @@ namespace World::UI
 			Wui::WuiRect Rect { 0, 0, 0, 0 };
 		};
 		std::vector<ClipFrame> clips;
+		struct GroupEnd { int End; size_t ClipDepth; };
+		std::vector<GroupEnd> groups;
+		const auto closeGroups = [&](int next) {
+			while (!groups.empty() && groups.back().End < next)
+			{
+				while (clips.size() > groups.back().ClipDepth)
+				{
+					ctx.Commands().push_back(Wui::WuiDrawCommand { Wui::WuiDrawKind::ClipPop });
+					ctx.PopClipRect();
+					clips.pop_back();
+					++result.Commands;
+				}
+				ctx.Commands().push_back(Wui::WuiDrawCommand { Wui::WuiDrawKind::EffectEnd });
+				groups.pop_back();
+				++result.Commands;
+			}
+		};
 		const auto overlaps = [](const Wui::WuiRect& a, const Wui::WuiRect& b) {
 			return a.X + a.W > b.X && a.X < b.X + b.W && a.Y + a.H > b.Y && a.Y < b.Y + b.H;
 		};
@@ -1155,6 +1232,7 @@ namespace World::UI
 
 		for (std::size_t i = 0; i < nodes.size(); ++i)
 		{
+			closeGroups(static_cast<int>(i));
 			while (!clips.empty() && static_cast<int>(i) > clips.back().End)
 			{
 				ctx.Commands().push_back(Wui::WuiDrawCommand { Wui::WuiDrawKind::ClipPop });
@@ -1164,11 +1242,24 @@ namespace World::UI
 			}
 
 			const UiNodeInstance& node = nodes[i];
+			if (!node.LayoutVisible)
+			{
+				result.ClippedNodes += subtreeEnd[i] - static_cast<int>(i) + 1;
+				i = static_cast<size_t>(subtreeEnd[i]);
+				continue;
+			}
 			const std::string path = NodePath(screen, node);
 			const UiNodeTypeDesc* type = UiNodeRegistry::Find(node.Type);
 			const Wui::WuiRect physical = viewport.DesignRectToPhysical(node.Rect);
 			const std::size_t before = ctx.Commands().size();
 
+			if (node.HasLayoutClip)
+			{
+				const auto clip = viewport.DesignRectToPhysical(node.LayoutClip);
+				ctx.Commands().push_back(Wui::WuiDrawCommand { Wui::WuiDrawKind::ClipPush, clip });
+				ctx.PushClipRect(clip);
+				clips.push_back(ClipFrame { subtreeEnd[i], clip });
+			}
 			if (screen.IsScrollContainer(node))
 			{
 				ctx.Commands().push_back(Wui::WuiDrawCommand { Wui::WuiDrawKind::ClipPush, physical });
@@ -1194,12 +1285,65 @@ namespace World::UI
 			}
 
 			UiNodePaintContext paint {
-				ctx, screen, node, *type, physical, viewport.Scale,
+				ctx, screen, node, *type, physical, viewport.Scale * node.LocalScale,
 				theme, options, path,
 				std::string(), std::string(), std::string(), false, &result.Warnings,
-				&document, &result.Errors };
+				&document, nullptr };
 
+			UiEffectStack effects;
+			std::string diagnostic;
+			// A failed effect still paints the control, with the last complete
+			// stack if available. Only a failure of the control itself should
+			// invalidate the host's presentation and input receipt.
+			if (!ResolveUiEffects(paint, effects, &diagnostic))
+				paint.Warn("UI effect: " + diagnostic);
+			paint.TokenErrors = &result.Errors;
+			const auto begin = [&](UiEffectLayer layer) {
+				if (effects.empty()) return false;
+				std::shared_ptr<UiEffectStack> passes;
+				for (const auto& pass : effects)
+				{
+					if (!pass.Enabled || pass.Layer != layer) continue;
+					if (!passes) passes = std::make_shared<UiEffectStack>();
+					passes->push_back(pass);
+				}
+				if (!passes) return false;
+				Wui::WuiDrawCommand command {Wui::WuiDrawKind::EffectBegin, physical};
+				command.Effects = std::move(passes);
+				command.Text = options.WindowKey + "/" + std::to_string(options.PageInstance) + "/" +
+					document.DocumentKey + "/" + (node.Source->NodeKey.empty() ? node.Id : node.Source->NodeKey);
+				ctx.Commands().push_back(std::move(command));
+				return true;
+			};
+			const auto end = [&] { ctx.Commands().push_back(Wui::WuiDrawCommand {Wui::WuiDrawKind::EffectEnd}); };
+			if (begin(UiEffectLayer::Background)) end();
+			if (begin(UiEffectLayer::Group)) groups.push_back({subtreeEnd[i], clips.size()});
+			const bool content = begin(UiEffectLayer::Content);
 			type->Paint(paint);
+			if (content) end();
+			if (begin(UiEffectLayer::Foreground)) end();
+			if (UiHighContrast(document))
+			{
+				// Paint after the skin and inside the active scroll clip. These
+				// indicators do not alter the physical hit or accessibility rect.
+				const float stroke = std::min(2.0f * viewport.Scale, std::min(physical.W, physical.H) / 6.0f);
+				if (!paint.Disabled && stroke > 0 && !node.Id.empty() &&
+					(options.FocusedNodeId == node.Id || options.EditingNodeId == node.Id))
+				{
+					AddRectOutline(paint, physical, { 0, 0, 0, 1 }, 0, stroke * 2);
+					AddRectOutline(paint, { physical.X + stroke, physical.Y + stroke,
+						physical.W - 2 * stroke, physical.H - 2 * stroke }, { 1, 1, 1, 1 }, 0, stroke);
+				}
+				if (stroke > 0 && (paint.States.rfind("checked", 0) == 0 || paint.States.rfind("selected", 0) == 0))
+				{
+					const float size = std::min({ 16.0f * viewport.Scale, physical.W * 0.5f, physical.H * 0.8f });
+					const float x = physical.X + physical.W - size - stroke, y = physical.Y + (physical.H - size) * 0.5f;
+					AddRect(paint, { x, y, size, size }, { 0, 0, 0, 1 }, stroke);
+					const glm::vec2 knee { x + size * 0.4f, y + size * 0.72f };
+					AddLineQuad(paint, { x + size * 0.16f, y + size * 0.48f }, knee, stroke, { 1, 1, 1, 1 });
+					AddLineQuad(paint, knee, { x + size * 0.85f, y + size * 0.23f }, stroke, { 1, 1, 1, 1 });
+				}
+			}
 			const std::size_t emitted = ctx.Commands().size() - before;
 			if (emitted > 0)
 				result.DrawnNodes++;
@@ -1209,7 +1353,7 @@ namespace World::UI
 			{
 				for (const UiProp& prop : node.Source->Props)
 				{
-					if (!UiNodeRegistry::DeclaresProperty(*type, prop.Name))
+					if (prop.Name != "uiScript" && !IsUiEffectProperty(prop.Name) && !IsUiTimelineMetadata(prop.Name) && !UiNodeRegistry::DeclaresProperty(*type, prop.Name))
 					{
 						result.Warnings.push_back(UiPaintWarning { path,
 							"unknown property '" + prop.Name + "' on type '" + type->Type +
@@ -1245,6 +1389,7 @@ namespace World::UI
 			}
 		}
 
+		closeGroups(static_cast<int>(nodes.size()));
 		while (!clips.empty())
 		{
 			ctx.Commands().push_back(Wui::WuiDrawCommand { Wui::WuiDrawKind::ClipPop });

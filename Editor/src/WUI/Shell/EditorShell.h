@@ -9,7 +9,6 @@
 #include "WUI/Panels/SavePanel.h"
 #include "WUI/Panels/LevelPanel.h"
 #include "WUI/Panels/DataLayersPanel.h"
-#include "WUI/Panels/LevelStreamingPanel.h"
 #include "WUI/Panels/MaterialEditorPanel.h"
 #include "WUI/Panels/TextureSettingsPanel.h"
 #include "WUI/Panels/ScriptEditorPanel.h"
@@ -71,6 +70,7 @@ namespace World
 // ----------------------------------------------------------------------------
 		// Opens or closes a panel; reuses hidden windows where applicable.
 		bool AiTogglePanel(const std::string& panel);
+		bool AiClosePanel(const std::string& panel);
 		bool AiDetachPanel(const std::string& panel, std::string* message);
 		bool AiAttachPanel(const std::string& panel, std::string* message);
 		// Captures a composited floating window frame.
@@ -90,6 +90,9 @@ namespace World
 		bool HasUiRenderedOnce() const { return m_UiRenderedOnce; }
 		bool IsViewportRendered() const { return m_ViewportRenderedLastFrame; }
 		bool IsModelPreviewPanelOpen(const std::string& assetLogical) const;
+		static uint64_t SceneEditKey(const Scene* scene);
+		size_t PendingFields(uint64_t document = 0) const;
+		void DiscardPendingFields(uint64_t document = 0);
 
 		// ---- PanelHost ----
 		Ref<Scene> GetActiveScene() override;
@@ -132,11 +135,14 @@ namespace World
 		std::string IndependentWindowLabel(size_t index) const override;
 		void FocusIndependentWindow(const std::string& panel) override;
 		void ActivatePanel(const std::string& panel) override;
+		void OpenUiEntry(bool world) override;
+		bool PanelHasEditingFocus(const char* id) const override;
 		void OpenOrFocusIndependentWindow(const std::string& panel);
 		void DockBackIndependentWindow(const std::string& panel) override;
 		void OpenMaterialEditor(const std::string& path) override;
 		void OpenAtlasEditor(const std::string& logicalPath) override;
 		void OpenAnimationEditor(const std::string& logicalPath) override;
+		bool EnsurePanelInstance(const std::string& panel);
 		void EnsureAtlasPanelFromId(const std::string& panelId);
 		void EnsureAnimationPanelFromId(const std::string& panelId);
 		SpriteAtlasEditorPanel* FindAtlasPanel(const std::string& logicalPath);
@@ -156,6 +162,7 @@ namespace World
 		void OpenPcgEditorForEntity(Entity entity, const std::string& logicalPath = "") override;
 		void OpenAssetPicker(std::string_view title, AssetCategory category, std::function<void(const std::string&)> onSelect) override;
 		void OpenAsset(const std::string& path) override;
+		void OnUiAssetMoved(const std::filesystem::path& from, const std::filesystem::path& to);
 		bool InterceptClothExit(std::function<void()> resume = {});
 		bool RevealAssetInContentBrowser(const std::string& path) override { return RevealAsset(path); }
 		bool RevealAsset(const std::string& path);
@@ -167,6 +174,7 @@ namespace World
 		void EnsureModelPanelFromId(const std::string& panelId);
 		void EnsurePrefabPanelFromId(const std::string& panelId);
 		void OpenScriptEditor(const std::string& logicalPath) override;
+		bool ReadUiScriptDraft(const std::filesystem::path& path, std::string& source, std::string& error) const override;
 		void OpenScriptEditorNow(const std::string& logicalPath);
 		bool FocusContentBrowserProjectSources() override;
 		bool RequestNewCppScript() override;
@@ -188,8 +196,8 @@ namespace World
 		void DrawPluginPanel(Wui::WuiContext& ctx, const Wui::WuiRect& rect, const std::string& panelId);
 		bool InvokePluginEditorCommand(const std::string& commandName, std::string* message = nullptr);
 		bool IsLauncherMode() const { return m_LauncherMode; }
-		bool HasWuiContext() const { return m_Ctx != nullptr && m_CurrentPluginPanelRect.W > 0.0f; }
-		Wui::WuiContext& WuiContextRef() const { return *m_Ctx; }
+		bool HasWuiContext() const { return m_CurrentPluginContext != nullptr && m_CurrentPluginPanelRect.W > 0.0f; }
+		Wui::WuiContext& WuiContextRef() const { return m_CurrentPluginContext ? *m_CurrentPluginContext : *m_Ctx; }
 		const Wui::WuiRect& CurrentPluginPanelRect() const { return m_CurrentPluginPanelRect; }
 		bool LocatePluginInContentBrowser(const std::string& id, std::string* message = nullptr);
 		void OpenNewPluginModal(Wui::WuiContext& ctx);
@@ -353,6 +361,18 @@ namespace World
 		const FloatWindowHost* FindFloatHost(const std::string& panel) const;
 		void EraseFloatHost(FloatWindowHost* host);
 		void SaveLayout();
+		void ApplyWorkspace(Wui::DockLayout layout);
+		void SelectWorkspace(Wui::WorkspacePreset preset);
+		void RestoreLegacyWorkspace();
+		enum class WorkspaceDialog { None, SaveAs, Load, Update };
+		void OpenWorkspaceDialog(Wui::WuiContext& ctx, WorkspaceDialog dialog);
+		void DrawWorkspaceDialog(Wui::WuiContext& ctx);
+		void RestoreStartupWindows();
+		static Wui::WuiRect VisibleWindowRect(Wui::WuiRect rect);
+		std::string EditingPanelId() const;
+		static bool UsesSceneHistory(const std::string& panel);
+		void MovePanelState(const std::string& panel, Wui::WuiContext& target);
+		void ForgetPanelState(EditorPanel* panel);
 
 		float CurrentMenuBarHeight() const;
 		void DrawMenuBar(Wui::WuiContext& ctx);
@@ -524,6 +544,20 @@ namespace World
 		bool m_LauncherMode = false;
 		Wui::DockLayout m_Layout;
 		std::filesystem::path m_LayoutPath;
+		std::filesystem::path m_WorkspacePresetDir;
+		std::filesystem::path m_LegacyLayoutPath;
+		bool m_LayoutWriteBlocked = false;
+		bool m_StartupRestorePending = false;
+		WorkspaceDialog m_WorkspaceDialog = WorkspaceDialog::None;
+		std::vector<std::string> m_WorkspaceNames;
+		std::string m_WorkspaceName;
+		std::string m_WorkspaceError;
+		int m_WorkspaceChoice = 0;
+		std::string m_LastEditingPanel = "view";
+		std::string m_MenuEditingPanel;
+		std::unordered_map<EditorPanel*, uint64_t> m_PanelScopes;
+		uint64_t m_NextPanelScope = 1;
+		Wui::WuiContext* m_CurrentPluginContext = nullptr;
 		std::vector<std::string> m_Panels;
 		Wui::WuiTheme m_Theme;
 		uint32_t m_ThemeGeneration = 0;
@@ -572,6 +606,7 @@ namespace World
 			std::vector<std::string> Panels;
 			Wui::WuiRect Rect { 0, 0, 0, 0 };
 			bool Attached = false;
+			std::string Active;
 		};
 		void RestoreIndependentWindows(const std::vector<PendingFloatRestore>& items, bool forceTabs);
 		std::vector<PendingFloatRestore> m_PendingFloatRestore;

@@ -1,4 +1,5 @@
 #include "wldpch.h"
+#include "WUI/Common/PanelTargets.h"
 #include "WUI/Panels/SequencerPanel.h"
 
 #include "World/Core/KeyCodes.h"
@@ -2911,17 +2912,20 @@ namespace World
 		}
 
 		const Wui::WuiRect scrubLaneHit { laneX, rulerRect.Y, laneW, rulerH };
-		if (!isReadOnly && !ctx.Input().Alt && ctx.IsHovered(scrubLaneHit) && ctx.Input().MouseClicked[0])
-			m_ScrubbingRuler = true;
-		if (!ctx.Input().MouseDown[0])
-			m_ScrubbingRuler = false;
-		if (m_ScrubbingRuler && laneW > 1.0f)
+		const std::string documentKey = m_LoadedPath + "/" + m_Sequence.Name + (isReadOnly ? "/read" : "/edit");
+		const auto document = PanelTargets::Id(documentKey);
+		const auto ruler = PanelTargets::Drag(ctx, "seq.ruler", rulerRect, "Timeline ruler", document);
+		const auto scrub = PanelTargets::Drag(ctx, "seq.scrub", scrubLaneHit, "Playhead", document);
+		if (scrub.Pressed) m_ScrubbingRuler = !ctx.Input().Alt && !isReadOnly;
+		if (m_ScrubbingRuler && PanelTargets::Tracking(scrub) && !isReadOnly && laneW > 1.0f)
 		{
-			float scrubbedTime = SequencerTimeline::LaneXToTime(ctx.Input().MousePos.x, m_ViewStart, m_ViewEnd, laneX, laneW, maxT);
+			float scrubbedTime = SequencerTimeline::LaneXToTime(PanelTargets::Position(scrub, ctx).x,
+				m_ViewStart, m_ViewEnd, laneX, laneW, maxT);
 			if (ctx.Input().Shift)
 				scrubbedTime = SequencerTimeline::SnapTimeToFrame(scrubbedTime, m_Sequence.FrameRate, maxT);
 			SetCurrentTime(scrubbedTime, &host);
 		}
+		if (!scrub.Held) m_ScrubbingRuler = false;
 		Wui::Tooltip(ctx, scrubLaneHit, Wui::Tr("panel.sequencer.ruler.tip", "Drag to scrub playhead; mouse wheel zooms time view."));
 
 		const Wui::WuiRect rowsRect { timelineBox.X, timelineBox.Y + rulerH, timelineBox.W - scrollBarReserve, std::max(32.0f, timelineBox.H - rulerH) };
@@ -2936,31 +2940,31 @@ namespace World
 			SequencerTimeline::ZoomViewAtTime(maxT, anchorTime, zoomFactor, m_ViewStart, m_ViewEnd);
 		}
 
-		const bool panStart = (ctx.IsHovered(rulerRect) || ctx.IsHovered(laneViewport))
-			&& (ctx.Input().MouseClicked[2] || (ctx.Input().Alt && ctx.Input().MouseClicked[0]));
-		if (panStart)
+		PanelTargets::Input pan, keyDrag, clipDrag;
+		auto& originalKey = ctx.Persist<size_t>(PanelTargets::Id("seq.drag.original-key"), 0);
+		// Alt is sampled on press. Its release during a drag must not change
+		// ownership from pan to retime, resize or track selection.
+		auto panInput = [&](const PanelTargets::Input& input, bool middle = false)
 		{
-			m_PanningTimeline = true;
-			m_PanStartMouseX = ctx.Input().MousePos.x;
-			m_PanOrigViewStart = m_ViewStart;
-			m_PanOrigViewEnd = m_ViewEnd;
-		}
-		if (m_PanningTimeline)
-		{
-			if (!ctx.Input().MouseDown[2] && !ctx.Input().MouseDown[0])
+			if (input.Pressed && (middle || ctx.Input().Alt))
 			{
-				m_PanningTimeline = false;
+				m_PanningTimeline = true;
+				m_PanStartMouseX = input.PressPosition.x;
+				m_PanOrigViewStart = m_ViewStart;
+				m_PanOrigViewEnd = m_ViewEnd;
 			}
-			else
+			if (m_PanningTimeline && PanelTargets::Tracking(input))
 			{
-				const float deltaPixels = ctx.Input().MousePos.x - m_PanStartMouseX;
-				const float origSpan = std::max(0.1f, m_PanOrigViewEnd - m_PanOrigViewStart);
-				const float deltaSeconds = -(deltaPixels / std::max(1.0f, laneW)) * origSpan;
-				m_ViewStart = m_PanOrigViewStart;
-				m_ViewEnd = m_PanOrigViewEnd;
-				SequencerTimeline::PanViewByDelta(maxT, deltaSeconds, m_ViewStart, m_ViewEnd);
+				pan = input;
+				return true;
 			}
-		}
+			return false;
+		};
+		panInput(ruler);
+		panInput(scrub);
+		panInput(PanelTargets::Drag(ctx, "seq.lanes", laneViewport, "Timeline", document));
+		panInput(PanelTargets::Drag(ctx, "seq.ruler", rulerRect, {}, document, 2), true);
+		panInput(PanelTargets::Drag(ctx, "seq.lanes", laneViewport, {}, document, 2), true);
 
 		const float trackRowH = 22.0f;
 		const float trackRowGap = 1.0f;
@@ -3094,7 +3098,12 @@ namespace World
 					isSelected ? theme.TextBright : theme.Text, theme.FontSizeSmall);
 
 				const Wui::WuiRect selHit { outRect.X, outRect.Y, std::max(16.0f, outRect.W - btnsTotalW), outRect.H };
-				if (ctx.IsClicked(selHit, 0) || (ctx.IsClicked(laneRect, 0) && !ctx.Input().Alt))
+				const auto rowKey = "seq.row." + std::to_string(static_cast<int>(kind)) + "." + std::to_string(trackIndex);
+				const auto binding = PanelTargets::Id(documentKey + "/" + entityName + "/" + displayName);
+				const auto selectRow = PanelTargets::Action(ctx, rowKey, selHit, displayName, theme, true, binding, "list-item");
+				const auto selectLane = PanelTargets::Action(ctx, rowKey + ".lane", laneRect, displayName, theme, true, binding, "track");
+				const bool panning = panInput(selectLane);
+				if (selectRow.Activated || (!panning && selectLane.Activated))
 				{
 					m_SelectedKind = kind;
 					m_SelectedTrackIdx = trackIndex;
@@ -3102,7 +3111,9 @@ namespace World
 					SyncTrackSelectionToScene(host, entityName);
 				}
 
-				if (!isReadOnly && (ctx.IsClicked(outRect, 1) || ctx.IsClicked(laneRect, 1)))
+				const auto rowMenu = PanelTargets::Press(ctx, rowKey, outRect, binding, 1, !isReadOnly);
+				const auto laneMenu = PanelTargets::Press(ctx, rowKey + ".lane", laneRect, binding, 1, !isReadOnly);
+				if (rowMenu.Pressed || laneMenu.Pressed)
 				{
 					m_SelectedKind = kind;
 					m_SelectedTrackIdx = trackIndex;
@@ -3111,7 +3122,7 @@ namespace World
 					m_ContextTrackIdx = trackIndex;
 					m_ContextKeyIdx = 0;
 					m_ContextHasKey = false;
-					m_ContextMenuPos = ctx.Input().MousePos;
+					m_ContextMenuPos = rowMenu.Pressed ? rowMenu.PressPosition : laneMenu.PressPosition;
 					ctx.OpenPopup(Wui::HashId("seq.popup.ctx"));
 				}
 
@@ -3155,11 +3166,13 @@ namespace World
 				return laneRect;
 			};
 
-			auto drawKeyMarker = [&](TrackKind kind, size_t trackIndex, size_t keyIndex, float timeSec,
+			auto drawKeyMarker = [&](TrackKind kind, size_t trackIndex, size_t keyIndex, size_t keyCount, float timeSec,
 				const Wui::WuiRect& laneRect, const Wui::WuiColor& color, const std::string& entityName, const std::string& detailSummary)
 			{
 				const float centerX = SequencerTimeline::TimeToLaneX(timeSec, m_ViewStart, m_ViewEnd, laneRect.X, laneRect.W);
-				if (centerX < laneRect.X - 8.0f || centerX > laneRect.X + laneRect.W + 8.0f)
+				const bool draggingTrack = m_DraggingKey && kind == m_DragKeyKind && trackIndex == m_DragKeyTrackIdx;
+				if ((!draggingTrack || keyIndex != m_DragKeyIdx) &&
+					(centerX < laneRect.X - 8.0f || centerX > laneRect.X + laneRect.W + 8.0f))
 					return;
 
 				const float centerY = laneRect.Y + laneRect.H * 0.5f;
@@ -3172,7 +3185,23 @@ namespace World
 				if (keySel)
 					Wui::HighlightOutline(ctx, { keyRect.X - 2.0f, keyRect.Y - 2.0f, keyRect.W + 4.0f, keyRect.H + 4.0f }, theme.FocusRing, 3.0f, 1.5f);
 
-				if (ctx.IsClicked(hitRect, 0) && !ctx.Input().Alt)
+				// Sorting moves the selected key and shifts intervening slots.
+				size_t slot = keyIndex;
+				if (draggingTrack)
+				{
+					if (keyIndex == m_DragKeyIdx) slot = originalKey;
+					else if (keyIndex >= originalKey && keyIndex < m_DragKeyIdx) ++slot;
+					else if (keyIndex <= originalKey && keyIndex > m_DragKeyIdx) --slot;
+				}
+				const auto keyId = "seq.key." + std::to_string(static_cast<int>(kind)) + "."
+					+ std::to_string(trackIndex) + "." + std::to_string(slot);
+				const auto binding = PanelTargets::Id(documentKey + "/" + entityName + "/"
+					+ detailSummary + "/" + std::to_string(keyCount));
+				const auto input = PanelTargets::Drag(ctx, keyId, hitRect,
+					"Key " + std::to_string(keyIndex + 1) + " @ " + FormatFloat(timeSec) + "s", binding);
+				const auto keyMenu = PanelTargets::Press(ctx, keyId, hitRect, binding, 1, !isReadOnly);
+				const bool panning = panInput(input);
+				if (!panning && input.Pressed)
 				{
 					m_SelectedKind = kind;
 					m_SelectedTrackIdx = trackIndex;
@@ -3182,17 +3211,18 @@ namespace World
 						m_DraggingKey = true;
 						m_DragKeyKind = kind;
 						m_DragKeyTrackIdx = trackIndex;
-						m_DragKeyIdx = keyIndex;
+						m_DragKeyIdx = originalKey = keyIndex;
 					}
 					SyncTrackSelectionToScene(host, entityName);
 				}
-				if (!isReadOnly && ctx.IsDoubleClicked(hitRect, 0))
+				if (!panning && !isReadOnly && PanelTargets::Tracking(input)) keyDrag = input;
+				if (!panning && !isReadOnly && input.Pressed && input.DoubleClicked)
 				{
 					m_DraggingKey = false;
 					SetCurrentTime(timeSec, &host);
 					OpenEditPopover(ctx, { centerX, hitRect.Y + hitRect.H + 4.0f }, kind, trackIndex, keyIndex);
 				}
-				if (!isReadOnly && ctx.IsClicked(hitRect, 1))
+				if (keyMenu.Pressed)
 				{
 					m_SelectedKind = kind;
 					m_SelectedTrackIdx = trackIndex;
@@ -3202,7 +3232,7 @@ namespace World
 					m_ContextTrackIdx = trackIndex;
 					m_ContextKeyIdx = keyIndex;
 					m_ContextHasKey = true;
-					m_ContextMenuPos = ctx.Input().MousePos;
+					m_ContextMenuPos = keyMenu.PressPosition;
 					ctx.OpenPopup(Wui::HashId("seq.popup.ctx"));
 				}
 
@@ -3254,7 +3284,7 @@ namespace World
 					{
 						const auto& key = tr.Keys[keyIndex];
 						const std::string detail = FormatFloat(key.Location.x, 1) + "," + FormatFloat(key.Location.y, 1) + "," + FormatFloat(key.Location.z, 1);
-						drawKeyMarker(TrackKind::Transform, trackIndex, keyIndex, key.Time, lane, theme.Success, tr.TargetEntityName, detail);
+						drawKeyMarker(TrackKind::Transform, trackIndex, keyIndex, tr.Keys.size(), key.Time, lane, theme.Success, tr.TargetEntityName, detail);
 					}
 				}
 				curY += rowStep;
@@ -3289,7 +3319,7 @@ namespace World
 					for (size_t keyIndex = 0; keyIndex < mr.Keys.size(); ++keyIndex)
 					{
 						const auto& key = mr.Keys[keyIndex];
-						drawKeyMarker(TrackKind::Morph, trackIndex, keyIndex, key.Time, lane, theme.Info, mr.TargetEntityName, FormatFloat(key.Weight));
+						drawKeyMarker(TrackKind::Morph, trackIndex, keyIndex, mr.Keys.size(), key.Time, lane, theme.Info, mr.TargetEntityName, FormatFloat(key.Weight));
 					}
 				}
 				curY += rowStep;
@@ -3334,7 +3364,7 @@ namespace World
 						const auto& key = bt.Keys[keyIndex];
 						const glm::vec3 eulerDeg = glm::degrees(glm::eulerAngles(SafeNormalizeBoneQuat(key.LocalRotation)));
 						const std::string detail = bt.BoneName + " " + FormatFloat(eulerDeg.x, 0) + "," + FormatFloat(eulerDeg.y, 0) + "," + FormatFloat(eulerDeg.z, 0);
-						drawKeyMarker(TrackKind::BonePose, trackIndex, keyIndex, key.Time, lane, theme.Info, bt.TargetEntityName, detail);
+						drawKeyMarker(TrackKind::BonePose, trackIndex, keyIndex, bt.Keys.size(), key.Time, lane, theme.Info, bt.TargetEntityName, detail);
 					}
 				}
 				curY += rowStep;
@@ -3379,7 +3409,16 @@ namespace World
 					if (ctx.IsHovered(leftEdge) || ctx.IsHovered(rightEdge))
 						ctx.SetCursor(Wui::WuiCursor::ResizeEW);
 
-					if (!ctx.Input().Alt && ctx.IsClicked(spanRect, 0))
+					const auto spanKey = "seq.span." + std::to_string(trackIndex);
+					const auto binding = PanelTargets::Id(documentKey + "/" + cl.TargetEntityName + "/" + cl.ClipPath);
+					const auto body = PanelTargets::Drag(ctx, spanKey, spanRect, clipName, binding);
+					const auto start = PanelTargets::Drag(ctx, spanKey + ".start", leftEdge, clipName + " start", binding);
+					const auto end = PanelTargets::Drag(ctx, spanKey + ".end", rightEdge, clipName + " end", binding);
+					const auto& input = start.Pressed || PanelTargets::Tracking(start) ? start
+						: end.Pressed || PanelTargets::Tracking(end) ? end : body;
+					const auto clipMenu = PanelTargets::Press(ctx, spanKey, spanRect, binding, 1, !isReadOnly);
+					const bool panning = panInput(input);
+					if (!panning && input.Pressed)
 					{
 						m_SelectedKind = TrackKind::ClipSpan;
 						m_SelectedTrackIdx = trackIndex;
@@ -3387,20 +3426,21 @@ namespace World
 						if (!isReadOnly)
 						{
 							m_DragClipIdx = trackIndex;
-							m_ClipDragStartMouseTime = SequencerTimeline::LaneXToTime(ctx.Input().MousePos.x, m_ViewStart, m_ViewEnd, laneX, laneW, maxT);
+							m_ClipDragStartMouseTime = SequencerTimeline::LaneXToTime(input.PressPosition.x, m_ViewStart, m_ViewEnd, laneX, laneW, maxT);
 							m_ClipDragOrigStart = cl.StartTime;
 							m_ClipDragOrigEnd = cl.EndTime;
-							if (ctx.IsHovered(leftEdge)) m_ClipDragMode = ClipDragMode::ResizeStart;
-							else if (ctx.IsHovered(rightEdge)) m_ClipDragMode = ClipDragMode::ResizeEnd;
+							if (start.Pressed) m_ClipDragMode = ClipDragMode::ResizeStart;
+							else if (end.Pressed) m_ClipDragMode = ClipDragMode::ResizeEnd;
 							else m_ClipDragMode = ClipDragMode::Move;
 						}
 					}
-					if (!isReadOnly && ctx.IsDoubleClicked(spanRect, 0))
+					if (!panning && !isReadOnly && PanelTargets::Tracking(input)) clipDrag = input;
+					if (!panning && !isReadOnly && input.Pressed && input.DoubleClicked)
 					{
 						m_ClipDragMode = ClipDragMode::None;
 						OpenEditPopover(ctx, { spanRect.X, spanRect.Y + spanRect.H + 4.0f }, TrackKind::ClipSpan, trackIndex, 0);
 					}
-					if (!isReadOnly && ctx.IsClicked(spanRect, 1))
+					if (clipMenu.Pressed)
 					{
 						m_SelectedKind = TrackKind::ClipSpan;
 						m_SelectedTrackIdx = trackIndex;
@@ -3408,7 +3448,7 @@ namespace World
 						m_ContextKind = TrackKind::ClipSpan;
 						m_ContextTrackIdx = trackIndex;
 						m_ContextHasKey = false;
-						m_ContextMenuPos = ctx.Input().MousePos;
+						m_ContextMenuPos = clipMenu.PressPosition;
 						ctx.OpenPopup(Wui::HashId("seq.popup.ctx"));
 					}
 					Wui::Tooltip(ctx, spanRect, clipName + " (" + FormatFloat(cl.StartTime) + "s - " + FormatFloat(cl.EndTime) + "s)");
@@ -3445,7 +3485,7 @@ namespace World
 					for (size_t keyIndex = 0; keyIndex < cm.Keys.size(); ++keyIndex)
 					{
 						const auto& key = cm.Keys[keyIndex];
-						drawKeyMarker(TrackKind::Camera, trackIndex, keyIndex, key.Time, lane, theme.Warning, cm.TargetEntityName, FormatFloat(key.FovDeg, 1) + "°");
+						drawKeyMarker(TrackKind::Camera, trackIndex, keyIndex, cm.Keys.size(), key.Time, lane, theme.Warning, cm.TargetEntityName, FormatFloat(key.FovDeg, 1) + "°");
 					}
 				}
 				curY += rowStep;
@@ -3481,7 +3521,7 @@ namespace World
 					for (size_t keyIndex = 0; keyIndex < lt.Keys.size(); ++keyIndex)
 					{
 						const auto& key = lt.Keys[keyIndex];
-						drawKeyMarker(TrackKind::Light, trackIndex, keyIndex, key.Time, lane, theme.Warning, lt.TargetEntityName, FormatFloat(key.Intensity, 1));
+						drawKeyMarker(TrackKind::Light, trackIndex, keyIndex, lt.Keys.size(), key.Time, lane, theme.Warning, lt.TargetEntityName, FormatFloat(key.Intensity, 1));
 					}
 				}
 				curY += rowStep;
@@ -3504,7 +3544,7 @@ namespace World
 				}
 				{
 					Wui::ClipScope laneClip(ctx, lane);
-					drawKeyMarker(TrackKind::Event, trackIndex, 0, ev.Time, lane, theme.Danger, std::string(), ev.EventName);
+					drawKeyMarker(TrackKind::Event, trackIndex, 0, m_Sequence.Events.size(), ev.Time, lane, theme.Danger, std::string(), ev.EventName);
 				}
 				curY += rowStep;
 			}
@@ -3518,15 +3558,26 @@ namespace World
 			}
 		}
 
+		if (m_PanningTimeline && PanelTargets::Tracking(pan))
+		{
+			const float deltaPixels = PanelTargets::Position(pan, ctx).x - m_PanStartMouseX;
+			const float origSpan = std::max(0.1f, m_PanOrigViewEnd - m_PanOrigViewStart);
+			const float deltaSeconds = -(deltaPixels / std::max(1.0f, laneW)) * origSpan;
+			m_ViewStart = m_PanOrigViewStart;
+			m_ViewEnd = m_PanOrigViewEnd;
+			SequencerTimeline::PanViewByDelta(maxT, deltaSeconds, m_ViewStart, m_ViewEnd);
+		}
+		if (!pan.Held) m_PanningTimeline = false;
+
 		if (m_DraggingKey)
 		{
-			if (!ctx.Input().MouseDown[0])
+			if (!PanelTargets::Tracking(keyDrag))
 			{
 				m_DraggingKey = false;
 			}
 			else
 			{
-				float newTime = SequencerTimeline::LaneXToTime(ctx.Input().MousePos.x, m_ViewStart, m_ViewEnd, laneX, laneW, maxT);
+				float newTime = SequencerTimeline::LaneXToTime(PanelTargets::Position(keyDrag, ctx).x, m_ViewStart, m_ViewEnd, laneX, laneW, maxT);
 				if (ctx.Input().Shift)
 					newTime = SequencerTimeline::SnapTimeToFrame(newTime, m_Sequence.FrameRate, maxT);
 
@@ -3596,14 +3647,14 @@ namespace World
 
 		if (m_ClipDragMode != ClipDragMode::None)
 		{
-			if (!ctx.Input().MouseDown[0] || m_DragClipIdx >= m_Sequence.AnimationSpans.size())
+			if (!PanelTargets::Tracking(clipDrag) || m_DragClipIdx >= m_Sequence.AnimationSpans.size())
 			{
 				m_ClipDragMode = ClipDragMode::None;
 			}
 			else
 			{
 				auto& span = m_Sequence.AnimationSpans[m_DragClipIdx];
-				float mouseTime = SequencerTimeline::LaneXToTime(ctx.Input().MousePos.x, m_ViewStart, m_ViewEnd, laneX, laneW, maxT);
+				float mouseTime = SequencerTimeline::LaneXToTime(PanelTargets::Position(clipDrag, ctx).x, m_ViewStart, m_ViewEnd, laneX, laneW, maxT);
 				if (ctx.Input().Shift)
 					mouseTime = SequencerTimeline::SnapTimeToFrame(mouseTime, m_Sequence.FrameRate, maxT);
 				const float delta = mouseTime - m_ClipDragStartMouseTime;
@@ -3628,6 +3679,9 @@ namespace World
 				EvaluateScene(host, m_CurrentTime, m_CurrentTime, m_Playing);
 			}
 		}
+
+		if (!keyDrag.Held) m_DraggingKey = false;
+		if (!clipDrag.Held) m_ClipDragMode = ClipDragMode::None;
 
 		Wui::Splitter(ctx, Wui::HashId("seq.outliner.split"),
 			{ timelineBox.X + outlinerW - 2.0f, timelineBox.Y, 4.0f, timelineBox.H },

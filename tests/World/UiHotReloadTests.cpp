@@ -329,6 +329,7 @@ Nodes:
 		input.ViewportSize = glm::vec2 { kDesignW, kDesignH };
 		ctx.BeginFrame(input);
 		host.DrawFrame(ctx, input);
+		ctx.EndFrame();
 	}
 
 	Wui::WuiInputState KeyInput(uint32_t key)
@@ -619,8 +620,8 @@ Nodes:
 		CHECK_STR(callbacks[1], "PageB");
 		CHECK_STR(callbacks[2], "PageA");
 		host.Navigator().SetPageCallbacks({});
-		CHECK(events.DispatchPending() == 2);
-		CHECK(received == 2);
+		CHECK(events.DispatchPending() == 0);
+		CHECK(received == 0);
 
 		SetHostEnv("WLD_UI_PAGE", "");
 		SetHostEnv("WLD_UI_MODAL", "");
@@ -650,6 +651,153 @@ Nodes:
 
 		std::printf("  [ok] page stack: 2 pages + 1 modal drawn by layer, ui.close closed the modal then popped, "
 			"reload kept depth/top and re-read the page document\n");
+	}
+
+	void TestSimulationDraftAndCapture()
+	{
+		const auto assets = std::filesystem::absolute("templates/project-example/assets");
+		UiDocument draft;
+		CHECK(UiDocumentIO::LoadFile(assets / "ui/showcase_actions.wui", draft));
+		auto& button = draft.Nodes.front();
+		const auto key = button.NodeKey;
+		const auto name = button.Id;
+		TempUiProject project(UiDocumentIO::Serialize(draft));
+		UiHost game, simulation;
+		game.InitializeForLevels(project.Root());
+		std::string error;
+		const auto projectDefault = ResolveUiEntry("ui/HUD.wui", "");
+		CHECK(projectDefault.Origin == UiEntryOrigin::Project);
+		CHECK(game.ActivateLevel(projectDefault, &error));
+		const auto gameId = game.PageInstance(game.Screen());
+		CHECK(gameId);
+		CHECK(!game.ActivateLevel(ResolveUiEntry("ui/HUD.wui", "missing/HUD.wui"), &error));
+		CHECK(!error.empty() && game.PageInstance(game.Screen()) == gameId);
+		CHECK(game.SetPageProperty(gameId, key, "label", "Open in Play"));
+		CHECK(game.SetPageProperty(gameId, key, "gameState", "not for display"));
+		UiPresentationSnapshot snapshot;
+		CHECK(!game.CapturePresentation(gameId, snapshot, &error));
+		Wui::WuiContext ctx;
+		DrawOneFrame(game, ctx);
+		CHECK(game.CapturePresentation(0, snapshot, &error));
+		CHECK(snapshot.Fields.size() == 1 && snapshot.Fields.front().Property == "label");
+
+		bool available = true;
+		for (auto& prop : button.Props)
+			if (prop.Name == "label") prop.Value = "Unsaved draft";
+		simulation.InitializeSimulation(project.Root(), [&](const auto& path, UiDocument& out, std::string& why) {
+			if (available && path == "ui/inventory.wui")
+				return UiDocumentIO::LoadFile(assets / path, out, &why);
+			if (!available || path != "ui/HUD.wui")
+			{
+				why = "draft unavailable";
+				return false;
+			}
+			out = draft;
+			return true;
+		});
+		CHECK(UiHost::GetActive() == &game);
+		CHECK(simulation.OpenDocument("ui/HUD.wui"));
+		const auto simId = simulation.PageInstance(simulation.Screen());
+		CHECK(simId && simId != gameId);
+		CHECK_STR(simulation.GetProperty(name, "label"), "Unsaved draft");
+		CHECK(simulation.ApplyPresentation(snapshot, &error));
+		CHECK_STR(simulation.GetProperty(name, "label"), "Open in Play");
+		auto wrong = snapshot;
+		wrong.Fields.front().NodeType = "TextField";
+		CHECK(!simulation.ApplyPresentation(wrong, &error));
+		wrong = snapshot;
+		wrong.ContentRoot = assets;
+		CHECK(!simulation.ApplyPresentation(wrong, &error));
+		CHECK_STR(simulation.GetProperty(name, "label"), "Open in Play");
+		simulation.ClearPresentation();
+		CHECK_STR(simulation.GetProperty(name, "label"), "Unsaved draft");
+		CHECK_STR(game.GetProperty(name, "label"), "Open in Play");
+		available = false;
+		CHECK(!simulation.OpenDocument("ui/HUD.wui"));
+		CHECK_STR(simulation.LastReloadError(), "draft unavailable");
+		CHECK(!simulation.OpenDraft(draft, assets / "ui/hud.wui", &error));
+		CHECK(!simulation.OpenDraft(draft, "../ui/HUD.wui", &error));
+		CHECK(simulation.PageInstance(simulation.Screen()) == simId);
+		CHECK(!simulation.Reload());
+		simulation.PollDocumentChanges();
+		CHECK_STR(simulation.GetProperty(name, "label"), "Unsaved draft");
+
+		simulation.SetOrigin({ 12, 28 });
+		simulation.SetSurface({ draft.Design.Resolution, 1 });
+		DrawOneFrame(simulation, ctx);
+		const auto center = [&] {
+			const auto& screen = simulation.Screen();
+			const auto rect = screen.Viewport().DesignRectToPhysical(screen.RectOf(name));
+			return glm::vec2 { rect.X + rect.W * 0.5f, rect.Y + rect.H * 0.5f };
+		};
+		Wui::WuiInputState press, release;
+		press.MousePos = release.MousePos = center();
+		press.MouseDown[0] = press.MouseClicked[0] = true;
+		release.MouseReleased[0] = true;
+		CHECK(simulation.RouteInput(press));
+		CHECK(simulation.InputRouter().HasCapture());
+		CHECK(simulation.SetPageProperty(simId, key, "label", "Selection kept"));
+		button.Anchor.Offset.y += button.Anchor.Size.y * 2;
+		CHECK(simulation.RefreshSimulation(draft, &error));
+		DrawOneFrame(simulation, ctx);
+		CHECK_STR(simulation.GetProperty(name, "label"), "Selection kept");
+		CHECK(simulation.PageInstance(simulation.Screen()) == simId && center() != press.MousePos);
+		CHECK(simulation.InputRouter().FocusedId() == name);
+		simulation.RouteInput(release);
+		CHECK(simulation.Commands().Empty());
+		const auto painted = center();
+		auto mixed = draft;
+		mixed.Nodes.front().Anchor.Offset.y += button.Anchor.Size.y;
+		mixed.Nodes.front().On.front().Command = "game.quit";
+		CHECK(!simulation.RefreshSimulation(mixed, &error));
+		CHECK(!error.empty());
+		mixed.Nodes.front().Type = "UnknownControl";
+		CHECK(!simulation.RefreshSimulation(mixed, &error));
+		CHECK(center() == painted && simulation.PageInstance(simulation.Screen()) == simId);
+
+		press.MousePos = release.MousePos = painted;
+		CHECK(simulation.RouteInput(press) && simulation.RouteInput(release));
+		CHECK(simulation.Commands().Size() == 1);
+		CHECK_STR(simulation.Commands().Commands().front().Command, button.On.front().Command);
+		auto commands = simulation.Commands();
+		commands.Push({ "close", "Click", "ui.close", {} });
+		Gameplay::EventBus events;
+		CHECK(UiCommandRouter::Dispatch(commands, events, &game.Navigator()).Dispatched == 0);
+		CHECK(events.GetPendingCount() == 0 && game.PageInstance(game.Screen()) == gameId);
+		CHECK(simulation.RouteInput(press));
+		simulation.SetSimulationWindow("floating-simulation");
+		CHECK(!simulation.InputRouter().HasCapture() && simulation.WindowKey() == "floating-simulation");
+		CHECK(game.WindowKey() == "main");
+		available = true;
+		CHECK(simulation.HandleLocalCommand("ui.open:ui/inventory.wui", &error) && error.empty());
+		CHECK(simulation.Screen().Document().DocumentKey != draft.DocumentKey);
+		const auto bagId = simulation.PageInstance(simulation.Screen());
+		CHECK(simulation.HandleLocalCommand("ui.open:../HUD.wui", &error) && !error.empty());
+		CHECK(simulation.PageInstance(simulation.Screen()) == bagId);
+		CHECK(simulation.HandleLocalCommand("ui.back", &error) && error.empty());
+		CHECK_STR(simulation.GetProperty(name, "label"), "Selection kept");
+		CHECK(simulation.PageInstance(simulation.Screen()) != simId);
+		CHECK(!simulation.HandleLocalCommand("duel.heal", &error));
+		CHECK(simulation.HandleLocalCommand("ui.close", &error) && error.empty() && !simulation.Enabled());
+		simulation.Shutdown();
+		CHECK(UiHost::GetActive() == &game && game.Enabled());
+		CHECK(game.ActivateLevel(ResolveUiEntry("ui/HUD.wui", "script"), &error));
+		CHECK(!game.Enabled());
+		game.Shutdown();
+
+		Wui::WuiInputState input;
+		for (const auto kind : { Wui::WuiEventKind::PointerDown, Wui::WuiEventKind::KeyDown,
+			Wui::WuiEventKind::Text, Wui::WuiEventKind::Wheel, Wui::WuiEventKind::PointerUp })
+		{
+			Wui::WuiInputEvent event;
+			event.Kind = kind;
+			input.Events.push_back(event);
+		}
+		auto keyboard = input;
+		UiPlatformInputSampler::SuppressPointer(keyboard);
+		CHECK(keyboard.Events.size() == 2 && keyboard.Events.front().Kind == Wui::WuiEventKind::KeyDown);
+		UiPlatformInputSampler::SuppressKeyboard(input);
+		CHECK(input.Events.size() == 3 && input.Events.back().Kind == Wui::WuiEventKind::PointerUp);
 	}
 
 	void TestShowcaseStableReloadAndTextFocus()
@@ -764,6 +912,7 @@ int main()
 		TestDisabledHostIsInert();
 		TestPageStackDrawingNavigationAndReload();
 		TestShowcaseStableReloadAndTextFocus();
+		TestSimulationDraftAndCapture();
 	}
 	catch (const std::exception& e)
 	{

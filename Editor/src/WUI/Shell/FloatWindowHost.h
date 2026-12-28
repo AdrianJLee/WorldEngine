@@ -32,6 +32,7 @@ namespace World
 		FloatWindowHost(const FloatWindowHost&) = delete;
 		FloatWindowHost& operator=(const FloatWindowHost&) = delete;
 
+		Wui::WuiContext& Context() { return m_Context; }
 		const std::string& Panel() const { return ActivePanel(); }
 		const std::string& ActivePanel() const;
 		const std::vector<std::string>& Panels() const { return m_Panels; }
@@ -42,6 +43,7 @@ namespace World
 		bool Empty() const { return m_Panels.empty(); }
 		bool AddPanel(const std::string& panel, bool activate = true);
 		bool RemovePanel(const std::string& panel);
+		void RenamePanel(const std::string& oldId, const std::string& newId);
 		bool MovePanelTo(const std::string& panel, size_t index);
 		bool ActivatePanel(const std::string& panel);
 		std::string TakeCloseRequest();

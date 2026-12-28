@@ -1,6 +1,5 @@
 #pragma once
 
-#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -17,13 +16,10 @@ namespace World
 		std::string Error;
 	};
 
-	class UiArtProvider final
+	class UiImageSubmission final
 	{
 	public:
 		static constexpr std::size_t MaxImageBytes = 16 * 1024 * 1024;
-		static bool Configured();
 		static bool Validate(UiArtImage& image);
-		static UiArtImage Fetch(const std::string& prompt, const std::string& scope,
-			const std::atomic<bool>& cancelled, bool probe);
 	};
 }

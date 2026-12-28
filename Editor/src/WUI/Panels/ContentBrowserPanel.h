@@ -178,6 +178,7 @@ namespace World
 		bool RenderNewAssetRow(Wui::WuiContext& ctx, Wui::WuiId rowId, const Wui::WuiRect& row,
 			const Wui::WuiTheme& theme);
 		void SetNewMenuOwner(int owner);
+		void QueueAssetCreation(Wui::WuiContext& ctx, std::string typeId);
 		static bool CompactNewMenu(const Wui::WuiContext& ctx);
 		void RenderNewAssetMenu(Wui::WuiContext& ctx, Wui::WuiId popup, int owner, bool canCreate,
 			const char* idPrefix, glm::vec2& origin, const Wui::WuiRect& parent, const Wui::WuiTheme& theme);
@@ -202,8 +203,8 @@ namespace World
 		static std::string ShaderTemplateSource(int templateIndex);
 		static MaterialDesc MaterialDescForTemplate(int templateIndex, const std::string& name,
 			const MaterialDesc& seed, bool preserveSeedAppearance = false);
-		void DeliverCrossWindowDrop(Wui::WuiContext& ctx);
-		bool GlobalCursorScreen(const Wui::WuiContext& ctx, float* outX, float* outY) const;
+		void DeliverCrossWindowDrop(Wui::WuiContext& ctx, glm::vec2 release);
+		bool GlobalCursorScreen(const Wui::WuiContext& ctx, glm::vec2 position, float* outX, float* outY) const;
 		void RegisterSliceNode(const BrowserSlice& slice, const Wui::WuiRect& rect);
 		void SelectCreated(const std::filesystem::path& path, const char* op);
 		void ApplyRename(const std::filesystem::path& target, const std::string& newName);
@@ -401,6 +402,11 @@ namespace World
 		glm::vec2 m_ToolbarMenuPos { 0, 0 };
 		int m_NewMenuOwner = 0;
 		std::string m_ActiveNewAssetCategory;
+		bool m_NewCategoryPinned = false;
+		bool m_NewRootPinned = false;
+		glm::vec2 m_ClosedMenuAt {};
+		bool m_WaitForMenuMotion = false;
+		uint64_t m_NewInvocation = 0;
 		glm::vec2 m_NewAssetPointer {};
 		Wui::WuiRect m_NewAssetSubmenuRect {};
 		std::chrono::steady_clock::time_point m_NewAssetSwitchAfter {};

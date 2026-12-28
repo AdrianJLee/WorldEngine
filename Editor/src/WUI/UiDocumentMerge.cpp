@@ -1,5 +1,6 @@
 #include "WUI/UiDocumentMerge.h"
 #include "World/UI/UiBinding.h"
+#include "World/UI/UiNodeRegistry.h"
 
 #include <algorithm>
 #include <array>
@@ -96,6 +97,18 @@ namespace World
 			for (const auto& on : n->On) label += "  " + on.Event + " → " + on.Command;
 			label += "  (" + Describe(n->Anchor.Offset.x) + ", " + Describe(n->Anchor.Offset.y) + ")";
 			return label;
+		}
+
+		bool SameBehavior(const UiNode& a, const UiNode& b)
+		{
+			const auto same = [](const auto& left, const auto& right, auto key, auto value)
+			{
+				return left.size() == right.size() && std::equal(left.begin(), left.end(), right.begin(),
+					[&](const auto& l, const auto& r) { return l.*key == r.*key && l.*value == r.*value; });
+			};
+			return same(a.Props, b.Props, &UiProp::Name, &UiProp::Value)
+				&& same(a.Bind, b.Bind, &UiBindingDecl::Target, &UiBindingDecl::Source)
+				&& same(a.On, b.On, &UiCommandDecl::Event, &UiCommandDecl::Command);
 		}
 
 		struct Merger
@@ -211,7 +224,6 @@ namespace World
 				// Resolve competing aliases together once we know the surviving nodes.
 				node.Id = b.Id == a.Id ? c.Id : b.Id;
 				UI_PICK(DisplayName);
-				UI_PICK(Type);
 				UI_PICK(Anchor.Min.x); UI_PICK(Anchor.Min.y);
 				UI_PICK(Anchor.Max.x); UI_PICK(Anchor.Max.y);
 				UI_PICK(Anchor.Pivot.x); UI_PICK(Anchor.Pivot.y);
@@ -225,9 +237,32 @@ namespace World
 				UI_PICK(World.Enabled); UI_PICK(World.Target); UI_PICK(World.KeepOnScreen);
 				UI_PICK(World.Offset.x); UI_PICK(World.Offset.y); UI_PICK(World.Offset.z);
 #undef UI_PICK
-				node.Props = Fields(p + "Props.", a.Props, b.Props, c.Props, &UiProp::Name, &UiProp::Value, &node);
-				node.Bind = Fields(p + "Bind.", a.Bind, b.Bind, c.Bind, &UiBindingDecl::Target, &UiBindingDecl::Source);
-				node.On = Fields(p + "On.", a.On, b.On, c.On, &UiCommandDecl::Event, &UiCommandDecl::Command);
+				// A type change and an edit to its actions, bindings or properties
+				// are not independent, even when their serialized keys differ.
+				if (b.Type != c.Type && ((a.Type != b.Type && a.Type != c.Type) ||
+					(a.Type != b.Type && !SameBehavior(a, c)) || (a.Type != c.Type && !SameBehavior(a, b))))
+				{
+					const auto& selected = Candidate(p + "Type / Props / Bind / On", Summary(&a),
+						Summary(&b), Summary(&c)) ? c : b;
+					node.Type = selected.Type;
+					node.Props = selected.Props;
+					node.Bind = selected.Bind;
+					node.On = selected.On;
+				}
+				else
+				{
+					node.Type = Pick(p + "Type", a.Type, b.Type, c.Type);
+					node.Props = Fields(p + "Props.", a.Props, b.Props, c.Props, &UiProp::Name, &UiProp::Value, &node);
+					node.Bind = Fields(p + "Bind.", a.Bind, b.Bind, c.Bind, &UiBindingDecl::Target, &UiBindingDecl::Source);
+					node.On = Fields(p + "On.", a.On, b.On, c.On, &UiCommandDecl::Event, &UiCommandDecl::Command);
+				}
+				if (node.Type != a.Type || !SameBehavior(node, a))
+				{
+					const auto* type = UiNodeRegistry::Find(node.Type);
+					if (type && !type->Interactive && std::any_of(node.On.begin(), node.On.end(),
+						[](const UiCommandDecl& binding) { return binding.Event == "Click"; }))
+						Result.Error = p + "On.Click is incompatible with " + node.Type;
+				}
 				return node;
 			}
 

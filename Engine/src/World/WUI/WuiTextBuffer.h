@@ -65,6 +65,8 @@ namespace World::Wui
 
 		void MoveCaret(Motion motion, bool extend, int pageLines = 1);
 
+		bool CanUndo() const { return !m_Undo.empty(); }
+		bool CanRedo() const { return !m_Redo.empty(); }
 		bool Undo();
 		bool Redo();
 		void BreakUndoGroup() { m_UndoOpen = false; }

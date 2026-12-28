@@ -328,7 +328,8 @@ namespace
 		Write(path, comment + external);
 		CHECK(session->Save(&error));
 		CHECK(Read(path).find(comment) == 0 && UiDocumentsEquivalent(session->Document(), combined.Document));
-		CHECK(session->Undo(&error) && UiDocumentsEquivalent(session->Document(), local));
+		CHECK(session->Undo(&error) && UiDocumentsEquivalent(session->Document(), candidate));
+		CHECK(session->Source().find(comment) == 0);
 		CHECK(session->Redo(&error) && UiDocumentsEquivalent(session->Document(), combined.Document));
 		auto previous = session->Document();
 		auto current = previous;
@@ -357,6 +358,7 @@ namespace
 		CHECK(session->Save(&error));
 		UiDocument reloaded;
 		CHECK(UiDocumentIO::LoadFile(path, reloaded, &error) && UiDocumentsEquivalent(reloaded, resolved));
+		updated.Nodes[0].DisplayName = changed.Nodes[0].DisplayName;
 		CHECK(session->Undo(&error) && UiDocumentsEquivalent(session->Document(), updated));
 		auto later = updated;
 		later.Nodes[0].Anchor.Offset.y += 8;
@@ -376,6 +378,46 @@ namespace
 		CHECK(session->Document().Nodes[0].Anchor.Offset.y == updated.Nodes[0].Anchor.Offset.y);
 		CHECK(session->Save(&error));
 	}
+
+	void TestTypeAndAction(const std::string& extension)
+	{
+		std::string error;
+		Scratch scratch;
+		const auto fixture = fs::path("templates/project-example/assets/ui") / ("showcase_actions" + extension);
+		const auto path = scratch.Root / fixture.filename();
+		fs::copy_file(fixture, path);
+		auto session = UiDocumentSession::Open(path, &error);
+		CHECK(session && session->Valid());
+		const auto base = session->Document();
+		auto local = base, disk = base;
+		CHECK(local.Nodes.at(0).Type == "Button" && local.Nodes[0].On.at(0).Event == "Click");
+		local.Nodes[0].On[0].Command += "Edited";
+		disk.Nodes[0].Type = "Label";
+		disk.Nodes[0].DisplayName = "External label";
+		auto review = MergeUiDocuments(base, local, disk);
+		CHECK(review.Conflicts.size() == 1 && review.Conflicts.front().Path.find("Type") != std::string::npos);
+		const auto key = review.Conflicts.front().Path;
+		CHECK(!MergeUiDocuments(base, local, disk, { { key, UiMergeChoice::Candidate } }).Complete());
+		CHECK(!MergeUiDocuments(base, disk, local).Complete());
+		disk.Nodes[0].On.clear();
+		disk.Nodes[0].Props = { { "text", disk.Nodes[0].DisplayName } };
+		CHECK(session->Edit(local, "Change action", session->Revision(), &error));
+		std::string source;
+		if (UiDocumentSession::IsLuau(path))
+			CHECK(UiLuauDocument::Rewrite(Read(path), disk, source, &error));
+		else source = UiDocumentIO::Serialize(disk);
+		Write(path, source);
+		CHECK(!session->Save(&error) && session->HasConflicts() && Read(path) == source);
+		CHECK(session->Conflicts().size() == 1 && session->Conflicts().front().Path == key);
+		CHECK(session->Resolve({ { key, UiMergeChoice::Candidate } }, session->Revision(), &error));
+		CHECK(UiDocumentsEquivalent(disk, session->Document()));
+		CHECK(session->Undo(&error));
+		local.Nodes[0].DisplayName = disk.Nodes[0].DisplayName;
+		CHECK(UiDocumentsEquivalent(session->Document(), local));
+		CHECK(session->Save(&error));
+		UiDocument reloaded;
+		CHECK(UiDocumentIO::LoadFile(path, reloaded, &error) && UiDocumentsEquivalent(reloaded, local));
+	}
 }
 
 int main()
@@ -389,6 +431,8 @@ int main()
 		TestGestureDuringProposal(".ui.luau");
 		TestSession(".wui");
 		TestSession(".ui.luau");
+		TestTypeAndAction(".wui");
+		TestTypeAndAction(".ui.luau");
 		std::cout << "UI merge, conflict review and inverse history passed\n";
 		return 0;
 	}

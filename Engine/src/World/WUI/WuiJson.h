@@ -10,6 +10,10 @@
 
 namespace World::Wui
 {
+	// offset points at the first hex digit after a JSON Unicode escape.
+	// A valid surrogate pair consumes both escapes and emits one UTF-8 scalar.
+	WLD_API bool AppendJsonUnicode(const std::string& text, size_t& offset, std::string& value);
+
 	class WLD_API JsonValue
 	{
 	public:

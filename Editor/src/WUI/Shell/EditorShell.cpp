@@ -2,6 +2,7 @@
 #include "WUI/Panels/NetworkPanel.h"
 #include "EditorShell_Internal.h"
 #include "WUI/Common/EditorAssetCatalog.h"
+#include "WUI/UiAssetOperations.h"
 #include "World/Asset/AssetCatalog.h"
 #include <cstdlib>
 
@@ -170,10 +171,20 @@ void RegisterAttachNode(const std::string& panel, const Wui::WuiRect& rect, cons
 
 }
 
-EditorShell::EditorShell(EditorLayer& editor, bool launcherMode) : m_Editor(editor), m_LauncherMode(launcherMode), m_LayoutPath(std::string(WLD_LOCAL_DIR) + "wui-layout.json"){
-		// Allow a verification host to use an isolated layout while the artist's editor stays open.
-		if (const char* path = std::getenv("WLD_WUI_LAYOUT_PATH"); path && *path)
-			m_LayoutPath = path;
+EditorShell::EditorShell(EditorLayer& editor, bool launcherMode) : m_Editor(editor), m_LauncherMode(launcherMode){
+		UiAssetOperations::SetScriptDraftReader([this](const auto& file, auto& text, auto& error) {
+			return ReadUiScriptDraft(file, text, error);
+		});
+		UiAssetOperations::SetMoveObserver([this](const auto& from, const auto& to) { OnUiAssetMoved(from, to); });
+		const char* isolated = std::getenv("WLD_WUI_LAYOUT_PATH");
+		const auto paths = Wui::WuiLayoutStore::PathsFor(WLD_LOCAL_DIR, Paths::ProjectDir(),
+			isolated && *isolated ? std::filesystem::u8path(isolated) : std::filesystem::path {});
+		m_LayoutPath = paths.Layout;
+		m_WorkspacePresetDir = paths.Personal;
+		std::error_code ec;
+		if (!paths.Legacy.empty() && std::filesystem::is_regular_file(paths.Legacy, ec))
+			m_LegacyLayoutPath = paths.Legacy;
+		m_StartupRestorePending = !m_LauncherMode;
 		std::vector<Wui::PanelId> dockedPanels;
 		for (const PanelSpec& spec : kPanelSpecs)
 		{
@@ -183,7 +194,7 @@ EditorShell::EditorShell(EditorLayer& editor, bool launcherMode) : m_Editor(edit
 			if (spec.Form == PanelForm::Docked)
 				dockedPanels.push_back(spec.Id);
 		}
-		const Wui::DockLayout fallback = Wui::DockLayout::Default(dockedPanels);
+		const Wui::DockLayout fallback = Wui::DockLayout::Workspace(dockedPanels, Wui::WorkspacePreset::Scene);
 		if (m_LauncherMode)
 		{
 			m_Layout = fallback;
@@ -192,10 +203,21 @@ EditorShell::EditorShell(EditorLayer& editor, bool launcherMode) : m_Editor(edit
 		{
 			std::string error;
 			if (!Wui::WuiLayoutStore::Load(m_LayoutPath, fallback, &m_Layout, &error))
+			{
+				// Never overwrite a layout that failed to parse without preserving the original.
+				auto backup = m_LayoutPath;
+				backup += ".invalid-" + std::to_string(std::chrono::system_clock::now().time_since_epoch().count());
+				m_LayoutWriteBlocked = std::getenv("WLD_HEADLESS") && !(isolated && *isolated);
+				if (!m_LayoutWriteBlocked)
+					m_LayoutWriteBlocked = !std::filesystem::copy_file(m_LayoutPath, backup, ec);
 				WLD_CORE_WARN("Failed to load WUI layout, using default: {0}", error);
+				PushNotice(Wui::Tr("panel.workspace.invalid", "Could not load the workspace. The original file was preserved."));
+			}
 
 			StripIndependentPanelsFromTree(m_Layout);
 			RestoreDockedPanelsFromFloat(m_Layout);
+			if (m_Layout.FirstPanel().empty())
+				m_Layout.ApplyWorkspace(fallback);
 		}
 
 		m_PanelRegistry.emplace("hierarchy", std::make_unique<HierarchyPanel>());
@@ -215,10 +237,8 @@ EditorShell::EditorShell(EditorLayer& editor, bool launcherMode) : m_Editor(edit
 		m_PanelRegistry.emplace("save", std::make_unique<SavePanel>());
 		m_PanelRegistry.emplace("levels", std::make_unique<LevelPanel>());
 		m_PanelRegistry.emplace("data_layers", std::make_unique<DataLayersPanel>());
-		m_PanelRegistry.emplace("level_streaming", std::make_unique<LevelStreamingPanel>());
 		m_PanelRegistry.emplace("input", std::make_unique<InputMapPanel>());
 		m_PanelRegistry.emplace("gallery", std::make_unique<WidgetGalleryPanel>());
-		m_PanelRegistry.emplace("material", std::make_unique<MaterialEditorPanel>());
 		m_PanelRegistry.emplace("texture_settings", std::make_unique<TextureSettingsPanel>());
 		m_PanelRegistry.emplace("scripts", std::make_unique<ScriptsPanel>());
 		m_PanelRegistry.emplace("ui_designer", std::make_unique<UiDesignerPanel>());
@@ -239,37 +259,45 @@ m_PanelRegistry.emplace("foliage_editor", std::make_unique<FoliagePanel>());
 		if (!m_LauncherMode)
 			m_PluginEditorHost = std::make_unique<PluginEditorHost>(*this);
 
+		for (const Wui::DockFloat& entry : m_Layout.FloatMemory)
+			m_LastFloatRects[entry.Panel] = VisibleWindowRect(entry.Rect);
+	}
+
+
+// Plugins register after shell construction. Restore once, after that registration pass.
+void EditorShell::RestoreStartupWindows(){
+		if (!m_StartupRestorePending) return;
+		m_StartupRestorePending = false;
+		StripIndependentPanelsFromTree(m_Layout);
 		std::vector<PendingFloatRestore> restoreItems;
-		std::map<std::tuple<int, int, int, int>, size_t> floatGroups;
+		std::map<std::pair<bool, std::string>, size_t> floatGroups;
 		for (const Wui::DockFloat& entry : m_Layout.Floating)
 		{
-			if (!IsIndependentPanel(entry.Panel))
+			if (!IsIndependentPanel(entry.Panel) || FindFloatHost(entry.Panel) ||
+				std::find(m_AttachedPanels.begin(), m_AttachedPanels.end(), entry.Panel) != m_AttachedPanels.end())
 				continue;
-			const auto key = std::make_tuple(
-				static_cast<int>(entry.Rect.X), static_cast<int>(entry.Rect.Y),
-				static_cast<int>(entry.Rect.W), static_cast<int>(entry.Rect.H));
+			const auto key = std::make_pair(entry.Attached, entry.Group.empty() ? entry.Panel : entry.Group);
 			auto found = floatGroups.find(key);
 			if (found == floatGroups.end())
 			{
 				PendingFloatRestore item;
-				item.Rect = entry.Rect;
+				item.Rect = VisibleWindowRect(entry.Rect);
 				item.Attached = entry.Attached;
 				floatGroups.emplace(key, restoreItems.size());
 				restoreItems.push_back(std::move(item));
 				found = floatGroups.find(key);
 			}
 			restoreItems[found->second].Panels.push_back(entry.Panel);
-			restoreItems[found->second].Attached = restoreItems[found->second].Attached && entry.Attached;
+			if (entry.GroupActive) restoreItems[found->second].Active = entry.Panel;
 		}
-		for (const Wui::DockFloat& entry : m_Layout.FloatMemory)
-			m_LastFloatRects[entry.Panel] = entry.Rect;
 
 		if (!restoreItems.empty() && !m_LauncherMode)
 		{
 			switch (Editor::EditorPreferences::Get().Data().RestoreWindows)
 			{
 				case Editor::RestoreWindowsMode::None:
-					m_Layout.Floating.clear();
+					for (const auto& item : restoreItems)
+						for (const auto& id : item.Panels) m_Layout.CloseFloating(id);
 					SaveLayout();
 					WLD_CORE_INFO("[float] restore skipped by preference ({0} windows forgotten)", restoreItems.size());
 					break;
@@ -291,6 +319,8 @@ m_PanelRegistry.emplace("foliage_editor", std::make_unique<FoliagePanel>());
 
 
 EditorShell::~EditorShell(){
+		UiAssetOperations::SetMoveObserver({});
+		UiAssetOperations::SetScriptDraftReader({});
 		if (m_LastSequencerControlScene != nullptr)
 		{
 			SequencerSystem::SetEditorControlScene(m_LastSequencerControlScene, false);
@@ -307,28 +337,7 @@ EditorShell::~EditorShell(){
 
 
 EditorShell::PanelForm EditorShell::FormOf(const std::string& panel) const{
-		if (panel.rfind(kClothPanelPrefix, 0) == 0)
-			return PanelForm::Independent;
-		if (panel.compare(0, std::strlen(kMaterialPanelPrefix), kMaterialPanelPrefix) == 0)
-			return PanelForm::Independent;
-		if (panel.compare(0, std::strlen(kModelPanelPrefix), kModelPanelPrefix) == 0)
-			return PanelForm::Independent;
-		if (panel.compare(0, std::strlen(kScriptPanelPrefix), kScriptPanelPrefix) == 0)
-			return PanelForm::Independent;
-		if (panel.compare(0, std::strlen(kPrefabPanelPrefix), kPrefabPanelPrefix) == 0)
-			return PanelForm::Independent;
-		if (panel.compare(0, std::strlen(kPluginPanelPrefix), kPluginPanelPrefix) == 0)
-			return PanelForm::Independent;
-		if (panel.compare(0, std::strlen(kAtlasPanelPrefix), kAtlasPanelPrefix) == 0)
-			return PanelForm::Independent;
-		if (panel.compare(0, std::strlen(kAnimPanelPrefix), kAnimPanelPrefix) == 0)
-			return PanelForm::Independent;
-		if (panel.compare(0, std::strlen(kTilemapPanelPrefix), kTilemapPanelPrefix) == 0)
-			return PanelForm::Independent;
-		if (panel == "behaviortree")
-			return PanelForm::Independent;
-		if (panel.compare(0, std::strlen(kRuleTilePanelPrefix), kRuleTilePanelPrefix) == 0)
-			return PanelForm::Independent;
+		if (DynamicPanel(panel)) return PanelForm::Independent;
 		for (const PanelSpec& spec : kPanelSpecs)
 			if (panel == spec.Id)
 				return spec.Form;
@@ -337,26 +346,13 @@ EditorShell::PanelForm EditorShell::FormOf(const std::string& panel) const{
 
 
 bool EditorShell::IsDeclaredPanel(const std::string& panel) const{
-		if (panel.rfind(kClothPanelPrefix, 0) == 0)
-			return panel.size() > std::strlen(kClothPanelPrefix);
 		if (m_LauncherMode && (panel == "plugins" || panel == "network"))
 			return false;
-		if (IsPluginPanelId(panel))
-			return m_PluginEditorHost && m_PluginEditorHost->HasPanel(panel);
-		if (panel.compare(0, std::strlen(kMaterialPanelPrefix), kMaterialPanelPrefix) == 0)
-			return true;
-		if (panel.compare(0, std::strlen(kModelPanelPrefix), kModelPanelPrefix) == 0)
-			return true;
-		if (panel.compare(0, std::strlen(kScriptPanelPrefix), kScriptPanelPrefix) == 0)
-			return true;
-		if (panel.compare(0, std::strlen(kPrefabPanelPrefix), kPrefabPanelPrefix) == 0)
-			return true;
-		if (panel.compare(0, std::strlen(kAtlasPanelPrefix), kAtlasPanelPrefix) == 0)
-			return true;
-		if (panel.compare(0, std::strlen(kAnimPanelPrefix), kAnimPanelPrefix) == 0)
-			return true;
-		if (panel.compare(0, std::strlen(kTilemapPanelPrefix), kTilemapPanelPrefix) == 0)
-			return true;
+		if (const auto* dynamic = DynamicPanel(panel))
+		{
+			if (panel.size() == std::strlen(dynamic->Prefix)) return false;
+			return !IsPluginPanelId(panel) || (m_PluginEditorHost && m_PluginEditorHost->HasPanel(panel));
+		}
 		for (const PanelSpec& spec : kPanelSpecs)
 			if (panel == spec.Id)
 				return true;
@@ -376,7 +372,14 @@ void EditorShell::StripIndependentPanelsFromTree(Wui::DockLayout& layout) const{
 			if (!IsDeclaredPanel(panel) || IsIndependentPanel(panel))
 				layout.RemoveTab(panel);
 
-		const auto undeclared = [this](const Wui::DockFloat& entry) { return !IsDeclaredPanel(entry.Panel); };
+		const auto undeclared = [this](const Wui::DockFloat& entry)
+		{
+			// EditorLayer unloads plugins before releasing native windows on shutdown.
+			// The live wrapper still identifies a panel that was open in this session.
+			if (IsPluginPanelId(entry.Panel) && (m_StartupRestorePending ||
+				(!PluginManagerAvailable() && m_PanelRegistry.count(entry.Panel)))) return false;
+			return !IsDeclaredPanel(entry.Panel);
+		};
 		layout.Floating.erase(std::remove_if(layout.Floating.begin(), layout.Floating.end(), undeclared),
 			layout.Floating.end());
 		layout.FloatMemory.erase(std::remove_if(layout.FloatMemory.begin(), layout.FloatMemory.end(), undeclared),
@@ -413,19 +416,44 @@ Wui::DockLayout EditorShell::LayoutForSave() const{
 		Wui::DockLayout out = m_Layout;
 		StripIndependentPanelsFromTree(out);
 		RestoreDockedPanelsFromFloat(out);
-		for (Wui::DockFloat& entry : out.Floating)
-			entry.Attached = std::strcmp(PanelStateLabel(entry.Panel), "attached") == 0;
+		std::vector<Wui::DockFloat> ordered;
+		ordered.reserve(out.Floating.size());
+		auto append = [&](const std::string& id, const std::string& group, bool attached,
+			bool active, const Wui::WuiRect* rect)
+		{
+			auto* entry = out.FindFloat(id);
+			if (!entry) return;
+			if (rect) entry->Rect = *rect;
+			entry->Attached = attached;
+			entry->Group = group;
+			entry->GroupActive = active;
+			ordered.push_back(*entry);
+			entry->Panel.clear();
+		};
+		for (const auto& id : m_AttachedPanels)
+			append(id, "main", true, id == m_ActiveWindowTag, nullptr);
+		for (const auto& host : m_FloatHosts)
+		{
+			if (!host || host->IsHidden() || host->Empty()) continue;
+			const auto rect = host->ScreenRect();
+			for (const auto& id : host->Panels())
+				append(id, host->Panels().front(), false, id == host->ActivePanel(), &rect);
+		}
+		// Unanswered restore prompts must survive an unrelated layout change.
+		for (const auto& entry : out.Floating)
+			if (!entry.Panel.empty()) ordered.push_back(entry);
+		out.Floating = std::move(ordered);
 		return out;
 	}
 
 
 Wui::WuiRect EditorShell::FloatRectFor(const std::string& panel) const{
 		if (const auto remembered = m_LastFloatRects.find(panel); remembered != m_LastFloatRects.end())
-			return remembered->second;
+			return VisibleWindowRect(remembered->second);
 		if (panel == "behaviortree") return Wui::WuiRect { 100.0f, 60.0f, 1120.0f, 680.0f };
 		Wui::WuiRect rect {};
-		if (panel.rfind(kClothPanelPrefix, 0) == 0)
-			rect = { 0.0f, 0.0f, 1120.0f, 720.0f };
+		if (const auto* dynamic = DynamicPanel(panel))
+			rect = { 0.0f, 0.0f, dynamic->Width, dynamic->Height };
 		for (const PanelSpec& spec : kPanelSpecs)
 			if (panel == spec.Id && spec.Form == PanelForm::Independent)
 			{
@@ -616,6 +644,8 @@ Wui::GizmoCamera EditorShell::GetGizmoCamera() const{
 
 
 void EditorShell::ReleaseIndependentWindows(){
+		m_Layout = LayoutForSave();
+		SaveLayout();
 		for (const std::unique_ptr<FloatWindowHost>& host : m_FloatHosts)
 			if (host)
 				host->SetHidden(true);
@@ -628,11 +658,58 @@ void EditorShell::ReleaseIndependentWindows(){
 void EditorShell::RecreateIndependentWindows(){
 		for (const std::unique_ptr<FloatWindowHost>& host : m_FloatHosts)
 			if (host && !host->IsHidden())
+			{
+				if (m_Ctx)
+					for (const auto& panel : host->Panels()) MovePanelState(panel, *m_Ctx);
 				host->RecreateWindow();
+			}
 	}
 
 
 	// ---- PanelHost ----
+
+uint64_t EditorShell::SceneEditKey(const Scene* scene)
+{
+	return scene ? (0x53434e4500000000ull | (uint64_t(scene->GetSceneGeneration()) << 16) |
+		scene->GetSceneSlot()) : 0;
+}
+
+size_t EditorShell::PendingFields(uint64_t document) const
+{
+	size_t pending = m_Ctx ? m_Ctx->PendingNumericDrafts(document) : 0;
+	for (const auto& host : m_FloatHosts)
+		if (host) pending += host->Context().PendingNumericDrafts(document);
+	if (!document)
+		if (auto it = m_PanelRegistry.find("ui_designer"); it != m_PanelRegistry.end())
+			if (auto* designer = dynamic_cast<UiDesignerPanel*>(it->second.get()))
+				pending += designer->PendingPropertyFields();
+	return pending;
+}
+
+void EditorShell::DiscardPendingFields(uint64_t document)
+{
+	if (m_Ctx) m_Ctx->DiscardNumericDrafts(document);
+	for (const auto& host : m_FloatHosts)
+		if (host) host->Context().DiscardNumericDrafts(document);
+	if (!document)
+		if (auto it = m_PanelRegistry.find("ui_designer"); it != m_PanelRegistry.end())
+			if (auto* designer = dynamic_cast<UiDesignerPanel*>(it->second.get()))
+				designer->DiscardPropertyFields();
+}
+
+void EditorShell::OpenUiEntry(bool world)
+{
+	ActivatePanel("settings");
+	if (auto* panel = dynamic_cast<SettingsPanel*>(m_PanelRegistry.at("settings").get()))
+		panel->OpenUiEntry(world);
+}
+
+
+bool EditorShell::PanelHasEditingFocus(const char* id) const
+{
+	return id && EditingPanelId() == id;
+}
+
 
 void EditorShell::RefreshAssetCatalog(const std::string& logicalPath)
 {
@@ -1473,8 +1550,11 @@ void EditorShell::SaveLayout(){
 		if (std::getenv("WLD_HEADLESS") && !(isolatedLayout && *isolatedLayout))
 			return;
 		std::string error;
-		if (!Wui::WuiLayoutStore::Save(m_LayoutPath, LayoutForSave(), &error))
-			WLD_CORE_WARN("Failed to save WUI layout: {0}", error);
+		if (m_LayoutWriteBlocked || !Wui::WuiLayoutStore::Save(m_LayoutPath, LayoutForSave(), &error))
+		{
+			WLD_CORE_WARN("Failed to save WUI layout: {0}", m_LayoutWriteBlocked ? "backup unavailable" : error);
+			PushNotice(Wui::Tr("panel.workspace.save_failed", "Could not save the workspace. Check the log for details."));
+		}
 	}
 
 
@@ -1483,8 +1563,7 @@ void EditorShell::RestoreLayout(const std::string& json){
 		Wui::DockLayout restored;
 		if (Wui::DockLayout::Deserialize(json, &restored, &error))
 		{
-			m_Layout = std::move(restored);
-			SaveLayout();
+			ApplyWorkspace(std::move(restored));
 		}
 		else
 			WLD_CORE_WARN("Failed to restore dock layout: {0}", error);

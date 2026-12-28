@@ -17,6 +17,8 @@
 #include <utility>
 #include <vector>
 
+namespace World { class UiHost; }
+
 namespace World::UI
 {
 	struct UiInputCommand
@@ -28,6 +30,8 @@ namespace World::UI
 		std::string DocumentKey;
 		std::string NodeKey;
 		uint64_t PageInstance = 0;
+		std::string BehaviorPath;
+		std::string BehaviorFunction;
 	};
 
 	class UiCommandQueue
@@ -38,9 +42,12 @@ namespace World::UI
 		const std::vector<UiInputCommand>& Commands() const { return m_Commands; }
 		std::size_t Size() const { return m_Commands.size(); }
 		bool Empty() const { return m_Commands.empty(); }
+		bool IsSimulation() const { return m_Simulation; }
 
 	private:
+		friend class World::UiHost;
 		std::vector<UiInputCommand> m_Commands;
+		bool m_Simulation = false;
 	};
 
 	enum class UiFocusDomain : uint8_t
@@ -61,6 +68,7 @@ namespace World::UI
 		bool PointerConsumed = false;
 		bool WheelConsumed = false;
 		bool KeyboardConsumed = false;
+		bool TextConsumed = false; // Includes editing entered and committed in one sample.
 		bool ModalBarrier = false;
 		std::string HitId;
 		std::string WheelTargetId;
@@ -130,6 +138,10 @@ namespace World::UI
 		};
 
 		bool Route(const UiScreen& screen, const Wui::WuiInputState& input, UiScreen* scrollTarget);
+		void RoutePointer(const UiScreen& screen, glm::vec2 position, bool pressed, bool released,
+			bool held, bool moved, bool otherButton);
+		void RouteWheel(const UiScreen& screen, glm::vec2 position, float delta, UiScreen* scrollTarget);
+		bool SameControl(const UiNodeInstance& node) const;
 		void HandleKeyboard(const UiScreen& screen, const Wui::WuiInputState& input);
 		void HandleEditingKeyboard(const UiScreen& screen, const Wui::WuiInputState& input);
 		const UiNodeInstance* ResolveTarget(const UiScreen& screen, const UiNodeInstance* hit) const;
@@ -150,7 +162,11 @@ namespace World::UI
 		UiCommandQueue* m_Queue = nullptr;
 		const UiScreen* m_Owner = nullptr;
 		uint64_t m_PageInstance = 0;
+		uint64_t m_InputMount = 0;
+		uint64_t m_NavigatorRevision = 0;
 		std::string m_PressedNodeId;
+		std::string m_PressedNodeKey, m_PressedType, m_PressedDocument;
+		uint64_t m_PressedControlGeneration = 0;
 		bool m_PressCancelled = false;
 		UiInputFrame m_Frame;
 		std::string m_FocusedId;

@@ -12,6 +12,7 @@
 #include "World/UI/UiHost.h"
 #include "World/UI/UiInputRouter.h"
 #include "World/WUI/WuiContext.h"
+#include "World/WUI/WuiInputCollector.h"
 #include "World/WUI/WuiAccessibility.h"
 
 #include <cstdio>
@@ -160,9 +161,16 @@ namespace
 		CHECK(host.InputRouter().LastFrame().HitId == "ready");
 		input.MouseClicked[0] = input.MouseDown[0] = true;
 		CHECK(host.RouteInput(input));
+		CHECK(host.Commands().Empty() && host.InputRouter().PressedId() == "ready");
+		input.MouseClicked[0] = input.MouseDown[0] = false;
+		input.MouseReleased[0] = true;
+		CHECK(host.RouteInput(input));
 		CHECK(host.Commands().Size() == 1);
 		CHECK(host.Commands().Commands().front().Command == "vault.ready");
 		CHECK(host.InputRouter().FocusedId() == "ready");
+		input.MouseReleased[0] = false;
+		input.MouseClicked[0] = input.MouseDown[0] = true;
+		CHECK(host.RouteInput(input) && host.Commands().Empty());
 		host.SetProperty("ready", "disabled", "true");
 		input.MouseClicked[0] = input.MouseDown[0] = false;
 		input.MouseReleased[0] = true;
@@ -179,8 +187,137 @@ namespace
 		Present(host, ctx, input);
 		const auto* enabled = Wui::WuiAccessibility::Get().FindByLabel("Ready");
 		CHECK(enabled && enabled->Interactive && enabled->Enabled);
+		CHECK(host.RouteInput(input) && host.Commands().Empty());
+		input.MouseClicked[0] = input.MouseDown[0] = false;
+		input.MouseReleased[0] = true;
 		CHECK(host.RouteInput(input) && host.Commands().Size() == 1);
+		CHECK(host.Commands().Commands().front().Command == "vault.ready");
 		host.Shutdown();
+	}
+
+	void TestDeferredPresentation()
+	{
+		UiHost host;
+		const auto root = std::filesystem::absolute("templates/project-example/assets");
+		host.InitializeForLevels(root);
+		CHECK(host.OpenDocument("ui/showcase_actions.wui"));
+		const auto& button = host.Screen().Document().Nodes.front();
+		const auto instance = host.PageInstance(host.Screen());
+		CHECK(host.SetPageProperty(instance, button.NodeKey, "label", "Ready for presentation"));
+		Wui::WuiContext ctx;
+		ctx.SetWindowKey("main");
+		ctx.SetDeferredPresentation(true);
+		Wui::WuiInputState input;
+		input.ViewportSize = host.Screen().Document().Design.Resolution;
+		Present(host, ctx, input);
+		UI::UiPresentationSnapshot display;
+		auto press = input, release = input;
+		press.MousePos = release.MousePos = Center(host.Screen(), button.Id);
+		press.MouseClicked[0] = press.MouseDown[0] = release.MouseReleased[0] = true;
+		press.SourceMount = release.SourceMount = ctx.Mount();
+		host.EndFrame(); // A host hook cannot substitute for the swapchain.
+		CHECK(!host.CapturePresentation(instance, display));
+		host.RouteInput(press);
+		CHECK(!host.InputRouter().HasCapture() && host.Commands().Empty());
+		ctx.PresentFrame(false);
+		CHECK(!host.CapturePresentation(instance, display));
+		Present(host, ctx, input);
+		ctx.PresentFrame(true);
+		CHECK(host.CapturePresentation(instance, display));
+		CHECK(display.Fields.size() == 1 && display.Fields.front().Value == "Ready for presentation");
+		CHECK(host.RouteInput(press) && host.InputRouter().HasCapture());
+		Present(host, ctx, press);
+		ctx.PresentFrame(false);
+		CHECK(!host.InputRouter().HasCapture());
+		Present(host, ctx, input);
+		ctx.PresentFrame(true);
+		host.RouteInput(release);
+		CHECK(host.Commands().Empty());
+		CHECK(host.RouteInput(press));
+		Wui::WuiContext other;
+		auto foreign = release;
+		foreign.SourceMount = other.Mount();
+		CHECK(host.RouteInput(foreign) && !host.InputRouter().HasCapture() && host.Commands().Empty());
+		host.RouteInput(release);
+		CHECK(host.Commands().Empty());
+		CHECK(host.RouteInput(press) && host.RouteInput(release) && host.Commands().Size() == 1);
+
+		// A late receipt must not publish a new page or a newer surface.
+		Present(host, ctx, input);
+		host.SetOrigin(press.MousePos);
+		ctx.PresentFrame(true);
+		CHECK(!host.CapturePresentation(instance, display));
+		host.SetOrigin({});
+		Present(host, ctx, input);
+		CHECK(host.Navigator().PushModal(UI::MakeUiPage(host.Screen())));
+		ctx.PresentFrame(true);
+		CHECK(host.RouteInput(press) && host.Commands().Empty() && !host.InputRouter().HasCapture());
+		CHECK(host.Navigator().PopModal());
+		Present(host, ctx, input);
+		ctx.PresentFrame(true);
+		CHECK(host.RouteInput(press) && host.InputRouter().HasCapture());
+		Present(host, ctx, press);
+		host.CloseDocument();
+		CHECK(host.OpenDocument("ui/showcase_actions.wui"));
+		ctx.PresentFrame(true);
+		host.RouteInput(press);
+		CHECK(host.Commands().Empty() && !host.InputRouter().HasCapture());
+		host.Shutdown();
+		// A context can outlive the simulation panel that submitted a candidate.
+		{
+			UiHost temporary;
+			temporary.InitializeSimulation(root);
+			CHECK(temporary.OpenDocument("ui/showcase_actions.wui"));
+			Present(temporary, ctx, input);
+		}
+		ctx.PresentFrame(true);
+		CHECK(ctx.PresentedFrame() == ctx.Frame());
+	}
+
+	void TestSingleSampleTextOwnership()
+	{
+		const auto root = std::filesystem::absolute("templates/project-example/assets");
+		UI::UiDocument source;
+		CHECK(UI::UiDocumentIO::LoadFile(root / "ui/showcase_actions.wui", source));
+		auto& field = source.Nodes.front();
+		field.Type = "TextField";
+		field.Props = { { "value", "" } };
+		field.On.front().Event = "Commit";
+		UiHost simulation;
+		simulation.InitializeSimulation(root);
+		CHECK(simulation.OpenDraft(source, "ui/showcase_actions.wui"));
+		Wui::WuiContext ctx;
+		Wui::WuiInputState input;
+		input.ViewportSize = source.Design.Resolution;
+		Present(simulation, ctx, input);
+		const auto point = Center(simulation.Screen(), field.Id) * Wui::UiScale();
+		Wui::WuiInputCollector collector;
+		collector.SetMount(ctx.Mount());
+		collector.OnMouseMove(point.x, point.y);
+		collector.OnMouseButton(0, true);
+		collector.OnMouseButton(0, false);
+		collector.OnChar('a');
+		collector.OnChar(0x95f8);
+		collector.OnKey(World::Backspace, true, false);
+		collector.OnKey(World::Backspace, false, false);
+		collector.OnKey(World::W, true, false);
+		collector.OnChar('w');
+		collector.OnKey(World::KPEnter, true, false);
+		collector.BeginFrame(input, source.Design.Resolution, 0);
+		CHECK(simulation.RouteInput(input));
+		CHECK(!simulation.InputRouter().IsEditing() && simulation.InputRouter().LastFrame().TextConsumed);
+		CHECK(simulation.BlocksGameplayKey(World::W) && simulation.BlocksGameplayKey(World::KP1));
+		CHECK(simulation.Commands().Size() == 1);
+		const auto& commit = simulation.Commands().Commands().front();
+		CHECK(commit.Event == "Commit" && commit.Value == "aw" && commit.NodeKey == field.NodeKey);
+		simulation.FilterUnderlyingInput(input);
+		CHECK(input.Events.empty() && input.KeyPressed.empty() && input.KeyDown.empty() && input.TextInput.empty());
+		collector.EndFrame();
+		collector.OnKey(World::W, false, false);
+		collector.OnKey(World::KPEnter, false, false);
+		collector.BeginFrame(input, source.Design.Resolution, 0);
+		simulation.RouteInput(input);
+		CHECK(!simulation.BlocksGameplayKey(World::W) && simulation.Commands().Empty());
 	}
 
 	void TestShowcasePointerOwnership()
@@ -284,6 +421,8 @@ int main()
 		TestRouteInputDisabled();
 		TestSamplerHeadlessFallback();
 		TestVaultDisabledBinding();
+		TestDeferredPresentation();
+		TestSingleSampleTextOwnership();
 		TestShowcasePointerOwnership();
 	}
 	catch (const std::exception& error)

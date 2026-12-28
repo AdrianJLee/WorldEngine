@@ -1,5 +1,6 @@
 #include "wldpch.h"
 #include "WUI/Panels/RuleTileEditorPanel.h"
+#include "WUI/Common/PanelTargets.h"
 #include "World/WUI/WuiWidgets.h"
 #include "World/WUI/Widgets/WuiChrome.h"
 #include "World/Utils/Paths.h"
@@ -170,6 +171,7 @@ namespace World
 	{
 		const Wui::WuiTheme& theme = host.Theme();
 		Wui::WuiId baseId = Wui::HashId(m_PanelId.c_str());
+		const auto document = PanelTargets::Id(m_LogicalPath);
 
 		if (!m_RuleTile)
 		{
@@ -183,6 +185,19 @@ namespace World
 
 		EnsureAtlasLoaded();
 
+		// Rules have no persistent row IDs. Rebinding the file, rebuilding or
+		// reordering its rule list invalidates the previous slots as a unit.
+		struct RuleOrder
+		{
+			std::weak_ptr<RuleTile> Asset;
+			uint64_t Revision = 0;
+		};
+		auto& order = ctx.Persist<RuleOrder>(PanelTargets::Id("ruletile.order"), {});
+		if (order.Asset.lock() != m_RuleTile)
+		{
+			order.Asset = m_RuleTile;
+			++order.Revision;
+		}
 		const float barH = 36.0f;
 		const Wui::WuiRect barRect { rect.X, rect.Y, rect.W, barH };
 		Wui::PanelBackground(ctx, barRect, theme.PanelHeader, 0.0f);
@@ -234,6 +249,7 @@ namespace World
 		Wui::Tooltip(ctx, btnTmpl, "Auto-fill the full 47-tile topology rule set based on the selected slice");
 		if (Wui::Button(ctx, baseId++, btnTmpl, "⚡ Generate 47-Tile Standard Rules", theme))
 		{
+			++order.Revision;
 			*m_RuleTile = RuleTile::CreateStandard47Template(m_RuleTile->GetName(), m_RuleTile->GetAtlasPath(), static_cast<uint16_t>(m_SelectedTileId));
 			m_Dirty = true;
 			m_StatusFeedback = "Generated the standard 47-tile auto-tiling rule template";
@@ -246,6 +262,7 @@ namespace World
 			RuleTileRule newRule {};
 			newRule.OutputTileId = static_cast<uint16_t>(m_SelectedTileId);
 			m_RuleTile->AddRule(newRule);
+			++order.Revision;
 			m_Dirty = true;
 		}
 		curX += 90.0f;
@@ -253,7 +270,7 @@ namespace World
 		const Wui::WuiRect btnSave { rect.X + rect.W - 84.0f, btnY, 72.0f, btnH };
 		auto saveTheme = theme;
 		if (m_Dirty) { saveTheme.ButtonBg = theme.ActiveBg; saveTheme.Border = theme.Accent; }
-		if (Wui::Button(ctx, baseId++, btnSave, "💾 Save", saveTheme))
+		if (Wui::Button(ctx, Wui::HashId("ruletile.save"), btnSave, "💾 Save", saveTheme))
 		{
 			Save();
 		}
@@ -291,11 +308,20 @@ namespace World
 
 			auto& rule = rules[rIdx];
 			const Wui::WuiRect card { leftCol.X + 4.0f, cardY, leftCol.W - 12.0f, cardH };
-			const bool isCardSelected = (static_cast<int>(rIdx) == m_SelectedRuleIndex);
+			const auto ruleKey = "ruletile.rule." + std::to_string(rIdx);
+			const auto binding = PanelTargets::Id(m_LogicalPath + "/" + std::to_string(order.Revision));
+			const auto rowId = PanelTargets::Id(ruleKey);
+			if (ctx.RouteActionTarget(rowId, card, "list-item", true, binding).Activated)
+				m_SelectedRuleIndex = static_cast<int>(rIdx);
+			const bool isCardSelected = static_cast<int>(rIdx) == m_SelectedRuleIndex;
 
 			Wui::PanelBackground(ctx, card, isCardSelected ? theme.ActiveBg : theme.ButtonBg, theme.Radius);
 			Wui::HighlightOutline(ctx, card, isCardSelected ? theme.Accent : theme.Border, theme.Radius, isCardSelected ? 2.0f : 1.0f);
 
+			ctx.RegisterFocusable(rowId, card);
+			Wui::DrawFocusRing(ctx, card, rowId, theme);
+			PanelTargets::Access(rowId, card, "list-item", "Rule " + std::to_string(rIdx + 1), true,
+				"output=" + std::to_string(rule.OutputTileId) + " selected=" + std::to_string(isCardSelected));
 			const float mX = card.X + 8.0f;
 			const float mY = card.Y + 6.0f;
 			const float cellSize = 26.0f;
@@ -333,7 +359,16 @@ namespace World
 					}
 					else
 					{
-						uint8_t state = rule.Neighbors[nIdx];
+						static constexpr const char* directions[] = { "NW", "N", "NE", "W", "E", "SW", "S", "SE" };
+						const auto id = PanelTargets::Id(ruleKey + ".neighbor." + std::to_string(nIdx));
+						const bool editable = !host.IsReadOnlyMode();
+						auto& state = rule.Neighbors[nIdx];
+						if (ctx.RouteActionTarget(id, cRect, "button", editable, binding).Activated)
+						{
+							state = static_cast<uint8_t>((state + 1) % 3);
+							m_SelectedRuleIndex = static_cast<int>(rIdx);
+							m_Dirty = true;
+						}
 						Wui::WuiColor fillCol { 0.14f, 0.16f, 0.20f, 1.0f };
 						Wui::WuiColor textCol = theme.TextMuted;
 						const char* glyph = "·";
@@ -355,11 +390,19 @@ namespace World
 						Wui::LineSegment(ctx, { cRect.X, cRect.Y }, { cRect.X + cRect.W, cRect.Y }, theme.Border, 0.5f);
 						Wui::Label(ctx, { cRect.X + 8.0f, cRect.Y + 5.0f }, glyph, textCol, 12.0f);
 
-						if (ctx.IsHovered(cRect) && ctx.Input().MouseDown[0])
+						const std::string label = "Rule " + std::to_string(rIdx + 1) + " / " + directions[nIdx];
+						const char* condition = state == 1 ? "This" : state == 2 ? "Not This" : "Any";
+						PanelTargets::Access(id, cRect, "button", label, editable, std::to_string(state));
+						Wui::Tooltip(ctx, cRect, label + ": " + condition + " (Any / This / Not This)");
+						if (editable)
 						{
-							rule.Neighbors[nIdx] = (state + 1) % 3;
-							m_SelectedRuleIndex = static_cast<int>(rIdx);
-							m_Dirty = true;
+							ctx.RegisterFocusable(id, cRect);
+							if (ctx.IsHovered(cRect))
+							{
+								Wui::HighlightOutline(ctx, cRect, theme.Accent, 2.0f, 1.0f);
+								ctx.SetCursor(Wui::WuiCursor::Hand);
+							}
+							Wui::DrawFocusRing(ctx, cRect, id, theme);
 						}
 					}
 				}
@@ -369,7 +412,7 @@ namespace World
 			Wui::Label(ctx, { infoX, card.Y + 8.0f }, "Rule #" + std::to_string(rIdx + 1) + ": output slice #" + std::to_string(rule.OutputTileId), theme.Text, 12.0f);
 
 			const Wui::WuiRect btnBindTile { infoX, card.Y + 30.0f, 110.0f, 22.0f };
-			if (Wui::Button(ctx, baseId++, btnBindTile, "Assign Current Slice", theme))
+			if (Wui::Button(ctx, PanelTargets::Id(ruleKey + ".assign." + std::to_string(order.Revision)), btnBindTile, "Assign Current Slice", theme))
 			{
 				rule.OutputTileId = static_cast<uint16_t>(m_SelectedTileId);
 				m_SelectedRuleIndex = static_cast<int>(rIdx);
@@ -382,22 +425,17 @@ namespace World
 			const Wui::WuiRect btnDown { infoX + 30.0f, actY, actBtnW, 22.0f };
 			const Wui::WuiRect btnDel  { infoX + 66.0f, actY, 44.0f, 22.0f };
 
-			if (Wui::Button(ctx, baseId++, btnUp, "↑", theme))
+			if (Wui::Button(ctx, PanelTargets::Id(ruleKey + ".up." + std::to_string(order.Revision)), btnUp, "↑", theme))
 			{
 				ruleToMoveUp = static_cast<int>(rIdx);
 			}
-			if (Wui::Button(ctx, baseId++, btnDown, "↓", theme))
+			if (Wui::Button(ctx, PanelTargets::Id(ruleKey + ".down." + std::to_string(order.Revision)), btnDown, "↓", theme))
 			{
 				ruleToMoveDown = static_cast<int>(rIdx);
 			}
-			if (Wui::Button(ctx, baseId++, btnDel, "Delete", theme))
+			if (Wui::Button(ctx, PanelTargets::Id(ruleKey + ".delete." + std::to_string(order.Revision)), btnDel, "Delete", theme))
 			{
 				ruleToDelete = static_cast<int>(rIdx);
-			}
-
-			if (ctx.IsHovered(card) && ctx.Input().MouseDown[0])
-			{
-				m_SelectedRuleIndex = static_cast<int>(rIdx);
 			}
 
 			cardY += cardH + 8.0f;
@@ -407,17 +445,20 @@ namespace World
 
 		if (ruleToDelete >= 0 && ruleToDelete < static_cast<int>(rules.size()))
 		{
+			++order.Revision;
 			rules.erase(rules.begin() + ruleToDelete);
 			m_Dirty = true;
 		}
 		else if (ruleToMoveUp > 0 && ruleToMoveUp < static_cast<int>(rules.size()))
 		{
+			++order.Revision;
 			std::swap(rules[ruleToMoveUp], rules[ruleToMoveUp - 1]);
 			m_SelectedRuleIndex = ruleToMoveUp - 1;
 			m_Dirty = true;
 		}
 		else if (ruleToMoveDown >= 0 && ruleToMoveDown + 1 < static_cast<int>(rules.size()))
 		{
+			++order.Revision;
 			std::swap(rules[ruleToMoveDown], rules[ruleToMoveDown + 1]);
 			m_SelectedRuleIndex = ruleToMoveDown + 1;
 			m_Dirty = true;
@@ -468,10 +509,12 @@ namespace World
 					}
 				}
 
-				if (ctx.IsHovered(tRect) && ctx.Input().MouseDown[0])
-				{
+				const auto tileId = PanelTargets::Id("ruletile.palette." + std::to_string(tId));
+				if (PanelTargets::Existing(ctx, tileId, tRect, "list-item", theme, true,
+					PanelTargets::Id(m_LoadedAtlasPath)).Activated)
 					m_SelectedTileId = tId;
-				}
+				PanelTargets::Access(tileId, tRect, "list-item", "Slice " + std::to_string(tId),
+					true, m_SelectedTileId == tId ? "selected" : "");
 
 				Wui::Tooltip(ctx, tRect, "Slice #" + std::to_string(tId));
 			}
@@ -484,33 +527,58 @@ namespace World
 		Wui::Label(ctx, { sandboxRect.X + 4.0f, sandboxRect.Y + 2.0f }, "Auto-tiling live sandbox (left-click paint / right-click erase):", theme.TextMuted, 12.0f);
 
 		const Wui::WuiRect btnClearSand { sandboxRect.X + sandboxRect.W - 80.0f, sandboxRect.Y, 74.0f, 20.0f };
-		if (Wui::Button(ctx, baseId++, btnClearSand, "Reset Sandbox", theme))
+		if (Wui::Button(ctx, Wui::HashId("ruletile.sandbox.reset"), btnClearSand, "Reset Sandbox", theme))
 		{
 			InitSandbox();
 		}
+
+		const float sCellSize = std::min(26.0f, (sandboxRect.H - 30.0f) / 8.0f);
+		const float sStartX = sandboxRect.X + (sandboxRect.W - 8.0f * sCellSize) * 0.5f;
+		const float sStartY = sandboxRect.Y + 26.0f;
+
+		if (sCellSize <= 0.f) return;
+		const Wui::WuiRect grid { sStartX, sStartY, 8 * sCellSize, 8 * sCellSize };
+		const auto cellRect = [&](int x, int y) -> Wui::WuiRect
+		{
+			return { sStartX + x * sCellSize, sStartY + y * sCellSize, sCellSize, sCellSize };
+		};
+		const auto cellKey = [](int x, int y) { return "ruletile.sandbox." + std::to_string(y * 8 + x); };
+		const auto paint = [&](const auto& gesture, int x, int y, uint8_t value)
+		{
+			if (gesture.Cancelled) return;
+			if (gesture.Pressed) m_Sandbox[y * 8 + x] = value;
+			if (!PanelTargets::Tracking(gesture)) return;
+			const auto at = PanelTargets::Position(gesture, ctx);
+			if (!grid.Contains(at) || !ctx.ClipAllows(grid)) return;
+			const int col = std::clamp(static_cast<int>((at.x - sStartX) / sCellSize), 0, 7);
+			const int row = std::clamp(static_cast<int>((at.y - sStartY) / sCellSize), 0, 7);
+			m_Sandbox[row * 8 + col] = value;
+		};
+		// Only the initial cell can own the stroke. Resolve the live sandbox
+		// after applying the stroke, so adjacent cells update in this frame.
+		for (int y = 0; y < 8; ++y)
+			for (int x = 0; x < 8; ++x)
+			{
+				const auto key = cellKey(x, y);
+				const auto box = cellRect(x, y);
+				paint(ctx.RouteDragTarget(PanelTargets::Id(key), box, "drag", true, document), x, y, 1);
+				paint(ctx.RouteDragTarget(PanelTargets::Id(key + ".erase"), box, "drag", true, document, 1), x, y, 0);
+			}
 
 		Tilemap sandMap("Sandbox", 8, 8, m_RuleTile->GetAtlasPath());
 		for (int sy = 0; sy < 8; ++sy)
 			for (int sx = 0; sx < 8; ++sx)
 				sandMap.SetTile(sx, sy, m_Sandbox[sy * 8 + sx]);
 
-		const float sCellSize = std::min(26.0f, (sandboxRect.H - 30.0f) / 8.0f);
-		const float sStartX = sandboxRect.X + (sandboxRect.W - 8.0f * sCellSize) * 0.5f;
-		const float sStartY = sandboxRect.Y + 26.0f;
 
 		for (int sy = 0; sy < 8; ++sy)
 		{
 			for (int sx = 0; sx < 8; ++sx)
 			{
-				const Wui::WuiRect scRect { sStartX + sx * sCellSize, sStartY + sy * sCellSize, sCellSize, sCellSize };
-				bool isSolid = m_Sandbox[sy * 8 + sx] != 0;
-
-				if (ctx.IsHovered(scRect))
-				{
-					if (ctx.Input().MouseDown[0]) m_Sandbox[sy * 8 + sx] = 1;
-					if (ctx.Input().MouseDown[1]) m_Sandbox[sy * 8 + sx] = 0;
-				}
-
+				const auto scRect = cellRect(sx, sy);
+				const bool isSolid = m_Sandbox[sy * 8 + sx] != 0;
+				PanelTargets::Access(PanelTargets::Id(cellKey(sx, sy)), scRect, "drag",
+					"Sandbox " + std::to_string(sx) + "," + std::to_string(sy), true, isSolid ? "1" : "0");
 				if (isSolid)
 				{
 					uint16_t resolvedId = m_RuleTile->ResolveTile(sandMap, sx, sy);

@@ -1,4 +1,5 @@
 #include "PropertiesPanel_Internal.h"
+#include "WUI/Shell/EditorShell.h"
 #include "WUI/Panels/DeformableInspector.inl"
 #include "World/Core/Utf8.h"
 #include "World/Script/Runtime/ScriptComponentRegistry.h"
@@ -1443,7 +1444,7 @@ void PropertiesPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, P
 		const Wui::WuiTheme& theme = host.Theme();
 		m_ReadOnly = host.IsReadOnlyMode();
 		Entity entity = host.GetSelectedEntity();
-		if (!ctx.Input().MouseDown[0] || entity != m_NetworkDragEntity || m_ReadOnly)
+		if (entity != m_NetworkDragEntity || m_ReadOnly)
 			m_NetworkDrag.reset();
 		if (!entity.IsValid() || entity.GetScene() != host.GetActiveScene().get())
 		{
@@ -1456,6 +1457,9 @@ void PropertiesPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, P
 			return;
 		}
 		Scene* scene = entity.GetScene();
+		ctx.SetEditBinding(EditorShell::SceneEditKey(scene), entity.HasComponent<UUIDComponent>()
+			? static_cast<uint64_t>(entity.GetComponent<UUIDComponent>().ID)
+			: 1ull + static_cast<uint32_t>(static_cast<entt::entity>(entity)));
 		Schema::SchemaRegistry& schemas = scene->GetContext().Schemas();
 		if (m_ReadOnly)
 		{
@@ -1699,19 +1703,23 @@ void PropertiesPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, P
 				canScrollUp ? "enabled" : "top", canScrollUp);
 			RegisterNode(Wui::HashId(downId.c_str()), "button", downButton, downId,
 				canScrollDown ? "enabled" : "bottom", canScrollDown);
-			if (canScrollUp && ctx.IsClicked(upButton))
+			if (ctx.RouteActionTarget(Wui::HashId(upId.c_str()), upButton, "button", canScrollUp).Activated)
 				scroll.Offset = std::max(0.0f, scroll.Offset - (viewportHeight - kRowHeight));
-			if (canScrollDown && ctx.IsClicked(downButton))
+			if (ctx.RouteActionTarget(Wui::HashId(downId.c_str()), downButton, "button", canScrollDown).Activated)
 				scroll.Offset = std::min(maxScroll, scroll.Offset + (viewportHeight - kRowHeight));
 
-			if (ctx.IsClicked(thumb))
+			const auto thumbId = Wui::HashId("properties.scroll.thumb");
+			const auto drag = ctx.RouteDragTarget(thumbId, thumb, "scrollbar");
+			RegisterNode(thumbId, "scrollbar", thumb, Wui::Tr("panel.properties.add.scroll", "Scroll"),
+				std::to_string(static_cast<int>(fraction * 100)) + "%", true);
+			if (drag.Pressed)
 			{
 				m_ScrollThumbDragging = true;
-				m_ScrollThumbGrabOffset = ctx.Input().MousePos.y - thumb.Y;
+				m_ScrollThumbGrabOffset = drag.PressPosition.y - thumb.Y;
 			}
 			if (m_ScrollThumbDragging)
 			{
-				if (ctx.Input().MouseDown[0])
+				if (drag.Held)
 				{
 					const float travel = std::max(0.0f, thumbTravel);
 					if (travel > 0.0f)

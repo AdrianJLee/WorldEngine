@@ -95,10 +95,12 @@ namespace Animation
 			bool PhysicsDebug = false;
 			// Optional level-scoped Luau orchestration script (e.g. "scripts/levels/Arena01.luau").
 			std::string LevelScript;
+			// Empty inherits the project UI entry.
+			std::string UiEntry;
 
 			bool HasGravityOverride() const { return std::isfinite(Gravity); }
 			// Returns true if any setting differs from defaults.
-			bool IsDefault() const { return !HasGravityOverride() && !PhysicsDebug && LevelScript.empty(); }
+			bool IsDefault() const { return !HasGravityOverride() && !PhysicsDebug && LevelScript.empty() && UiEntry.empty(); }
 		};
 		WorldSettings& GetWorldSettings() { return m_WorldSettings; }
 		const WorldSettings& GetWorldSettings() const { return m_WorldSettings; }

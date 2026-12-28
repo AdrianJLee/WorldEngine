@@ -24,12 +24,16 @@ namespace World
 		const char* Id() const override { return m_PanelId.c_str(); }
 		const char* Title() const override { return m_PanelTitle.c_str(); }
 		void OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host) override;
+		bool CanDocumentHistory(bool redo) const override;
+		bool HandleDocumentHistory(bool redo) override;
 		bool OnShortcut(uint32_t keyCode, bool ctrl, bool shift, bool alt) override;
 
 		const std::string& LogicalPath() const { return m_LogicalPath; }
 		bool IsDiskBacked() const { return m_DiskBacked; }
+		bool ReadUiScriptDraft(const std::filesystem::path& path, std::string& source, std::string& error) const;
 		const std::string& StatusText() const { return m_Status; }
 		void LoadFromDisk();
+		void SyncLayoutPath();
 		static void RequestSourceLocation(const std::string& logicalPath, size_t byteOffset);
 
 	private:
@@ -53,6 +57,7 @@ namespace World
 		std::string m_LogicalPath;
 		std::filesystem::path m_DiskPath;
 		bool m_DiskBacked = false;
+		bool m_HistoryReadOnly = true;
 		Wui::WuiTextBuffer m_Buffer;
 		LuauHighlightCache m_Highlight;
 		World::LuauEngineTypeSet m_EngineTypes;

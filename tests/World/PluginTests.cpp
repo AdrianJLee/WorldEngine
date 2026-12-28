@@ -8,6 +8,7 @@
 #include "World/Network/OnlineProvider.h"
 #include "World/Plugins/PluginManager.h"
 #include "World/Plugins/PluginPackaging.h"
+#include "World/UI/UiPainter.h"
 #include "World/Schema/Schema.h"
 #include "World/Schema/SchemaRegistry.h"
 #include "World/Scene/Components.h"
@@ -41,6 +42,8 @@ namespace
 	using namespace World::Plugins;
 	using World::WorldContext;
 	namespace Schema = World::Schema;
+	namespace UI = World::UI;
+	namespace Wui = World::Wui;
 	namespace fs = std::filesystem;
 
 	void Check(bool condition, const char* expression, int line)
@@ -1572,6 +1575,28 @@ namespace
 	void CaseEditorExtensionRegistration()
 	{
 		const fs::path root = FreshRoot("editor-ui");
+		constexpr auto nativeButton = "test.editorui.Accent";
+		const auto layout = root / "native.wui";
+		const auto paintNative = [&](const UI::UiDocument& doc) {
+			UI::UiScreen screen;
+			std::string error;
+			CHECK(screen.Build(doc, &error));
+			UI::UiSurface surface;
+			surface.PhysicalSize = doc.Design.Resolution;
+			CHECK(screen.Layout(UI::ComputeUiViewport(doc.Design, doc.SafeArea, surface)));
+			Wui::WuiContext ui;
+			Wui::WuiInputState input;
+			input.ViewportSize = surface.PhysicalSize;
+			ui.BeginFrame(input);
+			const auto result = UI::UiPainter::Paint(ui, screen);
+			CHECK(result.Ok());
+			const auto box = screen.RectOf("showcase_activate");
+			CHECK(std::count_if(ui.Commands().begin(), ui.Commands().end(), [&](const auto& cmd) {
+				return cmd.Kind == Wui::WuiDrawKind::Rect && cmd.Color.R == 0.12f && cmd.Color.G == 0.46f &&
+					cmd.Color.B == 0.81f && cmd.Rect.X == box.X && cmd.Rect.W == box.W * 0.125f;
+			}) == 1);
+			ui.EndFrame();
+		};
 		ManifestFields fields;
 		fields.Id = "test.editorui";
 		WritePlugin(root / "engine", "test.editorui", "WePluginTestEditorUi", BuildYaml(fields));
@@ -1594,6 +1619,13 @@ namespace
 			const size_t mark = LogMark();
 			CHECK(manager.Load("test.editorui", context, &error) == PluginManager::Status::Ok);
 			CHECK(manager.LoadedCount() == 1);
+			CHECK(UI::UiNodeRegistry::Find(nativeButton) && UI::UiNodeRegistry::Find(nativeButton)->Interactive);
+			UI::UiDocument doc;
+			CHECK(UI::UiDocumentIO::LoadFile("templates/project-example/assets/ui/showcase_actions.wui", doc, &error));
+			CHECK(doc.Nodes.size() == 1);
+			doc.Nodes.front().Type = nativeButton;
+			CHECK(UI::UiDocumentIO::SaveFile(layout, doc, &error));
+			paintNative(doc);
 
 			const std::vector<std::string> lines = LogSince(mark);
 			CHECK(LogContains(lines, "editor-size-rejected"));
@@ -1647,6 +1679,11 @@ namespace
 
 			const size_t unloadMark = LogMark();
 			CHECK(manager.Unload("test.editorui", context, &error) == PluginManager::Status::Ok);
+			CHECK(!UI::UiNodeRegistry::Find(nativeButton));
+			CHECK(UI::UiNodeRegistry::Find("Button") && UI::UiNodeRegistry::Find("Button")->Type == "Button");
+			UI::UiDocument offline;
+			CHECK(UI::UiDocumentIO::LoadFile(layout, offline, &error));
+			CHECK(UI::UiDocumentIO::Serialize(offline) == UI::UiDocumentIO::Serialize(doc));
 			CHECK(manager.EditorCommands().empty());
 			CHECK(manager.EditorPanels().empty());
 			CHECK(host.Commands.empty());
@@ -1655,9 +1692,11 @@ namespace
 			CHECK(LogContains(unloadLines, "editor-unregistered idempotent"));
 
 			CHECK(manager.Load("test.editorui", context, &error) == PluginManager::Status::Ok);
+			paintNative(offline);
 			CHECK(manager.EditorCommands().size() == 2);
 			CHECK(manager.EditorPanels().size() == 1);
 			manager.UnloadAll(context);
+			CHECK(!UI::UiNodeRegistry::Find(nativeButton));
 			manager.SetEditorHost(nullptr);
 			CHECK(manager.EditorCommands().empty());
 			CHECK(manager.EditorPanels().empty());

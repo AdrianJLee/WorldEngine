@@ -1,4 +1,5 @@
 #include "WUI/Panels/AnimGraphPanel.h"
+#include "WUI/Common/PanelTargets.h"
 
 #include "World/Core/KeyCodes.h"
 #include "World/WUI/WuiAccessibility.h"
@@ -243,7 +244,7 @@ namespace World
 			node.Value = value;
 			node.Tooltip = hint;
 			node.Rect = canvas;
-			node.Interactive = false;
+			node.Interactive = true;
 			Wui::WuiAccessibility::Get().Register(node);
 		};
 
@@ -376,92 +377,6 @@ namespace World
 			m_ConditionFocusKey.clear();
 		};
 
-		const bool anyDown = ctx.Input().MouseDown[0] || ctx.Input().MouseDown[1] || ctx.Input().MouseDown[2];
-		if (!anyDown && !m_StateGraphPanning && m_StateGraphDragNode.empty())
-			m_StateGraphPanStart.x = kPanNone;
-
-		auto beginPan = [this, &mouse]()
-		{
-			m_StateGraphPanning = true;
-			m_StateGraphPanStart = mouse;
-			m_StateGraphPanOrigin = m_StateGraphPan;
-			m_StateGraphDragPending.clear();
-			m_StateGraphDragNode.clear();
-		};
-
-		if (overCanvas && (ctx.Input().MouseClicked[1] || ctx.Input().MouseClicked[2]))
-			beginPan();
-		else if (overCanvas && ctx.Input().MouseClicked[0] && ctx.IsKeyPressed(KeyCodes::Space))
-			beginPan();
-
-		if (m_StateGraphPanning)
-		{
-			if (anyDown)
-			{
-				m_StateGraphPan = m_StateGraphPanOrigin + (mouse - m_StateGraphPanStart) / m_StateGraphZoom;
-				m_StateGraphPan.x = std::clamp(m_StateGraphPan.x, -kPanLimit, kPanLimit);
-				m_StateGraphPan.y = std::clamp(m_StateGraphPan.y, -kPanLimit, kPanLimit);
-				ctx.SetCursor(Wui::WuiCursor::Hand);
-			}
-			else
-			{
-				m_StateGraphPanning = false;
-				m_StateGraphPanStart.x = kPanNone;
-			}
-		}
-
-		int hoveredNode = -1;
-		if (!m_StateGraphPanning && overCanvas)
-		{
-			for (int i = static_cast<int>(orderedNames.size()) - 1; i >= 0; --i)
-			{
-				if (ctx.IsHovered(nodeRect(orderedNames[static_cast<size_t>(i)])))
-				{
-					hoveredNode = i;
-					break;
-				}
-			}
-		}
-
-		if (!m_StateGraphPanning && hoveredNode >= 0)
-		{
-			const std::string& name = orderedNames[static_cast<size_t>(hoveredNode)];
-			const Wui::WuiRect rect = nodeRect(name);
-			ctx.SetCursor(Wui::WuiCursor::Hand);
-			if (ctx.IsDoubleClicked(rect))
-			{
-				selectState(name);
-				m_StateGraphDragPending.clear();
-				m_StateGraphDragNode.clear();
-				m_StateGraphPanStart.x = kPanNone;
-				m_CenterScroll = std::max(0.0f, area.H + 8.0f);
-			}
-			else if (ctx.Input().MouseClicked[0])
-			{
-				selectState(name);
-				m_StateGraphDragPending = name;
-				m_StateGraphDragNode.clear();
-				m_StateGraphDragStart = mouse;
-				const auto position = m_StateGraphPositions.find(name);
-				m_StateGraphDragOffset = graphPoint(mouse)
-					- (position == m_StateGraphPositions.end() ? glm::vec2 { 0.0f, 0.0f } : position->second);
-				m_StateGraphPanStart.x = kPanNone;
-			}
-		}
-
-		if (!m_StateGraphDragPending.empty() && m_StateGraphDragNode.empty() && ctx.Input().MouseDown[0]
-			&& glm::length(mouse - m_StateGraphDragStart) > kDragThreshold)
-		{
-			m_StateGraphDragNode = m_StateGraphDragPending;
-		}
-		if (!m_StateGraphDragNode.empty() && ctx.Input().MouseDown[0])
-		{
-			const glm::vec2 next = graphPoint(mouse) - m_StateGraphDragOffset;
-			m_StateGraphPositions[m_StateGraphDragNode] = {
-				std::clamp(next.x, -kNodeLimit, kNodeLimit), std::clamp(next.y, -kNodeLimit, kNodeLimit) };
-			ctx.SetCursor(Wui::WuiCursor::Hand);
-		}
-
 		auto buildLinks = [&]()
 		{
 			std::vector<GraphLink> links;
@@ -549,6 +464,139 @@ namespace World
 		};
 
 		std::vector<GraphLink> links = buildLinks();
+		const auto document = PanelTargets::Id(m_LoadedPath);
+		auto left = ctx.RouteDragTarget(PanelTargets::Id("animgraph.state_graph.canvas"), canvas, "state-graph", true, document);
+		const auto right = PanelTargets::Drag(ctx, "animgraph.pan", canvas, {}, document, 1);
+		const auto middle = PanelTargets::Drag(ctx, "animgraph.pan", canvas, {}, document, 2);
+		int selectedLink = -1;
+		std::string pressedNode;
+		for (size_t i = 0; i < links.size(); ++i)
+		{
+			const GraphLink& link = links[i];
+			const std::string key = "animgraph.state_graph.transition." + link.Source + "." + std::to_string(link.Index);
+			const auto binding = PanelTargets::Id(m_LoadedPath + "/" + link.Target + "/" + link.Condition);
+			auto routeLink = [&](const std::string& id, const Wui::WuiRect& rect)
+			{
+				const auto input = ctx.RouteActionTarget(PanelTargets::Id(id), Wui::IntersectRect(canvas, rect),
+					"state-transition", true, binding);
+				if (input.Pressed || PanelTargets::Tracking(input) || input.Activated)
+				{
+					left = input;
+					selectedLink = static_cast<int>(i);
+				}
+			};
+			// Cover the stroke, not the whole bounding box of a diagonal transition.
+			for (size_t j = 0; j < link.Segments.size(); ++j)
+			{
+				const auto& segment = link.Segments[j];
+				const glm::vec2 delta = segment.second - segment.first;
+				const int slices = std::max(1, static_cast<int>(std::ceil(
+					std::min(std::fabs(delta.x), std::fabs(delta.y)) / kLinkHitRadius)));
+				const glm::vec2 step = delta / static_cast<float>(slices);
+				for (int k = 0; k < slices; ++k)
+				{
+					const glm::vec2 p = segment.first + step * static_cast<float>(k);
+					const Wui::WuiRect stroke { std::min(p.x, p.x + step.x) - kLinkHitRadius,
+						std::min(p.y, p.y + step.y) - kLinkHitRadius, std::fabs(step.x) + 2 * kLinkHitRadius,
+						std::fabs(step.y) + 2 * kLinkHitRadius };
+					if (Wui::IntersectRect(canvas, stroke).W <= 0 || Wui::IntersectRect(canvas, stroke).H <= 0) continue;
+					routeLink(key + "/stroke." + std::to_string(j) + "." + std::to_string(k), stroke);
+				}
+			}
+			routeLink(key, link.LabelRect);
+		}
+		for (const auto& name : orderedNames)
+		{
+			const auto input = ctx.RouteDragTarget(PanelTargets::Id("animgraph.state_graph.node." + name),
+				Wui::IntersectRect(canvas, nodeRect(name)), "state-node", true, document);
+			if (input.Pressed || PanelTargets::Tracking(input))
+			{
+				left = input;
+				pressedNode = name;
+			}
+		}
+
+		const auto& gesture = middle.Pressed || PanelTargets::Tracking(middle) ? middle
+			: right.Pressed || PanelTargets::Tracking(right) ? right : left;
+		const glm::vec2 pointer = PanelTargets::Position(gesture, ctx);
+		if (gesture.Pressed)
+		{
+			m_StateGraphDragPending.clear();
+			m_StateGraphDragNode.clear();
+			m_StateGraphPanStart.x = kPanNone;
+			m_StateGraphPanning = middle.Pressed || right.Pressed || ctx.IsKeyPressed(KeyCodes::Space);
+			if (m_StateGraphPanning || (pressedNode.empty() && selectedLink < 0))
+			{
+				m_StateGraphPanStart = gesture.PressPosition;
+				m_StateGraphPanOrigin = m_StateGraphPan;
+			}
+			else if (!pressedNode.empty())
+			{
+				selectState(pressedNode);
+				if (gesture.DoubleClicked)
+					m_CenterScroll = std::max(0.0f, area.H + 8.0f);
+				else
+				{
+					m_StateGraphDragPending = pressedNode;
+					m_StateGraphDragStart = gesture.PressPosition;
+					m_StateGraphDragOffset = graphPoint(gesture.PressPosition) - m_StateGraphPositions.at(pressedNode);
+				}
+			}
+		}
+		if (!m_StateGraphPanning && selectedLink >= 0 && left.Activated)
+		{
+			const GraphLink& link = links[static_cast<size_t>(selectedLink)];
+			selectState(link.Source);
+			m_SelectedTransition = link.Index;
+			m_TransitionEditKey = link.Source + "#" + std::to_string(link.Index);
+			m_CenterTab = 0;
+			m_RevealTransitionRow = true;
+		}
+		if (PanelTargets::Tracking(gesture))
+		{
+			if (m_StateGraphPanStart.x > kPanNone + 1.0f && glm::length(pointer - m_StateGraphPanStart) > kDragThreshold)
+				m_StateGraphPanning = true;
+			if (!m_StateGraphDragPending.empty() && m_StateGraphDragPending == pressedNode
+				&& glm::length(pointer - m_StateGraphDragStart) > kDragThreshold)
+				m_StateGraphDragNode = m_StateGraphDragPending;
+			if (m_StateGraphPanning)
+			{
+				m_StateGraphPan = m_StateGraphPanOrigin + (pointer - m_StateGraphPanStart) / m_StateGraphZoom;
+				m_StateGraphPan.x = std::clamp(m_StateGraphPan.x, -kPanLimit, kPanLimit);
+				m_StateGraphPan.y = std::clamp(m_StateGraphPan.y, -kPanLimit, kPanLimit);
+			}
+			else if (!pressedNode.empty() && m_StateGraphDragNode == pressedNode)
+			{
+				const glm::vec2 next = graphPoint(pointer) - m_StateGraphDragOffset;
+				m_StateGraphPositions[pressedNode] = {
+					std::clamp(next.x, -kNodeLimit, kNodeLimit), std::clamp(next.y, -kNodeLimit, kNodeLimit) };
+			}
+			if (m_StateGraphPanning || !m_StateGraphDragNode.empty())
+			{
+				links = buildLinks();
+				ctx.SetCursor(Wui::WuiCursor::Hand);
+			}
+		}
+		if (!gesture.Held)
+		{
+			m_StateGraphPanning = false;
+			m_StateGraphPanStart.x = kPanNone;
+			m_StateGraphDragPending.clear();
+			m_StateGraphDragNode.clear();
+		}
+		int hoveredNode = -1;
+		if (!m_StateGraphPanning && overCanvas)
+		{
+			for (int i = static_cast<int>(orderedNames.size()) - 1; i >= 0; --i)
+			{
+				if (ctx.IsHovered(nodeRect(orderedNames[static_cast<size_t>(i)])))
+				{
+					hoveredNode = i;
+					break;
+				}
+			}
+		}
+
 		int hoveredLink = -1;
 		if (!m_StateGraphPanning && overCanvas && hoveredNode < 0)
 		{
@@ -577,54 +625,7 @@ namespace World
 				ctx.SetCursor(Wui::WuiCursor::Hand);
 		}
 
-		if (!m_StateGraphPanning && hoveredNode < 0 && hoveredLink >= 0 && ctx.Input().MouseClicked[0])
-		{
-			const GraphLink& link = links[static_cast<size_t>(hoveredLink)];
-			selectState(link.Source);
-			m_SelectedTransition = link.Index;
-			m_TransitionEditKey = link.Source + "#" + std::to_string(link.Index);
-			m_CenterTab = 0;
-			m_RevealTransitionRow = true;
-			m_StateGraphDragPending.clear();
-			m_StateGraphDragNode.clear();
-			m_StateGraphPanStart.x = kPanNone;
-			ctx.ConsumePointerClick(0);
-		}
-
-		if (!m_StateGraphPanning && overCanvas && hoveredNode < 0 && hoveredLink < 0
-			&& ctx.Input().MouseClicked[0] && !ctx.IsKeyPressed(KeyCodes::Space))
-		{
-			m_StateGraphPanning = false;
-			m_StateGraphPanStart = mouse;
-			m_StateGraphPanOrigin = m_StateGraphPan;
-			m_StateGraphDragPending.clear();
-			m_StateGraphDragNode.clear();
-		}
-
-		if (!m_StateGraphPanning && m_StateGraphDragNode.empty() && m_StateGraphDragPending.empty()
-			&& m_StateGraphPanStart.x > kPanNone + 1.0f && ctx.Input().MouseDown[0]
-			&& glm::length(mouse - m_StateGraphPanStart) > kDragThreshold)
-		{
-			m_StateGraphPanning = true;
-		}
-
-		if (m_StateGraphPanning && anyDown)
-		{
-			m_StateGraphPan = m_StateGraphPanOrigin + (mouse - m_StateGraphPanStart) / m_StateGraphZoom;
-			m_StateGraphPan.x = std::clamp(m_StateGraphPan.x, -kPanLimit, kPanLimit);
-			m_StateGraphPan.y = std::clamp(m_StateGraphPan.y, -kPanLimit, kPanLimit);
-			ctx.SetCursor(Wui::WuiCursor::Hand);
-			links = buildLinks();
-			hoveredLink = -1;
-		}
-
-		if (!anyDown)
-		{
-			m_StateGraphPanning = false;
-			m_StateGraphPanStart.x = kPanNone;
-			m_StateGraphDragPending.clear();
-			m_StateGraphDragNode.clear();
-		}
+		if (hoveredNode >= 0) ctx.SetCursor(Wui::WuiCursor::Hand);
 
 		Wui::PanelBackground(ctx, canvas, theme.WindowBg, theme.Radius);
 		{
@@ -670,7 +671,7 @@ namespace World
 				linkNode.Label = link.Source + " -> " + link.Target;
 				linkNode.Value = link.Condition;
 				linkNode.Tooltip = link.Condition;
-				linkNode.Rect = link.Bounds;
+				linkNode.Rect = Wui::IntersectRect(link.LabelRect, canvas);
 				linkNode.Interactive = true;
 				Wui::WuiAccessibility::Get().Register(linkNode);
 			}
@@ -728,7 +729,7 @@ namespace World
 				node.Label = name + " · " + badgeText;
 				node.Value = value;
 				node.Tooltip = nodeTooltip;
-				node.Rect = rect;
+				node.Rect = Wui::IntersectRect(rect, canvas);
 				node.Interactive = true;
 				Wui::WuiAccessibility::Get().Register(node);
 			}

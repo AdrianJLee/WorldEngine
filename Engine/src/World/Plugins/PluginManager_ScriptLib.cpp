@@ -1,4 +1,5 @@
 #include "World/Ai/CommandRegistry.h"
+#include "World/UI/UiNativeControls.h"
 #include "PluginManager_Internal.h"
 
 namespace World::Plugins
@@ -172,6 +173,7 @@ void PluginManager::WarnContributionDrift(const Record& record){
 
 
 void PluginManager::ReclaimPluginRegistrations(Record& record, World::Schema::SchemaRegistry* schemas){
+		UI::RemoveNativeControls(record.Host.get());
 		const std::string& pId = record.Entry.Manifest.Id;
 		World::Ai::CommandRegistry::Get().UnregisterByOwner("plugin:" + pId);
 		World::Ai::CommandRegistry::Get().UnregisterByOwner(pId);

@@ -160,54 +160,60 @@ void ClothPattern::Interact(Context& ctx, const Rect& view, const Wui::WuiTheme&
 	const auto id = Wui::HashId("cloth.pattern");
 	const auto& input = ctx.Input();
 	enabled = enabled && !ctx.IsDragActive(nullptr);
-	if (LastFrame + 1 != ctx.Frame() || !enabled || ctx.Focus() != id) Gesture = Drag::None;
+	const auto binding = Wui::HashId(ctx.PanelId().c_str());
+	const auto select = ctx.RouteDragTarget(id, view, "viewport", enabled && canSelect && !Degenerate, binding);
+	const auto pan = ctx.RouteDragTarget(Wui::HashId("cloth.pattern.pan"), view, "viewport", enabled, binding, 2);
+	const bool escape = enabled && ctx.WasKeyPressed(KeyCodes::Escape);
+	if (LastFrame + 1 != ctx.Frame() || !enabled || ctx.Focus() != id || escape) Gesture = Drag::None;
 	LastFrame = ctx.Frame();
-	if (!canSelect || (enabled && ctx.WasKeyPressed(KeyCodes::Escape)))
+	if (!canSelect || Degenerate || escape)
 	{
 		RampArmed = false;
 		if (Gesture != Drag::Pan) Gesture = Drag::None;
 	}
-	if (!enabled) return;
+	if (!enabled || escape) return;
 	ctx.RegisterFocusable(id, view);
 	const bool over = ctx.IsHovered(view);
-	if (Gesture == Drag::None && !over) return;
-	const glm::vec2 mouse = input.MousePos;
-	if (over && Gesture == Drag::None)
+	if (Gesture == Drag::None && over)
 	{
 		if (input.Wheel != 0)
 		{
-			const auto anchor = Uv(view, mouse);
+			const auto anchor = Uv(view, input.MousePos);
 			Zoom = std::clamp(Zoom * std::exp(.16f * input.Wheel), .25f, 48.f);
-			Center += anchor - Uv(view, mouse);
+			Center += anchor - Uv(view, input.MousePos);
 		}
-		if ((!input.WantKeyboard && ctx.WasKeyPressed(KeyCodes::F)) || input.MouseDoubleClicked[2]) Fit();
-		if (ctx.IsClicked(view, 2) || (ctx.IsClicked(view, 0) && canSelect && !Degenerate))
-		{
-			const int button = input.MouseClicked[2] ? 2 : 0;
-			ctx.SetFocus(id);
-			ctx.ConsumePointerClick(button);
-			Gesture = button ? Drag::Pan : RampArmed ? Drag::Ramp : Drag::Box;
-			Modifier = How(input);
-			Start = Last = mouse;
-		}
+		if (!input.WantKeyboard && ctx.WasKeyPressed(KeyCodes::F)) Fit();
 	}
+	if (pan.Pressed && pan.DoubleClicked) Fit();
+	else if (Gesture == Drag::None && (pan.Pressed || select.Pressed))
+	{
+		ctx.SetFocus(id);
+		Gesture = pan.Pressed ? Drag::Pan : RampArmed ? Drag::Ramp : Drag::Box;
+		Modifier = How(input);
+		Start = Last = pan.Pressed ? pan.PressPosition : select.PressPosition;
+	}
+	const auto& drag = Gesture == Drag::Pan ? pan : select;
+	if (Gesture != Drag::None && (drag.Cancelled || (!drag.Held && !drag.Released)))
+		Gesture = Drag::None;
+	if (Gesture == Drag::None && !over) return;
+	const auto mouse = drag.Released ? drag.ReleasePosition : input.MousePos;
 	Pointer = glm::clamp(mouse, glm::vec2(view.X, view.Y), glm::vec2(view.X + view.W, view.Y + view.H));
 	if (Gesture == Drag::Pan)
 	{
 		ctx.SetCursor(Wui::WuiCursor::Hand);
 		Center -= (mouse - Last) / Scale(view);
 		Last = mouse;
-		if (!input.MouseDown[2]) Gesture = Drag::None;
+		if (!pan.Held) Gesture = Drag::None;
 	}
 	Center = glm::clamp(Center, glm::vec2(0.f), glm::vec2(1.f));
-	if (!canSelect || Degenerate || ctx.WasKeyPressed(KeyCodes::Escape)) return;
+	if (!canSelect || Degenerate) return;
 	if (over && Gesture != Drag::Pan)
 	{
 		Hover = Nearest(Uv(view, mouse), t.Pad / Scale(view));
 		if (Hover != UINT32_MAX) ctx.SetCursor(Wui::WuiCursor::Hand);
 	}
 	if (Gesture != Drag::Box && Gesture != Drag::Ramp) return;
-	if (input.MouseReleased[0])
+	if (select.Released && !select.Cancelled)
 	{
 		const bool click = glm::length(Pointer - Start) <= t.PadSmall;
 		if (Gesture == Drag::Ramp)
@@ -235,7 +241,7 @@ void ClothPattern::Interact(Context& ctx, const Rect& view, const Wui::WuiTheme&
 			SelectionChanged();
 		}
 	}
-	if (!input.MouseDown[0]) Gesture = Drag::None;
+	if (!select.Held) Gesture = Drag::None;
 }
 
 void ClothPattern::DrawMap(Context& ctx, Rect view, const Wui::WuiTheme& theme, uint32_t hot)
@@ -350,7 +356,13 @@ void ClothPattern::Draw(Context& ctx, Rect area, const Wui::WuiTheme& theme, con
 	node.Tooltip = help;
 	node.Value = "vertices=" + std::to_string(Points.size()) + " selected=" + std::to_string(Count)
 		+ " channel=" + std::to_string(channel) + " hover=" + std::to_string(hot)
-		+ " zoom=" + std::to_string(Zoom) + " locked=" + std::to_string(!canSelect);
+		+ " zoom=" + std::to_string(Zoom) + " locked=" + std::to_string(!canSelect)
+		+ " centerX=" + std::to_string(Center.x) + " centerY=" + std::to_string(Center.y)
+		+ " gesture=" + (Gesture == Drag::Pan ? "pan" : Gesture == Drag::Box ? "box" : Gesture == Drag::Ramp ? "ramp" : "none");
+	node.Value += " armed=" + std::to_string(RampArmed);
+	if (hot < mesh->Vertices.size())
+		node.Value += " weight=" + std::to_string(mesh->Vertices[hot].Weights.*Members[channel]);
+	node.Enabled = node.Interactive = canSelect && !Degenerate;
 	node.Focused = ctx.Focus() == node.Id;
 	Wui::WuiAccessibility::Get().Register(node);
 	Wui::DrawFocusRing(ctx, view, node.Id, theme);

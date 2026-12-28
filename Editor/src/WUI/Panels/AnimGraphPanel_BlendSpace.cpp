@@ -1,4 +1,5 @@
 #include "WUI/Panels/AnimGraphPanel.h"
+#include "WUI/Common/PanelTargets.h"
 
 #include "World/WUI/WuiAccessibility.h"
 #include "World/WUI/WuiLocalization.h"
@@ -182,6 +183,17 @@ namespace World
 
 	// ---------------------------------------------------------------------------
 	// ---------------------------------------------------------------------------
+
+	// One-dimensional samples are sorted on every rebuild. Preserve the
+	// captured identity through a crossing, including repeated clip names.
+	static int BlendSlot(int index, int origin, int current)
+	{
+		if (origin < 0 || current < 0) return index;
+		if (index == current) return origin;
+		if (index >= origin && index < current) return index + 1;
+		if (index <= origin && index > current) return index - 1;
+		return index;
+	}
 
 	void AnimGraphPanel::DrawBlendCanvas(Wui::WuiContext& ctx, const Wui::WuiRect& canvas, PanelHost& host,
 		const Wui::WuiTheme& theme, const AnimState& state, bool blend2d)
@@ -406,7 +418,8 @@ namespace World
 		{
 			const std::string& clip = blend2d ? samples2d[i].ClipName : samples1d[i].ClipName;
 			Wui::WuiAccessNode node;
-			node.Id = Wui::HashId(("animgraph.blend.sample." + std::to_string(i)).c_str());
+			node.Id = PanelTargets::Id("animgraph.blend.sample." + std::to_string(
+				BlendSlot(static_cast<int>(i), m_DragPending, m_DragSample)));
 			node.Window = Wui::WuiAccessibility::Get().CurrentWindow();
 			node.Panel = Wui::WuiAccessibility::Get().CurrentPanel();
 			node.Kind = "blend-sample";
@@ -419,8 +432,9 @@ namespace World
 			else
 				value = AxisReadout(state.ParameterX, defX, samples1d[i].Value);
 			node.Value = value;
-			node.Rect = { map.Plot.X, map.Plot.Y, map.Plot.W, map.Plot.H };
-			node.Interactive = false;
+			node.Rect = PanelTargets::Around(map.ToScreen(blend2d ? samples2d[i].Point.x : samples1d[i].Value,
+				blend2d ? samples2d[i].Point.y : 0.0f), 9.0f, map.Plot);
+			node.Interactive = true;
 			Wui::WuiAccessibility::Get().Register(node);
 		}
 	}
@@ -442,44 +456,45 @@ namespace World
 		const std::vector<BlendSample2D>& samples2d = state->Blend2D.GetSamples();
 		const std::vector<BlendSample1D>& samples1d = state->Blend1D.GetSamples();
 		const size_t sampleCount = blend2d ? samples2d.size() : samples1d.size();
-		const glm::vec2 mouse = ctx.Input().MousePos;
-
+		const std::string scope = m_LoadedPath + "/" + stateName + (blend2d ? "/2d/" : "/1d/") + std::to_string(sampleCount);
+		auto gesture = PanelTargets::Drag(ctx, "animgraph.blend.plot", map.Plot, stateName, PanelTargets::Id(scope));
+		int pressedSample = -1;
 		m_HoverSample = -1;
 		for (size_t i = 0; i < sampleCount; ++i)
 		{
 			const glm::vec2 screen = map.ToScreen(blend2d ? samples2d[i].Point.x : samples1d[i].Value,
 				blend2d ? samples2d[i].Point.y : 0.0f);
-			if (glm::length(screen - mouse) <= 9.0f)
+			const int slot = BlendSlot(static_cast<int>(i), m_DragPending, m_DragSample);
+			const auto input = ctx.RouteDragTarget(PanelTargets::Id("animgraph.blend.sample." + std::to_string(slot)),
+				PanelTargets::Around(screen, 9.0f, map.Plot), "blend-sample", true,
+				PanelTargets::Id(scope + "/" + (blend2d ? samples2d[i].ClipName : samples1d[i].ClipName)));
+			if (input.Pressed || PanelTargets::Tracking(input))
 			{
+				gesture = input;
+				pressedSample = static_cast<int>(i);
+			}
+			if (ctx.IsHovered(map.Plot) && glm::length(screen - ctx.Input().MousePos) <= 9.0f)
 				m_HoverSample = static_cast<int>(i);
-				break;
-			}
 		}
+		if (m_HoverSample >= 0 && m_DragSample < 0)
+			ctx.SetCursor(Wui::WuiCursor::Hand);
 
-		if (ctx.IsHovered(map.Plot) && ctx.ClipAllows(canvas))
+		if (gesture.Pressed)
 		{
-			if (m_HoverSample >= 0 && m_DragSample < 0)
-				ctx.SetCursor(Wui::WuiCursor::Hand);
-
-			if (ctx.Input().MouseClicked[0])
+			m_SelectedSample = m_DragPending = pressedSample;
+			m_DragSample = -1;
+			m_DragChanged = false;
+			m_DragStartPos = gesture.PressPosition;
+			m_DragGrabOffset = {};
+			if (pressedSample >= 0)
 			{
-				m_SelectedSample = m_HoverSample;
-				m_DragSample = -1;
-				m_DragPending = m_HoverSample;
-				m_DragChanged = false;
-				m_DragStartPos = mouse;
-				m_DragGrabOffset = glm::vec2 { 0.0f, 0.0f };
-				if (m_HoverSample >= 0 && static_cast<size_t>(m_HoverSample) < sampleCount)
-				{
-					const glm::vec2 sampleScreen = map.ToScreen(
-						blend2d ? samples2d[static_cast<size_t>(m_HoverSample)].Point.x : samples1d[static_cast<size_t>(m_HoverSample)].Value,
-						blend2d ? samples2d[static_cast<size_t>(m_HoverSample)].Point.y : 0.0f);
-					m_DragGrabOffset = sampleScreen - mouse;
-				}
+				const size_t i = static_cast<size_t>(pressedSample);
+				m_DragGrabOffset = map.ToScreen(blend2d ? samples2d[i].Point.x : samples1d[i].Value,
+					blend2d ? samples2d[i].Point.y : 0.0f) - m_DragStartPos;
 			}
 		}
-
-		if (m_DragPending >= 0 && m_DragSample < 0 && ctx.Input().MouseDown[0])
+		const glm::vec2 mouse = PanelTargets::Position(gesture, ctx);
+		if (m_DragPending >= 0 && m_DragSample < 0 && PanelTargets::Tracking(gesture))
 		{
 			if (static_cast<size_t>(m_DragPending) < sampleCount
 				&& glm::length(mouse - m_DragStartPos) > 5.0f)
@@ -496,7 +511,7 @@ namespace World
 			}
 		}
 
-		if (m_DragSample >= 0 && ctx.Input().MouseDown[0]
+		if (m_DragSample >= 0 && PanelTargets::Tracking(gesture)
 			&& static_cast<size_t>(m_DragSample) < sampleCount)
 		{
 			ctx.SetCursor(Wui::WuiCursor::ResizeNWSE);
@@ -545,6 +560,11 @@ namespace World
 							rebuilt.AddSample(current[i].Value, current[i].ClipName);
 					}
 					updated.Blend1D = rebuilt;
+					const auto& sorted = updated.Blend1D.GetSamples();
+					const auto movedSample = std::find_if(sorted.begin(), sorted.end(), [&](const BlendSample1D& sample)
+						{ return sample.ClipName == clip && sample.Value == x; });
+					if (movedSample != sorted.end())
+						m_SelectedSample = m_DragSample = static_cast<int>(movedSample - sorted.begin());
 				}
 
 				if (!m_DragChanged)
@@ -557,7 +577,7 @@ namespace World
 			}
 		}
 
-		if ((m_DragSample >= 0 || m_DragPending >= 0) && !ctx.Input().MouseDown[0])
+		if ((m_DragSample >= 0 || m_DragPending >= 0) && !gesture.Held)
 		{
 			if (m_DragChanged)
 				m_TrianglesDirty = true;
@@ -764,7 +784,9 @@ namespace World
 			const bool hovered = ctx.IsHovered(row);
 			const bool selectedRow = static_cast<int>(i) == m_SelectedSample;
 			Wui::HoverRow(ctx, row, hovered, selectedRow, theme, 3.0f);
-			if (ctx.IsClicked(row))
+			const std::string& sampleName = blend2d ? samples2d[i].ClipName : samples1d[i].ClipName;
+			if (PanelTargets::Action(ctx, "animgraph.sample.row." + std::to_string(i), row, sampleName, theme,
+				true, PanelTargets::Id(m_LoadedPath + "/" + stateName + "/" + sampleName), "list-item").Activated)
 				m_SelectedSample = static_cast<int>(i);
 
 			const float xW = 66.0f;

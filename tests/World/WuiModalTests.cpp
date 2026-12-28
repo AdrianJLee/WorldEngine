@@ -293,12 +293,20 @@ int main()
 			WuiInputState input;
 			input.ViewportSize = glm::vec2(1280.0f, 720.0f);
 			input.KeyDown = { World::KeyCodes::Escape };
+			input.KeyPressed = { World::KeyCodes::Escape };
 			WuiAccessibility::Get().BeginFrame(kTestWindow, input.ViewportSize);
 			ctx.BeginFrame(input);
 			ctx.SetModal(modalId);
 			bool escapePressed = false;
 			CHECK(BeginModalFrame(ctx, desc, nullptr, &escapePressed, theme));
 			CHECK(escapePressed);
+			EndModalFrame(ctx);
+			ctx.EndFrame();
+			input.KeyPressed.clear();
+			input.KeyRepeated = input.KeyDown;
+			ctx.BeginFrame(input);
+			CHECK(BeginModalFrame(ctx, desc, nullptr, &escapePressed, theme));
+			CHECK(!escapePressed);
 			EndModalFrame(ctx);
 			ctx.EndFrame();
 		}
@@ -347,17 +355,17 @@ int main()
 
 			const ModalFrameRun confirmPress = RunModalFrame(ctx, theme, desc,
 				ScriptedClick(kTestWindow, Center(confirm.Rect), viewport), true);
-			CHECK(confirmPress.Footer == ModalResult::Confirm);
+			CHECK(confirmPress.Footer == ModalResult::None);
 			const ModalFrameRun confirmRelease = RunModalFrame(ctx, theme, desc,
 				ScriptedRelease(kTestWindow, viewport), true);
-			CHECK(confirmRelease.Footer == ModalResult::None);
+			CHECK(confirmRelease.Footer == ModalResult::Confirm);
 
 			const ModalFrameRun cancelPress = RunModalFrame(ctx, theme, desc,
 				ScriptedClick(kTestWindow, Center(cancel.Rect), viewport), true);
-			CHECK(cancelPress.Footer == ModalResult::Cancel);
+			CHECK(cancelPress.Footer == ModalResult::None);
 			const ModalFrameRun cancelRelease = RunModalFrame(ctx, theme, desc,
 				ScriptedRelease(kTestWindow, viewport), true);
-			CHECK(cancelRelease.Footer == ModalResult::None);
+			CHECK(cancelRelease.Footer == ModalResult::Cancel);
 			CHECK(!WuiScriptedInput::Get().HasPending());
 		}
 
@@ -383,10 +391,10 @@ int main()
 
 			const ModalFrameRun cancelPress = RunModalFrame(ctx, theme, desc,
 				ScriptedClick(kTestWindow, Center(cancel.Rect), viewport), false);
-			CHECK(cancelPress.Footer == ModalResult::Cancel);
+			CHECK(cancelPress.Footer == ModalResult::None);
 			const ModalFrameRun cancelRelease = RunModalFrame(ctx, theme, desc,
 				ScriptedRelease(kTestWindow, viewport), false);
-			CHECK(cancelRelease.Footer == ModalResult::None);
+			CHECK(cancelRelease.Footer == ModalResult::Cancel);
 			CHECK(!WuiScriptedInput::Get().HasPending());
 		}
 
@@ -420,7 +428,7 @@ int main()
 			const WuiRect panelUnit { 100.0f, 100.0f, 120.0f, 30.0f };
 			const WuiRect cornerUnit { 1200.0f, 660.0f, 70.0f, 30.0f };
 			CHECK(ctx.IsHovered(panelUnit));
-			CHECK(Button(ctx, HashId("modal.test.behind"), panelUnit, "Behind", theme));
+			CHECK(!Button(ctx, HashId("modal.test.behind"), panelUnit, "Behind", theme));
 
 			BeginModalInputBlock(ctx);
 			CHECK(!ctx.IsHovered(panelUnit));
@@ -432,7 +440,7 @@ int main()
 			EndModalInputBlock(ctx);
 			ctx.Input().MousePos = glm::vec2(120.0f, 110.0f);
 			CHECK(ctx.IsHovered(panelUnit));
-			CHECK(Button(ctx, HashId("modal.test.behind"), panelUnit, "Behind", theme));
+			CHECK(!Button(ctx, HashId("modal.test.behind"), panelUnit, "Behind", theme));
 
 			BeginModalInputBlock(ctx);
 			CHECK(!ctx.IsHovered(panelUnit));

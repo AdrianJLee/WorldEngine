@@ -6,6 +6,9 @@
 #include "WUI/Panels/SoundEventEditorPanel.h"
 #include "WUI/Panels/TextureSettingsPanel.h"
 #include "WUI/Panels/UiDesignerPanel.h"
+#include "WUI/Panels/SettingsPanel.h"
+#include "WUI/UiAssetOperations.h"
+#include "WUI/Panels/ScriptEditorPanel.h"
 #include "WUI/Panels/BehaviorTreeEditorPanel.h"
 #include "WUI/Common/EditorAssetTypes.h"
 
@@ -14,97 +17,136 @@ namespace World
 
 using namespace EditorShellDetail;
 
-
-bool EditorShell::AiTogglePanel(const std::string& panel){
-		if (panel.empty())
-			return false;
-		if (panel.rfind("atlas:", 0) == 0)
-		{
-			EnsureAtlasPanelFromId(panel);
-			if (!m_Layout.FindFloatMemory(panel, nullptr))
-				m_Layout.FloatMemory.push_back({ panel, Wui::WuiRect { 200.0f, 150.0f, 820.0f, 540.0f } });
-			OpenPanelAttached(panel);
-			return true;
-		}
-		if (panel.rfind("anim:", 0) == 0)
-		{
-			EnsureAnimationPanelFromId(panel);
-			if (!m_Layout.FindFloatMemory(panel, nullptr))
-				m_Layout.FloatMemory.push_back({ panel, Wui::WuiRect { 220.0f, 160.0f, 820.0f, 540.0f } });
-			OpenPanelAttached(panel);
-			return true;
-		}
-		if (panel.rfind("tilemap:", 0) == 0)
-		{
-			EnsureTilemapPanelFromId(panel);
-			if (!m_Layout.FindFloatMemory(panel, nullptr))
-				m_Layout.FloatMemory.push_back({ panel, Wui::WuiRect { 240.0f, 170.0f, 880.0f, 580.0f } });
-			OpenPanelAttached(panel);
-			return true;
-		}
-		if (!IsDeclaredPanel(panel))
-			return false;
-		EnsureClothPanelFromId(panel);
-		if (panel.rfind("material:", 0) == 0)
-		{
-			EnsureMaterialPanelFromId(panel);
-			if (!m_Layout.FindFloatMemory(panel, nullptr))
-				m_Layout.FloatMemory.push_back({ panel, Wui::WuiRect { 200.0f, 170.0f, 760.0f, 470.0f } });
-		}
-		if (panel.rfind(kModelPanelPrefix, 0) == 0)
-		{
-			EnsureModelPanelFromId(panel);
-			if (!m_Layout.FindFloatMemory(panel, nullptr))
-				m_Layout.FloatMemory.push_back({ panel, Wui::WuiRect { 220.0f, 160.0f, 620.0f, 660.0f } });
-		}
-		if (panel.rfind(kPrefabPanelPrefix, 0) == 0)
-		{
-			EnsurePrefabPanelFromId(panel);
-			if (!m_Ctx)
-				return false;
-			const auto attached = std::find(m_AttachedPanels.begin(), m_AttachedPanels.end(), panel);
-			FloatWindowHost* host = FindFloatHost(panel);
-			const bool visibleWindow = host && !host->IsHidden();
-			if (attached != m_AttachedPanels.end() || visibleWindow)
-				TogglePanel(*m_Ctx, panel);
-			else
-				OpenPrefabWindow(panel.substr(std::strlen(kPrefabPanelPrefix)));
-			return true;
-		}
-		if (panel.rfind(kScriptPanelPrefix, 0) == 0)
-		{
-			EnsureScriptPanelFromId(panel);
-			if (!m_Ctx)
-				return false;
-			const auto attached = std::find(m_AttachedPanels.begin(), m_AttachedPanels.end(), panel);
-			FloatWindowHost* host = FindFloatHost(panel);
-			const bool visibleWindow = host && !host->IsHidden();
-			if (attached != m_AttachedPanels.end() || visibleWindow)
-				TogglePanel(*m_Ctx, panel);
-			else
-				OpenScriptEditorNow(panel.substr(std::strlen(kScriptPanelPrefix)));
-			return true;
-		}
-		if (IsPluginPanelId(panel))
-		{
-			EnsurePluginPanelFromId(panel);
-			if (!m_Ctx || !IsDeclaredPanel(panel))
-				return false;
-			const auto attached = std::find(m_AttachedPanels.begin(), m_AttachedPanels.end(), panel);
-			FloatWindowHost* host = FindFloatHost(panel);
-			const bool visibleWindow = host && !host->IsHidden();
-			if (attached != m_AttachedPanels.end() || visibleWindow)
-				TogglePanel(*m_Ctx, panel);
-			else
-				OpenPanelAttached(panel);
-			return true;
-		}
-		if (!m_Ctx)
-			return false;
-		TogglePanel(*m_Ctx, panel);
-		return true;
+bool EditorShell::ReadUiScriptDraft(const std::filesystem::path& path, std::string& source, std::string& error) const
+{
+	for (const auto& [key, panel] : m_PanelRegistry)
+	{
+		const auto* tab = dynamic_cast<const ScriptEditorPanel*>(panel.get());
+		if (tab && tab->ReadUiScriptDraft(path, source, error)) return true;
 	}
+	return false;
+}
 
+void EditorShell::OnUiAssetMoved(const std::filesystem::path& from, const std::filesystem::path& to)
+{
+	// Rekey existing views in place. Closing/reopening would discard the code
+	// buffer, caret and window grouping, and leave a stale entry at the old path.
+	std::vector<std::pair<std::string, std::string>> renamed;
+	for (const auto& [key, panel] : m_PanelRegistry)
+	{
+		auto* script = dynamic_cast<ScriptEditorPanel*>(panel.get());
+		if (!script) continue;
+		script->SyncLayoutPath();
+		if (key != script->Id()) renamed.emplace_back(key, script->Id());
+	}
+	const auto root = World::Paths::AssetRoot();
+	if (auto scene = m_Editor.GetActiveScene())
+		UiAssetOperations::RemapEntry(root, from, to, scene->GetWorldSettings().UiEntry);
+	if (auto settings = m_PanelRegistry.find("settings"); settings != m_PanelRegistry.end())
+		if (auto* panel = dynamic_cast<SettingsPanel*>(settings->second.get()))
+			panel->RefreshUiEntry([&](std::string& entry) { UiAssetOperations::RemapEntry(root, from, to, entry); });
+	if (!UiAssetOperations::LastMoveWarning().empty()) PushNotice(UiAssetOperations::LastMoveWarning());
+	for (auto& logical : m_PendingScriptOpen)
+	{
+		if (!UiDocumentSession::IsLuau(logical)) continue;
+		const auto tail = (root / std::filesystem::u8path(logical)).lexically_normal().lexically_relative(from);
+		if (tail.empty() || *tail.begin() == "..") continue;
+		const auto moved = tail == "." ? to : to / tail;
+		logical = moved.lexically_relative(root).generic_u8string();
+	}
+	for (const auto& [oldId, newId] : renamed)
+	{
+		// An existing layout session at the target is rejected before the
+		// filesystem move. A cached missing-file tab can still occupy the ID.
+		if (m_PanelRegistry.count(newId))
+		{
+			PushNotice("Cannot attach the renamed script: an existing tab occupies " + newId);
+			continue;
+		}
+		auto* window = FindFloatHost(oldId);
+		// Changing the owner key remounts the entire window, including its inactive tabs.
+		if (window && m_Ctx)
+			for (const auto& id : window->Panels()) MovePanelState(id, *m_Ctx);
+		auto entry = m_PanelRegistry.extract(oldId);
+		entry.key() = newId;
+		m_PanelRegistry.insert(std::move(entry));
+		auto update = [&](std::string& id) { if (id == oldId) id = newId; };
+		for (auto* list : { &m_Panels, &m_AttachedPanels, &m_PendingPanelCloses })
+			for (auto& id : *list) update(id);
+		for (auto& item : m_PendingFloatRestore)
+		{
+			for (auto& id : item.Panels) update(id);
+			update(item.Active);
+		}
+		for (auto* list : { &m_Layout.Floating, &m_Layout.FloatMemory })
+			for (auto& item : *list) { update(item.Panel); update(item.Group); }
+		for (auto* table : { &m_LastFloatRects, &m_LastFloatScreenRects })
+		{
+			auto position = table->extract(oldId);
+			if (position.empty()) continue;
+			position.key() = newId;
+			table->erase(newId);
+			table->insert(std::move(position));
+		}
+		for (auto* id : { &m_ActiveWindowTag, &m_PanelModalOwner, &m_AttachTagPress, &m_AttachTagDrag,
+			&m_TabDragPanel, &m_DragPanel, &m_MovingFloat, &m_FloatResize, &m_BringFloatFront, &m_DropTargetPanel })
+			update(*id);
+		update(m_MenuEditingPanel);
+		update(m_LastEditingPanel);
+		if (window)
+		{
+			window->RenamePanel(oldId, newId);
+			if (!window->IsHidden() && m_Ctx)
+				for (const auto& id : window->Panels()) MovePanelState(id, window->Context());
+		}
+	}
+	if (!renamed.empty()) SaveLayout();
+}
+
+
+bool EditorShell::EnsurePanelInstance(const std::string& panel)
+{
+	if (!IsDeclaredPanel(panel)) return false;
+	if (!m_PanelRegistry.count(panel))
+	{
+		const auto* spec = DynamicPanel(panel);
+		if (!spec) return false;
+		(this->*spec->Ensure)(panel);
+	}
+	const auto found = m_PanelRegistry.find(panel);
+	return found != m_PanelRegistry.end() && found->second;
+}
+
+bool EditorShell::AiClosePanel(const std::string& panel)
+{
+	if (!m_Ctx || !IsDeclaredPanel(panel)) return false;
+	// A repeated close must neither create an instance nor activate a background tab.
+	if (std::strcmp(PanelStateLabel(panel), "hidden") == 0) return true;
+	if (IsIndependentPanel(panel))
+	{
+		// Use the regular close path so dirty documents still get their prompts.
+		TogglePanel(*m_Ctx, panel);
+	}
+	else
+	{
+		if (m_Layout.IsFloating(panel)) HideFloatPanel(panel, m_Ctx);
+		const auto before = m_Layout.Serialize();
+		if (m_Layout.RemoveTab(panel)) RecordDockChange(*m_Ctx, "close", panel, before);
+	}
+	if (std::strcmp(PanelStateLabel(panel), "hidden") != 0) return false;
+	SaveLayout();
+	return true;
+}
+
+bool EditorShell::AiTogglePanel(const std::string& panel)
+{
+	if (!m_Ctx || !IsDeclaredPanel(panel)) return false;
+	if (IsIndependentPanel(panel) && std::strcmp(PanelStateLabel(panel), "hidden") != 0)
+		return AiClosePanel(panel);
+	if (!EnsurePanelInstance(panel)) return false;
+	TogglePanel(*m_Ctx, panel);
+	return true;
+}
 
 bool EditorShell::AiDetachPanel(const std::string& panel, std::string* message){
 		auto fail = [message](const std::string& text)
@@ -113,8 +155,8 @@ bool EditorShell::AiDetachPanel(const std::string& panel, std::string* message){
 				*message = text;
 			return false;
 		};
-		if (panel.empty() || !IsDeclaredPanel(panel))
-			return fail("unknown panel '" + panel + "'");
+		if (!EnsurePanelInstance(panel))
+			return fail("unavailable panel '" + panel + "'");
 		if (!IsIndependentPanel(panel))
 			return fail("panel '" + panel + "' is a docked panel; ui.detach/ui.attach only apply to independent windows");
 
@@ -164,90 +206,19 @@ bool EditorShell::AiActivatePanel(const std::string& panel, std::string* message
 			if (message) *message = text;
 			return false;
 		};
-		if (panel.empty())
-			return fail("unknown panel '" + panel + "'");
-		if (panel.rfind(kClothPanelPrefix, 0) == 0 && IsDeclaredPanel(panel))
-		{
-			EnsureClothPanelFromId(panel);
-			OpenPanelAttached(panel);
-			if (message) *message = "opened and activated " + panel;
-			return true;
-		}
-		if (panel.rfind("material:", 0) == 0)
-		{
-			EnsureMaterialPanelFromId(panel);
-			OpenPanelAttached(panel);
-			if (message) *message = "opened and activated " + panel;
-			return true;
-		}
-		if (panel.rfind("model:", 0) == 0)
-		{
-			std::string modelPath = panel.substr(6);
-			OpenModelPreview(modelPath);
-			if (message) *message = "opened and activated " + panel;
-			return true;
-		}
-		if (panel.rfind("atlas:", 0) == 0)
-		{
-			EnsureAtlasPanelFromId(panel);
-			OpenPanelAttached(panel);
-			if (message) *message = "opened and activated " + panel;
-			return true;
-		}
-		if (panel.rfind("anim:", 0) == 0)
-		{
-			EnsureAnimationPanelFromId(panel);
-			OpenPanelAttached(panel);
-			if (message) *message = "opened and activated " + panel;
-			return true;
-		}
-		if (panel.rfind("tilemap:", 0) == 0)
-		{
-			EnsureTilemapPanelFromId(panel);
-			OpenPanelAttached(panel);
-			if (message) *message = "opened and activated " + panel;
-			return true;
-		}
-		if (!IsDeclaredPanel(panel))
-			return fail("unknown panel '" + panel + "'");
+		if (!EnsurePanelInstance(panel))
+			return fail("unavailable panel '" + panel + "'");
 		if (IsIndependentPanel(panel))
 		{
-			if (std::find(m_AttachedPanels.begin(), m_AttachedPanels.end(), panel) != m_AttachedPanels.end())
-			{
-				m_ActiveWindowTag = panel;
-				if (message) *message = "activated " + panel + " (top-bar tab)";
-				return true;
-			}
-			if (FloatWindowHost* host = FindFloatHost(panel))
-			{
-				host->ActivatePanel(panel);
-				host->Focus();
-				if (message) *message = "activated " + panel + " (independent window)";
-				return true;
-			}
 			OpenPanelAttached(panel);
-			if (message) *message = "opened and activated " + panel;
+			if (std::strcmp(PanelStateLabel(panel), "hidden") == 0)
+				return fail("cannot show panel '" + panel + "'");
+			if (message) *message = "activated " + panel + " (" + PanelStateLabel(panel) + ")";
 			return true;
 		}
-		std::function<bool(Wui::DockNode&)> activateInTree = [&](Wui::DockNode& node) -> bool
+		if (m_Layout.Activate(panel))
 		{
-			if (node.IsTabs())
-			{
-				for (size_t i = 0; i < node.Panels.size(); ++i)
-					if (node.Panels[i] == panel)
-					{
-						node.Active = i;
-						return true;
-					}
-				return false;
-			}
-			for (Wui::DockNode& child : node.Children)
-				if (activateInTree(child))
-					return true;
-			return false;
-		};
-		if (activateInTree(m_Layout.Root))
-		{
+			m_LastEditingPanel = panel;
 			const bool leftAttachedView = !m_ActiveWindowTag.empty();
 			m_ActiveWindowTag.clear();
 			SaveLayout();
@@ -256,8 +227,11 @@ bool EditorShell::AiActivatePanel(const std::string& panel, std::string* message
 					+ (leftAttachedView ? "; left the attached-window view" : "");
 			return true;
 		}
-		if (m_Ctx)
-			TogglePanel(*m_Ctx, panel);
+		if (!m_Ctx) return fail("no UI context yet");
+		TogglePanel(*m_Ctx, panel);
+		if (!m_Layout.Activate(panel)) return fail("cannot activate panel '" + panel + "'");
+		m_ActiveWindowTag.clear();
+		m_LastEditingPanel = panel;
 		if (message) *message = "opened " + panel;
 		return true;
 	}
@@ -270,8 +244,8 @@ bool EditorShell::AiAttachPanel(const std::string& panel, std::string* message){
 				*message = text;
 			return false;
 		};
-		if (panel.empty() || !IsDeclaredPanel(panel))
-			return fail("unknown panel '" + panel + "'");
+		if (!EnsurePanelInstance(panel))
+			return fail("unavailable panel '" + panel + "'");
 		if (!IsIndependentPanel(panel))
 			return fail("panel '" + panel + "' is a docked panel; ui.detach/ui.attach only apply to independent windows");
 
@@ -299,7 +273,7 @@ bool EditorShell::AiAttachPanel(const std::string& panel, std::string* message){
 
 bool EditorShell::AiRequestFloatCapture(const std::string& panel, const std::string& path){
 		FloatWindowHost* host = FindFloatHost(panel);
-		if (!host || host->IsHidden() || path.empty())
+		if (!host || host->IsHidden() || !host->GetPresentTarget() || path.empty())
 			return false;
 		Renderer::RequestPresentCapture(host->GetPresentTarget(), path,
 			static_cast<uint32_t>(host->ScreenRect().W), static_cast<uint32_t>(host->ScreenRect().H));

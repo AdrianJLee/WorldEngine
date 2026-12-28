@@ -349,6 +349,27 @@ int main()
 			CHECK(buffer.Caret() == 4);
 			ClickAt(ctx, buffer, editorRect, editorOptions, 200.0f, 5.0f);
 			CHECK(buffer.Caret() == 8);
+
+			// Cancel the old capture and re-press in the same batch. Position
+			// immediately, then select up to the release, not a later move.
+			WuiInputState press;
+			press.MousePos = { 46, 5 };
+			press.MouseDown[0] = press.MouseClicked[0] = true;
+			press.Events = {
+				{ ctx.Mount(), { 200, 5 }, {}, 1, 0, WuiEventKind::PointerCancel },
+				{ ctx.Mount(), press.MousePos, {}, 1, 0, WuiEventKind::PointerDown }
+			};
+			RunEditorFrame(ctx, buffer, editorRect, editorOptions, press);
+			CHECK(buffer.Caret() == 4 && buffer.Anchor() == 4);
+			WuiInputState release;
+			release.MousePos = { 200, 5 };
+			release.MouseReleased[0] = true;
+			release.Events = {
+				{ ctx.Mount(), { 37, 5 }, {}, 1, 0, WuiEventKind::PointerUp },
+				{ ctx.Mount(), release.MousePos, {}, 1, 0, WuiEventKind::PointerMove }
+			};
+			RunEditorFrame(ctx, buffer, editorRect, editorOptions, release);
+			CHECK(buffer.Caret() == 1 && buffer.Anchor() == 4);
 		}
 
 		{
@@ -483,6 +504,55 @@ int main()
 		}
 
 		{
+			// The source window stays alive but idle after a tear-off. Only
+			// the destination gets future key-up snapshots.
+			WuiContext mainWindow, detached;
+			mainWindow.SetWindowKey("main");
+			mainWindow.SetPanelId("scripts");
+			mainWindow.SetBindingScope(71);
+			detached.SetWindowKey("float:scripts");
+			detached.SetPanelId("previous-panel");
+			detached.SetBindingScope(71);
+			WuiTextBuffer buffer;
+			buffer.SetText(u8"你A好");
+			buffer.SetCaret(3, false);
+			buffer.SetCaret(4, true);
+			mainWindow.SetFocus(HashId("test.editor"));
+			WuiInputState held;
+			held.KeyDown = { World::KeyCodes::KP7 };
+			RunEditorFrame(mainWindow, buffer, editorRect, editorOptions, held);
+			mainWindow.SetPanelId("");
+			CHECK(mainWindow.MoveBindingScopeTo(71, detached));
+			const auto& focus = WuiTextFocus::Get();
+			CHECK(!mainWindow.IsTextInputActive() && detached.IsTextInputActive());
+			CHECK(focus.Window() == "float:scripts" && focus.Panel() == "scripts");
+			detached.SetPanelId("scripts");
+			WuiInputState cancel = held;
+			cancel.KeyPressed = { World::KeyCodes::Escape, World::KeyCodes::Delete };
+			cancel.KeyDown.insert(cancel.KeyDown.end(), cancel.KeyPressed.begin(), cancel.KeyPressed.end());
+			const auto result = RunEditorFrame(detached, buffer, editorRect, editorOptions, cancel);
+			CHECK(!result.Changed && buffer.Text() == u8"你A好");
+			CHECK(!focus.Active() && focus.BlocksKey(World::KeyCodes::Delete));
+			RunEditorFrame(detached, buffer, editorRect, editorOptions, held);
+			CHECK(focus.BlocksKey(World::KeyCodes::KP7) && !focus.BlocksKey(World::KeyCodes::Delete));
+			RunEditorFrame(detached, buffer, editorRect, editorOptions, {});
+			CHECK(!focus.BlocksShortcuts());
+		}
+
+		{
+			// The first frame can both acquire and cancel an editor.
+			WuiContext ctx;
+			WuiTextBuffer buffer;
+			ctx.SetFocus(HashId("test.editor"));
+			WuiInputState cancel;
+			cancel.KeyDown = cancel.KeyPressed = { World::KeyCodes::Escape };
+			RunEditorFrame(ctx, buffer, editorRect, editorOptions, cancel);
+			CHECK(!ctx.IsTextInputActive() && WuiTextFocus::Get().BlocksKey(World::KeyCodes::Escape));
+			RunEditorFrame(ctx, buffer, editorRect, editorOptions, {});
+			CHECK(!WuiTextFocus::Get().BlocksShortcuts());
+		}
+
+		{
 			WuiTextBuffer buffer;
 			buffer.SetText(u8"ab\tX");
 			CHECK(buffer.ColumnOfOffset(2) == 2);
@@ -607,34 +677,37 @@ int main()
 			const WuiId idA = HashId("script.editor:scripts/A.lua");
 			const WuiId idB = HashId("script.editor:scripts/B.lua");
 
+			// Observe the rendered lines. Persist<T> with a different T would
+			// replace the editor's real state while trying to inspect it.
+			const auto scrollAfterPaint = [&](WuiId id, WuiTextBuffer& buffer, const WuiInputState& input) {
+				float scrollY = -1.0f;
+				auto paintOptions = options;
+				paintOptions.LineDecorator = [&](WuiContext&, int line, const WuiRect& row, float) {
+					const float offset = editorRect.Y + line * row.H - row.Y;
+					CHECK(offset >= 0.0f && (scrollY < 0.0f || scrollY == offset));
+					scrollY = offset;
+				};
+				ctx.BeginFrame(input);
+				CodeEditor(ctx, id, editorRect, buffer, paintOptions);
+				ctx.EndFrame();
+				CHECK(scrollY >= 0.0f);
+				return scrollY;
+			};
 			bufferA.SetCaret(bufferA.Text().size() / 2, false);
-			WuiInputState inputA;
-			ctx.BeginFrame(inputA);
-			CodeEditor(ctx, idA, editorRect, bufferA, options);
-			ctx.EndFrame();
+			const float firstScroll = scrollAfterPaint(idA, bufferA, {});
+			CHECK(firstScroll > 50.0f);
+			CHECK(firstScroll == (bufferA.LineOfOffset(bufferA.Caret()) + 1) * options.LineHeight - editorRect.H);
 
-			struct EditorStateProbe { float ScrollY; };
-			const auto& stateA1 = ctx.Persist<EditorStateProbe>(idA, {});
-			CHECK(stateA1.ScrollY > 50.0f);
-			const float savedScrollA = stateA1.ScrollY;
-
-			WuiInputState inputB;
-			ctx.BeginFrame(inputB);
-			CodeEditor(ctx, idB, editorRect, bufferB, options);
-			ctx.EndFrame();
-
-			const auto& stateB = ctx.Persist<EditorStateProbe>(idB, {});
-			CHECK(stateB.ScrollY == 0.0f);
-
-			const auto& stateA2 = ctx.Persist<EditorStateProbe>(idA, {});
-			CHECK(stateA2.ScrollY == savedScrollA);
-
-			ctx.BeginFrame(WuiInputState{});
-			CodeEditor(ctx, idA, editorRect, bufferA, options);
-			ctx.EndFrame();
-
-			const auto& stateA3 = ctx.Persist<EditorStateProbe>(idA, {});
-			CHECK(stateA3.ScrollY == savedScrollA);
+			// Leave the automatic caret position so a discarded and recreated
+			// editor state cannot accidentally pass the restoration check.
+			WuiInputState wheel;
+			wheel.MousePos = { editorRect.W * 0.5f, editorRect.H * 0.5f };
+			wheel.Wheel = 1.0f;
+			const float savedScrollA = scrollAfterPaint(idA, bufferA, wheel);
+			CHECK(savedScrollA > 50.0f && savedScrollA < firstScroll);
+			CHECK(scrollAfterPaint(idB, bufferB, {}) == 0.0f);
+			CHECK(scrollAfterPaint(idA, bufferA, {}) == savedScrollA);
+			CHECK(scrollAfterPaint(idA, bufferA, {}) == savedScrollA);
 		}
 
 		ClearFakeMeasure();

@@ -1,4 +1,5 @@
 #include "MaterialEditorPanel_Internal.h"
+#include "WUI/Common/PanelTargets.h"
 
 namespace World
 {
@@ -191,7 +192,7 @@ float MaterialEditorPanel::DrawReferences(Wui::WuiContext& ctx, const Wui::WuiRe
 			ctx.SetCursor(Wui::WuiCursor::Hand);
 			ctx.SetTooltip(tooltip);
 		}
-		if (ctx.IsClicked(rowRect))
+		if (ctx.RouteActionTarget(Wui::HashId("material.refs"), rowRect, "button", true, PanelTargets::Id(m_Path)).Activated)
 		{
 			m_RefsOpen = !m_RefsOpen;
 			ctx.RecordOp("material", m_RefsOpen ? "refs-open" : "refs-close", m_Path,
@@ -237,7 +238,7 @@ float MaterialEditorPanel::DrawReferences(Wui::WuiContext& ctx, const Wui::WuiRe
 				ctx.SetCursor(Wui::WuiCursor::Hand);
 				ctx.SetTooltip(itemTooltip);
 			}
-			if (ctx.IsClicked(itemRect))
+			if (ctx.RouteActionTarget(node.Id, itemRect, "button", true, PanelTargets::Id(m_Path)).Activated)
 			{
 				if (host.SelectContentAsset(entry.Path, "material-ref"))
 				{

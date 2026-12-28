@@ -1,4 +1,5 @@
 #include "wldpch.h"
+#include "WUI/Common/PanelTargets.h"
 #include "WUI/Panels/BehaviorTreeEditorPanel.h"
 #include "World/WUI/WuiWidgets.h"
 #include "World/WUI/WuiLocalization.h"
@@ -1220,15 +1221,9 @@ namespace World
 			Wui::HighlightOutline(ctx, cardRect, theme.Border, theme.Radius, 1.0f);
 		}
 
-		const auto& inputState = ctx.Input();
-		if (inputState.MousePos.x >= cardRect.X && inputState.MousePos.x <= cardRect.X + cardRect.W &&
-			inputState.MousePos.y >= cardRect.Y && inputState.MousePos.y <= cardRect.Y + cardRect.H)
-		{
-			if (inputState.MouseClicked[0])
-			{
-				m_SelectedNodeId = nodeId;
-			}
-		}
+		if (PanelTargets::Action(ctx, "behavior.node." + std::to_string(nodeId), cardRect,
+			node->Title, theme, true, PanelTargets::Id(m_LogicalPath + "/" + node->Title), "tree-item").Activated)
+			m_SelectedNodeId = nodeId;
 
 		const Wui::WuiRect badgeRect { cardX + 4.0f, curY + 6.0f, 38.0f, 22.0f };
 		Wui::WuiColor badgeBg = NodeKindToColor(node->Kind);

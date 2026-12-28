@@ -16,6 +16,7 @@ namespace World::Rhi::Vulkan
 		~VulkanSwapchain() override;
 		AcquireResult AcquireNext(const Handle<Semaphore>& signalWhenReady = nullptr) override;
 		void Present(const Handle<Semaphore>& waitBeforePresent = nullptr) override;
+		VkResult LastPresentResult() const { return m_LastPresent; }
 		Extent2D GetExtent() const override;
 		void Resize(Extent2D extent) override;
 		VkSwapchainKHR GetSwapchain() const { return m_Swapchain; }
@@ -24,6 +25,7 @@ namespace World::Rhi::Vulkan
 			const Handle<Semaphore>& signalAfter = nullptr, const Handle<Semaphore>& waitBefore = nullptr);
 	private:
 		VulkanDevice& m_Device;
+		VkResult m_LastPresent = VK_NOT_READY;
 		SwapchainDesc m_Desc;
 		VkSurfaceKHR m_Surface = VK_NULL_HANDLE;
 		VkSwapchainKHR m_Swapchain = VK_NULL_HANDLE;

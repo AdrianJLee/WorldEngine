@@ -23,10 +23,11 @@ namespace World::UI
 		ScaleWithScreenSize,     // Interpolates between width and height aspect ratios by Match parameter
 		Expand,
 		Shrink,
+		Responsive,
 	};
 
-	const char* UiScaleModeName(UiScaleMode mode);
-	bool ParseUiScaleMode(std::string_view name, UiScaleMode& out);
+	WLD_API const char* UiScaleModeName(UiScaleMode mode);
+	WLD_API bool ParseUiScaleMode(std::string_view name, UiScaleMode& out);
 
 	struct UiDesign
 	{
@@ -71,6 +72,14 @@ namespace World::UI
 	{
 		glm::vec2 PhysicalSize { 1280.0f, 720.0f };
 		float DpiScale = 1.0f;
+		float TextScale = 1.0f;
+		float Projection = 1.0f;
+		glm::vec4 DeviceInsets { 0.0f }; // left, top, right, bottom in surface units
+		glm::vec2 PhysicalOrigin { 0.0f };
+		bool LogicalUnits = false;
+		float UiScale = 1.0f;
+		float MinScale = 1.0f;
+		float MaxScale = 2.0f;
 	};
 
 	struct WLD_API UiViewport
@@ -80,6 +89,11 @@ namespace World::UI
 		glm::vec2 PhysicalOrigin { 0.0f, 0.0f };
 		float Scale = 1.0f;
 		Wui::WuiRect ContentRect { 0, 0, 1920, 1080 };
+		// Scale additionally contains any editor camera projection. LayoutScale
+		// never does, so zooming the canvas cannot change wrapping or breakpoints.
+		float LayoutScale = 1.0f;
+		float TextScale = 1.0f;
+		Wui::WuiRect FullRect { 0, 0, 1920, 1080 };
 
 		glm::vec2 DesignToPhysical(glm::vec2 p) const { return PhysicalOrigin + p * Scale; }
 		glm::vec2 PhysicalToDesign(glm::vec2 p) const { return (p - PhysicalOrigin) / Scale; }

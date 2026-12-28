@@ -1,4 +1,5 @@
 #include "wldpch.h"
+#include "World/UI/UiNodeRemap.h"
 #include "World/UI/UiLuauDocument.h"
 
 #include <Luau/Allocator.h>
@@ -118,6 +119,7 @@ namespace World::UI
 			Luau::AstNameTable Names { Allocator };
 			Table* Root = nullptr;
 			std::map<std::string, std::pair<Expr*, Value>> Nodes;
+			UiNodeRemap Remap;
 			std::string Eol;
 
 			explicit Source(std::string_view source) : Text(source),
@@ -350,8 +352,11 @@ namespace World::UI
 					const bool separated = delimiter < start && (Text[delimiter] == ',' || Text[delimiter] == ';');
 					const size_t nameStart = SkipTrivia(delimiter + (separated ? 1 : 0), start);
 					const std::string name = list ? std::string() : StringOf(item.key);
-					visited.insert(name);
-					const bool keep = list ? i < after.size() : (after[name] || !before[name]);
+					// A copied responsive rule changes its key, not its position or its
+					// inline comments. Only rewrite a declared field in a proven rekey.
+					const auto dest = key == "Props" && before[name] ? Remap.PropertyName(name) : name;
+					visited.insert(dest);
+					const bool keep = list ? i < after.size() : (after[dest] || !before[name]);
 					// Keep trivia on either side of a field separator, including line
 					// comments. Never search for a comma inside an expression or a string.
 					out.append(Text.substr(cursor, delimiter - cursor));
@@ -360,12 +365,18 @@ namespace World::UI
 					out.append(Text.substr(trivia, nameStart - trivia));
 					if (keep)
 					{
-						out.append(Text.substr(nameStart, start - nameStart));
+						if (dest == name) out.append(Text.substr(nameStart, start - nameStart));
+						else
+						{
+							out.append(Text.substr(nameStart, Begin(item.key) - nameStart));
+							out += Quote(dest);
+							out.append(Text.substr(End(item.key), start - End(item.key)));
+						}
 						if (list && nodes) out += Element(after[i], key, depth + 1);
 						else if (list) out += Patch(item.value, before[i], after[i], key, depth + 1);
-						else if (!after[name]) out += Slice(item.value);
-						else if (!before[name]) out += Emit(after[name], name, depth + 1);
-						else out += Patch(item.value, before[name], after[name], name, depth + 1);
+						else if (!after[dest]) out += Slice(item.value);
+						else if (!before[name]) out += Emit(after[dest], dest, depth + 1);
+						else out += Patch(item.value, before[name], after[dest], dest, depth + 1);
 						hasValue = true;
 					}
 					cursor = End(item.value);
@@ -451,7 +462,28 @@ namespace World::UI
 			const auto before = YAML::Load(UiDocumentIO::Serialize(original));
 			const auto after = YAML::Load(UiDocumentIO::Serialize(document));
 			writer.Index(writer.Root, before);
-			if (original.FormatVersion == kUiDocumentFormatVersion)
+			// An independent copy rekeys every node but keeps the declaration
+			// intact. Match by alias only after proving this is a pure rekey.
+			bool copy = false;
+			if (original.DocumentKey != document.DocumentKey && !document.DocumentKey.empty() &&
+				original.FormatVersion == kUiDocumentIdentityVersion)
+			{
+				auto comparable = original;
+				comparable.DocumentKey = document.DocumentKey;
+				UiNodeRemap remap;
+				std::map<std::string, const UiNode*> targets;
+				document.ForEachNode([&](const UiNode& node, const std::string&) { targets.emplace(node.Id, &node); });
+				comparable.ForEachNode([&](UiNode& node, const std::string&) {
+					if (const auto target = targets.find(node.Id); target != targets.end())
+					{
+						remap.Bind(node.NodeKey, node.Id, *target->second);
+						node.NodeKey = target->second->NodeKey;
+					}
+				});
+				copy = remap.Rewrite(comparable, nullptr) && UiDocumentsEquivalent(comparable, document);
+				if (copy) writer.Remap = std::move(remap);
+			}
+			if (original.FormatVersion == kUiDocumentFormatVersion || copy)
 				writer.MatchLegacyNodes(original, document);
 			std::string candidate(source.substr(0, writer.Begin(writer.Root)));
 			candidate += writer.Patch(writer.Root, before, after, {}, 0);

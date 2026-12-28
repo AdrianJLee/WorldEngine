@@ -18,6 +18,7 @@ namespace World
 	FloatWindowHost::FloatWindowHost(std::string panel, std::string title, const Wui::WuiRect& screenRect, Callbacks callbacks)
 		: m_Panel(std::move(panel)), m_Title(std::move(title)), m_Callbacks(std::move(callbacks))
 	{
+		m_Context.SetDeferredPresentation(true);
 		m_Panels.push_back(m_Panel);
 		m_Active = 0;
 		WindowProps props(m_Title,
@@ -54,7 +55,9 @@ namespace World
 			return true;
 		};
 		const bool skipTarget = std::getenv("WLD_FLOAT_NO_TARGET") != nullptr;
-		if (!skipTarget && Renderer::GetBackendName() == "vulkan")
+		// OpenGL windows also need a distinct presentation identity. A null
+		// target means the main window to both receipt and capture routing.
+		if (!skipTarget)
 		{
 			PresentTargetDesc desc;
 			desc.NativeWindow = m_Window->GetNativeWindow();
@@ -65,8 +68,29 @@ namespace World
 		}
 	}
 
+	void FloatWindowHost::RenamePanel(const std::string& oldId, const std::string& newId)
+	{
+		if (oldId == newId || !Contains(oldId)) return;
+		const std::string oldKey = "float:" + m_Panel;
+		Wui::WuiScriptedInput::Get().ClearWindow(oldKey);
+		Wui::WuiAccessibility::Get().ClearPanel(oldKey, oldId);
+		std::replace(m_Panels.begin(), m_Panels.end(), oldId, newId);
+		for (auto* key : { &m_CloseRequest, &m_PendingTabDrag, &m_PressedTab })
+			if (*key == oldId) *key = newId;
+		if (m_Panel == oldId)
+		{
+			m_Panel = newId;
+			const auto windowKey = "float:" + newId;
+			m_Context.SetWindowKey(windowKey);
+			if (m_Window) m_Window->SetWindowKey(windowKey);
+		}
+		m_Title = TitleOf(ActivePanel());
+		if (m_Window) m_Window->SetTitle(m_Title);
+	}
+
 	FloatWindowHost::~FloatWindowHost()
 	{
+		Wui::WuiScriptedInput::Get().ClearWindow("float:" + m_Panel);
 		if (m_Window)
 			m_Window->SetEventCallback(Window::EventCallbackFn {});
 		if (m_Window)
@@ -109,7 +133,6 @@ namespace World
 			return true;
 		const std::string windowKey = "float:" + m_Panel;
 		const glm::vec2 designSize = input.ViewportSize;
-		Wui::WuiAccessibility::Get().BeginFrame(windowKey, designSize);
 		m_Context.SetWindowKey(windowKey);
 		Wui::WuiScriptedInput::Get().Apply(windowKey, input);
 		m_Context.BeginFrame(input);
@@ -120,9 +143,13 @@ namespace World
 		if (m_Target)
 			Renderer::ResizePresentTarget(m_Target, static_cast<uint32_t>(size.x), static_cast<uint32_t>(size.y));
 		m_Window->MakeCurrent();
-		if (Renderer::BeginFramePresent(m_Target))
+		const bool vulkan = Renderer::GetBackendName() == "vulkan";
+		const auto before = Renderer::PresentedUiCount(m_Target);
+		bool rendered = false;
+		if ((!vulkan || m_Target) && Renderer::BeginFramePresent(m_Target))
 		{
 			m_Backend.Render(m_Context.Commands(), m_Context.OverlayCommands());
+			rendered = m_Backend.Submitted();
 			Renderer::FlushPresentCaptures();
 			Renderer::EndFramePresent(m_Target);
 		}
@@ -135,7 +162,8 @@ namespace World
 					static_cast<uint32_t>(size.x), static_cast<uint32_t>(size.y));
 		}
 		CaptureScreenSequence(size.x, size.y);
-		m_Window->SwapBuffers();
+		if (rendered) m_Window->SwapBuffers();
+		m_Context.PresentFrame(rendered && (!vulkan || Renderer::PresentedUiCount(m_Target) != before));
 		return true;
 	}
 
@@ -190,6 +218,8 @@ namespace World
 
 	void FloatWindowHost::RecreateWindow()
 	{
+		Wui::WuiScriptedInput::Get().ClearWindow("float:" + m_Panel);
+		m_Context.SetWindowKey({});
 		if (!m_Window)
 			return;
 
@@ -227,7 +257,7 @@ namespace World
 		m_Backend.SetCursorWindow(m_Window->GetNativeWindow());
 		m_Backend.SetViewportSize({ static_cast<float>(m_Window->GetWidth()),
 			static_cast<float>(m_Window->GetHeight()) });
-		if (Renderer::GetBackendName() == "vulkan")
+		if (std::getenv("WLD_FLOAT_NO_TARGET") == nullptr)
 		{
 			PresentTargetDesc desc;
 			desc.NativeWindow = m_Window->GetNativeWindow();
@@ -247,6 +277,7 @@ namespace World
 		{
 			Wui::WuiTextFocus::Get().BeginContextFrame(&m_Context);
 			Wui::WuiAccessibility::Get().ClearWindow("float:" + m_Panel);
+			Wui::WuiScriptedInput::Get().ClearWindow("float:" + m_Panel);
 		}
 		if (!m_Window)
 			return;
@@ -302,6 +333,29 @@ namespace World
 	{
 		if (panel.empty() || Contains(panel))
 			return false;
+		if (m_Panels.empty())
+		{
+			// The shell has already moved the old panel scopes out of this host.
+			// Reuse the native window, but remount input even if the same panel returns.
+			const auto oldKey = "float:" + m_Panel;
+			Wui::WuiScriptedInput::Get().ClearWindow(oldKey);
+			Wui::WuiAccessibility::Get().ClearWindow(oldKey);
+			m_Context.SetWindowKey({});
+			m_Panel = panel;
+			m_Title = TitleOf(panel);
+			m_MenuOpen = m_TabPressArmed = m_TabDragActive = m_TabDropHighlight = false;
+			m_CloseRequest.clear();
+			m_PendingTabDrag.clear();
+			m_PressedTab.clear();
+			m_PendingCapture.clear();
+			const auto key = "float:" + m_Panel;
+			m_Context.SetWindowKey(key);
+			if (m_Window)
+			{
+				m_Window->SetWindowKey(key);
+				m_Window->SetTitle(m_Title);
+			}
+		}
 		m_Panels.push_back(panel);
 		if (activate)
 			m_Active = m_Panels.size() - 1;
@@ -316,6 +370,7 @@ namespace World
 		if (it == m_Panels.end())
 			return false;
 		const size_t index = static_cast<size_t>(it - m_Panels.begin());
+		const bool ownerRemoved = panel == m_Panel;
 		m_Panels.erase(it);
 		if (m_Panels.empty())
 			m_Active = 0;
@@ -323,6 +378,21 @@ namespace World
 			--m_Active;
 		else if (m_Active >= m_Panels.size())
 			m_Active = m_Panels.size() - 1;
+		if (ownerRemoved && !m_Panels.empty())
+		{
+			const auto oldKey = "float:" + m_Panel;
+			Wui::WuiScriptedInput::Get().ClearWindow(oldKey);
+			Wui::WuiAccessibility::Get().ClearWindow(oldKey);
+			m_Panel = m_Panels.front();
+			const auto key = "float:" + m_Panel;
+			m_Context.SetWindowKey(key);
+			m_Title = TitleOf(ActivePanel());
+			if (m_Window)
+			{
+				m_Window->SetWindowKey(key);
+				m_Window->SetTitle(m_Title);
+			}
+		}
 		WLD_CORE_INFO("[float] panel '{0}' removed from independent window '{1}' ({2} tabs left)",
 			panel, m_Panel, m_Panels.size());
 		return true;

@@ -1,4 +1,4 @@
-"""Drive the native three-column New menu in a private Editor and reload its files.
+"""Exercise browser pointer ownership and the New menu in an isolated native Editor.
 
 python -B tests/Ui/ContentBrowserMenuSmoke.py --build build/x64-Debug --out build/menu-smoke
 """
@@ -37,18 +37,20 @@ def wait(description, probe, timeout=6):
 
 
 @contextmanager
-def editor(exe, project, out, label, width=1920):
+def editor(exe, project, out, label, width=1920, restore_layout=None):
     # A full-width browser lets the same asset grid exercise both window edges.
     layout = out / (label + ".layout.json")
     layout.write_text(json.dumps({"version": 2, "root": {
         "type": "split", "direction": "column", "ratio": .52, "children": [
             {"type": "tabs", "panels": ["view", "hierarchy", "properties"], "active": 0},
             {"type": "tabs", "panels": ["content_browser", "memory"], "active": 0}]}}), encoding="utf-8")
+    if restore_layout is not None:
+        layout.write_bytes(restore_layout.read_bytes())
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
     env = {k: v for k, v in os.environ.items() if not k.startswith("WLD_")}
-    env.update(WLD_WINDOW_HIDDEN="1", WLD_HEADLESS="1", WLD_RESTORE_WINDOWS="0", WLD_UI_SCALE="1",
+    env.update(WLD_WINDOW_HIDDEN="1", WLD_HEADLESS="1", WLD_RESTORE_WINDOWS="layout" if restore_layout else "none", WLD_UI_SCALE="1",
                WLD_WINDOW_SIZE=f"{width}x1080", WLD_WUI_LAYOUT_PATH=str(layout), WLD_U30_TRACE="1",
                WLD_MCP_AUTO_LAUNCH="0", WLD_PROJECT_DIR=str(project))
     scene = project / "assets/scenes/ScriptingShowcase.wlevel"
@@ -70,7 +72,7 @@ def editor(exe, project, out, label, width=1920):
                     reply = json.loads(reader.readline(16 * 1024 * 1024))
             check(reply["seq"] == seq and reply["ok"], (cmd, reply))
             value = reply.get("result")
-            return json.loads(value) if cmd in ("ui.tree", "ui.authoring.snapshot") and isinstance(value, str) else value
+            return json.loads(value) if cmd in ("hello", "ui.tree", "ui.authoring.snapshot") and isinstance(value, str) else value
 
         def ready():
             check(process.poll() is None, log)
@@ -78,7 +80,12 @@ def editor(exe, project, out, label, width=1920):
 
         try:
             wait("private control channel", ready, 150)
-            wait("content browser", lambda: any(n["panel"] == "content_browser" for n in send("ui.tree")), 30)
+            if restore_layout is not None:
+                wait("restored UI", lambda: send("ui.tree"), 30)
+            else:
+                wait("content browser", lambda: any(n["panel"] == "content_browser" for n in send("ui.tree")), 30)
+            send.port = port
+            send.pid = process.pid
             yield send
         finally:
             try:
@@ -90,6 +97,59 @@ def editor(exe, project, out, label, width=1920):
                     process.kill()
                     process.wait()
         check(process.returncode == 0, (process.returncode, log))
+
+
+def same_frame_clicks(send, first, last, after):
+    """Post a burst to this hidden Editor only. AI commands individually cross frame boundaries."""
+    import ctypes
+    from ctypes import wintypes
+
+    user = ctypes.WinDLL("user32", use_last_error=True)
+    candidates = []
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def collect(handle, _):
+        hwnd = wintypes.HWND(handle)
+        pid = wintypes.DWORD()
+        user.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        if pid.value == send.pid:
+            name = ctypes.create_unicode_buffer(64)
+            client = wintypes.RECT()
+            if (user.GetClassNameW(hwnd, name, len(name)) and name.value.startswith("GLFW")
+                    and user.GetClientRect(hwnd, ctypes.byref(client)) and client.right and client.bottom):
+                candidates.append((client.right * client.bottom, handle))
+        return True
+
+    check(user.EnumWindows(collect, 0) and candidates, ("Editor window", send.pid))
+    hwnd = wintypes.HWND(max(candidates)[1])
+
+    def post(message, point, buttons=0):
+        x, y = point
+        check(user.PostMessageW(hwnd, message, buttons, x | (y << 16)), ("PostMessageW", message, point))
+
+    ids = [str(widget(key)) for key, _ in (first, last)]
+    for _ in range(3):
+        previous = set(send("ops.tail", count=80).splitlines())
+        for _, point in (first, last):
+            post(0x0200, point)     # WM_MOUSEMOVE
+            post(0x0201, point, 1)  # WM_LBUTTONDOWN
+            post(0x0202, point)     # WM_LBUTTONUP
+        post(0x0200, after)         # A different hover must not inherit either click.
+
+        def edges():
+            lines = [line.split() for line in send("ops.tail", count=80).splitlines() if line not in previous]
+            events = [(r[1], r[2], r[3]) for r in lines if len(r) >= 4 and r[3] in ids
+                      and r[2] in ("input/press", "input/release")]
+            return events if len(events) >= 4 else None
+
+        events = wait("both native press/release pairs", edges)
+        if len({frame for frame, _, _ in events}) == 1:
+            check(sorted((event, target) for _, event, target in events) ==
+                  sorted((event, target) for event in ("input/press", "input/release") for target in ids), events)
+            print("Same-frame clicks", events, flush=True)
+            return
+        # A frame boundary split the burst. Alternate targets keep double-click detection out of the test.
+    raise AssertionError(("No same-frame burst observed", events))
 
 
 def exercise(send, project, out, compact=False):
@@ -115,12 +175,109 @@ def exercise(send, project, out, compact=False):
         mouse("press", x, y, button)
         mouse("release", x, y, button)
 
+    def browser_input():
+        def selected(path):
+            wait("selection " + path, lambda: row("browser.selection")["value"] == path)
+
+        def rename_then_cancel(target, menu, name):
+            node = row(target)
+            send("ui.invoke", window="main", panel="content_browser", id=node["id"], kind=node["kind"], button=1)
+            row(menu)
+            check(widget(root) not in nodes(), "Item context also opened the blank menu")
+            if node["kind"] == "asset-slice":
+                selected(name)
+            click(*center(menu))
+            check(row("browser.rename")["value"] == name, ("Wrong rename target", name))
+            send("ui.key", id=widget("browser.rename"), key="Escape")
+            wait("rename cancellation", lambda: widget("browser.rename") not in nodes())
+
+        def drag(start, end):
+            x, y = start
+            mouse("press", x, y)
+            mouse("move", x + 12, y)
+            mouse("move", *end)
+            mouse("release", *end)
+
+        ai, animation, audio = ("browser.slice." + name for name in ("ai", "animation", "audio"))
+        tree = "browser.tree.ai"
+        row(tree)
+        # Two clicks in reverse paint order, then a move to a third tile.
+        same_frame_clicks(send, (animation, center(animation)), (ai, center(ai)), center(audio))
+        selected("ai")
+        # A range selection followed by Ctrl-toggle must leave the original anchor selected.
+        send("ui.invoke", panel="content_browser", kind="asset-slice", id=widget(animation), shift=1)
+        selected("animation")
+        send("ui.invoke", panel="content_browser", kind="asset-slice", id=widget(animation), ctrl=1)
+        selected("ai")
+        rename_then_cancel(audio, "browser.item.rename", "audio")
+        rename_then_cancel(tree, "browser.tree.menu.rename", "ai")
+
+        source = assets / "README-animation-showcase.md"
+        moved = assets / "ai" / source.name
+        check(source.is_file() and not moved.exists(), source)
+        original = source.read_bytes()
+        file_key = "browser.slice." + source.name
+        x, y, w, h = row(file_key)["rect"]
+        gap = round(x + w / 2), round(y - 4)
+        check(not any(tx <= gap[0] <= tx + tw and ty <= gap[1] <= ty + th
+                      for tx, ty, tw, th in (n["rect"] for n in nodes().values() if n["kind"] == "asset-slice")),
+              ("Expected an empty grid gap", gap))
+        # A press outside a file must never arm it as a drag source.
+        mouse("press", *gap)
+        mouse("move", *center(file_key))
+        mouse("move", *center(tree))
+        mouse("release", *center(tree))
+        check(source.is_file() and not moved.exists(), "Sliding in from the gap moved a file")
+        mouse("press", *center(animation))
+        check(row("browser.selection")["value"] == "audio", "Grid activated before release")
+        mouse("release", *gap)
+        check(row("browser.selection")["value"] == "audio", "Release outside selected a tile")
+        mouse("press", *center(tree))
+        check(widget("browser.crumb.1") not in nodes(), "Tree navigated before release")
+        mouse("release", *gap)
+        check(widget("browser.crumb.1") not in nodes(), "Release outside navigated the tree")
+
+        # Move a real sample file into a tree folder and back via the visible breadcrumb.
+        drag(center(file_key), center(tree))
+        wait("drop into ai", lambda: moved.is_file() and not source.exists())
+        check(moved.read_bytes() == original, "File contents changed on drop")
+        click(*center(tree))
+        nested = "browser.slice.ai/" + source.name
+        row(nested)
+        drag(center(nested), center("browser.crumb.0"))
+        wait("drop back to root", lambda: source.is_file() and not moved.exists())
+        check(source.read_bytes() == original, "File contents changed on return")
+        click(*center("browser.crumb.0"))
+        row(file_key)
+        click(*center("browser.more"))
+        click(*center("browser.toolbar.menu.2"))
+        wait("list rows", lambda: row(ai)["rect"][3] < h)
+        click(*center(ai))
+        selected("ai")
+        click(*center("browser.more"))
+        click(*center("browser.toolbar.menu.2"))
+        wait("grid tiles", lambda: row(ai)["rect"][3] == h)
+        x, y = center(animation)
+        click(x, y)
+        click(x, y)
+        check(row("browser.crumb.1")["label"] == "animation", "Double-click opened the wrong folder")
+        click(*center("browser.crumb.0"))
+        row(file_key)
+        print("Browser capture, context selection, rename, file round-trip, list and double-click passed", flush=True)
+
     def open_new(side):
         # Use the gap between real tiles, not an assumed empty grid cell.
         tiles = sorted(n["rect"] for n in nodes().values() if n["kind"] == "asset-slice")
         gaps = sorted({round(x - 4) for x, y, w, h in tiles if x > 250})
         check(gaps, "Expected multiple columns in the sample asset grid")
-        click(min(gaps, key=lambda x: abs(x - (1599 if side == "left" else 328))), 970, "right")
+        # There may be only a handful of populated tiles. Use empty space
+        # past the last tile to anchor the right edge when necessary.
+        edge = send("hello")["window"][0] - 32
+        x = min(gaps, key=lambda x: abs(x - 328))
+        if side == "left":
+            x = max(gaps + [edge] if all(not (tx <= edge < tx + tw and ty <= 970 < ty + th)
+                                         for tx, ty, tw, th in tiles) else gaps)
+        click(x, 970, "right")
         click(*center(root))
         row(prefix + "cat.ui")
         check(widget(prefix + "sub.ui") not in nodes(), "Stale submenu after reopening")
@@ -172,17 +329,20 @@ def exercise(send, project, out, compact=False):
         print("Compact navigation, Back, Escape and leaf creation passed", flush=True)
         return
 
+    browser_input()
     open_new("left")
     for category, leaf in (("material", "shader"), ("vfx", "vfx"), ("2d", "tilemap"),
                            ("audio", "sound_synth"), ("physics", "curve"), ("animation", "sequence"),
                            ("pcg", "pcggraph"), ("ai", "blackboard"), ("script", "script")):
         click(*center(prefix + "cat." + category))
         row(prefix + "sub." + leaf)
-    # Moving away from the old leaf's vertical span should change categories immediately.
+    # A pinned branch survives motion over another category until an explicit click.
     click(*center(prefix + "cat.material"))
     x, y = center(prefix + "cat.ui")
     mouse("move", x - 48, y)
-    check(widget(prefix + "sub.ui") in nodes(), "Unrelated submenu retained on diagonal switch")
+    time.sleep(.35)
+    check(widget(prefix + "sub.shader") in nodes() and widget(prefix + "sub.ui") not in nodes(),
+          "Hover displaced a pinned category")
     create(prefix, "ui_menu", "menu.wui", "left")
     open_new("right")
     create(prefix, "ui", "hud.wui", "right")
@@ -195,6 +355,9 @@ def exercise(send, project, out, compact=False):
     open_new("left")
     click(*center(prefix + "cat.ui"))
     row(prefix + "sub.ui")
+    send("ui.key", id=widget(root), key="Escape")
+    wait("close category only", lambda: widget(prefix + "sub.ui") not in nodes())
+    row(prefix + "cat.ui")
     send("ui.key", id=widget(root), key="Escape")
     wait("close New", lambda: widget(prefix + "cat.ui") not in nodes())
     row(root)

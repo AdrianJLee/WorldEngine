@@ -26,6 +26,12 @@ namespace World
 		void HandleClothHistoryKeys(Wui::WuiContext& ctx);
 
 		void SyncFromEngine();
+		void OpenUiEntry(bool world);
+		void RefreshUiEntry(const std::function<void(std::string&)>& remap)
+		{
+			remap(m_Manifest.UiEntry);
+			m_UiDocumentsDirty = true;
+		}
 		bool FlushPendingSave(std::string* message = nullptr);
 
 	private:
@@ -70,6 +76,9 @@ namespace World
 		bool m_ShowAllChannels = false;
 
 		std::vector<std::string> m_SceneOptions;
+		std::vector<std::string> m_UiDocuments;
+		std::string m_UiWorldSelection;
+		bool m_UiDocumentsDirty = true;
 		std::string m_NewPluginIdBuffer;
 		std::string m_NewTolerateIdBuffer;
 		std::string m_NewShippedIdBuffer;
@@ -84,6 +93,7 @@ namespace World
 		void RegisterProjectSettings();
 		void RegisterImportSettings();
 		void RegisterWorldSettings();
+		void RegisterUiEntry(bool world);
 		void EnsureDefaultProfiles();
 
 		std::vector<std::string> ProjectCategoryLabels() const;

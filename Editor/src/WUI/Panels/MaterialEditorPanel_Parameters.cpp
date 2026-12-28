@@ -1,4 +1,5 @@
 #include "MaterialEditorPanel_Internal.h"
+#include "WUI/Common/PanelTargets.h"
 
 namespace World
 {
@@ -172,7 +173,8 @@ float MaterialEditorPanel::DrawShaderParamSection(Wui::WuiContext& ctx, PanelHos
 		}
 		if (headerHovered)
 			ctx.SetCursor(Wui::WuiCursor::Hand);
-		if (ctx.IsClicked(toggleRect))
+		if (PanelTargets::Existing(ctx, Wui::HashId("material.section.shader"), toggleRect, "section", theme, true,
+			PanelTargets::Id(m_Path)).Activated)
 			m_ShaderParamsOpen = !m_ShaderParamsOpen;
 		{
 			Wui::WuiAccessNode node;
@@ -875,7 +877,8 @@ void MaterialEditorPanel::DrawParameterRow(Wui::WuiContext& ctx, PanelHost& host
 				}
 			}
 			AnnotateNode(ctx, resetWuiId, resetLabel, resetDoc);
-			if (!host.IsReadOnlyMode() && row.HasField && row.Modified && ctx.IsClicked(rowRect, 1))
+			if (PanelTargets::Press(ctx, resetId, rowRect, PanelTargets::Id(m_Path), 1,
+				!host.IsReadOnlyMode() && row.HasField && row.Modified).Pressed)
 			{
 				m_Material->RevertField(row.Field);
 				if (textureRow)
@@ -1282,7 +1285,8 @@ float MaterialEditorPanel::DrawParameters(Wui::WuiContext& ctx, const Wui::WuiRe
 					modified > 0 ? theme.Warning : theme.TextDisabled, 11.0f);
 				if (hovered)
 					ctx.SetCursor(Wui::WuiCursor::Hand);
-				if (ctx.IsClicked(headerRect))
+				if (PanelTargets::Existing(ctx, PanelTargets::Id(headerId), headerRect, "section", theme,
+					true, PanelTargets::Id(m_Path)).Activated)
 					m_SectionOpen[group.Index] = !m_SectionOpen[group.Index];
 				const bool needHeaderDoc = hovered || Wui::WuiAccessibility::Get().Enabled();
 				std::string sectionDoc;
@@ -1424,7 +1428,8 @@ float MaterialEditorPanel::DrawParameters(Wui::WuiContext& ctx, const Wui::WuiRe
 					ctx.SetCursor(Wui::WuiCursor::Hand);
 					Wui::Tooltip(ctx, rowRect, itemDoc);
 				}
-				if (ctx.IsClicked(rowRect))
+				if (PanelTargets::Existing(ctx, entryNode.Id, rowRect, "validation-item", theme, true,
+					PanelTargets::Id(m_Path + "/" + entry.Field + "/" + entry.Text)).Activated)
 				{
 					m_Search.clear();
 					for (int specIndex = 0; specIndex < kRowSpecCount; ++specIndex)

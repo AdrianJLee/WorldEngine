@@ -2,6 +2,7 @@
 #include "World/Utils/Paths.h"
 #include <fstream>
 #include "WuiWidgets_Internal.h"
+#include "World/WUI/WuiTree.h"
 #include "World/WUI/WuiLocalization.h"
 #include "World/WUI/Widgets/WuiChrome.h"
 
@@ -142,9 +143,7 @@ bool RowActionButton(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::
 				if (!tooltip.empty())
 					Tooltip(ctx, rect, tooltip);
 			}
-			const bool keyActivated = focused
-				&& (ctx.WasKeyPressed(KeyCodes::Enter) || ctx.WasKeyPressed(KeyCodes::Space));
-			return enabled && (ctx.IsClicked(rect) || keyActivated);
+			return ctx.ActivateButton(id, rect, enabled);
 		}
 
 }
@@ -269,9 +268,8 @@ PropertyGroupHeaderResult PropertyGroupHeader(WuiContext& ctx, WuiId id, const W
 		}
 		const float toggleWidth = desc.ToggleWidth >= 0.0f ? desc.ToggleWidth
 			: std::max(0.0f, row.W - actionReserve);
-		const bool keyActivated = focused
-			&& (ctx.WasKeyPressed(KeyCodes::Enter) || ctx.WasKeyPressed(KeyCodes::Space));
-		result.Toggled = desc.Enabled && (ctx.IsClicked({ row.X, row.Y, toggleWidth, row.H }) || keyActivated);
+		result.Toggled = ctx.RouteTarget(id, { row.X, row.Y, toggleWidth, row.H },
+			"button", WuiTargetIntent::Activate, desc.Enabled).Activated;
 		RegisterRowNode(id, "button", row, desc.A11yLabel.empty() ? desc.Label : desc.A11yLabel,
 			desc.A11yValue.empty() ? (desc.Open ? "open" : "closed") : desc.A11yValue, desc.Enabled, true, focused,
 			desc.Tooltip);
@@ -388,9 +386,7 @@ bool ActionButton(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::str
 			if (!tooltip.empty())
 				Tooltip(ctx, rect, tooltip);
 		}
-		const bool keyActivated = focused
-			&& (ctx.WasKeyPressed(KeyCodes::Enter) || ctx.WasKeyPressed(KeyCodes::Space));
-		return enabled && (ctx.IsClicked(rect) || keyActivated);
+		return ctx.ActivateButton(id, rect, enabled);
 	}
 
 
@@ -433,19 +429,12 @@ bool OpenInEditorButton(WuiContext& ctx, WuiId id, const WuiRect& rect, const Wu
 			if (!tooltip.empty())
 				Tooltip(ctx, rect, tooltip);
 		}
-		const bool keyActivated = focused
-			&& (ctx.WasKeyPressed(KeyCodes::Enter) || ctx.WasKeyPressed(KeyCodes::Space));
-		return enabled && (ctx.IsClicked(rect) || keyActivated);
+		return ctx.ActivateButton(id, rect, enabled);
 	}
 
 namespace WuiWidgetsDetail
 {
 bool TextFieldCore(WuiContext& ctx, WuiId id, const WuiRect& rect, std::string& buffer, const WuiTheme& theme, bool* cancelledOut, const std::string& error, const TextFieldA11y* a11y ){
-			std::string accessValue = error.empty() ? buffer : (buffer + " error=" + error);
-			if (accessValue.empty() && a11y)
-				accessValue = a11y->Placeholder;
-			RegisterAccessNode(id, "text-field", rect, a11y ? a11y->Label : std::string(),
-				accessValue, true, true, ctx.Focus() == id);
 			ctx.RegisterFocusable(id, rect);
 			WuiEditState& state = ctx.Persist<WuiEditState>(id, {});
 			constexpr float kTextInsetX = 6.0f;
@@ -458,12 +447,16 @@ bool TextFieldCore(WuiContext& ctx, WuiId id, const WuiRect& rect, std::string& 
 				: 0.0f;
 			const float prevOriginX = ComputeTextBoxOriginX(ctx, buffer, rect.X + kTextInsetX, visibleWidth,
 				kTextFontSize, prevScrollX, false);
-			const bool clickedInField = ctx.Input().MouseClicked[0] && ctx.IsHovered(rect);
+			const auto gesture = ctx.RouteTarget(id, rect, "text-field", WuiTargetIntent::Text);
+			const bool clickedInField = gesture.Pressed;
 			if (clickedInField)
 				ctx.SetFocus(id);
-			HandleTextBoxMouse(ctx, rect, prevOriginX, kTextFontSize, false, buffer,
-				state.Cursor, state.SelStart, state.SelEnd, state.DragAnchor, state.MouseSelecting,
-				state.WasFocused);
+			{
+				WuiTargetPointerScope pointer(ctx, gesture);
+				HandleTextBoxMouse(ctx, rect, prevOriginX, kTextFontSize, false, buffer,
+					state.Cursor, state.SelStart, state.SelEnd, state.DragAnchor, state.MouseSelecting,
+					state.WasFocused);
+			}
 			const bool focused = ctx.Focus() == id;
 			if (focused)
 			{
@@ -486,6 +479,9 @@ bool TextFieldCore(WuiContext& ctx, WuiId id, const WuiRect& rect, std::string& 
 			bool submitted = false;
 			if (focused)
 			{
+				// A press, text and Enter can arrive together before the first
+				// paint. Claim the keyboard before EditUpdate can end the edit.
+				ctx.SetTextInputActive(true, /*releaseOnTab=*/true);
 				bool cancelled = false;
 				if (EditUpdate(ctx, buffer, state.Cursor, state.SelStart, state.SelEnd, submitted, cancelled))
 					ctx.SetFocus(0);
@@ -501,12 +497,13 @@ bool TextFieldCore(WuiContext& ctx, WuiId id, const WuiRect& rect, std::string& 
 			else if (ctx.IsHovered(rect))
 				ctx.SetCursor(WuiCursor::IBeam);
 			const bool stillFocused = focused && ctx.Focus() == id;
-			if (stillFocused)
-				ctx.SetTextInputActive(true, /*releaseOnTab=*/true);
-			else
+			std::string accessValue = error.empty() ? buffer : (buffer + " error=" + error);
+			if (accessValue.empty() && a11y)
+				accessValue = a11y->Placeholder;
+			RegisterAccessNode(id, "text-field", rect, a11y ? a11y->Label : std::string(),
+				accessValue, true, true, stillFocused);
+			if (!stillFocused)
 			{
-				if (focused && ctx.Focus() == 0)
-					ctx.SetTextInputActive(false);
 				state.SelStart = -1;
 				state.SelEnd = -1;
 				state.DragAnchor = -1;
@@ -942,7 +939,7 @@ namespace
 
 	bool DrawComboTriggerCommon(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::vector<std::string>& options,
 		int selected, const WuiTheme& theme, const std::string& displayText, bool showAssetIcons,
-		bool isSearchable, bool& outRenderAssetIcons, bool& outHasAssetPaths)
+		bool isSearchable, bool& outRenderAssetIcons, bool& outHasAssetPaths, bool& triggerPressed)
 	{
 		const std::string current = (selected >= 0 && selected < static_cast<int>(options.size())) ? options[selected] : std::string();
 		const bool open = ctx.IsPopupOpen(id);
@@ -971,6 +968,13 @@ namespace
 			|| GetAssetIconSpec(strippedCurrent, theme).Tag != nullptr;
 		const bool hasLocateBtn = (outRenderAssetIcons || outHasAssetPaths || currentLooksAsset) && !current.empty() && current != "(none)";
 		const float locateBtnW = hasLocateBtn ? 18.0f : 0.0f;
+		const float triggerW = hasLocateBtn ? std::max(0.0f, locateX - rect.X) : rect.W;
+		triggerPressed = ctx.RouteTarget(id, { rect.X, rect.Y, triggerW, rect.H },
+			isSearchable ? "search-combo" : "combo", WuiTargetIntent::Press).Pressed;
+		if (hasLocateBtn)
+			triggerPressed |= ctx.RouteTarget(DerivedChildId(id, ".arrow.", 0),
+				{ locateX + 16.0f, rect.Y, rect.X + rect.W - locateX - 16.0f, rect.H },
+				"combo-arrow", WuiTargetIntent::Press).Pressed;
 		float textOffset = isSearchable ? 7.0f : 6.0f;
 		if (outRenderAssetIcons)
 		{
@@ -1003,7 +1007,9 @@ namespace
 			ctx.Commands().push_back({ WuiDrawKind::RectOutline, { lcx - lr, lcy - lr, lr * 2.0f, lr * 2.0f }, iconCol, lr, 1.2f });
 			LineSegment(ctx, { lcx + 2.2f, lcy + 2.2f }, { locateRect.X + 13.5f, locateRect.Y + 13.5f }, iconCol, 1.4f);
 			if (locHover) Tooltip(ctx, locateRect, LocalizeLiteral("Locate in Content Browser"));
-			if (ctx.IsClicked(locateRect)) { locateClicked = true; LocateAssetWithHook(StripAssetDisplaySuffix(current)); ctx.ConsumePointerClick(); }
+			const auto locate = ctx.RouteTarget(DerivedChildId(id, ".locate.", 0), locateRect,
+				"locate", WuiTargetIntent::Press, true, HashId(current.c_str()));
+			if (locate.Pressed) { locateClicked = true; LocateAssetWithHook(StripAssetDisplaySuffix(current)); ctx.ConsumePointerClick(); }
 		}
 		if (hovered && outHasAssetPaths && !current.empty())
 			Tooltip(ctx, rect, current);
@@ -1082,6 +1088,8 @@ namespace
 				std::max(10.0f, item.W - itemTextOffset - 6.0f - itemLocateW), item.H };
 			DrawComboOptionText(ctx, textRect, options[optionIndex], localizedOption, theme, isSelected);
 			if (rowHover && isAssetOpt) Tooltip(ctx, item, options[optionIndex]);
+			const auto option = ctx.RouteTarget(ComboOptionId(id, static_cast<size_t>(optionIndex)), item,
+				"combo-option", WuiTargetIntent::Activate, true, HashId(options[optionIndex].c_str()));
 			bool locHovered = false;
 			if (itemCanLocate && rowHover)
 			{
@@ -1093,9 +1101,11 @@ namespace
 				ctx.Commands().push_back({ WuiDrawKind::RectOutline, { lcx - lr, lcy - lr, lr * 2.0f, lr * 2.0f }, iconCol, lr, 1.0f });
 				LineSegment(ctx, { lcx + 2.0f, lcy + 2.0f }, { locRect.X + 12.0f, locRect.Y + 12.0f }, iconCol, 1.2f);
 				if (locHovered) Tooltip(ctx, locRect, LocalizeLiteral("Locate in Content Browser"));
-				if (ctx.IsClicked(locRect)) { LocateAssetWithHook(StripAssetDisplaySuffix(options[optionIndex])); ctx.ConsumePointerClick(); }
+				const auto locate = ctx.RouteTarget(DerivedChildId(id, ".locate-item.", static_cast<size_t>(optionIndex)),
+					locRect, "locate", WuiTargetIntent::Press, true, HashId(options[optionIndex].c_str()));
+				if (locate.Pressed) { LocateAssetWithHook(StripAssetDisplaySuffix(options[optionIndex])); ctx.ConsumePointerClick(); }
 			}
-			if (!locHovered && ctx.IsClickCompleted(ComboOptionId(id, static_cast<size_t>(optionIndex)), item))
+			if (!locHovered && option.Activated)
 			{
 				selected = optionIndex;
 				changed = true;
@@ -1123,10 +1133,11 @@ bool Combo(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::string& la
 		RegisterAccessNode(id, "combo", rect, label, current, true, true, focused);
 		ctx.RegisterFocusable(id, rect);
 		bool renderAssetIcons = false, hasAssetPaths = false;
-		const bool locateClicked = DrawComboTriggerCommon(ctx, id, rect, options, selected, theme, displayText, showAssetIcons, false, renderAssetIcons, hasAssetPaths);
+		bool triggerPressed = false;
+		const bool locateClicked = DrawComboTriggerCommon(ctx, id, rect, options, selected, theme, displayText, showAssetIcons, false, renderAssetIcons, hasAssetPaths, triggerPressed);
 
 		const bool keyToggle = focused && (ctx.WasKeyPressed(KeyCodes::Enter) || ctx.WasKeyPressed(KeyCodes::Space));
-		if ((!locateClicked && ctx.IsClicked(rect)) || keyToggle)
+		if ((!locateClicked && triggerPressed) || keyToggle)
 		{
 			if (ctx.IsPopupOpen(id)) ctx.ClosePopup(id);
 			else ctx.OpenPopup(id);
@@ -1160,7 +1171,7 @@ bool Combo(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::string& la
 				renderAssetIcons, hasAssetPaths, false, theme);
 
 			ctx.ClosePopupsOnOutsideClick({ id }, panel);
-			if (ctx.IsKeyPressed(KeyCodes::Escape)) ctx.ClosePopup(id);
+			if (ctx.WasKeyPressed(KeyCodes::Escape)) ctx.ClosePopup(id);
 			if (ctx.IsPopupOpen(id)) { ctx.PushHoverBlocker(panel); ctx.RegisterOverlayRect(panel); }
 		}
 		return changed;
@@ -1177,9 +1188,10 @@ bool SearchableCombo(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::
 		std::string& filter = ctx.Persist<std::string>(filterId, std::string());
 		const bool open = ctx.IsPopupOpen(id);
 		bool renderAssetIcons = false, hasAssetPaths = false;
-		const bool locateClicked = DrawComboTriggerCommon(ctx, id, rect, options, selected, theme, displayText, showAssetIcons, true, renderAssetIcons, hasAssetPaths);
+		bool triggerPressed = false;
+		const bool locateClicked = DrawComboTriggerCommon(ctx, id, rect, options, selected, theme, displayText, showAssetIcons, true, renderAssetIcons, hasAssetPaths, triggerPressed);
 
-		if (!locateClicked && ctx.IsClicked(rect) && !open) { filter.clear(); ctx.OpenPopup(id); ctx.SetFocus(editId); }
+		if (!locateClicked && triggerPressed && !open) { filter.clear(); ctx.OpenPopup(id); ctx.SetFocus(editId); }
 		else if (focused && !open && (ctx.WasKeyPressed(KeyCodes::Enter) || ctx.WasKeyPressed(KeyCodes::Space))) { filter.clear(); ctx.OpenPopup(id); ctx.SetFocus(editId); }
 
 		bool changed = false;
@@ -1244,7 +1256,7 @@ bool SearchableCombo(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::
 				theme.TextMuted, 0, 1.0f, Tr("wui.combo.no_matches", "(no matches)"), 13.0f, false });
 
 		ctx.ClosePopupsOnOutsideClick({ id }, panel);
-		if (ctx.IsKeyPressed(KeyCodes::Escape)) ctx.ClosePopup(id);
+		if (ctx.WasKeyPressed(KeyCodes::Escape)) ctx.ClosePopup(id);
 		if (ctx.IsPopupOpen(id)) { ctx.PushHoverBlocker(panel); ctx.RegisterOverlayRect(panel); }
 		return changed;
 	}
@@ -1254,9 +1266,7 @@ bool TreeNode(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::string&
 		const std::string localizedLabel = LocalizeLiteral(label);
 		bool& open = ctx.Persist<bool>(id, false);
 		const bool focused = ctx.Focus() == id;
-		const bool keyToggle = focused && !leaf
-			&& (ctx.WasKeyPressed(KeyCodes::Enter) || ctx.WasKeyPressed(KeyCodes::Space));
-		if (ctx.IsClicked(rect) || keyToggle)
+		if (ctx.RouteTarget(id, rect, "tree-node", WuiTargetIntent::Activate, !leaf).Activated)
 			open = !leaf && !open;
 		RegisterAccessNode(id, "tree-node", rect, label, open ? "open" : "closed", true, !leaf, focused);
 		if (!leaf)
@@ -1285,7 +1295,7 @@ bool BeginMenu(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::string
 		const bool open = ctx.IsPopupOpen(id);
 		if (ctx.IsHovered(rect) || open)
 			ctx.Commands().push_back({ WuiDrawKind::Rect, rect, theme.ButtonHover, 0.0f });
-		if (ctx.IsClicked(rect))
+		if (ctx.RouteTarget(id, rect, "menu-header", WuiTargetIntent::Press).Pressed)
 		{
 			if (open)
 				ctx.ClosePopup(id);
@@ -1302,7 +1312,7 @@ bool BeginMenu(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::string
 
 void EndMenu(WuiContext& ctx, WuiId id, const WuiRect& panel, const WuiTheme& theme){
 		ctx.ClosePopupsOnOutsideClick({ id }, panel);
-		if (ctx.IsKeyPressed(KeyCodes::Escape))
+		if (ctx.WasKeyPressed(KeyCodes::Escape))
 			ctx.ClosePopup(id);
 	}
 
@@ -1320,6 +1330,8 @@ bool MenuItem(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::string&
 		DrawFocusRing(ctx, rect, id, theme);
 		if (enabled)
 			ctx.RecordMenuPress(id, rect);
+		else
+			ctx.RouteTarget(id, rect, "menu-item", WuiTargetIntent::Activate, false);
 		return enabled && (ctx.IsMenuRelease(id, rect)
 			|| (focused && (ctx.WasKeyPressed(KeyCodes::Enter) || ctx.WasKeyPressed(KeyCodes::Space))));
 	}
@@ -1358,6 +1370,8 @@ bool MenuItem(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::string&
 		DrawFocusRing(ctx, rect, id, theme);
 		if (enabled)
 			ctx.RecordMenuPress(id, rect);
+		else
+			ctx.RouteTarget(id, rect, "menu-item", WuiTargetIntent::Activate, false);
 		return enabled && (ctx.IsMenuRelease(id, rect)
 			|| (focused && (ctx.WasKeyPressed(KeyCodes::Enter) || ctx.WasKeyPressed(KeyCodes::Space))));
 	}
@@ -1467,16 +1481,16 @@ bool ScrollBar(WuiContext& ctx, WuiId id, const WuiRect& rect, float contentHeig
 
 		const bool focused = ctx.Focus() == id;
 		WuiScrollBarState& state = ctx.Persist<WuiScrollBarState>(id, {});
-		const bool hovered = ctx.IsHovered(rect);
 		const bool hoveredThumb = enabled && ctx.IsHovered(thumb);
 		const glm::vec2 mouse = ctx.Input().MousePos;
 
-		if (enabled && ctx.Input().MouseClicked[0] && hovered)
+		const auto gesture = ctx.RouteTarget(id, track, "scrollbar", WuiTargetIntent::Drag, enabled);
+		if (gesture.Pressed)
 		{
 			ctx.SetFocus(id);
 			state.Dragging = true;
-			if (hoveredThumb)
-				state.GrabOffset = mouse.y - thumb.Y;
+			if (thumb.Contains(gesture.PressPosition))
+				state.GrabOffset = gesture.PressPosition.y - thumb.Y;
 			else
 			{
 				state.GrabOffset = thumbLength * 0.5f;
@@ -1487,7 +1501,7 @@ bool ScrollBar(WuiContext& ctx, WuiId id, const WuiRect& rect, float contentHeig
 		}
 		if (state.Dragging)
 		{
-			if (ctx.Input().MouseReleased[0] || !ctx.Input().MouseDown[0])
+			if (!gesture.Held || gesture.Cancelled)
 				state.Dragging = false;
 			else if (travel > 0.0f)
 				scrollY = std::max(0.0f,
@@ -1496,9 +1510,11 @@ bool ScrollBar(WuiContext& ctx, WuiId id, const WuiRect& rect, float contentHeig
 
 		if (enabled && buttonHeight > 0.0f)
 		{
-			if (scrollY > 0.001f && ctx.IsClicked(upButton))
+			if (ctx.RouteTarget(DerivedChildId(id, ".page-up.", 0), upButton,
+				"scroll-page", WuiTargetIntent::Press, scrollY > 0.001f).Pressed)
 				scrollY = std::max(0.0f, scrollY - page);
-			if (scrollY < maxScroll - 0.001f && ctx.IsClicked(downButton))
+			if (ctx.RouteTarget(DerivedChildId(id, ".page-down.", 0), downButton,
+				"scroll-page", WuiTargetIntent::Press, scrollY < maxScroll - 0.001f).Pressed)
 				scrollY = std::min(maxScroll, scrollY + page);
 		}
 

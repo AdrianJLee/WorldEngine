@@ -1,4 +1,5 @@
 #include "WUI/UiDocumentSession.h"
+#include "World/UI/UiNodeRemap.h"
 
 #include "World/UI/UiLuauDocument.h"
 #include "World/UI/UiBinding.h"
@@ -108,6 +109,8 @@ namespace World
 					break;
 				}
 			}
+			else if (text.compare(begin, raw.Scalar().size(), raw.Scalar()) == 0)
+				end = begin + raw.Scalar().size();
 			else
 			{
 				end = text.find_first_of(",]}\r\n#", begin);
@@ -120,20 +123,31 @@ namespace World
 			return end <= text.size() && end > begin;
 		}
 
-		std::string WriteYaml(const std::string& source, const UiDocument& original, const UiDocument& edited)
+		std::string WriteYaml(const std::string& source, const UiDocument& original, const UiDocument& edited,
+			bool scalarOnly = false)
 		{
 			if (UiDocumentsEquivalent(original, edited)) return source;
 			std::string output = UiDocumentIO::Serialize(edited);
 			std::vector<Patch> patches;
-			if (PatchScalars(source, YAML::Load(source), YAML::Load(UiDocumentIO::Serialize(original)), YAML::Load(output), patches))
+			const size_t bom = source.compare(0, 3, "\xef\xbb\xbf") == 0 ? 3 : 0;
+			const auto body = source.substr(bom);
+			if (PatchScalars(body, YAML::Load(body), YAML::Load(UiDocumentIO::Serialize(original)), YAML::Load(output), patches))
 			{
 				std::sort(patches.begin(), patches.end(), [](const Patch& a, const Patch& b) { return a.Start > b.Start; });
 				auto patched = source;
-				for (const auto& patch : patches) patched.replace(patch.Start, patch.End - patch.Start, patch.Text);
+				size_t end = body.size();
+				for (const auto& patch : patches)
+				{
+					if (scalarOnly && (patch.End > end || body[patch.Start] == '&' || body[patch.Start] == '*' ||
+						body[patch.Start] == '!')) throw std::runtime_error("Shared or tagged YAML reference. Use an explicit path before moving.");
+					patched.replace(bom + patch.Start, patch.End - patch.Start, patch.Text);
+					end = patch.Start;
+				}
 				UiDocument check;
 				if (UiDocumentIO::Parse(patched, check) && UiDocumentsEquivalent(check, edited)) return patched;
 			}
 
+			if (scalarOnly) throw std::runtime_error("Cannot safely patch the reference. Use a single explicit scalar or keep a copy at the old path.");
 			// On a structural edit there may be no token for the inserted field.
 			// Keep original comments, the BOM and newline convention in that case.
 			std::string header = source.compare(0, 3, "\xef\xbb\xbf") == 0 ? "\xef\xbb\xbf" : "";
@@ -192,6 +206,64 @@ namespace World
 		return session;
 	}
 
+	bool UiDocumentSession::Relocate(const Path& from, const Path& to, const std::function<bool()>& move,
+		std::string* error)
+	{
+		const Path oldRoot = Canonical(from), newRoot = Canonical(to);
+		struct Binding { Ptr Session; Path Old, New, File; };
+		std::vector<Binding> changes;
+		auto& slots = Sessions();
+		for (const auto& [file, slot] : slots)
+		{
+			auto draft = slot.Open.lock();
+			if (!draft) continue;
+			const auto suffix = file.lexically_relative(oldRoot);
+			const auto other = file.lexically_relative(newRoot);
+			if (suffix.empty() || *suffix.begin() == "..")
+			{
+				if (!other.empty() && *other.begin() != "..")
+					return Fail(error, "An open draft occupies the destination: " + file.u8string());
+				continue;
+			}
+			if (draft->m_Written || (draft->m_Pending && !draft->m_Pending->Recovery.empty()))
+				return Fail(error, "Verify the previous save before moving " + draft->File().u8string());
+			std::string current;
+			if (!Read(draft->File(), current, error)) return false;
+			if (current != draft->m_Disk.Text)
+			{
+				const auto disk = draft->Parse(current);
+				if (!disk.Error.empty() || disk.Document.DocumentKey.empty() ||
+					disk.Document.DocumentKey != draft->m_Disk.Document.DocumentKey)
+					return Fail(error, "UI source identity changed before the move: " + file.u8string());
+			}
+			Path destination = to;
+			if (suffix != ".")
+			{
+				// Preserve actual case for display and case-sensitive package paths.
+				const auto original = std::filesystem::absolute(draft->File()).lexically_normal();
+				auto tail = original.end();
+				for (auto part = suffix.begin(); part != suffix.end(); ++part)
+				{
+					if (tail == original.begin()) return Fail(error, "Cannot safely relocate an aliased layout.");
+					--tail;
+				}
+				for (; tail != original.end(); ++tail) destination /= *tail;
+			}
+			changes.push_back({ draft, file, Canonical(destination), destination });
+		}
+		if (!move()) return false;
+		for (auto& change : changes)
+		{
+			auto entry = slots.extract(change.Old);
+			slots.erase(change.New); // an expired weak slot only
+			entry.key() = std::move(change.New);
+			slots.insert(std::move(entry));
+			change.Session->m_Path = std::move(change.File);
+			++change.Session->m_Revision;
+		}
+		return true;
+	}
+
 	std::vector<UiDocumentSession::Ptr> UiDocumentSession::PendingForProject(const Path& projectRoot)
 	{
 		std::vector<Ptr> pending;
@@ -223,6 +295,84 @@ namespace World
 		return state;
 	}
 
+	bool UiDocumentSession::PrepareReferenceEdit(const Path& path, const std::string& original,
+		const std::function<bool(Doc&)>& remap, std::string& changed, std::function<void()>& apply, std::string* error)
+	{
+		// Work on private snapshots until the disk transaction and readback succeed.
+		// Do not call Open/Refresh: those would register a tab or merge a changed
+		// external source even if a different file later blocked the move.
+		UiDocumentSession parser(path);
+		auto disk = parser.Parse(original);
+		const auto fail = [&](const std::string& message) { return Fail(error, path.u8string() + ": " + message); };
+		if (!disk.Error.empty()) return fail("Cannot inspect this layout. Repair it or keep a copy at the old path. " + disk.Error);
+		auto rewrite = [&](State& state) {
+			auto next = state.Document;
+			if (!remap(next)) return false;
+			if (state.Visual || !state.Error.empty())
+				throw std::runtime_error("Finish the incomplete UI field, save or discard this draft, then retry.");
+			std::string text, why;
+			if (parser.m_Luau)
+			{
+				if (!UI::UiLuauDocument::Rewrite(state.Text, next, text, &why)) throw std::runtime_error(why);
+			}
+			else text = WriteYaml(state.Text, state.Document, next, true);
+			auto parsed = parser.Parse(text);
+			if (!parsed.Error.empty() || !UI::UiDocumentsEquivalent(parsed.Document, next))
+				throw std::runtime_error("Reference rewrite failed independent layout verification. Original retained.");
+			state = std::move(parsed);
+			return true;
+		};
+		try
+		{
+			const bool diskChanged = rewrite(disk);
+			changed = disk.Text;
+			auto session = Find(path);
+			if (!session) return true;
+			auto current = session->m_Current;
+			const bool edited = rewrite(current);
+			if (!session->Valid())
+				return fail("Finish the incomplete UI field, save or discard this draft, then retry.");
+			if (!diskChanged && !edited && session->m_Undo.empty() && session->m_Redo.empty() &&
+				!session->m_Pending && session->m_Deferred.empty() && !session->m_Written) return true;
+			auto undo = session->m_Undo, redo = session->m_Redo;
+			bool history = false;
+			for (auto* stack : { &undo, &redo })
+				for (auto& step : *stack)
+					for (auto* state : { &step.Before, &step.After })
+						history |= rewrite(*state);
+			const auto affected = [&](const State& state) {
+				auto copy = state.Document;
+				return !state.Error.empty() || remap(copy);
+			};
+			const auto pendingAffected = [&](const Pending& pending) {
+				return affected(pending.Base) || affected(pending.Candidate);
+			};
+			if (!diskChanged && !edited && !history &&
+				(!session->m_Written || !affected(*session->m_Written)) &&
+				(!session->m_Pending || !pendingAffected(*session->m_Pending)) &&
+				std::none_of(session->m_Deferred.begin(), session->m_Deferred.end(),
+					[&](const auto& entry) { return pendingAffected(entry.first); })) return true;
+			if (session->m_Pending || !session->m_Deferred.empty() || session->m_Written)
+				return fail("Resolve pending edits or verification, then save or discard this draft before moving.");
+			if (session->m_Disk.Text != original)
+				return fail("An external version is waiting. Refresh and reconcile this layout, then retry.");
+			// Relocate extracts this slot only after all callbacks have run. Avoid
+			// canonicalizing the old path once its directory has already moved.
+			auto& slot = Sessions().at(Canonical(path));
+			apply = [session, &slot, disk = std::move(disk), current = std::move(current),
+				undo = std::move(undo), redo = std::move(redo)]() mutable {
+				session->m_Disk = std::move(disk);
+				session->m_Current = std::move(current);
+				session->m_Undo = std::move(undo);
+				session->m_Redo = std::move(redo);
+				++session->m_Revision;
+				slot.Unsaved = session->Dirty() ? session : nullptr;
+			};
+			return true;
+		}
+		catch (const std::exception& ex) { return fail(ex.what()); }
+	}
+
 	UiDocumentSession::Ptr UiDocumentSession::Open(const Path& path, std::string* error)
 	{
 		if (auto existing = Find(path)) return existing;
@@ -249,31 +399,51 @@ namespace World
 			if (path.has_parent_path()) std::filesystem::create_directories(path.parent_path(), ec);
 			if (ec) { Fail(error, ec.message()); return {}; }
 			const auto source = IsLuau(path) ? UI::UiLuauDocument::Serialize(document) : UI::UiDocumentIO::Serialize(document);
-			UiDocumentSession probe(path);
-			const auto check = probe.Parse(source);
-			if (!check.Error.empty() || !UI::UiDocumentsEquivalent(check.Document, document))
-			{
-				Fail(error, check.Error.empty() ? "UI source failed semantic round-trip" : check.Error);
-				return {};
-			}
-			if (!UI::UiDocumentIO::WriteSource(path, source, nullptr, error)) return {};
-			auto created = Open(path, error);
-			if (!created || !created->Valid() || !UI::UiDocumentsEquivalent(created->Document(), document))
-			{
-				Fail(error, "Could not independently reload the new UI source");
-				return {};
-			}
-			return created;
+			return CreateSource(path, document, source, error);
 		}
 		catch (const std::exception& ex) { Fail(error, ex.what()); return {}; }
+	}
+
+	UiDocumentSession::Ptr UiDocumentSession::CreateSource(const Path& path, const Doc& document,
+		const std::string& source, std::string* error)
+	{
+		Ptr created(new UiDocumentSession(path));
+		created->m_Current = created->Parse(source);
+		if (!created->Valid() || !UI::UiDocumentsEquivalent(created->Document(), document))
+		{
+			Fail(error, created->Valid() ? "UI source failed semantic round-trip" : created->Diagnostic());
+			return {};
+		}
+		const auto result = UI::UiDocumentIO::WriteSourceChecked(path, source, nullptr, error, &created->m_Recovery);
+		if (result == UI::UiWriteResult::NotWritten) return {};
+		created->m_SaveState = SaveState::AwaitingVerification;
+		created->m_Disk = created->m_Current;
+		created->m_Written = created->m_Current;
+		created->Retain();
+		if (result == UI::UiWriteResult::NeedsReview || !created->VerifyWrite(error)) return {};
+		return created;
+	}
+
+	bool UiDocumentSession::CopyLayout(const Path& source, const Path& target, std::string* error)
+	{
+		auto draft = Open(source, error);
+		if (!draft || !draft->Refresh(error)) return false;
+		if (!draft->Valid() || draft->HasConflicts())
+			return Fail(error, "Resolve UI layout errors or conflicts before creating a copy.");
+		auto copy = draft->Document();
+		if (!UI::RekeyUiDocument(copy, error)) return false;
+		State rendered;
+		if (!draft->Render(draft->m_Current, copy, rendered, error)) return false;
+		return bool(CreateSource(target, copy, rendered.Text, error));
 	}
 
 	UiDocumentSession::Doc UiDocumentSession::Starter(bool menu)
 	{
 		Doc doc;
 		doc.Screen = menu ? "Menu" : "HUD";
-		doc.Theme = "Ember";
+		doc.Theme = "ui/soft";
 		doc.Design.Resolution = { 1920, 1080 };
+		doc.Design.ScaleMode = UI::UiScaleMode::Responsive;
 		doc.SafeArea.Enabled = true;
 		UI::UiNode root;
 		root.Id = "root"; root.Type = "Panel";
@@ -285,19 +455,20 @@ namespace World
 		// actual controls continue to inherit the chosen game theme.
 		if (!menu) root.Props = { { "bg", "#00000000" }, { "border", "#00000000" },
 			{ "skin", "" }, { "shadowSize", "0" }, { "bevel", "0" } };
+		root.Layout.Kind = UI::UiLayoutKind::Column;
+		root.Layout.Gap = menu ? 24.0f : 12.0f;
+		root.Layout.Padding[0] = root.Layout.Padding[2] = 24;
+		root.Layout.Padding[1] = root.Layout.Padding[3] = menu ? 32.0f : 16.0f;
 		UI::UiNode title;
 		title.Type = "Label"; title.Id = "title";
-		title.Anchor.Min = title.Anchor.Max = title.Anchor.Pivot = { 0, 0 };
-		title.Anchor.Offset = { 24, 16 }; title.Anchor.Size = { 272, 32 };
-		title.Props = { { "text", menu ? "Main menu" : "Health" } };
+		title.Props = { { "text", menu ? "Menu" : "Progress" }, { "grow", "1" },
+			{ "responsive.minHeight", "20" }, { "wrap", "true" } };
 		UI::UiNode control;
 		control.Type = menu ? "Button" : "ProgressBar";
-		control.Id = menu ? "start" : "health";
-		control.Anchor.Min = control.Anchor.Max = control.Anchor.Pivot = { 0, 0 };
-		control.Anchor.Offset = menu ? glm::vec2(24, 112) : glm::vec2(24, 60);
-		control.Anchor.Size = menu ? glm::vec2(352, 56) : glm::vec2(272, 20);
-		if (menu) { control.Props = { { "label", "Start" } }; control.On = { { "Click", "StartGame" } }; }
-		else control.Props = { { "value", "1" } };
+		control.Id = menu ? "action" : "progress";
+		if (menu) control.Props = { { "label", "Button" } };
+		else control.Props = { { "value", "0.5" } };
+		control.Props.push_back({ "basis", menu ? "56" : "20" });
 		root.Children = { std::move(title), std::move(control) };
 		doc.Nodes.push_back(std::move(root));
 		UI::EnsureUiDocumentIdentity(doc);
@@ -416,23 +587,26 @@ namespace World
 		return !m_Pending || Compare({}, error);
 	}
 
-	bool UiDocumentSession::Propose(const Doc& base, const Doc& candidate, std::string* error)
+	bool UiDocumentSession::Propose(const Doc& base, const Doc& candidate, std::string* error, ProposalValidator validate)
 	{
 		if (!Valid()) return Fail(error, Diagnostic());
 		if (m_Pending) return Fail(error, "Review the pending changes before applying another proposal");
 		if (base.DocumentKey != candidate.DocumentKey || base.FormatVersion != candidate.FormatVersion)
 			return Fail(error, "Candidate does not belong to this UI document");
-		m_Pending = Pending { { base, {}, {}, false }, { candidate, {}, {}, false }, false };
+		std::string issue;
+		if (validate && !validate(candidate, issue)) return Fail(error, issue);
+		m_Pending = Pending { { base, {}, {}, false }, { candidate, {}, {}, false }, false, {}, std::move(validate) };
 		m_ConflictSource = "Proposal";
-		return Compare({}, error);
+		return Compare({}, error, true);
 	}
 
-	bool UiDocumentSession::Compare(const UiMergeChoices& choices, std::string* error)
+	bool UiDocumentSession::Compare(const UiMergeChoices& choices, std::string* error, bool initialProposal)
 	{
 		if (!m_Pending) return true;
 		if (!Valid()) return Fail(error, Diagnostic());
 		const auto& incoming = *m_Pending;
 		auto result = MergeUiDocuments(incoming.Base.Document, Document(), incoming.Candidate.Document, choices);
+		auto previousConflicts = std::move(m_Conflicts);
 		m_Conflicts = std::move(result.Conflicts);
 		const State* origin = &m_Current;
 		if (incoming.Disk)
@@ -478,7 +652,38 @@ namespace World
 			}
 			merged = m_Current;
 		}
-		if (incoming.Disk) m_Disk = incoming.Candidate;
+		// Recheck the actual choice, not just the originally submitted layout.
+		// A rejected first submission must not leave a phantom proposal. An
+		// invalid resolution keeps the previous conflict list for another choice.
+		if (incoming.Validate && !incoming.Validate(merged.Document, detail))
+		{
+			m_Conflicts = std::move(previousConflicts);
+			if (initialProposal)
+			{
+				m_Pending.reset();
+				m_ConflictSource.clear();
+			}
+			return Fail(error, detail);
+		}
+		const bool external = incoming.Disk;
+		bool recordDecision = false;
+		if (external && !choices.empty())
+		{
+			// Undo an explicit choice against the same auto-merged baseline.
+			// Reverting the whole comparison would also erase unrelated disk edits.
+			UiMergeChoices keep;
+			for (const auto& [path, choice] : choices) keep.emplace(path, UiMergeChoice::Current);
+			const auto prior = MergeUiDocuments(incoming.Base.Document, Document(), incoming.Candidate.Document, keep);
+			State beforeChoice;
+			const auto& priorOrigin = keep.count("Source (comments, formatting or script)") ? m_Current : *origin;
+			if (prior.Complete() && Render(priorOrigin, prior.Document, beforeChoice, nullptr) &&
+				beforeChoice.Text != merged.Text)
+			{
+				m_Current = std::move(beforeChoice);
+				recordDecision = true;
+			}
+		}
+		if (external && incoming.Recovery.empty()) m_Disk = incoming.Candidate;
 		m_Pending.reset();
 		m_ConflictSource.clear();
 		m_Conflicts.clear();
@@ -488,12 +693,14 @@ namespace World
 			m_ConflictSource = std::move(m_Deferred.back().second);
 			m_Deferred.pop_back();
 		}
-		Commit(std::move(merged), "Merge");
+		// Disk changes never become local undo steps. Navigate replays only the
+		// original local delta against this new baseline.
+		Commit(std::move(merged), "Merge", !external || recordDecision);
 		if (!m_Pending) return true;
 		if (m_Pending->Disk)
 		{
 			std::string latest;
-			if (!Read(m_Path, latest, error)) return false;
+			if (!Read(m_Pending->Recovery.empty() ? m_Path : m_Pending->Recovery, latest, error)) return false;
 			if (latest != m_Pending->Candidate.Text) return Refresh(error);
 		}
 		return Compare({}, error);
@@ -506,7 +713,7 @@ namespace World
 		if (m_Pending->Disk)
 		{
 			std::string latest;
-			if (!Read(m_Path, latest, error)) return false;
+			if (!Read(m_Pending->Recovery.empty() ? m_Path : m_Pending->Recovery, latest, error)) return false;
 			if (latest != m_Pending->Candidate.Text)
 			{
 				Refresh(error);
@@ -518,6 +725,9 @@ namespace World
 
 	bool UiDocumentSession::Refresh(std::string* error)
 	{
+		if (m_Written) return VerifyWrite(error);
+		if (m_Pending && !m_Pending->Recovery.empty())
+			return Fail(error, "Review the displaced UI source at " + m_Pending->Recovery.u8string());
 		if (m_Pending && !m_Pending->Disk) return Fail(error, "Review the pending UI proposal");
 		std::string latest;
 		if (!Read(m_Path, latest, error)) return false;
@@ -534,6 +744,8 @@ namespace World
 			return Fail(error, "Review the pending external changes");
 		auto external = Parse(latest);
 		if (!external.Error.empty()) return Fail(error, "Invalid external source: " + external.Error);
+		if (!m_Disk.Document.DocumentKey.empty() && external.Document.DocumentKey != m_Disk.Document.DocumentKey)
+			return Fail(error, "A different UI document now occupies this path. Keep a copy or discard this draft first.");
 		if (!Dirty() || latest == Source())
 		{
 			m_Disk = external;
@@ -547,22 +759,76 @@ namespace World
 		return Compare({}, error);
 	}
 
-	bool UiDocumentSession::Save(std::string* error)
+	bool UiDocumentSession::BeginSave(std::string* error)
 	{
+		if (m_Written) return Fail(error, "The previous UI write must be verified before saving again.");
+		m_SaveState = SaveState::NotWritten;
 		if (!Valid()) return Fail(error, Diagnostic());
 		if (!Refresh(error)) return false;
 		if (HasConflicts()) return Fail(error, "Resolve pending UI conflicts before saving");
-		if (!Dirty()) return true;
-		if (!UI::UiDocumentIO::WriteSource(m_Path, Source(), &m_Disk.Text, error)) return false;
-		std::string written;
-		if (!Read(m_Path, written, error)) return false;
-		State verified = Parse(written);
-		if (verified.Text != Source() || !verified.Error.empty() || !UI::UiDocumentsEquivalent(verified.Document, Document()))
-			return Fail(error, "Source changed during commit. The draft is still available.");
-		m_Disk = std::move(verified);
+		if (!Dirty()) { m_SaveState = SaveState::Verified; return true; }
+		const auto result = UI::UiDocumentIO::WriteSourceChecked(m_Path, Source(), &m_Disk.Text, error, &m_Recovery);
+		if (result == UI::UiWriteResult::NotWritten) return false;
+		m_Written = m_Current;
+		m_SaveState = SaveState::AwaitingVerification;
 		++m_Revision;
 		Retain();
+		return result == UI::UiWriteResult::Written;
+	}
+
+	bool UiDocumentSession::VerifyWrite(std::string* error)
+	{
+		if (!m_Written) return m_SaveState == SaveState::Verified;
+		const auto pending = [&](const std::string& reason)
+		{
+			return Fail(error, "UI write pending verification: " + reason +
+				(m_Recovery.empty() ? "" : ". Retained file: " + m_Recovery.u8string()));
+		};
+		std::string text, detail;
+		if (!Read(m_Path, text, &detail)) return pending(detail);
+		auto verified = Parse(text);
+		if (!verified.Error.empty()) return pending(verified.Error);
+		if (text != m_Written->Text || !UI::UiDocumentsEquivalent(verified.Document, m_Written->Document))
+		{
+			if (!m_Recovery.empty() || verified.Document.DocumentKey.empty() ||
+				verified.Document.DocumentKey != m_Written->Document.DocumentKey)
+				return pending("destination changed; restore the intended source or keep a separate copy");
+			// Another writer has published since our commit. Keep the local draft
+			// and compare from the previous known baseline, without writing again.
+			m_Written.reset();
+			m_SaveState = SaveState::NotWritten;
+			m_Pending = Pending { m_Disk, std::move(verified), true };
+			m_ConflictSource = m_Path.filename().u8string();
+			if (!Compare({}, error)) return false;
+			return Fail(error, "The source changed after writing. Review the merged draft before saving again.");
+		}
+		if (!m_Recovery.empty())
+		{
+			std::string displaced;
+			if (!Read(m_Recovery, displaced, &detail)) return pending(detail);
+			if (displaced != m_Disk.Text)
+			{
+				auto other = Parse(displaced);
+				if (!other.Error.empty() || other.Document.DocumentKey != m_Disk.Document.DocumentKey)
+					return pending("the displaced source needs manual review");
+				m_Pending = Pending { m_Disk, std::move(other), true, m_Recovery };
+				m_ConflictSource = m_Recovery.filename().u8string();
+			}
+		}
+		m_Disk = std::move(verified);
+		m_Written.reset();
+		m_SaveState = SaveState::Verified;
+		++m_Revision;
+		Retain();
+		if (m_Pending && !Compare({}, error)) return false;
+		if (Dirty()) return Fail(error, "An earlier version was verified. Review the remaining unsaved changes.");
 		return true;
+	}
+
+	bool UiDocumentSession::Save(std::string* error)
+	{
+		if (m_Written) return VerifyWrite(error);
+		return BeginSave(error) && VerifyWrite(error);
 	}
 
 	bool UiDocumentSession::Discard(uint64_t expectedRevision, std::string* error)
@@ -575,6 +841,9 @@ namespace World
 		m_Undo.clear();
 		m_Redo.clear();
 		m_Deferred.clear();
+		m_Written.reset();
+		m_Recovery.clear();
+		m_SaveState = SaveState::NotWritten;
 		m_Pending.reset();
 		m_Conflicts.clear();
 		m_ConflictSource.clear();

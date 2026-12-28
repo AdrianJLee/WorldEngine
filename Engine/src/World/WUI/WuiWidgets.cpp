@@ -1,4 +1,5 @@
 #include "WuiWidgets_Internal.h"
+#include "World/WUI/WuiTree.h"
 #include "World/WUI/WuiWidget.h"
 #include "World/Core/Utf8.h"
 #include "World/WUI/WuiLocalization.h"
@@ -251,12 +252,12 @@ bool IntNumberFieldCore(WuiContext& ctx, WuiId id, const WuiRect& rect, int64_t&
 			const WuiRect fieldRect { rect.X + (steppers ? stepW + gap : 0.0f), rect.Y,
 				std::max(1.0f, rect.W - (steppers ? (stepW + gap) * 2.0f : 0.0f)), rect.H };
 			const std::string unit = style.Unit != nullptr ? style.Unit : std::string();
-			WuiNumericState& state = ctx.Persist<WuiNumericState>(id, {});
+			WuiNumericSession<WuiNumericState> session(ctx, id, kind);
+			auto& state = session.State;
+			const bool wasEditing = state.Editing;
 			if (state.ErrorFrames > 0)
 				--state.ErrorFrames;
 			bool changed = false;
-			RegisterAccessNode(id, state.Editing ? "text-field" : kind, rect, std::string(),
-				(state.Editing ? state.Buffer : std::to_string(value)) + unit, true, true, focused);
 			ctx.RegisterFocusable(id, rect);
 			if (steppers)
 			{
@@ -269,49 +270,54 @@ bool IntNumberFieldCore(WuiContext& ctx, WuiId id, const WuiRect& rect, int64_t&
 				std::max(1.0f, fieldRect.W - 8.0f - unitW), fieldRect.H };
 			const bool hovered = ctx.IsHovered(fieldRect);
 
+			const auto gesture = ctx.RouteTarget(id, fieldRect, kind, WuiTargetIntent::Text);
 			if (steppers)
 			{
-				const bool stepperPress = ctx.Input().MouseClicked[0]
-					&& (ctx.IsHovered(decRect) || ctx.IsHovered(incRect));
-				if (stepperPress && state.Editing)
+				const auto dec = ctx.RouteTarget(DerivedChildId(id, ".dec", 0), decRect,
+					"stepper-button", WuiTargetIntent::Activate, value > lo);
+				const auto inc = ctx.RouteTarget(DerivedChildId(id, ".inc", 0), incRect,
+					"stepper-button", WuiTargetIntent::Activate, value < hi);
+				// Commit the draft and the step together on a matching release.
+				// A cancelled gesture or an incomplete number must keep its draft.
+				if (dec.Activated || inc.Activated)
 				{
-					int64_t parsed = 0;
-					if (ParseIntText(state.Buffer, &parsed))
+					int64_t next = value;
+					if (state.Editing && !ParseIntText(state.Buffer, &next))
 					{
-						const int64_t next = std::max(lo, std::min(hi, parsed));
-						changed = changed || next != value;
-						value = next;
+						state.ErrorFrames = 90;
+						ctx.SetFocus(id);
 					}
 					else
-						state.ErrorFrames = 90;
-					EndNumericEdit(state);
-				}
-				if (ctx.IsClicked(decRect))
-				{
-					const int64_t next = std::max(lo, value - 1);
-					changed = changed || next != value;
-					value = next;
-				}
-				if (ctx.IsClicked(incRect))
-				{
-					const int64_t next = std::min(hi, value + 1);
-					changed = changed || next != value;
-					value = next;
+					{
+						next = std::clamp(next, lo, hi);
+						if (dec.Activated && next > lo) --next;
+						if (inc.Activated && next < hi) ++next;
+						changed = next != value;
+						value = next;
+						if (state.Editing) EndNumericEdit(state);
+					}
 				}
 				if (ctx.IsHovered(decRect) || ctx.IsHovered(incRect))
 					ctx.SetCursor(WuiCursor::Hand);
 			}
 
-			if (state.Editing)
+			if (state.Editing && (ctx.Focus() == id || gesture.Pressed))
 			{
+				if (!focused)
+					ctx.SetFocus(id);
+				ctx.SetTextInputActive(true, /*releaseOnTab=*/true);
 				const float fullWidthBefore = ctx.MeasureTextWidth(state.Buffer, fontSize);
 				const float prevScrollX = (fullWidthBefore <= textRect.W)
 					? 0.0f
 					: std::clamp(state.ScrollX, 0.0f, std::max(0.0f, fullWidthBefore - textRect.W));
 				const float prevOriginX = ComputeTextBoxOriginX(ctx, state.Buffer, textRect.X, textRect.W,
 					fontSize, prevScrollX, true);
-				HandleTextBoxMouse(ctx, fieldRect, prevOriginX, fontSize, true, state.Buffer,
-					state.Cursor, state.SelStart, state.SelEnd, state.DragAnchor, state.MouseSelecting, true);
+				if (!session.Resuming)
+				{
+					WuiTargetPointerScope pointer(ctx, gesture);
+					HandleTextBoxMouse(ctx, fieldRect, prevOriginX, fontSize, true, state.Buffer,
+						state.Cursor, state.SelStart, state.SelEnd, state.DragAnchor, state.MouseSelecting, true);
+				}
 				bool submitted = false, cancelled = false;
 				if (EditUpdate(ctx, state.Buffer, state.Cursor, state.SelStart, state.SelEnd, submitted, cancelled))
 				{
@@ -339,57 +345,66 @@ bool IntNumberFieldCore(WuiContext& ctx, WuiId id, const WuiRect& rect, int64_t&
 						const int64_t next = std::max(lo, std::min(hi, parsed));
 						changed = changed || next != value;
 						value = next;
+						EndNumericEdit(state);
 					}
 					else
 						state.ErrorFrames = 90;
-					EndNumericEdit(state);
+					ctx.SetFocus(0);
 				}
 				if (state.Editing)
 					state.ScrollX = UpdateTextBoxScrollX(ctx, state.Buffer, textRect.W, fontSize,
 						prevScrollX, state.Cursor, true, true);
+				else if (ctx.Focus() == id)
+					ctx.SetTextInputActive(false);
 				if (ctx.IsHovered(fieldRect))
 					ctx.SetCursor(WuiCursor::IBeam);
 			}
-			else
+			else if (!state.Editing)
 			{
-				if (ctx.Input().MouseClicked[0] && hovered)
+				if (gesture.Pressed)
 				{
 					state.Pressed = true;
+					ctx.SetFocus(id);
 					state.PressX = ctx.Input().MousePos.x;
 					state.PressValue = static_cast<double>(value);
 				}
 				if (state.Pressed)
 				{
-					if (ctx.Input().MouseReleased[0])
+					if (gesture.Released || !gesture.Held || gesture.Cancelled)
 					{
-						BeginNumericEdit(ctx, state, id, std::to_string(value));
+						if (gesture.Activated && !gesture.Cancelled)
+							BeginNumericEdit(ctx, state, id, std::to_string(value));
 						state.Pressed = false;
 					}
+					else
+						ctx.SetTextInputActive(true);
 				}
 				else if (hovered)
 					ctx.SetCursor(WuiCursor::IBeam);
 			}
-			if (focused && !state.Editing)
+			if (focused && !wasEditing && !state.Editing && !state.Pressed)
 			{
-				if (ctx.WasKeyPressed(KeyCodes::Left) || ctx.WasKeyPressed(KeyCodes::Down))
+				if (value > lo && (ctx.WasKeyPressed(KeyCodes::Left) || ctx.WasKeyPressed(KeyCodes::Down)))
 				{
 					value = std::max(lo, value - 1);
 					changed = true;
 				}
-				if (ctx.WasKeyPressed(KeyCodes::Right) || ctx.WasKeyPressed(KeyCodes::Up))
+				if (value < hi && (ctx.WasKeyPressed(KeyCodes::Right) || ctx.WasKeyPressed(KeyCodes::Up)))
 				{
 					value = std::min(hi, value + 1);
 					changed = true;
 				}
 			}
 
+			RegisterAccessNode(id, state.Editing ? "text-field" : kind, rect, std::string(),
+				(state.Editing ? state.Buffer : std::to_string(value)) + unit, true, true, ctx.Focus() == id);
 			const bool error = state.ErrorFrames > 0;
 			ctx.Commands().push_back({ WuiDrawKind::Rect, fieldRect, theme.ButtonBg, 3.0f });
 			ctx.Commands().push_back({ WuiDrawKind::RectOutline, fieldRect,
 				error ? theme.Danger : ((state.Editing || focused) ? theme.Accent : theme.Border),
 				3.0f, state.Editing ? 1.5f : 1.0f });
 			PushNumericTextCommand(ctx, fieldRect, textRect, state.Editing ? state.Buffer : std::to_string(value),
-				theme, state.Cursor, state.SelStart, state.SelEnd, state.ScrollX, state.Editing, true,
+				theme, state.Cursor, state.SelStart, state.SelEnd, state.ScrollX, state.Editing && ctx.Focus() == id, true,
 				error ? theme.Danger : theme.Text);
 			if (!unit.empty())
 			{
@@ -490,9 +505,7 @@ bool ResetDefaultButton(WuiContext& ctx, WuiId id, const WuiRect& rect, bool mod
 		DrawFocusRing(ctx, rect, id, theme);
 		if (hoveredAny && !tooltip.empty())
 			Tooltip(ctx, rect, tooltip);
-		const bool keyActivated = focused
-			&& (ctx.WasKeyPressed(KeyCodes::Enter) || ctx.WasKeyPressed(KeyCodes::Space));
-		return modified && (ctx.IsClicked(rect) || keyActivated);
+		return ctx.ActivateButton(id, rect, modified);
 	}
 
 namespace WuiWidgetsDetail
@@ -634,8 +647,8 @@ bool TableHeader(WuiContext& ctx, WuiId id, const WuiRect& table, const std::vec
 					theme.Text, 0, 1.0f, arrow, arrowSize, false });
 			}
 			DrawFocusRing(ctx, cell, columnId, theme);
-			const bool activated = ctx.IsClicked(cell)
-				|| (focused && (ctx.WasKeyPressed(KeyCodes::Enter) || ctx.WasKeyPressed(KeyCodes::Space)));
+			const bool activated = ctx.RouteTarget(columnId, cell, "table-header", WuiTargetIntent::Activate,
+				true, HashId(columns[i].c_str())).Activated;
 			if (activated)
 			{
 				if (sorted)
@@ -695,7 +708,7 @@ bool ColorField(WuiContext& ctx, WuiId id, const WuiRect& rect, glm::vec4& rgba,
 
 		bool changed = false;
 		const bool keyToggle = focused && (ctx.WasKeyPressed(KeyCodes::Enter) || ctx.WasKeyPressed(KeyCodes::Space));
-		if (ctx.IsClicked(rect) || keyToggle)
+		if (ctx.RouteTarget(id, rect, "color-field", WuiTargetIntent::Press).Pressed || keyToggle)
 		{
 			if (open)
 				ctx.ClosePopup(id);
@@ -759,17 +772,14 @@ bool ColorField(WuiContext& ctx, WuiId id, const WuiRect& rect, glm::vec4& rgba,
 			RegisterAccessNode(DerivedChildId(id, ".sv.", 0), "color-area", svRect,
 				Wui::Tr("wui.color.saturation_value", "Saturation / Value"),
 				FloatToText(state.S) + "," + FloatToText(state.V), true, true, false);
-			if (ctx.Input().MouseClicked[0] && ctx.IsHovered(svRect))
-				state.DragTarget = kColorDragSv;
-			else if (state.DragTarget == kColorDragNone && ctx.Input().MouseDown[0] && ctx.IsHovered(svRect))
-				state.DragTarget = kColorDragSv;
-			if (state.DragTarget == kColorDragSv)
+			const auto gesture = ctx.RouteTarget(DerivedChildId(id, ".sv.", 0), svRect,
+				"color-area", WuiTargetIntent::Drag);
+			if (!gesture.Cancelled && (gesture.Pressed || gesture.Held || gesture.Released))
 			{
 				state.S = std::clamp((ctx.Input().MousePos.x - svRect.X) / std::max(1.0f, svRect.W), 0.0f, 1.0f);
 				state.V = 1.0f - std::clamp((ctx.Input().MousePos.y - svRect.Y) / std::max(1.0f, svRect.H), 0.0f, 1.0f);
 				ctx.SetCursor(WuiCursor::Hand);
-				if (!ctx.Input().MouseDown[0])
-					state.DragTarget = kColorDragNone;
+
 			}
 			else if (ctx.IsHovered(svRect))
 				ctx.SetCursor(WuiCursor::Hand);
@@ -797,16 +807,13 @@ bool ColorField(WuiContext& ctx, WuiId id, const WuiRect& rect, glm::vec4& rgba,
 			ctx.Commands().push_back({ WuiDrawKind::RectOutline, thumb, { 1, 1, 1, 1 }, 2.0f, 2.0f });
 			RegisterAccessNode(DerivedChildId(id, ".hue.", 0), "slider", hueRect,
 				Wui::Tr("wui.color.hue", "Hue"), FloatToText(state.H) + "°", true, true, false);
-			if (ctx.Input().MouseClicked[0] && ctx.IsHovered(hueRect))
-				state.DragTarget = kColorDragHue;
-			else if (state.DragTarget == kColorDragNone && ctx.Input().MouseDown[0] && ctx.IsHovered(hueRect))
-				state.DragTarget = kColorDragHue;
-			if (state.DragTarget == kColorDragHue)
+			const auto gesture = ctx.RouteTarget(DerivedChildId(id, ".hue.", 0), hueRect,
+				"slider", WuiTargetIntent::Drag);
+			if (!gesture.Cancelled && (gesture.Pressed || gesture.Held || gesture.Released))
 			{
 				state.H = std::clamp((ctx.Input().MousePos.x - hueRect.X) / std::max(1.0f, hueRect.W), 0.0f, 1.0f) * 360.0f;
 				ctx.SetCursor(WuiCursor::Hand);
-				if (!ctx.Input().MouseDown[0])
-					state.DragTarget = kColorDragNone;
+
 			}
 			else if (ctx.IsHovered(hueRect))
 				ctx.SetCursor(WuiCursor::Hand);
@@ -840,17 +847,14 @@ bool ColorField(WuiContext& ctx, WuiId id, const WuiRect& rect, glm::vec4& rgba,
 			ctx.Commands().push_back({ WuiDrawKind::RectOutline, thumb, { 1, 1, 1, 1 }, 2.0f, 2.0f });
 			RegisterAccessNode(DerivedChildId(id, ".alpha.", 0), "slider", alphaRect,
 				Wui::Tr("wui.color.alpha", "Alpha"), FloatToText(rgba.a), true, true, false);
-			if (ctx.Input().MouseClicked[0] && ctx.IsHovered(alphaRect))
-				state.DragTarget = kColorDragAlpha;
-			else if (state.DragTarget == kColorDragNone && ctx.Input().MouseDown[0] && ctx.IsHovered(alphaRect))
-				state.DragTarget = kColorDragAlpha;
-			if (state.DragTarget == kColorDragAlpha)
+			const auto gesture = ctx.RouteTarget(DerivedChildId(id, ".alpha.", 0), alphaRect,
+				"slider", WuiTargetIntent::Drag);
+			if (!gesture.Cancelled && (gesture.Pressed || gesture.Held || gesture.Released))
 			{
 				rgba.a = std::clamp((ctx.Input().MousePos.x - alphaRect.X) / std::max(1.0f, alphaRect.W), 0.0f, 1.0f);
 				changed = true;
 				ctx.SetCursor(WuiCursor::Hand);
-				if (!ctx.Input().MouseDown[0])
-					state.DragTarget = kColorDragNone;
+
 			}
 			else if (ctx.IsHovered(alphaRect))
 				ctx.SetCursor(WuiCursor::Hand);
@@ -927,7 +931,8 @@ bool ColorField(WuiContext& ctx, WuiId id, const WuiRect& rect, glm::vec4& rgba,
 				cell, FormatColorHex(glm::vec4 { presetRgb, 1.0f }), std::string(), true, true, false);
 			if (hovered)
 				ctx.SetCursor(WuiCursor::Hand);
-			if (ctx.IsClickCompleted(DerivedChildId(id, ".preset.", static_cast<size_t>(preset)), cell))
+			if (ctx.RouteTarget(DerivedChildId(id, ".preset.", static_cast<size_t>(preset)),
+				cell, "color-swatch", WuiTargetIntent::Activate).Activated)
 			{
 				rgba = glm::vec4 { presetRgb, rgba.a };
 				const glm::vec3 hsv = ColorToHsv(presetRgb);
@@ -940,7 +945,7 @@ bool ColorField(WuiContext& ctx, WuiId id, const WuiRect& rect, glm::vec4& rgba,
 		}
 
 		ctx.ClosePopupsOnOutsideClick({ id }, panel);
-		if (ctx.IsKeyPressed(KeyCodes::Escape) && !hexFocused)
+		if (ctx.WasKeyPressed(KeyCodes::Escape) && !hexFocused)
 			ctx.ClosePopup(id);
 		if (ctx.IsPopupOpen(id))
 		{
@@ -953,6 +958,11 @@ bool ColorField(WuiContext& ctx, WuiId id, const WuiRect& rect, glm::vec4& rgba,
 
 
 bool Splitter(WuiContext& ctx, WuiId id, const WuiRect& rect, bool vertical, float& value, float minValue, float maxValue, const WuiTheme& theme, bool reverse){
+		return Splitter(ctx, id, rect, vertical, value, minValue, maxValue, theme, reverse, nullptr);
+	}
+
+bool Splitter(WuiContext& ctx, WuiId id, const WuiRect& rect, bool vertical, float& value,
+	float minValue, float maxValue, const WuiTheme& theme, bool reverse, bool* doubleClicked){
 		const float lo = std::min(minValue, maxValue);
 		const float hi = std::max(minValue, maxValue);
 		const float centerX = rect.X + rect.W * 0.5f;
@@ -968,11 +978,14 @@ bool Splitter(WuiContext& ctx, WuiId id, const WuiRect& rect, bool vertical, flo
 
 		const bool hovered = ctx.IsHovered(band);
 		bool changed = false;
-		if (ctx.Input().MouseClicked[0] && hovered)
+		const auto gesture = ctx.RouteTarget(id, band, "splitter", WuiTargetIntent::Drag, true, vertical ? 1 : 2);
+		if (doubleClicked) *doubleClicked = gesture.Activated && gesture.DoubleClicked && !gesture.Cancelled;
+		if (!gesture.Held && !gesture.Released) state.Dragging = false;
+		if (gesture.Pressed && !gesture.Cancelled)
 		{
 			state.Dragging = true;
 			state.PressValue = value;
-			state.PressAxis = vertical ? ctx.Input().MousePos.x : ctx.Input().MousePos.y;
+			state.PressAxis = vertical ? gesture.PressPosition.x : gesture.PressPosition.y;
 			ctx.SetFocus(id);
 		}
 		if (state.Dragging)
@@ -985,7 +998,7 @@ bool Splitter(WuiContext& ctx, WuiId id, const WuiRect& rect, bool vertical, flo
 				value = next;
 				changed = true;
 			}
-			if (ctx.Input().MouseReleased[0])
+			if (gesture.Released || gesture.Cancelled)
 				state.Dragging = false;
 		}
 		if (focused && !state.Dragging)
@@ -1053,7 +1066,9 @@ std::string VecFieldText(const float* value, int count){
 
 bool VecFieldCore(WuiContext& ctx, WuiId id, const WuiRect& rect, float* value, int count, int columns, const char* roleKind, const char* axisKind, const char* const* axisLabels, float speed, float minValue, float maxValue, const WuiTheme& theme, int layout){
 		const bool focused = ctx.Focus() == id;
-		WuiVecFieldState& state = ctx.Persist<WuiVecFieldState>(id, {});
+		WuiNumericSession<WuiVecFieldState> session(ctx, id, roleKind);
+		auto& state = session.State;
+		const bool wasEditing = state.Editing;
 		if (state.Axis < 0 || state.Axis >= count)
 			state.Axis = 0;
 		const float lo = minValue < maxValue ? minValue : -1e30f;
@@ -1090,6 +1105,15 @@ bool VecFieldCore(WuiContext& ctx, WuiId id, const WuiRect& rect, float* value, 
 		};
 
 		const float modifier = ctx.Input().Shift ? 0.1f : (ctx.Input().Ctrl ? 10.0f : 1.0f);
+		int pressedAxis = -1;
+		WuiTargetInput axisGesture;
+		for (int axis = 0; axis < count; ++axis)
+		{
+			const WuiId key = DerivedChildId(id, ".axis.", static_cast<size_t>(axis));
+			const auto gesture = ctx.RouteTarget(key, slotRect(axis), axisKind, WuiTargetIntent::Drag);
+			if (gesture.Pressed) pressedAxis = axis;
+			if (gesture.Pressed || (pressedAxis < 0 && axis == state.Axis)) axisGesture = gesture;
+		}
 		const bool activeHovered = ctx.IsHovered(slotRect(state.Axis));
 		const WuiRect activeField = fieldRect(slotRect(state.Axis));
 		const WuiRect activeTextArea { activeField.X + 5.0f, activeField.Y,
@@ -1104,7 +1128,8 @@ bool VecFieldCore(WuiContext& ctx, WuiId id, const WuiRect& rect, float* value, 
 			state.ScrollX = 0.0f;
 			state.MouseSelecting = false;
 		};
-		if (state.Editing)
+		if (state.Editing && pressedAxis == state.Axis) ctx.SetFocus(id);
+		if (state.Editing && ctx.Focus() == id)
 		{
 			ctx.SetTextInputActive(true, /*releaseOnTab=*/true);
 			constexpr float kVecFontSize = 14.0f;
@@ -1112,16 +1137,19 @@ bool VecFieldCore(WuiContext& ctx, WuiId id, const WuiRect& rect, float* value, 
 			const float prevScrollX = std::clamp(state.ScrollX, 0.0f, std::max(0.0f, fullWidthBefore - activeTextArea.W));
 			const float prevOriginX = ComputeTextBoxOriginX(ctx, state.Buffer, activeTextArea.X, activeTextArea.W,
 				kVecFontSize, prevScrollX, false);
-			HandleTextBoxMouse(ctx, activeField, prevOriginX, kVecFontSize, true, state.Buffer,
-				state.Cursor, state.SelStart, state.SelEnd, state.DragAnchor, state.MouseSelecting, true);
+			if (!session.Resuming)
+			{
+				WuiTargetPointerScope pointer(ctx, axisGesture);
+				HandleTextBoxMouse(ctx, activeField, prevOriginX, kVecFontSize, true, state.Buffer,
+					state.Cursor, state.SelStart, state.SelEnd, state.DragAnchor, state.MouseSelecting, true);
+			}
 			bool submitted = false, cancelled = false;
 			if (EditUpdate(ctx, state.Buffer, state.Cursor, state.SelStart, state.SelEnd, submitted, cancelled))
 			{
 				if (submitted)
 				{
-					char* end = nullptr;
-					const float parsed = std::strtof(state.Buffer.c_str(), &end);
-					if (end && *end == 0)
+					float parsed = 0;
+					if (ParseFloatText(state.Buffer, &parsed))
 					{
 						const float next = std::max(lo, std::min(hi, parsed));
 						if (next != value[state.Axis])
@@ -1129,15 +1157,15 @@ bool VecFieldCore(WuiContext& ctx, WuiId id, const WuiRect& rect, float* value, 
 							value[state.Axis] = next;
 							changed = true;
 						}
+						stopVecEdit();
 					}
 				}
-				stopVecEdit();
+				else stopVecEdit();
 			}
 			else if (ctx.Input().MouseClicked[0] && !activeHovered)
 			{
-				char* end = nullptr;
-				const float parsed = std::strtof(state.Buffer.c_str(), &end);
-				if (end && *end == 0)
+				float parsed = 0;
+				if (ParseFloatText(state.Buffer, &parsed))
 				{
 					const float next = std::max(lo, std::min(hi, parsed));
 					if (next != value[state.Axis])
@@ -1145,31 +1173,29 @@ bool VecFieldCore(WuiContext& ctx, WuiId id, const WuiRect& rect, float* value, 
 						value[state.Axis] = next;
 						changed = true;
 					}
+					stopVecEdit();
 				}
-				stopVecEdit();
+				ctx.SetFocus(0);
 			}
 			if (state.Editing)
 				state.ScrollX = UpdateTextBoxScrollX(ctx, state.Buffer, activeTextArea.W, kVecFontSize,
 					prevScrollX, state.Cursor, true, false);
 		}
-		else
+		else if (!state.Editing)
 		{
-			if (ctx.Input().MouseClicked[0])
+			if (pressedAxis >= 0)
 			{
-				for (int axis = 0; axis < count; ++axis)
-				{
-					if (!ctx.IsHovered(slotRect(axis)))
-						continue;
-					state.Pressed = true;
-					state.Axis = axis;
-					state.PressX = ctx.Input().MousePos.x;
-					state.PressValue = value[axis];
-					ctx.SetFocus(id);
-					break;
-				}
+				state.Pressed = true;
+				state.Axis = pressedAxis;
+				state.PressX = axisGesture.PressPosition.x;
+				state.PressValue = value[pressedAxis];
+				ctx.SetFocus(id);
 			}
+			if (axisGesture.Cancelled || (!axisGesture.Held && !axisGesture.Released))
+				state.Pressed = state.Dragging = false;
 			if (state.Pressed)
 			{
+				if (axisGesture.Held) ctx.SetTextInputActive(true);
 				const float dx = ctx.Input().MousePos.x - state.PressX;
 				if (std::fabs(dx) > 1.5f)
 					state.Dragging = true;
@@ -1184,9 +1210,9 @@ bool VecFieldCore(WuiContext& ctx, WuiId id, const WuiRect& rect, float* value, 
 					}
 					ctx.SetCursor(WuiCursor::ResizeEW);
 				}
-				if (ctx.Input().MouseReleased[0])
+				if (axisGesture.Released)
 				{
-					if (!state.Dragging)
+					if (!state.Dragging && axisGesture.Activated)
 					{
 						state.Editing = true;
 						state.Buffer = VecAxisText(value[state.Axis]);
@@ -1197,7 +1223,7 @@ bool VecFieldCore(WuiContext& ctx, WuiId id, const WuiRect& rect, float* value, 
 						state.ScrollX = 0.0f;
 						state.MouseSelecting = false;
 						ctx.SetFocus(id);
-						ctx.SetTextInputActive(true);
+						ctx.SetTextInputActive(true, /*releaseOnTab=*/true);
 					}
 					state.Pressed = false;
 					state.Dragging = false;
@@ -1205,7 +1231,8 @@ bool VecFieldCore(WuiContext& ctx, WuiId id, const WuiRect& rect, float* value, 
 			}
 		}
 
-		if (focused && !state.Editing)
+		if (wasEditing && !state.Editing && ctx.Focus() == id) ctx.SetTextInputActive(false);
+		if (focused && !wasEditing && !state.Editing && !state.Pressed)
 		{
 			const float step = keyboardStep * modifier;
 			const float delta = (ctx.WasKeyPressed(KeyCodes::Up) ? step : 0.0f)
@@ -1245,7 +1272,7 @@ bool VecFieldCore(WuiContext& ctx, WuiId id, const WuiRect& rect, float* value, 
 			const std::string text = axisEditing ? state.Buffer : VecAxisText(value[axis]);
 			PushNumericTextCommand(ctx, field, axisTextArea, text, theme,
 				state.Cursor, state.SelStart, state.SelEnd, state.ScrollX,
-				axisEditing, false, axisDragging ? theme.Accent : theme.Text);
+				axisEditing && ctx.Focus() == id, false, axisDragging ? theme.Accent : theme.Text);
 		}
 		DrawFocusRing(ctx, rect, id, theme);
 		return changed;
@@ -1386,12 +1413,12 @@ WindowControl WindowControls(WuiContext& ctx, const WuiRect& bar, const WuiTheme
 		ctx.Commands().push_back({ WuiDrawKind::Text,
 			{ close.X + 10.0f, close.Y + close.H * 0.5f - 8.0f, 0, 0 }, closeText, 0, 1.0f, "x", 14.0f, false });
 
-		if (ctx.IsClicked(minimize))
-			return WindowControl::Minimize;
-		if (ctx.IsClicked(maximize))
-			return WindowControl::Maximize;
-		if (ctx.IsClicked(close))
-			return WindowControl::Close;
+		const bool minimizeClicked = ctx.ActivateButton(HashId("wui.window.minimize"), minimize);
+		const bool maximizeClicked = ctx.ActivateButton(HashId("wui.window.maximize"), maximize);
+		const bool closeClicked = ctx.ActivateButton(HashId("wui.window.close"), close);
+		if (minimizeClicked) return WindowControl::Minimize;
+		if (maximizeClicked) return WindowControl::Maximize;
+		if (closeClicked) return WindowControl::Close;
 		return WindowControl::None;
 	}
 

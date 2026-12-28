@@ -4,6 +4,7 @@
 #include "World/Core/KeyCodes.h"
 #include "World/UI/UiInputRouter.h"
 #include "World/UI/UiNodeRegistry.h"
+#include "World/UI/UiResponsive.h"
 #include "World/UI/UiScreen.h"
 #include "World/UI/UiTypes.h"
 #include "World/WUI/WuiContext.h"
@@ -430,6 +431,98 @@ namespace
 	}
 
 
+	void TestOrderedLayoutGestures()
+	{
+		UiDocument doc;
+		CHECK(UiDocumentIO::LoadFile("templates/network/cpp/assets/ui/Vault.wui", doc));
+		CHECK(doc.FormatVersion == kUiDocumentFormatVersion);
+		UiScreen screen;
+		CHECK(screen.Build(doc));
+		CHECK(screen.Layout(ComputeUiViewport(doc, { doc.Design.Resolution, 1.0f })));
+		const auto center = [&](const char* id) {
+			const auto box = screen.Viewport().DesignRectToPhysical(screen.RectOf(id));
+			CHECK(box.W > 0 && box.H > 0);
+			return glm::vec2 { box.X + box.W * 0.5f, box.Y + box.H * 0.5f };
+		};
+		const auto host = center("host"), join = center("join");
+		CHECK(host != join);
+		Wui::WuiInputCollector collector;
+		UiInputRouter router;
+		UiCommandQueue queue;
+		Wui::WuiContext source, other;
+		collector.SetMount(source.Mount());
+		const auto point = [&](glm::vec2 pos) {
+			const auto physical = pos * Wui::UiScale();
+			collector.OnMouseMove(physical.x, physical.y);
+		};
+		const auto tap = [&](glm::vec2 pos) {
+			point(pos);
+			collector.OnMouseButton(0, true);
+			collector.OnMouseButton(0, false);
+		};
+		const auto route = [&] {
+			Wui::WuiInputState input;
+			collector.BeginFrame(input, doc.Design.Resolution, 0);
+			queue.Clear();
+			router.Update(screen, input, queue);
+			collector.EndFrame();
+		};
+		tap(host);
+		tap(join);
+		point(screen.Viewport().PhysicalOrigin);
+		route();
+		CHECK(router.LastFrame().PointerConsumed && router.LastFrame().HitId.empty());
+		CHECK(queue.Size() == 2 && router.LastFrame().CommandsEmitted == 2);
+		CHECK_STR(queue.Commands()[0].Command, "vault.host");
+		CHECK_STR(queue.Commands()[1].Command, "vault.join");
+		CHECK_STR(router.FocusedId(), "join");
+
+		point(host);
+		collector.OnMouseButton(0, true);
+		point(join);
+		point(host);
+		collector.OnMouseButton(0, false);
+		route();
+		CHECK(router.LastFrame().PointerConsumed && queue.Empty() && !router.HasCapture());
+		point(host);
+		collector.OnMouseButton(0, true);
+		collector.OnKey(World::Escape, true, false);
+		collector.OnMouseButton(0, false);
+		collector.OnKey(World::Escape, false, false);
+		route();
+		CHECK(router.LastFrame().KeyboardConsumed && router.LastFrame().PointerConsumed);
+		CHECK(queue.Empty() && !router.HasCapture());
+		point(join);
+		collector.OnMouseButton(0, true);
+		route();
+		CHECK(router.PressedId() == "join" && queue.Empty());
+		collector.ResetMouseState();
+		route();
+		CHECK(!router.HasCapture() && router.LastFrame().PointerConsumed && queue.Empty());
+		point(host);
+		collector.OnMouseButton(0, true);
+		route();
+		CHECK(router.HasCapture());
+		auto cross = MouseInput(host);
+		cross.SourceMount = other.Mount();
+		cross.Events.push_back({ cross.SourceMount, host, {}, Wui::UiScale(), 0, Wui::WuiEventKind::PointerUp });
+		router.Update(screen, cross, queue);
+		CHECK(queue.Empty() && !router.HasCapture() && router.FocusedId().empty());
+
+		// A programmatic replacement can retain the same alias and rectangle.
+		// Changing a button to a different control cannot complete its gesture.
+		auto down = MouseInput(host);
+		Press(down);
+		CHECK(router.Update(screen, down, queue) && queue.Empty());
+		doc.ForEachNode([](UiNode& node, const std::string&) { if (node.Id == "host") node.Type = "Checkbox"; });
+		CHECK(screen.Build(doc));
+		CHECK(screen.Layout(ComputeUiViewport(doc, { doc.Design.Resolution, 1.0f })));
+		auto up = MouseInput(host);
+		up.MouseReleased[0] = true;
+		router.Update(screen, up, queue);
+		CHECK(queue.Empty() && !router.HasCapture());
+	}
+
 	void TestCollectorSnapshotAndFocus()
 	{
 		Wui::WuiInputCollector collector;
@@ -510,6 +603,7 @@ int main()
 		TestTextFieldUnicodeBackspace();
 		TestSetEditingTextPreset();
 		TestCollectorSnapshotAndFocus();
+		TestOrderedLayoutGestures();
 	}
 	catch (const std::exception& error)
 	{

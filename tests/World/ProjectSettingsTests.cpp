@@ -29,12 +29,17 @@
 #include "World/Script/Runtime/ScriptingSettings.h"
 #include "World/Script/Vm/LuauVm.h"
 #include "World/Settings/SettingsRegistry.h"
+#include "World/UI/UiEntryResolver.h"
+#include "World/UI/UiBehavior.h"
+#include "World/UI/UiHost.h"
+#include "World/Utils/Paths.h"
 #include "World/WUI/LocalizationSettings.h"
 #include "World/WUI/WuiAccessibility.h"
 #include "World/WUI/WuiContext.h"
 #include "World/WUI/WuiLocalization.h"
 #include "World/WUI/WuiScriptedInput.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -138,10 +143,12 @@ namespace
 		SelectionFilter Filter;
 		Wui::WuiTheme HostTheme;
 
-		Ref<Scene> GetActiveScene() override { return nullptr; }
+		Ref<Scene> ActiveScene;
+		bool DocumentDirty = false;
+		Ref<Scene> GetActiveScene() override { return ActiveScene; }
 		Entity GetSelectedEntity() override { return {}; }
 		void SetSelectedEntity(Entity) override {}
-		void MarkDocumentDirty() override {}
+		void MarkDocumentDirty() override { DocumentDirty = true; }
 		void DuplicateSelectedEntity() override {}
 		void OpenScene(const std::filesystem::path&) override {}
 		CommandHistory& GetCommandHistory() override { return History; }
@@ -188,6 +195,7 @@ namespace
 			onDisk.DisplayName = settings.DisplayName;
 			onDisk.ContentRoot = settings.ContentRoot;
 			onDisk.StartScene = settings.StartScene;
+			onDisk.UiEntry = settings.UiEntry;
 			onDisk.Renderer = settings.Renderer;
 			onDisk.Packages = settings.Packages;
 			onDisk.Plugins = settings.Plugins;
@@ -251,6 +259,13 @@ namespace
 	void ClickAccessNode(SettingsPanel& panel, MockPanelHost& host, Wui::WuiContext& ctx, const char* idStr)
 	{
 		const Wui::WuiAccessNode* node = Wui::WuiAccessibility::Get().Find(Wui::HashId(idStr));
+		if (!node)
+		{
+			std::fprintf(stderr, "Missing or ambiguous %s after frame %llu\n", idStr, static_cast<unsigned long long>(ctx.Frame()));
+			for (const auto& candidate : Wui::WuiAccessibility::Get().Nodes())
+				if (candidate.Visible && candidate.Interactive)
+					std::fprintf(stderr, "  %u %s %s\n", unsigned(candidate.Id), candidate.Kind.c_str(), candidate.Label.c_str());
+		}
 		CHECK(node != nullptr);
 		CHECK(node->Visible && node->Interactive);
 		const glm::vec2 center { node->Rect.X + node->Rect.W * 0.5f, node->Rect.Y + node->Rect.H * 0.5f };
@@ -770,6 +785,134 @@ namespace
 		std::printf("[PASS] TestSubsystemLinkages\n");
 	}
 
+	void TestUiEntrySettings()
+	{
+		using namespace World::UI;
+		const auto assets = fs::absolute("templates/project-example/assets");
+		const auto root = TempRoot("we-proj-settings-ui-entry");
+		const auto source = assets.parent_path() / "project.we.yaml";
+		const auto manifestPath = root / "project.we.yaml";
+		const auto original = ReadText(source);
+		WriteText(manifestPath, original);
+		struct RootGuard
+		{
+			fs::path Previous = Paths::AssetRoot();
+			~RootGuard() { Paths::SetAssetRootOverride(Previous); }
+		} guard;
+		const auto content = root / "assets";
+		fs::create_directories(content);
+		fs::copy(assets / "ui", content / "ui", fs::copy_options::recursive);
+		Paths::SetAssetRootOverride(content);
+		Asset::ProjectManifest manifest;
+		std::string error;
+		UiDocument broken;
+		CHECK(UiDocumentIO::LoadFile(content / "ui/showcase_actions.wui", broken, &error));
+		broken.DocumentKey = NewUiKey();
+		broken.Nodes.front().Props.push_back({ "uiScript", "scripts/ui/entry.luau" });
+		broken.Nodes.front().On.front().Command = EncodeUiSteps({ { "call", "activate" } });
+		const std::string candidate = "ui/zz_entry.wui";
+		WriteText(content / candidate, UiDocumentIO::Serialize(broken));
+		CHECK(Asset::ProjectManifest::Load(manifestPath, &manifest, &error));
+		const auto start = manifest.StartScene;
+		CHECK(ResolveUiEntry({}, {}).Mode == UiEntryMode::Legacy);
+		CHECK(ResolveUiEntry("script", {}).Mode == UiEntryMode::Script);
+		CHECK(ResolveUiEntry("ui/hud.wui", "ui/main_menu.wui").Target == "ui/main_menu.wui");
+		CHECK(ResolveUiEntry("ui/hud.wui", "script").Origin == UiEntryOrigin::Level);
+		CHECK(ResolveUiEntry("ui/hud.wui", "script").Mode == UiEntryMode::Script);
+		CHECK(ResolveUiEntry("ui/hud.wui", {}, UiLaunchMode::Dedicated).Mode == UiEntryMode::Disabled);
+		for (const auto* invalid : { "../hud.wui", "C:/ui/hud.wui", "ui/../hud.wui", "ui/hud.luau", "ui/hud.wui:side" })
+		{
+			manifest.UiEntry = invalid;
+			CHECK(!Asset::ProjectManifest::Save(manifestPath, manifest, &error));
+			CHECK(ReadText(manifestPath) == original);
+		}
+		manifest.UiEntry = "ui/showcase_actions.ui.luau";
+		const auto freshPath = root / "fresh.yaml";
+		CHECK(Asset::ProjectManifest::Save(freshPath, manifest, &error));
+		Asset::ProjectManifest fresh;
+		CHECK(Asset::ProjectManifest::Load(freshPath, &fresh, &error));
+		CHECK(fresh.UiEntry == manifest.UiEntry && fresh.StartScene == start);
+
+		WorldContext context;
+		Level::LevelPackage level;
+		CHECK(level.Load(assets / "scenes/GameUiShowcase.wlevel", &error));
+		MockPanelHost host;
+		host.ManifestPath = manifestPath;
+		host.ActiveScene = level.Instantiate(context);
+		CHECK(host.ActiveScene);
+		Wui::WuiAccessibility::Get().SetEnabled(true);
+		Wui::WuiContext ctx;
+		SettingsPanel panel;
+		auto& settings = Settings::SettingsRegistry::Get();
+		const auto choose = [&](const char* fieldId, const char* option)
+		{
+			ClickAccessNode(panel, host, ctx, fieldId);
+			const auto& nodes = Wui::WuiAccessibility::Get().Nodes();
+			const auto row = std::find_if(nodes.begin(), nodes.end(), [&](const auto& node) {
+				return node.Kind == "combo-option" && node.Label == option && node.Visible;
+			});
+			CHECK(row != nodes.end());
+			const glm::vec2 center { row->Rect.X + row->Rect.W * .5f, row->Rect.Y + row->Rect.H * .5f };
+			Wui::WuiScriptedInput::Get().QueueClick("settings-test", center);
+			RunPanelFrame(panel, host, ctx);
+			RunPanelFrame(panel, host, ctx);
+		};
+		panel.OpenUiEntry(false);
+		RunPanelFrame(panel, host, ctx);
+		choose("settings.project.ui_entry", "ui/showcase_actions.ui.luau");
+		CHECK(settings.ReadText("project.ui_entry") == "ui/showcase_actions.ui.luau");
+		CHECK(!settings.Set("project.ui_entry", "missing/hud.wui", &error));
+		RunPanelFrame(panel, host, ctx);
+		const auto* field = Wui::WuiAccessibility::Get().Find(Wui::HashId("settings.project.ui_entry"));
+		CHECK(field && field->Value == "ui/showcase_actions.ui.luau");
+		CHECK(Asset::ProjectManifest::Load(manifestPath, &manifest, &error));
+		CHECK(manifest.UiEntry == field->Value && manifest.StartScene == start);
+		panel.OpenUiEntry(true);
+		RunPanelFrame(panel, host, ctx);
+		choose("settings.world.ui_entry", "ui/hud.wui");
+		CHECK(host.DocumentDirty && host.ActiveScene->GetWorldSettings().UiEntry == "ui/hud.wui");
+		CHECK(!settings.Set("world.ui_entry", "ui/no_such_page.wui", &error));
+		CHECK(host.ActiveScene->GetWorldSettings().UiEntry == "ui/hud.wui");
+		const auto saved = ReadText(manifestPath);
+		const auto behavior = content / "scripts/ui/entry.luau";
+		host.DocumentDirty = false;
+		UiHost play;
+		// Play is embedded in the editor and must leave its accessibility channel
+		// alive when returning to the settings panel.
+		play.SetAccessibilityMode(UiHostAccessibilityMode::SharedChannel);
+		play.InitializeForLevels(content);
+		CHECK(play.OpenDocument(content / "ui/hud.wui"));
+		const auto live = play.PageInstance(play.Screen());
+		for (const auto* invalid : { "", "return { activate = function(", "return { other = function() end }" })
+		{
+			if (*invalid) WriteText(behavior, invalid);
+			CHECK(!settings.Set("project.ui_entry", candidate, &error) && !error.empty());
+			CHECK(!settings.Set("world.ui_entry", candidate, &error) && !error.empty());
+			CHECK(ReadText(manifestPath) == saved && !host.DocumentDirty);
+			CHECK(settings.ReadText("project.ui_entry") == "ui/showcase_actions.ui.luau");
+			CHECK(host.ActiveScene->GetWorldSettings().UiEntry == "ui/hud.wui");
+			CHECK(UiHost::GetActive() == &play && play.PageInstance(play.Screen()) == live);
+		}
+		WriteText(behavior, "return { activate = function() end }");
+		CHECK(settings.Set("world.ui_entry", candidate, &error) && host.DocumentDirty);
+		CHECK(host.ActiveScene->GetWorldSettings().UiEntry == candidate);
+		CHECK(UiHost::GetActive() == &play && play.PageInstance(play.Screen()) == live);
+		play.Shutdown();
+		CHECK(Wui::WuiAccessibility::Get().Enabled());
+		host.ActiveScene->GetWorldSettings().UiEntry = "script";
+		RunPanelFrame(panel, host, ctx);
+		field = Wui::WuiAccessibility::Get().Find(Wui::HashId("settings.world.ui_entry"));
+		CHECK(field && field->Value == "script");
+		CHECK(settings.Reset("world.ui_entry", &error));
+		CHECK(host.ActiveScene->GetWorldSettings().UiEntry.empty());
+		CHECK(settings.Reset("project.ui_entry", &error));
+		CHECK(Asset::ProjectManifest::Load(manifestPath, &manifest, &error));
+		CHECK(manifest.UiEntry.empty() && manifest.StartScene == start);
+		Wui::WuiAccessibility::Get().SetEnabled(false);
+		std::error_code ec;
+		fs::remove_all(root, ec);
+	}
+
 	void TestSettingsPanelTwoWayAndPersistence()
 	{
 		ResetAllSettingsSingletons();
@@ -848,7 +991,13 @@ namespace
 			clickTab("Import Defaults");
 			clickTab("Collision Matrix");
 			ClickAccessNode(panel, host, ctx, "settings.collision.goto_profiles");
+			// The release selects the subpage after the current page has been drawn.
+			// Inspect the newly presented controls before sending another gesture.
+			RunPanelFrame(panel, host, ctx);
 			ClickAccessNode(panel, host, ctx, "settings.profiles.back");
+			RunPanelFrame(panel, host, ctx);
+			CHECK(Wui::WuiAccessibility::Get().Find(Wui::HashId("settings.collision.goto_profiles")) != nullptr);
+			CHECK(Wui::WuiAccessibility::Get().Find(Wui::HashId("settings.profiles.back")) == nullptr);
 			clickTab("World");
 			clickTab("Project");
 		}
@@ -1006,6 +1155,7 @@ int main()
 		TestManifestRoundTripAndValidation();
 		TestSubsystemLinkages();
 		TestSettingsPanelTwoWayAndPersistence();
+		TestUiEntrySettings();
 		std::printf("World.ProjectSettings: all checks passed\n");
 		return 0;
 	}

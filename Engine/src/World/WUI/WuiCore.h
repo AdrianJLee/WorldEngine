@@ -3,6 +3,7 @@
 #include "World/Core/Export.h"
 
 
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -13,6 +14,30 @@
 namespace World::Wui
 {
 	using WuiId = uint32_t;
+
+	enum class WuiEventKind : uint8_t
+	{
+		PointerMove, PointerDown, PointerUp, PointerCancel, Wheel,
+		KeyDown, KeyRepeat, KeyUp, Text
+	};
+
+	// Position is in design units at collection time. Never rescale an old edge
+	// with the scale of the window that happens to be painting now.
+	struct WuiInputEvent
+	{
+		uint64_t Mount = 0;
+		glm::vec2 Position {};
+		glm::vec2 Scroll {};
+		float Scale = 1.0f;
+		uint32_t Code = 0;
+		WuiEventKind Kind = WuiEventKind::PointerMove;
+		bool Ctrl = false, Shift = false, Alt = false;
+	};
+	static_assert(sizeof(WuiInputEvent) == 40 && offsetof(WuiInputEvent, Mount) == 0
+		&& offsetof(WuiInputEvent, Position) == 8 && offsetof(WuiInputEvent, Scroll) == 16
+		&& offsetof(WuiInputEvent, Scale) == 24 && offsetof(WuiInputEvent, Code) == 28
+		&& offsetof(WuiInputEvent, Kind) == 32 && offsetof(WuiInputEvent, Ctrl) == 33
+		&& offsetof(WuiInputEvent, Shift) == 34 && offsetof(WuiInputEvent, Alt) == 35);
 
 	inline WuiId HashId(const char* text)
 	{
@@ -33,6 +58,8 @@ namespace World::Wui
 			return point.x >= X && point.y >= Y && point.x <= X + W && point.y <= Y + H;
 		}
 	};
+
+	WLD_API WuiRect IntersectRect(const WuiRect& a, const WuiRect& b);
 
 	struct WuiColor
 	{

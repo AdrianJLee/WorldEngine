@@ -1,3 +1,4 @@
+#include "World/Renderer/HostPresentation.h"
 #include "World/Ai/CommandRegistry.h"
 #include "World/Audio/AudioSystem.h"
 #include "World/Agent/WeAgentCore.h"
@@ -290,6 +291,8 @@ void EditorLayer::OnAttach(){
 		m_UiHost.SetAccessibilityMode(UiHostAccessibilityMode::SharedChannel);
 		Audio::AudioSystem::Get().Initialize(false);
 		Application::Get().GetWindow().SetFrameless(true);
+		m_WuiContext.SetWindowKey("main");
+		m_WuiContext.SetDeferredPresentation(true);
 		m_WuiContext.GetClipboard = [](std::string& out)
 		{
 			out = Application::Get().GetWindow().GetClipboardText();
@@ -678,6 +681,13 @@ void EditorLayer::OnUpdate(Timestep ts){
 		if (Application::HasInstance() && Application::Get().IsMinimized())
 			return;
 		LayerTimingScope updateScope(LayerTimingState().Update);
+		if (m_WuiAwaitingPresent)
+		{
+			// A late Vulkan present can complete on demand on the next frame.
+			if (Renderer::PresentedUiCount() == m_WuiPresentationCount) HostPresentation::Drain();
+			m_WuiContext.PresentFrame(Renderer::PresentedUiCount() != m_WuiPresentationCount);
+			m_WuiAwaitingPresent = false;
+		}
 		Wui::WuiScriptedInput::Get().BeginFrame();
 		m_GameUiRouted = false;
 		m_LastDeltaSeconds = ts.GetSeconds();
@@ -705,7 +715,7 @@ void EditorLayer::OnUpdate(Timestep ts){
 		if (m_SceneState == SceneState::Play)
 		{
 			const bool escapeHeld = Input::IsKeyPressed(KeyCodes::Escape);
-			if (escapeHeld && !m_PlayPointerEscHeld && !Wui::WuiTextFocus::Get().Active() &&
+			if (escapeHeld && !m_PlayPointerEscHeld && !Wui::WuiTextFocus::Get().BlocksKey(KeyCodes::Escape) &&
 				!m_UiHost.BlocksGameplayKey(KeyCodes::Escape))
 			{
 				auto& window = Application::Get().GetWindow();
@@ -901,7 +911,7 @@ void EditorLayer::OnUpdate(Timestep ts){
 						if (m_UiInputSampler.LostFocus())
 							m_UiHost.CancelInput();
 						const bool editing = m_UiHost.InputRouter().IsEditing();
-						const bool shellEditing = !editing && (Wui::WuiTextFocus::Get().Active() ||
+						const bool shellEditing = !editing && (Wui::WuiTextFocus::Get().BlocksShortcuts() ||
 							m_Shell.WuiContextRef().IsTextInputActive());
 						if (shellEditing || (!editing && !m_ViewportFocused && !m_ViewportHovered &&
 							!m_GameUiInput.WantKeyboard))
@@ -942,6 +952,13 @@ void EditorLayer::OnUpdate(Timestep ts){
 							PhysicalViewportSize(m_ViewportBounds[1] - m_ViewportBounds[0]), interactive);
 					}
 					m_PlayHost.Tick(ts, /*render=*/false);
+					// Pump() may have committed a level change during Tick. Keep the
+					// rendered scene and UI bindings in the same world as gameplay.
+					if (const auto scene = m_PlayHost.GetScene(); scene && scene != m_RuntimeScene)
+					{
+						m_RuntimeScene = scene;
+						UpdateSceneContext(scene);
+					}
 					if (m_ScenePaused)
 						m_ActiveScene->FlushStructuralChanges();
 					if (LayerTimingState().Enabled && m_ActiveScene)
@@ -1384,7 +1401,10 @@ void EditorLayer::OnUiFrame(){
 			DrawPlayModeGameUi(m_WuiContext, input);
 			m_WuiContext.EndFrame();
 			const double shellEnd = timingEnabled ? LayerTimingNowMs() : 0.0;
+			m_WuiPresentationCount = Renderer::PresentedUiCount();
 			wuiBackend.Render(m_WuiContext.Commands(), m_WuiContext.OverlayCommands());
+			m_WuiAwaitingPresent = wuiBackend.Submitted();
+			if (!m_WuiAwaitingPresent) m_WuiContext.PresentFrame(false);
 			CaptureScreenSequence();
 			Renderer::FlushPresentCaptures();
 			if (timingEnabled)
@@ -1394,6 +1414,11 @@ void EditorLayer::OnUiFrame(){
 				timing.Shell += shellEnd - beginEnd;
 				timing.WuiRender += LayerTimingNowMs() - shellEnd;
 			}
+		}
+		else if (m_UiHost.Enabled())
+		{
+			m_UiHost.CancelInput();
+			m_UiHost.ClearSurface();
 		}
 		wuiBackend.EndFrame(m_WuiContext.Cursor());
 		LayerTimingFlush();
@@ -1439,14 +1464,15 @@ void EditorLayer::DrawPlayModeGameUi(Wui::WuiContext& ctx, const Wui::WuiInputSt
 			return;
 
 		const Wui::WuiRect panelRect = m_Shell.ViewportRect();
-		if (panelRect.W <= 0.0f || panelRect.H <= 0.0f)
-			return;
-
 		const glm::vec2 origin { m_ViewportBounds[0].x, m_ViewportBounds[0].y };
 		const glm::vec2 size { m_ViewportBounds[1].x - m_ViewportBounds[0].x,
 			m_ViewportBounds[1].y - m_ViewportBounds[0].y };
-		if (size.x <= 0.0f || size.y <= 0.0f)
+		if (!m_Shell.IsViewportRendered() || panelRect.W <= 0 || panelRect.H <= 0 || size.x <= 0 || size.y <= 0)
+		{
+			m_UiHost.CancelInput();
+			m_UiHost.ClearSurface();
 			return;
+		}
 
 		//
 		const float uiScale = Wui::UiScale() > 0.0f ? Wui::UiScale() : 1.0f;
@@ -1507,7 +1533,6 @@ void EditorLayer::DrawPlayModeGameUi(Wui::WuiContext& ctx, const Wui::WuiInputSt
 				bindingScene != nullptr ? bindingScene->CurrentWorldTick() : 0);
 		}
 		m_UiHost.DrawFrame(ctx, m_GameUiRouted ? m_GameUiInput : input);
-		m_UiHost.EndFrame();
 	}
 
 
@@ -2233,6 +2258,8 @@ std::string EditorLayer::DescribeAssetLoads() const{
 bool EditorLayer::SaveScene(){
 		if (IsEditingPrefab())
 			return SavePrefab();
+		const auto key = EditorShell::SceneEditKey(m_Document.GetScene().get());
+		if (key && ConfirmPendingFields(key, true, {})) return false;
 		if (TrySave())
 			return true;
 		if (!m_Document.GetLastError().empty())

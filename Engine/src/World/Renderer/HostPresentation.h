@@ -9,7 +9,7 @@ namespace World::HostPresentation
 	void End();
 	// True only on the host thread, between deferring the previous
 	// image's presentation and the first use of the graphics queue.
-	bool CanDrain();
+	WLD_API bool CanDrain();
 	// Main thread only. Present the submitted image before a blocking
 	// scene transition, without acquiring another image or idling the GPU.
 	WLD_API void Drain();

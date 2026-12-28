@@ -17,8 +17,24 @@
 #include <unordered_map>
 #include <vector>
 
+namespace World::UI { struct UiEffectPass; }
+
 namespace World::Wui
 {
+	class WuiTree;
+	class WuiEventRouter;
+	class WuiAccessibility;
+	class WuiPanelInputScope;
+	template<class T> class WuiNumericSession;
+
+	enum class WuiTargetIntent : uint8_t { Activate, Press, Drag, Text };
+	struct WuiTargetInput
+	{
+		bool Pressed = false, DoubleClicked = false, Held = false, Released = false, Activated = false, Cancelled = false;
+		glm::vec2 PressPosition {}, ReleasePosition {};
+		uint64_t Generation = 0;
+	};
+
 	struct WuiInputState
 	{
 		glm::vec2 MousePos { 0, 0 };
@@ -35,13 +51,20 @@ namespace World::Wui
 		std::vector<uint32_t> TextInput;
 		glm::vec2 ViewportSize { 1280, 720 };
 		float FPS = 0;
+		std::vector<WuiInputEvent> Events;
+		uint64_t SourceMount = 0;
 	};
 
 	struct WuiFocusable
 	{
 		WuiId Id = 0;
 		WuiRect Rect { 0, 0, 0, 0 };
+		uint64_t Scope = 0;
+		std::array<uint64_t, 3> Edit {};
 	};
+	static_assert(sizeof(WuiFocusable) == 56 && offsetof(WuiFocusable, Id) == 0
+		&& offsetof(WuiFocusable, Rect) == 4 && offsetof(WuiFocusable, Scope) == 24
+		&& offsetof(WuiFocusable, Edit) == 32);
 
 	struct WuiClickOwner
 	{
@@ -55,6 +78,7 @@ namespace World::Wui
 		WuiRect Rect { 0, 0, 0, 0 };
 		int Depth = 0;
 		bool Delayed = false;
+		uint64_t Owner = 0;
 	};
 
 	enum class WuiDrawKind : uint8_t
@@ -67,6 +91,8 @@ namespace World::Wui
 		Gradient,
 		ClipPush,
 		ClipPop,
+		EffectBegin,
+		EffectEnd,
 	};
 
 	struct WuiDrawCommand
@@ -99,6 +125,7 @@ namespace World::Wui
 		WuiColor TextOutlineColor { 0.0f, 0.0f, 0.0f, 0.0f };
 		glm::vec4 NineSlice { 0.0f, 0.0f, 0.0f, 0.0f };
 		glm::vec4 SourceSlice { -1.0f, -1.0f, -1.0f, -1.0f }; // texture pixels (left, top, right, bottom)
+		std::shared_ptr<const std::vector<UI::UiEffectPass>> Effects;
 	};
 
 	using WuiTextMeasureFn = std::function<float(std::string_view utf8, float fontSize, WuiFontFamily family)>;
@@ -150,6 +177,8 @@ namespace World::Wui
 		void Clear();
 
 		bool Active() const { return !m_Entries.empty(); }
+		bool BlocksKey(uint32_t key) const;
+		bool BlocksShortcuts() const;
 		const Entry* Current() const { return m_Entries.empty() ? nullptr : &m_Entries.back().Info; }
 		WuiId Id() const { return m_Entries.empty() ? 0 : m_Entries.back().Info.Id; }
 		const std::string& Window() const;
@@ -157,6 +186,14 @@ namespace World::Wui
 		bool ReleaseOnTab() const { return !m_Entries.empty() && m_Entries.back().Info.ReleaseOnTab; }
 
 	private:
+		friend class WuiContext;
+		void TrackKeys(const void* context, const std::vector<uint32_t>& down, bool guarded);
+		struct KeyGuard
+		{
+			std::vector<uint32_t> Held;
+			bool Guarded = false;
+		};
+		std::unordered_map<const void*, KeyGuard> m_Keys;
 		struct Item
 		{
 			const void* Context = nullptr;
@@ -173,6 +210,43 @@ namespace World::Wui
 
 		void BeginFrame(const WuiInputState& input);
 		void EndFrame();
+		// Explicit swapchain hosts report success after drawing. A headless /
+		// legacy context publishes synchronously at EndFrame.
+		void SetDeferredPresentation(bool deferred);
+		void PresentFrame(bool success);
+		void OnFramePresented(std::function<void(bool)> callback);
+		void CopyPointerEvents(uint64_t generation, WuiInputState& out) const;
+		// Save the returned binding and pass it back to restore a nested edit range.
+		using EditBinding = std::array<uint64_t, 3>;
+		EditBinding SetEditBinding(uint64_t document, uint64_t object, uint64_t range = 0)
+			{ return SetEditBinding(EditBinding { document, object, range }); }
+		EditBinding SetEditBinding(EditBinding next)
+			{ m_EditBinding.swap(next); return next; }
+		EditBinding CurrentEditBinding() const { return m_EditBinding; }
+		// Zero selectors match all documents, objects or fields in this window.
+		size_t PendingNumericDrafts(uint64_t document = 0, uint64_t object = 0, WuiId field = 0) const;
+		size_t DiscardNumericDrafts(uint64_t document = 0, uint64_t object = 0, WuiId field = 0);
+		uint64_t PresentedFrame() const;
+		uint64_t Mount() const;
+		void SetBindingScope(uint64_t scope) { m_BindingScope = scope; }
+		uint64_t BindingScope() const { return m_BindingScope; }
+		bool ActivateButton(WuiId id, const WuiRect& rect, bool enabled = true, uint64_t binding = 0);
+		// Custom-painted children use stable IDs and an optional model binding.
+		// A drag or caret can start on press, a command activates on matching up.
+		WuiTargetInput RouteTarget(WuiId id, const WuiRect& rect, const char* kind,
+			WuiTargetIntent intent, bool enabled = true, uint64_t binding = 0, int button = 0);
+		WuiTargetInput RouteDragTarget(WuiId id, const WuiRect& rect, const char* kind,
+			bool enabled = true, uint64_t binding = 0, int button = 0)
+		{
+			return RouteTarget(id, rect, kind, WuiTargetIntent::Drag, enabled, binding, button);
+		}
+		WuiTargetInput RouteActionTarget(WuiId id, const WuiRect& rect, const char* kind,
+			bool enabled = true, uint64_t binding = 0, int button = 0)
+		{
+			return RouteTarget(id, rect, kind, WuiTargetIntent::Activate, enabled, binding, button);
+		}
+		uint64_t KeyboardPanel() const { return m_KeyboardPanel; }
+		void QueueCommand(std::function<void()> command);
 
 		std::function<bool(std::string& out)> GetClipboard;
 		std::function<bool(std::string_view text)> SetClipboard;
@@ -190,13 +264,10 @@ namespace World::Wui
 		}
 		void RegisterOverlayRect(const WuiRect& rect)
 		{
-			m_OverlayRects.push_back(WuiOverlayRect { rect, m_OverlayDepth, false });
+			m_OverlayRects.push_back(WuiOverlayRect { rect, m_OverlayDepth, false, m_ActivePanel });
 		}
-		void ConsumePointerClick(int button = 0)
-		{
-			if (button >= 0 && button < 3)
-				m_PointerConsumedClick[button] = true;
-		}
+		// Dismissal consumes the press and cancels the corresponding capture.
+		void ConsumePointerClick(int button = 0);
 		bool IsPointerClickConsumed(int button = 0) const
 		{
 			return button >= 0 && button < 3 && m_PointerConsumedClick[button];
@@ -219,7 +290,9 @@ namespace World::Wui
 		void SetTooltip(std::string text) { m_Tooltip = std::move(text); }
 		const std::string& Tooltip() const { return m_Tooltip; }
 
-		void ErasePersist(WuiId id) { m_State.erase(id); }
+		void ErasePersist(WuiId id) { StateForScope().erase(id); }
+		void ForgetBindingScope(uint64_t scope);
+		bool MoveBindingScopeTo(uint64_t scope, WuiContext& target);
 
 		template <typename T>
 		T& Persist(WuiId id, const T& initial)
@@ -229,17 +302,23 @@ namespace World::Wui
 				Holder() { TypeName = typeid(T).name(); }
 				T Value;
 			};
-			auto it = m_State.find(id);
-			if (it == m_State.end())
+			auto& state = StateForScope();
+			auto it = state.find(id);
+			if (it == state.end())
 			{
 				auto holder = std::make_shared<Holder>();
 				holder->Value = initial;
-				m_State[id] = holder;
+				state[id] = holder;
 				return static_cast<Holder*>(holder.get())->Value;
 			}
 			if (!it->second->TypeName || std::strcmp(it->second->TypeName, typeid(T).name()) != 0)
+			{
 				WLD_CORE_ERROR("WUI persisted state id {0} reused with different types ({1} vs {2})",
 					id, it->second->TypeName ? it->second->TypeName : "null", typeid(T).name());
+				auto holder = std::make_shared<Holder>();
+				holder->Value = initial;
+				it->second = holder;
+			}
 			return static_cast<Holder*>(it->second.get())->Value;
 		}
 
@@ -247,14 +326,14 @@ namespace World::Wui
 		void PopStyle();
 		WuiStyle CurrentStyle() const;
 
-		void SetFocus(WuiId id) { m_Focus = id; }
-		WuiId Focus() const { return m_Focus; }
+		void SetFocus(WuiId id);
+		WuiId Focus() const { return m_FocusScope == m_BindingScope && m_FocusPanel == m_ActivePanel && m_FocusBinding == m_EditBinding ? m_Focus : 0; }
 		void RegisterFocusable(WuiId id, const WuiRect& rect);
 		void PushClipRect(const WuiRect& rect);
 		void PopClipRect();
 		bool ClipAllows(const WuiRect& rect) const;
-		void SetWindowKey(std::string windowKey) { m_WindowKey = std::move(windowKey); }
-		void SetPanelId(std::string panelId) { m_PanelId = std::move(panelId); }
+		void SetWindowKey(std::string windowKey);
+		void SetPanelId(std::string panelId);
 		const std::string& WindowKey() const { return m_WindowKey; }
 		const std::string& PanelId() const { return m_PanelId; }
 		void SetTextInputActive(bool active, bool releaseOnTab = false);
@@ -285,7 +364,7 @@ namespace World::Wui
 		bool IsHovered(const WuiRect& rect) const { return HitTest(rect, m_Input.MousePos); }
 		bool IsClicked(const WuiRect& rect, int button = 0) const
 		{
-			if (IsPointerClickConsumed(button))
+			if (button < 0 || button >= 3 || IsPointerClickConsumed(button) || IsRoutedPointer(button))
 				return false;
 			if (!HitTest(rect, m_Input.MousePos) || !m_Input.MouseClicked[button])
 				return false;
@@ -298,7 +377,7 @@ namespace World::Wui
 		}
 		bool IsClickCompleted(WuiId id, const WuiRect& rect, int button = 0) const
 		{
-			if (IsPointerClickConsumed(button))
+			if (button < 0 || button >= 3 || IsPointerClickConsumed(button) || IsRoutedPointer(button))
 				return false;
 			if (m_Input.MouseClicked[button])
 			{
@@ -320,7 +399,7 @@ namespace World::Wui
 		}
 		bool IsDoubleClicked(const WuiRect& rect, int button = 0) const
 		{
-			if (IsPointerClickConsumed(button))
+			if (button < 0 || button >= 3 || IsPointerClickConsumed(button) || IsRoutedPointer(button))
 				return false;
 			return HitTest(rect, m_Input.MousePos) && m_Input.MouseDoubleClicked[button];
 		}
@@ -330,16 +409,11 @@ namespace World::Wui
 
 		void OpenPopup(WuiId id);
 		void ClosePopup(WuiId id);
-		void CloseAllPopups() { m_OpenPopups.clear(); m_PopupOpenFrame.clear(); }
+		void CloseAllPopups() { m_OpenPopups.clear(); m_PopupOpenFrame.clear(); m_PopupOwners.clear(); }
 		bool IsPopupOpen(WuiId id) const;
 		bool ClosePopupsOnOutsideClick(const std::vector<WuiId>& popups, const WuiRect& ignoreRect);
-		void SetModal(WuiId id)
-		{
-			if (id != 0 && id != m_Modal)
-				ConsumePointerClick(0);
-			m_Modal = id;
-		}
-		void ClearModal() { m_Modal = 0; }
+		void SetModal(WuiId id);
+		void ClearModal() { SetModal(0); }
 		WuiId Modal() const { return m_Modal; }
 		void SetViewportSize(glm::vec2 size) { m_ViewportSize = size; }
 		glm::vec2 ViewportSize() const { return m_ViewportSize; }
@@ -354,9 +428,29 @@ namespace World::Wui
 		bool AcceptDrop(std::string* payload, const std::string& payloadPrefix);
 
 		void PushHoverBlocker(const WuiRect& rect) { m_HoverBlockers.push_back(rect); }
+		void PopHoverBlocker() { if (!m_HoverBlockers.empty()) m_HoverBlockers.pop_back(); }
 		void ClearHoverBlockers() { m_HoverBlockers.clear(); }
 
 	private:
+		friend class WuiAccessibility;
+		friend class WuiPanelInputScope;
+		friend class WuiEventRouter;
+		template<class T> friend class WuiNumericSession;
+		void NotifyPresented(bool success) noexcept;
+		EditBinding m_EditBinding {}, m_FocusBinding {}, m_PreModalBinding {};
+		std::vector<std::function<void(bool)>> m_PresentCallbacks;
+		WuiRect ClippedRect(WuiRect rect) const;
+		bool IsRoutedPointer(int button) const;
+		std::unique_ptr<WuiTree> m_Tree;
+		std::unique_ptr<WuiEventRouter> m_Router;
+		uint64_t m_BindingScope = 0;
+		uint64_t m_ActivePanel = 0, m_KeyboardPanel = 0, m_FocusPanel = 0, m_ModalPanel = 0, m_PreModalPanel = 0;
+		WuiRect m_PanelBounds {};
+		int m_PanelLayer = 0;
+		std::unordered_map<WuiId, uint64_t> m_PopupOwners;
+		bool m_DeferredPresentation = false;
+		bool m_KeyActivated = false;
+		WuiId m_PreModalFocus = 0;
 		bool HitTest(const WuiRect& rect, glm::vec2 point) const;
 		void RecordClickOwner(int button, WuiId id, const WuiRect& rect) const;
 		bool PressInPanelWith(const WuiRect& item, int button) const;
@@ -380,7 +474,11 @@ namespace World::Wui
 		glm::vec2 m_PressPos[3] { glm::vec2 { 0, 0 }, glm::vec2 { 0, 0 }, glm::vec2 { 0, 0 } };
 		bool m_PressValid[3] = { false, false, false };
 		bool m_PressOpenedPopup[3] = { false, false, false };
-		std::unordered_map<WuiId, std::shared_ptr<WuiStateBase>> m_State;
+		using StateMap = std::unordered_map<WuiId, std::shared_ptr<WuiStateBase>>;
+		StateMap& StateForScope() { return m_BindingScope ? m_ScopedState[m_BindingScope] : m_State; }
+		StateMap m_State;
+		std::unordered_map<uint64_t, StateMap> m_ScopedState;
+		uint64_t m_FocusScope = 0, m_PreModalScope = 0;
 		std::vector<WuiStyle> m_StyleStack;
 		WuiStyleSheet m_Sheet;
 		WuiId m_Focus = 0;
@@ -408,5 +506,23 @@ namespace World::Wui
 		uint64_t m_Frame = 0;
 		WuiOperationLog m_Ops;
 		WuiUndoStack m_History;
+	};
+
+	// PanelId and BindingScope must be set by the owning host first. Legacy
+	// readers of Input() then see only edges owned by this presented panel.
+	class WLD_API WuiPanelInputScope
+	{
+	public:
+		WuiPanelInputScope(WuiContext& ctx, const WuiRect& rect);
+		~WuiPanelInputScope();
+		WuiPanelInputScope(const WuiPanelInputScope&) = delete;
+		WuiPanelInputScope& operator=(const WuiPanelInputScope&) = delete;
+	private:
+		WuiContext& m_Context;
+		WuiInputState m_Previous;
+		uint64_t m_Parent;
+		WuiContext::EditBinding m_Binding;
+		WuiRect m_Bounds;
+		int m_Layer;
 	};
 }

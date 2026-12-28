@@ -1,0 +1,9 @@
+FormatVersion: 1
+Name: Ember
+Version: 1.0.0
+Source: engine/ui/themes/Ember.wuipackage
+Theme: engine/ui/themes/Ember.wuitheme
+Files:
+  engine/ui/themes/Ember.wuitheme: c12af421e4f8e4da62ca4e360550a61fa1a5d5b978ac5dd0470e72305e6e629a
+  engine/ui/themes/Ember.watlas: c15f6ae0833cbbf8be9b01728404513beeada98bfcae81d51f03e3d17e123553
+  engine/ui/themes/Ember.wtex: 6d5783ee08ac4ed1f19832fd96bad0ef551689454ced2966fc9d1e1d819996e1

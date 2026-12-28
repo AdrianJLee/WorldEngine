@@ -47,6 +47,9 @@ namespace World
 		static void ResizePresentTarget(PresentTarget* target, uint32_t width, uint32_t height);
 		static bool BeginFramePresent(PresentTarget* target = nullptr);
 		static void EndFramePresent(PresentTarget* target = nullptr);
+		// Successful UI deliveries, scoped to one native surface.
+		static uint64_t PresentedUiCount(PresentTarget* target = nullptr);
+		static void MainWindowSwapped();
 		static Rhi::Handle<Rhi::RenderPass> GetPresentRenderPass();
 		static Rhi::Handle<Rhi::Framebuffer> GetPresentFramebuffer();
 		static Rhi::Handle<Rhi::Texture> GetPresentTarget();

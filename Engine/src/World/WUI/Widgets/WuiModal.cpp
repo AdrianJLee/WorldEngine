@@ -39,7 +39,7 @@ namespace World::Wui
 
 	void EndModalInputBlock(WuiContext& ctx)
 	{
-		ctx.ClearHoverBlockers();
+		ctx.PopHoverBlocker();
 	}
 
 	bool BeginModalFrame(WuiContext& ctx, const ModalFrameDesc& desc, WuiRect* frameRect,
@@ -70,8 +70,8 @@ namespace World::Wui
 			theme.Text, 0.0f, 1.0f, localizedTitle, titleFont, true });
 		RegisterAccessNode(desc.Id, "text", titleBar, localizedTitle, localizedTitle, true, false);
 
-		if (escapePressed && ctx.IsKeyPressed(KeyCodes::Escape))
-			*escapePressed = true;
+		if (escapePressed)
+			*escapePressed = ctx.WasKeyPressed(KeyCodes::Escape);
 		return true;
 	}
 
@@ -141,6 +141,7 @@ namespace World::Wui
 			else
 			{
 				RegisterAccessNode(buttons[i].Id, "button", rect, buttons[i].Label, std::string(), false, false);
+				ctx.ActivateButton(buttons[i].Id, rect, false);
 				ctx.Commands().push_back({ WuiDrawKind::Rect, rect, theme.ButtonBg, 3.0f });
 				ctx.Commands().push_back({ WuiDrawKind::RectOutline, rect, theme.Border, 3.0f, 1.0f });
 				ctx.Commands().push_back({ WuiDrawKind::Text,

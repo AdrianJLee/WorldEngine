@@ -1,4 +1,5 @@
 #include "MaterialEditorPanel_Internal.h"
+#include "WUI/Common/PanelTargets.h"
 
 namespace World
 {
@@ -93,20 +94,20 @@ float MaterialEditorPanel::DrawPreview(Wui::WuiContext& ctx, const Wui::WuiRect&
 				m_CameraDistance = std::clamp(m_CameraDistance - ctx.Input().Wheel * step,
 					m_CameraMinDistance, m_CameraMaxDistance);
 			}
-			if (hovered && ctx.Input().MouseClicked[0])
+			const auto orbit = ctx.RouteDragTarget(Wui::HashId("material.preview"), pixelView, "image", true, PanelTargets::Id(m_Path));
+			if (orbit.Pressed)
 			{
-				m_Orbiting = true;
-				m_LastMouse = ctx.Input().MousePos;
+				m_Orbiting = !orbit.DoubleClicked;
+				m_LastMouse = orbit.PressPosition;
 			}
-			if (m_Orbiting && ctx.Input().MouseDown[0] && !ctx.IsDoubleClicked(pixelView))
+			if (m_Orbiting && PanelTargets::Tracking(orbit))
 			{
-				const glm::vec2 delta = ctx.Input().MousePos - m_LastMouse;
-				m_LastMouse = ctx.Input().MousePos;
-				ViewChrome::ApplyOrbitDrag(m_OrbitYaw, m_OrbitPitch, delta, kPitchLimit);
+				const glm::vec2 position = PanelTargets::Position(orbit, ctx);
+				ViewChrome::ApplyOrbitDrag(m_OrbitYaw, m_OrbitPitch, position - m_LastMouse, kPitchLimit);
+				m_LastMouse = position;
 			}
-			if (m_Orbiting && !ctx.Input().MouseDown[0])
-				m_Orbiting = false;
-			if (ctx.IsDoubleClicked(pixelView) || (hovered && ctx.WasKeyPressed(KeyCodes::F)))
+			if (!orbit.Held) m_Orbiting = false;
+			if ((orbit.Activated && orbit.DoubleClicked) || (hovered && !ctx.IsTextInputActive() && ctx.WasKeyPressed(KeyCodes::F)))
 				FramePreview();
 			if (hovered)
 				ctx.SetCursor(m_Orbiting ? Wui::WuiCursor::Hand : Wui::WuiCursor::Arrow);
@@ -229,7 +230,7 @@ float MaterialEditorPanel::DrawPreview(Wui::WuiContext& ctx, const Wui::WuiRect&
 			node.Tooltip = hint;
 			node.Rect = view;
 			node.Enabled = true;
-			node.Interactive = false;
+			node.Interactive = textureId != 0;
 			node.Visible = true;
 			Wui::WuiAccessibility::Get().Register(node);
 			char targetText[256] = {};

@@ -1,0 +1,9 @@
+FormatVersion: 1
+Name: Orbit
+Version: 1.0.0
+Source: engine/ui/themes/Orbit.wuipackage
+Theme: engine/ui/themes/Orbit.wuitheme
+Files:
+  engine/ui/themes/Orbit.wuitheme: 9b7c94b76c40435a37c354715c34c6f27b13cce56e8b6f7cfac43bdce2b669bd
+  engine/ui/themes/Orbit.watlas: 52d78786d935a26aef38b75fda488b4e27521a772071435b6147d43275f5d877
+  engine/ui/themes/Orbit.wtex: a968e80c9114b0c4d121258fabad35da19eeee7533b456567b84aa93df16920d

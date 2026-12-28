@@ -74,7 +74,7 @@ bool ActionButton(Wui::WuiContext& ctx, Wui::WuiId id, const Wui::WuiRect& rect,
 				if (!tooltip.empty())
 					ctx.SetTooltip(tooltip);
 			}
-			return enabled && ctx.IsClicked(rect);
+			return ctx.RouteActionTarget(id, rect, "button", enabled).Activated;
 		}
 
 

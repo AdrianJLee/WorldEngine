@@ -1,5 +1,6 @@
 #include "wldpch.h"
 #include "WUI/Panels/ContentBrowserPanel.h"
+#include "WUI/UiAssetOperations.h"
 #include "WUI/Common/EditorAssetCatalog.h"
 #include "WUI/Common/EditorAssetTypes.h"
 #include "WUI/Shell/EditorShell.h"

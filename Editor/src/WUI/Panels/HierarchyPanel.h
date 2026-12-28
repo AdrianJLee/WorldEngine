@@ -62,6 +62,7 @@ namespace World
 		glm::vec2 m_MenuPos {};
 		glm::vec2 m_BlankMenuPos {};
 		std::string m_ActiveSubmenuKey;
+		bool m_SubmenuPinned = false;
 		Wui::WuiRect m_ActiveSubmenuParentRow {};
 		Wui::WuiRect m_SubmenuPanel {};
 	};

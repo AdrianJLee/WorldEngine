@@ -6,7 +6,16 @@
 #include <yaml-cpp/yaml.h>
 
 #include <fstream>
+#include <map>
+#include <set>
 #include <system_error>
+#ifdef _WIN32
+#include <Windows.h>
+#elif defined(__linux__)
+#include <fcntl.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+#endif
 
 namespace World::UI
 {
@@ -24,6 +33,58 @@ namespace World::UI
 				return false;
 			}
 		};
+
+		// The editable model intentionally ignores extension fields. Compare
+		// those fields by owner, including after a sibling reorder, before a
+		// structural rewrite can discard or transfer them to the wrong node.
+		using Extensions = std::map<std::vector<std::string>, std::string>;
+		void CollectExtensions(const YAML::Node& map, const std::string& kind,
+			const std::vector<std::string>& owner, Extensions& result)
+		{
+			static const std::map<std::string, std::set<std::string>> known {
+				{ "Root", { "FormatVersion", "DocumentKey", "Screen", "Design", "SafeArea", "Theme",
+					"Parameters", "Styles", "Tokens", "Nodes" } },
+				{ "Node", { "Id", "NodeKey", "Type", "DisplayName", "Props", "Bind", "On", "Anchor",
+					"Layout", "World", "Children" } },
+				{ "Design", { "Resolution", "ScaleMode", "Match" } }, { "SafeArea", { "Enabled", "Insets" } },
+				{ "Anchor", { "Min", "Max", "Pivot", "Offset", "Size", "RelativeToSafeArea" } },
+				{ "Layout", { "Kind", "Gap", "Padding", "Columns", "RowMajor", "AutoSize" } },
+				{ "World", { "Target", "Offset", "KeepOnScreen" } },
+				{ "Parameters", { "Name", "Type", "Default" } },
+				{ "Styles", { "Id", "Props" } }, { "Tokens", { "Id", "Props" } }
+			};
+			if (!map.IsMap()) return;
+			std::set<std::string> seen;
+			for (const auto& item : map)
+			{
+				if (!item.first.IsScalar()) throw std::runtime_error("Unsupported non-scalar UI key");
+				const auto name = item.first.Scalar();
+				if (!seen.insert(name).second) throw std::runtime_error("Duplicate UI field: " + name);
+				auto path = owner;
+				path.push_back(name);
+				const auto& value = item.second;
+				if (!known.at(kind).count(name) || (name == "Default" && !value.IsScalar()))
+					result.emplace(std::move(path), YAML::Dump(value));
+				else if (value.IsMap() && known.count(name))
+					CollectExtensions(value, name, path, result);
+				else if (value.IsSequence() && (name == "Nodes" || name == "Children" ||
+					name == "Parameters" || name == "Styles" || name == "Tokens"))
+				{
+					size_t index = 0;
+					for (const YAML::Node& entry : value)
+					{
+						const bool node = name == "Nodes" || name == "Children";
+						std::vector<std::string> id { node ? "Node" : name };
+						if (node && entry["NodeKey"]) id.push_back(entry["NodeKey"].as<std::string>());
+						else if (entry["Id"]) id.push_back(entry["Id"].as<std::string>());
+						else if (entry["Name"]) id.push_back(entry["Name"].as<std::string>());
+						else { id = path; id.push_back(std::to_string(index)); }
+						CollectExtensions(entry, node ? "Node" : name, id, result);
+						++index;
+					}
+				}
+			}
+		}
 
 		std::string NodePath(const std::string& parentPath, const std::string& id)
 		{
@@ -382,7 +443,7 @@ namespace World::UI
 					const std::string text2 = mode.IsScalar() ? mode.Scalar() : std::string("<non-scalar>");
 					if (!mode.IsScalar() || !ParseUiScaleMode(mode.Scalar(), out.Design.ScaleMode))
 						return ctx.Fail("Design: unknown ScaleMode '" + text2 +
-							"' (expected ConstantPixelSize/ScaleWithScreenSize/Expand/Shrink)");
+							"' (expected ConstantPixelSize/ScaleWithScreenSize/Expand/Shrink/Responsive)");
 				}
 				if (const YAML::Node match = design["Match"])
 					out.Design.Match = match.as<float>();
@@ -653,36 +714,62 @@ namespace World::UI
 	bool UiDocumentIO::WriteSource(const std::filesystem::path& path, const std::string& text,
 		const std::string* expected, std::string* error)
 	{
+		if (WriteSourceChecked(path, text, expected, error) != UiWriteResult::Written) return false;
+		std::ifstream check(path, std::ios::binary);
+		if (check && std::string(std::istreambuf_iterator<char>(check), {}) == text && !check.bad()) return true;
+		if (error) *error = "UI source written but not verified. Reopen and compare before retrying.";
+		return false;
+	}
+
+	UiWriteResult UiDocumentIO::WriteSourceChecked(const std::filesystem::path& path, const std::string& text,
+		const std::string* expected, std::string* error, std::filesystem::path* recovery)
+	{
 		namespace fs = std::filesystem;
+		if (recovery) recovery->clear();
 		const fs::path temp = path.wstring() + L"." + fs::path(NewUiKey()).wstring() + L".tmp";
 		const auto fail = [&](std::string message)
 		{
 			std::error_code ignored;
 			fs::remove(temp, ignored);
 			if (error) *error = std::move(message);
-			return false;
+			return UiWriteResult::NotWritten;
 		};
 
 		const auto parse = [&](std::string_view input, UiDocument& doc, std::string* detail) {
 			return IsUiLayoutModule(path) ? UiLuauDocument::Parse(input, doc, detail) : Parse(input, doc, detail);
 		};
 		UiDocument doc;
-		if (!parse(text, doc, error)) return false;
+		if (!parse(text, doc, error)) return UiWriteResult::NotWritten;
 		std::error_code ec;
 		const bool existed = fs::exists(path, ec);
 		if (ec) return fail(ec.message());
 		std::string previous;
-		auto readOriginal = [&path](std::string& value)
+		const auto read = [](const fs::path& file, std::string& value)
 		{
-			std::ifstream in(path, std::ios::binary);
+			std::ifstream in(file, std::ios::binary);
 			if (!in) return false;
 			value.assign(std::istreambuf_iterator<char>(in), {});
 			return !in.bad();
 		};
 		if (existed)
 		{
-			if (!expected || !readOriginal(previous) || *expected != previous)
+			if (!expected || !read(path, previous) || *expected != previous)
 				return fail("UI source changed since it was opened");
+			if (!IsUiLayoutModule(path))
+			{
+				try
+				{
+					Extensions before, after;
+					CollectExtensions(YAML::Load(previous), "Root", {}, before);
+					if (!before.empty())
+					{
+						CollectExtensions(YAML::Load(text), "Root", {}, after);
+						if (before != after)
+							return fail("This edit would discard or reassign unknown UI fields. The original was preserved.");
+					}
+				}
+				catch (const std::exception& ex) { return fail(ex.what()); }
+			}
 		}
 		else if (expected) return fail("UI source was removed");
 		{
@@ -704,16 +791,41 @@ namespace World::UI
 		if (existed)
 		{
 			std::string latest;
-			if (!readOriginal(latest) || latest != previous) return fail("UI source changed during save");
+			if (!read(path, latest) || latest != previous) return fail("UI source changed during save");
 			auto backup = path;
 			backup += ".bak";
-			if (!fs::copy_file(path, backup, fs::copy_options::overwrite_existing, ec))
-				return fail("Cannot back up UI document: " + ec.message());
-			if (!readOriginal(latest) || latest != previous) return fail("UI source changed during backup");
+			if (fs::is_directory(backup)) return fail("Backup path is a directory: " + backup.u8string());
+			// Capture the file actually displaced by the atomic replacement. A
+			// separate pre-save copy cannot capture a racing external rename.
+			auto displaced = temp;
+			displaced += ".recovery";
+			const auto review = [&](const std::string& reason)
+			{
+				if (recovery) *recovery = displaced;
+				if (error) *error = reason + ". Review the retained file: " + displaced.u8string();
+				return UiWriteResult::NeedsReview;
+			};
+#ifdef _WIN32
+			if (!ReplaceFileW(path.c_str(), temp.c_str(), displaced.c_str(), 0, nullptr, nullptr))
+			{
+				const std::error_code cause(static_cast<int>(GetLastError()), std::system_category());
+				// ReplaceFile may already have moved the previous file to its
+				// backup even when it could not install the replacement.
+				if (fs::exists(displaced, ec)) return review("UI replacement incomplete: " + cause.message());
+				return fail("Cannot replace UI document: " + cause.message());
+			}
+#elif defined(__linux__) && defined(SYS_renameat2)
+			if (::syscall(SYS_renameat2, AT_FDCWD, temp.c_str(), AT_FDCWD, path.c_str(), 2 /* RENAME_EXCHANGE */) != 0)
+				return fail("Cannot exchange UI document: " + std::error_code(errno, std::generic_category()).message());
+			displaced = temp;
+#else
+			return fail("This filesystem cannot safely replace a UI document");
+#endif
+			if (!read(displaced, latest) || latest != previous)
+				return review("UI source changed during replacement");
+			fs::rename(displaced, backup, ec);
+			if (ec) return review("UI source written, backup not finalized: " + ec.message());
 		}
-		else if (fs::exists(path, ec) || ec) return fail("UI destination changed during save");
-		// Same volume rename replaces the directory entry atomically on Windows and POSIX.
-		if (existed) fs::rename(temp, path, ec);
 		else
 		{
 			// A concurrent creator must win even if it appears after our final check.
@@ -721,6 +833,6 @@ namespace World::UI
 			if (!ec) { std::error_code ignored; fs::remove(temp, ignored); }
 		}
 		if (ec) return fail("Cannot replace UI document: " + ec.message());
-		return true;
+		return UiWriteResult::Written;
 	}
 }

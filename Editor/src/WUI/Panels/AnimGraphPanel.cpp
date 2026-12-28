@@ -1,4 +1,5 @@
 #include "WUI/Panels/AnimGraphPanel.h"
+#include "WUI/Common/PanelTargets.h"
 #include "WUI/Common/EditorAssetCatalog.h"
 
 #include "World/Animation/AnimGraphCondition.h"
@@ -1373,9 +1374,10 @@ namespace World
 				m_DeleteArmState.clear();
 		}
 
-		if (ctx.Input().MouseClicked[0])
+		const auto blank = PanelTargets::Press(ctx, "animgraph.blank", rect, PanelTargets::Id(m_LoadedPath), 0);
+		if (blank.Pressed)
 		{
-			if (!Wui::HitTest(m_NameFieldRect, ctx.Input().MousePos))
+			if (!Wui::HitTest(m_NameFieldRect, blank.PressPosition))
 			{
 				if (m_NameFieldWasFocused)
 				{
@@ -1383,7 +1385,7 @@ namespace World
 					RenameSelectedState(m_NameBuffer);
 				}
 			}
-			if (!Wui::HitTest(m_ConditionFieldRect, ctx.Input().MousePos))
+			if (!Wui::HitTest(m_ConditionFieldRect, blank.PressPosition))
 				CommitPendingCondition();
 		}
 		ConsumeOpenRequest();
@@ -2614,7 +2616,9 @@ namespace World
 			const Wui::WuiRect headerRow { row.X, row.Y, row.W, kRowH };
 			Wui::HoverRow(ctx, headerRow, ctx.IsHovered(headerRow), static_cast<int>(i) == m_SelectedTransition,
 				theme, 3.0f);
-			const bool doubleClickedHeader = ctx.IsDoubleClicked(headerRow);
+			const auto headerInput = PanelTargets::Action(ctx, "animgraph.transition.header." + key,
+				headerRow, transition.TargetState, theme, true, PanelTargets::Id(m_LoadedPath + "/" + transition.TargetState));
+			const bool doubleClickedHeader = headerInput.Activated && headerInput.DoubleClicked;
 
 			const float deleteW = kRowH;
 			const float durationW = 72.0f;
@@ -2707,7 +2711,7 @@ namespace World
 			Wui::Tooltip(ctx, editRect, AGTr("transitions.edit.tooltip",
 				"Open this transition's condition editor."));
 
-			if (ctx.IsHovered(headerRow) && ctx.Input().MouseClicked[0] && !ctx.IsPointerClickConsumed())
+			if (headerInput.Activated)
 				m_SelectedTransition = static_cast<int>(i);
 
 			const Wui::WuiRect summaryRect { row.X, row.Y + kRowH + 4.0f, row.W, kRowH };
@@ -3465,6 +3469,8 @@ namespace World
 					const bool hasChildren = flat.BoneIndex >= 0
 						&& !maskBones[static_cast<size_t>(flat.BoneIndex)].Children.empty();
 					const bool expanded = m_MaskCollapsed.find(flat.Name) == m_MaskCollapsed.end();
+					const auto maskRow = PanelTargets::Action(ctx, "animgraph.layer.mask.row." + flat.Name,
+						row, flat.Name, theme, true, PanelTargets::Id(m_LoadedPath + "/" + m_SelectedLayer), "tree-item");
 					if (hasChildren)
 					{
 						const Wui::WuiRect chevron { row.X + 2.0f + indent, row.Y + 4.0f, 18.0f, 18.0f };
@@ -3542,7 +3548,7 @@ namespace World
 							"Check this bone first to edit its blend weight."));
 					}
 
-					if (ctx.IsHovered(row) && ctx.Input().MouseClicked[0] && !ctx.IsPointerClickConsumed())
+					if (maskRow.Activated)
 						m_MaskSelectedBone = flat.Name;
 				}
 				Wui::EndScrollArea(ctx);

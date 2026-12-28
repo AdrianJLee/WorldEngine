@@ -93,7 +93,7 @@ namespace World
 		}
 		if (Wui::ButtonEx(ctx, Wui::HashId("ui_designer.merge.apply"), apply,
 			Wui::Tr("panel.ui_designer.merge.apply", "Apply"), theme, ready && !m_ReadOnly, ready,
-			Wui::Tr("panel.ui_designer.merge.tip", "Choose each field. Apply updates the draft and can be undone.")))
+			Wui::Tr("panel.ui_designer.merge.tip", "Resolve each conflict. Undo preserves unrelated external edits.")))
 		{
 			std::string error;
 			const bool ok = m_Session->Resolve(m_Choices, m_SessionRevision, &error);

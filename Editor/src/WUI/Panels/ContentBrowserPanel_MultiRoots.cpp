@@ -746,34 +746,37 @@ void ContentBrowserPanel::OpenItem(const std::filesystem::path& path){
 
 
 void ContentBrowserPanel::PasteInto(const std::filesystem::path& destination){
+		std::vector<std::filesystem::path> failed;
 		for (const auto& path : m_Model.Clipboard)
 		{
-			if (!std::filesystem::exists(path))
-				continue;
-			std::filesystem::path destPath = destination / path.filename();
-			if (m_Model.ClipboardCut)
+			try
 			{
-				if (path != destPath)
+				const auto destPath = m_Model.ClipboardCut ? destination / path.filename() :
+					UiAssetOperations::CopyDestination(path, destination);
+				if (path == destPath) continue;
+				std::string error;
+				const bool ok = m_Model.ClipboardCut ? UiAssetOperations::Move(path, destPath, &error) :
+					UiAssetOperations::Copy(path, destPath, &error);
+				if (!ok) throw std::runtime_error(error);
+				if (m_Model.ClipboardCut)
 				{
-					std::filesystem::rename(path, destPath);
-					if (m_Ctx) m_Ctx->RecordOp("browser", "move", path.filename().string(), "-> " + destination.string());
+					if (m_Model.Selected.erase(path)) m_Model.Selected.insert(destPath);
+					if (m_Model.LastSelected == path) m_Model.LastSelected = destPath;
 				}
+				if (m_Ctx) m_Ctx->RecordOp("browser", m_Model.ClipboardCut ? "move" : "copy",
+					path.filename().string(), "-> " + destPath.string());
 			}
-			else
+			catch (const std::exception& ex)
 			{
-				std::string stem = path.stem().string();
-				std::string ext = path.extension().string();
-				int counter = 1;
-				while (std::filesystem::exists(destPath))
-					destPath = destination / (stem + "-Copy(" + std::to_string(counter++) + ")" + ext);
-				std::filesystem::copy(path, destPath, std::filesystem::copy_options::recursive);
-				if (m_Ctx) m_Ctx->RecordOp("browser", "copy", path.filename().string(), "-> " + destPath.string());
+				failed.push_back(path);
+				m_Host.Notify(ex.what());
+				WLD_CORE_ERROR("Content browser paste failed for {0}: {1}", path.u8string(), ex.what());
 			}
 		}
 		if (m_Model.ClipboardCut)
 		{
-			m_Model.Clipboard.clear();
-			m_Model.ClipboardCut = false;
+			m_Model.Clipboard = std::move(failed);
+			m_Model.ClipboardCut = !m_Model.Clipboard.empty();
 		}
 		InvalidateContents();
 		SaveState();

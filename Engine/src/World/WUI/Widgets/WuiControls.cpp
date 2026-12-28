@@ -3,6 +3,7 @@
 
 #include "World/WUI/WuiWidgets.h"
 #include "World/WUI/WuiLocalization.h"
+#include "World/WUI/WuiAccessibility.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -52,13 +53,17 @@ namespace World::Wui
 
 	void WuiIconButton::Paint(WuiPaintContext& context)
 	{
+		EnsureInstanceId();
 		WuiContext& ctx = context.Context();
 		const WuiTheme& theme = ThemeOf(Theme);
 
+		if (!Disabled)
+			RegisterFocusable(context);
 		if (Hovered(ctx))
-			ctx.Commands().push_back({ WuiDrawKind::Rect, m_Rect, theme.ButtonHover, 4.0f });
-		else if (Active(ctx))
-			ctx.Commands().push_back({ WuiDrawKind::Rect, m_Rect, theme.ButtonBg, 4.0f });
+		{
+			ctx.SetCursor(WuiCursor::Hand);
+			ctx.Commands().push_back({ WuiDrawKind::Rect, m_Rect, Active(ctx) ? theme.ActiveBg : theme.ButtonHover, 4.0f });
+		}
 
 		if (TextureId != 0)
 		{
@@ -79,8 +84,18 @@ namespace World::Wui
 			ctx.PopOverlay();
 		}
 
-		if (Clicked(ctx) && OnClick)
-			OnClick();
+		if (!Disabled)
+			PaintFocusRing(context);
+		WuiAccessNode node;
+		node.Id = Id();
+		node.Kind = "button";
+		node.Label = node.Tooltip = Tooltip;
+		node.Rect = m_Rect;
+		node.Enabled = node.Interactive = !Disabled;
+		node.Focused = !Disabled && Focused(ctx);
+		WuiAccessibility::Get().Register(node);
+		if (ctx.ActivateButton(Id(), m_Rect, !Disabled) && OnClick)
+			ctx.QueueCommand(OnClick);
 	}
 
 	// ---- WuiToggle ----
@@ -93,6 +108,7 @@ namespace World::Wui
 
 	void WuiToggle::Paint(WuiPaintContext& context)
 	{
+		EnsureInstanceId();
 		WuiContext& ctx = context.Context();
 		const WuiTheme& theme = ThemeOf(Theme);
 		const bool value = Value ? *Value : false;
@@ -111,7 +127,7 @@ namespace World::Wui
 		const float knobX = value ? track.X + track.W - knobSize - 2.0f : track.X + 2.0f;
 		ctx.Commands().push_back({ WuiDrawKind::Rect, { knobX, track.Y + 2.0f, knobSize, knobSize }, theme.Text, knobSize * 0.5f });
 
-		if (Value && Clicked(ctx))
+		if (ctx.RouteTarget(Id(), m_Rect, "toggle", WuiTargetIntent::Activate, !Disabled && Value).Activated)
 		{
 			*Value = !*Value;
 			if (OnChanged) OnChanged();
@@ -128,18 +144,14 @@ namespace World::Wui
 
 	void WuiSlider::Paint(WuiPaintContext& context)
 	{
+		EnsureInstanceId();
 		if (!Value)
 			return;
 
 		WuiContext& ctx = context.Context();
 		const WuiTheme& theme = ThemeOf(Theme);
 
-		struct DragState
-		{
-			bool Active = false;
-		};
-		const WuiId dragId = HashId("wui.slider.drag") ^ (Id() * 2654435761u);
-		DragState& drag = ctx.Persist<DragState>(dragId, {});
+		const auto drag = ctx.RouteTarget(Id(), m_Rect, "slider", WuiTargetIntent::Drag, !Disabled);
 
 		const float minValue = std::min(Min, Max);
 		const float maxValue = std::max(Min, Max);
@@ -158,22 +170,14 @@ namespace World::Wui
 
 		if (!Disabled)
 		{
-			if (ctx.IsClicked(m_Rect))
-				drag.Active = true;
-			if (drag.Active)
+			if (drag.Pressed) ctx.SetFocus(Id());
+			if (!drag.Cancelled && (drag.Held || drag.Pressed || drag.Released))
 			{
-				if (ctx.Input().MouseDown[0])
+				const float next = valueFromMouse(drag.Released ? drag.ReleasePosition.x : ctx.Input().MousePos.x);
+				if (next != *Value)
 				{
-					const float next = valueFromMouse(ctx.Input().MousePos.x);
-					if (next != *Value)
-					{
-						*Value = next;
-						if (OnChanged) OnChanged();
-					}
-				}
-				else
-				{
-					drag.Active = false;
+					*Value = next;
+					if (OnChanged) OnChanged();
 				}
 			}
 			if (Hovered(ctx))
@@ -188,7 +192,7 @@ namespace World::Wui
 
 		const float knobSize = 12.0f;
 		const float knobX = track.X + track.W * t - knobSize * 0.5f;
-		const WuiColor knobColor = drag.Active ? theme.Accent : theme.Text;
+		const WuiColor knobColor = drag.Held ? theme.Accent : theme.Text;
 		ctx.Commands().push_back({ WuiDrawKind::Rect, { knobX, m_Rect.Y + (m_Rect.H - knobSize) * 0.5f, knobSize, knobSize }, knobColor, knobSize * 0.5f });
 	}
 
@@ -202,6 +206,7 @@ namespace World::Wui
 
 	void WuiListItem::Paint(WuiPaintContext& context)
 	{
+		EnsureInstanceId();
 		WuiContext& ctx = context.Context();
 		const WuiTheme& theme = ThemeOf(Theme);
 
@@ -223,10 +228,11 @@ namespace World::Wui
 		PushText(ctx, { textX, m_Rect.Y + (m_Rect.H - 14.0f) * 0.5f, 0, 0 },
 			LocalizeLiteral(Label), Disabled ? theme.TextMuted : theme.Text, 14.0f, Selected);
 
-		if (Clicked(ctx))
+		const auto select = ctx.RouteTarget(Id(), m_Rect, "list-item", WuiTargetIntent::Activate, !Disabled);
+		if (select.Activated)
 		{
 			if (OnSelect) OnSelect();
-			if (OnActivate && ctx.IsDoubleClicked(m_Rect)) OnActivate();
+			if (OnActivate && select.DoubleClicked) OnActivate();
 		}
 	}
 
@@ -240,6 +246,7 @@ namespace World::Wui
 
 	void WuiTreeItem::Paint(WuiPaintContext& context)
 	{
+		EnsureInstanceId();
 		WuiContext& ctx = context.Context();
 		const WuiTheme& theme = ThemeOf(Theme);
 
@@ -259,18 +266,15 @@ namespace World::Wui
 		PushText(ctx, { arrowRect.X + 18.0f, m_Rect.Y + (m_Rect.H - 14.0f) * 0.5f, 0, 0 },
 			LocalizeLiteral(Label), Disabled ? theme.TextMuted : theme.Text, 14.0f, Selected);
 
-		if (Clicked(ctx))
+		const WuiRect labelRect = Leaf() ? m_Rect : WuiRect { arrowRect.X + arrowRect.W, m_Rect.Y,
+			std::max(0.0f, m_Rect.X + m_Rect.W - arrowRect.X - arrowRect.W), m_Rect.H };
+		const auto row = ctx.RouteTarget(Id(), labelRect, "tree-item", WuiTargetIntent::Activate, !Disabled);
+		if (!Leaf() && ctx.RouteTarget(Id() ^ HashId("wui.tree.toggle"), arrowRect, "tree-toggle", WuiTargetIntent::Activate, !Disabled).Activated)
 		{
-			if (!Leaf() && ctx.IsHovered(arrowRect))
-			{
-				*Expanded = !*Expanded;
-				if (OnToggle) OnToggle();
-			}
-			else if (OnSelect)
-			{
-				OnSelect();
-			}
+			*Expanded = !*Expanded;
+			if (OnToggle) OnToggle();
 		}
+		else if (row.Activated && OnSelect) OnSelect();
 	}
 
 	// ---- WuiTabs ----
@@ -283,6 +287,7 @@ namespace World::Wui
 
 	void WuiTabs::Paint(WuiPaintContext& context)
 	{
+		EnsureInstanceId();
 		WuiContext& ctx = context.Context();
 		const WuiTheme& theme = ThemeOf(Theme);
 		if (Labels.empty())
@@ -292,10 +297,15 @@ namespace World::Wui
 
 		const float cellW = m_Rect.W / static_cast<float>(Labels.size());
 		const int active = Selected ? *Selected : 0;
+		int requested = -1;
 		for (size_t i = 0; i < Labels.size(); ++i)
 		{
 			const WuiRect cell { m_Rect.X + cellW * static_cast<float>(i), m_Rect.Y, cellW, m_Rect.H };
 			const bool isActive = static_cast<int>(i) == active;
+			const WuiId tab = Id() ^ (0x9e3779b9u * static_cast<WuiId>(i + 1));
+			if (ctx.RouteTarget(tab, cell, "tab", WuiTargetIntent::Activate, !Disabled && Selected,
+				HashId(Labels[i].c_str())).Activated)
+				requested = static_cast<int>(i);
 			if (isActive)
 			{
 				ctx.Commands().push_back({ WuiDrawKind::Rect, cell, theme.PanelBg, 0.0f });
@@ -309,15 +319,10 @@ namespace World::Wui
 				LocalizeLiteral(Labels[i]), isActive ? theme.Text : theme.TextMuted, 15.0f, isActive);
 		}
 
-		if (!Disabled && Selected && ctx.IsClicked(m_Rect))
+		if (requested >= 0 && Selected && requested != *Selected)
 		{
-			const int index = static_cast<int>(ClampValue((ctx.Input().MousePos.x - m_Rect.X) / std::max(1.0f, cellW), 0.0f,
-				static_cast<float>(Labels.size() - 1)));
-			if (index != *Selected)
-			{
-				*Selected = index;
-				if (OnChanged) OnChanged(index);
-			}
+			*Selected = requested;
+			if (OnChanged) OnChanged(requested);
 		}
 	}
 
@@ -359,9 +364,10 @@ namespace World::Wui
 
 	void WuiMenuButton::Paint(WuiPaintContext& context)
 	{
+		EnsureInstanceId();
 		WuiContext& ctx = context.Context();
 		const WuiTheme& theme = ThemeOf(Theme);
-		const WuiId popupId = Id() != 0 ? Id() : HashId("wui.menubutton");
+		const WuiId popupId = Id();
 
 		const bool open = ctx.IsPopupOpen(popupId);
 		const WuiColor buttonColor = (open || Active(ctx)) ? theme.ButtonHover : theme.ButtonBg;
@@ -369,7 +375,7 @@ namespace World::Wui
 		ctx.Commands().push_back({ WuiDrawKind::RectOutline, m_Rect, theme.Border, 3.0f, 1.0f });
 		PushText(ctx, { m_Rect.X + 8.0f, m_Rect.Y + (m_Rect.H - 15.0f) * 0.5f, 0, 0 }, LocalizeLiteral(Label), theme.Text, 15.0f);
 
-		if (Clicked(ctx))
+		if (ctx.RouteTarget(Id(), m_Rect, "menu-header", WuiTargetIntent::Press, !Disabled).Pressed)
 		{
 			if (open) ctx.ClosePopup(popupId);
 			else ctx.OpenPopup(popupId);
@@ -389,7 +395,7 @@ namespace World::Wui
 		for (size_t i = 0; i < Items.size(); ++i)
 		{
 			const WuiRect item { panel.X + 4.0f, panel.Y + 4.0f + itemH * static_cast<float>(i), panel.W - 8.0f, itemH };
-			if (MenuItem(ctx, HashId("wui.menubutton.item") + static_cast<WuiId>(i), item, Items[i], true, theme))
+			if (MenuItem(ctx, popupId ^ HashId(Items[i].c_str()) ^ (static_cast<WuiId>(i) * 0x9e3779b9u), item, Items[i], true, theme))
 				chosen = static_cast<int>(i);
 		}
 		ctx.PopOverlay();

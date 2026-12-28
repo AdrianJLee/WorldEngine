@@ -1,0 +1,9 @@
+FormatVersion: 1
+Name: Pop
+Version: 1.0.0
+Source: engine/ui/themes/Pop.wuipackage
+Theme: engine/ui/themes/Pop.wuitheme
+Files:
+  engine/ui/themes/Pop.wuitheme: b691cba36b00f53842e79de4b074c36823f34913d2533ce6afe69bf2a6725512
+  engine/ui/themes/Pop.watlas: b9369fc32302621a4bd4a4fce81e64ddf1cf263e59a1f31fc3f35ced2a6db7af
+  engine/ui/themes/Pop.wtex: f0f7608d2ffcb848a1baf82abf74ab23e1a15c478cb825323a9ed3b5e5f5d3ff

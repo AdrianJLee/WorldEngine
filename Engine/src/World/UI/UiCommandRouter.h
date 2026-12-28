@@ -60,6 +60,7 @@ namespace World::UI
 	public:
 		// Built-in navigation is always handled by the host, never by a script action.
 		static bool CanBindAction(const std::string& command);
+		static bool IsLocalCommand(const std::string& command);
 		static UiCommandDispatchResult Dispatch(const UiCommandQueue& queue, Gameplay::EventBus& events,
 			UiNavigator* navigator = nullptr);
 	};

@@ -8,6 +8,46 @@
 
 namespace World::Wui
 {
+	bool AppendJsonUnicode(const std::string& text, size_t& offset, std::string& value)
+	{
+		auto cursor = offset;
+		const auto unit = [&](uint32_t& code) {
+			if (cursor > text.size() || text.size() - cursor < 4) return false;
+			code = 0;
+			for (int i = 0; i < 4; ++i)
+			{
+				const auto ch = text[cursor++];
+				code <<= 4;
+				if (ch >= '0' && ch <= '9') code |= ch - '0';
+				else if (ch >= 'a' && ch <= 'f') code |= ch - 'a' + 10;
+				else if (ch >= 'A' && ch <= 'F') code |= ch - 'A' + 10;
+				else return false;
+			}
+			return true;
+		};
+		uint32_t code = 0;
+		if (!unit(code) || (code >= 0xdc00 && code <= 0xdfff)) return false;
+		if (code >= 0xd800 && code <= 0xdbff)
+		{
+			if (text.compare(cursor, 2, "\\u") != 0) return false;
+			cursor += 2;
+			uint32_t low = 0;
+			if (!unit(low) || low < 0xdc00 || low > 0xdfff) return false;
+			code = 0x10000 + ((code - 0xd800) << 10) + low - 0xdc00;
+		}
+		offset = cursor;
+		if (code < 0x80) value.push_back(static_cast<char>(code));
+		else
+		{
+			const int extra = code < 0x800 ? 1 : (code < 0x10000 ? 2 : 3);
+			const unsigned lead = extra == 1 ? 0xc0 : (extra == 2 ? 0xe0 : 0xf0);
+			value.push_back(static_cast<char>(lead | (code >> (6 * extra))));
+			for (int i = extra - 1; i >= 0; --i)
+				value.push_back(static_cast<char>(0x80 | ((code >> (6 * i)) & 0x3f)));
+		}
+		return true;
+	}
+
 	JsonValue JsonValue::Null() { return {}; }
 	JsonValue JsonValue::MakeBool(bool value)
 	{
@@ -308,41 +348,15 @@ namespace World::Wui
 						case 'n': text.push_back('\n'); break;
 						case 'r': text.push_back('\r'); break;
 						case 't': text.push_back('\t'); break;
+						case 'b': text.push_back('\b'); break;
+						case 'f': text.push_back('\f'); break;
 						case 'u':
-						{
-							if (m_Index + 4 > m_Text.size())
+							if (!AppendJsonUnicode(m_Text, m_Index, text))
 							{
-								*error = "truncated unicode escape";
+								*error = "invalid Unicode escape";
 								return std::nullopt;
 							}
-							unsigned int code = 0;
-							for (int i = 0; i < 4; ++i)
-							{
-								const char digit = Take();
-								code <<= 4;
-								if (digit >= '0' && digit <= '9') code |= digit - '0';
-								else if (digit >= 'a' && digit <= 'f') code |= digit - 'a' + 10;
-								else if (digit >= 'A' && digit <= 'F') code |= digit - 'A' + 10;
-								else
-								{
-									*error = "invalid unicode escape";
-									return std::nullopt;
-								}
-							}
-							if (code < 0x80) text.push_back(static_cast<char>(code));
-							else if (code < 0x800)
-							{
-								text.push_back(static_cast<char>(0xC0 | (code >> 6)));
-								text.push_back(static_cast<char>(0x80 | (code & 0x3F)));
-							}
-							else
-							{
-								text.push_back(static_cast<char>(0xE0 | (code >> 12)));
-								text.push_back(static_cast<char>(0x80 | ((code >> 6) & 0x3F)));
-								text.push_back(static_cast<char>(0x80 | (code & 0x3F)));
-							}
 							break;
-						}
 						default:
 							*error = "invalid escape character";
 							return std::nullopt;

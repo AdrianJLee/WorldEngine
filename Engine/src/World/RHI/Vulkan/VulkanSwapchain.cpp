@@ -144,6 +144,7 @@ namespace World::Rhi::Vulkan
 
 	void VulkanSwapchain::Present(const Handle<Semaphore>& waitBeforePresent)
 	{
+		m_LastPresent = VK_ERROR_DEVICE_LOST;
 		if (m_Device.IsDeviceLost())
 			return;
 		VkSemaphore wait = VK_NULL_HANDLE;
@@ -157,6 +158,7 @@ namespace World::Rhi::Vulkan
 		info.pSwapchains = &m_Swapchain;
 		info.pImageIndices = &m_CurrentImageIndex;
 		const VkResult result = vkQueuePresentKHR(m_Device.GetGraphicsQueue(), &info);
+		m_LastPresent = result;
 		if (result == VK_ERROR_DEVICE_LOST)
 			m_Device.NotifyDeviceLost("swapchain present");
 	}

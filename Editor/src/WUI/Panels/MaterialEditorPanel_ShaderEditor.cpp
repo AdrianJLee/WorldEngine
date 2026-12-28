@@ -1,4 +1,5 @@
 #include "MaterialEditorPanel_Internal.h"
+#include "WUI/Common/PanelTargets.h"
 
 namespace World
 {
@@ -69,32 +70,17 @@ float MaterialEditorPanel::DrawShaderDocument(Wui::WuiContext& ctx, const Wui::W
 				std::max(kShaderPreviewMinWidth, usable - kShaderCodeMinWidth - kShaderParamsMinWidth));
 			const float defaultCodeW = std::clamp(usable * kShaderDefaultCodeRatio, kShaderCodeMinWidth,
 				std::max(kShaderCodeMinWidth, usable - defaultPreviewW - kShaderParamsMinWidth));
-			if (ctx.IsDoubleClicked(previewBand))
-			{
-				previewW = defaultPreviewW;
-				SessionPreviewColumnWidth() = previewW;
-			}
-			if (ctx.IsDoubleClicked(codeBand))
-			{
-				codeW = defaultCodeW;
-				m_ShaderCodeColumnWidth = codeW;
-			}
-			float movedValue = previewW;
-			if (Wui::Splitter(ctx, previewSplitId, { previewAxis, rowY, 1.0f, rowH }, true, movedValue,
-				kShaderPreviewMinWidth, std::max(kShaderPreviewMinWidth,
-					usable - kShaderCodeMinWidth - kShaderParamsMinWidth), theme))
-			{
-				previewW = movedValue;
-				SessionPreviewColumnWidth() = previewW;
-			}
-			movedValue = codeW;
-			if (Wui::Splitter(ctx, codeSplitId, { codeAxis, rowY, 1.0f, rowH }, true, movedValue,
-				kShaderCodeMinWidth, std::max(kShaderCodeMinWidth,
-					usable - previewW - kShaderParamsMinWidth), theme))
-			{
-				codeW = movedValue;
-				m_ShaderCodeColumnWidth = codeW;
-			}
+			bool resetPreview = false, resetCode = false;
+			const bool movedPreview = Wui::Splitter(ctx, previewSplitId, { previewAxis, rowY, 1.0f, rowH },
+				true, previewW, kShaderPreviewMinWidth, std::max(kShaderPreviewMinWidth,
+					usable - kShaderCodeMinWidth - kShaderParamsMinWidth), theme, false, &resetPreview);
+			if (resetPreview) previewW = defaultPreviewW;
+			if (movedPreview || resetPreview) SessionPreviewColumnWidth() = previewW;
+			const bool movedCode = Wui::Splitter(ctx, codeSplitId, { codeAxis, rowY, 1.0f, rowH },
+				true, codeW, kShaderCodeMinWidth, std::max(kShaderCodeMinWidth,
+					usable - previewW - kShaderParamsMinWidth), theme, false, &resetCode);
+			if (resetCode) codeW = defaultCodeW;
+			if (movedCode || resetCode) m_ShaderCodeColumnWidth = codeW;
 			Wui::Tooltip(ctx, previewBand, Wui::Tr("panel.material.shader.splitter.preview.tooltip",
 				"Drag to resize the preview; double-click to restore the default split."));
 			Wui::Tooltip(ctx, codeBand, Wui::Tr("panel.material.shader.splitter.code.tooltip",
@@ -954,8 +940,9 @@ float MaterialEditorPanel::DrawShaderParams(Wui::WuiContext& ctx, const Wui::Wui
 					theme.TextMuted, 12.0f);
 				if (hovered)
 					ctx.SetCursor(Wui::WuiCursor::Hand);
-				if (ctx.IsClicked(headerRect))
-					found->second = !found->second;
+				if (PanelTargets::Action(ctx, "material.shader.group." + group + "/" + decl.Name,
+					headerRect, group, theme, true, PanelTargets::Id(m_Path), "section").Activated)
+					groupOpen = found->second = !found->second;
 				Wui::Tooltip(ctx, headerRect, Wui::Tr("panel.material.shader.params.group.tooltip",
 					"Group name written in the annotation: group(\"…\"). Click to expand or collapse."));
 				cursor += 20.0f;
@@ -1063,8 +1050,9 @@ float MaterialEditorPanel::DrawShaderParams(Wui::WuiContext& ctx, const Wui::Wui
 			Wui::PanelBackground(ctx, { track.X, track.Y + offset, 2.0f, thumbHeight },
 				theme.Selection, 1.0f);
 		}
-		if (!m_ShaderPendingParamName.empty()
-			&& (!ctx.Input().MouseDown[0] || ctx.Input().MouseReleased[0]))
+		// The public numeric controls own their gestures. Coalesce a held
+		// edit into one source rewrite, including a release outside the row.
+		if (!m_ShaderPendingParamName.empty() && !ctx.Input().MouseDown[0])
 		{
 			const std::string pendingName = m_ShaderPendingParamName;
 			std::string pendingValue = m_ShaderPendingParamValue;
@@ -1184,7 +1172,11 @@ void MaterialEditorPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 			}
 		}
 		const Wui::WuiTheme& theme = host.Theme();
-		const Wui::WuiId focusAtFrameStart = ctx.Focus();
+		// Declare panel chrome first. Later fields, scrollbars and children
+		// own their own gestures and cannot trigger a blank-space dismissal.
+		const auto blank = ctx.RouteDragTarget(Wui::HashId("material.blank"), rect, "background",
+			true, Wui::HashId(m_Path.c_str()));
+		const Wui::WuiId focusAtFrameStart = blank.Pressed ? ctx.Focus() : 0;
 		m_FocusOwningRects.clear();
 		if (m_ShaderMode)
 		{
@@ -1241,11 +1233,11 @@ void MaterialEditorPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 			const Wui::WuiRect splitterBand { splitAxis - 3.0f, splitterRect.Y, 6.0f, splitterRect.H };
 			NoteFocusOwningRect(splitterBand);
 			const Wui::WuiId splitterId = Wui::HashId("material.splitter");
-			const bool splitterReset = ctx.IsDoubleClicked(splitterBand);
+			bool splitterReset = false;
+			const bool splitterMoved = Wui::Splitter(ctx, splitterId, splitterRect, true, previewColumn,
+				kSplitterMinPreviewWidth, maxPreviewColumn, theme, false, &splitterReset);
 			if (splitterReset)
 				previewColumn = defaultPreviewColumn;
-			const bool splitterMoved = Wui::Splitter(ctx, splitterId, splitterRect, true, previewColumn,
-				kSplitterMinPreviewWidth, maxPreviewColumn, theme);
 			if (splitterMoved || splitterReset)
 				rememberedPreviewColumn = previewColumn;
 			const std::string splitterDoc = Wui::Tr("panel.material.splitter.tooltip",

@@ -107,12 +107,13 @@ WuiCodeEditorResult CodeEditor(WuiContext& ctx, WuiId id, const WuiRect& rect, W
 		};
 
 // ----------------------------------------------------------------------------
-		if (input.MouseClicked[0] && ctx.IsHovered(textRect))
+		const auto caret = ctx.RouteTarget(id, textRect, "code-editor", WuiTargetIntent::Text);
+		if (caret.Pressed && !caret.Cancelled)
 		{
 			ctx.SetFocus(id);
-			focused = true;
-			const size_t offset = HitOffset(input.MousePos.y, input.MousePos.x);
-			if (input.MouseDoubleClicked[0])
+			focused = ctx.Focus() == id;
+			const size_t offset = HitOffset(caret.PressPosition.y, caret.PressPosition.x);
+			if (caret.DoubleClicked)
 			{
 				SelectWordAt(buffer, buffer.Text(), offset);
 				state.MouseSelecting = false;
@@ -124,14 +125,16 @@ WuiCodeEditorResult CodeEditor(WuiContext& ctx, WuiId id, const WuiRect& rect, W
 			}
 			state.FollowCaret = true;
 		}
-		if (state.MouseSelecting && input.MouseDown[0])
+		if (state.MouseSelecting && !caret.Cancelled && (caret.Held || caret.Released))
 		{
-			buffer.SetCaret(HitOffset(input.MousePos.y, input.MousePos.x), true);
+			// The pointer can move again between the up edge and this paint.
+			const auto point = caret.Held ? input.MousePos : caret.ReleasePosition;
+			buffer.SetCaret(HitOffset(point.y, point.x), true);
 			state.FollowCaret = true;
 		}
-		if (state.MouseSelecting && input.MouseReleased[0])
+		if (state.MouseSelecting && (!caret.Held || caret.Cancelled))
 			state.MouseSelecting = false;
-		if (state.PopupVisible && input.MouseClicked[0]
+		if (state.PopupVisible && (caret.Pressed || input.MouseClicked[0])
 			&& !state.PopupBounds.Contains(input.MousePos))
 			state.PopupVisible = false;
 		if (focused && input.MouseClicked[0] && !ctx.HitTestRaw(rect, input.MousePos))
@@ -182,7 +185,9 @@ WuiCodeEditorResult CodeEditor(WuiContext& ctx, WuiId id, const WuiRect& rect, W
 			if (ctx.IsHovered(textRect))
 				ctx.SetCursor(WuiCursor::IBeam);
 
-			const bool escapeTriggered = ctx.WasKeyTriggered(KeyCodes::Escape);
+			// Holding Escape after dismissing completion must not cascade
+			// through the find bar and then dismiss the editor itself.
+			const bool escapeTriggered = ctx.WasKeyPressed(KeyCodes::Escape);
 			bool escapeHandledByPopup = false;
 			bool popupConsumedKey = false;
 			if (state.PopupVisible)
@@ -312,7 +317,7 @@ WuiCodeEditorResult CodeEditor(WuiContext& ctx, WuiId id, const WuiRect& rect, W
 					}
 				}
 				else if (!input.TextInput.empty() || escapeTriggered
-					|| input.MouseClicked[0] || input.Wheel != 0.0f)
+					|| caret.Pressed || input.MouseClicked[0] || input.Wheel != 0.0f)
 					state.SnippetRanges.clear();
 			}
 			bool escapeHandledByFind = false;
@@ -330,7 +335,7 @@ WuiCodeEditorResult CodeEditor(WuiContext& ctx, WuiId id, const WuiRect& rect, W
 			}
 			const bool popupConsuming = popupConsumedKey || acceptedCompletion;
 			bool caretAction = false;
-			if (!popupConsuming)
+			if (focused && !popupConsuming)
 			{
 				const bool ctrl = input.Ctrl;
 				const bool shift = input.Shift;
@@ -558,7 +563,7 @@ WuiCodeEditorResult CodeEditor(WuiContext& ctx, WuiId id, const WuiRect& rect, W
 		};
 		if (state.FindVisible)
 		{
-			if (!escapeConsumedByPopup && ctx.WasKeyTriggered(KeyCodes::Escape)
+			if (!escapeConsumedByPopup && ctx.WasKeyPressed(KeyCodes::Escape)
 				&& (focused || barFocused))
 			{
 				state.FindVisible = false;
@@ -575,7 +580,7 @@ WuiCodeEditorResult CodeEditor(WuiContext& ctx, WuiId id, const WuiRect& rect, W
 			const bool findKey = input.Ctrl && !input.Shift && ctx.WasKeyTriggered(KeyCodes::F);
 			const bool replaceKey = input.Ctrl && !input.Shift && !readOnly
 				&& ctx.WasKeyTriggered(KeyCodes::H);
-			if (findKey || replaceKey)
+			if ((focused || barFocused) && (findKey || replaceKey))
 			{
 				if (findKey && !focused && selectionChangedThisFrame)
 					ApplyFindQueryFromSelection(state, buffer);
@@ -945,7 +950,10 @@ WuiCodeEditorResult CodeEditor(WuiContext& ctx, WuiId id, const WuiRect& rect, W
 					state.PopupScroll = 0;
 
 				const float firstRowY = state.PopupBounds.Y + 3.0f;
-				int hoveredItem = -1;
+				int hoveredItem = -1, acceptedItem = -1;
+				const std::string prefix = options.CompletionIdPrefix.empty()
+					? std::string("editor.suggest") : options.CompletionIdPrefix;
+				ctx.PushOverlay();
 				for (int row = 0; row < rows; ++row)
 				{
 					const int itemIndex = state.PopupScroll + row;
@@ -954,14 +962,19 @@ WuiCodeEditorResult CodeEditor(WuiContext& ctx, WuiId id, const WuiRect& rect, W
 					const WuiRect rowRect { state.PopupBounds.X,
 						firstRowY + static_cast<float>(row) * kSuggestRowHeight,
 						state.PopupBounds.W, kSuggestRowHeight };
+					const auto& item = state.PopupItems[static_cast<std::size_t>(itemIndex)];
+					const auto key = HashId((prefix + "." + std::to_string(itemIndex)).c_str());
+					if (ctx.RouteTarget(key, rowRect, "suggest", WuiTargetIntent::Press, !readOnly,
+						HashId(item.Name.c_str())).Activated)
+						acceptedItem = itemIndex;
 					if (ctx.HitTestRaw(rowRect, input.MousePos))
 						hoveredItem = itemIndex;
 				}
-				if (hoveredItem >= 0)
+				if (acceptedItem >= 0 || hoveredItem >= 0)
 				{
-					state.PopupSelected = hoveredItem;
+					state.PopupSelected = acceptedItem >= 0 ? acceptedItem : hoveredItem;
 					ctx.SetCursor(WuiCursor::Hand);
-					if (input.MouseClicked[0])
+					if (acceptedItem >= 0)
 					{
 						const World::LuauCompletionItem& item =
 							state.PopupItems[static_cast<std::size_t>(state.PopupSelected)];
@@ -994,8 +1007,6 @@ WuiCodeEditorResult CodeEditor(WuiContext& ctx, WuiId id, const WuiRect& rect, W
 					WuiAccessibility& accessibility = WuiAccessibility::Get();
 					if (accessibility.Enabled())
 					{
-						const std::string prefix = options.CompletionIdPrefix.empty()
-							? std::string("editor.suggest") : options.CompletionIdPrefix;
 						for (int row = 0; row < rows; ++row)
 						{
 							const int itemIndex = state.PopupScroll + row;
@@ -1034,6 +1045,7 @@ WuiCodeEditorResult CodeEditor(WuiContext& ctx, WuiId id, const WuiRect& rect, W
 						accessibility.Register(statusNode);
 					}
 				}
+				ctx.PopOverlay();
 			}
 			else
 			{
@@ -1051,24 +1063,26 @@ WuiCodeEditorResult CodeEditor(WuiContext& ctx, WuiId id, const WuiRect& rect, W
 			float travel = std::max(1.0f, textRect.H - thumbHeight);
 			thumbY = rect.Y + (maxScroll > 0.0f ? state.ScrollY / maxScroll : 0.0f) * travel;
 			const WuiRect thumb { track.X + 2.0f, thumbY, track.W - 4.0f, thumbHeight };
-			if (input.MouseClicked[0] && ctx.IsHovered(track))
+			const auto scroll = ctx.RouteTarget(id ^ HashId("code-editor.vscroll"), track,
+				"scrollbar", WuiTargetIntent::Drag);
+			if (scroll.Pressed)
 			{
-				if (ctx.IsHovered(thumb))
+				if (thumb.Contains(scroll.PressPosition))
 				{
 					state.DraggingThumb = true;
-					state.ThumbGrabOffset = input.MousePos.y - thumbY;
+					state.ThumbGrabOffset = scroll.PressPosition.y - thumbY;
 				}
 				else
 				{
 					state.ScrollY += (input.MousePos.y < thumbY ? -1.0f : 1.0f) * textRect.H;
 				}
 			}
-			if (state.DraggingThumb && input.MouseDown[0])
+			if (state.DraggingThumb && scroll.Held)
 			{
 				const float travelNow = std::max(1.0f, textRect.H - thumbHeight);
 				state.ScrollY = (input.MousePos.y - state.ThumbGrabOffset - rect.Y) / travelNow * maxScroll;
 			}
-			if (state.DraggingThumb && input.MouseReleased[0])
+			if (state.DraggingThumb && !scroll.Held)
 				state.DraggingThumb = false;
 			state.ScrollY = std::max(0.0f, std::min(state.ScrollY, maxScroll));
 			travel = std::max(1.0f, textRect.H - thumbHeight);
@@ -1085,22 +1099,24 @@ WuiCodeEditorResult CodeEditor(WuiContext& ctx, WuiId id, const WuiRect& rect, W
 			float travel = std::max(1.0f, viewWidth - hThumbWidth);
 			hThumbX = hbarTrack.X + (maxScrollX > 0.0f ? state.ScrollX / maxScrollX : 0.0f) * travel;
 			const WuiRect thumb { hThumbX, hbarTrack.Y + 2.0f, hThumbWidth, hThumbHeight };
-			if (input.MouseClicked[0] && ctx.IsHovered(hbarTrack))
+			const auto scroll = ctx.RouteTarget(HashId("code-editor.hscroll.thumb"), hbarTrack,
+				"scrollbar-thumb", WuiTargetIntent::Drag, true, id);
+			if (scroll.Pressed)
 			{
-				if (ctx.IsHovered(thumb))
+				if (thumb.Contains(scroll.PressPosition))
 				{
 					state.DraggingHThumb = true;
-					state.HThumbGrabOffset = input.MousePos.x - hThumbX;
+					state.HThumbGrabOffset = scroll.PressPosition.x - hThumbX;
 				}
 				else
 					state.ScrollX += (input.MousePos.x < hThumbX ? -1.0f : 1.0f) * textRect.W;
 			}
-			if (state.DraggingHThumb && input.MouseDown[0])
+			if (state.DraggingHThumb && scroll.Held)
 			{
 				const float travelNow = std::max(1.0f, viewWidth - hThumbWidth);
 				state.ScrollX = (input.MousePos.x - state.HThumbGrabOffset - hbarTrack.X) / travelNow * maxScrollX;
 			}
-			if (state.DraggingHThumb && input.MouseReleased[0])
+			if (state.DraggingHThumb && !scroll.Held)
 				state.DraggingHThumb = false;
 			state.ScrollX = std::max(0.0f, std::min(state.ScrollX, maxScrollX));
 			travel = std::max(1.0f, viewWidth - hThumbWidth);
@@ -1458,17 +1474,19 @@ WuiCodeEditorResult CodeEditor(WuiContext& ctx, WuiId id, const WuiRect& rect, W
 			const WuiRect replaceRect { replaceFieldRect.X + fieldWidth + kFindBarGap, row2Y, 62.0f, kFindBarRowHeight };
 			const WuiRect replaceAllRect { replaceRect.X + 62.0f + kFindBarGap, row2Y, 34.0f, kFindBarRowHeight };
 
-			const auto barHit = [&](const WuiRect& r)
+			ctx.PushOverlay();
+			const auto barHit = [&](const WuiRect& r, const char* key)
 			{
-				return ctx.HitTestRaw(r, input.MousePos) && input.MouseClicked[0];
+				return ctx.RouteTarget(HashId(key), r, "find-action", WuiTargetIntent::Press, true, id).Pressed;
 			};
-			const bool caseClicked = barHit(caseRect);
-			const bool wordClicked = barHit(wordRect);
-			const bool prevClicked = barHit(prevRect);
-			const bool nextClicked = barHit(nextRect);
-			const bool closeClicked = barHit(closeRect);
-			const bool replaceClicked = replaceRow && barHit(replaceRect);
-			const bool replaceAllClicked = replaceRow && barHit(replaceAllRect);
+			const bool caseClicked = barHit(caseRect, "code-editor.find.case");
+			const bool wordClicked = barHit(wordRect, "code-editor.find.word");
+			const bool prevClicked = barHit(prevRect, "code-editor.find.prev");
+			const bool nextClicked = barHit(nextRect, "code-editor.find.next");
+			const bool closeClicked = barHit(closeRect, "code-editor.find.close");
+			const bool replaceClicked = replaceRow && barHit(replaceRect, "code-editor.find.replace");
+			const bool replaceAllClicked = replaceRow && barHit(replaceAllRect, "code-editor.find.replace_all");
+			ctx.PopOverlay();
 			if (caseClicked)
 				findCaseSetting = !findCaseSetting;
 			if (wordClicked)
@@ -1634,6 +1652,13 @@ WuiCodeEditorResult CodeEditor(WuiContext& ctx, WuiId id, const WuiRect& rect, W
 
 		if (id != 0)
 		{
+			// Submitting a find/replace field first ends its TextField session.
+			// Restoring focus after that draw must also restore ownership now,
+			// before the host and gameplay poll the next batch of keys.
+			const WuiId current = ctx.Focus();
+			if (!ctx.IsTextInputActive() && (current == id ||
+				(state.FindVisible && (current == findFieldId || current == findReplaceFieldId))))
+				ctx.SetTextInputActive(true, /*releaseOnTab=*/current != id);
 			ctx.RegisterFocusable(id, rect);
 			DrawFocusRing(ctx, rect, id, CurrentTheme());
 		}

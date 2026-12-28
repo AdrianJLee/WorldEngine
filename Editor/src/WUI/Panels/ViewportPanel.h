@@ -155,6 +155,12 @@ namespace World
 		bool& m_ShowSpatialGrid = m_ShowReferenceGrid;
 
 		bool m_TerrainStrokeActive = false;
+		const Scene* m_StrokeScene = nullptr;
+		bool m_FoliageArmed = false, m_FoliageChanged = false, m_PhysicsBrushArmed = false;
+		const void* m_FoliageOwner = nullptr;
+		glm::vec3 m_LastFoliageHit {};
+		float m_FoliagePaintCooldown = 0.0f;
+		uint64_t m_LastPhysicsPaintFrame = 0;
 		std::shared_ptr<TerrainData> m_StrokeTerrain;
 		std::vector<float> m_BeforeHeights;
 		std::vector<uint32_t> m_BeforeSplatmap;

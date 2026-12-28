@@ -1,4 +1,5 @@
 #include "WuiWidgets_Internal.h"
+#include "World/WUI/WuiTextLayout.h"
 #include "World/WUI/WuiLocalization.h"
 
 namespace World::Wui
@@ -128,13 +129,15 @@ WuiButtonResolvedStyle ResolveButtonStyle(const WuiButtonStyle* style, bool disa
 
 bool Button(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::string& label, const WuiTheme& theme, const WuiButtonStyle* style){
 		const std::string localizedLabel = LocalizeLiteral(label);
-		const bool focused = ctx.Focus() == id;
-		RegisterAccessNode(id, "button", rect, label, std::string(), true, true, focused);
-		ctx.RegisterFocusable(id, rect);
+		const bool enabled = !style || !style->Disabled;
+		const bool focused = enabled && ctx.Focus() == id;
+		RegisterAccessNode(id, "button", rect, label, std::string(), enabled, enabled, focused);
+		if (enabled)
+			ctx.RegisterFocusable(id, rect);
 		const bool hovered = ctx.IsHovered(rect);
-		const bool pressed = ctx.Input().MouseDown[0] && hovered;
-		const bool keyActivated = focused
-			&& (ctx.WasKeyPressed(KeyCodes::Enter) || ctx.WasKeyPressed(KeyCodes::Space));
+		const bool pressed = enabled && ctx.Input().MouseDown[0] && hovered;
+		if (enabled && hovered)
+			ctx.SetCursor(WuiCursor::Hand);
 		const WuiButtonResolvedStyle resolved = ResolveButtonStyle(style, style != nullptr && style->Disabled,
 			pressed, hovered, focused, hovered ? theme.ButtonHover : theme.ButtonBg,
 			theme.Border, pressed ? theme.Accent : theme.Text, theme.FocusRing);
@@ -144,7 +147,7 @@ bool Button(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::string& l
 			{ rect.X + resolved.PaddingX, rect.Y + (rect.H - resolved.FontSize) * 0.5f, 0, 0 },
 			resolved.Text, 0, 1.0f, localizedLabel, resolved.FontSize, resolved.Bold });
 		DrawFocusRing(ctx, rect, id, theme, resolved.FocusRingCovered ? &resolved.FocusRing : nullptr);
-		return (hovered && ctx.Input().MouseClicked[0]) || keyActivated;
+		return ctx.ActivateButton(id, rect, enabled);
 	}
 
 
@@ -182,7 +185,7 @@ bool ButtonEx(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::string&
 			node.Localized = true;
 			node.Rect = rect;
 			node.Enabled = enabled;
-			node.Interactive = true;
+			node.Interactive = enabled;
 			node.Focused = focused;
 			WuiAccessibility::Get().Register(node);
 		}
@@ -193,15 +196,9 @@ bool ButtonEx(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::string&
 		}
 		if (hovered && !tooltip.empty())
 			Tooltip(ctx, rect, tooltip);
-		if (enabled)
-		{
-			if (hovered)
-				ctx.SetCursor(WuiCursor::Hand);
-			const bool keyActivated = focused
-				&& (ctx.WasKeyPressed(KeyCodes::Enter) || ctx.WasKeyPressed(KeyCodes::Space));
-			return (hovered && ctx.Input().MouseClicked[0]) || keyActivated;
-		}
-		return false;
+		if (enabled && hovered)
+			ctx.SetCursor(WuiCursor::Hand);
+		return ctx.ActivateButton(id, rect, enabled);
 	}
 
 
@@ -209,9 +206,7 @@ bool Toggle(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::string& l
 		const std::string localizedLabel = LocalizeLiteral(label);
 		bool& value = ctx.Persist<bool>(id, false);
 		const bool focused = ctx.Focus() == id;
-		const bool keyActivated = focused
-			&& (ctx.WasKeyPressed(KeyCodes::Enter) || ctx.WasKeyPressed(KeyCodes::Space));
-		if (ctx.IsClicked(rect) || keyActivated)
+		if (ctx.RouteTarget(id, rect, "toggle", WuiTargetIntent::Activate).Activated)
 			value = !value;
 		RegisterAccessNode(id, "toggle", rect, label, value ? "on" : "off", true, true, focused);
 		ctx.RegisterFocusable(id, rect);
@@ -272,9 +267,11 @@ bool TabBar(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::vector<st
 					{ tab.X, tab.Y + tab.H - 2.0f, tab.W, 2.0f }, theme.Accent, 0.0f });
 			}
 			DrawFocusRing(ctx, tab, tabId, theme);
-			const bool keyActivated = ctx.Focus() == tabId
-				&& (ctx.WasKeyPressed(KeyCodes::Enter) || ctx.WasKeyPressed(KeyCodes::Space));
-			if (ctx.IsClicked(tab) || keyActivated)
+			const auto binding = HashId(tabs[i].c_str());
+			const auto select = ctx.RouteTarget(tabId, tab, "tab", WuiTargetIntent::Activate, true, binding);
+			const bool close = closeRequested && ctx.RouteTarget(tabId, tab, "tab-close",
+				WuiTargetIntent::Activate, true, binding, 2).Activated;
+			if (select.Activated)
 			{
 				if (!isActive)
 				{
@@ -282,7 +279,7 @@ bool TabBar(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::vector<st
 					changed = true;
 				}
 			}
-			else if (closeRequested && ctx.IsClicked(tab, 2))
+			else if (close)
 				*closeRequested = static_cast<int>(i);
 		}
 		return changed;
@@ -327,9 +324,8 @@ bool Segmented(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::vector
 					{ option.X + theme.Pad, option.Y + (option.H - theme.FontSizeSmall) * 0.5f, 0, 0 },
 					isSelected ? theme.Accent : theme.Text, 0, 1.0f, text, theme.FontSizeSmall, false });
 			DrawFocusRing(ctx, option, optionId, theme);
-			const bool keyActivated = ctx.Focus() == optionId
-				&& (ctx.WasKeyPressed(KeyCodes::Enter) || ctx.WasKeyPressed(KeyCodes::Space));
-			if ((ctx.IsClicked(option) || keyActivated) && !isSelected)
+			if (ctx.RouteTarget(optionId, option, "segmented-option", WuiTargetIntent::Activate,
+				true, HashId(options[i].c_str())).Activated && !isSelected)
 			{
 				selected = static_cast<int>(i);
 				changed = true;
@@ -349,9 +345,7 @@ bool Checkbox(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::string&
 		const std::string& localizedTerm = term;
 		bool changed = false;
 		const bool focused = ctx.Focus() == id;
-		const bool keyActivated = focused
-			&& (ctx.WasKeyPressed(KeyCodes::Enter) || ctx.WasKeyPressed(KeyCodes::Space));
-		if (ctx.IsClicked(rect) || keyActivated)
+		if (ctx.RouteTarget(id, rect, "checkbox", WuiTargetIntent::Activate).Activated)
 		{
 			value = !value;
 			changed = true;
@@ -388,9 +382,7 @@ bool CheckboxMixed(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::st
 		const std::string localizedLabel = LocalizeLiteral(label);
 		bool changed = false;
 		const bool focused = ctx.Focus() == id;
-		const bool keyActivated = focused
-			&& (ctx.WasKeyPressed(KeyCodes::Enter) || ctx.WasKeyPressed(KeyCodes::Space));
-		if (ctx.IsClicked(rect) || keyActivated)
+		if (ctx.RouteTarget(id, rect, "checkbox", WuiTargetIntent::Activate).Activated)
 		{
 			mixed = false;
 			value = true;
@@ -425,9 +417,12 @@ void SliderFloat(WuiContext& ctx, WuiId id, const WuiRect& rect, float& value, f
 		RegisterAccessNode(id, "slider", rect, std::string(), FloatToText(value), true, true, focused);
 		ctx.RegisterFocusable(id, rect);
 		const float range = std::max(0.0001f, max - min);
-		if (ctx.Input().MouseDown[0] && ctx.IsHovered(rect))
+		const auto gesture = ctx.RouteTarget(id, rect, "slider", WuiTargetIntent::Drag);
+		if (gesture.Pressed) ctx.SetFocus(id);
+		if (!gesture.Cancelled && (gesture.Pressed || gesture.Held || gesture.Released))
 		{
-			const float fraction = (ctx.Input().MousePos.x - rect.X) / std::max(1.0f, rect.W);
+			const float x = gesture.Released ? gesture.ReleasePosition.x : ctx.Input().MousePos.x;
+			const float fraction = (x - rect.X) / std::max(1.0f, rect.W);
 			value = min + std::max(0.0f, std::min(1.0f, fraction)) * range;
 		}
 		if (focused)
@@ -539,6 +534,8 @@ size_t Utf8Offset(std::string_view text, int cursor){
 int CursorAtX(const WuiContext& ctx, std::string_view text, float localX, float fontSize, WuiFontFamily family){
 			if (localX <= 0.0f || text.empty())
 				return 0;
+			if (const auto run = TextLayout::Lookup(text, fontSize, family, false, ctx.Mount()))
+				return static_cast<int>(run->Cursor(localX));
 			std::vector<size_t> boundaries;
 			boundaries.reserve(text.size() + 1);
 			boundaries.push_back(0);
@@ -709,15 +706,15 @@ void HandleTextBoxMouse(WuiContext& ctx, const WuiRect& hitRect, float textOrigi
 
 float UpdateTextBoxScrollX(const WuiContext& ctx, std::string_view buffer, float areaWidth, float fontSize,
 	float prevScrollX, int cursor, bool focused, bool rightAlign){
-			const float fullWidth = ctx.MeasureTextWidth(buffer, fontSize);
+			const auto run = TextLayout::Lookup(buffer, fontSize, WuiFontFamily::Ui, false, ctx.Mount());
+			const float fullWidth = run ? run->Width : ctx.MeasureTextWidth(buffer, fontSize);
 			if (!focused || areaWidth <= 0.0f || (rightAlign && fullWidth <= areaWidth))
 				return 0.0f;
 			const float maxScrollX = std::max(0.0f, fullWidth - areaWidth);
-			const int count = Utf8Count(buffer);
+			const int count = run ? static_cast<int>(run->Glyphs.size()) : Utf8Count(buffer);
 			const int clampedCursor = std::clamp(cursor < 0 ? count : cursor, 0, count);
-			const size_t caretByte = Utf8Offset(buffer, clampedCursor);
-			const float caretWidth = ctx.MeasureTextWidth(
-				buffer.substr(0, std::min(caretByte, buffer.size())), fontSize);
+			const float caretWidth = run ? (clampedCursor == count ? fullWidth : run->Glyphs[clampedCursor].X)
+				: ctx.MeasureTextWidth(buffer.substr(0, Utf8Offset(buffer, clampedCursor)), fontSize);
 			float nextScrollX = std::clamp(prevScrollX, 0.0f, maxScrollX);
 			if (caretWidth < nextScrollX)
 				nextScrollX = caretWidth;
@@ -757,127 +754,165 @@ bool EditUpdate(WuiContext& ctx, std::string& buffer, int& cursor, int& selStart
 			submitted = false;
 			cancelled = false;
 			if (cursor < 0) cursor = Utf8Count(buffer);
-			if (ctx.Input().Ctrl && ctx.WasKeyPressed(KeyCodes::A))
+			const auto apply = [&](const WuiInputEvent* event)
 			{
-				selStart = 0;
-				selEnd = Utf8Count(buffer);
-				cursor = selEnd;
-			}
-			if (ctx.Input().Ctrl)
-			{
-				const bool hasSelection = selStart >= 0 && selEnd > selStart;
-				if (ctx.WasKeyPressed(KeyCodes::C) && ctx.SetClipboard && hasSelection)
+				const bool ctrl = event ? event->Ctrl : ctx.Input().Ctrl;
+				const auto pressed = [&](uint32_t key)
 				{
-					const size_t from = Utf8Offset(buffer, selStart);
-					const size_t to = Utf8Offset(buffer, selEnd);
-					ctx.SetClipboard(std::string_view(buffer).substr(from, to - from));
+					return event ? (event->Kind == WuiEventKind::KeyDown && event->Code == key)
+						: ctx.WasKeyPressed(key);
+				};
+				const auto triggered = [&](uint32_t key)
+				{
+					return event ? (pressed(key) || (event->Kind == WuiEventKind::KeyRepeat && event->Code == key))
+						: ctx.WasKeyTriggered(key);
+				};
+				if (ctrl && pressed(KeyCodes::A))
+				{
+					selStart = 0;
+					selEnd = Utf8Count(buffer);
+					cursor = selEnd;
 				}
-				if (ctx.WasKeyPressed(KeyCodes::X) && ctx.SetClipboard && hasSelection)
+				if (ctrl)
 				{
-					const size_t from = Utf8Offset(buffer, selStart);
-					const size_t to = Utf8Offset(buffer, selEnd);
-					ctx.SetClipboard(std::string_view(buffer).substr(from, to - from));
-					buffer.erase(from, to - from);
-					cursor = selStart;
-					selStart = -1;
-					selEnd = -1;
-				}
-				if (ctx.WasKeyPressed(KeyCodes::V) && ctx.GetClipboard)
-				{
-					std::string clip;
-					if (ctx.GetClipboard(clip) && !clip.empty())
+					const bool hasSelection = selStart >= 0 && selEnd > selStart;
+					if (pressed(KeyCodes::C) && ctx.SetClipboard && hasSelection)
 					{
-						clip.erase(std::remove(clip.begin(), clip.end(), '\r'), clip.end());
-						clip.erase(std::remove(clip.begin(), clip.end(), '\n'), clip.end());
-						const bool replacing = selStart >= 0 && selEnd > selStart;
-						const int insertAt = replacing ? selStart : cursor;
-						const size_t byteAt = Utf8Offset(buffer, insertAt);
-						if (replacing)
-							buffer.erase(byteAt, Utf8Offset(buffer, selEnd) - byteAt);
-						buffer.insert(byteAt, clip);
-						cursor = insertAt + Utf8Count(clip);
+						const size_t from = Utf8Offset(buffer, selStart);
+						const size_t to = Utf8Offset(buffer, selEnd);
+						ctx.SetClipboard(std::string_view(buffer).substr(from, to - from));
+					}
+					if (pressed(KeyCodes::X) && ctx.SetClipboard && hasSelection)
+					{
+						const size_t from = Utf8Offset(buffer, selStart);
+						const size_t to = Utf8Offset(buffer, selEnd);
+						ctx.SetClipboard(std::string_view(buffer).substr(from, to - from));
+						buffer.erase(from, to - from);
+						cursor = selStart;
 						selStart = -1;
 						selEnd = -1;
 					}
+					if (pressed(KeyCodes::V) && ctx.GetClipboard)
+					{
+						std::string clip;
+						if (ctx.GetClipboard(clip) && !clip.empty())
+						{
+							clip.erase(std::remove(clip.begin(), clip.end(), '\r'), clip.end());
+							clip.erase(std::remove(clip.begin(), clip.end(), '\n'), clip.end());
+							const bool replacing = selStart >= 0 && selEnd > selStart;
+							const int insertAt = replacing ? selStart : cursor;
+							const size_t byteAt = Utf8Offset(buffer, insertAt);
+							if (replacing)
+								buffer.erase(byteAt, Utf8Offset(buffer, selEnd) - byteAt);
+							buffer.insert(byteAt, clip);
+							cursor = insertAt + Utf8Count(clip);
+							selStart = -1;
+							selEnd = -1;
+						}
+					}
 				}
-			}
-			for (uint32_t codepoint : ctx.Input().TextInput)
-			{
-				if (selStart >= 0 && selEnd > selStart)
+				const auto insert = [&](uint32_t codepoint)
 				{
-					buffer.erase(Utf8Offset(buffer, selStart), Utf8Offset(buffer, selEnd) - Utf8Offset(buffer, selStart));
-					cursor = selStart;
-				}
-				selStart = -1;
-				selEnd = -1;
-				InsertUtf8At(buffer, Utf8Offset(buffer, cursor), codepoint);
-				++cursor;
-			}
-			const int count = Utf8Count(buffer);
-			if (cursor > count) cursor = count;
-			const bool shift = ctx.Input().Shift;
-			auto moveEdge = [&](int candidate)
-			{
-				if (selStart < 0 || selEnd <= selStart)
+					if (selStart >= 0 && selEnd > selStart)
+					{
+						buffer.erase(Utf8Offset(buffer, selStart), Utf8Offset(buffer, selEnd) - Utf8Offset(buffer, selStart));
+						cursor = selStart;
+					}
+					selStart = -1;
+					selEnd = -1;
+					InsertUtf8At(buffer, Utf8Offset(buffer, cursor), codepoint);
+					++cursor;
+				};
+				if (!event)
 				{
-					selStart = cursor;
-					selEnd = cursor;
+					for (uint32_t codepoint : ctx.Input().TextInput)
+						insert(codepoint);
 				}
-				if (std::abs(candidate - selStart) <= std::abs(candidate - selEnd))
-					selStart = candidate;
-				else
-					selEnd = candidate;
-				cursor = candidate;
-				if (selStart > selEnd) std::swap(selStart, selEnd);
-				if (selStart == selEnd) { selStart = -1; selEnd = -1; }
+				else if (event->Kind == WuiEventKind::Text)
+					insert(event->Code);
+				const int count = Utf8Count(buffer);
+				if (cursor > count) cursor = count;
+				const bool shift = (event ? event->Shift : ctx.Input().Shift);
+				auto moveEdge = [&](int candidate)
+				{
+					if (selStart < 0 || selEnd <= selStart)
+					{
+						selStart = cursor;
+						selEnd = cursor;
+					}
+					if (std::abs(candidate - selStart) <= std::abs(candidate - selEnd))
+						selStart = candidate;
+					else
+						selEnd = candidate;
+					cursor = candidate;
+					if (selStart > selEnd) std::swap(selStart, selEnd);
+					if (selStart == selEnd) { selStart = -1; selEnd = -1; }
+				};
+				if (triggered(KeyCodes::Left) && cursor > 0)
+				{
+					if (shift) moveEdge(cursor - 1);
+					else { --cursor; selStart = -1; selEnd = -1; }
+				}
+				if (triggered(KeyCodes::Right) && cursor < count)
+				{
+					if (shift) moveEdge(cursor + 1);
+					else { ++cursor; selStart = -1; selEnd = -1; }
+				}
+				if (triggered(KeyCodes::Home))
+				{
+					if (shift) moveEdge(0);
+					else { cursor = 0; selStart = -1; selEnd = -1; }
+				}
+				if (triggered(KeyCodes::End))
+				{
+					if (shift) moveEdge(count);
+					else { cursor = count; selStart = -1; selEnd = -1; }
+				}
+				if (triggered(KeyCodes::Backspace))
+				{
+					if (selStart >= 0 && selEnd > selStart)
+					{
+						buffer.erase(Utf8Offset(buffer, selStart), Utf8Offset(buffer, selEnd) - Utf8Offset(buffer, selStart));
+						cursor = selStart;
+						selStart = -1;
+						selEnd = -1;
+					}
+					else if (cursor > 0)
+						EraseBefore(buffer, cursor);
+				}
+				if (triggered(KeyCodes::Delete))
+				{
+					if (selStart >= 0 && selEnd > selStart)
+					{
+						buffer.erase(Utf8Offset(buffer, selStart), Utf8Offset(buffer, selEnd) - Utf8Offset(buffer, selStart));
+						cursor = selStart;
+						selStart = -1;
+						selEnd = -1;
+					}
+					else if (cursor < Utf8Count(buffer))
+						EraseAt(buffer, cursor);
+				}
+				if (triggered(KeyCodes::Enter)) submitted = true;
+				if (triggered(KeyCodes::Escape)) cancelled = true;
+				return submitted || cancelled;
 			};
-			if (ctx.WasKeyTriggered(KeyCodes::Left) && cursor > 0)
+			// A frame may contain text, navigation and deletion in any order.
+			// Respect the host's filtered key/text projection on legacy panels.
+			bool ordered = false;
+			for (const auto& event : ctx.Input().Events)
 			{
-				if (shift) moveEdge(cursor - 1);
-				else { --cursor; selStart = -1; selEnd = -1; }
+				if (event.Kind != WuiEventKind::KeyDown && event.Kind != WuiEventKind::KeyRepeat
+					&& event.Kind != WuiEventKind::Text)
+					continue;
+				ordered = true;
+				if ((event.Kind == WuiEventKind::KeyDown && !ctx.WasKeyPressed(event.Code))
+					|| (event.Kind == WuiEventKind::KeyRepeat && !ctx.WasKeyRepeated(event.Code))
+					|| (event.Kind == WuiEventKind::Text && ctx.Input().TextInput.empty()))
+					continue;
+				if (apply(&event))
+					return true;
 			}
-			if (ctx.WasKeyTriggered(KeyCodes::Right) && cursor < count)
-			{
-				if (shift) moveEdge(cursor + 1);
-				else { ++cursor; selStart = -1; selEnd = -1; }
-			}
-			if (ctx.WasKeyTriggered(KeyCodes::Home))
-			{
-				if (shift) moveEdge(0);
-				else { cursor = 0; selStart = -1; selEnd = -1; }
-			}
-			if (ctx.WasKeyTriggered(KeyCodes::End))
-			{
-				if (shift) moveEdge(count);
-				else { cursor = count; selStart = -1; selEnd = -1; }
-			}
-			if (ctx.WasKeyTriggered(KeyCodes::Backspace))
-			{
-				if (selStart >= 0 && selEnd > selStart)
-				{
-					buffer.erase(Utf8Offset(buffer, selStart), Utf8Offset(buffer, selEnd) - Utf8Offset(buffer, selStart));
-					cursor = selStart;
-					selStart = -1;
-					selEnd = -1;
-				}
-				else if (cursor > 0)
-					EraseBefore(buffer, cursor);
-			}
-			if (ctx.WasKeyTriggered(KeyCodes::Delete))
-			{
-				if (selStart >= 0 && selEnd > selStart)
-				{
-					buffer.erase(Utf8Offset(buffer, selStart), Utf8Offset(buffer, selEnd) - Utf8Offset(buffer, selStart));
-					cursor = selStart;
-					selStart = -1;
-					selEnd = -1;
-				}
-				else if (cursor < Utf8Count(buffer))
-					EraseAt(buffer, cursor);
-			}
-			if (ctx.WasKeyTriggered(KeyCodes::Enter)) submitted = true;
-			if (ctx.WasKeyTriggered(KeyCodes::Escape)) cancelled = true;
-			return submitted || cancelled;
+			return !ordered && apply(nullptr);
 		}
 
 

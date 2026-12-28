@@ -1,7 +1,7 @@
 """Exercise Editor UI art jobs on a running, isolated showcase project.
 
 Existing project images exercise validation and application, not model quality.
-Pass --service explicitly to contact the Editor's configured generation service.
+Exercise the offline-only delivery contract, including rejection of the retired provider.
 """
 import argparse
 import json
@@ -48,17 +48,19 @@ class Client:
                                    task="UiGenerationSmoke")["token"]
             self.call("manage_tools", action="activate", group="ui")
             names = {tool["name"] for tool in self.rpc("tools/list", {})["tools"]}
-            for operation in ("snapshot", "propose", "undo", "redo"):
+            for operation in ("snapshot", "propose", "undo", "redo", "save"):
                 require("ui.authoring." + operation in names, "Missing UI authoring operation")
             for operation in ("request", "submit", "preview", "apply", "cancel", "status"):
                 require("ui.art." + operation in names, "Missing UI art operation")
             self.call("ui.art.request", reject=True, session="expired", **denied)
         status = self.call("ui.art.status")
         require(status["external"], "Offline submission not available")
-        if options.service:
-            require(status["configured"], "The requested generation service is unavailable")
+        require("configured" not in status, "Unexpected generation service configuration")
+        self.call("ui.art.request", reject=True, path=options.path, scope="page", provider="service")
+        if options.mcp:
+            require("ui.art.check" not in names, "Service probes should not be exported")
         print(json.dumps({"transport": "WeMcp" if self.mcp else "direct", "role": options.role,
-                          "configured": status["configured"], "external": status["external"]}))
+                          "external": status["external"]}))
 
     def rpc(self, method, params):
         self.sequence += 1
@@ -138,6 +140,19 @@ def wait_for_preview(client, job_id):
     raise AssertionError("UI art preview timed out")
 
 
+def apply_and_save(client, source, path, job_id):
+    before = source.read_bytes()
+    client.call("ui.art.apply", jobId=job_id, save=True, reject=True)
+    applied = client.call("ui.art.apply", jobId=job_id)
+    require(source.read_bytes() == before, "Image application wrote the layout")
+    current = client.call("ui.authoring.snapshot", path=path)
+    require(current["dirty"] and not current["conflicts"], "A reviewed draft should be pending")
+    client.call("ui.authoring.save", path=path, documentKey=current["documentKey"], revision="0", reject=True)
+    require(source.read_bytes() == before, "Stale revision was written")
+    client.call("ui.authoring.save", path=path, documentKey=current["documentKey"], revision=current["revision"])
+    return applied
+
+
 def history(client, source, path, before, applied):
     require(applied["canUndo"], "Apply did not add an undo step")
     saved = source.read_bytes()
@@ -187,18 +202,14 @@ def exercise(options, client, path, image, page_image):
         before = source.read_bytes()
         snapshot = client.call("ui.authoring.snapshot", path=path)
         args = dict(path=path, scope=scope, requestId=uuid.uuid4().hex, revision=snapshot["revision"],
-                    documentKey=snapshot["documentKey"], nodeKeys=[key] if scope == "selection" else [],
-                    provider="service" if options.service else "external",
-                    prompt="Original amber switch icon" if scope == "selection" else
-                           "Original twilight observatory background, no text")
+                    documentKey=snapshot["documentKey"], nodeKeys=[key] if scope == "selection" else [])
         job = client.call("ui.art.request", **args)
         job_id = job["jobId"]
         require(client.call("ui.art.request", **args)["jobId"] == job_id, "Request replay created another job")
-        if not options.service:
-            raw = asset(options, candidate).read_bytes()
-            first = client.call("ui.art.submit", jobId=job_id, image=candidate)
-            replay = client.call("ui.art.submit", jobId=job_id, image=candidate)
-            require(first["preview"] == replay["preview"], "Duplicate submission replaced the preview")
+        raw = asset(options, candidate).read_bytes()
+        first = client.call("ui.art.submit", jobId=job_id, image=candidate)
+        replay = client.call("ui.art.submit", jobId=job_id, image=candidate)
+        require(first["preview"] == replay["preview"], "Duplicate submission replaced the preview")
         preview = wait_for_preview(client, job_id)
         if options.mcp:
             direct = Client(argparse.Namespace(**dict(vars(options), mcp=None)))
@@ -207,8 +218,7 @@ def exercise(options, client, path, image, page_image):
         preview_file = (options.project / preview["preview"]).resolve(strict=True)
         require(options.project in preview_file.parents and preview["width"] > 0 and preview["height"] > 0,
                 "Invalid local preview")
-        if not options.service:
-            require(preview_file.read_bytes() == raw, "External image bytes changed")
+        require(preview_file.read_bytes() == raw, "External image bytes changed")
         require(source.read_bytes() == before, "Preview overwrote the layout")
         require("ShowcaseActivateSwitch" in preview["candidate"], "Existing gameplay action lost")
         if scope == "selection":
@@ -220,17 +230,18 @@ def exercise(options, client, path, image, page_image):
             client.call("ui.authoring.propose", path=path, documentKey=snapshot["documentKey"],
                         revision=snapshot["revision"], content=changed)
         else:
-            for node_type in ("Image", "Button", "Label"):
-                require("Type: " + node_type in preview["candidate"], f"Missing editable {node_type}")
+            for node_type in ("Button", "Label"):
+                require(preview["candidate"].count("Type: " + node_type) == snapshot["layout"].count("Type: " + node_type),
+                        f"Background modified the number of {node_type} controls")
             require("artRole: backdrop" in preview["candidate"], "Generated page background was not reserved")
         pre_apply = client.call("ui.authoring.snapshot", path=path)
-        applied = client.call("ui.art.apply", jobId=job_id, save=True)
+        applied = apply_and_save(client, source, path, job_id)
         require(applied["status"] == "applied", "Failed to merge the candidate")
         after = source.read_bytes()
         require(after != before and applied["image"].encode() in after, "Missing persisted image reference")
         require(asset(options, applied["image"]).read_bytes() == preview_file.read_bytes(),
                 "Versioned asset differs from its preview")
-        client.call("ui.art.apply", jobId=job_id, save=True)
+        client.call("ui.art.apply", jobId=job_id)
         require(source.read_bytes() == after, "Duplicate apply changed the source")
         fresh = client.call("ui.authoring.snapshot", path=path)
         require(not fresh["dirty"] and not fresh["conflicts"], "Persisted draft was not clean")
@@ -244,45 +255,44 @@ def exercise(options, client, path, image, page_image):
                     require(line in after, "An authored Luau comment was lost")
         fresh = history(client, source, path, pre_apply, fresh)
         print(json.dumps({"path": path, "scope": scope, "job": job_id, "image": applied["image"],
-                          "provider": args["provider"], "size": [preview["width"], preview["height"]],
+                          "provider": args.get("provider", "external"), "size": [preview["width"], preview["height"]],
                           "undoRedo": True}))
 
-    if not options.service:
-        # A real multi-target proposal with a bounded sprite from the decoded page.
-        keys = [key, key_for(fresh["layout"], "ui_art_backdrop")]
-        job = client.call("ui.art.request", provider="external", path=path, scope="selection", nodeKeys=keys)
-        sprite = dict(name="whole", x=0, y=0, width=preview["width"], height=preview["height"])
-        client.call("ui.art.submit", reject=True, jobId=job["jobId"], image=page_image,
-                    sprites=[dict(sprite, width=preview["width"] + 1)])
-        ready = client.call("ui.art.submit", jobId=job["jobId"], image=page_image, sprites=[sprite])
-        require(ready["nodeKeys"] == keys and ready["atlas"].endswith(".watlas"), "Invalid multi-selection")
-        client.call("ui.art.apply", jobId=job["jobId"], save=True)
-        atlas = asset(options, ready["atlas"]).read_text(encoding="utf-8")
-        require("whole" in atlas and ready["image"] in atlas, "Atlas does not reference the submitted image")
-        require(source.read_bytes().count(ready["atlas"].encode()) >= 2, "The two selected nodes did not update")
-        history(client, source, path, fresh, client.call("ui.authoring.snapshot", path=path))
-        print(json.dumps({"path": path, "atlas": ready["atlas"], "targets": keys, "undoRedo": True}))
-        # A replacement control may have the same script alias and type. The
-        # original selection must disappear when its v2 key is removed.
-        base = client.call("ui.authoring.snapshot", path=path)
-        saved = source.read_bytes()
-        selected = client.call("ui.art.request", provider="external", path=path, scope="selection", nodeKeys=[key])
-        pending = client.call("ui.art.submit", jobId=selected["jobId"], image=image)
-        replacement = uuid.uuid4().hex
-        identity = dict(path=path, documentKey=base["documentKey"])
-        changed = client.call("ui.authoring.propose", revision=base["revision"],
-                              content=base["layout"].replace(key, replacement), **identity)
-        require(key_for(changed["layout"], "showcase_activate") == replacement and changed["dirty"],
-                "The target replacement did not change the node identity")
-        client.call("ui.art.apply", reject=True, jobId=selected["jobId"], save=True)
-        require(not (options.project / "assets" / pending["image"]).exists() and source.read_bytes() == saved,
-                "The removed target caused an unrelated control or the asset library to change")
-        client.call("ui.art.cancel", jobId=selected["jobId"])
-        restored = client.call("ui.authoring.undo", revision=changed["revision"], **identity)
-        require(not restored["dirty"] and restored["layout"] == base["layout"],
-                "Undo failed to recover the original target")
-        print(json.dumps({"path": path, "removedKeyRejected": key, "replacement": replacement}))
-        return ready["image"]
+    # A real multi-target proposal with a bounded sprite from the decoded page.
+    keys = [key, key_for(fresh["layout"], "ui_art_backdrop")]
+    job = client.call("ui.art.request", provider="external", path=path, scope="selection", nodeKeys=keys)
+    sprite = dict(name="whole", x=0, y=0, width=preview["width"], height=preview["height"])
+    client.call("ui.art.submit", reject=True, jobId=job["jobId"], image=page_image,
+                sprites=[dict(sprite, width=preview["width"] + 1)])
+    ready = client.call("ui.art.submit", jobId=job["jobId"], image=page_image, sprites=[sprite])
+    require(ready["nodeKeys"] == keys and ready["atlas"].endswith(".watlas"), "Invalid multi-selection")
+    apply_and_save(client, source, path, job["jobId"])
+    atlas = asset(options, ready["atlas"]).read_text(encoding="utf-8")
+    require("whole" in atlas and ready["image"] in atlas, "Atlas does not reference the submitted image")
+    require(source.read_bytes().count(ready["atlas"].encode()) >= 2, "The two selected nodes did not update")
+    history(client, source, path, fresh, client.call("ui.authoring.snapshot", path=path))
+    print(json.dumps({"path": path, "atlas": ready["atlas"], "targets": keys, "undoRedo": True}))
+    # A replacement control may have the same script alias and type. The
+    # original selection must disappear when its v2 key is removed.
+    base = client.call("ui.authoring.snapshot", path=path)
+    saved = source.read_bytes()
+    selected = client.call("ui.art.request", provider="external", path=path, scope="selection", nodeKeys=[key])
+    pending = client.call("ui.art.submit", jobId=selected["jobId"], image=image)
+    replacement = uuid.uuid4().hex
+    identity = dict(path=path, documentKey=base["documentKey"])
+    changed = client.call("ui.authoring.propose", revision=base["revision"],
+                          content=base["layout"].replace(key, replacement), **identity)
+    require(key_for(changed["layout"], "showcase_activate") == replacement and changed["dirty"],
+            "The target replacement did not change the node identity")
+    client.call("ui.art.apply", reject=True, jobId=selected["jobId"])
+    require(not (options.project / "assets" / pending["image"]).exists() and source.read_bytes() == saved,
+            "The removed target caused an unrelated control or the asset library to change")
+    client.call("ui.art.cancel", jobId=selected["jobId"])
+    restored = client.call("ui.authoring.undo", revision=changed["revision"], **identity)
+    require(not restored["dirty"] and restored["layout"] == base["layout"],
+            "Undo failed to recover the original target")
+    print(json.dumps({"path": path, "removedKeyRejected": key, "replacement": replacement}))
+    return ready["image"]
 
 
 def legacy_and_backdrop(options, client, generated):
@@ -319,7 +329,7 @@ def legacy_and_backdrop(options, client, generated):
                 .replace("Id: swap", "Id: inventory_button")).encode("utf-8")
     require(replaced != source.read_bytes(), "The v1 alias reuse did not occur")
     source.write_bytes(replaced)
-    client.call("ui.art.apply", reject=True, jobId=job["jobId"], save=True)
+    client.call("ui.art.apply", reject=True, jobId=job["jobId"])
     client.call("ui.authoring.propose", reject=True, content=snapshot["layout"], save=True, **original)
     require(source.read_bytes() == replaced and not (options.project / "assets" / ready["image"]).exists(),
             "A stale v1 preview published an asset or changed the replacement")
@@ -333,7 +343,7 @@ def legacy_and_backdrop(options, client, generated):
         require(preview.count(generated) == 2 and preview.count("Id: ui_art_backdrop") == 1 and
                 preview.count(result["image"]) == 1 and preview.count("artRole: backdrop") == 2,
                 "A page job replaced a nested image, an unreserved decoration or duplicated the backdrop")
-        client.call("ui.art.apply", jobId=page["jobId"], save=True)
+        apply_and_save(client, source, path, page["jobId"])
         actual = client.call("ui.authoring.snapshot", path=path)
         require(actual["layout"] == preview and not actual["dirty"] and result["image"].encode() in source.read_bytes(),
                 "Page preview and persisted layout differ")
@@ -351,7 +361,6 @@ def main():
     parser.add_argument("--page-image", help="Page image relative to assets/")
     parser.add_argument("--luau-image", help="Optional different icon for the Luau layout")
     parser.add_argument("--luau-page-image", help="Optional different background for the Luau layout")
-    parser.add_argument("--service", action="store_true", help="Submit four real art requests to the configured service")
     parser.add_argument("--mcp", type=Path, help="WeMcp executable. Without it, use direct loopback control")
     parser.add_argument("--role", help="Authorized project role, required with --mcp")
     options = parser.parse_args()
@@ -359,8 +368,7 @@ def main():
     repo = Path(__file__).resolve().parents[2]
     require(repo / "templates" not in options.project.parents and
             (options.project / "project.we.yaml").is_file(), "Use an isolated project copy")
-    if not options.service:
-        require(options.image and options.page_image, "Provide both --image and --page-image")
+    require(options.image and options.page_image, "Provide both --image and --page-image")
     if options.mcp:
         require(options.role, "Set the authorized --role for the MCP test")
     client = Client(options)
@@ -369,8 +377,7 @@ def main():
         generated = exercise(options, client, options.path, options.image, options.page_image)
         exercise(options, client, options.luau_path, options.luau_image or options.image,
                  options.luau_page_image or options.page_image)
-        if not options.service:
-            legacy_and_backdrop(options, client, generated)
+        legacy_and_backdrop(options, client, generated)
     finally:
         client.close()
 

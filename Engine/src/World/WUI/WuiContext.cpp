@@ -1,7 +1,10 @@
 #include "wldpch.h"
 #include "World/WUI/WuiContext.h"
+#include "World/WUI/WuiEventRouter.h"
+#include "World/WUI/WuiTextLayout.h"
 #include "World/Core/KeyCodes.h"
 
+#include <atomic>
 #include <chrono>
 
 namespace World::Wui
@@ -10,12 +13,21 @@ namespace World::Wui
 	{
 		struct TextMeasureHookState
 		{
-			std::vector<std::pair<void*, WuiStyledMeasureFn>> Entries;
+			struct Entry
+			{
+				void* Owner;
+				WuiStyledMeasureFn Measure;
+				TextLayout::Resolve Layout = nullptr;
+				TextLayout::BindMount Bind = nullptr;
+				uint64_t Mount = 0;
+				uint64_t Revision = 0;
+			};
+			std::vector<Entry> Entries;
 		};
 
 		TextMeasureHookState& MeasureHook()
 		{
-			static TextMeasureHookState hook;
+			static thread_local TextMeasureHookState hook;
 			return hook;
 		}
 
@@ -54,31 +66,9 @@ namespace World::Wui
 
 		float FallbackAdvance(uint32_t codepoint, float fontSize)
 		{
+			if (codepoint == '\r' || codepoint == '\n') return 0.0f;
+			if (codepoint == '\t') return fontSize * 2.4f;
 			return fontSize * (codepoint < 0x80 ? 0.6f : 1.0f);
-		}
-
-		template <typename Fn>
-		void ForEachCodepoint(std::string_view text, Fn&& fn)
-		{
-			size_t i = 0;
-			while (i < text.size())
-			{
-				const unsigned char c = static_cast<unsigned char>(text[i]);
-				uint32_t cp = c;
-				size_t length = 1;
-				if (c >= 0xF0) { length = 4; cp = c & 0x07u; }
-				else if (c >= 0xE0) { length = 3; cp = c & 0x0Fu; }
-				else if (c >= 0xC0) { length = 2; cp = c & 0x1Fu; }
-				if (i + length > text.size())
-				{
-					cp = 0xFFFD;
-					length = 1;
-				}
-				for (size_t k = 1; k < length; ++k)
-					cp = (cp << 6) | (static_cast<unsigned char>(text[i + k]) & 0x3Fu);
-				fn(cp);
-				i += length;
-			}
 		}
 
 		bool SameOverlayRect(const WuiOverlayRect& a, const WuiOverlayRect& b)
@@ -124,17 +114,45 @@ namespace World::Wui
 
 	void SetStyledMeasureHook(void* owner, WuiStyledMeasureFn fn)
 	{
-		auto& entries = MeasureHook().Entries;
-		entries.erase(std::remove_if(entries.begin(), entries.end(),
-			[&](const auto& entry) { return entry.first == owner; }), entries.end());
-		entries.emplace_back(owner, std::move(fn));
+		ClearTextMeasureHook(owner);
+		if (fn) MeasureHook().Entries.push_back({ owner, std::move(fn), nullptr, nullptr, 0, TextLayout::NewRevision() });
 	}
 
 	void ClearTextMeasureHook(void* owner)
 	{
 		auto& entries = MeasureHook().Entries;
 		entries.erase(std::remove_if(entries.begin(), entries.end(),
-			[&](const auto& entry) { return entry.first == owner; }), entries.end());
+			[&](const auto& entry) { return entry.Owner == owner; }), entries.end());
+	}
+
+	uint64_t TextLayout::NewRevision()
+	{
+		static std::atomic<uint64_t> next { 0 };
+		return next.fetch_add(1, std::memory_order_relaxed) + 1;
+	}
+
+	uint64_t TextLayout::Revision()
+	{
+		const auto& entries = MeasureHook().Entries;
+		return entries.empty() ? 0 : entries.back().Revision;
+	}
+
+	void TextLayout::Begin(void* owner, Resolve resolve, BindMount bind, uint64_t revision)
+	{
+		ClearTextMeasureHook(owner);
+		MeasureHook().Entries.push_back({ owner, {}, resolve, bind, 0, revision });
+	}
+
+	TextLayout::Result TextLayout::Lookup(std::string_view text, float size, WuiFontFamily family, bool bold, uint64_t mount)
+	{
+		const auto& entries = MeasureHook().Entries;
+		for (auto it = entries.rbegin(); it != entries.rend(); ++it)
+		{
+			if (!it->Layout) break; // An explicit measurement override owns this scope.
+			if (!mount || !it->Mount || mount == it->Mount)
+				return it->Layout(it->Owner, text, size, family, bold);
+		}
+		return {};
 	}
 
 	std::vector<std::string> WrapTextLines(std::string_view utf8, float fontSize, float maxWidth,
@@ -143,90 +161,83 @@ namespace World::Wui
 		std::vector<std::string> lines;
 		const auto emit = [&](std::string_view paragraph)
 		{
-			if (maxWidth <= 0.0f)
+			if (maxWidth <= 0.0f || paragraph.empty())
 			{
-				if (keepEmptyLines || !paragraph.empty())
-					lines.emplace_back(paragraph);
+				if (keepEmptyLines || !paragraph.empty()) lines.emplace_back(paragraph);
 				return;
 			}
-			std::string current;
-			std::size_t index = 0;
-			std::size_t lastBreakInCurrent = std::string::npos;
-			std::size_t lastBreakInParagraph = std::string::npos;
-
+			const auto run = TextLayout::Lookup(paragraph, fontSize, family, bold);
+			size_t start = 0, index = 0, lastBreak = 0, glyph = 0, breakGlyph = 0;
+			float width = 0;
 			while (index < paragraph.size())
 			{
-				const unsigned char lead = static_cast<unsigned char>(paragraph[index]);
-				std::size_t length = 1;
-				uint32_t codepoint = lead;
-				if ((lead & 0xE0u) == 0xC0u) { length = 2; codepoint = lead & 0x1Fu; }
-				else if ((lead & 0xF0u) == 0xE0u) { length = 3; codepoint = lead & 0x0Fu; }
-				else if ((lead & 0xF8u) == 0xF0u) { length = 4; codepoint = lead & 0x07u; }
-				length = std::min(length, paragraph.size() - index);
-				for (std::size_t bi = 1; bi < length; ++bi)
-					codepoint = (codepoint << 6) | (static_cast<unsigned char>(paragraph[index + bi]) & 0x3Fu);
-
-				std::string candidate = current + std::string(paragraph.substr(index, length));
-				if (!current.empty() && MeasureTextWithHook(candidate, fontSize, family, bold) > maxWidth)
+				size_t next = index;
+				uint32_t codepoint;
+				float candidate;
+				if (run)
 				{
-					if (lastBreakInCurrent != std::string::npos && lastBreakInCurrent > 0)
+					const auto& placement = run->Glyphs[glyph];
+					codepoint = placement.Codepoint;
+					next = glyph + 1 < run->Glyphs.size() ? run->Glyphs[glyph + 1].Byte : run->Bytes;
+					// Sum each line from zero just as the final line run does.
+					// Subtracting long prefix widths can move a wrap by a pixel.
+					candidate = width + placement.Advance;
+				}
+				else
+				{
+					codepoint = TextLayout::Decode(paragraph, next);
+					candidate = MeasureTextWithHook(paragraph.substr(start, next - start), fontSize, family, bold);
+				}
+				if (index != start && candidate > maxWidth)
+				{
+					if (lastBreak > start)
 					{
-						std::string lineToPush = current.substr(0, lastBreakInCurrent);
-						while (!lineToPush.empty() && (lineToPush.back() == ' ' || lineToPush.back() == '\t'))
-							lineToPush.pop_back();
-						lines.push_back(std::move(lineToPush));
-						index = lastBreakInParagraph;
+						size_t end = lastBreak;
+						while (end > start && (paragraph[end - 1] == ' ' || paragraph[end - 1] == '\t')) --end;
+						lines.emplace_back(paragraph.substr(start, end - start));
+						index = lastBreak;
+						glyph = breakGlyph;
 						while (index < paragraph.size() && (paragraph[index] == ' ' || paragraph[index] == '\t'))
+						{
 							++index;
-						current.clear();
-						lastBreakInCurrent = std::string::npos;
-						lastBreakInParagraph = std::string::npos;
-						continue;
+							++glyph;
+						}
 					}
-					lines.push_back(current);
-					current.clear();
-					lastBreakInCurrent = std::string::npos;
-					lastBreakInParagraph = std::string::npos;
+					else lines.emplace_back(paragraph.substr(start, index - start));
+					start = index;
+					lastBreak = 0;
+					width = 0;
 					continue;
 				}
-				current = std::move(candidate);
-				index += length;
-
-				if (codepoint == ' ' || codepoint == '\t')
+				width = candidate;
+				index = next;
+				++glyph;
+				if (codepoint == ' ' || codepoint == '\t' || codepoint >= 0x2E80
+					|| codepoint == '-' || codepoint == '/' || codepoint == ',' || codepoint == ';')
 				{
-					lastBreakInCurrent = current.size();
-					lastBreakInParagraph = index;
-				}
-				else if (codepoint >= 0x2E80)
-				{
-					lastBreakInCurrent = current.size();
-					lastBreakInParagraph = index;
-				}
-				else if (codepoint == '-' || codepoint == '/' || codepoint == ',' || codepoint == ';')
-				{
-					lastBreakInCurrent = current.size();
-					lastBreakInParagraph = index;
+					lastBreak = index;
+					breakGlyph = glyph;
 				}
 			}
-			if (keepEmptyLines || !current.empty())
-				lines.push_back(current);
+			if (keepEmptyLines || start < paragraph.size()) lines.emplace_back(paragraph.substr(start));
 		};
-		std::string paragraph;
-		for (const char ch : utf8)
+		if (utf8.find_first_of("\r\n") == std::string_view::npos)
+			emit(utf8);
+		else
 		{
-			if (ch == '\n')
+			std::string paragraph;
+			for (const char ch : utf8)
 			{
-				emit(paragraph);
-				paragraph.clear();
-				continue;
+				if (ch == '\n')
+				{
+					emit(paragraph);
+					paragraph.clear();
+				}
+				else if (ch != '\r') paragraph.push_back(ch);
 			}
-			if (ch == '\r')
-				continue;
-			paragraph.push_back(ch);
+			emit(paragraph);
 		}
-		emit(paragraph);
-		if (lines.empty())
-			lines.emplace_back();
+		if (lines.empty()) lines.emplace_back();
 		return lines;
 	}
 
@@ -240,14 +251,22 @@ namespace World::Wui
 		return static_cast<float>(lines.size()) * lineHeight;
 	}
 
-	float MeasureTextWithHook(std::string_view utf8, float fontSize, WuiFontFamily family, bool bold)
+	static float MeasureForMount(std::string_view utf8, float fontSize, WuiFontFamily family, bool bold, uint64_t mount)
 	{
 		const auto& entries = MeasureHook().Entries;
-		if (!entries.empty() && entries.back().second)
-			return entries.back().second(utf8, fontSize, family, bold);
+		if (!entries.empty() && entries.back().Measure)
+			return entries.back().Measure(utf8, fontSize, family, bold);
+		if (const auto run = TextLayout::Lookup(utf8, fontSize, family, bold, mount))
+			return run->Width;
 		float width = 0;
-		ForEachCodepoint(utf8, [&](uint32_t cp) { width += FallbackAdvance(cp, fontSize); });
+		for (size_t i = 0; i < utf8.size();)
+			width += FallbackAdvance(TextLayout::Decode(utf8, i), fontSize);
 		return width;
+	}
+
+	float MeasureTextWithHook(std::string_view utf8, float fontSize, WuiFontFamily family, bool bold)
+	{
+		return MeasureForMount(utf8, fontSize, family, bold, 0);
 	}
 
 	void SetTextureResolveHook(void* owner, WuiTextureResolveFn fn)
@@ -359,6 +378,48 @@ namespace World::Wui
 	void WuiTextFocus::Clear()
 	{
 		m_Entries.clear();
+		m_Keys.clear();
+	}
+
+	void WuiTextFocus::TrackKeys(const void* context, const std::vector<uint32_t>& down, bool guarded)
+	{
+		if (guarded)
+		{
+			m_Keys[context] = { down, true };
+			return;
+		}
+		const auto it = m_Keys.find(context);
+		if (it == m_Keys.end())
+			return;
+		auto& held = it->second.Held;
+		it->second.Guarded = false;
+		held.erase(std::remove_if(held.begin(), held.end(), [&](uint32_t key)
+		{
+			return std::find(down.begin(), down.end(), key) == down.end();
+		}), held.end());
+		if (held.empty())
+			m_Keys.erase(it);
+	}
+
+	bool WuiTextFocus::BlocksKey(uint32_t key) const
+	{
+		if (Active())
+			return true;
+		for (const auto& entry : m_Keys)
+		{
+			const auto& held = entry.second.Held;
+			// WuiInputCollector normalizes keypad Enter. Hardware polling still
+			// asks for its physical code after the field has submitted.
+			if (entry.second.Guarded || std::find(held.begin(), held.end(), key) != held.end()
+				|| (key == KeyCodes::KPEnter && std::find(held.begin(), held.end(), KeyCodes::Enter) != held.end()))
+				return true;
+		}
+		return false;
+	}
+
+	bool WuiTextFocus::BlocksShortcuts() const
+	{
+		return Active() || !m_Keys.empty();
 	}
 
 	const std::string& WuiTextFocus::Window() const
@@ -374,22 +435,378 @@ namespace World::Wui
 	}
 
 	WuiContext::WuiContext()
+		: m_Tree(std::make_unique<WuiTree>()), m_Router(std::make_unique<WuiEventRouter>())
 	{
 		m_StyleStack.push_back({});
 	}
 
 	WuiContext::~WuiContext()
 	{
+		NotifyPresented(false);
+		if (m_DeferredPresentation)
+			WuiAccessibility::Get().Detach(*this);
+		WuiTextFocus::Get().TrackKeys(this, {}, false);
 		WuiTextFocus::Get().BeginContextFrame(this);
+	}
+
+	uint64_t WuiContext::Mount() const { return m_Tree->Mount; }
+	uint64_t WuiContext::PresentedFrame() const { return m_Tree->Presented.Frame; }
+
+	WuiPanelInputScope::WuiPanelInputScope(WuiContext& ctx, const WuiRect& rect)
+		: m_Context(ctx), m_Previous(std::move(ctx.m_Input)), m_Parent(ctx.m_ActivePanel),
+		  m_Binding(ctx.SetEditBinding({})), m_Bounds(ctx.m_PanelBounds), m_Layer(ctx.m_PanelLayer)
+	{
+		ctx.m_PanelBounds = ctx.ClippedRect(rect);
+		ctx.m_PanelLayer = ctx.m_OverlayDepth;
+		ctx.m_Tree->ActivePanel = ctx.m_ActivePanel = ctx.BindingScope();
+		ctx.m_Tree->Candidate.Panels.push_back({ ctx.m_ActivePanel, ctx.PanelId(), ctx.m_PanelBounds, ctx.m_PanelLayer });
+		ctx.m_Input = ctx.m_Router->PanelInput(ctx, m_Previous, ctx.m_ActivePanel);
+	}
+
+	WuiPanelInputScope::~WuiPanelInputScope()
+	{
+		m_Context.m_Input = std::move(m_Previous);
+		m_Context.SetEditBinding(m_Binding);
+		m_Context.m_Tree->ActivePanel = m_Context.m_ActivePanel = m_Parent;
+		m_Context.m_PanelBounds = m_Bounds;
+		m_Context.m_PanelLayer = m_Layer;
+	}
+
+	void WuiContext::SetDeferredPresentation(bool deferred)
+	{
+		if (m_DeferredPresentation && !deferred)
+			WuiAccessibility::Get().Detach(*this);
+		m_DeferredPresentation = deferred;
+	}
+
+	void WuiContext::SetFocus(WuiId id)
+	{
+		if (m_ActivePanel)
+		{
+			if (!id && (m_FocusPanel != m_ActivePanel || m_FocusScope != m_BindingScope || m_FocusBinding != m_EditBinding))
+				return;
+			if (id && ((m_Modal && m_ModalPanel != m_ActivePanel) ||
+				(m_KeyboardPanel && m_KeyboardPanel != m_ActivePanel)))
+				return;
+		}
+		if (m_TextInputActive && (id != m_Focus || m_FocusScope != m_BindingScope || m_FocusBinding != m_EditBinding))
+			SetTextInputActive(false);
+		m_Focus = id;
+		m_FocusScope = id ? m_BindingScope : 0;
+		m_FocusBinding = id ? m_EditBinding : EditBinding {};
+		m_FocusPanel = id ? m_ActivePanel : 0;
+		if (id) m_KeyboardPanel = m_ActivePanel;
+	}
+
+	size_t WuiContext::PendingNumericDrafts(uint64_t document, uint64_t object, WuiId field) const
+	{
+		const auto& entries = m_Tree->Numbers;
+		return static_cast<size_t>(std::count_if(entries.begin(), entries.end(), [&](const auto& pair)
+			{ return pair.second.Dirty && pair.first.Matches(document, object, field); }));
+	}
+
+	size_t WuiContext::DiscardNumericDrafts(uint64_t document, uint64_t object, WuiId field)
+	{
+		auto& entries = m_Tree->Numbers;
+		size_t removed = 0;
+		for (auto it = entries.begin(); it != entries.end();)
+		{
+			const auto& key = it->first;
+			if (!it->second.Dirty || !key.Matches(document, object, field))
+			{
+				++it;
+				continue;
+			}
+			if (m_Focus == key.Field && m_FocusScope == key.Scope && m_FocusBinding == key.Edit)
+			{
+				m_Focus = 0;
+				m_FocusPanel = m_FocusScope = 0;
+				m_TextInputActive = m_TextInputReleaseOnTab = false;
+				WuiTextFocus::Get().BeginContextFrame(this);
+				WuiTextFocus::Get().TrackKeys(this, m_Input.KeyDown, m_Modal || !m_OpenPopups.empty());
+			}
+			if (m_PreModalFocus == key.Field && m_PreModalScope == key.Scope && m_PreModalBinding == key.Edit)
+				m_PreModalFocus = 0;
+			it = entries.erase(it);
+			++removed;
+		}
+		return removed;
+	}
+
+	void WuiContext::ForgetBindingScope(uint64_t scope)
+	{
+		if (!scope) return;
+		m_ScopedState.erase(scope);
+		auto& numbers = m_Tree->Numbers;
+		for (auto it = numbers.begin(); it != numbers.end();)
+			if (it->first.Scope == scope) it = numbers.erase(it);
+			else ++it;
+		if (m_FocusScope == scope || m_FocusPanel == scope)
+		{
+			m_Focus = 0;
+			m_FocusScope = m_FocusPanel = 0;
+			SetTextInputActive(false);
+		}
+		if (m_KeyboardPanel == scope) m_KeyboardPanel = 0;
+		if (m_PreModalScope == scope || m_PreModalPanel == scope)
+		{
+			m_PreModalFocus = 0;
+			m_PreModalScope = m_PreModalPanel = 0;
+		}
+		if (m_ModalPanel == scope) ClearModal();
+		const auto open = m_OpenPopups;
+		for (WuiId id : open)
+			if (m_PopupOwners[id] == scope) ClosePopup(id);
+		// A closed panel's window may not paint another frame. Drop its
+		// blanket guard now, retaining keys that are still physically down.
+		if (!m_TextInputActive && !m_Modal && m_OpenPopups.empty())
+			WuiTextFocus::Get().TrackKeys(this, m_Input.KeyDown, false);
+		m_Router->Retire(scope);
+		for (auto& node : m_Tree->Presented.Nodes)
+			if (node.Owner == scope || node.Scope == scope)
+				node.Enabled = false;
+		// The old mount may remain idle after a tear-off. Its retired controls
+		// must not shadow the new window's published IDs during that interval.
+		auto& access = WuiAccessibility::Get();
+		if (m_DeferredPresentation && access.Enabled())
+		{
+			const auto& frame = m_Tree->Presented;
+			auto& nodes = access.m_Nodes;
+			const auto end = std::remove_if(nodes.begin(), nodes.end(), [&](const auto& entry) {
+				if (entry.Mount != Mount()) return false;
+				const auto range = frame.AccessIndex.equal_range(entry.Id);
+				for (auto it = range.first; it != range.second; ++it)
+				{
+					const auto& binding = frame.AccessBindings[it->second];
+					if (frame.Access[it->second].Generation == entry.Generation && (binding.Owner == scope || binding.Scope == scope))
+						return true;
+				}
+				return false;
+			});
+			if (end != nodes.end())
+			{
+				nodes.erase(end, nodes.end());
+				access.RebuildLookup();
+			}
+		}
+	}
+
+	bool WuiContext::MoveBindingScopeTo(uint64_t scope, WuiContext& target)
+	{
+		if (!scope || this == &target || target.m_ScopedState.count(scope))
+			return false;
+		auto& numbers = m_Tree->Numbers;
+		auto& destination = target.m_Tree->Numbers;
+		const auto inScope = [&](const auto& entry) { return entry.first.Scope == scope; };
+		if (std::any_of(destination.begin(), destination.end(), inScope)) return false;
+		auto state = m_ScopedState.extract(scope);
+		const bool focused = m_Focus && (m_FocusScope == scope || m_FocusPanel == scope);
+		if (state.empty() && !focused && std::none_of(numbers.begin(), numbers.end(), inScope))
+			return false;
+		if (!state.empty()) target.m_ScopedState.insert(std::move(state));
+		for (auto it = numbers.begin(); it != numbers.end();)
+		{
+			if (it->first.Scope != scope) { ++it; continue; }
+			auto node = numbers.extract(it++);
+			node.mapped().Frame = target.m_Frame;
+			destination.insert(std::move(node));
+		}
+		const bool movingText = focused && m_TextInputActive;
+		if (focused)
+		{
+			target.SetTextInputActive(false);
+			target.m_Focus = m_Focus;
+			target.m_FocusScope = m_FocusScope;
+			target.m_FocusBinding = m_FocusBinding;
+			target.m_KeyboardPanel = target.m_FocusPanel = m_FocusPanel;
+			if (movingText)
+			{
+				auto& focus = WuiTextFocus::Get();
+				const auto source = std::find_if(focus.m_Entries.begin(), focus.m_Entries.end(),
+					[&](const auto& item) { return item.Context == this; });
+				target.m_TextInputActive = true;
+				target.m_TextInputReleaseOnTab = m_TextInputReleaseOnTab;
+				focus.Set(&target, m_Focus, target.m_WindowKey,
+					source == focus.m_Entries.end() ? m_PanelId : source->Info.Panel, m_TextInputReleaseOnTab);
+				focus.TrackKeys(&target, target.m_Input.KeyDown, true);
+			}
+		}
+		ForgetBindingScope(scope);
+		// The destination now owns the next keyboard snapshot, including
+		// releases. An idle source must not keep a second latch for the edit.
+		if (movingText && !m_Modal && m_OpenPopups.empty())
+			WuiTextFocus::Get().TrackKeys(this, {}, false);
+		target.m_Router->Retire(scope);
+		return true;
+	}
+
+	void WuiContext::SetWindowKey(std::string windowKey)
+	{
+		if (windowKey == m_WindowKey)
+			return;
+		if (!m_WindowKey.empty())
+		{
+			NotifyPresented(false);
+			m_EditBinding = m_FocusBinding = m_PreModalBinding = {};
+			if (m_DeferredPresentation)
+				WuiAccessibility::Get().Detach(*this);
+			m_Tree = std::make_unique<WuiTree>();
+			m_Router = std::make_unique<WuiEventRouter>();
+			WuiTextFocus::Get().TrackKeys(this, {}, false);
+			SetTextInputActive(false);
+			m_Focus = m_Modal = m_PreModalFocus = 0;
+			m_FocusScope = m_PreModalScope = 0;
+			m_ActivePanel = m_KeyboardPanel = m_FocusPanel = m_ModalPanel = m_PreModalPanel = 0;
+			m_State.clear();
+			m_ScopedState.clear();
+			m_PanelId.clear();
+			m_BindingScope = 0;
+			CloseAllPopups();
+			EndDrag();
+			m_OverlayRects.clear();
+			m_OverlayRectsLast.clear();
+			m_Focusables.clear();
+			for (int i = 0; i < 3; ++i)
+			{
+				m_ClickOwners[i] = {};
+				m_PressValid[i] = false;
+			}
+		}
+		m_WindowKey = std::move(windowKey);
+	}
+
+	void WuiContext::SetPanelId(std::string panelId)
+	{
+		m_PanelId = std::move(panelId);
+		if (m_DeferredPresentation)
+			WuiAccessibility::Get().SetPanel(m_PanelId);
+	}
+
+	void WuiContext::OnFramePresented(std::function<void(bool)> callback)
+	{
+		if (callback) m_PresentCallbacks.push_back(std::move(callback));
+	}
+
+	void WuiContext::NotifyPresented(bool success) noexcept
+	{
+		// Detach first so callbacks can register a ticket for the next frame.
+		std::vector<std::function<void(bool)>> pending;
+		pending.swap(m_PresentCallbacks);
+		for (auto& callback : pending)
+		{
+			try { callback(success); }
+			catch (...)
+			{
+				// A failed observer must not suppress the other owners' receipts.
+				try { RecordOp("present", "observer-failed", m_WindowKey, std::to_string(m_Frame)); }
+				catch (...) {}
+			}
+		}
+	}
+
+	void WuiContext::PresentFrame(bool success)
+	{
+		if (!m_Tree->Ready)
+		{
+			if (!success) NotifyPresented(false);
+			return;
+		}
+		if (success)
+		{
+			m_Tree->Present();
+			// A hidden tab may retain edit state, but cannot own keyboard,
+			// dismissal or a pointer capture until it is visible again.
+			auto& frame = m_Tree->Presented;
+			const auto visible = [&](uint64_t owner) {
+				return !owner || std::any_of(frame.Panels.begin(), frame.Panels.end(),
+					[&](const auto& panel) { return panel.Scope == owner; });
+			};
+			for (const auto& previous : m_Tree->Candidate.Panels)
+				if (!visible(previous.Scope)) m_Router->Retire(previous.Scope);
+			if (!visible(m_KeyboardPanel)) m_KeyboardPanel = 0;
+			if (m_Focus)
+			{
+				const auto focused = [&](const WuiFocusable& entry)
+					{ return entry.Id == m_Focus && entry.Scope == m_FocusScope && entry.Edit == m_FocusBinding; };
+				const auto& old = m_Tree->Candidate.Focusables;
+				if (!visible(m_FocusPanel) || (std::any_of(old.begin(), old.end(), focused)
+					&& std::none_of(frame.Focusables.begin(), frame.Focusables.end(), focused)))
+					SetFocus(0);
+			}
+			if (!visible(m_ModalPanel))
+			{
+				ClearModal();
+				frame.Modal = 0;
+				frame.ModalPanel = 0;
+			}
+			const auto popups = m_OpenPopups;
+			for (const auto id : popups)
+				if (!visible(m_PopupOwners[id])) ClosePopup(id);
+			if (!visible(frame.PopupPanel))
+			{
+				frame.Popup = m_OpenPopups.empty() ? 0 : m_OpenPopups.back();
+				frame.PopupPanel = frame.Popup ? m_PopupOwners[frame.Popup] : 0;
+			}
+			if (m_DeferredPresentation)
+				WuiAccessibility::Get().Publish(*this);
+		}
+		else
+		{
+			m_Tree->Ready = false;
+			RecordOp("input", "skip-present", m_WindowKey, std::to_string(m_Frame));
+		}
+		NotifyPresented(success);
+	}
+
+	void WuiContext::CopyPointerEvents(uint64_t generation, WuiInputState& out) const
+	{
+		const auto& nodes = m_Tree->Candidate.Nodes;
+		const auto found = std::find_if(nodes.begin(), nodes.end(), [&](const auto& node) {
+			return node.Generation == generation && node.Owner == m_ActivePanel && node.Scope == m_BindingScope && node.Edit == m_EditBinding
+				&& node.Routed && node.Enabled && !node.Ambiguous;
+		});
+		m_Router->CopyPointerEvents(found == nodes.end() ? 0 : generation, m_ActivePanel, out);
+	}
+
+	void WuiContext::QueueCommand(std::function<void()> command)
+	{
+		m_Router->Enqueue(std::move(command));
 	}
 
 	void WuiContext::BeginFrame(const WuiInputState& input)
 	{
+		if (m_Tree->Ready)
+			PresentFrame(false);
+		else if (m_Tree->Building)
+		{
+			if (m_DeferredPresentation) WuiAccessibility::Get().EndCandidate(*this);
+			NotifyPresented(false);
+		}
 		m_Input = input;
 		m_ViewportSize = input.ViewportSize;
-		const bool textFocusActive = m_TextInputActive || WuiTextFocus::Get().Active();
-		const bool textReleaseOnTab = m_TextInputActive ? m_TextInputReleaseOnTab
-			: WuiTextFocus::Get().ReleaseOnTab();
+		if ((m_Input.SourceMount && m_Input.SourceMount != Mount())
+			|| std::any_of(m_Input.Events.begin(), m_Input.Events.end(),
+				[&](const auto& event) { return event.Mount && event.Mount != Mount(); }))
+		{
+			m_Input = {};
+			m_Input.ViewportSize = input.ViewportSize;
+			m_Input.FPS = input.FPS;
+			m_Router->Cancel();
+			RecordOp("input", "cancel", m_WindowKey, "wrong-mount");
+		}
+		m_Input.SourceMount = Mount();
+		auto& hooks = MeasureHook().Entries;
+		if (!hooks.empty() && hooks.back().Bind && !hooks.back().Mount)
+		{
+			auto& hook = hooks.back();
+			hook.Mount = Mount();
+			hook.Revision = hook.Bind(hook.Owner, hook.Mount);
+		}
+		for (auto& event : m_Input.Events)
+			event.Mount = Mount();
+		const bool textFocusActive = m_TextInputActive;
+		const bool textReleaseOnTab = m_TextInputReleaseOnTab;
+		WuiTextFocus::Get().TrackKeys(this, m_Input.KeyDown, textFocusActive || m_Modal || !m_OpenPopups.empty());
 		m_TextInputActive = false;
 		m_TextInputReleaseOnTab = false;
 		WuiTextFocus::Get().BeginContextFrame(this);
@@ -397,12 +814,18 @@ namespace World::Wui
 		m_Commands.clear();
 		m_OverlayCommands.clear();
 		m_OverlayDepth = 0;
+		m_ClipStack.clear();
+		m_KeyActivated = false;
 		m_PointerConsumedClick[0] = m_PointerConsumedClick[1] = m_PointerConsumedClick[2] = false;
 		m_UnderlayBlockers.clear();
+		if (m_DeferredPresentation)
+			m_OverlayRects = m_Tree->Presented.Overlays;
 		for (const WuiOverlayRect& rect : m_OverlayRects)
 			m_UnderlayBlockers.push_back(rect);
 		for (const WuiOverlayRect& rect : m_OverlayRectsLast)
 		{
+			if (m_DeferredPresentation)
+				break;
 			const bool stillRegistered = std::any_of(m_OverlayRects.begin(), m_OverlayRects.end(),
 				[&](const WuiOverlayRect& other) { return SameOverlayRect(other, rect); });
 			if (stillRegistered)
@@ -434,28 +857,43 @@ namespace World::Wui
 				m_PressOpenedPopup[button] = false;
 			}
 		}
-		m_FocusablesPrev = std::move(m_Focusables);
+		for (const auto& event : m_Input.Events)
+			if (event.Kind == WuiEventKind::PointerDown && event.Code < 3)
+			{
+				m_PressPos[event.Code] = event.Position;
+				m_PressValid[event.Code] = true;
+				m_PressOpenedPopup[event.Code] = false;
+			}
+		if (m_DeferredPresentation)
+			m_FocusablesPrev = m_Tree->Presented.Focusables;
+		else
+			m_FocusablesPrev = std::move(m_Focusables);
 		m_Focusables.clear();
 		NavigateFocus(m_Input, textFocusActive, textReleaseOnTab);
 		++m_Frame;
+		m_Tree->Begin(m_Frame);
+		if (m_DeferredPresentation)
+			WuiAccessibility::Get().BeginCandidate(*this);
+		m_Router->Dispatch(*this, *m_Tree);
 	}
 
 	void WuiContext::RegisterFocusable(WuiId id, const WuiRect& rect)
 	{
-		if (id == 0)
+		if (id == 0 || (m_Modal && !m_OverlayDepth))
 			return;
+		m_Tree->Candidate.FocusOwners[m_BindingScope] = m_ActivePanel;
 		for (WuiFocusable& entry : m_Focusables)
-			if (entry.Id == id)
+			if (entry.Id == id && entry.Scope == m_BindingScope && entry.Edit == m_EditBinding)
 			{
 				entry.Rect = rect;
 				return;
 			}
-		m_Focusables.push_back(WuiFocusable { id, rect });
+		m_Focusables.push_back(WuiFocusable { id, rect, m_BindingScope, m_EditBinding });
 	}
 
 	void WuiContext::PushClipRect(const WuiRect& rect)
 	{
-		m_ClipStack.push_back(rect);
+		m_ClipStack.push_back(m_ClipStack.empty() ? rect : IntersectRect(m_ClipStack.back(), rect));
 	}
 
 	void WuiContext::PopClipRect()
@@ -471,6 +909,16 @@ namespace World::Wui
 		const WuiRect& clip = m_ClipStack.back();
 		return rect.X + rect.W > clip.X && rect.X < clip.X + clip.W
 			&& rect.Y + rect.H > clip.Y && rect.Y < clip.Y + clip.H;
+	}
+
+	WuiRect WuiContext::ClippedRect(WuiRect rect) const
+	{
+		rect = IntersectRect(rect, { 0, 0, m_ViewportSize.x, m_ViewportSize.y });
+		if (m_ActivePanel && m_OverlayDepth <= m_PanelLayer)
+			rect = IntersectRect(rect, m_PanelBounds);
+		if (!m_ClipStack.empty())
+			rect = IntersectRect(rect, m_ClipStack.back());
+		return rect;
 	}
 
 	void WuiContext::NavigateFocus(const WuiInputState& input, bool textFocusActive, bool textReleaseOnTab)
@@ -490,26 +938,38 @@ namespace World::Wui
 			return;
 		const bool escapePressed = std::find(input.KeyPressed.begin(), input.KeyPressed.end(), KeyCodes::Escape)
 			!= input.KeyPressed.end();
-		const bool focusOwnedByTable = std::any_of(m_FocusablesPrev.begin(), m_FocusablesPrev.end(),
-			[&](const WuiFocusable& entry) { return entry.Id == m_Focus; });
+		const auto current = std::find_if(m_FocusablesPrev.begin(), m_FocusablesPrev.end(),
+			[&](const WuiFocusable& entry) { return entry.Id == m_Focus && entry.Scope == m_FocusScope && entry.Edit == m_FocusBinding; });
 		if (!forward && !backward)
 		{
-			if (escapePressed && focusOwnedByTable)
+			if (escapePressed && current != m_FocusablesPrev.end())
 				SetFocus(0);
 			return;
 		}
 		if (m_FocusablesPrev.empty())
 			return;
-		std::vector<WuiId> order;
-		order.reserve(m_FocusablesPrev.size());
-		for (const WuiFocusable& entry : m_FocusablesPrev)
-			order.push_back(entry.Id);
-		if (const std::optional<WuiId> next = NextFocus(order, m_Focus, backward))
-			SetFocus(*next);
+		const size_t count = m_FocusablesPrev.size();
+		const size_t at = static_cast<size_t>(current - m_FocusablesPrev.begin());
+		const size_t next = backward ? (at + count - 1) % count : (at == count ? 0 : (at + 1) % count);
+		m_Focus = m_FocusablesPrev[next].Id;
+		m_FocusScope = m_FocusablesPrev[next].Scope;
+		m_FocusBinding = m_FocusablesPrev[next].Edit;
+		const auto& owners = m_Tree->Presented.FocusOwners;
+		const auto owner = owners.find(m_FocusScope);
+		m_KeyboardPanel = m_FocusPanel = owner == owners.end() ? 0 : owner->second;
 	}
 
 	void WuiContext::SetTextInputActive(bool active, bool releaseOnTab)
 	{
+		if (m_ActivePanel && ((m_FocusPanel && m_FocusPanel != m_ActivePanel)
+			|| (m_KeyboardPanel && m_KeyboardPanel != m_ActivePanel)))
+			return;
+		// A control may acquire and finish editing within a single frame.
+		// Neither frame boundary would otherwise see that it owned these keys.
+		if (m_TextInputActive && !active && m_Tree->Building && !m_Input.KeyDown.empty())
+			WuiTextFocus::Get().TrackKeys(this, m_Input.KeyDown, true);
+		if (m_TextInputActive && !active && !m_Tree->Building && !m_Modal && m_OpenPopups.empty())
+			WuiTextFocus::Get().TrackKeys(this, m_Input.KeyDown, false);
 		m_TextInputActive = active;
 		m_TextInputReleaseOnTab = active && releaseOnTab;
 		if (active && m_Focus != 0)
@@ -520,11 +980,15 @@ namespace World::Wui
 
 	float WuiContext::MeasureTextWidth(std::string_view utf8, float fontSize, WuiFontFamily family) const
 	{
-		return World::Wui::MeasureTextWithHook(utf8, fontSize, family);
+		return MeasureForMount(utf8, fontSize, family, false, Mount());
 	}
 
 	bool WuiContext::HitTest(const WuiRect& rect, glm::vec2 point) const
 	{
+		if (m_ActivePanel && m_OverlayDepth <= m_PanelLayer && !m_PanelBounds.Contains(point))
+			return false;
+		if (m_Modal && m_OverlayDepth == 0)
+			return false;
 		if (!World::Wui::HitTest(rect, point))
 			return false;
 		for (const WuiRect& clip : m_ClipStack)
@@ -547,6 +1011,105 @@ namespace World::Wui
 			if (blocker.Contains(point))
 				return false;
 		return true;
+	}
+
+	bool WuiContext::IsRoutedPointer(int button) const
+	{
+		// Panel snapshots already exclude routed edges. A separate routed
+		// gesture elsewhere in the same batch must not suppress a raw one.
+		return !m_ActivePanel && m_Router->Owns(button);
+	}
+
+	void WuiContext::ConsumePointerClick(int button)
+	{
+		if (button < 0 || button >= 3)
+			return;
+		m_PointerConsumedClick[button] = true;
+		m_Router->CancelPointer(button);
+	}
+
+	WuiTargetInput WuiContext::RouteTarget(WuiId id, const WuiRect& rect, const char* kind,
+		WuiTargetIntent intent, bool enabled, uint64_t binding, int button)
+	{
+		if (!id || !kind || !*kind || button < 0 || button >= 3)
+			return {};
+		const WuiId modal = m_OverlayDepth ? m_Modal : 0;
+		const auto& node = m_Tree->Bind({ id, m_PanelId, kind, m_BindingScope, binding, 0,
+			ClippedRect(rect), modal, m_OverlayDepth, enabled, true, false, button, intent, 0, m_EditBinding });
+		if (node.Ambiguous)
+		{
+			RecordOp("input", "cancel", std::to_string(id), "duplicate-target");
+			return {};
+		}
+		if (!enabled || m_Modal != modal || (m_Modal && m_ModalPanel != m_ActivePanel))
+			return {};
+		const bool blocked = std::any_of(m_HoverBlockers.begin(), m_HoverBlockers.end(),
+			[&](const WuiRect& blocker) { return blocker.Contains(m_Input.MousePos); });
+		WuiTargetInput result;
+		result.Generation = node.Generation;
+		if (!IsPointerClickConsumed(button) && !blocked)
+		{
+			result = m_Router->Gesture(node, button);
+			// Synchronous hosts may supply a click pulse with no held state.
+			// A deferred window never targets geometry until it was presented.
+			if (!m_DeferredPresentation && !m_Router->Owns(button) && m_Input.MouseClicked[button]
+				&& HitTest(rect, m_PressPos[button]) && (!PresentedFrame() ||
+					!m_Tree->Presented.Find(id, node.Panel, node.Kind, node.Scope, node.Edit)))
+			{
+				m_Router->CaptureInitial(node, button);
+				result.Pressed = true;
+				result.DoubleClicked = m_Input.MouseDoubleClicked[button];
+				result.PressPosition = m_PressPos[button];
+				result.Held = m_Input.MouseDown[button];
+				result.Released = m_Input.MouseReleased[button];
+				result.ReleasePosition = m_Input.MousePos;
+				result.Activated = result.Released && HitTest(rect, m_Input.MousePos);
+			}
+			if (result.Pressed && button == 0 && intent == WuiTargetIntent::Activate)
+				SetFocus(id);
+		}
+		const bool key = intent == WuiTargetIntent::Activate && button == 0 && !m_KeyActivated &&
+			Focus() == id && !m_TextInputActive && (WasKeyPressed(KeyCodes::Enter) || WasKeyPressed(KeyCodes::Space));
+		m_KeyActivated |= key;
+		result.Activated |= key;
+		if (result.Activated)
+			RecordOp("input", key ? "key-activate" : "release", std::to_string(id), node.Panel);
+		return result;
+	}
+
+	bool WuiContext::ActivateButton(WuiId id, const WuiRect& rect, bool enabled, uint64_t binding)
+	{
+		return RouteTarget(id, rect, "button", WuiTargetIntent::Activate, enabled, binding).Activated;
+	}
+
+	void WuiContext::SetModal(WuiId id)
+	{
+		if (id == m_Modal)
+			return;
+		if (!m_Modal)
+		{
+			m_PreModalFocus = m_Focus;
+			m_PreModalScope = m_FocusScope;
+			m_PreModalBinding = m_FocusBinding;
+			m_PreModalPanel = m_FocusPanel ? m_FocusPanel : m_KeyboardPanel;
+		}
+		SetTextInputActive(false);
+		m_Modal = id;
+		m_ModalPanel = id ? m_ActivePanel : 0;
+		m_KeyboardPanel = id ? m_ModalPanel : m_PreModalPanel;
+		m_FocusPanel = id || !m_PreModalFocus ? 0 : m_PreModalPanel;
+		m_Focus = id ? 0 : m_PreModalFocus;
+		m_FocusScope = id ? 0 : m_PreModalScope;
+		m_FocusBinding = id ? EditBinding {} : m_PreModalBinding;
+		m_Router->Cancel();
+		EndDrag();
+		m_Focusables.clear();
+		for (int button = 0; button < 3; ++button)
+		{
+			ConsumePointerClick(button);
+			m_ClickOwners[button] = {};
+			m_PressValid[button] = false;
+		}
 	}
 
 	void WuiContext::RecordClickOwner(int button, WuiId id, const WuiRect& rect) const
@@ -608,6 +1171,23 @@ namespace World::Wui
 
 	bool WuiContext::IsMenuRelease(WuiId id, const WuiRect& rect, int button) const
 	{
+		if (button < 0 || button >= 3)
+			return false;
+		if (m_DeferredPresentation)
+		{
+			const auto& node = m_Tree->Bind({ id, m_PanelId, "menu-item", m_BindingScope, 0, 0,
+				ClippedRect(rect), m_OverlayDepth ? m_Modal : 0, m_OverlayDepth, true, true, false, button, WuiTargetIntent::Activate, 0, m_EditBinding });
+			if (IsPointerClickConsumed(button) || node.Modal != m_Modal || node.Ambiguous)
+				return false;
+			if (m_Router->Take(node, button))
+				return true;
+			// Pressing a menu header and dragging into the newly presented
+			// menu is separate from pressing an ordinary button.
+			if (!m_PressValid[button] || !m_PressOpenedPopup[button] || !m_Input.MouseReleased[button])
+				return false;
+			const auto* hit = m_Tree->Presented.Pick(m_Input.MousePos, button);
+			return hit && hit->Generation == node.Generation;
+		}
 		if (std::getenv("WLD_U30_TRACE") && m_Input.MouseReleased[button]
 			&& HitTestRaw(rect, m_Input.MousePos))
 			WLD_CORE_INFO("[wui-u30] release id={0} hit={1} ownerValid={2} ownerId={3} pressValid={4}"
@@ -696,15 +1276,19 @@ namespace World::Wui
 				m_DragId = 0;
 			}
 		}
-		if (m_Focus != 0)
-		{
-			const bool wasRegistered = std::any_of(m_FocusablesPrev.begin(), m_FocusablesPrev.end(),
-				[&](const WuiFocusable& entry) { return entry.Id == m_Focus; });
-			const bool stillRegistered = std::any_of(m_Focusables.begin(), m_Focusables.end(),
-				[&](const WuiFocusable& entry) { return entry.Id == m_Focus; });
-			if (wasRegistered && !stillRegistered)
-				SetFocus(0);
-		}
+		m_Tree->Candidate.Overlays = m_OverlayRects;
+		m_Tree->Candidate.Focusables = m_Focusables;
+		auto& candidate = m_Tree->Candidate;
+		candidate.ModalPanel = m_ModalPanel;
+		candidate.Popup = m_OpenPopups.empty() ? 0 : m_OpenPopups.back();
+		if (candidate.Popup) candidate.PopupPanel = m_PopupOwners[m_OpenPopups.back()];
+		m_Tree->Finish(m_Modal);
+		if (m_DeferredPresentation)
+			WuiAccessibility::Get().EndCandidate(*this);
+		m_Router->Commit(*this);
+		WuiTextFocus::Get().TrackKeys(this, m_Input.KeyDown, m_TextInputActive || m_Modal || !m_OpenPopups.empty());
+		if (!m_DeferredPresentation)
+			PresentFrame(true);
 	}
 
 	void WuiContext::RecordOp(std::string category, std::string action, std::string target, std::string detail)
@@ -736,6 +1320,7 @@ namespace World::Wui
 		if (!wasOpen)
 		{
 			m_OpenPopups.push_back(id);
+			m_PopupOwners[id] = m_ActivePanel;
 			RecordOp("popup", "open", std::to_string(id), "");
 			ConsumePointerClick(0);
 			ConsumePointerClick(1);
@@ -759,6 +1344,7 @@ namespace World::Wui
 			RecordOp("popup", "close", std::to_string(id), "");
 		}
 		m_PopupOpenFrame.erase(id);
+		m_PopupOwners.erase(id);
 	}
 
 	bool WuiContext::IsPopupOpen(WuiId id) const
@@ -777,6 +1363,10 @@ namespace World::Wui
 			auto frameIt = m_PopupOpenFrame.find(popup);
 			if (frameIt != m_PopupOpenFrame.end() && frameIt->second == m_Frame)
 				continue;
+			if (IsPopupOpen(popup))
+				for (int button = 0; button < 2; ++button)
+					if (m_Input.MouseClicked[button])
+						ConsumePointerClick(button);
 			ClosePopup(popup);
 		}
 		return true;
@@ -789,7 +1379,7 @@ namespace World::Wui
 		if (!m_DragPending)
 		{
 			m_DragPending = true;
-			m_DragPressPos = m_Input.MousePos;
+			m_DragPressPos = m_PressValid[0] ? m_PressPos[0] : m_Input.MousePos;
 			m_DragId = id;
 			m_DragPayload = payload;
 			m_DropArmed = false;

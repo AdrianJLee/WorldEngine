@@ -1,5 +1,6 @@
 #include "wldpch.h"
 #include "World/UI/UiScreen.h"
+#include "World/UI/UiResponsive.h"
 #include "World/UI/UiThemeResolver.h"
 
 #include "World/UI/UiNodeRegistry.h"
@@ -9,8 +10,10 @@
 #include "World/WUI/WuiLocalization.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdlib>
+#include <memory>
 #include <utility>
 
 namespace World::UI
@@ -25,6 +28,7 @@ namespace World::UI
 			instance.Id = node.Id;
 			instance.Type = node.Type;
 			instance.Source = &node;
+			instance.EffectiveLayout = node.Layout;
 			instance.Parent = parent;
 			instance.Depth = depth;
 			out.push_back(std::move(instance));
@@ -46,14 +50,18 @@ namespace World::UI
 			return &prop->Value;
 		}
 
-		float NumberPropValue(const UiNodeInstance& node, std::string_view name, float fallback)
+		float ParseNumberProp(const std::string* value, float fallback)
 		{
-			const std::string* value = FindPropValue(node, name);
 			if (value == nullptr)
 				return fallback;
 			char* end = nullptr;
 			const float parsed = std::strtof(value->c_str(), &end);
 			return end != value->c_str() && std::isfinite(parsed) ? parsed : fallback;
+		}
+
+		float NumberPropValue(const UiNodeInstance& node, std::string_view name, float fallback)
+		{
+			return ParseNumberProp(FindPropValue(node, name), fallback);
 		}
 
 		bool BoolPropValue(const UiNodeInstance& node, std::string_view name, bool fallback)
@@ -84,6 +92,11 @@ namespace World::UI
 
 	bool UiScreen::Build(const UiDocument& doc, std::string* error)
 	{
+		return Build(doc, error, {});
+	}
+
+	bool UiScreen::Build(const UiDocument& doc, std::string* error, const UiComponentLoader& loader)
+	{
 		std::vector<UiValidationIssue> issues;
 		if (!ValidateUiDocument(doc, &issues))
 		{
@@ -101,7 +114,14 @@ namespace World::UI
 			return false;
 		}
 
-		m_Document = doc;
+		// Expansion can fail on a nested override, missing source or cycle. Keep
+		// the currently displayed document and every node pointer intact on failure.
+		auto candidate = doc;
+		if (!ExpandUiComponents(candidate, error, loader))
+			return false;
+		if (!ValidateUiResponsiveRules(candidate, error))
+			return false;
+		m_Document = std::move(candidate);
 		m_GameTheme = ResolveGameTheme(m_Document, m_ThemeDiagnostic);
 		m_Nodes.clear();
 		m_Nodes.reserve(m_Document.NodeCount());
@@ -112,6 +132,10 @@ namespace World::UI
 		m_ScrollContentSizes.clear();
 		m_AppliedScrollOffsets.assign(m_Nodes.size(), glm::vec2 { 0.0f, 0.0f });
 		m_AutoSizeStretchWarned.assign(m_Nodes.size(), 0);
+		m_Responsive = HasUiResponsiveRules(m_Document);
+		m_ResponsiveCache.clear();
+		if (m_Responsive) m_ResponsiveCache.resize(m_Nodes.size());
+		m_LayoutChanges = 0;
 		return true;
 	}
 
@@ -169,7 +193,13 @@ namespace World::UI
 		{
 			const bool row = spec.Kind == UiLayoutKind::Row || (spec.Kind == UiLayoutKind::Flex && spec.RowMajor);
 			const auto inner = ApplyPadding(spec, rect);
-			std::vector<float> sizes(count), grow(count);
+			// Small navigation rows need only a few pairs of scalar values.
+			// Storage is local to this call because PlaceNode recurses.
+			struct ItemSize { float Basis, Grow; };
+			std::array<ItemSize, 8> local;
+			std::unique_ptr<ItemSize[]> overflow;
+			if (count > local.size()) overflow = std::make_unique<ItemSize[]>(count);
+			auto* sizes = overflow ? overflow.get() : local.data();
 			float fixed = 0, weight = 0;
 			const float space = std::max(0.0f, (row ? inner.W : inner.H) - spec.Gap * float(count - 1));
 			for (size_t i = 0; i < count; ++i)
@@ -179,16 +209,16 @@ namespace World::UI
 				const auto* basis = FindPropValue(item, "basis");
 				glm::vec2 measured{};
 				if (basis && *basis == "content" && ComputeAutoSizeContent(item, measured))
-					sizes[i] = row ? measured.x : measured.y;
-				else sizes[i] = std::max(0.0f, NumberPropValue(item, "basis", 0));
-				grow[i] = std::max(0.0f, NumberPropValue(item, "grow", basis ? 0.0f : 1.0f));
-				fixed += sizes[i];
-				weight += grow[i];
+					sizes[i].Basis = row ? measured.x : measured.y;
+				else sizes[i].Basis = std::max(0.0f, ParseNumberProp(basis, 0));
+				sizes[i].Grow = std::max(0.0f, NumberPropValue(item, "grow", basis ? 0.0f : 1.0f));
+				fixed += sizes[i].Basis;
+				weight += sizes[i].Grow;
 			}
 			float cursor = row ? inner.X : inner.Y;
 			for (size_t i = 0; i < count; ++i)
 			{
-				const float main = sizes[i] + (weight > 0 ? grow[i] * std::max(0.0f, space - fixed) / weight : 0);
+				const float main = sizes[i].Basis + (weight > 0 ? sizes[i].Grow * std::max(0.0f, space - fixed) / weight : 0);
 				auto slot = inner;
 				if (row) { slot.X = cursor; slot.W = main; }
 				else { slot.Y = cursor; slot.H = main; }
@@ -268,9 +298,17 @@ namespace World::UI
 
 	bool UiScreen::Layout(const UiViewport& viewport)
 	{
-		if (!(viewport.Scale > 0.0f))
+		if (!(viewport.Scale > 0.0f) || !std::isfinite(viewport.Scale))
 			return false;
 		m_Viewport = viewport;
+		if (m_Responsive)
+		{
+			ArrangeUiResponsive(*this);
+			m_AppliedScrollOffsets.assign(m_Nodes.size(), glm::vec2(0));
+			if (!m_ScrollOffsets.empty()) ApplyScrollOffsets();
+			return true;
+		}
+		m_LayoutChanges = m_Nodes.size();
 
 		for (std::size_t i = 0; i < m_Nodes.size(); ++i)
 		{
@@ -282,7 +320,10 @@ namespace World::UI
 
 		TightenAutoSizeNodes();
 		m_AppliedScrollOffsets.assign(m_Nodes.size(), glm::vec2 { 0.0f, 0.0f });
-		ApplyScrollOffsets();
+		// All rects have just been placed without scrolling. With no pending
+		// offsets there is nothing to translate or clamp. SetScrollOffset still
+		// applies a reset immediately, including removal of the last offset.
+		if (!m_ScrollOffsets.empty()) ApplyScrollOffsets();
 		return true;
 	}
 	//
@@ -443,6 +484,8 @@ namespace World::UI
 		const glm::vec2 designPoint = m_Viewport.PhysicalToDesign(physicalPoint);
 		for (std::size_t i = m_Nodes.size(); i-- > 0;)
 		{
+			if (!m_Nodes[i].LayoutVisible || (m_Nodes[i].HasLayoutClip && !m_Nodes[i].LayoutClip.Contains(designPoint)))
+				continue;
 			if (!HitTestDesign(m_Nodes[i].Rect, m_Viewport, physicalPoint))
 				continue;
 			if (!PointInsideScrollAncestors(static_cast<int>(i), designPoint))
@@ -466,13 +509,28 @@ namespace World::UI
 
 	bool UiScreen::IsScrollContainer(const UiNodeInstance& node) const
 	{
+		if (node.LayoutScroll) return true;
 		if (node.Source == nullptr)
 			return false;
-		const auto valueOf = [&node](std::string_view name) -> std::string_view {
-			const UiProp* prop = node.Source->FindProp(name);
+		// This also runs for every painted node. Inspect the live props once,
+		// preserving FindProp's first-match rule for all three spellings.
+		const UiProp* scrollable = nullptr;
+		const UiProp* scroll = nullptr;
+		const UiProp* overflow = nullptr;
+		for (const auto& prop : node.Source->Props)
+		{
+			if (prop.Name.empty()) continue;
+			if (prop.Name.front() == 's')
+			{
+				if (!scrollable && prop.Name == "scrollable") scrollable = &prop;
+				else if (!scroll && prop.Name == "scroll") scroll = &prop;
+			}
+			else if (!overflow && prop.Name == "overflow") overflow = &prop;
+		}
+		const auto valueOf = [](const UiProp* prop) -> std::string_view {
 			return prop != nullptr ? std::string_view(prop->Value) : std::string_view();
 		};
-		return IsUiScrollContainerProps(valueOf("scrollable"), valueOf("scroll"), valueOf("overflow"));
+		return IsUiScrollContainerProps(valueOf(scrollable), valueOf(scroll), valueOf(overflow));
 	}
 
 	glm::vec2 UiScreen::ScrollOffset(std::string_view id) const
@@ -505,6 +563,7 @@ namespace World::UI
 		float bottom = node.Rect.Y + node.Rect.H;
 		for (const int child : node.Children)
 		{
+			if (!m_Nodes[child].LayoutVisible) continue;
 			const Wui::WuiRect& rect = m_Nodes[static_cast<std::size_t>(child)].Rect;
 			right = std::max(right, rect.X + rect.W + applied.x);
 			bottom = std::max(bottom, rect.Y + rect.H + applied.y);
@@ -564,11 +623,13 @@ namespace World::UI
 
 		const UiNodeInstance& container = m_Nodes[static_cast<std::size_t>(containerIndex)];
 		const UiNodeInstance& target = m_Nodes[static_cast<std::size_t>(targetIndex)];
+		if (!target.LayoutVisible) return false;
 		glm::vec2 want = ScrollOffset(containerId);
+		const auto applied = m_AppliedScrollOffsets[static_cast<size_t>(containerIndex)];
 
 		if (MaxScrollOffset(containerId, 1) > 0.0f)
 		{
-			const float top = target.Rect.Y - container.Rect.Y;
+			const float top = target.Rect.Y - container.Rect.Y + applied.y;
 			const float bottom = top + target.Rect.H;
 			if (top - want.y < 0.0f)
 				want.y = top;
@@ -577,7 +638,7 @@ namespace World::UI
 		}
 		if (MaxScrollOffset(containerId, 0) > 0.0f)
 		{
-			const float left = target.Rect.X - container.Rect.X;
+			const float left = target.Rect.X - container.Rect.X + applied.x;
 			const float right = left + target.Rect.W;
 			if (left - want.x < 0.0f)
 				want.x = left;
@@ -608,6 +669,11 @@ namespace World::UI
 				ClampUiScrollOffset(requested.y, content.y, m_Nodes[i].Rect.H) };
 
 			const glm::vec2 applied = m_AppliedScrollOffsets[i];
+			if (m_Responsive && desired != requested)
+			{
+				if (desired == glm::vec2(0)) m_ScrollOffsets.erase(id);
+				else m_ScrollOffsets[id] = desired;
+			}
 			const glm::vec2 delta { applied.x - desired.x, applied.y - desired.y };
 			if (delta.x != 0.0f || delta.y != 0.0f)
 				TranslateDescendants(i, delta);
@@ -624,6 +690,11 @@ namespace World::UI
 			const std::size_t childIndex = static_cast<std::size_t>(child);
 			m_Nodes[childIndex].Rect.X += delta.x;
 			m_Nodes[childIndex].Rect.Y += delta.y;
+			if (m_Nodes[childIndex].HasLayoutClip)
+			{
+				m_Nodes[childIndex].LayoutClip.X += delta.x;
+				m_Nodes[childIndex].LayoutClip.Y += delta.y;
+			}
 			TranslateDescendants(childIndex, delta);
 		}
 	}
@@ -634,6 +705,8 @@ namespace World::UI
 			parent = m_Nodes[static_cast<std::size_t>(parent)].Parent)
 		{
 			const std::size_t p = static_cast<std::size_t>(parent);
+			if (!m_Nodes[p].LayoutVisible || (m_Nodes[p].HasLayoutClip && !m_Nodes[p].LayoutClip.Contains(designPoint)))
+				return false;
 			if (IsScrollContainerIndex(p) && !m_Nodes[p].Rect.Contains(designPoint))
 				return false;
 		}

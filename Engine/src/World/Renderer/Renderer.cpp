@@ -51,6 +51,7 @@ namespace World
 		bool AcquireConsumed = false;
 		std::vector<Rhi::Handle<Rhi::Semaphore>> PresentReady;
 		bool UiSubmitted = false;
+		uint64_t UiPresented = 0;
 		std::vector<Rhi::Handle<Rhi::Framebuffer>> Framebuffers;
 		Rhi::Handle<Rhi::Framebuffer> Framebuffer;
 		Rhi::Handle<Rhi::Texture> Image;
@@ -62,6 +63,20 @@ namespace World
 	{
 		PresentTarget s_MainPresent;
 		PresentTarget* s_ActivePresent = &s_MainPresent;
+		struct PendingPresentCapture
+		{
+			PresentTarget* Target = nullptr;
+			std::filesystem::path Path;
+			uint32_t Width = 0;
+			uint32_t Height = 0;
+		};
+
+		std::vector<PendingPresentCapture>& PendingCaptures()
+		{
+			static auto* pending = new std::vector<PendingPresentCapture>();
+			return *pending;
+		}
+
 		std::vector<std::unique_ptr<PresentTarget>> s_AuxPresent;
 
 		std::vector<std::pair<void*, std::function<void()>>>& DeviceReleaseHooks()
@@ -282,6 +297,12 @@ namespace World
 		{
 			const double start = TimingNowMs();
 			state.Swapchain->Present(wait);
+			if (const auto vk = std::dynamic_pointer_cast<Rhi::Vulkan::VulkanSwapchain>(state.Swapchain))
+			{
+				const auto result = vk->LastPresentResult();
+				if (wait && (result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR)) ++state.UiPresented;
+				if (result != VK_SUCCESS) state.Dirty = true;
+			}
 			const double end = TimingNowMs();
 			if (Timing().Enabled) Timing().Present += end - start;
 			PresentTrace("[present] presented frame={0} imageIndex={1}", frame, state.ImageIndex);
@@ -379,6 +400,7 @@ namespace World
 	void Renderer::Shutdown()
 	{
 		WLD_TRACE_FUNCTION();
+		PendingCaptures().clear();
 		HostPresentation::Drain();
 		s_Overlap = {};
 		RunDeferredReleases(std::numeric_limits<uint64_t>::max());
@@ -737,7 +759,10 @@ namespace World
 		auto* state = static_cast<PresentTarget*>(target);
 		if (s_ActivePresent == state)
 			s_ActivePresent = &s_MainPresent;
-		if (m_Device && !DeviceLost(m_Device))
+		auto& pending = PendingCaptures();
+		pending.erase(std::remove_if(pending.begin(), pending.end(),
+			[target](const auto& request) { return request.Target == target; }), pending.end());
+		if (state->Swapchain && m_Device && !DeviceLost(m_Device))
 			m_Device->WaitIdle();
 		ReleasePresentState(*state);
 		s_AuxPresent.erase(std::remove_if(s_AuxPresent.begin(), s_AuxPresent.end(),
@@ -771,6 +796,7 @@ namespace World
 
 	void HostPresentation::Begin()
 	{
+		if (s_BackendName == "opengl") s_MainPresent.UiSubmitted = false;
 		s_Overlap.FlushEditorScene = s_BackendName == "opengl" && !EngineEnvironment::IsPureGameRuntime();
 		if (s_Overlap.Ready && !s_MainPresent.Dirty && s_AuxPresent.empty())
 		{
@@ -962,6 +988,17 @@ namespace World
 			s_ActivePresent = &s_MainPresent;
 	}
 
+	uint64_t Renderer::PresentedUiCount(PresentTarget* target)
+	{
+		return (target ? *target : s_MainPresent).UiPresented;
+	}
+
+	void Renderer::MainWindowSwapped()
+	{
+		if (s_MainPresent.UiSubmitted) ++s_MainPresent.UiPresented;
+		s_MainPresent.UiSubmitted = false;
+	}
+
 	void Renderer::EndFramePresent(PresentTarget* target) { EndPresentTarget(target, false); }
 	void HostPresentation::End() { EndPresentTarget(nullptr, true); }
 
@@ -989,6 +1026,7 @@ namespace World
 			Rhi::SubmitInfo submit;
 			submit.CommandBuffers = { commandBuffer };
 			s_GlQueue->Submit(submit);
+			if (s_ActivePresent == &s_MainPresent) s_MainPresent.UiSubmitted = true;
 			return;
 		}
 		s_FrameHadSubmission = true;
@@ -1141,65 +1179,37 @@ namespace World
 		WLD_CORE_INFO("[capture] wrote framebuffer {0} ({1}x{2})", path.string(), width, height);
 	}
 
-	void Renderer::CaptureDefaultFramebuffer(const std::filesystem::path& path, uint32_t width, uint32_t height)
-	{
-		if (width == 0 || height == 0)
-			return;
-		GLint previous = 0;
-		glGetIntegerv(GL_FRAMEBUFFER_BINDING, &previous);
-		glBindFramebuffer(GL_FRAMEBUFFER, 0);
-		glReadBuffer(GL_BACK);
-
-		std::vector<uint8_t> pixels(static_cast<size_t>(width) * height * 3);
-		glPixelStorei(GL_PACK_ALIGNMENT, 1);
-		glReadPixels(0, 0, static_cast<GLsizei>(width), static_cast<GLsizei>(height),
-			GL_RGB, GL_UNSIGNED_BYTE, pixels.data());
-
-		std::ofstream file(path, std::ios::binary | std::ios::trunc);
-		if (!file)
-		{
-			WLD_CORE_ERROR("[capture] cannot open {0}", path.string());
-			return;
-		}
-		file << "P6\n" << width << " " << height << "\n255\n";
-		for (uint32_t row = 0; row < height; ++row)
-		{
-			const uint32_t sourceRow = height - 1 - row;
-			file.write(reinterpret_cast<const char*>(pixels.data() + static_cast<size_t>(sourceRow) * width * 3),
-				static_cast<std::streamsize>(width) * 3);
-		}
-		glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(previous));
-		WLD_CORE_INFO("[capture] wrote default framebuffer {0} ({1}x{2})", path.string(), width, height);
-	}
-
-	namespace
-	{
-		struct PendingPresentCapture
-		{
-			void* Target = nullptr;
-			std::filesystem::path Path;
-			uint32_t Width = 0;
-			uint32_t Height = 0;
-		};
-
-		std::vector<PendingPresentCapture>& PendingCaptures()
-		{
-			static auto* pending = new std::vector<PendingPresentCapture>();
-			return *pending;
-		}
-	}
-
 	namespace
 	{
 		void WriteRgbImage(const std::filesystem::path& path, uint32_t width, uint32_t height,
 			const uint8_t* rgb, bool bottomUp);
 	}
+	void Renderer::CaptureDefaultFramebuffer(const std::filesystem::path& path, uint32_t width, uint32_t height)
+	{
+		if (width == 0 || height == 0)
+			return;
+		std::vector<uint8_t> pixels(static_cast<size_t>(width) * height * 3);
+		GLint previous = 0, readBuffer = 0, alignment = 0;
+		glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &previous);
+		glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+		glGetIntegerv(GL_READ_BUFFER, &readBuffer);
+		glGetIntegerv(GL_PACK_ALIGNMENT, &alignment);
+		glReadBuffer(GL_BACK);
+		glPixelStorei(GL_PACK_ALIGNMENT, 1);
+		glReadPixels(0, 0, static_cast<GLsizei>(width), static_cast<GLsizei>(height),
+			GL_RGB, GL_UNSIGNED_BYTE, pixels.data());
+		glPixelStorei(GL_PACK_ALIGNMENT, alignment);
+		glReadBuffer(static_cast<GLenum>(readBuffer));
+		glBindFramebuffer(GL_READ_FRAMEBUFFER, static_cast<GLuint>(previous));
+		WriteRgbImage(path, width, height, pixels.data(), true);
+	}
+
 	void Renderer::RequestPresentCapture(PresentTarget* target, const std::filesystem::path& path,
 		uint32_t width, uint32_t height)
 	{
 		if (path.empty() || width == 0 || height == 0)
 			return;
-		PendingCaptures().push_back({ static_cast<void*>(target), path, width, height });
+		PendingCaptures().push_back({ target, path, width, height });
 	}
 
 	void Renderer::FlushPresentCaptures()
@@ -1213,7 +1223,7 @@ namespace World
 		{
 			const PendingPresentCapture pending = PendingCaptures()[i];
 			const bool matches = (pending.Target == nullptr) ? mainTarget
-				: (pending.Target == static_cast<void*>(&active));
+				: (pending.Target == &active);
 			if (!matches)
 			{
 				++i;
@@ -1222,7 +1232,12 @@ namespace World
 			PendingCaptures().erase(PendingCaptures().begin() + static_cast<std::ptrdiff_t>(i));
 			if (s_BackendName != "vulkan")
 			{
-				CaptureFrame(pending.Path);
+				if (mainTarget)
+					CaptureFrame(pending.Path);
+				else if (active.Width == pending.Width && active.Height == pending.Height)
+					CaptureDefaultFramebuffer(pending.Path, active.Width, active.Height);
+				else
+					WLD_CORE_WARN("[capture] floating window resized before readback");
 				continue;
 			}
 			if (!active.Image || !active.Queue || active.QueueDevice != m_Device.get())

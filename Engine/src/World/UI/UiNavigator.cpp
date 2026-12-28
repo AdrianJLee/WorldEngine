@@ -53,12 +53,29 @@ namespace World::UI
 
 		void InvokeCallback(const std::function<void(const UiPage&)>& callback, const UiPage& page)
 		{
-			if (callback)
-				callback(page);
+			if (!callback) return;
+			// A callback may unregister itself or remove the page it received.
+			const auto invoke = callback;
+			const auto snapshot = page;
+			invoke(snapshot);
 		}
 
-		bool FillPageName(UiPage& page)
+		// During pause and teardown, callbacks may close pages but cannot
+		// recursively pause the same page or repopulate a retiring stack.
+		struct BlockInsertion
 		{
+			static thread_local BlockInsertion* Current;
+			const UiNavigator* Owner;
+			BlockInsertion* Parent;
+			explicit BlockInsertion(const UiNavigator* owner) : Owner(owner), Parent(Current) { Current = this; }
+			~BlockInsertion() { Current = Parent; }
+		};
+		thread_local BlockInsertion* BlockInsertion::Current = nullptr;
+
+		bool FillPageName(const UiNavigator* owner, UiPage& page)
+		{
+			for (auto* scope = BlockInsertion::Current; scope; scope = scope->Parent)
+				if (scope->Owner == owner) return false;
 			if (page.Screen == nullptr)
 				return false;
 			if (page.Name.empty())
@@ -93,18 +110,21 @@ namespace World::UI
 
 	bool UiNavigator::Push(UiPage page)
 	{
-		if (!FillPageName(page))
+		if (!FillPageName(this, page))
 			return false;
 		std::vector<UiPage>& pages = m_Layers[static_cast<std::size_t>(UiLayer::Page)];
 		std::string from;
 		if (!pages.empty())
 		{
 			from = pages.back().Name;
+			const auto revision = m_Revision;
+			const BlockInsertion pause(this);
 			InvokeCallback(m_Callbacks.OnPause, pages.back());
+			if (revision != m_Revision) return false;
 		}
 		pages.push_back(std::move(page));
-		InvokeCallback(m_Callbacks.OnEnter, pages.back());
 		BeginTransition(std::move(from));
+		InvokeCallback(m_Callbacks.OnEnter, pages.back());
 		return true;
 	}
 
@@ -113,50 +133,54 @@ namespace World::UI
 		std::vector<UiPage>& pages = m_Layers[static_cast<std::size_t>(UiLayer::Page)];
 		if (pages.empty())
 			return false;
-		const std::string from = pages.back().Name;
-		InvokeCallback(m_Callbacks.OnExit, pages.back());
+		const auto exiting = std::move(pages.back());
 		pages.pop_back();
-		if (!pages.empty())
+		BeginTransition(exiting.Name);
+		const auto revision = m_Revision;
+		InvokeCallback(m_Callbacks.OnExit, exiting);
+		if (revision == m_Revision && !pages.empty())
 			InvokeCallback(m_Callbacks.OnResume, pages.back());
-		BeginTransition(from);
 		return true;
 	}
 
 	bool UiNavigator::Replace(UiPage page)
 	{
-		if (!FillPageName(page))
+		if (!FillPageName(this, page))
 			return false;
 		std::vector<UiPage>& pages = m_Layers[static_cast<std::size_t>(UiLayer::Page)];
-		if (pages.empty())
+		if (!pages.empty())
 		{
-			pages.push_back(std::move(page));
-			InvokeCallback(m_Callbacks.OnEnter, pages.back());
-			BeginTransition(std::string());
-			return true;
+			const auto exiting = std::move(pages.back());
+			pages.pop_back();
+			BeginTransition(exiting.Name);
+			const auto revision = m_Revision;
+			InvokeCallback(m_Callbacks.OnExit, exiting);
+			if (revision != m_Revision) return false;
 		}
-		const std::string from = pages.back().Name;
-		InvokeCallback(m_Callbacks.OnExit, pages.back());
-		pages.back() = std::move(page);
+		else
+			BeginTransition({});
+		pages.push_back(std::move(page));
 		InvokeCallback(m_Callbacks.OnEnter, pages.back());
-		BeginTransition(from);
 		return true;
 	}
 
 	void UiNavigator::Reset()
 	{
-		ExitAllLayers();
 		BeginTransition(std::string());
+		ExitAllLayers();
 	}
 
 	bool UiNavigator::Reset(UiPage page)
 	{
-		if (!FillPageName(page))
+		if (!FillPageName(this, page))
 			return false;
+		BeginTransition({});
+		const auto revision = m_Revision;
 		ExitAllLayers();
+		if (revision != m_Revision) return false;
 		std::vector<UiPage>& pages = m_Layers[static_cast<std::size_t>(UiLayer::Page)];
 		pages.push_back(std::move(page));
 		InvokeCallback(m_Callbacks.OnEnter, pages.back());
-		BeginTransition(std::string());
 		return true;
 	}
 
@@ -184,7 +208,7 @@ namespace World::UI
 
 	bool UiNavigator::PushModal(UiPage page)
 	{
-		if (!FillPageName(page))
+		if (!FillPageName(this, page))
 			return false;
 		{
 			const UiLayer top = TopLayer();
@@ -202,10 +226,10 @@ namespace World::UI
 		std::vector<UiPage>& modals = m_Layers[static_cast<std::size_t>(UiLayer::Modal)];
 		if (modals.empty())
 			return false;
-		const std::string from = modals.back().Name;
-		InvokeCallback(m_Callbacks.OnExit, modals.back());
+		const auto exiting = std::move(modals.back());
 		modals.pop_back();
-		BeginTransition(from);
+		BeginTransition(exiting.Name);
+		InvokeCallback(m_Callbacks.OnExit, exiting);
 		return true;
 	}
 
@@ -230,7 +254,7 @@ namespace World::UI
 	{
 		if (layer != UiLayer::Overlay && layer != UiLayer::Debug)
 			return false;
-		if (!FillPageName(page))
+		if (!FillPageName(this, page))
 			return false;
 		{
 			const UiLayer top = TopLayer();
@@ -250,10 +274,10 @@ namespace World::UI
 		std::vector<UiPage>& pages = m_Layers[static_cast<std::size_t>(layer)];
 		if (pages.empty())
 			return false;
-		const std::string from = pages.back().Name;
-		InvokeCallback(m_Callbacks.OnExit, pages.back());
+		const auto exiting = std::move(pages.back());
 		pages.pop_back();
-		BeginTransition(from);
+		BeginTransition(exiting.Name);
+		InvokeCallback(m_Callbacks.OnExit, exiting);
 		return true;
 	}
 
@@ -441,12 +465,16 @@ namespace World::UI
 
 	void UiNavigator::ExitAllLayers()
 	{
+		const BlockInsertion teardown(this);
 		for (int layer = kUiLayerCount - 1; layer >= 0; --layer)
 		{
 			std::vector<UiPage>& pages = m_Layers[static_cast<std::size_t>(layer)];
-			for (auto it = pages.rbegin(); it != pages.rend(); ++it)
-				InvokeCallback(m_Callbacks.OnExit, *it);
-			pages.clear();
+			while (!pages.empty())
+			{
+				const auto exiting = std::move(pages.back());
+				pages.pop_back();
+				InvokeCallback(m_Callbacks.OnExit, exiting);
+			}
 		}
 	}
 }

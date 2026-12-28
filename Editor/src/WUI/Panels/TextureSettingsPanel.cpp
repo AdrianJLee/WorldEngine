@@ -1,4 +1,5 @@
 #include "TextureSettingsPanel_Internal.h"
+#include "WUI/Common/PanelTargets.h"
 
 namespace World
 {
@@ -1702,7 +1703,9 @@ void TextureSettingsPanel::DrawPreviewImage(Wui::WuiContext& ctx, const Wui::Wui
 			if (m_Ctx)
 				m_Ctx->RecordOp("texture", "preview-wheel", m_AssetLogical, "wheel");
 		}
-		if (hovered && ctx.IsDoubleClicked(rect))
+		const auto pan = ctx.RouteDragTarget(Wui::HashId("texture.preview.image"), rect, "image", true,
+			PanelTargets::Id(m_AssetLogical));
+		if (pan.DoubleClicked && pan.Activated)
 		{
 			m_ZoomFactor = 1.0f;
 			m_CenterU = 0.5f;
@@ -1710,17 +1713,16 @@ void TextureSettingsPanel::DrawPreviewImage(Wui::WuiContext& ctx, const Wui::Wui
 			if (m_Ctx)
 				m_Ctx->RecordOp("texture", "preview-zoom", m_AssetLogical, "fit (double-click)");
 		}
-		if (hovered && ctx.Input().MouseClicked[0])
+		if (pan.Pressed && !pan.DoubleClicked)
 		{
 			m_PanActive = true;
-			m_PanLast = mouse;
+			m_PanLast = pan.PressPosition;
 		}
-		if (!ctx.Input().MouseDown[0])
-			m_PanActive = false;
-		if (m_PanActive)
+		if (m_PanActive && PanelTargets::Tracking(pan) && !pan.DoubleClicked)
 		{
-			const glm::vec2 delta = mouse - m_PanLast;
-			m_PanLast = mouse;
+			const auto point = PanelTargets::Position(pan, ctx);
+			const glm::vec2 delta = point - m_PanLast;
+			m_PanLast = point;
 			if (delta.x != 0.0f || delta.y != 0.0f)
 			{
 				m_CenterU -= delta.x / (zoom * textureW);
@@ -1728,6 +1730,7 @@ void TextureSettingsPanel::DrawPreviewImage(Wui::WuiContext& ctx, const Wui::Wui
 				clampCenter();
 			}
 		}
+		if (!pan.Held) m_PanActive = false;
 		m_ZoomAbsolute = zoom;
 
 		const float u0 = m_CenterU - visibleW * 0.5f;

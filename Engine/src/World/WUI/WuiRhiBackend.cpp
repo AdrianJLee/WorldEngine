@@ -1,7 +1,11 @@
 #include "wldpch.h"
 #include "World/RHI/RhiFramebufferBridge.h"
 #include "World/WUI/WuiRhiBackend.h"
+#include "World/WUI/WuiTextLayout.h"
+#include "World/Utils/Paths.h"
 #include "World/UI/UiResources.h"
+#include "World/UI/UiEffectStack.h"
+#include "World/Renderer/UiMaterialCompiler.h"
 
 #include "World/Core/Application.h"
 #include "World/Renderer/Renderer.h"
@@ -16,9 +20,12 @@
 
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
+#include <list>
 #include <utility>
 
 namespace World::Wui
@@ -35,48 +42,62 @@ namespace World::Wui
 	{
 		constexpr uint32_t MaxQuads = 65536;
 
-		thread_local std::vector<uint32_t> tlsCodepoints;
-		thread_local std::vector<int> tlsOffsets;
-		thread_local std::vector<uint32_t> tlsMeasureCodepoints;
-		thread_local std::vector<int> tlsMeasureOffsets;
-
-		void DecodeUtf8(std::string_view text, std::vector<uint32_t>& codepoints, std::vector<int>& byteOffsets)
-		{
-			codepoints.clear();
-			byteOffsets.clear();
-			size_t i = 0;
-			while (i < text.size())
-			{
-				const int start = static_cast<int>(i);
-				const unsigned char c = static_cast<unsigned char>(text[i]);
-				uint32_t cp = 0;
-				const auto cont = [&text](size_t index) {
-					return index < text.size()
-						&& (static_cast<unsigned char>(text[index]) & 0xC0u) == 0x80u;
-				};
-				if (c < 0x80) { cp = c; i += 1; }
-				else if ((c >> 5) == 0x6 && cont(i + 1)) { cp = ((c & 0x1Fu) << 6) | (text[i + 1] & 0x3Fu); i += 2; }
-				else if ((c >> 4) == 0xE && cont(i + 1) && cont(i + 2)) { cp = ((c & 0x0Fu) << 12) | ((text[i + 1] & 0x3Fu) << 6) | (text[i + 2] & 0x3Fu); i += 3; }
-				else if ((c >> 3) == 0x1E && cont(i + 1) && cont(i + 2) && cont(i + 3)) { cp = ((c & 0x07u) << 18) | ((text[i + 1] & 0x3Fu) << 12) | ((text[i + 2] & 0x3Fu) << 6) | (text[i + 3] & 0x3Fu); i += 4; }
-				else { cp = 0xFFFD; i += 1; }
-				codepoints.push_back(cp);
-				byteOffsets.push_back(start);
-			}
-		}
-
-
+		constexpr const char* FontNames[] = {
+			"UiRegular.ttf", "UiBold.ttf", "CjkRegular.ttf", "MonoRegular.ttf", "MonoBold.ttf", "CjkBold.ttf"
+		};
+		constexpr int FallbackFaces[] = { -1, 0, -1, 0, 1, 2 };
 	}
 
-	WuiRhiBackend::WuiRhiBackend()
+	struct WuiRhiBackend::TextCache
 	{
-		m_Faces.resize(6);
+		struct Entry
+		{
+			size_t Hash, Bytes;
+			std::string Text;
+			TextLayout::Result Layout;
+			float Size;
+			WuiFontFamily Family;
+			bool Bold;
+		};
+		static constexpr size_t MaxEntries = 1024;
+		static constexpr size_t MaxBytes = 2 * 1024 * 1024;
+		std::list<Entry> Lru;
+		std::unordered_multimap<size_t, std::list<Entry>::iterator> Index;
+		size_t Bytes = 0;
+		uint64_t Mount = 0, Revision = 0;
+		const void* Device = nullptr;
+		uint32_t ResourceGeneration = 0;
+		bool Active = false, Loaded = false;
+		std::chrono::steady_clock::time_point CheckAt {};
+		std::array<std::filesystem::file_time_type, std::size(FontNames)> WriteTimes {};
+		std::array<std::string, std::size(FontNames)> Sources {};
+		std::filesystem::path Directory;
+
+		void Clear()
+		{
+			Index.clear();
+			Lru.clear();
+			Bytes = 0;
+			Revision = TextLayout::NewRevision();
+		}
+	};
+
+	WuiRhiBackend::WuiRhiBackend() : m_TextCache(std::make_unique<TextCache>())
+	{
+		m_Faces.resize(std::size(FontNames));
 		++s_LiveInstances;
+	}
+
+	void WuiRhiBackend::EndTextLayout()
+	{
+		if (!m_TextCache->Active) return;
+		ClearTextMeasureHook(this);
+		m_TextCache->Active = false;
 	}
 
 	WuiRhiBackend::~WuiRhiBackend()
 	{
 		ReleaseDeviceResources();
-		ClearTextMeasureHook(this);
 		for (FontFace& face : m_Faces)
 			delete face.Info;
 		if (s_LiveInstances > 0)
@@ -85,6 +106,9 @@ namespace World::Wui
 
 	void WuiRhiBackend::ReleaseDeviceResources()
 	{
+		EndTextLayout();
+		m_TextCache->Clear();
+		m_TextCache->Loaded = false;
 		Renderer::UnregisterDeviceReleaseHook(this);
 		ReleaseResources();
 	}
@@ -98,6 +122,7 @@ namespace World::Wui
 
 	bool WuiRhiBackend::BeginFrame(WuiInputState& input)
 	{
+		EndTextLayout();
 		if (Application::HasInstance() && !m_UseLocalInput)
 		{
 			m_PhysicalViewport = { static_cast<float>(Application::Get().GetWindow().GetWidth()),
@@ -105,8 +130,24 @@ namespace World::Wui
 		}
 		if (m_PhysicalViewport.x <= 0.0f || m_PhysicalViewport.y <= 0.0f)
 			return false;
-		const float scale = UiScale() > 0.0f ? UiScale() : 1.0f;
-		m_Viewport = m_PhysicalViewport / scale;
+		const float scale = std::isfinite(UiScale()) && UiScale() > 0.0f ? UiScale() : 1.0f;
+		if (m_FrameScale != scale) m_TextCache->Clear();
+		m_FrameScale = scale;
+		m_Viewport = m_PhysicalViewport / m_FrameScale;
+		// The floating window's GL context is only made current for Render.
+		// Resolve CPU metrics now, and create GPU atlases on first bake.
+		PrepareFonts();
+		TextLayout::Begin(this,
+			[](void* owner, std::string_view text, float size, WuiFontFamily family, bool bold) {
+				return static_cast<WuiRhiBackend*>(owner)->LayoutText(text, size, family, bold);
+			},
+			[](void* owner, uint64_t mount) {
+				auto& cache = *static_cast<WuiRhiBackend*>(owner)->m_TextCache;
+				if (cache.Mount != mount) cache.Clear();
+				cache.Mount = mount;
+				return cache.Revision;
+			}, m_TextCache->Revision);
+		m_TextCache->Active = true;
 		const double now = glfwGetTime();
 		if (m_LastTime > 0 && now > m_LastTime)
 			m_Fps = static_cast<float>(1.0 / (now - m_LastTime));
@@ -138,7 +179,9 @@ namespace World::Wui
 			m_Ubos[slot] = nullptr;
 			m_GlobalSets[slot] = nullptr;
 			m_TextureSets[slot].clear();
+			m_ResidentVertices[slot].clear();
 		}
+		m_Composition.reset();
 		m_Shader = nullptr;
 		m_Pipeline = nullptr;
 		m_TextureLayout = nullptr;
@@ -150,7 +193,10 @@ namespace World::Wui
 		m_UiWidth = m_UiHeight = 0;
 		m_ActiveTexture = nullptr;
 		for (FontFace& face : m_Faces)
+		{
 			face.AtlasTexture = nullptr;
+			face.AtlasDirty = !face.Atlas.empty();
+		}
 		++m_TextureContentRevision;
 		m_TextureChanged = true;
 		m_DeviceKey = nullptr;
@@ -210,12 +256,16 @@ namespace World::Wui
 			{ 0, 0, Rhi::Format::R32G32_SFLOAT, 0 },
 			{ 1, 0, Rhi::Format::R32G32B32A32_SFLOAT, 8 },
 			{ 2, 0, Rhi::Format::R32G32_SFLOAT, 24 },
+			{ 3, 0, Rhi::Format::R32G32B32A32_SFLOAT, 32 },
+			{ 4, 0, Rhi::Format::R32G32B32A32_SFLOAT, 48 },
 		};
 		pipelineDesc.Blends.push_back({
 			true,
-			Rhi::BlendFactor::SrcAlpha, Rhi::BlendFactor::OneMinusSrcAlpha, Rhi::BlendOp::Add,
-			Rhi::BlendFactor::SrcAlpha, Rhi::BlendFactor::OneMinusSrcAlpha, Rhi::BlendOp::Add,
+			Rhi::BlendFactor::One, Rhi::BlendFactor::OneMinusSrcAlpha, Rhi::BlendOp::Add,
+			Rhi::BlendFactor::One, Rhi::BlendFactor::OneMinusSrcAlpha, Rhi::BlendOp::Add,
 			0xF });
+		pipelineDesc.DepthStencil.DepthTest = false;
+		pipelineDesc.DepthStencil.DepthWrite = false;
 		pipelineDesc.DebugName = "WUI";
 		Rhi::Handle<Rhi::Pipeline> pipeline = device->CreatePipeline(pipelineDesc);
 		if (!pipeline)
@@ -256,7 +306,12 @@ namespace World::Wui
 			}
 			return;
 		}
-		Renderer::RegisterDeviceReleaseHook(this, [this] { ReleaseResources(); });
+		Renderer::RegisterDeviceReleaseHook(this, [this] {
+			EndTextLayout();
+			m_TextCache->Clear();
+			m_TextCache->Loaded = false;
+			ReleaseResources();
+		});
 		ReleaseResources();
 		m_DeviceKey = device.get();
 		m_IsVulkan = Renderer::GetBackendName() == "vulkan";
@@ -354,76 +409,93 @@ namespace World::Wui
 		const unsigned char white[4] = { 255, 255, 255, 255 };
 		m_WhiteTexture->SetData(white, 4);
 
-		const std::string fontPaths[6][2] = {
-			{ "engine/ui/fonts/UiRegular.ttf", "" },
-			{ "engine/ui/fonts/UiBold.ttf", "engine/ui/fonts/UiRegular.ttf" },
-			{ "engine/ui/fonts/CjkRegular.ttf", "" },
-			{ "engine/ui/fonts/MonoRegular.ttf", "engine/ui/fonts/UiRegular.ttf" },
-			{ "engine/ui/fonts/MonoBold.ttf", "engine/ui/fonts/UiBold.ttf" },
-			{ "engine/ui/fonts/CjkBold.ttf", "engine/ui/fonts/CjkRegular.ttf" }
-		};
-		for (size_t i = 0; i < m_Faces.size(); ++i)
-		{
-			FontFace& face = m_Faces[i];
-			face.Glyphs.clear();
-			if (!face.Info)
-				face.Info = new stbtt_fontinfo;
-			bool loaded = false;
-			for (const std::string& candidate : fontPaths[i])
-			{
-				if (candidate.empty())
-					continue;
-				if (!World::UI::ReadUiBytes(candidate, face.Ttf) || face.Ttf.size() < 12)
-					continue;
-				if (stbtt_InitFont(face.Info, face.Ttf.data(), stbtt_GetFontOffsetForIndex(face.Ttf.data(), 0)))
-				{
-					loaded = true;
-					break;
-				}
-			}
-			if (!loaded)
-			{
-				WLD_CORE_WARN("WUI backend failed to load font {0} (fallback {1} also unavailable)",
-					fontPaths[i][0], fontPaths[i][1].empty() ? "<none>" : fontPaths[i][1]);
-				delete face.Info;
-				face.Info = nullptr;
-				face.Ttf.clear();
-				face.ScaleFor1Px = 0.0f;
-				face.GlyphIndexLut.clear();
-				face.RawAdvanceLut.clear();
-				continue;
-			}
-			face.ScaleFor1Px = stbtt_ScaleForPixelHeight(face.Info, 1.0f);
-			// CJK line metrics include large ascender/descender gaps. Match the
-			// game text's em box to the line while keeping editor metrics intact.
-			face.GameSizeFactor = (i == 2 || i == 5) && face.ScaleFor1Px > 0.0f
-				? 0.86f * stbtt_ScaleForMappingEmToPixels(face.Info, 1.0f) / face.ScaleFor1Px : 1.0f;
-			face.GlyphIndexLut.assign(65536, -2);
-			face.RawAdvanceLut.assign(65536, -1);
-			face.Index = static_cast<uint32_t>(i);
-			if (const char* atlasSize = std::getenv("WLD_WUI_ATLAS"))
-			{
-				const int size = std::atoi(atlasSize);
-				if (size >= 64 && size <= 4096)
-					face.AtlasW = face.AtlasH = static_cast<uint32_t>(size);
-			}
-			face.Atlas.assign(static_cast<size_t>(face.AtlasW) * face.AtlasH * 4, 0);
-			Rhi::TextureDesc atlasDesc;
-			atlasDesc.Type = Rhi::TextureType::Texture2D;
-			atlasDesc.Format = Rhi::Format::R8G8B8A8_UNORM;
-			atlasDesc.Extent = { face.AtlasW, face.AtlasH, 1 };
-			atlasDesc.Usage = Rhi::TextureUsageSampled;
-			face.AtlasTexture = device->CreateTexture(atlasDesc);
-		}
-		SetStyledMeasureHook(this, [this](std::string_view text, float fontSize, WuiFontFamily family, bool bold)
-		{
-			const float scale = UiScale() > 0.0f ? UiScale() : 1.0f;
-			return MeasureText(text, fontSize * scale, family, bold) / scale;
-		});
 		m_VertexCount = 0;
 		m_SubmittedIndices = 0;
 		m_ActiveTexture = m_WhiteTexture;
 		m_TextureChanged = true;
+	}
+
+	void WuiRhiBackend::PrepareFonts()
+	{
+		auto& cache = *m_TextCache;
+		const auto device = Renderer::GetDevice().get();
+		const auto generation = WuiTextureRegistry::Get().Generation();
+		const auto now = std::chrono::steady_clock::now();
+		bool reload = !cache.Loaded || cache.Device != device || cache.ResourceGeneration != generation;
+		if (!reload && now < cache.CheckAt) return;
+		cache.CheckAt = now + std::chrono::seconds(1);
+		const bool packaged = UI::UiPackageOnly();
+		const auto directory = packaged ? std::filesystem::path {} : Paths::EngineContentRoot() / "ui" / "fonts";
+		reload |= directory != cache.Directory;
+		cache.Directory = directory;
+		for (size_t i = 0; i < m_Faces.size(); ++i)
+		{
+			std::error_code ec;
+			std::filesystem::file_time_type time {};
+			if (!packaged) time = std::filesystem::last_write_time(directory / FontNames[i], ec);
+			std::string source;
+			if (Application::HasInstance())
+			{
+				Vfs::StatInfo stat;
+				if (Application::Get().GetContext().Vfs().Stat(std::string("engine/ui/fonts/") + FontNames[i], stat, ec))
+					source = stat.mountId + "/" + std::to_string(stat.size);
+			}
+			reload |= time != cache.WriteTimes[i] || source != cache.Sources[i];
+			cache.WriteTimes[i] = time;
+			cache.Sources[i] = std::move(source);
+		}
+		if (!reload) return;
+		cache.Loaded = true;
+		cache.Device = device;
+		cache.ResourceGeneration = generation;
+		cache.Clear();
+		++m_FontGeneration;
+		for (size_t i = 0; i < m_Faces.size(); ++i)
+		{
+			auto& face = m_Faces[i];
+			face.Index = static_cast<uint32_t>(i);
+			std::vector<unsigned char> bytes;
+			stbtt_fontinfo parsed {};
+			const auto load = [&](int index) {
+				if (index < 0 || !UI::ReadUiBytes(std::string("engine/ui/fonts/") + FontNames[index], bytes)
+					|| bytes.size() < 12) return false;
+				const int offset = stbtt_GetFontOffsetForIndex(bytes.data(), 0);
+				return offset >= 0 && static_cast<size_t>(offset) <= bytes.size() - 12
+					&& stbtt_InitFont(&parsed, bytes.data(), offset) != 0;
+			};
+			const bool loaded = load(static_cast<int>(i)) || load(FallbackFaces[i]);
+			if (loaded && face.Info && bytes == face.Ttf) continue;
+			face.Glyphs.clear();
+			face.GlyphIndexLut.clear();
+			face.RawAdvanceLut.clear();
+			face.Atlas.clear();
+			face.CursorX = face.CursorY = 1;
+			face.RowH = face.PeakRows = 0;
+			face.NeedsReset = face.AtlasDirty = false;
+			face.GameSizeFactor = 1.0f;
+			if (!loaded)
+			{
+				WLD_CORE_WARN("[wui-font] cannot load {0} or its fallback", FontNames[i]);
+				delete face.Info;
+				face.Info = nullptr;
+				face.Ttf.clear();
+				face.ScaleFor1Px = 0.0f;
+				continue;
+			}
+			if (!face.Info) face.Info = new stbtt_fontinfo;
+			face.Ttf = std::move(bytes);
+			*face.Info = parsed; // vector move preserves the bytes referenced by stbtt.
+			face.ScaleFor1Px = stbtt_ScaleForPixelHeight(face.Info, 1.0f);
+			face.GameSizeFactor = (i == 2 || i == 5) && face.ScaleFor1Px > 0.0f
+				? 0.86f * stbtt_ScaleForMappingEmToPixels(face.Info, 1.0f) / face.ScaleFor1Px : 1.0f;
+			if (!face.AtlasTexture)
+				if (const char* atlasSize = std::getenv("WLD_WUI_ATLAS"))
+				{
+					const int size = std::atoi(atlasSize);
+					if (size >= 64 && size <= 4096)
+						face.AtlasW = face.AtlasH = static_cast<uint32_t>(size);
+				}
+		}
 	}
 
 	WuiRhiBackend::FontFace* WuiRhiBackend::PrimaryFace(WuiFontFamily family, bool bold)
@@ -491,6 +563,16 @@ namespace World::Wui
 
 	WuiRhiBackend::Glyph& WuiRhiBackend::Bake(FontFace& face, uint32_t codepoint, float pixelSize)
 	{
+		if (!face.AtlasTexture)
+		{
+			Rhi::TextureDesc atlas;
+			atlas.Type = Rhi::TextureType::Texture2D;
+			atlas.Format = Rhi::Format::R8G8B8A8_UNORM;
+			atlas.Extent = { face.AtlasW, face.AtlasH, 1 };
+			atlas.Usage = Rhi::TextureUsageSampled;
+			face.AtlasTexture = Renderer::GetDevice()->CreateTexture(atlas);
+		}
+		if (face.Atlas.empty()) face.Atlas.resize(static_cast<size_t>(face.AtlasW) * face.AtlasH * 4);
 		const float step = BucketStep(pixelSize);
 		const uint32_t sizeStep = static_cast<uint32_t>(std::max(1.0f, std::round(pixelSize / step)));
 		const float bucketSize = static_cast<float>(sizeStep) * step;
@@ -522,7 +604,7 @@ namespace World::Wui
 				face.CursorY += face.RowH + 1;
 				face.RowH = 0;
 			}
-			if (face.CursorY + height + 1 < face.AtlasH)
+			if (face.CursorX + width + 1 < face.AtlasW && face.CursorY + height + 1 < face.AtlasH)
 			{
 				std::vector<unsigned char> bitmap(static_cast<size_t>(width) * height);
 				stbtt_MakeCodepointBitmap(face.Info, bitmap.data(), width, height, width, scale, scale, codepoint);
@@ -552,9 +634,6 @@ namespace World::Wui
 		{
 			glyph.OffsetX = static_cast<float>(x0);
 			glyph.OffsetY = static_cast<float>(y0);
-			int advance = 0;
-			stbtt_GetCodepointHMetrics(face.Info, codepoint, &advance, nullptr);
-			glyph.Advance = advance * scale;
 			return face.Glyphs.emplace(key, glyph).first->second;
 		}
 		if (!placed && width > 0 && height > 0)
@@ -587,25 +666,6 @@ namespace World::Wui
 		}
 		glyph.OffsetX = static_cast<float>(x0);
 		glyph.OffsetY = static_cast<float>(y0);
-		int advance = 0;
-		if (codepoint < 65536)
-		{
-			if (face.RawAdvanceLut.empty())
-				face.RawAdvanceLut.assign(65536, -1);
-			const int32_t cached = face.RawAdvanceLut[codepoint];
-			if (cached >= 0)
-				advance = cached;
-			else
-			{
-				stbtt_GetCodepointHMetrics(face.Info, static_cast<int>(codepoint), &advance, nullptr);
-				face.RawAdvanceLut[codepoint] = advance;
-			}
-		}
-		else
-		{
-			stbtt_GetCodepointHMetrics(face.Info, static_cast<int>(codepoint), &advance, nullptr);
-		}
-		glyph.Advance = advance * scale;
 		if (!placed && width > 0 && height > 0)
 		{
 			face.Fallback = glyph;
@@ -620,7 +680,7 @@ namespace World::Wui
 		if (codepoint == '\r' || codepoint == '\n')
 			return 0.0f;
 		if (!face || !face->Info)
-			return fontSize * (codepoint < 0x80 ? 0.6f : 1.0f);
+			return fontSize * (codepoint == '\t' ? 2.4f : (codepoint < 0x80 ? 0.6f : 1.0f));
 
 		const uint32_t queryCp = (codepoint == '\t') ? ' ' : codepoint;
 		int advance = 0;
@@ -648,24 +708,71 @@ namespace World::Wui
 		return width;
 	}
 
-	float WuiRhiBackend::MeasureText(std::string_view text, float fontSize, WuiFontFamily family, bool bold, int byteOffset)
+	TextLayout::Result WuiRhiBackend::LayoutText(std::string_view text, float fontSize, WuiFontFamily family, bool bold)
 	{
-		DecodeUtf8(text, tlsMeasureCodepoints, tlsMeasureOffsets);
-		float width = 0;
-		for (size_t i = 0; i < tlsMeasureCodepoints.size(); ++i)
+		if (!(fontSize > 0.0f) || !std::isfinite(fontSize)) fontSize = 15.0f;
+		// Each backend owns one mount, device, font generation and scale at a
+		// time. Their transitions clear this cache before the first lookup.
+		auto& cache = *m_TextCache;
+		const size_t hash = std::hash<std::string_view>{}(text) ^ (std::hash<float>{}(fontSize) << 1)
+			^ (static_cast<size_t>(family) << 2) ^ size_t(bold);
+		auto range = cache.Index.equal_range(hash);
+		for (auto it = range.first; it != range.second; ++it)
 		{
-			if (byteOffset >= 0 && tlsMeasureOffsets[i] >= byteOffset)
-				break;
-			auto* face = FaceForCodepoint(family, bold, tlsMeasureCodepoints[i]);
-			const float size = family == WuiFontFamily::Game && face ? fontSize * face->GameSizeFactor : fontSize;
-			width += AdvanceOf(face, tlsMeasureCodepoints[i], size);
+			const auto entry = it->second;
+			if (entry->Size != fontSize || entry->Family != family || entry->Bold != bold || entry->Text != text)
+				continue;
+			cache.Lru.splice(cache.Lru.begin(), cache.Lru, entry);
+			++m_LayoutHits;
+			return entry->Layout;
 		}
-		return width;
+
+		++m_LayoutBuilds;
+		auto run = std::make_shared<TextLayout::Run>();
+		run->Bytes = text.size();
+		run->Baseline = fontSize * 0.8f;
+		if (const auto* primary = PrimaryFace(family, bold); primary && primary->Info)
+		{
+			int ascent = 0;
+			stbtt_GetFontVMetrics(primary->Info, &ascent, nullptr, nullptr);
+			run->Baseline = ascent * (primary->ScaleFor1Px * fontSize);
+		}
+		run->Glyphs.reserve(std::min<size_t>(text.size(), 1024));
+		for (size_t byte = 0; byte < text.size();)
+		{
+			const auto start = byte;
+			const auto cp = TextLayout::Decode(text, byte);
+			auto* face = FaceForCodepoint(family, bold, cp);
+			const float size = family == WuiFontFamily::Game && face ? fontSize * face->GameSizeFactor : fontSize;
+			const float advance = AdvanceOf(face, cp, size);
+			const bool missing = !face || !face->Info || !FindGlyphIndexFast(*face, cp);
+			run->Glyphs.push_back({ start, cp, run->Width, advance, size * m_FrameScale,
+				static_cast<uint8_t>(face ? face->Index : 0), missing });
+			run->Width += advance;
+		}
+
+		const size_t bytes = sizeof(TextCache::Entry) + sizeof(TextLayout::Run) + text.size()
+			+ run->Glyphs.capacity() * sizeof(TextLayout::Placement);
+		if (bytes > TextCache::MaxBytes) return run;
+		while (cache.Lru.size() >= TextCache::MaxEntries || cache.Bytes + bytes > TextCache::MaxBytes)
+		{
+			auto oldest = std::prev(cache.Lru.end());
+			const auto matches = cache.Index.equal_range(oldest->Hash);
+			for (auto it = matches.first; it != matches.second; ++it)
+				if (it->second == oldest) { cache.Index.erase(it); break; }
+			cache.Bytes -= oldest->Bytes;
+			cache.Lru.pop_back();
+			++m_LayoutEvictions;
+		}
+		cache.Lru.push_front({ hash, bytes, std::string(text), run, fontSize, family, bold });
+		cache.Index.emplace(hash, cache.Lru.begin());
+		cache.Bytes += bytes;
+		return run;
 	}
 
 	WuiRhiBackend::Vertex* WuiRhiBackend::AllocateQuad()
 	{
-		if (m_VertexCount == MaxQuads * 4)
+		if (m_VertexCount >= MaxQuads * 4)
 		{
 			static bool s_BufferOverflowLogged = false;
 			if (!s_BufferOverflowLogged)
@@ -803,7 +910,26 @@ namespace World::Wui
 	{
 		if (!m_SubmittedIndices)
 			return;
-		m_Vbs[slot]->SetData(m_Vertices.data(), m_VertexCount * sizeof(Vertex), 0);
+		// Compare against this frame slot, not the preceding CPU frame. The GPU
+		// can still be reading the other slots. Upload one bounded dirty span.
+		auto& resident = m_ResidentVertices[slot];
+		const size_t shared = std::min(resident.size(), m_VertexCount);
+		size_t first = 0, end = m_VertexCount;
+		const auto same = [&](size_t i, size_t count) {
+			return std::memcmp(resident.data() + i, m_Vertices.data() + i, count * sizeof(Vertex)) == 0;
+		};
+		if (shared == end && (!end || same(0, end))) return;
+		// Locate changes in blocks, then refine both edges to the exact upload span.
+		constexpr size_t block = 64;
+		while (shared - first >= block && same(first, block)) first += block;
+		while (first < shared && same(first, 1)) ++first;
+		while (end <= shared && end - first >= block && same(end - block, block)) end -= block;
+		while (end > first && end <= shared && same(end - 1, 1)) --end;
+		if (first == end) return;
+		m_UploadedVertexBytes = (end - first) * sizeof(Vertex);
+		m_Vbs[slot]->SetData(m_Vertices.data() + first, m_UploadedVertexBytes, first * sizeof(Vertex));
+		if (resident.size() < end) resident.resize(end);
+		std::copy(m_Vertices.begin() + first, m_Vertices.begin() + end, resident.begin() + first);
 	}
 
 	void WuiRhiBackend::ApplyScissor(const WuiRect& rect)
@@ -811,7 +937,7 @@ namespace World::Wui
 		const uint32_t slot = FrameSlot();
 		if (!m_Cmds[slot])
 			return;
-		const float scale = UiScale() > 0.0f ? UiScale() : 1.0f;
+		const float scale = m_FrameScale;
 		const float px = rect.X * scale;
 		const float py = rect.Y * scale;
 		const float pw = rect.W * scale;
@@ -835,78 +961,53 @@ namespace World::Wui
 
 	void WuiRhiBackend::DrawText(const WuiDrawCommand& command)
 	{
-		const float scale = UiScale() > 0.0f ? UiScale() : 1.0f;
-		const float designSize = command.FontSize > 0 ? command.FontSize : 15.0f;
-		const float pixelSize = designSize * scale;
-		FontFace* baselineFace = PrimaryFace(command.Family, command.Bold);
-		float baseline = command.Rect.Y + designSize * 0.8f;
-		if (baselineFace && baselineFace->Info)
-		{
-			int ascent = 0;
-			stbtt_GetFontVMetrics(baselineFace->Info, &ascent, nullptr, nullptr);
-			baseline = command.Rect.Y + ascent * stbtt_ScaleForPixelHeight(baselineFace->Info, pixelSize) / scale;
-		}
-
+		const float scale = m_FrameScale;
+		const float designSize = command.FontSize > 0 && std::isfinite(command.FontSize) ? command.FontSize : 15.0f;
+		const auto run = LayoutText(command.Text, designSize, command.Family, command.Bold);
+		const float baseline = command.Rect.Y + run->Baseline;
 		if (command.TextSelStart >= 0 && command.TextSelEnd > command.TextSelStart)
 		{
-			const float x0 = MeasureText(command.Text, pixelSize, command.Family, command.Bold, command.TextSelStart) / scale;
-			const float x1 = MeasureText(command.Text, pixelSize, command.Family, command.Bold, command.TextSelEnd) / scale;
-			PushSolidQuad({ command.Rect.X + x0, command.Rect.Y, x1 - x0, designSize },
-				{ 0.3f, 0.5f, 0.9f, 0.45f });
+			const float x0 = run->Position(command.TextSelStart);
+			const float x1 = run->Position(command.TextSelEnd);
+			if (x1 > x0)
+				PushSolidQuad({ command.Rect.X + x0, command.Rect.Y, x1 - x0, designSize },
+					{ 0.3f, 0.5f, 0.9f, 0.45f });
 		}
-
-		DecodeUtf8(command.Text, tlsCodepoints, tlsOffsets);
 
 		const auto emitGlyphPass = [&](float offsetX, float offsetY, const WuiColor& passColor, bool drawMissingBox)
 		{
-			float pen = command.Rect.X + offsetX;
-			const float passBaseline = baseline + offsetY;
-			for (uint32_t cp : tlsCodepoints)
+			const float snapBase = std::round((baseline + offsetY) * scale) / scale;
+			for (const auto& item : run->Glyphs)
 			{
-				FontFace* face = FaceForCodepoint(command.Family, command.Bold, cp);
-				const float faceSize = command.Family == WuiFontFamily::Game && face ? pixelSize * face->GameSizeFactor : pixelSize;
-				const float advance = AdvanceOf(face, cp, faceSize) / scale;
-				if (face && face->Info && cp != '\t' && cp != '\r' && cp != '\n')
+				const auto cp = item.Codepoint;
+				if (cp == '\t' || cp == '\r' || cp == '\n') continue;
+				auto& face = m_Faces[item.Face];
+				const float pen = std::round((command.Rect.X + offsetX + item.X) * scale) / scale;
+				const auto* glyph = item.Missing ? nullptr : &Bake(face, cp, item.PixelSize);
+				if (!glyph || glyph == &face.Fallback || !face.AtlasTexture)
 				{
-					if (FindGlyphIndexFast(*face, cp) == 0)
+					if (!drawMissingBox) continue;
+					if (s_FontMissLogs < 8)
 					{
-						if (drawMissingBox)
-						{
-							if (s_FontMissLogs < 8)
-							{
-								++s_FontMissLogs;
-								WLD_CORE_WARN("[wui-font] face#{0} missing U+{1:X}: text=\"{2}\"",
-									face->Index, cp, command.Text);
-							}
-							const float boxW = std::max(2.0f, advance * scale * 0.82f);
-							const float boxH = std::max(2.0f, designSize * 0.62f);
-							const float boxY = passBaseline - boxH;
-							const float t = std::max(1.0f, designSize * 0.07f);
-							const float bx = std::round(pen * scale) / scale;
-							const float by = std::round(boxY * scale) / scale;
-							PushSolidQuad({ bx, by, boxW, t }, passColor);
-							PushSolidQuad({ bx, by + boxH - t, boxW, t }, passColor);
-							PushSolidQuad({ bx, by + t, t, boxH - 2 * t }, passColor);
-							PushSolidQuad({ bx + boxW - t, by + t, t, boxH - 2 * t }, passColor);
-						}
-						pen += advance;
-						continue;
+						++s_FontMissLogs;
+						WLD_CORE_WARN("[wui-font] face#{0} missing U+{1:X} in generation {2}", face.Index, cp, m_FontGeneration);
 					}
-					Glyph& glyph = Bake(*face, cp, faceSize);
-					const float sizeRatio = faceSize / (glyph.PixelSize > 0.0f ? glyph.PixelSize : face->BaseSize);
-					const float snapPen = std::round(pen * scale) / scale;
-					const float snapBase = std::round(passBaseline * scale) / scale;
-					const float w = glyph.W * sizeRatio / scale;
-					const float h = glyph.H * sizeRatio / scale;
-					if (w > 0 && h > 0)
-					{
-						SetActiveTexture(face->AtlasTexture);
-						PushQuad({ snapPen + glyph.OffsetX * sizeRatio / scale, snapBase + glyph.OffsetY * sizeRatio / scale, w, h },
-							passColor,
-							{ glyph.X / face->AtlasW, glyph.Y / face->AtlasH, glyph.W / face->AtlasW, glyph.H / face->AtlasH });
-					}
+					const float boxW = std::max(2.0f, item.Advance * 0.82f);
+					const float boxH = std::max(2.0f, designSize * 0.62f);
+					const float t = std::max(1.0f, designSize * 0.07f);
+					const float y = snapBase - boxH;
+					PushSolidQuad({ pen, y, boxW, t }, passColor);
+					PushSolidQuad({ pen, y + boxH - t, boxW, t }, passColor);
+					PushSolidQuad({ pen, y + t, t, boxH - 2 * t }, passColor);
+					PushSolidQuad({ pen + boxW - t, y + t, t, boxH - 2 * t }, passColor);
+					continue;
 				}
-				pen += advance;
+				if (glyph->W <= 0 || glyph->H <= 0) continue;
+				const float ratio = item.PixelSize / (glyph->PixelSize * scale);
+				SetActiveTexture(face.AtlasTexture);
+				PushQuad({ pen + glyph->OffsetX * ratio, snapBase + glyph->OffsetY * ratio,
+					glyph->W * ratio, glyph->H * ratio }, passColor,
+					{ glyph->X / face.AtlasW, glyph->Y / face.AtlasH, glyph->W / face.AtlasW, glyph->H / face.AtlasH });
 			}
 		};
 
@@ -937,7 +1038,7 @@ namespace World::Wui
 		if (command.TextCaretByte >= 0)
 		{
 			const float caretX = command.Rect.X +
-				MeasureText(command.Text, pixelSize, command.Family, command.Bold, command.TextCaretByte) / scale;
+				run->Position(command.TextCaretByte);
 			const bool visible = std::fmod(glfwGetTime(), 1.0) < 0.5;
 			if (visible)
 				PushSolidQuad({ caretX, command.Rect.Y, 1.5f, designSize }, command.Color);
@@ -946,7 +1047,7 @@ namespace World::Wui
 		if (command.TextCursorByte >= 0)
 		{
 			const float cursorX = command.Rect.X +
-				MeasureText(command.Text, pixelSize, command.Family, command.Bold, command.TextCursorByte) / scale;
+				run->Position(command.TextCursorByte);
 			PushSolidQuad({ cursorX, command.Rect.Y, 1.0f, designSize }, command.Color);
 		}
 	}
@@ -1241,12 +1342,309 @@ namespace World::Wui
 		}
 	}
 
+	// Each pass has a distinct read and write target. The pool is shared across
+	// submissions on the same graphics queue, with explicit read/write barriers.
+	struct WuiRhiBackend::Composition
+	{
+		using Texture = Rhi::Handle<Rhi::Texture>;
+		using Pipeline = Rhi::Handle<Rhi::Pipeline>;
+		struct Target
+		{
+			Texture Color;
+			Rhi::Handle<Rhi::Framebuffer> Framebuffer;
+			uint64_t LastUse = 0;
+		};
+		using Layer = std::shared_ptr<Target>;
+		struct Scope
+		{
+			Layer Parent;
+			const WuiDrawCommand* Command = nullptr;
+			bool Backdrop = false;
+		};
+		struct Frozen { Layer Snapshot; uint64_t LastUse = 0; };
+		struct Program { Pipeline Object; uint64_t LastUse = 0; };
+		WuiRhiBackend& B;
+		Rhi::Handle<Rhi::RenderPass> Clear, Resume;
+		Pipeline Draw, Replace;
+		std::unordered_map<std::string, Program> Custom;
+		std::unordered_map<std::string, Frozen> Snapshots;
+		std::vector<Layer> Pool;
+		std::vector<Scope> Stack;
+		Layer Current;
+		uint32_t Width = 0, Height = 0, Slot = 0;
+		uint64_t Frame = 0;
+		uint32_t Generation = 0;
+		bool Warned = false;
+
+		explicit Composition(WuiRhiBackend& backend) : B(backend) {}
+
+		void Warn(const char* reason)
+		{
+			if (!Warned) WLD_CORE_WARN("[wui] {0}. Preserving the last usable UI layer.", reason);
+			Warned = true;
+		}
+
+		bool Initialize()
+		{
+			Width = static_cast<uint32_t>(B.m_PhysicalViewport.x);
+			Height = static_cast<uint32_t>(B.m_PhysicalViewport.y);
+			Generation = B.m_SeenShaderGeneration;
+			const auto& device = Renderer::GetDevice();
+			auto desc = B.m_UiPass->GetDesc();
+			auto& color = desc.Attachments.front();
+			color.Format = Rhi::Format::R16G16B16A16_SFLOAT;
+			color.InitialLayout = color.FinalLayout = Rhi::AttachmentLayout::ColorAttachment;
+			desc.DebugName = "Wui.Linear.Clear";
+			Clear = device->CreateRenderPass(desc);
+			color.Load = Rhi::LoadOp::Load;
+			desc.DebugName = "Wui.Linear.Resume";
+			Resume = device->CreateRenderPass(desc);
+			if (!Clear || !Resume) return false;
+			auto pipeline = B.m_Pipeline->GetDesc();
+			pipeline.RenderPass = Clear;
+			pipeline.DebugName = "Wui.Linear.Over";
+			Draw = device->CreatePipeline(pipeline);
+			pipeline.Blends.front().BlendEnable = false;
+			pipeline.DebugName = "Wui.Linear.Replace";
+			Replace = device->CreatePipeline(pipeline);
+			return Draw && Replace;
+		}
+
+		Layer Acquire()
+		{
+			for (auto& layer : Pool)
+				if (layer.use_count() == 1)
+				{
+					layer->LastUse = Frame;
+					return layer;
+				}
+			// Always allow the primary target. Bound the optional scratch targets
+			// by both their pixel footprint and the number of nested groups.
+			const uint64_t bytes = uint64_t(Width) * Height * 8;
+			if (Pool.size() >= 16 || (!Pool.empty() && bytes * (Pool.size()+1) > 384ull * 1024 * 1024))
+			{
+				Warn("UI effect surface budget exhausted");
+				return {};
+			}
+			auto layer = std::make_shared<Target>();
+			Rhi::TextureDesc color;
+			color.Format = Rhi::Format::R16G16B16A16_SFLOAT;
+			color.Extent = { Width, Height, 1 };
+			color.Usage = Rhi::TextureUsageColorAttachment | Rhi::TextureUsageSampled | Rhi::TextureUsageTransferSrc;
+			color.DebugName = "Wui.Linear";
+			layer->Color = Renderer::GetDevice()->CreateTexture(color);
+			if (!layer->Color) return {};
+			Rhi::FramebufferDesc fb;
+			fb.RenderPass = Clear;
+			fb.Extent = {Width, Height};
+			fb.Attachments = {layer->Color};
+			fb.DebugName = "Wui.Linear";
+			layer->Framebuffer = Renderer::GetDevice()->CreateFramebuffer(fb);
+			if (!layer->Framebuffer) return {};
+			layer->LastUse = Frame;
+			Pool.push_back(layer);
+			return layer;
+		}
+
+		void Transition(const Texture& texture, Rhi::ResourceState after)
+		{
+			Rhi::ResourceBarrier barrier;
+			barrier.Texture = texture;
+			barrier.Before = after == Rhi::ResourceState::ShaderReadOnly ?
+				Rhi::ResourceState::ColorAttachment : Rhi::ResourceState::ShaderReadOnly;
+			barrier.After = after;
+			B.m_Cmds[Slot]->PipelineBarrier({barrier});
+		}
+
+		void Open(const Rhi::Handle<Rhi::RenderPass>& pass, const Rhi::Handle<Rhi::Framebuffer>& target,
+			const Pipeline& pipeline)
+		{
+			auto& cmd = B.m_Cmds[Slot];
+			Rhi::ClearValue clear;
+			clear.Color = {0,0,0,0};
+			cmd->BeginRenderPass(pass, target, {clear});
+			cmd->SetViewport({0,0,B.m_PhysicalViewport.x,B.m_PhysicalViewport.y,0.0f,1.0f});
+			cmd->BindPipeline(pipeline);
+			cmd->BindDescriptorSet(B.m_GlobalSets[Slot], 0);
+			cmd->BindVertexBuffer(0, B.m_Vbs[Slot], 0);
+			cmd->BindIndexBuffer(B.m_Ibs[Slot], 0);
+			B.m_ActiveTexture = B.m_WhiteTexture;
+			B.m_TextureChanged = true;
+			B.ApplyScissor(B.m_CurrentClip);
+		}
+
+		void Start(const Layer& target, bool load = false)
+		{
+			Current = target;
+			Transition(target->Color, Rhi::ResourceState::ColorAttachment);
+			Open(load ? Resume : Clear, target->Framebuffer, Draw);
+		}
+
+		void Finish()
+		{
+			B.Flush();
+			B.m_Cmds[Slot]->EndRenderPass();
+			Transition(Current->Color, Rhi::ResourceState::ShaderReadOnly);
+		}
+
+		bool Begin(uint32_t slot)
+		{
+			Slot = slot;
+			++Frame;
+			Stack.clear();
+			Current.reset();
+			for (auto it = Snapshots.begin(); it != Snapshots.end();)
+				if (it->second.LastUse + 1 < Frame) it = Snapshots.erase(it);
+				else ++it;
+			for (auto it = Custom.begin(); it != Custom.end();)
+				if (it->second.LastUse + 120 < Frame)
+				{
+					Renderer::QueueRelease([pipeline = it->second.Object]() {});
+					it = Custom.erase(it);
+				}
+				else ++it;
+			const auto removed = std::remove_if(Pool.begin(), Pool.end(), [&](const Layer& layer) {
+				if (layer.use_count() != 1 || layer->LastUse + 120 >= Frame) return false;
+				Renderer::QueueRelease([layer]() {});
+				return true;
+			});
+			if (removed != Pool.end()) { Pool.erase(removed, Pool.end()); B.ReleaseStaleTextureSets(); }
+			auto root = Acquire();
+			if (!root) return false;
+			Start(root);
+			return true;
+		}
+
+		Pipeline ProgramFor(const UI::UiEffectPass& effect)
+		{
+			if (effect.Kind != UI::UiEffectKind::Custom) return Draw;
+			if (!effect.Program) return {};
+			auto& cached = Custom[effect.Program->Key];
+			cached.LastUse = Frame;
+			if (cached.Object) return cached.Object;
+			Rhi::ShaderDesc desc;
+			desc.DebugName = "Wui.Effect." + effect.Program->Key;
+			desc.Stages = { effect.Program->Vertex, effect.Program->Fragment };
+			auto pipeline = Draw->GetDesc();
+			pipeline.DebugName = desc.DebugName;
+			pipeline.Shader = Renderer::GetDevice()->CreateShader(desc);
+			if (pipeline.Shader) cached.Object = Renderer::GetDevice()->CreatePipeline(pipeline);
+			return cached.Object;
+		}
+
+		void Sample(const Texture& input, const WuiRect& r, float mode, const Pipeline& pipeline,
+			const UI::UiEffectPass* fx = nullptr)
+		{
+			if (!input || !pipeline || r.W <= 0 || r.H <= 0) return;
+			B.Flush();
+			const auto& cmd = B.m_Cmds[Slot];
+			cmd->BindPipeline(pipeline);
+			cmd->BindDescriptorSet(B.m_GlobalSets[Slot], 0);
+			// OpenGL stores both buffer bindings on the pipeline's VAO.
+			// The replacement and custom pipelines own separate VAOs.
+			cmd->BindVertexBuffer(0, B.m_Vbs[Slot], 0);
+			cmd->BindIndexBuffer(B.m_Ibs[Slot], 0);
+			B.SetActiveTexture(input);
+			B.m_TextureChanged = true;
+			WuiRect uv {r.X / B.m_Viewport.x, r.Y / B.m_Viewport.y, r.W / B.m_Viewport.x, r.H / B.m_Viewport.y};
+			if (!B.m_IsVulkan) { uv.Y = 1 - uv.Y; uv.H = -uv.H; }
+			if (mode == 7) uv = {0,0,1,1};
+			const size_t first = B.m_VertexCount;
+			B.PushQuad(r, fx ? fx->Tint : WuiColor{}, uv);
+			if (B.m_VertexCount == first) return;
+			const float seconds = float(std::fmod(glfwGetTime(), 4096.0));
+			for (size_t k = 0; k < 4; ++k)
+			{
+				auto& vertex = B.m_Vertices[first+k];
+				vertex.Local = {k == 1 || k == 2 ? 1.f : 0.f, k >= 2 ? 1.f : 0.f, mode,
+					fx ? (mode == 3 ? fx->Radius * B.m_PhysicalViewport.x / B.m_Viewport.x : fx->Angle) : 0.f};
+				if (fx) vertex.Params = {fx->Strength, seconds, fx->Speed, fx->Width};
+			}
+			B.Flush();
+		}
+
+		void Push(const WuiDrawCommand& command)
+		{
+			if (!command.Effects || command.Effects->empty()) { Stack.push_back({}); return; }
+			const auto layer = command.Effects->front().Layer;
+			const bool backdrop = layer == UI::UiEffectLayer::Background || layer == UI::UiEffectLayer::Foreground;
+			auto target = backdrop ? Current : Acquire();
+			if (!target) { Stack.push_back({}); return; }
+			Stack.push_back({Current, &command, backdrop});
+			if (!backdrop) { Finish(); Start(target); }
+		}
+
+		void Pop()
+		{
+			if (Stack.empty()) return;
+			const auto scope = Stack.back();
+			Stack.pop_back();
+			if (!scope.Command) return;
+			const auto& rect = scope.Command->Rect;
+			Finish();
+			auto source = Current;
+			const auto original = source;
+			for (const auto& effect : *scope.Command->Effects)
+			{
+				const std::string key = scope.Command->Text + "/" + effect.Key;
+				if (effect.Frozen)
+				{
+					auto found = Snapshots.find(key);
+					if (found != Snapshots.end())
+					{
+						found->second.LastUse = Frame;
+						source = found->second.Snapshot;
+						continue;
+					}
+				}
+				auto target = Acquire();
+				auto program = ProgramFor(effect);
+				auto image = effect.Kind == UI::UiEffectKind::Texture ? WuiTextureRegistry::Get().Resolve(effect.TextureId) : Texture{};
+				if (!target || !program || (effect.Kind == UI::UiEffectKind::Texture && !image))
+				{
+					Warn("UI effect pass unavailable");
+					source = original;
+					break;
+				}
+				Start(target);
+				const float mode = 3.0f + static_cast<float>(effect.Kind);
+				if (image)
+				{
+					Sample(source->Color, rect, 1, Draw);
+					Sample(image, rect, 7, Draw, &effect);
+				}
+				else Sample(source->Color, rect, mode, program, &effect);
+				Finish();
+				source = target;
+				if (effect.Frozen) Snapshots[key] = {source, Frame};
+			}
+			Start(scope.Parent, true);
+			if (source != scope.Parent)
+				Sample(source->Color, rect, 1, scope.Backdrop ? Replace : Draw);
+			// The source and destination above are different. Rebind the ordinary
+			// pipeline before recording any subsequent widget in the same pass.
+			B.m_Cmds[Slot]->BindPipeline(Draw);
+			B.m_Cmds[Slot]->BindDescriptorSet(B.m_GlobalSets[Slot], 0);
+			B.m_Cmds[Slot]->BindVertexBuffer(0, B.m_Vbs[Slot], 0);
+			B.m_Cmds[Slot]->BindIndexBuffer(B.m_Ibs[Slot], 0);
+			B.m_ActiveTexture = B.m_WhiteTexture;
+			B.m_TextureChanged = true;
+		}
+	};
+
+	Rhi::Handle<Rhi::Texture> WuiRhiBackend::CompositedTexture() const
+	{
+		return m_Submitted && m_Composition && m_Composition->Current ? m_Composition->Current->Color : nullptr;
+	}
+
 	void WuiRhiBackend::DrawList(const std::vector<WuiDrawCommand>& commands)
 	{
 		for (const WuiDrawCommand& command : commands)
 		{
 			switch (command.Kind)
 			{
+				case WuiDrawKind::EffectBegin: m_Composition->Push(command); break;
+				case WuiDrawKind::EffectEnd: m_Composition->Pop(); break;
 				case WuiDrawKind::ClipPush:
 				{
 					m_ClipStack.push_back(m_CurrentClip);
@@ -1277,7 +1675,18 @@ namespace World::Wui
 				case WuiDrawKind::Rect: DrawRectCommand(command, false); break;
 				case WuiDrawKind::RectOutline: DrawRectCommand(command, true); break;
 				case WuiDrawKind::Text: DrawText(command); break;
-				case WuiDrawKind::Image: DrawImageCommand(command); break;
+				case WuiDrawKind::Image:
+				{
+					const auto first = m_VertexCount;
+					DrawImageCommand(command);
+					if (m_VertexCount != first && m_ActiveTexture)
+					{
+						const auto format = m_ActiveTexture->GetDesc().Format;
+						if (format == Rhi::Format::R8G8B8A8_SRGB || format == Rhi::Format::B8G8R8A8_SRGB)
+							for (auto i = first; i < m_VertexCount; ++i) m_Vertices[i].Local.z = 8.f;
+					}
+					break;
+				}
 				case WuiDrawKind::Quad: PushQuadVertices(command.Vertices, command.Color); break;
 				case WuiDrawKind::Gradient: PushGradientQuad(command.Rect, command.Corners); break;
 			}
@@ -1286,6 +1695,8 @@ namespace World::Wui
 
 	void WuiRhiBackend::Render(const std::vector<WuiDrawCommand>& commands, const std::vector<WuiDrawCommand>& overlayCommands)
 	{
+		m_Submitted = false;
+		m_UploadedVertexBytes = 0;
 		if (!Renderer::GetDevice())
 			return;
 		if (m_PhysicalViewport.x <= 0.0f || m_PhysicalViewport.y <= 0.0f ||
@@ -1368,20 +1779,37 @@ namespace World::Wui
 		m_ActiveTexture = m_WhiteTexture;
 		m_TextureChanged = true;
 
+		if (!m_Composition || m_Composition->Width != uint32_t(m_PhysicalViewport.x) ||
+			m_Composition->Height != uint32_t(m_PhysicalViewport.y) || m_Composition->Generation != m_SeenShaderGeneration)
+		{
+			auto next = std::make_shared<Composition>(*this);
+			if (!next->Initialize())
+			{
+				WLD_CORE_ERROR("[wui] cannot create linear UI render pass");
+				return;
+			}
+			if (m_Composition)
+			{
+				ReleaseStaleTextureSets();
+				Renderer::QueueRelease([previous = std::move(m_Composition)]() {});
+			}
+			m_Composition = std::move(next);
+		}
 		m_Cmds[slot]->Begin();
 		m_Ubos[slot]->SetData(&m_Projection, sizeof(glm::mat4), 0);
-		Rhi::ClearValue clear;
-		clear.Color = { 0, 0, 0, 0 };
-		m_Cmds[slot]->BeginRenderPass(pass, framebuffer, { clear });
-		m_Cmds[slot]->SetViewport({ 0, 0, m_PhysicalViewport.x, m_PhysicalViewport.y, 0.0f, 1.0f });
-		m_Cmds[slot]->BindPipeline(m_Pipeline);
-		m_Cmds[slot]->BindDescriptorSet(m_GlobalSets[slot], 0);
-		m_Cmds[slot]->BindVertexBuffer(0, m_Vbs[slot], 0);
-		m_Cmds[slot]->BindIndexBuffer(m_Ibs[slot], 0);
-		ApplyScissor(m_CurrentClip);
+		if (!m_Composition->Begin(slot))
+		{
+			m_Cmds[slot]->End();
+			WLD_CORE_ERROR("[wui] cannot acquire composition surface");
+			return;
+		}
 		DrawList(commands);
 		DrawList(overlayCommands);
-		Flush();
+		while (!m_Composition->Stack.empty()) m_Composition->Pop();
+		m_Composition->Finish();
+		m_CurrentClip = { 0, 0, m_Viewport.x, m_Viewport.y };
+		m_Composition->Open(pass, framebuffer, m_Pipeline);
+		m_Composition->Sample(m_Composition->Current->Color, m_CurrentClip, 2, m_Pipeline);
 		m_Cmds[slot]->EndRenderPass();
 		m_Cmds[slot]->End();
 		// DrawText bakes each newly encountered glyph while recording the UI.
@@ -1415,10 +1843,12 @@ namespace World::Wui
 		{
 			Rhi::BlitFramebufferToBackbuffer(m_UiFramebuffer, { m_UiWidth, m_UiHeight });
 		}
+		m_Submitted = true;
 	}
 
 	void WuiRhiBackend::EndFrame(WuiCursor cursor)
 	{
+		EndTextLayout();
 		if (m_UseLocalInput)
 			m_LocalInput.EndFrame();
 		else

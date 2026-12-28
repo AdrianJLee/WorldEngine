@@ -1,5 +1,6 @@
 #include "wldpch.h"
 #include "World/UI/UiResources.h"
+#include "World/UI/UiEntryResolver.h"
 #include "World/UI/UiLuauDocument.h"
 #include "World/Core/Application.h"
 #include "World/Core/Log.h"
@@ -114,7 +115,7 @@ namespace World::UI
 		{
 			std::vector<fs::path> pages;
 			for (const auto& entry : fs::directory_iterator(ui))
-				if (entry.is_regular_file() && (entry.path().extension() == ".wui" || IsUiLayoutModule(entry.path())))
+				if (entry.is_regular_file() && ResolveUiEntry(entry.path().filename().generic_u8string(), {}).Mode == UiEntryMode::Document)
 					pages.push_back(entry.path().filename());
 			const auto index = ui / ".wui-default";
 			if (!pages.empty())

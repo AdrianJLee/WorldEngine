@@ -429,6 +429,7 @@ namespace World
 			startScene.IsDefault = [this] { return m_Manifest.StartScene.empty(); };
 			registry.Register(std::move(startScene));
 		}
+		RegisterUiEntry(false);
 
 		addText("project.content_root", "Startup", SettingType::Path, SettingApply::Restart,
 			"Content Root",

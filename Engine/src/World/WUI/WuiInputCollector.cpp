@@ -34,6 +34,7 @@ namespace World::Wui
 			}
 			if (m_PressFromSystem[button])
 			{
+				Append(WuiEventKind::PointerCancel, button);
 				m_MouseDown[button] = false;
 				m_MouseReleased[button] = true;
 				m_PressFromSystem[button] = false;
@@ -42,6 +43,7 @@ namespace World::Wui
 			}
 			if (m_PressTime[button] >= 0.0 && now - m_PressTime[button] < kInjectedHoldTimeoutSeconds)
 				continue;
+			Append(WuiEventKind::PointerCancel, button);
 			m_MouseDown[button] = false;
 			m_MouseReleased[button] = true;
 			m_PressTime[button] = -1.0;
@@ -53,6 +55,22 @@ namespace World::Wui
 		bool Has(const std::unordered_set<uint32_t>& set, uint32_t key) { return set.find(key) != set.end(); }
 	}
 
+	void WuiInputCollector::SetMount(uint64_t mount)
+	{
+		if (m_Mount == mount)
+			return;
+		Reset();
+		m_Mount = mount;
+	}
+
+	void WuiInputCollector::Append(WuiEventKind kind, uint32_t code, glm::vec2 scroll)
+	{
+		m_Events.push_back({ m_Mount, m_MousePos, scroll, UiScale(), code, kind,
+			Has(m_Down, KeyCodes::LeftControl) || Has(m_Down, KeyCodes::RightControl),
+			Has(m_Down, KeyCodes::LeftShift) || Has(m_Down, KeyCodes::RightShift),
+			Has(m_Down, KeyCodes::LeftAlt) || Has(m_Down, KeyCodes::RightAlt) });
+	}
+
 	void WuiInputCollector::OnKey(uint32_t keyCode, bool down, bool repeat)
 	{
 		if (keyCode == KeyCodes::KPEnter)
@@ -60,17 +78,27 @@ namespace World::Wui
 		if (down)
 		{
 			if (m_Down.insert(keyCode).second)
+			{
 				m_Pressed.push_back(keyCode);
+				Append(WuiEventKind::KeyDown, keyCode);
+			}
 			else if (repeat)
+			{
 				m_Repeated.push_back(keyCode);
+				Append(WuiEventKind::KeyRepeat, keyCode);
+			}
 		}
-		else m_Down.erase(keyCode);
+		else if (m_Down.erase(keyCode))
+			Append(WuiEventKind::KeyUp, keyCode);
 	}
 
 	void WuiInputCollector::OnChar(uint32_t codepoint)
 	{
-		if (codepoint)
+		if (codepoint && codepoint <= 0x10ffff && (codepoint < 0xd800 || codepoint > 0xdfff))
+		{
 			m_Chars.push_back(codepoint);
+			Append(WuiEventKind::Text, codepoint);
+		}
 	}
 
 	void WuiInputCollector::OnMouseButton(int button, bool down)
@@ -79,6 +107,7 @@ namespace World::Wui
 			return;
 		if (down != m_MouseDown[button])
 		{
+			Append(down ? WuiEventKind::PointerDown : WuiEventKind::PointerUp, button);
 			if (down) m_MouseClicked[button] = true;
 			else m_MouseReleased[button] = true;
 		}
@@ -105,18 +134,23 @@ namespace World::Wui
 	{
 		const float scale = UiScale() > 0.0f ? UiScale() : 1.0f;
 		m_MousePos = { x / scale, y / scale };
+		Append(WuiEventKind::PointerMove);
 	}
 
 	void WuiInputCollector::OnMouseScroll(float dx, float dy)
 	{
 		m_Wheel += dy;
-		(void)dx;
+		Append(WuiEventKind::Wheel, 0, { dx, dy });
 	}
 
 	void WuiInputCollector::ResetMouseState()
 	{
+		m_Events.erase(std::remove_if(m_Events.begin(), m_Events.end(),
+			[](const auto& event) { return event.Kind <= WuiEventKind::Wheel; }), m_Events.end());
 		for (int i = 0; i < 3; ++i)
 		{
+			if (m_MouseDown[i])
+				Append(WuiEventKind::PointerCancel, i);
 			m_MouseDown[i] = false;
 			m_PrevMouseDown[i] = false;
 			m_MouseClicked[i] = false;
@@ -132,6 +166,7 @@ namespace World::Wui
 	{
 		m_SnapshotRead = false;
 		ResetMouseState();
+		m_Events.clear();
 		m_Down.clear();
 		m_Pressed.clear();
 		m_Repeated.clear();
@@ -148,6 +183,8 @@ namespace World::Wui
 			m_SnapshotRead = true;
 		}
 		out.MousePos = m_MousePos;
+		out.Events = m_Events;
+		out.SourceMount = m_Mount;
 		out.ViewportSize = viewport;
 		out.FPS = fps;
 		out.Wheel = m_Wheel;
@@ -171,6 +208,7 @@ namespace World::Wui
 	void WuiInputCollector::BeginFrame(WuiInputState& out, glm::vec2 viewport, float fps)
 	{
 		PeekFrame(out, viewport, fps);
+		m_Events.clear();
 		for (int i = 0; i < 3; ++i)
 		{
 			m_MouseClicked[i] = false;

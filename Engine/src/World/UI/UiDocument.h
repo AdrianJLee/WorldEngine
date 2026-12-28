@@ -110,6 +110,10 @@ namespace World::UI
 		std::string_view value);
 	WLD_API bool ValidateUiTokens(const UiDocument& doc, std::vector<UiValidationIssue>* issues);
 
+	// Written means that publication succeeded. The caller must independently
+	// read the destination before clearing the editor's dirty state.
+	enum class UiWriteResult { NotWritten, Written, NeedsReview };
+
 	class WLD_API UiDocumentIO
 	{
 	public:
@@ -120,6 +124,8 @@ namespace World::UI
 		// bytes, including comments and line endings, must still match.
 		static bool WriteSource(const std::filesystem::path& path, const std::string& text,
 			const std::string* expected, std::string* error = nullptr);
+		static UiWriteResult WriteSourceChecked(const std::filesystem::path& path, const std::string& text,
+			const std::string* expected, std::string* error = nullptr, std::filesystem::path* recovery = nullptr);
 		static bool SaveFile(const std::filesystem::path& path, const UiDocument& doc, std::string* error = nullptr);
 	};
 }

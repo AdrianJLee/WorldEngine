@@ -11,6 +11,7 @@ namespace World::Wui
 	class WLD_API WuiInputCollector
 	{
 	public:
+		void SetMount(uint64_t mount);
 		void OnKey(uint32_t keyCode, bool down, bool repeat);
 		void OnChar(uint32_t codepoint);
 		void OnMouseButton(int button, bool down);
@@ -27,6 +28,9 @@ namespace World::Wui
 		void SyncButtonsWithSystem();
 
 	private:
+		void Append(WuiEventKind kind, uint32_t code = 0, glm::vec2 scroll = {});
+		std::vector<WuiInputEvent> m_Events;
+		uint64_t m_Mount = 0;
 		static constexpr double kInjectedHoldTimeoutSeconds = 5.0;
 
 		std::unordered_set<uint32_t> m_Down;

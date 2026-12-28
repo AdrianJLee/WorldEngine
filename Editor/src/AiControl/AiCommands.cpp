@@ -1101,9 +1101,9 @@ namespace World
 
 		addCmd("ui.open", "Open a panel by id or path.", CommandEffect::Write, CommandScope::EditorOnly, "{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\"}}}");
 		addCmd("ui.close", "Close an open panel by id.", CommandEffect::Write, CommandScope::EditorOnly, "{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\"}}}");
-		addCmd("ui.invoke", "Invoke an accessible UI widget by id or label.", CommandEffect::Exec, CommandScope::EditorOnly, "{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\"},\"label\":{\"type\":\"string\"},\"value\":{\"type\":\"string\"}}}");
-		addCmd("ui.type", "Type text into an editable UI widget.", CommandEffect::Exec, CommandScope::EditorOnly, "{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"}}}");
-		addCmd("ui.key", "Inject a virtual key event into UI.", CommandEffect::Exec, CommandScope::EditorOnly, "{\"type\":\"object\",\"properties\":{\"key\":{\"type\":\"string\"}}}");
+		addCmd("ui.invoke", "Invoke a unique visible widget by id or label. Use window, panel and kind to disambiguate.", CommandEffect::Exec, CommandScope::EditorOnly, "{\"type\":\"object\",\"properties\":{\"kind\":{\"type\":\"string\"},\"panel\":{\"type\":\"string\"},\"window\":{\"type\":\"string\"},\"id\":{\"type\":\"string\"},\"label\":{\"type\":\"string\"},\"value\":{\"type\":\"string\"}}}");
+		addCmd("ui.type", "Type text into an editable UI widget.", CommandEffect::Exec, CommandScope::EditorOnly, "{\"type\":\"object\",\"properties\":{\"kind\":{\"type\":\"string\"},\"panel\":{\"type\":\"string\"},\"window\":{\"type\":\"string\"},\"text\":{\"type\":\"string\"}}}");
+		addCmd("ui.key", "Inject a virtual key event into UI.", CommandEffect::Exec, CommandScope::EditorOnly, "{\"type\":\"object\",\"properties\":{\"kind\":{\"type\":\"string\"},\"panel\":{\"type\":\"string\"},\"window\":{\"type\":\"string\"},\"key\":{\"type\":\"string\"}}}");
 		addCmd("ui.tree", "Dump the accessibility tree hierarchy for a window.", CommandEffect::Read, CommandScope::EditorOnly, "{\"type\":\"object\",\"properties\":{\"window\":{\"type\":\"string\"}}}");
 		addCmd("ui.windows", "List all active windows and accessibility roots.", CommandEffect::Read, CommandScope::EditorOnly);
 		addCmd("ui.resize", "Resize window or viewport.", CommandEffect::Write, CommandScope::EditorOnly, "{\"type\":\"object\",\"properties\":{\"width\":{\"type\":\"number\"},\"height\":{\"type\":\"number\"}}}");
@@ -1243,16 +1243,42 @@ namespace World
 		{
 			const Wui::WuiAccessibility& tree = Wui::WuiAccessibility::Get();
 			const Wui::WuiAccessNode* node = nullptr;
-			if (!arg("id").empty())
-				node = tree.Find(static_cast<Wui::WuiId>(std::strtoull(arg("id").c_str(), nullptr, 10)));
-			else
-				node = tree.FindByLabel(arg("label"), arg("kind"));
+			const auto id = arg("id");
+			const auto window = arg("window"), panel = arg("panel");
+			auto kind = arg("kind"), label = arg("label");
+			if (id.empty() && kind.empty())
+			{
+				const auto separator = label.find(':');
+				if (separator != std::string::npos)
+				{
+					kind = label.substr(0, separator);
+					label.erase(0, separator + 1);
+				}
+			}
+			if (id.empty() && label.empty())
+			{
+				message = "specify an accessible id or label";
+				return nullptr;
+			}
+			for (const auto& candidate : tree.Nodes())
+			{
+				if ((!id.empty() && id != std::to_string(candidate.Id)) ||
+					(!label.empty() && label != candidate.Label) || (!kind.empty() && kind != candidate.Kind) ||
+					(!window.empty() && window != candidate.Window) || (!panel.empty() && panel != candidate.Panel))
+					continue;
+				if (node)
+				{
+					message = "ambiguous UI target. Specify window, panel, kind and id from ui.tree";
+					return nullptr;
+				}
+				node = &candidate;
+			}
 			if (!node)
 			{
 				message = "no matching ui node (id/label); call ui.tree first";
 				return nullptr;
 			}
-			if (!node->Interactive || !node->Enabled)
+			if (!node->Visible || !node->Interactive || !node->Enabled)
 			{
 				message = node->Visible
 					? ("ui node is not interactive/enabled: " + node->Kind + " '" + node->Label + "'")
@@ -1553,7 +1579,7 @@ namespace World
 				error = message;
 				return false;
 			}
-			const glm::vec2 center { node->Rect.X + node->Rect.W * 0.5f, node->Rect.Y + node->Rect.H * 0.5f };
+			const glm::vec2 center { node->HitRect.X + node->HitRect.W * 0.5f, node->HitRect.Y + node->HitRect.H * 0.5f };
 			int button = 0;
 			if (args.count("button"))
 				button = std::atoi(arg("button").c_str());
@@ -1561,7 +1587,11 @@ namespace World
 				button = 0;
 			const bool ctrl = args.count("ctrl") && arg("ctrl") == "1";
 			const bool shift = args.count("shift") && arg("shift") == "1";
-			Wui::WuiScriptedInput::Get().QueueClick(node->Window, center, button, ctrl, shift);
+			if (!Wui::WuiScriptedInput::Get().QueueInvoke(*node, button, ctrl, shift))
+			{
+				error = "target is stale, clipped or unavailable. Refresh ui.tree";
+				return false;
+			}
 			result = "queued " + node->Kind + " '" + node->Label + "' at ("
 				+ std::to_string(static_cast<int>(center.x)) + "," + std::to_string(static_cast<int>(center.y))
 				+ ") window=" + node->Window;
@@ -1586,7 +1616,7 @@ namespace World
 					error = message.empty() ? "ui.wheel needs id/label or x/y" : message;
 					return false;
 				}
-				position = { node->Rect.X + node->Rect.W * 0.5f, node->Rect.Y + node->Rect.H * 0.5f };
+				position = { node->HitRect.X + node->HitRect.W * 0.5f, node->HitRect.Y + node->HitRect.H * 0.5f };
 				windowKey = node->Window;
 			}
 			const float delta = args.count("delta") ? std::strtof(arg("delta").c_str(), nullptr) : 1.0f;
@@ -1706,8 +1736,11 @@ namespace World
 				error = "ui.type needs text";
 				return false;
 			}
-			const glm::vec2 center { node->Rect.X + node->Rect.W * 0.5f, node->Rect.Y + node->Rect.H * 0.5f };
-			Wui::WuiScriptedInput::Get().QueueClick(node->Window, center);
+			if (!Wui::WuiScriptedInput::Get().QueueInvoke(*node))
+			{
+				error = "text target unavailable. Refresh ui.tree";
+				return false;
+			}
 			Wui::WuiScriptedInput::Get().QueueType(node->Window, text);
 			result = "queued type " + std::to_string(Utf8CodepointCount(text)) + " chars into "
 				+ node->Kind + " '" + node->Label + "' window=" + node->Window;
@@ -1780,7 +1813,8 @@ namespace World
 				return true;
 			}
 			panel = normalizePanel(panel);
-			m_Shell.OpenOrFocusIndependentWindow(panel);
+			if (!m_Shell.AiActivatePanel(panel, &error)) return false;
+			error.clear();
 			result = "opened " + panel;
 			return true;
 		}
@@ -1808,12 +1842,13 @@ namespace World
 				error = "missing panel";
 				return false;
 			}
-			if (!m_Shell.AiTogglePanel(panel))
+			const bool close = cmd == "ui.close";
+			if (!(close ? m_Shell.AiClosePanel(panel) : m_Shell.AiTogglePanel(panel)))
 			{
-				error = "cannot toggle panel '" + panel + "' (undeclared or no UI context yet)";
+				error = "cannot " + cmd + " panel '" + panel + "' (unavailable or waiting for confirmation)";
 				return false;
 			}
-			result = "toggled " + panel;
+			result = (close ? "closed " : "toggled ") + panel;
 			return true;
 		}
 // ----------------------------------------------------------------------------

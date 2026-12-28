@@ -3,7 +3,8 @@
 #include "World/Utils/Paths.h"
 #include "World/Renderer/TextureAtlas.h"
 #include "World/UI/UiNodeRegistry.h"
-#include <yaml-cpp/yaml.h>
+#include "World/UI/UiThemeResolver.h"
+#include "World/UI/UiThemePackages.h"
 #include "World/WUI/WuiAccessibility.h"
 #include "World/WUI/WuiLocalization.h"
 #include "World/WUI/WuiWidgets.h"
@@ -13,16 +14,14 @@
 #include <cmath>
 #include <cctype>
 #include <cstdlib>
-#include <stdexcept>
 #include <filesystem>
-#include <fstream>
 #include <sstream>
 
 namespace World
 {
 	namespace
 	{
-		const std::vector<std::string> kBuiltInThemes { "Ember", "Orbit", "Plain", "Pop" };
+		const std::vector<std::string> kBuiltInThemes { "ui/soft", "ui/flat", "ui/contrast" };
 
 		void SetLocal(UI::UiNode& node, const std::string& name, const std::string& value)
 		{
@@ -42,16 +41,6 @@ namespace World
 	namespace
 	{
 		namespace fs = std::filesystem;
-		std::string ReadTheme(const fs::path& file)
-		{
-			std::ifstream input(file, std::ios::binary);
-			if (!input) throw std::runtime_error("Cannot open " + file.u8string());
-			std::ostringstream stream;
-			stream << input.rdbuf();
-			if (input.bad()) throw std::runtime_error("Cannot read " + file.u8string());
-			return stream.str();
-		}
-
 		bool RelativeAsset(const fs::path& path)
 		{
 			const auto normal = path.lexically_normal();
@@ -114,60 +103,10 @@ namespace World
 
 	bool UiDesignerPanel::CreateThemeAsset(const std::string& source, const fs::path& target, std::string* error)
 	{
-		std::error_code ec;
-		const auto parent = fs::weakly_canonical(target.parent_path(), ec);
-		const auto root = fs::weakly_canonical(Paths::AssetRoot(), ec);
-		const auto relative = parent.lexically_relative(root);
-		if (ec || root.empty() || target.extension() != ".wuitheme" || (parent != root && !RelativeAsset(relative)))
-		{
-			if (error) *error = Wui::Tr("panel.ui_designer.game.theme_path", "Choose a project .wuitheme path");
-			return false;
-		}
-		auto temp = target;
-		temp += "." + UI::NewUiKey() + ".tmp";
-		try
-		{
-			const auto builtIn = std::find(kBuiltInThemes.begin(), kBuiltInThemes.end(), source);
-			const auto file = builtIn == kBuiltInThemes.end() ? ResourceDiskPath(source)
-				: Paths::EngineContentRoot() / "ui/themes" / (source + ".wuitheme");
-			if (file.extension() != ".wuitheme") throw std::runtime_error("Invalid theme source");
-			auto theme = YAML::Load(ReadTheme(file));
-			if (theme["FormatVersion"].as<int>() != 1 || !theme["Palette"].IsMap() || !theme["Controls"].IsMap())
-				throw std::runtime_error("Invalid theme: " + file.u8string());
-			const auto id = UI::NewUiKey();
-			theme["Id"] = id;
-			theme["Name"] = target.stem().u8string();
-			const auto encoded = YAML::Dump(theme) + "\n";
-			fs::create_directories(parent);
-			{
-				std::ofstream out(temp, std::ios::binary | std::ios::trunc);
-				out.write(encoded.data(), static_cast<std::streamsize>(encoded.size()));
-				out.close();
-				if (!out) throw std::runtime_error("Cannot write " + temp.u8string());
-			}
-			const auto verify = [&](const fs::path& path)
-			{
-				const auto bytes = ReadTheme(path);
-				const auto reloaded = YAML::Load(bytes);
-				if (bytes != encoded || reloaded["Id"].as<std::string>() != id ||
-					reloaded["Name"].as<std::string>() != target.stem().u8string() ||
-					YAML::Dump(reloaded["Palette"]) != YAML::Dump(theme["Palette"]) ||
-					YAML::Dump(reloaded["Controls"]) != YAML::Dump(theme["Controls"]))
-					throw std::runtime_error("Theme round trip failed: " + path.u8string());
-			};
-			verify(temp);
-			// A concurrently created asset must not be replaced.
-			fs::create_hard_link(temp, target);
-			fs::remove(temp, ec);
-			verify(target);
-			return true;
-		}
-		catch (const std::exception& exception)
-		{
-			fs::remove(temp, ec);
-			if (error) *error = exception.what();
-			return false;
-		}
+		std::string problem;
+		const bool copied = UI::CopyUiThemeAsset(source, Paths::AssetRoot(), target, problem);
+		if (error) *error = problem;
+		return copied;
 	}
 
 	bool UiDesignerPanel::SetGameAsset(UI::UiNode& node, const std::string& path)
@@ -198,7 +137,7 @@ namespace World
 			}
 			sprite = Property(&node, "sprite");
 			if (!atlas->FindSubTexture(sprite))
-				sprite = node.Type == "Panel" ? "panel" : node.Type == "Button" ? "button" : "heart";
+				sprite = node.Type == "Panel" ? "panel" : node.Type == "Button" ? "button" : atlas->GetAllSubTextures().front().Name;
 			if (!atlas->FindSubTexture(sprite)) sprite = atlas->GetAllSubTextures().front().Name;
 		}
 		CommitNodeEdit();
@@ -301,7 +240,7 @@ namespace World
 					scroll = true;
 				}
 			}
-			if (CanSkin(node.Type) && m_GamePreviewState != 5)
+			if (CanSkin(node.Type))
 				GameAssetTarget(ctx, host, node.Id, Intersection(clipped, device), "ui-canvas");
 			if (m_ShowClickAreas && !(m_GamePreviewState == 4 && node.Id == m_SelectedId) && UI::UiInputRouter::CanFocus(m_Screen, node))
 			{
@@ -382,7 +321,7 @@ namespace World
 	}
 
 
-	void UiDesignerPanel::DrawGameTools(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host)
+	void UiDesignerPanel::DrawGameTools(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host, float& y)
 	{
 		if (rect.W < 120 || rect.H < 24) return;
 		const auto& theme = host.Theme();
@@ -390,9 +329,6 @@ namespace World
 		const auto* resolved = node ? m_Screen.Document().FindNode(node->Id) : nullptr;
 		const auto& game = m_Screen.GameTheme();
 		const std::string owner = m_Path.generic_u8string() + "#" + (node ? node->Id : "");
-		Wui::PanelBackground(ctx, rect, theme.PanelBg, theme.Radius);
-		Wui::BeginScrollArea(ctx, rect, m_GameToolsHeight, m_GameToolsScroll, theme, Wui::HashId("ui_designer.game.scroll"));
-		float y = rect.Y + 4 - m_GameToolsScroll;
 		const float width = rect.W - 24;
 		auto row = [&]()
 		{
@@ -418,7 +354,7 @@ namespace World
 			{
 				m_PendingEditValid = true;
 				m_PendingEditBatch = true;
-				m_PendingEditName = Wui::Tr("panel.ui_designer.tab.game", "Game style");
+				m_PendingEditName = Wui::Tr("panel.ui_designer.appearance", "Appearance");
 				m_PendingEditNodeId = m_SelectedId;
 				m_PendingEditBeforeDoc = m_Document;
 			}
@@ -515,17 +451,21 @@ namespace World
 
 		if (group("theme", Wui::Tr("panel.ui_designer.game.appearance", "Game theme"), m_GameThemeOpen))
 		{
-			auto options = kBuiltInThemes;
-			const auto found = std::find(options.begin(), options.end(), m_Document.Theme);
-			int selected = int(found - options.begin());
-			if (found == options.end()) options.push_back(m_Document.Theme.empty() ?
+			std::vector<std::string> options {
+				Wui::Tr("panel.ui_themes.soft", "Soft layers"),
+				Wui::Tr("panel.ui_themes.flat", "Minimal flat"),
+				Wui::Tr("panel.ui_themes.contrast", "High contrast") };
+			const auto found = std::find(kBuiltInThemes.begin(), kBuiltInThemes.end(), m_Document.Theme);
+			int selected = int(found - kBuiltInThemes.begin());
+			if (found == kBuiltInThemes.end()) options.push_back(m_Document.Theme.empty() ?
 				Wui::Tr("panel.ui_designer.game.default", "Default") : m_Document.Theme);
 			if (combo("theme.select", Wui::Tr("panel.ui_designer.source.theme", "Theme"), options, selected,
 				Wui::Tr("panel.ui_designer.game.theme_tip", "Change the whole page without altering its actions or bindings.")) &&
-				selected >= 0 && size_t(selected) < kBuiltInThemes.size())
+				!m_ReadOnly && selected >= 0 && size_t(selected) < kBuiltInThemes.size())
 			{
 				edit();
 				m_Document.Theme = kBuiltInThemes[selected];
+				UI::SetUiHighContrast(m_Document, false);
 				m_GameThemeInput.clear();
 				m_GameAssetOwner.clear();
 			}
@@ -535,8 +475,9 @@ namespace World
 			{
 				std::replace(m_GameThemeInput.begin(), m_GameThemeInput.end(), '\\', '/');
 				const auto path = fs::u8path(m_GameThemeInput);
-				const bool builtIn = std::find(kBuiltInThemes.begin(), kBuiltInThemes.end(), m_GameThemeInput) != kBuiltInThemes.end();
-				if (builtIn || (RelativeAsset(path) && path.extension() == ".wuitheme"))
+				const bool builtIn = UI::IsNeutralUiTheme(m_GameThemeInput) || m_GameThemeInput == "ui/default"
+					|| m_GameThemeInput == "Ember" || m_GameThemeInput == "Orbit" || m_GameThemeInput == "Plain" || m_GameThemeInput == "Pop";
+				if (!m_ReadOnly && (builtIn || (RelativeAsset(path) && path.extension() == ".wuitheme")))
 				{
 					edit();
 					m_Document.Theme = m_GameThemeInput;
@@ -545,9 +486,9 @@ namespace World
 				else m_Status = Wui::Tr("panel.ui_designer.game.theme_path", "Choose a project .wuitheme path");
 			}
 			if (button("theme.duplicate", Wui::Tr("panel.ui_designer.game.copy", "Copy to project and apply"),
-				Wui::Tr("panel.ui_designer.game.copy_tip", "Create a new theme in ui/ with its own ID. Keep the original resources.")))
+				Wui::Tr("panel.ui_themes.copy_tip", "Copy the theme and all referenced artwork into this project with a new identity."), !m_ReadOnly))
 			{
-				const std::string source = themePath.empty() || themePath == "ui/default" ? "Ember" : themePath;
+				const std::string source = themePath.empty() || themePath == "ui/default" ? "ui/soft" : themePath;
 				const auto stem = fs::u8path(source).stem().u8string();
 				auto path = ContentRoot() / "ui" / fs::u8path(stem + ".wuitheme");
 				std::error_code ec;
@@ -563,6 +504,7 @@ namespace World
 				}
 				else m_Status = error;
 			}
+			DrawThemePackages(ctx, rect, host, y, edit);
 			if (!m_Screen.ThemeDiagnostic().empty()) note(m_Screen.ThemeDiagnostic(), theme.Warning);
 		}
 
@@ -628,12 +570,11 @@ namespace World
 			const std::vector<std::string> states {
 				Wui::Tr("panel.ui_designer.game.default", "Default"), Wui::Tr("panel.ui_designer.game.hover", "Hover"),
 				Wui::Tr("panel.ui_designer.game.pressed", "Pressed"), Wui::Tr("panel.ui_designer.game.focus", "Focus"),
-				Wui::Tr("panel.ui_designer.game.disabled", "Disabled"), Wui::Tr("panel.ui_designer.game.pointer", "Test pointer") };
+				Wui::Tr("panel.ui_designer.game.disabled", "Disabled") };
 			if (combo("preview.state", Wui::Tr("panel.ui_designer.game.state", "Preview state"), states, m_GamePreviewState,
-				Wui::Tr("panel.ui_designer.game.state_tip", "Test pointer runs local hover and press transitions without firing gameplay actions.")))
+				Wui::Tr("panel.ui_designer.game.state_tip", "Preview appearance only. Use Simulate to interact with the current draft.")))
 			{
-				m_GamePreviewState = std::clamp(m_GamePreviewState, 0, 5);
-				m_GameProbe.Reset();
+				m_GamePreviewState = std::clamp(m_GamePreviewState, 0, 4);
 				CancelDrag();
 			}
 			toggle("preview.reduced", Wui::Tr("panel.ui_designer.game.preview_reduced", "Low motion"),
@@ -654,7 +595,7 @@ namespace World
 				if (node->Type == "Button")
 				{
 					static const std::array<std::string, 5> keys { "default", "hover", "pressed", "focus", "disabled" };
-					const int state = std::clamp(m_GamePreviewState == 5 ? 0 : m_GamePreviewState, 0, 4);
+					const int state = std::clamp(m_GamePreviewState, 0, 4);
 					const auto& suffix = keys[state];
 					const std::array<Wui::WuiColor, 5> bg { game.ButtonBg, game.ButtonHover, game.ActiveBg, game.ButtonBg, game.ContentBg };
 					const std::array<Wui::WuiColor, 5> edge { game.Border, game.BorderStrong, game.Accent, game.FocusRing, game.Border };
@@ -701,23 +642,30 @@ namespace World
 			GameAssetTarget(ctx, host, node->Id, Intersection(box, rect), "ui-style");
 			if (image)
 			{
-				const std::vector<std::string> icons { "heart", "shield", "bag", "star" };
-				int icon = -1;
-				if (!node->FindProp("texture") && !node->FindProp("atlas"))
+				// A blank Image does not inherit the atlas until a sprite is
+				// chosen. Ask the active theme for its image catalog directly.
+				auto& catalog = ctx.Persist<std::pair<std::string, std::string>>(id("theme.catalog"), {});
+				if (catalog.first != m_Document.Theme)
+					catalog = { m_Document.Theme, UI::UiThemeAtlas(m_Document.Theme) };
+				const auto source = catalog.second.empty() ? nullptr : TextureAtlas::GetOrLoad(catalog.second);
+				if (source && source->GetSubTextureCount())
 				{
-					const auto match = std::find(icons.begin(), icons.end(), sprite);
-					if (match != icons.end()) icon = static_cast<int>(match - icons.begin());
-				}
-				auto options = icons;
-				options.insert(options.begin(), Wui::Tr("panel.ui_designer.game.custom", "Custom"));
-				++icon;
-				if (combo("icon", Wui::Tr("panel.ui_designer.game.icon", "Theme icon"), options, icon,
-					Wui::Tr("panel.ui_designer.game.icon_tip", "Use the active theme's atlas. Changing theme will also update this icon.")) &&
-					icon > 0 && size_t(icon) <= icons.size())
-				{
-					edit();
-					for (const char* key : { "texture", "atlas", "textureId" }) ClearLocal(*node, key);
-					SetLocal(*node, "sprite", icons[icon - 1]);
+					std::vector<std::string> options { Wui::Tr("panel.ui_designer.game.custom", "Custom") };
+					int icon = 0;
+					for (const auto& item : source->GetAllSubTextures())
+					{
+						if (!node->FindProp("texture") && !node->FindProp("atlas") && item.Name == sprite)
+							icon = static_cast<int>(options.size());
+						options.push_back(item.Name);
+					}
+					if (combo("icon", Wui::Tr("panel.ui_designer.game.icon", "Theme icon"), options, icon,
+						Wui::Tr("panel.ui_designer.game.icon_tip", "Use the active theme's atlas. Changing theme will also update this icon.")) &&
+						icon > 0 && size_t(icon) < options.size())
+					{
+						edit();
+						for (const char* key : { "texture", "atlas", "textureId" }) ClearLocal(*node, key);
+						SetLocal(*node, "sprite", options[icon]);
+					}
 				}
 			}
 			const auto atlas = IsAtlas(asset) ? TextureAtlas::GetOrLoad(asset) : nullptr;
@@ -834,7 +782,5 @@ namespace World
 			}
 		}
 		if (!node) note(Wui::Tr("panel.ui_designer.game.select", "Select a control for local overrides."), theme.TextMuted);
-		m_GameToolsHeight = std::max(rect.H, y - rect.Y + m_GameToolsScroll + 8);
-		Wui::EndScrollArea(ctx);
 	}
 }

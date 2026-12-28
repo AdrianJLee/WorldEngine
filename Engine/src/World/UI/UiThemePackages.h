@@ -1,0 +1,26 @@
+#pragma once
+
+#include "World/UI/UiDocument.h"
+#include <set>
+
+namespace World::UI
+{
+	struct UiThemePackagePreview
+	{
+		std::string Name, Version, Source, Digest, Theme;
+		std::vector<std::string> Files;
+	};
+
+	// root is the project's asset root, not the manifest or executable directory.
+	WLD_API bool PreviewUiThemePackage(const std::string& name, const std::filesystem::path& root,
+		const UiDocument* page, UiThemePackagePreview& preview, std::string& error);
+	WLD_API bool InstallUiThemePackage(const std::string& name, const std::filesystem::path& root,
+		std::string& logical, std::string& error, const UiDocument* page = nullptr,
+		const std::string& expectedDigest = {});
+	WLD_API bool CopyUiThemeAsset(const std::string& source, const std::filesystem::path& root,
+		const std::filesystem::path& target, std::string& error);
+	WLD_API bool IsManagedUiThemeAsset(const std::string& logical);
+	WLD_API bool CollectUiThemeDependencies(const std::filesystem::path& root,
+		const std::filesystem::path& cooked, const std::set<std::string>& current,
+		std::set<std::string>& included, std::string& error);
+}

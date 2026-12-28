@@ -6,6 +6,38 @@
 
 namespace World::Gameplay
 {
+	namespace
+	{
+		// EventBus lives in GameApp, also used across the Game DLL boundary.
+		// Keep the public event and bus layouts unchanged. Each dispatch frame owns
+		// its cancellation list so a new level may enqueue the same event type.
+		struct DeferredBatch
+		{
+			static thread_local DeferredBatch* Current;
+			EventBus* Bus;
+			DeferredBatch* Parent;
+			std::vector<uint32_t> Cancelled;
+			bool AllCancelled = false;
+
+			explicit DeferredBatch(EventBus* bus) : Bus(bus), Parent(Current) { Current = this; }
+			~DeferredBatch() { Current = Parent; }
+			bool IsCancelled(uint32_t typeId) const
+			{
+				return AllCancelled || std::find(Cancelled.begin(), Cancelled.end(), typeId) != Cancelled.end();
+			}
+		};
+		thread_local DeferredBatch* DeferredBatch::Current = nullptr;
+	}
+
+	void EventBus::CancelPending(uint32_t typeId)
+	{
+		m_Pending.erase(std::remove_if(m_Pending.begin(), m_Pending.end(),
+			[typeId](const EventValue& event) { return event.TypeId == typeId; }), m_Pending.end());
+		for (auto* frame = DeferredBatch::Current; frame; frame = frame->Parent)
+			if (frame->Bus == this && !frame->IsCancelled(typeId))
+				frame->Cancelled.push_back(typeId);
+	}
+
 	EventBus::Subscription EventBus::SubscribeRaw(uint32_t typeId, Handler handler)
 	{
 		Entry entry;
@@ -76,13 +108,20 @@ namespace World::Gameplay
 		std::vector<EventValue> batch;
 		batch.swap(m_Pending);
 
+		DeferredBatch frame(this);
+		uint32_t dispatched = 0;
 		const DispatchGuard guard(*this);
 		for (const EventValue& value : batch)
 		{
+			if (frame.IsCancelled(value.TypeId))
+				continue;
+			++dispatched;
 			m_Emitted++;
 			const size_t count = m_Entries.size();
 			for (size_t i = 0; i < count && i < m_Entries.size(); ++i)
 			{
+				if (frame.IsCancelled(value.TypeId))
+					break;
 				Entry& entry = m_Entries[i];
 				if (entry.Removed || entry.TypeId != value.TypeId || !entry.Callback)
 					continue;
@@ -93,7 +132,7 @@ namespace World::Gameplay
 		if (!m_Dispatching)
 			m_Entries.erase(std::remove_if(m_Entries.begin(), m_Entries.end(),
 				[](const Entry& e) { return e.Removed; }), m_Entries.end());
-		return static_cast<uint32_t>(batch.size());
+		return dispatched;
 	}
 
 	void EventBus::InvokeHandlerGuarded(const Handler& handler, const EventValue& value)
@@ -126,6 +165,9 @@ namespace World::Gameplay
 
 	void EventBus::Clear()
 	{
+		for (auto* frame = DeferredBatch::Current; frame; frame = frame->Parent)
+			if (frame->Bus == this)
+				frame->AllCancelled = true;
 		m_Entries.clear();
 		m_Pending.clear();
 		m_Dispatching = false;

@@ -8,6 +8,8 @@
 #include "World/Gameplay/Framework/EventBus.h"
 #include "World/Script/Runtime/ScriptEngine.h"
 #include "World/UI/UiCommandRouter.h"
+#include "World/UI/UiHost.h"
+#include "World/Script/Runtime/UiActionPayload.h"
 #include "World/Script/Vm/LuauVm.h"
 #include "World/Script/Vm/ScriptBindingContext.h"
 #include "World/Script/Vm/ScriptRef.h"
@@ -129,11 +131,29 @@ namespace
 		command.PageInstance = UINT64_MAX - 1;
 		command.Value = std::string(2048, 'v');
 		command.Command = std::string(160, 'a') + "A";
+		// Check the full unsigned range at the serialization boundary. These
+		// sentinel values are not live pages and must not bypass host validation.
+		auto payload = vm.CreateTable();
+		CHECK(LuauDetail::WriteUiActionPayload(payload, command, UINT64_MAX));
+		std::string number;
+		CHECK(payload.GetField("pageInstance").AsString(&number) && number == "18446744073709551614");
+		CHECK(payload.GetField("activationId").AsString(&number) && number == "18446744073709551615");
+		queue.Push(command);
+		CHECK(UiCommandRouter::Dispatch(queue, bus).Dispatched == 0);
+		UiHost host;
+		const auto assets = std::filesystem::absolute("templates/project-example/assets");
+		host.InitializeForLevels(assets);
+		CHECK(host.OpenDocument(assets / "ui/hud.wui"));
+		const auto page = host.PageInstance(host.Screen());
+		CHECK(page != 0);
+		command.PageInstance = page;
 		queue.Push(command);
 		command.Command.back() = 'B';
-		command.PageInstance = UINT64_MAX;
 		queue.Push(command);
 		CHECK(UiCommandRouter::Dispatch(queue, bus).Dispatched == 2);
+		host.CloseDocument();
+		CHECK(UiCommandRouter::Dispatch(queue, bus).Dispatched == 0);
+		CHECK(ScriptScopeManager::ScopeEnvironment(first).SetField("expectedPage", ScriptValue::String(std::to_string(page))));
 		CHECK(bus.GetPendingCount() == 0);
 		CHECK(vm.RunStringInEnvironment(R"luau(
 			assert(#seen == 2)
@@ -141,7 +161,7 @@ namespace
 			assert(seen[1].action == string.rep("a", 160) .. "A" and seen[2].action == string.rep("a", 160) .. "B")
 			assert(seen[1].nodeId == string.rep("n", 80) and seen[1].value == string.rep("v", 2048))
 			assert(seen[1].documentKey == string.rep("d", 96) and seen[1].nodeKey == string.rep("k", 96))
-			assert(seen[1].pageInstance == "18446744073709551614" and seen[2].pageInstance == "18446744073709551615")
+			assert(seen[1].pageInstance == expectedPage and seen[2].pageInstance == expectedPage)
 			assert(type(seen[1].activationId) == "string" and seen[1].activationId ~= seen[2].activationId)
 		)luau", "=ui-full-payload", ScriptScopeManager::ScopeEnvironment(first), &error));
 

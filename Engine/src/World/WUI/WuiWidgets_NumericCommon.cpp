@@ -1,5 +1,8 @@
 #include "WuiWidgets_Internal.h"
+#include "World/WUI/WuiTree.h"
 #include "World/WUI/Widgets/WuiChrome.h"
+#include <cerrno>
+#include <limits>
 
 namespace World::Wui
 {
@@ -28,7 +31,7 @@ bool ParseFloatText(const std::string& text, float* out){
 				return false;
 			while (*end == ' ' || *end == '\t' || *end == '\r' || *end == '\n')
 				++end;
-			if (*end != 0 || !std::isfinite(parsed))
+			if (*end != 0 || !std::isfinite(parsed) || std::abs(parsed) > std::numeric_limits<float>::max())
 				return false;
 			*out = static_cast<float>(parsed);
 			return true;
@@ -39,8 +42,9 @@ bool ParseIntText(const std::string& text, int64_t* out){
 			if (out == nullptr)
 				return false;
 			char* end = nullptr;
+			errno = 0;
 			const long long parsed = std::strtoll(text.c_str(), &end, 10);
-			if (end == text.c_str())
+			if (end == text.c_str() || errno == ERANGE)
 				return false;
 			while (*end == ' ' || *end == '\t' || *end == '\r' || *end == '\n')
 				++end;
@@ -62,7 +66,7 @@ void BeginNumericEdit(WuiContext& ctx, WuiNumericState& state, WuiId id, const s
 			state.MouseSelecting = false;
 			state.ErrorFrames = 0;
 			ctx.SetFocus(id);
-			ctx.SetTextInputActive(true);
+			ctx.SetTextInputActive(true, /*releaseOnTab=*/true);
 		}
 
 
@@ -110,9 +114,12 @@ void PushNumericTextCommand(WuiContext& ctx, const WuiRect& outerRect, const Wui
 bool DragFloat(WuiContext& ctx, WuiId id, const WuiRect& rect, float& value, float speed, float min, float max, const WuiTheme& theme){
 		const float modifier = ctx.Input().Shift ? 0.1f : (ctx.Input().Ctrl ? 10.0f : 1.0f);
 		const bool focused = ctx.Focus() == id;
-		WuiNumericState& state = ctx.Persist<WuiNumericState>(id, {});
-		RegisterAccessNode(id, state.Editing ? "text-field" : "drag-float", rect, std::string(),
-			state.Editing ? state.Buffer : FloatToText(value), true, true, focused);
+		WuiNumericSession<WuiNumericState> session(ctx, id, "drag-float");
+		auto& state = session.State;
+		const bool wasEditing = state.Editing;
+		const auto gesture = ctx.RouteTarget(id, rect, "drag-float", WuiTargetIntent::Drag);
+		if (gesture.Pressed) ctx.SetFocus(id);
+		if (gesture.Cancelled || (!gesture.Held && !gesture.Released)) state.Pressed = state.Dragging = false;
 		ctx.RegisterFocusable(id, rect);
 		bool changed = false;
 		const bool hovered = ctx.IsHovered(rect);
@@ -122,7 +129,7 @@ bool DragFloat(WuiContext& ctx, WuiId id, const WuiRect& rect, float& value, flo
 			--state.ErrorFrames;
 
 		const WuiRect textArea { rect.X + 5.0f, rect.Y, std::max(1.0f, rect.W - 10.0f), rect.H };
-		if (state.Editing)
+		if (state.Editing && ctx.Focus() == id)
 		{
 			ctx.SetTextInputActive(true, /*releaseOnTab=*/true);
 			constexpr float kNumFontSize = 14.0f;
@@ -130,8 +137,12 @@ bool DragFloat(WuiContext& ctx, WuiId id, const WuiRect& rect, float& value, flo
 			const float prevScrollX = std::clamp(state.ScrollX, 0.0f, std::max(0.0f, fullWidthBefore - textArea.W));
 			const float prevOriginX = ComputeTextBoxOriginX(ctx, state.Buffer, textArea.X, textArea.W,
 				kNumFontSize, prevScrollX, false);
-			HandleTextBoxMouse(ctx, rect, prevOriginX, kNumFontSize, true, state.Buffer,
-				state.Cursor, state.SelStart, state.SelEnd, state.DragAnchor, state.MouseSelecting, true);
+			if (!session.Resuming)
+			{
+				WuiTargetPointerScope pointer(ctx, gesture);
+				HandleTextBoxMouse(ctx, rect, prevOriginX, kNumFontSize, true, state.Buffer,
+					state.Cursor, state.SelStart, state.SelEnd, state.DragAnchor, state.MouseSelecting, true);
+			}
 			bool submitted = false, cancelled = false;
 			if (EditUpdate(ctx, state.Buffer, state.Cursor, state.SelStart, state.SelEnd, submitted, cancelled))
 			{
@@ -161,10 +172,11 @@ bool DragFloat(WuiContext& ctx, WuiId id, const WuiRect& rect, float& value, flo
 					const float next = std::max(lo, std::min(hi, parsed));
 					changed = changed || next != value;
 					value = next;
+					EndNumericEdit(state);
 				}
 				else
 					state.ErrorFrames = 90;
-				EndNumericEdit(state);
+				ctx.SetFocus(0);
 			}
 			if (state.Editing)
 				state.ScrollX = UpdateTextBoxScrollX(ctx, state.Buffer, textArea.W, kNumFontSize,
@@ -172,18 +184,18 @@ bool DragFloat(WuiContext& ctx, WuiId id, const WuiRect& rect, float& value, flo
 			if (hovered)
 				ctx.SetCursor(WuiCursor::IBeam);
 		}
-		else
+		else if (!state.Editing)
 		{
-			if (ctx.Input().MouseClicked[0] && hovered)
+			if (gesture.Pressed && !gesture.Cancelled)
 			{
 				state.Pressed = true;
-				state.PressX = ctx.Input().MousePos.x;
+				state.PressX = gesture.PressPosition.x;
 				state.PressValue = value;
 			}
 			if (state.Pressed)
 			{
-				if (ctx.Input().MouseDown[0]) ctx.SetTextInputActive(true);
-				const float dx = ctx.Input().MousePos.x - state.PressX;
+				if (gesture.Held) ctx.SetTextInputActive(true);
+				const float dx = (gesture.Released ? gesture.ReleasePosition.x : ctx.Input().MousePos.x) - state.PressX;
 				if (std::fabs(dx) > 1.5f)
 				{
 					state.Dragging = true;
@@ -195,9 +207,9 @@ bool DragFloat(WuiContext& ctx, WuiId id, const WuiRect& rect, float& value, flo
 					changed = true;
 					ctx.SetCursor(WuiCursor::ResizeEW);
 				}
-				if (ctx.Input().MouseReleased[0])
+				if (gesture.Released)
 				{
-					if (!state.Dragging)
+					if (!state.Dragging && gesture.Activated)
 						BeginNumericEdit(ctx, state, id, FormatFloatDisplay(value, 3));
 					state.Pressed = false;
 					state.Dragging = false;
@@ -207,7 +219,8 @@ bool DragFloat(WuiContext& ctx, WuiId id, const WuiRect& rect, float& value, flo
 				ctx.SetCursor(WuiCursor::ResizeEW);
 		}
 
-		if (focused && !state.Editing)
+		// A caret movement batched with Enter/Escape belongs to the editor.
+		if (focused && !wasEditing && !state.Editing && !state.Pressed)
 		{
 			const float step = (std::fabs(speed) > 0.0f ? std::fabs(speed) : 1.0f) * modifier;
 			if (ctx.WasKeyPressed(KeyCodes::Left) || ctx.WasKeyPressed(KeyCodes::Down))
@@ -222,6 +235,9 @@ bool DragFloat(WuiContext& ctx, WuiId id, const WuiRect& rect, float& value, flo
 			}
 		}
 
+		if (wasEditing && !state.Editing && ctx.Focus() == id) ctx.SetTextInputActive(false);
+		RegisterAccessNode(id, state.Editing ? "text-field" : "drag-float", rect, std::string(),
+			state.Editing ? state.Buffer : FloatToText(value), true, true, ctx.Focus() == id);
 		const bool error = state.ErrorFrames > 0;
 		ctx.Commands().push_back({ WuiDrawKind::Rect, rect, state.Editing ? theme.ButtonHover : theme.ButtonBg, 3.0f });
 		ctx.Commands().push_back({ WuiDrawKind::RectOutline, rect,
@@ -231,7 +247,7 @@ bool DragFloat(WuiContext& ctx, WuiId id, const WuiRect& rect, float& value, flo
 		if (state.Editing) text = state.Buffer;
 		else text = FormatFloatDisplay(value, 3);
 		PushNumericTextCommand(ctx, rect, textArea, text, theme, state.Cursor, state.SelStart, state.SelEnd,
-			state.ScrollX, state.Editing, false, error ? theme.Danger : theme.Text);
+			state.ScrollX, state.Editing && ctx.Focus() == id, false, error ? theme.Danger : theme.Text);
 		DrawFocusRing(ctx, rect, id, theme);
 		return changed;
 	}
@@ -241,9 +257,12 @@ bool DragInt(WuiContext& ctx, WuiId id, const WuiRect& rect, int64_t& value, int
 		const float modifier = ctx.Input().Shift ? 0.1f : (ctx.Input().Ctrl ? 10.0f : 1.0f);
 		const int64_t keyStep = std::max<int64_t>(1, static_cast<int64_t>(std::llround(modifier)));
 		const bool focused = ctx.Focus() == id;
-		WuiNumericState& state = ctx.Persist<WuiNumericState>(id, {});
-		RegisterAccessNode(id, state.Editing ? "text-field" : "drag-int", rect, std::string(),
-			state.Editing ? state.Buffer : std::to_string(value), true, true, focused);
+		WuiNumericSession<WuiNumericState> session(ctx, id, "drag-int");
+		auto& state = session.State;
+		const bool wasEditing = state.Editing;
+		const auto gesture = ctx.RouteTarget(id, rect, "drag-int", WuiTargetIntent::Drag);
+		if (gesture.Pressed) ctx.SetFocus(id);
+		if (gesture.Cancelled || (!gesture.Held && !gesture.Released)) state.Pressed = state.Dragging = false;
 		ctx.RegisterFocusable(id, rect);
 		bool changed = false;
 		const bool hovered = ctx.IsHovered(rect);
@@ -253,7 +272,7 @@ bool DragInt(WuiContext& ctx, WuiId id, const WuiRect& rect, int64_t& value, int
 			--state.ErrorFrames;
 
 		const WuiRect textArea { rect.X + 5.0f, rect.Y, std::max(1.0f, rect.W - 10.0f), rect.H };
-		if (state.Editing)
+		if (state.Editing && ctx.Focus() == id)
 		{
 			ctx.SetTextInputActive(true, /*releaseOnTab=*/true);
 			constexpr float kNumFontSize = 14.0f;
@@ -261,8 +280,12 @@ bool DragInt(WuiContext& ctx, WuiId id, const WuiRect& rect, int64_t& value, int
 			const float prevScrollX = std::clamp(state.ScrollX, 0.0f, std::max(0.0f, fullWidthBefore - textArea.W));
 			const float prevOriginX = ComputeTextBoxOriginX(ctx, state.Buffer, textArea.X, textArea.W,
 				kNumFontSize, prevScrollX, false);
-			HandleTextBoxMouse(ctx, rect, prevOriginX, kNumFontSize, true, state.Buffer,
-				state.Cursor, state.SelStart, state.SelEnd, state.DragAnchor, state.MouseSelecting, true);
+			if (!session.Resuming)
+			{
+				WuiTargetPointerScope pointer(ctx, gesture);
+				HandleTextBoxMouse(ctx, rect, prevOriginX, kNumFontSize, true, state.Buffer,
+					state.Cursor, state.SelStart, state.SelEnd, state.DragAnchor, state.MouseSelecting, true);
+			}
 			bool submitted = false, cancelled = false;
 			if (EditUpdate(ctx, state.Buffer, state.Cursor, state.SelStart, state.SelEnd, submitted, cancelled))
 			{
@@ -290,10 +313,11 @@ bool DragInt(WuiContext& ctx, WuiId id, const WuiRect& rect, int64_t& value, int
 					const int64_t next = std::max(lo, std::min(hi, parsed));
 					changed = changed || next != value;
 					value = next;
+					EndNumericEdit(state);
 				}
 				else
 					state.ErrorFrames = 90;
-				EndNumericEdit(state);
+				ctx.SetFocus(0);
 			}
 			if (state.Editing)
 				state.ScrollX = UpdateTextBoxScrollX(ctx, state.Buffer, textArea.W, kNumFontSize,
@@ -301,18 +325,18 @@ bool DragInt(WuiContext& ctx, WuiId id, const WuiRect& rect, int64_t& value, int
 			if (hovered)
 				ctx.SetCursor(WuiCursor::IBeam);
 		}
-		else
+		else if (!state.Editing)
 		{
-			if (ctx.Input().MouseClicked[0] && hovered)
+			if (gesture.Pressed && !gesture.Cancelled)
 			{
 				state.Pressed = true;
-				state.PressX = ctx.Input().MousePos.x;
+				state.PressX = gesture.PressPosition.x;
 				state.PressValue = static_cast<double>(value);
 			}
 			if (state.Pressed)
 			{
-				if (ctx.Input().MouseDown[0]) ctx.SetTextInputActive(true);
-				const float dx = ctx.Input().MousePos.x - state.PressX;
+				if (gesture.Held) ctx.SetTextInputActive(true);
+				const float dx = (gesture.Released ? gesture.ReleasePosition.x : ctx.Input().MousePos.x) - state.PressX;
 				if (std::fabs(dx) > 1.5f)
 				{
 					state.Dragging = true;
@@ -325,9 +349,9 @@ bool DragInt(WuiContext& ctx, WuiId id, const WuiRect& rect, int64_t& value, int
 					changed = true;
 					ctx.SetCursor(WuiCursor::ResizeEW);
 				}
-				if (ctx.Input().MouseReleased[0])
+				if (gesture.Released)
 				{
-					if (!state.Dragging)
+					if (!state.Dragging && gesture.Activated)
 						BeginNumericEdit(ctx, state, id, std::to_string(value));
 					state.Pressed = false;
 					state.Dragging = false;
@@ -337,7 +361,7 @@ bool DragInt(WuiContext& ctx, WuiId id, const WuiRect& rect, int64_t& value, int
 				ctx.SetCursor(WuiCursor::ResizeEW);
 		}
 
-		if (focused && !state.Editing)
+		if (focused && !wasEditing && !state.Editing && !state.Pressed)
 		{
 			if (ctx.WasKeyPressed(KeyCodes::Left) || ctx.WasKeyPressed(KeyCodes::Down))
 			{
@@ -351,6 +375,9 @@ bool DragInt(WuiContext& ctx, WuiId id, const WuiRect& rect, int64_t& value, int
 			}
 		}
 
+		if (wasEditing && !state.Editing && ctx.Focus() == id) ctx.SetTextInputActive(false);
+		RegisterAccessNode(id, state.Editing ? "text-field" : "drag-int", rect, std::string(),
+			state.Editing ? state.Buffer : std::to_string(value), true, true, ctx.Focus() == id);
 		const bool error = state.ErrorFrames > 0;
 		ctx.Commands().push_back({ WuiDrawKind::Rect, rect, state.Editing ? theme.ButtonHover : theme.ButtonBg, 3.0f });
 		ctx.Commands().push_back({ WuiDrawKind::RectOutline, rect,
@@ -360,7 +387,7 @@ bool DragInt(WuiContext& ctx, WuiId id, const WuiRect& rect, int64_t& value, int
 		if (state.Editing) text = state.Buffer;
 		else text = std::to_string(value);
 		PushNumericTextCommand(ctx, rect, textArea, text, theme, state.Cursor, state.SelStart, state.SelEnd,
-			state.ScrollX, state.Editing, false, error ? theme.Danger : theme.Text);
+			state.ScrollX, state.Editing && ctx.Focus() == id, false, error ? theme.Danger : theme.Text);
 		DrawFocusRing(ctx, rect, id, theme);
 		return changed;
 	}
@@ -378,13 +405,12 @@ bool DragBarFloat(WuiContext& ctx, WuiId id, const WuiRect& rect, float& value, 
 		const WuiRect bar { rect.X, rect.Y, std::max(1.0f, rect.W - valueW - gap), rect.H };
 		const WuiRect valueRect { bar.X + bar.W + gap, rect.Y, valueW, rect.H };
 		const std::string unit = style.Unit != nullptr ? style.Unit : std::string();
-		WuiNumericState& state = ctx.Persist<WuiNumericState>(id, {});
+		WuiNumericSession<WuiNumericState> session(ctx, id, "slider");
+		auto& state = session.State;
+		const bool wasEditing = state.Editing;
 		if (state.ErrorFrames > 0)
 			--state.ErrorFrames;
 		bool changed = false;
-		RegisterAccessNode(id, state.Editing ? "text-field" : "slider", rect, std::string(),
-			(state.Editing ? state.Buffer : FormatFloatDisplay(value, style.Decimals)) + unit,
-			true, true, focused);
 		ctx.RegisterFocusable(id, rect);
 		const float fontSize = 14.0f;
 		const float unitW = unit.empty() ? 0.0f : ctx.MeasureTextWidth(unit, fontSize) + 4.0f;
@@ -394,7 +420,10 @@ bool DragBarFloat(WuiContext& ctx, WuiId id, const WuiRect& rect, float& value, 
 		const bool hovered = ctx.IsHovered(rect);
 		const bool hoverBarRaw = ctx.IsHovered(bar);
 		const bool hoverValueRaw = ctx.IsHovered(valueRect);
-		if (state.Editing && ctx.Input().MouseClicked[0] && hoverBarRaw)
+		const auto gesture = ctx.RouteTarget(id, rect, "slider", WuiTargetIntent::Drag);
+		if (gesture.Pressed) ctx.SetFocus(id);
+		if (gesture.Cancelled || (!gesture.Held && !gesture.Released)) state.Pressed = false;
+		if (state.Editing && gesture.Pressed && bar.Contains(gesture.PressPosition))
 		{
 			float parsed = 0.0f;
 			if (ParseFloatText(state.Buffer, &parsed))
@@ -409,7 +438,7 @@ bool DragBarFloat(WuiContext& ctx, WuiId id, const WuiRect& rect, float& value, 
 		}
 		const bool hoverBar = !state.Editing && hoverBarRaw;
 		const bool hoverValue = !state.Editing && hoverValueRaw;
-		if (state.Editing)
+		if (state.Editing && ctx.Focus() == id)
 		{
 			ctx.SetTextInputActive(true, /*releaseOnTab=*/true);
 			const float fullWidthBefore = ctx.MeasureTextWidth(state.Buffer, fontSize);
@@ -418,8 +447,12 @@ bool DragBarFloat(WuiContext& ctx, WuiId id, const WuiRect& rect, float& value, 
 				: std::clamp(state.ScrollX, 0.0f, std::max(0.0f, fullWidthBefore - textRect.W));
 			const float prevOriginX = ComputeTextBoxOriginX(ctx, state.Buffer, textRect.X, textRect.W,
 				fontSize, prevScrollX, true);
-			HandleTextBoxMouse(ctx, valueRect, prevOriginX, fontSize, true, state.Buffer,
-				state.Cursor, state.SelStart, state.SelEnd, state.DragAnchor, state.MouseSelecting, true);
+			if (!session.Resuming)
+			{
+				WuiTargetPointerScope pointer(ctx, gesture);
+				HandleTextBoxMouse(ctx, valueRect, prevOriginX, fontSize, true, state.Buffer,
+					state.Cursor, state.SelStart, state.SelEnd, state.DragAnchor, state.MouseSelecting, true);
+			}
 			bool submitted = false, cancelled = false;
 			if (EditUpdate(ctx, state.Buffer, state.Cursor, state.SelStart, state.SelEnd, submitted, cancelled))
 			{
@@ -447,10 +480,11 @@ bool DragBarFloat(WuiContext& ctx, WuiId id, const WuiRect& rect, float& value, 
 					const float next = std::max(lo, std::min(hi, parsed));
 					changed = changed || next != value;
 					value = next;
+					EndNumericEdit(state);
 				}
 				else
 					state.ErrorFrames = 90;
-				EndNumericEdit(state);
+				ctx.SetFocus(0);
 			}
 			if (state.Editing)
 				state.ScrollX = UpdateTextBoxScrollX(ctx, state.Buffer, textRect.W, fontSize,
@@ -458,23 +492,24 @@ bool DragBarFloat(WuiContext& ctx, WuiId id, const WuiRect& rect, float& value, 
 			if (ctx.IsHovered(valueRect))
 				ctx.SetCursor(WuiCursor::IBeam);
 		}
-		else
+		else if (!state.Editing)
 		{
-			if (ctx.Input().MouseClicked[0] && (hoverBar || hoverValue))
+			if (gesture.Pressed && !gesture.Cancelled && (bar.Contains(gesture.PressPosition) || valueRect.Contains(gesture.PressPosition)))
 			{
 				state.Pressed = true;
-				state.PressOnValue = hoverValue;
-				state.PressX = ctx.Input().MousePos.x;
+				state.PressOnValue = valueRect.Contains(gesture.PressPosition);
+				state.PressX = gesture.PressPosition.x;
 				state.PressValue = value;
 			}
 			if (state.Pressed)
 			{
-				if (ctx.Input().MouseDown[0]) ctx.SetTextInputActive(true);
+				if (gesture.Held) ctx.SetTextInputActive(true);
 				if (state.PressOnValue)
 				{
-					if (ctx.Input().MouseReleased[0])
+					if (gesture.Released)
 					{
-						BeginNumericEdit(ctx, state, id, FormatFloatDisplay(value, style.Decimals));
+						if (gesture.Activated && valueRect.Contains(gesture.ReleasePosition))
+							BeginNumericEdit(ctx, state, id, FormatFloatDisplay(value, style.Decimals));
 						state.Pressed = false;
 					}
 				}
@@ -487,7 +522,7 @@ bool DragBarFloat(WuiContext& ctx, WuiId id, const WuiRect& rect, float& value, 
 					changed = changed || next != value;
 					value = next;
 					ctx.SetCursor(WuiCursor::ResizeEW);
-					if (ctx.Input().MouseReleased[0])
+					if (gesture.Released)
 						state.Pressed = false;
 				}
 			}
@@ -497,7 +532,7 @@ bool DragBarFloat(WuiContext& ctx, WuiId id, const WuiRect& rect, float& value, 
 				ctx.SetCursor(WuiCursor::IBeam);
 		}
 
-		if (focused && !state.Editing)
+		if (focused && !wasEditing && !state.Editing && !state.Pressed)
 		{
 			const float step = range * 0.01f;
 			if (ctx.WasKeyPressed(KeyCodes::Left) || ctx.WasKeyPressed(KeyCodes::Down))
@@ -512,6 +547,10 @@ bool DragBarFloat(WuiContext& ctx, WuiId id, const WuiRect& rect, float& value, 
 			}
 		}
 
+		if (wasEditing && !state.Editing && !state.Pressed && ctx.Focus() == id) ctx.SetTextInputActive(false);
+		RegisterAccessNode(id, state.Editing ? "text-field" : "slider", rect, std::string(),
+			(state.Editing ? state.Buffer : FormatFloatDisplay(value, style.Decimals)) + unit,
+			true, true, ctx.Focus() == id);
 		const bool error = state.ErrorFrames > 0;
 		const float trackH = 6.0f;
 		const float trackY = bar.Y + bar.H * 0.5f - trackH * 0.5f;
@@ -528,7 +567,7 @@ bool DragBarFloat(WuiContext& ctx, WuiId id, const WuiRect& rect, float& value, 
 			error ? theme.Danger : ((state.Editing || focused) ? theme.Accent : theme.Border),
 			3.0f, state.Editing ? 1.5f : 1.0f });
 		PushNumericTextCommand(ctx, valueRect, textRect, state.Editing ? state.Buffer : FormatFloatDisplay(value, style.Decimals),
-			theme, state.Cursor, state.SelStart, state.SelEnd, state.ScrollX, state.Editing, true,
+			theme, state.Cursor, state.SelStart, state.SelEnd, state.ScrollX, state.Editing && ctx.Focus() == id, true,
 			error ? theme.Danger : theme.Text);
 		if (!unit.empty())
 		{

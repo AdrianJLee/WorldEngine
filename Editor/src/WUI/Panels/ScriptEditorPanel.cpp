@@ -235,8 +235,28 @@ namespace World
 		s_LayoutLocations[NormalizeLogicalPath(logicalPath)] = byteOffset;
 	}
 
+	void ScriptEditorPanel::SyncLayoutPath()
+	{
+		if (!m_Layout || m_DiskPath == m_Layout->File()) return;
+		const auto& current = m_Layout->File();
+		std::error_code ec;
+		const auto relative = std::filesystem::relative(current, World::Paths::AssetRoot(), ec);
+		const auto logical = !ec && !relative.empty() && *relative.begin() != ".." ?
+			relative.generic_u8string() : current.generic_u8string();
+		if (auto location = s_LayoutLocations.extract(m_LogicalPath); !location.empty())
+		{
+			location.key() = logical;
+			s_LayoutLocations.insert(std::move(location));
+		}
+		m_DiskPath = current;
+		m_LogicalPath = logical;
+		m_PanelId = "script:" + logical;
+		m_PanelTitle = current.filename().u8string();
+	}
+
 	void ScriptEditorPanel::SyncLayoutSource()
 	{
+		SyncLayoutPath();
 		if (!m_Layout || m_LayoutRevision == m_Layout->Revision()) return;
 		if (m_PublishedBufferRevision != m_Buffer.Revision() && m_LayoutRevision != 0) return;
 		const auto caret = m_Buffer.Caret();
@@ -266,6 +286,24 @@ namespace World
 			SyncLayoutSource();
 		}
 		if (!ok) SetStatus(error, true);
+	}
+
+	bool ScriptEditorPanel::ReadUiScriptDraft(const std::filesystem::path& path, std::string& source, std::string& error) const
+	{
+		if (m_Layout || !m_DiskBacked || !m_Buffer.Dirty()) return false;
+		std::error_code ec;
+		if (m_DiskPath.lexically_normal() != path.lexically_normal() && !std::filesystem::equivalent(m_DiskPath, path, ec))
+			return false;
+		std::string disk;
+		error.clear();
+		if (!ReadDiskFile(path, disk, &error)) return true;
+		if (m_ExternalConflict || FingerprintText(disk) != m_DiskFingerprint)
+		{
+			error = Wui::Tr("panel.ui_designer.sim.script_conflict", "Resolve the external script change before simulating.") + " " + m_LogicalPath;
+			return true;
+		}
+		source = m_Buffer.Text();
+		return true;
 	}
 
 	void ScriptEditorPanel::LoadFromDisk()
@@ -504,6 +542,28 @@ namespace World
 			"Reloaded from disk (undo history reset)"), false);
 	}
 
+	bool ScriptEditorPanel::CanDocumentHistory(bool redo) const
+	{
+		if (m_HistoryReadOnly) return false;
+		if (m_Layout) return !m_Layout->HasConflicts() && (redo ? m_Layout->CanRedo() : m_Layout->CanUndo());
+		return redo ? m_Buffer.CanRedo() : m_Buffer.CanUndo();
+	}
+
+	bool ScriptEditorPanel::HandleDocumentHistory(bool redo)
+	{
+		if (!CanDocumentHistory(redo)) return true;
+		if (!m_Layout)
+		{
+			if (redo) m_Buffer.Redo(); else m_Buffer.Undo();
+			return true;
+		}
+		PublishLayoutSource();
+		std::string error;
+		if (!(redo ? m_Layout->Redo(&error) : m_Layout->Undo(&error))) SetStatus(error, true);
+		SyncLayoutSource();
+		return true;
+	}
+
 	bool ScriptEditorPanel::OnShortcut(uint32_t keyCode, bool ctrl, bool shift, bool alt)
 	{
 		if (!ctrl || alt)
@@ -532,6 +592,7 @@ namespace World
 		SyncLayoutSource();
 		const bool readOnly = host.IsReadOnlyMode() || !m_DiskBacked ||
 			(m_Layout && !m_Layout->Valid() && !m_Layout->TextInvalid());
+		m_HistoryReadOnly = readOnly;
 
 		{
 			const float preferenceFontSize = Editor::EditorPreferences::Get().Data().ScriptFontSize;
@@ -603,7 +664,8 @@ namespace World
 			DrawDisabledButton(ctx, Wui::HashId(id), bounds, label, theme);
 			return false;
 		};
-		if (button("script.save", 74.0f, "Save", !readOnly))
+		const bool verify = m_Layout && m_Layout->LastSaveState() == UiDocumentSession::SaveState::AwaitingVerification;
+		if (button("script.save", 74.0f, verify ? Wui::Tr("panel.script.verify", "Verify").c_str() : "Save", !readOnly))
 			ApplySave(host);
 		if (button("script.revert", 80.0f, m_Layout ? "Refresh" : "Revert", !readOnly && m_DiskBacked))
 			ApplyReloadFromDisk(host);

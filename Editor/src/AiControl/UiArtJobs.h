@@ -23,7 +23,6 @@ namespace World
 		static std::filesystem::path PreviewPath(const std::string& jobId);
 		static std::string Status(const std::string& jobId);
 		static std::string Diagnostic(const std::string& jobId);
-		static bool ServiceConfigured();
 		static void Poll();
 	};
 }

@@ -6,6 +6,8 @@
 #include "World/Core/Vfs/Crc32.h"
 #include "World/Core/Vfs/PackageProvider.h"
 #include "World/UI/UiResources.h"
+#include "World/UI/UiThemePackages.h"
+#include "World/UI/UiDependencies.h"
 #include "World/Core/WorldContext.h"
 #include "World/Level/Authoring/LevelCatalog.h"
 #include "World/Network/NetWire.h"
@@ -13,6 +15,7 @@
 #include "World/Renderer/ShaderUtils.h"
 #include "World/Script/Runtime/ScriptComponentRegistry.h"
 
+#include <yaml-cpp/yaml.h>
 #include <algorithm>
 #include <array>
 #include <cctype>
@@ -33,6 +36,7 @@ namespace World::Asset
 		namespace fs = std::filesystem;
 		constexpr char kScriptIndex[] = "scripts/network.index";
 		constexpr char kLevelIndex[] = "network/levels.index";
+		constexpr char kUiIndex[] = "network/ui.index";
 		constexpr char kProtocolIndex[] = "network/protocol.index";
 		constexpr char kArchive[] = "network.wpak";
 
@@ -99,6 +103,9 @@ namespace World::Asset
 		{
 			if (!AllowedForRole(relative, role)) return false;
 			const auto root = Lower(relative.begin()->u8string());
+			if (role == "server" && (root == "ui" || Lower(relative.generic_u8string()).rfind("textures/ui/", 0) == 0 ||
+				Lower(relative.generic_u8string()).rfind("scripts/ui/", 0) == 0))
+				return false;
 			if (UI::IsUiLayoutModule(relative)) return role != "server";
 			if (IsScript(relative))
 			{
@@ -106,10 +113,15 @@ namespace World::Asset
 				auto part = relative.begin();
 				if (++part == relative.end()) return false;
 				const auto folder = Lower(part->u8string());
+				if (folder == "ui") return role != "server";
 				return folder == "systems" || folder == "components" || folder == "levels" ||
 					folder == "lib" || folder == "ai";
 			}
 			const auto ext = Lower(relative.extension().u8string());
+			if (root == "ui" && relative.filename() == "theme.lock.yaml" &&
+				relative.generic_u8string().rfind("ui/theme-packs/", 0) == 0) return role != "server";
+			if (role == "server" && (ext == ".wui" || ext == ".wuitheme")) return false;
+			if (role == "server" && UI::IsManagedUiThemeAsset(relative.generic_u8string())) return false;
 			if (ext == ".json") return root == "localization";
 			if (ext == ".wlevel") return root == "scenes";
 			if (ext == ".entity") return root == "levels";
@@ -119,7 +131,7 @@ namespace World::Asset
 				".weinput", ".weqs", ".wfoliage", ".wmat", ".wmodel", ".wnavmesh", ".wpcggraph",
 				".wprefab", ".wpsd", ".wruletile", ".wseq", ".wsound", ".wterrain", ".wtex",
 				".wtilemap", ".wui", ".wuitheme", ".wvfx", ".wvfxmod", ".wmm", ".wskeleton", ".ogg", ".wav", ".flac", ".mp3", ".png", ".jpg",
-				".jpeg", ".tga", ".hdr", ".dds", ".ttf", ".otf", ".glb", ".gltf", ".bin",
+				".jpeg", ".bmp", ".tga", ".hdr", ".dds", ".ttf", ".otf", ".glb", ".gltf", ".bin",
 				".fbx", ".obj", ".slang", ".spv"
 			};
 			return runtimeExtensions.count(ext) != 0;
@@ -243,6 +255,27 @@ namespace World::Asset
 			settings.TolerateMissing.clear();
 		}
 
+		void CopyRoleLevel(const fs::path& source, const fs::path& target, bool dedicated)
+		{
+			if (!dedicated) { fs::copy_file(source, target); return; }
+			const auto bytes = ReadText(source);
+			auto root = YAML::Load(bytes);
+			auto world = root["World"];
+			if (!world || !world.IsMap() || !world["ui_entry"])
+			{
+				Write(target, bytes);
+				return;
+			}
+			// Leave every other world, partition and extension field intact.
+			// Calculate the role-local level CRC only after this transformation.
+			world.remove("ui_entry");
+			Write(target, YAML::Dump(root) + "\n");
+			Level::LevelPackage check;
+			std::string why;
+			if (!check.LoadEntry(target, &why) || !check.GetWorld().UiEntry.empty())
+				throw std::runtime_error("Invalid server level " + target.u8string() + ": " + why);
+		}
+
 		void CookPresentation(const fs::path& staging, const std::string& role)
 		{
 			const auto engine = fs::path(WLD_WORLD_DIR);
@@ -302,6 +335,35 @@ namespace World::Asset
 			return std::string(bytes.begin(), bytes.end());
 		}
 
+		void CheckUiSources(WorldContext& context, const Vfs::PackageProvider& archive, const std::string& entry)
+		{
+			std::error_code ec;
+			Vfs::StatInfo info;
+			// Before UI deployment v1 this optional member did not exist. The
+			// network protocol and its compatibility header remain unchanged.
+			if (!archive.Stat(kUiIndex, info, ec)) return;
+			const auto fromPackage = [&](const std::string& path)
+			{
+				std::string canonical;
+				if (!Vfs::Normalize(path, canonical, ec) || canonical != path ||
+					!context.Vfs().Resolve(path, info, ec) || info.source != Vfs::Source::Package ||
+					info.mountId != "pak:network.wpak" || info.isDirectory)
+					throw std::runtime_error("Missing or shadowed UI package dependency: " + path);
+			};
+			fromPackage(kUiIndex);
+			std::istringstream index(ArchiveText(archive, kUiIndex));
+			std::string line;
+			if (!std::getline(index, line) || line != "WorldUI/1" || !std::getline(index, line) || line != entry)
+				throw std::runtime_error("Network UI entry does not match project.we.yaml");
+			bool hasEntry = entry.empty() || entry == "script";
+			while (std::getline(index, line))
+			{
+				fromPackage(line);
+				hasEntry |= line == entry;
+			}
+			if (!hasEntry) throw std::runtime_error("Missing network UI entry: " + entry);
+		}
+
 		void CheckIndexedFiles(const fs::path& assets, const std::string& index)
 		{
 			std::istringstream input(index);
@@ -344,28 +406,56 @@ namespace World::Asset
 			fs::create_directories(output);
 			CheckPath(output);
 			std::set<fs::path> files;
+			std::set<std::string> inventory;
 			for (const auto& entry : fs::recursive_directory_iterator(source))
 			{
 				CheckPath(entry.path());
+				if (!entry.is_regular_file()) continue;
 				const auto relative = entry.path().lexically_relative(source);
-				if (entry.is_regular_file() && Allowed(relative, role))
+				const auto path = relative.generic_u8string();
+				if (Allowed(relative, role))
+				{
 					files.insert(relative);
+					inventory.insert(path);
+				}
+				else if (role == "server" && (Allowed(relative, "client") || Allowed(relative, "host")))
+					inventory.insert(path);
+			}
+			UI::UiDeployment deployment;
+			if (role == "server")
+			{
+				manifest.UiEntry.clear();
+				// No VM, UI package installation or shader compilation on the
+				// dedicated path. Scanning here only disambiguates shared media.
+				UI::ClassifyUiMedia(source, inventory, deployment);
+				for (const auto& name : deployment.Shared)
+				{
+					const auto file = fs::u8path(name);
+					if (AllowedForRole(file, role)) files.insert(file);
+				}
+			}
+			else
+			{
+				std::string diagnostic;
+				if (!UI::CollectUiDependencies(source, inventory, manifest.UiEntry, deployment, diagnostic))
+					throw std::runtime_error(role + " UI dependencies: " + diagnostic);
+			}
+			const auto& themes = deployment.Resources;
+			for (auto it = files.begin(); it != files.end();)
+			{
+				const auto path = it->generic_u8string();
+				if (deployment.Excluded.count(path) || (UI::IsManagedUiThemeAsset(path) &&
+					!themes.count(path) && !deployment.Shared.count(path))) it = files.erase(it);
+				else ++it;
 			}
 			CookPlugins(fs::canonical(project), source, output, files, manifest.Plugins);
 			std::string scripts, levels, protocol = Compatibility();
 			for (const auto& relative : files)
 			{
 				const auto logical = relative.generic_u8string();
-				if (UI::IsUiLayoutModule(relative))
-				{
-					std::string cooked, diagnostic;
-					if (!UI::CompileUiLayout(ReadText(source / relative), cooked, diagnostic))
-						throw std::runtime_error(logical + ": " + diagnostic);
-					Write(temporary / relative, cooked);
-					continue;
-				}
+				if (deployment.Layouts.count(logical) || logical.rfind("shaders/ui_fx_", 0) == 0) continue;
 				const auto ext = Lower(relative.extension().u8string());
-				if (role != "server" && (Lower(relative.begin()->u8string()) == "ui" ||
+				if (role != "server" && (themes.count(logical) || Lower(relative.begin()->u8string()) == "ui" ||
 					ext == ".wui" || ext == ".wuitheme" || ext == ".watlas" ||
 					logical.rfind("textures/ui/", 0) == 0))
 				{
@@ -379,7 +469,8 @@ namespace World::Asset
 					continue;
 				}
 				fs::create_directories((assets / relative).parent_path());
-				fs::copy_file(source / relative, assets / relative);
+				if (ext == ".wlevel") CopyRoleLevel(source / relative, assets / relative, role == "server");
+				else fs::copy_file(source / relative, assets / relative);
 				if (relative.extension() == ".wlevel" || relative.extension() == ".entity")
 					levels += FileCrc(assets / relative) + "\t" + logical + "\n";
 				if (relative.extension() == ".wnet" || relative.extension() == ".wprotocol")
@@ -394,7 +485,13 @@ namespace World::Asset
 					fs::create_directories(assets / "levels" / id / "entities");
 			}
 			if (!Level::LevelCatalog::Resolve(assets, scene.stem().u8string(), nullptr, error)) return false;
-			if (role != "server") CookPresentation(temporary, role);
+			if (role != "server")
+			{
+				CookPresentation(temporary, role);
+				std::string diagnostic;
+				if (!UI::StageUiLayouts(source, source, temporary, deployment, false, diagnostic))
+					throw std::runtime_error(role + " UI publication: " + diagnostic);
+			}
 			Write(temporary / kScriptIndex, scripts);
 			Write(assets / kScriptIndex, scripts);
 			Write(temporary / kLevelIndex, levels);
@@ -413,9 +510,49 @@ namespace World::Asset
 			Write(temporary / "network.role", role + "\n");
 			Write(output / "network.role", role + "\n");
 			std::error_code ec;
-			if (role != "server") UI::StageUiResources(temporary);
+			std::vector<std::string> omittedThemes;
+			std::set<std::string> required;
+			if (role != "server")
+			{
+				UI::StageUiResources(temporary);
+				const auto catalog = temporary / "engine/ui/themes";
+				if (fs::is_directory(catalog))
+				{
+					for (const auto& file : fs::recursive_directory_iterator(catalog))
+					{
+						if (!file.is_regular_file()) continue;
+						const auto logical = file.path().lexically_relative(temporary).generic_u8string();
+						if (!themes.count(logical)) omittedThemes.push_back(logical);
+					}
+					for (const auto& logical : omittedThemes) fs::remove(temporary / fs::u8path(logical));
+				}
+				for (const auto& path : themes)
+					if (fs::u8path(path).extension() != ".wtexc") required.insert(path);
+				required.insert(deployment.Layouts.begin(), deployment.Layouts.end());
+				required.insert(deployment.Modules.begin(), deployment.Modules.end());
+				required.insert(deployment.Programs.begin(), deployment.Programs.end());
+				if (fs::is_regular_file(temporary / "ui/.wui-default")) required.insert("ui/.wui-default");
+				std::string index = "WorldUI/1\n" + manifest.UiEntry + "\n";
+				for (const auto& path : required) index += path + "\n";
+				Write(temporary / kUiIndex, index);
+				required.insert(kUiIndex);
+			}
 			if (!Vfs::PackageProvider::BuildFromDirectory(temporary, output / kArchive, ec))
 				throw std::runtime_error("could not create network.wpak: " + ec.message());
+			if (role != "server")
+			{
+				const auto ready = Vfs::PackageProvider::Open(output / kArchive, ec);
+				if (!ready) throw std::runtime_error("Could not reopen network UI package");
+				for (const auto& logical : required)
+				{
+					if (ArchiveText(*ready, logical) != ReadText(temporary / fs::u8path(logical)))
+						throw std::runtime_error("Changed UI dependency in network.wpak: " + logical);
+				}
+				Vfs::StatInfo unused;
+				for (const auto& logical : omittedThemes)
+					if (ready->Stat(logical, unused, ec))
+						throw std::runtime_error("Unreferenced UI dependency in network.wpak: " + logical);
+			}
 			fs::remove_all(temporary);
 			manifest.ContentRoot = "assets";
 			manifest.Packages = { kArchive };
@@ -466,6 +603,7 @@ namespace World::Asset
 			const auto archive = Vfs::PackageProvider::Open(project / kArchive, ec);
 			if (!archive || ArchiveText(*archive, "network.role") != actual)
 				throw std::runtime_error("network.wpak missing, damaged or for a different role");
+			if (actual != "server\n") CheckUiSources(context, *archive, manifest.UiEntry);
 			for (const char* name : {"network.protocol.json", "network.generated.json", "network.services.json"})
 			{
 				std::vector<uint8_t> original;

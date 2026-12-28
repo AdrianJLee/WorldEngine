@@ -26,6 +26,7 @@
 #include "World/Plugins/PluginManager.h"
 #include "World/Profiling/Telemetry.h"
 #include "World/Renderer/Renderer.h"
+#include "World/Renderer/HostPresentation.h"
 #include "World/Renderer/RenderSettings.h"
 #include "World/Modules/GameModuleHost.h"
 #include "World/Modules/ModuleManager.h"
@@ -129,6 +130,8 @@ namespace World
 	void RuntimeLayer::OnAttach()
 	{
 		WLD_TRACE_FUNCTION();
+		m_WuiContext.SetWindowKey("main");
+		m_WuiContext.SetDeferredPresentation(true);
 
 		std::string moduleError;
 		auto& context = Application::Get().GetContext();
@@ -173,6 +176,7 @@ namespace World
 		// `scenes/3DTest.wlevel`). There is no hard-coded fallback scene: a missing manifest produces a readable warning,
 		// and LoadLevel reports "no start scene" instead of silently running a stale path.
 		std::string scenePath;
+		std::string projectUiEntry;
 		std::filesystem::path manifestPath;
 		// PLUG-T5: packaged plugin ids from the release manifest (dependency topology order written by cook).
 		std::vector<std::string> shippedPlugins;
@@ -187,6 +191,7 @@ namespace World
 				desc.ContentRoot = manifest.ResolveContentRoot(manifestPath);
 				desc.StartLevel = manifest.StartScene;
 				scenePath = manifest.StartScene;
+				projectUiEntry = manifest.UiEntry;
 				World::Renderer::SetRequestedRenderer(manifest.Renderer);
 				// D8a2: project render settings (rendering.*) also apply to packaged runs — packaged builds have no
 				// environment variables, so users configure them through the manifest; this path must Apply explicitly.
@@ -311,9 +316,10 @@ namespace World
 			WLD_CORE_ERROR("[network] {0}", net.Error());
 		m_Host.SetRenderer(m_SceneRenderer);
 
-		// GameUI(M4): attach the .wui-driven game UI to the host (WLD_UI_DOC, otherwise content root assets/ui).
-		// If neither is available, silently disable; behavior is unchanged.
-		m_UiHost.Initialize(desc.ContentRoot);
+		// Defer all entry decisions until the primary level's settings are available.
+		m_UiHost.InitializeForLevels(desc.ContentRoot);
+		m_UiHost.SetPresentationBarrier([this] { SettleUiPresentation(); });
+		m_Host.SetUiHost(m_UiHost, projectUiEntry);
 		// GameUI(M11): world-space UI default position resolver (entity name -> world position) is set **once** here —
 		// it is a `std::function`; rebuilding it every frame allocates. The resolver caches entity names per tick and invalidates on scene change.
 		// The startup system can open a page later, during LoadLevel.
@@ -333,10 +339,6 @@ namespace World
 			}
 		}
 
-		// Inside GameHost: use LevelService (load state machine/progress) when the manifest has the same scene, otherwise fall back to path loading.
-		if (!m_Host.LoadLevel(scenePath, true) && ordinaryPackage)
-			throw std::runtime_error("Unable to load the published start level: " + scenePath);
-
 		// Play cursor policy: match editor Play (F5) defaults; capture and hide the cursor when entering the game.
 		// If a project needs the mouse visible at start (main menu, click-driven UI), the game script/system can call Input:SetCursorLocked(false).
 		if (Application::HasInstance())
@@ -347,6 +349,10 @@ namespace World
 			window.SetCursorLocked(true);
 		}
 
+		// Apply defaults before either synchronous or asynchronous level startup sets its cursor policy.
+		if (!m_Host.LoadLevel(scenePath, true) && ordinaryPackage)
+			throw std::runtime_error("Unable to load the published start level: " + scenePath);
+
 		World::Agent::WeAgentCore::Get().SetProjectRoot(World::Paths::ProjectDir().string());
 		if (GetRuntimeAiControlPort() > 0)
 		{
@@ -356,6 +362,9 @@ namespace World
 	void RuntimeLayer::OnDetach()
 	{
 		WLD_TRACE_FUNCTION();
+		m_UiHost.SetPresentationBarrier({});
+		m_WuiContext.PresentFrame(false);
+		m_UiSubmission.reset();
 		StopAiControlServer();
 		// Order is unchanged: stop the runtime and release the scene first, then shut down the renderer.
 		m_Host.StopRuntime();
@@ -381,9 +390,26 @@ namespace World
 			m_SceneRenderer->Shutdown();
 		m_SceneRenderer.reset();
 	}
+	void RuntimeLayer::SettleUiPresentation()
+	{
+		if (!m_UiSubmission) return;
+		WLD_TRACE_FUNCTION();
+		const auto before = *m_UiSubmission;
+		m_UiSubmission.reset();
+		if (Renderer::PresentedUiCount() == before) HostPresentation::Drain();
+		const bool shown = Renderer::PresentedUiCount() != before;
+		m_WuiContext.PresentFrame(shown);
+		if (shown) FinishDevUiFrame();
+	}
+
 	void RuntimeLayer::OnUpdate(Timestep ts)
 	{
 		WLD_TRACE_FUNCTION();
+		// Let the renderer overlap Vulkan presentation with simulation only
+		// when the input sample is empty. All other windows/backends settle
+		// immediately, and no input is dispatched against unconfirmed geometry.
+		if (!m_UiHost.Enabled() || !HostPresentation::CanDrain() || m_DevUiCapturePending)
+			SettleUiPresentation();
 		++m_UpdateFrame;
 		ApplyDevKeyScript();
 		// contract.ui-runtime §5: the script/AI injection snapshot window for this frame starts here (game UI sampling and UI frame
@@ -428,9 +454,15 @@ namespace World
 			const uint32_t windowHeight = Application::Get().GetWindow().GetHeight();
 			// When gameplay captures the pointer, the device mouse no longer drives game HUD hover/click (script and AI injection still work).
 			const bool pointerCaptured = Application::Get().GetWindow().IsCursorLocked();
+			const auto previousPointer = m_GameUiInput.MousePos;
 			m_GameUiInput = m_UiInputSampler.Sample(
 				glm::vec2(static_cast<float>(windowWidth), static_cast<float>(windowHeight)),
 				m_UiHost.WindowKey(), /*applyScriptedInput=*/true, pointerCaptured);
+			// Restoring focus or unlocking the cursor can restore a saved
+			// position without generating a PointerMove event.
+			const bool idle = m_UiSubmission && !m_UiInputSampler.LostFocus() && previousPointer == m_GameUiInput.MousePos &&
+				m_UiHost.CanDeferIdleInput(m_GameUiInput);
+			if (!idle) SettleUiPresentation();
 			if (m_UiInputSampler.LostFocus())
 				m_UiHost.CancelInput();
 			m_UiHost.SetSurface({ m_GameUiInput.ViewportSize, 1.0f });
@@ -438,7 +470,7 @@ namespace World
 			m_UiHost.SetBindingRuntime({ source, Gameplay::GameApp::TryGet() },
 				source ? source->CurrentWorldTick() : 0);
 			m_UiHost.PollDocumentChanges();
-			m_Host.SetPointerCaptured(m_UiHost.RouteInput(m_GameUiInput));
+			m_Host.SetPointerCaptured(!idle && m_UiHost.RouteInput(m_GameUiInput));
 			m_UnclaimedUiInput = m_GameUiInput;
 			m_UiHost.FilterUnderlyingInput(m_UnclaimedUiInput);
 			m_GameUiRouted = true;
@@ -474,6 +506,7 @@ namespace World
 				{float(window.GetWidth()),float(window.GetHeight())}, !m_Host.IsPointerCaptured());
 		}
 		m_Host.Tick(ts, true);
+		SettleUiPresentation();
 		if (Network::NetSession::Get().StopRequested())
 			Application::Get().Close();
 
@@ -519,7 +552,7 @@ namespace World
 	}
 	void RuntimeLayer::OnUiFrame()
 	{
-		static Wui::WuiContext wuiContext;
+		auto& wuiContext = m_WuiContext;
 		static Wui::WuiRhiBackend wuiBackend;
 		++m_UiFrame;
 		Wui::WuiInputState input;
@@ -622,35 +655,45 @@ namespace World
 			}
 			if (const std::size_t pending = m_Host.PendingAssetLoads(); pending > 0)
 				DrawLoadingOverlay(wuiContext, pending, 0, m_Host.DescribeAssetLoads());
-			wuiContext.EndFrame();
 			if (m_AiServer)
 			{
-				// Capture the last submitted frame only for the opt-in loopback control channel.
-				m_AiUiSize = input.ViewportSize;
-				m_AiUiText = "[";
+				// Expose only successfully presented text to the loopback channel.
+				const auto size = input.ViewportSize;
+				std::string text = "[";
 				auto readText = [&](const auto& list) {
 					for (const auto& draw : list)
 					{
 						if (draw.Kind != Wui::WuiDrawKind::Text || draw.Text.empty() ||
-							draw.Rect.X >= m_AiUiSize.x || draw.Rect.Y >= m_AiUiSize.y) continue;
+							draw.Rect.X >= size.x || draw.Rect.Y >= size.y) continue;
 						if (draw.Text.size() > 8192) continue;
 						auto escaped = EscapeJsonString(draw.Text);
-						if (m_AiUiText.size() + escaped.size() > 60000) break;
-						if (m_AiUiText.size() > 1) m_AiUiText += ',';
-						m_AiUiText += '"' + escaped + '"';
+						if (text.size() + escaped.size() > 60000) break;
+						if (text.size() > 1) text += ',';
+						text += '"' + escaped + '"';
 					}
 				};
 				readText(wuiContext.MainCommands());
 				readText(wuiContext.OverlayCommands());
-				m_AiUiText += ']';
+				text += ']';
+				wuiContext.OnFramePresented([this, size, text = std::move(text)](bool shown) mutable {
+					if (!shown) return;
+					m_AiUiSize = size;
+					m_AiUiText = std::move(text);
+				});
 			}
-			// GameUI(M4): dump the accessibility tree once after the first EndFrame (WLD_UI_A11Y_DUMP; no-op if disabled/unset).
-			m_UiHost.EndFrame();
+			wuiContext.EndFrame();
+			const auto before = Renderer::PresentedUiCount();
 			wuiBackend.Render(wuiContext.Commands(), wuiContext.OverlayCommands());
+			if (wuiBackend.Submitted()) m_UiSubmission = before;
+			else wuiContext.PresentFrame(false);
 			// Full-window capture: UI commands have been submitted and ->Present has not run — same call site as EditorLayer
 			// (see Renderer::FlushPresentCaptures; capturing earlier yields a blank frame and breaks layout).
 			Renderer::FlushPresentCaptures();
-			FinishDevUiFrame();
+		}
+		else if (m_UiHost.Enabled())
+		{
+			m_UiHost.CancelInput();
+			m_UiHost.ClearSurface();
 		}
 		wuiBackend.EndFrame(wuiContext.Cursor());
 	}

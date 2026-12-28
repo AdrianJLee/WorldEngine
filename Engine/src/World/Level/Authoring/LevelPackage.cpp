@@ -334,6 +334,8 @@ namespace World::Level
 					out << YAML::Key << "physics_debug" << YAML::Value << true;
 				if (!m_Impl->World.LevelScript.empty())
 					out << YAML::Key << "level_script" << YAML::Value << m_Impl->World.LevelScript;
+				if (!m_Impl->World.UiEntry.empty())
+					out << YAML::Key << "ui_entry" << YAML::Value << m_Impl->World.UiEntry;
 				out << YAML::EndMap;
 			}
 
@@ -478,6 +480,8 @@ namespace World::Level
 					m_Impl->World.PhysicsDebug = world["physics_debug"].as<bool>(false);
 				if (world["level_script"])
 					m_Impl->World.LevelScript = world["level_script"].as<std::string>(std::string());
+				if (world["ui_entry"])
+					m_Impl->World.UiEntry = world["ui_entry"].as<std::string>();
 			}
 
 			m_Impl->DataLayers.clear();
@@ -628,6 +632,7 @@ namespace World::Level
 		}
 		m_Impl->World.PhysicsDebug = world.PhysicsDebug;
 		m_Impl->World.LevelScript = world.LevelScript;
+		m_Impl->World.UiEntry = world.UiEntry;
 
 		entt::registry& registry = scene.GetRegistry();
 
@@ -889,6 +894,7 @@ namespace World::Level
 		if (m_Impl->World.PhysicsDebug)
 			world.PhysicsDebug = true;
 		world.LevelScript = m_Impl->World.LevelScript;
+		world.UiEntry = m_Impl->World.UiEntry;
 		state.Finalized = true;
 		return true;
 	}

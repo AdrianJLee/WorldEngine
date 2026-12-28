@@ -61,6 +61,7 @@ namespace World::Wui
 
 	protected:
 		void MarkClean() { m_Dirty = false; }
+		void EnsureInstanceId();
 
 		void RegisterFocusable(WuiPaintContext& context);
 		void PaintFocusRing(WuiPaintContext& context);

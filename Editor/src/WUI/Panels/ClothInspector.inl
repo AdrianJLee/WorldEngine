@@ -232,16 +232,21 @@ namespace
 
 	void CommitClothRows(FabricRows& rows, Entity entity, const ClothAuthoring::Snapshot& before)
 	{
-		const auto& input = rows.Ctx.Input();
 		auto& work = ClothAuthoring::For(entity);
-		if (input.MouseClicked[0] && !rows.Changes.empty()) work.DragEnd.reset();
-		if (!rows.Changes.empty())
+		auto& drag = rows.Ctx.Persist<InspectorDrag>(rows.Id("drag-session"), {});
+		const auto previous = drag.Field;
+		const bool changed = !rows.Changes.empty();
+		const auto field = changed ? rows.Id(rows.Changes.front()) : previous;
+		const bool continued = drag.Update(rows.Ctx, field);
+		if (changed)
+		{
+			if (!continued) work.DragEnd.reset();
 			ClothAuthoring::Commit(rows.Host, entity, before, Wui::Tr("panel.properties.fabric.edit", "Edit cloth"),
-				input.MouseDown[0] || input.MouseReleased[0] ? std::string(rows.Prefix) + "." + rows.Changes.front() : std::string());
-		// DragBar can report one last value on mouse-up. Other cloth cards are
-		// drawn in the same frame and must not end that command prematurely.
-		if (!input.MouseDown[0] && (!input.MouseReleased[0] ||
-			work.DragField.compare(0, work.DragField.rfind('.'), rows.Prefix) == 0))
+				continued || drag.Field ? std::string(rows.Prefix) + "." + rows.Changes.front() : std::string());
+		}
+		// Several cards share the same cloth snapshot. Only the owning card
+		// can finish the gesture, after applying its last sample.
+		if (!drag.Field && previous && Wui::HashId(work.DragField.c_str()) == previous)
 			work.DragEnd.reset();
 	}
 

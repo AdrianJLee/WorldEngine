@@ -404,6 +404,8 @@ namespace World::Asset
 		std::string DisplayName;
 		std::filesystem::path ContentRoot = "assets";
 		std::string StartScene;
+		// Empty preserves legacy startup. "script" delegates to the game, otherwise content-relative.
+		std::string UiEntry;
 		std::string Renderer = "opengl";   // opengl | vulkan
 		std::vector<std::string> Packages;
 		RenderingSettings Rendering;

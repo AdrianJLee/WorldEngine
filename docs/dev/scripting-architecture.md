@@ -103,7 +103,60 @@ end)
 
 示例关卡 `scenes/ScriptingShowcase.wlevel` 用 `ui/showcase_actions.wui` 中的 `ShowcaseActivateSwitch` 动作触发两个真实踏板。关卡脚本用 `ecs:HotState` 保存当前延迟、升闸进度及按钮来源，重载后从原高度继续。左侧伤害与重置控件仍由 `ui.onDraw` 绘制。编辑文本时，脚本按键轮询和映射动作同时受焦点限制。
 
+### 6.1 独立 UI 行为
+
+UI 设计器的“交互”区将有序步骤写入控件的 `On`，把可选的行为脚本路径写入 `Props.uiScript`。布局读取器只解析数据。`.wui` 与 `.ui.luau` 可以指向同一个 `scripts/ui/**/*.luau` 行为模块。后缀为 `.ui.luau` 的文件只能作布局。下面的例子摘自背包页面的用法，两个片段分别放在分类按钮的节点里。
+
+```yaml
+Props:
+  uiScript: scripts/ui/Inventory.luau
+On:
+  Click: 'ui.steps:[["set","slot_1","label","Healing Flask"],["call","selectItem"]]'
+```
+
+```luau
+Props = { uiScript = "scripts/ui/Inventory.luau" },
+On = { Click = 'ui.steps:[["set","slot_1","label","Healing Flask"],["call","selectItem"]]' },
+```
+
+行为模块必须返回由具名函数组成的表。加载模块时只能声明函数和局部数据。每次调用会重新创建模块局部变量，持久的交互状态使用 `ui.getState` 和 `ui.setState`。例如在 `scripts/ui/Inventory.luau` 中写入以下代码。
+
+```luau
+return {
+    selectItem = function(event)
+        local title = ui.get("slot_1", "label")
+        ui.set("detail_title", "text", title)
+        ui.setState("selected", "3")
+        ui.request("inventory.pick.3", ui.getState("selected"))
+        ui.after(0.2, "ready")
+    end,
+    ready = function(event)
+        ui.set("detail_hint", "text", "Ready")
+    end,
+}
+```
+
+- `Click` 对应按钮等可点击控件，滑动条支持 `Change` 和 `Commit`，文本框提交时触发 `Commit`。只读事件表提供 `node`、`key`、`event`、`value`。旧文档无稳定键时 `key` 使用节点 Id。委托给玩法的旧命令继续通过第 6 节的动作路由。
+- 每个事件允许 1 至 32 步。`set` 参数为目标、属性和值，优先按稳定键查找，兼容 Id。`call` 按名称调用本控件关联模块的导出函数。`request` 接受游戏动作名及可选参数，省略参数时传递当前事件值。`open` 使用内容根相对的布局路径。`back` 与 `close` 无参数。导航只能出现在最后一步，目标页加载由宿主单独校验，失败时保留当前页面。
+- 脚本可用 `ui.get(target, property)` 和 `ui.set(target, property, value)` 访问当前页面的展示字段，属性检查复用控件注册信息，禁止改写脚本地址、事件、绑定和原生资源句柄。读取缺失值返回 `nil`，数字和布尔值存成字符串。局部状态按页面实例、触发控件稳定键和状态键隔离，跨控件联动时应显式指定目标。
+- `ui.request(action, value?)` 提交请求，`ui.open(path)`、`ui.back()`、`ui.close()` 提交本地导航。`ui.after(seconds, functionName)` 在当前交互页面绘制时推进。到期后由下一轮输入路由调用一次，事件名为 `Timer`，值为空。离开模拟页会清除计时器，返回时只在依赖版本匹配后恢复局部状态。
+- 同一次触发中，后续步骤可见之前的暂存写入。函数失败、超出预算、提交非法属性或重复请求同一动作时，本次展示、状态、计时器和请求一起丢弃。请求仍由玩法侧判定资格，模拟仅记录动作和来源，整个模拟命令队列禁止进入游戏分发通道。
+- 每个页面最多加载 16 个模块。每个模块持有独立 Luau VM，内存上限 8 MiB，松散源码上限 256 KiB。仅开放受限的基础函数、数学、字符串、表和 UTF-8 库及只读 `ui`。不会注入玩法 VM、ECS、系统服务、硬件输入或任意模块加载接口。这里的 `ui` 与玩法侧反射生成的 API 分开维护。
+- 设计器使用当前布局、组件和脚本草稿。兼容的布局调整保留本地状态，脚本、组件定义、结构或动作变化提示重新模拟。运行时刷新首先验证页面栈的全部候选，再一起切换。离线包通过项目 VFS 读取布局数据和 `WSL1` 脚本制品，不回退到松散源码。
+
+### 6.2 界面动画和时间轴
+
+每个页面实例有自己的 `UiTimeline`。属性旁的菱形按钮在播放头位置记录当前值，按住 Shift 点击可切换过渡。在“过渡与关键帧”中选择属性、动画片段、关键帧时刻与数值。同名片段的轨道共用时钟、循环及自动播放设置。画布底部时间轴可拖动标尺、选择轨道和关键帧、正反向播放、暂停或停止预览。设计器只对展开组件后的工作副本采样，不执行事件。
+
+两种布局使用相同的 `Props` 元数据。工具应使用 `WriteUiTransition`、`WriteUiTimelineTrack`、`ReadUiTransition` 和 `ReadUiTimelineTrack` 读写，避免自行拼接序列化值。
+
+- `transition.<属性>` 指定控件类型、毫秒时长、曲线和时钟。属性目标改变时，新的过渡从当前显示值开始。低动态模式跳过插值。
+- `timeline.<片段>.<属性>` 保存目标类型、曲线、时钟、叠加方式、循环和自动播放标记以及按时间递增的关键帧。数值与颜色沿用控件描述，布局目标包括 `layout.x`、`layout.y`、`layout.width`、`layout.height`、`layout.gap` 和四边内边距。材质轨道可控制 `uiFx.<效果键>.strength` 等参数。一个属性最多有一条绝对轨道，额外的相对轨道对数值做加法，对颜色的 RGBA 分量做乘法。失配轨道会报告控件和属性，其余轨道保留。
+- 显示值在布局前计算，因此布局、命中、绘制和辅助功能共享同一帧的几何信息。停止或自然结束时释放轨道对属性的控制，恢复当前生效值。时间轴不产生玩法事件。
+- 交互步骤支持 `["play","Bag"]`、`["reverse","Bag"]`、`["stop","Bag"]` 和 `["seek","Bag","120"]`。独立界面脚本使用 `ui.play("Bag")`、`ui.reverse("Bag")`、`ui.stop("Bag")` 和 `ui.seek("Bag", 120)`。定位时间以毫秒计，定位后保持暂停。在播放过程中反向会保留当前时刻。控制命令与同一次触发的其他写入一并提交或撤销。
+- 默认 UI 时钟使用宿主单调时钟，游戏时钟按当前场景的缩放后时间推进，场景暂停时保持。设计器与模拟使用独立时间。用 `UiHost::DrawFrame(ctx, input, uiSeconds, gameSeconds)` 可以传入两种时钟的秒数。同一 WUI 帧的重复绘制不会再次推进动画或计时器。
+
 ## 7. ABI 与存根漂移门禁
 
-- `WE_MODULE_ABI_VERSION` 当前为 **`9`**（`Scene::WorldSettings` 新增 `LevelScript`）。
+- `WE_MODULE_ABI_VERSION` 当前为 **`10`**。v9 加入 `LevelScript`，v10 在 `Scene::WorldSettings` 加入关卡 UI 入口 `UiEntry`。升级时应同步重编 WorldRuntime、宿主、Game 和所有使用 `Scene` 或 `WorldSettings` 布局的 DLL。旧版模块会被 ABI 门禁拒绝。`UiCommandEvent` 继续使用原有的 352 字节布局。
 - 存根生成器 `LuaStubGenerator` 汇总 `LuaReflectionRegistry`、全部注册组件（含 `Script::*`）、服务表（含 `task`）与 UI 表输出 `<内容根>/assets/scripts/intermediate/WorldEngineAPI.luau`；`World.ScriptWorkflow` 强制逐字节比对无漂移。

@@ -3,9 +3,86 @@
 #include "World/WUI/WuiJson.h"
 
 #include <algorithm>
+#include <cmath>
+#include <set>
 
 namespace World::Wui
 {
+	namespace
+	{
+		DockNode Split(WuiDirection direction, float ratio, DockNode first, DockNode second)
+		{
+			if (first.IsTabs() && first.Panels.empty()) return second;
+			if (second.IsTabs() && second.Panels.empty()) return first;
+			DockNode split;
+			split.Type = DockNode::Type::Split;
+			split.Direction = direction;
+			split.Ratio = ratio;
+			split.Children.push_back(std::move(first));
+			split.Children.push_back(std::move(second));
+			return split;
+		}
+
+		bool ContentStrip(const DockNode& node)
+		{
+			if (node.IsTabs() || node.Direction != WuiDirection::Column || node.Children.size() != 2) return false;
+			const auto& tabs = node.Children.back();
+			return tabs.IsTabs() && std::find(tabs.Panels.begin(), tabs.Panels.end(), "content_browser") != tabs.Panels.end();
+		}
+	}
+
+	DockLayout DockLayout::Workspace(const std::vector<PanelId>& panels, WorkspacePreset preset)
+	{
+		DockLayout layout;
+		DockNode left, center, right, bottom;
+		std::set<PanelId> added;
+		for (const auto& panel : panels)
+		{
+			if (panel.empty() || !added.insert(panel).second) continue;
+			if (panel == "view") center.Panels.push_back(panel);
+			else if (panel == "hierarchy" || panel == "levels" || panel == "data_layers")
+				left.Panels.push_back(panel);
+			else if (panel == "content_browser" || panel == "sequencer_panel" || panel == "operations" ||
+				panel == "systems" || panel == "profiler" || panel == "memory" || panel == "save")
+				bottom.Panels.push_back(panel);
+			else right.Panels.push_back(panel);
+		}
+		const bool wide = preset == WorkspacePreset::WideViewport;
+		const bool animation = preset == WorkspacePreset::Animation;
+		auto centerRight = Split(WuiDirection::Row, wide ? 0.78f : 0.70f, std::move(center), std::move(right));
+		auto upper = Split(WuiDirection::Row, wide ? 0.16f : 0.20f, std::move(left), std::move(centerRight));
+		layout.Root = Split(WuiDirection::Column, animation ? 0.60f : 0.72f, std::move(upper), std::move(bottom));
+		layout.Activate("hierarchy");
+		layout.Activate("properties");
+		layout.Activate("view");
+		layout.Activate("content_browser");
+		if (animation) layout.Activate("sequencer_panel");
+		layout.ContentCollapsed = wide && layout.HasContentStrip();
+		return layout;
+	}
+
+	void DockLayout::ApplyWorkspace(const DockLayout& preset)
+	{
+		Root = preset.Root;
+		ContentCollapsed = preset.ContentCollapsed && HasContentStrip();
+	}
+
+	bool DockLayout::HasContentStrip() const
+	{
+		const auto contains = [](const auto& self, const DockNode& node) -> bool
+		{
+			if (ContentStrip(node)) return true;
+			for (const auto& child : node.Children) if (self(self, child)) return true;
+			return false;
+		};
+		return contains(contains, Root);
+	}
+
+	bool DockLayout::IsCollapsedSplit(const DockNode& node) const
+	{
+		return ContentCollapsed && ContentStrip(node);
+	}
+
 	DockLayout DockLayout::Default(const std::vector<PanelId>& panels)
 	{
 		DockLayout layout;
@@ -95,8 +172,9 @@ namespace World::Wui
 		{
 			const bool row = Root.Direction == WuiDirection::Row;
 			const float total = row ? area.W : area.H;
-			const float firstSize = (Root.Children.size() == 2) ? total * Root.Ratio : total / static_cast<float>(Root.Children.size());
-			const float size = (&child == &Root.Children.front()) ? firstSize : total - firstSize;
+			const float firstSize = IsCollapsedSplit(Root) ? std::max(0.0f, total - 24.0f) : total * Root.Ratio;
+			const float size = Root.Children.size() != 2 ? total / static_cast<float>(Root.Children.size()) :
+				(&child == &Root.Children.front()) ? firstSize : total - firstSize;
 			WuiRect childArea = row
 				? WuiRect { area.X + cursor, area.Y, size, area.H }
 				: WuiRect { area.X, area.Y + cursor, area.W, size };
@@ -110,6 +188,7 @@ namespace World::Wui
 			{
 				DockLayout nested;
 				nested.Root = child;
+				nested.ContentCollapsed = ContentCollapsed;
 				nested.ComputeRects(childArea, out);
 			}
 		}
@@ -119,6 +198,8 @@ namespace World::Wui
 	{
 		const DockNode* node = FindTabNode(Root, panel);
 		if (!node)
+			return false;
+		if (ContentCollapsed && std::find(node->Panels.begin(), node->Panels.end(), "content_browser") != node->Panels.end() && HasContentStrip())
 			return false;
 		return node->Active < node->Panels.size() && node->Panels[node->Active] == panel;
 	}
@@ -426,6 +507,8 @@ namespace World::Wui
 		if (it == node->Panels.end())
 			return false;
 		node->Active = static_cast<size_t>(it - node->Panels.begin());
+		if (ContentCollapsed && std::find(node->Panels.begin(), node->Panels.end(), "content_browser") != node->Panels.end())
+			ContentCollapsed = false;
 		return true;
 	}
 
@@ -520,6 +603,7 @@ namespace World::Wui
 		JsonValue node;
 		SerializeNode(Root, &node);
 		root.Object.push_back({ "root", std::move(node) });
+		if (ContentCollapsed) root.Object.push_back({ "content_collapsed", JsonValue::MakeBool(true) });
 		if (!Floating.empty())
 		{
 			JsonValue floating;
@@ -531,6 +615,8 @@ namespace World::Wui
 				item.Object.push_back({ "panel", JsonValue::MakeString(entry.Panel) });
 				if (entry.Attached)
 					item.Object.push_back({ "attached", JsonValue::MakeBool(true) });
+				if (!entry.Group.empty()) item.Object.push_back({ "group", JsonValue::MakeString(entry.Group) });
+				if (entry.GroupActive) item.Object.push_back({ "group_active", JsonValue::MakeBool(true) });
 				JsonValue rect;
 				rect.type = JsonValue::Type::Array;
 				rect.Array.push_back(JsonValue::MakeNumber(entry.Rect.X));
@@ -581,7 +667,8 @@ namespace World::Wui
 			for (const JsonValue& panel : panels->Array)
 				out->Panels.push_back(panel.AsString());
 			const JsonValue* active = value.Find("active");
-			out->Active = active ? static_cast<size_t>(active->AsNumber(0)) : 0;
+			const double selected = active ? active->AsNumber(0) : 0;
+			out->Active = selected >= 0 && selected < out->Panels.size() ? static_cast<size_t>(selected) : 0;
 			if (out->Active >= out->Panels.size())
 				out->Active = out->Panels.empty() ? 0 : out->Panels.size() - 1;
 			return true;
@@ -593,6 +680,11 @@ namespace World::Wui
 				? WuiDirection::Column : WuiDirection::Row;
 			const JsonValue* ratio = value.Find("ratio");
 			out->Ratio = ratio ? static_cast<float>(ratio->AsNumber(0.5)) : 0.5f;
+			if (!std::isfinite(out->Ratio) || out->Ratio <= 0 || out->Ratio >= 1)
+			{
+				*error = "invalid split ratio";
+				return false;
+			}
 			const JsonValue* children = value.Find("children");
 			if (!children || children->type != JsonValue::Type::Array)
 			{
@@ -619,6 +711,9 @@ namespace World::Wui
 
 	bool DockLayout::Deserialize(const std::string& text, DockLayout* out, std::string* error)
 	{
+		std::string ignored;
+		if (!error) error = &ignored;
+		if (!out) { *error = "missing layout destination"; return false; }
 		auto parsed = JsonValue::Parse(text, error);
 		if (!parsed)
 			return false;
@@ -631,6 +726,18 @@ namespace World::Wui
 		DockLayout layout;
 		if (!DeserializeNode(*root, &layout.Root, error))
 			return false;
+		std::vector<PanelId> panels;
+		layout.AllPanels(&panels);
+		std::set<PanelId> seen;
+		for (const auto& panel : panels)
+			if (panel.empty() || !seen.insert(panel).second)
+			{
+				*error = "invalid or duplicate dock panel";
+				return false;
+			}
+		if (const auto* collapsed = parsed->Find("content_collapsed"))
+			layout.ContentCollapsed = collapsed->AsBool() && layout.HasContentStrip();
+		std::set<std::pair<bool, PanelId>> activeGroups;
 		if (const JsonValue* floating = parsed->Find("floating"))
 		{
 			if (floating->type != JsonValue::Type::Array)
@@ -645,7 +752,7 @@ namespace World::Wui
 					continue;
 				DockFloat window;
 				window.Panel = panel->String;
-				if (layout.Contains(window.Panel))
+				if (!seen.insert(window.Panel).second)
 					continue;
 				const DockFloat defaults;
 				window.Rect = defaults.Rect;
@@ -664,6 +771,10 @@ namespace World::Wui
 				if (const JsonValue* attached = entry.Find("attached"))
 					if (attached->type == JsonValue::Type::Bool)
 						window.Attached = attached->Bool;
+				if (const auto* group = entry.Find("group")) window.Group = group->AsString();
+				if (const auto* active = entry.Find("group_active"))
+					window.GroupActive = active->AsBool() && activeGroups.emplace(window.Attached,
+						window.Group.empty() ? window.Panel : window.Group).second;
 				layout.Floating.push_back(std::move(window));
 			}
 		}

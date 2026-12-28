@@ -437,16 +437,18 @@ void ClothAssetEditorPanel::Document::Draw(Context& ctx, Rect area, PanelHost& h
 				Wui::ScrollBar(ctx, Wui::HashId("cloth.scrollbar"), { scroll.X + width - pad, y, pad, scroll.H },
 					ContentHeight, scroll.H, Scroll, t, false);
 			if (fields.PreviewModel != Preview->Model()) browse.Model = fields.PreviewModel;
-			const auto& input = ctx.Input();
-			if (input.MouseClicked[0]) DragField.clear();
+			// Numeric widgets route their own edges. Keep the last edit on
+			// release in the same undo record, then close the transaction.
+			const bool held = ctx.Input().MouseDown[0];
+			const auto drag = held || DragField == fields.Field ? fields.Field : std::string();
 			if (fields.Editable && fields.PreviewQuality != Preview->QualityOverride())
 			{
-				Remember(input.MouseDown[0] || input.MouseReleased[0] ? fields.Field : std::string(), true);
+				Remember(drag, true);
 				Preview->SetQualityOverride(fields.PreviewQuality);
 			}
 			if (fields.Edited && fields.Editable)
-				Commit(fields.Edited, input.MouseDown[0] || input.MouseReleased[0] ? fields.Field : std::string());
-			if (!input.MouseDown[0]) DragField.clear();
+				Commit(fields.Edited, drag);
+			if (!held) DragField.clear();
 		}
 	}
 

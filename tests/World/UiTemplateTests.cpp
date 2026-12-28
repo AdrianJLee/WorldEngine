@@ -17,6 +17,8 @@
 #include "World/Script/Runtime/ScriptEngine.h"
 #include "World/UI/UiCommandRouter.h"
 #include "World/UI/UiHost.h"
+#include "World/UI/UiThemePackages.h"
+#include "World/UI/UiThemeResolver.h"
 #include "World/Utils/Paths.h"
 
 #include <algorithm>
@@ -24,6 +26,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <unordered_set>
@@ -80,10 +83,11 @@ namespace
 		std::string Path;
 		explicit AtlasSink(const TextureAtlas& atlas) : Path(atlas.GetTexturePath())
 		{
-			CHECK(Path.rfind("engine/ui/themes/", 0) == 0);
 			TextureAssetFile file;
 			std::string error;
-			CHECK(LoadTextureAssetFile(Paths::EngineContentRoot() / Path.substr(7), file, error));
+			const auto source = Path.rfind("engine/ui/themes/", 0) == 0
+				? Paths::EngineContentRoot() / Path.substr(7) : Paths::AssetRoot() / fs::u8path(Path);
+			CHECK(LoadTextureAssetFile(source, file, error));
 			CHECK(file.Settings.Identity.IsValid() && file.Settings.Usage == TextureUsage::Ui);
 			CHECK(file.Payload.size() >= 24);
 			const auto* header = file.Payload.data();
@@ -179,6 +183,174 @@ namespace
 			CHECK(UiDocumentsEquivalent(doc, reloaded));
 			for (const char* theme : {"Ember", "Orbit", "Plain", "Pop"})
 				CheckTheme(reloaded, theme);
+		}
+	}
+
+	void TestThemePackages(const fs::path& assets)
+	{
+		const auto root = fs::temp_directory_path() / ("we-locked-theme-" + NewUiKey());
+		CHECK(fs::create_directory(root));
+		struct Restore
+		{
+			fs::path Previous, Engine, Temporary;
+			~Restore()
+			{
+				TextureAtlas::ClearCache();
+				Paths::SetAssetRootOverride(Previous);
+				Paths::SetEngineContentRootOverride(Engine);
+				std::error_code ec;
+				fs::remove_all(Temporary, ec);
+			}
+		} restore { Paths::AssetRoot(), Paths::EngineContentRoot(), root };
+		UiDocument original;
+		std::string error;
+		CHECK(UiDocumentIO::LoadFile(assets / "ui/hud.wui", original, &error));
+		Paths::SetAssetRootOverride(root);
+		const auto emptyEngine = root / "empty-engine";
+		CHECK(fs::create_directory(emptyEngine));
+		Paths::SetEngineContentRootOverride(emptyEngine);
+		for (const std::string theme : { "ui/soft", "ui/flat", "ui/contrast" })
+		{
+			auto neutral = original;
+			neutral.Theme = theme;
+			// Keep the actual navigation row and its actions; remove all sample art.
+			neutral.Nodes.erase(std::remove_if(neutral.Nodes.begin(), neutral.Nodes.end(),
+				[](const UiNode& node) { return node.Id != "navigation"; }), neutral.Nodes.end());
+			CHECK(neutral.Nodes.size() == 1);
+			UiScreen screen;
+			CHECK(screen.Build(neutral, &error) && screen.ThemeDiagnostic().empty());
+			const auto size = neutral.Design.Resolution;
+			CHECK(screen.Layout(ComputeUiViewport(neutral.Design, neutral.SafeArea, { size, 1.0f })));
+			CheckGeometry(screen);
+			Wui::WuiContext ctx;
+			Wui::WuiInputState input;
+			input.ViewportSize = size;
+			ctx.BeginFrame(input);
+			UiPaintOptions options;
+			options.RegisterAccessibility = false;
+			const auto result = UiPainter::Paint(ctx, screen, options);
+			CHECK(result.Ok() && result.Warnings.empty());
+			CHECK(std::none_of(ctx.Commands().begin(), ctx.Commands().end(),
+				[](const auto& cmd) { return cmd.Kind == Wui::WuiDrawKind::Image; }));
+			ctx.EndFrame();
+			const auto copy = root / (theme + ".wuitheme");
+			CHECK(CopyUiThemeAsset(theme, root, copy, error));
+			neutral.Theme += ".wuitheme";
+			UiScreen independent;
+			CHECK(independent.Build(neutral, &error) && independent.ThemeDiagnostic().empty());
+			CHECK(UiHighContrast(independent.Document()) == UiHighContrast(screen.Document()));
+			CHECK(Near(independent.GameTheme().Radius, screen.GameTheme().Radius));
+		}
+		Paths::SetEngineContentRootOverride(restore.Engine);
+		const auto checkPage = [&](const std::string& logical, const std::string& expectedPrefix)
+		{
+			UiDocument page = original;
+			page.Theme = logical;
+			SetUiHighContrast(page, true);
+			const auto pageName = "ui/" + NewUiKey() + ".wui";
+			CHECK(UiDocumentIO::SaveFile(root / pageName, page, &error));
+			UiDocument loaded;
+			CHECK(UiDocumentIO::LoadFile(root / pageName, loaded, &error) && UiDocumentsEquivalent(page, loaded));
+			UiScreen screen;
+			CHECK(screen.Build(loaded, &error) && screen.ThemeDiagnostic().empty());
+			const auto atlasPath = UiThemeAtlas(loaded.Theme);
+			CHECK(atlasPath.rfind(expectedPrefix, 0) == 0);
+			const auto atlas = TextureAtlas::LoadFromFile(atlasPath);
+			CHECK(atlas && atlas->GetTexturePath().rfind(expectedPrefix, 0) == 0);
+			const auto* icon = screen.Find("hp_icon");
+			CHECK(icon && icon->Source->FindProp("atlas") && icon->Source->FindProp("atlas")->Value == atlasPath);
+			CHECK(atlas->FindSubTexture(icon->Source->FindProp("sprite")->Value));
+			const auto size = page.Design.Resolution;
+			const auto vp = ComputeUiViewport(page.Design, page.SafeArea, { size, 1.0f });
+			CHECK(screen.Layout(vp));
+			CheckGeometry(screen);
+			const auto button = vp.DesignRectToPhysical(screen.RectOf("inventory_button"));
+			AtlasSink sink(*atlas);
+			Wui::WuiContext ctx;
+			Wui::WuiInputState input;
+			input.ViewportSize = size;
+			ctx.BeginFrame(input);
+			UiPaintOptions options;
+			options.RegisterAccessibility = false;
+			options.FocusedNodeId = "inventory_button";
+			const auto paint = UiPainter::Paint(ctx, screen, options);
+			CHECK(paint.Ok() && paint.Warnings.empty() && ctx.Focus() == Wui::HashId("inventory_button"));
+			bool skin = false, contrastText = false, focus = false;
+			for (const auto& cmd : ctx.Commands())
+			{
+				if (cmd.Kind == Wui::WuiDrawKind::Image && cmd.Image == 1 && Near(cmd.Rect.X, button.X)
+					&& Near(cmd.Rect.Y, button.Y) && Near(cmd.Rect.W, button.W) && cmd.NineSlice.x > 0) skin = true;
+				if (cmd.Kind == Wui::WuiDrawKind::Text && cmd.TextOutlineSize > 0) contrastText = true;
+				if (cmd.Kind == Wui::WuiDrawKind::RectOutline && Near(cmd.Rect.X, button.X + 2 * vp.Scale)
+					&& Near(cmd.Rect.Y, button.Y + 2 * vp.Scale) && Near(cmd.Rect.W, button.W - 4 * vp.Scale)
+					&& cmd.Color.R == 1 && cmd.Color.G == 1 && cmd.Color.B == 1) focus = true;
+			}
+			CHECK(skin && contrastText && focus);
+			ctx.EndFrame();
+			std::set<std::string> included;
+			CHECK(CollectUiThemeDependencies(root, root, { pageName }, included, error));
+			CHECK(included.count(logical) && included.count(atlasPath) && included.count(atlas->GetTexturePath()));
+			auto baked = fs::u8path(atlas->GetTexturePath());
+			baked.replace_extension(".wtexc");
+			CHECK(included.count(baked.generic_u8string()));
+			const auto lock = (fs::u8path(logical).parent_path() / "theme.lock.yaml").generic_u8string();
+			CHECK(included.size() == (included.count(lock) ? 5u : 4u));
+			CHECK(bool(included.count(lock)) == (logical.rfind("ui/theme-packs/", 0) == 0));
+			TextureAssetFile texture;
+			CHECK(LoadTextureAssetFile(root / fs::u8path(atlas->GetTexturePath()), texture, error));
+			return texture;
+		};
+		for (const std::string name : { "Ember", "Orbit", "Plain", "Pop" })
+		{
+			auto missing = original;
+			missing.ForEachNode([](UiNode& node, const std::string&)
+			{
+				if (node.Id == "hp_icon")
+					for (auto& prop : node.Props) if (prop.Name == "sprite") prop.Value = "removed-icon";
+			});
+			UiThemePackagePreview info;
+			CHECK(!PreviewUiThemePackage(name, root, &missing, info, error));
+			CHECK(error.find("removed-icon") != std::string::npos && info.Digest.empty());
+			CHECK(PreviewUiThemePackage(name, root, &original, info, error));
+			CHECK(info.Name == name && !info.Version.empty() && info.Digest.size() == 64 && info.Files.size() == 3);
+			const auto dir = fs::u8path(info.Theme).parent_path();
+			CHECK(!fs::exists(root / dir));
+			auto selected = original.Theme;
+			CHECK(!InstallUiThemePackage(name, root, selected, error, &original, "stale-preview"));
+			CHECK(selected == original.Theme && !fs::exists(root / dir));
+			CHECK(InstallUiThemePackage(name, root, selected, error, &original, info.Digest));
+			CHECK(selected == info.Theme && fs::is_regular_file(root / dir / "theme.lock.yaml"));
+			CHECK(InstallUiThemePackage(name, root, selected, error, &original, info.Digest) && selected == info.Theme);
+			TextureAssetFile engine;
+			CHECK(LoadTextureAssetFile(Paths::EngineContentRoot() / "ui/themes" / (name + ".wtex"), engine, error));
+			Paths::SetEngineContentRootOverride(emptyEngine);
+			TextureAtlas::ClearCache();
+			const auto installed = checkPage(selected, dir.generic_u8string() + "/");
+			CHECK(installed.Payload == engine.Payload && installed.Settings.Identity != engine.Settings.Identity);
+			const auto copy = "ui/Independent-" + name + ".wuitheme";
+			CHECK(CopyUiThemeAsset(selected, root, root / copy, error));
+			CHECK(!CopyUiThemeAsset("ui/soft", root, root / copy, error));
+			CHECK(!CopyUiThemeAsset(selected, root, root / "../outside.wuitheme", error));
+			// Remove the entire locked directory before opening the independent version.
+			const auto detached = root / ("detached-" + name);
+			fs::rename(root / dir, detached);
+			TextureAtlas::ClearCache();
+			const auto independent = checkPage(copy, "ui/theme-assets-");
+			CHECK(independent.Payload == engine.Payload && independent.Settings.Identity != engine.Settings.Identity
+				&& independent.Settings.Identity != installed.Settings.Identity);
+			Paths::SetEngineContentRootOverride(restore.Engine);
+			fs::rename(detached, root / dir);
+			const auto texture = root / dir / (name + ".wtex");
+			{
+				std::ofstream changed(texture, std::ios::binary | std::ios::app);
+				changed << 'X';
+				CHECK(changed);
+			}
+			selected = copy;
+			CHECK(!InstallUiThemePackage(name, root, selected, error, &original, info.Digest));
+			CHECK(selected == copy && error.find("Modified locked") != std::string::npos);
+			CHECK(!CopyUiThemeAsset(info.Theme, root, root / "ui/broken.wuitheme", error));
+			CHECK(!fs::exists(root / "ui/broken.wuitheme"));
 		}
 	}
 
@@ -451,6 +623,7 @@ int main()
 		} restore;
 		World::Paths::SetAssetRootOverride(assets);
 		TestDocuments(assets);
+		TestThemePackages(assets);
 		TestShowcase(assets);
 	}
 	catch (const std::exception& e)

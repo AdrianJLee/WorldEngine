@@ -1,5 +1,6 @@
 #include "PropertiesPanel_Internal.h"
 #include "WUI/Common/AssetThumbnailRenderer.h"
+#include "WUI/Common/PanelTargets.h"
 #include "World/Core/StringPool.h"
 #include "World/Script/Runtime/ScriptComponentRegistry.h"
 #include <cstdio>
@@ -760,12 +761,36 @@ float PropertiesPanel::DrawSchemaFields(Wui::WuiContext& ctx, Wui::WuiId base, c
 				case Schema::Kind::Text:
 				case Schema::Kind::Asset:
 				{
-					const std::string current = std::get<std::string>(value);
+					std::string current = std::get<std::string>(value);
 					const std::string assetType = !field.Meta.AssetType.empty() ? field.Meta.AssetType
 						: (field.K == Schema::Kind::Asset && field.AssetTypeName ? std::string(field.AssetTypeName)
 							: std::string());
 					if (!assetType.empty())
 					{
+						// The modal outlives this frame's component storage and script row
+						// arenas. Only a still-mounted, unchanged field may apply its result.
+						struct AssetPick
+						{
+							Wui::WuiContext::EditBinding Binding {};
+							uint64_t Frame = 0;
+							std::string Type, Original;
+							std::shared_ptr<std::string> Result;
+						};
+						auto& pick = ctx.Persist<AssetPick>(Wui::HashId("properties.asset.pick") ^ fid, {});
+						if (pick.Result && (pick.Binding != ctx.CurrentEditBinding() || pick.Frame + 1 < ctx.Frame()
+							|| pick.Type != assetType || pick.Original != current))
+							pick = {};
+						if (pick.Result)
+						{
+							pick.Frame = ctx.Frame();
+							if (!pick.Result->empty())
+							{
+								fieldChanged = current != *pick.Result;
+								current = *pick.Result;
+								value = current;
+								pick = {};
+							}
+						}
 						const std::vector<std::string>& paths = Editor::AssetCatalog::PathsForName(assetType);
 						std::vector<std::string> options;
 						options.reserve(paths.size() + 2);
@@ -804,6 +829,7 @@ float PropertiesPanel::DrawSchemaFields(Wui::WuiContext& ctx, Wui::WuiId base, c
 						const Wui::WuiRect comboRect { ctrl.X + thumbSize + thumbPad, ctrl.Y, std::max(20.0f, ctrl.W - thumbSize - thumbPad - btnW - 3.0f), ctrl.H };
 						const Wui::WuiRect pickBtnRect { ctrl.X + ctrl.W - btnW, ctrl.Y, btnW, ctrl.H };
 
+						bool openPicker = false;
 						if (hasVisualThumb)
 						{
 							if (!current.empty())
@@ -817,40 +843,32 @@ float PropertiesPanel::DrawSchemaFields(Wui::WuiContext& ctx, Wui::WuiId base, c
 								Wui::HighlightOutline(ctx, thumbRect, theme.Border, 3.0f, 1.0f);
 								Wui::Label(ctx, { thumbRect.X + thumbSize * 0.5f - 4.0f, thumbRect.Y + (thumbSize - 14.0f) * 0.5f }, "+", theme.TextDisabled, 12.0f);
 							}
-							Wui::Tooltip(ctx, thumbRect, current.empty() ? Wui::Tr("panel.properties.pick_asset", "Click to select an asset") : (current + " "));
-							if (ctx.IsClicked(thumbRect))
-							{
-								m_Host.OpenAssetPicker("Select " + assetType, cat, [instance, field, this, typeName](const std::string& picked) {
-									if (field.Set)
-									{
-										field.Set(instance, Schema::Value(picked));
-										m_Host.MarkDocumentDirty();
-									}
-								});
-							}
+							const auto thumbId = Wui::HashId("properties.asset.thumbnail") ^ fid;
+							const std::string tip = current.empty() ? Wui::Tr("panel.properties.pick_asset", "Click to select an asset") : (current + " ");
+							Wui::Tooltip(ctx, thumbRect, tip);
+							openPicker = PanelTargets::Existing(ctx, thumbId, thumbRect, "button", theme).Activated;
+							RegisterNode(thumbId, "button", thumbRect, labelText, current, reachable(thumbRect), tip,
+								ctx.Focus() == thumbId);
 						}
 
 						if (Wui::SearchableCombo(ctx, fid, comboRect, "", options, selected, theme, "", true)
 							&& selected != beforePick)
 						{
-							value = selected <= 0 ? std::string() : options[static_cast<size_t>(selected)];
+							current = selected <= 0 ? std::string() : options[static_cast<size_t>(selected)];
+							value = current;
 							fieldChanged = true;
 						}
 
 						Wui::Tooltip(ctx, pickBtnRect, Wui::Tr("panel.properties.browse_asset", "Open the asset picker to browse and select"));
-						if (Wui::Button(ctx, fid ^ 0xABCD, pickBtnRect, "...", theme))
+						if (Wui::Button(ctx, fid ^ 0xABCD, pickBtnRect, "...", theme) || openPicker)
 						{
-							m_Host.OpenAssetPicker("Select " + assetType, cat, [instance, field, this, typeName](const std::string& picked) {
-								if (field.Set)
-								{
-									field.Set(instance, Schema::Value(picked));
-									m_Host.MarkDocumentDirty();
-								}
-							});
+							pick = { ctx.CurrentEditBinding(), ctx.Frame(), assetType, current, std::make_shared<std::string>() };
+							m_Host.OpenAssetPicker("Select " + assetType, cat,
+								[result = pick.Result](const std::string& picked) { *result = picked; });
 						}
 
-						RegisterNode(Wui::HashId(idText.c_str()), "searchable-combo", ctrl, labelText,
-							current, reachable(ctrl), fieldDoc);
+						RegisterNode(fid, "searchable-combo", comboRect, labelText,
+							current, reachable(comboRect), fieldDoc, ctx.Focus() == fid);
 						break;
 					}
 					if (!field.Meta.Choices.empty())

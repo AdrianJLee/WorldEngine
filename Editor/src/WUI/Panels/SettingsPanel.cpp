@@ -13,6 +13,9 @@
 #include "World/Renderer/Renderer3D.h"
 #include "World/Script/Runtime/ScriptingSettings.h"
 #include "World/Settings/SettingsRegistry.h"
+#include "World/UI/UiEntryResolver.h"
+#include "World/UI/UiHost.h"
+#include "World/Utils/Paths.h"
 #include "World/WUI/LocalizationSettings.h"
 #include "World/WUI/WuiAccessibility.h"
 #include "World/WUI/WuiLocalization.h"
@@ -305,6 +308,98 @@ namespace World
 		}
 	}
 
+	void SettingsPanel::OpenUiEntry(bool world)
+	{
+		m_Tab = world ? 3 : 0;
+		if (!world) m_ProjectCategory = 1;
+		auto& page = world ? m_WorldPage : m_Page;
+		page = {};
+		page.Search = "ui_entry";
+		m_UiDocumentsDirty = true;
+	}
+
+	void SettingsPanel::RegisterUiEntry(bool world)
+	{
+		using namespace Settings;
+		SettingDescriptor descriptor;
+		descriptor.Id = world ? "world.ui_entry" : "project.ui_entry";
+		descriptor.Group = world ? "Scripting" : "Startup";
+		descriptor.Scope = world ? SettingScope::World : SettingScope::Project;
+		descriptor.Apply = SettingApply::NextPlay;
+		descriptor.Type = SettingType::Enum;
+		descriptor.Searchable = true;
+		descriptor.Label = world ? "Level UI entry" : "Default UI entry";
+		descriptor.Tooltip = world
+			? "First UI page when this level becomes primary. Inherit the project by default, choose a saved layout, or let scripts open it. Save the level to keep changes."
+			: "Default first page for levels that inherit it. The default preserves existing startup behavior. Script managed opens no automatic page. This does not change the start scene.";
+		descriptor.Read = [this, world]() -> std::string {
+			if (!world) return m_Manifest.UiEntry;
+			const auto scene = m_Host ? m_Host->GetActiveScene() : nullptr;
+			return scene ? scene->GetWorldSettings().UiEntry : std::string();
+		};
+		const auto enabled = [this, world]() {
+			return m_Host && !m_Host->IsReadOnlyMode() && (!world || m_Host->GetActiveScene() != nullptr);
+		};
+		descriptor.IsEnabled = enabled;
+		descriptor.DisabledReason = "Stop Play or Simulate and open an editable level.";
+		descriptor.Options.push_back({ "", world ? Wui::Tr("settings.ui_entry.inherit", "Inherit project")
+			: Wui::Tr("settings.ui_entry.legacy", "Keep existing startup") });
+		descriptor.Options.push_back({ "script", Wui::Tr("settings.ui_entry.script", "Script managed") });
+		for (const auto& path : m_UiDocuments)
+			descriptor.Options.push_back({ path, path });
+		const auto selected = descriptor.Read();
+		if (world) m_UiWorldSelection = selected;
+		if (!selected.empty() && selected != "script" &&
+			!std::binary_search(m_UiDocuments.begin(), m_UiDocuments.end(), selected))
+			descriptor.Options.push_back({ selected, Wui::Tr("settings.ui_entry.missing", "Missing") + " · " + selected });
+		descriptor.Write = [this, world, enabled](const std::string& value, std::string* error)
+		{
+			const auto fail = [&](const std::string& message) {
+				m_Status = message;
+				m_StatusIsError = true;
+				if (error) *error = message;
+				return false;
+			};
+			if (!enabled()) return fail("UI entry is read-only while playing or without a level");
+			const auto decision = UI::ResolveUiEntry(value, {});
+			if (decision.Mode == UI::UiEntryMode::Invalid) return fail(decision.Error);
+			if (decision.Mode == UI::UiEntryMode::Document)
+			{
+				const auto& root = Paths::AssetRoot();
+				std::filesystem::path logical;
+				std::string reason;
+				UI::UiDocument draft;
+				// Validate the saved layout and its UI-only scripts exactly as a
+				// page open would, without replacing the active Play host.
+				UiHost validation;
+				validation.InitializeSimulation(root);
+				if (!UI::UiDocumentLogicalPath(root, std::filesystem::u8path(decision.Target), logical, &reason) ||
+					!UI::UiDocumentIO::LoadFile(root / logical, draft, &reason) ||
+					!validation.OpenDraft(draft, logical, &reason))
+					return fail(value + " — " + reason);
+			}
+			const auto& normalized = decision.Mode == UI::UiEntryMode::Document ? decision.Target : value;
+			if (world)
+			{
+				m_Host->GetActiveScene()->GetWorldSettings().UiEntry = normalized;
+				m_Host->MarkDocumentDirty();
+				m_UiWorldSelection = normalized;
+				return true;
+			}
+			const auto previous = m_Manifest.UiEntry;
+			m_Manifest.UiEntry = normalized;
+			// Play can start on the next input edge, before the normal debounce.
+			const bool pending = m_PendingSave;
+			if (FlushPendingSave(error)) return true;
+			m_Manifest.UiEntry = previous;
+			m_PendingSave = pending;
+			return false;
+		};
+		descriptor.IsDefault = [read = descriptor.Read] { return read().empty(); };
+		descriptor.Reset = [write = descriptor.Write] { return write({}, nullptr); };
+		SettingsRegistry::Get().Register(std::move(descriptor));
+	}
+
 	void SettingsPanel::RegisterWorldSettings()
 	{
 		ClaimRegistryOwnership();
@@ -316,6 +411,7 @@ namespace World
 
 		SettingsRegistry& registry = SettingsRegistry::Get();
 		registry.ClearScope(SettingScope::World);
+		RegisterUiEntry(true);
 
 		const auto worldOf = [this]() -> Scene*
 		{
@@ -1511,6 +1607,27 @@ namespace World
 
 		SyncFromEngine();
 
+		if (m_UiDocumentsDirty)
+		{
+			namespace fs = std::filesystem;
+			const auto& root = Paths::AssetRoot();
+			m_UiDocuments.clear();
+			std::error_code ec;
+			fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied, ec);
+			for (const fs::recursive_directory_iterator end; !ec && it != end; it.increment(ec))
+			{
+				const auto& path = it->path();
+				auto suffix = path.extension().u8string();
+				std::transform(suffix.begin(), suffix.end(), suffix.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+				if (suffix != ".wui" && suffix != ".luau") continue;
+				std::error_code fileError;
+				fs::path logical;
+				if (it->is_regular_file(fileError) && UI::UiDocumentLogicalPath(root, path, logical))
+					m_UiDocuments.push_back(logical.generic_u8string());
+			}
+			std::sort(m_UiDocuments.begin(), m_UiDocuments.end());
+			m_UiDocumentsDirty = m_Registered = m_WorldRegistered = false;
+		}
 		if (!m_Registered)
 		{
 			RegisterProjectSettings();
@@ -1532,6 +1649,7 @@ namespace World
 				m_Page.Search.clear();
 				m_ImportPage.Search.clear();
 				m_WorldPage.Search.clear();
+				if (m_Tab == 0 || m_Tab == 3) m_UiDocumentsDirty = true;
 			}
 		}
 
@@ -1627,7 +1745,8 @@ namespace World
 		}
 		else
 		{
-			if (!m_WorldRegistered)
+			const auto scene = host.GetActiveScene();
+			if (!m_WorldRegistered || (scene && m_UiWorldSelection != scene->GetWorldSettings().UiEntry))
 			{
 				RegisterWorldSettings();
 				m_WorldRegistered = true;
