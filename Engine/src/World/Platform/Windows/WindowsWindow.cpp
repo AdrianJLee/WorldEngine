@@ -326,7 +326,7 @@ namespace World
 		{
 			if (const HWND hwnd = glfwGetWin32Window(m_Window))
 			{
-				ImmAssociateContext(hwnd, nullptr);
+				Platform::WindowsIme::SetImeEnabled(hwnd, false);
 				ImmDisableIME(GetCurrentThreadId());
 			}
 		}
@@ -874,17 +874,47 @@ namespace World
 				int dx = 0, dy = 0;
 				Platform::WindowsRawInput::ProcessMessage(lParam, dx, dy);
 			}
-			else if (msg == WM_IME_STARTCOMPOSITION || msg == WM_IME_COMPOSITION || msg == WM_IME_ENDCOMPOSITION)
+			else if (msg == WM_IME_CHAR)
 			{
+				// The native IME window supplies UTF-16 units. Send each one
+				// through GLFW's WM_CHAR decoder exactly once, including pairs.
+				if (::GetFocus() != hwnd || !Platform::WindowsIme::IsImeEnabled(hwnd)) return 0;
+				msg = WM_CHAR;
+			}
+			else if (msg == WM_IME_STARTCOMPOSITION || msg == WM_IME_COMPOSITION ||
+				msg == WM_IME_ENDCOMPOSITION || (msg == WM_IME_NOTIFY && wParam == IMN_OPENCANDIDATE))
+			{
+				if (msg != WM_IME_ENDCOMPOSITION && (::GetFocus() != hwnd || !Platform::WindowsIme::IsImeEnabled(hwnd)))
+					return 0;
 				Platform::ImeState state;
 				Platform::WindowsIme::HandleMessage(hwnd, msg, wParam, lParam, state);
+				// Forward preedit and result notifications to the system IME UI.
+			}
+			else if (msg == WM_KEYDOWN && Platform::ImeDetail::Composing(hwnd))
+			{
+				// IME navigation and confirmation must not submit the field,
+				// edit the document, or fire a viewport command as well.
+				if (wParam == VK_RETURN || wParam == VK_ESCAPE || wParam == VK_BACK || wParam == VK_TAB ||
+					wParam == VK_DELETE || wParam == VK_SPACE || (wParam >= VK_PRIOR && wParam <= VK_DOWN) ||
+					(wParam >= VK_NUMPAD0 && wParam <= VK_NUMPAD9))
+					return 0;
+			}
+			else if (msg == WM_CHAR && Platform::ImeDetail::Composing(hwnd) && (lParam & 0xff0000) &&
+				(wParam == L' ' || (wParam >= L'0' && wParam <= L'9')))
+			{
+				// TranslateMessage may already have queued a candidate-selection
+				// keystroke. A converted digit takes the WM_IME_CHAR branch above.
+				return 0;
 			}
 #endif
 			if (msg == WM_ACTIVATE || msg == WM_KILLFOCUS || msg == WM_SETFOCUS)
 			{
 				self->UpdateCursorClip();
 #ifdef WLD_PLATFORM_WINDOWS
-				self->SyncImeState();
+				if (msg == WM_KILLFOCUS || (msg == WM_ACTIVATE && LOWORD(wParam) == WA_INACTIVE))
+					Platform::WindowsIme::SetImeEnabled(hwnd, false);
+				else
+					self->SyncImeState();
 #endif
 			}
 			else if (msg == WM_WINDOWPOSCHANGED && self->m_CursorLocked)
@@ -1079,19 +1109,9 @@ namespace World
 		if (!hwnd)
 			return;
 
-		const bool textActive = Wui::WuiTextFocus::Get().Active();
-		bool shouldEnable = false;
-
-		if (textActive && IsFocused())
-		{
-			const std::string& targetWindow = Wui::WuiTextFocus::Get().Window();
-			if (targetWindow.empty() || targetWindow == m_WindowKey)
-			{
-				shouldEnable = true;
-			}
-		}
-
-		SetImeEnabled(shouldEnable);
+		const auto& text = Wui::WuiTextFocus::Get();
+		const bool requested = text.Active() && (text.Window().empty() || text.Window() == m_WindowKey);
+		Platform::ImeDetail::SyncFocus(hwnd, m_WindowKey, ::GetFocus() == hwnd, requested);
 #endif
 	}
 

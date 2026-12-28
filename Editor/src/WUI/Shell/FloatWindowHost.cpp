@@ -21,9 +21,11 @@ namespace World
 		m_Context.SetDeferredPresentation(true);
 		m_Panels.push_back(m_Panel);
 		m_Active = 0;
+		// The shell has already applied the usable minimum and the work-area
+		// ceiling. A very small remote desktop may be smaller than the minimum.
 		WindowProps props(m_Title,
-			static_cast<uint32_t>(std::max(240.0f, screenRect.W)),
-			static_cast<uint32_t>(std::max(160.0f, screenRect.H)),
+			static_cast<uint32_t>(std::max(1.0f, screenRect.W)),
+			static_cast<uint32_t>(std::max(1.0f, screenRect.H)),
 			true /* Borderless: the title bar is drawn by WUI; the top strip is the tab/attachment area. */);
 		Window* main = Application::HasInstance() ? &Application::Get().GetWindow() : nullptr;
 		m_Window = Window::CreateAuxiliary(props, main);
@@ -201,6 +203,27 @@ namespace World
 		Wui::WuiRect rect { 0, 0, 480, 320 };
 		if (!m_Window)
 			return rect;
+		// Do not persist an icon's (-32000,-32000) or zero-size bounds when
+		// another panel saves the workspace while this window is minimized.
+		if (m_Window->IsMinimized())
+		{
+			const auto hwnd = static_cast<HWND>(m_Window->GetPlatformWindowHandle());
+			WINDOWPLACEMENT placement {};
+			placement.length = sizeof(placement);
+			if (!hwnd || !GetWindowPlacement(hwnd, &placement)) return rect;
+			auto normal = placement.rcNormalPosition;
+			if (!(GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOOLWINDOW))
+			{
+				MONITORINFO info {};
+				info.cbSize = sizeof(info);
+				if (GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &info))
+					OffsetRect(&normal, info.rcWork.left - info.rcMonitor.left, info.rcWork.top - info.rcMonitor.top);
+			}
+			if (normal.right > normal.left && normal.bottom > normal.top)
+				return { static_cast<float>(normal.left), static_cast<float>(normal.top),
+					static_cast<float>(normal.right - normal.left), static_cast<float>(normal.bottom - normal.top) };
+			return rect;
+		}
 		int x = 0, y = 0;
 		m_Window->GetPosition(&x, &y);
 		rect.X = static_cast<float>(x);
@@ -223,10 +246,10 @@ namespace World
 		if (!m_Window)
 			return;
 
-		int x = 0, y = 0;
-		m_Window->GetPosition(&x, &y);
-		const uint32_t width = std::max(240u, m_Window->GetWidth());
-		const uint32_t height = std::max(160u, m_Window->GetHeight());
+		const auto bounds = ScreenRect();
+		const auto x = static_cast<int>(bounds.X), y = static_cast<int>(bounds.Y);
+		const auto width = static_cast<uint32_t>(std::max(1.0f, bounds.W));
+		const auto height = static_cast<uint32_t>(std::max(1.0f, bounds.H));
 		const bool visible = !m_Hidden;
 
 		if (m_Target)

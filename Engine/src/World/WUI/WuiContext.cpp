@@ -3,14 +3,60 @@
 #include "World/WUI/WuiEventRouter.h"
 #include "World/WUI/WuiTextLayout.h"
 #include "World/Core/KeyCodes.h"
+#ifdef WLD_PLATFORM_WINDOWS
+#include "World/Platform/Windows/WindowsIme.h"
+#endif
 
 #include <atomic>
 #include <chrono>
+#include <cmath>
 
 namespace World::Wui
 {
 	namespace
 	{
+#ifdef WLD_PLATFORM_WINDOWS
+		// Resolve while the backend's scale and text layout cache are bound.
+		// The rendered text origin already includes horizontal/vertical scrolling.
+		RECT ImeCaretBounds(const WuiContext& ctx, const WuiRect& field)
+		{
+			const auto pick = [&](const std::vector<WuiDrawCommand>& commands) -> const WuiDrawCommand*
+			{
+				const WuiDrawCommand* selection = nullptr;
+				for (auto it = commands.rbegin(); it != commands.rend(); ++it)
+				{
+					if (it->Kind != WuiDrawKind::Text) continue;
+					if (field.H > 0 && (it->Rect.Y + it->FontSize <= field.Y || it->Rect.Y >= field.Y + field.H)) continue;
+					if (it->TextCursorByte >= 0 || it->TextCaretByte >= 0) return &*it;
+					if (it->TextSelStart >= 0) selection = &*it;
+				}
+				return selection;
+			};
+			const auto* text = pick(ctx.OverlayCommands());
+			if (!text) text = pick(ctx.MainCommands());
+			if (!text && (field.W <= 0 || field.H <= 0)) return {};
+			float x = field.X, y = field.Y, h = field.H;
+			if (text)
+			{
+				const auto byte = static_cast<size_t>(text->TextCursorByte >= 0 ? text->TextCursorByte :
+					text->TextCaretByte >= 0 ? text->TextCaretByte : text->TextSelStart);
+				h = text->FontSize > 0 ? text->FontSize : 15.0f;
+				const auto run = TextLayout::Lookup(text->Text, h, text->Family, text->Bold, ctx.Mount());
+				x = text->Rect.X + (run ? run->Position(byte) :
+					ctx.MeasureTextWidth(std::string_view(text->Text).substr(0, byte), h, text->Family));
+				y = text->Rect.Y;
+				if (field.W > 0) x = std::clamp(x, field.X, field.X + field.W);
+			}
+			const float scale = UiScale();
+			const auto viewport = ctx.ViewportSize();
+			if (!(scale > 0 && viewport.x > 0 && viewport.y > 0) || !std::isfinite(x + y + h)) return {};
+			const LONG left = std::lround(std::clamp(x, 0.0f, viewport.x) * scale);
+			const LONG top = std::lround(std::clamp(y, 0.0f, viewport.y) * scale);
+			const LONG bottom = std::lround(std::clamp(y + h, 0.0f, viewport.y) * scale);
+			return { left, top, left + 1, std::max(top + 1, bottom) };
+		}
+#endif
+
 		struct TextMeasureHookState
 		{
 			struct Entry
@@ -379,6 +425,9 @@ namespace World::Wui
 	{
 		m_Entries.clear();
 		m_Keys.clear();
+#ifdef WLD_PLATFORM_WINDOWS
+		Platform::ImeDetail::ForgetCaret(0);
+#endif
 	}
 
 	void WuiTextFocus::TrackKeys(const void* context, const std::vector<uint32_t>& down, bool guarded)
@@ -443,6 +492,9 @@ namespace World::Wui
 	WuiContext::~WuiContext()
 	{
 		NotifyPresented(false);
+#ifdef WLD_PLATFORM_WINDOWS
+		Platform::ImeDetail::ForgetCaret(Mount());
+#endif
 		if (m_DeferredPresentation)
 			WuiAccessibility::Get().Detach(*this);
 		WuiTextFocus::Get().TrackKeys(this, {}, false);
@@ -647,6 +699,9 @@ namespace World::Wui
 		if (!m_WindowKey.empty())
 		{
 			NotifyPresented(false);
+#ifdef WLD_PLATFORM_WINDOWS
+			Platform::ImeDetail::ForgetCaret(Mount());
+#endif
 			m_EditBinding = m_FocusBinding = m_PreModalBinding = {};
 			if (m_DeferredPresentation)
 				WuiAccessibility::Get().Detach(*this);
@@ -749,6 +804,10 @@ namespace World::Wui
 			}
 			if (m_DeferredPresentation)
 				WuiAccessibility::Get().Publish(*this);
+#ifdef WLD_PLATFORM_WINDOWS
+			if (!m_TextInputActive || !m_Focus)
+				Platform::ImeDetail::ForgetCaret(Mount());
+#endif
 		}
 		else
 		{
@@ -970,6 +1029,10 @@ namespace World::Wui
 			WuiTextFocus::Get().TrackKeys(this, m_Input.KeyDown, true);
 		if (m_TextInputActive && !active && !m_Tree->Building && !m_Modal && m_OpenPopups.empty())
 			WuiTextFocus::Get().TrackKeys(this, m_Input.KeyDown, false);
+#ifdef WLD_PLATFORM_WINDOWS
+		if (m_TextInputActive && !active)
+			Platform::ImeDetail::ForgetCaret(Mount());
+#endif
 		m_TextInputActive = active;
 		m_TextInputReleaseOnTab = active && releaseOnTab;
 		if (active && m_Focus != 0)
@@ -1287,6 +1350,21 @@ namespace World::Wui
 			WuiAccessibility::Get().EndCandidate(*this);
 		m_Router->Commit(*this);
 		WuiTextFocus::Get().TrackKeys(this, m_Input.KeyDown, m_TextInputActive || m_Modal || !m_OpenPopups.empty());
+#ifdef WLD_PLATFORM_WINDOWS
+		if (m_TextInputActive && m_Focus)
+		{
+			const auto field = std::find_if(m_Focusables.begin(), m_Focusables.end(), [&](const WuiFocusable& item)
+				{ return item.Id == m_Focus && item.Scope == m_FocusScope && item.Edit == m_FocusBinding; });
+			const Platform::ImeDetail::Caret caret { Mount(), m_FocusScope, m_FocusBinding, m_Focus,
+				ImeCaretBounds(*this, field != m_Focusables.end() ? field->Rect : WuiRect {}) };
+			OnFramePresented([this, caret](bool success)
+			{
+				if (success && m_TextInputActive && m_Focus == caret.Field && m_FocusScope == caret.Scope &&
+					m_FocusBinding == caret.Binding && Mount() == caret.Mount)
+					Platform::ImeDetail::PublishCaret(m_WindowKey, caret);
+			});
+		}
+#endif
 		if (!m_DeferredPresentation)
 			PresentFrame(true);
 	}

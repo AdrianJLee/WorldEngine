@@ -86,6 +86,8 @@ namespace World::Wui
 		uint64_t InputParent = 0;
 		size_t InputParentIndex = 0;
 		std::vector<AccessBinding> AccessBindings;
+		// During construction only the prefix covered by AccessBindings is
+		// live. Reuse the previous buffer's string storage until Finish trims it.
 		std::vector<WuiAccessNode> Access;
 		std::unordered_multimap<WuiId, size_t> AccessIndex;
 
@@ -101,6 +103,7 @@ namespace World::Wui
 		WuiTree();
 		void Begin(uint64_t frame);
 		const WuiTreeNode& Bind(WuiTreeNode node);
+		void AssignGeneration(WuiTreeNode& node);
 		void Finish(WuiId modal);
 		void Present();
 

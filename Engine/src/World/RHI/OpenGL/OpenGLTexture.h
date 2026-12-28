@@ -14,6 +14,7 @@ namespace World::Rhi::OpenGL
 
 		const TextureDesc& GetDesc() const override { return m_Desc; }
 		void SetData(const void* data, uint64_t size, uint32_t layer = 0, uint32_t mip = 0) override;
+		bool UpdateRgba8Rows(const void* rows, uint32_t firstRow, uint32_t rowCount);
 
 		GLuint GetID() const { return m_ID; }
 		void Adopt(GLuint id) { m_ID = id; m_OwnsId = false; }

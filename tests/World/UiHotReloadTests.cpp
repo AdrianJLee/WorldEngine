@@ -10,6 +10,7 @@
 #include "World/UI/UiNavigator.h"
 #include "World/UI/UiScreen.h"
 #include "World/UI/UiTypes.h"
+#include "World/Utils/Paths.h"
 #include "World/WUI/WuiContext.h"
 
 #include <chrono>
@@ -19,6 +20,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <stdexcept>
 #include <string>
 #include <system_error>
@@ -653,6 +655,115 @@ Nodes:
 			"reload kept depth/top and re-read the page document\n");
 	}
 
+	void TestRepeatedRuntimePageOpens()
+	{
+		namespace fs = std::filesystem;
+		const auto read = [](const fs::path& path) {
+			std::ifstream file(path, std::ios::binary);
+			CHECK(file.good());
+			return std::string(std::istreambuf_iterator<char>(file), {});
+		};
+		const auto replace = [](std::string source, const std::string& before, const std::string& after) {
+			const auto at = source.find(before);
+			CHECK(at != std::string::npos);
+			source.replace(at, before.size(), after);
+			return source;
+		};
+		const auto rewrite = [&](const fs::path& path, const std::string& bytes) {
+			const auto stamp = fs::last_write_time(path);
+			CHECK(fs::file_size(path) == bytes.size());
+			{
+				std::ofstream file(path, std::ios::binary | std::ios::trunc);
+				file.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+				file.close();
+				CHECK(file.good());
+			}
+			fs::last_write_time(path, stamp);
+			CHECK(fs::last_write_time(path) == stamp && read(path) == bytes);
+		};
+		const auto page = [&](const char* name) {
+			return replace(read(fs::path("templates/project-example/assets/ui") / name),
+				"Theme: Ember", "Theme: ui/Ember.wuitheme");
+		};
+		const auto hud = page("hud.wui"), bag = page("inventory.wui");
+		const auto ember = read("Engine/content/ui/themes/Ember.wuitheme");
+		TempUiProject project(hud);
+		const auto theme = project.Root() / "ui/Ember.wuitheme";
+		project.WriteDocumentFile(theme, ember, __LINE__);
+		project.WriteDocumentFile(project.PageADocument(), bag, __LINE__);
+		struct ResetAssets
+		{
+			fs::path Previous = Paths::AssetRoot();
+			~ResetAssets() { Paths::SetAssetRootOverride(Previous); }
+		} reset;
+		Paths::SetAssetRootOverride(project.Root());
+		UiHost host;
+		host.InitializeForLevels(project.Root());
+		Wui::WuiContext ctx;
+		CHECK(host.OpenDocument(project.Document()));
+		const auto& screen = host.Screen();
+		const auto first = host.PageInstance(screen);
+		CHECK(first && screen.ThemeDiagnostic().empty());
+		const auto original = screen.GameTheme();
+		const auto label = PropValue(host, "attack_button", "label");
+		const auto shadow = PropValue(host, "attack_button", "shadowSize");
+		host.SetProperty("attack_button", "label", "Only on this instance");
+		DrawOneFrame(host, ctx);
+		CHECK_STR(PropValue(host, "attack_button", "label"), "Only on this instance");
+		for (int round = 0; round < 3; ++round)
+		{
+			const auto previous = host.PageInstance(screen);
+			CHECK(host.OpenDocument(project.PageADocument()) && screen.Document().Screen == "Inventory");
+			CHECK(!host.FindPage(previous) && screen.Find("slot_1"));
+			DrawOneFrame(host, ctx);
+			CHECK(host.OpenDocument(project.Document()) && screen.Document().Screen == "HUD");
+			CHECK(host.PageInstance(screen) != previous && host.PropertyOverrides().Empty());
+			CHECK_STR(PropValue(host, "attack_button", "label"), label);
+			DrawOneFrame(host, ctx);
+		}
+
+		// Explicit opens must observe the bytes even when file watchers would
+		// see no change. A failed replacement keeps the last live instance.
+		const auto changed = replace(hud, "|Strike", "|Shield");
+		rewrite(project.Document(), changed);
+		CHECK(host.OpenDocument(project.Document()));
+		CHECK_STR(PropValue(host, "attack_button", "label"), replace(label, "|Strike", "|Shield"));
+		const auto live = host.PageInstance(screen);
+		for (const auto& bad : { replace(hud, "FormatVersion: 2", "FormatVersion: 9"),
+			replace(hud, "Type: Button", "Type: Absent") })
+		{
+			rewrite(project.Document(), bad);
+			CHECK(!host.OpenDocument(project.Document()) && !host.OpenDocument(project.Document()));
+			CHECK(host.PageInstance(screen) == live);
+			CHECK_STR(PropValue(host, "attack_button", "label"), replace(label, "|Strike", "|Shield"));
+		}
+		rewrite(project.Document(), hud);
+		CHECK(host.OpenDocument(project.Document()) && host.PageInstance(screen) != live);
+		CHECK_STR(PropValue(host, "attack_button", "label"), label);
+		UiDocument independent, authored;
+		CHECK(UiDocumentIO::LoadFile(project.Document(), independent) && UiDocumentIO::Parse(hud, authored));
+		CHECK(UiDocumentsEquivalent(independent, authored));
+		CHECK(!independent.FindNode("attack_button")->FindProp("shadowSize"));
+
+		auto changedTheme = replace(ember, "Button: \"#683628FF\"", "Button: \"#884830FF\"");
+		changedTheme = replace(changedTheme, "shadowSize: 5", "shadowSize: 8");
+		rewrite(theme, changedTheme);
+		CHECK(host.OpenDocument(project.Document()) && screen.ThemeDiagnostic().empty());
+		CHECK_NEAR(screen.GameTheme().ButtonBg.R, original.ButtonHover.R, 0.0001f);
+		CHECK_STR(PropValue(host, "attack_button", "shadowSize"), "8");
+		rewrite(theme, replace(ember, "FormatVersion: 1", "FormatVersion: 9"));
+		CHECK(host.OpenDocument(project.Document()) && !screen.ThemeDiagnostic().empty());
+		CHECK_STR(PropValue(host, "attack_button", "shadowSize"), "<no prop>");
+		rewrite(theme, ember);
+		CHECK(host.OpenDocument(project.Document()) && screen.ThemeDiagnostic().empty());
+		CHECK_NEAR(screen.GameTheme().ButtonBg.R, original.ButtonBg.R, 0.0001f);
+		CHECK_STR(PropValue(host, "attack_button", "shadowSize"), shadow);
+		const auto restored = host.PageInstance(screen);
+		CHECK(fs::remove(project.Document()));
+		CHECK(!host.OpenDocument(project.Document()) && host.PageInstance(screen) == restored);
+		host.Shutdown();
+	}
+
 	void TestSimulationDraftAndCapture()
 	{
 		const auto assets = std::filesystem::absolute("templates/project-example/assets");
@@ -912,6 +1023,7 @@ int main()
 		TestDisabledHostIsInert();
 		TestPageStackDrawingNavigationAndReload();
 		TestShowcaseStableReloadAndTextFocus();
+		TestRepeatedRuntimePageOpens();
 		TestSimulationDraftAndCapture();
 	}
 	catch (const std::exception& e)

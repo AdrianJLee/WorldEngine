@@ -14,6 +14,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <utility>
 
 namespace World::UI
@@ -33,22 +34,31 @@ namespace World::UI
 		float durationMs, std::string_view curve)
 	{
 		auto& props = m_Targets[node];
-		auto [entry, created] = props.emplace(property, target);
-		if (created)
+		auto [entry, created] = props.try_emplace(property, MotionTarget { target, false });
+		auto& state = entry->second;
+		// Stable channels need no animator track. An interruption must sample
+		// the live value before retargeting, including a switch to reduced motion.
+		if (created || (!state.Active && state.Value == target)) return target;
+		float current = state.Value;
+		if (state.Active)
 		{
-			if (!m_Animator.HasNode(node)) m_Animator.RegisterNode(node);
-			m_Animator.Tween(node, property, target, target, 0);
-			return target;
+			m_Animator.Current(node, property, current);
+			if (state.Value == target && durationMs > 0)
+			{
+				// A registered curve may touch the endpoint before it finishes.
+				if (current == target) state.Active = m_Animator.IsAnimating(node, property);
+				return current;
+			}
 		}
-		float current = entry->second;
-		m_Animator.Current(node, property, current);
-		if (entry->second != target || (durationMs <= 0 && current != target))
+		state.Value = target;
+		if (durationMs > 0 || state.Active)
 		{
-			entry->second = target;
+			if (!state.Active) m_Animator.RegisterNode(node);
 			if (!UiAnimator::FindCurve(curve)) curve = kUiCurveEaseInOut;
-			m_Animator.Tween(node, property, current, target, std::clamp(durationMs, 0.0f, 2000.0f) / 1000, curve);
+			const auto duration = std::clamp(durationMs, 0.0f, 2000.0f) / 1000;
+			state.Active = m_Animator.Tween(node, property, current, target, duration, curve) && duration > 0;
 		}
-		return durationMs > 0 ? current : target;
+		return state.Active ? current : target;
 	}
 
 	namespace
@@ -290,20 +300,19 @@ namespace World::UI
 
 		std::string NodePath(const UiScreen& screen, const UiNodeInstance& node)
 		{
-			std::vector<std::string_view> ids;
-			const UiNodeInstance* current = &node;
-			while (current != nullptr)
+			if (node.Parent < 0) return node.Id;
+			const auto& nodes = screen.Nodes();
+			std::size_t length = node.Id.size();
+			for (int parent = node.Parent; parent >= 0; parent = nodes[parent].Parent)
+				length += nodes[parent].Id.size() + 1;
+			// Fill backwards so a deep path needs only its final allocation.
+			std::string path(length, '\0');
+			for (const auto* current = &node;; current = &nodes[current->Parent])
 			{
-				ids.push_back(current->Id);
-				current = current->Parent >= 0
-					? &screen.Nodes()[static_cast<std::size_t>(current->Parent)] : nullptr;
-			}
-			std::string path;
-			for (auto it = ids.rbegin(); it != ids.rend(); ++it)
-			{
-				if (!path.empty())
-					path += '.';
-				path += *it;
+				length -= current->Id.size();
+				std::memcpy(path.data() + length, current->Id.data(), current->Id.size());
+				if (current->Parent < 0) break;
+				path[--length] = '.';
 			}
 			return path;
 		}
@@ -444,21 +453,56 @@ namespace World::UI
 			ctx.Value = text;
 		}
 
-		float Animated(const UiNodePaintContext& ctx, const std::string& property, float target)
+		// Resolve shared timing settings once per control. Timeline ownership
+		// applies to the whole RGBA property, independent of its channel.
+		struct PaintMotion
 		{
-			if (ctx.Node.Source && UiTimelineOwnsProperty(*ctx.Node.Source, property)) return target;
-			if (!ctx.Options.Motion || (ctx.Document->FormatVersion == 1 && !ctx.Node.Source->FindProp("durationMs")))
-				return target;
-			const float ms = ctx.Options.ReducedMotion || TokenBool(ctx, "reducedMotion", false)
-				? 0 : TokenNumber(ctx, "durationMs", ctx.Theme.AnimFastMs);
-			return ctx.Options.Motion->Sample(ctx.Node.Id, property, target, ms, TokenText(ctx, "curve", kUiCurveEaseInOut));
-		}
+			const UiNodePaintContext& Context;
+			bool Enabled = false;
+			bool HasTimeline = false;
+			bool Ready = false;
+			float Duration = 0;
+			std::string Curve;
 
-		WuiColor AnimatedColor(const UiNodePaintContext& ctx, const std::string& key, WuiColor color)
-		{
-			return { Animated(ctx, key + ".r", color.R), Animated(ctx, key + ".g", color.G),
-				Animated(ctx, key + ".b", color.B), Animated(ctx, key + ".a", color.A) };
-		}
+			explicit PaintMotion(const UiNodePaintContext& ctx) : Context(ctx)
+			{
+				const auto* source = ctx.Node.Source;
+				Enabled = ctx.Options.Motion && (ctx.Document->FormatVersion != 1 ||
+					(source && source->FindProp("durationMs")));
+				HasTimeline = Enabled && source && std::any_of(source->Props.begin(), source->Props.end(),
+					[](const UiProp& prop) { return IsUiTimelineMetadata(prop.Name); });
+			}
+
+			bool Prepare(std::string_view property)
+			{
+				if (!Enabled || (HasTimeline && UiTimelineOwnsProperty(*Context.Node.Source, property))) return false;
+				if (!Ready)
+				{
+					Duration = Context.Options.ReducedMotion || TokenBool(Context, "reducedMotion", false)
+						? 0 : TokenNumber(Context, "durationMs", Context.Theme.AnimFastMs);
+					Curve = TokenText(Context, "curve", kUiCurveEaseInOut);
+					Ready = true;
+				}
+				return true;
+			}
+
+			float Sample(const std::string& property, float target) const
+			{
+				return Context.Options.Motion->Sample(Context.Node.Id, property, target, Duration, Curve);
+			}
+
+			WuiColor Color(const std::string& key, WuiColor color)
+			{
+				if (!Prepare(key)) return color;
+				return { Sample(key + ".r", color.R), Sample(key + ".g", color.G),
+					Sample(key + ".b", color.B), Sample(key + ".a", color.A) };
+			}
+
+			float Scalar(const std::string& property, float target)
+			{
+				return Prepare(property) ? Sample(property, target) : target;
+			}
+		};
 
 		void PaintButton(UiNodePaintContext& ctx)
 		{
@@ -500,15 +544,16 @@ namespace World::UI
 			if (!disabled && !ResolvedProp(ctx, "border." + state, scratch)) stateBd = TokenColor(ctx, "border", stateBd);
 			if (!disabled && !ResolvedProp(ctx, "text." + state, scratch)) stateTx = TokenColor(ctx, "text", stateTx);
 
-			stateBg = AnimatedColor(ctx, "background", stateBg);
-			stateBd = AnimatedColor(ctx, "border", stateBd);
-			stateTx = AnimatedColor(ctx, "text", stateTx);
+			PaintMotion motion(ctx);
+			stateBg = motion.Color("background", stateBg);
+			stateBd = motion.Color("border", stateBd);
+			stateTx = motion.Color("text", stateTx);
 			const float radius = ScaledProp(ctx, "radius", theme.Radius);
 			const float shadowSize = disabled ? 0.0f : ScaledProp(ctx, "shadowSize", 5.0f);
 			const float bevel = disabled ? 0.15f : std::clamp(TokenNumber(ctx, "bevel", 0.55f), 0.0f, 1.0f);
 			const float effShadow = pressed ? shadowSize * 0.35f : (hovered ? shadowSize * 1.15f : shadowSize);
 			const float effBevel = pressed ? bevel * 0.25f : (hovered ? std::min(1.0f, bevel * 1.15f) : bevel);
-			const float pressOffsetY = Animated(ctx, "pressOffset", pressed ? ctx.Scale : 0.0f);
+			const float pressOffsetY = motion.Scalar("pressOffset", pressed ? ctx.Scale : 0.0f);
 
 			AddStyledRect(ctx, ctx.Rect, stateBg, radius, effBevel,
 				effShadow, { 0.0f, (pressed ? 1.0f : 2.0f) * ctx.Scale },
@@ -574,7 +619,7 @@ namespace World::UI
 
 			AddStyledRect(ctx, ctx.Rect, trackCol, radius, 0.2f,
 				3.0f * ctx.Scale, { 0.0f, 1.5f * ctx.Scale }, { 0.0f, 0.0f, 0.0f, 0.35f });
-			const float shown = Animated(ctx, "value", value);
+			const float shown = PaintMotion(ctx).Scalar("value", value);
 			if (shown > 0.0f)
 			{
 				const WuiColor fill = disabled ? theme.TextDisabled
@@ -1169,7 +1214,7 @@ namespace World::UI
 		const UiViewport& viewport = screen.Viewport();
 		const UiDocument& document = screen.Document();
 
-		const std::string page = options.Page.empty() ? document.Screen : options.Page;
+		const auto& page = options.Page.empty() ? document.Screen : options.Page;
 		std::string panel = options.PanelId;
 		if (panel.empty())
 			panel = Wui::WuiAccessibility::Get().CurrentPanel();
@@ -1178,97 +1223,72 @@ namespace World::UI
 
 		const bool registerAccessibility =
 			options.RegisterAccessibility && Wui::WuiAccessibility::Get().Enabled();
+		std::string accessKey;
+		if (registerAccessibility && options.PageInstance)
+			accessKey = std::to_string(options.PageInstance) + "/";
+		const auto prefixLength = accessKey.size();
+		const bool highContrast = UiHighContrast(document);
 
 		const std::vector<UiNodeInstance>& nodes = screen.Nodes();
 
-		std::vector<int> subtreeEnd(nodes.size(), 0);
-		for (std::size_t i = nodes.size(); i-- > 0;)
-		{
-			int end = static_cast<int>(i);
-			for (const int child : nodes[i].Children)
-				end = std::max(end, subtreeEnd[static_cast<std::size_t>(child)]);
-			subtreeEnd[i] = end;
-		}
-
+		// UiScreen flattens each subtree in preorder. The next sibling or
+		// ancestor closes its clips and effects without a separate tree pass.
 		struct ClipFrame
 		{
-			int End = 0;
+			int Depth = 0;
 			Wui::WuiRect Rect { 0, 0, 0, 0 };
 		};
 		std::vector<ClipFrame> clips;
-		struct GroupEnd { int End; size_t ClipDepth; };
+		struct GroupEnd { int Depth; size_t ClipDepth; };
 		std::vector<GroupEnd> groups;
-		const auto closeGroups = [&](int next) {
-			while (!groups.empty() && groups.back().End < next)
+		const auto pushClip = [&](int depth, const Wui::WuiRect& rect) {
+			ctx.Commands().push_back(Wui::WuiDrawCommand { Wui::WuiDrawKind::ClipPush, rect });
+			ctx.PushClipRect(rect);
+			clips.push_back({ depth, clips.empty() ? rect : Wui::IntersectRect(clips.back().Rect, rect) });
+		};
+		const auto popClip = [&] {
+			ctx.Commands().push_back(Wui::WuiDrawCommand { Wui::WuiDrawKind::ClipPop });
+			ctx.PopClipRect();
+			clips.pop_back();
+			++result.Commands;
+		};
+		const auto closeSubtrees = [&](int depth) {
+			while (!groups.empty() && groups.back().Depth >= depth)
 			{
-				while (clips.size() > groups.back().ClipDepth)
-				{
-					ctx.Commands().push_back(Wui::WuiDrawCommand { Wui::WuiDrawKind::ClipPop });
-					ctx.PopClipRect();
-					clips.pop_back();
-					++result.Commands;
-				}
+				while (clips.size() > groups.back().ClipDepth) popClip();
 				ctx.Commands().push_back(Wui::WuiDrawCommand { Wui::WuiDrawKind::EffectEnd });
 				groups.pop_back();
 				++result.Commands;
 			}
+			while (!clips.empty() && clips.back().Depth >= depth) popClip();
 		};
 		const auto overlaps = [](const Wui::WuiRect& a, const Wui::WuiRect& b) {
 			return a.X + a.W > b.X && a.X < b.X + b.W && a.Y + a.H > b.Y && a.Y < b.Y + b.H;
 		};
-		const auto clipIntersection = [&clips]() {
-			Wui::WuiRect rect = clips.front().Rect;
-			for (std::size_t c = 1; c < clips.size(); ++c)
-			{
-				const Wui::WuiRect& other = clips[c].Rect;
-				const float x0 = std::max(rect.X, other.X);
-				const float y0 = std::max(rect.Y, other.Y);
-				const float x1 = std::min(rect.X + rect.W, other.X + other.W);
-				const float y1 = std::min(rect.Y + rect.H, other.Y + other.H);
-				rect = Wui::WuiRect { x0, y0, std::max(x1 - x0, 0.0f), std::max(y1 - y0, 0.0f) };
-			}
-			return rect;
-		};
 
 		for (std::size_t i = 0; i < nodes.size(); ++i)
 		{
-			closeGroups(static_cast<int>(i));
-			while (!clips.empty() && static_cast<int>(i) > clips.back().End)
-			{
-				ctx.Commands().push_back(Wui::WuiDrawCommand { Wui::WuiDrawKind::ClipPop });
-				ctx.PopClipRect();
-				clips.pop_back();
-				result.Commands += 1;
-			}
-
 			const UiNodeInstance& node = nodes[i];
+			closeSubtrees(node.Depth);
 			if (!node.LayoutVisible)
 			{
-				result.ClippedNodes += subtreeEnd[i] - static_cast<int>(i) + 1;
-				i = static_cast<size_t>(subtreeEnd[i]);
+				const auto first = i;
+				while (i + 1 < nodes.size() && nodes[i + 1].Depth > node.Depth) ++i;
+				result.ClippedNodes += i - first + 1;
 				continue;
 			}
-			const std::string path = NodePath(screen, node);
 			const UiNodeTypeDesc* type = UiNodeRegistry::Find(node.Type);
 			const Wui::WuiRect physical = viewport.DesignRectToPhysical(node.Rect);
 			const std::size_t before = ctx.Commands().size();
 
 			if (node.HasLayoutClip)
-			{
-				const auto clip = viewport.DesignRectToPhysical(node.LayoutClip);
-				ctx.Commands().push_back(Wui::WuiDrawCommand { Wui::WuiDrawKind::ClipPush, clip });
-				ctx.PushClipRect(clip);
-				clips.push_back(ClipFrame { subtreeEnd[i], clip });
-			}
+				pushClip(node.Depth, viewport.DesignRectToPhysical(node.LayoutClip));
 			if (screen.IsScrollContainer(node))
-			{
-				ctx.Commands().push_back(Wui::WuiDrawCommand { Wui::WuiDrawKind::ClipPush, physical });
-				ctx.PushClipRect(physical);
-				clips.push_back(ClipFrame { subtreeEnd[i], physical });
-			}
+				pushClip(node.Depth, physical);
 
 			if (type == nullptr)
 			{
+				const auto path = NodePath(screen, node);
 				result.SkippedNodes++;
 				result.Errors.push_back(UiPaintError { path, node.Type,
 					"unknown UI node type '" + node.Type + "' at '" + path +
@@ -1277,13 +1297,14 @@ namespace World::UI
 				continue;
 			}
 
-			if (!clips.empty() && !overlaps(clipIntersection(), physical))
+			if (!clips.empty() && !overlaps(clips.back().Rect, physical))
 			{
 				result.ClippedNodes++;
 				result.Commands += ctx.Commands().size() - before;
 				continue;
 			}
 
+			auto path = NodePath(screen, node);
 			UiNodePaintContext paint {
 				ctx, screen, node, *type, physical, viewport.Scale * node.LocalScale,
 				theme, options, path,
@@ -1317,12 +1338,12 @@ namespace World::UI
 			};
 			const auto end = [&] { ctx.Commands().push_back(Wui::WuiDrawCommand {Wui::WuiDrawKind::EffectEnd}); };
 			if (begin(UiEffectLayer::Background)) end();
-			if (begin(UiEffectLayer::Group)) groups.push_back({subtreeEnd[i], clips.size()});
+			if (begin(UiEffectLayer::Group)) groups.push_back({node.Depth, clips.size()});
 			const bool content = begin(UiEffectLayer::Content);
 			type->Paint(paint);
 			if (content) end();
 			if (begin(UiEffectLayer::Foreground)) end();
-			if (UiHighContrast(document))
+			if (highContrast)
 			{
 				// Paint after the skin and inside the active scroll clip. These
 				// indicators do not alter the physical hit or accessibility rect.
@@ -1367,21 +1388,26 @@ namespace World::UI
 			{
 				Wui::WuiAccessNode access;
 				const auto& key = node.Source && !node.Source->NodeKey.empty() ? node.Source->NodeKey : node.Id;
-				access.Id = options.PageInstance ? Wui::HashId((std::to_string(options.PageInstance) + "/" + key).c_str())
-					: Wui::HashId(node.Id.c_str());
+				if (options.PageInstance)
+				{
+					accessKey.resize(prefixLength);
+					accessKey += key;
+					access.Id = Wui::HashId(accessKey.c_str());
+				}
+				else access.Id = Wui::HashId(node.Id.c_str());
 				access.Window = options.WindowKey;
 				access.Panel = panel;
 				access.Kind = type->ComponentId;
-				access.Label = paint.Label;
-				access.Value = paint.Value;
+				access.Label = std::move(paint.Label);
+				access.Value = std::move(paint.Value);
 				access.Rect = paint.Rect;
 				access.Enabled = options.InteractivePage && !paint.Disabled;
 				access.Interactive = type->Interactive && access.Enabled;
 				access.Focused = access.Enabled && !options.FocusedNodeId.empty() && node.Id == options.FocusedNodeId;
 				access.Role = type->Role;
-				access.States = paint.States;
+				access.States = std::move(paint.States);
 				access.Actions = access.Interactive ? std::string("click") : std::string();
-				access.Path = path;
+				access.Path = std::move(path);
 				access.Page = page;
 				access.Layer = options.Layer;
 				Wui::WuiAccessibility::Get().Register(access);
@@ -1389,14 +1415,7 @@ namespace World::UI
 			}
 		}
 
-		closeGroups(static_cast<int>(nodes.size()));
-		while (!clips.empty())
-		{
-			ctx.Commands().push_back(Wui::WuiDrawCommand { Wui::WuiDrawKind::ClipPop });
-			ctx.PopClipRect();
-			clips.pop_back();
-			result.Commands += 1;
-		}
+		closeSubtrees(0);
 
 		return result;
 	}

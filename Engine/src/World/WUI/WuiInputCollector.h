@@ -8,6 +8,17 @@
 
 namespace World::Wui
 {
+	// Surround synchronous native message dispatch only. Ownership follows
+	// the down edge on the receiving collector until release or cancellation.
+	class WLD_API WuiScopedMouseInjection
+	{
+	public:
+		WuiScopedMouseInjection();
+		~WuiScopedMouseInjection();
+		WuiScopedMouseInjection(const WuiScopedMouseInjection&) = delete;
+		WuiScopedMouseInjection& operator=(const WuiScopedMouseInjection&) = delete;
+	};
+
 	class WLD_API WuiInputCollector
 	{
 	public:
@@ -28,6 +39,9 @@ namespace World::Wui
 		void SyncButtonsWithSystem();
 
 	private:
+		friend struct WuiInputCollectorProbe;
+		enum class PressSource : uint8_t { Pending, Physical, Injected };
+		void SyncButton(int button, bool hardwareDown, double now);
 		void Append(WuiEventKind kind, uint32_t code = 0, glm::vec2 scroll = {});
 		std::vector<WuiInputEvent> m_Events;
 		uint64_t m_Mount = 0;
@@ -40,7 +54,7 @@ namespace World::Wui
 		bool m_MouseClicked[3] = { false, false, false };
 		bool m_MouseReleased[3] = { false, false, false };
 		bool m_MouseDoubleClicked[3] = { false, false, false };
-		bool m_PressFromSystem[3] = { false, false, false };
+		PressSource m_PressSource[3] {};
 		double m_PressTime[3] = { -1.0, -1.0, -1.0 };
 		double m_LastClickTime[3] = { -1, -1, -1 };
 		glm::vec2 m_LastClickPos[3] = {};

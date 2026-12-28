@@ -161,9 +161,10 @@ namespace World::Wui
 		if (m_Building && m_Building->WindowKey() == windowKey)
 		{
 			auto& staged = m_Building->m_Tree->Candidate;
+			if (staged.AccessBindings.empty()) return;
 			staged.AccessIndex.clear();
 			size_t kept = 0;
-			for (size_t i = 0; i < staged.Access.size(); ++i)
+			for (size_t i = 0; i < staged.AccessBindings.size(); ++i)
 			{
 				if (staged.Access[i].Panel == panelId) continue;
 				if (i != kept)
@@ -195,16 +196,49 @@ namespace World::Wui
 	{
 		if (!m_Enabled || node.Id == 0)
 			return;
-		WuiAccessNode entry = node;
-		if (entry.Window.empty())
-			entry.Window = m_Window;
-		if (entry.Panel.empty())
-			entry.Panel = m_Panel;
-		if (m_Offset.x != 0.0f || m_Offset.y != 0.0f)
+		auto* frame = m_Building ? &m_Building->m_Tree->Candidate : nullptr;
+		auto& nodes = frame ? frame->Access : m_Nodes;
+		auto& index = frame ? frame->AccessIndex : m_Lookup;
+		const auto& window = frame ? m_Building->WindowKey() : (node.Window.empty() ? m_Window : node.Window);
+		const auto& panel = node.Panel.empty() ? m_Panel : node.Panel;
+		const auto edit = frame ? m_Building->CurrentEditBinding() : node.Edit;
+		WuiRect rect = node.Rect;
+		rect.X += m_Offset.x;
+		rect.Y += m_Offset.y;
+		WuiTreeFrame::AccessBinding binding {};
+		if (frame)
+			binding = { m_Building->BindingScope(), m_Building->m_ActivePanel, frame->InputParent, frame->InputParentIndex };
+
+		// A painter may refine a registered control in the same frame. Only
+		// current bindings take part in this lookup, never the recycled tail.
+		const size_t count = frame ? frame->AccessBindings.size() : nodes.size();
+		size_t slot = count;
+		const auto range = index.equal_range(node.Id);
+		for (auto it = range.first; it != range.second; ++it)
 		{
-			entry.Rect.X += m_Offset.x;
-			entry.Rect.Y += m_Offset.y;
+			const auto& old = nodes[it->second];
+			if (old.Window == window && old.Panel == panel
+				&& (!frame || (frame->AccessBindings[it->second].Scope == binding.Scope
+					&& frame->AccessBindings[it->second].Owner == binding.Owner && frame->AccessBindings[it->second].Parent == binding.Parent
+					&& old.Edit == edit && old.Rect.X == rect.X && old.Rect.Y == rect.Y
+					&& old.Rect.W == rect.W && old.Rect.H == rect.H)))
+			{
+				slot = it->second;
+				break;
+			}
 		}
+		if (slot == count)
+		{
+			index.emplace(node.Id, slot);
+			if (frame) frame->AccessBindings.push_back(binding);
+		}
+		if (slot == nodes.size()) nodes.emplace_back(node);
+		else nodes[slot] = node;
+		auto& entry = nodes[slot];
+		if (frame) entry.Window = m_Building->WindowKey();
+		else if (entry.Window.empty()) entry.Window = m_Window;
+		if (entry.Panel.empty()) entry.Panel = m_Panel;
+		entry.Rect = rect;
 		if (!entry.Localized)
 		{
 			entry.Label = LocalizeLiteral(entry.Label);
@@ -212,17 +246,13 @@ namespace World::Wui
 			entry.Tooltip = LocalizeLiteral(entry.Tooltip);
 			entry.Localized = true;
 		}
-		auto* frame = m_Building ? &m_Building->m_Tree->Candidate : nullptr;
 		entry.HitRect = entry.Rect;
-		WuiTreeFrame::AccessBinding binding {};
 		if (frame)
 		{
-			entry.Window = m_Building->WindowKey();
 			entry.Layer = std::max(entry.Layer, m_Building->m_OverlayDepth);
 			entry.HitRect = m_Building->ClippedRect(entry.Rect);
 			entry.Frame = entry.Mount = entry.Generation = 0;
-			entry.Edit = m_Building->CurrentEditBinding();
-			binding = { m_Building->BindingScope(), m_Building->m_ActivePanel, frame->InputParent, frame->InputParentIndex };
+			entry.Edit = edit;
 			if (binding.Parent)
 			{
 				const auto* parent = binding.ParentIndex < frame->Nodes.size() ? &frame->Nodes[binding.ParentIndex] : nullptr;
@@ -242,25 +272,6 @@ namespace World::Wui
 		entry.Visible = entry.Visible && entry.HitRect.W > 0.0f && entry.HitRect.H > 0.0f;
 		if (!entry.Visible)
 			entry.Interactive = false;
-		auto& nodes = frame ? frame->Access : m_Nodes;
-		auto& index = frame ? frame->AccessIndex : m_Lookup;
-		const auto range = index.equal_range(entry.Id);
-		for (auto it = range.first; it != range.second; ++it)
-		{
-			auto& old = nodes[it->second];
-			if (old.Window == entry.Window && old.Panel == entry.Panel
-				&& (!frame || (frame->AccessBindings[it->second].Scope == binding.Scope
-					&& frame->AccessBindings[it->second].Owner == binding.Owner && frame->AccessBindings[it->second].Parent == binding.Parent
-					&& old.Edit == entry.Edit && old.Rect.X == entry.Rect.X && old.Rect.Y == entry.Rect.Y
-					&& old.Rect.W == entry.Rect.W && old.Rect.H == entry.Rect.H)))
-			{
-				old = std::move(entry);
-				return;
-			}
-		}
-		index.emplace(entry.Id, nodes.size());
-		if (frame) frame->AccessBindings.push_back(binding);
-		nodes.push_back(std::move(entry));
 	}
 
 	const WuiAccessNode* WuiAccessibility::Find(WuiId id) const

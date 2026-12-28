@@ -55,8 +55,13 @@ namespace World::UI
 			float durationMs, std::string_view curve);
 		void Reset();
 	private:
+		struct MotionTarget
+		{
+			float Value;
+			bool Active;
+		};
 		UiAnimator m_Animator;
-		std::unordered_map<std::string, std::unordered_map<std::string, float>> m_Targets;
+		std::unordered_map<std::string, std::unordered_map<std::string, MotionTarget>> m_Targets;
 	};
 
 	struct UiPaintOptions

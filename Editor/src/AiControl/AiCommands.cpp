@@ -27,6 +27,7 @@
 #include "World/Script/Runtime/ComponentPropertyModel.h"
 #include "World/WUI/WuiAccessibility.h"
 #include "World/WUI/WuiScriptedInput.h"
+#include "World/WUI/WuiInputCollector.h"
 #include "World/Utils/Paths.h"
 #include "World/Gameplay/Framework/InputRemap.h"
 #include "World/Audio/AudioSystem.h"
@@ -925,6 +926,7 @@ namespace World
 			}
 			const LPARAM lparam = MAKELPARAM(static_cast<int>(physical.x) & 0xFFFF,
 				static_cast<int>(physical.y) & 0xFFFF);
+			const Wui::WuiScopedMouseInjection injection;
 			SendMessageW(hwnd, message, wparam, lparam);
 			return true;
 		}

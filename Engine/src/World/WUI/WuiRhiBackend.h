@@ -89,6 +89,7 @@ namespace World::Wui
 			std::vector<unsigned char> Atlas;
 			uint32_t CursorX = 1, CursorY = 1, RowH = 0;
 			bool AtlasDirty = false;
+			uint16_t UploadedRows = 0; // Last Render, including full uploads (atlas height <= 4096).
 			uint32_t Index = 0;
 			uint32_t PeakRows = 0;
 			uint32_t Bakes = 0;

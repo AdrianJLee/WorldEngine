@@ -11,6 +11,7 @@
 #include "World/UI/UiEntryResolver.h"
 #include "World/UI/UiCommandRouter.h"
 #include "World/UI/UiNodeRegistry.h"
+#include "World/UI/UiPageSource.h"
 #include "World/UI/UiPainter.h"
 #include "World/UI/UiResources.h"
 #include "World/UI/UiResponsive.h"
@@ -41,6 +42,54 @@ namespace World
 		{
 			if (error) *error = std::move(reason);
 			return false;
+		}
+
+		size_t PageNodeBytes(const std::vector<UI::UiNode>& nodes)
+		{
+			size_t bytes = nodes.capacity() * sizeof(UI::UiNode);
+			for (const auto& node : nodes)
+			{
+				bytes += node.Id.capacity() + node.Type.capacity() + node.NodeKey.capacity() +
+					node.DisplayName.capacity() + node.World.Target.capacity() + 5;
+				bytes += UI::Detail::PropertyBytes(node.Props) + PageNodeBytes(node.Children);
+				bytes += node.Bind.capacity() * sizeof(UI::UiBindingDecl) + node.On.capacity() * sizeof(UI::UiCommandDecl);
+				for (const auto& field : node.Bind) bytes += field.Target.capacity() + field.Source.capacity() + 2;
+				for (const auto& command : node.On) bytes += command.Event.capacity() + command.Command.capacity() + 2;
+			}
+			return bytes;
+		}
+
+		size_t PageBytes(const UI::UiDocument& doc)
+		{
+			size_t bytes = sizeof(doc) + doc.Screen.capacity() + doc.Theme.capacity() + doc.DocumentKey.capacity() + 3;
+			bytes += doc.Parameters.capacity() * sizeof(UI::UiParamDecl);
+			for (const auto& p : doc.Parameters) bytes += p.Name.capacity() + p.Type.capacity() + p.Default.capacity() + 3;
+			return bytes + UI::Detail::StyleBytes(doc.Styles) + UI::Detail::StyleBytes(doc.Tokens) + PageNodeBytes(doc.Nodes);
+		}
+
+		std::shared_ptr<const UI::UiDocument> ReadPageSource(const std::filesystem::path* root,
+			const std::filesystem::path& path, std::string* error)
+		{
+			if (!root || UI::IsUiLayoutModule(path))
+			{
+				auto doc = std::make_shared<UI::UiDocument>();
+				return UI::UiDocumentIO::LoadFile(path, *doc, error) ? doc : nullptr;
+			}
+			std::vector<uint8_t> bytes;
+			if (!UI::ReadUiBytes(path, bytes))
+			{
+				UiFailure(error, "cannot read UI layout: " + path.u8string());
+				return {};
+			}
+			// UiScreen::Build still validates each document, expands current
+			// components and copies the source before applying per-page state.
+			static thread_local UI::Detail::PageSourceCache<UI::UiDocument, 4, 256 * 1024> pages;
+			if (auto hit = pages.Find(*root, path, bytes)) return hit;
+			auto doc = std::make_shared<UI::UiDocument>();
+			const std::string_view source(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+			if (!UI::UiDocumentIO::Parse(source, *doc, error)) return {};
+			pages.Remember(path, std::move(bytes), doc, PageBytes(*doc));
+			return doc;
 		}
 
 		// Strip only presentational differences. Hierarchy, bindings, actions,
@@ -279,10 +328,10 @@ namespace World
 			std::filesystem::path logical;
 			if (!UI::UiDocumentLogicalPath(m_ContentRoot, std::filesystem::u8path(entry.Target), logical, error))
 				return false;
-			UI::UiDocument document;
 			const auto path = m_ContentRoot / logical;
 			// Never substitute a different document with the same basename.
-			return UI::UiDocumentIO::LoadFile(path, document, error) && InstallDocument(document, path, error);
+			const auto document = ReadPageSource(&m_ContentRoot, path, error);
+			return document && InstallDocument(*document, path, error);
 		}
 		if (entry.Mode == UI::UiEntryMode::Legacy && std::getenv("WLD_UI_DOC"))
 		{
@@ -422,13 +471,13 @@ namespace World
 		if (documentPath.is_relative())
 			documentPath = m_ContentRoot / documentPath;
 
-		UI::UiDocument document;
 		std::string error;
-		if (!UI::UiDocumentIO::LoadFile(documentPath, document, &error))
+		auto document = ReadPageSource(&m_ContentRoot, documentPath, &error);
+		if (!document)
 		{
 			const auto alt = m_ContentRoot / "ui" / path.filename();
 			if (UI::UiResourceExists(documentPath) || alt == documentPath ||
-				!UI::UiDocumentIO::LoadFile(alt, document, &error))
+				!(document = ReadPageSource(&m_ContentRoot, alt, &error)))
 			{
 				WLD_CORE_WARN("[ui] cannot load '{0}': {1}", documentPath.string(), error);
 				return false;
@@ -436,7 +485,7 @@ namespace World
 			documentPath = alt;
 		}
 
-		if (!InstallDocument(document, documentPath, &error))
+		if (!InstallDocument(*document, documentPath, &error))
 		{
 			WLD_CORE_WARN("[ui] cannot open '{0}': {1}", documentPath.u8string(), error);
 			return false;
@@ -660,8 +709,11 @@ namespace World
 			return UiFailure(error, "cannot open a document while the host is closing");
 		UI::UiScreen replacement;
 		PageDependencies dependencies;
-		if (!BuildForHost(replacement, document, dependencies, error))
-			return false;
+		{
+			const UI::Detail::PageOpenScope open(m_Simulation ? nullptr : &m_ContentRoot);
+			if (!BuildForHost(replacement, document, dependencies, error))
+				return false;
+		}
 		auto behavior = PrepareBehavior(replacement.Document(), error);
 		if (!behavior) return false;
 		auto draft = m_Simulation ? std::make_unique<UI::UiDocument>(document) : nullptr;
@@ -831,12 +883,17 @@ namespace World
 	void UiHost::ResolveProperties(UI::UiFrameState& frame)
 	{
 		const UI::UiBindingDataSource source { m_BindingVersion, m_Simulation ? nullptr : &m_BindingRuntime, m_Simulation };
-		UI::UiPropertyOverrideTable display;
-		if (m_Simulation && &frame == &m_MainFrame)
+		const auto* display = m_Simulation && &frame == &m_MainFrame && !m_Presentation.Empty()
+			? &m_Presentation : nullptr;
+		UI::UiPropertyOverrideTable filtered;
+		if (display && !frame.ScriptOverrides.Empty())
+		{
 			for (const auto& field : m_Presentation.Entries())
 				if (!frame.ScriptOverrides.Find(field.NodeId, field.Property))
-					display.Set(field.NodeId, field.Property, field.Value);
-		frame.Resolve(m_Simulation || m_HasBindingRuntime ? &source : nullptr, display.Empty() ? nullptr : &display);
+					filtered.Set(field.NodeId, field.Property, field.Value);
+			display = filtered.Empty() ? nullptr : &filtered;
+		}
+		frame.Resolve(m_Simulation || m_HasBindingRuntime ? &source : nullptr, display);
 		if (!frame.Bindings.Warnings().empty() && !m_BindingProblemReported)
 		{
 			m_BindingProblemReported = true;
@@ -856,12 +913,13 @@ namespace World
 			return false;
 		// Only a real responsive reflow should bring keyboard focus back into
 		// view. Legacy layouts report every node each frame, including on wheel.
-		const auto* top = m_Navigator.TopInteractivePage();
-		if (screen.LayoutChanges() && frame.Instance == (top ? top->Instance : m_MainFrame.Instance) &&
-			m_Router.PageInstance() == frame.Instance && !m_Router.FocusedId().empty() &&
-			frame.Responsive)
+		if (frame.Responsive && screen.LayoutChanges() && m_Router.PageInstance() == frame.Instance &&
+			!m_Router.FocusedId().empty())
 		{
-			if (const auto* focused = screen.Find(m_Router.FocusedId()); focused && focused->LayoutVisible)
+			const auto* top = m_Navigator.TopInteractivePage();
+			const auto* focused = frame.Instance == (top ? top->Instance : m_MainFrame.Instance)
+				? screen.Find(m_Router.FocusedId()) : nullptr;
+			if (focused && focused->LayoutVisible)
 			{
 				for (int parent = focused->Parent; parent >= 0;)
 				{
@@ -1017,21 +1075,25 @@ namespace World
 				timedBehavior = behavior;
 			}
 			if (&frame == &m_MainFrame && result.Ok()) mainPainted = true;
-			if (!m_Simulation && options.InteractivePage && result.Ok() && !UI::UiPackageOnly())
+			if (!m_Simulation && options.InteractivePage && result.Ok())
 			{
 				// RouteInput may resolve the next binding version before the designer
 				// requests a capture. Retain only what this paint actually displayed.
 				size_t count = 0;
-				for (const auto& field : frame.Overrides.Entries())
+				if (!frame.Overrides.Empty() && !UI::UiPackageOnly())
 				{
-					const auto* node = screen.Find(field.NodeId);
-					if (!node || !IsDisplayField(*node, field.Property, field.Value)) continue;
-					if (count == m_PaintedFields.size()) m_PaintedFields.emplace_back();
-					auto& painted = m_PaintedFields[count++];
-					painted.NodeKey = node->Source->NodeKey.empty() ? node->Id : node->Source->NodeKey;
-					painted.NodeType = node->Type;
-					painted.Property = field.Property;
-					painted.Value = field.Value;
+					const UI::UiNodeInstance* node = nullptr;
+					for (const auto& field : frame.Overrides.Entries())
+					{
+						if (!node || node->Id != field.NodeId) node = screen.Find(field.NodeId);
+						if (!node || !IsDisplayField(*node, field.Property, field.Value)) continue;
+						if (count == m_PaintedFields.size()) m_PaintedFields.emplace_back();
+						auto& painted = m_PaintedFields[count++];
+						painted.NodeKey = node->Source->NodeKey.empty() ? node->Id : node->Source->NodeKey;
+						painted.NodeType = node->Type;
+						painted.Property = field.Property;
+						painted.Value = field.Value;
+					}
 				}
 				m_PaintedFields.resize(count);
 			}
@@ -1560,6 +1622,11 @@ namespace World
 
 	void UiHost::SyncPages()
 	{
+		if (!m_Navigator.TopInteractivePage())
+		{
+			m_Pages.clear();
+			return;
+		}
 		const auto layers = m_Navigator.Layers();
 		m_Pages.erase(std::remove_if(m_Pages.begin(), m_Pages.end(), [&](const HostedPage& hosted) {
 			// A client can re-push an existing hosted screen. Keep that source
@@ -1678,15 +1745,19 @@ namespace World
 		if (resolved.empty())
 			return fail("no UI document at '" + candidate.string() + "'");
 
-		UI::UiDocument document;
 		std::string loadError;
-		if (!UI::UiDocumentIO::LoadFile(resolved, document, &loadError))
+		const auto* root = m_Simulation ? nullptr : &m_ContentRoot;
+		const auto document = ReadPageSource(root, resolved, &loadError);
+		if (!document)
 			return fail(loadError.empty() ? "cannot read '" + resolved.string() + "'" : loadError);
 		auto screen = std::make_unique<UI::UiScreen>();
 		std::string buildError;
 		PageDependencies dependencies;
-		if (!BuildForHost(*screen, document, dependencies, &buildError))
-			return fail(buildError.empty() ? std::string("cannot build UI screen") : buildError);
+		{
+			const UI::Detail::PageOpenScope open(root);
+			if (!BuildForHost(*screen, *document, dependencies, &buildError))
+				return fail(buildError.empty() ? std::string("cannot build UI screen") : buildError);
+		}
 		auto behavior = PrepareBehavior(screen->Document(), error);
 		if (!behavior) return false;
 

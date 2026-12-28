@@ -1,9 +1,11 @@
-"""Exercise Window > Workspace in four hidden Editor sessions, using a fresh private profile.
+"""Exercise workspace persistence and off-desktop recovery in private, hidden Editor sessions.
 
 python -B tests/Ui/EditorWorkspaceSmoke.py --build build/x64-Debug --out build/workspace-smoke
 """
 import argparse
 from contextlib import contextmanager
+import ctypes
+from ctypes import wintypes
 import json
 import os
 from pathlib import Path
@@ -36,7 +38,7 @@ def checkout_state():
 
 
 @contextmanager
-def editor(exe, project, out, label, record):
+def editor(exe, project, out, label, record, ui_scale=1):
     # Headless mode suppresses persistence. WLD_WUI_LAYOUT_PATH would sidestep
     # directory identity and give each project a *different* personal preset folder.
     profile = out / "profile"
@@ -48,7 +50,7 @@ def editor(exe, project, out, label, record):
                HOMEPATH=str(profile)[len(profile.drive):], LOCALAPPDATA=str(local),
                APPDATA=str(profile / "AppData/Roaming"), TMP=str(temp), TEMP=str(temp),
                WLD_PROJECT_DIR=str(project), WLD_WINDOW_HIDDEN="1", WLD_WINDOW_SIZE="1920x1080",
-               WLD_UI_SCALE="1", WLD_LANG="en", WLD_RESTORE_WINDOWS="layout", WLD_MCP_AUTO_LAUNCH="0")
+               WLD_UI_SCALE=str(ui_scale), WLD_LANG="en", WLD_RESTORE_WINDOWS="layout", WLD_MCP_AUTO_LAUNCH="0")
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
@@ -74,7 +76,7 @@ def editor(exe, project, out, label, record):
                     reply = json.loads(reader.readline(16 * 1024 * 1024))
             check(reply["seq"] == seq and reply["ok"], (command, reply))
             value = reply.get("result")
-            if command in ("ui.tree", "ui.layout.get", "state.dump") and isinstance(value, str):
+            if command in ("ui.tree", "ui.layout.get", "ui.windows", "state.dump") and isinstance(value, str):
                 return json.loads(value)
             return value
 
@@ -277,6 +279,122 @@ def check_disk(path, case, record):
     check((bucket["current"], bucket["search"]) == (folder, query), bucket)
 
 
+def monitor_work_areas(user):
+    class MonitorInfo(ctypes.Structure):
+        _fields_ = [("cbSize", wintypes.DWORD), ("monitor", wintypes.RECT), ("work", wintypes.RECT),
+                    ("flags", wintypes.DWORD)]
+
+    areas = []
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HANDLE, wintypes.HDC,
+                        ctypes.POINTER(wintypes.RECT), wintypes.LPARAM)
+    def collect(handle, dc, rect, data):
+        info = MonitorInfo()
+        info.cbSize = ctypes.sizeof(info)
+        if not user.GetMonitorInfoW(wintypes.HANDLE(handle), ctypes.byref(info)):
+            return False
+        work = info.work
+        areas.append([work.left, work.top, work.right, work.bottom])
+        return True
+
+    check(user.EnumDisplayMonitors(None, None, collect, 0) and areas, "Monitor enumeration failed")
+    return areas
+
+
+def move_private_float(user, pid, rect, point):
+    # Locate the exact client rectangle from ui.windows in this private process.
+    # No foreground activation, display reconfiguration or global input injection.
+    matches = []
+
+    def bounds(hwnd):
+        client, origin = wintypes.RECT(), wintypes.POINT()
+        if user.GetClientRect(hwnd, ctypes.byref(client)) and user.ClientToScreen(hwnd, ctypes.byref(origin)):
+            return [origin.x, origin.y, client.right, client.bottom]
+        return None
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def collect(handle, _):
+        hwnd = wintypes.HWND(handle)
+        owner, name = wintypes.DWORD(), ctypes.create_unicode_buffer(64)
+        user.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
+        if (owner.value == pid and user.GetClassNameW(hwnd, name, len(name))
+                and name.value.startswith("GLFW") and bounds(hwnd) == rect):
+            matches.append(hwnd)
+        return True
+
+    check(user.EnumWindows(collect, 0) and len(matches) == 1, ("Ambiguous private float", pid, rect, len(matches)))
+    hwnd = matches[0]
+    # SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER
+    check(user.SetWindowPos(hwnd, None, *point, 0, 0, 0x0215), ("SetWindowPos", ctypes.get_last_error()))
+    moved = bounds(hwnd)
+    check(moved and moved[:2] == point, ("Native position did not change", point, moved))
+    return moved
+
+
+def off_desktop(exe, project, out, path, evidence):
+    user = ctypes.WinDLL("user32", use_last_error=True)
+    # Match GLFW's per-monitor-aware physical pixel coordinates on this thread.
+    user.SetThreadDpiAwarenessContext.restype = ctypes.c_void_p
+    previous = user.SetThreadDpiAwarenessContext(ctypes.c_void_p(-4))
+    check(previous, "Could not query the desktop in physical pixels")
+    try:
+        areas = monitor_work_areas(user)
+        panel = CASES["A"][0]
+        window = "float:" + panel
+        off_left = min(work[0] for work in areas) - 1600
+        off_top = min(work[1] for work in areas) - 1200
+        off_right = max(work[2] for work in areas) + 800
+        off_bottom = max(work[3] for work in areas) + 600
+        layout = read(path)
+        item = next(w for w in layout["floating"] if w["panel"] == panel)
+        item.update(rect=[off_left, off_top, 800, 560], group=panel, group_active=True, attached=False)
+        path.write_text(json.dumps(layout), encoding="utf-8")
+
+        def visible():
+            active = next((w for w in send("ui.windows") if w["window"] == window and w["visible"]), None)
+            if not active:
+                return None
+            x, y, width, height = [active[k] for k in ("x", "y", "w", "h")]
+            if width > 0 and height > 0 and any(l <= x and t <= y and x + width <= r and y + height <= b
+                                               for l, t, r, b in areas):
+                return [x, y, width, height]
+            return None
+
+        def text_panel():
+            return next((n for n in send("ui.tree") if n["window"] == window and n["panel"] == panel
+                         and n["kind"] == "editor" and n["value"] == panel.split(":", 1)[1]
+                         and n["visible"] and n["interactive"] and n["enabled"]), None)
+
+        def stored():
+            return next(w["rect"] for w in read(path)["floating"] if w["panel"] == panel)
+
+        record = evidence["off-desktop"] = {"workAreas": areas, "requested": item["rect"]}
+        with editor(exe, project, out, "off-desktop", record) as send:
+            restored = record["startup"] = wait("recover stale saved monitor", visible, 15)
+            check(state(send, panel) == "floating" and stored() == restored, record)
+            record["control"] = wait("restored script editor", text_panel)
+            # Deliberately displace a live HWND on an unchanged desktop. This tests
+            # lost-window recovery, not an actual hardware disconnect.
+            record["displaced"] = move_private_float(user, record["pid"], restored, [off_right, off_bottom])
+            repaired = record["live"] = wait("recover live window inside a work area", visible, 12)
+            check(repaired != record["displaced"] and repaired[2:] == restored[2:], record)
+            wait("corrected float persisted", lambda: stored() == repaired)
+            check(state(send, panel) == "floating" and text_panel(), record)
+        record = evidence["off-desktop-reload"] = {"uiScale": 1.5}
+        with editor(exe, project, out, "off-desktop-reload", record, ui_scale=1.5) as send:
+            record["reloaded"] = wait("reopen repaired window at another UI scale", visible, 15)
+            record["control"] = wait("reloaded script editor", text_panel)
+            check(record["reloaded"] == repaired and state(send, panel) == "floating", record)
+            # The editor has equal left and right margins. Its logical client
+            # width multiplied by the requested scale must match the native HWND.
+            for case, scale in (("off-desktop", 1.0), ("off-desktop-reload", 1.5)):
+                x, _, width, _ = evidence[case]["control"]["rect"]
+                check(abs((2 * x + width) * scale - repaired[2]) < 1, (case, width, repaired))
+        check(stored() == repaired and dock(read(path)) == dock(layout), "Recovery changed dock layout")
+    finally:
+        user.SetThreadDpiAwarenessContext(ctypes.c_void_p(previous))
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--build", required=True, type=Path)
@@ -327,9 +445,12 @@ def main():
             for p in (paths[key], paths[key].with_name("browser.json")):
                 previous[p] = p.read_bytes()
         check(evidence["A"]["layout"] != evidence["B"]["layout"], "Projects have identical layouts")
+        off_desktop(exe, projects["A"], out, paths["A"], evidence)
+        check(paths["B"].read_bytes() == previous[paths["B"]], "Recovery changed the other project")
+        check(all(p.read_bytes() == data for p, data in protected.items()), "Recovery changed a protected asset")
     finally:
         (out / "workspaces.json").write_text(json.dumps(evidence, indent=2, ensure_ascii=False), encoding="utf-8")
-    print("PASS: private personal workspace, per-project geometry, documents and browser state after restart")
+    print("PASS: personal workspaces, project isolation, off-desktop startup, live recovery and scaled reload")
 
 
 if __name__ == "__main__":

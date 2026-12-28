@@ -276,6 +276,7 @@ void EditorShell::OnRender(Wui::WuiContext& ctx){
 		}
 		m_Ctx = &ctx;
 		RestoreStartupWindows();
+		RecoverWindowPositions();
 		UpdateClothDocuments();
 		const glm::vec2 shellViewport = ctx.ViewportSize();
 		if (shellViewport.x <= 0.0f || shellViewport.y <= 0.0f)
@@ -1948,6 +1949,8 @@ void EditorShell::AddFloatWindow(const std::string& panel, const Wui::WuiRect& s
 		if (FloatWindowHost* existing = FindFloatHost(panel))
 		{
 			existing->SetScreenPosition(visibleRect.X, visibleRect.Y);
+			if (existing->IsHidden())
+				existing->SetClientSize(static_cast<uint32_t>(visibleRect.W), static_cast<uint32_t>(visibleRect.H));
 			existing->ActivatePanel(panel);
 			existing->SetHidden(startHidden);
 			WLD_CORE_INFO("[float] reused existing window for panel={0}", panel);

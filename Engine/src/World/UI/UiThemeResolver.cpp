@@ -1,5 +1,6 @@
 #include "wldpch.h"
 #include "World/UI/UiThemeResolver.h"
+#include "World/UI/UiPageSource.h"
 #include "World/UI/UiResources.h"
 #include "World/WUI/WuiComponentRegistry.h"
 #include <yaml-cpp/yaml.h>
@@ -107,11 +108,69 @@ namespace World::UI
 		return YAML::Dump(root);
 	}
 
+	namespace
+	{
+		struct ThemeDefaults
+		{
+			Wui::WuiTheme Theme;
+			std::vector<UiStyleDef> Controls;
+			bool HighContrast = false;
+			bool FlatSurfaces = false;
+		};
+
+		std::shared_ptr<const ThemeDefaults> ReadThemeDefaults(const std::filesystem::path& path, bool neutral)
+		{
+			std::vector<uint8_t> bytes;
+			if (!neutral && !ReadUiBytes(path, bytes)) throw std::runtime_error("file unavailable");
+			const auto* project = neutral ? nullptr : Detail::PageOpenScope::Root();
+			static thread_local Detail::PageSourceCache<ThemeDefaults, 2, 64 * 1024> themes;
+			if (project)
+				if (auto hit = themes.Find(*project, path, bytes)) return hit;
+
+			auto result = std::make_shared<ThemeDefaults>();
+			auto& theme = result->Theme;
+			const auto root = YAML::Load(neutral ? NeutralUiThemeYaml(path.generic_u8string())
+				: std::string(bytes.begin(), bytes.end()));
+			if (root["FormatVersion"].as<int>() != 1) throw std::runtime_error("unsupported version");
+			const auto palette = root["Palette"];
+			auto color = [&](const char* name, Wui::WuiColor& out) {
+				if (palette[name] && !Wui::ParseComponentColor(palette[name].as<std::string>(), out))
+					throw std::runtime_error(std::string("invalid color ") + name);
+			};
+			color("Panel", theme.PanelBg);
+			color("Surface", theme.ContentBg);
+			color("Button", theme.ButtonBg);
+			color("Hover", theme.ButtonHover);
+			color("Pressed", theme.ActiveBg);
+			color("Border", theme.Border);
+			color("StrongBorder", theme.BorderStrong);
+			color("Text", theme.Text);
+			color("Muted", theme.TextMuted);
+			color("Disabled", theme.TextDisabled);
+			color("Accent", theme.Accent);
+			color("Focus", theme.FocusRing);
+			theme.Radius = std::clamp(root["Radius"].as<float>(4), 0.0f, 64.0f);
+			theme.AnimFastMs = std::clamp(root["DurationMs"].as<float>(120), 0.0f, 2000.0f);
+			for (const auto& item : root["Controls"])
+			{
+				UiStyleDef style;
+				style.Id = item.first.as<std::string>();
+				for (const auto& prop : item.second)
+					style.Props.push_back({prop.first.as<std::string>(), prop.second.as<std::string>()});
+				result->Controls.push_back(std::move(style));
+			}
+			result->HighContrast = root["HighContrast"].as<bool>(false);
+			result->FlatSurfaces = root["FlatSurfaces"].as<bool>(false);
+			if (project)
+				themes.Remember(path, std::move(bytes), result, sizeof(*result) + Detail::StyleBytes(result->Controls));
+			return result;
+		}
+	}
+
 	Wui::WuiTheme ResolveGameTheme(UiDocument& instance, std::string& diagnostic)
 	{
 		diagnostic.clear();
-		Wui::WuiTheme theme{};
-		std::vector<UiStyleDef> defaults;
+		std::shared_ptr<const ThemeDefaults> defaults;
 		if (!instance.Theme.empty() && instance.Theme != "ui/default")
 		{
 			auto path = std::filesystem::u8path(instance.Theme);
@@ -119,48 +178,17 @@ namespace World::UI
 			if (!neutral && !path.has_extension()) path = std::filesystem::path("engine/ui/themes") / (path.u8string() + ".wuitheme");
 			try
 			{
-				std::vector<uint8_t> bytes;
-				if (!neutral && !ReadUiBytes(path, bytes)) throw std::runtime_error("file unavailable");
-				const auto root = YAML::Load(neutral ? NeutralUiThemeYaml(instance.Theme)
-					: std::string(bytes.begin(), bytes.end()));
-				if (root["FormatVersion"].as<int>() != 1) throw std::runtime_error("unsupported version");
-				const auto palette = root["Palette"];
-				auto color = [&](const char* name, Wui::WuiColor& out) {
-					if (palette[name] && !Wui::ParseComponentColor(palette[name].as<std::string>(), out))
-						throw std::runtime_error(std::string("invalid color ") + name);
-				};
-				color("Panel", theme.PanelBg);
-				color("Surface", theme.ContentBg);
-				color("Button", theme.ButtonBg);
-				color("Hover", theme.ButtonHover);
-				color("Pressed", theme.ActiveBg);
-				color("Border", theme.Border);
-				color("StrongBorder", theme.BorderStrong);
-				color("Text", theme.Text);
-				color("Muted", theme.TextMuted);
-				color("Disabled", theme.TextDisabled);
-				color("Accent", theme.Accent);
-				color("Focus", theme.FocusRing);
-				theme.Radius = std::clamp(root["Radius"].as<float>(4), 0.0f, 64.0f);
-				theme.AnimFastMs = std::clamp(root["DurationMs"].as<float>(120), 0.0f, 2000.0f);
-				for (const auto& item : root["Controls"])
-				{
-					UiStyleDef style;
-					style.Id = item.first.as<std::string>();
-					for (const auto& prop : item.second)
-						style.Props.push_back({prop.first.as<std::string>(), prop.second.as<std::string>()});
-					defaults.push_back(std::move(style));
-				}
-				if (root["HighContrast"].as<bool>(false) && !FindUiToken(instance, contrastToken, "enabled"))
+				defaults = ReadThemeDefaults(path, neutral);
+				// Explicit values on this instance always take precedence.
+				if (defaults->HighContrast && !FindUiToken(instance, contrastToken, "enabled"))
 					SetUiHighContrast(instance, true);
-				if (root["FlatSurfaces"].as<bool>(false) && !FindUiToken(instance, "ui.appearance.flatSurfaces", "enabled"))
+				if (defaults->FlatSurfaces && !FindUiToken(instance, "ui.appearance.flatSurfaces", "enabled"))
 					instance.Tokens.push_back({ "ui.appearance.flatSurfaces", { { "enabled", "true" } } });
 			}
 			catch (const std::exception& e)
 			{
 				diagnostic = path.generic_u8string() + ": " + e.what();
-				theme = Wui::WuiTheme{};
-				defaults.clear();
+				defaults.reset();
 			}
 		}
 		instance.ForEachNode([&](UiNode& node, const std::string&) {
@@ -175,8 +203,8 @@ namespace World::UI
 			if (node.Type == "Image" && (node.FindProp("texture") || !node.FindProp("sprite"))) return;
 			if (const auto* skin = node.FindProp("skin"); skin && !node.FindProp("sprite"))
 				node.Props.push_back({"sprite", ""});
-			apply(defaults, node.Type);
+			if (defaults) apply(defaults->Controls, node.Type);
 		});
-		return theme;
+		return defaults ? defaults->Theme : Wui::WuiTheme {};
 	}
 }

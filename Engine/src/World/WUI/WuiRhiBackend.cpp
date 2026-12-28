@@ -1,5 +1,7 @@
 #include "wldpch.h"
+#include "World/Profiling/ProfilingMacros.h"
 #include "World/RHI/RhiFramebufferBridge.h"
+#include "World/RHI/RhiTextureUpload.h"
 #include "World/WUI/WuiRhiBackend.h"
 #include "World/WUI/WuiTextLayout.h"
 #include "World/Utils/Paths.h"
@@ -20,8 +22,10 @@
 
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
+#include <cstring>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -61,6 +65,16 @@ namespace World::Wui
 		};
 		static constexpr size_t MaxEntries = 1024;
 		static constexpr size_t MaxBytes = 2 * 1024 * 1024;
+		// Only retain a range in the previous CPU staging array. A weak run
+		// does not pin evicted text, and no glyph or texture pointer survives.
+		struct Label
+		{
+			std::weak_ptr<const TextLayout::Run> Layout;
+			std::array<float, 17> Style {};
+			uint32_t First = 0, End = 0, Face = 0, Resets = 0;
+		};
+		std::vector<Label> Labels;
+		size_t NextLabel = 0;
 		std::list<Entry> Lru;
 		std::unordered_multimap<size_t, std::list<Entry>::iterator> Index;
 		size_t Bytes = 0;
@@ -75,6 +89,8 @@ namespace World::Wui
 
 		void Clear()
 		{
+			Labels.clear();
+			NextLabel = 0;
 			Index.clear();
 			Lru.clear();
 			Bytes = 0;
@@ -910,26 +926,46 @@ namespace World::Wui
 	{
 		if (!m_SubmittedIndices)
 			return;
-		// Compare against this frame slot, not the preceding CPU frame. The GPU
-		// can still be reading the other slots. Upload one bounded dirty span.
+		// The other slots can still be in flight. Keep this slot's high-water
+		// tail: temporarily hiding widgets does not overwrite their GPU bytes.
 		auto& resident = m_ResidentVertices[slot];
 		const size_t shared = std::min(resident.size(), m_VertexCount);
-		size_t first = 0, end = m_VertexCount;
 		const auto same = [&](size_t i, size_t count) {
 			return std::memcmp(resident.data() + i, m_Vertices.data() + i, count * sizeof(Vertex)) == 0;
 		};
-		if (shared == end && (!end || same(0, end))) return;
-		// Locate changes in blocks, then refine both edges to the exact upload span.
-		constexpr size_t block = 64;
-		while (shared - first >= block && same(first, block)) first += block;
-		while (first < shared && same(first, 1)) ++first;
-		while (end <= shared && end - first >= block && same(end - block, block)) end -= block;
-		while (end > first && end <= shared && same(end - 1, 1)) --end;
-		if (first == end) return;
-		m_UploadedVertexBytes = (end - first) * sizeof(Vertex);
-		m_Vbs[slot]->SetData(m_Vertices.data() + first, m_UploadedVertexBytes, first * sizeof(Vertex));
-		if (resident.size() < end) resident.resize(end);
-		std::copy(m_Vertices.begin() + first, m_Vertices.begin() + end, resident.begin() + first);
+		if (shared == m_VertexCount && same(0, shared)) return;
+
+		// Separate distant animated widgets without issuing a driver call per
+		// changed quad. Merge adjacent dirty blocks and cap the number of writes.
+		struct Span { size_t First, End; };
+		std::array<Span, 8> dirty;
+		size_t count = 0;
+		const auto add = [&](size_t first, size_t end) {
+			if (count && (dirty[count - 1].End == first || count == dirty.size()))
+				dirty[count - 1].End = end;
+			else dirty[count++] = {first, end};
+		};
+		constexpr size_t block = 4096 / sizeof(Vertex);
+		for (size_t first = 0; first < shared; first += block)
+		{
+			const size_t n = std::min(block, shared - first);
+			if (!same(first, n)) add(first, first + n);
+		}
+		if (shared < m_VertexCount)
+		{
+			add(shared, m_VertexCount);
+			resident.resize(m_VertexCount);
+		}
+		for (size_t i = 0; i < count; ++i)
+		{
+			auto [first, end] = dirty[i];
+			while (first < end && first < shared && same(first, 1)) ++first;
+			while (end > first && end <= shared && same(end - 1, 1)) --end;
+			const auto bytes = (end - first) * sizeof(Vertex);
+			m_Vbs[slot]->SetData(m_Vertices.data() + first, bytes, first * sizeof(Vertex));
+			std::memcpy(resident.data() + first, m_Vertices.data() + first, bytes);
+			m_UploadedVertexBytes += bytes;
+		}
 	}
 
 	void WuiRhiBackend::ApplyScissor(const WuiRect& rect)
@@ -956,7 +992,7 @@ namespace World::Wui
 			scissor.Y = std::max(0, static_cast<int32_t>(m_PhysicalViewport.y) - top - height);
 		}
 		scissor.Height = static_cast<uint32_t>(std::max(0.0f, ph));
-			m_Cmds[slot]->SetScissor(scissor);
+		m_Cmds[slot]->SetScissor(scissor);
 	}
 
 	void WuiRhiBackend::DrawText(const WuiDrawCommand& command)
@@ -964,6 +1000,34 @@ namespace World::Wui
 		const float scale = m_FrameScale;
 		const float designSize = command.FontSize > 0 && std::isfinite(command.FontSize) ? command.FontSize : 15.0f;
 		const auto run = LayoutText(command.Text, designSize, command.Family, command.Bold);
+		// The run carries the exact text, scale, size, font family and weight.
+		// Editing and mixed-face runs still emit their individual draw ranges.
+		auto& cache = *m_TextCache;
+		TextCache::Label* label = nullptr;
+		if (command.TextCaretByte < 0 && command.TextCursorByte < 0 && command.TextSelStart < 0 &&
+			!run->Glyphs.empty() && cache.NextLabel < TextCache::MaxEntries)
+		{
+			if (cache.NextLabel == cache.Labels.size()) cache.Labels.emplace_back();
+			label = &cache.Labels[cache.NextLabel++];
+			const auto& c = command.Color;
+			const auto& s = command.TextShadowColor;
+			const auto& o = command.TextOutlineColor;
+			const std::array<float, 17> style = {command.Rect.X, command.Rect.Y, c.R, c.G, c.B, c.A,
+				command.TextShadowOffset.x, command.TextShadowOffset.y, s.R, s.G, s.B, s.A,
+				command.TextOutlineSize, o.R, o.G, o.B, o.A};
+			if (label->End > label->First && label->First == m_VertexCount &&
+				std::memcmp(label->Style.data(), style.data(), style.size() * sizeof(float)) == 0 &&
+				label->Layout.lock() == run && label->Resets == m_Faces[label->Face].Resets && m_Faces[label->Face].AtlasTexture)
+			{
+				SetActiveTexture(m_Faces[label->Face].AtlasTexture);
+				m_VertexCount = label->End;
+				return;
+			}
+			label->End = 0;
+			label->First = static_cast<uint32_t>(m_VertexCount);
+			label->Style = style;
+		}
+		FontFace* activeFace = nullptr;
 		const float baseline = command.Rect.Y + run->Baseline;
 		if (command.TextSelStart >= 0 && command.TextSelEnd > command.TextSelStart)
 		{
@@ -986,6 +1050,7 @@ namespace World::Wui
 				const auto* glyph = item.Missing ? nullptr : &Bake(face, cp, item.PixelSize);
 				if (!glyph || glyph == &face.Fallback || !face.AtlasTexture)
 				{
+					label = nullptr;
 					if (!drawMissingBox) continue;
 					if (s_FontMissLogs < 8)
 					{
@@ -1004,7 +1069,12 @@ namespace World::Wui
 				}
 				if (glyph->W <= 0 || glyph->H <= 0) continue;
 				const float ratio = item.PixelSize / (glyph->PixelSize * scale);
-				SetActiveTexture(face.AtlasTexture);
+				if (activeFace != &face)
+				{
+					if (activeFace) label = nullptr;
+					activeFace = &face;
+					SetActiveTexture(face.AtlasTexture);
+				}
 				PushQuad({ pen + glyph->OffsetX * ratio, snapBase + glyph->OffsetY * ratio,
 					glyph->W * ratio, glyph->H * ratio }, passColor,
 					{ glyph->X / face.AtlasW, glyph->Y / face.AtlasH, glyph->W / face.AtlasW, glyph->H / face.AtlasH });
@@ -1034,6 +1104,13 @@ namespace World::Wui
 		}
 
 		emitGlyphPass(0.0f, 0.0f, command.Color, true);
+		if (label && activeFace && m_VertexCount > label->First && m_VertexCount < MaxQuads * 4 && !activeFace->NeedsReset)
+		{
+			label->Layout = run;
+			label->Face = activeFace->Index;
+			label->Resets = activeFace->Resets;
+			label->End = static_cast<uint32_t>(m_VertexCount);
+		}
 
 		if (command.TextCaretByte >= 0)
 		{
@@ -1363,6 +1440,16 @@ namespace World::Wui
 		};
 		struct Frozen { Layer Snapshot; uint64_t LastUse = 0; };
 		struct Program { Pipeline Object; uint64_t LastUse = 0; };
+		struct Contour
+		{
+			std::array<float, 19> Shape {};
+			uint32_t First = 0, End = 0;
+		};
+		std::vector<Contour> Contours;
+		size_t NextContour = 0;
+		glm::vec2 ProjectedViewport[kFramesInFlight] {};
+		bool ProjectionReady[kFramesInFlight] {};
+		const Rhi::Pipeline* Bound = nullptr;
 		WuiRhiBackend& B;
 		Rhi::Handle<Rhi::RenderPass> Clear, Resume;
 		Pipeline Draw, Replace;
@@ -1377,6 +1464,37 @@ namespace World::Wui
 		bool Warned = false;
 
 		explicit Composition(WuiRhiBackend& backend) : B(backend) {}
+
+		void Rectangle(const WuiDrawCommand& command, bool outline)
+		{
+			// A rounded border emits 72 quads. Keep its exact inputs and range,
+			// never a duplicate mesh. The staging array is written front to back,
+			// so the old range is intact only at the same starting vertex.
+			if ((command.Rounding <= .35f && (outline || command.ShadowSize <= .1f)) ||
+				NextContour >= MaxQuads / 32)
+			{
+				B.DrawRectCommand(command, outline);
+				return;
+			}
+			if (NextContour == Contours.size()) Contours.emplace_back();
+			auto& saved = Contours[NextContour++];
+			const auto& r = command.Rect;
+			const auto& c = command.Color;
+			const auto& s = command.ShadowColor;
+			const std::array<float, 19> shape = {r.X, r.Y, r.W, r.H, c.R, c.G, c.B, c.A, command.Rounding,
+				command.Thickness, command.ShadowSize, command.ShadowOffset.x, command.ShadowOffset.y,
+				s.R, s.G, s.B, s.A, command.BevelStrength, outline ? 1.f : 0.f};
+			if (saved.End > saved.First && saved.First == B.m_VertexCount &&
+				std::memcmp(saved.Shape.data(), shape.data(), shape.size() * sizeof(float)) == 0)
+			{
+				B.m_VertexCount = saved.End;
+				return;
+			}
+			saved.First = static_cast<uint32_t>(B.m_VertexCount);
+			saved.Shape = shape;
+			B.DrawRectCommand(command, outline);
+			saved.End = B.m_VertexCount < MaxQuads * 4 ? static_cast<uint32_t>(B.m_VertexCount) : 0;
+		}
 
 		void Warn(const char* reason)
 		{
@@ -1456,6 +1574,19 @@ namespace World::Wui
 			B.m_Cmds[Slot]->PipelineBarrier({barrier});
 		}
 
+		void Bind(const Pipeline& pipeline)
+		{
+			if (Bound == pipeline.get()) return;
+			auto& cmd = B.m_Cmds[Slot];
+			cmd->BindPipeline(pipeline);
+			cmd->BindDescriptorSet(B.m_GlobalSets[Slot], 0);
+			// Each GL pipeline owns a separate VAO. Restore both buffers
+			// whenever switching between ordinary, replace and custom draws.
+			cmd->BindVertexBuffer(0, B.m_Vbs[Slot], 0);
+			cmd->BindIndexBuffer(B.m_Ibs[Slot], 0);
+			Bound = pipeline.get();
+		}
+
 		void Open(const Rhi::Handle<Rhi::RenderPass>& pass, const Rhi::Handle<Rhi::Framebuffer>& target,
 			const Pipeline& pipeline)
 		{
@@ -1464,10 +1595,8 @@ namespace World::Wui
 			clear.Color = {0,0,0,0};
 			cmd->BeginRenderPass(pass, target, {clear});
 			cmd->SetViewport({0,0,B.m_PhysicalViewport.x,B.m_PhysicalViewport.y,0.0f,1.0f});
-			cmd->BindPipeline(pipeline);
-			cmd->BindDescriptorSet(B.m_GlobalSets[Slot], 0);
-			cmd->BindVertexBuffer(0, B.m_Vbs[Slot], 0);
-			cmd->BindIndexBuffer(B.m_Ibs[Slot], 0);
+			Bound = nullptr;
+			Bind(pipeline);
 			B.m_ActiveTexture = B.m_WhiteTexture;
 			B.m_TextureChanged = true;
 			B.ApplyScissor(B.m_CurrentClip);
@@ -1490,6 +1619,17 @@ namespace World::Wui
 		bool Begin(uint32_t slot)
 		{
 			Slot = slot;
+			if (!ProjectionReady[slot] || ProjectedViewport[slot] != B.m_Viewport)
+			{
+				B.m_Projection = B.m_IsVulkan
+					? glm::ortho(0.0f, B.m_Viewport.x, 0.0f, B.m_Viewport.y, -1.0f, 1.0f)
+					: glm::ortho(0.0f, B.m_Viewport.x, B.m_Viewport.y, 0.0f, -1.0f, 1.0f);
+				B.m_Ubos[slot]->SetData(&B.m_Projection, sizeof(glm::mat4), 0);
+				ProjectedViewport[slot] = B.m_Viewport;
+				ProjectionReady[slot] = true;
+			}
+			NextContour = 0;
+			B.m_TextCache->NextLabel = 0;
 			++Frame;
 			Stack.clear();
 			Current.reset();
@@ -1537,13 +1677,7 @@ namespace World::Wui
 		{
 			if (!input || !pipeline || r.W <= 0 || r.H <= 0) return;
 			B.Flush();
-			const auto& cmd = B.m_Cmds[Slot];
-			cmd->BindPipeline(pipeline);
-			cmd->BindDescriptorSet(B.m_GlobalSets[Slot], 0);
-			// OpenGL stores both buffer bindings on the pipeline's VAO.
-			// The replacement and custom pipelines own separate VAOs.
-			cmd->BindVertexBuffer(0, B.m_Vbs[Slot], 0);
-			cmd->BindIndexBuffer(B.m_Ibs[Slot], 0);
+			Bind(pipeline);
 			B.SetActiveTexture(input);
 			B.m_TextureChanged = true;
 			WuiRect uv {r.X / B.m_Viewport.x, r.Y / B.m_Viewport.y, r.W / B.m_Viewport.x, r.H / B.m_Viewport.y};
@@ -1552,7 +1686,11 @@ namespace World::Wui
 			const size_t first = B.m_VertexCount;
 			B.PushQuad(r, fx ? fx->Tint : WuiColor{}, uv);
 			if (B.m_VertexCount == first) return;
-			const float seconds = float(std::fmod(glfwGetTime(), 4096.0));
+			// Custom code can read time even when its speed is zero. The built-in
+			// passes only consume time for a moving sweep.
+			const bool timed = fx && (fx->Kind == UI::UiEffectKind::Custom ||
+				(fx->Kind == UI::UiEffectKind::Sweep && fx->Speed != 0));
+			const float seconds = timed ? float(std::fmod(glfwGetTime(), 4096.0)) : 0.f;
 			for (size_t k = 0; k < 4; ++k)
 			{
 				auto& vertex = B.m_Vertices[first+k];
@@ -1586,9 +1724,10 @@ namespace World::Wui
 			const auto original = source;
 			for (const auto& effect : *scope.Command->Effects)
 			{
-				const std::string key = scope.Command->Text + "/" + effect.Key;
+				std::string key;
 				if (effect.Frozen)
 				{
+					key = scope.Command->Text + "/" + effect.Key;
 					auto found = Snapshots.find(key);
 					if (found != Snapshots.end())
 					{
@@ -1623,10 +1762,7 @@ namespace World::Wui
 				Sample(source->Color, rect, 1, scope.Backdrop ? Replace : Draw);
 			// The source and destination above are different. Rebind the ordinary
 			// pipeline before recording any subsequent widget in the same pass.
-			B.m_Cmds[Slot]->BindPipeline(Draw);
-			B.m_Cmds[Slot]->BindDescriptorSet(B.m_GlobalSets[Slot], 0);
-			B.m_Cmds[Slot]->BindVertexBuffer(0, B.m_Vbs[Slot], 0);
-			B.m_Cmds[Slot]->BindIndexBuffer(B.m_Ibs[Slot], 0);
+			Bind(Draw);
 			B.m_ActiveTexture = B.m_WhiteTexture;
 			B.m_TextureChanged = true;
 		}
@@ -1639,6 +1775,13 @@ namespace World::Wui
 
 	void WuiRhiBackend::DrawList(const std::vector<WuiDrawCommand>& commands)
 	{
+		const auto setClip = [&](WuiRect next) {
+			if (next.X == m_CurrentClip.X && next.Y == m_CurrentClip.Y &&
+				next.W == m_CurrentClip.W && next.H == m_CurrentClip.H) return;
+			Flush();
+			m_CurrentClip = next;
+			ApplyScissor(next);
+		};
 		for (const WuiDrawCommand& command : commands)
 		{
 			switch (command.Kind)
@@ -1653,27 +1796,22 @@ namespace World::Wui
 					const float y0 = std::max(next.Y, command.Rect.Y);
 					const float x1 = std::min(next.X + next.W, command.Rect.X + command.Rect.W);
 					const float y1 = std::min(next.Y + next.H, command.Rect.Y + command.Rect.H);
-					next = { x0, y0, std::max(0.0f, x1 - x0), std::max(0.0f, y1 - y0) };
-					m_CurrentClip = next;
-					Flush();
-					ApplyScissor(next);
+					setClip({ x0, y0, std::max(0.0f, x1 - x0), std::max(0.0f, y1 - y0) });
 					break;
 				}
 				case WuiDrawKind::ClipPop:
 				{
 					if (m_ClipStack.empty())
-						m_CurrentClip = { 0, 0, m_Viewport.x, m_Viewport.y };
+						setClip({ 0, 0, m_Viewport.x, m_Viewport.y });
 					else
 					{
-						m_CurrentClip = m_ClipStack.back();
+						setClip(m_ClipStack.back());
 						m_ClipStack.pop_back();
 					}
-					Flush();
-					ApplyScissor(m_CurrentClip);
 					break;
 				}
-				case WuiDrawKind::Rect: DrawRectCommand(command, false); break;
-				case WuiDrawKind::RectOutline: DrawRectCommand(command, true); break;
+				case WuiDrawKind::Rect: m_Composition->Rectangle(command, false); break;
+				case WuiDrawKind::RectOutline: m_Composition->Rectangle(command, true); break;
 				case WuiDrawKind::Text: DrawText(command); break;
 				case WuiDrawKind::Image:
 				{
@@ -1695,8 +1833,10 @@ namespace World::Wui
 
 	void WuiRhiBackend::Render(const std::vector<WuiDrawCommand>& commands, const std::vector<WuiDrawCommand>& overlayCommands)
 	{
+		WLD_TRACE_SCOPE("Wui.Render");
 		m_Submitted = false;
 		m_UploadedVertexBytes = 0;
+		for (FontFace& face : m_Faces) face.UploadedRows = 0;
 		if (!Renderer::GetDevice())
 			return;
 		if (m_PhysicalViewport.x <= 0.0f || m_PhysicalViewport.y <= 0.0f ||
@@ -1754,7 +1894,12 @@ namespace World::Wui
 			framebuffer = m_UiFramebuffer;
 		}
 
+		// Bake appends left-to-right, then moves down a shelf. Only a clean,
+		// populated GPU atlas can accept an append. Keep this snapshot local to
+		// this recording, independent of layout invalidation or another window.
+		std::array<uint32_t, std::size(FontNames)> residentCursorY {};
 		for (FontFace& face : m_Faces)
+		{
 			if (face.NeedsReset && face.AtlasTexture)
 			{
 				ResetFaceAtlas(face);
@@ -1762,16 +1907,9 @@ namespace World::Wui
 					WLD_CORE_WARN("[wui-font] face#{0} atlas rebuilt after filling up ({1}x{2}, reset #{3})",
 						face.Index, face.AtlasW, face.AtlasH, face.Resets);
 			}
-		for (const WuiDrawCommand& command : commands)
-			if (command.Kind == WuiDrawKind::Image)
-				WuiTextureRegistry::Get().Resolve(command.Image);
-		for (const WuiDrawCommand& command : overlayCommands)
-			if (command.Kind == WuiDrawKind::Image)
-				WuiTextureRegistry::Get().Resolve(command.Image);
-		m_Projection = m_IsVulkan
-			? glm::ortho(0.0f, m_Viewport.x, 0.0f, m_Viewport.y, -1.0f, 1.0f)
-			: glm::ortho(0.0f, m_Viewport.x, m_Viewport.y, 0.0f, -1.0f, 1.0f);
-
+			else if (face.AtlasTexture && !face.AtlasDirty && face.PeakRows != 0)
+				residentCursorY[face.Index] = face.CursorY;
+		}
 		m_VertexCount = 0;
 		m_SubmittedIndices = 0;
 		m_ClipStack.clear();
@@ -1796,15 +1934,21 @@ namespace World::Wui
 			m_Composition = std::move(next);
 		}
 		m_Cmds[slot]->Begin();
-		m_Ubos[slot]->SetData(&m_Projection, sizeof(glm::mat4), 0);
 		if (!m_Composition->Begin(slot))
 		{
 			m_Cmds[slot]->End();
 			WLD_CORE_ERROR("[wui] cannot acquire composition surface");
 			return;
 		}
-		DrawList(commands);
-		DrawList(overlayCommands);
+		{
+			WLD_TRACE_SCOPE("Wui.DrawList");
+			DrawList(commands);
+			DrawList(overlayCommands);
+		}
+		// Drop unused ranges now. Later draws may overwrite any part of the
+		// old tail, so an entry skipped this frame can never be reused.
+		m_Composition->Contours.resize(m_Composition->NextContour);
+		m_TextCache->Labels.resize(m_TextCache->NextLabel);
 		while (!m_Composition->Stack.empty()) m_Composition->Pop();
 		m_Composition->Finish();
 		m_CurrentClip = { 0, 0, m_Viewport.x, m_Viewport.y };
@@ -1815,12 +1959,29 @@ namespace World::Wui
 		// DrawText bakes each newly encountered glyph while recording the UI.
 		// Atlas resets happen only at frame start. The existing views remain
 		// valid, and all uploads precede the first draw that samples them.
+		uint64_t atlasBytes = 0;
 		for (FontFace& face : m_Faces)
-			if (face.AtlasDirty && face.AtlasTexture)
+		{
+			if (!face.AtlasDirty || !face.AtlasTexture) continue;
+			WLD_TRACE_SCOPE("Wui.FontAtlasUpload");
+			// CursorY starts at 1. Include the transparent row above the first
+			// shelf and below the last glyph (already included in PeakRows).
+			const uint32_t startY = residentCursorY[face.Index];
+			const uint32_t firstRow = startY ? startY - 1 : 0;
+			const uint64_t pitch = uint64_t(face.AtlasW) * 4;
+			const uint32_t rows = face.PeakRows - firstRow;
+			if (startY && firstRow < face.PeakRows && Rhi::TryUpdateRgba8Rows(*face.AtlasTexture, face.Atlas.data() + firstRow * pitch,
+				rows * pitch, firstRow, rows))
+				face.UploadedRows = static_cast<uint16_t>(rows);
+			else
 			{
 				face.AtlasTexture->SetData(face.Atlas.data(), face.Atlas.size());
-				face.AtlasDirty = false;
+				face.UploadedRows = static_cast<uint16_t>(face.AtlasH);
 			}
+			atlasBytes += face.UploadedRows * pitch;
+			face.AtlasDirty = false;
+		}
+		if (atlasBytes) WLD_TRACE_COUNTER("Wui.AtlasUploadBytes", atlasBytes);
 		if (s_FontStats && (s_FontStatsFrame++ % 120) == 0)
 			for (FontFace& face : m_Faces)
 				if (face.AtlasTexture)
@@ -1836,11 +1997,18 @@ namespace World::Wui
 						face.PeakRows, face.Bakes, face.FullHits, face.MissingGlyphLogs, face.Resets);
 				}
 
-		UploadGeometry(slot);
-		Renderer::SubmitUi(m_Cmds[slot]);
+		{
+			WLD_TRACE_SCOPE("Wui.UploadGeometry");
+			UploadGeometry(slot);
+		}
+		{
+			WLD_TRACE_SCOPE("Wui.SubmitUi");
+			Renderer::SubmitUi(m_Cmds[slot]);
+		}
 
 		if (!m_IsVulkan)
 		{
+			WLD_TRACE_SCOPE("Wui.Blit");
 			Rhi::BlitFramebufferToBackbuffer(m_UiFramebuffer, { m_UiWidth, m_UiHeight });
 		}
 		m_Submitted = true;

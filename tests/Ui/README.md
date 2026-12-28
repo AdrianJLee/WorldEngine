@@ -26,7 +26,9 @@ function Invoke-WorldUiSmoke([string]$Name, [string]$Case, [string[]]$Options) {
 $editor = @('--build', $build)
 foreach ($name in @(
     'ContentBrowserMenuSmoke', 'EditorSceneInputSmoke', 'EditorViewportBrushSmoke',
+    'EditorFoliageBrushSmoke', 'EditorPhysicsBrushSmoke', 'EditorImeSmoke',
     'EditorPanelInputSmoke', 'EditorWindowLifecycleSmoke', 'EditorWorkspaceSmoke',
+    'EditorPluginPanelSmoke',
     'UiDesignerWorkflowSmoke', 'UiDesignerSimulationSmoke', 'UiExternalImagesSmoke',
     'UiDesignerMoveSmoke'
 )) {
@@ -58,12 +60,17 @@ Invoke-WorldUiSmoke 'UiPackageSmoke' 'offline' @(
 | --- | --- |
 | Menu and document workflow | The intended new file exists exactly once. Cancel leaves the directory unchanged. An independent Editor reads the saved document. |
 | Scene and terrain | `scene-input.json` pairs real component values with inspector readings. `brush.json` and the saved terrain rasters show the changed footprint and exact undo/redo. |
+| Foliage and physics | `foliage.json` checks instances against the saved terrain, reloads the layer, erases the stroke and checks that an empty erase leaves the file alone. `physics.json` tracks the spawned entities, their transforms and colliders across an independent reload. |
+| Windows input | `ime.json` distinguishes directed Windows messages on a private desktop from any conversion observed from the installed IME. Check the recorded candidate and composition bounds, one UTF-16 commit, cancellation and keypad handling. |
 | Windows and workspaces | Each reopened asset exposes interactive controls. `workspaces.json` tracks two project identities, one shared preset and independent browser state. |
+| Project plugin | `plugin-panel.json` records the test DLL's controls and command counts during detach, scroll, reattach and reopen. A second project has no plugin installed. |
 | External artwork | `UiExternalImagesSmoke` calls the external delivery checks in `UiGenerationSmoke` with local PNG and JPEG files. It also tests component overrides and reload. No generation service is required. |
 | Simulation and Play | Each startup order records both HUDs, real health values and the dimensions of the two captured windows in `evidence.json`. Only Play may spend a flask. |
 | Saved coordinates | Pass both paths from the move test. In each backend the old center must leave the switch enabled and the new center must activate it. |
 | Packaging | Inspect all three role results, both packaged material backends and the independent HUD, attack, inventory and Luau launches. An archive listing alone does not verify runtime behavior. |
 
 Run the registered CTest suite separately. In particular, `World.UiCompositing`
-reads GPU pixels on both backends. The scripted input checks do not exercise
-a physical monitor disconnect or the operating system's IME candidate window.
+reads GPU pixels on both backends. The workspace test moves a native window
+outside the available work areas and reopens it with a different UI scale.
+Physical monitor disconnection, cross-monitor DPI changes and manual selection
+from an IME candidate list still require a workstation with those devices.

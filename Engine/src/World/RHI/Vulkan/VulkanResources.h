@@ -46,6 +46,7 @@ namespace World::Rhi::Vulkan
 		const TextureDesc& GetDesc() const override { return m_Desc; }
 		void SetData(const void* data, uint64_t size, uint32_t layer = 0, uint32_t mip = 0) override;
 		void SetDataMips(const TextureMipUpload* mips, std::size_t count) override;
+		bool UpdateRgba8Rows(const void* rows, uint64_t bytes, uint32_t firstRow, uint32_t rowCount);
 		VkImage GetImage() const { return m_Image; }
 		VkImageView GetView() const { return m_View; }
 		VkImageView GetSampleView() const { return m_SampleView != VK_NULL_HANDLE ? m_SampleView : m_View; }
@@ -64,6 +65,8 @@ namespace World::Rhi::Vulkan
 		bool m_OwnsImage = true;
 		uint64_t m_AllocationSize = 0;
 		bool UsesAsyncUploadRing() const;
+		void UploadRows(const void* data, uint64_t size, uint32_t layer, uint32_t mip,
+			uint32_t firstRow, uint32_t rowCount);
 	};
 
 	class VulkanSampler final : public Sampler

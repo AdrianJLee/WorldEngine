@@ -1,4 +1,5 @@
 #include "EditorShell_Internal.h"
+#include "WUI/Shell/WindowPlacement.h"
 
 #include <cmath>
 #include <cstdlib>
@@ -7,25 +8,99 @@ namespace World
 {
 	using namespace EditorShellDetail;
 
+	namespace
+	{
+		Wui::WuiRect PhysicalRect(const RECT& rect)
+		{
+			return { static_cast<float>(rect.left), static_cast<float>(rect.top),
+				static_cast<float>(rect.right - rect.left), static_cast<float>(rect.bottom - rect.top) };
+		}
+
+		BOOL CALLBACK CollectWorkAreas(HMONITOR monitor, HDC, LPRECT, LPARAM data)
+		{
+			MONITORINFO info {};
+			info.cbSize = sizeof(info);
+			if (!GetMonitorInfoW(monitor, &info)) return FALSE;
+			const auto work = PhysicalRect(info.rcWork);
+			if (work.W > 0 && work.H > 0)
+				reinterpret_cast<std::vector<Wui::WuiRect>*>(data)->push_back(work);
+			return TRUE;
+		}
+	}
+
 	Wui::WuiRect EditorShell::VisibleWindowRect(Wui::WuiRect rect)
 	{
-		// Saved coordinates are physical screen pixels and may be negative on a secondary monitor.
-		const auto coordinate = [](float v) { return std::isfinite(v) ? std::clamp(v, -1.0e6f, 1.0e6f) : 0.0f; };
-		rect.X = coordinate(rect.X);
-		rect.Y = coordinate(rect.Y);
-		rect.W = std::clamp(coordinate(rect.W), 240.0f, 32768.0f);
-		rect.H = std::clamp(coordinate(rect.H), 160.0f, 32768.0f);
+		const float scale = Wui::UiScale();
+		rect = WindowPlacement::Sanitize(rect, scale);
 		const RECT bounds { static_cast<LONG>(rect.X), static_cast<LONG>(rect.Y),
 			static_cast<LONG>(rect.X + rect.W), static_cast<LONG>(rect.Y + rect.H) };
 		MONITORINFO monitor {};
 		monitor.cbSize = sizeof(monitor);
-		if (!GetMonitorInfoW(MonitorFromRect(&bounds, MONITOR_DEFAULTTONEAREST), &monitor)) return rect;
-		const auto& work = monitor.rcWork;
-		rect.W = std::min(rect.W, static_cast<float>(work.right - work.left));
-		rect.H = std::min(rect.H, static_cast<float>(work.bottom - work.top));
-		rect.X = std::clamp(rect.X, static_cast<float>(work.left), static_cast<float>(work.right) - rect.W);
-		rect.Y = std::clamp(rect.Y, static_cast<float>(work.top), static_cast<float>(work.bottom) - rect.H);
-		return rect;
+		if (!GetMonitorInfoW(MonitorFromRect(&bounds, MONITOR_DEFAULTTONEAREST), &monitor) &&
+			!SystemParametersInfoW(SPI_GETWORKAREA, 0, &monitor.rcWork, 0)) return rect;
+		return WindowPlacement::Fit(rect, PhysicalRect(monitor.rcWork), scale);
+	}
+
+	void EditorShell::RecoverWindowPositions()
+	{
+		// GLFW handles WM_DPICHANGED. Check the resulting physical bounds after
+		// display/work-area changes, and again after a drag or minimize ends.
+		const double now = ShellNowSeconds();
+		if (now < m_NextPlacementCheck) return;
+		m_NextPlacementCheck = now + 0.5;
+		if (!m_DragPanel.empty() || !m_AttachTagDrag.empty() || GetCapture() ||
+			(GetAsyncKeyState(VK_LBUTTON) & 0x8000)) return;
+
+		std::vector<Wui::WuiRect> areas;
+		if (!EnumDisplayMonitors(nullptr, nullptr, CollectWorkAreas, reinterpret_cast<LPARAM>(&areas)) ||
+			areas.empty()) return;
+		std::sort(areas.begin(), areas.end(), [](const auto& a, const auto& b) {
+			return std::tie(a.X, a.Y, a.W, a.H) < std::tie(b.X, b.Y, b.W, b.H);
+		});
+		const auto same = [](const auto& a, const auto& b) {
+			return a.X == b.X && a.Y == b.Y && a.W == b.W && a.H == b.H;
+		};
+		const bool changed = !m_MonitorWorkAreas.empty() && !std::equal(areas.begin(), areas.end(),
+			m_MonitorWorkAreas.begin(), m_MonitorWorkAreas.end(), same);
+		m_MonitorWorkAreas = std::move(areas);
+
+		const auto recover = [&](Window& window, bool main) {
+			const auto hwnd = static_cast<HWND>(window.GetPlatformWindowHandle());
+			if (!hwnd || window.IsMinimized() || window.IsMaximized() || window.IsFullscreen() ||
+				(main && !IsWindowVisible(hwnd))) return false;
+			RECT bounds {};
+			if (!GetWindowRect(hwnd, &bounds)) return false;
+			const auto rect = PhysicalRect(bounds);
+			if (rect.W <= 0 || rect.H <= 0) return false;
+			const auto gripScale = std::max(Wui::UiScale(), GetDpiForWindow(hwnd) / 96.0f);
+			if (!changed && std::any_of(m_MonitorWorkAreas.begin(), m_MonitorWorkAreas.end(),
+				[&](const auto& work) { return WindowPlacement::CanGrab(rect, work, gripScale); })) return false;
+			const auto next = VisibleWindowRect(rect);
+			if (same(rect, next)) return false;
+			return SetWindowPos(hwnd, nullptr, static_cast<int>(next.X), static_cast<int>(next.Y),
+				static_cast<int>(next.W), static_cast<int>(next.H),
+				SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER) != FALSE;
+		};
+
+		if (Application::HasInstance()) recover(Application::Get().GetWindow(), true);
+		bool moved = false;
+		for (const auto& host : m_FloatHosts)
+		{
+			if (!host || host->IsHidden() || host->Empty() || !host->NativeWindow() ||
+				!recover(*host->NativeWindow(), false)) continue;
+			const auto rect = host->ScreenRect();
+			for (const auto& panel : host->Panels())
+			{
+				m_LastFloatRects[panel] = rect;
+				if (auto* entry = m_Layout.FindFloat(panel))
+				{
+					entry->Rect = rect;
+					m_Layout.RememberFloat(*entry);
+				}
+			}
+			moved = true;
+		}
+		if (moved) SaveLayout();
 	}
 
 	void EditorShell::MovePanelState(const std::string& panel, Wui::WuiContext& target)

@@ -3821,11 +3821,27 @@ namespace World
 // ----------------------------------------------------------------------------
 		if (!terrainHeld) finishTerrain();
 		const bool isFoliageMode = (m_Host.GetEditorToolMode() == EditorToolMode::Foliage);
+		bool foliageHeld = false;
 		if (!play && !textFocusActive && !m_Host.IsReadOnlyMode() && isFoliageMode)
 		{
 			FoliagePanel* foliagePanel = m_Host.GetFoliagePanel();
 			FoliageData* foliageData = foliagePanel ? foliagePanel->GetActiveFoliage() : nullptr;
-			if (foliagePanel && foliageData)
+			const Ref<Scene> activeScene = m_Host.GetActiveScene();
+			// The viewport can draw before the panel rebinds. Its cached palette
+			// may still belong to another scene, or there may be no layer at all.
+			Entity layer;
+			if (activeScene && foliagePanel && foliageData && foliagePanel->GetTool() != FoliageBrushTool::Settings)
+			{
+				if (selected.IsValid() && selected.GetScene() == activeScene.get() && selected.HasComponent<FoliageComponent>())
+					layer = selected;
+				else
+				{
+					const auto layers = std::as_const(*activeScene).GetRegistry().view<FoliageComponent>();
+					if (layers.begin() != layers.end()) layer = Entity(activeScene.get(), *layers.begin());
+				}
+			}
+			if (foliagePanel && foliageData && layer.IsValid() && FoliageRenderer::GetOrCreateFoliageData(
+				layer.GetComponent<FoliageComponent>().FoliageAsset).get() == foliageData)
 			{
 				const bool shift = Input::IsKeyPressed(KeyCodes::LeftShift) || Input::IsKeyPressed(KeyCodes::RightShift);
 				if ((focused || hovered) && ctx.WasKeyTriggered(KeyCodes::LeftBracket))
@@ -3843,7 +3859,6 @@ namespace World
 						foliagePanel->SetBrushRadius(std::clamp(foliagePanel->GetBrushRadius() + 1.0f, 1.0f, 100.0f));
 				}
 
-				Ref<Scene> activeScene = m_Host.GetActiveScene();
 				std::shared_ptr<TerrainData> terrain = nullptr;
 				glm::mat4 terrainWorld { 1.0f };
 				if (activeScene)
@@ -3864,7 +3879,9 @@ namespace World
 
 				const auto gesture = brushInput("viewport.foliage.brush",
 					reinterpret_cast<uintptr_t>(foliageData) ^ reinterpret_cast<uintptr_t>(activeScene.get()) ^
-					reinterpret_cast<uintptr_t>(terrain.get()) ^ (uint64_t(foliagePanel->GetTool()) << 56), terrain != nullptr);
+					reinterpret_cast<uintptr_t>(terrain.get()) ^ static_cast<uint32_t>(layer) ^
+					(uint64_t(foliagePanel->GetTool()) << 56), terrain != nullptr);
+				foliageHeld = gesture.Held && !gesture.Cancelled && !gesture.Released;
 				const glm::vec2 mousePos = gesture.Pressed ? gesture.PressPosition : ctx.Input().MousePos;
 				if (gesture.Pressed || gesture.Cancelled || !gesture.Held || m_FoliageOwner != foliageData)
 					m_FoliageArmed = false;
@@ -3987,49 +4004,38 @@ namespace World
 							}
 							else if (gesture.Pressed || distMoved >= R * 0.25f || m_FoliagePaintCooldown >= 0.10f)
 							{
+								uint32_t affected = 0;
 								if (eraseMode)
 								{
 									const bool eraseAll = (foliagePanel->GetEraseTarget() == FoliageEraseTarget::AllSpecies) || ctx.Input().Alt;
 									const int32_t eraseIdx = eraseAll ? -1 : static_cast<int32_t>(foliagePanel->GetActiveTypeIndex());
-									foliageData->EraseFoliage(worldHitPoint, R, eraseIdx);
+									affected = foliageData->EraseFoliage(worldHitPoint, R, eraseIdx);
 								}
+								else if (multiSpecies)
+									affected = foliageData->PaintFoliageMulti(worldHitPoint, R, foliagePanel->GetBrushDensity(),
+										activeTypes, terrain.get(), terrainWorld);
 								else
 								{
-									if (activeTypes.size() > 1)
-									{
-										foliageData->PaintFoliageMulti(worldHitPoint, R, foliagePanel->GetBrushDensity(),
-											activeTypes, terrain.get(), terrainWorld);
-									}
-									else if (!activeTypes.empty())
-									{
-										foliageData->PaintFoliage(worldHitPoint, R, foliagePanel->GetBrushDensity(),
-											activeTypes[0], terrain.get(), terrainWorld);
-									}
-									else
-									{
-										foliageData->PaintFoliage(worldHitPoint, R, foliagePanel->GetBrushDensity(),
-											foliagePanel->GetActiveTypeIndex(), terrain.get(), terrainWorld);
-									}
+									const auto type = activeTypes.empty() ? foliagePanel->GetActiveTypeIndex() : activeTypes.front();
+									affected = foliageData->PaintFoliage(worldHitPoint, R, foliagePanel->GetBrushDensity(),
+										type, terrain.get(), terrainWorld);
 								}
-								m_FoliageChanged = true;
+								if (affected)
+								{
+									m_FoliageChanged = true;
+									m_Host.MarkDocumentDirty();
+								}
 								m_LastFoliageHit = worldHitPoint;
 								m_FoliagePaintCooldown = 0.0f;
-								m_Host.MarkDocumentDirty();
 							}
 						}
 					}
-				}
-				if (!gesture.Held || gesture.Cancelled || gesture.Released)
-				{
-					if (m_FoliageChanged && m_FoliageOwner == foliageData) foliagePanel->SaveCurrentFoliage();
-					m_FoliageArmed = m_FoliageChanged = false;
-					m_FoliageOwner = nullptr;
 				}
 			}
 		}
 
 // ----------------------------------------------------------------------------
-		if (!isFoliageMode || play || textFocusActive || m_Host.IsReadOnlyMode())
+		if (!foliageHeld && m_FoliageOwner)
 		{
 			if (auto* panel = m_Host.GetFoliagePanel(); m_FoliageChanged && panel && panel->GetActiveFoliage() == m_FoliageOwner)
 				panel->SaveCurrentFoliage();
@@ -4169,10 +4175,7 @@ namespace World
 						{
 							m_LastPhysicsPaintFrame = ctx.Frame();
 							if (activeScene)
-							{
 								PhysicsPainterPanel::PaintAt(*activeScene, worldHitPoint, worldHitNormal, m_Host);
-								m_Host.MarkDocumentDirty();
-							}
 						}
 					}
 				}

@@ -8,6 +8,18 @@
 #include <cstdio>
 #include <stdexcept>
 
+namespace World::Wui
+{
+	struct WuiInputCollectorProbe
+	{
+		static void Poll(WuiInputCollector& input, bool down, bool expired = false)
+		{
+			input.SyncButton(0, down, input.m_PressTime[0] +
+				(expired ? WuiInputCollector::kInjectedHoldTimeoutSeconds : 0.0));
+		}
+	};
+}
+
 namespace
 {
 	using namespace World::Wui;
@@ -42,6 +54,90 @@ namespace
 	{
 		ctx.EndFrame();
 		ctx.PresentFrame(presented);
+	}
+
+	void IndependentPointerSources()
+	{
+		WuiInputCollector input;
+		WuiInputState sample;
+		auto drain = [&] {
+			input.BeginFrame(sample, {640, 480}, 60);
+			input.EndFrame();
+		};
+		auto press = [&] {
+			WuiScopedMouseInjection inject;
+			input.OnMouseButton(0, true);
+			drain();
+			CHECK(sample.MouseDown[0] && sample.MouseClicked[0]);
+		};
+		press();
+		WuiInputCollectorProbe::Poll(input, true);
+		WuiInputCollectorProbe::Poll(input, false);
+		drain();
+		CHECK(sample.MouseDown[0] && !sample.MouseReleased[0] && sample.Events.empty());
+		input.OnMouseButton(0, false);
+		drain();
+		CHECK(sample.Events.size() == 1 && sample.Events.front().Kind == WuiEventKind::PointerUp);
+		press();
+		WuiInputCollectorProbe::Poll(input, true, true);
+		drain();
+		CHECK(!sample.MouseDown[0] && sample.Events.size() == 1 &&
+			sample.Events.front().Kind == WuiEventKind::PointerCancel);
+		input.OnMouseButton(0, true);
+		WuiInputCollectorProbe::Poll(input, true);
+		WuiInputCollectorProbe::Poll(input, false);
+		drain();
+		CHECK(!sample.MouseDown[0] && sample.Events.size() == 2 &&
+			sample.Events.back().Kind == WuiEventKind::PointerCancel);
+	}
+
+	void RecycledAccessibilityRows()
+	{
+		auto& access = WuiAccessibility::Get();
+		WuiContext ctx;
+		Open(ctx, "main");
+		ctx.SetPanelId("properties");
+		WuiAccessNode item;
+		item.Id = first;
+		item.Panel = "properties";
+		item.Kind = "text";
+		item.Rect = left;
+		item.Localized = true;
+		item.Value = "Previous long display value";
+		item.Tooltip = "Previous long tooltip for a hidden control";
+		for (int i = 0; i < 2; ++i)
+		{
+			ctx.BeginFrame({});
+			item.Id = first;
+			access.Register(item);
+			item.Id = second;
+			access.Register(item);
+			End(ctx);
+		}
+		CHECK(access.Find(first));
+		const auto generation = access.Find(first)->Generation;
+		ctx.BeginFrame({});
+		CHECK(!access.Find(first) && !access.Find(second));
+		item.Id = first;
+		item.Tooltip.clear();
+		item.Value = "A";
+		access.Register(item);
+		item.Value = "B";
+		access.Register(item);
+		CHECK(access.Find(first) && access.Find(first)->Value == "B");
+		access.ClearPanel("main", "unrelated");
+		CHECK(!access.Find(second));
+		End(ctx, false);
+		CHECK(access.Find(first) && access.Find(first)->Value == "Previous long display value" && access.Find(second));
+		ctx.BeginFrame({});
+		access.Register(item);
+		End(ctx);
+		CHECK(access.Find(first) && access.Find(first)->Generation == generation);
+		CHECK(access.Find(first)->Tooltip.empty() && access.Find(first)->Value == "B" && !access.Find(second));
+		ctx.BeginFrame({});
+		access.ClearPanel("main", "properties");
+		End(ctx);
+		CHECK(!access.Find(first) && !access.Find(second));
 	}
 
 	void PresentationAndOwnership()
@@ -823,6 +919,8 @@ int main()
 	try
 	{
 		WuiAccessibility::Get().SetEnabled(true);
+		IndependentPointerSources();
+		RecycledAccessibilityRows();
 		PresentationAndOwnership();
 		OrderedEdges();
 		NestedWindowsAndAutomation();

@@ -106,6 +106,31 @@ namespace World::Rhi::OpenGL
 			glDeleteTextures(1, &m_ID);
 	}
 
+	bool OpenGLTexture::UpdateRgba8Rows(const void* rows, uint32_t firstRow, uint32_t rowCount)
+	{
+		if (!m_ID || !m_OwnsId) return false;
+		// DSA texture uploads still observe the current pixel-unpack state.
+		// A caller might have left a PBO or a non-default source stride bound.
+		GLint pbo = 0, alignment = 0, length = 0, skipRows = 0, skipPixels = 0;
+		glGetIntegerv(GL_PIXEL_UNPACK_BUFFER_BINDING, &pbo);
+		glGetIntegerv(GL_UNPACK_ALIGNMENT, &alignment);
+		glGetIntegerv(GL_UNPACK_ROW_LENGTH, &length);
+		glGetIntegerv(GL_UNPACK_SKIP_ROWS, &skipRows);
+		glGetIntegerv(GL_UNPACK_SKIP_PIXELS, &skipPixels);
+		if (pbo) glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+		if (alignment != 4) glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+		if (length) glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+		if (skipRows) glPixelStorei(GL_UNPACK_SKIP_ROWS, 0);
+		if (skipPixels) glPixelStorei(GL_UNPACK_SKIP_PIXELS, 0);
+		glTextureSubImage2D(m_ID, 0, 0, firstRow, m_Desc.Extent.Width, rowCount, GL_RGBA, GL_UNSIGNED_BYTE, rows);
+		if (skipPixels) glPixelStorei(GL_UNPACK_SKIP_PIXELS, skipPixels);
+		if (skipRows) glPixelStorei(GL_UNPACK_SKIP_ROWS, skipRows);
+		if (length) glPixelStorei(GL_UNPACK_ROW_LENGTH, length);
+		if (alignment != 4) glPixelStorei(GL_UNPACK_ALIGNMENT, alignment);
+		if (pbo) glBindBuffer(GL_PIXEL_UNPACK_BUFFER, pbo);
+		return true;
+	}
+
 	void OpenGLTexture::SetData(const void* data, uint64_t size, uint32_t layer, uint32_t mip)
 	{
 		if (m_Desc.Samples != SampleCount::Count1)

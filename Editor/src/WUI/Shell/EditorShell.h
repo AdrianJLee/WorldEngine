@@ -368,6 +368,7 @@ namespace World
 		void OpenWorkspaceDialog(Wui::WuiContext& ctx, WorkspaceDialog dialog);
 		void DrawWorkspaceDialog(Wui::WuiContext& ctx);
 		void RestoreStartupWindows();
+		void RecoverWindowPositions();
 		static Wui::WuiRect VisibleWindowRect(Wui::WuiRect rect);
 		std::string EditingPanelId() const;
 		static bool UsesSceneHistory(const std::string& panel);
@@ -548,6 +549,8 @@ namespace World
 		std::filesystem::path m_LegacyLayoutPath;
 		bool m_LayoutWriteBlocked = false;
 		bool m_StartupRestorePending = false;
+		double m_NextPlacementCheck = 0.0;
+		std::vector<Wui::WuiRect> m_MonitorWorkAreas;
 		WorkspaceDialog m_WorkspaceDialog = WorkspaceDialog::None;
 		std::vector<std::string> m_WorkspaceNames;
 		std::string m_WorkspaceName;

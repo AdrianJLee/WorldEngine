@@ -4,10 +4,12 @@
 #include "World/UI/UiScreen.h"
 #include "World/UI/UiEffectStack.h"
 #include "World/WUI/WuiRhiBackend.h"
+#include "World/WUI/WuiTextureRegistry.h"
 #include "World/WUI/WuiJson.h"
 #include "World/WUI/WuiWidgets.h"
 
 #include <glm/gtc/packing.hpp>
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -25,6 +27,25 @@ namespace World::Wui
 		static uint64_t Evictions(const WuiRhiBackend& b) { return b.m_LayoutEvictions; }
 		static uint64_t Generation(const WuiRhiBackend& b) { return b.m_FontGeneration; }
 		static uint32_t Bakes(const WuiRhiBackend& b, size_t face) { return b.m_Faces.at(face).Bakes; }
+		static size_t AtlasBytes(const WuiRhiBackend& b, size_t face) { return b.m_Faces.at(face).Atlas.size(); }
+		static size_t UploadedBytes(const WuiRhiBackend& b, size_t face)
+		{
+			const auto& font = b.m_Faces.at(face);
+			return size_t(font.UploadedRows) * font.AtlasW * 4;
+		}
+		static void RequestAtlasReset(WuiRhiBackend& b, size_t face) { b.m_Faces.at(face).NeedsReset = true; }
+		static size_t QuadBytes() { return 4 * sizeof(WuiRhiBackend::Vertex); }
+		static std::vector<uint8_t> Geometry(const WuiRhiBackend& b)
+		{
+			const auto* first = reinterpret_cast<const uint8_t*>(b.m_Vertices.data());
+			return {first, first + b.m_VertexCount * sizeof(WuiRhiBackend::Vertex)};
+		}
+		static float SweepTime(const WuiRhiBackend& b)
+		{
+			for (size_t i = 0; i < b.m_VertexCount; ++i)
+				if (b.m_Vertices[i].Local.z == 4.f) return b.m_Vertices[i].Params.y;
+			throw std::runtime_error("missing sweep pass");
+		}
 	};
 }
 
@@ -95,16 +116,16 @@ namespace
 		for (int i = 0; i < 4; ++i) CHECK(std::abs(value[i] - expected[i]) < 0.004f);
 	}
 
-	std::string PlayerName(const char* language)
+	std::string LocalizedText(const char* language, const char* file, const char* key)
 	{
-		std::ifstream stream(std::string("templates/project-example/assets/localization/") + language + "/player_ui.json",
+		std::ifstream stream(std::string("templates/project-example/assets/localization/") + language + "/" + file,
 			std::ios::binary);
 		CHECK(stream);
 		const std::string bytes { std::istreambuf_iterator<char>(stream), std::istreambuf_iterator<char>() };
 		std::string error;
 		const auto catalog = JsonValue::Parse(bytes, &error);
-		CHECK(catalog && catalog->Find("player.name"));
-		return catalog->Find("player.name")->AsString();
+		CHECK(catalog && catalog->Find(key));
+		return catalog->Find(key)->AsString();
 	}
 
 	struct TextEvidence
@@ -121,8 +142,16 @@ namespace
 		CHECK(label && label->Source && label->Source->FindProp("fontSize") && label->Source->FindProp("bold"));
 		const float font = std::stof(label->Source->FindProp("fontSize")->Value);
 		const bool bold = label->Source->FindProp("bold")->Value == "true";
-		const auto english = PlayerName("en"), chinese = PlayerName("zh-CN");
+		const auto english = LocalizedText("en", "player_ui.json", "player.name");
+		const auto chinese = LocalizedText("zh-CN", "player_ui.json", "player.name");
 		CHECK(english == "Wayfarer" && chinese == u8"行者" && bold);
+		UiDocument inventory;
+		CHECK(UiDocumentIO::LoadFile("templates/project-example/assets/ui/inventory.wui", inventory));
+		const auto* title = inventory.FindNode("title_label");
+		CHECK(title && title->FindProp("fontSize") && title->FindProp("bold") && title->FindProp("bold")->Value == "true");
+		const float titleFont = std::stof(title->FindProp("fontSize")->Value);
+		const auto titleText = LocalizedText("en", "inventory.json", "inventory.title");
+		CHECK(titleFont != font && !titleText.empty());
 		const auto text = english + chinese;
 		const auto family = WuiFontFamily::Game;
 		const auto originalScale = UiScale();
@@ -253,6 +282,9 @@ namespace
 			CHECK(backend.Submitted() && Probe::Builds(backend) == afterField);
 			CHECK(Probe::Hits(backend) == beforeDraw + 3);
 			CHECK(Probe::Bakes(backend, 1) > 0 && Probe::Bakes(backend, 5) > 0);
+			if (scale == 1.0f)
+				for (size_t face : {1u, 5u})
+					CHECK(Probe::UploadedBytes(backend, face) == Probe::AtlasBytes(backend, face));
 			backend.EndFrame();
 			CHECK(MeasureTextWithHook(text, font, family, bold) == -1.0f);
 			Renderer::EndFramePresent(target);
@@ -292,6 +324,82 @@ namespace
 				result.Cursor, static_cast<unsigned long long>(Probe::Hits(backend) - beforeDraw),
 				static_cast<unsigned long long>(Probe::Builds(backend)));
 			evidence.push_back(result);
+
+			// Exercise the retained single-face path with a real localized HUD
+			// label. Check the GPU coverage as well as the CPU staging bytes.
+			const auto labelCoverage = [&](const WuiDrawCommand& labelCommand) {
+				Renderer::BeginFrame();
+				CHECK(Renderer::BeginFramePresent(target));
+				WuiInputState local;
+				CHECK(backend.BeginFrame(local));
+				backend.Render({labelCommand}, {});
+				backend.EndFrame();
+				CHECK(backend.Submitted());
+				Renderer::EndFramePresent(target);
+				Renderer::EndFrame();
+				Renderer::GetDevice()->WaitIdle();
+				std::vector<float> coverage;
+				ReadPixel(backend.CompositedTexture(), {0,0}, gl, &coverage);
+				return coverage;
+			};
+			auto single = glyphs;
+			single.Text = english;
+			single.TextShadowColor = screen.GameTheme().ModalBackdrop;
+			const auto original = labelCoverage(single);
+			const auto geometry = Probe::Geometry(backend);
+			CHECK(*std::max_element(original.begin(), original.end()) > .5f);
+			CHECK(labelCoverage(single) == original && Probe::Geometry(backend) == geometry);
+			auto moved = single;
+			moved.Rect.X += screen.GameTheme().Pad;
+			CHECK(labelCoverage(moved) != original);
+			moved = single;
+			moved.Text = chinese;
+			CHECK(labelCoverage(moved) != original);
+			CHECK(labelCoverage(single) == original && Probe::Geometry(backend) == geometry);
+			// Rebuild the atlas in the real render pass while keeping the same
+			// label, offsets and layout run. The cached UVs are no longer valid.
+			const auto baked = Probe::Bakes(backend, 1);
+			Probe::RequestAtlasReset(backend, 1);
+			const auto rebuilt = labelCoverage(single);
+			const auto fullBytes = Probe::AtlasBytes(backend, 1);
+			CHECK(fullBytes > 0 && Probe::UploadedBytes(backend, 1) == fullBytes);
+			CHECK(Probe::Bakes(backend, 1) > baked && rebuilt.size() == original.size());
+			CHECK(std::equal(original.begin(), original.end(), rebuilt.begin(),
+				[](float a, float b) { return std::abs(a - b) < .004f; }));
+			CHECK(labelCoverage(single) == rebuilt);
+			CHECK(Probe::UploadedBytes(backend, 1) == 0);
+
+			// First inventory title after the HUD. The new size must be visible
+			// immediately, without overwriting or baking the old label again.
+			auto heading = single;
+			heading.Text = titleText;
+			heading.FontSize = titleFont;
+			const auto beforeAppend = Probe::Bakes(backend, 1);
+			const auto appended = labelCoverage(heading);
+			const auto partialBytes = Probe::UploadedBytes(backend, 1);
+			const auto afterAppend = Probe::Bakes(backend, 1);
+			CHECK(afterAppend > beforeAppend && partialBytes > 0 && partialBytes < fullBytes / 2);
+			CHECK(*std::max_element(appended.begin(), appended.end()) > .5f);
+			CHECK(labelCoverage(single) == rebuilt && Probe::Bakes(backend, 1) == afterAppend);
+			CHECK(Probe::UploadedBytes(backend, 1) == 0);
+			CHECK(labelCoverage(heading) == appended && Probe::UploadedBytes(backend, 1) == 0);
+			std::printf("%s scale=%.2f inventory atlas bytes=%zu full=%zu\n",
+				gl ? "GL" : "VK", scale, partialBytes, fullBytes);
+
+			// A full re-bake gives an independent pixel reference for the new
+			// title, whose atlas coordinates have now changed.
+			Probe::RequestAtlasReset(backend, 1);
+			const auto reference = labelCoverage(heading);
+			CHECK(Probe::UploadedBytes(backend, 1) == fullBytes && reference.size() == appended.size());
+			CHECK(std::equal(reference.begin(), reference.end(), appended.begin(),
+				[](float a, float b) { return std::abs(a - b) < .004f; }));
+			if (scale == 1.0f)
+			{
+				const auto beforeRestore = Probe::Bakes(backend, 1);
+				backend.ReleaseDeviceResources();
+				CHECK(labelCoverage(heading) == reference);
+				CHECK(Probe::Bakes(backend, 1) == beforeRestore && Probe::UploadedBytes(backend, 1) == fullBytes);
+			}
 		}
 		ClearTextMeasureHook(&overrideOwner);
 		const auto verifyMount = [&](bool expectBuild) {
@@ -355,22 +463,45 @@ namespace
 			CHECK(screen.Build(page));
 			const auto viewport = ComputeUiViewport(page.Design, page.SafeArea, { size, 1 });
 			CHECK(screen.Layout(viewport));
-			const auto box = viewport.DesignRectToPhysical(screen.RectOf("root"));
+			// Layout uses the physical render target. Commands use WUI logical
+			// units, and the backend applies its DPI scale during projection.
+			// Keep readback points in the original target's pixel space.
+			const float scale = UiScale();
+			CHECK(std::isfinite(scale) && scale > 0);
+			const auto logical = [scale](const WuiRect& pixels) {
+				return WuiRect {pixels.X / scale, pixels.Y / scale, pixels.W / scale, pixels.H / scale};
+			};
+			const auto center = [](const WuiRect& pixels) {
+				return glm::vec2 {pixels.X + pixels.W * .5f, pixels.Y + pixels.H * .5f};
+			};
+			const auto rootPixels = viewport.DesignRectToPhysical(screen.RectOf("root"));
+			const auto box = logical(rootPixels);
 			CHECK(box.W > 0 && box.H > 0);
-			const glm::vec2 at {box.X + box.W * .5f, box.Y + box.H * .5f};
+			const auto at = center(rootPixels);
 			const WuiDrawCommand white { WuiDrawKind::Rect, box, {1,1,1,.5f} };
-			const auto render = [&](const std::vector<WuiDrawCommand>& commands) {
+			uint32_t submittedSlot = 0;
+			const auto render = [&](const std::vector<WuiDrawCommand>& commands,
+				const std::vector<WuiDrawCommand>& overlay = {}) {
 				Renderer::BeginFrame();
 				CHECK(Renderer::BeginFramePresent(target));
 				WuiInputState input;
 				CHECK(backend.BeginFrame(input));
-				backend.Render(commands, {});
+				CHECK(std::abs(input.ViewportSize.x * scale - size.x) < .001f &&
+					std::abs(input.ViewportSize.y * scale - size.y) < .001f);
+				submittedSlot = Renderer::FrameSlot();
+				backend.Render(commands, overlay);
 				backend.EndFrame();
 				CHECK(backend.Submitted());
 				Renderer::EndFramePresent(target);
 				Renderer::EndFrame();
 				Renderer::GetDevice()->WaitIdle();
 				return ReadPixel(backend.CompositedTexture(), at, gl);
+			};
+			const auto checkAt = [&](const char* region, glm::vec2 position, glm::vec4 expected) {
+				std::printf("%s %s slot=%u xy=(%.2f,%.2f) uploaded=%llu expected=(%.3f,%.3f,%.3f,%.3f) ",
+					name, region, submittedSlot, position.x, position.y,
+					static_cast<unsigned long long>(backend.UploadedVertexBytes()), expected.r, expected.g, expected.b, expected.a);
+				CheckPixel(ReadPixel(backend.CompositedTexture(), position, gl), expected);
 			};
 			CheckPixel(render({white}), glm::vec4(.5f));
 			CheckPixel(render({white, white}), glm::vec4(.75f));
@@ -382,13 +513,129 @@ namespace
 			group.Text = page.DocumentKey + "/root";
 			group.Effects = std::make_shared<UiEffectStack>(UiEffectStack{tint});
 			const WuiDrawCommand end {WuiDrawKind::EffectEnd};
-			CheckPixel(render({group, white, white, end}), {.75f,0,0,.75f});
+			for (unsigned i = 0; i <= Renderer::FramesInFlight; ++i)
+				CheckPixel(render({group, white, white, end}), {.75f,0,0,.75f});
+			// Tint has no clock input. A static stack must settle in every slot.
+			CHECK(backend.UploadedVertexBytes() == 0);
 			CheckPixel(ReadPixel(backend.CompositedTexture(), {1,1}, gl), glm::vec4(0));
+			auto sweep = MakeUiEffect(UiEffectKind::Sweep);
+			sweep.Layer = UiEffectLayer::Group;
+			group.Effects = std::make_shared<UiEffectStack>(UiEffectStack{sweep});
+			render({group, white, end});
+			const auto initialTime = WuiTextLayoutProbe::SweepTime(backend);
+			for (unsigned i = 0; i < Renderer::FramesInFlight; ++i)
+				CHECK(std::abs(render({group, white, end}).a - .5f) < .004f);
+			CHECK(WuiTextLayoutProbe::SweepTime(backend) != initialTime);
+			CHECK(backend.UploadedVertexBytes() == WuiTextLayoutProbe::QuadBytes());
 			auto gray = white;
 			gray.Color = {.5f,.5f,.5f,1};
 			for (unsigned i = 0; i <= Renderer::FramesInFlight; ++i)
 				CheckPixel(render({gray}), {.21404f,.21404f,.21404f,1});
 			CHECK(backend.UploadedVertexBytes() == 0);
+
+			// Mutate the HUD root and combat overlay independently of the
+			// navigation panel between them. Its AA contour and shadow occupy
+			// many more vertices than the two changing quads.
+			using Probe = WuiTextLayoutProbe;
+			const auto navPixels = viewport.DesignRectToPhysical(screen.RectOf("navigation"));
+			const auto combatPixels = viewport.DesignRectToPhysical(screen.RectOf("combat"));
+			const auto nav = logical(navPixels);
+			const auto combat = logical(combatPixels);
+			CHECK(nav.W > 0 && nav.H > 0 && combat.W > 0 && combat.H > 0);
+			const auto navAt = center(navPixels);
+			const auto combatAt = center(combatPixels);
+			std::printf("%s scale=%.3f target=%.0fx%.0f navigation pixels=(%.2f,%.2f,%.2f,%.2f) logical=(%.2f,%.2f,%.2f,%.2f)\n",
+				name, scale, size.x, size.y, navPixels.X, navPixels.Y, navPixels.W, navPixels.H, nav.X, nav.Y, nav.W, nav.H);
+			const auto& theme = screen.GameTheme();
+			WuiDrawCommand panel {WuiDrawKind::Rect, nav, {1,1,1,1}, theme.Radius};
+			panel.ShadowSize = theme.Pad;
+			panel.ShadowColor = theme.ModalBackdrop;
+			WuiDrawCommand border {WuiDrawKind::RectOutline, nav, theme.Border, theme.Radius};
+			WuiDrawCommand overlay {WuiDrawKind::Rect, combat, white.Color};
+			for (unsigned i = 0; i <= Renderer::FramesInFlight; ++i)
+				CheckPixel(render({white, panel, border}, {overlay}), glm::vec4(.5f));
+			CHECK(backend.UploadedVertexBytes() == 0);
+			checkAt("warm navigation", navAt, glm::vec4(1));
+			checkAt("warm combat", combatAt, glm::vec4(.5f));
+			const auto warm = Probe::Geometry(backend);
+			CHECK(warm.size() > 32 * Probe::QuadBytes());
+			overlay.Color = {0,1,0,1};
+			for (unsigned i = 0; i < Renderer::FramesInFlight; ++i)
+			{
+				CheckPixel(render({gray, panel, border}, {overlay}), {.21404f,.21404f,.21404f,1});
+				CHECK(backend.UploadedVertexBytes() == 2 * Probe::QuadBytes());
+				checkAt("sparse navigation", navAt, glm::vec4(1));
+				checkAt("sparse combat", combatAt, {0,1,0,1});
+			}
+			std::printf("%s staged=%zu bytes, sparse upload=%llu bytes in each of %u frame slots\n", name,
+				warm.size(), static_cast<unsigned long long>(backend.UploadedVertexBytes()), Renderer::FramesInFlight);
+			auto changed = panel;
+			changed.Color = {0,0,1,1};
+			changed.ShadowOffset.x += theme.PadSmall;
+			render({gray, changed, border}, {overlay});
+			checkAt("changed navigation", navAt, {0,0,1,1});
+			render({white, panel, border}, {{WuiDrawKind::Rect, combat, white.Color}});
+			CHECK(Probe::Geometry(backend) == warm);
+			// Shortening the preceding stream must not replay stale vertices at
+			// the old offset, even across the main/overlay command boundary.
+			render({panel}, {border});
+			checkAt("shifted navigation", navAt, glm::vec4(1));
+			render({white, panel}, {border, {WuiDrawKind::Rect, combat, white.Color}});
+			CHECK(Probe::Geometry(backend) == warm);
+			const WuiDrawCommand clip {WuiDrawKind::ClipPush, box}, pop {WuiDrawKind::ClipPop};
+			CheckPixel(render({clip, clip, white, pop, panel, pop}, {overlay}), glm::vec4(.5f));
+			checkAt("clipped navigation", navAt, glm::vec4(0));
+			checkAt("unclipped combat", combatAt, {0,1,0,1});
+
+			// Exceed the eight-upload limit. The merged tail must retain every
+			// changed HUD stripe and the static geometry in between.
+			constexpr int stripes = 10;
+			std::vector<WuiDrawCommand> split;
+			for (int i = 0; i < stripes; ++i)
+			{
+				auto bar = overlay;
+				bar.Rect.X += i * combat.W / stripes;
+				bar.Rect.W = combat.W / stripes;
+				split.insert(split.end(), {panel, border, bar});
+			}
+			for (unsigned i = 0; i <= Renderer::FramesInFlight; ++i) render(split);
+			CHECK(backend.UploadedVertexBytes() == 0);
+			for (int i = 0; i < stripes; ++i) split[3*i + 2].Color = {1,0,0,1};
+			for (unsigned slot = 0; slot < Renderer::FramesInFlight; ++slot)
+			{
+				render(split);
+				CHECK(backend.UploadedVertexBytes() >= stripes * Probe::QuadBytes());
+				checkAt("merged navigation", navAt, glm::vec4(1));
+				for (int i = 0; i < stripes; ++i)
+					checkAt("merged combat stripe",
+						{combatPixels.X + (i + .5f) * combatPixels.W / stripes, combatAt.y}, {1,0,0,1});
+			}
+
+			// A registry update and an in-place write both change the sampled
+			// pixels without changing any geometry or the logical image ID.
+			Rhi::TextureDesc imageDesc;
+			imageDesc.Extent = {1,1,1};
+			imageDesc.SynchronousUpload = true;
+			const auto red = Renderer::GetDevice()->CreateTexture(imageDesc);
+			const auto green = Renderer::GetDevice()->CreateTexture(imageDesc);
+			CHECK(red && green);
+			const uint8_t redPixel[] = {255,0,0,255}, greenPixel[] = {0,255,0,255};
+			red->SetData(redPixel, sizeof(redPixel));
+			green->SetData(greenPixel, sizeof(greenPixel));
+			auto& registry = WuiTextureRegistry::Get();
+			WuiDrawCommand image {WuiDrawKind::Image, box};
+			image.Image = registry.Register(red);
+			CHECK(image.Image);
+			for (unsigned i = 0; i <= Renderer::FramesInFlight; ++i)
+				CheckPixel(render({image}), {1,0,0,1});
+			CHECK(backend.UploadedVertexBytes() == 0);
+			registry.Update(image.Image, green);
+			CheckPixel(render({image}), {0,1,0,1});
+			CHECK(backend.UploadedVertexBytes() == 0);
+			green->SetData(redPixel, sizeof(redPixel));
+			CheckPixel(render({image}), {1,0,0,1});
+			CHECK(backend.UploadedVertexBytes() == 0);
+			registry.Update(image.Image, {});
 			auto frost = MakeUiEffect(UiEffectKind::Frost);
 			frost.Layer = UiEffectLayer::Background;
 			frost.Frozen = true;

@@ -444,6 +444,33 @@ namespace World::Rhi::Vulkan
 	{
 		if (!data || size == 0)
 			return;
+		UploadRows(data, size, layer, mip, 0, std::max(1u, m_Desc.Extent.Height >> mip));
+	}
+
+	bool VulkanTexture::UpdateRgba8Rows(const void* rows, uint64_t bytes, uint32_t firstRow, uint32_t rowCount)
+	{
+		if (!m_OwnsImage || !m_Image || m_Layout == VK_IMAGE_LAYOUT_UNDEFINED)
+			return false;
+		UploadRows(rows, bytes, 0, 0, firstRow, rowCount);
+		return true;
+	}
+
+	void VulkanTexture::UploadRows(const void* data, uint64_t size, uint32_t layer, uint32_t mip,
+		uint32_t firstRow, uint32_t rowCount)
+	{
+		auto copy = [&](VkCommandBuffer commandBuffer, VkBuffer buffer, VkDeviceSize offset)
+		{
+			VkBufferImageCopy region{};
+			region.bufferOffset = offset;
+			region.imageSubresource.aspectMask = IsDepthFormat(m_Desc.Format) ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
+			region.imageSubresource.mipLevel = mip;
+			region.imageSubresource.baseArrayLayer = layer;
+			region.imageSubresource.layerCount = 1;
+			region.imageOffset.y = static_cast<int32_t>(firstRow);
+			region.imageExtent = { std::max(1u, m_Desc.Extent.Width >> mip), rowCount,
+				std::max(1u, m_Desc.Extent.Depth >> mip) };
+			vkCmdCopyBufferToImage(commandBuffer, buffer, m_Image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+		};
 
 		if (UsesAsyncUploadRing())
 		{
@@ -458,19 +485,7 @@ namespace World::Rhi::Vulkan
 				{
 					RecordImageTransition(commandBuffer, m_Image, m_Desc, source,
 						VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, true);
-					VkBufferImageCopy region{};
-					region.bufferOffset = allocation.Offset;
-					region.imageSubresource.aspectMask = IsDepthFormat(m_Desc.Format)
-						? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
-					region.imageSubresource.mipLevel = mip;
-					region.imageSubresource.baseArrayLayer = layer;
-					region.imageSubresource.layerCount = 1;
-					region.imageExtent = {
-						std::max(1u, m_Desc.Extent.Width >> mip),
-						std::max(1u, m_Desc.Extent.Height >> mip),
-						std::max(1u, m_Desc.Extent.Depth >> mip) };
-					vkCmdCopyBufferToImage(commandBuffer, allocation.Buffer, m_Image,
-						VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+					copy(commandBuffer, allocation.Buffer, allocation.Offset);
 					RecordImageTransition(commandBuffer, m_Image, m_Desc,
 						VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, target, false);
 				});
@@ -493,18 +508,7 @@ namespace World::Rhi::Vulkan
 			VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
 		ExecuteOneShot(m_Device, [&](VkCommandBuffer commandBuffer)
 		{
-			VkBufferImageCopy region{};
-			region.bufferOffset = 0;
-			region.imageSubresource.aspectMask = IsDepthFormat(m_Desc.Format) ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
-			region.imageSubresource.mipLevel = mip;
-			region.imageSubresource.baseArrayLayer = layer;
-			region.imageSubresource.layerCount = 1;
-			region.imageExtent = {
-				std::max(1u, m_Desc.Extent.Width >> mip),
-				std::max(1u, m_Desc.Extent.Height >> mip),
-				std::max(1u, m_Desc.Extent.Depth >> mip) };
-			vkCmdCopyBufferToImage(commandBuffer, staging.GetBuffer(), m_Image,
-				VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+			copy(commandBuffer, staging.GetBuffer(), 0);
 		});
 		Transition(VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, TargetLayout(m_Desc));
 	}

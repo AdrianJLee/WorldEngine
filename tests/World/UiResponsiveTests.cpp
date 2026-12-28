@@ -3,6 +3,7 @@
 #include "World/UI/UiResponsive.h"
 #include "World/UI/UiScreen.h"
 #include "World/UI/UiHost.h"
+#include "World/UI/UiEffectStack.h"
 #include "World/UI/UiInputRouter.h"
 #include "World/UI/UiLuauDocument.h"
 #include "World/UI/UiTimeline.h"
@@ -15,6 +16,7 @@
 #include <filesystem>
 #include <fstream>
 #include <stdexcept>
+#include <vector>
 
 namespace
 {
@@ -373,6 +375,147 @@ namespace
 		CHECK(Near(screen.RectOf("menu_button").X, initial.X) && Near(screen.RectOf("menu_button").W, initial.W));
 	}
 
+	void CheckNestedPaintScopes(const fs::path& assets)
+	{
+		auto page = Load(assets / "ui/inventory.wui");
+		for (const auto* id : { "root", "body" })
+		{
+			auto effect = MakeUiEffect(UiEffectKind::Grayscale);
+			effect.Layer = UiEffectLayer::Group;
+			CHECK(WriteUiEffects(Node(page, id), { effect }));
+		}
+		for (const auto* id : { "body", "items_list" })
+			Node(page, id).Props.push_back({ "scrollable", "true" });
+
+		UiScreen screen;
+		Build(screen, page, { page.Design.Resolution, 1 });
+		Wui::WuiContext ctx;
+		Wui::WuiInputState input;
+		input.ViewportSize = page.Design.Resolution;
+		ctx.BeginFrame(input);
+		const auto start = ctx.Commands().size();
+		const auto result = UiPainter::Paint(ctx, screen);
+		CHECK(result.Ok() && result.Commands == ctx.Commands().size() - start);
+		const auto slot = screen.Viewport().DesignRectToPhysical(screen.RectOf("slot_1"));
+		const auto close = screen.Viewport().DesignRectToPhysical(screen.RectOf("close_button"));
+		using Kind = Wui::WuiDrawKind;
+		std::vector<Kind> scopes;
+		bool sawSlot = false, sawClose = false;
+		for (size_t i = start; i < ctx.Commands().size(); ++i)
+		{
+			const auto& cmd = ctx.Commands()[i];
+			if (cmd.Kind == Kind::ClipPush || cmd.Kind == Kind::ClipPop ||
+				cmd.Kind == Kind::EffectBegin || cmd.Kind == Kind::EffectEnd)
+				scopes.push_back(cmd.Kind);
+			if (cmd.Kind != Kind::Rect) continue;
+			if (Near(cmd.Rect.X, slot.X) && Near(cmd.Rect.Y, slot.Y)) sawSlot = scopes.size() == 4;
+			if (Near(cmd.Rect.X, close.X) && Near(cmd.Rect.Y, close.Y)) sawClose = scopes.size() == 7;
+		}
+		// The list clip ends inside the body group. The footer stays inside
+		// the outer group but must not inherit either scroll clip.
+		const std::vector<Kind> expected { Kind::EffectBegin, Kind::ClipPush, Kind::EffectBegin, Kind::ClipPush,
+			Kind::ClipPop, Kind::EffectEnd, Kind::ClipPop, Kind::EffectEnd };
+		CHECK(scopes == expected && sawSlot && sawClose);
+		CHECK(screen.HitTest(Center(slot)) == screen.Find("slot_1"));
+		CHECK(screen.HitTest(Center(close)) == screen.Find("close_button"));
+		ctx.EndFrame();
+	}
+
+	void CheckHudMotionAndPublication(const fs::path& assets)
+	{
+		UiHost host;
+		host.InitializeForLevels(assets);
+		CHECK(host.OpenDocument("ui/hud.wui"));
+		const auto& screen = host.Screen();
+		const auto* attack = screen.Document().FindNode("attack_button");
+		CHECK(attack && !attack->NodeKey.empty());
+		const auto first = host.PageInstance(screen);
+		const auto key = attack->NodeKey;
+		const auto alias = attack->Id;
+		const auto& theme = screen.GameTheme();
+		const float normal = theme.ButtonBg.R, hover = theme.ButtonHover.R;
+		const float half = theme.AnimFastMs * .0005f;
+		CHECK(!Near(normal, hover) && half > 0);
+		Wui::WuiContext ctx;
+		ctx.SetDeferredPresentation(true);
+		Wui::WuiInputState input;
+		input.ViewportSize = screen.Document().Design.Resolution;
+		input.MousePos = { -1, -1 };
+		const auto paint = [&](float dt) {
+			ctx.BeginFrame(input);
+			host.DrawFrame(ctx, input, dt);
+			ctx.EndFrame();
+			const auto box = screen.Viewport().DesignRectToPhysical(screen.RectOf(alias));
+			const auto command = std::find_if(ctx.Commands().begin(), ctx.Commands().end(), [&](const auto& draw) {
+				return draw.Kind == Wui::WuiDrawKind::Rect && Near(draw.Rect.X, box.X) && Near(draw.Rect.Y, box.Y) &&
+					Near(draw.Rect.W, box.W) && Near(draw.Rect.H, box.H);
+			});
+			CHECK(command != ctx.Commands().end());
+			const float color = command->Color.R;
+			ctx.PresentFrame(true);
+			const auto id = Wui::HashId((std::to_string(host.PageInstance(screen)) + "/" + key).c_str());
+			const auto* access = Wui::WuiAccessibility::Get().Find(id);
+			CHECK(access && access->Path == "combat.attack_button" && access->Page == "HUD");
+			CHECK(access->Frame == ctx.Frame() && access->Visible && access->Interactive);
+			CHECK(Near(access->Rect.X, box.X) && Near(access->Rect.W, box.W));
+			CHECK(screen.HitTest(Center(box)) == screen.Find(alias));
+			return color;
+		};
+
+		CHECK(Near(paint(0), normal));
+		const auto center = screen.Viewport().DesignToPhysical(Center(screen.RectOf(alias)));
+		input.MousePos = center;
+		CHECK(Near(paint(0), normal));
+		const float middle = paint(half);
+		CHECK(Near(middle, (normal + hover) * .5f));
+		input.MousePos = { -1, -1 };
+		CHECK(Near(paint(0), middle));
+		CHECK(Near(paint(half), (normal + middle) * .5f));
+		host.SetReducedMotion(true);
+		CHECK(Near(paint(0), normal));
+		input.MousePos = center;
+		CHECK(Near(paint(0), hover));
+		host.SetReducedMotion(false);
+		CHECK(Near(paint(half * 3), hover));
+		input.MousePos = { -1, -1 };
+		CHECK(Near(paint(0), hover));
+		CHECK(Near(paint(half), middle));
+		CHECK(host.OpenDocument("ui/hud.wui"));
+		CHECK(first != host.PageInstance(screen));
+		CHECK(Near(paint(0), normal));
+		CHECK(!Wui::WuiAccessibility::Get().Find(Wui::HashId((std::to_string(first) + "/" + key).c_str())));
+
+		// A standalone design preview may add an overlay to a page already
+		// containing host overrides. Neither table may overwrite the other.
+		const auto* other = screen.Document().FindNode("heal_button");
+		CHECK(other && other->FindProp("label"));
+		const auto previous = other->FindProp("label")->Value;
+		host.SetProperty(alias, "label", previous);
+		CHECK(Near(paint(half), normal));
+		UiPresentationSnapshot display;
+		CHECK(host.CapturePresentation(0, display));
+		CHECK(display.Fields.size() == 1 && display.Fields.front().NodeKey == key &&
+			display.Fields.front().Property == "label" && display.Fields.front().Value == previous);
+		UiPropertyOverrideTable preview;
+		preview.Set(alias, "label", "Preview only");
+		UiPaintOptions options;
+		options.Overrides = &preview;
+		ctx.BeginFrame(input);
+		const auto result = UiPainter::Paint(ctx, screen, options);
+		CHECK(result.Ok() && result.AccessNodes == screen.Count());
+		CHECK(std::any_of(ctx.Commands().begin(), ctx.Commands().end(), [](const auto& command) {
+			return command.Kind == Wui::WuiDrawKind::Text && command.Text == "Preview only";
+		}));
+		ctx.EndFrame();
+		ctx.PresentFrame(true);
+		CHECK(host.GetProperty(alias, "label") == previous);
+		CHECK(screen.Find(alias)->Source->FindProp("label")->Value == previous);
+		host.ClearScriptOverrides();
+		CHECK(Near(paint(half), normal));
+		CHECK(!host.CapturePresentation(0, display));
+		host.Shutdown();
+	}
+
 	void CheckSurfaces(const fs::path& assets)
 	{
 		for (const auto* file : { "hud.wui", "inventory.wui", "world_hud.wui" })
@@ -436,6 +579,8 @@ int main()
 		CheckTextAndProjection(assets);
 		CheckAutomaticSlots(assets);
 		CheckSteadyHud(assets);
+		CheckNestedPaintScopes(assets);
+		CheckHudMotionAndPublication(assets);
 		CheckSurfaces(assets);
 	}
 	catch (const std::exception& e)

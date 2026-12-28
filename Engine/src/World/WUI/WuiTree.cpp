@@ -88,7 +88,6 @@ namespace World::Wui
 		Candidate.Focusables.clear();
 		Candidate.InputParent = 0;
 		Candidate.AccessBindings.clear();
-		Candidate.Access.clear();
 		Candidate.AccessIndex.clear();
 	}
 
@@ -101,6 +100,14 @@ namespace World::Wui
 			duplicate->Ambiguous = true;
 			return *duplicate;
 		}
+		AssignGeneration(node);
+		Candidate.Nodes.push_back(std::move(node));
+		Candidate.Index.emplace(Candidate.Nodes.back().Id, Candidate.Nodes.size() - 1);
+		return Candidate.Nodes.back();
+	}
+
+	void WuiTree::AssignGeneration(WuiTreeNode& node)
+	{
 		const auto* last = Presented.Find(node.Id, node.Panel, node.Kind, node.Scope, node.Edit);
 		const bool reusable = last && !last->Ambiguous && last->Scope == node.Scope
 			&& last->Binding == node.Binding && last->Modal == node.Modal && last->Routed == node.Routed
@@ -108,14 +115,12 @@ namespace World::Wui
 			&& last->Owner == node.Owner && last->Intent == node.Intent && last->Parent == node.Parent
 			&& last->Layer == node.Layer;
 		node.Generation = reusable ? last->Generation : ++s_NextGeneration;
-		Candidate.Index.emplace(node.Id, Candidate.Nodes.size());
-		Candidate.Nodes.push_back(std::move(node));
-		return Candidate.Nodes.back();
 	}
 
 	void WuiTree::Finish(WuiId modal)
 	{
 		Candidate.Modal = modal;
+		Candidate.Access.resize(Candidate.AccessBindings.size());
 		for (size_t index = 0; index < Candidate.Access.size(); ++index)
 		{
 			auto& access = Candidate.Access[index];
@@ -126,26 +131,27 @@ namespace World::Wui
 				if (!parent || parent->Generation != binding.Parent || parent->Ambiguous || !parent->Enabled || parent->Modal != modal)
 					access.Interactive = false;
 			}
-			auto* node = Candidate.Find(access.Id, access.Panel, access.Kind, binding.Scope, access.Edit);
-			if (!node && !binding.Parent)
+			// Look up the exact target and a possible routed decorator in one
+			// pass. Exact identity wins even when several decorators match.
+			WuiTreeNode* node = nullptr;
+			WuiTreeNode* decorated = nullptr;
+			bool ambiguous = false;
+			const auto candidates = Candidate.Index.equal_range(access.Id);
+			for (auto it = candidates.first; it != candidates.second; ++it)
 			{
-				// A decorator can refine the accessibility kind of a routed
-				// widget. Preserve the actual input generation in that case.
-				const auto range = Candidate.Index.equal_range(access.Id);
-				for (auto it = range.first; it != range.second; ++it)
-				{
-					auto& other = Candidate.Nodes[it->second];
-					if (!other.Routed || other.Panel != access.Panel || other.Scope != binding.Scope
-						|| other.Button != 0 || other.Owner != binding.Owner || other.Edit != access.Edit) continue;
-					if (node) { node = nullptr; break; }
-					node = &other;
-				}
+				auto& other = Candidate.Nodes[it->second];
+				if (other.Panel != access.Panel || other.Scope != binding.Scope || other.Edit != access.Edit) continue;
+				if (other.Kind == access.Kind) { node = &other; break; }
+				if (binding.Parent || !other.Routed || other.Button != 0 || other.Owner != binding.Owner) continue;
+				if (decorated) ambiguous = true;
+				decorated = &other;
 			}
+			if (!node && !ambiguous) node = decorated;
 			if (!node)
 			{
 				// Legacy controls still need a generation for automation, but
 				// their edges are handled exclusively by their original owner.
-				WuiTreeNode legacy;
+				auto& legacy = Candidate.Nodes.emplace_back();
 				legacy.Id = access.Id;
 				legacy.Panel = access.Panel;
 				legacy.Kind = access.Kind;
@@ -157,8 +163,9 @@ namespace World::Wui
 				legacy.Modal = access.Layer > 0 ? modal : 0;
 				legacy.Enabled = access.Enabled && access.Interactive && access.Visible;
 				legacy.HitRect = access.HitRect;
-				Bind(std::move(legacy));
-				node = &Candidate.Nodes.back();
+				AssignGeneration(legacy);
+				Candidate.Index.emplace(legacy.Id, Candidate.Nodes.size() - 1);
+				node = &legacy;
 			}
 			const auto range = Candidate.AccessIndex.equal_range(access.Id);
 			for (auto it = range.first; it != range.second; ++it)

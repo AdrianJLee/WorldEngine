@@ -1,5 +1,6 @@
 #include "World/WUI/WuiLayoutStore.h"
 #include "World/WUI/WuiJson.h"
+#include "../../Editor/src/WUI/Shell/WindowPlacement.h"
 
 #include <algorithm>
 #include <chrono>
@@ -8,6 +9,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -119,7 +121,9 @@ namespace
 		const auto projectB = scratch.Root / b.Layout.parent_path().filename();
 		auto scene = DockLayout::Workspace(Panels, WorkspacePreset::Scene);
 		const auto wide = DockLayout::Workspace(Panels, WorkspacePreset::WideViewport);
-		const WuiRect same { 60, 84, 900, 600 };
+		// Persist the actual template documents on a secondary desktop to
+		// the left and above primary, including the top taskbar work inset.
+		const WuiRect same { -1536, -196, 900, 600 };
 		scene.Floating = {
 			{ "script:" + scriptA, same, false, "scripts", false },
 			{ "script:" + scriptB, same, false, "scripts", true },
@@ -136,6 +140,34 @@ namespace
 		CHECK(!restored.Floating[0].GroupActive && restored.Floating[1].GroupActive);
 		CHECK(restored.Floating[1].Group != restored.Floating[2].Group);
 		CHECK(restored.Floating[3].Attached && restored.Floating[3].GroupActive);
+		namespace placement = World::EditorShellDetail::WindowPlacement;
+		const auto saved = restored.Floating[0].Rect;
+		const auto equal = [](WuiRect a, WuiRect b) {
+			return a.X == b.X && a.Y == b.Y && a.W == b.W && a.H == b.H;
+		};
+		CHECK(equal(saved, same) && equal(restored.FloatMemory.front().Rect, same));
+		const WuiRect left { -1920, -256, 1920, 1040 };
+		const WuiRect primary { 48, 32, 1872, 1048 };
+		CHECK(placement::CanGrab(saved, left, 1.5f));
+		CHECK(!placement::CanGrab(saved, primary, 1.5f));
+		CHECK(equal(placement::Fit(saved, left, 1.5f), saved));
+		const auto recovered = placement::Fit(saved, primary, 1.5f);
+		CHECK(equal(recovered, { primary.X, primary.Y, same.W, same.H }));
+		CHECK(equal(placement::Fit(recovered, primary, 1.0f), recovered));
+		// An overlapping body does not help when the draggable strip is above the desktop.
+		CHECK(!placement::CanGrab({ 100, -80, same.W, same.H }, primary, 1.0f));
+		CHECK(placement::CanGrab({ -300, 100, same.W, same.H }, primary, 1.5f));
+		CHECK(!placement::CanGrab({ primary.X - same.W + 102, 100, same.W, same.H }, primary, 1.0f));
+		CHECK(placement::CanGrab({ 1800, 100, same.W, same.H }, primary, 1.0f));
+		CHECK(!placement::CanGrab({ 1800, 100, same.W, same.H }, primary, 1.5f));
+		CHECK(!placement::CanGrab({ 1910, 100, same.W, same.H }, primary, 1.5f));
+		CHECK(equal(placement::Fit({ -5000, 4000, 8192, 4096 }, left, 2.0f), left));
+		CHECK(equal(placement::Fit({ 5000, 4000, 80, 60 }, primary, 1.5f), { 1560, 840, 360, 240 }));
+		const WuiRect tiny { -160, 24, 160, 112 };
+		CHECK(equal(placement::Fit(saved, tiny, 2.0f), tiny));
+		const float bad = std::numeric_limits<float>::quiet_NaN();
+		const auto repaired = placement::Fit({ bad, bad, bad, bad }, primary, bad);
+		CHECK(equal(repaired, { primary.X, primary.Y, 240, 160 }));
 		restored.ApplyWorkspace(wide);
 		CHECK(restored.ContentCollapsed && restored.Floating.size() == 4 && restored.FloatMemory.size() == 1);
 		CHECK(restored.FindFloat("script:" + scriptB)->GroupActive);

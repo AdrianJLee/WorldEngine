@@ -170,10 +170,14 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC" AND CMAKE_GENERATOR MATCHES "Visual Stu
             src/World/RHI/OpenGL/OpenGLCommandBuffer.cpp
             src/World/RHI/OpenGL/OpenGLPipeline.cpp
             src/World/Scene/SelectionFilter.cpp
+            src/World/UI/UiHost.cpp
+            src/World/UI/UiPainter.cpp
             src/World/WUI/WuiRhiBackend.cpp
             src/World/WUI/WuiContext.cpp
             src/World/WUI/WuiCore.cpp
             src/World/WUI/WuiAccessibility.cpp
+            src/World/WUI/WuiTree.cpp
+            src/World/WUI/WuiEventRouter.cpp
             src/World/WUI/WuiLocalization.cpp
             src/World/WUI/WuiWidget.cpp
             src/World/WUI/Widgets/WuiChrome.cpp

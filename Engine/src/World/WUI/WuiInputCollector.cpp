@@ -9,6 +9,8 @@ namespace World::Wui
 {
 	namespace
 	{
+		thread_local unsigned s_MouseInjectionDepth = 0;
+
 		bool IsSystemButtonDown(int button)
 		{
 			switch (button)
@@ -20,34 +22,35 @@ namespace World::Wui
 		}
 	}
 
+	WuiScopedMouseInjection::WuiScopedMouseInjection() { ++s_MouseInjectionDepth; }
+	WuiScopedMouseInjection::~WuiScopedMouseInjection() { --s_MouseInjectionDepth; }
+
 	void WuiInputCollector::SyncButtonsWithSystem()
 	{
 		const double now = glfwGetTime();
 		for (int button = 0; button < 3; ++button)
+			if (m_MouseDown[button])
+				SyncButton(button, m_PressSource[button] != PressSource::Injected && IsSystemButtonDown(button), now);
+	}
+
+	void WuiInputCollector::SyncButton(int button, bool hardwareDown, double now)
+	{
+		auto& source = m_PressSource[button];
+		// A physical click in another window must not adopt a scripted drag
+		// and then cancel it on release. A disconnected sender still times out.
+		if (source != PressSource::Injected && hardwareDown)
 		{
-			if (!m_MouseDown[button])
-				continue;
-			if (IsSystemButtonDown(button))
-			{
-				m_PressFromSystem[button] = true;
-				continue;
-			}
-			if (m_PressFromSystem[button])
-			{
-				Append(WuiEventKind::PointerCancel, button);
-				m_MouseDown[button] = false;
-				m_MouseReleased[button] = true;
-				m_PressFromSystem[button] = false;
-				m_PressTime[button] = -1.0;
-				continue;
-			}
-			if (m_PressTime[button] >= 0.0 && now - m_PressTime[button] < kInjectedHoldTimeoutSeconds)
-				continue;
-			Append(WuiEventKind::PointerCancel, button);
-			m_MouseDown[button] = false;
-			m_MouseReleased[button] = true;
-			m_PressTime[button] = -1.0;
+			source = PressSource::Physical;
+			return;
 		}
+		if (source != PressSource::Physical && m_PressTime[button] >= 0.0 &&
+			now - m_PressTime[button] < kInjectedHoldTimeoutSeconds)
+			return;
+		Append(WuiEventKind::PointerCancel, button);
+		m_MouseDown[button] = false;
+		m_MouseReleased[button] = true;
+		source = PressSource::Pending;
+		m_PressTime[button] = -1.0;
 	}
 
 	namespace
@@ -114,7 +117,8 @@ namespace World::Wui
 		m_MouseDown[button] = down;
 		if (down)
 		{
-			m_PressFromSystem[button] = IsSystemButtonDown(button);
+			m_PressSource[button] = s_MouseInjectionDepth ? PressSource::Injected :
+				(IsSystemButtonDown(button) ? PressSource::Physical : PressSource::Pending);
 			m_PressTime[button] = glfwGetTime();
 			const double now = glfwGetTime();
 			const glm::vec2 delta = m_MousePos - m_LastClickPos[button];
@@ -125,7 +129,7 @@ namespace World::Wui
 		}
 		else
 		{
-			m_PressFromSystem[button] = false;
+			m_PressSource[button] = PressSource::Pending;
 			m_PressTime[button] = -1.0;
 		}
 	}
@@ -156,7 +160,7 @@ namespace World::Wui
 			m_MouseClicked[i] = false;
 			m_MouseReleased[i] = false;
 			m_MouseDoubleClicked[i] = false;
-			m_PressFromSystem[i] = false;
+			m_PressSource[i] = PressSource::Pending;
 			m_PressTime[i] = -1.0;
 		}
 		m_Wheel = 0.0f;

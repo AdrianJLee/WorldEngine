@@ -3,6 +3,7 @@
 python -B tests/Ui/ContentBrowserMenuSmoke.py --build build/x64-Debug --out build/menu-smoke
 """
 import argparse
+from collections import deque
 from contextlib import contextmanager
 import json
 import os
@@ -61,18 +62,42 @@ def editor(exe, project, out, label, width=1920, restore_layout=None):
                                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         print(label, process.pid, exe, project, flush=True)
         seq = 0
+        recent_inputs = deque(maxlen=80)
+        last_tree = []
 
         def send(cmd, **kwargs):
-            nonlocal seq
+            nonlocal seq, last_tree
             seq += 1
             payload = dict(cmd=cmd, seq=seq, **{k: str(v) for k, v in kwargs.items()})
+            trace = None
+            if cmd.startswith("ui.mouse.") or cmd in ("ui.invoke", "ui.key"):
+                # Use the last observed tree without injecting extra frames between mouse messages.
+                trace = {"request": payload, "at": time.monotonic(), "targets": []}
+                recent_inputs.append(trace)
+                for node in last_tree:
+                    if node["window"] != payload.get("window", "main") or not node["visible"]:
+                        continue
+                    if "x" in kwargs and "y" in kwargs:
+                        x, y, w, h = node["hitRect"]
+                        if not (x <= float(kwargs["x"]) <= x + w and y <= float(kwargs["y"]) <= y + h):
+                            continue
+                    elif str(node["id"]) != payload.get("id"):
+                        continue
+                    trace["targets"].append({key: node[key] for key in
+                                             ("id", "panel", "kind", "frame", "mount", "generation", "hitRect")})
             with socket.create_connection(("127.0.0.1", port), timeout=15) as link:
                 link.sendall((json.dumps(payload) + "\n").encode())
                 with link.makefile("rb") as reader:
                     reply = json.loads(reader.readline(16 * 1024 * 1024))
+            if trace is not None:
+                trace["reply"] = reply
             check(reply["seq"] == seq and reply["ok"], (cmd, reply))
             value = reply.get("result")
-            return json.loads(value) if cmd in ("hello", "ui.tree", "ui.authoring.snapshot") and isinstance(value, str) else value
+            if cmd in ("hello", "ui.tree", "ui.authoring.snapshot") and isinstance(value, str):
+                value = json.loads(value)
+            if cmd == "ui.tree":
+                last_tree = value
+            return value
 
         def ready():
             check(process.poll() is None, log)
@@ -86,7 +111,29 @@ def editor(exe, project, out, label, width=1920, restore_layout=None):
                 wait("content browser", lambda: any(n["panel"] == "content_browser" for n in send("ui.tree")), 30)
             send.port = port
             send.pid = process.pid
-            yield send
+            try:
+                yield send
+            except Exception as failure:
+                # Capture before quit or a subsequent reload can replace the host's operation log.
+                evidence = {"pid": process.pid, "error": repr(failure), "inputs": list(recent_inputs)}
+                if process.poll() is None:
+                    for command in ("ops.tail", "hello", "ui.windows", "ui.tree"):
+                        try:
+                            value = send(command, count=512) if command == "ops.tail" else send(command)
+                            if command == "ui.windows" and isinstance(value, str):
+                                value = json.loads(value)
+                            evidence[command] = value.splitlines() if command == "ops.tail" else value
+                        except Exception as error:
+                            evidence[command] = {"error": repr(error)}
+                            if isinstance(error, OSError):
+                                break
+                try:
+                    output = out / (label + ".input-failure.json")
+                    output.write_text(json.dumps(evidence, ensure_ascii=False, indent=2), encoding="utf-8")
+                    print("Input evidence", output, flush=True)
+                except OSError as error:
+                    print("Could not save input evidence", error, flush=True)
+                raise
         finally:
             try:
                 if process.poll() is None and ready():
@@ -147,9 +194,37 @@ def same_frame_clicks(send, first, last, after):
             check(sorted((event, target) for _, event, target in events) ==
                   sorted((event, target) for event in ("input/press", "input/release") for target in ids), events)
             print("Same-frame clicks", events, flush=True)
-            return
+            break
         # A frame boundary split the burst. Alternate targets keep double-click detection out of the test.
-    raise AssertionError(("No same-frame burst observed", events))
+    else:
+        raise AssertionError(("No same-frame burst observed", events))
+
+    # Release on a different tile and move back before paint. The cancellation record
+    # identifies the captured generation, whereas the press identifies the widget ID.
+    target = next(n for n in send("ui.tree") if n["window"] == "main" and n["panel"] == "content_browser"
+                  and n["kind"] == "asset-slice" and str(n["id"]) == ids[0] and n["interactive"])
+    origin = first[1]
+    for _ in range(3):
+        previous = set(send("ops.tail", count=80).splitlines())
+        post(0x0200, origin)
+        post(0x0201, origin, 1)
+        post(0x0200, after, 1)
+        post(0x0202, after)
+        post(0x0200, origin)
+
+        def cancelled():
+            lines = [r.split() for r in send("ops.tail", count=80).splitlines() if r not in previous]
+            edges = [r[1:] for r in lines if len(r) >= 4 and r[2] in ("input/press", "input/release", "input/cancel")]
+            return edges if len(edges) >= 2 else None
+
+        events = wait("press and outside release", cancelled)
+        check(len(events) == 2 and events[0][1:3] == ["input/press", ids[0]] and
+              events[1][1:] == ["input/cancel", str(target["generation"]), "release-outside-or-rebound"],
+              ("Unexpected release or capture loss", events))
+        if events[0][0] == events[1][0]:
+            print("Same-frame outside release", origin, after, events, flush=True)
+            return
+    raise AssertionError(("Outside release did not land in one frame", events))
 
 
 def exercise(send, project, out, compact=False):
