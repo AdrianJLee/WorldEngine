@@ -3,6 +3,7 @@
 #include "App/EditorStartup.h"
 #include "World/Command/CommandHistory.h"
 #include "EditorShell_Internal.h"
+#include "WUI/Panels/UiThemeEditorPanel.h"
 #include "World/WUI/WuiWidgets.h"
 #include "World/Audio/AudioSettings.h"
 #include "World/Gameplay/Framework/InputSettings.h"
@@ -312,6 +313,21 @@ bool EditorShell::InterceptClothClose(const std::string& panel, bool wholeWindow
 				return true;
 		return false;
 	}
+	if (panel.rfind(kUiThemePanelPrefix, 0) == 0)
+	{
+		const auto found = m_PanelRegistry.find(panel);
+		auto* theme = found == m_PanelRegistry.end() ? nullptr : dynamic_cast<UiThemeEditorPanel*>(found->second.get());
+		if (!theme || !theme->HasUnsavedChanges()) return false;
+		if (m_ThemePendingClose.empty())
+		{
+			m_ThemePendingClose = panel;
+			m_ThemeCloseResume = resume;
+			m_ThemeCloseError.clear();
+			// The confirmation lives in the main host, even for a detached tab.
+			if (Application::HasInstance()) Application::Get().GetWindow().Focus();
+		}
+		return true;
+	}
 	if (panel.rfind(kClothPanelPrefix, 0) != 0) return false;
 	auto it = m_PanelRegistry.find(panel);
 	if (it == m_PanelRegistry.end()) return false;
@@ -335,7 +351,7 @@ bool EditorShell::InterceptClothExit(std::function<void()> resume)
 	// again, so multiple dirty tabs and edits made during a prompt are covered.
 	if (!resume) resume = [this] { m_Editor.CloseAction(); };
 	for (const auto& id : m_Panels)
-		if (id.rfind(kClothPanelPrefix, 0) == 0 && InterceptClothClose(id, false, resume))
+		if ((id.rfind(kClothPanelPrefix, 0) == 0 || id.rfind(kUiThemePanelPrefix, 0) == 0) && InterceptClothClose(id, false, resume))
 			return true;
 	return false;
 }
@@ -1861,7 +1877,7 @@ void EditorShell::DrawMenuBar(Wui::WuiContext& ctx){
 			if (std::find(m_Panels.begin(), m_Panels.end(), pid) != m_Panels.end())
 				toolSubs.push_back(makePanelEntry(pid));
 		toolSubs.push_back({ Wui::Tr("menu.window.asset_picker", "Asset Picker…"), false,
-			[this] { OpenAssetPicker(Wui::Tr("menu.window.asset_picker.title", "Asset Picker"), AssetCategory::Unknown, [this](const std::string& path) { OpenAsset(path); }); }, false,
+			[this] { OpenAssetPicker(Wui::Tr("menu.window.asset_picker.title", "Asset Picker"), AssetCategory::Unknown, {}); }, false,
 			Wui::Tr("menu.window.asset_picker.tooltip", "Open the Asset Picker to browse and search project assets.") });
 
 		// 8. Workflow Modes
@@ -2301,7 +2317,52 @@ void EditorShell::DrawBuildEntryModal(Wui::WuiContext& ctx){
 	}
 
 
+void EditorShell::DrawThemeCloseModal(Wui::WuiContext& ctx)
+{
+	const auto id = Wui::HashId("modal.theme.unsaved");
+	ctx.SetModal(id);
+	const auto found = m_PanelRegistry.find(m_ThemePendingClose);
+	auto* page = found == m_PanelRegistry.end() ? nullptr : dynamic_cast<UiThemeEditorPanel*>(found->second.get());
+	if (!page)
+	{
+		m_ThemePendingClose.clear();
+		m_ThemeCloseResume = {};
+		ctx.ClearModal();
+		return;
+	}
+	Wui::WuiRect rect;
+	bool escape = false;
+	const auto title = Wui::Tr("asset.theme.close_title", "Save changes to this UI theme?");
+	if (!Wui::BeginModalFrame(ctx, {id, title, {512, 188}}, &rect, &escape, m_Theme)) return;
+	Wui::LiteralLabel(ctx, {rect.X + 16, rect.Y + 44, rect.W - 32, 24}, page->Title(), m_Theme.TextBright, m_Theme.FontSizeBody);
+	if (!m_ThemeCloseError.empty())
+		Wui::LabelWrapped(ctx, {rect.X + 16, rect.Y + 76}, m_ThemeCloseError, rect.W - 32, m_Theme.Warning, m_Theme.FontSizeSmall, m_Theme);
+	const Wui::ModalButtonDesc actions[] = {
+		{Wui::Tr("asset.theme.save", "Save"), Wui::HashId("modal.theme.save")},
+		{Wui::Tr("asset.theme.discard", "Discard"), Wui::HashId("modal.theme.discard")},
+		{Wui::Tr("asset.theme.cancel", "Cancel"), Wui::HashId("modal.theme.cancel")}
+	};
+	const int action = Wui::ModalButtons(ctx, rect, actions, 3, m_Theme);
+	Wui::EndModalFrame(ctx);
+	if (action < 0 && !escape) return;
+	if (!escape && action == 0 && !page->Save(&m_ThemeCloseError)) return;
+	if (!escape && action == 1) page->DiscardUnsavedChanges();
+	const auto panel = std::exchange(m_ThemePendingClose, {});
+	auto resume = std::exchange(m_ThemeCloseResume, {});
+	ctx.ClearModal();
+	if (!escape && action != 2)
+	{
+		CloseEditorPanel(panel);
+		if (resume) resume();
+	}
+}
+
 void EditorShell::DrawModals(Wui::WuiContext& ctx){
+		if (!m_ThemePendingClose.empty())
+		{
+			DrawThemeCloseModal(ctx);
+			return;
+		}
 		DrawWorkspaceDialog(ctx);
 		DrawPrefabUnsavedModal(ctx);
 

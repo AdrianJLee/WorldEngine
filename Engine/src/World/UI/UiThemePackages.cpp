@@ -8,10 +8,10 @@
 #include "World/Core/Sha256.h"
 #include "World/Renderer/Texture/TextureImportSettings.h"
 #include "World/Utils/Paths.h"
-#include "World/WUI/WuiComponentRegistry.h"
 
 #include <yaml-cpp/yaml.h>
-#include <cmath>
+#include <algorithm>
+#include <cctype>
 #include <fstream>
 #include <map>
 #include <stdexcept>
@@ -30,20 +30,56 @@ namespace World::UI
 			if (!ok) throw std::runtime_error(message);
 		}
 
+		std::string Lower(std::string value)
+		{
+			for (auto& c : value) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+			return value;
+		}
+
+		std::string Extension(const fs::path& path)
+		{
+			return Lower(path.extension().u8string());
+		}
+
+		bool ValidSegment(const std::string& name)
+		{
+			if (name.empty() || name.back() == '.' || name.back() == ' ' ||
+				name.find_first_of("/\\:*?\"<>|#") != std::string::npos ||
+				std::any_of(name.begin(), name.end(), [](unsigned char c) { return c < 32; })) return false;
+			// Windows device names remain reserved with an extension.
+			const auto base = Lower(name.substr(0, name.find('.')));
+			return base != "con" && base != "prn" && base != "aux" && base != "nul" &&
+				!(base.size() == 4 && (base.rfind("com", 0) == 0 || base.rfind("lpt", 0) == 0) &&
+					base.back() >= '1' && base.back() <= '9');
+		}
+
 		bool Inside(const fs::path& relative)
 		{
-			return !relative.empty() && !relative.has_root_path() && relative != "." &&
-				*relative.begin() != ".." && relative.generic_u8string().find(':') == std::string::npos;
+			if (relative.empty() || relative.has_root_path()) return false;
+			for (const auto& part : relative)
+				if (!ValidSegment(part.u8string())) return false;
+			return true;
+		}
+
+		bool LogicalPath(const std::string& logical)
+		{
+			const auto relative = fs::u8path(logical);
+			if (!Inside(relative) || relative.generic_u8string() != logical) return false;
+			// Do not let a differently cased spelling bypass mount or lock checks
+			// on a case-insensitive filesystem.
+			const auto lower = Lower(logical);
+			return (lower.rfind("engine/", 0) != 0 || logical.rfind("engine/", 0) == 0)
+				&& (lower.rfind(packageRoot, 0) != 0 || logical.rfind(packageRoot, 0) == 0);
 		}
 
 		fs::path Within(const fs::path& base, const std::string& logical)
 		{
 			const auto relative = fs::u8path(logical);
-			Require(!base.empty() && Inside(relative) && relative.lexically_normal().generic_u8string() == logical,
+			Require(!base.empty() && LogicalPath(logical),
 				"Invalid UI resource path: " + logical);
 			const auto root = fs::weakly_canonical(base);
 			const auto resolved = fs::weakly_canonical(root / relative);
-			Require(Inside(resolved.lexically_relative(root)), "UI resource escapes content root: " + logical);
+			Require(resolved == root / relative, "Redirected UI resource path: " + logical);
 			return resolved;
 		}
 
@@ -55,6 +91,7 @@ namespace World::UI
 
 		std::string Read(const fs::path& path)
 		{
+			Require(fs::is_regular_file(path), "Missing UI dependency: " + path.u8string());
 			std::ifstream input(path, std::ios::binary);
 			Require(bool(input), "Missing UI dependency: " + path.u8string());
 			std::string data((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
@@ -79,12 +116,13 @@ namespace World::UI
 
 		std::string AssetDigest(const std::string& logical, const std::string& data)
 		{
-			const auto ext = fs::u8path(logical).extension();
+			const auto ext = Extension(fs::u8path(logical));
 			return Digest(data, ext == ".wuitheme" || ext == ".watlas");
 		}
 
 		void WriteChecked(const fs::path& path, const std::string& data)
 		{
+			Require(!fs::exists(path), "Conflicting staged UI dependency: " + path.u8string());
 			std::ofstream out(path, std::ios::binary | std::ios::trunc);
 			out.write(data.data(), static_cast<std::streamsize>(data.size()));
 			out.close();
@@ -100,31 +138,6 @@ namespace World::UI
 		bool ResourceField(const std::string& key)
 		{
 			return key == "skin" || key == "atlas" || key == "texture" || key == "TexturePath";
-		}
-
-		void ValidateTheme(const YAML::Node& theme)
-		{
-			Require(theme["FormatVersion"].as<int>(0) == 1 && theme["Palette"].IsMap()
-				&& theme["Controls"].IsMap(), "Invalid UI theme format");
-			for (const auto& entry : theme["Palette"])
-			{
-				Wui::WuiColor parsed;
-				Require(Wui::ParseComponentColor(entry.second.as<std::string>(), parsed),
-					"Invalid theme color: " + entry.first.as<std::string>());
-			}
-			for (const auto* key : { "Radius", "DurationMs" })
-				if (theme[key])
-				{
-					const float number = theme[key].as<float>();
-					Require(std::isfinite(number) && number >= 0, std::string("Invalid theme ") + key);
-				}
-			for (const auto& control : theme["Controls"])
-			{
-				Require(control.second.IsMap(), "Invalid control style: " + control.first.as<std::string>());
-				for (const auto& prop : control.second)
-					Require(prop.first.IsScalar() && prop.second.IsScalar(),
-						"Invalid property for " + control.first.as<std::string>());
-			}
 		}
 
 		std::set<std::string> AtlasSprites(const YAML::Node& atlas)
@@ -148,40 +161,68 @@ namespace World::UI
 			fs::path Root;
 			Files Assets;
 			std::map<std::string, std::set<std::string>> Sprites;
+			// A package (unlike an ordinary project theme) has a closed list.
+			// Check membership before reading a referenced resource.
+			Files Expected;
+			bool Locked = false;
+			fs::path Staging;
 
 			void Add(const std::string& logical)
 			{
 				if (logical.empty() || Assets.count(logical)) return;
-				const auto file = Resource(Root, logical);
-				const auto ext = file.extension();
+				Require(Expected.empty() || Expected.count(logical), "Unlisted UI package dependency: " + logical);
+				// Check the relocated graph under its final logical names while
+				// all files are still private to the staging directory.
+				const auto file = Staging.empty() ? Resource(Root, logical)
+					: Within(Staging, fs::u8path(logical).filename().u8string());
+				const auto ext = Extension(file);
 				Require(ext == ".wuitheme" || ext == ".watlas" || ext == ".wtex" || ext == ".png"
 					|| ext == ".jpg" || ext == ".jpeg" || ext == ".bmp" || ext == ".tga",
 					"Unsupported UI dependency: " + logical);
 				auto& bytes = Assets.emplace(logical, Read(file)).first->second;
+				if (!Expected.empty())
+				{
+					Require(AssetDigest(logical, bytes) == Expected.at(logical),
+						(Locked ? "Modified locked theme dependency: " : "UI package digest mismatch: ") + logical);
+					if (ext == ".wtex")
+					{
+						TextureAssetFile texture;
+						std::string why;
+						if (!ParseTextureAssetBytes({ bytes.begin(), bytes.end() }, texture, why) || texture.Payload.empty())
+							throw std::runtime_error("Invalid packaged texture: " + logical + " " + why);
+					}
+				}
 				if (ext == ".watlas")
 				{
 					const auto atlas = YAML::Load(bytes);
 					Sprites[logical] = AtlasSprites(atlas);
 					const auto texture = atlas["TexturePath"].as<std::string>();
-					Require(!texture.empty() && fs::u8path(texture).extension() != ".watlas"
-						&& fs::u8path(texture).extension() != ".wuitheme", "Invalid atlas texture: " + logical);
+					const auto textureExt = Extension(fs::u8path(texture));
+					Require(!texture.empty() && textureExt != ".watlas" && textureExt != ".wuitheme",
+						"Invalid atlas texture: " + logical);
 					Add(texture);
 				}
 				else if (ext == ".wuitheme")
 				{
 					const auto theme = YAML::Load(bytes);
-					ValidateTheme(theme);
+					Detail::ValidateUiTheme(theme);
 					for (const auto& control : theme["Controls"])
 						for (const auto& entry : control.second)
 						{
 							if (!ResourceField(entry.first.as<std::string>())) continue;
 							const auto path = entry.second.as<std::string>();
-							if (path.empty() || path.front() == '$') continue;
-							Require(fs::u8path(path).extension() != ".wuitheme", "Invalid skin: " + path);
+							if (path.empty()) continue;
+							if (IsUiTokenRef(path))
+							{
+								Require(Expected.empty(), "Unresolved UI package dependency: " + path);
+								continue;
+							}
+							Require(Extension(fs::u8path(path)) != ".wuitheme", "Invalid skin: " + path);
 							Add(path);
 							const auto sprite = control.second["sprite"].as<std::string>("");
-							if (!sprite.empty() && Sprites.count(path))
-								Require(Sprites.at(path).count(sprite) != 0, "Missing sprite: " + path + "#" + sprite);
+							if (!sprite.empty() && (Sprites.count(path) || !Expected.empty()))
+								Require(Sprites.count(path) && Sprites.at(path).count(sprite),
+									"Missing sprite: " + path + "#" + sprite);
 						}
 				}
 			}
@@ -201,7 +242,7 @@ namespace World::UI
 		// user strings that happen to contain paths remain unchanged.
 		std::string Relocate(const std::string& logical, const std::string& bytes, const Files& names)
 		{
-			const auto ext = fs::u8path(logical).extension();
+			const auto ext = Extension(fs::u8path(logical));
 			if (ext == ".wtex")
 			{
 				// A new project path must not register the source texture's ID.
@@ -264,36 +305,102 @@ namespace World::UI
 			}
 		};
 
-		UiThemePackagePreview Inspect(const std::string& name, const UiDocument* page, Graph& graph)
+		bool ValidDigest(const std::string& digest)
 		{
-			Require(name == "Ember" || name == "Orbit" || name == "Plain" || name == "Pop",
-				"Unknown UI package: " + name);
+			return digest.size() == 64 && digest.find_first_not_of("0123456789abcdef") == std::string::npos;
+		}
+
+		bool PackageSource(const std::string& logical)
+		{
+			return LogicalPath(logical) && Extension(fs::u8path(logical)) == ".wuipackage" &&
+				Lower(logical).rfind(packageRoot, 0) != 0;
+		}
+
+		std::string InstalledTheme(const UiThemePackagePreview& info)
+		{
+			return packageRoot + info.Name + "/" + info.Version + "-" + info.Digest.substr(0, 16)
+				+ "/" + info.Name + ".wuitheme";
+		}
+
+		// Version 1 uses the same logical paths and digest format for source
+		// manifests and installed locks. Locks must work without the source mount.
+		UiThemePackagePreview ReadPackage(const std::string& bytes, const std::string& logical, Graph& graph, bool locked)
+		{
+			const auto documents = YAML::LoadAll(bytes);
+			const auto invalid = "Invalid UI package " + std::string(locked ? "lock: " : "manifest: ") + logical;
+			Require(documents.size() == 1 && documents.front().IsMap(), invalid);
+			const auto& spec = documents.front();
+			std::set<std::string> keys;
+			for (const auto& entry : spec)
+				Require(entry.first.IsScalar() && keys.insert(entry.first.Scalar()).second, invalid);
+			Require(spec["FormatVersion"].as<int>(0) == 1 && spec["Files"].IsMap() && spec["Files"].size(), invalid);
+			for (const auto* key : { "Name", "Version", "Source", "Theme" })
+				Require(spec[key].IsScalar(), invalid + " (" + key + ")");
 			UiThemePackagePreview info;
-			info.Name = name;
-			info.Source = engineThemes + name + ".wuipackage";
-			const auto manifest = Read(Resource(graph.Root, info.Source));
-			const auto spec = YAML::Load(manifest);
-			info.Version = spec["Version"].as<std::string>();
-			Require(spec["FormatVersion"].as<int>() == 1 && spec["Name"].as<std::string>() == name
-				&& spec["Source"].as<std::string>() == info.Source && !info.Version.empty()
-				&& info.Version.find_first_not_of("0123456789.") == std::string::npos
-				&& spec["Files"].IsMap(), "Invalid UI package manifest: " + info.Source);
-			const auto theme = spec["Theme"].as<std::string>();
-			Require(theme == engineThemes + name + ".wuitheme", "Wrong package theme: " + theme);
-			graph.Add(theme);
-			Require(graph.Assets.size() == spec["Files"].size(), "Incomplete UI package dependency manifest");
-			for (const auto& [path, data] : graph.Assets)
+			info.Name = spec["Name"].Scalar();
+			info.Version = spec["Version"].Scalar();
+			info.Source = spec["Source"].Scalar();
+			const auto theme = spec["Theme"].Scalar();
+			Require(ValidSegment(info.Name) && !info.Version.empty() && info.Version.front() != '.' &&
+				info.Version.back() != '.' && info.Version.find("..") == std::string::npos &&
+				info.Version.find_first_not_of("0123456789.") == std::string::npos &&
+				PackageSource(info.Source) && Extension(fs::u8path(theme)) == ".wuitheme", invalid);
+			info.Digest = locked ? spec["Digest"].as<std::string>() : Digest(bytes, true);
+			Require(ValidDigest(info.Digest), invalid);
+			info.Theme = InstalledTheme(info);
+			if (locked)
+				Require(theme == logical && logical == info.Theme, invalid);
+			else
 			{
-				Require(path.rfind(engineThemes + name + ".", 0) == 0
-					&& spec["Files"][path].as<std::string>("") == AssetDigest(path, data),
-					"UI package digest mismatch: " + path);
-				info.Files.push_back(path);
+				Require(info.Source == logical, "UI package Source does not match " + logical);
+				info.SourceTheme = theme;
 			}
-			info.Digest = Digest(manifest, true);
-			info.Theme = packageRoot + name + "/" + info.Version + "-" + info.Digest.substr(0, 16) + "/" + name + ".wuitheme";
+
+			graph.Locked = locked;
+			const auto directory = fs::u8path(info.Theme).parent_path();
+			std::set<std::string> outputs;
+			for (const auto& entry : spec["Files"])
+			{
+				Require(entry.first.IsScalar() && entry.second.IsScalar(), invalid);
+				const auto path = entry.first.Scalar();
+				const auto digest = entry.second.Scalar();
+				const auto file = fs::u8path(path);
+				Require(LogicalPath(path) && ValidDigest(digest) && graph.Expected.emplace(path, digest).second,
+					"Invalid or duplicate UI package file: " + path);
+				if (locked)
+					Require(file.parent_path() == directory, "Dependency outside theme lock: " + path);
+				else
+					Require(Lower(path).rfind(packageRoot, 0) != 0 &&
+						(info.Source.rfind("engine/", 0) != 0 || path.rfind("engine/", 0) == 0),
+						"Invalid UI package dependency root: " + path);
+				// Installed groups are flat. Never let different source paths
+				// overwrite one another or produce the same cooked texture.
+				const auto filename = path == theme ? fs::u8path(info.Theme).filename() : file.filename();
+				const auto ext = Extension(filename);
+				const auto output = ext == ".watlas" || ext == ".wuitheme" ? filename.u8string()
+					: filename.stem().u8string() + ".wtexc";
+				Require(outputs.insert(Lower(output)).second, "Conflicting UI package filenames: " + path);
+			}
+			graph.Add(theme);
+			Require(graph.Assets.size() == graph.Expected.size(), "Incomplete UI package dependency list: " + logical);
+			for (const auto& item : graph.Assets) info.Files.push_back(item.first);
+			return info;
+		}
+
+		UiThemePackagePreview Inspect(const std::string& package, const UiDocument* page, Graph& graph)
+		{
+			auto source = package;
+			if (Extension(fs::u8path(source)) != ".wuipackage")
+			{
+				Require(ValidSegment(package), "Invalid UI package name: " + package);
+				source = engineThemes + package + ".wuipackage";
+			}
+			Require(PackageSource(source), "Invalid UI package path: " + source);
+			auto info = ReadPackage(Read(Resource(graph.Root, source)), source, graph, false);
+			Within(graph.Root, info.Theme);
 			if (page)
 			{
-				const auto styles = YAML::Load(graph.Assets.at(theme))["Controls"];
+				const auto styles = YAML::Load(graph.Assets.at(info.SourceTheme))["Controls"];
 				auto local = *page;
 				ResolveLocalStyles(local);
 				local.ForEachNode([&](const UiNode& node, const std::string&)
@@ -316,29 +423,13 @@ namespace World::UI
 		void VerifyLock(const fs::path& root, const std::string& logical)
 		{
 			const auto directory = fs::u8path(logical).parent_path();
-			const auto lock = YAML::Load(Read(Within(root, (directory / "theme.lock.yaml").generic_u8string())));
-			const auto name = lock["Name"].as<std::string>();
-			const auto version = lock["Version"].as<std::string>();
-			const auto digest = lock["Digest"].as<std::string>();
-			Require(lock["FormatVersion"].as<int>(0) == 1 && lock["Theme"].as<std::string>() == logical
-				&& digest.size() == 64 && digest.find_first_not_of("0123456789abcdef") == std::string::npos
-				&& lock["Source"].as<std::string>() == engineThemes + name + ".wuipackage"
-				&& logical == packageRoot + name + "/" + version + "-" + digest.substr(0, 16) + "/" + name + ".wuitheme"
-				&& lock["Files"].IsMap() && lock["Files"][logical], "Invalid package lock: " + logical);
+			const auto lock = Read(Within(root, (directory / "theme.lock.yaml").generic_u8string()));
 			Graph assets { root };
-			assets.Add(logical);
-			Require(assets.Assets.size() == lock["Files"].size(), "Incomplete theme lock: " + logical);
-			for (const auto& file : lock["Files"])
-			{
-				const auto path = file.first.as<std::string>();
-				Require(fs::u8path(path).parent_path() == directory && assets.Assets.count(path)
-					&& AssetDigest(path, assets.Assets.at(path)) == file.second.as<std::string>(),
-					"Modified locked theme dependency: " + path);
-			}
+			ReadPackage(lock, logical, assets, true);
 		}
 	}
 
-	bool PreviewUiThemePackage(const std::string& name, const fs::path& root,
+	bool PreviewUiThemePackage(const std::string& package, const fs::path& root,
 		const UiDocument* page, UiThemePackagePreview& preview, std::string& error)
 	{
 		error.clear();
@@ -346,26 +437,37 @@ namespace World::UI
 		try
 		{
 			Graph graph { root };
-			preview = Inspect(name, page, graph);
+			preview = Inspect(package, page, graph);
 			return true;
 		}
 		catch (const std::exception& e) { error = e.what(); return false; }
 	}
 
-	bool InstallUiThemePackage(const std::string& name, const fs::path& root, std::string& logical,
+	bool VerifyInstalledUiTheme(const std::string& logical, const fs::path& root, std::string& error)
+	{
+		error.clear();
+		try
+		{
+			VerifyLock(root, logical);
+			return true;
+		}
+		catch (const std::exception& e) { error = e.what(); return false; }
+	}
+
+	bool InstallUiThemePackage(const std::string& package, const fs::path& root, std::string& logical,
 		std::string& error, const UiDocument* page, const std::string& expectedDigest)
 	{
 		error.clear();
 		try
 		{
 			Graph graph { root };
-			const auto info = Inspect(name, page, graph);
+			const auto info = Inspect(package, page, graph);
 			Require(expectedDigest.empty() || expectedDigest == info.Digest, "Theme changed since preview. Preview again.");
 			const auto directory = fs::u8path(info.Theme).parent_path();
 			const auto destination = Within(root, directory.generic_u8string());
 			Files names;
 			for (const auto& path : info.Files)
-				names[path] = (directory / fs::u8path(path).filename()).generic_u8string();
+				names[path] = path == info.SourceTheme ? info.Theme : (directory / fs::u8path(path).filename()).generic_u8string();
 			YAML::Node lock;
 			lock["FormatVersion"] = 1;
 			lock["Name"] = info.Name;
@@ -377,18 +479,21 @@ namespace World::UI
 			for (const auto& [path, data] : graph.Assets)
 			{
 				const auto relocated = Relocate(path, data, names);
-				WriteChecked(stage.Directory / fs::u8path(path).filename(), relocated);
+				WriteChecked(stage.Directory / fs::u8path(names.at(path)).filename(), relocated);
 				lock["Files"][names.at(path)] = AssetDigest(path, relocated);
 			}
 			const auto encoded = YAML::Dump(lock) + "\n";
 			WriteChecked(stage.Directory / "theme.lock.yaml", encoded);
 			if (!fs::exists(destination))
+			{
+				Graph staged { root };
+				staged.Staging = stage.Directory;
+				ReadPackage(Read(stage.Directory / "theme.lock.yaml"), info.Theme, staged, true);
 				stage.Publish(destination);
-			Require(Read(destination / "theme.lock.yaml") == encoded, "Conflicting theme lock: " + info.Theme);
+			}
+			const auto lockPath = Within(root, (directory / "theme.lock.yaml").generic_u8string());
+			Require(Digest(Read(lockPath), true) == Digest(encoded, true), "Conflicting theme lock: " + info.Theme);
 			VerifyLock(root, info.Theme);
-			Graph check { root };
-			check.Add(info.Theme);
-			Require(check.Assets.size() == names.size(), "Incomplete installed theme: " + info.Theme);
 			logical = info.Theme;
 			return true;
 		}
@@ -401,8 +506,10 @@ namespace World::UI
 		try
 		{
 			const auto relative = fs::absolute(target).lexically_normal().lexically_relative(fs::absolute(root).lexically_normal());
-			Require(Inside(relative) && relative.extension() == ".wuitheme", "Choose a project .wuitheme path");
+			Require(Inside(relative) && Extension(relative) == ".wuitheme", "Choose a project .wuitheme path");
 			const auto logical = relative.generic_u8string();
+			Require(Lower(logical).rfind("engine/", 0) != 0 && Lower(logical).rfind(packageRoot, 0) != 0,
+				"Choose a writable project theme outside installed packages: " + logical);
 			const auto destination = Within(root, logical);
 			Require(!fs::exists(destination) && !fs::is_symlink(fs::symlink_status(target)),
 				"Theme already exists: " + logical);
@@ -426,7 +533,7 @@ namespace World::UI
 			auto theme = YAML::Load(original.empty()
 				? NeutralUiThemeYaml(IsNeutralUiTheme(source) ? source : "ui/soft")
 				: Relocate(original, graph.Assets.at(original), names));
-			ValidateTheme(theme);
+			Detail::ValidateUiTheme(theme);
 			theme["Id"] = id;
 			theme["Name"] = target.stem().u8string();
 			const auto encoded = YAML::Dump(theme) + "\n";
@@ -471,10 +578,11 @@ namespace World::UI
 
 	bool IsManagedUiThemeAsset(const std::string& logical)
 	{
-		if (logical.rfind(engineThemes, 0) == 0 || logical.rfind(packageRoot, 0) == 0
-			|| logical == "ui/theme.keep.yaml" || fs::u8path(logical).extension() == ".wuitheme")
-			return true;
 		const auto path = fs::u8path(logical);
+		const auto ext = Extension(path);
+		if (logical.rfind(engineThemes, 0) == 0 || logical.rfind(packageRoot, 0) == 0
+			|| logical == "ui/theme.keep.yaml" || ext == ".wuitheme" || ext == ".wuipackage")
+			return true;
 		for (const auto& component : path.parent_path())
 		{
 			const auto name = component.u8string();
@@ -519,7 +627,7 @@ namespace World::UI
 			{
 				const auto path = ThemePath(name);
 				if (path.empty()) return;
-				Require(fs::u8path(path).extension() == ".wuitheme", "Invalid UI theme reference: " + path);
+				Require(Extension(fs::u8path(path)) == ".wuitheme", "Invalid UI theme reference: " + path);
 				graph.Add(path);
 			};
 			for (const auto& [logical, source] : pages)
@@ -565,7 +673,7 @@ namespace World::UI
 				for (const auto& entry : spec["Keep"])
 				{
 					const auto path = entry.as<std::string>();
-					const auto ext = fs::u8path(path).extension();
+					const auto ext = Extension(fs::u8path(path));
 					if (ext.empty() || ext == ".wuitheme") addTheme(path);
 					else graph.Add(path);
 				}
@@ -592,7 +700,7 @@ namespace World::UI
 			{
 				result.insert(path);
 				const auto file = fs::u8path(path);
-				const auto ext = file.extension();
+				const auto ext = Extension(file);
 				if (ext != ".watlas" && ext != ".wuitheme")
 				{
 					auto baked = file;

@@ -403,7 +403,7 @@ void EditorShell::OnRender(Wui::WuiContext& ctx){
 			const Wui::WuiRect statusBarRect { 0, viewport.y - statusBarHeight, viewport.x, statusBarHeight };
 			ctx.PushHoverBlocker(RestorePromptRect(statusBarRect));
 		}
-		const bool shellModalOpen = m_WorkspaceDialog != WorkspaceDialog::None || m_ImportModalOpen || m_Editor.ShowUnsavedModal()
+		const bool shellModalOpen = m_WorkspaceDialog != WorkspaceDialog::None || !m_ThemePendingClose.empty() || m_ImportModalOpen || m_Editor.ShowUnsavedModal()
 			|| m_Editor.ShowErrorModal() || m_Editor.ShowCookingProgress()
 			|| m_Editor.IsLoadingScene()
 			|| m_PrefabPendingAction != PrefabPendingAction::None
@@ -480,10 +480,10 @@ void EditorShell::OnRender(Wui::WuiContext& ctx){
 			m_DropPreviewRect = zone;
 			m_DropPreviewActive = true;
 		}
-		if (shellModalOpen)
-			Wui::EndModalInputBlock(ctx);
-		else
-			ctx.ClearHoverBlockers();
+		// The dock tree may have added child blockers above the modal shield.
+		// Rebuild the barrier for the next layer instead of popping a child
+		// and leaving a stale full-window rectangle above the picker.
+		ctx.ClearHoverBlockers();
 		if (shellModalOpen)
 			Wui::BeginModalInputBlock(ctx);
 
@@ -532,7 +532,9 @@ void EditorShell::OnRender(Wui::WuiContext& ctx){
 		}
 
 // ----------------------------------------------------------------------------
-		const bool leftButtonDown = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+		// Drag and drop are routed in this window's input frame. Hardware
+		// polling can already see a later release or another window's press.
+		const bool leftButtonDown = ctx.Input().MouseDown[0];
 		{
 			std::string escPayload;
 			const bool panelDragInFlight = !m_DragPanel.empty()
@@ -620,10 +622,8 @@ void EditorShell::OnRender(Wui::WuiContext& ctx){
 		if (prefabEditActive)
 			DrawPrefabBar(ctx, CurrentMenuBarHeight() + m_AttachBarHeight);
 
-		if (shellModalOpen)
-			Wui::EndModalInputBlock(ctx);
-		else
-			ctx.ClearHoverBlockers();
+		// Nothing from the previous layer may occlude a shell modal.
+		ctx.ClearHoverBlockers();
 		DrawModals(ctx);
 		ctx.ClearHoverBlockers();
 
@@ -1294,8 +1294,15 @@ void EditorShell::DrawAttachBar(Wui::WuiContext& ctx){
 			const float mainW = 62.0f;
 			const Wui::WuiRect tab { x, bar.Y + 3.0f, mainW, bar.H - 6.0f };
 			const bool active = m_ActiveWindowTag.empty();
-			if (Wui::AttachTag(ctx, tab, "Main", active, false, m_Theme).Clicked)
+			Wui::AttachTag(ctx, tab, "Main", active, false, m_Theme);
+			const std::string previousPanel = ctx.PanelId();
+			ctx.SetPanelId("main");
+			const auto mainId = Wui::HashId("shell.attach.main");
+			ctx.RegisterFocusable(mainId, tab);
+			if (ctx.RouteActionTarget(mainId, tab, "attach-tag").Activated)
 				m_ActiveWindowTag.clear();
+			Wui::DrawFocusRing(ctx, tab, mainId, m_Theme);
+			ctx.SetPanelId(previousPanel);
 			RegisterAttachNode("main", tab, active ? "active" : "inactive", "Main", true);
 			x += mainW + 4.0f;
 		}
@@ -1393,14 +1400,25 @@ void EditorShell::DrawAttachBar(Wui::WuiContext& ctx){
 			const Wui::WuiRect tab { x, bar.Y + 3.0f, tabInfo.Width, bar.H - 6.0f };
 			const Wui::AttachTagResult tag = Wui::AttachTag(ctx, tab, tabInfo.Title, tabInfo.Active, true, m_Theme);
 			RegisterAttachNode(tabInfo.Panel, tab, "attached", tabInfo.Title, true);
-			if (tag.CloseClicked)
-				closeRequest = tabInfo.Panel;
-			if (ctx.Input().MouseDown[0] && tag.Hovered && !tag.CloseHovered
-				&& m_AttachTagDrag.empty())
+			const auto tabId = Wui::HashId(("shell.attach." + tabInfo.Panel).c_str());
+			const std::string previousPanel = ctx.PanelId();
+			ctx.SetPanelId(tabInfo.Panel);
+			ctx.RegisterFocusable(tabId, tab);
+			const auto hit = ctx.RouteActionTarget(tabId, tab, "attach-tag");
+			Wui::DrawFocusRing(ctx, tab, tabId, m_Theme);
+			const auto close = ctx.RouteActionTarget(Wui::HashId(("shell.close." + tabInfo.Panel).c_str()),
+				tag.CloseRect, "attach-close");
+			ctx.SetPanelId(previousPanel);
+			if (close.Activated) closeRequest = tabInfo.Panel;
+			if (hit.Pressed && m_AttachTagDrag.empty())
 			{
 				m_AttachTagPress = tabInfo.Panel;
-				m_AttachTagPressPos = ctx.Input().MousePos;
+				m_AttachTagPressPos = hit.PressPosition;
 			}
+			if (hit.Activated && m_AttachTagDrag.empty())
+				m_ActiveWindowTag = tabInfo.Panel;
+			if (hit.Cancelled && m_AttachTagPress == tabInfo.Panel)
+				m_AttachTagPress.clear();
 			if (m_AttachTagPress == tabInfo.Panel && m_AttachTagDrag.empty() && ctx.Input().MouseDown[0]
 				&& glm::length(ctx.Input().MousePos - m_AttachTagPressPos) > 3.0f)
 				m_AttachTagDrag = tabInfo.Panel;
@@ -1418,12 +1436,16 @@ void EditorShell::DrawAttachBar(Wui::WuiContext& ctx){
 			x += tabInfo.Width + 4.0f;
 		}
 
-		if (!overflowPanels.empty())
+		const Wui::WuiId overflowPopupId = Wui::HashId("attachbar.overflow.menu");
+		if (overflowPanels.empty())
+		{
+			if (ctx.IsPopupOpen(overflowPopupId)) ctx.ClosePopup(overflowPopupId);
+		}
+		else
 		{
 			const Wui::WuiRect overflowBtnRect { x, bar.Y + 3.0f, overflowBtnW, bar.H - 6.0f };
 			x += overflowBtnW + 4.0f;
 
-			const Wui::WuiId overflowPopupId = Wui::HashId("attachbar.overflow.menu");
 			const bool popupOpen = ctx.IsPopupOpen(overflowPopupId);
 			const bool btnHovered = ctx.IsHovered(overflowBtnRect);
 
@@ -1446,7 +1468,7 @@ void EditorShell::DrawAttachBar(Wui::WuiContext& ctx){
 			Label(ctx, { overflowBtnRect.X + (overflowBtnRect.W - 12.0f) * 0.5f, overflowBtnRect.Y + 4.0f },
 				"...", m_Theme.Text, 13.0f);
 
-			if (ctx.IsClicked(overflowBtnRect))
+			if (ctx.RouteActionTarget(overflowPopupId, overflowBtnRect, "attach-overflow").Activated)
 			{
 				if (popupOpen)
 					ctx.CloseAllPopups();
@@ -1478,44 +1500,18 @@ void EditorShell::DrawAttachBar(Wui::WuiContext& ctx){
 						const PanelTabInfo& oTab = allTabs[oIdx];
 						const Wui::WuiRect itemRect = Wui::ContextMenuNextItem(ctx, 24.0f);
 						const Wui::WuiRect itemCloseRect { itemRect.X + itemRect.W - 20.0f, itemRect.Y + 4.0f, 16.0f, 16.0f };
-						const bool itemHovered = ctx.IsHovered(itemRect);
-						const bool closeHovered = ctx.IsHovered(itemCloseRect);
-
-						if (itemHovered && !closeHovered)
-							ctx.Commands().push_back({ Wui::WuiDrawKind::Rect, itemRect, m_Theme.HoverBg, 2.0f });
-
-						if (oTab.Active)
-						{
-							const float boxSize = 12.0f;
-							const Wui::WuiRect indicatorBox { itemRect.X + 6.0f, itemRect.Y + (itemRect.H - boxSize) * 0.5f, boxSize, boxSize };
-							ctx.Commands().push_back({ Wui::WuiDrawKind::Rect, indicatorBox, m_Theme.Accent, 2.0f });
-							const Wui::WuiColor checkCol = m_Theme.WindowBg;
-							Wui::LineSegment(ctx, { indicatorBox.X + 2.5f, indicatorBox.Y + 6.0f },
-								{ indicatorBox.X + 5.0f, indicatorBox.Y + 8.5f }, checkCol, 1.4f);
-							Wui::LineSegment(ctx, { indicatorBox.X + 5.0f, indicatorBox.Y + 8.5f },
-								{ indicatorBox.X + 9.5f, indicatorBox.Y + 3.0f }, checkCol, 1.4f);
-						}
-
-						const float textX = itemRect.X + (oTab.Active ? 22.0f : 8.0f);
-						const float textMaxW = std::max(0.0f, itemCloseRect.X - textX - 4.0f);
-						const std::string text = Wui::EllipsizeMiddleToWidth(ctx, oTab.Title, textMaxW, 13.0f);
-						Label(ctx, { textX, itemRect.Y + 4.0f }, text,
-							oTab.Active ? m_Theme.Text : m_Theme.TextMuted, 13.0f);
-
-						if (closeHovered)
-						{
-							ctx.Commands().push_back({ Wui::WuiDrawKind::Rect, itemCloseRect, m_Theme.Danger, 2.0f });
-							ctx.SetCursor(Wui::WuiCursor::Hand);
-						}
-						Label(ctx, { itemCloseRect.X + 4.0f, itemCloseRect.Y + 1.0f }, "x",
-							closeHovered ? m_Theme.TextBright : m_Theme.TextMuted, 12.0f);
-
-						if (ctx.IsClicked(itemCloseRect))
+						const auto selectId = Wui::HashId(("shell.overflow.tab." + oTab.Panel).c_str());
+						const auto closeId = Wui::HashId(("shell.overflow.close." + oTab.Panel).c_str());
+						const Wui::WuiRect nameRect {itemRect.X, itemRect.Y, itemRect.W - 24, itemRect.H};
+						const bool choose = Wui::ContextMenuToggleItem(ctx, selectId, nameRect,
+							Wui::EllipsizeMiddleToWidth(ctx, oTab.Title, nameRect.W - 32, 15), oTab.Active, m_Theme);
+						if (Wui::ButtonEx(ctx, closeId, {itemCloseRect.X - 4, itemRect.Y, 24, itemRect.H},
+							"×", m_Theme, true, false, Wui::Tr("asset.tab.close", "Close tab"), Wui::ButtonTone::Muted))
 						{
 							closeRequest = oTab.Panel;
 							ctx.CloseAllPopups();
 						}
-						else if (ctx.IsClicked(itemRect))
+						else if (choose)
 						{
 							m_ActiveWindowTag = oTab.Panel;
 							ctx.CloseAllPopups();
@@ -1575,11 +1571,6 @@ void EditorShell::DrawAttachBar(Wui::WuiContext& ctx){
 				if (m_ActiveWindowTag == id)
 					m_ActiveWindowTag.clear();
 			}
-		}
-		if (m_AttachTagDrag.empty() && !m_AttachTagPress.empty() && ctx.Input().MouseReleased[0])
-		{
-			m_ActiveWindowTag = m_AttachTagPress;
-			m_AttachTagPress.clear();
 		}
 		if (!m_AttachTagDrag.empty() && ctx.Input().MouseReleased[0])
 		{
@@ -1684,6 +1675,7 @@ void EditorShell::RenderFloating(Wui::WuiContext& ctx){
 	//
 void EditorShell::RenderIndependentWindows(Wui::WuiContext& ctx){
 		std::vector<std::string> closeRequests;
+		std::vector<std::string> attachRequests;
 		for (const std::unique_ptr<FloatWindowHost>& candidate : m_FloatHosts)
 		{
 			if (const std::string drag = candidate->TakePendingTabDrag(); !drag.empty())
@@ -1725,6 +1717,8 @@ void EditorShell::RenderIndependentWindows(Wui::WuiContext& ctx){
 			}
 			if (const std::string closing = host.TakeCloseRequest(); !closing.empty())
 				closeRequests.push_back(closing);
+			else if (const std::string attaching = host.TakeAttachRequest(); !attaching.empty())
+				attachRequests.push_back(attaching);
 
 			const Wui::WuiRect rect = host.ScreenRect();
 			for (const std::string& panel : host.Panels())
@@ -1737,6 +1731,9 @@ void EditorShell::RenderIndependentWindows(Wui::WuiContext& ctx){
 		}
 		for (const std::string& panel : closeRequests)
 			HideFloatPanel(panel, &ctx);
+		for (const auto& panel : attachRequests)
+			if (IsIndependentPanel(panel) && m_Layout.FindFloat(panel))
+				AttachIndependentWindowToSlot(panel);
 		//
 		if (Application::HasInstance())
 			Application::Get().GetWindow().MakeCurrent();

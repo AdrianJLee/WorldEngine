@@ -70,7 +70,10 @@ namespace World::Wui
 			if (event.Kind == WuiEventKind::PointerDown)
 			{
 				if (captured)
+				{
 					m_Edges.push_back({ captured, button, WuiEventKind::PointerCancel, event.Position });
+					ctx.RecordOp("input", "cancel", std::to_string(captured), "superseded-press");
+				}
 				const uint64_t owner = hit ? hit->Owner : frame.PanelAt(event.Position);
 				if (ctx.m_Focus && (ctx.m_FocusPanel != owner || (button == 0 && hit
 					&& (hit->Intent == WuiTargetIntent::Activate || hit->Intent == WuiTargetIntent::Text)
@@ -101,16 +104,29 @@ namespace World::Wui
 			if (captured)
 			{
 				m_Edges.push_back({ captured, button, event.Kind, event.Position, m_Double[button] });
-				if (!cancel && captured == target)
+				const bool dragged = button == 0 && ctx.IsDragActive(nullptr) && hit && hit->Intent == WuiTargetIntent::Activate;
+				if (!cancel && !dragged && captured == target)
 					m_Activations.push_back({ captured, hit->Id, button, hit->Scope, hit->Owner });
 				else
 					ctx.RecordOp("input", "cancel", std::to_string(captured),
-						cancel ? "lost-capture" : "release-outside-or-rebound");
+						cancel ? "lost-capture" : dragged ? "drag" : !hit ? "release-outside" :
+						!hit->Enabled ? "disabled" : hit->Ambiguous ? "ambiguous" : "release-different-target");
 			}
 			// Menu headers may consume their down edge to open a popup. Its owner
 			// still needs the up edge for slide-to-select on a newly visible item.
 			if (!raw && !captured && !cancel && ctx.m_PressOpenedPopup[button] && frame.Popup)
-				raw = frame.PopupPanel;
+			{
+				// Use this edge's position. A later motion event in the same batch
+				// must not change which submenu item receives the release.
+				if (target && hit->Kind == "menu-item" && hit->Layer >= frame.PopupLayer)
+				{
+					m_Edges.push_back({ target, button, event.Kind, event.Position });
+					m_Activations.push_back({ target, hit->Id, button, hit->Scope, hit->Owner });
+					ctx.m_PressOpenedPopup[button] = false;
+				}
+				else
+					raw = frame.PopupPanel;
+			}
 			if (raw)
 			{
 				auto& panel = m_PanelInput[raw];
@@ -295,6 +311,14 @@ namespace World::Wui
 		out.Events.insert(out.Events.end(), next, retained.end());
 	}
 
+	glm::vec2 WuiEventRouter::EdgePosition(uint64_t generation, int button, glm::vec2 fallback) const
+	{
+		for (auto edge = m_Edges.rbegin(); edge != m_Edges.rend(); ++edge)
+			if (edge->Generation == generation && edge->Button == button)
+				return edge->Position;
+		return fallback;
+	}
+
 	WuiTargetInput WuiEventRouter::Gesture(const WuiTreeNode& node, int button)
 	{
 		WuiTargetInput input;
@@ -396,7 +420,20 @@ namespace World::Wui
 	{
 		for (const auto& action : m_Activations)
 			if (!action.Taken)
-				ctx.RecordOp("input", "cancel", std::to_string(action.Id), "removed-rebound-or-blocked");
+			{
+				const auto& frame = ctx.m_Tree->Candidate;
+				const auto range = frame.Index.equal_range(action.Id);
+				const char* reason = action.Generation ? "removed" : "consumed-or-retired";
+				for (auto it = range.first; action.Generation && it != range.second; ++it)
+				{
+					const auto& node = frame.Nodes[it->second];
+					if (!node.Routed || node.Button != action.Button || node.Owner != action.Owner) continue;
+					reason = node.Ambiguous ? "ambiguous" : !node.Enabled ? "disabled" :
+						node.Generation == action.Generation ? "blocked" : "rebound";
+					if (node.Generation == action.Generation) break;
+				}
+				ctx.RecordOp("input", "cancel", std::to_string(action.Id), reason);
+			}
 		std::stable_sort(m_Commands.begin(), m_Commands.end(),
 			[](const auto& a, const auto& b) { return a.Order < b.Order; });
 		auto commands = std::move(m_Commands);

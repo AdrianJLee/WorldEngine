@@ -9,6 +9,9 @@
 #include "World/UI/UiEntryResolver.h"
 #include "World/UI/UiLuauDocument.h"
 #include "World/UI/UiScreen.h"
+#include "World/UI/UiThemePackages.h"
+#include "World/Utils/Paths.h"
+#include "World/WUI/WuiLocalization.h"
 
 #include <filesystem>
 #include <fstream>
@@ -198,6 +201,91 @@ namespace
 		CHECK(original->Save(&error) && reference->Save(&error));
 		p.Verify(current);
 		CHECK(Read(p.Script) == script);
+	}
+
+	void TestThemeWriteProtection()
+	{
+		std::string error, installed;
+		ReferencedProject p(".wui");
+		struct RestoreRoots
+		{
+			fs::path Assets = Paths::AssetRoot(), Engine = Paths::EngineContentRoot();
+			~RestoreRoots()
+			{
+				Paths::SetAssetRootOverride(Assets);
+				Paths::SetEngineContentRootOverride(Engine);
+			}
+		} restore;
+		// Both mounts are private copies. Even a broken guard cannot modify
+		// the shipped library or any user's project.
+		const auto engine = p.ScratchDir.Root / "engine";
+		const auto builtins = engine / "ui/themes";
+		fs::create_directories(builtins);
+		for (const auto* name : { "Orbit.wuipackage", "Orbit.wuitheme", "Orbit.watlas", "Orbit.wtex" })
+			CHECK(fs::copy_file(fs::path("Engine/content/ui/themes") / name, builtins / name));
+		Paths::SetEngineContentRootOverride(engine);
+		Paths::SetAssetRootOverride(p.Root);
+		CHECK(InstallUiThemePackage("Orbit", p.Root, installed, error));
+		const auto theme = p.Root / fs::u8path(installed);
+		const auto version = theme.parent_path();
+		const auto lock = version / "theme.lock.yaml";
+		const auto locked = Read(lock), original = Read(theme);
+		const auto package = builtins / "Orbit.wuipackage";
+		const auto manifest = Read(package);
+		const auto denied = Wui::Tr("panel.theme.asset_read_only",
+			"This theme asset is read-only. Copy it to a writable project folder to edit it.");
+		const auto blocked = [&](const fs::path& from, const fs::path& to, bool copy = false) {
+			CHECK(fs::exists(from) && !fs::exists(to));
+			const bool written = copy ? UiAssetOperations::Copy(from, to, &error)
+				: UiAssetOperations::Move(from, to, &error);
+			CHECK(!written && error.find(denied) != std::string::npos);
+			CHECK(fs::exists(from) && !fs::exists(to));
+		};
+		blocked(theme, version / "Renamed.wuitheme");
+		blocked(version, p.Root / "MovedPack");
+		blocked(p.Root / "ui", p.Root / "MovedUI");
+		blocked(engine / "ui", engine / "MovedLibrary");
+		blocked(package, p.Root / "Orbit.wuipackage");
+		blocked(p.Layout, version / "New.wui");
+		blocked(p.Layout, builtins / "New.wui", true);
+		blocked(p.Parts, version / "NewFolder", true);
+		blocked(p.Layout, p.Root / "UI/THEME-PACKS/New.wui", true);
+
+		const auto editable = p.Root / "ui/Editable.wuitheme";
+		const auto renamed = p.Root / "ui/Renamed.wuitheme";
+		CHECK(UiAssetOperations::Copy(theme, editable, &error) && Read(editable) == original);
+		CHECK(UiAssetOperations::Move(editable, renamed, &error) && Read(renamed) == original);
+		const auto copy = p.Root / "ui/EditablePack";
+		CHECK(UiAssetOperations::Copy(version, copy, &error));
+		CHECK(Read(copy / theme.filename()) == original && Read(copy / "Orbit.watlas") == Read(version / "Orbit.watlas"));
+
+		// An ordinary move can patch references in other files. Abort before
+		// writing a single change if one of those files is protected.
+		const auto reference = p.Root / "ui/theme-packs/ref.wui";
+		const auto beforePage = Read(p.Pages[0]), beforeProject = Read(p.Manifest), beforeLayout = Read(p.Layout);
+		fs::rename(p.Pages[0], reference);
+		const auto next = p.Parts / "Moved.wui";
+		blocked(p.Layout, next);
+		CHECK(Read(reference) == beforePage && Read(p.Manifest) == beforeProject && Read(p.Layout) == beforeLayout);
+		fs::rename(reference, p.Pages[0]);
+		CHECK(fs::copy_file("templates/project-example/assets/ui/hud.wui", reference));
+		const auto unrelated = Read(reference);
+		CHECK(UiAssetOperations::Move(p.Layout, next, &error));
+		p.Verify(next);
+		CHECK(Read(reference) == unrelated && Read(lock) == locked && Read(theme) == original && Read(package) == manifest);
+
+		// A newly created "ui" directory must not smuggle in a locked subtree
+		// via staging or a whole-folder rename. Check rollback and cleanup.
+		const auto fresh = p.ScratchDir.Root / "fresh-assets";
+		const auto incoming = fresh / "incoming";
+		fs::create_directories(incoming / "theme-packs");
+		CHECK(fs::copy_file(theme, incoming / "theme-packs/Orbit.wuitheme"));
+		Paths::SetAssetRootOverride(fresh);
+		blocked(incoming, fresh / "ui", true);
+		blocked(incoming, fresh / "ui");
+		CHECK(Read(incoming / "theme-packs/Orbit.wuitheme") == original);
+		for (const auto& entry : fs::recursive_directory_iterator(p.ScratchDir.Root))
+			CHECK(entry.path().filename().u8string().rfind(".ui-", 0) != 0);
 	}
 
 	void TestReferenceGuards()
@@ -825,6 +913,7 @@ int main()
 			TestCommitVerification(extension);
 		}
 		TestOpaqueFields();
+		TestThemeWriteProtection();
 		TestReferenceGuards();
 		TestReferenceRollback();
 		std::cout << "UI asset and Luau source round trips passed\n";

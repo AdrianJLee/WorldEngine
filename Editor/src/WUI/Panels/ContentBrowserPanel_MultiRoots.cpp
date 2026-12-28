@@ -1,8 +1,9 @@
 #include "WUI/UiDocumentSession.h"
-#include "World/Audio/AudioSystem.h"
+#include "WUI/Common/AssetOpenService.h"
+#include "WUI/Common/ThemeAssetProtection.h"
 #include "WUI/Panels/BehaviorTreeEditorPanel.h"
 #include "World/Asset/FbxImporter.h"
-#include "World/Animation/PoseSpaceDeformer.h"
+#include "World/Utils/Paths.h"
 #include "ContentBrowserPanel_Internal.h"
 
 namespace World
@@ -359,18 +360,11 @@ void ContentBrowserPanel::OpenItem(const std::filesystem::path& path){
 			Navigate(path);
 			return;
 		}
-		if (LowerExtension(path) == ".wcloth")
-		{
-			m_Host.OpenAsset(path.generic_u8string());
-			if (m_Ctx)
-				m_Ctx->RecordOp("browser", "open-cloth", path.filename().generic_u8string(), path.generic_u8string());
-			return;
-		}
 		{
 			const EditorAssetKind kind = DescribeAssetType(path, false).Kind;
 			if (kind == EditorAssetKind::CppHeader || kind == EditorAssetKind::CppSource)
 			{
-				m_Host.OpenScriptEditor(path.generic_string());
+				m_Host.OpenScriptEditor(path.generic_u8string());
 				if (m_Ctx)
 					m_Ctx->RecordOp("browser", "open-cpp", path.filename().generic_string(),
 						path.generic_string());
@@ -386,51 +380,28 @@ void ContentBrowserPanel::OpenItem(const std::filesystem::path& path){
 				return;
 			}
 		}
-		std::string logical;
-		if (!LogicalPathFor(path, &logical))
-		{
-			logical = path.generic_string();
-			if (m_Model.Scope == BrowserRootScope::EngineContent && logical.rfind("engine/", 0) != 0)
-				logical = "engine/" + logical;
-		}
+		// Never fall back to the operating system based on an unknown suffix.
+		// Explicit source imports and normal opens share the same mount resolver.
+		m_Host.OpenAsset(path.generic_u8string());
+		if (m_Ctx)
+			m_Ctx->RecordOp("browser", "open-asset", path.filename().generic_u8string(), path.generic_u8string());
+	}
 
-		if (LowerExtension(path) == ".wlevel")
-			m_Host.OpenScene(path);
-		else if (UiDocumentSession::IsLayout(path))
+void ContentBrowserPanel::OpenSourceAsset(const std::filesystem::path& path)
+	{
+		Editor::AssetOpenTarget target;
+		std::string error;
+		if (!Editor::AssetOpenService::Resolve(path.generic_u8string(), target, error))
 		{
-			auto* shell = dynamic_cast<EditorShell*>(&m_Host);
-			if (shell && shell->AiActivatePanel("ui_designer", nullptr))
-			{
-				UiDesignerPanel::RequestOpenPath(logical);
-				if (m_Ctx)
-					m_Ctx->RecordOp("browser", "open-ui-document", path.filename().generic_string(),
-						logical);
-			}
-			else
-			{
-				NotifyAssetFailure(Wui::Tr("panel.content_browser.ui_designer_unavailable",
-					"UI Designer is not available in this editor session."));
-			}
+			NotifyAssetFailure(error);
+			return;
 		}
-		else if (LowerExtension(path) == ".wsound")
+		const auto& logical = target.Logical;
+		const bool engine = logical.rfind("engine/", 0) == 0;
+		const auto& root = engine ? Paths::EngineContentRoot() : Paths::AssetRoot();
+		if (IsTextureSourcePath(path))
 		{
-			m_Host.OpenSoundEventEditor(logical);
-			if (m_Ctx)
-				m_Ctx->RecordOp("browser", "open-sound-event", path.filename().generic_string(), logical);
-		}
-		else if (LowerExtension(path) == ".waudio" || LowerExtension(path) == ".wav" || LowerExtension(path) == ".ogg" || LowerExtension(path) == ".mp3")
-		{
-			Audio::AudioSystem::Get().PostEvent2D(path.generic_string(), 1.0f, 1.0f, false);
-			if (m_Ctx)
-				m_Ctx->RecordOp("browser", "play-audio-preview", path.filename().generic_string(), path.generic_string());
-		}
-		else if (LowerExtension(path) == ".wtex")
-		{
-			OpenTextureSettingsFor(path, false);
-		}
-		else if (IsTextureSourcePath(path))
-		{
-			if (!LogicalPathFor(path, &logical))
+			if (logical.empty())
 			{
 				NotifyAssetFailure(Wui::Tr("panel.content_browser.texture.outside_root",
 					"Texture settings need an asset inside the content root."));
@@ -466,117 +437,6 @@ void ContentBrowserPanel::OpenItem(const std::filesystem::path& path){
 				}
 			}
 		}
-		else if (path.extension() == ".wmat")
-		{
-			m_Host.OpenMaterialEditor(logical);
-		}
-		else if (LowerExtension(path) == ".slang")
-		{
-			m_Host.OpenMaterialEditor(logical);
-		}
-		else if (path.extension() == ".lua" || path.extension() == ".luau")
-		{
-			m_Host.OpenScriptEditor(logical);
-		}
-		else if (path.extension() == ".wmodel" || path.extension() == ".wskeleton" || path.extension() == ".wclip" || LowerExtension(path) == ".wskeleton" || LowerExtension(path) == ".wclip")
-		{
-			m_Host.OpenModelPreview(logical);
-			WLD_CORE_INFO("[model] preview opened: {0}", logical);
-		}
-		else if (path.extension() == ".wprefab")
-		{
-			m_Host.OpenPrefabWindow(logical);
-			WLD_CORE_INFO("[prefab] asset window opened: {0}", logical);
-		}
-		else if (path.extension() == ".watlas")
-		{
-			m_Host.OpenAtlasEditor(logical);
-			WLD_CORE_INFO("[atlas] editor opened: {0}", logical);
-		}
-		else if (path.extension() == ".wanim")
-		{
-			m_Host.OpenAnimationEditor(logical);
-			WLD_CORE_INFO("[anim] editor opened: {0}", logical);
-		}
-		else if (path.extension() == ".wtilemap")
-		{
-			m_Host.OpenTilemapEditor(logical);
-			WLD_CORE_INFO("[tilemap] editor opened: {0}", logical);
-		}
-		else if (LowerExtension(path) == ".wruletile")
-		{
-			m_Host.OpenRuleTileEditor(logical);
-			WLD_CORE_INFO("[ruletile] editor opened: {0}", logical);
-		}
-		else if (LowerExtension(path) == ".wphysmat")
-		{
-			m_Host.OpenPhysicsMaterialEditor(logical);
-			WLD_CORE_INFO("[physmat] editor opened: {0}", logical);
-		}
-		else if (LowerExtension(path) == ".wanimgraph")
-		{
-			auto* shell = dynamic_cast<EditorShell*>(&m_Host);
-			if (shell != nullptr)
-			{
-				shell->OpenAnimGraph(logical);
-				if (m_Ctx)
-					m_Ctx->RecordOp("browser", "open-anim-graph", path.filename().generic_string(), logical);
-			}
-			else
-			{
-				NotifyAssetFailure(Wui::Tr("panel.content_browser.animgraph_unavailable",
-					"Animation Graph is not available in this editor session."));
-			}
-		}
-		else if (LowerExtension(path) == ".wseq")
-		{
-			m_Host.OpenSequencer(logical);
-			WLD_CORE_INFO("[sequencer] editor opened: {0}", logical);
-			if (m_Ctx)
-				m_Ctx->RecordOp("browser", "open-sequencer", path.filename().generic_string(), logical);
-		}
-		else if (LowerExtension(path) == ".wcurve")
-		{
-			m_Host.OpenCurveEditor(logical);
-			WLD_CORE_INFO("[curve] editor opened: {0}", logical);
-		}
-		else if (LowerExtension(path) == ".wpcggraph" || LowerExtension(path) == ".wpcg")
-		{
-			m_Host.OpenPcgEditor(logical);
-			WLD_CORE_INFO("[pcg] editor opened: {0}", logical);
-		}
-		else if (LowerExtension(path) == ".wbt" || LowerExtension(path) == ".wbehaviortree"
-			|| LowerExtension(path) == ".wbb" || LowerExtension(path) == ".wblackboard"
-			|| LowerExtension(path) == ".weqs" || LowerExtension(path) == ".weqsquery")
-		{
-			BehaviorTreeEditorPanel::RequestOpenPath(logical);
-			m_Host.ActivatePanel("behaviortree");
-			if (m_Ctx)
-				m_Ctx->RecordOp("browser", "open-behavior-tree", path.filename().generic_string(), logical);
-			WLD_CORE_INFO("[behaviortree] editor opened: {0}", logical);
-		}
-		else if (LowerExtension(path) == ".wvfx" || LowerExtension(path) == ".wparticle")
-		{
-			m_Host.OpenParticleEditor(logical);
-			WLD_CORE_INFO("[vfx] particle editor opened: {0}", logical);
-		}
-		else if (LowerExtension(path) == ".wpsd")
-		{
-			PoseSpaceDeformerData psd;
-			std::string psdErr;
-			if (PoseSpaceDeformerIO::ReadFile(path.string(), psd, &psdErr))
-			{
-				m_Host.OpenModelPreview(logical);
-				WLD_CORE_INFO("[psd] preview opened: {0}", logical);
-				m_Host.Notify(Wui::TrFormat("panel.content_browser.psd_opened",
-					"Pose Space Deformer '{name}': {samples} pose samples, {drivers} driver bones",
-					{ { "name", psd.Name }, { "samples", std::to_string(psd.Samples.size()) }, { "drivers", std::to_string(psd.DriverBones.size()) } }));
-			}
-			else
-			{
-				NotifyAssetFailure(psdErr.empty() ? "Invalid .wpsd asset" : psdErr);
-			}
-		}
 		else if (LowerExtension(path) == ".fbx")
 		{
 			std::filesystem::path siblingPhys = path;
@@ -591,7 +451,7 @@ void ContentBrowserPanel::OpenItem(const std::filesystem::path& path){
 				if (Asset::WModelIO::ReadMeta(siblingPhys.string(), siblingMeta, &metaError)
 					&& siblingMeta.ImporterVersion >= 1u)
 				{
-					bool upToDate = (m_Model.Scope == BrowserRootScope::EngineContent);
+					bool upToDate = (engine);
 					if (!upToDate && siblingMeta.SettingsHash == Asset::ModelImportSettings::Hash(resolvedSettings))
 					{
 						std::ifstream srcFile(path, std::ios::binary | std::ios::ate);
@@ -617,9 +477,7 @@ void ContentBrowserPanel::OpenItem(const std::filesystem::path& path){
 					}
 					if (upToDate)
 					{
-						std::string siblingLogical;
-						if (!LogicalPathFor(siblingPhys, &siblingLogical))
-							siblingLogical = siblingPhys.generic_string();
+						std::string siblingLogical = std::filesystem::u8path(logical).replace_extension(".wmodel").generic_u8string();
 						m_Host.OpenModelPreview(siblingLogical);
 						WLD_CORE_INFO("[model] opened existing .wmodel for '{0}': {1}",
 							path.filename().generic_string(), siblingLogical);
@@ -630,11 +488,11 @@ void ContentBrowserPanel::OpenItem(const std::filesystem::path& path){
 
 			std::error_code destError;
 			const std::filesystem::path destRelative =
-				std::filesystem::relative(path.parent_path(), m_Model.Root, destError);
+				std::filesystem::relative(path.parent_path(), root, destError);
 			const std::string destination = (destError || destRelative == ".") ? std::string() : destRelative.generic_string();
 			Asset::FbxImportResult fbxResult;
 			std::string importError;
-			if (!Asset::FbxImporter::ImportFileWithSettings(path.string(), m_Model.Root.string(),
+			if (!Asset::FbxImporter::ImportFileWithSettings(path.string(), root.string(),
 				resolvedSettings, &fbxResult, &importError, destination))
 			{
 				const std::string msg = importError.empty() ? "FBX import failed" : importError;
@@ -643,11 +501,11 @@ void ContentBrowserPanel::OpenItem(const std::filesystem::path& path){
 			}
 			else
 			{
-				auto notifyLogical = [this](const std::string& outRel)
+				auto notifyLogical = [this, &root](const std::string& outRel)
 				{
 					if (outRel.empty()) return;
 					std::filesystem::path p(outRel);
-					if (!p.is_absolute()) p = m_Model.Root / p;
+					if (!p.is_absolute()) p = root / p;
 					NotifyAssetWritten(p);
 					m_Host.RefreshAssetCatalog(outRel);
 				};
@@ -660,7 +518,7 @@ void ContentBrowserPanel::OpenItem(const std::filesystem::path& path){
 				Editor::AssetCatalog::InvalidateAll();
 				InvalidateContents();
 				std::string modelLogical = fbxResult.WModelPath;
-				if (m_Model.Scope == BrowserRootScope::EngineContent && !modelLogical.empty() && modelLogical.rfind("engine/", 0) != 0)
+				if (engine && !modelLogical.empty() && modelLogical.rfind("engine/", 0) != 0)
 					modelLogical = "engine/" + modelLogical;
 				if (!modelLogical.empty())
 					m_Host.OpenModelPreview(modelLogical);
@@ -684,7 +542,7 @@ void ContentBrowserPanel::OpenItem(const std::filesystem::path& path){
 				if (Asset::WModelIO::ReadMeta(siblingPhys.string(), siblingMeta, &metaError)
 					&& siblingMeta.ImporterVersion == 1u)
 				{
-					bool upToDate = (m_Model.Scope == BrowserRootScope::EngineContent);
+					bool upToDate = (engine);
 					if (!upToDate)
 					{
 						const Asset::ModelImportSettings resolvedSettings =
@@ -715,9 +573,7 @@ void ContentBrowserPanel::OpenItem(const std::filesystem::path& path){
 					}
 					if (upToDate)
 					{
-						std::string siblingLogical;
-						if (!LogicalPathFor(siblingPhys, &siblingLogical))
-							siblingLogical = siblingPhys.generic_string();
+						std::string siblingLogical = std::filesystem::u8path(logical).replace_extension(".wmodel").generic_u8string();
 						m_Host.OpenModelPreview(siblingLogical);
 						WLD_CORE_INFO("[model] opened existing .wmodel for '{0}': {1}",
 							path.filename().generic_string(), siblingLogical);
@@ -728,24 +584,24 @@ void ContentBrowserPanel::OpenItem(const std::filesystem::path& path){
 			std::string message;
 			std::error_code destError;
 			const std::filesystem::path destRelative =
-				std::filesystem::relative(path.parent_path(), m_Model.Root, destError);
+				std::filesystem::relative(path.parent_path(), root, destError);
 			const std::string destination = (destError || destRelative == ".") ? std::string() : destRelative.generic_string();
-			if (!m_Host.RequestImportModelFileToAsync(path.string(), destination, m_Model.Root,
-				m_Model.Scope == BrowserRootScope::EngineContent, &message))
+			if (!m_Host.RequestImportModelFileToAsync(path.string(), destination, root,
+				engine, &message))
 			{
 				WLD_CORE_WARN("[model] import '{0}' failed: {1}", path.string(), message);
 				NotifyAssetFailure(message);
 			}
 		}
-		else
-		{
-			const std::string cmd = "start \"\" \"" + std::filesystem::absolute(path).string() + "\"";
-			system(cmd.c_str());
-		}
 	}
 
-
 void ContentBrowserPanel::PasteInto(const std::filesystem::path& destination){
+		if (Editor::IsProtectedThemeAsset(destination) || (m_Model.ClipboardCut &&
+			std::any_of(m_Model.Clipboard.begin(), m_Model.Clipboard.end(), Editor::ContainsProtectedThemeAssets)))
+		{
+			m_Host.Notify(Wui::Tr("panel.theme.asset_read_only", "This theme asset is read-only. Copy it to a writable project folder to edit it."));
+			return;
+		}
 		std::vector<std::filesystem::path> failed;
 		for (const auto& path : m_Model.Clipboard)
 		{
@@ -787,6 +643,11 @@ void ContentBrowserPanel::PasteInto(const std::filesystem::path& destination){
 
 void ContentBrowserPanel::DeleteSelection(){
 		const std::vector<std::filesystem::path> targets(m_Model.Selected.begin(), m_Model.Selected.end());
+		if (std::any_of(targets.begin(), targets.end(), Editor::ContainsProtectedThemeAssets))
+		{
+			m_Host.Notify(Wui::Tr("panel.theme.asset_read_only", "This theme asset is read-only. Copy it to a writable project folder to edit it."));
+			return;
+		}
 		const size_t count = targets.size();
 		bool removedCurrent = false;
 		for (const auto& path : targets)
@@ -844,13 +705,18 @@ void ContentBrowserPanel::CreateFolder(Wui::WuiContext& ctx){
 
 
 std::filesystem::path ContentBrowserPanel::CreateFolderIn(Wui::WuiContext& ctx, const std::filesystem::path& parentDir){
+		if (Editor::IsProtectedThemeAsset(parentDir))
+		{
+			m_Host.Notify(Wui::Tr("panel.theme.asset_read_only", "This theme asset is read-only. Copy it to a writable project folder to edit it."));
+			return {};
+		}
 		std::filesystem::path newPath = parentDir / "New Folder";
 		int counter = 1;
 		while (std::filesystem::exists(newPath))
 			newPath = parentDir / ("New Folder (" + std::to_string(counter++) + ")");
 		try
 		{
-			std::filesystem::create_directory(newPath);
+			if (Editor::IsProtectedThemeAsset(newPath) || !std::filesystem::create_directory(newPath)) return {};
 			m_Model.Selected.clear();
 			m_Model.Selected.insert(newPath);
 			m_Model.LastSelected = newPath;

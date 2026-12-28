@@ -2,6 +2,7 @@
 #include "World/Core/Input.h"
 #include "World/Core/KeyCodes.h"
 #include "World/Core/Log.h"
+#include "World/Core/Sha256.h"
 #include "World/Core/Timestep.h"
 #include "World/Core/WorldContext.h"
 #include "World/Gameplay/Framework/EventBus.h"
@@ -21,11 +22,13 @@
 #include "World/UI/UiThemeResolver.h"
 #include "World/Utils/Paths.h"
 
+#include <yaml-cpp/yaml.h>
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -186,6 +189,195 @@ namespace
 		}
 	}
 
+	std::string ReadBinary(const fs::path& file)
+	{
+		std::ifstream input(file, std::ios::binary);
+		CHECK(input);
+		return {std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
+	}
+
+	void WriteBinary(const fs::path& file, const std::string& data)
+	{
+		fs::create_directories(file.parent_path());
+		std::ofstream output(file, std::ios::binary | std::ios::trunc);
+		output << data;
+		output.close();
+		CHECK(output && ReadBinary(file) == data);
+	}
+
+	void TestThemeDraft(const fs::path& root, UiDocument page)
+	{
+		// Keep the real HUD navigation and its authored button properties. Its
+		// selected theme deliberately does not exist until after the preview.
+		page.Nodes.erase(std::remove_if(page.Nodes.begin(), page.Nodes.end(),
+			[](const UiNode& node) { return node.Id != "navigation"; }), page.Nodes.end());
+		page.Theme = "ui/Preview.wuitheme";
+		auto draft = YAML::Load(NeutralUiThemeYaml("ui/soft"));
+		draft["Id"] = NewUiKey();
+		draft["Palette"]["Button"] = "#2A3B4CFF";
+		draft["Radius"] = 13;
+		draft["DurationMs"] = 172;
+		draft["HighContrast"] = true;
+		draft["Controls"]["Button"]["shadowSize"] = 9;
+		const auto yaml = YAML::Dump(draft);
+		const auto authored = UiDocumentIO::Serialize(page);
+		std::string error;
+		UiScreen screen;
+		CHECK(screen.BuildThemePreview(page, yaml, &error) && error.empty());
+		CHECK(UiDocumentIO::Serialize(page) == authored && UiHighContrast(screen.Document()));
+		CHECK(Near(screen.GameTheme().Radius, 13) && Near(screen.GameTheme().AnimFastMs, 172));
+		const auto* button = screen.Find("inventory_button");
+		CHECK(button && button->Source->FindProp("fontSize") && button->Source->FindProp("fontSize")->Value == "15");
+		CHECK(button->Source->FindProp("shadowSize") && button->Source->FindProp("shadowSize")->Value == "9");
+		const auto size = page.Design.Resolution;
+		const auto vp = ComputeUiViewport(page.Design, page.SafeArea, { size, 1.0f });
+		CHECK(screen.Layout(vp));
+		const auto box = vp.DesignRectToPhysical(button->Rect);
+		Wui::WuiContext ctx;
+		Wui::WuiInputState input;
+		input.ViewportSize = size;
+		ctx.BeginFrame(input);
+		const auto paint = UiPainter::Paint(ctx, screen);
+		CHECK(paint.Ok() && paint.Warnings.empty());
+		CHECK(std::any_of(ctx.Commands().begin(), ctx.Commands().end(), [&](const auto& cmd) {
+			return cmd.Kind == Wui::WuiDrawKind::Rect && Near(cmd.Rect.X, box.X) && Near(cmd.Rect.Y, box.Y)
+				&& Near(cmd.Color.R, 42.0f / 255) && Near(cmd.Color.G, 59.0f / 255) && Near(cmd.Color.B, 76.0f / 255)
+				&& Near(cmd.Rounding, 13 * vp.Scale) && Near(cmd.ShadowSize, 9 * vp.Scale);
+		}));
+		ctx.EndFrame();
+		for (const auto* bad : { "Controls: [", "FormatVersion: 1\nControls: {}\nPalette: {Text: invalid}",
+			"FormatVersion: 1\nControls: {}\nPalette: {}\nRadius: .nan",
+			"FormatVersion: 1\nControls: {Button: {skin: [invalid]}}\nPalette: {}",
+			"FormatVersion: 1\nControls: {}\nPalette: {}\nHighContrast: invalid" })
+		{
+			auto copy = page;
+			ResolveGameThemeDraft(copy, bad, error);
+			CHECK(!error.empty() && UiDocumentsEquivalent(copy, page));
+			CHECK(!screen.BuildThemePreview(page, bad, &error) && !error.empty());
+			CHECK(screen.Find("inventory_button") == button && Near(screen.GameTheme().Radius, 13));
+		}
+		CHECK(!fs::exists(root / page.Theme));
+		WriteBinary(root / page.Theme, yaml);
+		UiScreen loaded;
+		CHECK(loaded.Build(page, &error) && loaded.ThemeDiagnostic().empty());
+		CHECK(UiDocumentsEquivalent(loaded.Document(), screen.Document()));
+		CHECK(Near(loaded.GameTheme().ButtonBg.R, screen.GameTheme().ButtonBg.R));
+		SetUiHighContrast(page, false);
+		CHECK(screen.BuildThemePreview(page, yaml, &error) && !UiHighContrast(screen.Document()));
+	}
+
+	void TestCustomPackage(const fs::path& root, const UiDocument& page,
+		const std::function<TextureAssetFile(const std::string&, const std::string&)>& checkPage)
+	{
+		const auto digest = [](const std::string& bytes) {
+			return Crypto::Sha256Hex(Crypto::Sha256(reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size()));
+		};
+		// Derive a real project package from shipped artwork. The manifest file,
+		// package name, theme and dependency basenames are deliberately different.
+		const auto engine = Paths::EngineContentRoot();
+		const auto art = engine / "ui/themes";
+		const std::string manifest = "studio/packs/HUD.WUIPACKAGE", theme = "studio/styles/artist.wuitheme";
+		const std::string atlas = "studio/atlases/tiles.watlas", texture = "studio/textures/pixels.wtex";
+		auto style = YAML::Load(ReadBinary(art / "Orbit.wuitheme"));
+		style["Id"] = NewUiKey();
+		style["Controls"]["Panel"]["skin"] = atlas;
+		style["Controls"]["Button"]["skin"] = atlas;
+		style["Controls"]["Image"]["atlas"] = atlas;
+		auto tiles = YAML::Load(ReadBinary(art / "Orbit.watlas"));
+		tiles["TexturePath"] = texture;
+		WriteBinary(root / theme, YAML::Dump(style));
+		WriteBinary(root / atlas, YAML::Dump(tiles));
+		WriteBinary(root / texture, ReadBinary(art / "Orbit.wtex"));
+		YAML::Node spec;
+		spec["FormatVersion"] = 1;
+		spec["Name"] = "Winter Pack";
+		spec["Version"] = "1.0.0";
+		spec["Source"] = manifest;
+		spec["Theme"] = theme;
+		for (const auto& path : { theme, atlas, texture }) spec["Files"][path] = digest(ReadBinary(root / path));
+		const auto valid = YAML::Dump(spec);
+		std::string error, selected = page.Theme;
+		UiThemePackagePreview preview;
+		const auto reject = [&](const std::string& text) {
+			WriteBinary(root / manifest, text);
+			CHECK(!PreviewUiThemePackage(manifest, root, &page, preview, error));
+			CHECK(!error.empty() && preview.SourceTheme.empty() && preview.Files.empty());
+			CHECK(!InstallUiThemePackage(manifest, root, selected, error, &page));
+			CHECK(!error.empty() && selected == page.Theme && !fs::exists(root / "ui/theme-packs"));
+		};
+		for (const auto& field : std::vector<std::pair<std::string, std::string>> {
+			{ "Name", "../outside" }, { "Name", "NUL" }, { "Version", "1..2" }, { "Version", "1/2" },
+			{ "Source", "studio/other.wuipackage" }, { "Theme", "../outside.wuitheme" }, { "FormatVersion", "2" } })
+		{
+			auto invalid = YAML::Load(valid);
+			invalid[field.first] = field.second;
+			reject(YAML::Dump(invalid));
+		}
+		reject(valid + "\nName: second");
+		auto invalid = YAML::Load(valid);
+		CHECK(invalid["Files"].remove(texture));
+		reject(YAML::Dump(invalid));
+		for (const auto& extra : { "studio/unreferenced.wtex", "studio/other/PIXELS.wtex", "../escape.wtex" })
+		{
+			auto extraFile = YAML::Load(valid);
+			extraFile["Files"][extra] = digest(ReadBinary(root / texture));
+			reject(YAML::Dump(extraFile));
+		}
+		const auto pristine = ReadBinary(root / texture);
+		WriteBinary(root / texture, pristine + "X");
+		reject(valid);
+		WriteBinary(root / texture, pristine);
+		for (const auto& source : { "../" + manifest, "studio/../" + manifest, (root / manifest).generic_u8string() })
+			CHECK(!PreviewUiThemePackage(source, root, nullptr, preview, error));
+		CHECK(IsManagedUiThemeAsset(manifest));
+		CHECK(PreviewUiThemePackage(manifest, root, &page, preview, error));
+		CHECK(preview.Source == manifest && preview.SourceTheme == theme && preview.Name == "Winter Pack");
+		CHECK(preview.Digest == digest(valid) && preview.Files.size() == 3 && !fs::exists(root / "ui/theme-packs"));
+		CHECK(InstallUiThemePackage(manifest, root, selected, error, &page, preview.Digest));
+		const auto first = selected;
+		const auto directory = fs::u8path(first).parent_path();
+		const auto lock = root / directory / "theme.lock.yaml";
+		const auto locked = ReadBinary(lock);
+		CHECK(first == preview.Theme && YAML::Load(locked)["Source"].as<std::string>() == manifest);
+		CHECK(InstallUiThemePackage(manifest, root, selected, error, &page, preview.Digest));
+		CHECK(first == selected && ReadBinary(lock) == locked);
+		spec["Version"] = "1.1.0";
+		WriteBinary(root / manifest, YAML::Dump(spec));
+		CHECK(!InstallUiThemePackage(manifest, root, selected, error, &page, preview.Digest) && selected == first);
+		CHECK(PreviewUiThemePackage(manifest, root, &page, preview, error));
+		CHECK(InstallUiThemePackage(manifest, root, selected, error, &page, preview.Digest) && first != selected);
+		CHECK(ReadBinary(lock) == locked);
+		fs::rename(root / "studio", root / "offline");
+		TextureAtlas::ClearCache();
+		const auto firstTexture = checkPage(first, directory.generic_u8string() + "/");
+		const auto secondTexture = checkPage(selected, fs::u8path(selected).parent_path().generic_u8string() + "/");
+		CHECK(firstTexture.Payload == secondTexture.Payload && firstTexture.Settings.Identity != secondTexture.Settings.Identity);
+		CHECK(!CopyUiThemeAsset(first, root, root / directory / "overwrite.wuitheme", error));
+		CHECK(!CopyUiThemeAsset(first, root, root / "engine/user.wuitheme", error));
+		CHECK(CopyUiThemeAsset(first, root, root / "ui/FromWinter.wuitheme", error));
+		auto changed = YAML::Load(locked);
+		changed["Source"] = "../invalid.wuipackage";
+		WriteBinary(lock, YAML::Dump(changed));
+		CHECK(!CopyUiThemeAsset(first, root, root / "ui/broken.wuitheme", error));
+		CHECK(!fs::exists(root / "ui/broken.wuitheme"));
+		CHECK(checkPage("ui/FromWinter.wuitheme", "ui/theme-assets-").Payload == firstTexture.Payload);
+
+		// A newly mounted engine pack is discoverable both by actual path and
+		// by its convenient short name. Never change the checked-in engine.
+		const auto mounted = root / "mounted";
+		for (const auto* file : { "Orbit.wuitheme", "Orbit.watlas", "Orbit.wtex" })
+			WriteBinary(mounted / "ui/themes" / file, ReadBinary(art / file));
+		auto shipped = YAML::Load(ReadBinary(art / "Orbit.wuipackage"));
+		shipped["Name"] = "Studio";
+		shipped["Source"] = "engine/ui/themes/Studio.wuipackage";
+		WriteBinary(mounted / "ui/themes/Studio.wuipackage", YAML::Dump(shipped));
+		Paths::SetEngineContentRootOverride(mounted);
+		CHECK(PreviewUiThemePackage("engine/ui/themes/Studio.wuipackage", root, &page, preview, error));
+		CHECK(InstallUiThemePackage("Studio", root, selected, error, &page, preview.Digest));
+		Paths::SetEngineContentRootOverride(engine);
+		CHECK(selected == preview.Theme && fs::is_regular_file(root / selected));
+	}
+
 	void TestThemePackages(const fs::path& assets)
 	{
 		const auto root = fs::temp_directory_path() / ("we-locked-theme-" + NewUiKey());
@@ -242,6 +434,7 @@ namespace
 			CHECK(Near(independent.GameTheme().Radius, screen.GameTheme().Radius));
 		}
 		Paths::SetEngineContentRootOverride(restore.Engine);
+		TestThemeDraft(root, original);
 		const auto checkPage = [&](const std::string& logical, const std::string& expectedPrefix)
 		{
 			UiDocument page = original;
@@ -300,6 +493,7 @@ namespace
 			CHECK(LoadTextureAssetFile(root / fs::u8path(atlas->GetTexturePath()), texture, error));
 			return texture;
 		};
+		TestCustomPackage(root, original, checkPage);
 		for (const std::string name : { "Ember", "Orbit", "Plain", "Pop" })
 		{
 			auto missing = original;
@@ -320,7 +514,21 @@ namespace
 			CHECK(selected == original.Theme && !fs::exists(root / dir));
 			CHECK(InstallUiThemePackage(name, root, selected, error, &original, info.Digest));
 			CHECK(selected == info.Theme && fs::is_regular_file(root / dir / "theme.lock.yaml"));
+			// A v1 checkout can have CRLF text files. Re-install must verify
+			// the group in place, without requiring any new metadata or rewrite.
+			const auto lockFile = root / dir / "theme.lock.yaml";
+			std::string legacy;
+			for (char ch : ReadBinary(lockFile))
+			{
+				if (ch == '\n') legacy.push_back('\r');
+				legacy.push_back(ch);
+			}
+			const auto old = YAML::Load(legacy);
+			CHECK(old["FormatVersion"].as<int>() == 1 && old["Source"].as<std::string>() == info.Source);
+			CHECK(old["Files"].size() == 3 && !old["SourceTheme"]);
+			WriteBinary(lockFile, legacy);
 			CHECK(InstallUiThemePackage(name, root, selected, error, &original, info.Digest) && selected == info.Theme);
+			CHECK(ReadBinary(lockFile) == legacy);
 			TextureAssetFile engine;
 			CHECK(LoadTextureAssetFile(Paths::EngineContentRoot() / "ui/themes" / (name + ".wtex"), engine, error));
 			Paths::SetEngineContentRootOverride(emptyEngine);

@@ -1,5 +1,6 @@
 #include "wldpch.h"
 #include "Texture/TextureArtifactBaker.h"
+#include "WUI/Common/ThemeAssetProtection.h"
 
 #include "WUI/Panels/TextureSettingsPanel.h"
 
@@ -70,6 +71,11 @@ namespace World
 		{
 			outError.clear();
 			const std::filesystem::path artifactFile = ArtifactPathForSource(byteSourceFile);
+			if (IsProtectedThemeAsset(artifactFile))
+			{
+				outError = "Cannot overwrite a read-only theme artifact: " + artifactFile.u8string();
+				return false;
+			}
 			std::string writeError;
 			if (!WriteFileBytesAtomic(artifactFile, artifactBytes, writeError))
 			{
@@ -78,7 +84,7 @@ namespace World
 			}
 			const std::filesystem::path legacyArtifact = LegacyArtifactPathForSource(byteSourceFile);
 			std::error_code legacyError;
-			if (std::filesystem::is_regular_file(legacyArtifact, legacyError)
+			if (!IsProtectedThemeAsset(legacyArtifact) && std::filesystem::is_regular_file(legacyArtifact, legacyError)
 				&& std::filesystem::remove(legacyArtifact, legacyError))
 				WLD_CORE_INFO("[texture] removed legacy artifact copy: {0}",
 					legacyArtifact.filename().generic_string());

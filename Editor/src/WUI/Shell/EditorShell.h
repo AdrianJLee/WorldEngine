@@ -169,6 +169,8 @@ namespace World
 		TilemapEditorPanel* FindTilemapPanel(const std::string& logicalPath);
 		// Dynamic material panels (material:<path>) instantiated on restore.
 		void EnsureMaterialPanelFromId(const std::string& panelId);
+		void EnsureUiThemePanelFromId(const std::string& panelId);
+		void EnsureAssetInfoPanelFromId(const std::string& panelId);
 		void EnsureClothPanelFromId(const std::string& panelId);
 		void EnsureModelPanelFromId(const std::string& panelId);
 		void EnsurePrefabPanelFromId(const std::string& panelId);
@@ -349,6 +351,9 @@ namespace World
 		void HideFloatPanel(const std::string& panel, Wui::WuiContext* ctx);
 		bool InterceptClothClose(const std::string& panel, bool wholeWindow, const std::function<void()>& resume = {});
 		void UpdateClothDocuments();
+		void DrawThemeCloseModal(Wui::WuiContext& ctx);
+		std::string m_ThemePendingClose, m_ThemeCloseError;
+		std::function<void()> m_ThemeCloseResume;
 // ----------------------------------------------------------------------------
 		void StripIndependentPanelsFromTree(Wui::DockLayout& layout) const;
 		void RestoreDockedPanelsFromFloat(Wui::DockLayout& layout) const;

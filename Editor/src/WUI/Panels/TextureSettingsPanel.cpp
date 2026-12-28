@@ -1,5 +1,6 @@
 #include "TextureSettingsPanel_Internal.h"
 #include "WUI/Common/PanelTargets.h"
+#include "WUI/Common/ThemeAssetProtection.h"
 
 namespace World
 {
@@ -8,6 +9,34 @@ using namespace TextureSettingsPanelDetail;
 
 namespace TextureSettingsPanelDetail
 {
+namespace
+{
+	std::string ThemeReadOnlyHint()
+	{
+		return Wui::Tr("panel.theme.asset_read_only", "This theme asset is read-only. Copy it to a writable project folder to edit it.");
+	}
+
+	void ReadOnlyTextureValue(Wui::WuiContext& ctx, Wui::WuiId id, const Wui::WuiRect& rect,
+		const Wui::WuiTheme& theme, const std::string& label, const std::string& value)
+	{
+		Wui::PanelBackground(ctx, rect, theme.PanelBg, theme.Radius);
+		Wui::LiteralLabel(ctx, {rect.X + theme.Pad, rect.Y, std::max(0.f, rect.W - 2 * theme.Pad), rect.H},
+			EllipsizeToWidth(ctx, value, rect.W - 2 * theme.Pad, theme.FontSizeBody), theme.TextMuted, theme.FontSizeBody);
+		Wui::WuiAccessNode node;
+		node.Id = id;
+		node.Window = Wui::WuiAccessibility::Get().CurrentWindow();
+		node.Panel = Wui::WuiAccessibility::Get().CurrentPanel();
+		node.Kind = "text";
+		node.Label = label;
+		node.Value = value;
+		node.Tooltip = value + "\n" + ThemeReadOnlyHint();
+		node.Rect = rect;
+		node.Interactive = node.Enabled = false;
+		node.Localized = true;
+		Wui::WuiAccessibility::Get().Register(node);
+		Wui::Tooltip(ctx, rect, node.Tooltip);
+	}
+}
 
 double WallClockSeconds(){
 			return std::chrono::duration<double>(
@@ -37,6 +66,7 @@ bool ReadFileBytes(const std::filesystem::path& path, std::vector<uint8_t>& out,
 
 
 bool WriteFileBytesAtomic(const std::filesystem::path& path, const std::vector<uint8_t>& bytes, std::string& error){
+			if (Editor::IsProtectedThemeAsset(path)) { error = ThemeReadOnlyHint(); return false; }
 			std::error_code directoryError;
 			if (!path.parent_path().empty())
 				std::filesystem::create_directories(path.parent_path(), directoryError);
@@ -467,6 +497,11 @@ bool CreateTextureAssetForSource(const std::filesystem::path& contentRoot, const
 				return false;
 			}
 			const std::filesystem::path assetFile = ResolveTextureDiskPath(contentRoot, assetLogical);
+			if (IsProtectedThemeAsset(assetFile))
+			{
+				outError = ThemeReadOnlyHint();
+				return false;
+			}
 			if (std::filesystem::exists(assetFile, existsError))
 			{
 				outError = "texture asset already exists: " + assetLogical;
@@ -629,8 +664,7 @@ void TextureSettingsPanel::RequestOpenAsset(const std::string& logicalPath, bool
 			m_DraftDirty = true;
 			InvalidatePreviewTextures();
 		}
-		if (resetConfirm)
-			m_PendingResetConfirm = true;
+		m_PendingResetConfirm = resetConfirm;
 		WLD_CORE_INFO("[texture] settings panel: open '{0}'{1}", m_AssetLogical,
 			resetConfirm ? " (reset confirm)" : "");
 	}
@@ -1354,6 +1388,8 @@ std::string TextureSettingsPanel::ArtifactSummary() const{
 				{ { "detail", m_Artifact.Detail } });
 		if (m_Artifact.State == Editor::TextureArtifactState::NoArtifact)
 		{
+			if (m_Ctx && m_Ctx->Persist<bool>(Wui::HashId("texture.theme.read_only"), false))
+				return Wui::Tr("panel.texture.status.not_baked", "Not baked");
 			return Wui::TrFormat("panel.texture.status.no_artifact",
 				"No artifact yet ({name}) — press Apply or Reimport to bake it",
 				{ { "name", std::filesystem::path(ArtifactAbsolutePath()).filename().generic_string() } });
@@ -1435,6 +1471,32 @@ void TextureSettingsPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& re
 		EnsureDraftPreview();
 		SelectShownPreview();
 
+		// Only cache the presentation state. Save/reset recheck the physical
+		// destination at execution, including commands queued by other windows.
+		struct ProtectionState { std::filesystem::path File; double NextCheck = 0; };
+		auto& protection = ctx.Persist<ProtectionState>(Wui::HashId("texture.theme.protection"), {});
+		auto& readOnly = ctx.Persist<bool>(Wui::HashId("texture.theme.read_only"), false);
+		const auto file = Editor::ResolveTextureDiskPath(m_ContentRoot, m_AssetLogical);
+		const double now = WallClockSeconds();
+		if (file != protection.File || now >= protection.NextCheck || m_PendingResetConfirm || m_ResetConfirmOpen)
+		{
+			protection.File = file;
+			protection.NextCheck = now + 0.5;
+			readOnly = Editor::IsProtectedThemeAsset(file)
+				|| Editor::IsProtectedThemeAsset(ArtifactPathForSource(file))
+				|| Editor::IsProtectedThemeAsset(LegacyArtifactPathForSource(file));
+		}
+		if (readOnly && (m_PendingResetConfirm || m_ResetConfirmOpen))
+		{
+			m_PendingResetConfirm = false;
+			m_ResetConfirmOpen = false;
+			if (ctx.Modal() == Wui::HashId("texture.reset.modal"))
+			{
+				ctx.ClearModal();
+				host.SetPanelModalOwner(std::string());
+			}
+			host.Notify(ThemeReadOnlyHint());
+		}
 		if (m_PendingResetConfirm)
 		{
 			m_PendingResetConfirm = false;
@@ -1547,6 +1609,15 @@ void TextureSettingsPanel::DrawHeader(Wui::WuiContext& ctx, const Wui::WuiTheme&
 		Wui::Label(ctx, { x, y }, title, theme.Text, theme.FontSizeTitle);
 		y += theme.FontSizeTitle + theme.PadSmall;
 
+		if (ctx.Persist<bool>(Wui::HashId("texture.theme.read_only"), false))
+		{
+			const auto hint = ThemeReadOnlyHint();
+			const Wui::WuiRect row { x, y, width, theme.ControlHeight };
+			Wui::LiteralLabel(ctx, row, EllipsizeToWidth(ctx, hint, width, theme.FontSizeSmall),
+				theme.Warning, theme.FontSizeSmall);
+			Wui::Tooltip(ctx, row, hint);
+			y += row.H + theme.PadSmall;
+		}
 		if (!m_LoadError.empty())
 		{
 			Wui::Label(ctx, { x, y },
@@ -1839,6 +1910,7 @@ void TextureSettingsPanel::DrawPropertiesColumn(Wui::WuiContext& ctx, const Wui:
 
 
 float TextureSettingsPanel::DrawSourceRow(Wui::WuiContext& ctx, const Wui::WuiTheme& theme, const Wui::WuiRect& rect, float y){
+		const bool readOnly = ctx.Persist<bool>(Wui::HashId("texture.theme.read_only"), false);
 		const float x = rect.X;
 		const float width = rect.W;
 		const float buttonW = std::clamp(width * 0.5f, 96.0f, 150.0f);
@@ -1851,15 +1923,15 @@ float TextureSettingsPanel::DrawSourceRow(Wui::WuiContext& ctx, const Wui::WuiTh
 			EllipsizeToWidth(ctx, Wui::Tr("panel.texture.source", "Import source"), labelRect.W,
 				theme.FontSizeBody),
 			theme.TextMuted, theme.FontSizeBody);
-		Wui::Tooltip(ctx, labelRect, Wui::Tr("panel.texture.source.tooltip",
+		Wui::Tooltip(ctx, labelRect, readOnly ? ThemeReadOnlyHint() : Wui::Tr("panel.texture.source.tooltip",
 			"Optional: content-root relative path of the image this single-file asset was imported "
 			"from. The asset stores the source bytes itself, so an empty path (or a source image that "
 			"moved away) still works; type a path and press Apply to re-embed that image."));
 		const Wui::WuiRect browseRect { x + width - revealW - theme.PadSmall - browseW, y, browseW, theme.ControlHeight };
 		const Wui::WuiRect revealRect { x + width - revealW, y, revealW, theme.ControlHeight };
 		if (Wui::ButtonEx(ctx, Wui::HashId("texture.field.source.browse"), browseRect,
-				Wui::Tr("panel.texture.source.browse", "Replace…"), theme, !m_AssetLogical.empty(), false,
-				Wui::Tr("panel.texture.source.browse.tooltip",
+				Wui::Tr("panel.texture.source.browse", "Replace…"), theme, !readOnly && !m_AssetLogical.empty(), false,
+				readOnly ? ThemeReadOnlyHint() : Wui::Tr("panel.texture.source.browse.tooltip",
 					"Pick an external image (.png/.jpg/.tga/.bmp) to re-embed into this .wtex without copying raw images into Content.")))
 		{
 			const std::string picked = FileDialogs::OpenFile(
@@ -1892,8 +1964,13 @@ float TextureSettingsPanel::DrawSourceRow(Wui::WuiContext& ctx, const Wui::WuiTh
 		a11y.Label = Wui::Tr("panel.texture.source", "Import source");
 		a11y.Placeholder = Wui::Tr("panel.texture.source.placeholder",
 			"(embedded bytes — optional import source)");
-		const bool committed = Wui::TextFieldEx(ctx, Wui::HashId("texture.field.source"),
-			{ x, y, width, theme.ControlHeight }, m_SourceBuffer, theme, m_SourceError, &a11y);
+		const auto sourceId = Wui::HashId("texture.field.source");
+		const Wui::WuiRect sourceRect { x, y, width, theme.ControlHeight };
+		if (readOnly)
+			ReadOnlyTextureValue(ctx, sourceId, sourceRect, theme, a11y.Label,
+				m_SourceBuffer.empty() ? a11y.Placeholder : m_SourceBuffer);
+		const bool committed = !readOnly && Wui::TextFieldEx(ctx, sourceId,
+			sourceRect, m_SourceBuffer, theme, m_SourceError, &a11y);
 		y += theme.ControlHeight;
 		if (!m_SourceError.empty())
 			y += theme.FontSizeCaption + 3.0f;
@@ -1938,7 +2015,7 @@ float TextureSettingsPanel::DrawSourceRow(Wui::WuiContext& ctx, const Wui::WuiTh
 		else if (m_LegacyAsset)
 		{
 			formCode = m_SourceLogical.empty() ? "legacy-broken" : "legacy";
-			form = m_AssetFormNote.empty()
+			form = readOnly ? ThemeReadOnlyHint() : m_AssetFormNote.empty()
 				? Wui::Tr("panel.texture.form.legacy",
 					"Old-style settings file (no embedded bytes). Press Apply to re-import it as a "
 					"single-file asset.")
@@ -1997,6 +2074,7 @@ float TextureSettingsPanel::DrawSourceRow(Wui::WuiContext& ctx, const Wui::WuiTh
 
 
 float TextureSettingsPanel::DrawFields(Wui::WuiContext& ctx, const Wui::WuiTheme& theme, const Wui::WuiRect& rect, float y){
+		const bool readOnly = ctx.Persist<bool>(Wui::HashId("texture.theme.read_only"), false);
 		const float rowH = FieldRowHeight(theme);
 		const float x = rect.X;
 		const float width = rect.W;
@@ -2014,6 +2092,25 @@ float TextureSettingsPanel::DrawFields(Wui::WuiContext& ctx, const Wui::WuiTheme
 		{
 			return Wui::WuiRect { x, rowTop + theme.ControlHeight, width, controlH };
 		};
+		const auto combo = [&](const char* key, const std::string& label,
+			const std::vector<std::string>& options, int& selected)
+		{
+			const auto id = Wui::HashId(key);
+			if (!readOnly) return Wui::Combo(ctx, id, controlRect(y), label, options, selected, theme);
+			ReadOnlyTextureValue(ctx, id, controlRect(y), theme, label,
+				selected >= 0 && static_cast<size_t>(selected) < options.size() ? options[selected] : "—");
+			return false;
+		};
+		const auto check = [&](const char* key, const std::string& label, bool& value)
+		{
+			const auto id = Wui::HashId(key);
+			const auto row = controlRect(y);
+			if (!readOnly) return Wui::Checkbox(ctx, id,
+				{ row.X, row.Y, std::min(row.W, 120.0f), row.H }, std::string(), value, theme);
+			ReadOnlyTextureValue(ctx, id, row, theme, label, value ? Wui::Tr("panel.texture.option.on", "On")
+				: Wui::Tr("panel.texture.option.off", "Off"));
+			return false;
+		};
 
 		// ---- usage ----
 		{
@@ -2030,8 +2127,7 @@ float TextureSettingsPanel::DrawFields(Wui::WuiContext& ctx, const Wui::WuiTheme
 					"How the texture is sampled: it picks the default compression / sRGB / mip policy "
 					"(color → BC7, normal → BC5 + rebuilt Z, data → BC4, UI → uncompressed, no mips)."),
 				y);
-			if (Wui::Combo(ctx, Wui::HashId("texture.field.usage"), controlRect(y),
-					Wui::Tr("panel.texture.usage", "Usage"), options, selected, theme)
+			if (combo("texture.field.usage", Wui::Tr("panel.texture.usage", "Usage"), options, selected)
 				&& selected >= 0 && selected <= static_cast<int>(TextureUsage::Ui))
 			{
 				m_Settings.Usage = static_cast<TextureUsage>(selected);
@@ -2057,8 +2153,7 @@ float TextureSettingsPanel::DrawFields(Wui::WuiContext& ctx, const Wui::WuiTheme
 					"Block format of the baked artifact. Auto follows usage. The preview re-bakes "
 					"automatically a moment after a change; Apply / Reimport write it to disk."),
 				y);
-			if (Wui::Combo(ctx, Wui::HashId("texture.field.compression"), controlRect(y),
-					Wui::Tr("panel.texture.compression", "Compression"), options, selected, theme)
+			if (combo("texture.field.compression", Wui::Tr("panel.texture.compression", "Compression"), options, selected)
 				&& selected >= 0 && selected <= static_cast<int>(TextureCompression::BC3))
 			{
 				m_Settings.Compression = static_cast<TextureCompression>(selected);
@@ -2079,8 +2174,7 @@ float TextureSettingsPanel::DrawFields(Wui::WuiContext& ctx, const Wui::WuiTheme
 					"Hardware sRGB decode on sampling. Auto = on for color / UI usage, off for data "
 					"textures (normal / AO / roughness) — the most common source of wrong-looking colors."),
 				y);
-			if (Wui::Combo(ctx, Wui::HashId("texture.field.srgb"), controlRect(y),
-					Wui::Tr("panel.texture.srgb", "sRGB"), options, selected, theme))
+			if (combo("texture.field.srgb", Wui::Tr("panel.texture.srgb", "sRGB"), options, selected))
 			{
 				if (selected == 0)
 					m_Settings.SrgbExplicit = false;
@@ -2106,8 +2200,7 @@ float TextureSettingsPanel::DrawFields(Wui::WuiContext& ctx, const Wui::WuiTheme
 					"Bake a mip chain (auto = on for every usage except UI). Mips fix the shimmering of "
 					"distant surfaces; UI atlases stay single-level."),
 				y);
-			if (Wui::Combo(ctx, Wui::HashId("texture.field.mipmaps"), controlRect(y),
-					Wui::Tr("panel.texture.mipmaps", "Mipmaps"), options, selected, theme))
+			if (combo("texture.field.mipmaps", Wui::Tr("panel.texture.mipmaps", "Mipmaps"), options, selected))
 			{
 				if (selected == 0)
 					m_Settings.MipmapsExplicit = false;
@@ -2133,8 +2226,7 @@ float TextureSettingsPanel::DrawFields(Wui::WuiContext& ctx, const Wui::WuiTheme
 					"Downsampling filter for the mip chain: gamma-correct averages in linear space "
 					"(sRGB textures keep their brightness), box averages the raw bytes."),
 				y);
-			if (Wui::Combo(ctx, Wui::HashId("texture.field.mip_filter"), controlRect(y),
-					Wui::Tr("panel.texture.mip_filter", "Mip filter"), options, selected, theme)
+			if (combo("texture.field.mip_filter", Wui::Tr("panel.texture.mip_filter", "Mip filter"), options, selected)
 				&& selected >= 0 && selected <= static_cast<int>(TextureMipFilter::GammaCorrect))
 			{
 				m_Settings.MipFilter = static_cast<TextureMipFilter>(selected);
@@ -2154,7 +2246,10 @@ float TextureSettingsPanel::DrawFields(Wui::WuiContext& ctx, const Wui::WuiTheme
 			Wui::WuiNumberStyle style;
 			style.Unit = "px";
 			style.Steppers = true;
-			if (Wui::NumberFieldInt(ctx, Wui::HashId("texture.field.max_size"), controlRect(y), value, 0,
+			if (readOnly)
+				ReadOnlyTextureValue(ctx, Wui::HashId("texture.field.max_size"), controlRect(y), theme,
+					Wui::Tr("panel.texture.max_size", "Max size"), std::to_string(value) + " px");
+			else if (Wui::NumberFieldInt(ctx, Wui::HashId("texture.field.max_size"), controlRect(y), value, 0,
 					16384, theme, style)
 				&& value >= 0)
 			{
@@ -2176,8 +2271,7 @@ float TextureSettingsPanel::DrawFields(Wui::WuiContext& ctx, const Wui::WuiTheme
 				Wui::Tr("panel.texture.wrap.tooltip",
 					"Sampler address mode, baked into the artifact header and applied by the runtime."),
 				y);
-			if (Wui::Combo(ctx, Wui::HashId("texture.field.wrap"), controlRect(y),
-					Wui::Tr("panel.texture.wrap", "Wrap"), options, selected, theme)
+			if (combo("texture.field.wrap", Wui::Tr("panel.texture.wrap", "Wrap"), options, selected)
 				&& selected >= 0 && selected <= static_cast<int>(TextureWrap::Mirror))
 			{
 				m_Settings.Wrap = static_cast<TextureWrap>(selected);
@@ -2198,8 +2292,7 @@ float TextureSettingsPanel::DrawFields(Wui::WuiContext& ctx, const Wui::WuiTheme
 				Wui::Tr("panel.texture.filter.tooltip",
 					"Minification / magnification filter. Trilinear equals bilinear when mipmaps are off."),
 				y);
-			if (Wui::Combo(ctx, Wui::HashId("texture.field.filter"), controlRect(y),
-					Wui::Tr("panel.texture.filter", "Filter"), options, selected, theme)
+			if (combo("texture.field.filter", Wui::Tr("panel.texture.filter", "Filter"), options, selected)
 				&& selected >= 0 && selected <= static_cast<int>(TextureFilter::Trilinear))
 			{
 				m_Settings.Filter = static_cast<TextureFilter>(selected);
@@ -2216,7 +2309,10 @@ float TextureSettingsPanel::DrawFields(Wui::WuiContext& ctx, const Wui::WuiTheme
 					"1..16; the runtime clamps it to the device limit. Higher values keep slanted "
 					"surfaces sharp."),
 				y);
-			if (Wui::StepperInt(ctx, Wui::HashId("texture.field.anisotropy"), controlRect(y), value, 1, 16,
+			if (readOnly)
+				ReadOnlyTextureValue(ctx, Wui::HashId("texture.field.anisotropy"), controlRect(y), theme,
+					Wui::Tr("panel.texture.anisotropy", "Anisotropy"), std::to_string(value));
+			else if (Wui::StepperInt(ctx, Wui::HashId("texture.field.anisotropy"), controlRect(y), value, 1, 16,
 					theme, Wui::WuiNumberStyle {}))
 			{
 				m_Settings.Anisotropy = static_cast<uint32_t>(value);
@@ -2232,9 +2328,7 @@ float TextureSettingsPanel::DrawFields(Wui::WuiContext& ctx, const Wui::WuiTheme
 				Wui::Tr("panel.texture.premultiply_alpha.tooltip",
 					"Store premultiplied alpha in the artifact (UI / decal style blending)."),
 				y);
-			const Wui::WuiRect row = controlRect(y);
-			if (Wui::Checkbox(ctx, Wui::HashId("texture.field.premultiply_alpha"),
-					{ row.X, row.Y, std::min(row.W, 120.0f), row.H }, std::string(), value, theme))
+			if (check("texture.field.premultiply_alpha", Wui::Tr("panel.texture.premultiply_alpha", "Premultiply alpha"), value))
 			{
 				m_Settings.PremultiplyAlpha = value;
 				MarkSettingsDirty("premultiply_alpha");
@@ -2250,9 +2344,7 @@ float TextureSettingsPanel::DrawFields(Wui::WuiContext& ctx, const Wui::WuiTheme
 					"Bake the image flipped vertically. Content textures default to no flip (UV origin "
 					"top-left)."),
 				y);
-			const Wui::WuiRect row = controlRect(y);
-			if (Wui::Checkbox(ctx, Wui::HashId("texture.field.flip_y"),
-					{ row.X, row.Y, std::min(row.W, 120.0f), row.H }, std::string(), value, theme))
+			if (check("texture.field.flip_y", Wui::Tr("panel.texture.flip_y", "Flip Y"), value))
 			{
 				m_Settings.FlipY = value;
 				MarkSettingsDirty("flip_y");

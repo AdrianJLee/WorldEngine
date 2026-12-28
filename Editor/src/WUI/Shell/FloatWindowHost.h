@@ -47,6 +47,7 @@ namespace World
 		bool MovePanelTo(const std::string& panel, size_t index);
 		bool ActivatePanel(const std::string& panel);
 		std::string TakeCloseRequest();
+		std::string TakeAttachRequest();
 		std::string TakePendingTabDrag();
 		glm::vec2 TakePendingTabDragGrab() const;
 		void SetTabDropHighlight(bool highlighted) { m_TabDropHighlight = highlighted; }
@@ -66,12 +67,14 @@ namespace World
 	private:
 		void OnEvent(Event& e);
 		void RenderTabBar(Wui::WuiContext& ctx, const Wui::WuiRect& area);
-		void RenderWindowMenu(Wui::WuiContext& ctx, const Wui::WuiRect& bar);
+		void RenderWindowMenu(Wui::WuiContext& ctx);
+		void DismissWindowMenu();
 		void CaptureScreenSequence(float width, float height);
 		int m_CaptureFrame = 0;
 		int m_CaptureWritten = 0;
 		std::string m_PendingCapture;
-		bool m_MenuOpen = false;
+		std::string m_MenuPanel;
+		glm::vec2 m_MenuPosition {};
 		std::string TitleOf(const std::string& panel) const;
 
 		std::string m_Panel;
@@ -79,6 +82,7 @@ namespace World
 		std::vector<std::string> m_Panels;
 		size_t m_Active = 0;
 		std::string m_CloseRequest;
+		std::string m_AttachRequest;
 		std::string m_PendingTabDrag;
 		std::string m_PressedTab;
 		bool m_TabPressArmed = false;

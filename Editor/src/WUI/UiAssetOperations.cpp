@@ -1,6 +1,8 @@
 #include "WUI/UiAssetOperations.h"
+#include "WUI/Common/ThemeAssetProtection.h"
 #include "WUI/UiAssetReferences.h"
 #include "WUI/UiDocumentSession.h"
+#include "World/WUI/WuiLocalization.h"
 
 #include <algorithm>
 #include <cctype>
@@ -30,6 +32,12 @@ namespace World
 			return false;
 		}
 
+		bool ReadOnlyTheme(std::string* error)
+		{
+			return Fail(error, Wui::Tr("panel.theme.asset_read_only",
+				"This theme asset is read-only. Copy it to a writable project folder to edit it."));
+		}
+
 		bool Directory(const Path& path)
 		{
 			std::error_code ec;
@@ -43,6 +51,10 @@ namespace World
 
 		bool MoveExclusive(const Path& from, const Path& to, std::string* error)
 		{
+			// Re-check the actual publication paths, including case-only renames,
+			// staged copies and the reference transaction's temporary files.
+			if (Editor::ContainsProtectedThemeAssets(from) || Editor::IsProtectedThemeAsset(to))
+				return ReadOnlyTheme(error);
 			// A separate exists() check cannot prevent a concurrent creator winning
 			// between the check and the rename. Never request replacement here.
 #ifdef _WIN32
@@ -58,11 +70,13 @@ namespace World
 			return Fail(error, "Cannot move to " + to.u8string() + ": " + ec.message());
 		}
 
-		bool CheckPaths(const Path& from, const Path& to, std::string* error)
+		bool CheckPaths(const Path& from, const Path& to, bool moving, std::string* error)
 		{
 			if (from.empty() || to.empty() || to.filename().empty() || to.filename() == "." || to.filename() == "..")
 				return Fail(error, "Choose a file or folder name.");
 			if (!fs::exists(from)) return Fail(error, "Asset no longer exists: " + from.u8string());
+			if (Editor::IsProtectedThemeAsset(to) || (moving && Editor::ContainsProtectedThemeAssets(from)))
+				return ReadOnlyTheme(error);
 			if (fs::is_symlink(from)) return Fail(error, "Cannot move or copy a linked asset: " + from.u8string());
 			if (Directory(from))
 			{
@@ -155,7 +169,7 @@ namespace World
 		if (error) error->clear();
 		try
 		{
-			if (!CheckPaths(source, target, error)) return false;
+			if (!CheckPaths(source, target, true, error)) return false;
 			const auto from = fs::absolute(source).lexically_normal(), to = fs::absolute(target).lexically_normal();
 			if (from == to) return true;
 			if (!UiAssetReferences::Move(from, to, MoveExclusive, s_ReadScript, s_MoveWarning, error))
@@ -175,9 +189,10 @@ namespace World
 
 	bool UiAssetOperations::Copy(const Path& source, const Path& target, std::string* error)
 	{
+		if (error) error->clear();
 		try
 		{
-			if (!CheckPaths(source, target, error)) return false;
+			if (!CheckPaths(source, target, false, error)) return false;
 			if (fs::exists(target) || UiDocumentSession::Find(target))
 				return Fail(error, "Copy destination already exists: " + target.u8string());
 			if (!Directory(source))
@@ -189,6 +204,7 @@ namespace World
 			// Publish a complete tree at once. Never modify a pre-existing folder,
 			// even if a different process creates it while the copy is in progress.
 			const Path staging = target.parent_path() / (".ui-copy-" + UI::NewUiKey());
+			if (Editor::IsProtectedThemeAsset(staging)) return ReadOnlyTheme(error);
 			if (!fs::create_directory(staging)) return Fail(error, "Could not reserve a new copy folder.");
 			struct StagingGuard
 			{
@@ -199,9 +215,13 @@ namespace World
 			{
 				if (entry.is_symlink()) return Fail(error, "Cannot copy a linked asset: " + entry.path().u8string());
 				const Path relative = entry.path().lexically_relative(source);
+				// A writable parent named ui can still introduce a reserved
+				// theme-packs subtree when the staged directory is published.
+				const Path dest = staging / relative;
+				if (Editor::IsProtectedThemeAsset(target / relative) || Editor::IsProtectedThemeAsset(dest))
+					return ReadOnlyTheme(error);
 				if (UiDocumentSession::Find(target / relative))
 					return Fail(error, "An open draft occupies " + (target / relative).u8string());
-				const Path dest = staging / relative;
 				if (entry.is_directory()) fs::create_directory(dest);
 				else if (!Copy(entry.path(), dest, error))
 				{

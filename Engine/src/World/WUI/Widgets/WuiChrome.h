@@ -124,6 +124,17 @@ namespace World::Wui
 	WLD_API void AutoPopupAdvance(WuiContext& ctx, float deltaY);
 	WLD_API void AutoPopupSeparator(WuiContext& ctx, const WuiTheme& theme, float height = 7.0f);
 
+	// MenuSurface paints only. The owner supplies its overlay, hit barrier and dismissal policy.
+	WLD_API void MenuSurface(WuiContext& ctx, const WuiRect& rect, const WuiTheme& theme);
+	WLD_API bool MenuCommand(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::string& label,
+		const WuiTheme& theme, const std::string& icon = {}, const std::string& shortcut = {},
+		bool enabled = true, bool danger = false);
+	// Display an asset name verbatim, with middle ellipsis and a full-name hover hint.
+	WLD_API void LiteralLabel(WuiContext& ctx, const WuiRect& rect, const std::string& text,
+		const WuiColor& color, float fontSize);
+	WLD_API bool FavoriteButton(WuiContext& ctx, WuiId id, const WuiRect& rect, bool favorite,
+		const WuiTheme& theme, const std::string& tooltip, bool enabled = true);
+
 	WLD_API bool BeginContextMenu(WuiContext& ctx, WuiId id, const glm::vec2& pinnedPos, float width,
 		size_t itemCount, WuiRect* panel, const WuiTheme& theme);
 	WLD_API void EndContextMenu(WuiContext& ctx, WuiId id, const WuiRect& panel, const WuiTheme& theme);

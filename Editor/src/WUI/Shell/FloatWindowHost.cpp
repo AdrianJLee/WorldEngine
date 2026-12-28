@@ -3,11 +3,13 @@
 #include "WUI/Common/AssetReferenceField.h"
 
 #include "World/Core/Application.h"
+#include "World/Core/KeyCodes.h"
 #include "World/Events/ApplicationEvent.h"
 #include "World/Events/KeyEvent.h"
 #include "World/Events/MouseEvent.h"
 #include "World/WUI/Widgets/WuiChrome.h"
 #include "World/WUI/WuiAccessibility.h"
+#include "World/WUI/WuiLocalization.h"
 #include "World/WUI/WuiScriptedInput.h"
 
 #include <algorithm>
@@ -16,6 +18,13 @@
 
 namespace World
 {
+	namespace
+	{
+		const auto kWindowMenu = Wui::HashId("float.window.menu");
+		const auto kWindowAttach = Wui::HashId("float.window.menu.dock");
+		const auto kWindowClose = Wui::HashId("float.window.menu.close");
+	}
+
 	FloatWindowHost::FloatWindowHost(std::string panel, std::string title, const Wui::WuiRect& screenRect, Callbacks callbacks)
 		: m_Panel(std::move(panel)), m_Title(std::move(title)), m_Callbacks(std::move(callbacks))
 	{
@@ -78,7 +87,7 @@ namespace World
 		Wui::WuiScriptedInput::Get().ClearWindow(oldKey);
 		Wui::WuiAccessibility::Get().ClearPanel(oldKey, oldId);
 		std::replace(m_Panels.begin(), m_Panels.end(), oldId, newId);
-		for (auto* key : { &m_CloseRequest, &m_PendingTabDrag, &m_PressedTab })
+		for (auto* key : { &m_CloseRequest, &m_AttachRequest, &m_PendingTabDrag, &m_PressedTab, &m_MenuPanel })
 			if (*key == oldId) *key = newId;
 		if (m_Panel == oldId)
 		{
@@ -141,6 +150,7 @@ namespace World
 		m_Context.BeginFrame(input);
 		RenderTabBar(m_Context, { 0.0f, 0.0f, designSize.x, designSize.y });
 		Editor::FinishAssetFields(m_Context);
+		RenderWindowMenu(m_Context);
 		Wui::DrawTooltip(m_Context, m_Callbacks.Theme);
 		m_Context.EndFrame();
 
@@ -243,6 +253,7 @@ namespace World
 
 	void FloatWindowHost::RecreateWindow()
 	{
+		DismissWindowMenu();
 		Wui::WuiScriptedInput::Get().ClearWindow("float:" + m_Panel);
 		m_Context.SetWindowKey({});
 		if (!m_Window)
@@ -300,6 +311,7 @@ namespace World
 		m_Hidden = hidden;
 		if (hidden)
 		{
+			DismissWindowMenu();
 			Wui::WuiTextFocus::Get().BeginContextFrame(&m_Context);
 			Wui::WuiAccessibility::Get().ClearWindow("float:" + m_Panel);
 			Wui::WuiScriptedInput::Get().ClearWindow("float:" + m_Panel);
@@ -368,8 +380,10 @@ namespace World
 			m_Context.SetWindowKey({});
 			m_Panel = panel;
 			m_Title = TitleOf(panel);
-			m_MenuOpen = m_TabPressArmed = m_TabDragActive = m_TabDropHighlight = false;
+			m_TabPressArmed = m_TabDragActive = m_TabDropHighlight = false;
+			m_MenuPanel.clear();
 			m_CloseRequest.clear();
+			m_AttachRequest.clear();
 			m_PendingTabDrag.clear();
 			m_PressedTab.clear();
 			m_PendingCapture.clear();
@@ -396,6 +410,9 @@ namespace World
 			return false;
 		const size_t index = static_cast<size_t>(it - m_Panels.begin());
 		const bool ownerRemoved = panel == m_Panel;
+		if (m_MenuPanel == panel || ownerRemoved) DismissWindowMenu();
+		if (m_AttachRequest == panel) m_AttachRequest.clear();
+		if (m_CloseRequest == panel) m_CloseRequest.clear();
 		m_Panels.erase(it);
 		if (m_Panels.empty())
 			m_Active = 0;
@@ -460,6 +477,13 @@ namespace World
 		return request;
 	}
 
+	std::string FloatWindowHost::TakeAttachRequest()
+	{
+		std::string request = std::move(m_AttachRequest);
+		m_AttachRequest.clear();
+		return request;
+	}
+
 	std::string FloatWindowHost::TakePendingTabDrag()
 	{
 		std::string request = std::move(m_PendingTabDrag);
@@ -477,53 +501,60 @@ namespace World
 		return m_Callbacks.Title ? m_Callbacks.Title(panel) : panel;
 	}
 
-	void FloatWindowHost::RenderWindowMenu(Wui::WuiContext& ctx, const Wui::WuiRect& bar)
+	void FloatWindowHost::DismissWindowMenu()
 	{
-		const Wui::WuiTheme& theme = m_Callbacks.Theme;
-		const Wui::WuiId menuId = Wui::HashId("float.window.menu");
-		const std::string panel = ActivePanel();
-		Wui::Label(ctx, { bar.X + 6.0f, bar.Y + 4.0f }, "M",
-			m_MenuOpen || ctx.IsHovered(bar) ? theme.Text : theme.TextMuted, 13.0f);
-		if (ctx.IsClicked(bar))
-		{
-			m_MenuOpen = !m_MenuOpen;
-			if (m_MenuOpen)
-				ctx.OpenPopup(menuId);
-			else
-				ctx.ClosePopup(menuId);
-		}
-		if (!m_MenuOpen)
-			return;
+		if (m_Context.IsPopupOpen(kWindowMenu)) m_Context.ClosePopup(kWindowMenu);
+		m_MenuPanel.clear();
+	}
 
-		const Wui::WuiRect panelRect { bar.X, bar.Y + bar.H + 2.0f, 160.0f, 2 * 22.0f + 8.0f };
-		ctx.PushOverlay();
-		Wui::DrawPanelSurface(ctx, panelRect, theme);
-		ctx.RegisterOverlayRect(panelRect);
-		const bool canAttach = !m_Callbacks.CanAttach || m_Callbacks.CanAttach(panel);
-		if (Wui::MenuItem(ctx, Wui::HashId("float.window.menu.dock"),
-			{ panelRect.X + 4.0f, panelRect.Y + 4.0f, panelRect.W - 8.0f, 22.0f }, "Attach to Top Bar", canAttach, theme))
+	void FloatWindowHost::RenderWindowMenu(Wui::WuiContext& ctx)
+	{
+		if (m_MenuPanel.empty()) return;
+		if (!ctx.IsPopupOpen(kWindowMenu) || ctx.Modal() || !Contains(m_MenuPanel))
 		{
-			m_MenuOpen = false;
-			ctx.CloseAllPopups();
-			if (m_Callbacks.DockToMain)
-				m_Callbacks.DockToMain(panel);
+			DismissWindowMenu();
+			return;
 		}
-		if (Wui::MenuItem(ctx, Wui::HashId("float.window.menu.close"),
-			{ panelRect.X + 4.0f, panelRect.Y + 26.0f, panelRect.W - 8.0f, 22.0f }, "Close Window", true, theme))
+		const auto& theme = m_Callbacks.Theme;
+		const bool canAttach = !m_Callbacks.CanAttach || m_Callbacks.CanAttach(m_MenuPanel);
+		const auto panelBefore = ctx.PanelId();
+		ctx.SetPanelId(m_MenuPanel);
+		Wui::WuiRect frame;
+		if (Wui::BeginContextMenu(ctx, kWindowMenu, m_MenuPosition, 224, 4, &frame, theme))
 		{
-			m_MenuOpen = false;
-			ctx.CloseAllPopups();
-			if (m_Callbacks.CloseWindow)
-				m_Callbacks.CloseWindow(panel);
+			auto title = Wui::ContextMenuNextItem(ctx, theme.ControlHeight);
+			title.X += theme.Pad;
+			title.W = std::max(0.0f, title.W - 2 * theme.Pad);
+			Wui::LiteralLabel(ctx, title, TitleOf(m_MenuPanel), theme.TextMuted, theme.FontSizeSmall);
+			Wui::AutoPopupSeparator(ctx, theme, 8);
+			const auto attachRow = Wui::ContextMenuNextItem(ctx, theme.ControlHeight);
+			const bool attach = Wui::MenuCommand(ctx, kWindowAttach, attachRow,
+				Wui::Tr("menu.float.attach", "Attach window to top bar"), theme, "locate", {}, canAttach);
+			if (!canAttach)
+				Wui::Tooltip(ctx, attachRow, Wui::Tr("menu.float.attach_disabled", "Only independent panels can be attached to the top bar."));
+			const bool close = Wui::MenuCommand(ctx, kWindowClose, Wui::ContextMenuNextItem(ctx, theme.ControlHeight),
+				m_Panels.size() > 1 ? Wui::Tr("menu.float.close_tab", "Close tab") :
+					Wui::Tr("menu.float.close_window", "Close window"), theme, "clear");
+			// Both operations can remove this host. Only the shell, after
+			// Render() has returned, may mutate the floating-window list.
+			if (attach || close)
+			{
+				if (attach) m_AttachRequest = m_MenuPanel;
+				else m_CloseRequest = m_MenuPanel;
+				ctx.ClosePopup(kWindowMenu);
+			}
+			Wui::EndContextMenu(ctx, kWindowMenu, frame, theme);
 		}
-		ctx.ClosePopupsOnOutsideClick({ menuId }, panelRect);
-		ctx.PopOverlay();
+		ctx.SetPanelId(panelBefore);
+		if (!ctx.IsPopupOpen(kWindowMenu)) m_MenuPanel.clear();
 	}
 
 	void FloatWindowHost::RenderTabBar(Wui::WuiContext& ctx, const Wui::WuiRect& area)
 	{
 		const Wui::WuiTheme& theme = m_Callbacks.Theme;
 		constexpr float tabH = 24.0f;
+		constexpr float controlsW = 102.0f;
+		constexpr float maxTabW = 150.0f, minTabW = 68.0f;
 
 		const float tabTop = area.Y;
 		Wui::PanelBackground(ctx, { area.X, tabTop, area.W, tabH }, theme.PanelHeader);
@@ -538,8 +569,45 @@ namespace World
 			tabs.reserve(m_Panels.size());
 			for (size_t i = 0; i < m_Panels.size(); ++i)
 				tabs.push_back({ Wui::HashId(("float.tab." + m_Panels[i]).c_str()), TitleOf(m_Panels[i]), i == m_Active });
-			const Wui::DockTabBarResult bar = Wui::DockTabBar(ctx,
-				{ area.X, tabTop, std::max(0.0f, area.W - 102.0f), tabH }, tabs, theme);
+			const Wui::WuiRect tabArea { area.X, tabTop, std::max(0.0f, area.W - controlsW), tabH };
+			const auto bar = Wui::DockTabBar(ctx, tabArea, tabs, theme, tabH, maxTabW, minTabW);
+			// Mirror DockTabBar's visible range. Register the background first,
+			// then each visible tab under its existing ID for right-button replay.
+			// The title bar never owns left-button selection, close or drag edges.
+			const size_t visible = tabs.size() - static_cast<size_t>(bar.OverflowCount);
+			const size_t start = m_Active >= visible ? m_Active + 1 - visible : 0;
+			const float slots = static_cast<float>(visible);
+			const float width = std::min(maxTabW, bar.OverflowCount ?
+				std::max(minTabW, tabArea.W - 36.0f) / slots : std::max(1.0f, (tabArea.W - 8.0f) / slots));
+			lastTabEnd = tabArea.X + 4 + slots * width;
+			const Wui::WuiRect title { tabArea.X, tabTop, std::max(0.0f, tabArea.W - (bar.OverflowCount ? 28 : 0)), tabH };
+			const bool canOpen = !m_TabPressArmed && !m_TabDragActive && !m_CornerResizing &&
+				!ctx.IsDragActive(nullptr) && !ctx.Input().MouseDown[0] && !ctx.Modal() && !ctx.HasOpenPopup();
+			const bool keyboard = canOpen && !ctx.IsTextInputActive() && ctx.Input().Shift && ctx.WasKeyPressed(KeyCodes::F10);
+			auto open = [&](const std::string& panel, glm::vec2 position, bool byKey) {
+				m_MenuPanel = panel;
+				m_MenuPosition = position;
+				ctx.SetTooltip({});
+				ctx.OpenPopup(kWindowMenu);
+				ctx.SetFocus(byKey ? (!m_Callbacks.CanAttach || m_Callbacks.CanAttach(panel) ? kWindowAttach : kWindowClose) : 0);
+			};
+			const auto background = ctx.RouteActionTarget(Wui::HashId("float.window.title"), title, "context-release",
+				true, Wui::HashId(ActivePanel().c_str()), 1);
+			if (canOpen && background.Activated)
+				open(ActivePanel(), background.ReleasePosition, false);
+			for (size_t slot = 0; slot < visible; ++slot)
+			{
+				const size_t index = start + slot;
+				const Wui::WuiRect tab = Wui::IntersectRect(title,
+					{ tabArea.X + 4 + static_cast<float>(slot) * width, tabTop + 2, width, tabH - 2 });
+				const auto hit = ctx.RouteActionTarget(tabs[index].Id, tab, "context-release", true, 0, 1);
+				if (canOpen && hit.Held && ctx.IsHovered(tab))
+					Wui::HighlightOutline(ctx, tab, theme.FocusRing, theme.Radius, 1);
+				if (canOpen && hit.Activated)
+					open(m_Panels[index], hit.ReleasePosition, false);
+				else if (keyboard && ctx.Focus() == tabs[index].Id)
+					open(m_Panels[index], { tab.X, tab.Y + tab.H }, true);
+			}
 			if (bar.Clicked >= 0)
 				m_Active = static_cast<size_t>(bar.Clicked);
 			if (bar.Closed >= 0)
@@ -556,22 +624,20 @@ namespace World
 				m_TabPressGlobal = { static_cast<float>(global.x), static_cast<float>(global.y) };
 				m_TabPressGlobalValid = true;
 			}
-			const float width = std::min(150.0f,
-				std::max(1.0f, (area.W - 8.0f) / static_cast<float>(m_Panels.size())));
-			lastTabEnd = area.X + 4.0f + width * static_cast<float>(m_Panels.size());
 		}
 
 		const Wui::WindowControl control = Wui::WindowControls(ctx,
-			{ area.X + area.W - 102.0f, tabTop, 102.0f, tabH }, theme, m_Window->IsMaximized());
+			{ area.X + area.W - controlsW, tabTop, controlsW, tabH }, theme, m_Window->IsMaximized());
 		if (control == Wui::WindowControl::Minimize)
 			m_Window->Minimize();
 		else if (control == Wui::WindowControl::Maximize)
 			m_Window->MaximizeOrRestore();
 		else if (control == Wui::WindowControl::Close)
 			m_Window->SetShouldClose(true);
-		else if (!m_TabDragActive && ctx.Input().MouseClicked[0] && m_PressSeenInWindow
+		else if (!m_TabDragActive && !ctx.HasOpenPopup() && !ctx.IsPointerClickConsumed() &&
+			ctx.Input().MouseClicked[0] && m_PressSeenInWindow
 			&& ctx.IsHovered({ lastTabEnd, tabTop,
-				std::max(0.0f, area.W - lastTabEnd - 110.0f), tabH }))
+				std::max(0.0f, area.X + area.W - lastTabEnd - controlsW - 8.0f), tabH }))
 		{
 			m_PressedTab = m_Panels.empty() ? std::string() : m_Panels.front();
 			m_TabPressArmed = true;
@@ -630,7 +696,7 @@ namespace World
 			Wui::LineSegment(ctx, { grip.X + 5.0f, grip.Y + 12.0f }, { grip.X + 12.0f, grip.Y + 5.0f }, gripCol, 1.2f);
 			Wui::LineSegment(ctx, { grip.X + 1.0f, grip.Y + 12.0f }, { grip.X + 12.0f, grip.Y + 1.0f }, gripCol, 1.2f);
 
-			if (ctx.Input().MouseClicked[0] && gripHovered)
+			if (!ctx.HasOpenPopup() && ctx.Input().MouseClicked[0] && gripHovered)
 			{
 				m_CornerResizing = true;
 				POINT global { 0, 0 };
@@ -668,9 +734,17 @@ namespace World
 		dispatcher.Dispatch<KeyTypedEvent>([&](KeyTypedEvent& ev)
 			{ m_Backend.LocalChar(static_cast<uint32_t>(ev.GetKeyCode())); return false; });
 		dispatcher.Dispatch<MouseButtonPressedEvent>([&](MouseButtonPressedEvent& ev)
-			{ m_PressSeenInWindow = true; m_Backend.LocalMouseButton(ev.GetMouseButton(), true); return false; });
+			{
+				if (ev.GetMouseButton() == 0) m_PressSeenInWindow = true;
+				m_Backend.LocalMouseButton(ev.GetMouseButton(), true);
+				return false;
+			});
 		dispatcher.Dispatch<MouseButtonReleasedEvent>([&](MouseButtonReleasedEvent& ev)
-			{ m_Backend.LocalMouseButton(ev.GetMouseButton(), false); m_PressSeenInWindow = false; return false; });
+			{
+				m_Backend.LocalMouseButton(ev.GetMouseButton(), false);
+				if (ev.GetMouseButton() == 0) m_PressSeenInWindow = false;
+				return false;
+			});
 		dispatcher.Dispatch<MouseMovedEvent>([&](MouseMovedEvent& ev)
 			{ m_Backend.LocalMouseMove(ev.GetX(), ev.GetY()); return false; });
 		dispatcher.Dispatch<MouseScrolledEvent>([&](MouseScrolledEvent& ev)

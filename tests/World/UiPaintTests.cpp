@@ -514,6 +514,15 @@ namespace
 			CHECK(UiPainter::Paint(ctxPressed, screen, pressOpts).Ok());
 			CHECK(!ctxPressed.OverlayCommands().empty());
 
+			Wui::WuiContext preview;
+			BeginContext(preview);
+			const auto hostField = Wui::HashId("theme.palette.editor");
+			preview.SetFocus(hostField);
+			pressOpts.InteractivePage = false;
+			CHECK(UiPainter::Paint(preview, screen, pressOpts).Ok());
+			CHECK(preview.Focus() == hostField);
+			CHECK(preview.OverlayCommands().empty());
+
 			float normalTextY = 0.0f;
 			float pressedTextY = 0.0f;
 			for (const auto& cmd : ctxNormal.Commands())

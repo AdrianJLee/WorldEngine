@@ -19,92 +19,14 @@ namespace World
 	{
 		inline EditorAssetKind KindForName(const std::string& assetType)
 		{
-			if (assetType == "Material") return EditorAssetKind::Material;
-			if (assetType == "SpriteAtlas" || assetType == "TextureAtlas" || assetType == "Atlas") return EditorAssetKind::SpriteAtlas;
-			if (assetType == "SpriteAnimation" || assetType == "Animation2D") return EditorAssetKind::SpriteAnimation;
-			if (assetType == "Tilemap" || assetType == "TileMap") return EditorAssetKind::Tilemap;
-			if (assetType == "RuleTile" || assetType == "Rule" || assetType == "AutoTile" || assetType == "Rule Tile") return EditorAssetKind::RuleTile;
-			if (assetType == "Curve" || assetType == "BezierCurve") return EditorAssetKind::Curve;
-			if (assetType == "Sequence" || assetType == "LevelSequence" || assetType == "Level Sequence" || assetType == "WSequence") return EditorAssetKind::Sequence;
-			if (assetType == "Cloth" || assetType == "WCloth") return EditorAssetKind::Cloth;
-			if (assetType == "MotionMatching" || assetType == "MotionMatchingDB" || assetType == "WMM") return EditorAssetKind::MotionMatching;
-			if (assetType == "PoseSpaceDeformer" || assetType == "Pose Space Deformer" || assetType == "PSD" || assetType == "WPSD")
-				return EditorAssetKind::PoseSpaceDeformer;
-			if (assetType == "AnimGraph" || assetType == "AnimationGraph" || assetType == "Animation Graph")
-				return EditorAssetKind::AnimGraph;
-			if (assetType == "Skeleton" || assetType == "WSkeleton") return EditorAssetKind::Skeleton;
-			if (assetType == "AnimationClip" || assetType == "Animation Clip" || assetType == "WAnimationClip" || assetType == "Clip")
-				return EditorAssetKind::AnimationClip;
-			if (assetType == "PhysicsMaterial" || assetType == "PhysMat" || assetType == "PhysicalMaterial") return EditorAssetKind::PhysicsMaterial;
-			if (assetType == "Shader" || assetType == "MaterialShader" || assetType == "Material Shader")
-				return EditorAssetKind::Shader;
-			if (assetType == "Model" || assetType == "Mesh" || assetType == "StaticMesh" || assetType == "WModel") return EditorAssetKind::Model;
-			if (assetType == "ModelSource" || assetType == "glTF" || assetType == "GLTF" || assetType == "FBX" || assetType == "fbx")
-				return EditorAssetKind::ModelSource;
-			if (assetType == "Texture" || assetType == "Texture2D") return EditorAssetKind::Texture;
-			if (assetType == "Script") return EditorAssetKind::Script;
-			if (assetType == "Scene") return EditorAssetKind::Scene;
-			if (assetType == "UiDocument" || assetType == "UIDocument"
-				|| assetType == "UI Document")
-				return EditorAssetKind::UiDocument;
-			if (assetType == "VFX" || assetType == "Particle" || assetType == "VisualEffect" || assetType == "Effect")
-				return EditorAssetKind::VFX;
-			if (assetType == "BehaviorTree" || assetType == "BT" || assetType == "BehaviorTreeAsset")
-				return EditorAssetKind::BehaviorTree;
-			if (assetType == "Blackboard" || assetType == "BB" || assetType == "BlackboardAsset")
-				return EditorAssetKind::Blackboard;
-			if (assetType == "EQSQuery" || assetType == "EQS" || assetType == "EnvQuery" || assetType == "EQSAsset")
-				return EditorAssetKind::EQSQuery;
-			return EditorAssetKind::Unknown;
+			const auto* definition = AssetDefinitionForName(assetType);
+			return definition ? definition->Type.Kind : EditorAssetKind::Unknown;
 		}
 
 		inline bool MatchesKind(EditorAssetKind kind, const std::filesystem::path& path)
 		{
-			switch (kind)
-			{
-				case EditorAssetKind::Prefab: return LowerExtension(path) == ".wprefab";
-				case EditorAssetKind::Audio: return AssetSearch::Matches(path.generic_u8string(), ".waudio|.wsound|.wav|.ogg|.mp3|.flac");
-				case EditorAssetKind::Material: return LowerExtension(path) == ".wmat";
-				case EditorAssetKind::Shader: return LowerExtension(path) == ".slang";
-				case EditorAssetKind::Model: return LowerExtension(path) == ".wmodel";
-				case EditorAssetKind::ModelSource:
-				{
-					const std::string extension = LowerExtension(path);
-					return extension == ".gltf" || extension == ".glb" || extension == ".obj" || extension == ".fbx";
-				}
-				case EditorAssetKind::TextureSource:
-				{
-					const std::string extension = LowerExtension(path);
-					return extension == ".png" || extension == ".jpg" || extension == ".jpeg"
-						|| extension == ".tga" || extension == ".bmp";
-				}
-				case EditorAssetKind::TextureAsset: return LowerExtension(path) == ".wtex";
-				case EditorAssetKind::Script:
-				{
-					const std::string extension = LowerExtension(path);
-					return extension == ".lua" || extension == ".luau";
-				}
-				case EditorAssetKind::Scene: return LowerExtension(path) == ".wlevel";
-				case EditorAssetKind::UiDocument: return LowerExtension(path) == ".wui";
-				case EditorAssetKind::SpriteAtlas: return LowerExtension(path) == ".watlas";
-				case EditorAssetKind::SpriteAnimation: return LowerExtension(path) == ".wanim";
-				case EditorAssetKind::Tilemap: return LowerExtension(path) == ".wtilemap";
-				case EditorAssetKind::RuleTile: return LowerExtension(path) == ".wruletile";
-				case EditorAssetKind::Curve: return LowerExtension(path) == ".wcurve";
-				case EditorAssetKind::Sequence: return LowerExtension(path) == ".wseq";
-				case EditorAssetKind::Cloth: return LowerExtension(path) == ".wcloth";
-				case EditorAssetKind::MotionMatching: return LowerExtension(path) == ".wmm";
-				case EditorAssetKind::PoseSpaceDeformer: return LowerExtension(path) == ".wpsd";
-				case EditorAssetKind::AnimGraph: return LowerExtension(path) == ".wanimgraph";
-				case EditorAssetKind::Skeleton: return LowerExtension(path) == ".wskeleton";
-				case EditorAssetKind::AnimationClip: return LowerExtension(path) == ".wclip";
-				case EditorAssetKind::PhysicsMaterial: return LowerExtension(path) == ".wphysmat";
-				case EditorAssetKind::VFX: return LowerExtension(path) == ".wvfx" || LowerExtension(path) == ".wparticle";
-				case EditorAssetKind::BehaviorTree: return LowerExtension(path) == ".wbt" || LowerExtension(path) == ".wbehaviortree";
-				case EditorAssetKind::Blackboard: return LowerExtension(path) == ".wbb" || LowerExtension(path) == ".wblackboard";
-				case EditorAssetKind::EQSQuery: return LowerExtension(path) == ".weqs" || LowerExtension(path) == ".weqsquery";
-				default: return false;
-			}
+			return kind != EditorAssetKind::Unknown && kind != EditorAssetKind::Folder
+				&& DescribeAssetType(path, false).Kind == kind;
 		}
 
 		inline std::vector<std::string> ScanRoots(EditorAssetKind kind,
@@ -144,7 +66,7 @@ namespace World
 					const std::filesystem::path relative = std::filesystem::relative(entry.path(), root.Path, entryEc);
 					if (!entryEc && !relative.empty())
 					{
-						std::string rel = root.IsEngineContent ? ("engine/" + relative.generic_string()) : relative.generic_string();
+						std::string rel = root.IsEngineContent ? ("engine/" + relative.generic_u8string()) : relative.generic_u8string();
 						if (!seen.count(rel))
 						{
 							seen.insert(rel);
@@ -175,6 +97,7 @@ namespace World
 				std::chrono::steady_clock::time_point Stamp {};
 				std::vector<std::string> Dirs;
 				std::future<std::vector<std::string>> PendingScan;
+				std::filesystem::path Root, ScanningRoot;
 				bool Loaded = false;
 				bool Scanning = false;
 				bool Dirty = false;
@@ -203,7 +126,7 @@ namespace World
 				entry.Paths.clear();
 				if (view.Data)
 					for (const auto& file : view.Data->Files)
-						if (MatchesKind(kind, std::filesystem::u8path(file.Path)))
+						if (kind != EditorAssetKind::Unknown && file.Kind == kind)
 							entry.Paths.push_back(file.Path);
 				std::sort(entry.Paths.begin(), entry.Paths.end());
 				entry.Generation = view.Generation;
@@ -231,7 +154,7 @@ namespace World
 				const std::filesystem::path relative = std::filesystem::relative(entry.path(), root, itemError);
 				if (itemError || relative.empty())
 					continue;
-				dirs.push_back(relative.generic_string());
+				dirs.push_back(relative.generic_u8string());
 			}
 			std::sort(dirs.begin(), dirs.end());
 			return dirs;
@@ -246,13 +169,23 @@ namespace World
 		{
 			using Clock = std::chrono::steady_clock;
 			auto& cache = Detail::DirsCache();
+			if (cache.Root != World::Paths::AssetRoot())
+			{
+				cache.Root = World::Paths::AssetRoot();
+				cache.Loaded = false;
+				cache.Dirs.clear();
+			}
 			if (cache.Scanning && cache.PendingScan.valid()
 				&& cache.PendingScan.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready)
 			{
-				cache.Dirs = cache.PendingScan.get();
-				cache.Stamp = Clock::now();
+				auto fresh = cache.PendingScan.get();
 				cache.Scanning = false;
-				cache.Loaded = true;
+				if (cache.Root == cache.ScanningRoot && !cache.Dirty)
+				{
+					cache.Dirs = std::move(fresh);
+					cache.Stamp = Clock::now();
+					cache.Loaded = true;
+				}
 			}
 			if (!cache.Loaded)
 			{
@@ -268,6 +201,7 @@ namespace World
 				const std::filesystem::path root = World::Paths::AssetRoot();
 				cache.Dirty = false;
 				cache.Scanning = true;
+				cache.ScanningRoot = root;
 				cache.PendingScan = std::async(std::launch::async, [root]() {
 					return ScanDirsInRoot(root);
 				});
@@ -276,4 +210,3 @@ namespace World
 		}
 	}
 }
-

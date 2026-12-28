@@ -1,4 +1,5 @@
 #include "WUI/Panels/UiDesignerPanel.h"
+#include "WUI/Common/UiCreationChoices.h"
 #include "World/UI/UiNodeRemap.h"
 #include "World/UI/UiComponents.h"
 #include "World/Core/KeyCodes.h"
@@ -58,34 +59,95 @@ namespace World
 		Wui::ClipScope clip(ctx, rect);
 		if (m_ChoosingTemplate)
 		{
-			const bool wide = rect.W >= 568;
-			const float height = std::min(rect.H, wide ? 32.0f : 60.0f);
-			Wui::PanelBackground(ctx, {rect.X, rect.Y, rect.W, height}, theme.PanelBg);
-			const auto menu = Wui::Tr("panel.ui_designer.new.menu", "Menu");
-			const auto cancel = Wui::Tr("panel.ui_designer.new.cancel", "Cancel");
-			const float available = std::max(0.0f, rect.W - 16 - 64);
-			const float width = std::min(128.0f, std::floor(available / (wide ? 4.0f : 2.0f)) - 4);
-			const float origin = rect.X + 8;
-			const auto option = [&](int index, const char* id, bool isMenu, bool luau) {
-				const int col = wide ? index : index % 2;
-				const int row = wide ? 0 : index / 2;
-				const auto label = (isMenu ? menu : std::string("HUD")) + (luau ? "  .ui.luau" : "  .wui");
-				const auto tooltip = (isMenu ? Wui::Tr("panel.ui_designer.new.menu.tip", "Create a menu layout") :
-					Wui::Tr("panel.ui_designer.new.hud.tip", "Create an in-game overlay")) +
-					(luau ? Wui::Tr("panel.ui_designer.new.luau.tip", " with editable Luau declarations") :
-						Wui::Tr("panel.ui_designer.new.wui.tip", " as a layout asset"));
-				if (Wui::ButtonEx(ctx, Wui::HashId(id), {origin + col * (width + 4), rect.Y + 4 + row * 28,
-					std::max(0.0f, width), 24}, label, theme, !host.IsReadOnlyMode(), false, tooltip))
-					CreateNewDocument(isMenu, luau);
+			namespace Creation = Editor::UiCreation;
+			struct TemplateState
+			{
+				uint64_t Frame = 0;
+				float Scroll = 0;
+				Creation::Hint Hint;
 			};
-			option(0, "ui_designer.new.hud.wui", false, false);
-			option(1, "ui_designer.new.hud.luau", false, true);
-			option(2, "ui_designer.new.menu.wui", true, false);
-			option(3, "ui_designer.new.menu.luau", true, true);
-			if (Wui::ButtonEx(ctx, Wui::HashId("ui_designer.new.cancel"),
-				{origin + (wide ? 4 : 2) * (width + 4), rect.Y + 4, 64, 24},
+			auto& state = ctx.Persist<TemplateState>(Wui::HashId("ui_designer.new.state"), {});
+			const bool opening = !state.Frame || state.Frame + 1 < ctx.Frame();
+			state.Frame = ctx.Frame();
+			state.Hint.Update(ctx);
+			if (opening) state.Scroll = 0;
+			const auto cancel = Wui::Tr("panel.ui_designer.new.cancel", "Cancel");
+			const auto cancelId = Wui::HashId("ui_designer.new.cancel");
+			const float cancelWidth = std::min(rect.W - 16, std::max(64.0f, ctx.MeasureTextWidth(cancel, theme.FontSizeTitle) + 16));
+			const float hintWidth = rect.W - cancelWidth - 24;
+			const int columns = rect.W >= 840 ? 4 : rect.W >= 424 ? 2 : 1;
+			const int rows = static_cast<int>(Creation::Layouts.size()) / columns;
+			std::vector<Creation::Choice> choices;
+			std::vector<Wui::WuiId> ids;
+			const auto prompt = Wui::Tr("panel.ui_designer.new.tip",
+				"Choose a template and file format before creating a layout");
+			float hintHeight = hintWidth >= 124 ? std::max(24.0f, Wui::MeasureWrappedTextHeight(prompt, hintWidth, theme.FontSizeSmall, 4)) : 24.0f;
+			for (const auto& layout : Creation::Layouts)
+			{
+				ids.push_back(Wui::HashId(layout.Button));
+				choices.push_back(Creation::Describe(layout));
+				if (hintWidth >= 124)
+					hintHeight = std::max(hintHeight, Wui::MeasureWrappedTextHeight(choices.back().Example, hintWidth, theme.FontSizeSmall, 4));
+			}
+			const bool showHint = hintWidth >= 124 && rect.H >= hintHeight + 60;
+			const float footer = showHint ? hintHeight + 8 : 32;
+			const bool footerFits = rect.H >= footer + 24;
+			const float available = std::max(1.0f, rect.H - 4 - (footerFits ? footer : 0));
+			float width = std::floor((rect.W - 16 - (columns - 1) * 4) / columns);
+			const auto measure = [&] {
+				float height = 0;
+				for (const auto& choice : choices)
+					height = std::max(height, Creation::ChoiceHeight(ctx, choice, width, theme, false));
+				return height;
+			};
+			float rowHeight = measure();
+			const bool scrollable = (rowHeight + 4) * rows > available;
+			if (scrollable)
+			{
+				width = std::max(1.0f, width - 12.0f / columns);
+				rowHeight = measure();
+			}
+			const float content = (rowHeight + 4) * rows;
+			const float listHeight = std::min(content, available);
+			const float height = 4 + listHeight + (footerFits ? footer : 0);
+			Wui::PanelBackground(ctx, {rect.X, rect.Y, rect.W, height}, theme.PanelBg);
+			const Wui::WuiRect list { rect.X + 8, rect.Y + 4, rect.W - 16, listHeight };
+			if (Creation::Navigate(ctx, ids, columns))
+			{
+				const auto index = static_cast<int>(std::find(ids.begin(), ids.end(), ctx.Focus()) - ids.begin());
+				Creation::Reveal((index / columns) * (rowHeight + 4), rowHeight, listHeight, state.Scroll);
+			}
+			std::string example;
+			Wui::BeginScrollArea(ctx, list, content, state.Scroll, theme);
+			for (int i = 0; i < static_cast<int>(choices.size()); ++i)
+			{
+				const Wui::WuiRect box { list.X + (i % columns) * (width + 4),
+					list.Y + (i / columns) * (rowHeight + 4) - state.Scroll, width, rowHeight };
+				if (!ctx.ClipAllows(box)) continue;
+				if (state.Hint.Active(ctx, ids[i], box)) example = choices[i].Example;
+				if (Creation::Draw(ctx, ids[i], box, choices[i], theme, false, !host.IsReadOnlyMode()))
+				{
+					CreateNewDocument(Creation::Layouts[i].Menu, Creation::Layouts[i].Luau);
+					break;
+				}
+			}
+			Wui::EndScrollArea(ctx);
+			if (scrollable)
+				Wui::ScrollBar(ctx, Wui::HashId("ui_designer.new.scroll"), {list.X + list.W - 8, list.Y, 8, list.H},
+					content, listHeight, state.Scroll, theme, false);
+			if (showHint)
+				Wui::LabelWrapped(ctx, {list.X, list.Y + list.H + 4}, example.empty() ? prompt : example, hintWidth,
+					theme.TextMuted, theme.FontSizeSmall, theme, 4);
+			else if (!example.empty()) ctx.SetTooltip(example);
+			if (footerFits && Wui::ButtonEx(ctx, cancelId,
+				{list.X + list.W - cancelWidth, list.Y + list.H + 4, cancelWidth, 24},
 				cancel, theme, true, false, cancel + " (Esc)"))
+			{
 				m_ChoosingTemplate = false;
+				ctx.SetFocus(Wui::HashId("ui_designer.new"));
+			}
+			// Transfer focus after drawing so Enter on New cannot also create a file.
+			if (opening && m_ChoosingTemplate) ctx.SetFocus(ids.front());
 			return height;
 		}
 		float x = rect.X + 8, y = rect.Y + 4;

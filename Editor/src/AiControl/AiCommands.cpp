@@ -38,6 +38,7 @@
 #include "World/Agent/WeAgentCore.h"
 #include "AiControl/UiArtJobs.h"
 #include "WUI/UiDocumentSession.h"
+#include "WUI/Common/AssetOpenService.h"
 #include "World/Ai/ClothCommands.h"
 #include "World/Physics/PhysicsMaterial.h"
 
@@ -2013,6 +2014,11 @@ namespace World
 				error = "Save or discard pending UI drafts in the designer before quitting.";
 				return false;
 			}
+			if (m_Shell.InterceptClothExit())
+			{
+				error = "Resolve the unsaved asset confirmation before quitting.";
+				return false;
+			}
 			result = "closing";
 			Application::Get().Close();
 			return true;
@@ -3780,8 +3786,10 @@ namespace World
 				error = "missing path";
 				return false;
 			}
+			Editor::AssetOpenTarget target;
+			if (!Editor::AssetOpenService::Resolve(path, target, error)) return false;
 			m_Shell.OpenAsset(path);
-			result = "opened asset " + path;
+			result = "requested asset " + path;
 			return true;
 		}
 		if (cmd == "asset.open_physmat")

@@ -970,9 +970,23 @@ namespace World::Wui
 			&& rect.Y + rect.H > clip.Y && rect.Y < clip.Y + clip.H;
 	}
 
+	std::vector<WuiAccessNode>& WuiContext::PopupAccess()
+	{
+		return m_DeferredPresentation ? m_Tree->Candidate.Access : WuiAccessibility::Get().m_Nodes;
+	}
+
+	void WuiContext::SwapPopupClientSize(glm::vec2& size)
+	{
+		if (!m_DeferredPresentation)
+			std::swap(size, WuiAccessibility::Get().m_ClientSize);
+	}
+
 	WuiRect WuiContext::ClippedRect(WuiRect rect) const
 	{
-		rect = IntersectRect(rect, { 0, 0, m_ViewportSize.x, m_ViewportSize.y });
+		// Initial rows may lie entirely below the window before popup placement.
+		// Preserve local clips, then intersect with the viewport after placement.
+		if (!m_Tree->MeasuringPopup)
+			rect = IntersectRect(rect, { 0, 0, m_ViewportSize.x, m_ViewportSize.y });
 		if (m_ActivePanel && m_OverlayDepth <= m_PanelLayer)
 			rect = IntersectRect(rect, m_PanelBounds);
 		if (!m_ClipStack.empty())
@@ -997,6 +1011,33 @@ namespace World::Wui
 			return;
 		const bool escapePressed = std::find(input.KeyPressed.begin(), input.KeyPressed.end(), KeyCodes::Escape)
 			!= input.KeyPressed.end();
+		const auto& frame = m_Tree->Presented;
+		const bool menu = frame.ContextMenu && frame.ContextMenu == frame.Popup;
+		const bool arrow = menu && !forward && !backward && !textFocusActive &&
+			(WasKeyTriggered(KeyCodes::Down) || WasKeyTriggered(KeyCodes::Up));
+		if (arrow)
+		{
+			backward = WasKeyTriggered(KeyCodes::Up);
+			forward = !backward;
+		}
+		if (frame.Popup && (forward || backward))
+		{
+			// The popup owns navigation, including in a floating window and
+			// inside a modal. Do not Tab through controls behind the surface.
+			m_FocusablesPrev.erase(std::remove_if(m_FocusablesPrev.begin(), m_FocusablesPrev.end(),
+				[&](const WuiFocusable& entry) {
+					const auto range = frame.Index.equal_range(entry.Id);
+					for (auto it = range.first; it != range.second; ++it)
+					{
+						const auto& node = frame.Nodes[it->second];
+						if (node.Scope == entry.Scope && node.Edit == entry.Edit && node.Owner == frame.PopupPanel &&
+							node.Layer >= frame.PopupLayer && node.Modal == frame.Modal && node.Enabled && !node.Ambiguous &&
+							(!arrow || node.Kind == "menu-item"))
+							return false;
+					}
+					return true;
+				}), m_FocusablesPrev.end());
+		}
 		const auto current = std::find_if(m_FocusablesPrev.begin(), m_FocusablesPrev.end(),
 			[&](const WuiFocusable& entry) { return entry.Id == m_Focus && entry.Scope == m_FocusScope && entry.Edit == m_FocusBinding; });
 		if (!forward && !backward)
@@ -1106,8 +1147,10 @@ namespace World::Wui
 		}
 		if (!enabled || m_Modal != modal || (m_Modal && m_ModalPanel != m_ActivePanel))
 			return {};
+		const auto pointer = m_HoverBlockers.empty() ? m_Input.MousePos :
+			m_Router->EdgePosition(node.Generation, button, m_Input.MousePos);
 		const bool blocked = std::any_of(m_HoverBlockers.begin(), m_HoverBlockers.end(),
-			[&](const WuiRect& blocker) { return blocker.Contains(m_Input.MousePos); });
+			[&](const WuiRect& blocker) { return blocker.Contains(pointer); });
 		WuiTargetInput result;
 		result.Generation = node.Generation;
 		if (!IsPointerClickConsumed(button) && !blocked)
@@ -1128,10 +1171,23 @@ namespace World::Wui
 				result.ReleasePosition = m_Input.MousePos;
 				result.Activated = result.Released && HitTest(rect, m_Input.MousePos);
 			}
+			// Synchronous widget hosts can paint between BeginFrame calls
+			// without publishing a target tree. Preserve their menu gestures
+			// (including dragging from the header or padding into a row).
+			// Presented windows always use the ordered pointer events above.
+			if (!m_DeferredPresentation && !PresentedFrame() && m_Input.Events.empty()
+				&& node.Kind == "menu-item" && intent == WuiTargetIntent::Activate)
+			{
+				RecordMenuPress(id, rect, button);
+				result.Activated |= IsMenuRelease(id, rect, button);
+			}
 			if (result.Pressed && button == 0 && intent == WuiTargetIntent::Activate)
 				SetFocus(id);
 		}
-		const bool key = intent == WuiTargetIntent::Activate && button == 0 && !m_KeyActivated &&
+		const auto& presented = m_Tree->Presented;
+		const bool keyOwner = !presented.Popup || (m_ActivePanel == presented.PopupPanel &&
+			(m_OverlayDepth >= presented.PopupLayer || id == presented.Popup));
+		const bool key = keyOwner && intent == WuiTargetIntent::Activate && button == 0 && !m_KeyActivated &&
 			Focus() == id && !m_TextInputActive && (WasKeyPressed(KeyCodes::Enter) || WasKeyPressed(KeyCodes::Space));
 		m_KeyActivated |= key;
 		result.Activated |= key;
@@ -1157,6 +1213,8 @@ namespace World::Wui
 			m_PreModalPanel = m_FocusPanel ? m_FocusPanel : m_KeyboardPanel;
 		}
 		SetTextInputActive(false);
+		// A popup and its capture belong to the outgoing input layer.
+		CloseAllPopups();
 		m_Modal = id;
 		m_ModalPanel = id ? m_ActivePanel : 0;
 		m_KeyboardPanel = id ? m_ModalPanel : m_PreModalPanel;
@@ -1242,14 +1300,7 @@ namespace World::Wui
 				ClippedRect(rect), m_OverlayDepth ? m_Modal : 0, m_OverlayDepth, true, true, false, button, WuiTargetIntent::Activate, 0, m_EditBinding });
 			if (IsPointerClickConsumed(button) || node.Modal != m_Modal || node.Ambiguous)
 				return false;
-			if (m_Router->Take(node, button))
-				return true;
-			// Pressing a menu header and dragging into the newly presented
-			// menu is separate from pressing an ordinary button.
-			if (!m_PressValid[button] || !m_PressOpenedPopup[button] || !m_Input.MouseReleased[button])
-				return false;
-			const auto* hit = m_Tree->Presented.Pick(m_Input.MousePos, button);
-			return hit && hit->Generation == node.Generation;
+			return m_Router->Take(node, button);
 		}
 		if (std::getenv("WLD_U30_TRACE") && m_Input.MouseReleased[button]
 			&& HitTestRaw(rect, m_Input.MousePos))
@@ -1273,10 +1324,9 @@ namespace World::Wui
 			const bool sameId = id != 0 && owner.Id == id;
 			const bool sameRect = owner.Rect.X == rect.X && owner.Rect.Y == rect.Y
 				&& owner.Rect.W == rect.W && owner.Rect.H == rect.H;
-			if (sameId || sameRect)
-				return true;
+			return (id && owner.Id) ? sameId : sameRect;
 		}
-		if (PressInPanelWith(rect, button))
+		if (!PresentedFrame() && PressInPanelWith(rect, button))
 			return true;
 		const bool openedByPress = m_PressValid[button] && m_PressOpenedPopup[button];
 		if (std::getenv("WLD_TRACE_UI"))
@@ -1346,7 +1396,11 @@ namespace World::Wui
 		auto& candidate = m_Tree->Candidate;
 		candidate.ModalPanel = m_ModalPanel;
 		candidate.Popup = m_OpenPopups.empty() ? 0 : m_OpenPopups.back();
-		if (candidate.Popup) candidate.PopupPanel = m_PopupOwners[m_OpenPopups.back()];
+		if (candidate.Popup)
+		{
+			candidate.PopupPanel = m_PopupOwners[m_OpenPopups.back()];
+			if (m_Modal) candidate.PopupLayer = std::max(2, candidate.PopupLayer);
+		}
 		m_Tree->Finish(m_Modal);
 		if (m_DeferredPresentation)
 			WuiAccessibility::Get().EndCandidate(*this);
@@ -1436,8 +1490,10 @@ namespace World::Wui
 	{
 		if (!m_Input.MouseClicked[0] && !m_Input.MouseClicked[1])
 			return false;
-		if (HitTestRaw(ignoreRect, m_Input.MousePos))
-			return false;
+		for (int button = 0; button < 2; ++button)
+			if (m_Input.MouseClicked[button] && HitTestRaw(ignoreRect,
+				m_PressValid[button] ? m_PressPos[button] : m_Input.MousePos))
+				return false;
 		for (WuiId popup : popups)
 		{
 			auto frameIt = m_PopupOpenFrame.find(popup);

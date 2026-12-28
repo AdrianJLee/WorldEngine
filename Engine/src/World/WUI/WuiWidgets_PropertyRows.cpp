@@ -1375,10 +1375,14 @@ void EndMenuBar(WuiContext& ctx){
 bool BeginMenu(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::string& label, const WuiTheme& theme){
 		const std::string localizedLabel = LocalizeLiteral(label);
 		const bool open = ctx.IsPopupOpen(id);
+		ctx.RegisterFocusable(id, rect);
+		RegisterAccessNode(id, "menu-header", rect, label, open ? "open" : "closed", true, true, ctx.Focus() == id);
 		if (ctx.IsHovered(rect) || open)
 			ctx.Commands().push_back({ WuiDrawKind::Rect, rect, theme.ButtonHover, 0.0f });
-		if (ctx.RouteTarget(id, rect, "menu-header", WuiTargetIntent::Press).Pressed)
+		if (ctx.RouteTarget(id, rect, "menu-header", WuiTargetIntent::Press).Pressed ||
+			(ctx.Focus() == id && !ctx.IsTextInputActive() && (ctx.WasKeyPressed(KeyCodes::Enter) || ctx.WasKeyPressed(KeyCodes::Space))))
 		{
+			ctx.SetFocus(id);
 			if (open)
 				ctx.ClosePopup(id);
 			else
@@ -1388,6 +1392,7 @@ bool BeginMenu(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::string
 			}
 		}
 		ctx.Commands().push_back({ WuiDrawKind::Text, { rect.X + 8.0f, rect.Y + (rect.H - 15.0f) * 0.5f, 0, 0 }, theme.Text, 0, 1.0f, localizedLabel, 15.0f, false });
+		DrawFocusRing(ctx, rect, id, theme);
 		return ctx.IsPopupOpen(id);
 	}
 
@@ -1400,62 +1405,12 @@ void EndMenu(WuiContext& ctx, WuiId id, const WuiRect& panel, const WuiTheme& th
 
 
 bool MenuItem(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::string& label, bool enabled, const WuiTheme& theme){
-		RecordAutoPopupRect(ctx, rect);
-		const std::string localizedLabel = LocalizeLiteral(label);
-		const bool focused = ctx.Focus() == id;
-		RegisterAccessNode(id, "menu-item", rect, label, std::string(), enabled, true, focused);
-		if (enabled)
-			ctx.RegisterFocusable(id, rect);
-		if (ctx.IsHovered(rect) && enabled)
-			ctx.Commands().push_back({ WuiDrawKind::Rect, rect, theme.ButtonHover, 0.0f });
-		ctx.Commands().push_back({ WuiDrawKind::Text, { rect.X + 8.0f, rect.Y + (rect.H - 15.0f) * 0.5f, 0, 0 }, enabled ? theme.Text : theme.TextMuted, 0, 1.0f, localizedLabel, 15.0f, false });
-		DrawFocusRing(ctx, rect, id, theme);
-		if (enabled)
-			ctx.RecordMenuPress(id, rect);
-		else
-			ctx.RouteTarget(id, rect, "menu-item", WuiTargetIntent::Activate, false);
-		return enabled && (ctx.IsMenuRelease(id, rect)
-			|| (focused && (ctx.WasKeyPressed(KeyCodes::Enter) || ctx.WasKeyPressed(KeyCodes::Space))));
+		return MenuCommand(ctx, id, rect, label, theme, {}, {}, enabled);
 	}
 
 
 bool MenuItem(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::string& label, bool checked, bool enabled, const WuiTheme& theme){
-		RecordAutoPopupRect(ctx, rect);
-		const std::string localizedLabel = LocalizeLiteral(label);
-		const bool focused = ctx.Focus() == id;
-		RegisterAccessNode(id, "menu-item", rect, label, checked ? "checked" : "unchecked", enabled, true, focused);
-		if (enabled)
-			ctx.RegisterFocusable(id, rect);
-		if (ctx.IsHovered(rect) && enabled)
-			ctx.Commands().push_back({ WuiDrawKind::Rect, rect, theme.ButtonHover, 3.0f });
-
-		// Professional vector check indicator
-		const float boxSize = 14.0f;
-		const WuiRect indicatorBox { rect.X + 6.0f, rect.Y + (rect.H - boxSize) * 0.5f, boxSize, boxSize };
-		if (checked)
-		{
-			ctx.Commands().push_back({ WuiDrawKind::Rect, indicatorBox, enabled ? theme.Accent : theme.ButtonBg, 3.0f });
-			// Two-segment checkmark line
-			const WuiColor checkCol = enabled ? theme.WindowBg : theme.TextDisabled;
-			LineSegment(ctx, { indicatorBox.X + 3.0f, indicatorBox.Y + 7.2f },
-				{ indicatorBox.X + 5.8f, indicatorBox.Y + 10.2f }, checkCol, 1.6f);
-			LineSegment(ctx, { indicatorBox.X + 5.8f, indicatorBox.Y + 10.2f },
-				{ indicatorBox.X + 11.2f, indicatorBox.Y + 3.8f }, checkCol, 1.6f);
-		}
-		else
-		{
-			ctx.Commands().push_back({ WuiDrawKind::RectOutline, indicatorBox, theme.Border, 3.0f, 1.0f });
-		}
-
-		ctx.Commands().push_back({ WuiDrawKind::Text, { rect.X + 26.0f, rect.Y + (rect.H - 15.0f) * 0.5f, 0, 0 },
-			enabled ? theme.Text : theme.TextMuted, 0, 1.0f, localizedLabel, 15.0f, false });
-		DrawFocusRing(ctx, rect, id, theme);
-		if (enabled)
-			ctx.RecordMenuPress(id, rect);
-		else
-			ctx.RouteTarget(id, rect, "menu-item", WuiTargetIntent::Activate, false);
-		return enabled && (ctx.IsMenuRelease(id, rect)
-			|| (focused && (ctx.WasKeyPressed(KeyCodes::Enter) || ctx.WasKeyPressed(KeyCodes::Space))));
+		return MenuCommand(ctx, id, rect, label, theme, checked ? "checked" : "unchecked", {}, enabled);
 	}
 
 

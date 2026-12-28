@@ -39,7 +39,14 @@ namespace World::Wui
 
 	void EndModalInputBlock(WuiContext& ctx)
 	{
-		ctx.PopHoverBlocker();
+		// Floating panels and child popups may have registered smaller
+		// blockers after the modal barrier. Leave those owners intact.
+		auto& blocks = ctx.m_HoverBlockers;
+		const auto viewport = ctx.ViewportSize();
+		const auto barrier = std::find_if(blocks.rbegin(), blocks.rend(), [&](const WuiRect& rect) {
+			return rect.X == 0 && rect.Y == 0 && rect.W == viewport.x && rect.H == viewport.y;
+		});
+		if (barrier != blocks.rend()) blocks.erase(std::next(barrier).base());
 	}
 
 	bool BeginModalFrame(WuiContext& ctx, const ModalFrameDesc& desc, WuiRect* frameRect,

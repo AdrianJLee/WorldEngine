@@ -504,6 +504,22 @@ namespace World::UI
 			}
 		};
 
+		void PaintNodeFocus(UiNodePaintContext& ctx, const Wui::WuiRect& rect, const Wui::WuiTheme& theme,
+			const Wui::WuiColor* color = nullptr)
+		{
+			const bool contrast = UiHighContrast(ctx.Screen.Document());
+			// A read-only sample may display focus on several controls. It
+			// must never transfer keyboard ownership from its hosting editor.
+			if (!ctx.Options.InteractivePage)
+			{
+				if (!contrast) AddRectOutline(ctx, rect, color ? *color : theme.FocusRing, theme.Radius, 2.0f);
+				return;
+			}
+			const auto id = Wui::HashId(ctx.Node.Id.c_str());
+			ctx.Context.SetFocus(id);
+			if (!contrast) Wui::DrawFocusRing(ctx.Context, rect, id, theme, color);
+		}
+
 		void PaintButton(UiNodePaintContext& ctx)
 		{
 			const Wui::WuiTheme& theme = ctx.Theme;
@@ -577,13 +593,7 @@ namespace World::UI
 				AddText(ctx, ctx.Rect.X + std::max(padding, (ctx.Rect.W - width) * 0.5f), y, line, stateTx, font, bold);
 			}
 
-			if (focused)
-			{
-				const Wui::WuiId fid = Wui::HashId(ctx.Node.Id.c_str());
-				ctx.Context.SetFocus(fid);
-				if (!UiHighContrast(ctx.Screen.Document()))
-					Wui::DrawFocusRing(ctx.Context, ctx.Rect, fid, theme, &bdFoc);
-			}
+			if (focused) PaintNodeFocus(ctx, ctx.Rect, theme, &bdFoc);
 
 			ctx.Label = label;
 			ctx.Value = disabled ? std::string("disabled") : std::string();
@@ -681,13 +691,7 @@ namespace World::UI
 			AddText(ctx, pillRect.X + pillW + 8.0f * ctx.Scale,
 				ctx.Rect.Y + std::max(0.0f, (ctx.Rect.H - font) * 0.5f), label, color, font, false);
 
-			if (focused)
-			{
-				const Wui::WuiId fid = Wui::HashId(ctx.Node.Id.c_str());
-				ctx.Context.SetFocus(fid);
-				if (!UiHighContrast(ctx.Screen.Document()))
-					Wui::DrawFocusRing(ctx.Context, pillRect, fid, theme);
-			}
+			if (focused) PaintNodeFocus(ctx, pillRect, theme);
 
 			ctx.Label = label;
 			ctx.Value = on ? std::string("on") : std::string("off");
@@ -745,13 +749,7 @@ namespace World::UI
 					buffer, theme.Text, font, false);
 			}
 
-			if (focused)
-			{
-				const Wui::WuiId fid = Wui::HashId(ctx.Node.Id.c_str());
-				ctx.Context.SetFocus(fid);
-				if (!UiHighContrast(ctx.Screen.Document()))
-					Wui::DrawFocusRing(ctx.Context, ctx.Rect, fid, theme);
-			}
+			if (focused) PaintNodeFocus(ctx, ctx.Rect, theme);
 
 			ctx.Label = label;
 			ctx.Value = buffer;
@@ -794,13 +792,7 @@ namespace World::UI
 			AddText(ctx, boxRect.X + box + 8.0f * ctx.Scale,
 				ctx.Rect.Y + std::max(0.0f, (ctx.Rect.H - font) * 0.5f), label, color, font, false);
 
-			if (focused)
-			{
-				const Wui::WuiId fid = Wui::HashId(ctx.Node.Id.c_str());
-				ctx.Context.SetFocus(fid);
-				if (!UiHighContrast(ctx.Screen.Document()))
-					Wui::DrawFocusRing(ctx.Context, boxRect, fid, theme);
-			}
+			if (focused) PaintNodeFocus(ctx, boxRect, theme);
 
 			ctx.Label = label;
 			ctx.Value = on ? std::string("true") : std::string("false");
@@ -852,13 +844,7 @@ namespace World::UI
 					editing ? theme.Accent : theme.Text, 0.0f);
 			}
 
-			if (focused)
-			{
-				const Wui::WuiId fid = Wui::HashId(ctx.Node.Id.c_str());
-				ctx.Context.SetFocus(fid);
-				if (!UiHighContrast(ctx.Screen.Document()))
-					Wui::DrawFocusRing(ctx.Context, ctx.Rect, fid, theme);
-			}
+			if (focused) PaintNodeFocus(ctx, ctx.Rect, theme);
 
 			ctx.Label = label;
 			ctx.Value = value;

@@ -1,6 +1,7 @@
 #include "WUI/Panels/PCGEditorPanel.h"
 #include "WUI/Panels/NetworkPanel.h"
 #include "EditorShell_Internal.h"
+#include "WUI/Panels/UiThemeEditorPanel.h"
 #include "WUI/Common/EditorAssetCatalog.h"
 #include "WUI/UiAssetOperations.h"
 #include "World/Asset/AssetCatalog.h"
@@ -1531,6 +1532,9 @@ std::string EditorShell::PanelTitle(const std::string& id) const{
 			return id;
 		}
 		std::string title = it->second->Title();
+		if (const auto* theme = dynamic_cast<const UiThemeEditorPanel*>(it->second.get());
+			theme && theme->HasUnsavedChanges())
+			title += " *";
 		if (const auto* cloth = dynamic_cast<const ClothAssetEditorPanel*>(it->second.get());
 			cloth && cloth->HasUnsavedChanges())
 			title += " *";

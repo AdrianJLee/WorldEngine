@@ -18,10 +18,22 @@ namespace World
 
 	AssetCategory AssetThumbnailCache::DetectCategory(std::string_view path)
 	{
-		std::filesystem::path fsPath(path);
-		std::string ext = fsPath.extension().string();
-		std::transform(ext.begin(), ext.end(), ext.begin(),
-			[](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+		// Rendering families only. Resolve compound document suffixes before
+		// ordinary Luau, and use the atlas part of a sprite key for its icon.
+		const auto lower = [](unsigned char c) { return static_cast<char>(std::tolower(c)); };
+		constexpr std::string_view atlas = ".watlas";
+		for (auto fragment = path.find('#'); fragment != std::string_view::npos; fragment = path.find('#', fragment + 1))
+			if (fragment >= atlas.size() && std::equal(atlas.begin(), atlas.end(), path.begin() + (fragment - atlas.size()),
+				[&](char a, char b) { return a == lower(b); }))
+				return AssetCategory::Texture;
+		const auto dot = path.rfind('.');
+		if (dot == std::string_view::npos) return AssetCategory::Unknown;
+		std::string ext(path.substr(dot));
+		std::transform(ext.begin(), ext.end(), ext.begin(), lower);
+		if (ext == ".wui" || ext == ".wuitheme" || ext == ".wuipackage" ||
+			(ext == ".luau" && dot >= 3 && path[dot-3] == '.' &&
+				lower(path[dot-2]) == 'u' && lower(path[dot-1]) == 'i'))
+			return AssetCategory::UI;
 
 		if (ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".tga" ||
 		    ext == ".bmp" || ext == ".dds" || ext == ".hdr" || ext == ".webp" || ext == ".wtex" ||
@@ -52,7 +64,7 @@ namespace World
 		}
 
 		if (ext == ".wav" || ext == ".mp3" || ext == ".ogg" || ext == ".flac" ||
-		    ext == ".waudio" || ext == ".wsound")
+		    ext == ".waudio" || ext == ".wsound" || ext == ".washader" || ext == ".wsynth")
 		{
 			return AssetCategory::Audio;
 		}
@@ -72,11 +84,6 @@ namespace World
 			return AssetCategory::Shader;
 		}
 
-		if (ext == ".wui")
-		{
-			return AssetCategory::UI;
-		}
-
 		if (ext == ".wseq")
 		{
 			return AssetCategory::Sequence;
@@ -88,7 +95,7 @@ namespace World
 			return AssetCategory::MotionMatching;
 		}
 
-		if (ext == ".wvfx" || ext == ".wparticle")
+		if (ext == ".wvfx" || ext == ".wparticle" || ext == ".wvfxmod")
 		{
 			return AssetCategory::VFX;
 		}
@@ -180,7 +187,7 @@ namespace World
 		ThumbnailInfo& info = (it != m_Thumbnails.end()) ? it->second : GetOrCreateThumbnail(path);
 		AssetCategory cat = info.Category != AssetCategory::Unknown ? info.Category : DetectCategory(path);
 
-		std::string ext = std::filesystem::path(path).extension().string();
+		std::string ext = std::filesystem::u8path(path).extension().generic_u8string();
 		std::transform(ext.begin(), ext.end(), ext.begin(),
 			[](unsigned char c) { return static_cast<char>(std::tolower(c)); });
 		const bool isNonRaster2D = (ext == ".watlas" || ext == ".wanim"
@@ -230,16 +237,16 @@ namespace World
 		if (!engineSubpath.empty())
 		{
 			candidates.push_back(engineSubpath + ".png");
-			std::filesystem::path sFs(engineSubpath);
-			std::string sRep = sFs.replace_extension(".png").string();
+			auto sFs = std::filesystem::u8path(engineSubpath);
+			std::string sRep = sFs.replace_extension(".png").generic_u8string();
 			if (sRep != engineSubpath)
 				candidates.push_back(sRep);
 		}
 		else
 		{
 			candidates.push_back(path + ".png");
-			std::filesystem::path fsPath(path);
-			std::string rep = fsPath.replace_extension(".png").string();
+			auto fsPath = std::filesystem::u8path(path);
+			std::string rep = fsPath.replace_extension(".png").generic_u8string();
 			if (rep != path)
 				candidates.push_back(rep);
 		}
@@ -249,10 +256,10 @@ namespace World
 			std::error_code ec;
 			if (!engineSubpath.empty())
 			{
-				std::filesystem::path fullCand = engineRoot / cand;
+				std::filesystem::path fullCand = engineRoot / std::filesystem::u8path(cand);
 				if (std::filesystem::exists(fullCand, ec))
 				{
-					info.SidecarPath = fullCand.generic_string();
+					info.SidecarPath = fullCand.generic_u8string();
 					bool failed = false;
 					const uint64_t id = Wui::ResolveTextureThumbnailWithHook(info.SidecarPath, &failed);
 					if (id != 0)
@@ -268,8 +275,8 @@ namespace World
 			}
 			else
 			{
-				std::filesystem::path fullCand = assetRoot / cand;
-				if (std::filesystem::exists(fullCand, ec) || std::filesystem::exists(cand, ec))
+				std::filesystem::path fullCand = assetRoot / std::filesystem::u8path(cand);
+				if (std::filesystem::exists(fullCand, ec) || std::filesystem::exists(std::filesystem::u8path(cand), ec))
 				{
 					info.SidecarPath = cand;
 					bool failed = false;

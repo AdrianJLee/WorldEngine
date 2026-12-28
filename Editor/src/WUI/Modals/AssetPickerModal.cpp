@@ -1,13 +1,15 @@
 #include "wldpch.h"
 #include "WUI/Modals/AssetPickerModal.h"
+
+#include "WUI/Common/AssetFavoritesService.h"
+#include "WUI/Common/AssetInspection.h"
 #include "WUI/Common/AssetThumbnailRenderer.h"
 #include "WUI/Common/EditorPanel.h"
-#include "WUI/Common/AssetSearchIndex.h"
-#include "World/WUI/WuiWidgets.h"
-#include "World/WUI/Widgets/WuiChrome.h"
-#include "World/WUI/WuiLocalization.h"
-#include "World/Utils/Paths.h"
 #include "World/Core/KeyCodes.h"
+#include "World/WUI/Widgets/WuiChrome.h"
+#include "World/WUI/WuiAccessibility.h"
+#include "World/WUI/WuiLocalization.h"
+#include "World/WUI/WuiWidgets.h"
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -21,546 +23,891 @@
 #endif
 
 #include <algorithm>
-#include <cctype>
-#include <chrono>
+#include <array>
+#include <cmath>
 #include <filesystem>
+#include <sstream>
 #include <unordered_set>
 
 namespace World
 {
 	namespace
 	{
-		double GetCurrentTimeSeconds()
-		{
-			using Clock = std::chrono::steady_clock;
-			static const auto start = Clock::now();
-			return std::chrono::duration<double>(Clock::now() - start).count();
-		}
+		using Kind = EditorAssetKind;
+		using Family = BrowserAssetFilterBit;
+		namespace Search = Editor::AssetSearch;
 
-		bool CaseInsensitiveFind(std::string_view haystack, std::string_view needle)
+		Kind RequiredKind(AssetCategory legacy)
 		{
-			if (needle.empty()) return true;
-			auto it = std::search(haystack.begin(), haystack.end(), needle.begin(), needle.end(),
-				[](char ch1, char ch2) {
-					return std::tolower(static_cast<unsigned char>(ch1)) == std::tolower(static_cast<unsigned char>(ch2));
-				});
-			return it != haystack.end();
-		}
-
-		Wui::WuiColor CategoryColor(AssetCategory cat, const Wui::WuiTheme& theme)
-		{
-			switch (cat)
+			switch (legacy)
 			{
-			case AssetCategory::Texture:  return theme.Info;
-			case AssetCategory::Material: return theme.Accent;
-			case AssetCategory::Mesh:     return theme.Success;
-			case AssetCategory::Prefab:   return theme.Warning;
-			case AssetCategory::Script:   return theme.Warning;
-			case AssetCategory::Audio:    return theme.Info;
-			case AssetCategory::Level:    return theme.Danger;
-			case AssetCategory::Curve:    return theme.Info;
-			case AssetCategory::Shader:   return theme.Accent;
-			case AssetCategory::UI:       return theme.Accent;
-			case AssetCategory::VFX:      return theme.Warning;
-			case AssetCategory::Sequence: return theme.Accent;
-			case AssetCategory::Cloth: return theme.Accent;
-			case AssetCategory::MotionMatching: return theme.Info;
-			default:                      return theme.TextMuted;
+			case AssetCategory::Texture: return Kind::TextureAsset;
+			case AssetCategory::Material: return Kind::Material;
+			case AssetCategory::Mesh: return Kind::Model;
+			case AssetCategory::Prefab: return Kind::Prefab;
+			case AssetCategory::Script: return Kind::Script;
+			case AssetCategory::Audio: return Kind::Audio;
+			case AssetCategory::Level: return Kind::Scene;
+			case AssetCategory::Curve: return Kind::Curve;
+			case AssetCategory::Shader: return Kind::Shader;
+			case AssetCategory::UI: return Kind::UiDocument;
+			case AssetCategory::VFX: return Kind::VFX;
+			case AssetCategory::Sequence: return Kind::Sequence;
+			case AssetCategory::MotionMatching: return Kind::MotionMatching;
+			case AssetCategory::Cloth: return Kind::Cloth;
+			default: return Kind::Unknown;
 			}
 		}
 
-		const char* CategoryShortName(AssetCategory cat)
+		struct Filter
 		{
-			switch (cat)
+			std::string Label;
+			Family Group = Family::None;
+			Kind Type = Kind::Unknown;
+		};
+
+		std::vector<Filter> QuickFilters()
+		{
+			return {
+				{ Wui::Tr("modal.asset_picker.cat.all", "All") },
+				{ Wui::Tr("modal.asset_picker.cat.texture", "Texture"), Family::Texture },
+				{ Wui::Tr("modal.asset_picker.cat.material", "Material"), Family::Material },
+				{ Wui::Tr("modal.asset_picker.cat.mesh", "Model"), Family::Model },
+				{ Wui::Tr("modal.asset_picker.cat.prefab", "Prefab"), Family::Prefab },
+				{ Wui::Tr("modal.asset_picker.cat.script", "Script"), Family::Script },
+				{ Wui::Tr("modal.asset_picker.cat.audio", "Audio"), Family::Audio },
+				{ Wui::Tr("modal.asset_picker.cat.level", "Level"), Family::Level },
+				{ Wui::Tr("modal.asset_picker.cat.curve", "Curve"), Family::None, Kind::Curve },
+				{ Wui::Tr("modal.asset_picker.cat.shader", "Shader"), Family::Shader },
+				{ Wui::Tr("modal.asset_picker.cat.ui", "UI"), Family::UI },
+				{ Wui::Tr("modal.asset_picker.cat.vfx", "VFX"), Family::VFX },
+				{ Wui::Tr("modal.asset_picker.cat.sequence", "Sequence"), Family::None, Kind::Sequence },
+				{ Wui::Tr("modal.asset_picker.cat.motion_matching", "Motion"), Family::None, Kind::MotionMatching },
+				{ Wui::Tr("asset.file.cloth", "Cloth"), Family::None, Kind::Cloth },
+				{ Wui::Tr("panel.content_browser.filter.type.sprite2d", "2D Asset"), Family::Sprite2D },
+				{ Wui::Tr("panel.content_browser.filter.type.animation", "Animation"), Family::Animation },
+				{ Wui::Tr("panel.content_browser.filter.type.ai_pcg", "AI & PCG"), Family::AIAndPCG },
+			};
+		}
+
+		std::string TypeLabel(const EditorAssetDefinition& definition)
+		{
+			return Wui::Tr(definition.Type.LocalizationKey, definition.Type.Name);
+		}
+
+		std::string StarLabel(bool favorite)
+		{
+			return favorite ? Wui::Tr("asset.field.unstar", "Remove from favorites")
+				: Wui::Tr("asset.field.star", "Add to favorites");
+		}
+
+		Wui::WuiId ResultId(const std::string& key)
+		{
+			return Wui::HashId("modal.asset_picker.item") ^ Wui::HashId(key.c_str());
+		}
+
+		void RegisterOption(Wui::WuiContext& ctx, Wui::WuiId id, const Wui::WuiRect& rect, const char* kind,
+			const std::string& label, const std::string& value, bool selected, bool enabled)
+		{
+			auto& tree = Wui::WuiAccessibility::Get();
+			if (!tree.Enabled()) return;
+			Wui::WuiAccessNode node;
+			node.Id = id;
+			node.Window = ctx.WindowKey();
+			node.Panel = ctx.PanelId();
+			node.Kind = kind;
+			node.Label = label;
+			node.Value = value;
+			node.Localized = true; // Asset names and logical paths must be read verbatim.
+			node.Tooltip = label;
+			node.Rect = ctx.ClippedRect(rect);
+			node.Enabled = node.Interactive = enabled;
+			node.Visible = ctx.ClipAllows(rect);
+			node.Focused = ctx.Focus() == id;
+			node.States = selected ? "selected" : "";
+			tree.Register(node);
+		}
+
+		// Sort by the name first. A match in the source folder must not bury
+		// an exact filename or sprite name when the query has several words.
+		int SearchRank(const std::vector<std::string>& terms, const std::string& name, const std::string& path)
+		{
+			if (terms.empty()) return 0;
+			int rank = 0;
+			for (const auto& term : terms)
 			{
-			case AssetCategory::Texture:  return "TEX";
-			case AssetCategory::Material: return "MAT";
-			case AssetCategory::Mesh:     return "3D";
-			case AssetCategory::Prefab:   return "PREFAB";
-			case AssetCategory::Script:   return "LUA";
-			case AssetCategory::Audio:    return "AUDIO";
-			case AssetCategory::Level:    return "LEVEL";
-			case AssetCategory::Curve:    return "CURVE";
-			case AssetCategory::Shader:   return "SHADER";
-			case AssetCategory::UI:       return "UI";
-			case AssetCategory::VFX:      return "VFX";
-			case AssetCategory::Sequence: return "SEQ";
-			case AssetCategory::Cloth: return "CLO";
-			case AssetCategory::MotionMatching: return "MM";
-			default:                      return "MISC";
+				const auto found = name.find(term);
+				if (found == std::string::npos && path.find(term) == std::string::npos)
+					return -1;
+				rank = std::max(rank, name == term ? 0 : found == 0 ? 1 : found != std::string::npos ? 2 : 3);
 			}
+			return rank;
 		}
-	}
 
-	AssetPickerModal::AssetPickerModal()
-		: m_CategoryNames({
-			"(All)",
-			"(Texture)",
-			"(Material)",
-			"(Mesh)",
-			"(Prefab)",
-			"(Script)",
-			"(Audio)",
-			"(Level)",
-			"(Curve)",
-			"(Shader)",
-			"(UI)",
-			"(VFX)",
-			"(Sequence)",
-			"(MotionMatch)",
-			"(Cloth)"
-		})
-	{
-	}
-
-	void AssetPickerModal::PopulateProjectAssets()
-	{
-		// The standalone Open command and inline reference fields share an
-		// immutable directory snapshot. Only visible rows request thumbnails.
-		const auto view = Editor::AssetSearch::Current();
-		m_IndexPending = view.Pending && !view.Data;
-		if (m_IndexGeneration == view.Generation) return;
-		m_IndexGeneration = view.Generation;
-		m_AllAssets.clear();
-		if (!view.Data) return;
-
-		for (const auto& file : view.Data->Files)
+		bool Reveal(PanelHost& host, const std::string& path)
 		{
-			if (Editor::AssetSearch::Matches(file.Path, ".gltf|.glb|.obj|.fbx|.png|.jpg|.jpeg|.tga|.bmp")) continue;
-			auto category = AssetThumbnailCache::DetectCategory(file.Path);
-			if (file.Extension == ".wpsd") category = AssetCategory::MotionMatching;
-			if (category == AssetCategory::Unknown) continue;
-			m_AllAssets.push_back({ file.Path, std::filesystem::u8path(file.Path).filename().generic_u8string(), category });
+			if (host.RevealAssetInContentBrowser(path))
+			{
+				host.Notify(Wui::TrFormat("modal.asset_picker.notify.revealed_cb", "Revealed in Content Browser: {path}", { { "path", path } }));
+				return true;
+			}
+#ifdef _WIN32
+			std::error_code ec;
+			const auto disk = std::filesystem::absolute(Search::DiskPath(path), ec);
+			if (!ec && std::filesystem::exists(disk, ec))
+			{
+				const auto args = L"/select,\"" + disk.wstring() + L"\"";
+				if (reinterpret_cast<INT_PTR>(ShellExecuteW(nullptr, L"open", L"explorer.exe", args.c_str(), nullptr, SW_SHOWNORMAL)) > 32)
+				{
+					host.Notify(Wui::TrFormat("modal.asset_picker.notify.revealed_fs", "Revealed in File Explorer: {path}", { { "path", path } }));
+					return true;
+				}
+			}
+#endif
+			return false;
 		}
-		if (!m_SelectedItem.empty() && !view.Data->Find(m_SelectedItem)) m_SelectedItem.clear();
-		std::sort(m_AllAssets.begin(), m_AllAssets.end(), [](const AssetItem& a, const AssetItem& b) {
-			if (a.Category != b.Category)
-				return static_cast<int>(a.Category) < static_cast<int>(b.Category);
-			return a.Name < b.Name;
-		});
 	}
 
-	void AssetPickerModal::Open(std::string_view title, AssetCategory filterCat, std::function<void(const std::string&)> onSelect)
+	void AssetPickerModal::Open(std::string_view title, AssetCategory category, Selection onSelect)
 	{
-		PopulateProjectAssets();
-		m_IsOpen = true;
+		Open(title, RequiredKind(category), std::move(onSelect));
+	}
+
+	void AssetPickerModal::Open(std::string_view title, EditorAssetKind required, Selection onSelect)
+	{
+		Close();
+		m_IsOpen = m_WantFocus = true;
 		m_Title = title.empty() ? Wui::Tr("modal.asset_picker.title", "Select Asset") : std::string(title);
-		m_FilterCategory = filterCat;
 		m_OnSelect = std::move(onSelect);
+		m_Required = m_Type = required;
+		m_Family = Family::None;
+		m_AllGroups = true;
+		m_Favorites = false;
+		m_Group.clear();
+		m_Folder.clear();
 		m_SearchQuery.clear();
-		m_SelectedItem.clear();
-		m_LastClickedItem.clear();
-		m_LastClickTime = 0.0;
-		m_ScrollOffset = 0.0f;
-
-		if (m_FilterCategory != AssetCategory::Unknown)
-		{
-			const int idx = static_cast<int>(m_FilterCategory);
-			m_SelectedCategoryIndex = (idx >= 0 && idx < static_cast<int>(m_CategoryNames.size())) ? idx : 0;
-		}
-		else
-		{
-			m_SelectedCategoryIndex = 0; // All
-		}
+		ResetFilter();
+		Refresh(Search::Current(), Editor::AssetFavoritesService::Get());
 	}
 
 	void AssetPickerModal::Close()
 	{
 		m_IsOpen = false;
-		m_SelectedItem.clear();
-		m_LastClickedItem.clear();
+		m_Preview.reset();
+		m_OnSelect = {};
+		m_MenuKey.clear();
+		m_Results.clear();
+		m_Source.reset();
+		m_AssetCount = 0;
+		Select(-1);
 	}
 
-	bool AssetPickerModal::MatchesFilter(const AssetItem& item) const
+	void AssetPickerModal::ResetFilter()
 	{
-		if (m_FilterCategory != AssetCategory::Unknown && item.Category != m_FilterCategory) return false;
-		const bool wantsPsdOnly = (m_SelectedCategoryIndex == 0 && m_FilterCategory == AssetCategory::Unknown)
-			&& (CaseInsensitiveFind(m_Title, "PoseSpaceDeformer") || CaseInsensitiveFind(m_Title, ".wpsd"));
-		if (wantsPsdOnly)
-		{
-			std::string ext = std::filesystem::path(item.Path).extension().string();
-			std::transform(ext.begin(), ext.end(), ext.begin(),
-				[](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-			if (ext != ".wpsd")
-				return false;
-		}
-		else if (m_SelectedCategoryIndex > 0)
-		{
-			AssetCategory targetCat = static_cast<AssetCategory>(m_SelectedCategoryIndex);
-			if (item.Category != targetCat)
-				return false;
-		}
+		m_Dirty = true;
+		m_ScrollOffset = 0;
+		Select(-1);
+	}
 
-		if (!m_SearchQuery.empty())
+	void AssetPickerModal::Select(int index)
+	{
+		m_Cursor = index;
+		const auto* selected = Selected();
+		m_SelectedItem = selected ? selected->Key() : std::string();
+		m_Error.clear();
+	}
+
+	const AssetPickerModal::Result* AssetPickerModal::Selected() const
+	{
+		return m_Cursor >= 0 && static_cast<size_t>(m_Cursor) < m_Results.size() ? &m_Results[m_Cursor] : nullptr;
+	}
+
+	void AssetPickerModal::Refresh(const Search::View& index, const Editor::AssetFavoritesService& favorites)
+	{
+		if (!m_Dirty && m_IndexGeneration == index.Generation && m_Source == index.Data
+			&& m_FavoriteRevision == favorites.Revision()) return;
+
+		// Preserve an unchanged logical selection over an early/final index
+		// transition. Never let a different file inherit its old row number.
+		const auto* previous = Selected();
+		const auto oldSnapshot = m_Source;
+		const auto* oldFile = previous && previous->Row ? &oldSnapshot->Files[previous->Row->FileIndex] : nullptr;
+		m_Results.clear();
+		m_Source = index.Data;
+		m_IndexGeneration = index.Generation;
+		m_FavoriteRevision = favorites.Revision();
+		m_Dirty = false;
+
+		std::istringstream input(Search::Lower(m_SearchQuery));
+		std::vector<std::string> terms;
+		for (std::string term; input >> term;) terms.push_back(term);
+		std::array<std::vector<Result>, 4> buckets;
+		std::unordered_set<std::string> favoriteKeys;
+		if (m_Favorites && m_Folder.empty())
 		{
-			if (!CaseInsensitiveFind(item.Name, m_SearchQuery) &&
-				!CaseInsensitiveFind(item.Path, m_SearchQuery))
+			for (const auto& entry : favorites.Entries())
 			{
-				return false;
+				if ((!m_AllGroups && entry.Group != m_Group) || favorites.Missing(entry.Key)) continue;
+				if (entry.Folder)
+				{
+					auto name = std::filesystem::u8path(entry.Key).filename().generic_u8string();
+					const int rank = SearchRank(terms, Search::Lower(name), Search::Lower(entry.Key));
+					if (rank >= 0) buckets[rank].push_back({ nullptr, entry.Key });
+				}
+				else
+				{
+					const auto fragment = Search::Lower(entry.Key).find(".watlas#");
+					const auto split = fragment == std::string::npos ? entry.Key.size() : fragment + 7;
+					favoriteKeys.insert(Search::Lower(entry.Key.substr(0, split)) + entry.Key.substr(split));
+				}
 			}
 		}
 
-		return true;
+		m_AssetCount = 0;
+		const auto prefix = m_Folder.empty() ? std::string() : Search::Lower(m_Folder) + "/";
+		if (m_Source)
+		{
+			for (const auto& row : m_Source->Rows)
+			{
+				const auto& file = m_Source->Files[row.FileIndex];
+				if (file.Kind == Kind::Unknown || file.Kind == Kind::CppHeader || file.Kind == Kind::CppSource) continue;
+				++m_AssetCount;
+				if (m_Required != Kind::Unknown && (file.Kind != m_Required || !row.Item.Sprite.empty())) continue;
+				if (m_Type != Kind::Unknown && file.Kind != m_Type) continue;
+				if (!MatchesAssetTypeMask(file.Kind, static_cast<uint32_t>(m_Family))) continue;
+				if (!prefix.empty() && file.Search.compare(0, prefix.size(), prefix) != 0) continue;
+				if (m_Favorites && prefix.empty() && !favoriteKeys.count(row.Item.Sprite.empty()
+					? file.Search : file.Search + "#" + row.Item.Sprite)) continue;
+				const int rank = SearchRank(terms, row.FoldedName, file.Search);
+				if (rank >= 0) buckets[rank].push_back({ &row, {} });
+			}
+		}
+		for (auto& bucket : buckets)
+			m_Results.insert(m_Results.end(), std::make_move_iterator(bucket.begin()), std::make_move_iterator(bucket.end()));
+
+		m_Cursor = -1;
+		if (m_SelectedItem.empty()) return;
+		for (size_t i = 0; i < m_Results.size(); ++i)
+		{
+			const auto& result = m_Results[i];
+			if (result.Key() != m_SelectedItem) continue;
+			if (oldFile && result.Row)
+			{
+				const auto& file = m_Source->Files[result.Row->FileIndex];
+				if (file.Stamp != oldFile->Stamp || file.Size != oldFile->Size) break;
+			}
+			m_Cursor = static_cast<int>(i);
+			return;
+		}
+		Select(-1);
+		m_Preview.reset();
+		if (oldFile && oldSnapshot != m_Source)
+			m_Error = Wui::Tr("asset.field.changed", "Asset changed. Choose it again after refresh.");
+	}
+
+	bool AssetPickerModal::CheckTarget(const Result& target, bool togglingFavorite)
+	{
+		const auto key = target.Key();
+		auto& favorites = Editor::AssetFavoritesService::Get();
+		const bool checkFavorite = (m_Favorites && m_Folder.empty()) || (togglingFavorite && favorites.Contains(key));
+		const bool validFavorite = !checkFavorite || favorites.ValidateTarget(key, !target.Row);
+		// Folder rows only come from favorite groups. They do not have a file
+		// record, but may have disappeared or changed type since the last scan.
+		if (!target.Row && validFavorite) return true;
+		const auto live = Search::Current();
+		if (target.Row && validFavorite && live.Data == m_Source && live.Generation == m_IndexGeneration)
+		{
+			const auto& file = m_Source->Files[target.Row->FileIndex];
+			auto path = file.Path;
+			if ((m_Required == Kind::Unknown || (file.Kind == m_Required && target.Row->Item.Sprite.empty()))
+				&& Search::Normalize(path, true) && path == file.Path)
+			{
+				std::error_code ec;
+				const auto disk = Search::DiskPath(path);
+				const auto stamp = std::filesystem::last_write_time(disk, ec);
+				if (!ec && stamp.time_since_epoch().count() == file.Stamp
+					&& std::filesystem::file_size(disk, ec) == file.Size && !ec)
+					return true;
+			}
+		}
+		if (m_SelectedItem == key) Select(-1);
+		m_Error = Wui::Tr("asset.field.changed", "Asset changed. Choose it again after refresh.");
+		if (target.Row && live.Data == m_Source) Search::Invalidate();
+		return false;
+	}
+
+	void AssetPickerModal::DrawThumbnail(Wui::WuiContext& ctx, const Wui::WuiRect& box,
+		const Result& result, const Wui::WuiTheme& theme) const
+	{
+		if (box.W < 8 || box.H < 8) return;
+		Wui::ClipScope clip(ctx, box);
+		if (!result.Row)
+		{
+			Wui::PanelBackground(ctx, box, theme.PanelHeader, theme.Radius);
+			Wui::LiteralLabel(ctx, box, Wui::Tr("asset.file.folder", "Folder"), theme.Warning, theme.FontSizeCaption);
+			return;
+		}
+		const auto& row = *result.Row;
+		const auto& file = m_Source->Files[row.FileIndex];
+		if (row.SliceIndex < file.Slices.size() && file.Width > 0 && file.Height > 0)
+		{
+			const auto& slice = file.Slices[row.SliceIndex];
+			const auto* sheet = m_Source->Find(file.Texture);
+			const auto texture = sheet && (sheet->Kind == Kind::TextureSource || sheet->Kind == Kind::TextureAsset)
+				? AssetThumbnailCache::Get().GetOrCreateTextureId(sheet->Path) : 0;
+			if (texture)
+			{
+				const float scale = std::min(box.W / slice.W, box.H / slice.H);
+				const float w = slice.W * scale, h = slice.H * scale;
+				Wui::Image(ctx, { box.X + (box.W-w)/2, box.Y + (box.H-h)/2, w, h }, texture,
+					{ slice.X/file.Width, slice.Y/file.Height, slice.W/file.Width, slice.H/file.Height }, theme);
+				return;
+			}
+		}
+		const auto category = AssetThumbnailCache::DetectCategory(file.Path);
+		if (category == AssetCategory::Texture || category == AssetCategory::Mesh
+			|| category == AssetCategory::Material || category == AssetCategory::Prefab)
+			Editor::AssetThumbnailRenderer::DrawThumbnail(ctx, box, file.Path, category, theme);
+		else
+		{
+			Wui::PanelBackground(ctx, box, theme.PanelHeader, theme.Radius);
+			Wui::LiteralLabel(ctx, box, file.Extension.substr(1), theme.Accent, theme.FontSizeCaption);
+		}
 	}
 
 	void AssetPickerModal::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host)
 	{
-		if (!m_IsOpen)
-			return;
-
-		PopulateProjectAssets();
-		const Wui::WuiTheme& theme = host.Theme();
-		const float pad = theme.Pad;
-		const float gap = theme.PadSmall;
-		const float rowH = theme.ControlHeight;
-		Wui::WuiId baseId = 0x530000;
-
-		auto snap4 = [](float v) { return std::ceil(v / 4.0f) * 4.0f; };
-		auto measureBtn = [&](const std::string& lbl, float minW)
-		{
-			return std::max(minW, snap4(ctx.MeasureTextWidth(lbl, theme.FontSizeSmall) + 24.0f));
+		if (!m_IsOpen) return;
+		using namespace Wui;
+		const auto& theme = host.Theme();
+		const float pad = theme.Pad, gap = theme.PadSmall, height = theme.ControlHeight;
+		const WuiId searchId = HashId("modal.asset_picker.search");
+		const WuiId menuId = HashId("modal.asset_picker.context");
+		const WuiId typeId = HashId("modal.asset_picker.type");
+		const WuiId groupId = HashId("modal.asset_picker.group");
+		auto& favorites = Editor::AssetFavoritesService::Get();
+		const auto index = Search::Current();
+		const auto dismissPopups = [&] {
+			ctx.ClosePopup(menuId);
+			ctx.ClosePopup(typeId);
+			ctx.ClosePopup(groupId);
+			m_MenuKey.clear();
 		};
-
-		auto commitSelection = [this, &host]()
-		{
-			if (m_SelectedItem.empty() || !Editor::AssetSearch::Normalize(m_SelectedItem, true))
-				return;
-			if (m_OnSelect)
-				m_OnSelect(m_SelectedItem);
-			else
-				host.OpenAsset(m_SelectedItem);
+		auto close = [&] {
+			dismissPopups();
+			ctx.SetFocus(0);
 			Close();
 		};
-
-		if (ctx.IsKeyPressed(KeyCodes::Escape))
+		const float margin = rect.W < 560 || rect.H < 400 ? gap : 2 * pad;
+		const float w = std::max(0.f, std::min(rect.W - 2 * margin, 816.f));
+		const float h = std::max(0.f, std::min(rect.H - 2 * margin, 600.f));
+		const float inset = w < 560 ? pad : 2 * pad;
+		const float width = std::max(0.f, w - 2 * inset);
+		const bool compact = width < 156 || h < height * 5 + pad * 5;
+		// Compact mode skips the controls that normally dismiss their own
+		// popups. An invisible popup would keep intercepting Escape and Close.
+		if (compact) dismissPopups();
+		const bool popup = ctx.IsPopupOpen(menuId) || ctx.IsPopupOpen(typeId) || ctx.IsPopupOpen(groupId);
+		if (ctx.WasKeyPressed(KeyCodes::Escape))
 		{
-			Close();
-			return;
-		}
-		if (ctx.IsKeyPressed(KeyCodes::Enter) && !m_SelectedItem.empty())
-		{
-			commitSelection();
-			return;
+			if (ctx.IsPopupOpen(menuId))
+			{
+				ctx.ClosePopup(menuId);
+				ctx.SetFocus(ResultId(m_SelectedItem));
+			}
+			else if (!popup)
+			{
+				if (m_Preview) m_Preview.reset();
+				else { close(); return; }
+			}
 		}
 
 		ctx.PushOverlay();
-
-		Wui::PanelBackground(ctx, rect, theme.ModalBackdrop, 0.0f);
+		PanelBackground(ctx, rect, theme.ModalBackdrop, 0.0f);
 		ctx.RegisterOverlayRect(rect);
+		const WuiRect panel { rect.X + (rect.W - w) / 2, rect.Y + (rect.H - h) / 2, w, h };
+		DrawPanelSurface(ctx, panel, theme);
+		ctx.RegisterOverlayRect(panel);
 
-		const float modalW = std::min(rect.W - 32.0f, 744.0f);
-		const float modalH = std::min(rect.H - 32.0f, 540.0f);
-		const float modalX = rect.X + (rect.W - modalW) * 0.5f;
-		const float modalY = rect.Y + (rect.H - modalH) * 0.5f;
-		const Wui::WuiRect modalRect { modalX, modalY, modalW, modalH };
-
-		Wui::DrawPanelSurface(ctx, modalRect, theme);
-		ctx.RegisterOverlayRect(modalRect);
-
-		const float innerX = modalRect.X + 16.0f;
-		const float innerW = modalRect.W - 32.0f;
-		float curY = modalRect.Y + 12.0f;
-
-		// Header: Title + Close button
-		Wui::Label(ctx, { innerX, curY + 2.0f }, m_Title, theme.Text, theme.FontSizeTitle);
-		const Wui::WuiRect closeBtnRect { modalRect.X + modalRect.W - 36.0f, curY, 24.0f, 24.0f };
-		if (Wui::ButtonEx(ctx, baseId++, closeBtnRect, "×", theme, true, false,
-			Wui::Tr("modal.asset_picker.close.tip", "Close asset picker (Esc).")))
+		const float left = panel.X + inset, right = panel.X + w - inset;
+		const float footerY = panel.Y + h - pad - height;
+		float top = panel.Y + pad;
+		const auto buttonWidth = [&](const std::string& label) {
+			return std::ceil((ctx.MeasureTextWidth(label, theme.FontSizeTitle) + 2 * pad + gap) / 4) * 4;
+		};
+		const auto button = [&](WuiId id, WuiRect box, const std::string& text, bool enabled, bool primary,
+			const std::string& tip = std::string()) {
+			const auto shown = EllipsizeMiddleToWidth(ctx, text, std::max(0.f, box.W - 2 * pad), theme.FontSizeTitle);
+			return ButtonEx(ctx, id, box, shown, theme, enabled, primary, tip.empty() && shown != text ? text : tip);
+		};
+		if (ButtonEx(ctx, HashId("modal.asset_picker.close"), { right - height, top, height, height }, "×", theme,
+			true, false, Tr("modal.asset_picker.close.tip", "Close asset picker (Esc).")))
 		{
-			Close();
+			close();
 			ctx.PopOverlay();
 			return;
 		}
-		curY += 32.0f;
-
-		// Row 1: Search bar + View mode toggle
-		const std::string viewLbl = m_ViewMode == 0
-			? Wui::Tr("modal.asset_picker.view.grid", "Grid View")
-			: Wui::Tr("modal.asset_picker.view.list", "List View");
-		const float viewToggleW = measureBtn(viewLbl, 88.0f);
-		const float searchW = std::max(140.0f, innerW - viewToggleW - pad);
-		const Wui::WuiRect searchRect { innerX, curY, searchW, rowH };
-		const Wui::WuiId searchId = baseId++;
-		Wui::SearchField(ctx, searchId, searchRect, m_SearchQuery,
-			Wui::Tr("modal.asset_picker.search.placeholder", "Search assets by name or path..."), theme);
-		if (ctx.Focus() == searchId)
-			ctx.SetTextInputActive(true);
-
-		const Wui::WuiRect viewToggleRect { innerX + searchW + pad, curY, viewToggleW, rowH };
-		if (Wui::ButtonEx(ctx, baseId++, viewToggleRect, viewLbl, theme, true, false,
-			Wui::Tr("modal.asset_picker.view.tip", "Switch between thumbnail grid view and detailed list view.")))
+		if (compact)
 		{
-			m_ViewMode = 1 - m_ViewMode;
+			LiteralLabel(ctx, { left, top, std::max(0.f, width - height - pad), height }, m_Title, theme.Text, theme.FontSizeTitle);
+			LiteralLabel(ctx, { left, top + height + gap, width, height },
+				Tr("modal.asset_picker.resize", "Enlarge the window to browse assets."), theme.TextMuted, theme.FontSizeSmall);
+			ctx.PopOverlay();
+			return;
 		}
-		curY += rowH + pad;
 
-		// Rows 2-3: Clean 2x7 Category Filter Pills (zero text clipping, real Accent highlight)
-		const std::vector<std::string> catLabels = {
-			Wui::Tr("modal.asset_picker.cat.all", "All"),
-			Wui::Tr("modal.asset_picker.cat.texture", "Texture"),
-			Wui::Tr("modal.asset_picker.cat.material", "Material"),
-			Wui::Tr("modal.asset_picker.cat.mesh", "Model"),
-			Wui::Tr("modal.asset_picker.cat.prefab", "Prefab"),
-			Wui::Tr("modal.asset_picker.cat.script", "Script"),
-			Wui::Tr("modal.asset_picker.cat.audio", "Audio"),
-			Wui::Tr("modal.asset_picker.cat.level", "Level"),
-			Wui::Tr("modal.asset_picker.cat.curve", "Curve"),
-			Wui::Tr("modal.asset_picker.cat.shader", "Shader"),
-			Wui::Tr("modal.asset_picker.cat.ui", "UI"),
-			Wui::Tr("modal.asset_picker.cat.vfx", "VFX"),
-			Wui::Tr("modal.asset_picker.cat.sequence", "Sequence"),
-			Wui::Tr("modal.asset_picker.cat.motion_matching", "Motion")
-		};
-		constexpr int kPerRow = 7;
-		const float pillH = 24.0f;
-		const float pillW = (innerW - gap * static_cast<float>(kPerRow - 1)) / static_cast<float>(kPerRow);
-		for (int i = 0; i < static_cast<int>(catLabels.size()); ++i)
+		if (m_Preview)
 		{
-			const int row = i / kPerRow;
-			const int col = i % kPerRow;
-			const Wui::WuiRect pillRect {
-				innerX + static_cast<float>(col) * (pillW + gap),
-				curY + static_cast<float>(row) * (pillH + gap),
-				pillW,
-				pillH
-			};
-			const bool isSelected = (m_SelectedCategoryIndex == i);
-			if (Wui::ButtonEx(ctx, baseId++, pillRect, catLabels[static_cast<size_t>(i)], theme,
-				m_FilterCategory == AssetCategory::Unknown || static_cast<int>(m_FilterCategory) == i, isSelected))
+			Refresh(index, favorites);
+			if (m_Preview)
 			{
-				m_SelectedCategoryIndex = i;
-				m_ScrollOffset = 0.0f;
+				LiteralLabel(ctx, { left, top, width - height - pad, height }, m_SelectedItem, theme.TextBright, theme.FontSizeTitle);
+				top += height + pad;
+				const WuiRect preview { left, top, width, footerY - top - pad };
+				{
+					ClipScope clip(ctx, preview);
+					m_Preview->Draw(ctx, HashId("modal.asset_picker.preview"), preview, theme);
+				}
+				if (button(HashId("modal.asset_picker.back"), { left, footerY, std::min(128.f, width), height },
+					Tr("modal.asset_picker.back", "Back to results"), true, false))
+					m_Preview.reset();
+				ctx.PopOverlay();
+				return;
 			}
 		}
-		curY += (pillH + gap) * 2.0f + gap;
 
-		// Content Area
-		const float footerH = rowH + 20.0f;
-		const float listAreaHeight = std::max(100.0f, modalRect.Y + modalRect.H - footerH - curY - gap);
-		const Wui::WuiRect listRect { innerX, curY, innerW, listAreaHeight };
-
-		Wui::PanelBackground(ctx, listRect, theme.ContentBg, theme.Radius);
-		Wui::HighlightOutline(ctx, listRect, theme.Border, theme.Radius, 1.0f);
-
-		std::vector<const AssetItem*> visibleAssets;
-		for (const auto& item : m_AllAssets)
+		const auto mode = m_Grid ? Tr("modal.asset_picker.view.grid", "Grid View") : Tr("modal.asset_picker.view.list", "List View");
+		const float modeW = std::min(width * .38f, buttonWidth(mode));
+		const float modeX = right - height - pad - modeW;
+		LiteralLabel(ctx, { left, top, modeX - left - gap, height }, m_Title, theme.TextBright, theme.FontSizeTitle);
+		if (button(HashId("modal.asset_picker.mode"), { modeX, top, modeW, height }, mode, true, false,
+			Tr("modal.asset_picker.view.tip", "Switch between thumbnail grid view and detailed list view.")))
 		{
-			if (MatchesFilter(item))
-				visibleAssets.push_back(&item);
+			m_Grid = !m_Grid;
+			m_ScrollOffset = 0;
 		}
+		top += height + pad;
 
-		if (visibleAssets.empty())
+		const std::string favLabel = Tr("asset.field.favorites", "Favorites");
+		const float favW = std::min(buttonWidth(favLabel), width * .38f);
+		const float searchW = width - favW - 2 * gap - height;
+		const auto previousQuery = m_SearchQuery;
+		const bool wasSearching = ctx.Focus() == searchId;
+		const auto hint = Tr("modal.asset_picker.search.placeholder", "Search assets by name or path...");
+		const TextFieldA11y searchAccess { hint, hint };
+		const WuiRect searchBox { left, top, searchW, height };
+		const bool submitted = TextField(ctx, searchId, searchBox, m_SearchQuery, theme, nullptr, &searchAccess);
+		if (m_WantFocus)
 		{
-			Wui::EmptyState(ctx, listRect, "DIR",
-				m_IndexPending ? Wui::Tr("asset.field.loading", "Indexing assets...") : Wui::Tr("modal.asset_picker.empty.title", "No Matching Assets"),
-				m_IndexPending ? "" : Wui::Tr("modal.asset_picker.empty.hint", "Try a different search keyword or switch to the All category."),
-				"", 0, theme);
+			ctx.SetFocus(searchId);
+			m_WantFocus = false;
 		}
-		else if (m_ViewMode == 0)
+		if (ctx.Focus() == searchId) ctx.SetTextInputActive(true, true);
+		if (m_SearchQuery.empty() && ctx.Focus() != searchId)
+			LiteralLabel(ctx, { left + pad, top, searchW - 2 * pad, height }, hint, theme.TextMuted, theme.FontSizeSmall);
+		if (ButtonEx(ctx, HashId("modal.asset_picker.clear"), { left + searchW + gap, top, height, height },
+			"×", theme, !m_SearchQuery.empty(), false, Tr("modal.asset_picker.clear", "Clear search")))
 		{
-			const float cardW = 96.0f;
-			const float cardH = 92.0f;
-			const int cols = std::max(1, static_cast<int>((listRect.W - pad) / (cardW + pad)));
-			const size_t rowCount = (visibleAssets.size() + static_cast<size_t>(cols) - 1) / static_cast<size_t>(cols);
-			const float totalContentH = pad + static_cast<float>(rowCount) * (cardH + pad);
+			m_SearchQuery.clear();
+			ctx.SetFocus(searchId);
+			ctx.SetTextInputActive(true, true);
+		}
+		if (previousQuery != m_SearchQuery) ResetFilter();
+		if (button(HashId("modal.asset_picker.favorites"), { right - favW, top, favW, height }, favLabel, true, m_Favorites))
+		{
+			m_Favorites = !m_Favorites;
+			m_Folder.clear();
+			ctx.ClosePopup(groupId);
+			ResetFilter();
+		}
+		top += height + gap;
 
-			Wui::BeginScrollArea(ctx, listRect, totalContentH, m_ScrollOffset, theme);
-
-			const float startX = listRect.X + pad;
-			const float startY = listRect.Y + pad;
-
-			for (size_t i = 0; i < visibleAssets.size(); ++i)
+		const float groupW = m_Favorites ? std::min(208.f, (width - gap) / 2) : 0;
+		const float typeW = std::min(m_Favorites ? width - groupW - gap : width, 204.f);
+		if (m_Favorites)
+		{
+			const WuiRect groupBox { right - groupW, top, groupW, height };
+			if (!m_Folder.empty())
 			{
-				const int col = static_cast<int>(i) % cols;
-				const int row = static_cast<int>(i) / cols;
-				const float itemX = startX + static_cast<float>(col) * (cardW + pad);
-				const float itemY = startY + static_cast<float>(row) * (cardH + pad) - m_ScrollOffset;
-
-				if (itemY + cardH < listRect.Y || itemY > listRect.Y + listRect.H)
-					continue;
-
-				const auto* item = visibleAssets[i];
-				const bool isSelected = (m_SelectedItem == item->Path);
-				const Wui::WuiRect cardRect { itemX, itemY, cardW, cardH };
-				const bool hovered = ctx.IsHovered(cardRect);
-
-				Wui::PanelBackground(ctx, cardRect, isSelected ? theme.Selection : (hovered ? theme.HoverBg : theme.ButtonBg), theme.Radius);
-
-				const Wui::WuiRect imgRect { itemX + 5.0f, itemY + 5.0f, cardW - 10.0f, 56.0f };
-				Editor::AssetThumbnailRenderer::DrawThumbnail(ctx, imgRect, item->Path, item->Category, theme);
-
-				const std::string cardLabel = Wui::EllipsizeMiddleToWidth(ctx, item->Name, cardW - 12.0f, theme.FontSizeCaption);
-				Wui::Label(ctx, { itemX + 6.0f, itemY + 66.0f }, cardLabel, isSelected ? theme.TextBright : theme.TextMuted, theme.FontSizeCaption);
-
-				if (hovered && ctx.Input().MouseClicked[0])
-					m_SelectedItem = item->Path;
-				if (hovered && ctx.Input().MouseDoubleClicked[0])
+				if (button(HashId("modal.asset_picker.folder.back"), groupBox, "‹  " + m_Folder, true, true,
+					Tr("modal.asset_picker.folder.back", "Back to favorites") + "  ·  " + m_Folder))
 				{
-					m_SelectedItem = item->Path;
-					commitSelection();
-					Wui::EndScrollArea(ctx);
-					ctx.PopOverlay();
-					return;
+					m_Folder.clear();
+					ResetFilter();
 				}
-
-				if (isSelected)
-				{
-					Wui::Badge(ctx, { itemX + cardW - 22.0f, itemY + 4.0f, 18.0f, 16.0f },
-						"✓", theme.Accent, theme.TextBright, theme, 9.0f);
-				}
-
-				Wui::HighlightOutline(ctx, cardRect, isSelected ? theme.Accent : (hovered ? theme.BorderStrong : theme.Border),
-					theme.Radius, isSelected ? 2.0f : 1.0f);
-				Wui::Tooltip(ctx, cardRect, item->Path);
 			}
+			else
+			{
+				std::vector<std::string> groups { Tr("modal.asset_picker.groups", "All groups"),
+					Tr("modal.asset_picker.ungrouped", "Ungrouped") };
+				int choice = m_AllGroups ? 0 : m_Group.empty() ? 1 : -1;
+				for (const auto& group : favorites.Groups())
+				{
+					if (!m_AllGroups && group.Id == m_Group) choice = static_cast<int>(groups.size());
+					groups.push_back(group.Name);
+				}
+				if (choice < 0)
+				{
+					choice = 0;
+					m_AllGroups = true;
+					m_Group.clear();
+					ResetFilter();
+				}
+				if (Combo(ctx, groupId, groupBox, Tr("modal.asset_picker.group", "Favorite group"), groups, choice, theme))
+				{
+					m_AllGroups = choice == 0;
+					m_Group = choice < 2 ? std::string() : favorites.Groups()[choice - 2].Id;
+					ResetFilter();
+				}
+			}
+		}
 
-			Wui::EndScrollArea(ctx);
+		if (m_Required != Kind::Unknown)
+		{
+			// A caller constraint is not a soft category tab. Show the exact
+			// contract in one row and keep it in force inside favorite folders.
+			for (const auto& definition : EditorAssetDefinitions)
+			{
+				if (definition.Type.Kind != m_Required) continue;
+				const auto locked = TrFormat("modal.asset_picker.locked", "Required: {type}  ({ext})",
+					{ { "type", TypeLabel(definition) }, { "ext", definition.Extensions } });
+				const WuiRect box { left, top, width - groupW - gap, height };
+				LiteralLabel(ctx, box, locked, theme.TextMuted, theme.FontSizeSmall);
+				RegisterOption(ctx, HashId("modal.asset_picker.locked"), box, "label", locked, definition.Extensions, true, false);
+				break;
+			}
+			top += height + pad;
 		}
 		else
 		{
-			const float itemRowH = 26.0f;
-			const float totalContentH = static_cast<float>(visibleAssets.size()) * (itemRowH + 2.0f) + 4.0f;
-
-			Wui::BeginScrollArea(ctx, listRect, totalContentH, m_ScrollOffset, theme);
-
-			float rowY = listRect.Y + 4.0f - m_ScrollOffset;
-			for (const auto* item : visibleAssets)
+			auto filters = QuickFilters();
+			const size_t quickCount = filters.size();
+			for (const auto& definition : EditorAssetDefinitions)
 			{
-				if (rowY + itemRowH >= listRect.Y && rowY <= listRect.Y + listRect.H)
-				{
-					const bool isSelected = (m_SelectedItem == item->Path);
-					const Wui::WuiRect rowRect { listRect.X + 4.0f, rowY, listRect.W - 8.0f, itemRowH };
-					const bool hovered = ctx.IsHovered(rowRect);
-
-					if (isSelected)
-						Wui::PanelBackground(ctx, rowRect, theme.Selection, 2.0f);
-					else if (hovered)
-						Wui::PanelBackground(ctx, rowRect, theme.HoverBg, 2.0f);
-
-					const Wui::WuiColor badgeCol = CategoryColor(item->Category, theme);
-					Wui::Badge(ctx, { rowRect.X + 4.0f, rowY + 3.0f, 52.0f, 20.0f },
-						CategoryShortName(item->Category), badgeCol, theme.TextBright, theme, 10.0f);
-
-					Wui::Label(ctx, { rowRect.X + 64.0f, rowY + 5.0f },
-						Wui::EllipsizeMiddleToWidth(ctx, item->Name, 180.0f, theme.FontSizeSmall),
-						isSelected ? theme.TextBright : theme.Text, theme.FontSizeSmall);
-					Wui::Label(ctx, { rowRect.X + 252.0f, rowY + 6.0f },
-						Wui::EllipsizeMiddleToWidth(ctx, item->Path, std::max(80.0f, rowRect.W - 260.0f), theme.FontSizeCaption),
-						theme.TextDisabled, theme.FontSizeCaption);
-
-					if (hovered && ctx.Input().MouseClicked[0])
-						m_SelectedItem = item->Path;
-					if (hovered && ctx.Input().MouseDoubleClicked[0])
-					{
-						m_SelectedItem = item->Path;
-						commitSelection();
-						Wui::EndScrollArea(ctx);
-						ctx.PopOverlay();
-						return;
-					}
-
-					if (isSelected)
-						Wui::LineSegment(ctx, { rowRect.X, rowY }, { rowRect.X, rowY + itemRowH }, theme.Accent, 2.0f);
-
-					Wui::Tooltip(ctx, rowRect, item->Path);
-				}
-				rowY += itemRowH + 2.0f;
+				const auto type = definition.Type.Kind;
+				if (type == Kind::CppHeader || type == Kind::CppSource) continue;
+				if (std::any_of(filters.begin(), filters.end(), [type](const Filter& filter) { return filter.Type == type; }))
+					continue;
+				filters.push_back({ TypeLabel(definition) + "  (" + definition.Extensions + ")", Family::None, type });
 			}
+			auto active = [&](const Filter& filter) { return m_Family == filter.Group && m_Type == filter.Type; };
+			auto apply = [&](const Filter& filter) {
+				if (active(filter)) return;
+				m_Type = filter.Type;
+				m_Family = filter.Group;
+				ResetFilter();
+			};
+			int choice = 0;
+			std::vector<std::string> labels;
+			for (const auto& filter : filters)
+			{
+				if (active(filter)) choice = static_cast<int>(labels.size());
+				labels.push_back(filter.Label);
+			}
+			if (SearchableCombo(ctx, typeId, { left, top, typeW, height },
+				Tr("modal.asset_picker.type", "Asset type"), labels, choice, theme))
+				apply(filters[choice]);
 
-			Wui::EndScrollArea(ctx);
+			// Wrap by measured text width. The complete list remains reachable
+			// from the searchable type control, even in a compact viewport.
+			float x = left + typeW + gap;
+			float limit = right - (m_Favorites ? groupW + gap : 0);
+			const float first = top;
+			const int lines = h < 344 ? 1 : h < 456 ? 2 : 3;
+			for (size_t i = 0; i < quickCount; ++i)
+			{
+				const auto& filter = filters[i];
+				const auto pill = buttonWidth(filter.Label);
+				if (x + pill > limit)
+				{
+					if (top + height + gap >= first + lines * (height + gap)) break;
+					top += height + gap;
+					x = left;
+					limit = right;
+				}
+				if (x + pill > limit) continue;
+				const auto id = HashId("modal.asset_picker.tab") ^ static_cast<uint32_t>(filter.Group)
+					^ (static_cast<uint32_t>(filter.Type) << 20);
+				const WuiRect box { x, top, pill, height };
+				if (button(id, box, filter.Label, true, active(filter))) apply(filter);
+				RegisterOption(ctx, id, box, "button", filter.Label, active(filter) ? "on" : "off", active(filter), true);
+				x += pill + gap;
+			}
+			top += height + pad;
 		}
 
-		// Footer (right-aligned dynamically measured buttons)
-		const float footerY = modalRect.Y + modalRect.H - rowH - 12.0f;
-		Wui::LineSegment(ctx, { innerX, footerY - 8.0f }, { innerX + innerW, footerY - 8.0f }, theme.Border, 1.0f);
+		Refresh(index, favorites);
+		if (ctx.IsPopupOpen(menuId) && (m_MenuKey.empty() || m_MenuKey != m_SelectedItem
+			|| m_MenuFavorite != favorites.Contains(m_MenuKey)))
+			ctx.ClosePopup(menuId);
 
-		const std::string selectBtnLabel = m_OnSelect
-			? Wui::Tr("modal.asset_picker.confirm", "Select")
-			: Wui::Tr("modal.asset_picker.open", "Open Asset");
-		const std::string cancelBtnLabel = Wui::Tr("modal.asset_picker.cancel", "Cancel");
-		const std::string locateBtnLabel = Wui::Tr("modal.asset_picker.locate", "Locate File");
-
-		const float selectBtnW = measureBtn(selectBtnLabel, 84.0f);
-		const float cancelBtnW = measureBtn(cancelBtnLabel, 72.0f);
-		const float locateBtnW = measureBtn(locateBtnLabel, 84.0f);
-
-		float rightX = innerX + innerW;
-		const Wui::WuiRect selectRect { rightX - selectBtnW, footerY, selectBtnW, rowH };
-		rightX -= selectBtnW + pad;
-		const Wui::WuiRect cancelRect { rightX - cancelBtnW, footerY, cancelBtnW, rowH };
-		rightX -= cancelBtnW + pad;
-		const Wui::WuiRect revealRect { rightX - locateBtnW, footerY, locateBtnW, rowH };
-
-		const float statusAvailW = std::max(80.0f, (m_SelectedItem.empty() ? cancelRect.X : revealRect.X) - innerX - pad);
-		const std::string statusText = m_SelectedItem.empty()
-			? Wui::Tr("modal.asset_picker.hint", "Click or double-click an asset to select it")
-			: Wui::TrFormat("modal.asset_picker.selected", "Selected: {path}", { { "path", m_SelectedItem } });
-		Wui::Label(ctx, { innerX, footerY + (rowH - theme.FontSizeSmall) * 0.5f },
-			Wui::EllipsizeMiddleToWidth(ctx, statusText, statusAvailW, theme.FontSizeSmall),
-			m_SelectedItem.empty() ? theme.TextMuted : theme.Text, theme.FontSizeSmall);
-
-		if (!m_SelectedItem.empty())
+		enum class Action { None, Confirm, Preview, Reveal, Copy, ToggleFavorite };
+		Action action = Action::None;
+		const Result* directStar = nullptr;
+		const WuiRect list { left, top, width, std::max(0.f, footerY - top - pad) };
+		PanelBackground(ctx, list, theme.ContentBg, theme.Radius);
+		HighlightOutline(ctx, list, theme.Border, theme.Radius, 1);
+		const int count = static_cast<int>(m_Results.size());
+		const bool grid = m_Grid && list.H >= 96.f;
+		const float rowHeight = grid ? 112.f : 36.f;
+		const int columns = grid ? std::max(1, static_cast<int>((width - 2 * pad) / 128)) : 1;
+		const float content = gap + ((count + columns - 1) / columns) * rowHeight;
+		const bool scrollable = content > list.H;
+		const float scrollWidth = scrollable ? 12.f : 0.f;
+		const float cell = (width - 2 * gap - scrollWidth) / columns;
+		const bool browsing = !popup && !ctx.HasOpenPopup();
+		const bool focusedRow = Selected() && ctx.Focus() == ResultId(m_SelectedItem);
+		if (browsing && count && (wasSearching || focusedRow || ctx.Focus() == 0))
 		{
-			if (Wui::ButtonEx(ctx, baseId++, revealRect, locateBtnLabel, theme, true, false,
-				Wui::Tr("modal.asset_picker.locate.tip", "Reveal the selected asset in the Content Browser or File Explorer.")))
+			const int delta = ctx.WasKeyTriggered(KeyCodes::Down) ? columns :
+				ctx.WasKeyTriggered(KeyCodes::Up) ? -columns :
+				!wasSearching && ctx.WasKeyTriggered(KeyCodes::Right) ? 1 :
+				!wasSearching && ctx.WasKeyTriggered(KeyCodes::Left) ? -1 : 0;
+			if (delta)
 			{
-				if (host.RevealAssetInContentBrowser(m_SelectedItem))
+				Select(m_Cursor < 0 || wasSearching ? 0 : std::clamp(m_Cursor + delta, 0, count - 1));
+				const float y = gap + (m_Cursor / columns) * rowHeight;
+				m_ScrollOffset = std::max(0.f, std::min(y, std::max(m_ScrollOffset, y + rowHeight - list.H)));
+				ctx.SetFocus(ResultId(m_SelectedItem));
+			}
+			else if (submitted && wasSearching && m_SearchQuery.find_first_not_of(" \t") != std::string::npos)
+			{
+				Select(0);
+				action = Action::Confirm;
+			}
+		}
+		if (scrollable)
+			ScrollBar(ctx, HashId("modal.asset_picker.scrollbar"), { right - scrollWidth, top, scrollWidth, list.H },
+				content, list.H, m_ScrollOffset, theme, false);
+
+		auto toggle = [&](const std::string& key, bool folder) {
+			const bool ok = favorites.Contains(key) ? favorites.Remove(key)
+				: favorites.Add(key, folder, m_Favorites && !m_AllGroups ? m_Group : std::string());
+			if (!ok) m_Error = favorites.Error();
+			else m_Error.clear();
+		};
+		if (!count)
+		{
+			const auto title = index.Failed ? Tr("asset.field.indexFailed", "Index unavailable") :
+				index.Pending ? Tr("asset.field.loading", "Indexing assets...") :
+				Tr("modal.asset_picker.empty.title", "No Matching Assets");
+			const auto message = m_Favorites ? Tr("modal.asset_picker.empty.favorites", "Star a compatible asset or choose another group.")
+				: m_Required != Kind::Unknown ? Tr("modal.asset_picker.empty.required", "Check the required type and search terms.")
+				: Tr("modal.asset_picker.empty.hint", "Try a different search keyword or switch to the All category.");
+			ClipScope clip(ctx, list);
+			if (list.H >= 120 && list.W > 360)
+				EmptyState(ctx, list, "DIR", title, index.Pending || index.Failed ? "" : message, "", 0, theme);
+			else
+				LiteralLabel(ctx, { left + pad, top + gap, width - 2 * pad, height }, title, theme.TextMuted, theme.FontSizeSmall);
+		}
+		else
+		{
+			BeginScrollArea(ctx, { list.X, list.Y, list.W - scrollWidth, list.H }, content, m_ScrollOffset,
+				theme, HashId("modal.asset_picker.results"));
+			const int first = std::max(0, static_cast<int>((m_ScrollOffset - gap) / rowHeight) * columns);
+			for (int i = first; i < count; ++i)
+			{
+				const float y = top + gap + (i / columns) * rowHeight - m_ScrollOffset;
+				if (y >= top + list.H) break;
+				const auto& item = m_Results[i];
+				const auto key = item.Key();
+				const auto id = ResultId(key);
+				const auto* file = item.Row ? &m_Source->Files[item.Row->FileIndex] : nullptr;
+				const auto name = item.Row ? item.Row->Item.Name : std::filesystem::u8path(item.Folder).filename().generic_u8string();
+				const WuiRect box { left + gap + (i % columns) * cell, y, cell - gap, rowHeight - gap };
+				const WuiRect star { box.X + box.W - height - gap, box.Y + gap, height, height };
+				// A star has a separate routed hit box. The record never depends
+				// on a filtered row index or a transient thumbnail handle.
+				const auto binding = file ? static_cast<uint64_t>(file->Stamp) ^ static_cast<uint64_t>(file->Size) : 0;
+				const bool available = !ctx.IsPopupOpen(menuId);
+				ctx.RegisterFocusable(id, box);
+				const auto input = ctx.RouteActionTarget(id, box, "asset-option", available, binding);
+				const auto context = ctx.RouteActionTarget(id, box,
+					"context-release", available, binding, 1);
+				const bool over = ctx.IsHovered(box) && !ctx.IsHovered(star) && available;
+				const bool keyMenu = ctx.Focus() == id && ctx.Input().Shift && ctx.WasKeyPressed(KeyCodes::F10);
+				if (browsing && input.Activated)
 				{
-					host.Notify(Wui::TrFormat("modal.asset_picker.notify.revealed_cb", "Revealed in Content Browser: {path}", { { "path", m_SelectedItem } }));
+					const bool again = m_SelectedItem == key;
+					Select(i);
+					if (!item.Row || (again && input.DoubleClicked) || ctx.WasKeyPressed(KeyCodes::Enter))
+						action = Action::Confirm;
+				}
+				if (browsing && (context.Activated || keyMenu) && CheckTarget(item))
+				{
+					Select(i);
+					m_MenuKey = key;
+					m_MenuFavorite = favorites.Contains(key);
+					m_MenuPosition = keyMenu ? glm::vec2(box.X + pad, box.Y + height) : ctx.Input().MousePos;
+					ctx.OpenPopup(menuId);
+					ctx.SetFocus(0);
+				}
+				const bool selected = i == m_Cursor;
+				const auto color = selected ? theme.TextBright : theme.Text;
+				PanelBackground(ctx, box, input.Held ? theme.ActiveBg : over ? theme.HoverBg
+					: selected ? theme.Selection : grid ? theme.ButtonBg : theme.ContentBg, theme.Radius);
+				if (selected || over)
+					HighlightOutline(ctx, box, selected ? theme.Accent : theme.BorderStrong, theme.Radius, 1);
+				DrawFocusRing(ctx, box, id, theme);
+				if (grid)
+				{
+					DrawThumbnail(ctx, { box.X + gap, y + gap, box.W - 2 * gap, 60 }, item, theme);
+					LiteralLabel(ctx, { box.X + gap, y + 64, box.W - 2 * gap, 20 }, name, color, theme.FontSizeSmall);
+					auto source = item.Row ? item.Row->Item.Source : item.Folder;
+					if (file && source.empty()) source = file->Extension;
+					LiteralLabel(ctx, { box.X + gap, y + 84, box.W - 2 * gap, 20 }, source, theme.TextMuted, theme.FontSizeCaption);
 				}
 				else
 				{
-					std::error_code resolveEc;
-					std::filesystem::path full;
-					if (m_SelectedItem.rfind("engine/", 0) == 0 || m_SelectedItem.rfind("Engine/", 0) == 0)
-						full = World::Paths::EngineContentRoot() / std::filesystem::path(m_SelectedItem.substr(7));
-					else if (m_SelectedItem.rfind("Engine/content/", 0) == 0 || m_SelectedItem.rfind("engine/content/", 0) == 0)
-						full = World::Paths::EngineContentRoot() / std::filesystem::path(m_SelectedItem.substr(15));
-					else
-					{
-						full = World::Paths::AssetRoot() / std::filesystem::path(m_SelectedItem);
-						if (!std::filesystem::exists(full, resolveEc))
-							full = World::Paths::ProjectDir() / std::filesystem::path(m_SelectedItem);
-					}
-#ifdef _WIN32
-					std::filesystem::path target = std::filesystem::absolute(full, resolveEc);
-					if (!resolveEc && std::filesystem::exists(target, resolveEc) && !std::filesystem::is_directory(target, resolveEc))
-					{
-						const std::wstring params = L"/select,\"" + target.wstring() + L"\"";
-						ShellExecuteW(nullptr, L"open", L"explorer.exe", params.c_str(), nullptr, SW_SHOWNORMAL);
-					}
-					else
-					{
-						std::filesystem::path dir = std::filesystem::is_directory(target, resolveEc) ? target : target.parent_path();
-						if (!dir.empty() && std::filesystem::exists(dir, resolveEc))
-							ShellExecuteW(nullptr, L"open", dir.wstring().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-					}
-#else
-					(void)full;
-#endif
-					host.Notify(Wui::TrFormat("modal.asset_picker.notify.revealed_fs", "Revealed in File Explorer: {path}", { { "path", m_SelectedItem } }));
+					DrawThumbnail(ctx, { box.X + gap, y + gap, 24, 24 }, item, theme);
+					const float labelX = box.X + 32, labelsW = star.X - labelX - gap;
+					const float pathW = labelsW > 220 ? labelsW * .58f : 0;
+					LiteralLabel(ctx, { labelX, y, labelsW - pathW, box.H }, name, color, theme.FontSizeSmall);
+					if (pathW > 0)
+						LiteralLabel(ctx, { star.X - pathW, y, pathW - gap, box.H }, key, theme.TextMuted, theme.FontSizeCaption);
 				}
+				if (over)
+				{
+					ctx.SetCursor(WuiCursor::Hand);
+					Tooltip(ctx, box, key);
+				}
+				RegisterOption(ctx, id, box, "asset-option", name, key, selected, available);
+				const bool favorite = favorites.Contains(key);
+				// Keep the automation ID stable, but retire any held star when
+				// the row was replaced or another panel changed the command.
+				const auto edit = ctx.CurrentEditBinding();
+				ctx.SetEditBinding(edit[0] ^ (file ? static_cast<uint64_t>(file->Stamp) : 0),
+					edit[1] ^ (file ? file->Size : 0), edit[2] ^ static_cast<uint64_t>(favorite));
+				if (FavoriteButton(ctx, id ^ HashId("asset.favorite"), star, favorite, theme, StarLabel(favorite),
+					available && !favorites.MigrationPending()) && browsing)
+					directStar = &item;
+				ctx.SetEditBinding(edit);
+			}
+			EndScrollArea(ctx);
+		}
+
+		const auto* selected = Selected();
+		const bool folder = selected && !selected->Row;
+		const std::string confirm = folder ? Tr("modal.asset_picker.browse", "Browse folder")
+			: m_OnSelect ? Tr("modal.asset_picker.confirm", "Select") : Tr("modal.asset_picker.open", "Open Asset");
+		const auto cancel = Tr("modal.asset_picker.cancel", "Cancel");
+		const auto locate = Tr("modal.asset_picker.locate", "Locate File");
+		const float confirmW = std::min(std::max(80.f, buttonWidth(confirm)), (width - gap) * .54f);
+		const float cancelW = std::min(std::max(64.f, buttonWidth(cancel)), width - gap - confirmW);
+		const float cancelX = right - confirmW - gap - cancelW;
+		const float locateW = std::max(84.f, buttonWidth(locate));
+		const bool showLocate = selected && cancelX - left >= locateW + pad;
+		const float statusW = cancelX - left - pad - (showLocate ? locateW + gap : 0);
+		if (statusW > 24)
+		{
+			std::string status = m_Error;
+			if (status.empty())
+				status = selected ? TrFormat("modal.asset_picker.selected", "Selected: {path}", { { "path", m_SelectedItem } })
+					: index.Pending ? Tr("asset.field.loading", "Indexing assets...")
+					: Tr("modal.asset_picker.hint", "Click or double-click an asset to select it");
+			LiteralLabel(ctx, { left, footerY, statusW, height }, status, m_Error.empty() ? theme.TextMuted : theme.Danger, theme.FontSizeSmall);
+		}
+		if (showLocate && button(HashId("modal.asset_picker.locate"), { cancelX - gap - locateW, footerY, locateW, height },
+			locate, true, false, Tr("modal.asset_picker.locate.tip", "Reveal the selected asset in the Content Browser or File Explorer.")))
+			action = Action::Reveal;
+		if (button(HashId("modal.asset_picker.cancel"), { cancelX, footerY, cancelW, height }, cancel, true, false,
+			Tr("modal.asset_picker.cancel.tip", "Cancel without changing the asset reference (Esc).")))
+		{
+			close();
+			ctx.PopOverlay();
+			return;
+		}
+		// Bind a release on Confirm to the selection that existed at press time.
+		const WuiId commitId = HashId("modal.asset_picker.confirm") ^ ResultId(m_SelectedItem);
+		if (button(commitId, { right - confirmW, footerY, confirmW, height }, confirm, selected != nullptr, selected != nullptr,
+			selected ? Tr("modal.asset_picker.confirm.tip", "Confirm the selected asset (Enter).")
+				: Tr("modal.asset_picker.confirm.disabled", "Select an asset from the list first.")))
+			action = Action::Confirm;
+
+		if (selected && ctx.IsPopupOpen(menuId) && m_MenuKey == m_SelectedItem)
+		{
+			const bool favorite = favorites.Contains(m_SelectedItem);
+			const auto star = StarLabel(favorite);
+			const auto copy = Tr("asset.field.copy", "Copy path");
+			const auto preview = Tr("asset.field.preview", "Preview");
+			float menuW = 208;
+			for (const auto& label : { confirm, locate, star, copy, preview })
+				menuW = std::max(menuW, buttonWidth(label) + 96);
+			WuiRect menu;
+			if (BeginContextMenu(ctx, menuId, m_MenuPosition, std::min(menuW, rect.W - 2 * pad), folder ? 5 : 6, &menu, theme))
+			{
+				const auto header = ContextMenuNextItem(ctx, 36);
+				DrawThumbnail(ctx, { header.X + gap, header.Y + gap, 28, 28 }, *selected, theme);
+				LiteralLabel(ctx, { header.X + 36, header.Y, header.W - 40, header.H }, m_SelectedItem, theme.TextBright, theme.FontSizeSmall);
+				ContextMenuSeparator(ctx, ContextMenuNextItem(ctx, 8), theme);
+				const auto command = [&](const char* commandId, const std::string& label, const char* icon,
+					Action next, bool enabled = true, const char* shortcut = "") {
+					if (MenuCommand(ctx, ResultId(m_MenuKey) ^ HashId(commandId), ContextMenuNextItem(ctx, height),
+						label, theme, icon, shortcut, enabled)) action = next;
+				};
+				command("pick", confirm, folder ? "folder" : "open", Action::Confirm, true, "Enter");
+				if (!folder) command("preview", preview, "preview", Action::Preview);
+				command("locate", locate, "locate", Action::Reveal);
+				ContextMenuSeparator(ctx, ContextMenuNextItem(ctx, 8), theme);
+				command("star", star, favorite ? "unstar" : "star", Action::ToggleFavorite, !favorites.MigrationPending());
+				command("copy", copy, "copy", Action::Copy, static_cast<bool>(ctx.SetClipboard));
+				if (action != Action::None) ctx.ClosePopup(menuId);
+				EndContextMenu(ctx, menuId, menu, theme);
+				if (action != Action::None) ctx.SetFocus(ResultId(m_SelectedItem));
 			}
 		}
-
-		if (Wui::ButtonEx(ctx, baseId++, cancelRect, cancelBtnLabel, theme, true, false,
-			Wui::Tr("modal.asset_picker.cancel.tip", "Cancel without changing the asset reference (Esc).")))
-		{
-			Close();
-			ctx.PopOverlay();
-			return;
-		}
-
-		const bool canCommit = !m_SelectedItem.empty();
-		if (Wui::ButtonEx(ctx, baseId++, selectRect, selectBtnLabel, theme, canCommit, canCommit,
-			canCommit ? Wui::Tr("modal.asset_picker.confirm.tip", "Confirm the selected asset (Enter).")
-				: Wui::Tr("modal.asset_picker.confirm.disabled", "Select an asset from the list first.")))
-		{
-			commitSelection();
-			ctx.PopOverlay();
-			return;
-		}
-
 		ctx.PopOverlay();
+
+		// Defer all model mutations that can close this modal or replace the
+		// immutable result set until clips and menu scopes have been released.
+		if (directStar)
+		{
+			if (CheckTarget(*directStar, true)) toggle(directStar->Key(), !directStar->Row);
+			return;
+		}
+		if (!selected || action == Action::None || selected->Key() != m_SelectedItem
+			|| !CheckTarget(*selected, action == Action::ToggleFavorite)) return;
+		if (action == Action::ToggleFavorite)
+			toggle(m_SelectedItem, folder);
+		else if (action == Action::Copy)
+		{
+			if (!ctx.SetClipboard || !ctx.SetClipboard(m_SelectedItem))
+				m_Error = Tr("modal.asset_picker.copy_failed", "Could not copy the asset path.");
+		}
+		else if (action == Action::Confirm && folder)
+		{
+			m_Folder = selected->Folder;
+			m_SearchQuery.clear();
+			m_WantFocus = true;
+			ResetFilter();
+		}
+		else if (action == Action::Reveal)
+		{
+			if (!Reveal(host, folder ? m_SelectedItem : selected->Row->Item.Path))
+				m_Error = Tr("modal.asset_picker.locate_failed", "Could not locate this asset.");
+		}
+		else if (selected->Row)
+		{
+			if (action == Action::Preview)
+			{
+				const auto& file = m_Source->Files[selected->Row->FileIndex];
+				try
+				{
+					m_Preview = Editor::InspectImageAsset(file, selected->Row->Item.Sprite);
+					if (!m_Preview) m_Preview = Editor::InspectMediaAsset(file);
+					if (!m_Preview) m_Preview = Editor::InspectSceneAsset(file);
+				}
+				catch (const std::exception&) { m_Preview.reset(); }
+				if (!m_Preview) m_Error = Tr("asset.field.failed", "Preview unavailable");
+			}
+			else if (action == Action::Confirm)
+			{
+				const auto key = m_SelectedItem;
+				auto callback = std::move(m_OnSelect);
+				close();
+				if (callback) callback(key);
+				else host.OpenAsset(key);
+			}
+		}
 	}
 }

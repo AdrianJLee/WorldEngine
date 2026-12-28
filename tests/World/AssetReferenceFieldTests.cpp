@@ -1,4 +1,5 @@
 #include "WUI/Common/AssetReferenceField.h"
+#include "WUI/Common/AssetFavoritesService.h"
 #include "WUI/Common/AssetSearchIndex.h"
 #include "WUI/Common/EditorPanel.h"
 #include "World/Core/KeyCodes.h"
@@ -8,6 +9,7 @@
 
 #include <yaml-cpp/yaml.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -109,7 +111,8 @@ namespace
 		WuiTheme Style;
 		CommandHistory History;
 		SelectionFilter Filter;
-		std::string Revealed;
+		std::string Revealed, Opened;
+		bool RevealOk = true;
 		bool BridgeEnabled = false;
 		const glm::vec2 ScreenOrigin { 420, 180 };
 
@@ -132,7 +135,8 @@ namespace
 		void DockBackIndependentWindow(const std::string&) override {}
 		bool AttachSlotHighlighted() const override { return false; }
 		void AttachIndependentWindowToSlot(const std::string&) override {}
-		bool RevealAssetInContentBrowser(const std::string& path) override { Revealed = path; return true; }
+		void OpenAsset(const std::string& path) override { Opened = path; }
+		bool RevealAssetInContentBrowser(const std::string& path) override { Revealed = path; return RevealOk; }
 		bool PanelWindowScreenOrigin(const WuiContext&, float* x, float* y) override
 		{
 			if (!BridgeEnabled) return false;
@@ -149,6 +153,7 @@ namespace
 		Editor::AssetFieldOptions Options;
 		const WuiId Id = HashId("test.asset-reference");
 		std::string Value = hud, Sprite, Clipboard;
+		glm::vec2 Viewport { 820, 540 };
 		uint64_t Object = 1;
 		bool Visible = true;
 
@@ -187,7 +192,7 @@ namespace
 		bool Frame(WuiInputState input = {})
 		{
 			const auto previous = Value, part = Sprite;
-			input.ViewportSize = { 820, 540 };
+			input.ViewportSize = Viewport;
 			Editor::AssetDropBridge::Get().BeginFrame(Context.Frame() + 1);
 			Context.BeginFrame(input);
 			Context.SetEditBinding(51, Object);
@@ -212,6 +217,8 @@ namespace
 		bool Click(WuiId id, int button = 0)
 		{
 			const auto position = Center(id);
+			if (button == 1)
+				FIELD_CHECK(WuiAccessibility::Get().CanInvoke(Node(id), position, button));
 			FIELD_CHECK(!Point(position, true, button));
 			const bool changed = Point(position, false, button);
 			FIELD_CHECK(!Frame()); // Read the committed value in the next published frame.
@@ -301,16 +308,110 @@ namespace
 		FIELD_CHECK(!field.Click(field.Choice(menu), 1) && !field.Click(field.Sub("favorite")));
 		FIELD_CHECK(field.Value == hud && field.Open());
 		const auto saved = project.ReadPreferences();
-		FIELD_CHECK(saved["favorites"].as<std::vector<std::string>>() == std::vector<std::string>{ menu });
+		FIELD_CHECK(!saved["favorites"] && Editor::AssetFavoritesService::Get().Contains(menu));
 		FIELD_CHECK(saved["recent"].as<std::vector<std::string>>() == std::vector<std::string>{ worldHud });
 		FIELD_CHECK(!saved["grid"].as<bool>());
 		FIELD_CHECK(!field.Click(field.Sub("filters")));
-		FIELD_CHECK(!field.Click(field.Sub("filter:" + Tr("asset.field.favorites", "Favorites"))));
+		FIELD_CHECK(!field.Click(field.Sub("filter:favorites")));
 		FIELD_CHECK(field.Find(field.Choice(menu)) && !field.Find(field.Choice(worldHud)));
 		FIELD_CHECK(!field.Click(field.Sub("filters")));
-		FIELD_CHECK(!field.Click(field.Sub("filter:" + Tr("asset.field.recent", "Recently used"))));
+		FIELD_CHECK(!field.Click(field.Sub("filter:recent")));
 		FIELD_CHECK(!field.Find(field.Choice(menu)) && field.Find(field.Choice(worldHud)));
 		field.Cancel();
+	}
+
+	void SharedFavorites(Field& field, const ProjectCopy& project)
+	{
+		auto& favorites = Editor::AssetFavoritesService::Get();
+		const auto group = favorites.CreateGroup("Layouts");
+		FIELD_CHECK(!group.empty() && favorites.Move(menu, group, 0));
+		FIELD_CHECK(favorites.Add("ui", true, group));
+		// Test a real folder and a real but incompatible file from this project.
+		FIELD_CHECK(favorites.Add(tiles, false, group));
+		field.List();
+		const auto star = field.Sub("star:" + worldHud);
+		FIELD_CHECK(field.Node(star).Value == "off");
+		FIELD_CHECK(!field.Click(star) && favorites.Contains(worldHud));
+		FIELD_CHECK(field.Node(star).Value == "on" && field.Open() && field.Value == hud);
+		FIELD_CHECK(!field.Click(field.Sub("grid")) && !field.Click(star));
+		FIELD_CHECK(!favorites.Contains(worldHud) && field.Node(star).Value == "off");
+		FIELD_CHECK(!field.Click(field.Sub("list")) && !field.Click(field.Sub("favorites")));
+		FIELD_CHECK(field.Node(field.Sub("favorites")).Value == "on");
+		FIELD_CHECK(!field.Find(field.Choice(worldHud)) && field.Find(field.Choice(menu)) && !field.Find(field.Choice(tiles)));
+		// The same backing service is changed by the browser or another window.
+		FIELD_CHECK(favorites.Add(worldHud) && !field.Frame() && field.Node(star).Value == "on");
+		FIELD_CHECK(!field.Click(field.Sub("groups")));
+		const auto filter = field.Sub("filter:group:" + group);
+		FIELD_CHECK(field.Node(filter).Label == "Layouts");
+		FIELD_CHECK(favorites.RenameGroup(group, "Screens") && !field.Frame());
+		FIELD_CHECK(field.Node(filter).Label == "Screens" && !field.Click(filter));
+		FIELD_CHECK(!field.Find(field.Choice(worldHud)) && field.Find(field.Choice(menu)));
+		FIELD_CHECK(field.Node(field.Sub("reset")).Label == "Screens");
+		FIELD_CHECK(field.Node(field.Choice("ui")).Kind == "asset-folder" && !field.Click(field.Choice("ui")));
+		FIELD_CHECK(field.Open() && field.Value == hud && field.Find(field.Choice(worldHud)) && !field.Find(field.Choice(tiles)));
+		FIELD_CHECK(!field.Click(field.Sub("reset")) && field.Node(field.Sub("reset")).Label == "Screens");
+		FIELD_CHECK(!field.Click(field.Sub("groups")) && !field.Click(field.Sub("filter:ungrouped")));
+		FIELD_CHECK(field.Find(field.Choice(worldHud)) && !field.Find(field.Choice(menu)));
+		FIELD_CHECK(!field.Click(field.Sub("favorites")) && field.Find(field.Choice(menu)));
+		field.Type("world");
+		FIELD_CHECK(!field.Click(field.Sub("filters")));
+		const auto projectRow = field.Center(field.Sub("filter:project"));
+		const auto engineRow = field.Center(field.Sub("filter:engine"));
+		FIELD_CHECK(!field.Point(projectRow, true) && !field.Point(engineRow, false));
+		FIELD_CHECK(field.Find(field.Sub("filter:project")) && !field.Find(field.Sub("asset.search")));
+		FIELD_CHECK(!field.Click(field.Sub("filter:project")));
+		const auto search = field.Node(field.Sub("asset.search"));
+		FIELD_CHECK(search.Focused && search.Value == "world" && field.Context.IsTextInputActive());
+		FIELD_CHECK(field.Find(field.Choice(worldHud)) && !field.Find(field.Choice(hud)));
+		field.Cancel();
+		FIELD_CHECK(project.ReadPreferences()["recent"].as<std::vector<std::string>>() == std::vector<std::string>{worldHud});
+	}
+
+	void MenuActions(Field& field)
+	{
+		field.Context.SetFocus(field.Id);
+		WuiInputState menuInput;
+		menuInput.Shift = true;
+		menuInput.KeyPressed = { KeyCodes::F10 };
+		FIELD_CHECK(!field.Frame(menuInput) && field.Open() && !field.Frame());
+		FIELD_CHECK(field.Node(field.Sub("open")).Focused);
+		const auto title = field.Node(field.Sub("menu.title"));
+		FIELD_CHECK(title.Label == "hud" && title.Value.find(hud) != std::string::npos);
+		FIELD_CHECK(!field.Key(KeyCodes::Space) && !field.Frame());
+		FIELD_CHECK(field.Node(field.Sub("inspection")).Kind == "label" && field.Host.Opened.empty());
+		field.Cancel();
+		FIELD_CHECK(!field.Click(field.Id, 1) && !field.Key(KeyCodes::Enter) && !field.Frame());
+		FIELD_CHECK(!field.Open() && field.Host.Opened == hud && field.Value == hud);
+		FIELD_CHECK(!field.Click(field.Id, 1) && !field.Key(KeyCodes::C, true) && !field.Frame());
+		FIELD_CHECK(!field.Open() && field.Clipboard == hud);
+		field.Host.RevealOk = false;
+		FIELD_CHECK(!field.Click(field.Id, 1) && !field.Click(field.Sub("reveal")));
+		FIELD_CHECK(field.Open() && !field.Node(field.Sub("error")).Label.empty());
+		field.Host.RevealOk = true;
+		field.Cancel();
+		field.Value.clear();
+		FIELD_CHECK(!field.Frame() && !field.Click(field.Id, 1));
+		for (const auto* inapplicable : {"inspect", "open", "copy", "favorite", "clear", "reveal"})
+			FIELD_CHECK(!field.Find(field.Sub(inapplicable)));
+		FIELD_CHECK(field.Node(field.Sub("paste")).Enabled && field.Node(field.Sub("edit")).Enabled);
+		field.Cancel();
+		field.Value = "ui/deleted.wui";
+		FIELD_CHECK(!field.Frame() && !field.Click(field.Id, 1));
+		FIELD_CHECK(!field.Find(field.Sub("open")) && !field.Find(field.Sub("inspect")) && !field.Find(field.Sub("reveal")));
+		FIELD_CHECK(field.Node(field.Sub("copy")).Enabled && field.Node(field.Sub("clear")).Enabled);
+		field.Cancel();
+		field.Value = hud;
+		// Keyboard navigation must scroll the active row fully into the presented viewport.
+		const auto viewport = field.Viewport;
+		field.Viewport = { 268, 216 };
+		FIELD_CHECK(!field.Frame() && !field.Click(field.Id, 1) && !field.Key(KeyCodes::End));
+		const auto clear = field.Node(field.Sub("clear"));
+		FIELD_CHECK(clear.Focused && clear.HitRect.H == clear.Rect.H);
+		FIELD_CHECK(clear.HitRect.X >= 0 && clear.HitRect.X + clear.HitRect.W <= field.Viewport.x);
+		FIELD_CHECK(clear.HitRect.Y + clear.HitRect.H <= field.Viewport.y && field.Value == hud);
+		field.Cancel();
+		field.Viewport = viewport;
+		FIELD_CHECK(!field.Frame());
 	}
 
 	void ContextAndValidation(Field& field, const ProjectCopy& project)
@@ -361,8 +462,158 @@ namespace
 		field.Options.AllowClear = true;
 	}
 
+	void ReplacedAssets(Field& field, const ProjectCopy& project)
+	{
+		// Alternate two different real layouts while preserving the last-write time.
+		// A path-only or timestamp-only guard would accept the wrong document.
+		const std::string key = "ui/reexport.wui";
+		const auto file = project.Assets / key;
+		FIELD_CHECK(fs::copy_file(project.Assets / hud, file));
+		const auto stamp = fs::last_write_time(file);
+		const auto refresh = [&] {
+			search::Invalidate();
+			const auto snapshot = WaitForIndex();
+			const auto* record = snapshot->Find(key);
+			FIELD_CHECK(record && record->Stamp == stamp.time_since_epoch().count() && record->Size == fs::file_size(file));
+			return snapshot;
+		};
+		const auto replace = [&] {
+			const auto size = fs::file_size(file);
+			const auto& replacement = size == fs::file_size(project.Assets / hud) ? worldHud : hud;
+			FIELD_CHECK(fs::copy_file(project.Assets / replacement, file, fs::copy_options::overwrite_existing));
+			fs::last_write_time(file, stamp);
+			FIELD_CHECK(fs::last_write_time(file) == stamp && fs::file_size(file) != size);
+		};
+		const auto list = [&] {
+			refresh();
+			field.List();
+			field.Type("reexport");
+			FIELD_CHECK(field.Node(field.Choice(key)).Value == key);
+		};
+		const auto blocked = [&] {
+			FIELD_CHECK(field.Open() && field.Value == menu && !field.Node(field.Sub("error")).Label.empty());
+		};
+		auto& favorites = Editor::AssetFavoritesService::Get();
+		list();
+		replace();
+		FIELD_CHECK(!field.Click(field.Choice(key)));
+		blocked();
+		field.Cancel();
+		for (const auto action : { KeyCodes::Enter, KeyCodes::Space })
+		{
+			list();
+			FIELD_CHECK(!field.Key(KeyCodes::Down));
+			replace();
+			FIELD_CHECK(!field.Key(action) && !field.Frame() && !field.Find(field.Sub("inspection")));
+			blocked();
+			field.Cancel();
+		}
+
+		list();
+		replace();
+		FIELD_CHECK(!field.Click(field.Sub("star:" + key)) && !favorites.Contains(key));
+		blocked();
+		field.Cancel();
+		// A star pressed on the old version must not toggle the replacement
+		// even if its new index record is already available on pointer-up.
+		list();
+		const auto star = field.Center(field.Sub("star:" + key));
+		FIELD_CHECK(!field.Point(star, true));
+		replace();
+		refresh();
+		FIELD_CHECK(!field.Point(star, false) && !favorites.Contains(key));
+		field.Cancel();
+
+		field.Host.Opened.clear();
+		field.Host.Revealed.clear();
+		field.Clipboard = "unchanged";
+		for (const auto* action : {"copy", "favorite", "open", "reveal", "inspect"})
+		{
+			list();
+			FIELD_CHECK(!field.Click(field.Choice(key), 1));
+			replace();
+			FIELD_CHECK(!field.Click(field.Sub(action)));
+			blocked();
+			FIELD_CHECK(field.Clipboard == "unchanged" && !favorites.Contains(key));
+			FIELD_CHECK(field.Host.Opened.empty() && field.Host.Revealed.empty() && !field.Find(field.Sub("inspection")));
+			FIELD_CHECK(!field.Key(KeyCodes::Escape) && !field.Frame());
+			field.Cancel();
+		}
+		for (bool refreshBeforeUse : {false, true})
+		{
+			list();
+			FIELD_CHECK(!field.Click(field.Choice(key), 1) && !field.Click(field.Sub("inspect")));
+			FIELD_CHECK(field.Node(field.Sub("use")).Enabled && field.Find(field.Sub("inspection")));
+			replace();
+			if (refreshBeforeUse) { refresh(); FIELD_CHECK(!field.Frame()); }
+			else FIELD_CHECK(!field.Click(field.Sub("use")));
+			blocked();
+			FIELD_CHECK(!field.Node(field.Sub("use")).Enabled && !field.Find(field.Sub("inspection")));
+			FIELD_CHECK(!field.Key(KeyCodes::Escape) && !field.Frame());
+			field.Cancel();
+		}
+
+		// Refresh while a field menu is open. It must not acquire the replacement's
+		// identity, even when the menu command is issued by a keyboard shortcut.
+		refresh();
+		field.Value = key;
+		FIELD_CHECK(!field.Frame() && !field.Click(field.Id, 1));
+		replace();
+		const auto indexed = refresh();
+		FIELD_CHECK(!field.Frame() && !field.Node(field.Sub("open")).Enabled);
+		FIELD_CHECK(!field.Node(field.Sub("copy")).Enabled && !field.Node(field.Sub("favorite")).Enabled);
+		FIELD_CHECK(!field.Key(KeyCodes::C, true) && field.Clipboard == "unchanged" && field.Value == key);
+		field.Cancel();
+
+		// A new explicitly entered path isn't a stale selection. It can be
+		// pasted without waiting for the next asynchronous publication.
+		const std::string fresh = "ui/just-created.wui";
+		FIELD_CHECK(!indexed->Find(fresh) && fs::copy_file(project.Assets / hud, project.Assets / fresh));
+		FIELD_CHECK(field.Paste(fresh) && field.Node(field.Id).Value == fresh);
+		// Publishing metadata for this reference is not a different editor
+		// binding. The first click must survive a scan between press and release.
+		const auto fieldCenter = field.Center(field.Id);
+		const auto generation = field.Node(field.Id).Generation;
+		FIELD_CHECK(!field.Point(fieldCenter, true));
+		search::Invalidate();
+		FIELD_CHECK(WaitForIndex()->Find(fresh));
+		FIELD_CHECK(!field.Point(fieldCenter, false) && field.Open() && !field.Frame());
+		FIELD_CHECK(field.Node(field.Id).Generation == generation && field.Node(field.Sub("asset.search")).Focused);
+		field.Cancel();
+		field.Value = menu;
+		FIELD_CHECK(!field.Frame() && fs::remove(file) && fs::remove(project.Assets / fresh));
+		search::Invalidate();
+		WaitForIndex();
+	}
+
 	void TargetLifetime(Field& field, const ProjectCopy& project)
 	{
+		// Insert a real layout ahead of the other rows, keyboard-select it, and remove
+		// it through a published index refresh. Enter must not bind its replacement.
+		const std::string first = "ui/00-first.wui";
+		FIELD_CHECK(fs::copy_file(project.Assets / hud, project.Assets / first));
+		search::Invalidate();
+		FIELD_CHECK(WaitForIndex()->Find(first));
+		field.List();
+		FIELD_CHECK(!field.Key(KeyCodes::Down) && field.Find(field.Choice(first)));
+		FIELD_CHECK(fs::remove(project.Assets / first));
+		search::Invalidate();
+		FIELD_CHECK(!WaitForIndex()->Find(first));
+		FIELD_CHECK(!field.Key(KeyCodes::Enter) && field.Open() && field.Value == menu);
+		FIELD_CHECK(!field.Node(field.Sub("error")).Label.empty());
+		field.Cancel();
+
+		// Re-exporting a file at the same logical path must also cancel a held action.
+		field.List();
+		const auto held = field.Center(field.Choice(worldHud));
+		FIELD_CHECK(!field.Point(held, true));
+		const auto oldTime = fs::last_write_time(project.Assets / worldHud);
+		fs::last_write_time(project.Assets / worldHud, oldTime + std::chrono::seconds(2));
+		search::Invalidate();
+		FIELD_CHECK(WaitForIndex()->Find(worldHud)->Stamp != oldTime.time_since_epoch().count());
+		FIELD_CHECK(!field.Point(held, false) && field.Open() && field.Value == menu);
+		field.Cancel();
+
 		field.List();
 		const auto candidate = field.Center(field.Choice(worldHud));
 		FIELD_CHECK(!field.Point(candidate, true));
@@ -441,9 +692,15 @@ namespace
 		const auto key = dungeon + "#slice_12";
 		FIELD_CHECK(field.Node(field.Choice(key)).Label == "slice_12");
 		FIELD_CHECK(field.Value == hero && field.Sprite == "hero_idle");
+		FIELD_CHECK(!field.Click(field.Sub("star:" + key)) && Editor::AssetFavoritesService::Get().Contains(key));
+		FIELD_CHECK(!Editor::AssetFavoritesService::Get().Contains(dungeon));
+		FIELD_CHECK(!field.Click(field.Sub("favorites")) && field.Find(field.Choice(key)));
 		FIELD_CHECK(field.Click(field.Choice(key)) && !field.Open());
 		FIELD_CHECK(field.Node(field.Id).Value == dungeon && field.Sprite == "slice_12");
 		FIELD_CHECK(project.ReadPreferences()["recent"][0].as<std::string>() == key);
+		FIELD_CHECK(!field.Click(field.Id, 1));
+		FIELD_CHECK(field.Node(field.Sub("menu.title")).Label == "slice_12 · dungeon_atlas");
+		FIELD_CHECK(!field.Click(field.Sub("open")) && field.Host.Opened == key && !field.Open());
 		FIELD_CHECK(!field.Click(field.Id, 1) && !field.Click(field.Sub("copy")) && field.Clipboard == key);
 		FIELD_CHECK(!field.Paste(dungeon + "#hero_idle") && field.Value == dungeon && field.Sprite == "slice_12");
 		field.Cancel();
@@ -469,6 +726,106 @@ namespace
 		FIELD_CHECK(!field.Find(field.Choice(dungeon + "#slice_0")));
 		FIELD_CHECK(field.Click(field.Choice(hero + "#hero_jump")));
 		FIELD_CHECK(field.Value == "hero_jump" && field.Node(field.Id).Value == "hero_jump");
+		field.Host.BridgeEnabled = true;
+		FIELD_CHECK(!field.Frame());
+		const auto drop = [&](const std::string& reference) {
+			const auto position = field.Host.ScreenOrigin + field.Center(field.Id) * UiScale();
+			FIELD_CHECK(Editor::AssetDropBridge::Get().DeliverFromScreen(field.Context.WindowKey(),
+				position.x, position.y, "file:" + reference));
+			return field.Frame();
+		};
+		FIELD_CHECK(drop(hero + "#hero_walk") && !field.Frame());
+		FIELD_CHECK(field.Value == "hero_walk" && field.Node(field.Id).Value == "hero_walk");
+		FIELD_CHECK(!drop(key) && field.Open() && field.Value == "hero_walk");
+		field.Cancel();
+		field.Host.BridgeEnabled = false;
+	}
+
+	void FavoriteIdentity(Field& field, const ProjectCopy& project)
+	{
+		// Preserve every file attribute used by the search snapshot. Only the
+		// saved material ID distinguishes these two complete template assets.
+		const auto source = fs::path("templates/project-example/assets/materials");
+		const auto ceramic = source / "pbr_ceramic_white.wmat", gold = source / "pbr_gold_mirror.wmat";
+		FIELD_CHECK(YAML::LoadFile(ceramic.string())["AssetId"].as<std::string>() !=
+			YAML::LoadFile(gold.string())["AssetId"].as<std::string>());
+		const auto size = std::max(fs::file_size(ceramic), fs::file_size(gold));
+		const std::string key = "materials/pbr_ceramic_white.wmat";
+		const auto file = project.Assets / key;
+		fs::create_directories(file.parent_path());
+		const auto stamp = fs::last_write_time(ceramic);
+		const auto replace = [&](const fs::path& material) {
+			FIELD_CHECK(fs::copy_file(material, file, fs::copy_options::overwrite_existing));
+			std::ofstream padding(file, std::ios::binary | std::ios::app);
+			padding << std::string(size - fs::file_size(material), ' ');
+			padding.close();
+			fs::last_write_time(file, stamp);
+			FIELD_CHECK(padding.good() && fs::file_size(file) == size && fs::last_write_time(file) == stamp);
+		};
+		replace(ceramic);
+		auto& favorites = Editor::AssetFavoritesService::Get();
+		FIELD_CHECK(favorites.Add(key));
+		search::Invalidate();
+		FIELD_CHECK(WaitForIndex()->Find(key));
+		field.Options = {};
+		field.Options.Extensions = ".wmat";
+		field.Value.clear();
+		field.Host.Opened.clear();
+		FIELD_CHECK(!field.Frame());
+		const auto list = [&](bool grouped) {
+			replace(ceramic);
+			FIELD_CHECK(favorites.ValidateTarget(key));
+			field.List();
+			field.Type("ceramic");
+			FIELD_CHECK(!field.Click(field.Sub("favorites")));
+			if (grouped)
+				FIELD_CHECK(!field.Click(field.Sub("groups")) && !field.Click(field.Sub("filter:ungrouped")));
+			FIELD_CHECK(field.Node(field.Choice(key)).Value == key);
+		};
+		const auto blocked = [&] {
+			FIELD_CHECK(field.Open() && field.Value.empty() && field.Host.Opened.empty());
+			FIELD_CHECK(favorites.Contains(key) && favorites.Missing(key));
+			FIELD_CHECK(!field.Node(field.Sub("error")).Label.empty() && !field.Find(field.Sub("inspection")));
+		};
+		list(false);
+		replace(gold);
+		FIELD_CHECK(!favorites.Missing(key) && !field.Click(field.Choice(key)));
+		blocked();
+		FIELD_CHECK(!field.Find(field.Choice(key)));
+		field.Cancel();
+		for (const auto action : { KeyCodes::Enter, KeyCodes::Space })
+		{
+			list(true);
+			FIELD_CHECK(!field.Key(KeyCodes::Down));
+			replace(gold);
+			FIELD_CHECK(!field.Key(action) && !field.Frame());
+			blocked();
+			field.Cancel();
+		}
+		for (const auto* action : { "open", "inspect", "favorite" })
+		{
+			list(false);
+			FIELD_CHECK(!field.Click(field.Choice(key), 1));
+			replace(gold);
+			FIELD_CHECK(!field.Click(field.Sub(action)));
+			blocked();
+			FIELD_CHECK(!field.Key(KeyCodes::Escape) && !field.Frame());
+			field.Cancel();
+		}
+
+		// The replacement is still a valid path when chosen independently.
+		field.List();
+		FIELD_CHECK(field.Click(field.Choice(key)) && field.Node(field.Id).Value == key);
+		FIELD_CHECK(!field.Click(field.Id, 1) && !field.Click(field.Sub("open")) && field.Host.Opened == key);
+		field.Value.clear();
+		FIELD_CHECK(!field.Frame() && field.Paste(key) && field.Value == key && favorites.Missing(key));
+		FIELD_CHECK(favorites.Add("materials", true));
+		field.Value.clear();
+		FIELD_CHECK(!field.Frame());
+		field.List();
+		FIELD_CHECK(!field.Click(field.Sub("favorites")) && !field.Click(field.Choice("materials")));
+		FIELD_CHECK(field.Click(field.Choice(key)) && field.Value == key);
+		FIELD_CHECK(favorites.Remove("materials") && favorites.Remove(key));
 	}
 
 	void ProjectSwitchDuringIndexing(const ProjectCopy& project)
@@ -518,9 +875,13 @@ void RunAssetReferenceFieldTests()
 	FIELD_CHECK(snapshot->Find(rock) && snapshot->Find(rock)->Engine);
 	Field field;
 	SearchAndPreview(field, project);
+	SharedFavorites(field, project);
+	MenuActions(field);
 	ContextAndValidation(field, project);
+	ReplacedAssets(field, project);
 	TargetLifetime(field, project);
 	AtlasAndSprite(field, project);
+	FavoriteIdentity(field, project);
 	ProjectSwitchDuringIndexing(project);
 	std::printf("[PASS] RunAssetReferenceFieldTests\n");
 }

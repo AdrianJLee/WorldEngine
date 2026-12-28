@@ -4,6 +4,7 @@
 #include "WUI/Panels/ClothAuthoring.h"
 #include "WUI/Panels/DeformableInspector.inl"
 #include "WUI/Common/EditorAssetCatalog.h"
+#include "WUI/Common/PanelTargets.h"
 
 #include "World/Core/KeyCodes.h"
 #include "World/Command/CommandHistory.h"
@@ -339,7 +340,7 @@ namespace World
 		}
 
 		const bool hoveredPanel = ctx.IsHovered(rect);
-		if (!Wui::WuiTextFocus::Get().Active() && hoveredPanel && ctx.WasKeyPressed(KeyCodes::Delete))
+		if (!ctx.HasOpenPopup() && !ctx.Modal() && !Wui::WuiTextFocus::Get().Active() && hoveredPanel && ctx.WasKeyPressed(KeyCodes::Delete))
 		{
 			Entity selected = host.GetSelectedEntity();
 			if (selected.IsValid() && selected.GetScene() == scene.get())
@@ -547,28 +548,70 @@ namespace World
 				m_Collapsed.count(handle) ? "collapsed" : "expanded", true, {}, true);
 		}
 
+		const auto popup = Wui::HashId("hierarchy.context");
+		const auto blankPopup = Wui::HashId("hierarchy.blankcontext");
+		struct MenuNavigation
+		{
+			float RootScroll = 0, ChildScroll = 0;
+			Wui::WuiId Trigger = 0, Parent = 0;
+			glm::vec2 Mouse {};
+			bool FocusFirst = false, FocusChild = false;
+		};
+		auto& navigation = ctx.Persist<MenuNavigation>(Wui::HashId("hierarchy.menu.navigation"), {});
+		const auto resetSubmenu = [&] {
+			m_SubmenuPinned = false;
+			m_ActiveSubmenuKey.clear();
+			m_ActiveSubmenuParentRow = {};
+			m_SubmenuPanel = {};
+			navigation.ChildScroll = 0;
+			navigation.FocusChild = false;
+			navigation.Parent = 0;
+		};
+		const auto openMenu = [&](Wui::WuiId id, Wui::WuiId trigger) {
+			ctx.ClosePopup(popup);
+			ctx.ClosePopup(blankPopup);
+			resetSubmenu();
+			navigation = {};
+			navigation.Trigger = trigger;
+			navigation.Mouse = ctx.Input().MousePos;
+			navigation.FocusFirst = true;
+			ctx.OpenPopup(id);
+		};
+		// Declare the background first. The topmost visible entity owns a
+		// secondary press even when the mouse has moved before this frame.
+		const auto blank = PanelTargets::Press(ctx, "hierarchy.blank", m_Scroll->Rect());
+		const bool menuKey = !ctx.HasOpenPopup() && !ctx.Modal() && !Wui::WuiTextFocus::Get().Active()
+			&& (ctx.WasKeyPressed(KeyCodes::Menu) || (ctx.Input().Shift && ctx.WasKeyPressed(KeyCodes::F10)));
 		bool itemRightClicked = false;
 		for (size_t i = 0; i < m_Rows.size(); ++i)
 		{
-			if (ctx.Input().MouseClicked[1] && ctx.IsHovered(m_Rows[i]->Rect()))
+			const auto visible = Wui::IntersectRect(m_Rows[i]->Rect(), m_Scroll->Rect());
+			if (visible.W <= 0 || visible.H <= 0) continue;
+			const auto id = m_Rows[i]->Id();
+			const auto context = PanelTargets::ContextPress(ctx, id, visible, Wui::HashId(m_Rows[i]->AccessValue.c_str()));
+			if ((context.Pressed || (menuKey && ctx.Focus() == id)) && m_RowEntities[i].IsValid())
 			{
 				itemRightClicked = true;
 				host.SetSelectedEntity(m_RowEntities[i]);
 				m_Context = m_RowEntities[i];
-				m_MenuPos = ctx.Input().MousePos;
-				m_ActiveSubmenuKey.clear();
-				ctx.OpenPopup(Wui::HashId("hierarchy.context"));
+				m_MenuPos = context.Pressed ? context.PressPosition : glm::vec2(visible.X, visible.Y + visible.H);
+				openMenu(popup, id);
 			}
 		}
+		if (blank.Pressed && !itemRightClicked)
+		{
+			m_BlankMenuPos = blank.PressPosition;
+			openMenu(blankPopup, ctx.Focus());
+		}
 
-				struct HierarchySubItem
-	{
-		Wui::WuiId Id = 0;
-		std::string Label;
-		std::function<void()> Action;
-		bool Enabled = true;
-		bool IsSeparator = false;
-	};
+		struct HierarchySubItem
+		{
+			Wui::WuiId Id = 0;
+			std::string Label;
+			std::function<void()> Action;
+			bool Enabled = true;
+			bool IsSeparator = false;
+		};
 
 		const auto computeSpawnPos = [&host]()
 	{
@@ -1565,189 +1608,202 @@ namespace World
 		const auto renderHierarchyMenu = [&](Wui::WuiId popupId, const glm::vec2& menuPos,
 			const std::vector<HierarchyMenuEntry>& entries, const Gameplay::PrefabInstanceRecord* record)
 		{
-			if (!ctx.IsPopupOpen(popupId))
-				return;
-
-			const glm::vec2 vSize = ctx.ViewportSize();
-			const glm::vec2 mousePos = ctx.Input().MousePos;
-
-			float totalW = 230.0f;
-			float totalH = 8.0f;
-			for (const auto& entry : entries)
-			{
-				if (entry.Type == HierarchyMenuEntry::Kind::Separator)
-					totalH += 8.0f;
-				else
+			if (!ctx.IsPopupOpen(popupId)) return;
+			using Kind = HierarchyMenuEntry::Kind;
+			const auto viewport = ctx.ViewportSize();
+			const auto mouse = ctx.Input().MousePos;
+			const bool moved = mouse.x != navigation.Mouse.x || mouse.y != navigation.Mouse.y;
+			navigation.Mouse = mouse;
+			constexpr float pad = 4, rowH = 24, barW = 12;
+			const auto heightOf = [=](const HierarchyMenuEntry& item) { return item.Type == Kind::Separator ? 2 * pad : rowH; };
+			const auto fit = [&](const std::vector<HierarchyMenuEntry>& rows, glm::vec2 origin, float available) {
+				float width = 208, height = 2 * pad;
+				for (const auto& row : rows)
 				{
-					totalH += 22.0f;
-					totalW = std::max(totalW, ctx.MeasureTextWidth(entry.Label, 15.0f) + 36.0f);
+					height += heightOf(row);
+					if (row.Type == Kind::Separator) continue;
+					const bool copy = row.Id == Wui::HashId("hierarchy.duplicate") || row.Id == Wui::HashId("hierarchy.duplicatesel");
+					const float hint = row.Type == Kind::Submenu ? 32.0f : copy ? 72.0f : 40.0f;
+					width = std::max(width, ctx.MeasureTextWidth(Wui::LocalizeLiteral(row.Label), theme.FontSizeBody) + 48 + hint);
 				}
+				height = std::min(height, std::max(0.0f, viewport.y - 2 * pad));
+				width = std::min(width, std::max(0.0f, available));
+				return Wui::WuiRect {
+					std::clamp(origin.x, pad, std::max(pad, viewport.x - width - pad)),
+					std::clamp(origin.y, pad, std::max(pad, viewport.y - height - pad)), width, height };
+			};
+			const auto panel = fit(entries, menuPos, viewport.x - 2 * pad);
+			const float left = panel.X - pad, right = viewport.x - panel.X - panel.W - pad;
+			const bool compact = std::max(left, right) < 192.0f;
+			const bool back = !m_ActiveSubmenuKey.empty() &&
+				(ctx.WasKeyPressed(KeyCodes::Left) || ctx.WasKeyPressed(KeyCodes::Escape));
+			if (back)
+			{
+				ctx.SetFocus(navigation.Parent);
+				resetSubmenu();
 			}
-			totalW = std::min(totalW, std::max(200.0f, vSize.x - 16.0f));
-
-			float panelX = menuPos.x;
-			float panelY = menuPos.y;
-			if (panelX + totalW > vSize.x - 8.0f)
-				panelX = std::max(4.0f, vSize.x - totalW - 8.0f);
-			if (panelY + totalH > vSize.y - 8.0f)
-				panelY = std::max(4.0f, vSize.y - totalH - 8.0f);
-			const Wui::WuiRect panel { panelX, panelY, totalW, totalH };
-
-			ctx.PushOverlay();
-			Wui::DrawPanelSurface(ctx, panel, theme);
-			ctx.RegisterOverlayRect(panel);
-
-			const bool inSubmenu = (m_SubmenuPanel.W > 0.0f && m_SubmenuPanel.H > 0.0f && ctx.HitTestRaw(m_SubmenuPanel, mousePos));
-
-			float curY = panel.Y + 4.0f;
-			for (size_t i = 0; i < entries.size(); ++i)
+			else if (ctx.WasKeyPressed(KeyCodes::Escape))
 			{
-				const auto& entry = entries[i];
-				if (entry.Type == HierarchyMenuEntry::Kind::Separator)
+				ctx.ClosePopup(popupId);
+				ctx.SetFocus(navigation.Trigger);
+				return;
+			}
+			const auto backId = Wui::HashId("hierarchy.menu.back");
+			std::function<void()> pending;
+			bool returnToParent = false;
+			const auto draw = [&](const std::vector<HierarchyMenuEntry>& rows, const Wui::WuiRect& surface,
+				float& scroll, bool child, bool focusFirst)
+			{
+				const Wui::WuiRect area { surface.X + pad, surface.Y + pad, std::max(0.0f, surface.W - 2 * pad),
+					std::max(0.0f, surface.H - 2 * pad) };
+				float total = 0;
+				for (const auto& row : rows) total += heightOf(row);
+				const bool overflow = total > area.H;
+				const bool focusHere = std::any_of(rows.begin(), rows.end(),
+					[&](const auto& item) { return item.Id && item.Id == ctx.Focus(); });
+				const bool keys = focusHere || (!ctx.Focus() && child == m_SubmenuPinned);
+				const bool up = keys && ctx.WasKeyTriggered(KeyCodes::Up);
+				const bool down = keys && ctx.WasKeyTriggered(KeyCodes::Down);
+				const bool home = keys && ctx.WasKeyPressed(KeyCodes::Home);
+				const bool end = keys && ctx.WasKeyPressed(KeyCodes::End);
+				if (focusFirst || up || down || home || end)
 				{
-					const Wui::WuiRect sepRect { panel.X + 4.0f, curY, panel.W - 8.0f, 8.0f };
-					curY += 8.0f;
-					Wui::ContextMenuSeparator(ctx, sepRect, theme);
-					continue;
-				}
-
-				const Wui::WuiRect row { panel.X + 4.0f, curY, panel.W - 8.0f, 22.0f };
-				curY += 22.0f;
-
-				if (entry.Type == HierarchyMenuEntry::Kind::Submenu)
-				{
-					const bool hov = ctx.IsHovered(row);
-
-					if (!inSubmenu && !m_SubmenuPinned && hov && entry.Enabled)
+					const int n = static_cast<int>(rows.size());
+					const auto focused = std::find_if(rows.begin(), rows.end(), [&](const auto& row) { return row.Id == ctx.Focus(); });
+					int index = static_cast<int>(focused - rows.begin());
+					const int step = up || end ? -1 : 1;
+					if (focusFirst || home || end || index == n) index = step < 0 ? 0 : -1;
+					for (int count = 0; count < n; ++count)
 					{
-						m_ActiveSubmenuKey = entry.SubKey;
-						m_ActiveSubmenuParentRow = row;
-					}
-					else if (m_ActiveSubmenuKey == entry.SubKey)
-					{
-						m_ActiveSubmenuParentRow = row;
-					}
-
-					const bool currentActive = (m_ActiveSubmenuKey == entry.SubKey);
-					if (currentActive || hov)
-					{
-						Wui::PanelBackground(ctx, row, theme.ButtonHover, 2.0f);
-					}
-
-					const bool clicked = Wui::MenuItem(ctx, entry.Id, row, entry.Label, entry.Enabled, theme);
-					if (clicked && !inSubmenu)
-					{
-						m_SubmenuPinned = true;
-						m_ActiveSubmenuKey = entry.SubKey;
-						m_ActiveSubmenuParentRow = row;
-					}
-
-					const float arrowW = ctx.MeasureTextWidth("▶", 11.0f);
-					Wui::Label(ctx, { row.X + row.W - arrowW - 6.0f, row.Y + (row.H - 11.0f) * 0.5f }, "▶",
-						(currentActive || hov) ? theme.Accent : theme.TextMuted, 11.0f);
-					ctx.RegisterOverlayRect(row);
-				}
-				else // Action
-				{
-					if (!inSubmenu && !m_SubmenuPinned && ctx.IsHovered(row) && mousePos.x < panel.X + panel.W - 10.0f)
-					{
-						m_ActiveSubmenuKey.clear();
-						m_ActiveSubmenuParentRow = {};
-						m_SubmenuPanel = {};
-					}
-
-					const bool clicked = Wui::MenuItem(ctx, entry.Id, row, entry.Label, entry.Enabled, theme);
-					if (clicked && !inSubmenu)
-					{
-						if (entry.Action)
-							entry.Action();
-						ctx.CloseAllPopups();
-						m_ActiveSubmenuKey.clear();
-						m_ActiveSubmenuParentRow = {};
-						m_SubmenuPanel = {};
+						index = (index + step + n) % n;
+						const auto& item = rows[index];
+						if (item.Type == Kind::Separator || !item.Enabled || (focusFirst && item.Id == backId)) continue;
+						ctx.SetFocus(item.Id);
+						float top = 0;
+						for (int j = 0; j < index; ++j) top += heightOf(rows[j]);
+						scroll = std::max(top + rowH - area.H, std::min(scroll, top));
 						break;
 					}
-					if (!entry.Tooltip.empty() && ctx.IsHovered(row))
-						ctx.SetTooltip(entry.Tooltip);
-					ctx.RegisterOverlayRect(row);
+				}
+
+				Wui::MenuSurface(ctx, surface, theme);
+				ctx.RegisterOverlayRect(surface);
+				Wui::BeginScrollArea(ctx, area, total, scroll, theme);
+				float y = area.Y - scroll;
+				for (const auto& item : rows)
+				{
+					const auto height = heightOf(item);
+					const Wui::WuiRect row { area.X, y, area.W - (overflow ? barW : 0.0f), height };
+					y += height;
+					const auto visible = Wui::IntersectRect(row, area);
+					if (visible.H <= 0) continue;
+					if (item.Type == Kind::Separator)
+					{
+						Wui::ContextMenuSeparator(ctx, row, theme);
+						continue;
+					}
+					const bool submenu = item.Type == Kind::Submenu;
+					const bool copy = item.Id == Wui::HashId("hierarchy.duplicate") || item.Id == Wui::HashId("hierarchy.duplicatesel");
+					const bool erase = item.Id == Wui::HashId("hierarchy.delete") || item.Id == Wui::HashId("hierarchy.deletesel");
+					const bool edit = item.Id == Wui::HashId("hierarchy.toggle_editor_only") ||
+						item.Id == Wui::HashId("hierarchy.setparent") || item.Id == Wui::HashId("hierarchy.unparent")
+						|| (child && m_ActiveSubmenuKey == "prefab");
+					const auto* icon = erase ? "remove" : copy ? "copy" : submenu ? "folder"
+						: item.Id == backId ? "open" : edit ? "edit" : "add";
+					const auto* hint = erase ? "Del" : copy ? "Ctrl+D" : submenu ? "→" : item.Id == backId ? "←" : "";
+					const bool hover = ctx.IsHovered(visible);
+					if (submenu && item.SubKey == m_ActiveSubmenuKey)
+					{
+						m_ActiveSubmenuParentRow = visible;
+						Wui::PanelBackground(ctx, row, theme.Selection, theme.Radius);
+					}
+					const bool clicked = Wui::MenuCommand(ctx, item.Id, row, item.Label, theme, icon, hint, item.Enabled, erase);
+					if (hover && !item.Tooltip.empty()) ctx.SetTooltip(item.Tooltip);
+					if (submenu && item.Enabled)
+					{
+						const bool enter = clicked || (ctx.Focus() == item.Id && ctx.WasKeyPressed(KeyCodes::Right));
+						// When there is only room for one page, hovering must not
+						// hide the command the user is about to click.
+						if (enter || (!compact && !m_SubmenuPinned && hover && moved && !back))
+						{
+							if (m_ActiveSubmenuKey != item.SubKey) navigation.ChildScroll = 0;
+							m_ActiveSubmenuKey = item.SubKey;
+							m_ActiveSubmenuParentRow = visible;
+							navigation.Parent = item.Id;
+							m_SubmenuPinned = enter;
+							navigation.FocusChild = enter;
+						}
+					}
+					else if (clicked && item.Enabled)
+					{
+						if (item.Id == backId) returnToParent = true;
+						else pending = item.Action;
+					}
+					else if (!child && !m_SubmenuPinned && moved && hover && mouse.x < panel.X + panel.W - 12)
+						resetSubmenu();
+				}
+				Wui::EndScrollArea(ctx);
+				if (overflow)
+					Wui::ScrollBar(ctx, Wui::HashId(child ? "hierarchy.menu.child.scroll" : "hierarchy.menu.root.scroll"),
+						{ area.X + area.W - barW, area.Y, barW, area.H }, total, area.H, scroll, theme, false);
+			};
+
+			ctx.PushOverlay();
+			const bool childOnly = compact && !m_ActiveSubmenuKey.empty();
+			if (childOnly && !m_SubmenuPinned)
+			{
+				m_SubmenuPinned = true;
+				navigation.FocusChild = true;
+			}
+			if (!childOnly)
+			{
+				draw(entries, panel, navigation.RootScroll, false, navigation.FocusFirst);
+				navigation.FocusFirst = false;
+			}
+			if (!m_ActiveSubmenuKey.empty())
+			{
+				std::vector<HierarchyMenuEntry> children;
+				if (compact)
+					children.push_back({ Kind::Action, backId, Wui::Tr("asset.field.back", "Back") });
+				for (const auto& item : getSubmenuItems(m_ActiveSubmenuKey, record))
+					children.push_back({ item.IsSeparator ? Kind::Separator : Kind::Action,
+						item.Id, item.Label, {}, item.Action, item.Enabled });
+				if (children.size() == (compact ? 1u : 0u)) resetSubmenu();
+				else
+				{
+					const bool onRight = right >= left;
+					const auto origin = compact ? glm::vec2(panel.X, panel.Y)
+						: glm::vec2(onRight ? panel.X + panel.W : pad, m_ActiveSubmenuParentRow.Y - pad);
+					m_SubmenuPanel = fit(children, origin, compact ? viewport.x - 2 * pad : std::max(left, right));
+					if (!compact && !onRight) m_SubmenuPanel.X = panel.X - m_SubmenuPanel.W;
+					draw(children, m_SubmenuPanel, navigation.ChildScroll, true, navigation.FocusChild);
+					navigation.FocusChild = false;
 				}
 			}
+			ctx.PopOverlay();
 
-			if (!m_ActiveSubmenuKey.empty() && m_ActiveSubmenuParentRow.W > 0.0f)
+			if (returnToParent)
 			{
-				const std::vector<HierarchySubItem> subItems = getSubmenuItems(m_ActiveSubmenuKey, record);
-				if (!subItems.empty())
-				{
-					float subW = 230.0f;
-					for (const auto& sit : subItems)
-					{
-						if (sit.IsSeparator) continue;
-						subW = std::max(subW, ctx.MeasureTextWidth(sit.Label, 15.0f) + 36.0f);
-					}
-					subW = std::min(subW, std::max(200.0f, vSize.x - 16.0f));
-					const float subH = static_cast<float>(subItems.size()) * 22.0f + 8.0f;
-
-					float subX = panel.X + panel.W - 2.0f;
-					if (subX + subW > vSize.x - 8.0f)
-						subX = std::max(4.0f, panel.X - subW + 2.0f);
-					float subY = std::max(4.0f, std::min(m_ActiveSubmenuParentRow.Y - 2.0f, vSize.y - subH - 8.0f));
-
-					const Wui::WuiRect subPanel { subX, subY, subW, subH };
-					m_SubmenuPanel = subPanel;
-
-					Wui::DrawPanelSurface(ctx, subPanel, theme);
-					ctx.RegisterOverlayRect(subPanel);
-
-					float sY = subPanel.Y + 4.0f;
-					for (const auto& sit : subItems)
-					{
-						const Wui::WuiRect sRect { subPanel.X + 4.0f, sY, subPanel.W - 8.0f, 22.0f };
-						sY += 22.0f;
-						if (sit.IsSeparator)
-						{
-							Wui::ContextMenuSeparator(ctx, sRect, theme);
-							continue;
-						}
-
-						const bool sClicked = Wui::MenuItem(ctx, sit.Id, sRect, sit.Label, sit.Enabled, theme);
-						if (sClicked)
-						{
-							if (sit.Action)
-								sit.Action();
-							ctx.CloseAllPopups();
-							m_ActiveSubmenuKey.clear();
-							m_ActiveSubmenuParentRow = {};
-							m_SubmenuPanel = {};
-							break;
-						}
-						ctx.RegisterOverlayRect(sRect);
-					}
-				}
+				ctx.SetFocus(navigation.Parent);
+				resetSubmenu();
+			}
+			if (pending)
+			{
+				ctx.ClosePopup(popupId);
+				ctx.SetFocus(navigation.Trigger);
+				resetSubmenu();
+				pending();
 			}
 			else
 			{
-				m_SubmenuPanel = {};
+				if (!childOnly) ctx.PushHoverBlocker(panel);
+				if (!m_ActiveSubmenuKey.empty()) ctx.PushHoverBlocker(m_SubmenuPanel);
+				if (childOnly || !ctx.HitTestRaw(m_SubmenuPanel, mouse))
+					ctx.ClosePopupsOnOutsideClick({ popupId }, childOnly ? m_SubmenuPanel : panel);
+				if (!ctx.IsPopupOpen(popupId)) ctx.SetFocus(navigation.Trigger);
 			}
-
-			const bool inSub = (m_SubmenuPanel.W > 0.0f && ctx.HitTestRaw(m_SubmenuPanel, mousePos));
-			const bool inMain = ctx.HitTestRaw(panel, mousePos);
-			if (!inSub && !inMain)
-			{
-				ctx.ClosePopupsOnOutsideClick({ popupId }, panel);
-			}
-			if (ctx.WasKeyPressed(KeyCodes::Escape))
-			{
-				if (m_ActiveSubmenuKey.empty()) ctx.ClosePopup(popupId);
-				m_SubmenuPinned = false;
-				m_ActiveSubmenuKey.clear();
-				m_ActiveSubmenuParentRow = {};
-				m_SubmenuPanel = {};
-			}
-
-			ctx.PopOverlay();
 		};
 
-		const Wui::WuiId popup = Wui::HashId("hierarchy.context");
 		if (ctx.IsPopupOpen(popup) && m_Context.IsValid())
 		{
 			const entt::entity contextHandle = static_cast<entt::entity>(m_Context);
@@ -1864,16 +1920,6 @@ namespace World
 				ctx.ClosePopup(popup);
 		}
 
-		if (ctx.Input().MouseClicked[1] && ctx.IsHovered(rect) && !itemRightClicked)
-		{
-			m_BlankMenuPos = ctx.Input().MousePos;
-			m_ActiveSubmenuKey.clear();
-			m_ActiveSubmenuParentRow = {};
-			m_SubmenuPanel = {};
-			ctx.OpenPopup(Wui::HashId("hierarchy.blankcontext"));
-		}
-
-		const Wui::WuiId blankPopup = Wui::HashId("hierarchy.blankcontext");
 		if (ctx.IsPopupOpen(blankPopup))
 		{
 			std::vector<HierarchyMenuEntry> blankEntries;

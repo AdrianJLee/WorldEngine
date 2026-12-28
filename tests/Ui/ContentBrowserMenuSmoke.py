@@ -38,7 +38,7 @@ def wait(description, probe, timeout=6):
 
 
 @contextmanager
-def editor(exe, project, out, label, width=1920, restore_layout=None):
+def editor(exe, project, out, label, width=1920, restore_layout=None, ui_scale=1):
     # A full-width browser lets the same asset grid exercise both window edges.
     layout = out / (label + ".layout.json")
     layout.write_text(json.dumps({"version": 2, "root": {
@@ -51,7 +51,7 @@ def editor(exe, project, out, label, width=1920, restore_layout=None):
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
     env = {k: v for k, v in os.environ.items() if not k.startswith("WLD_")}
-    env.update(WLD_WINDOW_HIDDEN="1", WLD_HEADLESS="1", WLD_RESTORE_WINDOWS="layout" if restore_layout else "none", WLD_UI_SCALE="1",
+    env.update(WLD_WINDOW_HIDDEN="1", WLD_HEADLESS="1", WLD_RESTORE_WINDOWS="layout" if restore_layout else "none", WLD_UI_SCALE=str(ui_scale),
                WLD_WINDOW_SIZE=f"{width}x1080", WLD_WUI_LAYOUT_PATH=str(layout), WLD_U30_TRACE="1",
                WLD_MCP_AUTO_LAUNCH="0", WLD_PROJECT_DIR=str(project))
     scene = project / "assets/scenes/ScriptingShowcase.wlevel"
@@ -219,7 +219,7 @@ def same_frame_clicks(send, first, last, after):
 
         events = wait("press and outside release", cancelled)
         check(len(events) == 2 and events[0][1:3] == ["input/press", ids[0]] and
-              events[1][1:] == ["input/cancel", str(target["generation"]), "release-outside-or-rebound"],
+              events[1][1:] == ["input/cancel", str(target["generation"]), "release-different-target"],
               ("Unexpected release or capture loss", events))
         if events[0][0] == events[1][0]:
             print("Same-frame outside release", origin, after, events, flush=True)

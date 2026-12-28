@@ -27,8 +27,10 @@ namespace World
 
 		const std::string& LogicalPath() const noexcept { return m_LogicalPath; }
 		bool HasUnsavedChanges() const noexcept { return m_Dirty; }
+		bool ReadOnly() const;
 
 		bool Reload(std::string* message = nullptr);
+		bool SelectSprite(const std::string& name);
 		bool Save(std::string* message = nullptr);
 
 		void AddSprite(const std::string& name, const glm::vec4& pixelRect,
@@ -49,6 +51,10 @@ namespace World
 		std::string m_LogicalPath;
 		std::string m_PanelId;
 		std::string m_PanelTitle;
+		std::filesystem::path m_OriginalFile;
+		std::filesystem::file_time_type m_OriginalWriteTime {};
+		std::string m_OriginalBytes;
+		bool m_OriginallyProtected = false;
 
 		std::shared_ptr<TextureAtlas> m_Atlas;
 		int m_SelectedIndex { -1 };

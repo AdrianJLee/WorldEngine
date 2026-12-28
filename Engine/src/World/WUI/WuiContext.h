@@ -26,7 +26,8 @@ namespace World::Wui
 	class WuiEventRouter;
 	class WuiAccessibility;
 	class WuiPanelInputScope;
-	namespace WuiWidgetsDetail { class WuiDeferredPopupScope; class WuiComboPopupScope; }
+	struct WuiAccessNode;
+	namespace WuiWidgetsDetail { class WuiDeferredPopupScope; class WuiComboPopupScope; struct AutoPopupFrame; }
 	template<class T> class WuiNumericSession;
 
 	enum class WuiTargetIntent : uint8_t { Activate, Press, Drag, Text };
@@ -446,9 +447,13 @@ namespace World::Wui
 
 	private:
 		friend class WuiAccessibility;
+		friend WLD_API void EndModalInputBlock(WuiContext& ctx);
 		friend class WuiPanelInputScope;
 		friend class WuiWidgetsDetail::WuiDeferredPopupScope;
 		friend class WuiWidgetsDetail::WuiComboPopupScope;
+		friend struct WuiWidgetsDetail::AutoPopupFrame;
+		std::vector<WuiAccessNode>& PopupAccess();
+		void SwapPopupClientSize(glm::vec2& size);
 		friend class WuiEventRouter;
 		template<class T> friend class WuiNumericSession;
 		void NotifyPresented(bool success) noexcept;

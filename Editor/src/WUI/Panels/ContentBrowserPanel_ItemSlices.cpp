@@ -424,6 +424,8 @@ void ContentBrowserPanel::FlushSaveState(){
 			root.type = Wui::JsonValue::Type::Object;
 			root.Object.push_back({ "version", Wui::JsonValue::MakeNumber(4) });
 			root.Object.push_back({ "listMode", Wui::JsonValue::MakeBool(m_Model.ListMode) });
+			root.Object.push_back({ "favoritesExpanded", Wui::JsonValue::MakeBool(m_Favorites.Expanded) });
+			root.Object.push_back({ "favoritesFlat", Wui::JsonValue::MakeBool(m_Favorites.Flat) });
 			root.Object.push_back({ "scope", Wui::JsonValue::MakeString(ScopeKey(m_Model.Scope)) });
 			root.Object.push_back({ "typeFilterMask", Wui::JsonValue::MakeNumber(static_cast<double>(m_Model.TypeFilterMask)) });
 			root.Object.push_back({ "lodFilter", Wui::JsonValue::MakeNumber(static_cast<double>(static_cast<uint8_t>(m_Model.LodFilter))) });
@@ -459,6 +461,10 @@ void ContentBrowserPanel::LoadState(){
 			const auto parsed = Wui::JsonValue::Parse(text, &error);
 			if (!parsed || stream.bad() || parsed->type != Wui::JsonValue::Type::Object)
 				throw std::runtime_error("Invalid browser state: " + error);
+			if (const auto* value = parsed->Find("favoritesExpanded"))
+				m_Favorites.Expanded = value->AsBool(false);
+			if (const auto* value = parsed->Find("favoritesFlat"))
+				m_Favorites.Flat = value->AsBool(false);
 			if (const Wui::JsonValue* value = parsed->Find("listMode"))
 				m_Model.ListMode = value->AsBool(false);
 			if (const Wui::JsonValue* value = parsed->Find("typeFilterMask"))

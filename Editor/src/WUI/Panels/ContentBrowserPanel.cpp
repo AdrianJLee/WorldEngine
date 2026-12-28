@@ -212,6 +212,15 @@ void ContentBrowserPanel::RenderGridSlices(Wui::WuiContext& ctx, const Wui::WuiR
 		const float cellH = std::max(kSliceMinSize, cellW);
 		const size_t rowCount = (slices.size() + static_cast<size_t>(columns) - 1) / static_cast<size_t>(columns);
 		const float contentHeight = gap + static_cast<float>(rowCount) * (cellH + gap);
+		if (!m_Favorites.Reveal.empty())
+		{
+			const auto found = std::find_if(slices.begin(), slices.end(),
+				[this](const auto& slice) { return slice.Path == m_Favorites.Reveal; });
+			if (found != slices.end())
+				m_Model.ContentScroll = gap + (found - slices.begin()) / columns * (cellH + gap)
+					- std::max(0.0f, (area.H - cellH) * 0.5f);
+			m_Favorites.Reveal.clear();
+		}
 		Wui::BeginScrollArea(ctx, area, contentHeight, m_Model.ContentScroll, theme);
 		const float nameSize = theme.FontSizeBody;
 		const float infoSize = theme.FontSizeCaption;
@@ -364,7 +373,7 @@ void ContentBrowserPanel::RenderGridSlices(Wui::WuiContext& ctx, const Wui::WuiR
 					{ nameX - theme.PadSmall, nameY - 1.0f, nameW + theme.PadSmall * 2.0f, nameSize + 4.0f },
 					theme.Selection, theme.Radius);
 			if (!nameText.empty())
-				Wui::Label(ctx, { nameX, nameY }, nameText, theme.Text, nameSize);
+				Wui::LiteralLabel(ctx, { nameX, nameY, nameW, nameSize }, nameText, theme.Text, nameSize);
 
 			const std::string& infoText = slice.CachedShownInfo;
 			if (!infoText.empty())
@@ -386,6 +395,9 @@ void ContentBrowserPanel::RenderGridSlices(Wui::WuiContext& ctx, const Wui::WuiR
 			Wui::HighlightOutline(ctx, cell, stroke, theme.Radius, thickness);
 
 			interact(slice.Path, cell, slice.IsDir);
+			if (SupportsFavorites())
+				RenderFavoriteStar(ctx, { cell.X + cell.W - 24.0f, cell.Y + gap + kSliceIconSize - 20.0f, 20.0f, 20.0f },
+					slice.ThumbnailPath, slice.IsDir, "grid", theme);
 			if (!treeRenameDrawn && m_Model.RenameTarget == slice.Path)
 				RenderRenameField(ctx, slice.Path,
 					{ cell.X + gap, nameY - 1.0f, textBudget, nameSize + 4.0f }, theme);
@@ -409,6 +421,15 @@ void ContentBrowserPanel::RenderListSlices(Wui::WuiContext& ctx, const Wui::WuiR
 		const Wui::WuiRect body { area.X, area.Y + kTableHeaderHeight, area.W,
 			std::max(0.0f, area.H - kTableHeaderHeight) };
 		const float contentHeight = theme.PadSmall * 2.0f + kListRowHeight * static_cast<float>(slices.size());
+		if (!m_Favorites.Reveal.empty())
+		{
+			const auto found = std::find_if(slices.begin(), slices.end(),
+				[this](const auto& slice) { return slice.Path == m_Favorites.Reveal; });
+			if (found != slices.end())
+				m_Model.ContentScroll = theme.PadSmall + (found - slices.begin()) * kListRowHeight
+					- std::max(0.0f, (body.H - kListRowHeight) * 0.5f);
+			m_Favorites.Reveal.clear();
+		}
 		Wui::BeginScrollArea(ctx, body, contentHeight, m_Model.ContentScroll, theme);
 		const float typeX = body.X + nameW;
 		const float sizeX = typeX + typeW;
@@ -441,11 +462,11 @@ void ContentBrowserPanel::RenderListSlices(Wui::WuiContext& ctx, const Wui::WuiR
 						: (slice.Kind == EditorAssetKind::Shader ? kShaderIconTint : theme.TextBright), theme);
 
 			const float nameX = row.X + theme.PadSmall * 2.0f + kListIconSize;
-			const float nameBudget = std::max(0.0f, nameW - (nameX - row.X) - theme.PadSmall);
+			const bool showStar = SupportsFavorites() && nameW >= 64.0f;
+			const float nameBudget = std::max(0.0f, nameW - (nameX - row.X) - theme.PadSmall - (showStar ? 24.0f : 0.0f));
 			const std::string nameText = EllipsizeToWidth(ctx, slice.Name, nameBudget, theme.FontSizeBody);
 			if (!nameText.empty())
-				Wui::Label(ctx, { nameX, row.Y + (row.H - theme.FontSizeBody) * 0.5f },
-					nameText, theme.Text, theme.FontSizeBody);
+				Wui::LiteralLabel(ctx, { nameX, row.Y, nameBudget, row.H }, nameText, theme.Text, theme.FontSizeBody);
 
 			std::string typeLabel = slice.TypeLabel;
 			if (slice.TextureArtifactKnown)
@@ -484,6 +505,9 @@ void ContentBrowserPanel::RenderListSlices(Wui::WuiContext& ctx, const Wui::WuiR
 					sizeShown, theme.TextMuted, smallSize);
 
 			interact(slice.Path, row, slice.IsDir);
+			if (showStar)
+				RenderFavoriteStar(ctx, { typeX - 24.0f, row.Y + (row.H - 20.0f) * 0.5f, 20.0f, 20.0f },
+					slice.ThumbnailPath, slice.IsDir, "list", theme);
 			if (!treeRenameDrawn && m_Model.RenameTarget == slice.Path)
 				RenderRenameField(ctx, slice.Path, { nameX, row.Y + 1.0f, nameBudget, row.H - 2.0f }, theme);
 		}

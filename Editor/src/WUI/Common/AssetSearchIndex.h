@@ -1,5 +1,7 @@
 #pragma once
 
+#include "WUI/Common/EditorAssetTypes.h"
+
 #include <cstdint>
 #include <filesystem>
 #include <memory>
@@ -22,6 +24,7 @@ namespace World::Editor::AssetSearch
         std::uintmax_t Size = 0;
         int Width = 0, Height = 0;
         bool Engine = false;
+        EditorAssetKind Kind = EditorAssetKind::Unknown;
     };
     struct Choice
     {
@@ -34,6 +37,7 @@ namespace World::Editor::AssetSearch
         size_t FileIndex;
         Choice Item;
         std::string FoldedName;
+        size_t SliceIndex = std::string::npos; // Index into Files[FileIndex].Slices for sub-images.
     };
     struct Snapshot
     {

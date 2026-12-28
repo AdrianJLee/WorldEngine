@@ -11,6 +11,12 @@
 #include "WUI/Panels/ScriptEditorPanel.h"
 #include "WUI/Panels/BehaviorTreeEditorPanel.h"
 #include "WUI/Common/EditorAssetTypes.h"
+#include "WUI/Common/AssetOpenService.h"
+#include "WUI/Common/AssetFavoritesService.h"
+#include "WUI/Panels/AssetInfoPanel.h"
+#include "WUI/Panels/UiThemeEditorPanel.h"
+#include "World/Animation/PoseSpaceDeformer.h"
+#include "World/Gameplay/Framework/InputSettings.h"
 
 namespace World
 {
@@ -29,6 +35,9 @@ bool EditorShell::ReadUiScriptDraft(const std::filesystem::path& path, std::stri
 
 void EditorShell::OnUiAssetMoved(const std::filesystem::path& from, const std::filesystem::path& to)
 {
+	auto& favorites = Editor::AssetFavoritesService::Get();
+	favorites.Relocate(from, to);
+	if (!favorites.Error().empty()) PushNotice(favorites.Error());
 	// Rekey existing views in place. Closing/reopening would discard the code
 	// buffer, caret and window grouping, and leave a stale entry at the old path.
 	std::vector<std::pair<std::string, std::string>> renamed;
@@ -754,254 +763,160 @@ RuleTileEditorPanel* EditorShell::FindRuleTilePanel(const std::string& logicalPa
 }
 
 
+void EditorShell::EnsureUiThemePanelFromId(const std::string& panelId)
+{
+	if (panelId.rfind(kUiThemePanelPrefix, 0) != 0 || m_PanelRegistry.count(panelId)) return;
+	Editor::AssetOpenTarget target;
+	std::string error;
+	if (!Editor::AssetOpenService::Resolve(panelId.substr(std::strlen(kUiThemePanelPrefix)), target, error) ||
+		(target.Type.Kind != EditorAssetKind::UiTheme && target.Type.Kind != EditorAssetKind::UiPackage)) return;
+	m_PanelRegistry.emplace(panelId, std::make_unique<UiThemeEditorPanel>(target.Logical));
+	if (std::find(m_Panels.begin(), m_Panels.end(), panelId) == m_Panels.end()) m_Panels.push_back(panelId);
+}
+
+void EditorShell::EnsureAssetInfoPanelFromId(const std::string& panelId)
+{
+	if (panelId.rfind(kAssetInfoPanelPrefix, 0) != 0 || m_PanelRegistry.count(panelId)) return;
+	Editor::AssetOpenTarget target;
+	std::string error;
+	if (!Editor::AssetOpenService::Resolve(panelId.substr(std::strlen(kAssetInfoPanelPrefix)), target, error)) return;
+	m_PanelRegistry.emplace(panelId, std::make_unique<AssetInfoPanel>(target.Logical));
+	if (std::find(m_Panels.begin(), m_Panels.end(), panelId) == m_Panels.end()) m_Panels.push_back(panelId);
+}
+
 void EditorShell::OpenAsset(const std::string& rawPath)
 {
-	if (rawPath.empty())
-		return;
-
-	std::string path = rawPath;
-	std::replace(path.begin(), path.end(), '\\', '/');
-
-	// Keep the logical mount explicit. A project file must not accidentally
-	// open an engine file with the same relative path, or vice versa.
-	constexpr std::string_view clothSuffix = ".wcloth";
-	if (path.size() > clothSuffix.size() && std::equal(clothSuffix.begin(), clothSuffix.end(),
-		path.end() - clothSuffix.size(), [](char a, unsigned char b) { return a == std::tolower(b); }))
+	Editor::AssetOpenTarget target;
+	std::string error;
+	if (!Editor::AssetOpenService::Resolve(rawPath, target, error))
 	{
-		namespace fs = std::filesystem;
-		auto relative = fs::u8path(path).lexically_normal();
-		if (relative.has_root_path())
-		{
-			for (const auto& root : { Paths::AssetRoot(), Paths::EngineContentRoot() })
-			{
-				if (root.empty()) continue;
-				std::error_code ec;
-				const auto local = fs::relative(relative, root, ec);
-				if (ec || local.empty() || local.has_root_path() || *local.begin() == "..") continue;
-				relative = root == Paths::EngineContentRoot() ? fs::path("engine") / local : local;
-				break;
-			}
-		}
-		else if (!relative.empty() && *relative.begin() == "assets")
-			relative = relative.lexically_relative("assets");
-		const auto id = std::string(kClothPanelPrefix) + relative.generic_u8string();
-		EnsureClothPanelFromId(id);
-		OpenPanelAttached(id);
+		Notify(error);
 		return;
 	}
-
-	std::filesystem::path p(path);
-	std::filesystem::path physPath;
-	if (std::filesystem::exists(p))
-		physPath = std::filesystem::absolute(p);
-	else if (path.rfind("engine/", 0) == 0 && !Paths::EngineContentRoot().empty()
-		&& std::filesystem::exists(Paths::EngineContentRoot() / path.substr(7)))
-		physPath = std::filesystem::absolute(Paths::EngineContentRoot() / path.substr(7));
-	else if (!Paths::EngineContentRoot().empty() && std::filesystem::exists(Paths::EngineContentRoot() / p))
-		physPath = std::filesystem::absolute(Paths::EngineContentRoot() / p);
-	else if (!Paths::AssetRoot().empty() && std::filesystem::exists(Paths::AssetRoot() / p))
-		physPath = std::filesystem::absolute(Paths::AssetRoot() / p);
-	else if (!Paths::ProjectDir().empty() && std::filesystem::exists(Paths::ProjectDir() / p))
-		physPath = std::filesystem::absolute(Paths::ProjectDir() / p);
-
-	std::string logical = path;
-	if (!physPath.empty())
+	const auto& logical = target.Logical;
+	const auto& path = target.File;
+	const auto activate = [&](const std::string& id) {
+		if (AiActivatePanel(id, &error)) return true;
+		Notify(Wui::Tr("asset.open.failed", "Cannot open asset") + " · " + logical + " · " + error);
+		return false;
+	};
+	using Kind = EditorAssetKind;
+	try
 	{
-		std::error_code ec;
-		if (!Paths::EngineContentRoot().empty())
+		switch (target.Type.Kind)
 		{
-			std::filesystem::path relEngine = std::filesystem::relative(physPath, Paths::EngineContentRoot(), ec);
-			if (!ec && !relEngine.empty() && relEngine.generic_string().rfind("..", 0) != 0)
-				logical = "engine/" + relEngine.generic_string();
-		}
-		if (logical == path && !Paths::AssetRoot().empty())
+		case Kind::UiDocument:
 		{
-			std::filesystem::path rel = std::filesystem::relative(physPath, Paths::AssetRoot(), ec);
-			if (!ec && !rel.empty() && rel.generic_string().rfind("..", 0) != 0)
-				logical = rel.generic_string();
-		}
-	}
-	else
-	{
-		const std::string prefix = "assets/";
-		if (logical.rfind(prefix, 0) == 0)
-			logical = logical.substr(prefix.size());
-	}
-
-	const std::string ext = LowerExtension(physPath.empty() ? p : physPath);
-
-	if (ext == ".wlevel")
-	{
-		OpenScene(physPath.empty() ? p : physPath);
-		Notify("Loaded level: " + logical);
-	}
-	else if (ext == ".wmat" || ext == ".slang")
-	{
-		OpenMaterialEditor(logical);
-		Notify(Wui::TrFormat("notice.asset.opened_material_editor", "Opened in the Material Editor: {path}", { { "path", logical } }));
-	}
-	else if (ext == ".watlas")
-	{
-		OpenAtlasEditor(logical);
-		Notify("Opened in the Atlas Editor: " + logical);
-	}
-	else if (ext == ".wbt" || ext == ".wbehaviortree")
-	{
-		OpenBehaviorTreeEditor(logical);
-		Notify("Opened in the Behavior Tree Editor: " + logical);
-	}
-	else if (ext == ".wbb" || ext == ".wblackboard")
-	{
-		OpenBehaviorTreeEditor(logical);
-		Notify("Opened in the Blackboard Editor: " + logical);
-	}
-	else if (ext == ".weqs" || ext == ".weqsquery")
-	{
-		OpenBehaviorTreeEditor(logical);
-		Notify("Opened in the EQS Query Editor: " + logical);
-	}
-	else if (ext == ".wseq")
-	{
-		OpenSequencer(logical);
-		Notify(Wui::TrFormat("notice.asset.opened_sequencer", "Opened in the Sequencer: {path}", { { "path", logical } }));
-	}
-	else if (ext == ".wanimgraph")
-	{
-		OpenAnimGraph(logical);
-		Notify(Wui::TrFormat("notice.asset.opened_animgraph", "Opened in the Animation Graph Editor: {path}", { { "path", logical } }));
-	}
-	else if (ext == ".wanim")
-	{
-		OpenAnimationEditor(logical);
-		Notify("Opened in the Sprite Animation Editor: " + logical);
-	}
-	else if (ext == ".wtilemap")
-	{
-		OpenTilemapEditor(logical);
-		Notify("Opened in the Tilemap Editor: " + logical);
-	}
-	else if (ext == ".wruletile")
-	{
-		OpenRuleTileEditor(logical);
-		Notify("Opened in the Rule Tile Workbench: " + logical);
-	}
-	else if (ext == ".wphysmat")
-	{
-		OpenPhysicsMaterialEditor(logical);
-		Notify("Opened in the Physics Material Editor: " + logical);
-	}
-	else if (ext == ".wcurve")
-	{
-		OpenCurveEditor(logical);
-		Notify("Opened in the Bezier Curve Editor: " + logical);
-	}
-	else if (ext == ".wvfx" || ext == ".wparticle")
-	{
-		OpenParticleEditor(logical);
-		Notify("Opened in the Particle System Editor: " + logical);
-	}
-	else if (ext == ".lua" || (ext == ".luau" && !UiDocumentSession::IsLuau(logical)))
-	{
-		OpenScriptEditor(logical);
-		Notify("Opened in the Script Editor: " + logical);
-	}
-	else if (ext == ".obj" || ext == ".gltf" || ext == ".glb" || ext == ".fbx")
-	{
-		std::filesystem::path wmodelCandidate = std::filesystem::path(logical);
-		wmodelCandidate.replace_extension(".wmodel");
-		const std::string siblingLogical = wmodelCandidate.generic_string();
-		std::error_code ec;
-		const bool siblingInAssets = !Paths::AssetRoot().empty() && std::filesystem::exists(Paths::AssetRoot() / wmodelCandidate, ec);
-		const bool siblingInEngine = siblingLogical.rfind("engine/", 0) == 0 && !Paths::EngineContentRoot().empty()
-			&& std::filesystem::exists(Paths::EngineContentRoot() / siblingLogical.substr(7), ec);
-		if (siblingInAssets || siblingInEngine)
-		{
-			OpenModelPreview(siblingLogical);
-			Notify(Wui::TrFormat("notice.asset.opened_model_preview", "Opened 3D model preview: {path}", { { "path", siblingLogical } }));
-		}
-		else
-		{
-			const bool isEngineSource = (logical.rfind("engine/", 0) == 0 || logical.rfind("Engine/", 0) == 0);
-			const std::filesystem::path outputRoot = (isEngineSource && !Paths::EngineContentRoot().empty())
-				? Paths::EngineContentRoot() : Paths::AssetRoot();
-			const std::filesystem::path sourcePhys = physPath.empty()
-				? (isEngineSource ? (outputRoot / std::filesystem::path(logical.substr(7))) : (Paths::AssetRoot() / std::filesystem::path(logical)))
-				: physPath;
-			std::string destDir = std::filesystem::path(isEngineSource ? logical.substr(7) : logical).parent_path().generic_string();
-			std::string message;
-			if (RequestImportModelFileToAsync(sourcePhys.string(), destDir, outputRoot, isEngineSource, &message))
+			// Parse before switching tabs, so a corrupt layout cannot replace
+			// the visible draft or claim to have opened successfully.
+			const auto session = UiDocumentSession::Open(path, &error);
+			if (!session || (session->TextInvalid() && !UiDocumentSession::IsLuau(path)))
 			{
-				Notify(message.empty() ? ("Importing " + sourcePhys.filename().string() + "…") : message);
+				Notify(Wui::Tr("asset.open.failed", "Cannot open asset") + " · " + logical + " · "
+					+ (session ? session->Diagnostic() : error));
+				return;
 			}
-			else
-			{
-				Notify(message.empty() ? Wui::TrFormat("notice.asset.import_failed", "Model import failed: {path}", { { "path", logical } }) : message);
-			}
-		}
-	}
-	else if (ext == ".wmodel" || ext == ".wskeleton" || ext == ".wclip" || ext == ".wpsd")
-	{
-		OpenModelPreview(logical);
-		if (ext == ".wskeleton")
-			Notify(Wui::TrFormat("notice.asset.opened_skeleton_preview", "Opened 3D skeleton preview: {path}", { { "path", logical } }));
-		else if (ext == ".wclip")
-			Notify(Wui::TrFormat("notice.asset.opened_clip_preview", "Opened 3D animation clip preview: {path}", { { "path", logical } }));
-		else if (ext == ".wpsd")
-			Notify(Wui::TrFormat("notice.asset.opened_psd_preview", "Opened Pose Space Deformer preview: {path}", { { "path", logical } }));
-		else
-			Notify(Wui::TrFormat("notice.asset.opened_model_preview", "Opened 3D model preview: {path}", { { "path", logical } }));
-	}
-	else if (ext == ".wprefab")
-	{
-		OpenPrefabWindow(logical);
-		Notify("Opened prefab asset window: " + logical);
-	}
-	else if (ext == ".wsound")
-	{
-		OpenSoundEventEditor(logical);
-		Notify("Opened in the Sound Event Editor: " + logical);
-	}
-	else if (ext == ".waudio" || ext == ".wav" || ext == ".ogg" || ext == ".mp3")
-	{
-		std::string playPath = physPath.empty() ? path : physPath.generic_string();
-		Audio::AudioSystem::Get().PostEvent2D(playPath, 1.0f, 1.0f, false);
-		Notify("Previewing: " + logical);
-	}
-	else if (UiDocumentSession::IsLayout(logical))
-	{
-		UiDesignerPanel::RequestOpenPath(logical);
-		AiActivatePanel("ui_designer", nullptr);
-		Notify("UI :" + logical);
-	}
-	else if (ext == ".wtex")
-	{
-		Editor::TextureSettingsRequests::Get().Request(logical, Editor::TextureSettingsRequests::Kind::Open);
-		AiActivatePanel("texture_settings", nullptr);
-		Notify("Opened in the Texture Panel: " + logical);
-	}
-	else if (ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".tga" || ext == ".bmp")
-	{
-		std::string assetLogical;
-		bool created = false;
-		std::string ensureError;
-		if (!Editor::EnsureTextureAssetForSource(Paths::AssetRoot(), logical, &assetLogical, &created, ensureError))
-		{
-			Notify(ensureError.empty() ? ("Failed to open texture: " + logical) : ensureError);
+			if (activate("ui_designer")) UiDesignerPanel::RequestOpenPath(logical);
 			return;
 		}
-		if (created)
+		case Kind::UiTheme:
+		case Kind::UiPackage:
+			activate(std::string(kUiThemePanelPrefix) + logical);
+			return;
+		case Kind::Scene: OpenScene(path); return;
+		case Kind::Material:
+		case Kind::Shader: OpenMaterialEditor(logical); return;
+		case Kind::Cloth: activate(std::string(kClothPanelPrefix) + logical); return;
+		case Kind::SpriteAtlas:
 		{
-			if (const auto browserFound = m_PanelRegistry.find("content_browser"); browserFound != m_PanelRegistry.end())
-				if (auto* browser = dynamic_cast<ContentBrowserPanel*>(browserFound->second.get()))
-					browser->RefreshContents();
+			OpenAtlasEditor(logical);
+			auto* panel = FindAtlasPanel(logical);
+			if (!panel || !panel->GetAtlas())
+				Notify(Wui::Tr("asset.open.failed", "Cannot open asset") + " · " + logical);
+			else if (!target.Sprite.empty() && !panel->SelectSprite(target.Sprite))
+				Notify(Wui::Tr("asset.open.no_sprite", "Sprite not found in the atlas") + " · " + target.Sprite);
+			return;
 		}
-		Editor::TextureSettingsRequests::Get().Request(assetLogical, Editor::TextureSettingsRequests::Kind::Open);
-		AiActivatePanel("texture_settings", nullptr);
-		Notify("Opened in the Texture Panel: " + assetLogical);
+		case Kind::BehaviorTree:
+		case Kind::Blackboard:
+		case Kind::EQSQuery: OpenBehaviorTreeEditor(logical); return;
+		case Kind::Sequence: OpenSequencer(logical); return;
+		case Kind::AnimGraph: OpenAnimGraph(logical); return;
+		case Kind::SpriteAnimation: OpenAnimationEditor(logical); return;
+		case Kind::Tilemap: OpenTilemapEditor(logical); return;
+		case Kind::RuleTile: OpenRuleTileEditor(logical); return;
+		case Kind::PhysicsMaterial: OpenPhysicsMaterialEditor(logical); return;
+		case Kind::Curve: OpenCurveEditor(logical); return;
+		case Kind::PCG: OpenPcgEditor(logical); return;
+		case Kind::VFX: OpenParticleEditor(logical); return;
+		case Kind::Script: OpenScriptEditor(logical); return;
+		case Kind::CppHeader:
+		case Kind::CppSource: OpenScriptEditor(path.generic_u8string()); return;
+		case Kind::ModelSource:
+		case Kind::TextureSource:
+		{
+			const auto found = m_PanelRegistry.find("content_browser");
+			if (found != m_PanelRegistry.end())
+				if (auto* browser = dynamic_cast<ContentBrowserPanel*>(found->second.get()))
+				{
+					browser->OpenSourceAsset(path);
+					return;
+				}
+			Notify(Wui::Tr("asset.open.no_import", "The content browser is unavailable for import."));
+			return;
+		}
+		case Kind::PoseSpaceDeformer:
+		{
+			PoseSpaceDeformerData data;
+			if (!PoseSpaceDeformerIO::ReadFile(path.string(), data, &error))
+			{
+				Notify(Wui::Tr("asset.open.failed", "Cannot open asset") + " · " + logical + " · " + error);
+				return;
+			}
+			Notify(Wui::TrFormat("panel.content_browser.psd_opened",
+				"Pose Space Deformer '{name}': {samples} pose samples, {drivers} driver bones",
+				{ { "name", data.Name }, { "samples", std::to_string(data.Samples.size()) },
+				  { "drivers", std::to_string(data.DriverBones.size()) } }));
+			OpenModelPreview(logical);
+			return;
+		}
+		case Kind::Model:
+		case Kind::Skeleton:
+		case Kind::AnimationClip: OpenModelPreview(logical); return;
+		case Kind::Prefab: OpenPrefabWindow(logical); return;
+		case Kind::Audio:
+			if (LowerExtension(path) == ".wsound") OpenSoundEventEditor(logical);
+			else Audio::AudioSystem::Get().PostEvent2D(path.generic_u8string(), 1.0f, 1.0f, false);
+			return;
+		case Kind::Input:
+		{
+			const auto& configured = InputSettings::Get().MapPath;
+			if (logical == (configured.empty() ? "input.weinput" : configured))
+			{
+				activate("input");
+				return;
+			}
+			activate(std::string(kAssetInfoPanelPrefix) + logical);
+			return;
+		}
+		case Kind::TextureAsset:
+			Editor::TextureSettingsRequests::Get().Request(logical, Editor::TextureSettingsRequests::Kind::Open);
+			activate("texture_settings");
+			return;
+		default:
+		{
+			// Non-authorable files still have an explicit, safe read-only view.
+			const auto id = std::string(kAssetInfoPanelPrefix) + logical;
+			if (const auto it = m_PanelRegistry.find(id); it != m_PanelRegistry.end())
+				if (auto* panel = dynamic_cast<AssetInfoPanel*>(it->second.get())) panel->Reload();
+			activate(id);
+			return;
+		}
+		}
 	}
-	else
+	catch (const std::exception& e)
 	{
-		Notify("Selected asset: " + logical);
+		Notify(Wui::Tr("asset.open.failed", "Cannot open asset") + " · " + logical + " · " + e.what());
 	}
 }
 

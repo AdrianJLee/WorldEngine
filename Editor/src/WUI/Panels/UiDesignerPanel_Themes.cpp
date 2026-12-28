@@ -1,6 +1,7 @@
 #include "WUI/Panels/UiDesignerPanel.h"
 
 #include "WUI/Common/AssetReferenceField.h"
+#include "WUI/Common/UiCreationChoices.h"
 #include "World/UI/UiThemePackages.h"
 #include "World/UI/UiBehavior.h"
 #include "World/UI/UiEntryResolver.h"
@@ -131,7 +132,10 @@ namespace World
 		{
 			int Index = 0;
 			UI::UiThemePackagePreview Preview;
-			std::string Error, SourceTheme;
+			std::string Error, SourceTheme, ProjectManifest;
+			std::filesystem::path EngineRoot;
+			std::vector<std::string> Packages;
+			uint64_t LastFrame = 0;
 		};
 	}
 
@@ -167,11 +171,28 @@ namespace World
 				"Keep the artwork. Add text backing, check marks and focus outlines. Off by default."));
 		}
 		auto& state = ctx.Persist<ThemePreviewState>(id("package.state"), {});
-		const std::vector<std::string> packages { "Ember", "Orbit", "Plain", "Pop" };
+		const bool changedRoot = state.EngineRoot != Paths::EngineContentRoot();
+		if (!state.LastFrame || state.LastFrame + 1 < ctx.Frame() || changedRoot)
+		{
+			state.EngineRoot = Paths::EngineContentRoot();
+			auto found = Editor::UiCreation::BuiltinPackages();
+			if (changedRoot || found != state.Packages)
+			{
+				state.Packages = std::move(found);
+				state.SourceTheme.clear();
+				state.Index = 0;
+				state.Preview = {};
+				state.Error.clear();
+			}
+		}
+		state.LastFrame = ctx.Frame();
+		const auto& packages = state.Packages;
 		if (state.SourceTheme != m_Document.Theme)
 		{
-			state = {};
 			state.SourceTheme = m_Document.Theme;
+			state.Index = 0;
+			state.Preview = {};
+			state.Error.clear();
 			for (size_t i = 0; i < packages.size(); ++i)
 				if (m_Document.Theme == packages[i] || m_Document.Theme.rfind("ui/theme-packs/" + packages[i] + "/", 0) == 0)
 					state.Index = static_cast<int>(i);
@@ -213,7 +234,7 @@ namespace World
 			const bool editable = !m_ReadOnly && keep.Error.empty();
 			Editor::AssetFieldOptions options;
 			options.Owner = owner + "dynamic." + keep.Selection;
-			options.Extensions = ".wui|.luau";
+			options.Extensions = ".wui|.ui.luau|.luau";
 			options.AllowEngine = false;
 			options.Enabled = editable;
 			options.Tooltip = pathTip;
@@ -247,6 +268,23 @@ namespace World
 				keep.Set(ContentRoot(), keep.Selection, false, true);
 			if (!keep.Diagnostic.empty()) note(keep.Diagnostic, theme.Warning);
 		}
+		const auto projectLabel = Wui::Tr("panel.ui_themes.project_pack", "Project pack");
+		Editor::AssetFieldOptions options;
+		options.Extensions = ".wuipackage";
+		options.AllowEngine = false;
+		options.Owner = owner + "project_pack";
+		options.EmptyLabel = Wui::Tr("panel.ui_themes.project_pack.empty", "Choose a .wuipackage");
+		options.Tooltip = Wui::Tr("panel.ui_themes.project_pack.tip",
+			"Select an existing project manifest. Opening it shows the files and version before installation.");
+		Editor::AssetReferenceField(ctx, id("package.project"), row(), projectLabel, state.ProjectManifest, options, host);
+		if (Wui::ButtonEx(ctx, id("package.open"), row(), Wui::Tr("panel.ui_themes.project_pack.open", "Open pack details"),
+			theme, !state.ProjectManifest.empty(), false, options.Tooltip))
+			host.OpenAsset(state.ProjectManifest);
+		if (packages.empty())
+		{
+			note(Wui::Tr("panel.ui_themes.no_builtin", "No built-in theme packs found."), theme.TextMuted);
+			return;
+		}
 		Wui::PropertyRowDesc desc;
 		desc.Label = desc.A11yLabel = Wui::Tr("panel.ui_themes.package", "Optional pack");
 		desc.A11yValue = packages.at(state.Index);
@@ -260,10 +298,10 @@ namespace World
 			state.Preview = {};
 			state.Error.clear();
 		}
-		const auto& name = packages.at(state.Index);
+		const auto manifest = Editor::UiCreation::Manifest(packages.at(state.Index));
 		if (Wui::ButtonEx(ctx, id("package.preview"), row(), Wui::Tr("panel.ui_themes.preview", "Preview install or update"),
 			theme, true, false, Wui::Tr("panel.ui_themes.preview_tip", "Check the theme, atlas, texture and sprites used by this page. No files change.")))
-			UI::PreviewUiThemePackage(name, ContentRoot(), &m_Document, state.Preview, state.Error);
+			UI::PreviewUiThemePackage(manifest, ContentRoot(), &m_Document, state.Preview, state.Error);
 		if (!state.Preview.Digest.empty())
 		{
 			const auto& info = state.Preview;
@@ -279,7 +317,7 @@ namespace World
 					"Verify the full pack before switching this page. Keep existing versions, other pages and local overrides.")))
 			{
 				std::string logical;
-				if (UI::InstallUiThemePackage(name, ContentRoot(), logical, state.Error, &m_Document, info.Digest))
+				if (UI::InstallUiThemePackage(manifest, ContentRoot(), logical, state.Error, &m_Document, info.Digest))
 				{
 					edit();
 					m_Document.Theme = logical;

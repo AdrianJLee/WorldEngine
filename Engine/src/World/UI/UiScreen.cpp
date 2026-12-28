@@ -97,6 +97,19 @@ namespace World::UI
 
 	bool UiScreen::Build(const UiDocument& doc, std::string* error, const UiComponentLoader& loader)
 	{
+		return BuildInstance(doc, error, loader, nullptr);
+	}
+
+	bool UiScreen::BuildThemePreview(const UiDocument& doc, const std::string& yaml,
+		std::string* error, const UiComponentLoader& loader)
+	{
+		if (error) error->clear();
+		return BuildInstance(doc, error, loader, &yaml);
+	}
+
+	bool UiScreen::BuildInstance(const UiDocument& doc, std::string* error,
+		const UiComponentLoader& loader, const std::string* themeDraft)
+	{
 		std::vector<UiValidationIssue> issues;
 		if (!ValidateUiDocument(doc, &issues))
 		{
@@ -121,8 +134,17 @@ namespace World::UI
 			return false;
 		if (!ValidateUiResponsiveRules(candidate, error))
 			return false;
+		std::string diagnostic;
+		auto theme = themeDraft ? ResolveGameThemeDraft(candidate, *themeDraft, diagnostic)
+			: ResolveGameTheme(candidate, diagnostic);
+		if (themeDraft && !diagnostic.empty())
+		{
+			if (error) *error = diagnostic;
+			return false;
+		}
 		m_Document = std::move(candidate);
-		m_GameTheme = ResolveGameTheme(m_Document, m_ThemeDiagnostic);
+		m_GameTheme = std::move(theme);
+		m_ThemeDiagnostic = std::move(diagnostic);
 		m_Nodes.clear();
 		m_Nodes.reserve(m_Document.NodeCount());
 		for (const UiNode& root : m_Document.Nodes)

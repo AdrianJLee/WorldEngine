@@ -1195,6 +1195,9 @@ namespace
 }
 
 void RunAssetReferenceFieldTests();
+void RunAssetFavoritesTests();
+void RunAssetPickerModalTests();
+void RunAssetOpenServiceTests();
 
 int main()
 {
@@ -1207,6 +1210,9 @@ int main()
 		TestSettingsPanelTwoWayAndPersistence();
 		TestUiEntrySettings();
 		RunAssetReferenceFieldTests();
+		RunAssetOpenServiceTests();
+		RunAssetFavoritesTests();
+		RunAssetPickerModalTests();
 		std::printf("World.ProjectSettings: all checks passed\n");
 		return 0;
 	}

@@ -9,12 +9,16 @@ namespace World::UI
 	{
 		std::string Name, Version, Source, Digest, Theme;
 		std::vector<std::string> Files;
+		// Original .wuitheme for a read-only preview. Theme is the installed path.
+		std::string SourceTheme;
 	};
 
-	// root is the project's asset root, not the manifest or executable directory.
-	WLD_API bool PreviewUiThemePackage(const std::string& name, const std::filesystem::path& root,
+	// root is the project's asset root. Accept a logical .wuipackage path
+	// (including engine/...) or a legacy name under engine/ui/themes/.
+	WLD_API bool PreviewUiThemePackage(const std::string& package, const std::filesystem::path& root,
 		const UiDocument* page, UiThemePackagePreview& preview, std::string& error);
-	WLD_API bool InstallUiThemePackage(const std::string& name, const std::filesystem::path& root,
+	WLD_API bool VerifyInstalledUiTheme(const std::string& logical, const std::filesystem::path& root, std::string& error);
+	WLD_API bool InstallUiThemePackage(const std::string& package, const std::filesystem::path& root,
 		std::string& logical, std::string& error, const UiDocument* page = nullptr,
 		const std::string& expectedDigest = {});
 	WLD_API bool CopyUiThemeAsset(const std::string& source, const std::filesystem::path& root,

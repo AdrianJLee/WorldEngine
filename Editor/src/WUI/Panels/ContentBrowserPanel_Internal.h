@@ -75,6 +75,38 @@ bool EqualsNoCaseAscii(const std::string& left, const std::string& right);
 std::string RenameErrorFor(const std::filesystem::path& target, const std::string& newName);
 
 
+		struct AssetTypeOption { uint32_t Bit; const char* Id; const char* Key; const char* Fallback; };
+		inline constexpr AssetTypeOption kTypeOptions[] = {
+			{ static_cast<uint32_t>(BrowserAssetFilterBit::Level),        "level",     "panel.content_browser.filter.type.level",         "Level" },
+			{ static_cast<uint32_t>(BrowserAssetFilterBit::Model),        "model",     "panel.content_browser.filter.type.model",         "Model" },
+			{ static_cast<uint32_t>(BrowserAssetFilterBit::Material),     "material",  "panel.content_browser.filter.type.material",      "Material" },
+			{ static_cast<uint32_t>(BrowserAssetFilterBit::Texture),      "texture",   "panel.content_browser.filter.type.texture",       "Texture" },
+			{ static_cast<uint32_t>(BrowserAssetFilterBit::Shader),       "shader",    "panel.content_browser.filter.type.shader",        "Shader" },
+			{ static_cast<uint32_t>(BrowserAssetFilterBit::Prefab),       "prefab",    "panel.content_browser.filter.type.prefab",        "Prefab" },
+			{ static_cast<uint32_t>(BrowserAssetFilterBit::Animation),    "anim",      "panel.content_browser.filter.type.animation",     "Animation" },
+			{ static_cast<uint32_t>(BrowserAssetFilterBit::VFX),          "vfx",       "panel.content_browser.filter.type.vfx",           "VFX" },
+			{ static_cast<uint32_t>(BrowserAssetFilterBit::Audio),        "audio",     "panel.content_browser.filter.type.audio",         "Audio" },
+			{ static_cast<uint32_t>(BrowserAssetFilterBit::UI),           "ui",        "panel.content_browser.filter.type.ui",            "UI" },
+			{ static_cast<uint32_t>(BrowserAssetFilterBit::Script),       "script",    "panel.content_browser.filter.type.script",        "Script" },
+			{ static_cast<uint32_t>(BrowserAssetFilterBit::Sprite2D),     "2d",        "panel.content_browser.filter.type.sprite2d",      "2D Asset" },
+			{ static_cast<uint32_t>(BrowserAssetFilterBit::AIAndPCG),     "aipc",      "panel.content_browser.filter.type.ai_pcg",        "AI & PCG" },
+			{ static_cast<uint32_t>(BrowserAssetFilterBit::PhysicsCurve), "physcurve", "panel.content_browser.filter.type.physics_curve", "Physics & Curve" },
+			{ static_cast<uint32_t>(BrowserAssetFilterBit::Cpp),          "cpp",       "panel.content_browser.filter.type.cpp",           "C++ Source" },
+			{ static_cast<uint32_t>(BrowserAssetFilterBit::Environment),  "environment", "panel.content_browser.filter.type.environment", "Environment" },
+			{ static_cast<uint32_t>(BrowserAssetFilterBit::Data),         "data",       "panel.content_browser.filter.type.data",        "Data" },
+		};
+
+		struct BrowserCommand
+		{
+			Wui::WuiId Id;
+			std::string Label, Icon, Shortcut;
+			bool Enabled, Danger;
+			std::function<void()> Action;
+			std::string Reason;
+		};
+		void RenderBrowserMenu(Wui::WuiContext& ctx, Wui::WuiId popup, glm::vec2 origin,
+			const std::vector<BrowserCommand>& items, const Wui::WuiTheme& theme, const char* source);
+
 		constexpr float kSliceMinSize = 96.0f;
 		constexpr float kSliceIconSize = 48.0f;
 		constexpr float kSliceHoverIconScale = 1.04f;

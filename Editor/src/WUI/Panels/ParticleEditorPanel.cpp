@@ -1766,15 +1766,34 @@ void ParticleEditorPanel::NewAsset()
 			}
 
 
-			const auto context = PanelTargets::Press(ctx, "vfx.out.context." + std::to_string(i),
-				rowRect, PanelTargets::Id(m_LoadedPath + "/" + em.Name));
-			if (context.Pressed)
+			const auto binding = PanelTargets::Id(m_LoadedPath + "/" + em.Name);
+			auto context = PanelTargets::Press(ctx, "vfx.out.context." + std::to_string(i), rowRect, binding);
+			const auto nameId = PanelTargets::Id("vfx.out.name." + std::to_string(i));
+			if (!isRenaming)
+			{
+				const auto nameContext = PanelTargets::ContextPress(ctx, nameId, nameRect, binding);
+				if (nameContext.Pressed) context = nameContext;
+			}
+			const bool keyboard = ctx.Focus() == nameId && !isRenaming && !ctx.HasOpenPopup()
+				&& !ctx.Modal() && !Wui::WuiTextFocus::Get().Active();
+			const bool menuKey = keyboard && (ctx.WasKeyPressed(KeyCodes::Menu)
+				|| (ctx.Input().Shift && ctx.WasKeyPressed(KeyCodes::F10)));
+			if (context.Pressed || menuKey)
 			{
 				m_SelectedEmitterIndex = i;
 				m_ContextMenuOpen = true;
-				m_ContextMenuPos = context.PressPosition;
-				ctx.OpenPopup(Wui::HashId("vfx.out.context"));
+				m_ContextMenuPos = menuKey ? glm::vec2(rowRect.X, rowRect.Y + rowRect.H) : context.PressPosition;
 				m_ContextMenuTargetEmitter = i;
+				ctx.Persist<std::string>(Wui::HashId("vfx.out.context.owner"), {}) = m_LoadedPath + "/" + em.Name;
+				ctx.OpenPopup(Wui::HashId("vfx.out.context"));
+				ctx.SetFocus(Wui::HashId("vfx.ctx.rename"));
+			}
+			else if (keyboard && ctx.WasKeyPressed(KeyCodes::F2))
+			{
+				m_RenamingEmitterIndex = static_cast<int>(i);
+				std::snprintf(m_RenameBuffer, sizeof(m_RenameBuffer), "%s", em.Name.c_str());
+				ctx.SetFocus(Wui::HashId("vfx.out.rename.field"));
+				ctx.SetTextInputActive(true, true);
 			}
 
 
@@ -1796,66 +1815,65 @@ void ParticleEditorPanel::NewAsset()
 	void ParticleEditorPanel::RenderContextMenu(Wui::WuiContext& ctx, const Wui::WuiTheme& theme)
 	{
 		if (!m_ContextMenuOpen) return;
+		const auto popup = Wui::HashId("vfx.out.context");
+		const size_t index = m_ContextMenuTargetEmitter;
+		if (!ctx.IsPopupOpen(popup) || index >= m_Asset.Emitters.size()
+			|| ctx.Persist<std::string>(Wui::HashId("vfx.out.context.owner"), {}) != m_LoadedPath + "/" + m_Asset.Emitters[index].Name)
+		{
+			ctx.ClosePopup(popup);
+			m_ContextMenuOpen = false;
+			return;
+		}
 
-
-		const Wui::WuiRect menuRect { m_ContextMenuPos.x, m_ContextMenuPos.y, 140.0f, 154.0f };
-		PanelTargets::Menu menu(ctx, Wui::HashId("vfx.out.context"), m_ContextMenuOpen, menuRect);
-		if (!m_ContextMenuOpen) return;
-		Wui::BarSurface(ctx, menuRect, theme.PanelHeader, theme.BorderStrong);
-
-
-		auto menuBtn = [&](const char* id, const char* label, float y, auto action) {
-			const Wui::WuiRect bRect { menuRect.X + 4.0f, y, menuRect.W - 8.0f, 22.0f };
-			if (Wui::Button(ctx, Wui::HashId(id), bRect, label, theme))
-			{
-				action();
-				m_ContextMenuOpen = false;
-			}
+		Wui::WuiRect panel;
+		if (!Wui::BeginContextMenu(ctx, popup, m_ContextMenuPos, 192.0f, 6, &panel, theme)) return;
+		const auto command = [&](const char* id, const std::string& label, const char* icon,
+			bool enabled = true, bool danger = false, const char* shortcut = "") {
+			return Wui::MenuCommand(ctx, Wui::HashId(id), Wui::ContextMenuNextItem(ctx, 24.0f),
+				label, theme, icon, shortcut, enabled, danger);
 		};
-
-
-		float my = menuRect.Y + 4.0f;
-		menuBtn("vfx.ctx.rename", VfxTr("ctx_rename", "重命名 (F2)").c_str(), my, [&]() {
-			m_RenamingEmitterIndex = static_cast<int>(m_ContextMenuTargetEmitter);
+		auto renameLabel = VfxTr("ctx_rename", "Rename (F2)");
+		const auto suffix = renameLabel.rfind(" (F2)");
+		if (suffix != std::string::npos && suffix + 5 == renameLabel.size()) renameLabel.resize(suffix);
+		const bool rename = command("vfx.ctx.rename", renameLabel, "rename", true, false, "F2");
+		const bool clone = command("vfx.ctx.clone", VfxTr("ctx_clone", "Clone emitter"), "copy");
+		Wui::AutoPopupSeparator(ctx, theme, 8.0f);
+		const bool solo = command("vfx.ctx.solo", VfxTr("ctx_solo", "Solo"),
+			index < m_EmitterSolo.size() && m_EmitterSolo[index] ? "checked" : "unchecked", index < m_EmitterSolo.size());
+		const bool mute = command("vfx.ctx.mute", VfxTr("ctx_mute", "Mute"),
+			index < m_EmitterMute.size() && m_EmitterMute[index] ? "checked" : "unchecked", index < m_EmitterMute.size());
+		Wui::AutoPopupSeparator(ctx, theme, 8.0f);
+		const bool up = command("vfx.ctx.up", VfxTr("ctx_move_up", "Move layer up"), "edit", index > 0);
+		const bool canDelete = m_Asset.Emitters.size() > 1;
+		const auto deleteRow = Wui::ContextMenuNextItem(ctx, 24.0f);
+		const bool erase = Wui::MenuCommand(ctx, Wui::HashId("vfx.ctx.del"), deleteRow,
+			VfxTr("ctx_delete", "Delete emitter"), theme, "remove", {}, canDelete, true);
+		if (!canDelete && ctx.IsHovered(deleteRow))
+			ctx.SetTooltip(VfxTr("status_cant_delete", "Keep at least one emitter layer."));
+		const bool chosen = rename || clone || solo || mute || up || erase;
+		if (chosen) ctx.ClosePopup(popup);
+		Wui::EndContextMenu(ctx, popup, panel, theme);
+		m_ContextMenuOpen = ctx.IsPopupOpen(popup);
+		if (!m_ContextMenuOpen)
+			ctx.SetFocus(PanelTargets::Id("vfx.out.name." + std::to_string(index)));
+		if (!chosen) return;
+		m_SelectedEmitterIndex = index;
+		if (rename)
+		{
+			m_RenamingEmitterIndex = static_cast<int>(index);
+			std::snprintf(m_RenameBuffer, sizeof(m_RenameBuffer), "%s", m_Asset.Emitters[index].Name.c_str());
 			ctx.SetFocus(Wui::HashId("vfx.out.rename.field"));
-			if (m_ContextMenuTargetEmitter < m_Asset.Emitters.size())
-				std::snprintf(m_RenameBuffer, sizeof(m_RenameBuffer), "%s", m_Asset.Emitters[m_ContextMenuTargetEmitter].Name.c_str());
-		});
-		my += 24.0f;
-
-
-		menuBtn("vfx.ctx.clone", VfxTr("ctx_clone", "克隆发射器").c_str(), my, [&]() {
-			m_SelectedEmitterIndex = m_ContextMenuTargetEmitter;
-			CloneSelectedEmitter();
-		});
-		my += 24.0f;
-
-
-		menuBtn("vfx.ctx.solo", VfxTr("ctx_solo", "独奏 (Solo)").c_str(), my, [&]() {
-			if (m_ContextMenuTargetEmitter < m_EmitterSolo.size())
-				m_EmitterSolo[m_ContextMenuTargetEmitter] = !m_EmitterSolo[m_ContextMenuTargetEmitter];
-		});
-		my += 24.0f;
-
-
-		menuBtn("vfx.ctx.mute", VfxTr("ctx_mute", "静音 (Mute)").c_str(), my, [&]() {
-			if (m_ContextMenuTargetEmitter < m_EmitterMute.size())
-				m_EmitterMute[m_ContextMenuTargetEmitter] = !m_EmitterMute[m_ContextMenuTargetEmitter];
-		});
-		my += 24.0f;
-
-
-		menuBtn("vfx.ctx.up", VfxTr("ctx_move_up", "上移图层").c_str(), my, [&]() {
-			m_SelectedEmitterIndex = m_ContextMenuTargetEmitter;
-			MoveEmitterUp();
-		});
-		my += 24.0f;
-
-
-		menuBtn("vfx.ctx.del", VfxTr("ctx_delete", "删除发射器").c_str(), my, [&]() {
-			m_SelectedEmitterIndex = m_ContextMenuTargetEmitter;
-			DeleteSelectedEmitter();
-		});
+			ctx.SetTextInputActive(true, true);
+		}
+		else if (clone) CloneSelectedEmitter();
+		else if (solo || mute)
+		{
+			if (solo) m_EmitterSolo[index] = !m_EmitterSolo[index];
+			else m_EmitterMute[index] = !m_EmitterMute[index];
+			UpdateLiveSimulationSettings();
+		}
+		else if (up) MoveEmitterUp();
+		else if (erase) DeleteSelectedEmitter();
 	}
 
 	void ParticleEditorPanel::RenderCustomModuleMenu(Wui::WuiContext& ctx, const Wui::WuiTheme& theme)

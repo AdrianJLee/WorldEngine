@@ -277,5 +277,19 @@
   "modal.newlua.name.invalid_component": "脚本组件名称必须是合法标识符（字母、数字、下划线，且不能以数字开头）",
   "modal.newlua.hint.component": "文件落在 scripts/components/ —— 静态声明自动同步至添加组件与属性面板（<=64B POD）。",
   "modal.newlua.hint.level": "文件落在 scripts/levels/ —— 绑定至世界设置「关卡脚本」后随本关自动加载与卸载。",
-  "modal.newlua.hint.ai_action": "文件落在 scripts/ai/actions/ —— 供行为树 ScriptAction / ScriptCondition 节点回调。"
+  "modal.newlua.hint.ai_action": "文件落在 scripts/ai/actions/ —— 供行为树 ScriptAction / ScriptCondition 节点回调。",
+  "modal.asset_picker.resize": "请放大窗口以浏览资产。",
+  "modal.asset_picker.back": "返回结果",
+  "modal.asset_picker.clear": "清空搜索",
+  "modal.asset_picker.folder.back": "返回收藏夹",
+  "modal.asset_picker.groups": "全部分组",
+  "modal.asset_picker.ungrouped": "未分组",
+  "modal.asset_picker.group": "收藏分组",
+  "modal.asset_picker.locked": "限定类型为 {type}（{ext}）",
+  "modal.asset_picker.type": "资产类型",
+  "modal.asset_picker.empty.favorites": "请收藏兼容的资产，或选择其他分组。",
+  "modal.asset_picker.empty.required": "请检查限定类型和搜索关键词。",
+  "modal.asset_picker.browse": "浏览文件夹",
+  "modal.asset_picker.copy_failed": "无法复制资产路径。",
+  "modal.asset_picker.locate_failed": "无法定位此资产。"
 }

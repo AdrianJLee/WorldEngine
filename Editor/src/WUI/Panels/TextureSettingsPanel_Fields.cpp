@@ -1,10 +1,25 @@
 #include "TextureSettingsPanel_Internal.h"
+#include "WUI/Common/ThemeAssetProtection.h"
 
 namespace World
 {
 
 using namespace TextureSettingsPanelDetail;
 
+namespace
+{
+	std::string TextureLockMessage()
+	{
+		return Wui::Tr("panel.theme.asset_read_only", "This theme asset is read-only. Copy it to a writable project folder to edit it.");
+	}
+
+	bool ProtectedTextureOutput(const std::filesystem::path& source)
+	{
+		return !source.empty() && (Editor::IsProtectedThemeAsset(source)
+			|| Editor::IsProtectedThemeAsset(ArtifactPathForSource(source))
+			|| Editor::IsProtectedThemeAsset(LegacyArtifactPathForSource(source)));
+	}
+}
 
 float TextureSettingsPanel::DrawStatusLine(Wui::WuiContext& ctx, const Wui::WuiTheme& theme, const Wui::WuiRect& rect, float y){
 		const float x = rect.X;
@@ -14,7 +29,7 @@ float TextureSettingsPanel::DrawStatusLine(Wui::WuiContext& ctx, const Wui::WuiT
 			theme.FontSizeSmall);
 		y += theme.FontSizeSmall + 3.0f;
 
-		if (m_Dirty)
+		if (m_Dirty && !ctx.Persist<bool>(Wui::HashId("texture.theme.read_only"), false))
 		{
 			Wui::Label(ctx, { x, y },
 				EllipsizeToWidth(ctx,
@@ -57,6 +72,13 @@ void TextureSettingsPanel::ExportTexture(PanelHost& host){
 			defaultName, "png");
 		if (picked.empty())
 			return;
+		if (Editor::IsProtectedThemeAsset(std::filesystem::path(picked)))
+		{
+			m_Status = TextureLockMessage();
+			m_StatusIsError = true;
+			host.Notify(m_Status);
+			return;
+		}
 
 		TextureExportOptions opts;
 		opts.SearchRoots = { m_ContentRoot, World::Paths::AssetRoot(), World::Paths::EngineContentRoot() };
@@ -96,23 +118,24 @@ void TextureSettingsPanel::DrawActions(Wui::WuiContext& ctx, const Wui::WuiTheme
 		const Wui::WuiRect exportRect { resetRect.X + buttonW + gap, buttonY,
 			std::max(56.0f, rect.W - theme.Pad * 2.0f - (buttonW + gap) * 3.0f), buttonH };
 		const bool compact = buttonW < 96.0f;
+		const bool readOnly = ctx.Persist<bool>(Wui::HashId("texture.theme.read_only"), false);
 		if (Wui::ButtonEx(ctx, Wui::HashId("texture.apply"), applyRect,
-				Wui::Tr("panel.texture.apply", "Apply"), theme, true, true,
-				Wui::Tr("panel.texture.apply.tooltip",
+				Wui::Tr("panel.texture.apply", "Apply"), theme, !readOnly, true,
+				readOnly ? TextureLockMessage() : Wui::Tr("panel.texture.apply.tooltip",
 					"Save the .wtex asset and re-bake <stem>.wtexc in the content root (the live artifact "
 					"the running game reads), then flush the material texture cache.")))
 			SaveAndBake(false, host);
 		if (Wui::ButtonEx(ctx, Wui::HashId("texture.reimport"), reimportRect,
-				Wui::Tr("panel.texture.reimport", "Reimport"), theme, true, false,
-				Wui::Tr("panel.texture.reimport.tooltip",
+				Wui::Tr("panel.texture.reimport", "Reimport"), theme, !readOnly, false,
+				readOnly ? TextureLockMessage() : Wui::Tr("panel.texture.reimport.tooltip",
 					"Force a re-bake from the current settings (same as Apply, ignoring the up-to-date "
 					"short-circuit).")))
 			SaveAndBake(true, host);
 		if (Wui::ButtonEx(ctx, Wui::HashId("texture.reset"), resetRect,
 				compact ? Wui::Tr("panel.texture.reset.compact", "Reset")
 					: Wui::Tr("panel.texture.reset", "Reset to Defaults"),
-				theme, m_AssetFileExists, false,
-				m_AssetFileExists
+				theme, m_AssetFileExists && !readOnly, false,
+				readOnly ? TextureLockMessage() : m_AssetFileExists
 					? (m_Container
 						? Wui::Tr("panel.texture.reset.tooltip.container",
 							"Reset import settings to engine defaults (usage = color, BC7) while keeping the embedded image bytes and AssetId, then re-bake.")
@@ -142,6 +165,14 @@ void TextureSettingsPanel::SaveAndBake(bool force, PanelHost& host){
 		if (m_AssetLogical.empty())
 			return;
 		EnsureContentRoot();
+		const auto destination = Editor::ResolveTextureDiskPath(m_ContentRoot, m_AssetLogical);
+		if (ProtectedTextureOutput(destination))
+		{
+			m_Status = TextureLockMessage();
+			m_StatusIsError = true;
+			host.Notify(m_Status);
+			return;
+		}
 
 		const std::string trimmedSource = TrimAscii(m_SourceBuffer);
 		std::string sourceTextError;
@@ -201,7 +232,7 @@ void TextureSettingsPanel::SaveAndBake(bool force, PanelHost& host){
 		TextureAssetFile container;
 		container.Settings = m_Settings;
 		container.Payload = payload;
-		if (!SaveTextureAssetFile(std::filesystem::path(AssetAbsolutePath()), container, writeError))
+		if (!SaveTextureAssetFile(destination, container, writeError))
 		{
 			m_Status = Wui::TrFormat("panel.texture.status.save_failed", "Cannot save the asset: {detail}",
 				{ { "detail", writeError } });
@@ -271,7 +302,14 @@ void TextureSettingsPanel::ResetAssetToDefaults(){
 		if (m_AssetLogical.empty())
 			return;
 		EnsureContentRoot();
-		const std::filesystem::path assetFile = AssetAbsolutePath();
+		const auto assetFile = Editor::ResolveTextureDiskPath(m_ContentRoot, m_AssetLogical);
+		if (ProtectedTextureOutput(assetFile) || (!m_Container &&
+			ProtectedTextureOutput(Editor::ResolveTextureDiskPath(m_ContentRoot, m_SourceLogical))))
+		{
+			m_Status = TextureLockMessage();
+			m_StatusIsError = true;
+			return;
+		}
 		if (m_Container && !m_Payload.empty())
 		{
 			const AssetId preservedIdentity = m_Settings.Identity;
@@ -365,6 +403,12 @@ void TextureSettingsPanel::ResetAssetToDefaults(){
 		}
 		m_SourceLogical = source;
 		std::string bakeError;
+		if (ProtectedTextureOutput(Editor::ResolveTextureDiskPath(m_ContentRoot, m_SourceLogical)))
+		{
+			m_Status = TextureLockMessage();
+			m_StatusIsError = true;
+			return;
+		}
 		if (!Editor::BakeTextureArtifactNow(m_ContentRoot, m_SourceLogical, m_Settings, bakeError))
 		{
 			m_Status = Wui::TrFormat("panel.texture.status.bake_failed", "Bake failed: {detail}",

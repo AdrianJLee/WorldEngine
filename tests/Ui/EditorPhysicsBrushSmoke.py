@@ -76,7 +76,7 @@ class Brush:
                 check(brush == ["input/press", "input/release"], events)
             else:
                 check(not brush and any(r[2:4] == ["input/press", str(outside["id"])] for r in events), events)
-                check(any(r[2:5] == ["input/cancel", str(outside["generation"]), "release-outside-or-rebound"]
+                check(any(r[2:5] == ["input/cancel", str(outside["generation"]), "release-different-target"]
                           for r in events), events)
 
     def inactive_click(self):

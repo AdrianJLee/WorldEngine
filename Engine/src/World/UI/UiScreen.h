@@ -42,6 +42,8 @@ namespace World::UI
 	public:
 		bool Build(const UiDocument& doc, std::string* error = nullptr);
 		bool Build(const UiDocument& doc, std::string* error, const UiComponentLoader& loader);
+		bool BuildThemePreview(const UiDocument& doc, const std::string& yaml,
+			std::string* error = nullptr, const UiComponentLoader& loader = {});
 
 		const UiDocument& Document() const { return m_Document; }
 		const Wui::WuiTheme& GameTheme() const { return m_GameTheme; }
@@ -80,6 +82,8 @@ namespace World::UI
 	private:
 		friend class UiFrameState;
 		friend class UiResponsiveSolver;
+		bool BuildInstance(const UiDocument& doc, std::string* error,
+			const UiComponentLoader& loader, const std::string* themeDraft);
 		void PlaceNode(int index, const Wui::WuiRect& rect);
 		void ApplyScrollOffsets();
 		void TightenAutoSizeNodes();

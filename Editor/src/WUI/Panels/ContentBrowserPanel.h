@@ -17,12 +17,15 @@
 #include <functional>
 #include <future>
 #include <map>
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
 
 namespace World
 {
+	namespace Editor { class AssetInspection; }
+
 	enum class BrowserRootScope
 	{
 		Content = 0,
@@ -151,6 +154,7 @@ namespace World
 		const std::filesystem::path& CurrentDirectory() const { return m_Model.Current; }
 		bool RevealPathInRoot(RootScope scope, const std::filesystem::path& absolutePath);
 		bool SelectAsset(const std::string& logicalPath, const char* op);
+		void OpenSourceAsset(const std::filesystem::path& path);
 		bool ConsumePendingLuaWizardRequest();
 
 		bool OpenNewMaterialWizard(std::string* message = nullptr);
@@ -309,6 +313,43 @@ namespace World
 		};
 		DirectoryRows m_DirectoryRows;
 		void UpdateDirectoryRows();
+		enum class FavoriteDialog { None, NewGroup, RenameGroup, Relink, Cleanup, Preview, FavoritePreview, Sprites };
+		enum class FavoriteMenu { Header, Group, Entry, Types, Move };
+		struct FavoriteDrop
+		{
+			Wui::WuiRect Rect;
+			std::string Group, Before;
+			bool GroupHeader = false;
+		};
+		struct FavoriteUi
+		{
+			bool Expanded = false, Flat = false, FocusDraft = false, FolderFilter = false;
+			bool MissingFilter = false, HasFocus = false;
+			float Scroll = 0, SpriteScroll = 0;
+			uint32_t TypeMask = 0;
+			std::string Query, Anchor, Target, Draft, Error, DragKey, SpriteQuery;
+			std::set<std::string> Folded, Selected;
+			std::filesystem::path Reveal;
+			std::vector<FavoriteDrop> Drops;
+			std::optional<glm::vec2> Release;
+			FavoriteMenu Menu = FavoriteMenu::Header;
+			FavoriteDialog Dialog = FavoriteDialog::None;
+			glm::vec2 Origin {};
+			std::shared_ptr<Editor::AssetInspection> Inspection;
+			int64_t PreviewStamp = 0;
+			bool PreviewLoaded = false;
+		} m_Favorites;
+		bool SupportsFavorites() const;
+		void RenderFavoriteStar(Wui::WuiContext& ctx, const Wui::WuiRect& rect, const std::string& key,
+			bool folder, const char* source, const Wui::WuiTheme& theme);
+		float RenderFavorites(Wui::WuiContext& ctx, const Wui::WuiRect& sidebar, const Wui::WuiTheme& theme);
+		void RenderFavoriteMenu(Wui::WuiContext& ctx, const Wui::WuiTheme& theme);
+		void RenderFavoriteDialog(Wui::WuiContext& ctx, const Wui::WuiTheme& theme);
+		void ShowFavoriteDialog(FavoriteDialog dialog, std::string key = {}, std::string draft = {});
+		void ActivateFavorite(const std::string& key, bool folder, bool locate);
+		void FinishFavoriteDrop(Wui::WuiContext& ctx, const std::optional<glm::vec2>& release);
+		bool SetSelectionFavorite(bool add, const std::string& group = {});
+		bool FavoriteResult(bool ok);
 		struct TextureBadgeEntry
 		{
 			bool Valid = false;
@@ -411,6 +452,8 @@ namespace World
 		Wui::WuiRect m_NewAssetSubmenuRect {};
 		std::chrono::steady_clock::time_point m_NewAssetSwitchAfter {};
 		float m_NewAssetScrollY = 0.0f;
+		float m_NewAssetSubmenuScrollY = 0.0f;
+		std::string m_NewAssetScrolledCategory;
 		int m_PendingNewShortcut = 0;
 		bool m_PendingLuaWizard = false;
 		bool m_AssetTypesRegistered = false;

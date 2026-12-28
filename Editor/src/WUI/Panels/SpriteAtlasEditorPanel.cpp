@@ -2,6 +2,10 @@
 #include "WUI/Panels/SpriteAtlasEditorPanel.h"
 #include "World/Renderer/SpriteAnimation.h"
 #include "WUI/Common/AssetReferenceField.h"
+#include "WUI/Common/AssetFavoritesService.h"
+#include "WUI/Common/AssetSearchIndex.h"
+#include "WUI/Common/ThemeAssetProtection.h"
+#include "World/Core/UUID.h"
 #include "World/WUI/WuiLocalization.h"
 #include "World/Scene/Components.h"
 #include "World/Core/Log.h"
@@ -18,46 +22,152 @@
 #include <iomanip>
 #include <cmath>
 #include <fstream>
+#include <iterator>
+#include <stdexcept>
+#ifdef _WIN32
+#include <Windows.h>
+#endif
 #include "World/Renderer/Texture/TextureData.h"
 
 namespace World
 {
+	namespace
+	{
+		namespace fs = std::filesystem;
+
+		std::string AtlasLocked()
+		{
+			return Wui::Tr("asset.atlas.locked", "This theme atlas is read-only. Copy the theme to the project first.");
+		}
+
+		std::string AtlasChanged()
+		{
+			return Wui::Tr("asset.atlas.changed", "The atlas was moved or changed on disk. Reload it before continuing.");
+		}
+
+		std::string AtlasWriteError()
+		{
+			return Wui::Tr("asset.atlas.write_error", "Cannot write or verify the asset.");
+		}
+
+		std::string ReadSource(const fs::path& file)
+		{
+			std::ifstream input(file, std::ios::binary);
+			std::string bytes((std::istreambuf_iterator<char>(input)), {});
+			if (!input.is_open() || input.bad() || bytes.empty()) throw std::runtime_error(AtlasChanged());
+			return bytes;
+		}
+
+		bool Unchanged(const fs::path& path, const fs::path& original, fs::file_time_type stamp,
+			const std::string& bytes)
+		{
+			std::error_code ec;
+			return !original.empty() && fs::canonical(path, ec) == original && !ec
+				&& fs::last_write_time(original, ec) == stamp && !ec && ReadSource(original) == bytes;
+		}
+
+		// Stage a complete, independently deserialized file on the target volume.
+		// A private directory lets a failed replacement retain its recovery copy.
+		struct AtlasStage
+		{
+			fs::path Directory, File;
+			explicit AtlasStage(const fs::path& parent)
+				: Directory(parent / (".atlas-" + std::to_string(static_cast<uint64_t>(UUID())))),
+				  File(Directory / "asset.tmp")
+			{
+				if (!fs::create_directory(Directory)) throw std::runtime_error(AtlasWriteError());
+			}
+
+			~AtlasStage()
+			{
+				std::error_code ec;
+				fs::remove(File, ec);
+				fs::remove(Directory, ec); // Non-empty recovery directories are retained.
+			}
+
+			template<class Asset>
+			void Write(const std::string& bytes)
+			{
+				std::ofstream output(File, std::ios::binary);
+				output.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+				output.close();
+				if (!output) throw std::runtime_error(AtlasWriteError());
+				const auto written = ReadSource(File);
+				Asset loaded;
+				if (written != bytes || !loaded.DeserializeYaml(written) || loaded.SerializeYaml() != bytes)
+					throw std::runtime_error(AtlasWriteError());
+			}
+
+			void PublishNew(const fs::path& target)
+			{
+#ifdef _WIN32
+				if (!MoveFileExW(File.c_str(), target.c_str(), MOVEFILE_WRITE_THROUGH))
+					throw std::system_error(static_cast<int>(GetLastError()), std::system_category());
+#else
+				fs::create_hard_link(File, target);
+#endif
+			}
+
+			void Replace(const fs::path& target, const std::string& previous, const std::string& next)
+			{
+				const auto backup = Directory / "original.watlas";
+				const auto recovery = Wui::Tr("asset.atlas.recovery", "Check the atlas and its retained original") +
+					" · " + backup.generic_u8string();
+#ifdef _WIN32
+				if (!ReplaceFileW(target.c_str(), File.c_str(), backup.c_str(), 0, nullptr, nullptr))
+				{
+					const std::error_code error(static_cast<int>(GetLastError()), std::system_category());
+					if (fs::exists(backup)) throw std::runtime_error(recovery);
+					throw std::system_error(error);
+				}
+#else
+				fs::create_hard_link(target, backup);
+				fs::rename(File, target);
+#endif
+				try
+				{
+					if (ReadSource(backup) != previous || ReadSource(target) != next)
+						throw std::runtime_error(recovery);
+				}
+				catch (const std::exception&) { throw std::runtime_error(recovery); }
+				std::error_code ignored;
+				fs::remove(backup, ignored);
+			}
+		};
+
+		std::string AtlasLogicalPath(const fs::path& file)
+		{
+			for (const auto* root : { &Paths::AssetRoot(), &Paths::EngineContentRoot() })
+			{
+				if (root->empty()) continue;
+				std::error_code ec;
+				const auto relative = fs::relative(file, *root, ec);
+				if (ec || relative.empty() || relative.has_root_path() || *relative.begin() == "..") continue;
+				return (root == &Paths::EngineContentRoot() ? "engine/" : "") + relative.generic_u8string();
+			}
+			return {};
+		}
+	}
+
 	SpriteAtlasEditorPanel::SpriteAtlasEditorPanel(std::string logicalPath)
 		: m_LogicalPath(std::move(logicalPath))
 	{
 		std::replace(m_LogicalPath.begin(), m_LogicalPath.end(), '\\', '/');
 		m_PanelId = "atlas:" + m_LogicalPath;
-		m_PanelTitle = "Atlas: " + std::filesystem::path(m_LogicalPath).filename().string();
+		m_PanelTitle = "Atlas: " + std::filesystem::u8path(m_LogicalPath).filename().generic_u8string();
 		Reload();
 	}
 
 	std::filesystem::path SpriteAtlasEditorPanel::ResolvePhysicalPath() const
 	{
-		std::filesystem::path p(m_LogicalPath);
-		if (std::filesystem::exists(p))
-			return std::filesystem::absolute(p);
-		std::filesystem::path fromProj = Paths::ProjectDir() / p;
-		if (std::filesystem::exists(fromProj))
-			return std::filesystem::absolute(fromProj);
-		std::filesystem::path fromAssetRoot = Paths::AssetRoot() / p;
-		if (std::filesystem::exists(fromAssetRoot))
-			return std::filesystem::absolute(fromAssetRoot);
-		const std::string s = m_LogicalPath;
-		if (s.rfind("engine/", 0) == 0 || s.rfind("engine\\", 0) == 0)
-		{
-			std::filesystem::path stripped = Paths::EngineContentRoot() / s.substr(7);
-			if (std::filesystem::exists(stripped))
-				return std::filesystem::absolute(stripped);
-		}
-		if (s.rfind("assets/", 0) == 0 || s.rfind("assets\\", 0) == 0)
-		{
-			std::filesystem::path stripped = Paths::AssetRoot() / s.substr(7);
-			if (std::filesystem::exists(stripped))
-				return std::filesystem::absolute(stripped);
-		}
-		if (!p.is_absolute())
-			return Paths::ProjectDir() / p;
-		return p;
+		const auto p = std::filesystem::u8path(m_LogicalPath);
+		if (p.is_absolute()) return p;
+		auto logical = Editor::AssetSearch::LogicalPath(m_LogicalPath);
+		const auto lower = Editor::AssetSearch::Lower(logical);
+		if (lower.rfind("engine/content/", 0) == 0) logical = "engine/" + logical.substr(15);
+		else if (lower.rfind("engine/", 0) == 0) logical.replace(0, 7, "engine/");
+		else if (lower.rfind("assets/", 0) == 0) logical.erase(0, 7);
+		return Editor::AssetSearch::DiskPath(logical);
 	}
 
 	void SpriteAtlasEditorPanel::EnsureTextureLoaded()
@@ -87,15 +197,30 @@ namespace World
 
 	bool SpriteAtlasEditorPanel::Reload(std::string* message)
 	{
-		m_AssetHistory.Clear();
-		const auto phys = ResolvePhysicalPath();
-		m_Atlas = TextureAtlas::LoadFromFile(phys.string());
-		if (!m_Atlas)
+		try
 		{
-			m_StatusFeedback = "Atlas:" + m_LogicalPath;
+			const auto path = ResolvePhysicalPath();
+			const auto file = fs::canonical(path);
+			const auto stamp = fs::last_write_time(file);
+			auto source = ReadSource(file);
+			auto atlas = std::make_shared<TextureAtlas>();
+			if (!atlas->DeserializeYaml(source) || fs::last_write_time(file) != stamp)
+				throw std::runtime_error(Wui::Tr("asset.open.failed", "Cannot open asset"));
+			const bool protectedAsset = Editor::IsProtectedThemeAsset(path) || Editor::IsProtectedThemeAsset(file)
+				|| AtlasLogicalPath(file).empty() || Editor::AssetSearch::Lower(file.extension().u8string()) != ".watlas";
+			m_OriginalFile = file;
+			m_OriginalWriteTime = stamp;
+			m_OriginalBytes = std::move(source);
+			m_OriginallyProtected = protectedAsset;
+			m_Atlas = std::move(atlas);
+		}
+		catch (const std::exception& error)
+		{
+			m_StatusFeedback = m_LogicalPath + " · " + error.what();
 			if (message) *message = m_StatusFeedback;
 			return false;
 		}
+		m_AssetHistory.Clear();
 
 		m_EditTexturePath = m_Atlas->GetTexturePath();
 		m_EditAtlasW = m_Atlas->GetWidth();
@@ -108,29 +233,62 @@ namespace World
 		return true;
 	}
 
+	bool SpriteAtlasEditorPanel::SelectSprite(const std::string& name)
+	{
+		if (!m_Atlas) return false;
+		const auto& items = m_Atlas->GetAllSubTextures();
+		auto it = std::find_if(items.begin(), items.end(), [&](const auto& sprite) { return sprite.Name == name; });
+		if (it == items.end()) return false;
+		const int index = static_cast<int>(it - items.begin());
+		if (index != m_SelectedIndex)
+		{
+			CommitToSelected();
+			m_SelectedIndex = index;
+			SyncFromSelected();
+		}
+		m_ListScrollY = index * 28.0f;
+		return true;
+	}
+
+	bool SpriteAtlasEditorPanel::ReadOnly() const
+	{
+		if (m_OriginallyProtected || !m_Atlas || m_OriginalFile.empty()) return true;
+		const auto path = ResolvePhysicalPath();
+		std::error_code ec;
+		return fs::canonical(path, ec) != m_OriginalFile || ec || Editor::IsProtectedThemeAsset(path);
+	}
+
 	bool SpriteAtlasEditorPanel::Save(std::string* message)
 	{
-		CommitToSelected();
-		if (!m_Atlas)
+		try
 		{
-			m_StatusFeedback = "No atlas data available to save";
+			const auto path = ResolvePhysicalPath();
+			if (AtlasLogicalPath(m_OriginalFile).empty() ||
+				!Unchanged(path, m_OriginalFile, m_OriginalWriteTime, m_OriginalBytes))
+				throw std::runtime_error(AtlasChanged());
+			if (ReadOnly()) throw std::runtime_error(AtlasLocked());
+			CommitToSelected();
+			m_Atlas->SetTexturePath(m_EditTexturePath);
+			m_Atlas->SetDimensions(static_cast<uint32_t>(std::max<int64_t>(1, m_EditAtlasW)),
+				static_cast<uint32_t>(std::max<int64_t>(1, m_EditAtlasH)));
+			const auto bytes = m_Atlas->SerializeYaml();
+			AtlasStage stage(m_OriginalFile.parent_path());
+			stage.Write<TextureAtlas>(bytes);
+			if (!Unchanged(path, m_OriginalFile, m_OriginalWriteTime, m_OriginalBytes))
+				throw std::runtime_error(AtlasChanged());
+			if (ReadOnly()) throw std::runtime_error(AtlasLocked());
+			stage.Replace(m_OriginalFile, m_OriginalBytes, bytes);
+			m_OriginalWriteTime = fs::last_write_time(m_OriginalFile);
+			m_OriginalBytes = bytes;
+		}
+		catch (const std::exception& error)
+		{
+			m_StatusFeedback = m_LogicalPath + " · " + error.what();
 			if (message) *message = m_StatusFeedback;
 			return false;
 		}
-
-		m_Atlas->SetTexturePath(m_EditTexturePath);
-		m_Atlas->SetDimensions(static_cast<uint32_t>(std::max<int64_t>(1, m_EditAtlasW)),
-			static_cast<uint32_t>(std::max<int64_t>(1, m_EditAtlasH)));
-
-		const auto phys = ResolvePhysicalPath();
-		if (!m_Atlas->SaveToFile(phys.string()))
-		{
-			m_StatusFeedback = "Save failed: " + phys.string();
-			if (message) *message = m_StatusFeedback;
-			return false;
-		}
-
 		TextureAtlas::ClearCache();
+		Editor::AssetSearch::Invalidate();
 		m_Dirty = false;
 		m_StatusFeedback = "Atlas saved: " + m_LogicalPath;
 		if (message) *message = m_StatusFeedback;
@@ -167,6 +325,7 @@ namespace World
 
 	void SpriteAtlasEditorPanel::CommitToSelected()
 	{
+		if (ReadOnly()) return;
 		if (!m_Atlas || m_SelectedIndex < 0 || m_SelectedIndex >= static_cast<int>(m_Atlas->GetSubTextureCount()))
 			return;
 
@@ -194,8 +353,7 @@ namespace World
 	void SpriteAtlasEditorPanel::AddSprite(const std::string& name, const glm::vec4& pixelRect,
 		const glm::vec2& pivot, const glm::vec4& border)
 	{
-		if (!m_Atlas)
-			m_Atlas = std::make_shared<TextureAtlas>(m_EditTexturePath, static_cast<uint32_t>(m_EditAtlasW), static_cast<uint32_t>(m_EditAtlasH));
+		if (ReadOnly()) return;
 
 		CommitToSelected();
 		const uint32_t atlasW = m_Atlas->GetWidth();
@@ -210,6 +368,7 @@ namespace World
 
 	bool SpriteAtlasEditorPanel::DeleteSprite(size_t index)
 	{
+		if (ReadOnly()) return false;
 		if (!m_Atlas || index >= m_Atlas->GetSubTextureCount())
 			return false;
 
@@ -237,9 +396,8 @@ namespace World
 
 	void SpriteAtlasEditorPanel::AutoGridSlice(float cellW, float cellH)
 	{
+		if (ReadOnly()) return;
 		if (cellW <= 0.0f || cellH <= 0.0f) return;
-		if (!m_Atlas)
-			m_Atlas = std::make_shared<TextureAtlas>(m_EditTexturePath, static_cast<uint32_t>(m_EditAtlasW), static_cast<uint32_t>(m_EditAtlasH));
 
 		const uint32_t atlasW = m_Atlas->GetWidth();
 		const uint32_t atlasH = m_Atlas->GetHeight();
@@ -267,6 +425,7 @@ namespace World
 
 	void SpriteAtlasEditorPanel::AutoAlphaSlice(float alphaThreshold)
 	{
+		if (ReadOnly()) return;
 		std::string texPath = m_EditTexturePath.empty() ? (m_Atlas ? m_Atlas->GetTexturePath() : "") : m_EditTexturePath;
 		if (texPath.empty())
 		{
@@ -438,48 +597,61 @@ namespace World
 		// 1. Top Bar: Header, logical path, Save button
 		const Wui::WuiRect topBar { rect.X + 8.0f, curY, rect.W - 16.0f, 32.0f };
 		Wui::BarSurface(ctx, topBar, theme.PanelHeader, theme.Border);
-		Wui::Label(ctx, { topBar.X + 10.0f, topBar.Y + 7.0f }, "2D Sprite Atlas Workstation", theme.Accent, 13.5f);
+		const bool readOnly = ReadOnly();
+		const bool canPlace = m_Atlas && m_SelectedIndex >= 0 && !m_EditName.empty() && !host.IsReadOnlyMode();
+		const auto lockedTip = m_OriginallyProtected ? AtlasLocked() : AtlasChanged();
+		const float saveW = std::min(120.0f, std::max(0.0f, (topBar.W - 24.0f) * 0.4f));
+		const float placeW = std::min(184.0f, std::max(0.0f, topBar.W - saveW - 24.0f));
+		const Wui::WuiRect btnSave { topBar.X + topBar.W - saveW - 8, topBar.Y + 4, saveW, 24 };
+		const Wui::WuiRect btnInst { btnSave.X - placeW - 8, topBar.Y + 4, placeW, 24 };
+		const Wui::WuiRect caption { topBar.X + 8, topBar.Y + 4, btnInst.X - topBar.X - 16, 24 };
+		Wui::LiteralLabel(ctx, caption, m_LogicalPath, readOnly ? theme.Warning : theme.Text, theme.FontSizeBody);
 
-		std::string pathText = "Asset: " + m_LogicalPath;
-		Wui::Label(ctx, { topBar.X + 280.0f, topBar.Y + 8.0f }, pathText, theme.TextMuted, 11.0f);
-
-		const Wui::WuiRect btnInst { topBar.X + topBar.W - 246.0f, topBar.Y + 4.0f, 128.0f, 24.0f };
-		Wui::Tooltip(ctx, btnInst, "Create a sprite entity in the current scene");
-		if (Wui::Button(ctx, Wui::HashId("atlas.btn.instantiate"), btnInst, "🏗 Place in Current Scene", theme))
+		// Both scene references and animation frames must come from the exact
+		// saved source. A failed save never falls through to creating an entity.
+		const auto savedAtlas = [&]() -> std::shared_ptr<TextureAtlas> {
+			if (m_Dirty && !Save()) throw std::runtime_error(m_StatusFeedback);
+			if (!Unchanged(ResolvePhysicalPath(), m_OriginalFile, m_OriginalWriteTime, m_OriginalBytes))
+				throw std::runtime_error(AtlasChanged());
+			auto saved = std::make_shared<TextureAtlas>();
+			if (!saved->DeserializeYaml(m_OriginalBytes)) throw std::runtime_error(AtlasChanged());
+			return saved;
+		};
+		const auto reportFailure = [&](const std::exception& error) {
+			m_StatusFeedback = error.what();
+			host.Notify(m_StatusFeedback);
+		};
+		const auto placeText = Wui::Tr("asset.atlas.place", "Place in Current Scene");
+		if (Wui::ButtonEx(ctx, Wui::HashId("atlas.btn.instantiate"), btnInst,
+			Wui::EllipsizeMiddleToWidth(ctx, placeText, placeW - 16, theme.FontSizeBody), theme, canPlace, false, placeText))
 		{
-			if (m_Dirty)
-				Save();
-			if (auto scene = host.GetActiveScene())
+			try
 			{
-				std::string subName = m_EditName;
-				if (subName.empty() && m_Atlas && m_Atlas->GetSubTextureCount() > 0)
-					subName = m_Atlas->GetAllSubTextures()[0].Name;
-				const std::string entName = !subName.empty()
-					? subName
-					: std::filesystem::path(m_LogicalPath).stem().string();
-				Entity ent = Entity::CreateEntity(scene.get(), entName);
+				const auto scene = host.GetActiveScene();
+				if (!scene || host.IsReadOnlyMode())
+					throw std::runtime_error(Wui::Tr("asset.atlas.no_scene", "Open an editable scene to place a sprite."));
+				const auto saved = savedAtlas();
+				const auto* sprite = saved->FindSubTexture(m_EditName);
+				const auto logical = AtlasLogicalPath(m_OriginalFile);
+				if (!sprite || logical.empty()) throw std::runtime_error(AtlasChanged());
+				Entity ent = Entity::CreateEntity(scene.get(), sprite->Name);
 				ent.AddComponent<TransformComponent>();
 				auto& sc = ent.AddComponent<SpriteComponent>();
-				sc.Texture.Path = StringPool::Get().InternPath(m_LogicalPath);
-				if (!subName.empty())
-					sc.SubTextureName = StringPool::Get().InternName(subName);
-				sc.Pivot = { m_EditPivotX, m_EditPivotY };
+				sc.Texture.Path = StringPool::Get().InternPath(logical);
+				sc.SubTextureName = StringPool::Get().InternName(sprite->Name);
+				sc.Pivot = sprite->Pivot;
 				host.SetSelectedEntity(ent);
 				host.MarkDocumentDirty();
-				m_StatusFeedback = "Created sprite entity in the current scene '" + entName + "'";
+				m_StatusFeedback = "Created sprite entity in the current scene '" + sprite->Name + "'";
 			}
-			else
-			{
-				m_StatusFeedback = "No active scene; cannot place the entity";
-			}
+			catch (const std::exception& error) { reportFailure(error); }
 		}
-
-		const Wui::WuiRect btnSave { topBar.X + topBar.W - 110.0f, topBar.Y + 4.0f, 102.0f, 24.0f };
-		Wui::Tooltip(ctx, btnSave, "Save the sprite atlas (.watlas)");
-		if (Wui::Button(ctx, Wui::HashId("atlas.btn.save"), btnSave, m_Dirty ? "💾 Save Atlas *" : "💾 Save Atlas", theme))
-		{
-			Save();
-		}
+		const auto saveText = readOnly ? Wui::Tr("asset.atlas.read_only", "Read-only")
+			: Wui::Tr("asset.atlas.save", "Save Atlas") + (m_Dirty ? " *" : "");
+		if (Wui::ButtonEx(ctx, Wui::HashId("atlas.btn.save"), btnSave,
+			Wui::EllipsizeMiddleToWidth(ctx, saveText, saveW - 16, theme.FontSizeBody),
+			theme, !readOnly, false, readOnly ? lockedTip : saveText) && !Save())
+			host.Notify(m_StatusFeedback);
 
 		curY += 38.0f;
 		const float contentH = rect.H - (curY - rect.Y) - 8.0f;
@@ -503,10 +675,10 @@ namespace World
 		Editor::AssetFieldOptions textureOptions;
 		textureOptions.Extensions = ".wtex";
 		textureOptions.Owner = m_PanelId + "/source";
-		textureOptions.Enabled = m_Atlas != nullptr;
+		textureOptions.Enabled = m_Atlas != nullptr && !readOnly;
 		const auto setTexture = [this](const std::string& expected, const std::string& replacement)
 		{
-			if (!m_Atlas || m_Atlas->GetTexturePath() != expected)
+			if (ReadOnly() || m_Atlas->GetTexturePath() != expected)
 				return false;
 			m_EditTexturePath = replacement;
 			m_Atlas->SetTexturePath(replacement);
@@ -524,145 +696,186 @@ namespace World
 		}
 		lY += 26.0f;
 
-		// Dimensions input
-		Wui::Label(ctx, { leftCol.X + 10.0f, lY + 3.0f }, "Sheet size:", theme.TextMuted, 11.0f);
-		const float dimW = (leftCol.W - 100.0f) * 0.5f;
-		const Wui::WuiRect dimRectW { leftCol.X + 70.0f, lY, dimW, 22.0f };
-		const Wui::WuiRect dimRectH { leftCol.X + 74.0f + dimW, lY, dimW, 22.0f };
-		int64_t oldW = m_EditAtlasW;
-		int64_t oldH = m_EditAtlasH;
-		if (Wui::DragInt(ctx, Wui::HashId("atlas.field.tex_w"), dimRectW, m_EditAtlasW, 1, 8192, theme) ||
-			Wui::DragInt(ctx, Wui::HashId("atlas.field.tex_h"), dimRectH, m_EditAtlasH, 1, 8192, theme))
+		if (readOnly)
 		{
-			if (m_EditAtlasW != oldW || m_EditAtlasH != oldH)
+			const auto size = std::to_string(m_EditAtlasW) + " × " + std::to_string(m_EditAtlasH) + " px";
+			Wui::LiteralLabel(ctx, { leftCol.X + 8, lY, leftCol.W - 16, 24 }, size, theme.TextMuted, theme.FontSizeSmall);
+			lY += 24;
+			Wui::LiteralLabel(ctx, { leftCol.X + 8, lY, leftCol.W - 16, 24 }, lockedTip, theme.Warning, theme.FontSizeSmall);
+			lY += 28;
+		}
+		else
+		{
+			// Dimensions input
+			Wui::Label(ctx, { leftCol.X + 10.0f, lY + 3.0f }, "Sheet size:", theme.TextMuted, 11.0f);
+			const float dimW = (leftCol.W - 100.0f) * 0.5f;
+			const Wui::WuiRect dimRectW { leftCol.X + 70.0f, lY, dimW, 22.0f };
+			const Wui::WuiRect dimRectH { leftCol.X + 74.0f + dimW, lY, dimW, 22.0f };
+			int64_t oldW = m_EditAtlasW;
+			int64_t oldH = m_EditAtlasH;
+			if (Wui::DragInt(ctx, Wui::HashId("atlas.field.tex_w"), dimRectW, m_EditAtlasW, 1, 8192, theme) ||
+				Wui::DragInt(ctx, Wui::HashId("atlas.field.tex_h"), dimRectH, m_EditAtlasH, 1, 8192, theme))
 			{
-				if (m_Atlas) m_Atlas->SetDimensions(static_cast<uint32_t>(m_EditAtlasW), static_cast<uint32_t>(m_EditAtlasH));
-				m_Dirty = true;
+				if (m_EditAtlasW != oldW || m_EditAtlasH != oldH)
+				{
+					if (m_Atlas) m_Atlas->SetDimensions(static_cast<uint32_t>(m_EditAtlasW), static_cast<uint32_t>(m_EditAtlasH));
+					m_Dirty = true;
+				}
 			}
+			lY += 30.0f;
+
+			// Auto Grid & Alpha Slicing Box
+			const Wui::WuiRect gridBox { leftCol.X + 6.0f, lY, leftCol.W - 12.0f, 84.0f };
+			Wui::PanelBackground(ctx, gridBox, theme.PanelBg, 3.0f);
+			Wui::Label(ctx, { gridBox.X + 8.0f, gridBox.Y + 5.0f }, "Auto Slicing", theme.Accent, 11.0f);
+
+			// Row 1: Grid Slicing
+			float gX = gridBox.X + 8.0f;
+			Wui::Label(ctx, { gX, gridBox.Y + 28.0f }, "Cell width:", theme.TextMuted, 10.5f);
+			gX += 28.0f;
+			const Wui::WuiRect gwRect { gX, gridBox.Y + 26.0f, 38.0f, 20.0f };
+			Wui::DragFloat(ctx, Wui::HashId("atlas.field.grid_w"), gwRect, m_GridCellW, 1.0f, 4.0f, 512.0f, theme);
+			gX += 42.0f;
+
+			Wui::Label(ctx, { gX, gridBox.Y + 28.0f }, "Height:", theme.TextMuted, 10.5f);
+			gX += 18.0f;
+			const Wui::WuiRect ghRect { gX, gridBox.Y + 26.0f, 38.0f, 20.0f };
+			Wui::DragFloat(ctx, Wui::HashId("atlas.field.grid_h"), ghRect, m_GridCellH, 1.0f, 4.0f, 512.0f, theme);
+			gX += 42.0f;
+
+			const Wui::WuiRect btnAutoGrid { gX, gridBox.Y + 25.0f, gridBox.W - (gX - gridBox.X) - 6.0f, 22.0f };
+			Wui::Tooltip(ctx, btnAutoGrid, "Slice the atlas into a uniform grid");
+			if (Wui::Button(ctx, Wui::HashId("atlas.btn.auto_grid"), btnAutoGrid, "⚡ Auto Slice", theme))
+			{
+				AutoGridSlice(m_GridCellW, m_GridCellH);
+			}
+
+			// Row 2: Alpha Slicing
+			float aX = gridBox.X + 8.0f;
+			Wui::Label(ctx, { aX, gridBox.Y + 56.0f }, "Threshold:", theme.TextMuted, 10.5f);
+			aX += 28.0f;
+			const Wui::WuiRect thRect { aX, gridBox.Y + 54.0f, 48.0f, 20.0f };
+			Wui::DragFloat(ctx, Wui::HashId("atlas.field.alpha_th"), thRect, m_AlphaThreshold, 0.01f, 0.01f, 0.99f, theme);
+			aX += 52.0f;
+
+			const Wui::WuiRect btnAutoAlpha { aX, gridBox.Y + 53.0f, gridBox.W - (aX - gridBox.X) - 6.0f, 22.0f };
+			Wui::Tooltip(ctx, btnAutoAlpha, "Slice the atlas by transparent regions");
+			if (Wui::Button(ctx, Wui::HashId("atlas.btn.auto_alpha"), btnAutoAlpha, "✂ Alpha", theme))
+			{
+				AutoAlphaSlice(m_AlphaThreshold);
+			}
+			lY += 90.0f;
+
+			// Actions: Add Slice / Delete Slice / Generate Animation (.wanim)
+			const float btnHalfW = (leftCol.W - 20.0f) * 0.5f;
+			const Wui::WuiRect btnAdd { leftCol.X + 6.0f, lY, btnHalfW, 22.0f };
+			Wui::Tooltip(ctx, btnAdd, "Add a new slice");
+			if (Wui::Button(ctx, Wui::HashId("atlas.btn.add"), btnAdd, "+ Add Slice", theme))
+			{
+				size_t curCount = m_Atlas ? m_Atlas->GetSubTextureCount() : 0;
+				std::string newName = "sprite_" + std::to_string(curCount);
+				AddSprite(newName, { 0.0f, 0.0f, 32.0f, 32.0f });
+			}
+
+			const Wui::WuiRect btnDel { leftCol.X + 10.0f + btnHalfW, lY, btnHalfW, 22.0f };
+			Wui::Tooltip(ctx, btnDel, "Delete the selected slice");
+			if (Wui::Button(ctx, Wui::HashId("atlas.btn.del"), btnDel, "✖ Delete Slice", theme))
+			{
+				if (m_SelectedIndex >= 0)
+					DeleteSprite(static_cast<size_t>(m_SelectedIndex));
+			}
+			lY += 26.0f;
 		}
-		lY += 30.0f;
-
-		// Auto Grid & Alpha Slicing Box
-		const Wui::WuiRect gridBox { leftCol.X + 6.0f, lY, leftCol.W - 12.0f, 84.0f };
-		Wui::PanelBackground(ctx, gridBox, theme.PanelBg, 3.0f);
-		Wui::Label(ctx, { gridBox.X + 8.0f, gridBox.Y + 5.0f }, "Auto Slicing", theme.Accent, 11.0f);
-
-		// Row 1: Grid Slicing
-		float gX = gridBox.X + 8.0f;
-		Wui::Label(ctx, { gX, gridBox.Y + 28.0f }, "Cell width:", theme.TextMuted, 10.5f);
-		gX += 28.0f;
-		const Wui::WuiRect gwRect { gX, gridBox.Y + 26.0f, 38.0f, 20.0f };
-		Wui::DragFloat(ctx, Wui::HashId("atlas.field.grid_w"), gwRect, m_GridCellW, 1.0f, 4.0f, 512.0f, theme);
-		gX += 42.0f;
-
-		Wui::Label(ctx, { gX, gridBox.Y + 28.0f }, "Height:", theme.TextMuted, 10.5f);
-		gX += 18.0f;
-		const Wui::WuiRect ghRect { gX, gridBox.Y + 26.0f, 38.0f, 20.0f };
-		Wui::DragFloat(ctx, Wui::HashId("atlas.field.grid_h"), ghRect, m_GridCellH, 1.0f, 4.0f, 512.0f, theme);
-		gX += 42.0f;
-
-		const Wui::WuiRect btnAutoGrid { gX, gridBox.Y + 25.0f, gridBox.W - (gX - gridBox.X) - 6.0f, 22.0f };
-		Wui::Tooltip(ctx, btnAutoGrid, "Slice the atlas into a uniform grid");
-		if (Wui::Button(ctx, Wui::HashId("atlas.btn.auto_grid"), btnAutoGrid, "⚡ Auto Slice", theme))
-		{
-			AutoGridSlice(m_GridCellW, m_GridCellH);
-		}
-
-		// Row 2: Alpha Slicing
-		float aX = gridBox.X + 8.0f;
-		Wui::Label(ctx, { aX, gridBox.Y + 56.0f }, "Threshold:", theme.TextMuted, 10.5f);
-		aX += 28.0f;
-		const Wui::WuiRect thRect { aX, gridBox.Y + 54.0f, 48.0f, 20.0f };
-		Wui::DragFloat(ctx, Wui::HashId("atlas.field.alpha_th"), thRect, m_AlphaThreshold, 0.01f, 0.01f, 0.99f, theme);
-		aX += 52.0f;
-
-		const Wui::WuiRect btnAutoAlpha { aX, gridBox.Y + 53.0f, gridBox.W - (aX - gridBox.X) - 6.0f, 22.0f };
-		Wui::Tooltip(ctx, btnAutoAlpha, "Slice the atlas by transparent regions");
-		if (Wui::Button(ctx, Wui::HashId("atlas.btn.auto_alpha"), btnAutoAlpha, "✂ Alpha", theme))
-		{
-			AutoAlphaSlice(m_AlphaThreshold);
-		}
-		lY += 90.0f;
-
-		// Actions: Add Slice / Delete Slice / Generate Animation (.wanim)
-		const float btnHalfW = (leftCol.W - 20.0f) * 0.5f;
-		const Wui::WuiRect btnAdd { leftCol.X + 6.0f, lY, btnHalfW, 22.0f };
-		Wui::Tooltip(ctx, btnAdd, "Add a new slice");
-		if (Wui::Button(ctx, Wui::HashId("atlas.btn.add"), btnAdd, "+ Add Slice", theme))
-		{
-			size_t curCount = m_Atlas ? m_Atlas->GetSubTextureCount() : 0;
-			std::string newName = "sprite_" + std::to_string(curCount);
-			AddSprite(newName, { 0.0f, 0.0f, 32.0f, 32.0f });
-		}
-
-		const Wui::WuiRect btnDel { leftCol.X + 10.0f + btnHalfW, lY, btnHalfW, 22.0f };
-		Wui::Tooltip(ctx, btnDel, "Delete the selected slice");
-		if (Wui::Button(ctx, Wui::HashId("atlas.btn.del"), btnDel, "✖ Delete Slice", theme))
-		{
-			if (m_SelectedIndex >= 0)
-				DeleteSprite(static_cast<size_t>(m_SelectedIndex));
-		}
-		lY += 26.0f;
 
 		// One-click generate animation (.wanim) from all slices
 		const Wui::WuiRect btnMakeAnim { leftCol.X + 6.0f, lY, leftCol.W - 12.0f, 22.0f };
-		Wui::Tooltip(ctx, btnMakeAnim, "Create an animation (.wanim) from every slice");
-		if (Wui::Button(ctx, Wui::HashId("atlas.btn.make_anim"), btnMakeAnim, "🎬 (.wanim)", theme))
+		const auto makeText = Wui::Tr("asset.atlas.make_animation", "Create animation (.wanim)");
+		const bool canMake = !readOnly && m_Atlas && m_Atlas->GetSubTextureCount() > 0;
+		if (Wui::ButtonEx(ctx, Wui::HashId("atlas.btn.make_anim"), btnMakeAnim,
+			Wui::EllipsizeMiddleToWidth(ctx, makeText, btnMakeAnim.W - 16, theme.FontSizeBody),
+			theme, canMake, false, readOnly ? lockedTip : makeText))
 		{
-			const auto phys = ResolvePhysicalPath();
-			std::filesystem::path dir = phys.parent_path();
-			std::string baseName = phys.stem().string() + "_anim";
-			std::filesystem::path target = dir / (baseName + ".wanim");
-			for (int idx = 1; std::filesystem::exists(target); ++idx)
-				target = dir / (baseName + "_" + std::to_string(idx) + ".wanim");
+			try
+			{
+				if (ReadOnly()) throw std::runtime_error(AtlasLocked());
+				const auto saved = savedAtlas();
+				const auto logical = AtlasLogicalPath(m_OriginalFile);
+				if (logical.empty() || !saved->GetSubTextureCount()) throw std::runtime_error(AtlasChanged());
+				const auto dir = m_OriginalFile.parent_path();
+				const auto name = m_OriginalFile.stem().u8string();
+				const auto base = name + "_anim";
+				auto target = dir / fs::u8path(base + ".wanim");
+				for (size_t i = 1; fs::exists(target); ++i)
+					target = dir / fs::u8path(base + "_" + std::to_string(i) + ".wanim");
+				const auto animationKey = AtlasLogicalPath(target);
+				if (animationKey.empty() || Editor::IsProtectedThemeAsset(target)) throw std::runtime_error(AtlasLocked());
 
-			SpriteAnimation anim(phys.stem().string(), 12.0f, AnimationLoopMode::Loop);
-			anim.SetAtlasPath(m_LogicalPath);
-			if (m_Atlas && m_Atlas->GetSubTextureCount() > 0)
-			{
-				for (const auto& sub : m_Atlas->GetAllSubTextures())
-					anim.AddFrame(SpriteAnimationFrame(sub.Name, 0.0833f));
+				SpriteAnimation animation(name, 12.0f, AnimationLoopMode::Loop);
+				animation.SetAtlasPath(logical);
+				for (const auto& sub : saved->GetAllSubTextures())
+				{
+					if (sub.Name.empty()) throw std::runtime_error(Wui::Tr("asset.atlas.empty_name", "Name each sprite before creating an animation."));
+					animation.AddFrame(SpriteAnimationFrame(sub.Name, 1.0f / 12.0f));
+				}
+				const auto bytes = animation.SerializeYaml();
+				AtlasStage stage(dir);
+				stage.Write<SpriteAnimation>(bytes);
+				if (!Unchanged(ResolvePhysicalPath(), m_OriginalFile, m_OriginalWriteTime, m_OriginalBytes))
+					throw std::runtime_error(AtlasChanged());
+				if (ReadOnly() || Editor::IsProtectedThemeAsset(target)) throw std::runtime_error(AtlasLocked());
+				stage.PublishNew(target);
+				SpriteAnimation reloaded;
+				const auto persisted = ReadSource(target);
+				if (persisted != bytes || !reloaded.DeserializeYaml(persisted) || reloaded.SerializeYaml() != bytes)
+					throw std::runtime_error(AtlasWriteError());
+				SpriteAnimation::ClearCache();
+				host.RefreshAssetCatalog(animationKey);
+				host.OpenAnimationEditor(animationKey);
+				m_StatusFeedback = "Generated sequence animation: " + target.filename().u8string();
 			}
-			else
-			{
-				anim.AddFrame(SpriteAnimationFrame("frame_0", 0.0833f));
-			}
-			anim.SaveToFile(target.string());
-			m_StatusFeedback = "Generated sequence animation: " + target.filename().string();
-			std::error_code ec;
-			const std::filesystem::path rel = std::filesystem::relative(target, Paths::ProjectDir(), ec);
-			host.OpenAnimationEditor(ec ? target.generic_string() : rel.generic_string());
+			catch (const std::exception& error) { reportFailure(error); }
 		}
 		lY += 28.0f;
 
 		// Slices List with ScrollArea
-		float listH = leftCol.H - (lY - leftCol.Y) - 6.0f;
+		const float listH = std::max(0.0f, leftCol.H - (lY - leftCol.Y) - 6.0f);
 		const Wui::WuiRect listRect { leftCol.X + 6.0f, lY, leftCol.W - 12.0f, listH };
 		Wui::PanelBackground(ctx, listRect, theme.PanelBg, 2.0f);
 
-		if (m_Atlas)
+		if (m_Atlas && listH > 0.0f)
 		{
 			const auto& allSubs = m_Atlas->GetAllSubTextures();
-			const float totalH = static_cast<float>(allSubs.size()) * 26.0f + 6.0f;
+			const auto favoritePath = fs::u8path(m_LogicalPath).is_absolute() || m_OriginallyProtected
+				? AtlasLogicalPath(m_OriginalFile) : Editor::AssetSearch::LogicalPath(m_LogicalPath);
+			const float totalH = static_cast<float>(allSubs.size()) * 28.0f + 8.0f;
+			auto& favorites = Editor::AssetFavoritesService::Get();
 			Wui::BeginScrollArea(ctx, listRect, totalH, m_ListScrollY, theme, Wui::HashId("atlas.scroll.list"));
-			float itemY = listRect.Y - m_ListScrollY + 3.0f;
-			for (size_t i = 0; i < allSubs.size(); ++i)
+			int select = -1;
+			for (size_t i = size_t(std::max(0.f, m_ListScrollY) / 28); i < allSubs.size(); ++i)
 			{
-				const Wui::WuiRect itemRect { listRect.X + 4.0f, itemY, listRect.W - 8.0f, 22.0f };
-				bool isSelected = (static_cast<int>(i) == m_SelectedIndex);
-
-				std::string itemLabel = (isSelected ? "● " : "  ") + allSubs[i].Name + " ["
-					+ std::to_string(static_cast<int>(allSubs[i].PixelRect.z)) + "x"
-					+ std::to_string(static_cast<int>(allSubs[i].PixelRect.w)) + "]";
-
-				const std::string btnId = "atlas.item." + std::to_string(i);
-				if (Wui::Button(ctx, Wui::HashId(btnId.c_str()), itemRect, itemLabel, theme))
-				{
-					CommitToSelected();
-					m_SelectedIndex = static_cast<int>(i);
-					SyncFromSelected();
-				}
-				itemY += 26.0f;
+				const float itemY = listRect.Y - m_ListScrollY + 4 + 28.f * i;
+				if (itemY >= listRect.Y + listRect.H) break;
+				const Wui::WuiRect itemRect { listRect.X + 4, itemY, std::max(1.f, listRect.W - 48), 24 };
+				const auto& item = allSubs[i];
+				const auto key = favoritePath + "#" + item.Name;
+				const std::string itemLabel = item.Name + " [" + std::to_string(int(item.PixelRect.z)) + "x"
+					+ std::to_string(int(item.PixelRect.w)) + "]";
+				const auto id = Wui::HashId(("atlas.item." + key).c_str());
+				if (Wui::ButtonEx(ctx, id, itemRect, Wui::EllipsizeMiddleToWidth(ctx, itemLabel,
+					std::max(1.f, itemRect.W - 16), 15.f), theme, true, int(i) == m_SelectedIndex))
+					select = static_cast<int>(i);
+				const bool starred = favorites.Contains(key);
+				if (Wui::FavoriteButton(ctx, Wui::HashId(("atlas.star." + key).c_str()),
+					{itemRect.X + itemRect.W + 4, itemY, 24, 24}, starred, theme,
+					starred ? Wui::Tr("asset.field.unstar", "Remove from favorites") : Wui::Tr("asset.field.star", "Add to favorites"))
+					&& !favorites.Toggle(key))
+					host.Notify(favorites.Error());
+			}
+			if (select >= 0 && select != m_SelectedIndex)
+			{
+				CommitToSelected();
+				m_SelectedIndex = select;
+				SyncFromSelected();
 			}
 			Wui::EndScrollArea(ctx);
 		}
@@ -674,7 +887,23 @@ namespace World
 		Wui::Label(ctx, { rightCol.X + 12.0f, rightCol.Y + 8.0f }, "Sprite Inspector", theme.Text, 12.5f);
 
 		float inspY = rightCol.Y + 30.0f;
-		if (m_SelectedIndex >= 0 && m_Atlas && m_SelectedIndex < static_cast<int>(m_Atlas->GetSubTextureCount()))
+		if (readOnly && m_SelectedIndex >= 0 && m_Atlas)
+		{
+			const auto info = [&](const std::string& text) {
+				Wui::LiteralLabel(ctx, { rightCol.X + 12, inspY, rightCol.W - 24, 24 }, text, theme.Text, theme.FontSizeSmall);
+				inspY += 24;
+			};
+			info(m_EditName);
+			std::ostringstream dimensions, pivot, border;
+			dimensions << "X " << m_EditRectX << "   Y " << m_EditRectY << "   " << m_EditRectW << " × " << m_EditRectH << " px";
+			pivot << Wui::Tr("asset.atlas.pivot", "Pivot") << "   " << m_EditPivotX << ", " << m_EditPivotY;
+			border << Wui::Tr("asset.atlas.border", "Border") << "   " << m_EditBorderL << ", " << m_EditBorderR
+				<< ", " << m_EditBorderT << ", " << m_EditBorderB << " px";
+			info(dimensions.str());
+			info(pivot.str());
+			info(border.str());
+		}
+		else if (!readOnly && m_SelectedIndex >= 0 && m_Atlas && m_SelectedIndex < static_cast<int>(m_Atlas->GetSubTextureCount()))
 		{
 			bool fieldsChanged = false;
 
@@ -823,7 +1052,8 @@ namespace World
 		}
 		else
 		{
-			Wui::Label(ctx, { rightCol.X + 24.0f, inspY + 20.0f }, "Select a slice in the list on the left, or click [+ Add Slice]", theme.TextMuted, 12.0f);
+			Wui::LiteralLabel(ctx, { rightCol.X + 12, inspY + 8, rightCol.W - 24, 24 },
+				readOnly ? lockedTip : "Select a slice in the list on the left, or click [+ Add Slice]", theme.TextMuted, theme.FontSizeSmall);
 			inspY += 60.0f;
 		}
 
@@ -927,7 +1157,7 @@ namespace World
 
 		// Status Feedback Bar
 		const Wui::WuiRect statusRect { rightCol.X + 12.0f, rightCol.Y + rightCol.H - 22.0f, rightCol.W - 24.0f, 18.0f };
-		Wui::Label(ctx, { statusRect.X, statusRect.Y + 1.0f }, m_StatusFeedback, theme.TextMuted, 10.5f);
+		Wui::LiteralLabel(ctx, statusRect, m_StatusFeedback, theme.TextMuted, theme.FontSizeCaption);
 	}
 }
 

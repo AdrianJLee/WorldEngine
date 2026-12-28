@@ -109,5 +109,9 @@
   "menu.tools.mcp.detected": "已检测客户端",
   "menu.tools.mcp.all": "全部客户端",
   "menu.tools.mcp.busy": "正在应用 MCP 配置…",
-  "menu.tools.mcp.busy.tooltip": "等待配置脚本执行结束。"
+  "menu.tools.mcp.busy.tooltip": "等待配置脚本执行结束。",
+  "menu.float.attach": "将窗口挂到顶栏",
+  "menu.float.attach_disabled": "仅独立面板可挂到顶栏。",
+  "menu.float.close_tab": "关闭标签页",
+  "menu.float.close_window": "关闭窗口"
 }

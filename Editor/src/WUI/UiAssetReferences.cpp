@@ -1,10 +1,12 @@
 #include "WUI/UiAssetReferences.h"
+#include "WUI/Common/ThemeAssetProtection.h"
 #include "WUI/UiDocumentSession.h"
 
 #include "World/UI/UiBehavior.h"
 #include "World/UI/UiComponents.h"
 #include "World/UI/UiEntryResolver.h"
 #include "World/UI/UiLuauDocument.h"
+#include "World/WUI/WuiLocalization.h"
 
 #include <yaml-cpp/yaml.h>
 #include <algorithm>
@@ -36,6 +38,13 @@ namespace World
 		[[noreturn]] void Reject(const Path& path, const std::string& reason)
 		{
 			throw std::runtime_error(path.u8string() + ": " + reason);
+		}
+
+		void RequireWritable(const Path& path)
+		{
+			if (Editor::IsProtectedThemeAsset(path))
+				Reject(path, Wui::Tr("panel.theme.asset_read_only",
+					"This theme asset is read-only. Copy it to a writable project folder to edit it."));
 		}
 
 		std::string Read(const Path& path)
@@ -540,6 +549,9 @@ namespace World
 			void Add(const Path& file, const std::string& original, std::string next)
 			{
 				if (original == next) return;
+				// Check only actual rewrites. An unrelated installed theme must
+				// not prevent a normal layout move elsewhere in the project.
+				RequireWritable(file);
 				if (fs::hard_link_count(file) != 1) Reject(file, "A linked reference cannot be updated safely. Make an independent copy.");
 				const auto scratch = file.parent_path() / (".ui-move-" + UI::NewUiKey());
 				Edit edit;
@@ -658,6 +670,7 @@ namespace World
 				{
 					for (auto& edit : Edits)
 					{
+						RequireWritable(edit.Staged);
 						WriteExclusive(edit.Staged, edit.Candidate);
 						edit.CandidateId = Identify(edit.Staged);
 						edit.Prepared = true;
@@ -772,6 +785,7 @@ namespace World
 				for (auto it = fs::recursive_directory_iterator(from); it != fs::recursive_directory_iterator(); ++it)
 				{
 					if (Linked(it->path())) Reject(it->path(), "Move linked assets separately.");
+					RequireWritable(to / it->path().lexically_relative(from));
 					if (it->is_regular_file() && UiDocumentSession::IsLayout(it->path())) layouts.push_back(it->path());
 				}
 			}

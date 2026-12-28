@@ -1,9 +1,31 @@
 #include "ContentBrowserPanel_Internal.h"
+#include "WUI/Common/ThemeAssetProtection.h"
 
 namespace World
 {
 
 using namespace ContentBrowserPanelDetail;
+
+namespace
+{
+	std::string WizardReadOnlyMessage()
+	{
+		return Wui::Tr("panel.theme.asset_read_only",
+			"This theme asset is read-only. Copy it to a writable project folder to edit it.");
+	}
+
+	// MaterialLibrary::Save takes a logical path. Its write mount may differ
+	// from the currently browsed root used for a standalone material.
+	std::filesystem::path MaterialInstanceTarget(const std::string& target)
+	{
+		const auto key = MaterialIO::NormalizePath(target);
+		if (key.rfind("engine/content/", 0) == 0 || key.rfind("Engine/content/", 0) == 0)
+			return Paths::EngineContentRoot() / key.substr(15);
+		if (key.rfind("engine/", 0) == 0 || key.rfind("Engine/", 0) == 0)
+			return Paths::EngineContentRoot() / key.substr(7);
+		return Paths::AssetRoot() / key;
+	}
+}
 
 
 bool ContentBrowserPanel::OpenNewMaterialWizard(std::string* message){
@@ -301,6 +323,21 @@ void ContentBrowserPanel::DrawNewMaterialModal(Wui::WuiContext& ctx){
 		cursorY += 46.0f;
 
 		const std::string target = NewMaterialTarget();
+		std::vector<std::string> parentOptions;
+		parentOptions.push_back(Wui::Tr("panel.content_browser.new_material.parent.engine",
+			"Engine Default"));
+		for (size_t index = 1; index < m_NewMaterialParentPaths.size(); ++index)
+			parentOptions.push_back(m_NewMaterialParentPaths[index]);
+		m_NewMaterialParentIndex = std::clamp(m_NewMaterialParentIndex, 0,
+			static_cast<int>(parentOptions.size()) - 1);
+		const std::string parentPath = m_NewMaterialParentIndex > 0
+			? parentOptions[static_cast<size_t>(m_NewMaterialParentIndex)] : std::string();
+		const auto destination = parentPath.empty() ? m_Model.Root / std::filesystem::path(target)
+			: MaterialInstanceTarget(target);
+		auto temporary = destination;
+		temporary += ".tmp";
+		const bool locked = nameError.empty() && (Editor::IsProtectedThemeAsset(destination)
+			|| Editor::IsProtectedThemeAsset(temporary));
 		if (!m_NewMaterialFailure.empty() && m_NewMaterialFailureFor != target)
 		{
 			m_NewMaterialFailure.clear();
@@ -327,16 +364,17 @@ void ContentBrowserPanel::DrawNewMaterialModal(Wui::WuiContext& ctx){
 		}
 		cursorY += 24.0f;
 		std::error_code existsError;
-		const bool targetExists = nameError.empty()
-			&& std::filesystem::exists(m_Model.Root / std::filesystem::path(target), existsError);
+		const bool targetExists = nameError.empty() && std::filesystem::exists(destination, existsError);
 		std::string warningText;
-		if (!m_NewMaterialFailure.empty())
+		if (locked)
+			warningText = WizardReadOnlyMessage();
+		else if (!m_NewMaterialFailure.empty())
 			warningText = m_NewMaterialFailure;
 		else if (targetExists)
 			warningText = Wui::Tr("panel.content_browser.new_material.exists",
 				"Already exists — overwriting: ") + target;
 		if (!warningText.empty())
-			Wui::Label(ctx, { fieldX, cursorY }, warningText, theme.Danger, 12.0f);
+			Wui::LiteralLabel(ctx, { fieldX, cursorY - 4, fieldW, 20 }, warningText, theme.Danger, theme.FontSizeSmall);
 		{
 			Wui::WuiAccessNode node;
 			node.Id = Wui::HashId("material.new.warning");
@@ -356,15 +394,6 @@ void ContentBrowserPanel::DrawNewMaterialModal(Wui::WuiContext& ctx){
 
 		const float footerY = frame.Y + frame.H - Wui::ModalFooterPadding - Wui::ModalFooterHeight;
 		const std::string parentLabel = Wui::Tr("panel.content_browser.new_material.parent", "Parent");
-		std::vector<std::string> parentOptions;
-		parentOptions.push_back(Wui::Tr("panel.content_browser.new_material.parent.engine",
-			"Engine Default"));
-		for (size_t index = 1; index < m_NewMaterialParentPaths.size(); ++index)
-			parentOptions.push_back(m_NewMaterialParentPaths[index]);
-		m_NewMaterialParentIndex = std::clamp(m_NewMaterialParentIndex, 0,
-			static_cast<int>(parentOptions.size()) - 1);
-		const std::string parentPath = m_NewMaterialParentIndex > 0
-			? parentOptions[static_cast<size_t>(m_NewMaterialParentIndex)] : std::string();
 		const std::string parentDoc = parentPath.empty()
 			? Wui::Tr("panel.content_browser.new_material.parent.engine.doc",
 				"Engine Default: the new material is self-contained — every field is written, "
@@ -399,14 +428,14 @@ void ContentBrowserPanel::DrawNewMaterialModal(Wui::WuiContext& ctx){
 		}
 		Wui::Tooltip(ctx, parentRect, parentDoc);
 
-		const bool canCreate = nameError.empty();
+		const bool canCreate = nameError.empty() && !locked;
 		const Wui::WuiRect okRect { frame.X + frame.W - 16.0f - 150.0f, footerY, 150.0f,
 			Wui::ModalFooterHeight };
 		const Wui::WuiRect cancelRect { okRect.X - 8.0f - 96.0f, footerY, 96.0f, Wui::ModalFooterHeight };
 		const std::string okLabel = targetExists
 			? Wui::Tr("panel.content_browser.new_material.overwrite", "Overwrite")
 			: Wui::Tr("panel.content_browser.new_material.create", "Create Material");
-		const std::string okTooltip = !canCreate
+		const std::string okTooltip = locked ? warningText : !canCreate
 			? (nameError + " — " + Wui::Tr("panel.content_browser.new_material.ok.disabled",
 				"fix the name to enable this button"))
 			: (targetExists
@@ -427,7 +456,7 @@ void ContentBrowserPanel::DrawNewMaterialModal(Wui::WuiContext& ctx){
 		bool closeRequested = false;
 		if ((okClicked || (nameSubmitted && !justOpened)) && canCreate)
 		{
-			const std::string absolute = (m_Model.Root / std::filesystem::path(target)).generic_string();
+			const std::string absolute = destination.generic_string();
 			const std::string base = NewMaterialBaseName();
 			std::string error;
 			bool wrote = false;
@@ -460,7 +489,7 @@ void ContentBrowserPanel::DrawNewMaterialModal(Wui::WuiContext& ctx){
 			else
 			{
 				WLD_CORE_INFO("[material-ui] created {0} (template {1})", target, templateIndex);
-				SelectCreated(m_Model.Root / std::filesystem::path(target), "new-material");
+				SelectCreated(destination, "new-material");
 				m_Host.OpenMaterialEditor(target);
 				std::string notice = Wui::Tr("panel.content_browser.new_material.created", "Created ")
 					+ target;
@@ -845,6 +874,11 @@ void ContentBrowserPanel::DrawNewShaderModal(Wui::WuiContext& ctx){
 		cursorY += 46.0f;
 
 		const std::string target = NewShaderTarget();
+		const std::filesystem::path absolute = m_Model.Root / std::filesystem::path(target);
+		auto temporary = absolute;
+		temporary += ".tmp-write";
+		const bool locked = nameError.empty() && (Editor::IsProtectedThemeAsset(absolute)
+			|| Editor::IsProtectedThemeAsset(temporary));
 		if (!m_NewShaderFailure.empty() && m_NewShaderFailureFor != target)
 		{
 			m_NewShaderFailure.clear();
@@ -871,16 +905,17 @@ void ContentBrowserPanel::DrawNewShaderModal(Wui::WuiContext& ctx){
 		}
 		cursorY += 24.0f;
 		std::error_code existsError;
-		const bool targetExists = nameError.empty()
-			&& std::filesystem::exists(m_Model.Root / std::filesystem::path(target), existsError);
+		const bool targetExists = nameError.empty() && std::filesystem::exists(absolute, existsError);
 		std::string warningText;
-		if (!m_NewShaderFailure.empty())
+		if (locked)
+			warningText = WizardReadOnlyMessage();
+		else if (!m_NewShaderFailure.empty())
 			warningText = m_NewShaderFailure;
 		else if (targetExists)
 			warningText = Wui::Tr("panel.content_browser.new_shader.exists",
 				"Already exists — overwriting: ") + target;
 		if (!warningText.empty())
-			Wui::Label(ctx, { fieldX, cursorY }, warningText, theme.Danger, 12.0f);
+			Wui::LiteralLabel(ctx, { fieldX, cursorY - 4, fieldW, 20 }, warningText, theme.Danger, theme.FontSizeSmall);
 		{
 			Wui::WuiAccessNode node;
 			node.Id = Wui::HashId("shader.new.warning");
@@ -904,11 +939,11 @@ void ContentBrowserPanel::DrawNewShaderModal(Wui::WuiContext& ctx){
 		const float buttonsRight = frame.X + frame.W - 16.0f;
 		const Wui::WuiRect okRect { buttonsRight - okW, footerY, okW, Wui::ModalFooterHeight };
 		const Wui::WuiRect cancelRect { okRect.X - 8.0f - cancelW, footerY, cancelW, Wui::ModalFooterHeight };
-		const bool canCreate = nameError.empty();
+		const bool canCreate = nameError.empty() && !locked;
 		const std::string okTooltip = canCreate
 			? Wui::Tr("panel.content_browser.new_shader.ok.tooltip",
 				"Write the starting code to the path shown above and open it in the material editor.")
-			: nameError;
+			: locked ? warningText : nameError;
 		const bool okClicked = ModalActionButton(ctx, Wui::HashId("shader.new.ok"), okRect,
 			Wui::Tr("panel.content_browser.new_shader.ok", "Create"),
 			okTooltip, canCreate, true, theme);
@@ -921,7 +956,6 @@ void ContentBrowserPanel::DrawNewShaderModal(Wui::WuiContext& ctx){
 		if ((okClicked || (nameSubmitted && !justOpened)) && canCreate)
 		{
 			std::error_code dirError;
-			const std::filesystem::path absolute = m_Model.Root / std::filesystem::path(target);
 			const std::filesystem::path parent = absolute.parent_path();
 			if (!parent.empty() && !std::filesystem::is_directory(parent, dirError))
 				std::filesystem::create_directories(parent, dirError);
@@ -934,8 +968,6 @@ void ContentBrowserPanel::DrawNewShaderModal(Wui::WuiContext& ctx){
 			}
 			else
 			{
-				const std::filesystem::path temporary =
-					absolute.parent_path() / (absolute.filename().string() + ".tmp-write");
 				std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
 				if (!out.is_open())
 					error = "could not write " + temporary.generic_string();

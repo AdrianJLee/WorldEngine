@@ -127,6 +127,8 @@ void RegisterAttachNode(const std::string& panel, const Wui::WuiRect& rect, cons
 		};
 
 		constexpr const char* kMaterialPanelPrefix = "material:";
+		constexpr const char* kUiThemePanelPrefix = "ui_theme:";
+		constexpr const char* kAssetInfoPanelPrefix = "asset_info:";
 		constexpr const char* kClothPanelPrefix = "cloth:";
 		constexpr const char* kModelPanelPrefix = "model:";
 		constexpr const char* kScriptPanelPrefix = "script:";
@@ -148,6 +150,8 @@ void RegisterAttachNode(const std::string& panel, const Wui::WuiRect& rect, cons
 		{
 			static const DynamicPanelSpec specs[] = {
 				{ kMaterialPanelPrefix, 760, 470, &EditorShell::EnsureMaterialPanelFromId },
+				{ kUiThemePanelPrefix, 1120, 720, &EditorShell::EnsureUiThemePanelFromId },
+				{ kAssetInfoPanelPrefix, 760, 560, &EditorShell::EnsureAssetInfoPanelFromId },
 				{ kClothPanelPrefix, 1120, 720, &EditorShell::EnsureClothPanelFromId },
 				{ kModelPanelPrefix, 620, 660, &EditorShell::EnsureModelPanelFromId },
 				{ kScriptPanelPrefix, 900, 620, &EditorShell::EnsureScriptPanelFromId },

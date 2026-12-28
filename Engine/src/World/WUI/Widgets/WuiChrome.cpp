@@ -3,6 +3,7 @@
 
 #include "World/WUI/WuiAccessibility.h"
 #include "World/WUI/WuiLocalization.h"
+#include "World/WUI/WuiTree.h"
 #include "World/WUI/WuiWidgets_Internal.h"
 #include "World/Core/KeyCodes.h"
 
@@ -298,6 +299,17 @@ namespace World::Wui
 	}
 
 
+	namespace
+	{
+		struct DockOverflowOwner
+		{
+			WuiId Popup = 0;
+			std::vector<WuiId> Members;
+		};
+
+		void WatchDockOverflow(WuiContext& ctx, WuiId id);
+	}
+
 	DockTabBarResult DockTabBar(WuiContext& ctx, const WuiRect& area, const std::vector<DockTab>& tabs,
 		const WuiTheme& theme, float tabHeight, float maxTabWidth, float minTabWidth)
 	{
@@ -308,48 +320,75 @@ namespace World::Wui
 			return result;
 
 		const float slot = std::max(1.0f, (area.W - 8.0f) / static_cast<float>(tabs.size()));
-		if (tabs.size() == 1 || slot >= minTabWidth)
+		const bool overflowNeeded = tabs.size() > 1 && slot < minTabWidth && area.W > 0 && area.H > 0;
+		auto& owner = ctx.Persist<DockOverflowOwner>(HashId("dock.tabbar.overflow.owner"), {});
+		WuiId popupId = HashId("dock.tabbar.overflow") ^ (tabs.front().Id ? tabs.front().Id : 0x7A13u);
+		if (owner.Popup && !ctx.IsPopupOpen(owner.Popup)) owner = {};
+		if (owner.Popup)
+		{
+			// Several bars share a window. Reordering this bar must preserve its
+			// open anchor, while a split/merge must not transfer it to another bar.
+			const auto member = [&](const DockTab& tab) {
+				return std::binary_search(owner.Members.begin(), owner.Members.end(), tab.Id);
+			};
+			if (std::any_of(tabs.begin(), tabs.end(), member))
+			{
+				if (overflowNeeded && tabs.size() == owner.Members.size() && std::all_of(tabs.begin(), tabs.end(), member))
+					popupId = owner.Popup;
+				else
+				{
+					ctx.ClosePopup(owner.Popup);
+					owner = {};
+				}
+			}
+		}
+		if (area.W <= 0 || area.H <= 0) return result;
+		auto paintTab = [&](int index, const WuiRect& rect, bool overflow)
+		{
+			const auto& tab = tabs[static_cast<size_t>(index)];
+			const WuiId closeId = tab.Id ^ HashId("dock.tab.close");
+			const WuiRect close { rect.X + rect.W - 20, rect.Y + (rect.H - 16) * 0.5f, 16, 16 };
+			const bool hover = ctx.IsHovered(rect);
+			const bool closeHover = hover && ctx.IsHovered(close);
+			const char* kind = overflow ? "menu-item" : "tab";
+			const auto select = ctx.RouteActionTarget(tab.Id, rect, kind);
+			const auto dismiss = ctx.RouteActionTarget(closeId, close, "tab-close");
+			if (hover)
+			{
+				if (!overflow) result.Hovered = index;
+				ctx.SetCursor(WuiCursor::Hand);
+			}
+			if (select.Held || tab.Active || (hover && !closeHover))
+				PanelBackground(ctx, rect, select.Held ? theme.ActiveBg : tab.Active ? theme.PanelBg : theme.HoverBg, theme.Radius);
+			const float inset = overflow ? 28.0f : 6.0f;
+			const float budget = close.X - rect.X - inset - 4;
+			const std::string title = budget > 0 ? EllipsizeToWidth(ctx, tab.Title, budget, theme.FontSizeBody) : std::string();
+			if (title != tab.Title && hover && !closeHover) ctx.SetTooltip(tab.Title);
+			PushText(ctx, { rect.X + inset, rect.Y + (rect.H - theme.FontSizeBody) * 0.5f }, title, theme.Text, theme.FontSizeBody, tab.Active);
+			if (closeHover || dismiss.Held)
+				PanelBackground(ctx, close, dismiss.Held ? theme.Danger : theme.ButtonHover, theme.Radius);
+			PushText(ctx, { close.X + 4, close.Y }, "x", dismiss.Held ? theme.TextBright : theme.TextMuted, theme.FontSizeSmall);
+			ctx.RegisterFocusable(tab.Id, rect);
+			ctx.RegisterFocusable(closeId, close);
+			RegisterAccessNode(tab.Id, kind, rect, tab.Title, tab.Active ? "true" : "false", true, true, ctx.Focus() == tab.Id, {}, true);
+			RegisterAccessNode(closeId, "tab-close", close, tab.Title, {}, true, true, ctx.Focus() == closeId, {}, true);
+			if (ctx.Focus() == tab.Id) HighlightOutline(ctx, rect, theme.FocusRing, theme.Radius, 1);
+			if (ctx.Focus() == closeId) HighlightOutline(ctx, close, theme.FocusRing, theme.Radius, 1);
+			if (!overflow && select.Pressed && select.Held)
+				result.DragStart = index;
+			// Synchronous snapshot hosts can supply a complete click pulse
+			// with neither a held state nor a separate release sample.
+			const bool pulse = ctx.Input().Events.empty() && !ctx.Input().MouseDown[0] && !ctx.Input().MouseReleased[0];
+			if (dismiss.Activated || (pulse && dismiss.Pressed))
+				result.Closed = index;
+			else if (select.Activated || (pulse && select.Pressed))
+				result.Clicked = index;
+		};
+		if (!overflowNeeded)
 		{
 			const float width = std::min(maxTabWidth, slot);
-			float x = area.X + 4.0f;
 			for (size_t i = 0; i < tabs.size(); ++i)
-			{
-				const DockTab& tab = tabs[i];
-				const WuiRect tabRect { x, area.Y + 2.0f, width, tabHeight - 2.0f };
-				const WuiRect closeRect { tabRect.X + tabRect.W - 18.0f, tabRect.Y + 4.0f, 14.0f, 14.0f };
-				const bool hovered = ctx.IsHovered(tabRect);
-				if (hovered)
-					result.Hovered = static_cast<int>(i);
-
-				if (tab.Active)
-					ctx.Commands().push_back({ WuiDrawKind::Rect, tabRect, theme.PanelBg, 2.0f });
-				else if (hovered)
-					ctx.Commands().push_back({ WuiDrawKind::Rect, tabRect, theme.ButtonHover, 2.0f });
-				if (hovered)
-					ctx.SetCursor(WuiCursor::Hand);
-
-				const float maxTabTitleWidth = std::max(0.0f, width - 26.0f);
-				const std::string shownTabTitle = EllipsizeToWidth(ctx, tab.Title, maxTabTitleWidth, 14.0f);
-				if (shownTabTitle != tab.Title && hovered)
-					Wui::Tooltip(ctx, tabRect, tab.Title);
-
-				PushText(ctx, { tabRect.X + 6.0f, tabRect.Y + 3.0f }, shownTabTitle, theme.Text, 14.0f, tab.Active);
-
-				if (ctx.IsHovered(closeRect))
-				{
-					ctx.Commands().push_back({ WuiDrawKind::Rect, closeRect, theme.ButtonHover, 2.0f });
-					ctx.SetCursor(WuiCursor::Hand);
-				}
-				PushText(ctx, { closeRect.X + 3.0f, closeRect.Y - 1.0f }, "x", theme.TextMuted, 13.0f);
-
-				if (ctx.IsClicked(closeRect))
-					result.Closed = static_cast<int>(i);
-				else if (ctx.IsClicked(tabRect))
-					result.Clicked = static_cast<int>(i);
-				if (ctx.Input().MouseDown[0] && hovered && !ctx.IsHovered(closeRect))
-					result.DragStart = static_cast<int>(i);
-				x += width;
-			}
+				paintTab(static_cast<int>(i), { area.X + 4 + static_cast<float>(i) * width, area.Y + 2, width, tabHeight - 2 }, false);
 			return result;
 		}
 
@@ -392,49 +431,11 @@ namespace World::Wui
 			overflowIndices.push_back(i);
 		result.OverflowCount = static_cast<int>(overflowIndices.size());
 
-		float x = area.X + 4.0f;
 		for (int i = startIdx; i < endIdx; ++i)
-		{
-			const DockTab& tab = tabs[static_cast<size_t>(i)];
-			const WuiRect tabRect { x, area.Y + 2.0f, width, tabHeight - 2.0f };
-			const WuiRect closeRect { tabRect.X + tabRect.W - 18.0f, tabRect.Y + 4.0f, 14.0f, 14.0f };
-			const bool hovered = ctx.IsHovered(tabRect);
-			if (hovered)
-				result.Hovered = i;
-
-			if (tab.Active)
-				ctx.Commands().push_back({ WuiDrawKind::Rect, tabRect, theme.PanelBg, 2.0f });
-			else if (hovered)
-				ctx.Commands().push_back({ WuiDrawKind::Rect, tabRect, theme.ButtonHover, 2.0f });
-			if (hovered)
-				ctx.SetCursor(WuiCursor::Hand);
-
-			const float maxTabTitleWidth = std::max(0.0f, width - 26.0f);
-			const std::string shownTabTitle = EllipsizeToWidth(ctx, tab.Title, maxTabTitleWidth, 14.0f);
-			if (shownTabTitle != tab.Title && hovered)
-				Wui::Tooltip(ctx, tabRect, tab.Title);
-
-			PushText(ctx, { tabRect.X + 6.0f, tabRect.Y + 3.0f }, shownTabTitle, theme.Text, 14.0f, tab.Active);
-
-			if (ctx.IsHovered(closeRect))
-			{
-				ctx.Commands().push_back({ WuiDrawKind::Rect, closeRect, theme.ButtonHover, 2.0f });
-				ctx.SetCursor(WuiCursor::Hand);
-			}
-			PushText(ctx, { closeRect.X + 3.0f, closeRect.Y - 1.0f }, "x", theme.TextMuted, 13.0f);
-
-			if (ctx.IsClicked(closeRect))
-				result.Closed = i;
-			else if (ctx.IsClicked(tabRect))
-				result.Clicked = i;
-			if (ctx.Input().MouseDown[0] && hovered && !ctx.IsHovered(closeRect))
-				result.DragStart = i;
-			x += width;
-		}
+			paintTab(i, { area.X + 4 + static_cast<float>(i - startIdx) * width, area.Y + 2, width, tabHeight - 2 }, false);
 
 		// Overflow "..." button
 		const WuiRect overflowBtn { area.X + area.W - 4.0f - overflowBtnW, area.Y + 2.0f, overflowBtnW, tabHeight - 2.0f };
-		const WuiId popupId = HashId("dock.tabbar.overflow") ^ (tabs.front().Id ? tabs.front().Id : 0x7A13u);
 		const bool popupOpen = ctx.IsPopupOpen(popupId);
 		const bool btnHovered = ctx.IsHovered(overflowBtn);
 
@@ -456,21 +457,37 @@ namespace World::Wui
 
 		PushText(ctx, { overflowBtn.X + (overflowBtn.W - 12.0f) * 0.5f, overflowBtn.Y + 2.0f }, "...", theme.Text, 13.0f);
 
-		if (ctx.IsClicked(overflowBtn))
+		const auto trigger = ctx.RouteTarget(popupId, overflowBtn, "menu-header", WuiTargetIntent::Press);
+		ctx.RegisterFocusable(popupId, overflowBtn);
+		RegisterAccessNode(popupId, "menu-header", overflowBtn, "More tabs...", popupOpen ? "open" : "closed",
+			true, true, ctx.Focus() == popupId);
+		if (ctx.Focus() == popupId) HighlightOutline(ctx, overflowBtn, theme.FocusRing, theme.Radius, 1);
+		if (trigger.Pressed || (ctx.Focus() == popupId && !ctx.IsTextInputActive() &&
+			(ctx.WasKeyPressed(KeyCodes::Enter) || ctx.WasKeyPressed(KeyCodes::Space))))
 		{
+			ctx.SetFocus(popupId);
 			if (popupOpen)
-				ctx.CloseAllPopups();
+				ctx.ClosePopup(popupId);
 			else
 				ctx.OpenPopup(popupId);
 		}
 
-		if (popupOpen)
+		if (ctx.IsPopupOpen(popupId))
 		{
+			if (owner.Popup != popupId)
+			{
+				if (owner.Popup) ctx.ClosePopup(owner.Popup);
+				owner.Popup = popupId;
+				owner.Members.clear();
+				for (const auto& tab : tabs) owner.Members.push_back(tab.Id);
+				std::sort(owner.Members.begin(), owner.Members.end());
+				WatchDockOverflow(ctx, popupId);
+			}
 			WuiRect menuPanel;
 			float maxItemTextW = 100.0f;
 			for (int origIdx : overflowIndices)
 			{
-				const float tw = ctx.MeasureTextWidth(tabs[static_cast<size_t>(origIdx)].Title, 13.0f);
+				const float tw = ctx.MeasureTextWidth(tabs[static_cast<size_t>(origIdx)].Title, theme.FontSizeBody);
 				maxItemTextW = std::max(maxItemTextW, tw);
 			}
 			const float menuW = std::clamp(maxItemTextW + 54.0f, 160.0f, 320.0f);
@@ -480,51 +497,9 @@ namespace World::Wui
 			{
 				for (int origIdx : overflowIndices)
 				{
-					const DockTab& oTab = tabs[static_cast<size_t>(origIdx)];
-					const WuiRect itemRect = ContextMenuNextItem(ctx, 24.0f);
-					const WuiRect itemCloseRect { itemRect.X + itemRect.W - 20.0f, itemRect.Y + 4.0f, 16.0f, 16.0f };
-					const bool itemHovered = ctx.IsHovered(itemRect);
-					const bool closeHovered = ctx.IsHovered(itemCloseRect);
-
-					if (itemHovered && !closeHovered)
-						ctx.Commands().push_back({ WuiDrawKind::Rect, itemRect, theme.HoverBg, 2.0f });
-
-					if (oTab.Active)
-					{
-						const float boxSize = 12.0f;
-						const WuiRect indicatorBox { itemRect.X + 6.0f, itemRect.Y + (itemRect.H - boxSize) * 0.5f, boxSize, boxSize };
-						ctx.Commands().push_back({ WuiDrawKind::Rect, indicatorBox, theme.Accent, 2.0f });
-						const WuiColor checkCol = theme.WindowBg;
-						LineSegment(ctx, { indicatorBox.X + 2.5f, indicatorBox.Y + 6.0f },
-							{ indicatorBox.X + 5.0f, indicatorBox.Y + 8.5f }, checkCol, 1.4f);
-						LineSegment(ctx, { indicatorBox.X + 5.0f, indicatorBox.Y + 8.5f },
-							{ indicatorBox.X + 9.5f, indicatorBox.Y + 3.0f }, checkCol, 1.4f);
-					}
-
-					const float textX = itemRect.X + (oTab.Active ? 22.0f : 8.0f);
-					const float textMaxW = std::max(0.0f, itemCloseRect.X - textX - 4.0f);
-					const std::string text = EllipsizeToWidth(ctx, oTab.Title, textMaxW, 13.0f);
-					PushText(ctx, { textX, itemRect.Y + 4.0f }, text,
-						oTab.Active ? theme.Text : theme.TextMuted, 13.0f);
-
-					if (closeHovered)
-					{
-						ctx.Commands().push_back({ WuiDrawKind::Rect, itemCloseRect, theme.Danger, 2.0f });
-						ctx.SetCursor(WuiCursor::Hand);
-					}
-					PushText(ctx, { itemCloseRect.X + 4.0f, itemCloseRect.Y + 1.0f }, "x",
-						closeHovered ? theme.TextBright : theme.TextMuted, 12.0f);
-
-					if (ctx.IsClicked(itemCloseRect))
-					{
-						result.Closed = origIdx;
-						ctx.CloseAllPopups();
-					}
-					else if (ctx.IsClicked(itemRect))
-					{
-						result.Clicked = origIdx;
-						ctx.CloseAllPopups();
-					}
+					paintTab(origIdx, ContextMenuNextItem(ctx, 24.0f), true);
+					if (result.Clicked == origIdx || result.Closed == origIdx)
+						ctx.ClosePopup(popupId);
 				}
 				EndContextMenu(ctx, popupId, menuPanel, theme);
 			}
@@ -677,20 +652,33 @@ namespace World::Wui
 	}
 
 
-	namespace
+	namespace WuiWidgetsDetail
 	{
 		struct AutoPopupSize
 		{
 			float W = 0.0f;
 			float H = 0.0f;
+			float Scroll = 0.0f;
+			uint64_t LastFrame = 0;
 		};
 
 		struct AutoPopupFrame
 		{
+			struct Mark
+			{
+				size_t Commands, Targets, Access, Focus, Overlays, Blockers, Panels;
+			};
+			struct Range { Mark First, Last; };
 			WuiContext* Ctx = nullptr;
 			WuiId Id = 0;
 			size_t SurfaceStartIdx = 0;
 			size_t SurfaceEndIdx = 0;
+			Mark First {};
+			std::vector<Range> Children;
+			std::vector<WuiRect> ParentClips;
+			glm::vec2 ClientSize {}, Anchor {};
+			float NaturalWidth = 0;
+			std::vector<size_t> Stretch, AlignRight;
 			glm::vec2 Origin { 0.0f };
 			float MinWidth = 120.0f;
 			float CurrentWidth = 120.0f;
@@ -700,14 +688,349 @@ namespace World::Wui
 			bool HasRecordedRect = false;
 			float RecordedMinY = 0.0f;
 			float RecordedMaxY = 0.0f;
-			std::vector<std::pair<size_t, size_t>> ExcludedRanges;
+			Mark Here() const
+			{
+				const auto& tree = Ctx->m_Tree->Candidate;
+				return { Ctx->Commands().size(), tree.Nodes.size(),
+					Ctx->m_DeferredPresentation ? tree.AccessBindings.size() : Ctx->PopupAccess().size(),
+					Ctx->m_Focusables.size(), Ctx->m_OverlayRects.size(), Ctx->m_HoverBlockers.size(), tree.Panels.size() };
+			}
+
+			void Begin(WuiContext& ctx, WuiId id)
+			{
+				Ctx = &ctx;
+				Id = id;
+				ParentClips.swap(ctx.m_ClipStack);
+				ctx.SwapPopupClientSize(ClientSize);
+				++ctx.m_Tree->MeasuringPopup;
+				ctx.PushOverlay();
+				First = Here();
+				if (!ctx.m_OpenPopups.empty() && ctx.m_OpenPopups.back() == id)
+					ctx.m_Tree->Candidate.PopupLayer = ctx.m_OverlayDepth;
+			}
+
+			void ContextMenu() { Ctx->m_Tree->Candidate.ContextMenu = Id; }
+
+			// Window-owned bars have no panel lifetime to retire them when
+			// their entire dock node disappears. Check the actual presentation,
+			// never an abandoned candidate, before releasing the input barrier.
+			static void WatchOverflow(WuiContext& ctx, WuiId id)
+			{
+				const uint64_t mount = ctx.Mount(), opened = ctx.m_PopupOpenFrame.at(id);
+				ctx.OnFramePresented([&ctx, id, mount, opened](bool success) {
+					const auto it = ctx.m_PopupOpenFrame.find(id);
+					if (ctx.Mount() != mount || it == ctx.m_PopupOpenFrame.end() || it->second != opened) return;
+					auto& frame = ctx.m_Tree->Presented;
+					if (!success || frame.ContextMenu == id)
+					{
+						WatchOverflow(ctx, id);
+						return;
+					}
+					ctx.ClosePopup(id);
+					if (frame.Popup != id) return;
+					frame.Popup = ctx.m_OpenPopups.empty() ? 0 : ctx.m_OpenPopups.back();
+					frame.PopupPanel = frame.Popup ? ctx.m_PopupOwners.at(frame.Popup) : 0;
+				});
+			}
+
+			void Retire()
+			{
+				auto& ctx = *Ctx;
+				auto& tree = ctx.m_Tree->Candidate;
+				const auto last = Here();
+				Each(&Mark::Targets, last.Targets, [&](size_t i) { tree.Nodes[i].HitRect = {}; });
+				auto& nodes = ctx.PopupAccess();
+				Each(&Mark::Access, last.Access, [&](size_t i) { nodes[i].Visible = nodes[i].Interactive = false; });
+				if (Children.empty())
+				{
+					ctx.Commands().resize(First.Commands);
+					ctx.m_Focusables.resize(std::min(First.Focus, last.Focus));
+					ctx.m_OverlayRects.resize(std::min(First.Overlays, last.Overlays));
+					ctx.m_HoverBlockers.resize(std::min(First.Blockers, last.Blockers));
+				}
+			}
+
+			float ScrollToFocus(float scroll, float height) const
+			{
+				if (Ctx->Input().KeyPressed.empty() && Ctx->Input().KeyRepeated.empty()) return scroll;
+				Each(&Mark::Focus, Here().Focus, [&](size_t i) {
+					const auto& entry = Ctx->m_Focusables[i];
+					if (entry.Id != Ctx->Focus() || entry.Scope != Ctx->BindingScope() || entry.Edit != Ctx->CurrentEditBinding()) return;
+					const float y = entry.Rect.Y - Origin.y;
+					scroll = std::max(std::min(scroll, y - Padding), y + entry.Rect.H + Padding - height);
+				});
+				return scroll;
+			}
+
+			bool WholeRow(const WuiRect& rect) const
+			{
+				const float inset = rect.X - Origin.x;
+				return inset >= 0 && inset <= Padding + 4 && std::abs(rect.W + 2 * inset - CurrentWidth) < 0.5f;
+			}
+
+			// Nested popups have their own viewport anchor. Keep all of their
+			// ranges out of the parent's bounds, clipping and translation.
+			template<class Fn>
+			void Each(size_t Mark::*member, size_t end, Fn visit) const
+			{
+				size_t index = First.*member;
+				for (const auto& child : Children)
+				{
+					while (index < child.First.*member && index < end) visit(index++);
+					index = child.Last.*member;
+				}
+				while (index < end) visit(index++);
+			}
+
+			void Place(const WuiRect& panel, glm::vec2 delta)
+			{
+				auto& ctx = *Ctx;
+				auto& tree = ctx.m_Tree->Candidate;
+				const auto last = Here();
+				const float grow = panel.W - CurrentWidth;
+				auto move = [&](WuiRect& rect, bool stretch = false) {
+					if (stretch && WholeRow(rect)) rect.W = std::max(0.0f, rect.W + grow);
+					rect.X += delta.x;
+					rect.Y += delta.y;
+				};
+				Each(&Mark::Targets, last.Targets, [&](size_t index) {
+					auto& node = tree.Nodes[index];
+					move(node.HitRect, node.Kind == "menu-item");
+					node.HitRect = IntersectRect(node.HitRect, panel);
+				});
+				auto& nodes = ctx.PopupAccess();
+				Each(&Mark::Access, last.Access, [&](size_t index) {
+					auto& node = nodes[index];
+					move(node.Rect, node.Kind == "menu-item");
+					move(node.HitRect, node.Kind == "menu-item");
+					node.HitRect = IntersectRect(node.HitRect, panel);
+					node.Visible &= node.HitRect.W > 0 && node.HitRect.H > 0;
+					node.Interactive &= node.Visible;
+				});
+				Each(&Mark::Focus, last.Focus, [&](size_t index) { move(ctx.m_Focusables[index].Rect, true); });
+				Each(&Mark::Panels, last.Panels, [&](size_t index) { move(tree.Panels[index].Bounds); });
+				Each(&Mark::Overlays, last.Overlays, [&](size_t index) { move(ctx.m_OverlayRects[index].Rect); });
+				Each(&Mark::Blockers, last.Blockers, [&](size_t index) { move(ctx.m_HoverBlockers[index]); });
+				auto& commands = ctx.Commands();
+				Each(&Mark::Commands, last.Commands, [&](size_t index) {
+					auto& command = commands[index];
+					if (index < SurfaceEndIdx) { command.Rect = panel; return; }
+					move(command.Rect);
+					if (command.Kind == WuiDrawKind::Quad)
+						for (auto& vertex : command.Vertices) vertex += delta;
+				});
+				for (auto index : Stretch) commands[index].Rect.W = std::max(0.0f, commands[index].Rect.W + grow);
+				for (auto index : AlignRight) commands[index].Rect.X += grow;
+				ParentClips.swap(ctx.m_ClipStack);
+				ctx.SwapPopupClientSize(ClientSize);
+				--ctx.m_Tree->MeasuringPopup;
+			}
 		};
 
 		std::vector<AutoPopupFrame>& AutoPopupStack()
 		{
-			static std::vector<AutoPopupFrame> stack;
+			static thread_local std::vector<AutoPopupFrame> stack;
 			return stack;
 		}
+	}
+
+	namespace
+	{
+		void WatchDockOverflow(WuiContext& ctx, WuiId id)
+		{
+			AutoPopupFrame::WatchOverflow(ctx, id);
+		}
+	}
+
+	void MenuSurface(WuiContext& ctx, const WuiRect& rect, const WuiTheme& theme)
+	{
+		WuiDrawCommand surface { WuiDrawKind::Rect, rect, theme.PanelBg, theme.Radius };
+		surface.ShadowColor = theme.ModalBackdrop;
+		surface.ShadowColor.A *= 0.65f;
+		surface.ShadowSize = 12.0f;
+		surface.ShadowOffset = { 0, 4 };
+		ctx.Commands().push_back(std::move(surface));
+		HighlightOutline(ctx, rect, theme.BorderStrong, theme.Radius, 1.0f);
+	}
+
+	void LiteralLabel(WuiContext& ctx, const WuiRect& rect, const std::string& text,
+		const WuiColor& color, float fontSize)
+	{
+		if (rect.W <= 0 || rect.H <= 0 || text.empty()) return;
+		const auto shown = EllipsizeMiddleToWidth(ctx, text, rect.W, fontSize);
+		if (shown != text && ctx.IsHovered(rect)) ctx.SetTooltip(text);
+		ClipScope clip(ctx, rect);
+		PushText(ctx, { rect.X, rect.Y + (rect.H - fontSize) * 0.5f }, shown, color, fontSize);
+	}
+
+	namespace
+	{
+		// The same 16-unit vector glyphs work at all DPI scales without
+		// depending on the current UI font having a symbol fallback.
+		void CommandGlyph(WuiContext& ctx, glm::vec2 center, std::string_view icon, const WuiColor& color)
+		{
+			const auto path = [&](std::initializer_list<glm::vec2> points) {
+				for (auto p = points.begin() + 1; p != points.end(); ++p)
+					LineSegment(ctx, center + *(p - 1), center + *p, color, 1.5f);
+			};
+			const auto box = [&](float x, float y, float w, float h, float radius = 1.5f) {
+				HighlightOutline(ctx, { center.x + x, center.y + y, w, h }, color, radius, 1.25f);
+			};
+			if (icon == "star" || icon == "unstar")
+			{
+				std::array<glm::vec2, 10> points;
+				for (int i = 0; i < 10; ++i)
+				{
+					const float angle = static_cast<float>(i) * 0.62831853f;
+					points[i] = center + glm::vec2(std::sin(angle), -std::cos(angle)) * (i % 2 ? 3.4f : 7.0f);
+				}
+				for (int i = 0; i < 10; ++i)
+				{
+					const auto next = points[(i + 1) % 10];
+					if (icon == "unstar" && i % 2 == 0)
+						ConvexQuad(ctx, { center, points[(i + 9) % 10], points[i], next }, color);
+					LineSegment(ctx, points[i], next, color, 1.25f);
+				}
+			}
+			else if (icon == "open")
+			{
+				path({ {-1,-5}, {-6,-5}, {-6,6}, {5,6}, {5,1} });
+				path({ {0,0}, {6,-6} });
+				path({ {0,-6}, {6,-6}, {6,0} });
+			}
+			else if (icon == "folder")
+				path({ {-7,-5}, {-2,-5}, {0,-3}, {7,-3}, {7,5}, {-7,5}, {-7,-5} });
+			else if (icon == "copy")
+			{
+				box(-2,-2,8,9);
+				path({ {-5,2}, {-6,2}, {-6,-6}, {2,-6}, {2,-5} });
+			}
+			else if (icon == "paste")
+			{
+				path({ {-3,-5}, {-6,-5}, {-6,6}, {6,6}, {6,-5}, {3,-5} });
+				box(-3,-7,6,4);
+				path({ {-3,0}, {3,0} });
+				path({ {-3,3}, {1,3} });
+			}
+			else if (icon == "preview")
+			{
+				path({ {-7,0}, {-4,-3}, {0,-4}, {4,-3}, {7,0}, {4,3}, {0,4}, {-4,3}, {-7,0} });
+				box(-1.5f,-1.5f,3,3);
+			}
+			else if (icon == "locate")
+			{
+				box(-5,-5,10,10,5);
+				for (const glm::vec2 d : { glm::vec2(1,0), glm::vec2(0,1), glm::vec2(-1,0), glm::vec2(0,-1) })
+					path({ d * 3.0f, d * 7.0f });
+			}
+			else if (icon == "edit" || icon == "rename")
+				path({ {-6,6}, {-5,2}, {3,-6}, {6,-3}, {-2,5}, {-6,6} });
+			else if (icon == "remove")
+			{
+				box(-4.5f,-3,9,10);
+				path({ {-7,-4}, {7,-4} });
+				path({ {-2,-6}, {2,-6} });
+				path({ {0,0}, {0,4} });
+			}
+			else if (icon == "clear")
+			{
+				path({ {-4,-4}, {4,4} });
+				path({ {-4,4}, {4,-4} });
+			}
+			else if (icon == "add")
+			{
+				path({ {-6,0}, {6,0} });
+				path({ {0,-6}, {0,6} });
+			}
+			else if (icon == "checked") path({ {-6,0}, {-2,4}, {6,-5} });
+			else if (icon == "unchecked") box(-5,-5,10,10);
+			else box(-2,-2,4,4,2);
+		}
+	}
+
+	bool FavoriteButton(WuiContext& ctx, WuiId id, const WuiRect& rect, bool favorite,
+		const WuiTheme& theme, const std::string& tooltip, bool enabled)
+	{
+		const auto gesture = ctx.RouteActionTarget(id, rect, "button", enabled);
+		const bool hover = ctx.IsHovered(rect);
+		const bool focus = enabled && ctx.Focus() == id;
+		if (enabled) ctx.RegisterFocusable(id, rect);
+		if (hover && !tooltip.empty()) ctx.SetTooltip(tooltip);
+		if (hover && enabled)
+		{
+			ctx.SetCursor(WuiCursor::Hand);
+			PanelBackground(ctx, rect, gesture.Held ? theme.ActiveBg : theme.HoverBg, theme.Radius);
+		}
+		if (focus) HighlightOutline(ctx, rect, theme.FocusRing, theme.Radius, 1.0f);
+		CommandGlyph(ctx, { rect.X + rect.W * 0.5f, rect.Y + rect.H * 0.5f }, favorite ? "unstar" : "star",
+			!enabled ? theme.TextDisabled : favorite ? theme.Warning : hover ? theme.Accent : theme.TextMuted);
+		RegisterAccessNode(id, "button", rect, tooltip, favorite ? "on" : "off", enabled, enabled, focus, tooltip, true);
+		return gesture.Activated;
+	}
+
+	bool MenuCommand(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::string& label,
+		const WuiTheme& theme, const std::string& icon, const std::string& shortcut, bool enabled, bool danger)
+	{
+		RecordAutoPopupRect(ctx, rect);
+		const auto split = label.find('\t');
+		const std::string title = LocalizeLiteral(label.substr(0, split));
+		const std::string keys = shortcut.empty() && split != std::string::npos ? label.substr(split + 1) : shortcut;
+		const auto gesture = ctx.RouteActionTarget(id, rect, "menu-item", enabled);
+		const bool hover = enabled && ctx.IsHovered(rect);
+		const bool focus = enabled && ctx.Focus() == id;
+		const bool checked = icon == "checked";
+		const std::string state = checked ? "checked" : icon == "unchecked" ? "unchecked" : "";
+		if (enabled) ctx.RegisterFocusable(id, rect);
+		RegisterAccessNode(id, "menu-item", rect, title, state, enabled, enabled, focus, keys, true);
+		if (hover) ctx.SetCursor(WuiCursor::Hand);
+		auto& stack = AutoPopupStack();
+		auto* popup = !stack.empty() && stack.back().Ctx == &ctx && stack.back().WholeRow(rect) ? &stack.back() : nullptr;
+		auto& commands = ctx.Commands();
+		if (hover || focus)
+		{
+			if (popup) popup->Stretch.push_back(commands.size());
+			PanelBackground(ctx, rect, gesture.Held ? theme.ActiveBg : hover ? theme.HoverBg : theme.Selection, theme.Radius);
+		}
+		if (focus)
+		{
+			if (popup) popup->Stretch.push_back(commands.size());
+			HighlightOutline(ctx, rect, theme.FocusRing, theme.Radius, 1.0f);
+		}
+		const auto ink = !enabled ? theme.TextDisabled : danger ? theme.Danger : theme.Text;
+		if (rect.W >= 24)
+			CommandGlyph(ctx, { rect.X + 14, rect.Y + rect.H * 0.5f }, icon,
+				!enabled || danger ? ink : checked || hover || focus ? theme.Accent : theme.TextMuted);
+
+		const float textInset = 28, pad = theme.Pad;
+		const float keyW = keys.empty() ? 0.0f : ctx.MeasureTextWidth(keys, theme.FontSizeCaption) + 12.0f;
+		float available = rect.W;
+		if (popup)
+		{
+			const float margins = (rect.X - popup->Origin.x) * 2;
+			const float natural = textInset + ctx.MeasureTextWidth(title, theme.FontSizeBody) +
+				pad + (keys.empty() ? 0.0f : keyW + pad);
+			popup->NaturalWidth = std::max(popup->NaturalWidth, margins + natural);
+			available = ctx.ViewportSize().x > 16 ? ctx.ViewportSize().x - 8 - margins : natural;
+		}
+		const bool showKeys = !keys.empty() && available >= textInset + 24 + keyW + 2 * pad;
+		const float budget = available - textInset - pad - (showKeys ? keyW + pad : 0.0f);
+		const auto shown = budget > 0 ? EllipsizeToWidth(ctx, title, budget, theme.FontSizeBody) : std::string();
+		if (!shown.empty())
+			PushText(ctx, { rect.X + textInset, rect.Y + (rect.H - theme.FontSizeBody) * 0.5f }, shown, ink, theme.FontSizeBody);
+		if (hover && (shown != title || (!keys.empty() && !showKeys)))
+			ctx.SetTooltip(keys.empty() ? title : title + "  " + keys);
+		if (showKeys)
+		{
+			const float h = std::min(20.0f, rect.H - 4.0f);
+			const WuiRect key { rect.X + rect.W - pad - keyW, rect.Y + (rect.H - h) * 0.5f, keyW, h };
+			const auto start = commands.size();
+			PanelBackground(ctx, key, theme.ContentBg, theme.Radius);
+			HighlightOutline(ctx, key, theme.BorderStrong, theme.Radius, 1.0f);
+			PushText(ctx, { key.X + 6, key.Y + (h - theme.FontSizeCaption) * 0.5f }, keys,
+				enabled ? theme.TextMuted : theme.TextDisabled, theme.FontSizeCaption);
+			if (popup) for (size_t i = start; i < commands.size(); ++i) popup->AlignRight.push_back(i);
+		}
+		return gesture.Activated;
 	}
 
 	void RecordAutoPopupRect(WuiContext& ctx, const WuiRect& rect)
@@ -745,32 +1068,33 @@ namespace World::Wui
 		const float pad = std::max(2.0f, padding);
 		const float safeMinW = std::max(80.0f, minWidth);
 		const AutoPopupSize& remembered = ctx.Persist<AutoPopupSize>(id ^ 0xA070u, AutoPopupSize {});
-		const float guessW = remembered.W > 1.0f ? std::max(safeMinW, remembered.W) : safeMinW;
+		const glm::vec2 vp = ctx.ViewportSize();
+		const float maxWidth = vp.x > 16.0f ? vp.x - 8.0f : std::max(safeMinW, remembered.W);
+		const float guessW = std::min(maxWidth, std::max(safeMinW, remembered.W));
 		const float guessH = remembered.H > 1.0f ? std::max(28.0f, remembered.H)
 			: std::max(28.0f, estimatedHeight);
 
 		float x = originPos.x;
 		float y = originPos.y;
-		const glm::vec2 vp = ctx.ViewportSize();
 		if (vp.x > 16.0f && vp.y > 16.0f)
 		{
 			x = std::clamp(x, 4.0f, std::max(4.0f, vp.x - guessW - 4.0f));
 			y = std::clamp(y, 4.0f, std::max(4.0f, vp.y - guessH - 4.0f));
 		}
 
+		if (remembered.LastFrame + 1 == ctx.Frame()) y -= remembered.Scroll;
 		const WuiRect rect { x, y, guessW, guessH };
 		if (panel)
 			*panel = rect;
 
-		ctx.PushOverlay();
+		AutoPopupFrame frame;
+		frame.Begin(ctx, id);
+		frame.Anchor = originPos;
 		auto& cmds = ctx.Commands();
 		const size_t startIdx = cmds.size();
-		DrawPanelSurface(ctx, rect, theme);
+		MenuSurface(ctx, rect, theme);
 		const size_t endIdx = cmds.size();
 
-		AutoPopupFrame frame;
-		frame.Ctx = &ctx;
-		frame.Id = id;
 		frame.SurfaceStartIdx = startIdx;
 		frame.SurfaceEndIdx = endIdx;
 		frame.Origin = { x, y };
@@ -815,7 +1139,6 @@ namespace World::Wui
 	WuiRect EndAutoPopup(WuiContext& ctx, WuiId id, const WuiTheme& theme,
 		bool closeOnOutsideClick, const WuiRect* extraIgnoreRect)
 	{
-		(void)theme;
 		auto& stack = AutoPopupStack();
 		if (stack.empty() || stack.back().Ctx != &ctx || stack.back().Id != id)
 		{
@@ -831,8 +1154,8 @@ namespace World::Wui
 
 		auto isExcluded = [&frame](size_t idx)
 		{
-			for (const auto& range : frame.ExcludedRanges)
-				if (idx >= range.first && idx < range.second)
+			for (const auto& range : frame.Children)
+				if (idx >= range.First.Commands && idx < range.Last.Commands)
 					return true;
 			return false;
 		};
@@ -840,7 +1163,7 @@ namespace World::Wui
 		bool hasBoundsY = frame.HasRecordedRect;
 		float minY = frame.RecordedMinY;
 		float maxY = frame.RecordedMaxY;
-		float maxContentW = frame.MinWidth;
+		float maxContentW = std::max(frame.MinWidth, frame.NaturalWidth);
 
 		auto expandY = [&](float y0, float y1)
 		{
@@ -872,7 +1195,8 @@ namespace World::Wui
 				// Content width: only left-anchored text items can legitimately expand the popup width.
 				// Elements positioned near the right edge (arrows, shortcuts) are relative to row width
 				// and must NOT feed back into container width expansion to prevent amplification loops.
-				if (cmd.Rect.X <= frame.Origin.x + frame.Padding + 36.0f)
+				if (cmd.Rect.X <= frame.Origin.x + frame.Padding + 36.0f &&
+					!std::binary_search(frame.AlignRight.begin(), frame.AlignRight.end(), idx))
 				{
 					const float neededW = (cmd.Rect.X - frame.Origin.x) + tw + frame.Padding + 8.0f;
 					maxContentW = std::max(maxContentW, neededW);
@@ -893,54 +1217,49 @@ namespace World::Wui
 		if (cursorEndY > frame.Origin.y + frame.Padding + 0.5f)
 			expandY(frame.Origin.y + frame.Padding, cursorEndY);
 
-		const float finalW = maxContentW;
-		const float finalH = hasBoundsY
+		const auto vp = ctx.ViewportSize();
+		const float finalW = vp.x > 16.0f ? std::min(maxContentW, vp.x - 8.0f) : maxContentW;
+		const float contentH = hasBoundsY
 			? std::max(28.0f, (maxY - frame.Origin.y) + frame.Padding)
 			: 32.0f;
+		const float finalH = vp.y > 16.0f ? std::min(contentH, vp.y - 8.0f) : contentH;
 
-		float finalX = frame.Origin.x;
-		float finalY = frame.Origin.y;
-		const glm::vec2 vp = ctx.ViewportSize();
+		// Clamp from the requested anchor, not the already clamped estimate.
+		float finalX = frame.Anchor.x;
+		float finalY = frame.Anchor.y;
 		if (vp.x > 16.0f && vp.y > 16.0f)
 		{
 			finalX = std::clamp(finalX, 4.0f, std::max(4.0f, vp.x - finalW - 4.0f));
 			finalY = std::clamp(finalY, 4.0f, std::max(4.0f, vp.y - finalH - 4.0f));
 		}
-		const float dx = finalX - frame.Origin.x;
-		const float dy = finalY - frame.Origin.y;
-		if (std::abs(dx) > 0.01f || std::abs(dy) > 0.01f)
-		{
-			for (size_t idx = frame.SurfaceStartIdx; idx < totalEnd; ++idx)
-			{
-				if (isExcluded(idx))
-					continue;
-				WuiDrawCommand& cmd = cmds[idx];
-				cmd.Rect.X += dx;
-				cmd.Rect.Y += dy;
-				if (cmd.Kind == WuiDrawKind::Quad)
-				{
-					for (glm::vec2& v : cmd.Vertices)
-					{
-						v.x += dx;
-						v.y += dy;
-					}
-				}
-			}
-		}
-
 		const WuiRect finalPanel { finalX, finalY, finalW, finalH };
-		for (size_t idx = frame.SurfaceStartIdx; idx < frame.SurfaceEndIdx && idx < totalEnd; ++idx)
-			cmds[idx].Rect = finalPanel;
-
 		AutoPopupSize& remembered = ctx.Persist<AutoPopupSize>(id ^ 0xA070u, AutoPopupSize {});
+		float scroll = remembered.LastFrame + 1 == ctx.Frame() ? remembered.Scroll : 0.0f;
+		if (ctx.IsHovered(finalPanel)) scroll -= ctx.Input().Wheel * theme.ControlHeight * 2;
+		scroll = std::clamp(frame.ScrollToFocus(scroll, finalH), 0.0f, contentH - finalH);
+		frame.Place(finalPanel, { finalX - frame.Origin.x, finalY - frame.Origin.y - scroll });
+		if (finalH < contentH)
+		{
+			// Insert backwards to preserve recorded indices. Children are
+			// independent surfaces and must not inherit the scrolling clip.
+			auto clip = [&](size_t begin, size_t end) {
+				if (begin >= end) return;
+				cmds.insert(cmds.begin() + end, WuiDrawCommand { WuiDrawKind::ClipPop });
+				cmds.insert(cmds.begin() + begin, WuiDrawCommand { WuiDrawKind::ClipPush, finalPanel });
+			};
+			size_t end = totalEnd;
+			for (auto it = frame.Children.rbegin(); it != frame.Children.rend(); ++it)
+			{
+				clip(it->Last.Commands, end);
+				end = it->First.Commands;
+			}
+			clip(frame.SurfaceEndIdx, end);
+		}
 		remembered.W = finalW;
 		remembered.H = finalH;
+		remembered.Scroll = scroll;
+		remembered.LastFrame = ctx.Frame();
 
-		if (!stack.empty() && stack.back().Ctx == &ctx)
-			stack.back().ExcludedRanges.emplace_back(frame.SurfaceStartIdx, totalEnd);
-
-		ctx.RegisterOverlayRect(finalPanel);
-		ctx.PushHoverBlocker(finalPanel);
 		if (closeOnOutsideClick)
 		{
 			if (extraIgnoreRect && extraIgnoreRect->W > 0.0f && extraIgnoreRect->H > 0.0f)
@@ -953,6 +1272,15 @@ namespace World::Wui
 				ctx.ClosePopupsOnOutsideClick({ id }, finalPanel);
 			}
 		}
+		if (ctx.IsPopupOpen(id))
+		{
+			ctx.RegisterOverlayRect(finalPanel);
+			ctx.PushHoverBlocker(finalPanel);
+		}
+		else
+			frame.Retire();
+		if (!stack.empty() && stack.back().Ctx == &ctx)
+			stack.back().Children.push_back({ frame.First, frame.Here() });
 		ctx.PopOverlay();
 		return finalPanel;
 	}
@@ -961,12 +1289,15 @@ namespace World::Wui
 		size_t itemCount, WuiRect* panel, const WuiTheme& theme)
 	{
 		const float estH = itemCount > 0 ? (static_cast<float>(itemCount) * 22.0f + 8.0f) : 40.0f;
-		return BeginAutoPopup(ctx, id, pinnedPos, width, panel, theme, 4.0f, estH);
+		if (!BeginAutoPopup(ctx, id, pinnedPos, width, panel, theme, 4.0f, estH)) return false;
+		AutoPopupStack().back().ContextMenu();
+		return true;
 	}
 
 	void EndContextMenu(WuiContext& ctx, WuiId id, const WuiRect& panel, const WuiTheme& theme)
 	{
 		(void)panel;
+		if (ctx.WasKeyPressed(KeyCodes::Escape) && !ctx.IsTextInputActive()) ctx.ClosePopup(id);
 		EndAutoPopup(ctx, id, theme, true, nullptr);
 	}
 
@@ -990,8 +1321,11 @@ namespace World::Wui
 	void ContextMenuSeparator(WuiContext& ctx, const WuiRect& rect, const WuiTheme& theme)
 	{
 		RecordAutoPopupRect(ctx, rect);
+		auto& stack = AutoPopupStack();
+		if (!stack.empty() && stack.back().Ctx == &ctx && stack.back().WholeRow(rect))
+			stack.back().Stretch.push_back(ctx.Commands().size());
 		ctx.Commands().push_back({ WuiDrawKind::Rect,
-			{ rect.X + 6.0f, rect.Y + rect.H * 0.5f, std::max(0.0f, rect.W - 12.0f), 1.0f }, theme.Border, 0.0f });
+			{ rect.X + 8.0f, rect.Y + rect.H * 0.5f, std::max(0.0f, rect.W - 16.0f), 1.0f }, theme.BorderStrong, 0.0f });
 	}
 
 

@@ -58,7 +58,7 @@ namespace World::Wui
 		{
 			if (!node.Routed || node.Button != button || node.Modal != Modal || node.Layer < minLayer
 				|| (node.Owner && owner != node.Owner)
-				|| (Popup && !node.Layer && node.Id != Popup)
+				|| (Popup && (node.Owner != PopupPanel || (node.Layer < PopupLayer && node.Id != Popup)))
 				|| node.HitRect.W <= 0 || node.HitRect.H <= 0 || !node.HitRect.Contains(position))
 				continue;
 			result = &node;
@@ -74,6 +74,7 @@ namespace World::Wui
 	{
 		Ready = false;
 		Building = true;
+		MeasuringPopup = 0;
 		Candidate.Frame = frame;
 		for (auto it = Numbers.begin(); it != Numbers.end();)
 			if (!it->second.Dirty && it->second.Frame + 1 < frame) it = Numbers.erase(it);
@@ -82,6 +83,8 @@ namespace World::Wui
 		Candidate.FocusOwners.clear();
 		Candidate.ModalPanel = Candidate.PopupPanel = ActivePanel = 0;
 		Candidate.Popup = 0;
+		Candidate.ContextMenu = 0;
+		Candidate.PopupLayer = 1;
 		Candidate.Nodes.clear();
 		Candidate.Index.clear();
 		Candidate.Overlays.clear();

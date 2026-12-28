@@ -373,7 +373,8 @@ namespace World::Wui
 			// target. An overlapping row or a different binding cannot stand in for it.
 			if (button == 1 && target.Routed && target.Button == 0 && top)
 				return top->Enabled && !top->Ambiguous && top->Routed && top->Button == button
-					&& top->Kind == "context-press" && top->Intent == WuiTargetIntent::Press
+					&& ((top->Kind == "context-press" && top->Intent == WuiTargetIntent::Press)
+						|| (top->Kind == "context-release" && top->Intent == WuiTargetIntent::Activate))
 					&& top->Id == target.Id && top->Panel == target.Panel && top->Scope == target.Scope
 					&& top->Owner == target.Owner && top->Edit == target.Edit && top->Binding == target.Binding
 					&& top->Layer == target.Layer && top->Parent == target.Parent;

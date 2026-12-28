@@ -38,6 +38,8 @@ namespace
 	constexpr auto Inventory = "screens/inventory.wui";
 	constexpr auto Extra = "screens/dynamic.WUI";
 	constexpr auto OverlayPage = "screens/target.wui";
+	constexpr auto CustomPackage = "catalog/events.wuipackage";
+	constexpr auto CustomSource = "catalog/style.wuitheme";
 #define CHECK(condition) do { if (!(condition)) throw std::runtime_error(std::to_string(__LINE__) + " " #condition); } while (0)
 
 	std::string Read(const fs::path& file)
@@ -68,7 +70,7 @@ namespace
 	{
 		fs::path Root = fs::temp_directory_path() / ("ui-deployment-" + NewUiKey());
 		fs::path Source = Root / "project/assets";
-		std::string Theme, Lock;
+		std::string Theme, Lock, CustomTheme, CustomLock, PreviousTheme;
 		Project()
 		{
 			CHECK(fs::create_directory(Root));
@@ -95,10 +97,29 @@ namespace
 			Write(Source / "scripts/lib/SharedArt.luau", "return {border = \"art/shared.wtex\"}\n");
 			Write(Source / "scripts/ui/Unused.luau", "return {}\n");
 			Write(Source / "screens/unused.wui", Read(assets / "ui/showcase_actions.wui"));
-			Write(Source / OverlayPage, Read(assets / "ui/world_hud.wui"));
 			Write(Source / "ui/theme.keep.yaml", "FormatVersion: 1\nKeep: []\nDynamic: [screens/dynamic.WUI]\n");
 			if (!InstallUiThemePackage("Orbit", Source, Theme, error)) throw std::runtime_error(error);
 			Lock = (fs::u8path(Theme).parent_path() / "theme.lock.yaml").generic_u8string();
+			// A project manifest can use an authored theme plus checked engine
+			// artwork. Only the referenced installed version belongs in the cook.
+			auto spec = YAML::Load(Read("Engine/content/ui/themes/Plain.wuipackage"));
+			const auto sourceTheme = spec["Theme"].as<std::string>();
+			Write(Source / CustomSource, Read("Engine/content/ui/themes/Plain.wuitheme"));
+			spec["Name"] = "Festival";
+			spec["Source"] = CustomPackage;
+			spec["Theme"] = CustomSource;
+			spec["Files"][CustomSource] = spec["Files"][sourceTheme].as<std::string>();
+			CHECK(spec["Files"].remove(sourceTheme));
+			Write(Source / CustomPackage, YAML::Dump(spec));
+			if (!InstallUiThemePackage(CustomPackage, Source, PreviousTheme, error)) throw std::runtime_error(error);
+			spec["Version"] = "2.0.0";
+			Write(Source / CustomPackage, YAML::Dump(spec));
+			UiDocument overlay;
+			CHECK(UiDocumentIO::LoadFile(assets / "ui/world_hud.wui", overlay));
+			if (!InstallUiThemePackage(CustomPackage, Source, CustomTheme, error, &overlay)) throw std::runtime_error(error);
+			CustomLock = (fs::u8path(CustomTheme).parent_path() / "theme.lock.yaml").generic_u8string();
+			overlay.Theme = CustomTheme;
+			Write(Source / OverlayPage, UiDocumentIO::Serialize(overlay));
 			UiDocument extra, page, definition, inventory;
 			CHECK(UiDocumentIO::LoadFile(assets / "ui/main_menu.wui", extra));
 			extra.Theme = Theme;
@@ -211,10 +232,13 @@ namespace
 		const Names expected {Page, LevelPage, Component, Inventory, Extra, OverlayPage};
 		CHECK(graph.Layouts == expected && graph.Modules == Names{Module});
 		CHECK(graph.Resources.count(Overlay) && graph.Resources.count(Shared) && graph.Resources.count(project.Lock));
+		CHECK(graph.Resources.count(project.CustomTheme) && graph.Resources.count(project.CustomLock));
+		CHECK(!graph.Resources.count(project.PreviousTheme) && !graph.Resources.count(CustomSource) && !graph.Resources.count(CustomPackage));
 		CHECK(graph.Shared.count(Shared) && !graph.Shared.count(Overlay));
 		CHECK(graph.Excluded.count("screens/unused.wui") && graph.Excluded.count("scripts/ui/Unused.luau"));
 		for (const auto& missing : {std::string(Page), std::string(LevelPage), std::string(Component),
-			std::string(Module), std::string(Inventory), std::string(Extra), std::string(OverlayPage), std::string(Overlay), project.Lock})
+			std::string(Module), std::string(Inventory), std::string(Extra), std::string(OverlayPage), std::string(Overlay),
+			project.Lock, project.CustomLock, project.CustomTheme})
 		{
 			auto available = files;
 			available.erase(missing);
@@ -268,6 +292,16 @@ namespace
 			CheckNetworkSources(output, role, archive);
 			CHECK(!exists("screens/unused.wui") && !exists("scripts/ui/Unused.luau"));
 			CHECK(exists(Module) == !server && exists(project.Lock) == !server && exists(Overlay) == !server);
+			CHECK(exists(project.CustomLock) == !server && exists(project.CustomTheme) == !server);
+			CHECK(!exists(project.PreviousTheme) && !exists(CustomPackage) && !exists(CustomSource));
+			const auto group = YAML::Load(Read(project.Source / project.CustomLock));
+			CHECK(group["Source"].as<std::string>() == CustomPackage && group["Files"].size() == 3);
+			for (const auto& entry : group["Files"])
+			{
+				const auto logical = entry.first.as<std::string>();
+				CHECK(exists(logical) == !server && !fs::exists(output / "assets" / logical));
+				if (!server) CHECK(ReadPackage(*archive, logical) == Read(project.Source / logical));
+			}
 			CHECK(!fs::exists(output / "assets" / Overlay));
 			CHECK(!exists("engine/ui/themes/Pop.wuitheme"));
 			const auto scripts = ReadPackage(*archive, "scripts/network.index");
@@ -279,6 +313,10 @@ namespace
 				continue;
 			}
 			CHECK(ReadPackage(*archive, Shared) == Read(project.Source / Shared));
+			CHECK(ReadPackage(*archive, project.CustomLock) == Read(project.Source / project.CustomLock));
+			UiDocument overlay;
+			CHECK(UiDocumentIO::Parse(ReadPackage(*archive, OverlayPage), overlay, &error));
+			CHECK(overlay.Theme == project.CustomTheme);
 			CHECK(ReadPackage(*archive, Module).rfind("WSL1", 0) == 0);
 			const auto encoded = ReadPackage(*archive, Component);
 			CHECK(encoded.rfind("# WLD-UI-COOKED-1\n", 0) == 0 && encoded.find("float4 UiEffect") == std::string::npos);

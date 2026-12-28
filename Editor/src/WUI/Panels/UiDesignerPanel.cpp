@@ -852,7 +852,11 @@ namespace World
 		if (pending.empty())
 			return;
 		PendingOpenPath().clear();
-		LoadFrom(ResolveInputPath(pending));
+		const auto target = ResolveInputPath(pending);
+		// Reactivating the same editor must preserve selection, canvas, drafts
+		// and simulation. The session's normal refresh path handles disk edits.
+		if (m_Session && m_Session == UiDocumentSession::Find(target)) return;
+		LoadFrom(target);
 	}
 
 	const std::filesystem::path& UiDesignerPanel::ContentRoot()

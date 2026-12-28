@@ -10,6 +10,7 @@ namespace World::Wui
 		void Dispatch(WuiContext& ctx, const WuiTree& tree);
 		WuiInputState PanelInput(const WuiContext& ctx, const WuiInputState& source, uint64_t scope) const;
 		WuiTargetInput Gesture(const WuiTreeNode& node, int button);
+		glm::vec2 EdgePosition(uint64_t generation, int button, glm::vec2 fallback) const;
 		void Retire(uint64_t scope);
 		void CopyPointerEvents(uint64_t generation, uint64_t owner, WuiInputState& out) const;
 		bool Take(const WuiTreeNode& node, int button);

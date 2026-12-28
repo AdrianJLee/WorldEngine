@@ -5,7 +5,10 @@
 #include "World/WUI/WuiScriptedInput.h"
 #include "World/WUI/WuiWidget.h"
 #include "World/WUI/WuiWidgets.h"
+#include "World/WUI/Widgets/WuiChrome.h"
+#include "World/WUI/Widgets/WuiModal.h"
 
+#include <cmath>
 #include <cstdio>
 #include <stdexcept>
 
@@ -572,6 +575,269 @@ namespace
 		End(ctx);
 	}
 
+	void ModalBlockerOwnership()
+	{
+		WuiContext ctx;
+		Open(ctx, "blockers");
+		ctx.BeginFrame(Pointer(a, false, false));
+		BeginModalInputBlock(ctx);
+		ctx.PushHoverBlocker(right);
+		BeginModalInputBlock(ctx);
+		EndModalInputBlock(ctx);
+		CHECK(!ctx.IsHovered(left));
+		EndModalInputBlock(ctx);
+		CHECK(ctx.IsHovered(left));
+		ctx.Input().MousePos = b;
+		CHECK(!ctx.IsHovered(right));
+		EndModalInputBlock(ctx); // Unmatched cleanup must not steal a floating panel's barrier.
+		CHECK(!ctx.IsHovered(right));
+		ctx.PopHoverBlocker();
+		CHECK(ctx.IsHovered(right));
+		End(ctx);
+	}
+
+	void PopupPlacement(bool modal)
+	{
+		WuiContext ctx;
+		auto& access = WuiAccessibility::Get();
+		Open(ctx, modal ? "float:popup" : "popup");
+		const auto menu = HashId("route.menu"), disabled = HashId("route.disabled");
+		const auto underlay = HashId("route.underlay");
+		const glm::vec2 viewport { 320, 180 };
+		const WuiRect window { 0, 0, viewport.x, viewport.y };
+		WuiRect estimate;
+		const auto paint = [&](WuiInputState input, bool present = true) {
+			input.ViewportSize = viewport;
+			ctx.BeginFrame(input);
+			WuiId chosen = 0;
+			Panel(ctx, 51, left, [&] {
+				if (modal)
+				{
+					ctx.SetModal(HashId("route.dialog"));
+					ctx.PushOverlay();
+					ctx.RegisterOverlayRect(window);
+				}
+				CHECK(!Button(ctx, underlay, left, "Underlay", theme));
+				if (ctx.Frame() == 1) ctx.OpenPopup(menu);
+				// A popup must escape the trigger's scroll clip. Its last row
+				// begins below the viewport before EndAutoPopup fits the menu.
+				ctx.PushClipRect(left);
+				CHECK(BeginContextMenu(ctx, menu, viewport, 96, 1, &estimate, theme));
+				if (ContextMenuItem(ctx, first, ContextMenuNextItem(ctx, 24), "A1", theme)) chosen = first;
+				CHECK(!ContextMenuItem(ctx, disabled, ContextMenuNextItem(ctx, 24), "D1", theme, false));
+				AutoPopupSeparator(ctx, theme, 8);
+				if (MenuCommand(ctx, second, ContextMenuNextItem(ctx, 24), "Last command", theme, "copy", "Ctrl+C"))
+					chosen = second;
+				EndContextMenu(ctx, menu, estimate, theme);
+				ctx.PopClipRect();
+				if (modal) ctx.PopOverlay();
+			});
+			End(ctx, present);
+			return chosen;
+		};
+		CHECK(!paint({}));
+		CHECK(estimate.Y + 4 + 2 * 24 + 8 > viewport.y);
+		CHECK(access.Find(first) && access.Find(second) && access.Find(disabled));
+		const auto top = *access.Find(first), bottom = *access.Find(second);
+		CHECK(top.Visible && top.Interactive && bottom.Visible && bottom.Interactive);
+		CHECK(!access.Find(disabled)->Interactive && !access.Find(disabled)->Enabled);
+		CHECK(bottom.Rect.X < estimate.X && bottom.Rect.W > estimate.W);
+		CHECK(bottom.Rect.Y + bottom.Rect.H <= viewport.y - 8);
+		CHECK(std::abs(bottom.Rect.X - bottom.HitRect.X) < 0.01f && std::abs(bottom.Rect.Y - bottom.HitRect.Y) < 0.01f &&
+			std::abs(bottom.Rect.W - bottom.HitRect.W) < 0.01f && std::abs(bottom.Rect.H - bottom.HitRect.H) < 0.01f);
+		const auto center = [](const WuiRect& r) { return glm::vec2 { r.X + r.W * 0.5f, r.Y + r.H * 0.5f }; };
+		// Exercise the newly grown part of the hit row, under the shortcut.
+		const glm::vec2 keyPoint { bottom.Rect.X + bottom.Rect.W - 12, center(bottom.Rect).y };
+		CHECK(access.CanInvoke(bottom, keyPoint, 0) && access.CanInvoke(top, center(top.Rect), 0));
+		CHECK(!access.CanInvoke(*access.Find(underlay), a, 0));
+		const auto& commands = ctx.OverlayCommands();
+		const auto badge = std::find_if(commands.begin(), commands.end(), [](const auto& c) { return c.Text == "Ctrl+C"; });
+		CHECK(badge != commands.end() && bottom.Rect.Contains({ badge->Rect.X, badge->Rect.Y }));
+		CHECK(badge->Rect.X + ctx.MeasureTextWidth(badge->Text, badge->FontSize) < bottom.Rect.X + bottom.Rect.W);
+		CHECK(!paint(Pointer(keyPoint, true, false)));
+		CHECK(access.Find(second)->Focused && access.Find(second)->Generation == bottom.Generation);
+		CHECK(access.Find(second)->Rect.Y == bottom.Rect.Y && access.Find(second)->Rect.X == bottom.Rect.X);
+		CHECK(paint(Pointer(keyPoint, false, true)) == second);
+		CHECK(!paint(Pointer(center(top.Rect), true, false)));
+		CHECK(!paint(Pointer(keyPoint, false, true)));
+		CHECK(std::any_of(ctx.Ops().Records().begin(), ctx.Ops().Records().end(), [](const auto& op) {
+			return op.Action == "cancel" && op.Detail == "release-different-target";
+		}));
+		WuiInputState key;
+		key.KeyPressed = { KeyCodes::Down };
+		CHECK(!paint(key) && access.Find(second)->Focused);
+		key.KeyPressed = { KeyCodes::Enter };
+		CHECK(paint(key) == second);
+		key.KeyPressed = { KeyCodes::Tab };
+		CHECK(!paint(key) && access.Find(first)->Focused);
+		key.KeyPressed = { KeyCodes::Space };
+		CHECK(paint(key) == first);
+		key.KeyPressed = { KeyCodes::Escape };
+		CHECK(!paint(key) && !ctx.IsPopupOpen(menu));
+		CHECK(!access.Find(first)->Interactive && !access.Find(second)->Visible);
+	}
+
+	void MenuSlideAndOrderedRelease()
+	{
+		WuiContext ctx;
+		Open(ctx, "float:menu");
+		const auto draw = [&](const WuiInputState& input) {
+			ctx.BeginFrame(input);
+			bool result = false;
+			Panel(ctx, 21, left, [&] {
+				if (!BeginMenu(ctx, first, left, "Select", theme)) return;
+				ctx.PushOverlay();
+				ctx.RegisterOverlayRect(right);
+				result = MenuItem(ctx, second, right, "Choose", true, theme);
+				EndMenu(ctx, first, right, theme);
+				ctx.PopOverlay();
+			});
+			End(ctx);
+			return result;
+		};
+		CHECK(!draw({}));
+		CHECK(!draw(Pointer(a, true, false)) && ctx.IsPopupOpen(first));
+		auto release = Pointer(a, false, true);
+		release.Events = {
+			{ ctx.Mount(), b, {}, 1.5f, 0, WuiEventKind::PointerUp },
+			{ ctx.Mount(), a, {}, 1.5f, 0, WuiEventKind::PointerMove }
+		};
+		CHECK(draw(release));
+		CHECK(!draw(release));
+		CHECK(!draw(Pointer(b, true, false)));
+		CHECK(!draw(Pointer(a, false, true)));
+	}
+
+	void ChoiceAndFavoriteFeedback()
+	{
+		WuiContext ctx;
+		Open(ctx, "choices");
+		auto& access = WuiAccessibility::Get();
+		const std::vector<std::string> labels { "Choice-1", "Choice-2" };
+		const WuiRect strip { left.X, left.Y, right.X + right.W - left.X, left.H };
+		const WuiRect star { left.X, left.Y + 36, 24, 24 };
+		const glm::vec2 starPoint { star.X + 12, star.Y + 12 };
+		int selected = 0;
+		bool saved = false;
+		const auto draw = [&](const WuiInputState& input, bool tabs) {
+			ctx.BeginFrame(input);
+			const bool changed = tabs ? TabBar(ctx, first, strip, labels, selected, theme, nullptr) :
+				Segmented(ctx, first, strip, labels, selected, theme);
+			if (FavoriteButton(ctx, second, star, saved, theme, "Favorite"))
+				saved = !saved;
+			End(ctx);
+			return changed;
+		};
+		for (bool tabs : { false, true })
+		{
+			selected = 0;
+			CHECK(!draw({}, tabs));
+			CHECK(!draw(Pointer(b, true, false), tabs) && selected == 0);
+			CHECK(!draw(Pointer(a, false, true), tabs) && selected == 0);
+			CHECK(draw(Pointer(b, true, true), tabs) && selected == 1);
+			CHECK(access.Find(first)->Value == labels[1]);
+			selected = 0;
+			CHECK(!draw({}, tabs) && access.Find(first)->Value == labels[0]);
+		}
+		CHECK(!draw(Pointer(starPoint, true, false), true) && !saved);
+		CHECK(!draw(Pointer(starPoint, false, true), true) && saved);
+		CHECK(!draw({}, true) && access.Find(second)->Value == "on");
+		saved = false;
+		CHECK(!draw({}, true) && access.Find(second)->Value == "off");
+	}
+
+	void DockTabCapture()
+	{
+		WuiContext ctx;
+		Open(ctx, "float:dock");
+		const WuiRect area { 0, 0, 260, 24 };
+		const std::vector<DockTab> tabs { { first, "Inspector", true }, { second, "Browser", false } };
+		auto paint = [&](const WuiInputState& input) {
+			ctx.BeginFrame(input);
+			const auto result = DockTabBar(ctx, area, tabs, theme);
+			if (result.DragStart >= 0) ctx.BeginDrag(tabs[result.DragStart].Id, "panel:browser");
+			End(ctx);
+			return result;
+		};
+		paint({});
+		const auto press = paint(Pointer(b, true, false));
+		CHECK(press.DragStart == 1 && press.Clicked < 0 && press.Closed < 0);
+		CHECK(paint(Pointer(b, false, true)).Clicked == 1);
+		CHECK(paint(Pointer(b, true, false)).Clicked < 0);
+		auto drag = Pointer(a, false, false);
+		drag.MouseDown[0] = true;
+		paint(drag);
+		CHECK(ctx.IsDragActive(nullptr));
+		CHECK(paint(Pointer(b, false, true)).Clicked < 0);
+		const auto* close = WuiAccessibility::Get().Find(second ^ HashId("dock.tab.close"));
+		CHECK(close && close->Interactive);
+		const glm::vec2 pos { close->Rect.X + close->Rect.W / 2, close->Rect.Y + close->Rect.H / 2 };
+		CHECK(paint(Pointer(pos, true, false)).Closed < 0);
+		CHECK(paint(Pointer(pos, false, true)).Closed == 1);
+	}
+
+	void DockOverflowLifetime()
+	{
+		WuiContext ctx;
+		Open(ctx, "float:overflow");
+		auto& access = WuiAccessibility::Get();
+		std::vector<DockTab> tabs { { first, "Inspector", true }, { second, "Browser", false },
+			{ HashId("route.scene"), "Scene", false }, { HashId("route.log"), "Log", false } };
+		const std::vector<DockTab> sibling { { HashId("route.tools"), "Tools", true } };
+		const WuiRect narrow { 0, 0, 176, 24 }, wide { 0, 0, 420, 24 };
+		const auto paint = [&](const WuiRect* bar, WuiInputState input = {}, bool present = true) {
+			input.ViewportSize = { bar ? bar->W : wide.W, 320 };
+			ctx.BeginFrame(input);
+			DockTabBarResult result;
+			if (bar) result = DockTabBar(ctx, *bar, tabs, theme);
+			DockTabBar(ctx, { 0, 240, wide.W, 24 }, sibling, theme);
+			End(ctx, present);
+			return result;
+		};
+		const auto center = [&](WuiId id) {
+			const auto* node = access.Find(id);
+			CHECK(node && node->Interactive && node->Visible);
+			return glm::vec2 { node->HitRect.X + node->HitRect.W * 0.5f, node->HitRect.Y + node->HitRect.H * 0.5f };
+		};
+		const auto expand = [&] {
+			CHECK(paint(&narrow).OverflowCount > 0);
+			const auto id = HashId("dock.tabbar.overflow") ^ tabs.front().Id;
+			const auto point = center(id);
+			paint(&narrow, Pointer(point, true, false));
+			paint(&narrow, Pointer(point, false, true));
+			CHECK(ctx.IsPopupOpen(id));
+			return id;
+		};
+		const auto checkOrdinaryTab = [&] {
+			const auto point = center(second);
+			CHECK(access.CanInvoke(*access.Find(second), point, 0));
+			CHECK(paint(&wide, Pointer(point, true, false)).Clicked == -1);
+			const auto clicked = paint(&wide, Pointer(point, false, true)).Clicked;
+			CHECK(clicked >= 0 && tabs[static_cast<size_t>(clicked)].Id == second);
+		};
+		const auto original = expand();
+		CHECK(paint(&wide).OverflowCount == 0 && !ctx.HasOpenPopup() && !access.Find(original));
+		checkOrdinaryTab();
+		const auto reordered = expand();
+		std::swap(tabs[0], tabs[1]);
+		paint(&narrow);
+		CHECK(ctx.IsPopupOpen(reordered) && access.Find(reordered));
+		tabs.erase(tabs.begin() + 1);
+		paint(&narrow);
+		CHECK(!ctx.HasOpenPopup());
+		paint(&wide);
+		checkOrdinaryTab();
+		const auto hidden = expand();
+		paint(nullptr, {}, false);
+		CHECK(ctx.IsPopupOpen(hidden)); // The old bar is still on screen.
+		paint(nullptr);
+		CHECK(!ctx.HasOpenPopup());
+		const auto tools = center(sibling.front().Id);
+		CHECK(access.CanInvoke(*access.Find(sibling.front().Id), tools, 0));
+		paint(&wide);
+		checkOrdinaryTab();
+	}
+
 	void PanelTransferAndCapture()
 	{
 		WuiContext main, child;
@@ -1071,6 +1337,13 @@ int main()
 			for (bool flipUp : { false, true })
 				PanelDropdowns(searchable, flipUp);
 		PanelFocusAndModal();
+		ModalBlockerOwnership();
+		PopupPlacement(false);
+		PopupPlacement(true);
+		MenuSlideAndOrderedRelease();
+		ChoiceAndFavoriteFeedback();
+		DockTabCapture();
+		DockOverflowLifetime();
 		PanelTransferAndCapture();
 		RoutedControls();
 		CustomTargetsAndReplay();

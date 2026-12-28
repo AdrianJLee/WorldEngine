@@ -101,12 +101,13 @@ WuiButtonResolvedStyle ResolveButtonStyle(const WuiButtonStyle* style, bool disa
 bool Button(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::string& label, const WuiTheme& theme, const WuiButtonStyle* style){
 		const std::string localizedLabel = LocalizeLiteral(label);
 		const bool enabled = !style || !style->Disabled;
+		const auto gesture = ctx.RouteActionTarget(id, rect, "button", enabled);
 		const bool focused = enabled && ctx.Focus() == id;
 		RegisterAccessNode(id, "button", rect, label, std::string(), enabled, enabled, focused);
 		if (enabled)
 			ctx.RegisterFocusable(id, rect);
 		const bool hovered = ctx.IsHovered(rect);
-		const bool pressed = enabled && ctx.Input().MouseDown[0] && hovered;
+		const bool pressed = enabled && hovered && (gesture.Held || (ctx.Input().MouseDown[0] && !ctx.PresentedFrame()));
 		if (enabled && hovered)
 			ctx.SetCursor(WuiCursor::Hand);
 		const WuiButtonResolvedStyle resolved = ResolveButtonStyle(style, style != nullptr && style->Disabled,
@@ -118,17 +119,18 @@ bool Button(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::string& l
 			{ rect.X + resolved.PaddingX, rect.Y + (rect.H - resolved.FontSize) * 0.5f, 0, 0 },
 			resolved.Text, 0, 1.0f, localizedLabel, resolved.FontSize, resolved.Bold });
 		DrawFocusRing(ctx, rect, id, theme, resolved.FocusRingCovered ? &resolved.FocusRing : nullptr);
-		return ctx.ActivateButton(id, rect, enabled);
+		return gesture.Activated;
 	}
 
 
 bool ButtonEx(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::string& label, const WuiTheme& theme, bool enabled, bool primary, const std::string& tooltip, ButtonTone tone){
 		const std::string localizedLabel = LocalizeLiteral(label);
+		const auto gesture = ctx.RouteActionTarget(id, rect, "button", enabled);
 		const bool hovered = ctx.IsHovered(rect);
-		const bool focused = ctx.Focus() == id;
+		const bool focused = enabled && ctx.Focus() == id;
 		const bool flat = (tone != ButtonTone::Default) && !primary;
 		const bool drawSurface = !flat || hovered || !enabled;
-		const WuiColor fill = !enabled ? theme.PanelBg
+		const WuiColor fill = !enabled ? theme.PanelBg : gesture.Held && hovered ? theme.ActiveBg
 			: (primary ? theme.Accent
 				: (hovered ? theme.ButtonHover : (flat ? theme.Transparent : theme.ButtonBg)));
 		if (drawSurface)
@@ -169,7 +171,7 @@ bool ButtonEx(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::string&
 			Tooltip(ctx, rect, tooltip);
 		if (enabled && hovered)
 			ctx.SetCursor(WuiCursor::Hand);
-		return ctx.ActivateButton(id, rect, enabled);
+		return gesture.Activated;
 	}
 
 
@@ -196,6 +198,35 @@ bool Toggle(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::string& l
 	}
 
 
+namespace
+{
+	// Resolve the selection before drawing any children. Visual state and
+	// accessibility then reflect the same model even on the release frame.
+	struct ChoiceState { int Held = -1; bool Focused = false; };
+
+	ChoiceState RouteChoices(WuiContext& ctx, WuiId id, const WuiRect& rect,
+		const std::vector<std::string>& options, int& selected, bool tabs, int* closeRequested)
+	{
+		const auto* prefix = tabs ? ".tab." : ".segment.";
+		const float width = rect.W / static_cast<float>(options.size());
+		ChoiceState state;
+		state.Focused = ctx.Focus() == id;
+		for (size_t i = 0; i < options.size(); ++i)
+		{
+			const auto child = DerivedChildId(id, prefix, i);
+			const auto binding = HashId(options[i].c_str());
+			const WuiRect row { rect.X + width * static_cast<float>(i), rect.Y, width, rect.H };
+			const auto select = ctx.RouteActionTarget(child, row, tabs ? "tab" : "segmented-option", true, binding);
+			if (select.Held) state.Held = static_cast<int>(i);
+			if (select.Activated) selected = static_cast<int>(i);
+			if (closeRequested && ctx.RouteActionTarget(child, row, "tab-close", true, binding, 2).Activated)
+				*closeRequested = static_cast<int>(i);
+			state.Focused |= ctx.Focus() == child;
+		}
+		return state;
+	}
+}
+
 bool TabBar(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::vector<std::string>& tabs, int& active, const WuiTheme& theme, int* closeRequested){
 		if (closeRequested)
 			*closeRequested = -1;
@@ -203,13 +234,11 @@ bool TabBar(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::vector<st
 			return false;
 		if (active < 0 || active >= static_cast<int>(tabs.size()))
 			active = 0;
-		bool changed = false;
+		const int previous = active;
+		const auto state = RouteChoices(ctx, id, rect, tabs, active, true, closeRequested);
 		const float tabW = rect.W / static_cast<float>(tabs.size());
-		bool groupFocused = ctx.Focus() == id;
-		for (size_t i = 0; i < tabs.size() && !groupFocused; ++i)
-			groupFocused = ctx.Focus() == DerivedChildId(id, ".tab.", i);
 		RegisterAccessNode(id, "tab-bar", rect, std::string(), tabs[static_cast<size_t>(active)], true, true,
-			groupFocused);
+			state.Focused);
 		ctx.Commands().push_back({ WuiDrawKind::Rect, { rect.X, rect.Y + rect.H - 1.0f, rect.W, 1.0f }, theme.Border, 0.0f });
 		for (size_t i = 0; i < tabs.size(); ++i)
 		{
@@ -221,7 +250,9 @@ bool TabBar(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::vector<st
 			RegisterAccessNode(tabId, "tab", tab, tabs[i], isActive ? "true" : "false", true, true,
 				ctx.Focus() == tabId);
 			ctx.RegisterFocusable(tabId, tab);
-			if (isActive)
+			if (state.Held == static_cast<int>(i) && hovered)
+				ctx.Commands().push_back({ WuiDrawKind::Rect, tab, theme.Selection, 0.0f });
+			else if (isActive)
 				ctx.Commands().push_back({ WuiDrawKind::Rect, tab, theme.ActiveBg, 0.0f });
 			else if (hovered)
 				ctx.Commands().push_back({ WuiDrawKind::Rect, tab, theme.HoverBg, 0.0f });
@@ -238,22 +269,8 @@ bool TabBar(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::vector<st
 					{ tab.X, tab.Y + tab.H - 2.0f, tab.W, 2.0f }, theme.Accent, 0.0f });
 			}
 			DrawFocusRing(ctx, tab, tabId, theme);
-			const auto binding = HashId(tabs[i].c_str());
-			const auto select = ctx.RouteTarget(tabId, tab, "tab", WuiTargetIntent::Activate, true, binding);
-			const bool close = closeRequested && ctx.RouteTarget(tabId, tab, "tab-close",
-				WuiTargetIntent::Activate, true, binding, 2).Activated;
-			if (select.Activated)
-			{
-				if (!isActive)
-				{
-					active = static_cast<int>(i);
-					changed = true;
-				}
-			}
-			else if (close)
-				*closeRequested = static_cast<int>(i);
 		}
-		return changed;
+		return previous != active;
 	}
 
 
@@ -262,12 +279,10 @@ bool Segmented(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::vector
 			return false;
 		if (selected < 0 || selected >= static_cast<int>(options.size()))
 			selected = 0;
-		bool changed = false;
-		bool groupFocused = ctx.Focus() == id;
-		for (size_t i = 0; i < options.size() && !groupFocused; ++i)
-			groupFocused = ctx.Focus() == DerivedChildId(id, ".segment.", i);
+		const int previous = selected;
+		const auto state = RouteChoices(ctx, id, rect, options, selected, false, nullptr);
 		RegisterAccessNode(id, "segmented", rect, std::string(), options[static_cast<size_t>(selected)],
-			true, true, groupFocused);
+			true, true, state.Focused);
 		ctx.Commands().push_back({ WuiDrawKind::Rect, rect, theme.ButtonBg, theme.Radius });
 		ctx.Commands().push_back({ WuiDrawKind::RectOutline, rect, theme.Border, theme.Radius, 1.0f });
 		const float optionW = rect.W / static_cast<float>(options.size());
@@ -283,7 +298,9 @@ bool Segmented(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::vector
 			ctx.RegisterFocusable(optionId, option);
 			const WuiRect inner { option.X + 1.0f, option.Y + 1.0f,
 				std::max(0.0f, option.W - 2.0f), std::max(0.0f, option.H - 2.0f) };
-			if (isSelected)
+			if (state.Held == static_cast<int>(i) && hovered)
+				ctx.Commands().push_back({ WuiDrawKind::Rect, inner, theme.Selection, theme.Radius });
+			else if (isSelected)
 				ctx.Commands().push_back({ WuiDrawKind::Rect, inner, theme.ActiveBg, std::max(0.0f, theme.Radius - 1.0f) });
 			else if (hovered)
 				ctx.Commands().push_back({ WuiDrawKind::Rect, inner, theme.HoverBg, std::max(0.0f, theme.Radius - 1.0f) });
@@ -295,14 +312,8 @@ bool Segmented(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::vector
 					{ option.X + theme.Pad, option.Y + (option.H - theme.FontSizeSmall) * 0.5f, 0, 0 },
 					isSelected ? theme.Accent : theme.Text, 0, 1.0f, text, theme.FontSizeSmall, false });
 			DrawFocusRing(ctx, option, optionId, theme);
-			if (ctx.RouteTarget(optionId, option, "segmented-option", WuiTargetIntent::Activate,
-				true, HashId(options[i].c_str())).Activated && !isSelected)
-			{
-				selected = static_cast<int>(i);
-				changed = true;
-			}
 		}
-		return changed;
+		return previous != selected;
 	}
 
 

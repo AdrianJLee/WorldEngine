@@ -106,7 +106,7 @@ def exercise(send, project, out, evidence):
         # The release target can be a completely different widget.
         return [(r[1], r[2]) for r in rows if len(r) >= 4 and r[2].startswith("input/")
                 and (r[3] == str(target) or (r[2] == "input/cancel" and r[3] == str(generation)
-                                           and r[4:] == ["release-outside-or-rebound"]))]
+                                           and r[4:] in (["release-outside"], ["release-different-target"])))]
 
     def history(key, expected):
         previous = set(ops())

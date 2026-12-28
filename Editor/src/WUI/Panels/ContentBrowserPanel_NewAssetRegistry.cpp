@@ -20,6 +20,8 @@
 #include "WUI/Panels/ClothAuthoring.h"
 
 #include "WUI/UiDocumentSession.h"
+#include "WUI/Common/ThemeAssetProtection.h"
+#include "WUI/Common/UiCreationChoices.h"
 #include "World/UI/UiThemePackages.h"
 #include "World/Utils/Paths.h"
 #include "WUI/Panels/UiDesignerPanel.h"
@@ -31,17 +33,25 @@ using namespace ContentBrowserPanelDetail;
 
 namespace
 {
+	namespace Creation = Editor::UiCreation;
+
+	std::string NewAssetReadOnlyMessage()
+	{
+		return Wui::Tr("panel.theme.asset_read_only",
+			"This theme asset is read-only. Copy it to a writable project folder to edit it.");
+	}
+
+	std::string CheckedRenameError(const std::filesystem::path& path, const std::string& name)
+	{
+		auto error = RenameErrorFor(path, name);
+		if (error.empty() && Editor::IsProtectedThemeAsset(path.parent_path() /
+			std::filesystem::u8path(RenameNameWithExtension(path, name))))
+			return NewAssetReadOnlyMessage();
+		return error;
+	}
+
 	std::string NewAssetMenuLabel(const AssetTypeDesc& desc)
 	{
-		if (desc.Id.rfind("ui_package_", 0) == 0)
-			return Wui::Tr("panel.ui_designer.package.add", "Add theme pack") + "  " + desc.Label;
-		if (desc.Id == "ui_theme") return Wui::Tr("panel.ui_designer.theme.asset", "Game theme (.wuitheme)");
-		if (desc.Id == "ui" || desc.Id == "ui_luau" || desc.Id == "ui_menu" || desc.Id == "ui_luau_menu")
-		{
-			const bool menu = desc.Id == "ui_menu" || desc.Id == "ui_luau_menu";
-			return (menu ? Wui::Tr("panel.ui_designer.new.menu", "Menu") : std::string("HUD"))
-				+ " (" + desc.Extension + ")";
-		}
 		return Wui::Tr(("asset.type." + desc.Id).c_str(), desc.Label.c_str());
 	}
 }
@@ -434,10 +444,11 @@ void ContentBrowserPanel::RegisterDefaultAssetTypes(){
 					return true;
 				});
 		};
-		layout("ui", "HUD (.wui)", ".wui", 25, false);
-		layout("ui_menu", "Menu (.wui)", ".wui", 26, true);
-		layout("ui_luau", "HUD (.ui.luau)", ".ui.luau", 27, false);
-		layout("ui_luau_menu", "Menu (.ui.luau)", ".ui.luau", 28, true);
+		for (const auto& choice : Creation::Layouts)
+		{
+			const auto label = std::string(choice.Menu ? "Menu (" : "HUD (") + choice.Extension() + ")";
+			layout(choice.Type, label.c_str(), choice.Extension(), 25 + choice.Menu + 2 * choice.Luau, choice.Menu);
+		}
 		add("ui_theme", "Game theme", ".wuitheme", 29, false,
 			[this](const std::filesystem::path& dir, std::string* error)
 			{
@@ -447,13 +458,13 @@ void ContentBrowserPanel::RegisterDefaultAssetTypes(){
 				SelectCreated(target, "new-ui-theme");
 				return true;
 			});
-		for (const std::string name : { "Ember", "Orbit", "Plain", "Pop" })
+		for (const auto& name : Creation::BuiltinPackages())
 		{
-			add(("ui_package_" + name).c_str(), name.c_str(), ".wuitheme", 29, false,
+			add(("ui_package_" + name).c_str(), name.c_str(), ".wuipackage", 29, false,
 				[this, name](const std::filesystem::path&, std::string* error)
 				{
 					std::string logical, diagnostic;
-					if (!UI::InstallUiThemePackage(name, World::Paths::AssetRoot(), logical, diagnostic))
+					if (!UI::InstallUiThemePackage(Creation::Manifest(name), World::Paths::AssetRoot(), logical, diagnostic))
 					{
 						if (error) *error = diagnostic;
 						return false;
@@ -740,14 +751,23 @@ void ContentBrowserPanel::UnregisterDefaultAssetTypes(){
 			return;
 		m_AssetTypesRegistered = false;
 		AssetTypeRegistry& registry = AssetTypeRegistry::Get();
+		for (const auto& desc : registry.Sorted())
+			if (desc.Id.rfind("ui_package_", 0) == 0 && desc.Extension == ".wuipackage")
+				registry.Unregister(desc.Id);
 		for (const char* id : { "folder", "material", "shader", "scene", "ui", "ui_menu", "ui_luau", "ui_luau_menu", "ui_theme",
-			"ui_package_Ember", "ui_package_Orbit", "ui_package_Plain", "ui_package_Pop",
 			"script", "sound_event", "behaviortree", "sprite_atlas", "sprite_animation", "tilemap", "vfx" })
 			registry.Unregister(id);
 	}
 
 
 bool ContentBrowserPanel::CreateAssetFromRegistry(const std::string& typeId, std::string* error){
+		// Shortcuts and deferred menu commands also enter here. Check the
+		// live folder before dispatching any writer or launching a wizard.
+		if (Editor::IsProtectedThemeAsset(m_Model.Current))
+		{
+			if (error) *error = NewAssetReadOnlyMessage();
+			return false;
+		}
 		const AssetTypeDesc* desc = AssetTypeRegistry::Get().Find(typeId);
 		if (!desc || !desc->Create)
 		{
@@ -885,12 +905,13 @@ bool ContentBrowserPanel::ConsumePendingLuaWizardRequest(){
 
 bool ContentBrowserPanel::RenderNewAssetRow(Wui::WuiContext& ctx, Wui::WuiId rowId, const Wui::WuiRect& row, const Wui::WuiTheme& theme){
 		const std::string label = Wui::Tr("panel.content_browser.menu.new", "New") + "  ▶";
-		const bool click = Wui::MenuItem(ctx, rowId, row, label, true, theme);
+		const bool forward = ctx.Focus() == rowId && ctx.WasKeyPressed(KeyCodes::Right);
+		const bool click = Wui::MenuCommand(ctx, rowId, row, label, theme, "add") || forward;
 		if (m_WaitForMenuMotion && m_ClosedMenuAt != ctx.Input().MousePos) m_WaitForMenuMotion = false;
 		const int owner = rowId == Wui::HashId("browser.blank.new") ? 2 : 1;
 		if (click)
 		{
-			SetNewMenuOwner(m_NewMenuOwner == owner && m_NewRootPinned ? 0 : owner);
+			SetNewMenuOwner(!forward && m_NewMenuOwner == owner && m_NewRootPinned ? 0 : owner);
 			m_NewRootPinned = m_NewMenuOwner == owner;
 			m_WaitForMenuMotion = !m_NewRootPinned;
 			m_ClosedMenuAt = ctx.Input().MousePos;
@@ -918,8 +939,7 @@ bool ContentBrowserPanel::RenderNewAssetRow(Wui::WuiContext& ctx, Wui::WuiId row
 		{ "pcg", "PCG & Procedural", { "pcggraph" } },
 		{ "ai", "AI & Behavior Tree", { "behaviortree", "blackboard", "eqsquery" } },
 		{ "script", "Scripts & Logic", { "script" } },
-		{ "ui", "User Interface", { "ui", "ui_menu", "ui_luau", "ui_luau_menu", "ui_theme",
-			"ui_package_Ember", "ui_package_Orbit", "ui_package_Plain", "ui_package_Pop" } }
+		{ "ui", "User Interface", { "ui", "ui_menu", "ui_luau", "ui_luau_menu", "ui_theme" } }
 	};
 
 	void ContentBrowserPanel::QueueAssetCreation(Wui::WuiContext& ctx, std::string typeId)
@@ -950,6 +970,8 @@ bool ContentBrowserPanel::RenderNewAssetRow(Wui::WuiContext& ctx, Wui::WuiId row
 		m_NewRootPinned = m_NewCategoryPinned = m_WaitForMenuMotion = false;
 		m_ActiveNewAssetCategory.clear();
 		m_NewAssetScrollY = 0.0f;
+		m_NewAssetScrolledCategory.clear();
+		m_NewAssetSubmenuScrollY = 0.0f;
 		m_NewAssetSubmenuRect = {};
 		m_NewAssetSwitchAfter = {};
 	}
@@ -957,7 +979,7 @@ bool ContentBrowserPanel::RenderNewAssetRow(Wui::WuiContext& ctx, Wui::WuiId row
 	bool ContentBrowserPanel::CompactNewMenu(const Wui::WuiContext& ctx)
 	{
 		// Keep room for the wider toolbar root, two readable columns and the window insets.
-		return ctx.ViewportSize().x < 236.0f + 2.0f * 160.0f + 8.0f;
+		return ctx.ViewportSize().x < 236.0f + 192.0f + 256.0f + 8.0f;
 	}
 
 	void ContentBrowserPanel::RenderNewAssetMenu(Wui::WuiContext& ctx, Wui::WuiId popup, int owner,
@@ -978,11 +1000,15 @@ bool ContentBrowserPanel::RenderNewAssetRow(Wui::WuiContext& ctx, Wui::WuiId row
 		// Empty space between the staggered columns is outside the menu.
 		if (!overChild)
 			ctx.ClosePopupsOnOutsideClick({ popup }, parent);
-		if (ctx.WasKeyPressed(KeyCodes::Escape))
+		const Wui::WuiId rootId = Wui::HashId(owner == 1 ? "browser.toolbar.menu.0" : "browser.blank.new");
+		if (ctx.WasKeyPressed(KeyCodes::Escape) ||
+			(m_NewMenuOwner == owner && ctx.WasKeyPressed(KeyCodes::Left)))
 		{
 			if (m_NewMenuOwner == owner && !m_ActiveNewAssetCategory.empty())
 			{
+				ctx.SetFocus(Wui::HashId((std::string(idPrefix) + "cat." + m_ActiveNewAssetCategory).c_str()));
 				m_ActiveNewAssetCategory.clear();
+				m_NewAssetScrolledCategory.clear();
 				m_NewAssetSubmenuRect = {};
 				m_NewCategoryPinned = false;
 				m_ClosedMenuAt = ctx.Input().MousePos;
@@ -991,12 +1017,15 @@ bool ContentBrowserPanel::RenderNewAssetRow(Wui::WuiContext& ctx, Wui::WuiId row
 			else if (m_NewMenuOwner == owner)
 			{
 				SetNewMenuOwner(0);
+				ctx.SetFocus(rootId);
 				m_ClosedMenuAt = ctx.Input().MousePos;
 				m_WaitForMenuMotion = true;
 			}
 			else
 				ctx.ClosePopup(popup);
 		}
+		else if (m_NewMenuOwner == owner && m_NewRootPinned && ctx.Focus() == rootId)
+			ctx.SetFocus(Wui::HashId((std::string(idPrefix) + "folder").c_str()));
 		if (m_NewMenuOwner == owner && (!canCreate || !ctx.IsPopupOpen(popup)))
 			SetNewMenuOwner(0);
 	}
@@ -1025,71 +1054,124 @@ bool ContentBrowserPanel::RenderNewAssetRow(Wui::WuiContext& ctx, Wui::WuiId row
 
 		if (items.empty()) return {};
 
-		const float itemH = 24.0f;
-		const float backH = CompactNewMenu(ctx) ? itemH : 0.0f;
-		const float subH = backH + itemH * static_cast<float>(items.size()) + 8.0f;
+		const std::string prefix(idPrefix);
+		std::vector<Wui::WuiId> ids;
+		std::vector<Creation::Choice> choices;
+		std::vector<float> offsets { 0 };
+		const bool ui = m_ActiveNewAssetCategory == "ui";
+		const bool writable = !m_Host.IsReadOnlyMode();
+		const float hintWidth = std::max(1.0f, subW - 24);
+		std::string example = ui ? Wui::Tr("panel.ui_designer.new.project_pack.tip",
+			"Double-click a project .wuipackage in the Content Browser to inspect and install it.") : std::string();
+		float hintHeight = Wui::MeasureWrappedTextHeight(example, hintWidth, theme.FontSizeSmall, 4);
+		for (const auto* desc : items)
+		{
+			ids.push_back(Wui::HashId((prefix + "sub." + desc->Id).c_str()));
+			choices.push_back(Creation::Describe(desc->Id, desc->Label));
+			if (!writable && !choices.back().Title.empty())
+				choices.back().Example = Wui::Tr("panel.ui_designer.new.read_only", "Stop Play or Simulate to create or install assets.");
+			if (!choices.back().Example.empty())
+				hintHeight = std::max(hintHeight,
+					Wui::MeasureWrappedTextHeight(choices.back().Example, hintWidth, theme.FontSizeSmall, 4));
+		}
 
-		Wui::WuiRect subPanel { subX, parentRow.Y - 2.0f, subW, subH };
+		const float backH = CompactNewMenu(ctx) ? 24.0f : 0.0f;
+		const float available = std::max(1.0f, clampArea.H - 16 - backH);
+		const float footer = hintHeight > 0 && available >= hintHeight + 80 ? hintHeight + 12 : 0;
+		float width = std::max(1.0f, subW - 8);
+		const auto separator = [&](size_t i) {
+			return ui && (items[i]->Id == "ui_theme" || (i && items[i - 1]->Id == "ui_theme")) ? 8.0f : 0.0f;
+		};
+		const auto measure = [&] {
+			offsets.resize(1);
+			for (size_t i = 0; i < choices.size(); ++i)
+				offsets.push_back(offsets.back() + separator(i) + (choices[i].Title.empty() ? 24.0f :
+					Creation::ChoiceHeight(ctx, choices[i], width, theme, true)));
+		};
+		measure();
+		const bool scrollable = offsets.back() > available - footer;
+		if (scrollable)
+		{
+			width = std::max(1.0f, width - 12);
+			measure();
+		}
+		const float listHeight = std::min(available - footer, offsets.back());
+		const float subH = backH + listHeight + footer + 8;
+		Wui::WuiRect subPanel { subX, parentRow.Y - 4, subW, subH };
+		const float bottom = clampArea.Y + clampArea.H - 4;
+		if (subPanel.Y + subH > bottom)
+			subPanel.Y = parentRow.Y + parentRow.H - subH + 4;
+		subPanel.Y = std::max(clampArea.Y + 4, std::min(subPanel.Y, bottom - subH));
 
-		if (subPanel.Y + subPanel.H > clampArea.Y + clampArea.H - 4.0f)
-			subPanel.Y = std::max(clampArea.Y + 4.0f, parentRow.Y + parentRow.H - subPanel.H + 2.0f);
-		subPanel.Y = std::max(clampArea.Y + 4.0f, std::min(subPanel.Y, clampArea.Y + clampArea.H - subPanel.H - 4.0f));
-
-		Wui::DrawPanelSurface(ctx, subPanel, theme);
+		Wui::MenuSurface(ctx, subPanel, theme);
 		ctx.RegisterOverlayRect(subPanel);
 		if (backH > 0.0f && NewAssetBackRow(ctx, idPrefix, subPanel, theme))
 		{
+			ctx.SetFocus(Wui::HashId((prefix + "cat." + m_ActiveNewAssetCategory).c_str()));
 			m_ActiveNewAssetCategory.clear();
+			m_NewAssetScrolledCategory.clear();
 			m_NewCategoryPinned = false;
 			return subPanel;
 		}
-
-		const Wui::WuiRect subClip { subPanel.X + 1.0f, subPanel.Y + 1.0f, subPanel.W - 2.0f, subPanel.H - 2.0f };
-		Wui::ClipScope subClipScope(ctx, subClip);
-
-		const std::string tooltip = Wui::Tr("panel.content_browser.new.tooltip", "Create in the current folder");
-
+		if (m_NewAssetScrolledCategory != m_ActiveNewAssetCategory)
+		{
+			m_NewAssetScrolledCategory = m_ActiveNewAssetCategory;
+			m_NewAssetSubmenuScrollY = 0;
+		}
+		if (Creation::Navigate(ctx, ids))
+		{
+			const size_t index = std::find(ids.begin(), ids.end(), ctx.Focus()) - ids.begin();
+			Creation::Reveal(offsets[index], offsets[index + 1] - offsets[index], listHeight, m_NewAssetSubmenuScrollY);
+		}
+		auto& hint = ctx.Persist<Creation::Hint>(Wui::HashId((prefix + "sub.hint").c_str()), {});
+		hint.Update(ctx);
+		const Wui::WuiRect list { subPanel.X + 4, subPanel.Y + 4 + backH, subW - 8, listHeight };
+		Wui::BeginScrollArea(ctx, list, offsets.back(), m_NewAssetSubmenuScrollY, theme);
 		for (size_t i = 0; i < items.size(); ++i)
 		{
 			const auto* desc = items[i];
-			const Wui::WuiRect row { subPanel.X + 4.0f, subPanel.Y + 4.0f + backH + itemH * static_cast<float>(i), subPanel.W - 8.0f, itemH };
-			const std::string label = NewAssetMenuLabel(*desc);
-			const Wui::WuiId itemId = Wui::HashId((std::string(idPrefix) + "sub." + desc->Id).c_str());
-
-			const bool clicked = Wui::MenuItem(ctx, itemId, row, label, true, theme);
-
+			const float gap = separator(i);
+			const float top = list.Y + offsets[i] - m_NewAssetSubmenuScrollY;
+			if (gap) Wui::ContextMenuSeparator(ctx, {list.X, top, width, gap}, theme);
+			const Wui::WuiRect row { list.X, top + gap, width, offsets[i + 1] - offsets[i] - gap };
+			if (!ctx.ClipAllows(row)) continue;
+			bool clicked = false;
+			if (!choices[i].Title.empty())
 			{
+				if (hint.Active(ctx, ids[i], row)) example = choices[i].Example;
+				clicked = Creation::Draw(ctx, ids[i], row, choices[i], theme, true, writable);
+			}
+			else
+			{
+				const auto label = NewAssetMenuLabel(*desc);
+				const auto suffix = label.find(desc->Extension) == std::string::npos ? desc->Extension : std::string();
+				clicked = Wui::MenuCommand(ctx, ids[i], row, label, theme, "add", suffix);
 				Wui::WuiAccessNode node;
-				node.Id = itemId;
-				node.Window = Wui::WuiAccessibility::Get().CurrentWindow();
-				node.Panel = Wui::WuiAccessibility::Get().CurrentPanel();
+				node.Id = ids[i];
 				node.Kind = "menu-item";
 				node.Label = label;
-				node.Value = desc->Extension.empty() ? "(folder)" : desc->Extension;
-				node.Tooltip = tooltip;
+				node.Value = desc->Extension;
+				node.Tooltip = Wui::Tr("panel.content_browser.new.tooltip", "Create in the current folder");
 				node.Rect = row;
+				node.Focused = ctx.Focus() == node.Id;
 				Wui::WuiAccessibility::Get().Register(node);
 			}
-
 			if (clicked)
 			{
 				QueueAssetCreation(ctx, desc->Id);
 				break;
 			}
-
-			const float labelWidth = ctx.MeasureTextWidth(label, 15.0f);
-			if (!desc->Extension.empty() && label.find(desc->Extension) == std::string::npos)
-			{
-				const float textWidth = ctx.MeasureTextWidth(desc->Extension, 12.0f);
-				if (labelWidth + textWidth + 24.0f <= row.W)
-					Wui::Label(ctx, { row.X + row.W - textWidth - 8.0f, row.Y + (row.H - 15.0f) * 0.5f },
-						desc->Extension, theme.TextMuted, 12.0f);
-			}
-			// Keep the creation hint on the access node without obscuring adjacent choices.
-			if (labelWidth + 16.0f > row.W)
-				Wui::Tooltip(ctx, row, label);
 		}
-
+		Wui::EndScrollArea(ctx);
+		if (scrollable)
+			Wui::ScrollBar(ctx, Wui::HashId((prefix + "sub.scroll").c_str()),
+				{list.X + list.W - 8, list.Y, 8, list.H}, offsets.back(), listHeight, m_NewAssetSubmenuScrollY, theme, false);
+		if (footer > 0)
+		{
+			Wui::ContextMenuSeparator(ctx, {list.X, list.Y + list.H, list.W, 8}, theme);
+			Wui::LabelWrapped(ctx, {subPanel.X + 12, list.Y + list.H + 8}, example, hintWidth, theme.TextMuted, theme.FontSizeSmall, theme, 4);
+		}
+		else if (!example.empty() && (hint.Keyboard || list.Contains(ctx.Input().MousePos))) ctx.SetTooltip(example);
 		return subPanel;
 	}
 
@@ -1103,22 +1185,36 @@ bool ContentBrowserPanel::RenderNewAssetRow(Wui::WuiContext& ctx, Wui::WuiId row
 
 		std::vector<const AssetTypeDesc*> uncategorized;
 		std::set<std::string> categorizedIds;
-		for (const auto& cat : s_NewAssetCategories)
+		auto categories = s_NewAssetCategories;
+		for (auto& cat : categories)
 		{
+			if (cat.Id == "ui")
+				for (const auto& desc : allTypes)
+					if (desc.Id.rfind("ui_package_", 0) == 0 && desc.Extension == ".wuipackage")
+						cat.TypeIds.push_back(desc.Id);
 			for (const auto& tid : cat.TypeIds)
 				categorizedIds.insert(tid);
 		}
 
-		float subW = 230.0f;
+		float subW = 304.0f;
 		for (const auto& desc : allTypes)
 		{
 			if (categorizedIds.count(desc.Id))
 			{
+				const auto choice = Creation::Describe(desc.Id, desc.Label);
+				if (!choice.Title.empty())
+				{
+					const float required = std::max(ctx.MeasureTextWidth(choice.Title, theme.FontSizeBody) +
+						ctx.MeasureTextWidth(choice.Extension, theme.FontSizeSmall) + 16,
+						ctx.MeasureTextWidth(choice.Purpose, theme.FontSizeSmall));
+					subW = std::max(subW, std::min(384.0f, required + 44));
+					continue;
+				}
 				const std::string label = NewAssetMenuLabel(desc);
 				const float labelW = ctx.MeasureTextWidth(label, 15.0f);
 				const float extW = desc.Extension.empty() || label.find(desc.Extension) != std::string::npos
 					? 0.0f : ctx.MeasureTextWidth(desc.Extension, 12.0f) + 16.0f;
-				subW = std::max(subW, labelW + extW + 28.0f);
+				subW = std::max(subW, labelW + extW + 48.0f);
 			}
 			else if (desc.Id != "folder")
 			{
@@ -1128,10 +1224,10 @@ bool ContentBrowserPanel::RenderNewAssetRow(Wui::WuiContext& ctx, Wui::WuiId row
 
 		float menuW = 240.0f;
 		menuW = std::max(menuW, ctx.MeasureTextWidth(Wui::Tr("asset.type.folder", "Folder"), 15.0f) + 28.0f);
-		for (const auto& cat : s_NewAssetCategories)
+		for (const auto& cat : categories)
 		{
 			const std::string catLabel = Wui::Tr(("panel.content_browser.new.cat." + cat.Id).c_str(), cat.Label.c_str()) + "  ▶";
-			menuW = std::max(menuW, ctx.MeasureTextWidth(catLabel, 15.0f) + 28.0f);
+			menuW = std::max(menuW, ctx.MeasureTextWidth(catLabel, 15.0f) + 48.0f);
 		}
 		for (const auto* desc : uncategorized)
 		{
@@ -1149,9 +1245,9 @@ bool ContentBrowserPanel::RenderNewAssetRow(Wui::WuiContext& ctx, Wui::WuiId row
 		const float maxColumns = std::max(0.0f, right - left - parentMenu.W);
 		if (compact)
 		{
-			menuW = std::min(std::max(menuW, subW), right - left);
+			menuW = std::max(1.0f, std::min(std::max(menuW, subW), right - left));
 			const float x = std::clamp(origin.x, left, std::max(left, right - menuW));
-			for (const auto& cat : s_NewAssetCategories)
+			for (const auto& cat : categories)
 			{
 				if (m_ActiveNewAssetCategory == cat.Id)
 				{
@@ -1176,13 +1272,13 @@ bool ContentBrowserPanel::RenderNewAssetRow(Wui::WuiContext& ctx, Wui::WuiId row
 			return false;
 		}
 
-		const size_t catCount = s_NewAssetCategories.size();
+		const size_t catCount = categories.size();
 		const size_t uncatCount = uncategorized.size();
 		const float backH = compact ? itemH : 0.0f;
 		const float totalDesiredH = backH + itemH + 6.0f + static_cast<float>(catCount + uncatCount) * itemH
 			+ (uncatCount > 0 ? 6.0f : 0.0f) + 8.0f;
 
-		const float maxAllowedH = std::min(totalDesiredH, std::max(120.0f, clampArea.H - 12.0f));
+		const float maxAllowedH = std::min(totalDesiredH, std::max(1.0f, clampArea.H - 8.0f));
 
 		const float menuX = compact ? std::clamp(origin.x, left, std::max(left, right - menuW))
 			: (openLeft ? parentMenu.X - menuW : parentMenu.X + parentMenu.W);
@@ -1196,10 +1292,11 @@ bool ContentBrowserPanel::RenderNewAssetRow(Wui::WuiContext& ctx, Wui::WuiId row
 			panel.Y = std::max(clampArea.Y + 4.0f, parentMenu.Y + parentMenu.H - panel.H);
 		panel.Y = std::max(clampArea.Y + 4.0f, std::min(panel.Y, clampArea.Y + clampArea.H - panel.H - 4.0f));
 
-		Wui::DrawPanelSurface(ctx, panel, theme);
+		Wui::MenuSurface(ctx, panel, theme);
 		ctx.RegisterOverlayRect(panel);
 		if (compact && NewAssetBackRow(ctx, idPrefix, panel, theme))
 		{
+			ctx.SetFocus(Wui::HashId(m_NewMenuOwner == 1 ? "browser.toolbar.menu.0" : "browser.blank.new"));
 			SetNewMenuOwner(0);
 			return true;
 		}
@@ -1211,6 +1308,20 @@ bool ContentBrowserPanel::RenderNewAssetRow(Wui::WuiContext& ctx, Wui::WuiId row
 			m_NewAssetScrollY = std::clamp(m_NewAssetScrollY - ctx.Input().Wheel * 24.0f, 0.0f, maxScroll);
 		}
 
+		const std::string prefix(idPrefix);
+		std::vector<Wui::WuiId> navIds { Wui::HashId((prefix + "folder").c_str()) };
+		for (const auto& cat : categories) navIds.push_back(Wui::HashId((prefix + "cat." + cat.Id).c_str()));
+		for (const auto* desc : uncategorized) navIds.push_back(Wui::HashId((prefix + "uncat." + desc->Id).c_str()));
+		if (Creation::Navigate(ctx, navIds))
+		{
+			const size_t index = std::find(navIds.begin(), navIds.end(), ctx.Focus()) - navIds.begin();
+			const float top = static_cast<float>(index) * itemH + (index ? 6.0f : 0.0f) + (index > catCount ? 6.0f : 0.0f);
+			Creation::Reveal(top, itemH, panel.H - 8 - backH, m_NewAssetScrollY);
+			m_ActiveNewAssetCategory.clear();
+			m_NewCategoryPinned = false;
+			m_WaitForMenuMotion = true;
+			m_ClosedMenuAt = ctx.Input().MousePos;
+		}
 		float curY = panel.Y + 4.0f + backH - m_NewAssetScrollY;
 
 		// Allow diagonal travel across sibling rows into the open submenu. A
@@ -1238,16 +1349,16 @@ bool ContentBrowserPanel::RenderNewAssetRow(Wui::WuiContext& ctx, Wui::WuiId row
 		if (m_WaitForMenuMotion && mouse != m_ClosedMenuAt) m_WaitForMenuMotion = false;
 		const bool allowSwitch = !compact && !m_NewCategoryPinned && !m_WaitForMenuMotion && now >= m_NewAssetSwitchAfter;
 
-		const Wui::WuiRect menuClip { panel.X + 1.0f, panel.Y + backH + 1.0f, panel.W - 2.0f, panel.H - backH - 2.0f };
+		const float rowWidth = panel.W - 8 - (maxScroll > 0 ? 12.0f : 0.0f);
+		const Wui::WuiRect menuClip { panel.X + 4, panel.Y + backH + 4, rowWidth, std::max(1.0f, panel.H - backH - 8) };
 		std::optional<Wui::ClipScope> menuClipScope(std::in_place, ctx, menuClip);
 
 		{
-			const Wui::WuiRect row { panel.X + 4.0f, curY, panel.W - 8.0f, itemH };
-			if (row.Y + row.H > panel.Y && row.Y < panel.Y + panel.H)
+			const Wui::WuiRect row { menuClip.X, curY, rowWidth, itemH };
+			if (ctx.ClipAllows(row))
 			{
 				const std::string label = Wui::Tr("asset.type.folder", "Folder");
-				const Wui::WuiId fId = Wui::HashId((std::string(idPrefix) + "folder").c_str());
-				if (Wui::MenuItem(ctx, fId, row, label, true, theme))
+				if (Wui::MenuCommand(ctx, navIds.front(), row, label, theme, "folder"))
 				{
 					QueueAssetCreation(ctx, "folder");
 					return true;
@@ -1272,28 +1383,32 @@ bool ContentBrowserPanel::RenderNewAssetRow(Wui::WuiContext& ctx, Wui::WuiId row
 		Wui::WuiRect activeSubmenuParentRow {};
 		const NewAssetCategory* activeCategory = nullptr;
 
-		for (size_t cIdx = 0; cIdx < s_NewAssetCategories.size(); ++cIdx)
+		Wui::WuiId focusLeaf = 0;
+		for (size_t cIdx = 0; cIdx < categories.size(); ++cIdx)
 		{
-			const auto& cat = s_NewAssetCategories[cIdx];
-			const Wui::WuiRect row { panel.X + 4.0f, curY, panel.W - 8.0f, itemH };
+			const auto& cat = categories[cIdx];
+			const Wui::WuiRect row { menuClip.X, curY, rowWidth, itemH };
 
-			if (row.Y + row.H > panel.Y && row.Y < panel.Y + panel.H)
+			if (ctx.ClipAllows(row))
 			{
-				const Wui::WuiId catId = Wui::HashId((std::string(idPrefix) + "cat." + cat.Id).c_str());
+				const Wui::WuiId catId = navIds[1 + cIdx];
 				if (m_ActiveNewAssetCategory == cat.Id)
 					Wui::PanelBackground(ctx, row, theme.ButtonHover, 2.0f);
 				const std::string catLabel = Wui::Tr(("panel.content_browser.new.cat." + cat.Id).c_str(), cat.Label.c_str())
 					+ (openLeft ? "  ◀" : "  ▶");
-				const bool clicked = Wui::MenuItem(ctx, catId, row, catLabel,
-					m_NewCategoryPinned && m_ActiveNewAssetCategory == cat.Id, true, theme);
+				const bool clicked = Wui::MenuCommand(ctx, catId, row, catLabel, theme, "folder")
+					|| (ctx.Focus() == catId && ctx.WasKeyPressed(KeyCodes::Right));
 				if (clicked || (allowSwitch && ctx.IsHovered(row)))
 				{
 					m_ActiveNewAssetCategory = cat.Id;
 					if (clicked)
 					{
 						m_NewCategoryPinned = true;
+						m_NewAssetSubmenuScrollY = 0;
 						m_WaitForMenuMotion = false;
 						m_NewAssetSwitchAfter = {};
+						if (!cat.TypeIds.empty())
+							focusLeaf = Wui::HashId((prefix + "sub." + cat.TypeIds.front()).c_str());
 					}
 				}
 
@@ -1319,17 +1434,17 @@ bool ContentBrowserPanel::RenderNewAssetRow(Wui::WuiContext& ctx, Wui::WuiId row
 		for (size_t uIdx = 0; uIdx < uncategorized.size(); ++uIdx)
 		{
 			const auto* desc = uncategorized[uIdx];
-			const Wui::WuiRect row { panel.X + 4.0f, curY, panel.W - 8.0f, itemH };
+			const Wui::WuiRect row { menuClip.X, curY, rowWidth, itemH };
 
-			if (row.Y + row.H > panel.Y && row.Y < panel.Y + panel.H)
+			if (ctx.ClipAllows(row))
 			{
 				if (allowSwitch && ctx.IsHovered(row))
 				{
 					m_ActiveNewAssetCategory.clear();
 				}
 				const std::string label = NewAssetMenuLabel(*desc);
-				const Wui::WuiId itemId = Wui::HashId((std::string(idPrefix) + "uncat." + desc->Id).c_str());
-				if (Wui::MenuItem(ctx, itemId, row, label, true, theme))
+				const Wui::WuiId itemId = navIds[1 + catCount + uIdx];
+				if (Wui::MenuCommand(ctx, itemId, row, label, theme, "add"))
 				{
 					QueueAssetCreation(ctx, desc->Id);
 					return true;
@@ -1339,19 +1454,30 @@ bool ContentBrowserPanel::RenderNewAssetRow(Wui::WuiContext& ctx, Wui::WuiId row
 		}
 
 		menuClipScope.reset();
+		if (maxScroll > 0)
+			Wui::ScrollBar(ctx, Wui::HashId((prefix + "categories.scroll").c_str()),
+				{panel.X + panel.W - 12, menuClip.Y, 8, menuClip.H}, totalDesiredH - 8 - backH,
+				menuClip.H, m_NewAssetScrollY, theme, false);
 
 		m_NewAssetSubmenuRect = {};
+		bool overSubmenu = false;
 		if (!compact && activeCategory && !m_ActiveNewAssetCategory.empty())
 		{
 			const Wui::WuiRect sub = RenderNewAssetSubmenu(ctx, idPrefix, activeSubmenuParentRow,
 				activeCategory->TypeIds, subX, subW, clampArea, theme);
 			if (!m_ActiveNewAssetCategory.empty())
 				m_NewAssetSubmenuRect = sub;
-			if (sub.Contains(ctx.Input().MousePos))
-				return true;
+			overSubmenu = sub.Contains(ctx.Input().MousePos);
 		}
 
-		return panel.Contains(ctx.Input().MousePos);
+		// A key that opened the category must not also activate its first item.
+		if (focusLeaf && !m_ActiveNewAssetCategory.empty())
+		{
+			ctx.SetFocus(focusLeaf);
+			if (compact)
+				ctx.Persist<Creation::Hint>(Wui::HashId((prefix + "sub.hint").c_str()), {}).Update(ctx);
+		}
+		return overSubmenu || panel.Contains(ctx.Input().MousePos);
 	}
 void ContentBrowserPanel::NotifyAssetFailure(const std::string& error){
 		const std::string text = Wui::Tr("panel.content_browser.new.failed", "Could not create asset: ") + error;
@@ -1403,6 +1529,12 @@ void ContentBrowserPanel::ApplyRename(const std::filesystem::path& target, const
 
 
 void ContentBrowserPanel::StartRename(Wui::WuiContext& ctx, const std::filesystem::path& path){
+		if (Editor::ContainsProtectedThemeAssets(path))
+		{
+			if (m_TreeRenameTarget == path) m_TreeRenameTarget.clear();
+			m_Host.Notify(NewAssetReadOnlyMessage());
+			return;
+		}
 		m_Model.RenameTarget = path;
 		m_Model.RenameExtension = UiAssetOperations::Extension(path).u8string();
 		m_Model.RenameEdit = UiAssetOperations::Stem(path).u8string();
@@ -1416,9 +1548,9 @@ void ContentBrowserPanel::StartRename(Wui::WuiContext& ctx, const std::filesyste
 void ContentBrowserPanel::RenderRenameField(Wui::WuiContext& ctx, const std::filesystem::path& path, const Wui::WuiRect& rect, const Wui::WuiTheme& theme){
 		const Wui::WuiId renameId = Wui::HashId("browser.rename");
 		const bool cancelRequested = ctx.Focus() == renameId && ctx.IsKeyPressed(KeyCodes::Escape);
-		std::string error = RenameErrorFor(path, m_Model.RenameEdit);
+		std::string error = CheckedRenameError(path, m_Model.RenameEdit);
 		const bool submitted = Wui::TextFieldEx(ctx, renameId, rect, m_Model.RenameEdit, theme, error);
-		if (submitted || ctx.Focus() != renameId) error = RenameErrorFor(path, m_Model.RenameEdit);
+		if (submitted || ctx.Focus() != renameId) error = CheckedRenameError(path, m_Model.RenameEdit);
 		if (cancelRequested)
 		{
 			m_Model.RenameTarget.clear();

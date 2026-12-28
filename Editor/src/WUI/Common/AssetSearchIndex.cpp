@@ -18,49 +18,28 @@ namespace World::Editor
     namespace fs = std::filesystem;
     std::string AssetExtensionsForType(const std::string& type)
     {
-        static const std::unordered_map<std::string, std::string> types {
-            {"material",".wmat"}, {"physicsmaterial",".wphysmat"}, {"physmat",".wphysmat"},
-            {"physicalmaterial",".wphysmat"}, {"texture",".wtex"}, {"texture2d",".wtex"},
-            {"textureasset",".wtex"}, {"texturesource",".png|.jpg|.jpeg|.tga|.bmp"},
-            {"image",".wtex|.png|.jpg|.jpeg|.bmp|.tga"}, {"mesh",".wmodel"}, {"model",".wmodel"},
-            {"staticmesh",".wmodel"}, {"wmodel",".wmodel"}, {"modelsource",".gltf|.glb|.fbx|.obj"},
-            {"skeleton",".wskeleton"}, {"wskeleton",".wskeleton"}, {"animationclip",".wclip"},
-            {"wanimationclip",".wclip"}, {"animation clip",".wclip"}, {"clip",".wclip"},
-            {"animation",".wclip"}, {"animgraph",".wanimgraph"}, {"animationgraph",".wanimgraph"},
-            {"motionmatching",".wmm"}, {"motionmatchingdb",".wmm"}, {"wmm",".wmm"},
-            {"posespacedeformer",".wpsd"}, {"psd",".wpsd"}, {"wpsd",".wpsd"},
-            {"spriteatlas",".watlas"}, {"atlas",".watlas"}, {"textureatlas",".watlas"},
-            {"spriteanimation",".wanim"}, {"animation2d",".wanim"}, {"tilemap",".wtilemap"},
-            {"ruletile",".wruletile"}, {"rule",".wruletile"}, {"autotile",".wruletile"},
-            {"prefab",".wprefab"}, {"scene",".wlevel"}, {"level",".wlevel"}, {"shader",".slang"},
-            {"materialshader",".slang"}, {"script",".lua|.luau"}, {"uidocument",".wui|.ui.luau"},
-            {"ui",".wui|.ui.luau"}, {"uitheme",".wuitheme"}, {"curve",".wcurve"},
-            {"levelsequence",".wseq"}, {"sequence",".wseq"}, {"wsequence",".wseq"},
-            {"cloth",".wcloth"}, {"wcloth",".wcloth"}, {"foliage",".wfoliage"}, {"terrain",".wterrain"},
-            {"pcg",".wpcg|.wpcggraph"}, {"pcgrule",".wpcg|.wpcggraph"}, {"input",".weinput"},
-            {"behaviortree",".wbt|.wbehaviortree"}, {"bt",".wbt|.wbehaviortree"}, {"behaviortreeasset",".wbt|.wbehaviortree"},
-            {"blackboard",".wbb|.wblackboard"}, {"bb",".wbb|.wblackboard"}, {"blackboardasset",".wbb|.wblackboard"},
-            {"eqs",".weqs|.weqsquery"}, {"eqsquery",".weqs|.weqsquery"}, {"eqsasset",".weqs|.weqsquery"},
-            {"envquery",".weqs|.weqsquery"}, {"vfx",".wvfx|.wparticle"}, {"particle",".wvfx|.wparticle"},
-            {"visualeffect",".wvfx|.wparticle"}, {"effect",".wvfx|.wparticle"},
-            {"audio",".waudio|.wav|.mp3|.ogg|.flac"}, {"sound",".wsound|.waudio|.wav|.mp3|.ogg|.flac"},
-            {"soundevent",".wsound|.waudio|.wav|.mp3|.ogg|.flac"}, {"font",".ttf|.otf"}
-        };
-        auto key = AssetSearch::Lower(type);
-        key.erase(std::remove(key.begin(),key.end(),' '),key.end());
-        if (key=="beziercurve") key="curve";
-        if (key=="gltf" || key=="fbx") key="modelsource";
+        const auto key = AssetTypeNameKey(type);
+        // These are field contracts, not file kinds. In particular, an audio
+        // clip input must not start accepting a sound event that references it.
+        if (key == "audio") return ".waudio|.wav|.mp3|.ogg|.flac";
+        if (key == "image") return ".wtex|.png|.jpg|.jpeg|.bmp|.tga";
         if (key == "asset")
         {
             static const std::string all = [] {
                 std::string result;
-                for (const auto& entry : types) result += entry.second + "|";
+                for (const auto& definition : EditorAssetDefinitions)
+                {
+                    if (definition.Type.Kind == EditorAssetKind::CppSource ||
+                        definition.Type.Kind == EditorAssetKind::CppHeader) continue;
+                    if (!result.empty()) result += "|";
+                    result += definition.Extensions;
+                }
                 return result;
             }();
             return all;
         }
-        const auto it = types.find(key);
-        return it == types.end() ? std::string() : it->second;
+        const auto* definition = AssetDefinitionForName(type);
+        return definition ? definition->Extensions : std::string();
     }
 }
 
@@ -77,11 +56,17 @@ namespace World::Editor::AssetSearch
     bool Matches(const std::string& path, const std::string& suffixes)
     {
         const auto name = Lower(path);
+        // .ui.luau is a layout, including in a mixed suffix list such as
+        // ".lua|.luau|.wui". Only an explicit .ui.luau entry admits it.
+        constexpr std::string_view layout = ".ui.luau";
+        const bool ui = name.size() >= layout.size() && name.compare(name.size()-layout.size(), layout.size(), layout) == 0;
         for (size_t begin = 0; begin < suffixes.size();)
         {
             const size_t end = suffixes.find('|', begin);
             const auto len = (end == std::string::npos ? suffixes.size() : end) - begin;
-            if (len && len <= name.size() && name.compare(name.size() - len, len, suffixes, begin, len) == 0)
+            if (len && len <= name.size() && (!ui || len >= layout.size()) &&
+                std::equal(suffixes.begin()+begin, suffixes.begin()+begin+len, name.end()-len,
+                    [](char a, char b) { return (a >= 'A' && a <= 'Z' ? a + 'a' - 'A' : a) == b; }))
                 return true;
             if (end == std::string::npos) break;
             begin = end + 1;
@@ -201,8 +186,11 @@ namespace World::Editor::AssetSearch
                 snapshot.Rows.push_back({i,{file.Path,{},file.Name,file.Source},Lower(file.Name)});
                 if (file.Slices.empty()) continue;
                 const auto source=file.Source.empty()?file.Name:file.Source.substr(0,file.Source.size()-file.Extension.size())+"· "+file.Name;
-                for (const auto& slice : file.Slices)
-                    snapshot.Rows.push_back({i,{file.Path,slice.Name,slice.Name,source},Lower(slice.Name)});
+                for (size_t k=0; k<file.Slices.size(); ++k)
+                {
+                    const auto& slice = file.Slices[k];
+                    snapshot.Rows.push_back({i,{file.Path,slice.Name,slice.Name,source},Lower(slice.Name),k});
+                }
             }
             std::sort(snapshot.Rows.begin(),snapshot.Rows.end(),[](const SearchRow& a,const SearchRow& b){
                 return a.Item.Name!=b.Item.Name?a.Item.Name<b.Item.Name:a.Item.Path<b.Item.Path;
@@ -226,15 +214,21 @@ namespace World::Editor::AssetSearch
                     const auto entry = *it;
                     const auto& path = entry.path();
                     const auto filename = path.filename().generic_u8string();
-                    if (filename.empty() || filename[0] == '.' || entry.is_symlink(ec))
+                    // These leading components already denote mounts or legacy
+                    // aliases. Indexing them as ordinary subfolders would make
+                    // DiskPath/LogicalPath point to a different physical file.
+                    // Skip them before inserting a key into the shared lookup.
+                    const auto first = it.depth() == 0 ? Lower(filename) : std::string();
+                    const bool reserved = fromEngine ? first == "content" : first == "assets" || first == "engine";
+                    if (filename.empty() || filename[0] == '.' || reserved || entry.is_symlink(ec))
                         it.disable_recursion_pending();
                     else if (entry.is_regular_file(ec) && path.has_extension())
                     {
                         auto logical = (fromEngine ? "engine/" : "") + path.lexically_relative(root).generic_u8string();
                         auto lower = Lower(logical);
-                        const auto ext = Lower(path.extension().generic_u8string());
+                        const auto ext = LowerExtension(path);
                         if (ext != ".entity" && ext != ".bak" && ext != ".tmp" && ext != ".meta" && ext != ".wtexc" &&
-                            !Matches(lower,".wmat.png|.wmodel.png|.wprefab.png|.wlevel.png|.wvfx.png|.wui.png"))
+                            !Matches(lower,".wmat.png|.wmodel.png|.wprefab.png|.wlevel.png|.wvfx.png|.wui.png|.ui.luau.png|.wuitheme.png|.wuipackage.png"))
                         {
                             const auto stamp = entry.last_write_time(ec).time_since_epoch().count();
                             const auto size = entry.file_size(ec);
@@ -247,7 +241,9 @@ namespace World::Editor::AssetSearch
                                 {
                                     modified = true;
                                     File file;
-                                    file.Path = logical; file.Name = path.stem().generic_u8string();
+                                    file.Path = logical;
+                                    file.Kind = DescribeAssetType(path, false).Kind;
+                                    file.Name = filename.substr(0, filename.size() - ext.size());
                                     file.Folder = fs::u8path(logical).parent_path().generic_u8string();
                                     file.Engine = fromEngine; file.Stamp = stamp; file.Size = size;
                                     file.Extension = ext; file.Search = std::move(lower);
@@ -354,7 +350,7 @@ namespace World::Editor::AssetSearch
                     s.Failed = false;
                 }
             }
-            catch (...) { s.Failed = true; }
+            catch (...) { if (s.Started == s.Epoch) s.Failed = true; }
             s.Next = now + std::chrono::seconds(10);
         }
         if (!s.Job.valid() && (s.Dirty || now >= s.Next))

@@ -72,6 +72,8 @@ namespace World::Wui
 		WuiId Modal = 0;
 		uint64_t ModalPanel = 0, PopupPanel = 0;
 		WuiId Popup = 0;
+		WuiId ContextMenu = 0;
+		int PopupLayer = 1;
 		std::vector<WuiPanelTarget> Panels;
 		std::unordered_map<uint64_t, uint64_t> FocusOwners;
 		std::vector<WuiTreeNode> Nodes;
@@ -110,6 +112,8 @@ namespace World::Wui
 		const uint64_t Mount;
 		WuiTreeFrame Candidate, Presented;
 		bool Ready = false, Building = false;
+		// Layout is still provisional until EndAutoPopup fits it to the viewport.
+		int MeasuringPopup = 0;
 		uint64_t ActivePanel = 0;
 		struct NumericKey
 		{
