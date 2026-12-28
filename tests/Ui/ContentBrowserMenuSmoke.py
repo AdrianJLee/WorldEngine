@@ -146,8 +146,8 @@ def editor(exe, project, out, label, width=1920, restore_layout=None, ui_scale=1
         check(process.returncode == 0, (process.returncode, log))
 
 
-def same_frame_clicks(send, first, last, after):
-    """Post a burst to this hidden Editor only. AI commands individually cross frame boundaries."""
+def native_mouse(send):
+    """Post only to the main window of this isolated hidden Editor."""
     import ctypes
     from ctypes import wintypes
 
@@ -172,7 +172,15 @@ def same_frame_clicks(send, first, last, after):
 
     def post(message, point, buttons=0):
         x, y = point
-        check(user.PostMessageW(hwnd, message, buttons, x | (y << 16)), ("PostMessageW", message, point))
+        check(user.PostMessageW(hwnd, message, buttons, (x & 0xffff) | ((y & 0xffff) << 16)),
+              ("PostMessageW", message, point))
+
+    return post
+
+
+def same_frame_clicks(send, first, last, after, kind="asset-slice"):
+    """AI commands individually cross frame boundaries, so use Win32 for the burst."""
+    post = native_mouse(send)
 
     ids = [str(widget(key)) for key, _ in (first, last)]
     for _ in range(3):
@@ -202,7 +210,7 @@ def same_frame_clicks(send, first, last, after):
     # Release on a different tile and move back before paint. The cancellation record
     # identifies the captured generation, whereas the press identifies the widget ID.
     target = next(n for n in send("ui.tree") if n["window"] == "main" and n["panel"] == "content_browser"
-                  and n["kind"] == "asset-slice" and str(n["id"]) == ids[0] and n["interactive"])
+                  and n["kind"] == kind and str(n["id"]) == ids[0] and n["interactive"])
     origin = first[1]
     for _ in range(3):
         previous = set(send("ops.tail", count=80).splitlines())
@@ -249,6 +257,42 @@ def exercise(send, project, out, compact=False):
     def click(x, y, button="left"):
         mouse("press", x, y, button)
         mouse("release", x, y, button)
+
+    def root_input():
+        keys = ["browser.root." + name for name in ("content", "engine-content", "project-sources")]
+        content, engine, sources = map(center, keys)
+        post = native_mouse(send)
+
+        def matches(index):
+            tree = nodes()
+            current = [k for k in keys if "selected" in tree.get(widget(k), {}).get("states", "")]
+            if current != [keys[index]]:
+                return False
+            directory = Path(tree[widget(current[0])]["value"])
+            entries = [n["value"] for n in tree.values() if n["kind"] == "asset-slice"]
+            expected = ("ai", "materials", "GameProject.cpp")[index]
+            return (expected in entries and (index != 1 or "ai" not in entries)
+                    and all((directory / path).exists() for path in entries))
+
+        wait("initial content root", lambda: matches(0))
+        # Button coordinates supersede the previous move. A subsequent hover
+        # does not own either edge, even when all four messages land together.
+        post(0x0200, content)
+        post(0x0201, engine, 1)
+        post(0x0202, engine)
+        post(0x0200, sources)
+        wait("engine root without a preceding move", lambda: matches(1))
+        mouse("press", *content)
+        check(matches(1), "press changed root before release")
+        mouse("release", *sources)
+        check(matches(1), "cross-target release switched roots")
+        for index in (2, 0, 1, 0, 1, 2):
+            click(*center(keys[index]))
+            wait("single click " + keys[index], lambda: matches(index))
+        # Reverse paint order. Both commands must run in native release order.
+        same_frame_clicks(send, (keys[1], engine), (keys[0], content), sources, "list-item")
+        wait("last native root click wins", lambda: matches(0))
+        print("PASS: root selection, native coordinates, release ownership and click order", flush=True)
 
     def browser_input():
         def selected(path):
@@ -313,9 +357,24 @@ def exercise(send, project, out, compact=False):
         check(widget("browser.crumb.1") not in nodes(), "Release outside navigated the tree")
 
         # Move a real sample file into a tree folder and back via the visible breadcrumb.
-        drag(center(file_key), center(tree))
+        # Dropping into a folder and immediately clicking a different root
+        # must finish the move against the original content root.
+        post = native_mouse(send)
+        start, dest = center(file_key), center(tree)
+        post(0x0200, start)
+        post(0x0201, start, 1)
+        wait("armed file drag", lambda: "drag/press file:" + source.name in send("ops.tail", count=12))
+        post(0x0200, dest, 1)
+        wait("active file drag", lambda: "drag/active file:" + source.name in send("ops.tail", count=12))
+        engine = center("browser.root.engine-content")
+        post(0x0202, dest)
+        post(0x0201, engine, 1)
+        post(0x0202, engine)
         wait("drop into ai", lambda: moved.is_file() and not source.exists())
         check(moved.read_bytes() == original, "File contents changed on drop")
+        wait("click after drop", lambda: "selected" in row("browser.root.engine-content")["states"])
+        click(*center("browser.root.content"))
+        row(tree)
         click(*center(tree))
         nested = "browser.slice.ai/" + source.name
         row(nested)
@@ -404,6 +463,7 @@ def exercise(send, project, out, compact=False):
         print("Compact navigation, Back, Escape and leaf creation passed", flush=True)
         return
 
+    root_input()
     browser_input()
     open_new("left")
     for category, leaf in (("material", "shader"), ("vfx", "vfx"), ("2d", "tilemap"),

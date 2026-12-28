@@ -21,7 +21,7 @@ REPLACEMENT = FOLDER + "/pbr_ceramic_white.wmat"
 GROUP = "Showcase metals"
 FIELD = widget(f"World::{COMPONENT}/{len(PROP)}/{PROP}")
 BAR = "browser.favorites."
-STAR = "browser.star.grid."
+MARK = "browser.favorite-mark."
 ENTRY = BAR + "entry."
 MENU = BAR + "menu."
 LABEL = "favorites"
@@ -69,6 +69,18 @@ class Session:
         point = self.point(key)
         for event in ("move", "press", "release"):
             self.mouse(event, point, button)
+
+    def mark(self, key, view="grid"):
+        badge = self.need(MARK + view + "." + key, kind="badge", value=key, interactive=False)
+        self.absent("browser.star." + view + "." + key)
+        x, y, w, h = badge["rect"]
+        check(0 < w <= 8 and 0 < h <= 8, ("favorite indicator size", badge))
+        if view in ("grid", "list"):
+            left, top, width, height = self.need("browser.slice." + key)["rect"]
+            check(0 <= left + width - x - w <= 8, ("mark at trailing edge", badge))
+            if view == "grid":
+                check(0 <= y - top <= 8, ("mark in upper right corner", badge))
+        return round(x + w / 2), round(y + h / 2)
 
     def drag(self, source, destination, after=False):
         start = self.point(source)
@@ -154,26 +166,44 @@ class Session:
         self.need(BAR + "toggle", value="collapsed 0")
         self.click("browser.slice.ai")
         self.need("browser.selection", value="ai")
-        # A star overlaps its tile. A release on the surrounding tile belongs to neither.
-        start, end = self.point(STAR + FOLDER), self.point("browser.slice." + FOLDER)
-        self.mouse("move", start)
-        self.mouse("press", start)
-        self.need(STAR + FOLDER, value="off")
-        self.mouse("move", end)
-        self.mouse("release", end)
-        self.need(BAR + "toggle", value="collapsed 0")
-        self.need("browser.selection", value="ai")
-        self.click(STAR + FOLDER)
-        self.need(STAR + FOLDER, value="on")
-        self.need("browser.star.tree." + FOLDER, value="on")
+        # The tree and tile share a favorite. Neither badge can own a click.
+        for view in ("tree", "grid"):
+            self.absent("browser.star." + view + "." + FOLDER)
+            self.absent(MARK + view + "." + FOLDER)
+        self.click("browser.tree." + FOLDER, "right")
+        self.click("browser.tree.menu.favorite")
+        self.mark(FOLDER, "tree")
+        point = self.mark(FOLDER)
         self.need("browser.selection", value="ai")
         self.entries({FOLDER: ("", True)})
+        for event in ("move", "press", "release"):
+            self.mouse(event, point)
+        self.need("browser.selection", value=FOLDER)
+        self.entries({FOLDER: ("", True)})
+        self.click("browser.slice." + FOLDER, "right")
+        self.click("browser.item.unstar")
+        self.absent(MARK + "grid." + FOLDER)
+        self.absent(MARK + "tree." + FOLDER)
+        self.entries({})
+        self.click("browser.slice." + FOLDER, "right")
+        self.click("browser.item.star")
+        self.mark(FOLDER)
+        self.capture("grid-mark")
+        self.click("browser.more")
+        self.click("browser.toolbar.menu.2")
+        self.mark(FOLDER, "list")
+        self.capture("list-mark")
+        self.click("browser.more")
+        self.click("browser.toolbar.menu.2")
+        self.mark(FOLDER)
         self.click("browser.tree." + FOLDER)
         self.need("browser.crumb.1", label=FOLDER, value="current")
-        self.need(STAR + ORIGINAL, value="off")
-        self.click(STAR + ORIGINAL)
-        self.need(STAR + ORIGINAL, value="on")
-        self.need("browser.selection", value="")
+        self.need("browser.slice." + ORIGINAL)
+        self.absent(MARK + "grid." + ORIGINAL)
+        self.click("browser.slice." + ORIGINAL, "right")
+        self.click("browser.item.star")
+        self.mark(ORIGINAL)
+        self.need("browser.selection", value=ORIGINAL)
         self.need(BAR + "toggle", value="collapsed 2")
         self.click(BAR + "toggle")
         self.need(ENTRY + ORIGINAL, value=ORIGINAL)
@@ -216,7 +246,7 @@ class Session:
         self.click(MENU + "locate")
         self.need("browser.selection", value=ORIGINAL)
         self.need("browser.crumb.1", label=FOLDER, value="current")
-        self.need(STAR + ORIGINAL, value="on")
+        self.mark(ORIGINAL)
         self.capture("located")
 
         path, moved = self.assets / ORIGINAL, self.assets / RENAMED
@@ -231,7 +261,7 @@ class Session:
         check(moved.read_bytes() == initial, "rename rewrote material contents")
         self.need(ENTRY + RENAMED, value=RENAMED)
         self.absent(ENTRY + ORIGINAL)
-        self.need(STAR + RENAMED, value="on")
+        self.mark(RENAMED)
         self.need("browser.selection", value=RENAMED)
         doc = self.entries({FOLDER: ("", True), RENAMED: (group, False)})
         check(any(e.get("assetId") == identity and e["key"] == RENAMED for e in doc["entries"]), doc)
@@ -273,7 +303,7 @@ class Session:
         self.click(part("star:" + SECOND))
         self.need(part("star:" + SECOND), value="on")
         self.need(ENTRY + SECOND, value=SECOND)
-        self.need(STAR + SECOND, value="on")
+        self.mark(SECOND)
         self.entries({RENAMED: (group, False), SECOND: ("", False)})
         self.click(part("cancel"))
         self.absent(part("asset.search"))
@@ -311,7 +341,7 @@ class Session:
             self.click(ENTRY + REPLACEMENT, "right")
             self.click(MENU + "locate")
             self.need("browser.selection", value=REPLACEMENT)
-            self.need(STAR + REPLACEMENT, value="on")
+            self.mark(REPLACEMENT)
             self.capture("relinked")
         finally:
             if held.exists() and not file.exists():

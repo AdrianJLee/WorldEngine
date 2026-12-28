@@ -258,17 +258,18 @@ namespace World
 		glfwSetMouseButtonCallback(m_Window, [](GLFWwindow* window, int button, int action, int mods)
 			{
 				WindowData& data = *(WindowData*)glfwGetWindowUserPointer(window);
+				const auto position = std::exchange(data.ButtonPosition, std::nullopt);
 				switch (action)
 				{
 					case GLFW_PRESS:
 					{
-						MouseButtonPressedEvent event(button);
+						MouseButtonPressedEvent event(button, position);
 						if (data.EventCallback) data.EventCallback(event);
 						break;
 					}
 					case GLFW_RELEASE:
 					{
-						MouseButtonReleasedEvent event(button);
+						MouseButtonReleasedEvent event(button, position);
 						if (data.EventCallback) data.EventCallback(event);
 						break;
 					}
@@ -291,7 +292,14 @@ namespace World
 
 		glfwSetWindowFocusCallback(m_Window, [](GLFWwindow* window, int focused)
 			{
-				(void)focused;
+				if (!focused)
+				{
+					auto& data = *static_cast<WindowData*>(glfwGetWindowUserPointer(window));
+					// GLFW synthesizes releases after this callback. They must not click.
+					data.ButtonPosition.reset();
+					WindowLostFocusEvent event;
+					if (data.EventCallback) data.EventCallback(event);
+				}
 				if (const HWND hwnd = glfwGetWin32Window(window))
 				{
 					if (auto* self = reinterpret_cast<WindowsWindow*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA)))
@@ -869,7 +877,15 @@ namespace World
 		if (self)
 		{
 			#ifdef WLD_PLATFORM_WINDOWS
-			if (msg == WM_INPUT)
+			// GLFW's button callback omits coordinates. A preceding WM_MOUSEMOVE
+			// is not guaranteed, and a live cursor query can see a later event.
+			if (msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP || msg == WM_RBUTTONDOWN ||
+				msg == WM_RBUTTONUP || msg == WM_MBUTTONDOWN || msg == WM_MBUTTONUP)
+			{
+				self->m_Data.ButtonPosition = glm::vec2(static_cast<short>(LOWORD(lParam)),
+					static_cast<short>(HIWORD(lParam)));
+			}
+			else if (msg == WM_INPUT)
 			{
 				int dx = 0, dy = 0;
 				Platform::WindowsRawInput::ProcessMessage(lParam, dx, dy);

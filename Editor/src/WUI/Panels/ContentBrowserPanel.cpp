@@ -395,9 +395,8 @@ void ContentBrowserPanel::RenderGridSlices(Wui::WuiContext& ctx, const Wui::WuiR
 			Wui::HighlightOutline(ctx, cell, stroke, theme.Radius, thickness);
 
 			interact(slice.Path, cell, slice.IsDir);
-			if (SupportsFavorites())
-				RenderFavoriteStar(ctx, { cell.X + cell.W - 24.0f, cell.Y + gap + kSliceIconSize - 20.0f, 20.0f, 20.0f },
-					slice.ThumbnailPath, slice.IsDir, "grid", theme);
+			RenderFavoriteMark(ctx, { cell.X + cell.W - theme.PadSmall - gap, cell.Y + theme.PadSmall, gap, gap },
+				slice.ThumbnailPath, "grid", theme);
 			if (!treeRenameDrawn && m_Model.RenameTarget == slice.Path)
 				RenderRenameField(ctx, slice.Path,
 					{ cell.X + gap, nameY - 1.0f, textBudget, nameSize + 4.0f }, theme);
@@ -462,8 +461,7 @@ void ContentBrowserPanel::RenderListSlices(Wui::WuiContext& ctx, const Wui::WuiR
 						: (slice.Kind == EditorAssetKind::Shader ? kShaderIconTint : theme.TextBright), theme);
 
 			const float nameX = row.X + theme.PadSmall * 2.0f + kListIconSize;
-			const bool showStar = SupportsFavorites() && nameW >= 64.0f;
-			const float nameBudget = std::max(0.0f, nameW - (nameX - row.X) - theme.PadSmall - (showStar ? 24.0f : 0.0f));
+			const float nameBudget = std::max(0.0f, nameW - (nameX - row.X) - theme.PadSmall);
 			const std::string nameText = EllipsizeToWidth(ctx, slice.Name, nameBudget, theme.FontSizeBody);
 			if (!nameText.empty())
 				Wui::LiteralLabel(ctx, { nameX, row.Y, nameBudget, row.H }, nameText, theme.Text, theme.FontSizeBody);
@@ -498,16 +496,16 @@ void ContentBrowserPanel::RenderListSlices(Wui::WuiContext& ctx, const Wui::WuiR
 			const std::string sizeText = slice.IsDir
 				? std::string("-")
 				: FormatBytes(static_cast<size_t>(slice.SizeKnown ? slice.Size : FileSize(slice.Path)));
+			const float markWidth = theme.PadSmall + theme.Pad;
+			const bool marked = RenderFavoriteMark(ctx, { row.X + row.W - markWidth, row.Y, theme.Pad, row.H },
+				slice.ThumbnailPath, "list", theme);
 			const std::string sizeShown = EllipsizeToWidth(ctx, sizeText,
-				std::max(0.0f, sizeW - theme.PadSmall * 2.0f), smallSize);
+				std::max(0.0f, sizeW - theme.PadSmall * 2.0f - (marked ? markWidth : 0.0f)), smallSize);
 			if (!sizeShown.empty())
 				Wui::Label(ctx, { sizeX + theme.PadSmall, row.Y + (row.H - smallSize) * 0.5f },
 					sizeShown, theme.TextMuted, smallSize);
 
 			interact(slice.Path, row, slice.IsDir);
-			if (showStar)
-				RenderFavoriteStar(ctx, { typeX - 24.0f, row.Y + (row.H - 20.0f) * 0.5f, 20.0f, 20.0f },
-					slice.ThumbnailPath, slice.IsDir, "list", theme);
 			if (!treeRenameDrawn && m_Model.RenameTarget == slice.Path)
 				RenderRenameField(ctx, slice.Path, { nameX, row.Y + 1.0f, nameBudget, row.H - 2.0f }, theme);
 		}

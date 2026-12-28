@@ -168,16 +168,36 @@ namespace World
 		return ok;
 	}
 
-	void ContentBrowserPanel::RenderFavoriteStar(WuiContext& ctx, const WuiRect& rect, const std::string& key,
-		bool folder, const char* source, const WuiTheme& theme)
+	bool ContentBrowserPanel::RenderFavoriteMark(WuiContext& ctx, const WuiRect& slot, const std::string& key,
+		const char* source, const WuiTheme& theme)
 	{
-		auto& service = AssetFavoritesService::Get();
-		const bool starred = service.Contains(key);
-		const auto tip = starred ? Wui::Tr("panel.content_browser.favorites.remove", "Remove from favorites")
-			: Wui::Tr("panel.content_browser.favorites.add", "Add to favorites");
-		const auto id = PanelTargets::Id(std::string("browser.star.") + source + "." + key);
-		if (FavoriteButton(ctx, id, rect, starred, theme, tip + "\n" + key))
-			FavoriteResult(service.Toggle(key, folder));
+		if (!SupportsFavorites() || key.empty() || !AssetFavoritesService::Get().Contains(key))
+			return false;
+
+		// Leave all pointer and keyboard input with the underlying item.
+		const float size = std::min({ theme.PadSmall * 1.5f, slot.W, slot.H });
+		const WuiRect mark { slot.X + (slot.W - size) * 0.5f, slot.Y + (slot.H - size) * 0.5f, size, size };
+		const auto visible = ctx.ClippedRect(mark);
+		if (visible.W <= 0.0f || visible.H <= 0.0f)
+			return true; // Keep the row's text budget stable as it scrolls out of view.
+		PanelBackground(ctx, mark, theme.Warning, size * 0.5f);
+
+		auto& tree = WuiAccessibility::Get();
+		if (tree.Enabled())
+		{
+			WuiAccessNode node;
+			node.Id = PanelTargets::Id(std::string("browser.favorite-mark.") + source + "." + key);
+			node.Window = tree.CurrentWindow();
+			node.Panel = tree.CurrentPanel();
+			node.Kind = "badge";
+			node.Label = Wui::Tr("panel.content_browser.favorites.title", "Favorites");
+			node.Value = key;
+			node.Rect = visible;
+			node.Interactive = false;
+			node.Localized = true;
+			tree.Register(node);
+		}
+		return true;
 	}
 
 	bool ContentBrowserPanel::SetSelectionFavorite(bool add, const std::string& group)
@@ -825,7 +845,12 @@ namespace World
 					const float top = list.Y + i * RowHeight - ui.SpriteScroll;
 					if (top + RowHeight <= list.Y || top >= list.Y + list.H) continue;
 					const auto key = path + "#" + slice.Name;
-					RenderFavoriteStar(ctx, { x, top, RowHeight, RowHeight }, key, false, "sprite", theme);
+					const bool starred = service.Contains(key);
+					const auto tip = starred ? Wui::Tr("panel.content_browser.favorites.remove", "Remove from favorites")
+						: Wui::Tr("panel.content_browser.favorites.add", "Add to favorites");
+					if (FavoriteButton(ctx, PanelTargets::Id("browser.star.sprite." + key),
+						{ x, top, RowHeight, RowHeight }, starred, theme, tip + "\n" + key))
+						FavoriteResult(service.Toggle(key, false));
 					LiteralLabel(ctx, { x + 32, top, width - 32 - ScrollWidth, RowHeight },
 						slice.Name, theme.Text, theme.FontSizeBody);
 				}

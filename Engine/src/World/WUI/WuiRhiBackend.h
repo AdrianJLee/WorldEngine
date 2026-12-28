@@ -26,6 +26,8 @@ namespace World::Wui
 		static void FeedKey(uint32_t keyCode, bool down, bool repeat);
 		static void FeedChar(uint32_t codepoint);
 		static void FeedMouseButton(int button, bool down);
+		static void FeedMouseButton(const MouseButtonEvent& event, bool down) { s_Input.OnMouseButton(event, down); }
+		static void CancelHeldButtons() { s_Input.CancelHeldButtons(); }
 		static void FeedMouseMove(float x, float y);
 		static void FeedMouseScroll(float dx, float dy);
 		static void ResetMouseState();
@@ -52,6 +54,8 @@ namespace World::Wui
 		void LocalKey(uint32_t keyCode, bool down, bool repeat) { m_LocalInput.OnKey(keyCode, down, repeat); }
 		void LocalChar(uint32_t codepoint) { m_LocalInput.OnChar(codepoint); }
 		void LocalMouseButton(int button, bool down) { m_LocalInput.OnMouseButton(button, down); }
+		void LocalMouseButton(const MouseButtonEvent& event, bool down) { m_LocalInput.OnMouseButton(event, down); }
+		void LocalCancelHeldButtons() { m_LocalInput.CancelHeldButtons(); }
 		void LocalMouseMove(float x, float y) { m_LocalInput.OnMouseMove(x, y); }
 		void LocalMouseScroll(float dx, float dy) { m_LocalInput.OnMouseScroll(dx, dy); }
 		void LocalResetMouseState() { m_LocalInput.ResetMouseState(); }

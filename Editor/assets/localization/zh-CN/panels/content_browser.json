@@ -279,6 +279,7 @@
   "panel.content_browser.item.create_tilemap_from_atlas": "基于该图集创建 2D 瓦片地图",
   "panel.content_browser.item.open_tilemap_editor": "打开 2D 瓦片地图编辑器",
   "panel.content_browser.root.engine_content": "引擎内容库",
+  "panel.content_browser.root.engine_content.tooltip": "浏览引擎自带的材质、模型、纹理和动画等资产。",
   "panel.content_browser.ui_designer_unavailable": "当前编辑器会话不可用 UI 设计器",
   "panel.content_browser.item.open": "打开",
   "panel.content_browser.item.edit_physmat": "编辑物理材质",

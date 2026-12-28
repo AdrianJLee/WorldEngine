@@ -6,6 +6,8 @@
 
 #include <unordered_set>
 
+namespace World { class MouseButtonEvent; }
+
 namespace World::Wui
 {
 	// Surround synchronous native message dispatch only. Ownership follows
@@ -26,6 +28,8 @@ namespace World::Wui
 		void OnKey(uint32_t keyCode, bool down, bool repeat);
 		void OnChar(uint32_t codepoint);
 		void OnMouseButton(int button, bool down);
+		void OnMouseButton(const MouseButtonEvent& event, bool down);
+		void CancelHeldButtons();
 		void OnMouseMove(float x, float y);
 		void OnMouseScroll(float dx, float dy);
 		void ResetMouseState();
@@ -40,8 +44,9 @@ namespace World::Wui
 
 	private:
 		friend struct WuiInputCollectorProbe;
-		enum class PressSource : uint8_t { Pending, Physical, Injected };
+		enum class PressSource : uint8_t { Pending, Physical, AwaitingRelease, Injected };
 		void SyncButton(int button, bool hardwareDown, double now);
+		void CancelButton(int button);
 		void Append(WuiEventKind kind, uint32_t code = 0, glm::vec2 scroll = {});
 		std::vector<WuiInputEvent> m_Events;
 		uint64_t m_Mount = 0;

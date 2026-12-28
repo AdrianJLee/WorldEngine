@@ -2,6 +2,7 @@
 #include "World/Core/Window.h"
 
 #include <GLFW/glfw3.h>
+#include <optional>
 
 namespace World
 {
@@ -121,6 +122,7 @@ namespace World
 			std::string Title;
 			unsigned int Width, Height;
 			bool VSync;
+			std::optional<glm::vec2> ButtonPosition;
 
 			EventCallbackFn EventCallback;
 		};

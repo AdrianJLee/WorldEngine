@@ -340,8 +340,8 @@ namespace World
 			bool PreviewLoaded = false;
 		} m_Favorites;
 		bool SupportsFavorites() const;
-		void RenderFavoriteStar(Wui::WuiContext& ctx, const Wui::WuiRect& rect, const std::string& key,
-			bool folder, const char* source, const Wui::WuiTheme& theme);
+		bool RenderFavoriteMark(Wui::WuiContext& ctx, const Wui::WuiRect& slot, const std::string& key,
+			const char* source, const Wui::WuiTheme& theme);
 		float RenderFavorites(Wui::WuiContext& ctx, const Wui::WuiRect& sidebar, const Wui::WuiTheme& theme);
 		void RenderFavoriteMenu(Wui::WuiContext& ctx, const Wui::WuiTheme& theme);
 		void RenderFavoriteDialog(Wui::WuiContext& ctx, const Wui::WuiTheme& theme);

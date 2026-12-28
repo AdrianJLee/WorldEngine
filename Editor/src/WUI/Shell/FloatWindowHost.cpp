@@ -132,9 +132,6 @@ namespace World
 		const glm::vec2 size { static_cast<float>(m_Window->GetWidth()), static_cast<float>(m_Window->GetHeight()) };
 		if (size.x < 8.0f || size.y < 8.0f)
 			return true;
-		if (!(GetAsyncKeyState(VK_LBUTTON) & 0x8000))
-			m_PressSeenInWindow = false;
-
 		Window* mainWindow = Application::HasInstance() ? &Application::Get().GetWindow() : nullptr;
 		if (mainWindow && mainWindow != m_Window)
 			mainWindow->MakeCurrent();
@@ -143,6 +140,8 @@ namespace World
 		Wui::WuiInputState input;
 		if (!m_Backend.BeginFrame(input))
 			return true;
+		if (!input.MouseDown[0])
+			m_PressSeenInWindow = false;
 		const std::string windowKey = "float:" + m_Panel;
 		const glm::vec2 designSize = input.ViewportSize;
 		m_Context.SetWindowKey(windowKey);
@@ -733,15 +732,21 @@ namespace World
 			{ m_Backend.LocalKey(static_cast<uint32_t>(ev.GetKeyCode()), false, false); return false; });
 		dispatcher.Dispatch<KeyTypedEvent>([&](KeyTypedEvent& ev)
 			{ m_Backend.LocalChar(static_cast<uint32_t>(ev.GetKeyCode())); return false; });
+		dispatcher.Dispatch<WindowLostFocusEvent>([&](WindowLostFocusEvent&)
+			{
+				m_PressSeenInWindow = false;
+				m_Backend.LocalCancelHeldButtons();
+				return false;
+			});
 		dispatcher.Dispatch<MouseButtonPressedEvent>([&](MouseButtonPressedEvent& ev)
 			{
 				if (ev.GetMouseButton() == 0) m_PressSeenInWindow = true;
-				m_Backend.LocalMouseButton(ev.GetMouseButton(), true);
+				m_Backend.LocalMouseButton(ev, true);
 				return false;
 			});
 		dispatcher.Dispatch<MouseButtonReleasedEvent>([&](MouseButtonReleasedEvent& ev)
 			{
-				m_Backend.LocalMouseButton(ev.GetMouseButton(), false);
+				m_Backend.LocalMouseButton(ev, false);
 				if (ev.GetMouseButton() == 0) m_PressSeenInWindow = false;
 				return false;
 			});

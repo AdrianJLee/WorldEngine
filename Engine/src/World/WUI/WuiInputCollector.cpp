@@ -2,6 +2,7 @@
 #include "World/WUI/WuiInputCollector.h"
 
 #include "World/Core/KeyCodes.h"
+#include "World/Events/MouseEvent.h"
 
 #include <GLFW/glfw3.h>
 
@@ -11,14 +12,17 @@ namespace World::Wui
 	{
 		thread_local unsigned s_MouseInjectionDepth = 0;
 
+		int ButtonKey(int button)
+		{
+			return button == 0 ? VK_LBUTTON : button == 1 ? VK_RBUTTON : VK_MBUTTON;
+		}
+
 		bool IsSystemButtonDown(int button)
 		{
-			switch (button)
-			{
-				case 0: return (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
-				case 1: return (GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0;
-				default: return (GetAsyncKeyState(VK_MBUTTON) & 0x8000) != 0;
-			}
+			// The window messages use logical buttons, GetAsyncKeyState uses physical ones.
+			if (button < 2 && GetSystemMetrics(SM_SWAPBUTTON))
+				button = 1 - button;
+			return (GetAsyncKeyState(ButtonKey(button)) & 0x8000) != 0;
 		}
 	}
 
@@ -30,27 +34,49 @@ namespace World::Wui
 		const double now = glfwGetTime();
 		for (int button = 0; button < 3; ++button)
 			if (m_MouseDown[button])
-				SyncButton(button, m_PressSource[button] != PressSource::Injected && IsSystemButtonDown(button), now);
+			{
+				const auto source = m_PressSource[button];
+				const bool physical = source == PressSource::Physical || source == PressSource::AwaitingRelease;
+				SyncButton(button, physical && IsSystemButtonDown(button), now);
+			}
 	}
 
 	void WuiInputCollector::SyncButton(int button, bool hardwareDown, double now)
 	{
 		auto& source = m_PressSource[button];
-		// A physical click in another window must not adopt a scripted drag
-		// and then cancel it on release. A disconnected sender still times out.
-		if (source != PressSource::Injected && hardwareDown)
+		// Neither an injected gesture nor a posted message should be adopted
+		// by a later physical click in another process.
+		if (source == PressSource::Injected || source == PressSource::Pending)
+		{
+			if (now - m_PressTime[button] >= kInjectedHoldTimeoutSeconds)
+				CancelButton(button);
+			return;
+		}
+		if (hardwareDown)
 		{
 			source = PressSource::Physical;
 			return;
 		}
-		if (source != PressSource::Physical && m_PressTime[button] >= 0.0 &&
-			now - m_PressTime[button] < kInjectedHoldTimeoutSeconds)
+		// The hardware can be ahead of GLFW's queue. Keep the capture for
+		// the next message pump so the actual up (and its position) wins.
+		// PeekFrame and BeginFrame share a single poll per frame.
+		if (source == PressSource::Physical)
+		{
+			source = PressSource::AwaitingRelease;
 			return;
+		}
+		CancelButton(button);
+	}
+
+	void WuiInputCollector::CancelButton(int button)
+	{
 		Append(WuiEventKind::PointerCancel, button);
 		m_MouseDown[button] = false;
 		m_MouseReleased[button] = true;
-		source = PressSource::Pending;
+		m_PressSource[button] = PressSource::Pending;
 		m_PressTime[button] = -1.0;
+		m_LastClickTime[button] = -1.0;
+		m_MouseDoubleClicked[button] = false;
 	}
 
 	namespace
@@ -104,10 +130,26 @@ namespace World::Wui
 		}
 	}
 
+	void WuiInputCollector::OnMouseButton(const MouseButtonEvent& event, bool down)
+	{
+		if (const auto& position = event.GetPosition())
+			m_MousePos = *position / (UiScale() > 0.0f ? UiScale() : 1.0f);
+		OnMouseButton(event.GetMouseButton(), down);
+	}
+
+	void WuiInputCollector::CancelHeldButtons()
+	{
+		// Leave completed clicks in this batch intact when a window loses focus.
+		for (int button = 0; button < 3; ++button)
+			if (m_MouseDown[button]) CancelButton(button);
+	}
+
 	void WuiInputCollector::OnMouseButton(int button, bool down)
 	{
 		if (button < 0 || button > 2)
 			return;
+		if (down && m_PressSource[button] == PressSource::AwaitingRelease)
+			CancelButton(button);
 		if (down != m_MouseDown[button])
 		{
 			Append(down ? WuiEventKind::PointerDown : WuiEventKind::PointerUp, button);
@@ -117,10 +159,12 @@ namespace World::Wui
 		m_MouseDown[button] = down;
 		if (down)
 		{
+			// Classify once using this thread's dequeued button state. An
+			// asynchronous hardware query here can belong to a different window.
 			m_PressSource[button] = s_MouseInjectionDepth ? PressSource::Injected :
-				(IsSystemButtonDown(button) ? PressSource::Physical : PressSource::Pending);
-			m_PressTime[button] = glfwGetTime();
+				((GetKeyState(ButtonKey(button)) & 0x8000) ? PressSource::Physical : PressSource::Pending);
 			const double now = glfwGetTime();
+			m_PressTime[button] = now;
 			const glm::vec2 delta = m_MousePos - m_LastClickPos[button];
 			if (now - m_LastClickTime[button] < 0.35 && glm::dot(delta, delta) < 36.0f)
 				m_MouseDoubleClicked[button] = true;

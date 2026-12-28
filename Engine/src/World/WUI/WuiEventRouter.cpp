@@ -55,6 +55,9 @@ namespace World::Wui
 		if (frame.Modal || frame.Popup)
 			ctx.m_KeyboardPanel = frame.Modal ? frame.ModalPanel : frame.PopupPanel;
 
+		// EndFrame retains the payload for drop targets. Only the original
+		// drag's release belongs to it, even if another click arrived since.
+		bool dragAwaitingRelease = ctx.IsDragActive(nullptr);
 		auto edge = [&](const WuiInputEvent& event)
 		{
 			const int button = static_cast<int>(event.Code);
@@ -101,10 +104,12 @@ namespace World::Wui
 				return;
 			}
 			const bool cancel = event.Kind == WuiEventKind::PointerCancel;
+			const bool dragRelease = button == 0 && dragAwaitingRelease;
+			if (button == 0) dragAwaitingRelease = false;
 			if (captured)
 			{
 				m_Edges.push_back({ captured, button, event.Kind, event.Position, m_Double[button] });
-				const bool dragged = button == 0 && ctx.IsDragActive(nullptr) && hit && hit->Intent == WuiTargetIntent::Activate;
+				const bool dragged = dragRelease && hit && hit->Intent == WuiTargetIntent::Activate;
 				if (!cancel && !dragged && captured == target)
 					m_Activations.push_back({ captured, hit->Id, button, hit->Scope, hit->Owner });
 				else

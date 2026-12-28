@@ -1,6 +1,8 @@
 ﻿#pragma once
 
 #include "World/Events/Event.h"
+#include <glm/vec2.hpp>
+#include <optional>
 
 namespace World
 {
@@ -63,22 +65,24 @@ namespace World
 	{
 	public:
 		inline int GetMouseButton() const { return m_Button; }
+		const std::optional<glm::vec2>& GetPosition() const { return m_Position; }
 
 		EVENT_CLASS_CATEGORY(EventCategoryMouse | EventCategoryInput)
 	protected:
 
-		MouseButtonEvent(int button)
-			: m_Button(button)
+		MouseButtonEvent(int button, std::optional<glm::vec2> position)
+			: m_Button(button), m_Position(position)
 		{}
 
 		int m_Button;
+		std::optional<glm::vec2> m_Position;
 	};
 
 	class MouseButtonPressedEvent : public MouseButtonEvent
 	{
 	public:
-		MouseButtonPressedEvent(int button)
-			: MouseButtonEvent(button)
+		MouseButtonPressedEvent(int button, std::optional<glm::vec2> position = {})
+			: MouseButtonEvent(button, position)
 		{}
 
 		std::string ToString() const override
@@ -94,8 +98,8 @@ namespace World
 	class MouseButtonReleasedEvent : public MouseButtonEvent
 	{
 	public:
-		MouseButtonReleasedEvent(int button)
-			: MouseButtonEvent(button)
+		MouseButtonReleasedEvent(int button, std::optional<glm::vec2> position = {})
+			: MouseButtonEvent(button, position)
 		{}
 		std::string ToString() const override
 		{

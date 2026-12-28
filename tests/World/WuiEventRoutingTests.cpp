@@ -1,4 +1,5 @@
 #include "World/Core/KeyCodes.h"
+#include "World/Events/MouseEvent.h"
 #include "World/WUI/WuiAccessibility.h"
 #include "World/WUI/WuiComponentRegistry.h"
 #include "World/WUI/WuiInputCollector.h"
@@ -16,10 +17,17 @@ namespace World::Wui
 {
 	struct WuiInputCollectorProbe
 	{
+		static void PressedByHardware(WuiInputCollector& input)
+		{
+			input.m_PressSource[0] = WuiInputCollector::PressSource::Physical;
+		}
+
 		static void Poll(WuiInputCollector& input, bool down, bool expired = false)
 		{
 			input.SyncButton(0, down, input.m_PressTime[0] +
 				(expired ? WuiInputCollector::kInjectedHoldTimeoutSeconds : 0.0));
+			// This poll replaces the system sample for PeekFrame/BeginFrame.
+			input.m_SnapshotRead = true;
 		}
 	};
 }
@@ -88,11 +96,79 @@ namespace
 		CHECK(!sample.MouseDown[0] && sample.Events.size() == 1 &&
 			sample.Events.front().Kind == WuiEventKind::PointerCancel);
 		input.OnMouseButton(0, true);
+		WuiInputCollectorProbe::PressedByHardware(input);
 		WuiInputCollectorProbe::Poll(input, true);
 		WuiInputCollectorProbe::Poll(input, false);
 		drain();
-		CHECK(!sample.MouseDown[0] && sample.Events.size() == 2 &&
+		CHECK(sample.MouseDown[0] && !sample.MouseReleased[0]);
+		WuiInputCollectorProbe::Poll(input, false); // A second pump without an up loses capture.
+		drain();
+		CHECK(!sample.MouseDown[0] && sample.Events.size() == 1 &&
 			sample.Events.back().Kind == WuiEventKind::PointerCancel);
+	}
+
+	void PhysicalReleaseBetweenPumps()
+	{
+		for (const char* window : { "main", "float:content_browser" })
+		{
+			WuiContext ctx;
+			Open(ctx, window);
+			WuiInputCollector collector;
+			collector.SetMount(ctx.Mount());
+			const WuiId root = HashId("browser.root.engine-content");
+			int switches = 0, otherClicks = 0;
+			auto draw = [&] {
+				WuiInputState sample, peek;
+				collector.PeekFrame(peek, {640, 480}, 60);
+				collector.BeginFrame(sample, {640, 480}, 60);
+				CHECK(sample.MouseDown[0] == peek.MouseDown[0] && sample.Events.size() == peek.Events.size());
+				ctx.BeginFrame(sample);
+				if (ctx.RouteActionTarget(root, right, "list-item").Activated)
+					ctx.QueueCommand([&] { ++switches; });
+				if (ctx.ActivateButton(first, left))
+					ctx.QueueCommand([&] { ++otherClicks; });
+				End(ctx);
+				collector.EndFrame();
+			};
+			draw();
+			collector.OnMouseMove(a.x * UiScale(), a.y * UiScale());
+			auto press = [&](glm::vec2 point) {
+				collector.OnMouseButton(MouseButtonPressedEvent(0, point * UiScale()), true);
+				WuiInputCollectorProbe::PressedByHardware(collector);
+				WuiInputCollectorProbe::Poll(collector, true);
+				draw();
+			};
+			auto release = [&](glm::vec2 point) {
+				collector.OnMouseButton(MouseButtonReleasedEvent(0, point * UiScale()), false);
+				collector.OnMouseMove(a.x * UiScale(), a.y * UiScale());
+				draw();
+			};
+			press(b);
+			CHECK(ctx.Focus() == root && !switches && !otherClicks);
+			WuiInputCollectorProbe::Poll(collector, false);
+			draw(); // Hardware is already up, but the native up is still in the queue.
+			CHECK(!switches && !otherClicks);
+			release(b);
+			draw();
+			CHECK(switches == 1 && !otherClicks);
+			press(a);
+			WuiInputCollectorProbe::Poll(collector, false);
+			draw();
+			release(a);
+			CHECK(otherClicks == 1);
+			press(b);
+			release(a);
+			press(b);
+			collector.CancelHeldButtons();
+			release(b); // GLFW sends a synthetic up after focus loss.
+			CHECK(switches == 1 && otherClicks == 1);
+			press(b);
+			WuiInputCollectorProbe::Poll(collector, false);
+			draw();
+			press(a); // A new down replaces the missing release without adopting its target.
+			release(a);
+			CHECK(switches == 1 && otherClicks == 2);
+		}
 	}
 
 	void RecycledAccessibilityRows()
@@ -238,6 +314,22 @@ namespace
 		CHECK(ordered.Events[1].Scale == UiScale() && ordered.Events[1].Mount == ctx.Mount());
 		draw(ordered);
 		CHECK(calls == "ab" && drain().Events.empty());
+		calls.clear();
+		ctx.BeginFrame(Pointer(a, true, false));
+		CHECK(!ctx.ActivateButton(first, left));
+		ctx.ActivateButton(second, right);
+		ctx.BeginDrag(first, "file:ui");
+		End(ctx);
+		auto held = Pointer(b, false, false);
+		held.MouseDown[0] = true;
+		draw(held);
+		CHECK(ctx.IsDragActive(nullptr));
+		auto batch = Pointer(b, true, true);
+		for (const auto kind : { WuiEventKind::PointerUp, WuiEventKind::PointerDown, WuiEventKind::PointerUp })
+			batch.Events.push_back({ ctx.Mount(), kind == WuiEventKind::PointerUp && batch.Events.empty() ? a : b,
+				{}, UiScale(), 0, kind });
+		draw(batch);
+		CHECK(calls == "b" && !ctx.IsDragActive(nullptr));
 		calls.clear();
 		feed(a, true);
 		collector.ResetMouseState();
@@ -1327,6 +1419,7 @@ int main()
 	{
 		WuiAccessibility::Get().SetEnabled(true);
 		IndependentPointerSources();
+		PhysicalReleaseBetweenPumps();
 		RecycledAccessibilityRows();
 		PresentationAndOwnership();
 		OrderedEdges();

@@ -333,18 +333,20 @@ namespace World
 			{ Wui::WuiRhiBackend::FeedKey(static_cast<uint32_t>(ev.GetKeyCode()), false, false); return false; });
 		dispatcher.Dispatch<KeyTypedEvent>([](KeyTypedEvent& ev)
 			{ Wui::WuiRhiBackend::FeedChar(static_cast<uint32_t>(ev.GetKeyCode())); return false; });
+		dispatcher.Dispatch<WindowLostFocusEvent>([](WindowLostFocusEvent&)
+			{ Wui::WuiRhiBackend::CancelHeldButtons(); return false; });
 		dispatcher.Dispatch<MouseButtonPressedEvent>([](MouseButtonPressedEvent& ev)
 			{
 				const bool locked = Application::HasInstance() && Application::Get().GetWindow().IsCursorLocked();
 				if (!locked)
-					Wui::WuiRhiBackend::FeedMouseButton(ev.GetMouseButton(), true);
+					Wui::WuiRhiBackend::FeedMouseButton(ev, true);
 				return false;
 			});
 		dispatcher.Dispatch<MouseButtonReleasedEvent>([](MouseButtonReleasedEvent& ev)
 			{
 				const bool locked = Application::HasInstance() && Application::Get().GetWindow().IsCursorLocked();
 				if (!locked)
-					Wui::WuiRhiBackend::FeedMouseButton(ev.GetMouseButton(), false);
+					Wui::WuiRhiBackend::FeedMouseButton(ev, false);
 				return false;
 			});
 		dispatcher.Dispatch<MouseMovedEvent>([](MouseMovedEvent& ev)

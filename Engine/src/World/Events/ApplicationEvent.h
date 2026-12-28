@@ -39,6 +39,13 @@ namespace World
 			EVENT_CLASS_CATEGORY(EventCategoryApplication)
 	};
 
+	class WindowLostFocusEvent : public Event
+	{
+	public:
+		EVENT_CLASS_TYPE(WindowLostFocus)
+		EVENT_CLASS_CATEGORY(EventCategoryApplication)
+	};
+
 	class AppTickEvent :public Event
 	{
 	public:
