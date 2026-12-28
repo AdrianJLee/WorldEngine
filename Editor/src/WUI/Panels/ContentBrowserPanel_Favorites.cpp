@@ -3,6 +3,7 @@
 #include "WUI/Common/AssetInspection.h"
 #include "WUI/Common/AssetThumbnailRenderer.h"
 #include "WUI/Common/PanelTargets.h"
+#include "World/WUI/Widgets/WuiStarGlyph.h"
 
 namespace World
 {
@@ -175,12 +176,12 @@ namespace World
 			return false;
 
 		// Leave all pointer and keyboard input with the underlying item.
-		const float size = std::min({ theme.PadSmall * 1.5f, slot.W, slot.H });
+		const float size = std::min(slot.W, slot.H);
 		const WuiRect mark { slot.X + (slot.W - size) * 0.5f, slot.Y + (slot.H - size) * 0.5f, size, size };
 		const auto visible = ctx.ClippedRect(mark);
 		if (visible.W <= 0.0f || visible.H <= 0.0f)
 			return true; // Keep the row's text budget stable as it scrolls out of view.
-		PanelBackground(ctx, mark, theme.Warning, size * 0.5f);
+		StarGlyph(ctx, { slot.X + slot.W * 0.5f, slot.Y + slot.H * 0.5f }, size * 0.5f, theme.Warning, true, 0.0f);
 
 		auto& tree = WuiAccessibility::Get();
 		if (tree.Enabled())
@@ -190,6 +191,7 @@ namespace World
 			node.Window = tree.CurrentWindow();
 			node.Panel = tree.CurrentPanel();
 			node.Kind = "badge";
+			node.States = "favorite";
 			node.Label = Wui::Tr("panel.content_browser.favorites.title", "Favorites");
 			node.Value = key;
 			node.Rect = visible;

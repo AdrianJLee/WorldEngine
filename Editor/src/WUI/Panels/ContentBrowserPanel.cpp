@@ -395,8 +395,8 @@ void ContentBrowserPanel::RenderGridSlices(Wui::WuiContext& ctx, const Wui::WuiR
 			Wui::HighlightOutline(ctx, cell, stroke, theme.Radius, thickness);
 
 			interact(slice.Path, cell, slice.IsDir);
-			RenderFavoriteMark(ctx, { cell.X + cell.W - theme.PadSmall - gap, cell.Y + theme.PadSmall, gap, gap },
-				slice.ThumbnailPath, "grid", theme);
+			RenderFavoriteMark(ctx, { cell.X + cell.W - theme.PadSmall - kFavoriteMarkSize,
+				cell.Y + theme.PadSmall, kFavoriteMarkSize, kFavoriteMarkSize }, slice.ThumbnailPath, "grid", theme);
 			if (!treeRenameDrawn && m_Model.RenameTarget == slice.Path)
 				RenderRenameField(ctx, slice.Path,
 					{ cell.X + gap, nameY - 1.0f, textBudget, nameSize + 4.0f }, theme);
@@ -496,8 +496,8 @@ void ContentBrowserPanel::RenderListSlices(Wui::WuiContext& ctx, const Wui::WuiR
 			const std::string sizeText = slice.IsDir
 				? std::string("-")
 				: FormatBytes(static_cast<size_t>(slice.SizeKnown ? slice.Size : FileSize(slice.Path)));
-			const float markWidth = theme.PadSmall + theme.Pad;
-			const bool marked = RenderFavoriteMark(ctx, { row.X + row.W - markWidth, row.Y, theme.Pad, row.H },
+			const float markWidth = theme.PadSmall + kFavoriteMarkSize;
+			const bool marked = RenderFavoriteMark(ctx, { row.X + row.W - markWidth, row.Y, kFavoriteMarkSize, row.H },
 				slice.ThumbnailPath, "list", theme);
 			const std::string sizeShown = EllipsizeToWidth(ctx, sizeText,
 				std::max(0.0f, sizeW - theme.PadSmall * 2.0f - (marked ? markWidth : 0.0f)), smallSize);

@@ -109,6 +109,7 @@ std::string RenameErrorFor(const std::filesystem::path& target, const std::strin
 
 		constexpr float kSliceMinSize = 96.0f;
 		constexpr float kSliceIconSize = 48.0f;
+		constexpr float kFavoriteMarkSize = 12.0f;
 		constexpr float kSliceHoverIconScale = 1.04f;
 		constexpr float kSelectedHoverLighten = 0.25f;
 		constexpr float kListRowHeight = 22.0f;

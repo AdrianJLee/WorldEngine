@@ -4,12 +4,14 @@ python -B tests/Ui/AssetFavoritesSmoke.py --build build/x64-Debug --out build/fa
 """
 import argparse
 import json
+import math
 from pathlib import Path
 import re
 import shutil
+from statistics import median
 import time
 
-from AssetPreviewSmoke import CASES, loaded, ppm, write
+from AssetPreviewSmoke import CASES, crop, loaded, ppm, write
 from ContentBrowserMenuSmoke import check, editor, project_copy, stage, wait, widget
 
 
@@ -29,6 +31,38 @@ LABEL = "favorites"
 
 def part(name):
     return FIELD ^ widget(name)
+
+
+def center(rect):
+    x, y, w, h = rect
+    return round(x + w / 2), round(y + h / 2)
+
+
+def check_star(image, rect):
+    # This smoke runs at UI scale 1. Preserve the subpixel center of grid cells.
+    x, y, w, h = rect
+    radius = w / 2
+    samples = []
+    for j, row in enumerate(crop(image, rect, margin=0)):
+        for i in range(0, len(row), 3):
+            dx, dy = round(x) + i // 3 + .5 - x - w / 2, round(y) + j + .5 - y - h / 2
+            samples.append((math.hypot(dx, dy), math.atan2(dx, -dy), row[i:i+3]))
+
+    # Measure contrast against the local background, including on a selected row.
+    corners = [rgb for r, _, rgb in samples if r > radius]
+    background = [median(channel) for channel in zip(*corners)]
+    contrast = median(math.dist(rgb, background) for r, _, rgb in samples if r < radius / 3)
+    check(contrast > 24, ("favorite star has no visible center", rect, contrast))
+
+    # Only the five tips should extend well beyond the core. Count whole sectors
+    # instead of matching individual edge pixels or the exact color of the theme.
+    sectors = [0] * 10
+    for r, angle, rgb in samples:
+        if .55 * radius <= r <= radius and math.dist(rgb, background) > contrast / 2:
+            sectors[round(angle * 5 / math.pi) % 10] += 1
+    tips, gaps = sectors[::2], sectors[1::2]
+    check(min(tips) > 0 and sum(tips) >= max(9, 2 * sum(gaps) + 4),
+          ("expected five star tips with recessed gaps", rect, sectors))
 
 
 class Session:
@@ -59,28 +93,35 @@ class Session:
         n = self.need(key, enabled=True, interactive=True)
         x, y, w, h = n["hitRect"]
         check(w > 1 and h > 1, ("clipped target", key, n))
-        return round(x + w / 2), round(y + h / 2)
+        return center(n["hitRect"])
 
     def mouse(self, event, point, button="left"):
         self.send("ui.mouse." + event, window="main", button=button, x=point[0], y=point[1])
         time.sleep(.06)
 
     def click(self, key, button="left"):
-        point = self.point(key)
+        self.click_at(self.point(key), button)
+
+    def click_at(self, point, button="left"):
         for event in ("move", "press", "release"):
             self.mouse(event, point, button)
 
     def mark(self, key, view="grid"):
-        badge = self.need(MARK + view + "." + key, kind="badge", value=key, interactive=False)
+        badge = self.need(MARK + view + "." + key, kind="badge", value=key, states="favorite", interactive=False)
         self.absent("browser.star." + view + "." + key)
         x, y, w, h = badge["rect"]
-        check(0 < w <= 8 and 0 < h <= 8, ("favorite indicator size", badge))
-        if view in ("grid", "list"):
-            left, top, width, height = self.need("browser.slice." + key)["rect"]
-            check(0 <= left + width - x - w <= 8, ("mark at trailing edge", badge))
-            if view == "grid":
-                check(0 <= y - top <= 8, ("mark in upper right corner", badge))
-        return round(x + w / 2), round(y + h / 2)
+        check(w == h == 12, ("favorite star size", badge))
+        owner = ("browser.tree." if view == "tree" else "browser.slice.") + key
+        left, top, width, height = self.need(owner)["rect"]
+        if view == "tree":
+            # Tree item labels stop before the gutter. Root rows span the sidebar.
+            left, _, width, _ = self.need("browser.root.content")["rect"]
+        check(0 <= left + width - x - w <= 8, ("star at trailing edge", view, badge))
+        if view == "grid":
+            check(0 <= y - top <= 8, ("star in upper right corner", badge))
+        else:
+            check(abs(y + h / 2 - top - height / 2) <= 1, ("star centered on row", view, badge))
+        return badge["rect"]
 
     def drag(self, source, destination, after=False):
         start = self.point(source)
@@ -124,12 +165,14 @@ class Session:
         check(len(rows) == len(doc["entries"]) and rows == expected, (expected, doc))
         return doc
 
-    def capture(self, label):
+    def capture(self, label, *stars):
         path = self.out / "host" / (label + ".ppm")
         self.send("capture.screen", path=path.as_posix())
-        size = wait(label + " complete capture", lambda: ppm(path), 15)[:2]
+        image = wait(label + " complete capture", lambda: ppm(path), 15)
         write(self.out / (label + ".json"), dict(pid=self.send.pid, tree=self.tree(), store=self.store(),
-              component=self.component() if self.handle is not None else None, pixels=size))
+              component=self.component() if self.handle is not None else None, pixels=image[:2]))
+        for rect in stars:
+            check_star(image, rect)
         print("Captured", label, flush=True)
 
     def component(self):
@@ -173,11 +216,10 @@ class Session:
         self.click("browser.tree." + FOLDER, "right")
         self.click("browser.tree.menu.favorite")
         self.mark(FOLDER, "tree")
-        point = self.mark(FOLDER)
+        point = center(self.mark(FOLDER))
         self.need("browser.selection", value="ai")
         self.entries({FOLDER: ("", True)})
-        for event in ("move", "press", "release"):
-            self.mouse(event, point)
+        self.click_at(point)
         self.need("browser.selection", value=FOLDER)
         self.entries({FOLDER: ("", True)})
         self.click("browser.slice." + FOLDER, "right")
@@ -187,16 +229,19 @@ class Session:
         self.entries({})
         self.click("browser.slice." + FOLDER, "right")
         self.click("browser.item.star")
-        self.mark(FOLDER)
-        self.capture("grid-mark")
+        self.capture("grid-mark", self.mark(FOLDER), self.mark(FOLDER, "tree"))
         self.click("browser.more")
         self.click("browser.toolbar.menu.2")
-        self.mark(FOLDER, "list")
-        self.capture("list-mark")
+        self.capture("list-mark", self.mark(FOLDER, "list"))
+        self.click("browser.slice.ai")
+        self.need("browser.selection", value="ai")
+        self.click_at(center(self.mark(FOLDER, "list")))
+        self.need("browser.selection", value=FOLDER)
+        self.entries({FOLDER: ("", True)})
         self.click("browser.more")
         self.click("browser.toolbar.menu.2")
         self.mark(FOLDER)
-        self.click("browser.tree." + FOLDER)
+        self.click_at(center(self.mark(FOLDER, "tree")))
         self.need("browser.crumb.1", label=FOLDER, value="current")
         self.need("browser.slice." + ORIGINAL)
         self.absent(MARK + "grid." + ORIGINAL)

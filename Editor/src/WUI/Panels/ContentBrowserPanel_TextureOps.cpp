@@ -1290,7 +1290,7 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 		const bool pluginsAvailable = ProjectPluginsAvailable();
 		const bool engineAvailable = EngineContentAvailable();
 		const float treeListTop = treeRect.Y + kRootRowH * 4.0f + 1.0f;
-		const float markWidth = SupportsFavorites() ? theme.Pad + theme.PadSmall : 0.0f;
+		const float markWidth = SupportsFavorites() ? kFavoriteMarkSize + theme.PadSmall : 0.0f;
 		const Wui::WuiRect treeListRect { treeRect.X, treeListTop, std::max(0.0f, treeRect.W - markWidth),
 			std::max(0.0f, treeRect.H - (treeListTop - treeRect.Y)) };
 		if (treeRect.H > 0.0f)
@@ -1461,7 +1461,7 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 				{
 					std::string key = node.Path.lexically_relative(m_Model.Root).generic_u8string();
 					if (m_Model.Scope == BrowserRootScope::EngineContent) key = "engine/" + key;
-					RenderFavoriteMark(ctx, { treeListRect.X + treeListRect.W, visible.Y, theme.Pad, visible.H },
+					RenderFavoriteMark(ctx, { treeListRect.X + treeListRect.W, visible.Y, kFavoriteMarkSize, visible.H },
 						key, "tree", theme);
 				}
 				if (m_TreeMenuPath == node.Path && ctx.IsPopupOpen(Wui::HashId("browser.tree.context")))

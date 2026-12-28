@@ -1,5 +1,6 @@
 #include "wldpch.h"
 #include "World/WUI/Widgets/WuiChrome.h"
+#include "World/WUI/Widgets/WuiStarGlyph.h"
 
 #include "World/WUI/WuiAccessibility.h"
 #include "World/WUI/WuiLocalization.h"
@@ -877,21 +878,7 @@ namespace World::Wui
 				HighlightOutline(ctx, { center.x + x, center.y + y, w, h }, color, radius, 1.25f);
 			};
 			if (icon == "star" || icon == "unstar")
-			{
-				std::array<glm::vec2, 10> points;
-				for (int i = 0; i < 10; ++i)
-				{
-					const float angle = static_cast<float>(i) * 0.62831853f;
-					points[i] = center + glm::vec2(std::sin(angle), -std::cos(angle)) * (i % 2 ? 3.4f : 7.0f);
-				}
-				for (int i = 0; i < 10; ++i)
-				{
-					const auto next = points[(i + 1) % 10];
-					if (icon == "unstar" && i % 2 == 0)
-						ConvexQuad(ctx, { center, points[(i + 9) % 10], points[i], next }, color);
-					LineSegment(ctx, points[i], next, color, 1.25f);
-				}
-			}
+				StarGlyph(ctx, center, 7.0f, color, icon == "unstar", 1.25f);
 			else if (icon == "open")
 			{
 				path({ {-1,-5}, {-6,-5}, {-6,6}, {5,6}, {5,1} });
