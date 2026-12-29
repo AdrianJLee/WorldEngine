@@ -1,6 +1,7 @@
 #pragma once
 
 #include "WUI/Common/EditorPanel.h"
+#include "WUI/Panels/SoundEventEditorPanel_Drafts.h"
 #include "World/Renderer/ParticleAsset.h"
 #include "World/Renderer/VfxModule.h"
 #include "World/Renderer/VfxComputeGenerator.h"
@@ -115,6 +116,8 @@ namespace World
 
 		void OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host) override;
 		void RequestPreviewCapture(const std::string& path) { m_PendingPreviewCapture = path; }
+		void CollectDrafts(PanelHost& host, std::vector<EditorDraft>& out) override;
+		bool RestoreDraft(PanelHost& host, const std::string& key, const std::string& bytes, std::string& error) override;
 		bool OnShortcut(uint32_t keyCode, bool ctrl, bool shift, bool alt) override;
 
 		static void RequestOpenAsset(const std::string& path);
@@ -125,6 +128,12 @@ namespace World
 		void PushUndoSnapshot();
 		void Undo();
 		void Redo();
+		bool CanDocumentHistory(bool redo) const override { return !m_ReadOnly && (redo ? CanRedo() : CanUndo()); }
+		bool HandleDocumentHistory(bool redo) override
+		{
+			if (CanDocumentHistory(redo)) { if (redo) Redo(); else Undo(); }
+			return true;
+		}
 		bool CanUndo() const noexcept { return !m_UndoStack.empty(); }
 		bool CanRedo() const noexcept { return !m_RedoStack.empty(); }
 
@@ -158,6 +167,30 @@ namespace World
 		ParticleEditorViewMode GetViewMode() const noexcept { return m_ViewMode; }
 
 	private:
+		struct EffectDocument : WorkbenchDraft::Document
+		{
+			std::vector<ParticleAsset> UndoAssets, RedoAssets;
+			std::unique_ptr<ParticleAsset> InactiveAsset;
+			std::vector<std::vector<EmitterExtendedState>> UndoExtended, RedoExtended;
+			std::vector<EmitterExtendedState> Extended;
+			std::vector<bool> Solo, Mute, Locked;
+			size_t Selected = 0;
+			float Time = 0;
+			bool Playing = true;
+		};
+		std::map<std::string, EffectDocument> m_Documents;
+		std::string m_Key;
+		bool m_Changed = false, m_UndoPushed = false, m_ReadOnly = false, m_CatalogRefresh = false;
+		ParticleSystem m_PreviewParticles;
+		ParticleAssetRegistry m_PreviewAssets;
+		std::string m_PreviewPath;
+		void Stash();
+		void Capture(bool dragging = false);
+		void Activate(const std::string& key, ParticleAsset next);
+		bool SaveDocument(std::string key, std::string& error, std::string selected = {});
+		void DrawSaveDialog(Wui::WuiContext& ctx, PanelHost& host);
+		std::string m_SaveKey, m_SaveFolder, m_SaveName, m_SaveError;
+		void MarkChanged() { m_Changed = m_Dirty = true; }
 		std::string m_PanelTitle { "粒子特效编辑器 (WorldVFX 2.0)" };
 		void SyncSimulationFromAsset();
 		void StepSimulation(float dt);

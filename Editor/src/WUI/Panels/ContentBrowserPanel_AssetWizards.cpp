@@ -14,8 +14,40 @@ namespace
 			"This theme asset is read-only. Copy it to a writable project folder to edit it.");
 	}
 
-	// MaterialLibrary::Save takes a logical path. Its write mount may differ
-	// from the currently browsed root used for a standalone material.
+	bool CommitWizardText(const std::filesystem::path& target, const std::filesystem::path& temporary,
+		const std::string& bytes, bool overwrite, std::string& error)
+	{
+		std::error_code ec;
+		std::filesystem::create_directories(target.parent_path(), ec);
+		if (ec || bytes.empty() || bytes.size() > MAXDWORD)
+		{
+			error = ec ? ec.message() : "Empty or oversized template";
+			return false;
+		}
+		const HANDLE stream = CreateFileW(temporary.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+		if (stream == INVALID_HANDLE_VALUE)
+		{
+			error = temporary.u8string() + " " + std::system_category().message(GetLastError());
+			return false;
+		}
+		DWORD count = 0;
+		bool complete = WriteFile(stream, bytes.data(), static_cast<DWORD>(bytes.size()), &count, nullptr) &&
+			count == bytes.size() && FlushFileBuffers(stream);
+		complete = CloseHandle(stream) && complete;
+		if (complete)
+		{
+			std::ifstream check(temporary, std::ios::binary);
+			std::string disk(bytes.size(), '\0');
+			complete = check.read(disk.data(), static_cast<std::streamsize>(disk.size())) && disk == bytes;
+		}
+		if (complete && MoveFileExW(temporary.c_str(), target.c_str(),
+			MOVEFILE_WRITE_THROUGH | (overwrite ? MOVEFILE_REPLACE_EXISTING : 0))) return true;
+		error = target.u8string() + " " + (complete ? std::system_category().message(GetLastError()) : "Incomplete template write");
+		std::filesystem::remove(temporary, ec);
+		return false;
+	}
+
+	// Instance paths use the library's write mount, which can differ from the browsed root.
 	std::filesystem::path MaterialInstanceTarget(const std::string& target)
 	{
 		const auto key = MaterialIO::NormalizePath(target);
@@ -368,11 +400,12 @@ void ContentBrowserPanel::DrawNewMaterialModal(Wui::WuiContext& ctx){
 		std::string warningText;
 		if (locked)
 			warningText = WizardReadOnlyMessage();
+		else if (existsError) warningText = existsError.message();
 		else if (!m_NewMaterialFailure.empty())
 			warningText = m_NewMaterialFailure;
 		else if (targetExists)
-			warningText = Wui::Tr("panel.content_browser.new_material.exists",
-				"Already exists — overwriting: ") + target;
+			warningText = (Wui::GetLanguage().rfind("zh", 0) == 0
+				? "文件已存在，按回车改名。仅“覆盖”会替换原件 " : "Exists. Enter suggests a new name. Only Overwrite replaces ") + target;
 		if (!warningText.empty())
 			Wui::LiteralLabel(ctx, { fieldX, cursorY - 4, fieldW, 20 }, warningText, theme.Danger, theme.FontSizeSmall);
 		{
@@ -428,7 +461,7 @@ void ContentBrowserPanel::DrawNewMaterialModal(Wui::WuiContext& ctx){
 		}
 		Wui::Tooltip(ctx, parentRect, parentDoc);
 
-		const bool canCreate = nameError.empty() && !locked;
+		const bool canCreate = nameError.empty() && !locked && !existsError;
 		const Wui::WuiRect okRect { frame.X + frame.W - 16.0f - 150.0f, footerY, 150.0f,
 			Wui::ModalFooterHeight };
 		const Wui::WuiRect cancelRect { okRect.X - 8.0f - 96.0f, footerY, 96.0f, Wui::ModalFooterHeight };
@@ -447,14 +480,24 @@ void ContentBrowserPanel::DrawNewMaterialModal(Wui::WuiContext& ctx){
 					: Wui::Tr("panel.content_browser.new_material.create.tooltip",
 						"Write the .wmat and open it in the material editor")));
 		const bool okClicked = ModalActionButton(ctx, Wui::HashId("material.new.ok"), okRect, okLabel,
-			okTooltip, canCreate, true, theme);
+			okTooltip, canCreate, !targetExists, theme);
 		const bool cancelClicked = ModalActionButton(ctx, Wui::HashId("material.new.cancel"), cancelRect,
 			Wui::Tr("panel.content_browser.new_material.cancel", "Cancel"),
 			Wui::Tr("panel.content_browser.new_material.cancel.tooltip",
 				"Close without writing anything (Esc)"),
 			true, false, theme);
 		bool closeRequested = false;
-		if ((okClicked || (nameSubmitted && !justOpened)) && canCreate)
+		const bool rename = targetExists && ModalActionButton(ctx, Wui::HashId("material.new.keep_both"),
+			{ cancelRect.X - 128.0f, footerY, 120.0f, Wui::ModalFooterHeight },
+			Wui::GetLanguage().rfind("zh", 0) == 0 ? "保留两份" : "Keep both",
+			Wui::GetLanguage().rfind("zh", 0) == 0 ? "填入未占用的名称，不写入文件" : "Suggest an unused name without writing a file",
+			canCreate, true, theme);
+		if ((rename || (targetExists && nameSubmitted && !justOpened)) && canCreate)
+		{
+			m_NewMaterialName = MakeUniqueFileName(destination.parent_path(), destination.filename().string()).stem().string();
+			ctx.SetFocus(Wui::HashId("material.new.name"));
+		}
+		else if ((okClicked || (nameSubmitted && !justOpened && !targetExists)) && canCreate)
 		{
 			const std::string absolute = destination.generic_string();
 			const std::string base = NewMaterialBaseName();
@@ -462,22 +505,46 @@ void ContentBrowserPanel::DrawNewMaterialModal(Wui::WuiContext& ctx){
 			bool wrote = false;
 			const std::string templateIdStr = !builtinTemplates.empty()
 				? builtinTemplates[static_cast<size_t>(templateIndex)].Id : std::string("standard");
+			MaterialDocument previous, check;
+			std::string oldText, parseError;
+			if (targetExists && MaterialIO::ReadFileText(absolute, oldText))
+				MaterialIO::ParseDocument(oldText, previous, &parseError);
+			const auto identity = previous.Identity.IsValid() ? previous.Identity : GenerateAssetId();
+			std::string bytes;
+			MaterialDesc expected;
+			Ref<Material> instance;
 			if (parentPath.empty())
 			{
-				const MaterialDesc desc = MaterialDescForTemplate(templateIndex, base, m_NewMaterialSeed, m_NewMaterialFromSelection);
-				wrote = MaterialIO::WriteFileText(absolute, MaterialIO::Serialize(desc, GenerateAssetId()), &error);
-				if (wrote)
-					NotifyAssetWritten(absolute);
+				expected = MaterialDescForTemplate(templateIndex, base, m_NewMaterialSeed, m_NewMaterialFromSelection);
+				bytes = MaterialIO::Serialize(expected, identity);
 			}
 			else
 			{
-				Ref<Material> instance = MaterialLibrary::Get().CreateInstance(parentPath, base, &error);
+				instance = MaterialLibrary::Get().CreateInstance(parentPath, base, &error);
 				if (instance)
 				{
+					for (auto parent = instance->ResolvedParent(); parent; parent = parent->ResolvedParent())
+					{
+						if (MaterialIO::NormalizePath(parent->GetPath()) != MaterialIO::NormalizePath(target)) continue;
+						error = Wui::GetLanguage().rfind("zh", 0) == 0 ? "材质不可覆盖自己的父级。" : "A material cannot replace an ancestor.";
+						break;
+					}
 					if (templateIdStr != "standard")
 						MaterialLibrary::ApplyTemplate(*instance, templateIdStr, /*preserveSeedAppearance*/ true);
-					wrote = MaterialLibrary::Get().Save(instance, target, &error);
+					auto document = instance->ToDocument();
+					document.Identity = identity;
+					expected = instance->GetDesc();
+					bytes = MaterialIO::SerializeDocument(document, &instance->Params());
 				}
+			}
+			const auto* parent = instance && instance->ResolvedParent() ? &instance->ResolvedParent()->GetDesc() : nullptr;
+			if (error.empty() && !bytes.empty() && MaterialIO::ParseDocument(bytes, check, &error).Success
+				&& check.Identity == identity && MaterialIO::EquivalentForSave(MaterialIO::MergeDocument(check, parent), expected))
+				wrote = CommitWizardText(destination, temporary, bytes, targetExists, error);
+			if (wrote)
+			{
+				NotifyAssetWritten(absolute);
+				if (targetExists && !MaterialLibrary::Get().Reload(target, &error)) m_Host.Notify(error);
 			}
 			if (!wrote)
 			{
@@ -909,11 +976,12 @@ void ContentBrowserPanel::DrawNewShaderModal(Wui::WuiContext& ctx){
 		std::string warningText;
 		if (locked)
 			warningText = WizardReadOnlyMessage();
+		else if (existsError) warningText = existsError.message();
 		else if (!m_NewShaderFailure.empty())
 			warningText = m_NewShaderFailure;
 		else if (targetExists)
-			warningText = Wui::Tr("panel.content_browser.new_shader.exists",
-				"Already exists — overwriting: ") + target;
+			warningText = (Wui::GetLanguage().rfind("zh", 0) == 0
+				? "文件已存在，按回车改名。仅“覆盖”会替换原件 " : "Exists. Enter suggests a new name. Only Overwrite replaces ") + target;
 		if (!warningText.empty())
 			Wui::LiteralLabel(ctx, { fieldX, cursorY - 4, fieldW, 20 }, warningText, theme.Danger, theme.FontSizeSmall);
 		{
@@ -939,63 +1007,37 @@ void ContentBrowserPanel::DrawNewShaderModal(Wui::WuiContext& ctx){
 		const float buttonsRight = frame.X + frame.W - 16.0f;
 		const Wui::WuiRect okRect { buttonsRight - okW, footerY, okW, Wui::ModalFooterHeight };
 		const Wui::WuiRect cancelRect { okRect.X - 8.0f - cancelW, footerY, cancelW, Wui::ModalFooterHeight };
-		const bool canCreate = nameError.empty() && !locked;
-		const std::string okTooltip = canCreate
-			? Wui::Tr("panel.content_browser.new_shader.ok.tooltip",
+		const bool canCreate = nameError.empty() && !locked && !existsError;
+		const std::string okTooltip = canCreate && targetExists
+			? Wui::Tr("panel.content_browser.new_material.overwrite.tooltip", "The file exists: overwrite it with this template")
+			: canCreate ? Wui::Tr("panel.content_browser.new_shader.ok.tooltip",
 				"Write the starting code to the path shown above and open it in the material editor.")
 			: locked ? warningText : nameError;
 		const bool okClicked = ModalActionButton(ctx, Wui::HashId("shader.new.ok"), okRect,
-			Wui::Tr("panel.content_browser.new_shader.ok", "Create"),
-			okTooltip, canCreate, true, theme);
+			targetExists ? Wui::Tr("panel.content_browser.new_material.overwrite", "Overwrite")
+				: Wui::Tr("panel.content_browser.new_shader.ok", "Create"),
+			okTooltip, canCreate, !targetExists, theme);
 		const bool cancelClicked = ModalActionButton(ctx, Wui::HashId("shader.new.cancel"), cancelRect,
 			Wui::Tr("panel.content_browser.new_shader.cancel", "Cancel"),
 			Wui::Tr("panel.content_browser.new_shader.cancel.tooltip",
 				"Close without writing anything (Esc)"),
 			true, false, theme);
 		bool closeRequested = false;
-		if ((okClicked || (nameSubmitted && !justOpened)) && canCreate)
+		const bool rename = targetExists && ModalActionButton(ctx, Wui::HashId("shader.new.keep_both"),
+			{ cancelRect.X - 128.0f, footerY, 120.0f, Wui::ModalFooterHeight },
+			Wui::GetLanguage().rfind("zh", 0) == 0 ? "保留两份" : "Keep both",
+			Wui::GetLanguage().rfind("zh", 0) == 0 ? "填入未占用的名称，不写入文件" : "Suggest an unused name without writing a file",
+			canCreate, true, theme);
+		if ((rename || (targetExists && nameSubmitted && !justOpened)) && canCreate)
 		{
-			std::error_code dirError;
-			const std::filesystem::path parent = absolute.parent_path();
-			if (!parent.empty() && !std::filesystem::is_directory(parent, dirError))
-				std::filesystem::create_directories(parent, dirError);
+			m_NewShaderName = MakeUniqueFileName(absolute.parent_path(), absolute.filename().string()).stem().string();
+			ctx.SetFocus(Wui::HashId("shader.new.name"));
+		}
+		else if ((okClicked || (nameSubmitted && !justOpened && !targetExists)) && canCreate)
+		{
 			const std::string source = ShaderTemplateSource(templateIndex);
 			std::string error;
-			bool wrote = false;
-			if (dirError)
-			{
-				error = "could not create folder: " + parent.generic_string();
-			}
-			else
-			{
-				std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
-				if (!out.is_open())
-					error = "could not write " + temporary.generic_string();
-				else
-				{
-					out << source;
-					out.close();
-					std::error_code renameError;
-					std::filesystem::rename(temporary, absolute, renameError);
-					if (renameError)
-					{
-						std::error_code removeError;
-						std::filesystem::remove(absolute, removeError);
-						renameError.clear();
-						std::filesystem::rename(temporary, absolute, renameError);
-					}
-					if (renameError)
-					{
-						error = renameError.message();
-						std::error_code cleanupError;
-						std::filesystem::remove(temporary, cleanupError);
-					}
-					else
-					{
-						wrote = true;
-					}
-				}
-			}
+			const bool wrote = CommitWizardText(absolute, temporary, source, targetExists, error);
 			if (!wrote)
 			{
 				m_NewShaderFailure = error.empty() ? std::string("could not write the .slang") : error;
@@ -1006,6 +1048,7 @@ void ContentBrowserPanel::DrawNewShaderModal(Wui::WuiContext& ctx){
 			else
 			{
 				WLD_CORE_INFO("[material-ui] created shader {0} (template {1})", target, templateIndex);
+				NotifyAssetWritten(absolute);
 				SelectCreated(m_Model.Root / std::filesystem::path(target), "new-shader");
 				m_Host.OpenMaterialEditor(target);
 				m_Host.Notify(Wui::Tr("panel.content_browser.new_shader.created", "Created ") + target);

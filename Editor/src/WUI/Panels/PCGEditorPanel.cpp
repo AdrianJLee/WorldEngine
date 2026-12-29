@@ -1,6 +1,10 @@
 #include "World/WUI/WuiLocalization.h"
 #include "wldpch.h"
 #include "PCGEditorPanel.h"
+#include "FoliagePanel.h"
+#include "TerrainPanel.h"
+#include "MaterialEditorPanel_DraftIO.h"
+#include "World/Core/UUID.h"
 #include "World/WUI/WuiWidgets.h"
 #include "World/WUI/Widgets/WuiChrome.h"
 #include "WUI/Common/EditorPanel.h"
@@ -13,6 +17,7 @@
 #include "World/Scene/Hierarchy.h"
 #include "World/Scene/Components.h"
 #include "World/Core/StringPool.h"
+#include "World/Command/CommandHistory.h"
 #include "World/Utils/Paths.h"
 
 #include <algorithm>
@@ -70,36 +75,45 @@ namespace World
 			return Paths::ProjectDir() / p;
 		}
 
-		bool LoadRuleGraphFromPath(const std::filesystem::path& fullPath, PCGRuleGraphDesc& outGraph, std::string* error = nullptr)
-		{
-			std::ifstream ifs(fullPath);
-			if (!ifs.is_open())
-			{
-				if (error) *error = "Failed to open file: " + fullPath.string();
-				return false;
-			}
-			std::stringstream ss;
-			ss << ifs.rdbuf();
-			const std::string text = ss.str();
-			if (text.find("RuleGraph:") != std::string::npos)
-			{
-				PCGGraphAsset asset;
-				if (!asset.FromYamlString(text, error))
-					return false;
-				outGraph = asset.RuleGraph;
-				return true;
-			}
-			return outGraph.FromYamlString(text, error);
-		}
-
-		bool SaveRuleGraphToPath(const std::filesystem::path& fullPath, const std::string& logicalPath,
-			const PCGRuleGraphDesc& graph, std::string* error = nullptr)
+		bool LoadRuleGraphFromPath(const std::filesystem::path& path, PCGRuleGraphDesc& graph,
+			std::string& original, std::string* error)
 		{
 			PCGGraphAsset asset;
-			const std::string stem = std::filesystem::path(logicalPath).stem().string();
-			asset.Name = stem.empty() ? "CustomRules" : stem;
+			std::string bytes;
+			if (!AssetDraftIO::Read(path, bytes))
+			{
+				if (error) *error = path.u8string();
+				return false;
+			}
+			if (!asset.FromYamlString(bytes, error)) return false;
+			original = std::move(bytes);
+			graph = std::move(asset.RuleGraph);
+			return true;
+		}
+
+		bool SaveRuleGraphToPath(const std::filesystem::path& path, const PCGRuleGraphDesc& graph,
+			std::string& baseline, std::string& error)
+		{
+			std::error_code ec;
+			const auto root = std::filesystem::weakly_canonical(Paths::AssetRoot(), ec);
+			if (ec || root.empty()) { error = path.u8string(); return false; }
+			const auto target = std::filesystem::weakly_canonical(path, ec);
+			const auto relative = target.lexically_relative(root);
+			if (ec || relative.empty() || *relative.begin() == ".." || target.extension() != ".wpcggraph")
+			{
+				error = path.u8string();
+				return false;
+			}
+			PCGGraphAsset asset, decoded;
+			if (!baseline.empty() && !asset.FromYamlString(baseline, &error)) return false;
+			if (baseline.empty()) asset.Name = target.stem().u8string();
 			asset.RuleGraph = graph;
-			return asset.SaveToFile(fullPath.string(), error);
+			const auto text = asset.ToYamlString();
+			if (!decoded.FromYamlString(text, &error)
+				|| !AssetDraftIO::Write(target, text, error, baseline.empty() ? nullptr : &baseline, baseline.empty()))
+				return false;
+			baseline = text;
+			return true;
 		}
 
 		bool CreatePcgScript(std::string target, std::string& logicalPath)
@@ -164,8 +178,10 @@ namespace World
 	void PCGEditorPanel::ResetGraphPreview()
 	{
 		m_CachedPoints.clear();
-		PCGBiomeGenerator::GetSharedPreviewPoints().clear();
-		PCGBiomeGenerator::SetSharedPreviewActive(false);
+		m_PreviewScene.reset();
+		m_PreviewEntity = entt::null;
+		m_PreviewGraph.clear();
+		m_BakeReport.clear();
 		m_ExpandedLayerIdx = PCGBiomeGenerator::GetActiveRuleGraph().Layers.empty() ? -1 : 0;
 	}
 
@@ -174,13 +190,17 @@ namespace World
 		if (logicalOrPhysicalPath.empty()) return;
 		PCGRuleGraphDesc loaded;
 		std::string err;
-		if (!LoadRuleGraphFromPath(ResolvePcgAssetPath(logicalOrPhysicalPath), loaded, &err))
+		m_GraphAssetPath = logicalOrPhysicalPath;
+		m_ExplicitGraphOpen = true;
+		m_GraphBaseline.clear();
+		if (!LoadRuleGraphFromPath(ResolvePcgAssetPath(logicalOrPhysicalPath), loaded, m_GraphBaseline, &err))
 		{
+			ResetGraphPreview();
+			m_GraphLoadFailed = true;
 			m_StatusFeedback = Wui::TrFormat("panel.pcg.status.load_graph_failed", "加载 PCG 规则图资产失败: {err}", {{"err", err}});
 			return;
 		}
-		m_ExplicitGraphOpen = true;
-		m_GraphAssetPath = logicalOrPhysicalPath;
+		m_GraphLoadFailed = false;
 		PCGBiomeGenerator::GetMutableRuleGraph() = std::move(loaded);
 		ResetGraphPreview();
 		m_StatusFeedback = Wui::TrFormat("panel.pcg.status.loaded_graph", "已成功加载 PCG 规则图资产: {path}", {{"path", logicalOrPhysicalPath}});
@@ -188,9 +208,26 @@ namespace World
 
 	void PCGEditorPanel::BindEntity(entt::entity e)
 	{
+		m_BoundExplicitly = true;
+		if (m_BoundEntity == e) return;
+		ResetGraphPreview();
 		m_BoundEntity = e;
 		m_ObservedRuleBinding.clear();
 		m_ExplicitGraphOpen = false;
+	}
+
+	void PCGEditorPanel::ShowScatterTab(bool generatePreview)
+	{
+		m_GenerateRequested = generatePreview;
+		m_ActiveTab = PCGEditorTab::Scatter;
+		m_ActiveTabIdx = static_cast<int>(m_ActiveTab);
+		m_TabScrollY = 0;
+	}
+
+	const std::vector<PCGSpawnPoint>* PCGEditorPanel::PreviewFor(Entity entity) const
+	{
+		return entity.IsValid() && !m_CachedPoints.empty() && m_PreviewScene.lock().get() == entity.GetScene()
+			&& m_PreviewEntity == static_cast<entt::entity>(entity) ? &m_CachedPoints : nullptr;
 	}
 
 	float PCGEditorPanel::EstimateTabContentHeight() const
@@ -255,6 +292,17 @@ namespace World
 		curY += 24.0f;
 
 		auto activeScene = host.GetActiveScene();
+		if (m_WorkScene.lock() != activeScene)
+		{
+			ResetGraphPreview();
+			m_WorkScene = activeScene;
+			if (!m_BoundExplicitly) m_BoundEntity = entt::null;
+			m_TargetEntity = entt::null;
+			m_TargetAsset.clear();
+			m_ObservedRuleBinding.clear();
+			m_AppendGenerated = false;
+		}
+		m_BoundExplicitly = false;
 		Entity boundEntity;
 		if (activeScene)
 		{
@@ -266,7 +314,7 @@ namespace World
 			else
 			{
 				Entity sel = host.GetSelectedEntity();
-				if (sel.IsValid() && sel.HasComponent<BiomePCGComponent>())
+				if (sel.IsValid() && sel.GetScene() == activeScene.get() && sel.HasComponent<BiomePCGComponent>())
 				{
 					boundEntity = sel;
 					m_BoundEntity = static_cast<entt::entity>(sel);
@@ -344,7 +392,9 @@ namespace World
 				{
 					// Do not expose the last entity's layers or spawn points if the
 					// new reference is empty or could not be loaded.
+					m_GraphLoadFailed = false;
 					m_GraphAssetPath = rulePath;
+					m_GraphBaseline.clear();
 					PCGBiomeGenerator::ResetRuleGraphToDefault(comp);
 					ResetGraphPreview();
 					m_StatusFeedback.clear();
@@ -354,7 +404,9 @@ namespace World
 		}
 		m_ExplicitGraphOpen = false;
 
-		Wui::Label(ctx, { startX, curY }, m_StatusFeedback.c_str(), theme.Accent, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX, curY }, Wui::EllipsizeMiddleToWidth(ctx, m_StatusFeedback, contentW, theme.FontSizeSmall),
+			theme.Accent, theme.FontSizeSmall);
+		Wui::Tooltip(ctx, { startX, curY, contentW, 20.0f }, m_StatusFeedback);
 		curY += 20.0f;
 
 		const std::vector<std::string> tabs = {
@@ -435,49 +487,46 @@ namespace World
 			host.MarkDocumentDirty();
 		}
 
-		if (Wui::Button(ctx, Wui::HashId("pcg.btn.save_asset"), { startX + (btnW4 + theme.PadSmall), curY, btnW4, 24.0f }, Wui::Tr("panel.pcg.rules.save_asset", "保存资产"), theme))
+		const bool zhRules = Wui::GetLanguage().rfind("zh", 0) == 0;
+		if (Wui::ButtonEx(ctx, Wui::HashId("pcg.btn.save_asset"), { startX + (btnW4 + theme.PadSmall), curY, btnW4, 24.0f },
+			Wui::Tr("panel.pcg.rules.save_asset", "保存资产"), theme, !m_GraphLoadFailed && !host.IsReadOnlyMode(), false,
+			m_GraphLoadFailed ? (zhRules ? "读取失败，修复原件后请重新加载。" : "Repair and reload the graph before saving.") : ""))
 		{
-			if (m_GraphAssetPath.empty())
-				m_GraphAssetPath = "pcg/custom_rules.wpcggraph";
-			std::filesystem::path fullPath = ResolvePcgAssetPath(m_GraphAssetPath, /*forWrite=*/true);
-			std::error_code ec;
-			std::filesystem::create_directories(fullPath.parent_path(), ec);
-			if (SaveRuleGraphToPath(fullPath, m_GraphAssetPath, graph))
+			auto logical = m_GraphAssetPath;
+			if (logical.empty())
 			{
+				logical = "pcg/custom_rules.wpcggraph";
+				std::error_code ec;
+				if (std::filesystem::exists(ResolvePcgAssetPath(logical, true), ec))
+					logical = "pcg/custom_rules_" + std::to_string(static_cast<uint64_t>(UUID{})) + ".wpcggraph";
+			}
+			std::string error;
+			if (SaveRuleGraphToPath(ResolvePcgAssetPath(logical, true), graph, m_GraphBaseline, error))
+			{
+				m_GraphAssetPath = logical;
 				PCGGraphAsset::ClearCache();
-				if (boundCompPtr) boundCompPtr->RuleAsset = AssetRef::FromPath(m_GraphAssetPath);
+				if (boundCompPtr) boundCompPtr->RuleAsset = AssetRef::FromPath(logical);
 				RefreshAssetCaches();
-				m_StatusFeedback = Wui::TrFormat("panel.pcg.status.saved", "规则图资产已成功保存至: {path}", {{"path", m_GraphAssetPath}});
+				m_StatusFeedback = Wui::TrFormat("panel.pcg.status.saved", "规则图资产已成功保存至: {path}", {{"path", logical}});
 				host.MarkDocumentDirty();
 			}
 			else
 			{
-				m_StatusFeedback = Wui::Tr("panel.pcg.status.save_failed", "保存失败，请检查资产路径是否合法。");
+				m_StatusFeedback = (zhRules ? "保存失败，草稿已保留。 " : "Save failed. Edits kept. ") + error;
+				host.Notify(m_StatusFeedback);
 			}
 		}
 
-		if (Wui::Button(ctx, Wui::HashId("pcg.btn.load_asset"), { startX + (btnW4 + theme.PadSmall) * 2.0f, curY, btnW4, 24.0f }, Wui::Tr("panel.pcg.rules.load_asset", "加载资产"), theme))
+		if (Wui::Button(ctx, Wui::HashId("pcg.btn.load_asset"), { startX + (btnW4 + theme.PadSmall) * 2.0f, curY, btnW4, 24.0f },
+			Wui::Tr("panel.pcg.rules.load_asset", "加载资产"), theme))
 		{
 			if (m_GraphAssetPath.empty())
-			{
 				m_StatusFeedback = Wui::Tr("panel.pcg.status.no_graph_selected", "加载失败：未选择有效的规则图资产。");
-			}
 			else
 			{
-				std::filesystem::path fullPath = ResolvePcgAssetPath(m_GraphAssetPath);
-				PCGRuleGraphDesc reloaded;
-				if (!fullPath.empty() && LoadRuleGraphFromPath(fullPath, reloaded))
-				{
-					graph = std::move(reloaded);
-					if (boundCompPtr) boundCompPtr->RuleAsset = AssetRef::FromPath(m_GraphAssetPath);
-					ResetGraphPreview();
-					m_StatusFeedback = Wui::TrFormat("panel.pcg.status.loaded_graph", "已成功加载 PCG 规则图资产: {path}", {{"path", m_GraphAssetPath}});
-					host.MarkDocumentDirty();
-				}
-				else
-				{
-					m_StatusFeedback = Wui::TrFormat("panel.pcg.status.not_found", "加载失败：文件未找到 {path}", {{"path", m_GraphAssetPath}});
-				}
+				LoadGraphAsset(m_GraphAssetPath);
+				m_ExplicitGraphOpen = false;
+				if (!m_GraphLoadFailed) PCGGraphAsset::ClearCache();
 			}
 		}
 
@@ -508,10 +557,11 @@ namespace World
 		graphOptions.EmptyLabel = Wui::Tr("panel.pcg.opts.blank_graph", "(Blank rule graph)");
 		graphOptions.Tooltip = Wui::Tr("panel.pcg.rules.pick_title", "Choose a PCG rule graph");
 		PCGRuleGraphDesc loaded;
+		std::string sourceBytes;
 		graphOptions.ValidateCommit = [&](const std::string& picked) {
 			if (picked.empty()) return true;
 			std::string error;
-			if (LoadRuleGraphFromPath(ResolvePcgAssetPath(picked), loaded, &error)) return true;
+			if (LoadRuleGraphFromPath(ResolvePcgAssetPath(picked), loaded, sourceBytes, &error)) return true;
 			m_StatusFeedback = Wui::TrFormat("panel.pcg.status.load_graph_failed", "Failed to load the rule graph: {err}", {{"err", error}});
 			return false;
 		};
@@ -528,6 +578,8 @@ namespace World
 				graph = PCGRuleGraphDesc::CreateBlank();
 				m_StatusFeedback.clear();
 			}
+			m_GraphLoadFailed = false;
+			m_GraphBaseline = std::move(sourceBytes);
 			ResetGraphPreview();
 			if (boundCompPtr)
 			{
@@ -766,134 +818,219 @@ namespace World
 
 	void PCGEditorPanel::RenderScatterTab(Wui::WuiContext& ctx, float startX, float& curY, float contentW, const Wui::WuiTheme& theme, PanelHost& host)
 	{
-		Wui::Label(ctx, { startX, curY + 2.0f }, Wui::Tr("panel.pcg.scatter.title", "空间点云散布与烘焙管线").c_str(), theme.Accent, theme.FontSizeBody);
-		curY += 24.0f;
-
-		const float halfW = (contentW - theme.PadSmall) * 0.5f;
-
-		Wui::Label(ctx, { startX, curY + 2.0f }, Wui::Tr("panel.pcg.scatter.density", "全局散布密度乘数:").c_str(), theme.Text, theme.FontSizeSmall);
-		if (Wui::DragFloat(ctx, Wui::HashId("pcg.density_mult"), { startX + 130.0f, curY, halfW - 130.0f, 22.0f }, m_DensityMultiplier, 0.1f, 0.05f, 10.0f, theme))
+		const bool zh = Wui::GetLanguage().rfind("zh", 0) == 0;
+		const auto scene = host.GetActiveScene();
+		if (!scene || host.IsReadOnlyMode() || FoliageData::IsMutationLocked()
+			|| !scene->GetRegistry().valid(m_BoundEntity) || !scene->GetRegistry().all_of<BiomePCGComponent>(m_BoundEntity))
 		{
-			m_DensityMultiplier = std::clamp(m_DensityMultiplier, 0.05f, 10.0f);
-			auto activeScene = host.GetActiveScene();
-			if (activeScene && m_BoundEntity != entt::null && activeScene->GetRegistry().valid(m_BoundEntity))
-			{
-				if (auto* comp = activeScene->GetRegistry().try_get<BiomePCGComponent>(m_BoundEntity))
-					comp->DensityMultiplier = m_DensityMultiplier;
-			}
+			Wui::Label(ctx, { startX, curY }, zh ? "请在编辑模式下选择生成器。" : "Select a generator in Edit mode.",
+				theme.Warning, theme.FontSizeSmall);
+			return;
+		}
+		auto& registry = scene->GetRegistry();
+		auto& generator = registry.get<BiomePCGComponent>(m_BoundEntity);
+		const float labelW = std::min(112.0f, contentW * 0.55f);
+		const float fieldW = std::max(16.0f, contentW - labelW);
+		Wui::Label(ctx, { startX, curY + 4.0f }, zh ? "散布密度 ×" : "Density ×", theme.Text, theme.FontSizeSmall);
+		if (Wui::DragFloat(ctx, Wui::HashId("pcg.density_mult"), { startX + labelW, curY, fieldW, 24.0f },
+			m_DensityMultiplier, 0.1f, 0.05f, 10.0f, theme))
+		{
+			generator.DensityMultiplier = std::clamp(m_DensityMultiplier, 0.05f, 10.0f);
+			ResetGraphPreview();
 			host.MarkDocumentDirty();
 		}
-
-		Wui::Label(ctx, { startX + halfW + theme.PadSmall, curY + 2.0f }, Wui::Tr("panel.pcg.scatter.scale_var", "随机缩放扰动度:").c_str(), theme.Text, theme.FontSizeSmall);
-		Wui::DragFloat(ctx, Wui::HashId("pcg.scale_mult"), { startX + halfW + theme.PadSmall + 95.0f, curY, halfW - 95.0f, 22.0f }, m_ScaleMultiplier, 0.05f, 0.2f, 3.0f, theme);
-		curY += 26.0f;
-
-		bool preserve = m_PreserveHandPainted;
-		if (Wui::Checkbox(ctx, Wui::HashId("pcg.chk.preserve_hand"), { startX, curY, contentW, 22.0f },
-			Wui::Tr("panel.pcg.scatter.preserve_hand", "保留手绘植被 (增量烘焙仅替换 PCG 实例)"), preserve, theme))
-		{
-			m_PreserveHandPainted = preserve;
-			host.MarkDocumentDirty();
-		}
+		Wui::Tooltip(ctx, { startX + labelW, curY, fieldW, 24.0f },
+			zh ? "默认 1 倍。更改后须重新预览。" : "Default 1×. Preview again after a change.");
 		curY += 28.0f;
-
-		if (Wui::Button(ctx, Wui::HashId("pcg.btn.generate_cloud"), { startX, curY, halfW, 26.0f }, Wui::Tr("panel.pcg.scatter.btn_preview", "1. 解算点云实时预览"), theme))
-		{
-			auto activeScene = host.GetActiveScene();
-			if (activeScene)
-			{
-				std::shared_ptr<TerrainData> terrain;
-				glm::mat4 terrainWorld(1.0f);
-				for (auto [h, comp] : activeScene->GetRegistry().view<TerrainComponent>().each())
-				{
-					Entity e(activeScene.get(), h);
-					if (e.HasComponent<TransformComponent>())
-						terrainWorld = e.GetComponent<TransformComponent>().GetLocalMatrix();
-					if (e.HasComponent<WorldTransformComponent>())
-						terrainWorld = e.GetComponent<WorldTransformComponent>().Matrix;
-					terrain = TerrainRenderer::GetOrCreateTerrainData(comp.TerrainAsset, comp.CellSize, comp.HeightScale);
-					if (terrain) break;
-				}
-				if (!terrain) terrain = std::make_shared<TerrainData>(128, 128, 2.0f, 35.0f);
-
-				BiomePCGComponent pcgComp;
-				pcgComp.BoundsRadius = m_BoundsRadius;
-				pcgComp.BoundsHeight = m_BoundsHeight;
-				pcgComp.DensityMultiplier = m_DensityMultiplier;
-				pcgComp.ClearanceMargin = m_ClearanceMargin;
-				pcgComp.Seed = static_cast<uint32_t>(m_Seed);
-
-				PCGBiomeGenerator::GenerateBiomePoints(*terrain, pcgComp, m_CachedPoints, terrainWorld);
-
-				PCGBiomeGenerator::GetSharedPreviewPoints() = m_CachedPoints;
-				PCGBiomeGenerator::SetSharedPreviewActive(true);
-
-				m_StatusFeedback = Wui::TrFormat("panel.pcg.status.point_cloud_solved", "点云解算完成: 生成了 {count} 个空间采样点并已同步到视口预览！", {{"count", std::to_string(m_CachedPoints.size())}});
-				host.MarkDocumentDirty();
-			}
-		}
-
-		if (Wui::Button(ctx, Wui::HashId("pcg.btn.bake_foliage"), { startX + halfW + theme.PadSmall, curY, halfW, 26.0f }, Wui::Tr("panel.pcg.scatter.btn_bake", "2. 烘焙到植被层"), theme))
-		{
-			auto activeScene = host.GetActiveScene();
-			if (activeScene)
-			{
-				std::shared_ptr<FoliageData> folData;
-				for (auto [h, folComp] : activeScene->GetRegistry().view<FoliageComponent>().each())
-				{
-					folData = FoliageRenderer::GetOrCreateFoliageData(folComp.FoliageAsset);
-					if (folData) break;
-				}
-
-				if (folData)
-				{
-					const uint32_t spawned = PCGBiomeGenerator::PopulateFoliageFromBiomePoints(
-						m_CachedPoints, *folData, m_ScaleMultiplier, m_PreserveHandPainted);
-					m_StatusFeedback = Wui::TrFormat("panel.pcg.status.baked", "烘焙完成: 已向场景植被图层写入 {count} 个实例！", {{"count", std::to_string(spawned)}});
-					host.MarkDocumentDirty();
-				}
-				else
-				{
-					m_StatusFeedback = Wui::Tr("panel.pcg.status.no_foliage", "场景中未找到有效的植被组件 (FoliageComponent)。");
-				}
-			}
-		}
+		Wui::Label(ctx, { startX, curY + 4.0f }, zh ? "实例缩放 ×" : "Scale ×", theme.Text, theme.FontSizeSmall);
+		Wui::DragFloat(ctx, Wui::HashId("pcg.scale_mult"), { startX + labelW, curY, fieldW, 24.0f },
+			m_ScaleMultiplier, 0.05f, 0.2f, 3.0f, theme);
+		Wui::Tooltip(ctx, { startX + labelW, curY, fieldW, 24.0f },
+			zh ? "烘焙时乘以预览点的原始缩放，默认 1 倍。" : "Multiplies preview scales when baking. Default 1×.");
 		curY += 32.0f;
 
-		if (Wui::Button(ctx, Wui::HashId("pcg.btn.clear_pcg_only"), { startX, curY, halfW, 24.0f }, Wui::Tr("panel.pcg.scatter.clear_pcg", "清空 PCG 实例").c_str(), theme))
+		const bool generate = Wui::ButtonEx(ctx, Wui::HashId("pcg.btn.generate_cloud"), { startX, curY, contentW, 24.0f },
+			Wui::Tr("panel.pcg.scatter.btn_preview", "1. Preview scatter points"), theme, !m_GraphLoadFailed, false,
+			m_GraphLoadFailed ? (zh ? "请先重新加载规则图。" : "Reload the rule graph first.") : "") || m_GenerateRequested;
+		m_GenerateRequested = false;
+		curY += 28.0f;
+		if (generate || !m_CachedPoints.empty())
 		{
-			auto activeScene = host.GetActiveScene();
-			if (activeScene)
+			std::shared_ptr<TerrainData> terrain;
+			glm::mat4 world(1.0f);
+			const bool ownTerrain = registry.all_of<TerrainComponent>(m_BoundEntity);
+			for (auto [handle, component] : registry.view<TerrainComponent>().each())
 			{
-				uint32_t pcgCleared = 0;
-				for (auto [h, folComp] : activeScene->GetRegistry().view<FoliageComponent>().each())
+				if (ownTerrain && handle != m_BoundEntity) continue;
+				if (const auto* wt = registry.try_get<WorldTransformComponent>(handle)) world = wt->Matrix;
+				else if (const auto* tr = registry.try_get<TransformComponent>(handle)) world = tr->GetLocalMatrix();
+				terrain = TerrainRenderer::GetOrCreateTerrainData(component.TerrainAsset, component.CellSize, component.HeightScale);
+				if (terrain) break;
+			}
+			const auto& graph = PCGBiomeGenerator::GetActiveRuleGraph();
+			if (generate)
+			{
+				ResetGraphPreview();
+				if (!terrain || m_GraphLoadFailed)
+					m_StatusFeedback = zh ? "请先检查地形与规则图。" : "Check the terrain and rule graph first.";
+				else
 				{
-					auto folData = FoliageRenderer::GetOrCreateFoliageData(folComp.FoliageAsset);
-					if (folData) pcgCleared += folData->ClearPCGInstances();
+					PCGBiomeGenerator::GenerateBiomePoints(*terrain, generator, m_CachedPoints, world, nullptr, 6.0f, &graph);
+					m_PreviewScene = scene;
+					m_PreviewEntity = m_BoundEntity;
+					m_PreviewTerrain = terrain;
+					m_PreviewTerrainWorld = world;
+					m_PreviewRevision = terrain->GeometryRevision();
+					m_PreviewDensity = generator.DensityMultiplier;
+					m_PreviewSeed = generator.Seed;
+					m_PreviewGraph = graph.ToYamlString();
+					host.SetSelectedEntity(Entity(scene.get(), m_BoundEntity));
+					m_StatusFeedback = (zh ? "预览点数 " : "Preview points ") + std::to_string(m_CachedPoints.size());
 				}
-				m_StatusFeedback = Wui::TrFormat("panel.pcg.status.cleared_pcg", "已清空 {count} 个 PCG 生成实例。", {{"count", std::to_string(pcgCleared)}});
-				host.MarkDocumentDirty();
+			}
+			else if (!terrain || m_PreviewScene.lock() != scene || m_PreviewEntity != m_BoundEntity
+				|| m_PreviewTerrain.lock() != terrain || world != m_PreviewTerrainWorld
+				|| m_PreviewRevision != terrain->GeometryRevision() || generator.Seed != m_PreviewSeed
+				|| generator.DensityMultiplier != m_PreviewDensity)
+			{
+				ResetGraphPreview();
+				m_StatusFeedback = zh ? "输入已改变，请重新预览。" : "Inputs changed. Preview again.";
 			}
 		}
 
-		if (Wui::Button(ctx, Wui::HashId("pcg.btn.clear_all"), { startX + halfW + theme.PadSmall, curY, halfW, 24.0f }, Wui::Tr("panel.pcg.scatter.btn_clear_all", "清空全场景植被与点云"), theme))
+		struct Target { entt::entity Handle; std::string Path; };
+		std::vector<Target> targets;
+		std::vector<std::string> names { zh ? "选择目标植被层…" : "Select target foliage layer…" };
+		int index = 0;
+		for (auto [handle, layer] : registry.view<FoliageComponent>().each())
 		{
-			auto activeScene = host.GetActiveScene();
-			if (activeScene)
-			{
-				for (auto [h, folComp] : activeScene->GetRegistry().view<FoliageComponent>().each())
-				{
-					auto folData = FoliageRenderer::GetOrCreateFoliageData(folComp.FoliageAsset);
-					if (folData) folData->Clear();
-				}
-				m_CachedPoints.clear();
-				PCGBiomeGenerator::GetSharedPreviewPoints().clear();
-				PCGBiomeGenerator::SetSharedPreviewActive(false);
-				m_StatusFeedback = Wui::Tr("panel.pcg.status.cleared_all", "已清空所有植被实例与视口点云预览。");
-				host.MarkDocumentDirty();
-			}
+			if (!layer.FoliageAsset.HasPath()) continue;
+			const auto path = StringPool::Get().PathOf(layer.FoliageAsset.Path);
+			const auto* tag = registry.try_get<TagComponent>(handle);
+			const std::string name = tag ? StringPool::Get().NameOf(tag->Tag) : "Foliage";
+			targets.push_back({ handle, path });
+			names.push_back(name + " · " + path + " [" + std::to_string(static_cast<uint32_t>(handle)) + "]");
+			if (m_TargetEntity == handle && m_TargetAsset == path) index = static_cast<int>(targets.size());
 		}
-		curY += 30.0f;
+		Wui::Label(ctx, { startX, curY }, zh ? "目标植被层" : "Target layer", theme.Text, theme.FontSizeSmall);
+		curY += 20.0f;
+		if (Wui::Combo(ctx, Wui::HashId("pcg.target.foliage"), { startX, curY, contentW, 24.0f }, "", names, index, theme))
+		{
+			m_BakeReport.clear();
+			m_TargetEntity = index > 0 ? targets.at(index - 1).Handle : entt::null;
+			m_TargetAsset = index > 0 ? targets.at(index - 1).Path : "";
+		}
+		curY += 28.0f;
+		const Wui::WuiRect createLayer { startX, curY, contentW, 24.0f };
+		Wui::Tooltip(ctx, createLayer, zh ? "在本项目新建独立的植被文件并绑定图层实体。撤销创建会保留文件。"
+			: "Create a project foliage asset and layer entity. Undo removes the entity and keeps the file.");
+		if (Wui::Button(ctx, Wui::HashId("pcg.target.create"), createLayer,
+			zh ? "新建独立植被层" : "Create separate foliage layer", theme))
+		{
+			auto layer = FoliagePanel::CreateProjectLayer(host, FoliageData{}, true);
+			if (layer.IsValid())
+			{
+				m_TargetEntity = static_cast<entt::entity>(layer);
+				m_TargetAsset = StringPool::Get().PathOf(layer.GetComponent<FoliageComponent>().FoliageAsset.Path);
+				m_AppendGenerated = false;
+				m_BakeReport.clear();
+				m_StatusFeedback = (zh ? "已创建并重载 " : "Created and reloaded ") + m_TargetAsset;
+			}
+			return;
+		}
+		curY += 28.0f;
+		if (!index)
+		{
+			Wui::Label(ctx, { startX, curY }, zh ? "请指定独立的 .wfoliage 资产。" : "Choose a separate .wfoliage asset.",
+				theme.TextMuted, theme.FontSizeSmall);
+			return;
+		}
+
+		auto& component = registry.get<FoliageComponent>(m_TargetEntity);
+		const auto targetPath = FoliageRenderer::ResolveAssetPath(m_TargetAsset);
+		std::error_code ec;
+		const auto root = std::filesystem::weakly_canonical(Paths::AssetRoot(), ec);
+		const auto destination = ec ? std::filesystem::path{} : std::filesystem::weakly_canonical(targetPath, ec);
+		const auto relative = destination.lexically_relative(root);
+		bool unique = true;
+		for (const auto& other : targets)
+		{
+			if (other.Handle == m_TargetEntity) continue;
+			const auto path = FoliageRenderer::ResolveAssetPath(other.Path);
+			std::error_code aliasError;
+			if (path == targetPath || std::filesystem::equivalent(path, targetPath, aliasError)) unique = false;
+		}
+		if (!unique || ec || Paths::AssetRoot().empty() || root.empty() || relative.empty() || *relative.begin() == ".." || destination.extension() != ".wfoliage")
+		{
+			Wui::Label(ctx, { startX, curY }, zh ? "目标必须是项目内独立的植被资产。" : "Use an unshared project foliage asset.",
+				theme.Warning, theme.FontSizeSmall);
+			return;
+		}
+		const auto data = FoliageRenderer::GetOrCreateFoliageData(component.FoliageAsset);
+		if (!data)
+		{
+			Wui::Label(ctx, { startX, curY }, zh ? "无法读取该植被资产。" : "Cannot read this foliage asset.", theme.Warning, theme.FontSizeSmall);
+			return;
+		}
+		int mode = m_AppendGenerated ? 1 : 0;
+		const std::vector<std::string> modes = { zh ? "替换该层全部 PCG 实例" : "Replace all PCG instances in layer",
+			zh ? "追加到该层" : "Append to layer" };
+		if (Wui::Combo(ctx, Wui::HashId("pcg.bake.mode"), { startX, curY, contentW, 24.0f }, "", modes, mode, theme))
+			m_AppendGenerated = mode == 1;
+		curY += 28.0f;
+		const auto generated = data->GetPCGInstanceCount();
+		const auto hand = data->GetHandPaintedInstanceCount();
+		const auto count = m_CachedPoints.size();
+		const auto projected = count ? (m_AppendGenerated ? generated : 0) + count : generated;
+		const std::string summary = (zh ? "预览 " : "Preview ") + std::to_string(count)
+			+ " · PCG " + std::to_string(generated) + " → " + std::to_string(projected);
+		Wui::Label(ctx, { startX, curY }, summary, theme.Accent, theme.FontSizeSmall);
+		curY += 20.0f;
+		Wui::Label(ctx, { startX, curY }, (zh ? "保留手绘 " : "Keep hand-painted ") + std::to_string(hand),
+			theme.TextMuted, theme.FontSizeSmall);
+		curY += 24.0f;
+		const bool bake = Wui::Button(ctx, Wui::HashId("pcg.btn.bake_foliage"), { startX, curY, contentW, 24.0f },
+			zh ? "2. 烘焙并保存目标植被层" : "2. Bake and save target layer", theme);
+		curY += 28.0f;
+		const bool clear = Wui::Button(ctx, Wui::HashId("pcg.btn.clear_pcg_only"), { startX, curY, contentW, 24.0f },
+			zh ? "仅清除此层 PCG 实例并保存" : "Clear only this layer's PCG and save", theme);
+		curY += 28.0f;
+		if (bake || clear)
+		{
+			if (bake && (!count || m_PreviewGraph != PCGBiomeGenerator::GetActiveRuleGraph().ToYamlString()))
+			{
+				ResetGraphPreview();
+				m_BakeReport = zh ? "请重新预览有效点云，未写入。" : "Preview valid points again. Nothing written.";
+			}
+			else if (clear && !generated)
+				m_BakeReport = zh ? "没有可清除的 PCG 实例。" : "No generated instances to clear.";
+			else
+			{
+				FoliageData candidate = *data;
+				const auto changed = clear ? candidate.ClearPCGInstances()
+					: PCGBiomeGenerator::BakeFoliage(m_CachedPoints, candidate, m_ScaleMultiplier,
+						m_AppendGenerated ? PCGFoliageBakeMode::Append : PCGFoliageBakeMode::ReplaceGenerated);
+				const auto after = candidate.GetPCGInstanceCount();
+				std::filesystem::create_directories(destination.parent_path(), ec);
+				auto* editor = host.GetFoliagePanel();
+				std::string reason;
+				if (!changed || candidate.GetHandPaintedInstanceCount() != hand || ec || !editor
+					|| !editor->SaveGeneratedLayer(data, destination, candidate, reason))
+					m_BakeReport = (zh ? "写入失败，原植被层未变。 " : "Save failed. Original layer kept. ") + reason;
+				else
+				{
+					*data = std::move(candidate);
+					component.InstanceCount = static_cast<uint32_t>(data->GetTotalInstanceCount());
+					host.MarkDocumentDirty();
+					m_BakeReport = (zh ? "已保存 · PCG " : "Saved · PCG ") + std::to_string(generated)
+						+ " → " + std::to_string(after);
+				}
+			}
+			host.Notify(m_BakeReport);
+		}
+		if (!m_BakeReport.empty())
+			Wui::Label(ctx, { startX, curY }, Wui::EllipsizeMiddleToWidth(ctx, m_BakeReport, contentW, theme.FontSizeSmall),
+				theme.Text, theme.FontSizeSmall);
 	}
 
 	void PCGEditorPanel::RenderSplineRoadsTab(Wui::WuiContext& ctx, float startX, float& curY, float contentW, const Wui::WuiTheme& theme, PanelHost& host)
@@ -937,7 +1074,17 @@ namespace World
 					if (e.HasComponent<WorldTransformComponent>())
 						terrainWorld = e.GetComponent<WorldTransformComponent>().Matrix;
 					terrain = TerrainRenderer::GetOrCreateTerrainData(tc.TerrainAsset, tc.CellSize, tc.HeightScale);
-					if (terrain) break;
+					if (terrain)
+					{
+						auto* editor = host.GetTerrainPanel();
+						if (!editor || host.IsReadOnlyMode() || !editor->ObserveTerrain(terrain, tc.TerrainAsset))
+						{
+							m_StatusFeedback = Wui::GetLanguage().rfind("zh", 0) == 0
+								? "请先绑定可编辑的项目地形。" : "Assign an editable project terrain first.";
+							return;
+						}
+						break;
+					}
 				}
 
 				if (terrain)

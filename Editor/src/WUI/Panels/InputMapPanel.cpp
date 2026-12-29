@@ -368,6 +368,8 @@ namespace World
 		if (m_Loaded)
 			return;
 		m_Loaded = true;
+		m_StatusError = m_LoadFailed = false;
+		m_SettingsGeneration = InputSettings::Generation();
 
 		std::filesystem::path contentRoot;
 		std::string configuredMapPath = InputSettings::Get().MapPath;
@@ -387,6 +389,8 @@ namespace World
 		const std::filesystem::path relativeMapPath = configuredMapPath.empty()
 			? std::filesystem::path("input.weinput")
 			: std::filesystem::u8path(configuredMapPath);
+		m_LogicalPath = relativeMapPath.lexically_normal().generic_u8string();
+		if (relativeMapPath.is_absolute() || m_LogicalPath.rfind("../", 0) == 0) contentRoot.clear();
 		m_Path = contentRoot.empty() ? std::filesystem::path() : (contentRoot / relativeMapPath);
 
 		m_Map = Gameplay::InputMap{};
@@ -399,7 +403,14 @@ namespace World
 		}
 
 		std::string loadError;
-		if (Gameplay::InputMap::Load(m_Path, &m_Map, &loadError))
+		if (!m_Baseline.Capture(m_Path) || (m_Baseline.Exists &&
+			!Gameplay::InputMap::Decode(m_Baseline.Bytes, &m_Map, &loadError, m_Path)))
+		{
+			m_LoadFailed = m_StatusError = true;
+			m_Status = loadError.empty() ? GameplayDraft::Text("Cannot read input map", "无法读取输入映射") : loadError;
+			return;
+		}
+		if (m_Baseline.Exists)
 		{
 			m_Status = WithName(Tr("panel.input_map.status.loaded", "loaded"), m_Path.filename().string());
 			return;
@@ -418,24 +429,74 @@ namespace World
 			return false;
 		}
 		std::string error;
-		if (!Gameplay::InputMap::Save(m_Path, m_Map, &error))
+		const auto unchanged = [this](std::string& reason) { return m_Baseline.Matches(m_Path, reason); };
+		if (m_LoadFailed || !unchanged(error) || !Gameplay::InputMap::SaveChecked(m_Path, m_Map, unchanged, &error))
 		{
 			m_Status = WithName(Tr("panel.input_map.status.save_failed", "save failed"), error);
 			m_StatusError = true;
 			return false;
 		}
-		m_Status = WithName(Tr("panel.input_map.status.saved", "saved"), m_Path.filename().string());
+		if (!m_Baseline.Capture(m_Path))
+		{
+			m_StatusError = true;
+			m_Status = GameplayDraft::Text("Cannot verify saved map.", "无法核对已保存的输入映射。");
+			return false;
+		}
+		m_Dirty = false;
+		m_Status = GameplayDraft::Text("Saved. Active next Play. ", "已保存，下次播放生效。 ") + m_LogicalPath;
 		m_StatusError = false;
 		return true;
 	}
 
-	void InputMapPanel::MarkDirtyAndSave(const std::string& what)
+	void InputMapPanel::MarkDirty(const std::string& what)
 	{
-		m_Status = what;
+		m_Status = GameplayDraft::Text("Unsaved · ", "未保存 · ") + what;
 		m_StatusError = false;
-		Save();
+		m_Dirty = true;
+		++m_Revision;
 	}
 
+
+	bool InputMapPanel::OnShortcut(uint32_t key, bool ctrl, bool shift, bool alt)
+	{
+		if (!ctrl || shift || alt || key != KeyCodes::S) return false;
+		if (m_Dirty) Save();
+		return true;
+	}
+
+	void InputMapPanel::Discard()
+	{
+		m_RebindingAction.clear();
+		m_AppendKeyAction.clear();
+		m_Loaded = m_Dirty = false;
+		EnsureLoaded();
+	}
+
+	void InputMapPanel::CollectDrafts(PanelHost&, std::vector<EditorDraft>& out)
+	{
+		if (!m_Dirty) return;
+		out.push_back({ m_LogicalPath, m_LogicalPath, m_Revision,
+			[this](std::string& error) { if (Save()) return true; error = m_Status; return false; },
+			[this] { Discard(); },
+			[this] {
+				std::string edits;
+				if (!Gameplay::InputMap::Encode(m_Map, edits)) return std::string();
+				return m_Baseline.Pack(edits);
+			} });
+	}
+
+	bool InputMapPanel::RestoreDraft(PanelHost&, const std::string& key, const std::string& bytes, std::string& error)
+	{
+		EnsureLoaded();
+		if (m_Dirty || key != m_LogicalPath || m_Path.empty()) return false;
+		GameplayDraft::Baseline base;
+		std::string edits;
+		if (!base.Unpack(bytes, edits, error) || !Gameplay::InputMap::Decode(edits, &m_Map, &error, m_Path)) return false;
+		m_Baseline = std::move(base);
+		m_LoadFailed = false;
+		MarkDirty(GameplayDraft::Text("Recovered input map", "已恢复输入映射草稿"));
+		return true;
+	}
 
 	float InputMapPanel::ActionsListHeight(float sectionWidth) const
 	{
@@ -505,13 +566,15 @@ namespace World
 			}
 			Gameplay::InputAction created;
 			created.Name = m_NewActionName;
+			created.ValueType = static_cast<Gameplay::InputActionValueType>(m_NewActionType);
 			m_Map.Actions().push_back(created);
-			MarkDirtyAndSave(WithName(Tr("panel.input_map.status.added_action", "Added action"), created.Name));
+			MarkDirty(WithName(Tr("panel.input_map.status.added_action", "Added action"), created.Name));
 			m_NewActionName.clear();
 		};
 		{
 			AddCardSurface(ctx, theme, bands.Add);
-			const float fieldW = std::max(56.0f, bands.Add.W - addW - kGap - 12.0f);
+			const float typeW = std::min(100.0f, std::max(52.0f, bands.Add.W * 0.3f));
+			const float fieldW = std::max(12.0f, bands.Add.W - typeW - addW - kGap * 2.0f - 12.0f);
 			const Wui::TextFieldA11y a11y {
 				Tr("panel.input_map.new_action.name", "New action name"),
 				Tr("panel.input_map.new_action.hint", "new action name, then Add") };
@@ -519,8 +582,12 @@ namespace World
 				{ bands.Add.X + 4.0f, bands.Add.Y + 3.0f, fieldW, kCardH - 6.0f }, m_NewActionName, theme,
 				nullptr, &a11y))
 				createAction();
+			const std::vector<std::string> types = { GameplayDraft::Text("Button", "按钮"), "Axis 1D", "Axis 2D", "Axis 3D" };
+			Wui::Combo(ctx, Wui::HashId("input.action.new.type"),
+				{ bands.Add.X + 4.0f + fieldW + kGap, bands.Add.Y + 3.0f, typeW, kCardH - 6.0f },
+				GameplayDraft::Text("Value type", "输入类型"), types, m_NewActionType, theme);
 			if (Wui::ButtonEx(ctx, Wui::HashId("input.action.new.add"),
-				{ bands.Add.X + 4.0f + fieldW + kGap, bands.Add.Y + 3.0f, addW, kCardH - 6.0f }, addLabel,
+				{ bands.Add.X + 4.0f + fieldW + typeW + kGap * 2.0f, bands.Add.Y + 3.0f, addW, kCardH - 6.0f }, addLabel,
 				theme, !m_NewActionName.empty(), false, a11y.Placeholder, Wui::ButtonTone::Action))
 				createAction();
 		}
@@ -596,7 +663,7 @@ namespace World
 			}
 			if (removed)
 			{
-				MarkDirtyAndSave(WithName(Tr("panel.input_map.status.removed_binding", "Removed a binding from"),
+				MarkDirty(WithName(Tr("panel.input_map.status.removed_binding", "Removed a binding from"),
 					action.Name));
 				continue;
 			}
@@ -627,7 +694,7 @@ namespace World
 			{
 				static const int mouseButtons[] = { 0, 1, 2 };
 				action.Bindings.push_back(NextBindingFor(action, Gameplay::InputDevice::Mouse, mouseButtons, 3));
-				MarkDirtyAndSave(WithName(Tr("panel.input_map.status.added_binding", "Added a binding for"),
+				MarkDirty(WithName(Tr("panel.input_map.status.added_binding", "Added a binding for"),
 					action.Name));
 			}
 			if (Wui::ButtonEx(ctx, Wui::HashId((idBase + ".addpad").c_str()),
@@ -637,7 +704,7 @@ namespace World
 			{
 				static const int padButtons[] = { 0, 1, 2, 3, 4, 5, 6, 7 };
 				action.Bindings.push_back(NextBindingFor(action, Gameplay::InputDevice::Gamepad, padButtons, 8));
-				MarkDirtyAndSave(WithName(Tr("panel.input_map.status.added_binding", "Added a binding for"),
+				MarkDirty(WithName(Tr("panel.input_map.status.added_binding", "Added a binding for"),
 					action.Name));
 			}
 			if (Wui::ButtonEx(ctx, Wui::HashId((idBase + ".delete").c_str()),
@@ -646,7 +713,7 @@ namespace World
 				Wui::ButtonTone::Muted))
 			{
 				m_Map.Actions().erase(m_Map.Actions().begin() + static_cast<std::ptrdiff_t>(index));
-				MarkDirtyAndSave(WithName(Tr("panel.input_map.status.deleted_action", "Deleted action"),
+				MarkDirty(WithName(Tr("panel.input_map.status.deleted_action", "Deleted action"),
 					action.Name));
 				continue;
 			}
@@ -696,7 +763,7 @@ namespace World
 			Gameplay::InputAxis created;
 			created.Name = m_NewAxisName;
 			m_Map.Axes().push_back(created);
-			MarkDirtyAndSave(WithName(Tr("panel.input_map.status.added_axis", "Added axis"), created.Name));
+			MarkDirty(WithName(Tr("panel.input_map.status.added_axis", "Added axis"), created.Name));
 			m_NewAxisName.clear();
 		};
 		{
@@ -833,11 +900,11 @@ namespace World
 			{
 				const std::string removedAxis = axis.Name;
 				m_Map.Axes().erase(m_Map.Axes().begin() + static_cast<std::ptrdiff_t>(index));
-				MarkDirtyAndSave(WithName(Tr("panel.input_map.status.deleted_axis", "Deleted axis"), removedAxis));
+				MarkDirty(WithName(Tr("panel.input_map.status.deleted_axis", "Deleted axis"), removedAxis));
 				continue;
 			}
 			if (changed)
-				MarkDirtyAndSave(WithName(Tr("panel.input_map.status.updated_axis", "Updated axis"), axis.Name));
+				MarkDirty(WithName(Tr("panel.input_map.status.updated_axis", "Updated axis"), axis.Name));
 			++index;
 			y += rowH;
 		}
@@ -891,7 +958,7 @@ namespace World
 				Gameplay::InputMappingContext created(m_NewContextName, 0, false);
 				created.SetAutoPush(true);
 				m_Map.Contexts().push_back(std::move(created));
-				MarkDirtyAndSave(WithName(Tr("panel.input_map.status.added_context", "Added context"),
+				MarkDirty(WithName(Tr("panel.input_map.status.added_context", "Added context"),
 					m_NewContextName));
 				m_NewContextName.clear();
 			}
@@ -973,12 +1040,12 @@ namespace World
 			{
 				const std::string removedContext = context.GetName();
 				m_Map.Contexts().erase(m_Map.Contexts().begin() + static_cast<std::ptrdiff_t>(index));
-				MarkDirtyAndSave(WithName(Tr("panel.input_map.status.deleted_context", "Deleted context"),
+				MarkDirty(WithName(Tr("panel.input_map.status.deleted_context", "Deleted context"),
 					removedContext));
 				continue;
 			}
 			if (changed)
-				MarkDirtyAndSave(WithName(Tr("panel.input_map.status.updated_context", "Updated context"),
+				MarkDirty(WithName(Tr("panel.input_map.status.updated_context", "Updated context"),
 					context.GetName()));
 			if (!headStacked)
 			{
@@ -1022,7 +1089,7 @@ namespace World
 					mapping.ActionName = actionIndex == 0 ? std::string()
 						: actionOptions[static_cast<std::size_t>(actionIndex)];
 					mapping.Action = StringPool::Get().InternName(mapping.ActionName);
-					MarkDirtyAndSave(WithName(
+					MarkDirty(WithName(
 						Tr("panel.input_map.status.retargeted_mapping", "Retargeted a mapping in"),
 						context.GetName()));
 				}
@@ -1046,7 +1113,7 @@ namespace World
 					Wui::ButtonTone::Action))
 				{
 					mapping.Triggers.push_back(Gameplay::InputTrigger::MakePressed());
-					MarkDirtyAndSave(WithName(
+					MarkDirty(WithName(
 						Tr("panel.input_map.status.added_trigger", "Added a trigger to"), context.GetName()));
 				}
 				if (Wui::ButtonEx(ctx, Wui::HashId((mappingIdBase + ".remove").c_str()),
@@ -1055,7 +1122,7 @@ namespace World
 						+ context.GetName() + "'", Wui::ButtonTone::Muted))
 				{
 					mappings.erase(mappings.begin() + static_cast<std::ptrdiff_t>(mappingIndex));
-					MarkDirtyAndSave(WithName(
+					MarkDirty(WithName(
 						Tr("panel.input_map.status.removed_mapping", "Removed a mapping from"),
 						context.GetName()));
 					mappingRemoved = true;
@@ -1097,6 +1164,9 @@ namespace World
 						if (Wui::DragFloat(ctx, Wui::HashId((triggerIdBase + "." + suffix).c_str()),
 							{ paramX, RowCtrlY(paramY), 70.0f, kCtrlH }, value, 0.005f, 0.0f, 2.0f, theme))
 							triggerChanged = true;
+						Wui::Label(ctx, { paramX + 72.0f, RowCtrlY(paramY) + 4.0f }, "s", theme.TextMuted, theme.FontSizeSmall);
+						Wui::Tooltip(ctx, { paramX, RowCtrlY(paramY), 70.0f, kCtrlH },
+							GameplayDraft::Text("Trigger time in seconds (0–2 s)", "触发时间，单位为秒（0–2 秒）"));
 						paramX += 70.0f + 14.0f;
 					};
 					switch (trigger.Type)
@@ -1116,7 +1186,7 @@ namespace World
 						break;
 					}
 					if (triggerChanged)
-						MarkDirtyAndSave(WithName(
+						MarkDirty(WithName(
 							Tr("panel.input_map.status.updated_trigger", "Updated a trigger in"),
 							context.GetName()));
 					if (Wui::ButtonEx(ctx, Wui::HashId((triggerIdBase + ".remove").c_str()),
@@ -1125,7 +1195,7 @@ namespace World
 					{
 						mapping.Triggers.erase(mapping.Triggers.begin()
 							+ static_cast<std::ptrdiff_t>(triggerIndex));
-						MarkDirtyAndSave(WithName(
+						MarkDirty(WithName(
 							Tr("panel.input_map.status.removed_trigger", "Removed a trigger from"),
 							context.GetName()));
 						triggerRemoved = true;
@@ -1154,7 +1224,7 @@ namespace World
 				created.Action = m_Map.Actions().front().Id;
 				created.Binding = { Gameplay::InputDevice::Key, KeyCodes::Space };
 				mappings.push_back(created);
-				MarkDirtyAndSave(WithName(Tr("panel.input_map.status.added_mapping", "Added a mapping to"),
+				MarkDirty(WithName(Tr("panel.input_map.status.added_mapping", "Added a mapping to"),
 					context.GetName()));
 			}
 			y += kRowH + kGap;
@@ -1169,35 +1239,32 @@ namespace World
 	{
 		const Wui::WuiTheme& theme = host.Theme();
 		m_PanelTitle = Tr("panel.input_map.title", "Input Map");
-		uint64_t& lastInputSettingsGen = ctx.Persist<uint64_t>(
-			Wui::HashId("input_map.settings_generation"), ~0ULL);
-		const uint64_t currentInputSettingsGen = InputSettings::Generation();
-		if (lastInputSettingsGen != currentInputSettingsGen)
-		{
-			lastInputSettingsGen = currentInputSettingsGen;
-			m_Loaded = false;
-		}
+		if (!m_Dirty && m_SettingsGeneration != InputSettings::Generation()) m_Loaded = false;
 		EnsureLoaded();
 
 		Wui::PanelBackground(ctx, rect, theme.PanelBg, 0.0f);
 
 		const Wui::WuiRect toolbar { rect.X, rect.Y, rect.W, kToolbarH };
 		Wui::PanelBackground(ctx, toolbar, theme.PanelHeader, 0.0f);
-		const std::string saveLabel = Tr("panel.input_map.save", "Save Input Map");
+		const std::string saveLabel = m_LoadFailed ? GameplayDraft::Text("Retry", "重试") :
+			(m_Dirty ? "* " : "") + Tr("panel.input_map.save", "Save Input Map");
 		const float saveW = std::min(ButtonW(ctx, saveLabel), std::max(0.0f, toolbar.W - kPad * 2.0f));
 		const float saveX = toolbar.X + toolbar.W - kPad - saveW;
 		if (Wui::ButtonEx(ctx, Wui::HashId("input.save"),
-			{ saveX, toolbar.Y + 5.0f, saveW, kToolbarH - 10.0f }, saveLabel, theme, !m_Path.empty(), true,
+			{ saveX, toolbar.Y + 5.0f, saveW, kToolbarH - 10.0f }, saveLabel, theme, !m_Path.empty() && (m_Dirty || m_LoadFailed), true,
 			m_Path.empty()
 				? Tr("panel.input_map.save.tip_none", "No content root to save into; open a project first")
-				: Tr("panel.input_map.save.tip", "Write it back to assets/input.weinput")))
-			Save();
+				: GameplayDraft::Text("Active next Play. ", "下次播放生效。 ") + m_Path.u8string()))
+		{
+			if (m_LoadFailed) Discard();
+			else Save();
+		}
 		if (!m_Path.empty())
 		{
 			const float budget = saveX - kPad - (toolbar.X + kPad);
 			if (budget > 40.0f)
 			{
-				const std::string fileName = Wui::EllipsizeMiddleToWidth(ctx, m_Path.filename().string(),
+				const std::string fileName = Wui::EllipsizeMiddleToWidth(ctx, m_LogicalPath,
 					budget, theme.FontSizeSmall);
 				Wui::Label(ctx, { saveX - kPad - ctx.MeasureTextWidth(fileName, theme.FontSizeSmall),
 					toolbar.Y + (kToolbarH - theme.FontSizeSmall) * 0.5f }, fileName, theme.TextMuted,
@@ -1215,6 +1282,7 @@ namespace World
 				m_Status, theme.Text, theme.FontSizeSmall);
 		}
 
+		if (m_LoadFailed || m_Path.empty()) return;
 		const Wui::WuiRect body { rect.X, rect.Y + kToolbarH + 6.0f, rect.W,
 			std::max(60.0f, rect.H - kToolbarH - kFooterH - 10.0f) };
 		float wantedActions = 0.0f;
@@ -1234,6 +1302,7 @@ namespace World
 
 		if (!m_RebindingAction.empty() || !m_AppendKeyAction.empty())
 		{
+			ctx.SetTextInputActive(true);
 			const bool replacing = !m_RebindingAction.empty();
 			const std::string target = replacing ? m_RebindingAction : m_AppendKeyAction;
 			if (ctx.IsKeyPressed(KeyCodes::Escape))
@@ -1262,7 +1331,7 @@ namespace World
 					}
 					m_RebindingAction.clear();
 					m_AppendKeyAction.clear();
-					MarkDirtyAndSave(WithName(replacing
+					MarkDirty(WithName(replacing
 						? Tr("panel.input_map.status.replaced_binding", "Replaced the binding of")
 						: Tr("panel.input_map.status.added_binding", "Added a binding to"), target));
 					break;

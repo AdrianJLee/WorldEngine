@@ -63,6 +63,13 @@ namespace World
 		// Launcher mode: renders project launcher page without docking layout or menus.
 		explicit EditorShell(EditorLayer& editor, bool launcherMode = false);
 		~EditorShell();
+		EditorPanel* FindEditorPanel(const std::string& id) const;
+		PrefabPanel* PrefabPanelById(const std::string& panelId) const;
+		bool HasAssetDraft(const std::string& path) const override;
+		bool IsSceneDirty() const override;
+		uint64_t SceneDocumentRevision() const override;
+		bool SaveOpenScene() override;
+		void DrawCookConfirmation(Wui::WuiContext& ctx);
 		void OnRender(Wui::WuiContext& ctx);
 		// Releases floating windows before shutdown; must be called before RHI destruction.
 		void ReleaseIndependentWindows();
@@ -101,6 +108,7 @@ namespace World
 		void DuplicateSelectedEntity() override;
 		void OpenScene(const std::filesystem::path& path) override;
 		std::string GetOpenDocumentPath() const override;
+		std::string GetOpenLevelPath() const override;
 		CommandHistory& GetCommandHistory() override;
 		SelectionFilter& GetSelectionFilter() override;
 		void PushCommand(std::unique_ptr<IEditorCommand> cmd) override;
@@ -255,6 +263,7 @@ namespace World
 			const std::string& field, const std::string& value, const std::string& axis,
 			std::string* message = nullptr);
 		bool InstantiatePrefabAsset(const std::string& logicalPath, std::string* message = nullptr) override;
+		bool RequestPrefabPlacement(const std::string& path, uint64_t parentId, std::string* message) override;
 		bool CreatePrefabFromSelection(Entity root, const std::string& logicalPath, bool overwrite,
 			std::string* message = nullptr) override;
 		bool SelectContentAsset(const std::string& logicalPath, const char* op) override;
@@ -352,6 +361,14 @@ namespace World
 		bool InterceptClothClose(const std::string& panel, bool wholeWindow, const std::function<void()>& resume = {});
 		void UpdateClothDocuments();
 		void DrawThemeCloseModal(Wui::WuiContext& ctx);
+		struct DraftController;
+		std::shared_ptr<DraftController> m_DraftController;
+		void TickDrafts();
+		void FinishDrafts();
+		bool DraftModalOpen() const;
+		bool InterceptDrafts(const std::vector<std::string>& panels, const std::function<void()>& resume);
+		void DrawDraftModal(Wui::WuiContext& ctx);
+		void ReviewRecovery();
 		std::string m_ThemePendingClose, m_ThemeCloseError;
 		std::function<void()> m_ThemeCloseResume;
 // ----------------------------------------------------------------------------
@@ -390,7 +407,6 @@ namespace World
 		void DrawModals(Wui::WuiContext& ctx);
 // ----------------------------------------------------------------------------
 		enum class PrefabPendingAction { None, Close, OpenDocument };
-		PrefabPanel* PrefabPanelById(const std::string& panelId) const;
 		bool InterceptPrefabUnsaved(const std::string& panelId, PrefabPendingAction action,
 			const std::string& logicalPath = std::string());
 		void RunPendingPrefabAction(Wui::WuiContext& ctx);
@@ -454,6 +470,9 @@ namespace World
 		bool m_NewProjectBrowsePending = false;
 		bool m_NewProjectCreatePending = false;
 		bool m_NewProjectCreated = false;
+		bool m_NewProjectDetails = false;
+		std::vector<std::string> m_NewProjectWarnings, m_NewProjectGeneratedFiles;
+		float m_NewProjectDetailsScroll = 0;
 		std::filesystem::path m_NewProjectRoot;
 		std::string m_NewProjectCreatedName;
 		std::vector<Editor::ProjectScaffolder::TemplateInfo> m_NewProjectTemplates;

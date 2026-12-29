@@ -11,7 +11,6 @@
 #include "World/Scene/SelectionFilter.h"
 #include "World/Scene/Components.h"
 #include "World/Scene/Hierarchy.h"
-#include "World/Asset/ProjectManifest.h"
 #include "World/Gameplay/Prefab/Prefab.h"
 #include "World/Utils/Paths.h"
 #include "World/WUI/WuiWidget.h"
@@ -32,6 +31,38 @@ namespace World
 	namespace
 	{
 		constexpr float kPrefabMarkerSlot = 20.0f;
+		constexpr uint32_t kNoDrop = static_cast<uint32_t>(static_cast<entt::entity>(entt::null));
+
+		// Persist UUIDs across destroy/undo; EnTT handles can change on recreation.
+		class MoveHierarchyItem final : public IEditorCommand
+		{
+		public:
+			struct Position { uint64_t Parent; size_t Index; };
+			MoveHierarchyItem(const Ref<Scene>& scene, uint64_t child, Position before, Position after)
+				: m_Scene(scene), m_Child(child), m_Before(before), m_After(after) {}
+			void Execute() override { Apply(m_After); }
+			void Undo() override { Apply(m_Before); }
+			std::string_view GetName() const override { return "Move hierarchy item"; }
+			bool Apply(Position where)
+			{
+				auto scene = m_Scene.lock();
+				if (!scene || scene->IsActive()) return false;
+				const Entity child = scene->GetEntityByUUID(m_Child);
+				if (!child.IsValid()) return false;
+				entt::entity parent = entt::null;
+				if (where.Parent)
+				{
+					const Entity target = scene->GetEntityByUUID(where.Parent);
+					if (!target.IsValid()) return false;
+					parent = target;
+				}
+				return Hierarchy::InsertChild(scene->GetRegistry(), child, parent, where.Index);
+			}
+		private:
+			std::weak_ptr<Scene> m_Scene;
+			uint64_t m_Child;
+			Position m_Before, m_After;
+		};
 
 		void RegisterAccessNode(Wui::WuiId id, const char* kind, const Wui::WuiRect& rect,
 			const std::string& label, const std::string& value, bool enabled = true,
@@ -122,6 +153,19 @@ namespace World
 		}
 
 		const entt::registry& registry = static_cast<const Scene*>(scene.get())->GetRegistry();
+		if (m_LastTreeScene != scene.get())
+		{
+			m_Collapsed.clear();
+			m_PrefabDropTarget.clear();
+			m_PendingDropSource = kNoDrop;
+			m_PendingDropHandle = {};
+		}
+		Wui::TextFieldA11y search;
+		search.Label = search.Placeholder = Wui::GetLanguage().rfind("zh", 0) == 0 ? "搜索层级" : "Search hierarchy";
+		const auto searchId = Wui::HashId("hierarchy.search");
+		Wui::TextField(ctx, searchId, { rect.X + 4, rect.Y + 4, std::max(0.0f, rect.W - 8), 24 },
+			m_Search, theme, nullptr, &search);
+		const bool searching = !m_Search.empty();
 		const auto& filter = host.GetSelectionFilter();
 		const auto locked = [&](Entity entity)
 		{
@@ -130,6 +174,7 @@ namespace World
 		};
 		uint64_t treeSig = 14695981039346656037ull;
 		auto mixSig = [&treeSig](uint64_t v) { treeSig ^= v; treeSig *= 1099511628211ull; };
+		mixSig(std::hash<std::string>{}(m_Search));
 		mixSig(static_cast<uint64_t>(m_Collapsed.size()));
 		for (uint32_t cid : m_Collapsed)
 			mixSig(cid);
@@ -142,7 +187,8 @@ namespace World
 			if (const auto* hc = registry.try_get<HierarchyComponent>(handle))
 			{
 				mixSig(static_cast<uint64_t>(static_cast<uint32_t>(hc->Parent)));
-				mixSig(static_cast<uint64_t>(Hierarchy::ChildrenOf(registry, handle).size()));
+				for (const auto child : Hierarchy::ChildrenOf(registry, handle))
+					mixSig(static_cast<uint32_t>(child));
 			}
 			if (registry.all_of<EditorOnlyComponent>(handle))
 				mixSig(0xE0E0u);
@@ -184,15 +230,36 @@ namespace World
 		auto byLabel = [&labelOf](entt::entity a, entt::entity b) { return labelOf(a) < labelOf(b); };
 		std::sort(roots.begin(), roots.end(), byLabel);
 
+		std::unordered_set<uint32_t> matches;
+		if (searching)
+		{
+			const auto lower = [](std::string text) {
+				for (auto& c : text) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+				return text;
+			};
+			const auto query = lower(m_Search);
+			for (const auto handle : registry.view<UUIDComponent>())
+			{
+				if (lower(labelOf(handle)).find(query) == std::string::npos) continue;
+				auto ancestor = handle;
+				while (registry.valid(ancestor) && matches.insert(static_cast<uint32_t>(ancestor)).second)
+				{
+					const auto* hc = registry.try_get<HierarchyComponent>(ancestor);
+					if (!hc) break;
+					ancestor = hc->Parent;
+				}
+			}
+		}
 		std::unordered_set<uint32_t> visited;
 		std::function<void(entt::entity, uint32_t, const Gameplay::PrefabInstanceRecord*)> visit =
 			[&](entt::entity handle, uint32_t depth, const Gameplay::PrefabInstanceRecord* enclosingRecord)
 		{
 			constexpr uint32_t kMaxDisplayDepth = 64;
-			if (depth > kMaxDisplayDepth || !visited.insert(static_cast<uint32_t>(handle)).second)
+			if ((searching && !matches.count(static_cast<uint32_t>(handle)))
+				|| !visited.insert(static_cast<uint32_t>(handle)).second)
 				return;
 			entities.push_back(Entity(scene.get(), handle));
-			depths.push_back(depth);
+			depths.push_back(std::min(depth, kMaxDisplayDepth));
 			const Gameplay::PrefabInstanceRecord* ownRecord = scene->FindPrefabInstance(handle);
 			const Gameplay::PrefabInstanceRecord* activeRecord = ownRecord ? ownRecord : enclosingRecord;
 			prefabRoles.push_back(activeRecord ? (ownRecord ? 1 : 2) : 0);
@@ -201,8 +268,22 @@ namespace World
 
 			if (!registry.any_of<HierarchyComponent>(handle))
 				return;
-			if (m_Collapsed.find(static_cast<uint32_t>(handle)) != m_Collapsed.end())
+			if (!searching && m_Collapsed.count(static_cast<uint32_t>(handle)))
+			{
+				// These descendants are reachable, just hidden. Do not resurrect
+				// them in the disconnected/cyclic-node fallback below.
+				const auto& children = Hierarchy::ChildrenOf(registry, handle);
+				std::vector<entt::entity> pending(children.begin(), children.end());
+				while (!pending.empty())
+				{
+					const auto next = pending.back();
+					pending.pop_back();
+					if (!registry.valid(next) || !visited.insert(static_cast<uint32_t>(next)).second) continue;
+					const auto& nested = Hierarchy::ChildrenOf(registry, next);
+					pending.insert(pending.end(), nested.begin(), nested.end());
+				}
 				return;
+			}
 			for (const entt::entity child : Hierarchy::ChildrenOf(registry, handle))
 				if (registry.valid(child))
 					visit(child, depth + 1, activeRecord);
@@ -210,16 +291,10 @@ namespace World
 		for (const entt::entity root : roots)
 			visit(root, 0, nullptr);
 		for (auto handle : registry.view<UUIDComponent>())
-			if (visited.find(static_cast<uint32_t>(handle)) == visited.end())
-			{
-				entities.push_back(Entity(scene.get(), handle));
-				depths.push_back(0);
-				const Gameplay::PrefabInstanceRecord* record = scene->FindPrefabInstance(handle);
-				prefabRoles.push_back(record ? 1 : 0);
-				prefabTips.push_back(record ? PrefabRowTooltip(*record, true) : std::string());
-			}
+			if (!visited.count(static_cast<uint32_t>(handle)))
+				visit(handle, 0, nullptr);
 
-		std::string orderKey;
+		std::string orderKey = searching ? "filter" : "tree";
 		for (size_t i = 0; i < entities.size(); ++i)
 		{
 			orderKey += std::to_string(depths[i]) + ":" + std::to_string(prefabRoles[i]) + (locked(entities[i]) ? ":L:" : "::")
@@ -261,7 +336,7 @@ namespace World
 				const bool prefabRow = index < prefabRoles.size() && prefabRoles[index] != 0;
 				row->Indent = static_cast<float>(depth) * 14.0f + (prefabRow ? kPrefabMarkerSlot : 0.0f);
 				const bool hasChildren = !Hierarchy::ChildrenOf(registry, entity).empty();
-				const bool collapsed = m_Collapsed.find(static_cast<uint32_t>(static_cast<entt::entity>(entity)))
+				const bool collapsed = !searching && m_Collapsed.find(static_cast<uint32_t>(static_cast<entt::entity>(entity)))
 					!= m_Collapsed.end();
 				const bool isEntLocked = locked(entity);
 				row->Text = std::string(hasChildren ? (collapsed ? "+ " : "- ") : "  ") + labelOf(entity) + (isEntLocked ? " [L]" : "");
@@ -307,7 +382,7 @@ namespace World
 				m_Rows[i]->Selected = (selectedNow == m_RowEntities[i]);
 		}
 
-		Wui::LayoutWidgetTree(m_Root, { rect.X + 4, rect.Y + 4, rect.W - 8, rect.H - 8 });
+		Wui::LayoutWidgetTree(m_Root, { rect.X + 4, rect.Y + 32, rect.W - 8, std::max(0.0f, rect.H - 36) });
 		Wui::WuiPaintContext paint(ctx);
 		m_Root->Paint(paint);
 
@@ -377,10 +452,17 @@ namespace World
 
 		std::string dragPayload;
 		const bool dragging = ctx.IsDragActive(&dragPayload);
+		Entity hoveredRow;
+		if (dragging && dragPayload.rfind("entity:", 0) == 0)
+		{
+			m_PendingDropHandle = Entity();
+			m_PendingDropSource = kNoDrop;
+		}
 		for (size_t i = 0; i < m_Rows.size(); ++i)
 		{
 			const Wui::WuiRect rowRect = m_Rows[i]->Rect();
-			const bool hovered = ctx.IsHovered(rowRect);
+			const bool hovered = ctx.IsHovered(rowRect) && ctx.IsHovered(m_Scroll->Rect());
+			if (hovered) hoveredRow = m_RowEntities[i];
 			if (ctx.Input().MouseDown[0] && hovered && ctx.Focus() == m_Rows[i]->Id())
 			{
 				const uint32_t handle = static_cast<uint32_t>(static_cast<entt::entity>(m_RowEntities[i]));
@@ -388,7 +470,7 @@ namespace World
 					"entity:" + std::to_string(handle));
 				ctx.SetCursor(Wui::WuiCursor::Hand);
 			}
-			if (dragging && hovered && dragPayload.rfind("entity:", 0) == 0)
+			if (dragging && hovered && !host.IsReadOnlyMode() && dragPayload.rfind("entity:", 0) == 0)
 			{
 				const uint32_t source = static_cast<uint32_t>(std::stoul(dragPayload.substr(7)));
 				const uint32_t target = static_cast<uint32_t>(static_cast<entt::entity>(m_RowEntities[i]));
@@ -410,121 +492,90 @@ namespace World
 					}
 				}
 			}
-			if (dragging && hovered && dragPayload.rfind("file:", 0) == 0)
-			{
-				const std::string file = dragPayload.substr(5);
-				if (file.size() > 8 && file.compare(file.size() - 8, 8, ".wprefab") == 0)
-				{
-					ctx.DropTarget(rowRect, "file:");
-					m_PendingPrefabFile = file;
-					m_PendingDropHandle = m_RowEntities[i];
-					Wui::HighlightOutline(ctx, rowRect, theme.Accent, 2.0f, 2.0f);
-				}
-			}
+			if (dragging && hovered && !host.IsReadOnlyMode() && !locked(m_RowEntities[i]) &&
+				dragPayload.rfind("file:", 0) == 0 && dragPayload.size() > 13 &&
+				_stricmp(dragPayload.c_str() + dragPayload.size() - 8, ".wprefab") == 0)
+				Wui::HighlightOutline(ctx, rowRect, theme.Accent, 2.0f, 2.0f);
 		}
-		if (dragging && ctx.IsHovered(rect) && dragPayload.rfind("file:", 0) == 0 &&
-			dragPayload.size() > 13 && dragPayload.compare(dragPayload.size() - 8, 8, ".wprefab") == 0)
-		{
-			ctx.DropTarget(rect, "file:");
-			m_PendingPrefabFile = dragPayload.substr(5);
-		}
+		// The drag context is shared by the entire window. Never consume another
+		// panel's release or place a prefab just because the pointer passed over us.
 		std::string acceptedPayload;
-		if (ctx.AcceptDrop(&acceptedPayload, "file:"))
+		const bool dropHere = ctx.IsHovered(m_Scroll->Rect()) && !host.IsReadOnlyMode();
+		// Capture belongs to the source panel. Only EndFrame sees the window-wide
+		// release, so register a candidate on every hovered frame, including the last.
+		if (dragging) m_PrefabDropTarget.clear();
+		if (dragging && dropHere && dragPayload.rfind("file:", 0) == 0 &&
+			dragPayload.size() > 13 && _stricmp(dragPayload.c_str() + dragPayload.size() - 8, ".wprefab") == 0)
 		{
-			WLD_CORE_INFO("[drop] hierarchy accepted payload '{0}'", acceptedPayload);
-			if (acceptedPayload.size() > 13 &&
-				acceptedPayload.compare(acceptedPayload.size() - 8, 8, ".wprefab") == 0)
-				m_PendingPrefabFile = acceptedPayload.substr(5);
+			const bool hasParent = hoveredRow.IsValid();
+			const bool allowed = !hasParent || (!locked(hoveredRow) && registry.all_of<UUIDComponent>(hoveredRow));
+			if (allowed)
+			{
+				ctx.DropTarget(m_Scroll->Rect(), "file:");
+				m_PrefabDropTarget = dragPayload;
+				m_PrefabTargetFrame = ctx.Frame();
+				m_PrefabParentId = hasParent ? static_cast<uint64_t>(registry.get<UUIDComponent>(hoveredRow).ID) : 0;
+			}
+			else Wui::Tooltip(ctx, m_Scroll->Rect(), Wui::GetLanguage().rfind("zh", 0) == 0
+				? "目标已锁定或失效。" : "The target is locked or unavailable.");
 		}
-		if (dragging && dragPayload.rfind("file:", 0) == 0)
+		// WUI accepts at EndFrame. The cursor may already have moved on the next frame.
+		if (!dragging && !m_PrefabDropTarget.empty())
 		{
-			static uint64_t s_LastLoggedHash = 0;
-			const uint64_t hash = std::hash<std::string> {}(dragPayload);
-			if (hash != s_LastLoggedHash)
-			{
-				s_LastLoggedHash = hash;
-				WLD_CORE_INFO("[drop] hierarchy sees drag payload '{0}' (hovering panel={1})",
-					dragPayload, static_cast<int>(ctx.IsHovered(rect)));
-			}
+			std::string message;
+			if (!host.IsReadOnlyMode() && ctx.Frame() == m_PrefabTargetFrame + 1 && ctx.AcceptDrop(&acceptedPayload, "file:")
+				&& acceptedPayload == m_PrefabDropTarget &&
+				!host.RequestPrefabPlacement(acceptedPayload.substr(5), m_PrefabParentId, &message) && !message.empty())
+				host.Notify(message);
+			m_PrefabDropTarget.clear();
 		}
-		if (!dragging && !m_PendingPrefabFile.empty())
-		{
-			std::filesystem::path prefabPath = m_PendingPrefabFile;
-			if (!std::filesystem::exists(prefabPath))
-			{
-				bool resolved = false;
-				std::filesystem::path manifestPath;
-				if (World::Asset::ProjectManifest::Locate(std::filesystem::current_path(), &manifestPath))
-				{
-					std::string manifestError;
-					World::Asset::ProjectManifest manifest;
-					if (World::Asset::ProjectManifest::Load(manifestPath, &manifest, &manifestError))
-					{
-						const std::filesystem::path candidate =
-							manifest.ResolveContentRoot(manifestPath) / m_PendingPrefabFile;
-						if (std::filesystem::exists(candidate))
-						{
-							prefabPath = candidate;
-							resolved = true;
-						}
-					}
-				}
-				if (!resolved)
-					WLD_CORE_WARN("[drop] prefab path not resolved on disk, falling back to engine lookup: {0}",
-						m_PendingPrefabFile);
-			}
-
-			const entt::entity parent = m_PendingDropHandle.IsValid()
-				? static_cast<entt::entity>(m_PendingDropHandle) : entt::null;
-			const Gameplay::PrefabInstanceResult instance =
-				Gameplay::InstantiateFromFile(prefabPath, *scene, parent);
-			if (instance.IsValid())
-			{
-				scene->AddPrefabInstance(m_PendingPrefabFile, static_cast<entt::entity>(instance.Root));
-				host.SetSelectedEntity(instance.Root);
-				host.MarkDocumentDirty();
-				WLD_CORE_INFO("Prefab '{0}' instantiated from hierarchy drop ({1} entities)",
-					m_PendingPrefabFile, instance.EntityCount);
-			}
-			else
-			{
-				WLD_CORE_WARN("Prefab drop rejected: '{0}'", prefabPath.generic_string());
-			}
-			m_PendingPrefabFile.clear();
-			m_PendingDropHandle = Entity();
-		}
-		if (!dragging && m_PendingDropHandle.IsValid() && m_PendingDropSource != 0)
+		if (!host.IsReadOnlyMode() && m_PendingDropSource != kNoDrop && ctx.AcceptDrop(&acceptedPayload, "entity:")
+			&& acceptedPayload == "entity:" + std::to_string(m_PendingDropSource)
+			&& m_PendingDropHandle.IsValid())
 		{
 			const entt::entity child = static_cast<entt::entity>(m_PendingDropSource);
-			const entt::entity parent = m_PendingDropHandle;
-			const uint32_t zone = m_PendingDropZone;
-			if (scene->DeferStructuralChange([child, parent, zone](Scene& s)
+			const entt::entity target = m_PendingDropHandle;
+			const auto parentOf = [&](entt::entity item) -> entt::entity {
+				const auto* hc = registry.try_get<HierarchyComponent>(item);
+				return hc ? hc->Parent : entt::null;
+			};
+			const auto uuid = [&](entt::entity item) -> uint64_t {
+				const auto* component = registry.valid(item) ? registry.try_get<UUIDComponent>(item) : nullptr;
+				return component ? static_cast<uint64_t>(component->ID) : 0;
+			};
+			if (uuid(child) && uuid(target) && !locked(Entity(scene.get(), child)) && !locked(m_PendingDropHandle))
+			{
+				const entt::entity from = parentOf(child);
+				const entt::entity to = m_PendingDropZone == 1 ? target : parentOf(target);
+				const int oldIndex = Hierarchy::GetChildIndex(registry, child);
+				int newIndex = m_PendingDropZone == 1 ? static_cast<int>(Hierarchy::ChildrenOf(registry, target).size())
+					: Hierarchy::GetChildIndex(registry, target) + (m_PendingDropZone == 2 ? 1 : 0);
+				if (from == to && oldIndex >= 0 && oldIndex < newIndex) --newIndex;
+				if ((from != to || (to != entt::null && oldIndex != newIndex))
+					&& (to == entt::null || uuid(to)) && (from == entt::null || uuid(from)))
 				{
-					auto& registry = s.GetRegistry();
-					if (zone == 1)
+					MoveHierarchyItem::Position before { uuid(from), static_cast<size_t>(std::max(0, oldIndex)) };
+					MoveHierarchyItem::Position after { uuid(to), static_cast<size_t>(std::max(0, newIndex)) };
+					auto command = std::make_unique<MoveHierarchyItem>(scene, uuid(child), before, after);
+					if (command->Apply(after))
 					{
-						if (!Hierarchy::SetParent(registry, child, parent))
-							WLD_CORE_WARN("Hierarchy: drag-drop rejected (cycle or invalid target)");
-						return;
+						host.PushCommand(std::move(command));
+						host.MarkDocumentDirty();
 					}
-					const auto* targetHierarchy = registry.try_get<HierarchyComponent>(parent);
-					const entt::entity newParent = targetHierarchy ? targetHierarchy->Parent : entt::null;
-					const int32_t targetIndex = Hierarchy::GetChildIndex(registry, parent);
-					const size_t insertIndex = targetIndex < 0 ? 0u
-						: static_cast<size_t>(targetIndex + (zone == 2 ? 1 : 0));
-					if (!Hierarchy::InsertChild(registry, child, newParent, insertIndex))
-						WLD_CORE_WARN("Hierarchy: reorder rejected (cycle or invalid target)");
-				}))
-				host.MarkDocumentDirty();
+				}
+			}
+		}
+		if (!dragging && m_PendingDropSource != kNoDrop)
+		{
 			m_PendingDropHandle = Entity();
-			m_PendingDropSource = 0;
+			m_PendingDropSource = kNoDrop;
 			m_PendingDropZone = 1;
 		}
 
 		for (size_t i = 0; i < m_Rows.size(); ++i)
 		{
 			const Entity entity = m_RowEntities[i];
-			if (Hierarchy::ChildrenOf(registry, entity).empty())
+			if (searching || Hierarchy::ChildrenOf(registry, entity).empty())
 				continue;
 			const Wui::WuiRect rowRect = m_Rows[i]->Rect();
 			const auto toggle = Wui::IntersectRect(m_Scroll->Rect(),
@@ -2039,9 +2090,12 @@ namespace World
 		for (int line = 0; line < 3; ++line)
 			Wui::Label(ctx, { frame.X + 16.0f, frame.Y + 50.0f + 18.0f * static_cast<float>(line) },
 				bodyLines[line], theme.Text, 13.0f);
-		Wui::LabelWithTerm(ctx, { frame.X + 16.0f, frame.Y + 108.0f },
-			std::filesystem::path(m_PrefabConfirmSource).filename().string(), std::string(),
-			theme.Warning, 13.0f, theme, frame.W - 32.0f);
+		const Wui::WuiRect pathRect {frame.X + 16, frame.Y + 104, frame.W - 32, 24};
+		const auto resolved = Gameplay::ResolvePrefabPath(m_PrefabConfirmSource);
+		const auto target = resolved.empty() ? m_PrefabConfirmSource : resolved.generic_u8string();
+		Wui::LiteralLabel(ctx, pathRect, Wui::EllipsizeMiddleToWidth(ctx, target, pathRect.W, theme.FontSizeBody),
+			theme.Warning, theme.FontSizeBody);
+		Wui::Tooltip(ctx, pathRect, target);
 
 		const Wui::ModalButtonDesc buttons[2] = {
 			{ Wui::Tr("panel.hierarchy.prefab.confirm_cancel", "Cancel"),
@@ -2245,7 +2299,9 @@ namespace World
 		}
 		const std::string previewLabel = Wui::Tr("panel.hierarchy.create_prefab.preview.label", "Will create");
 		Wui::Label(ctx, { labelX, frame.Y + 150.0f }, previewLabel, theme.TextMuted, 12.0f);
-		Wui::Label(ctx, { fieldX, frame.Y + 148.0f }, target, theme.Text, 13.0f);
+		const Wui::WuiRect targetRect {fieldX, frame.Y + 144, frame.W - 126, 24};
+		Wui::LiteralLabel(ctx, targetRect, target, theme.Text, theme.FontSizeBody);
+		Wui::Tooltip(ctx, targetRect, target);
 		RegisterAccessNode(Wui::HashId("prefab.create.preview"), "text",
 			{ fieldX, frame.Y + 144.0f, fieldW, 20.0f }, previewLabel, target, true,
 			Wui::Tr("panel.hierarchy.create_prefab.preview.tooltip",
@@ -2253,22 +2309,31 @@ namespace World
 
 		std::error_code existsError;
 		const bool targetExists = nameError.empty() && std::filesystem::exists(
-			World::Paths::AssetRoot() / std::filesystem::path(target), existsError);
+			World::Paths::AssetRoot() / std::filesystem::u8path(target), existsError);
+		const bool hasDraft = nameError.empty() && host.HasAssetDraft(target);
+		const bool chinese = Wui::GetLanguage().rfind("zh", 0) == 0;
 		std::string warningText;
-		if (!m_CreateFailure.empty())
+		if (hasDraft)
+			warningText = chinese ? "此目标有未保存草稿。请先保存草稿或改名。" : "Unsaved draft. Save the draft or choose a new name.";
+		else if (existsError) warningText = existsError.message();
+		else if (!m_CreateFailure.empty())
 			warningText = m_CreateFailure;
 		else if (targetExists)
 			warningText = Wui::Tr("panel.hierarchy.create_prefab.exists",
 				"Already exists — continuing will overwrite ") + target;
 		if (!warningText.empty())
-			Wui::Label(ctx, { fieldX, frame.Y + 174.0f }, warningText, theme.Danger, 12.0f);
+		{
+			const Wui::WuiRect warningRect {frame.X + 16, frame.Y + 172, frame.W - 32, 24};
+			Wui::LiteralLabel(ctx, warningRect, warningText, theme.Danger, theme.FontSizeBody);
+			Wui::Tooltip(ctx, warningRect, warningText);
+		}
 		RegisterAccessNode(Wui::HashId("prefab.create.warning"), "text",
 			{ fieldX, frame.Y + 170.0f, fieldW, 18.0f },
 			Wui::Tr("panel.hierarchy.create_prefab.warning.label", "Warning"), warningText, true,
 			Wui::Tr("panel.hierarchy.create_prefab.warning.tooltip",
 				"Red line = the target exists and would be overwritten; empty = no conflict"), false);
 
-		const bool canCreate = nameError.empty();
+		const bool canCreate = nameError.empty() && !existsError && !hasDraft;
 		const float footerY = frame.Y + frame.H - Wui::ModalFooterPadding - Wui::ModalFooterHeight;
 		const Wui::WuiRect okRect { frame.X + frame.W - 16.0f - 150.0f, footerY, 150.0f,
 			Wui::ModalFooterHeight };
@@ -2278,7 +2343,7 @@ namespace World
 			? Wui::Tr("panel.hierarchy.create_prefab.overwrite", "Overwrite")
 			: Wui::Tr("panel.hierarchy.create_prefab.create", "Create Prefab");
 		const std::string okTooltip = !canCreate
-			? (nameError + " — " + Wui::Tr("panel.hierarchy.create_prefab.ok.disabled",
+			? ((warningText.empty() ? nameError : warningText) + " — " + Wui::Tr("panel.hierarchy.create_prefab.ok.disabled",
 				"fix the name to enable this button"))
 			: (targetExists
 				? Wui::Tr("panel.hierarchy.create_prefab.overwrite.tooltip",
@@ -2286,14 +2351,30 @@ namespace World
 				: Wui::Tr("panel.hierarchy.create_prefab.create.tooltip",
 					"Write the subtree as a .wprefab asset, then select it in the Content Browser"));
 		const bool okClicked = ModalActionButton(ctx, Wui::HashId("prefab.create.ok"), okRect, okLabel,
-			okTooltip, canCreate, true, theme);
+			okTooltip, canCreate, !targetExists, theme);
 		const bool cancelClicked = ModalActionButton(ctx, Wui::HashId("prefab.create.cancel"), cancelRect,
 			Wui::Tr("panel.hierarchy.create_prefab.cancel", "Cancel"),
 			Wui::Tr("panel.hierarchy.create_prefab.cancel.tooltip",
 				"Close without writing anything (Esc)"), true, false, theme);
 
 		bool closeRequested = false;
-		if ((okClicked || (nameSubmitted && !justOpened)) && canCreate)
+		if ((targetExists || hasDraft) && ModalActionButton(ctx, Wui::HashId("prefab.create.rename"),
+			{frame.X + 16, footerY, std::max(0.0f, cancelRect.X - frame.X - 24), Wui::ModalFooterHeight},
+			chinese ? "使用新名称" : "Use new name", target, true, false, theme))
+		{
+			const auto base = CreatePrefabBaseName();
+			const auto parent = std::filesystem::u8path(target).parent_path();
+			for (size_t n = 1; ; ++n)
+			{
+				const auto name = base + "_" + std::to_string(n);
+				const auto path = parent / std::filesystem::u8path(name + ".wprefab");
+				if (std::filesystem::exists(Paths::AssetRoot() / path, existsError) || host.HasAssetDraft(path.generic_u8string())) continue;
+				if (!existsError) m_CreateName = name;
+				break;
+			}
+		}
+		else if ((okClicked || (nameSubmitted && !justOpened && !targetExists)) && canCreate
+			&& !host.HasAssetDraft(target))
 		{
 			std::string message;
 			if (host.CreatePrefabFromSelection(m_CreateRoot, target, targetExists, &message))

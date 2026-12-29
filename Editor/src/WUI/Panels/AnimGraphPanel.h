@@ -11,6 +11,7 @@
 #include <array>
 #include <cstdint>
 #include <filesystem>
+#include <map>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -22,7 +23,124 @@ namespace World
 	//
 	//
 	// ---------------------------------------------------------------------------
-	class AnimGraphPanel final : public EditorPanel
+	struct AnimGraphEditSession
+	{
+		std::string m_DiskText;
+		uint64_t m_EditRevision = 1;
+		AnimGraph m_Graph;
+		std::string m_LoadedPath;
+		std::string m_InitialStateHint;
+		bool m_Dirty = false;
+		std::string m_Status;
+		bool m_StatusError = false;
+		float m_StatusAge = 0.0f;
+		bool m_OpenRowVisible = false;
+		std::string m_OpenPathBuffer;
+		std::vector<AnimGraph> m_UndoStack;
+		std::vector<AnimGraph> m_RedoStack;
+		std::string m_UndoInitialState;
+
+		std::string m_SelectedState;
+		int m_SelectedSample = -1;
+		std::string m_SelectedLayer;
+		int m_SelectedTransition = -1;
+		float m_StateScroll = 0.0f;
+		float m_LayerScroll = 0.0f;
+		float m_CenterScroll = 0.0f;
+		float m_LayerCardScroll = 0.0f;
+		int m_CenterTab = 0;
+		Wui::WuiRect m_CanvasRect { 0, 0, 0, 0 };
+		int m_HoverSample = -1;
+		int m_DragSample = -1;
+		int m_DragPending = -1;
+		glm::vec2 m_DragStartPos { 0.0f, 0.0f };
+		glm::vec2 m_DragGrabOffset { 0.0f, 0.0f };
+		float m_DragMinX = 0.0f;
+		float m_DragMaxX = 1.0f;
+		float m_DragMinY = -1.0f;
+		float m_DragMaxY = 1.0f;
+		bool m_DragChanged = false;
+		std::string m_DeleteArmState;
+		float m_DeleteArmAge = 0.0f;
+		std::string m_EditTransactionKey;
+
+		std::string m_NameBuffer;
+		std::string m_NameBufferKey;
+		std::string m_ConditionBuffer;
+		std::string m_ConditionKey;
+		bool m_NameFieldWasFocused = false;
+		std::string m_ConditionFocusKey;
+		Wui::WuiRect m_NameFieldRect { 0.0f, 0.0f, 0.0f, 0.0f };
+		Wui::WuiRect m_ConditionFieldRect { 0.0f, 0.0f, 0.0f, 0.0f };
+
+		bool m_NewStateMenuOpen = false;
+		glm::vec2 m_NewStateMenuPos { 0.0f, 0.0f };
+
+		std::vector<std::array<int, 3>> m_Triangles;
+		bool m_TrianglesDirty = true;
+
+		// Live Preview
+		std::unordered_map<std::string, float> m_ParamValues;
+		float m_ParamScroll = 0.0f;
+		bool m_ParamsInitialized = false;
+		bool m_ParameterEditorOpen = false;
+		std::string m_ParameterNameBuffer;
+		int m_ParameterTypeIndex = 0;
+		float m_ParameterDefaultBuffer = 0.0f;
+		float m_ParameterMinBuffer = 0.0f;
+		float m_ParameterMaxBuffer = 1.0f;
+		std::string m_ParameterUnitBuffer;
+		std::string m_ParameterError;
+
+		bool m_Simulate = true;
+		bool m_SimGraphReady = false;
+		AnimGraph m_SimGraph;
+
+		std::string m_SyncGroupBuffer;
+		std::string m_SyncGroupKey;
+		std::string m_MontageClipBuffer { "engine/animation/mannequin_aim.wclip" };
+		float m_MontageBlendIn = 0.12f;
+		float m_MontageBlendOut = 0.18f;
+		bool m_MontageAdditive = true;
+
+		std::string m_TransitionEditKey;
+		std::string m_TransitionExprBuffer;
+		std::string m_TransitionValueBuffer;
+		int m_TransitionParamIndex = 0;
+		int m_TransitionOpIndex = 0;
+		bool m_TransitionAdvancedOpen = false;
+		std::string m_TransitionError;
+
+		std::unordered_map<std::string, glm::vec2> m_StateGraphPositions;
+		std::string m_StateGraphDragPending;
+		std::string m_StateGraphDragNode;
+		glm::vec2 m_StateGraphDragStart { 0.0f, 0.0f };
+		glm::vec2 m_StateGraphDragOffset { 0.0f, 0.0f };
+		glm::vec2 m_StateGraphPan { 0.0f, 0.0f };
+		float m_StateGraphZoom = 1.0f;
+		float m_CanvasWheel = 0.0f;
+		bool m_StateGraphPanning = false;
+		glm::vec2 m_StateGraphPanStart { 0.0f, 0.0f };
+		glm::vec2 m_StateGraphPanOrigin { 0.0f, 0.0f };
+		bool m_StateGraphFitRequested = false;
+		bool m_RevealTransitionRow = false;
+
+		bool m_NewParameterRowVisible = false;
+		std::string m_NewParameterBuffer;
+		bool m_LayerMaskAdvancedOpen = false;
+		float m_LayerMaskScroll = 0.0f;
+		std::string m_LayerMaskTextKey;
+		std::string m_LayerMaskTextBuffer;
+		std::unordered_set<std::string> m_MaskCollapsed;
+		std::string m_MaskSelectedBone;
+
+
+		std::string m_TargetModelPath;
+		std::string m_ClipEditBuffer;
+		std::string m_ClipEditBufferKey;
+	};
+
+	class AnimGraphPanel final : public EditorPanel, private AnimGraphEditSession
 	{
 	public:
 		AnimGraphPanel();
@@ -31,11 +149,15 @@ namespace World
 		const char* Id() const override { return "animgraph"; }
 		const char* Title() const override { return m_PanelTitle.c_str(); }
 		void OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host) override;
+		bool CanDocumentHistory(bool redo) const override { return redo ? !m_RedoStack.empty() : !m_UndoStack.empty(); }
+		bool HandleDocumentHistory(bool redo) override { return redo ? Redo() : Undo(); }
 		bool OnShortcut(uint32_t keyCode, bool ctrl, bool shift, bool alt) override;
 
 		static void RequestOpenPath(const std::string& logicalPath);
 
 		void LoadAsset(const std::string& logicalPath);
+		void CollectDrafts(PanelHost& host, std::vector<EditorDraft>& out) override;
+		bool RestoreDraft(PanelHost&, const std::string& key, const std::string& bytes, std::string& error) override;
 		bool SaveAsset();
 		bool ReloadAsset();
 		bool ApplyToSelected(PanelHost& host);
@@ -127,121 +249,14 @@ namespace World
 
 
 	private:
-		AnimGraph m_Graph;
-		std::string m_LoadedPath;
-		std::string m_InitialStateHint;
-		bool m_Dirty = false;
-		std::string m_Status;
-		bool m_StatusError = false;
-		float m_StatusAge = 0.0f;
-		bool m_OpenRowVisible = false;
-		std::string m_OpenPathBuffer;
-		std::vector<AnimGraph> m_UndoStack;
-		std::vector<AnimGraph> m_RedoStack;
-		std::string m_UndoInitialState;
-
-		std::string m_SelectedState;
-		int m_SelectedSample = -1;
-		std::string m_SelectedLayer;
-		int m_SelectedTransition = -1;
-		float m_StateScroll = 0.0f;
-		float m_LayerScroll = 0.0f;
-		float m_CenterScroll = 0.0f;
-		float m_LayerCardScroll = 0.0f;
-		int m_CenterTab = 0;
-		Wui::WuiRect m_CanvasRect { 0, 0, 0, 0 };
-		int m_HoverSample = -1;
-		int m_DragSample = -1;
-		int m_DragPending = -1;
-		glm::vec2 m_DragStartPos { 0.0f, 0.0f };
-		glm::vec2 m_DragGrabOffset { 0.0f, 0.0f };
-		float m_DragMinX = 0.0f;
-		float m_DragMaxX = 1.0f;
-		float m_DragMinY = -1.0f;
-		float m_DragMaxY = 1.0f;
-		bool m_DragChanged = false;
-		std::string m_DeleteArmState;
-		float m_DeleteArmAge = 0.0f;
-		std::string m_EditTransactionKey;
-
-		std::string m_NameBuffer;
-		std::string m_NameBufferKey;
-		std::string m_ConditionBuffer;
-		std::string m_ConditionKey;
-		bool m_NameFieldWasFocused = false;
-		std::string m_ConditionFocusKey;
-		Wui::WuiRect m_NameFieldRect { 0.0f, 0.0f, 0.0f, 0.0f };
-		Wui::WuiRect m_ConditionFieldRect { 0.0f, 0.0f, 0.0f, 0.0f };
-
-		bool m_NewStateMenuOpen = false;
-		glm::vec2 m_NewStateMenuPos { 0.0f, 0.0f };
-
-		std::vector<std::array<int, 3>> m_Triangles;
-		bool m_TrianglesDirty = true;
-
-		// Live Preview
-		std::unordered_map<std::string, float> m_ParamValues;
-		float m_ParamScroll = 0.0f;
-		bool m_ParamsInitialized = false;
 		entt::entity m_BoundEntity = entt::null;
 		Scene* m_BoundScene = nullptr;
 		std::string m_BoundName;
 
-		bool m_ParameterEditorOpen = false;
-		std::string m_ParameterNameBuffer;
-		int m_ParameterTypeIndex = 0;
-		float m_ParameterDefaultBuffer = 0.0f;
-		float m_ParameterMinBuffer = 0.0f;
-		float m_ParameterMaxBuffer = 1.0f;
-		std::string m_ParameterUnitBuffer;
-		std::string m_ParameterError;
-
-		bool m_Simulate = true;
-		bool m_SimGraphReady = false;
-		AnimGraph m_SimGraph;
-
-		std::string m_SyncGroupBuffer;
-		std::string m_SyncGroupKey;
-		std::string m_MontageClipBuffer { "engine/animation/mannequin_aim.wclip" };
-		float m_MontageBlendIn = 0.12f;
-		float m_MontageBlendOut = 0.18f;
-		bool m_MontageAdditive = true;
-
-		std::string m_TransitionEditKey;
-		std::string m_TransitionExprBuffer;
-		std::string m_TransitionValueBuffer;
-		int m_TransitionParamIndex = 0;
-		int m_TransitionOpIndex = 0;
-		bool m_TransitionAdvancedOpen = false;
-		std::string m_TransitionError;
-
-		std::unordered_map<std::string, glm::vec2> m_StateGraphPositions;
-		std::string m_StateGraphDragPending;
-		std::string m_StateGraphDragNode;
-		glm::vec2 m_StateGraphDragStart { 0.0f, 0.0f };
-		glm::vec2 m_StateGraphDragOffset { 0.0f, 0.0f };
-		glm::vec2 m_StateGraphPan { 0.0f, 0.0f };
-		float m_StateGraphZoom = 1.0f;
-		float m_CanvasWheel = 0.0f;
-		bool m_StateGraphPanning = false;
-		glm::vec2 m_StateGraphPanStart { 0.0f, 0.0f };
-		glm::vec2 m_StateGraphPanOrigin { 0.0f, 0.0f };
-		bool m_StateGraphFitRequested = false;
-		bool m_RevealTransitionRow = false;
-
-		bool m_NewParameterRowVisible = false;
-		std::string m_NewParameterBuffer;
-		bool m_LayerMaskAdvancedOpen = false;
-		float m_LayerMaskScroll = 0.0f;
-		std::string m_LayerMaskTextKey;
-		std::string m_LayerMaskTextBuffer;
-		std::unordered_set<std::string> m_MaskCollapsed;
-		std::string m_MaskSelectedBone;
-
-
-		std::string m_TargetModelPath;
-		std::string m_ClipEditBuffer;
-		std::string m_ClipEditBufferKey;
+		std::map<std::string, AnimGraphEditSession> m_Inactive;
+		void AdoptGraphSession(AnimGraphEditSession session, bool replace);
+		bool LoadGraph(const std::string& path, bool replace);
+		bool SaveGraph(AnimGraphEditSession& session, std::string& error);
 		std::string m_ModelKey;
 		std::string m_ModelError;
 		bool m_ModelValid = false;

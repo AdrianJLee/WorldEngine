@@ -168,8 +168,8 @@ LauncherBootScope::~LauncherBootScope(){
 EditorLayer::EditorLayer(bool projectExplicit, bool launcherMode) : Layer("EditorLayer"), m_Document(Application::Get().GetContext()), m_Shell(*this, launcherMode){
 		m_ProjectExplicit = projectExplicit;
 		m_LauncherMode = launcherMode;
-		m_Commands.Register({ Wui::HashId("cmd.new"), "New", KeyCodes::N, true, false, [this] { m_CommandHistory.Clear(); NewScene(); } });
-		m_Commands.Register({ Wui::HashId("cmd.open"), "Open", KeyCodes::O, true, false, [this] { m_CommandHistory.Clear(); OpenScene(); } });
+		m_Commands.Register({ Wui::HashId("cmd.new"), "New", KeyCodes::N, true, false, [this] { NewScene(); } });
+		m_Commands.Register({ Wui::HashId("cmd.open"), "Open", KeyCodes::O, true, false, [this] { OpenScene(); } });
 		m_Commands.Register({ Wui::HashId("cmd.save"), "Save", KeyCodes::S, true, false, [this] { SaveScene(); } });
 		m_Commands.Register({ Wui::HashId("cmd.undo"), "Undo", KeyCodes::Z, true, false, [this] {
 			if (m_CommandHistory.CanUndo())
@@ -232,7 +232,7 @@ EditorLayer::~EditorLayer()
 
 void EditorLayer::LoadDisabledPluginList(){
 		m_DisabledPlugins.clear();
-		m_PluginDisabledListPath = std::filesystem::path(WLD_LOCAL_DIR) / "plugins.json";
+		m_PluginDisabledListPath = Editor::ProjectLauncher::StorePath().parent_path() / "plugins.json";
 		std::error_code error;
 		if (!std::filesystem::is_regular_file(m_PluginDisabledListPath, error))
 			return;

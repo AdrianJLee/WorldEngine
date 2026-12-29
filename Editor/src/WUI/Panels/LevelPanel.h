@@ -44,8 +44,6 @@ namespace World
 		std::filesystem::path m_ContentRoot;
 		std::string m_ScenesDirDisplay;
 		std::vector<Level::LevelInfo> m_Levels;
-		std::string m_ManifestRenderer;
-		std::string m_ManifestContentRoot;
 		std::string m_StartScene;
 		std::string m_StartSceneStem;
 		std::vector<std::string> m_ComboItems;
@@ -66,6 +64,10 @@ namespace World
 		std::string m_RenameId;
 		std::string m_RenameText;
 		std::string m_RowError;
+		std::string m_DeleteId;
+		std::vector<Level::LevelInfo> m_Recovery;
+		std::vector<std::string> m_RecoveryLabels;
+		int m_RecoveryIndex = 0;
 
 	};
 }

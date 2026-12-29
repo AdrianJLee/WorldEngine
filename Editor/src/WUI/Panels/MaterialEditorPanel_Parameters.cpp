@@ -1,6 +1,5 @@
 #include "MaterialEditorPanel_Internal.h"
 #include "WUI/Common/PanelTargets.h"
-#include "World/Command/CommandHistory.h"
 
 #include <optional>
 
@@ -12,72 +11,40 @@ using namespace MaterialEditorPanelDetail;
 namespace
 {
 	// An empty string explicitly unbinds a texture. No override means inherit instead.
-	class TextureOverrideEdit final : public IEditorCommand
-	{
-	public:
-		using Value = std::optional<std::string>;
-
-		TextureOverrideEdit(const Ref<Material>& material, MaterialField field, const std::string& param,
-			Value before, Value after)
-			: m_Target(material), m_Field(field), m_Param(param), m_Shader(material->ShaderPath()),
-			  m_Before(std::move(before)), m_After(std::move(after)) {}
-
-		void Execute() override { Apply(m_After); }
-		void Undo() override { Apply(m_Before); }
-		std::string_view GetName() const override { return "Edit Material Texture"; }
-
-	private:
-		void Apply(const Value& value)
-		{
-			const auto material = m_Target.lock();
-			if (!material) return;
-			if (!m_Param.empty())
-			{
-				const auto* decl = FindParamDecl(material->Params(), m_Param);
-				if (m_Shader != material->ShaderPath() || !decl || decl->Type != ParamType::Texture2D)
-					return;
-				if (value) material->SetParamOverride(m_Param, *value);
-				else material->RevertParam(m_Param);
-			}
-			else if (!value)
-				material->RevertField(m_Field);
-			else
-			{
-				switch (m_Field)
-				{
-					case MaterialField::AlbedoTexture: material->SetAlbedoTexture(*value); break;
-					case MaterialField::NormalTexture: material->SetNormalTexture(*value); break;
-					case MaterialField::MetallicRoughnessTexture: material->SetMetallicRoughnessTexture(*value); break;
-					case MaterialField::OcclusionTexture: material->SetOcclusionTexture(*value); break;
-					case MaterialField::EmissiveTexture: material->SetEmissiveTexture(*value); break;
-					case MaterialField::HeightTexture: material->SetHeightTexture(*value); break;
-					case MaterialField::WrinkleNormalTexture: material->SetWrinkleNormalTexture(*value); break;
-					default: return;
-				}
-			}
-			material->MarkDirty(true);
-			Editor::InvalidateTextureRefCatalog();
-		}
-
-		std::weak_ptr<Material> m_Target;
-		MaterialField m_Field;
-		std::string m_Param, m_Shader;
-		Value m_Before, m_After;
-	};
-
 	void CommitTextureOverride(PanelHost& host, const Ref<Material>& material, MaterialField field,
-		const std::string& param, const std::string& current, TextureOverrideEdit::Value next)
+		const std::string& param, const std::string& current, std::optional<std::string> next)
 	{
 		if (host.IsReadOnlyMode()) return;
-		TextureOverrideEdit::Value before;
+		std::optional<std::string> before;
 		if (param.empty() ? material->HasOverride(field) : material->HasParamOverride(param))
 			before = current;
 		if (before == next) return;
-		const uint32_t revision = material->GetRevision();
-		auto edit = std::make_unique<TextureOverrideEdit>(material, field, param, std::move(before), std::move(next));
-		edit->Execute();
-		if (material->GetRevision() != revision)
-			host.PushCommand(std::move(edit));
+		if (!param.empty())
+		{
+			const auto* decl = FindParamDecl(material->Params(), param);
+			if (!decl || decl->Type != ParamType::Texture2D) return;
+			if (next) material->SetParamOverride(param, *next);
+			else material->RevertParam(param);
+		}
+		else if (!next)
+			material->RevertField(field);
+		else
+		{
+			switch (field)
+			{
+				case MaterialField::AlbedoTexture: material->SetAlbedoTexture(*next); break;
+				case MaterialField::NormalTexture: material->SetNormalTexture(*next); break;
+				case MaterialField::MetallicRoughnessTexture: material->SetMetallicRoughnessTexture(*next); break;
+				case MaterialField::OcclusionTexture: material->SetOcclusionTexture(*next); break;
+				case MaterialField::EmissiveTexture: material->SetEmissiveTexture(*next); break;
+				case MaterialField::HeightTexture: material->SetHeightTexture(*next); break;
+				case MaterialField::WrinkleNormalTexture: material->SetWrinkleNormalTexture(*next); break;
+				default: return;
+			}
+		}
+		// The document owns this change. It must not leak into the scene command history.
+		material->MarkDirty();
+		Editor::InvalidateTextureRefCatalog();
 	}
 
 	bool IsV4CharacterField(const std::string& key, MaterialField* outField = nullptr)

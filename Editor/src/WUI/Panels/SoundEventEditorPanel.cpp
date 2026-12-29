@@ -3,12 +3,11 @@
 #include "WUI/Panels/SoundEventEditorPanel.h"
 #include "WUI/Common/AssetReferenceField.h"
 #include "WUI/Common/AssetSearchIndex.h"
-#include "World/Audio/AudioCooker.h"
 #include "World/Audio/AudioSystem.h"
 #include "World/Audio/AudioTypes.h"
-#include "World/Audio/AudioBuffer.h"
 #include "World/Utils/Paths.h"
 #include "World/Core/KeyCodes.h"
+#include "World/Core/Application.h"
 #include "World/WUI/WuiWidgets.h"
 #include "World/WUI/Widgets/WuiChrome.h"
 #include "World/WUI/WuiLocalization.h"
@@ -142,73 +141,21 @@ namespace World
 #endif
 	}
 
-	static std::shared_ptr<Audio::AudioBuffer> EnsureSliceBuffer(const std::string& path, size_t variationSeed = 0)
+	bool SoundEventEditorPanel::HandleDocumentHistory(bool redo)
 	{
-		if (path.empty())
-			return nullptr;
-
-		auto& audio = Audio::AudioSystem::Get();
-		auto buf = audio.FindAudioBuffer(path);
-		if (buf) return buf;
-
-		std::string normalized = path;
-		std::replace(normalized.begin(), normalized.end(), '\\', '/');
-		std::string strippedAssets = (normalized.rfind("assets/", 0) == 0) ? normalized.substr(7) : normalized;
-
-		std::vector<std::filesystem::path> candidates;
-		std::filesystem::path rawPath(normalized);
-		if (rawPath.is_absolute())
-			candidates.push_back(rawPath);
-		if (!Paths::AssetRoot().empty())
-		{
-			candidates.push_back(Paths::AssetRoot() / strippedAssets);
-			if (strippedAssets != normalized)
-				candidates.push_back(Paths::AssetRoot() / normalized);
-		}
-		if (!Paths::ProjectDir().empty())
-			candidates.push_back(Paths::ProjectDir() / normalized);
-
-		std::error_code ec;
-		for (const auto& c : candidates)
-		{
-			if (std::filesystem::exists(c, ec) && !std::filesystem::is_directory(c, ec))
-			{
-				std::string pStr = c.generic_string();
-				if (pStr.rfind(".waudio") != std::string::npos)
-				{
-					buf = Audio::AudioCooker::LoadCookedFile(pStr);
-				}
-				else
-				{
-					Audio::AudioBuffer tmp;
-					if (Audio::AudioCooker::LoadAudioFile(pStr, tmp))
-					{
-						buf = std::make_shared<Audio::AudioBuffer>(std::move(tmp));
-					}
-					else
-					{
-						buf = Audio::AudioCooker::LoadCookedFile(pStr);
-					}
-				}
-				if (buf) break;
-			}
-		}
-
-		if (!buf)
-		{
-			float freq = 440.0f + static_cast<float>(variationSeed) * 60.0f;
-			buf = std::make_shared<Audio::AudioBuffer>(
-				Audio::AudioBuffer::GenerateSineWave(freq, 0.22f, 0.35f, 48000));
-		}
-
-		audio.RegisterAudioBuffer(path, buf);
-		return buf;
+		if (m_ReadOnly) return false;
+		Capture();
+		auto it = m_Documents.find(m_LoadedPath);
+		if (it != m_Documents.end() && it->second.Step(redo)) Activate(it->first);
+		return true;
 	}
 
 	bool SoundEventEditorPanel::OnShortcut(uint32_t keyCode, bool ctrl, bool shift, bool alt)
 	{
-		(void)shift;
-		(void)alt;
+		if (m_ReadOnly || Wui::WuiTextFocus::Get().BlocksShortcuts()) return false;
+		bool redo = false;
+		if (WorkbenchDraft::HistoryKey(keyCode, ctrl, shift, alt, redo))
+			return HandleDocumentHistory(redo);
 		if (ctrl && keyCode == KeyCodes::S)
 		{
 			SaveEvent();
@@ -229,57 +176,28 @@ namespace World
 
 	void SoundEventEditorPanel::LoadEvent(const std::string& path)
 	{
-		if (path.empty()) return;
-		m_LoadedPath = path;
-		std::replace(m_LoadedPath.begin(), m_LoadedPath.end(), '\\', '/');
-
-		std::string strippedAssets = (m_LoadedPath.rfind("assets/", 0) == 0) ? m_LoadedPath.substr(7) : m_LoadedPath;
-		std::filesystem::path p(m_LoadedPath);
-		std::vector<std::filesystem::path> candidates;
-		if (p.is_absolute())
-			candidates.push_back(p);
-		if (m_LoadedPath.rfind("engine/", 0) == 0 || m_LoadedPath.rfind("Engine/", 0) == 0)
+		const auto key = WorkbenchDraft::Normalize(path, ".wsound");
+		if (!key.empty() && key == m_LoadedPath) return;
+		auto it = m_Documents.find(key);
+		if (it == m_Documents.end())
 		{
-			if (!Paths::EngineContentRoot().empty())
-				candidates.push_back(Paths::EngineContentRoot() / m_LoadedPath.substr(7));
-		}
-		if (!Paths::AssetRoot().empty())
-		{
-			candidates.push_back(Paths::AssetRoot() / strippedAssets);
-			if (strippedAssets != m_LoadedPath)
-				candidates.push_back(Paths::AssetRoot() / p);
-		}
-		if (!Paths::ProjectDir().empty())
-			candidates.push_back(Paths::ProjectDir() / p);
-
-		std::filesystem::path actualPath;
-		std::error_code ec;
-		for (const auto& c : candidates)
-		{
-			if (std::filesystem::exists(c, ec) && !std::filesystem::is_directory(c, ec))
+			std::string source;
+			Audio::SoundEvent parsed;
+			if (key.empty() || !AssetDraftIO::Read(WorkbenchDraft::Physical(key), source)
+				|| !parsed.DeserializeYaml(source))
 			{
-				actualPath = c;
-				break;
+				m_StatusFeedback = WorkbenchDraft::Text("Cannot load sound event: ", "无法加载声效事件：") + path;
+				m_StatusIsError = true;
+				return;
 			}
+			m_Documents[key].Open(source, source);
 		}
+		Capture();
+		Activate(key);
+	}
 
-		std::ifstream in(actualPath.empty() ? p : actualPath);
-		if (in.is_open())
-		{
-			std::stringstream ss;
-			ss << in.rdbuf();
-			m_Event.DeserializeYaml(ss.str());
-			m_StatusFeedback = SoundTr("status.loaded", "Loaded sound event: ") + m_LoadedPath;
-			m_StatusIsError = false;
-		}
-		else
-		{
-			std::string stem = p.stem().string();
-			m_Event = Audio::SoundEvent(stem.empty() ? "New_SoundEvent" : stem, Audio::kBusSfx);
-			m_StatusFeedback = SoundTr("status.new_event", "New sound event: ") + m_LoadedPath;
-			m_StatusIsError = false;
-		}
-
+	void SoundEventEditorPanel::ReadInspector()
+	{
 		m_EventIdBuffer = m_Event.GetId();
 
 		if (!m_Event.GetRootContainer())
@@ -289,17 +207,17 @@ namespace World
 		}
 
 		m_SelectedBusIndex = static_cast<int>(m_Event.GetBusId());
-		if (m_SelectedBusIndex < 0 || m_SelectedBusIndex >= 6) m_SelectedBusIndex = 2;
+		if (m_Event.GetBusId() > Audio::kBusAmbience) m_SelectedBusIndex = 6;
 
 		m_MinDist = m_Event.GetSpatial().minDistance;
 		m_MaxDist = m_Event.GetSpatial().maxDistance;
 		m_AttenuationModelIndex = static_cast<int>(m_Event.GetSpatial().model);
-		if (m_AttenuationModelIndex < 0 || m_AttenuationModelIndex >= 3) m_AttenuationModelIndex = 0;
+		if (m_AttenuationModelIndex < 0 || m_AttenuationModelIndex >= 4) m_AttenuationModelIndex = 0;
 
 		m_MaxInstances = static_cast<int>(m_Event.GetMaxInstances());
 		m_CooldownSeconds = m_Event.GetCooldownSeconds();
 		m_StealPolicyIndex = static_cast<int>(m_Event.GetStealPolicy());
-		if (m_StealPolicyIndex < 0 || m_StealPolicyIndex >= 3) m_StealPolicyIndex = 0;
+		if (m_StealPolicyIndex < 0 || m_StealPolicyIndex >= 4) m_StealPolicyIndex = 0;
 
 		if (m_Event.GetSpatial().mode == Audio::SpatialMode::Spatial2D)
 			m_SpatialModeIndex = 0;
@@ -319,54 +237,17 @@ namespace World
 			m_ShuffleNoRepeat = m_Event.GetRootContainer()->shuffleNoRepeat;
 		}
 
-		m_Dirty = false;
-		SyncCodeFromEvent();
-		EnsureBuffersForEvent();
+		m_VisualState = m_Event.SerializeYaml();
 	}
 
-	void SoundEventEditorPanel::EnsureBuffersForEvent()
+	void SoundEventEditorPanel::WriteInspector()
 	{
-		if (!m_Event.GetRootContainer()) return;
-		auto root = m_Event.GetRootContainer();
-		for (size_t i = 0; i < root->variations.size(); ++i)
-		{
-			EnsureSliceBuffer(root->variations[i].soundAssetPath, i);
-		}
-		for (const auto& [bName, bNode] : root->switchBranches)
-		{
-			if (bNode && !bNode->variations.empty())
-				EnsureSliceBuffer(bNode->variations[0].soundAssetPath, 0);
-		}
-		for (const auto& pt : root->blendPoints)
-		{
-			if (pt.second && !pt.second->variations.empty())
-				EnsureSliceBuffer(pt.second->variations[0].soundAssetPath, 0);
-		}
-		for (const auto& lay : root->layerChildren)
-		{
-			if (lay.second && !lay.second->variations.empty())
-				EnsureSliceBuffer(lay.second->variations[0].soundAssetPath, 0);
-		}
-	}
-
-	void SoundEventEditorPanel::SaveEvent()
-	{
-		if (m_ViewMode == SoundEventViewMode::Code)
-		{
-			ApplyCodeToEvent();
-		}
-
-		if (m_LoadedPath.empty())
-		{
-			m_LoadedPath = "audio/events/" + m_Event.GetId() + ".wsound";
-		}
-
-		if (!m_EventIdBuffer.empty() && m_EventIdBuffer != m_Event.GetId())
+		if (m_EventIdBuffer != m_Event.GetId())
 		{
 			m_Event.SetId(m_EventIdBuffer);
 		}
 
-		m_Event.SetBusId(static_cast<Audio::BusId>(m_SelectedBusIndex));
+		if (m_SelectedBusIndex < 6) m_Event.SetBusId(static_cast<Audio::BusId>(m_SelectedBusIndex));
 		m_Event.SetMaxInstances(static_cast<uint32_t>(std::max(1, m_MaxInstances)));
 		m_Event.SetCooldownSeconds(std::max(0.0f, m_CooldownSeconds));
 		m_Event.SetStealPolicy(static_cast<Audio::StealPolicy>(m_StealPolicyIndex));
@@ -399,168 +280,250 @@ namespace World
 			m_Event.GetRootContainer()->shuffleNoRepeat = m_ShuffleNoRepeat;
 		}
 
-		std::string normalizedPath = m_LoadedPath;
-		std::replace(normalizedPath.begin(), normalizedPath.end(), '\\', '/');
-		std::string strippedAssets = (normalizedPath.rfind("assets/", 0) == 0) ? normalizedPath.substr(7) : normalizedPath;
-		std::filesystem::path p(normalizedPath);
-		std::filesystem::path outPath = p;
-		if (!p.is_absolute())
-		{
-			if (normalizedPath.rfind("engine/", 0) == 0 || normalizedPath.rfind("Engine/", 0) == 0)
-			{
-				if (!Paths::EngineContentRoot().empty())
-					outPath = Paths::EngineContentRoot() / normalizedPath.substr(7);
-			}
-			else if (!Paths::AssetRoot().empty())
-				outPath = Paths::AssetRoot() / strippedAssets;
-			else if (!Paths::ProjectDir().empty())
-				outPath = Paths::ProjectDir() / p;
-		}
+	}
 
-		std::error_code ec;
-		if (outPath.has_parent_path())
+	void SoundEventEditorPanel::Activate(const std::string& key)
+	{
+		StopAudition();
+		m_AuditionSource.clear();
+		const bool switched = m_LoadedPath != key;
+		auto old = m_Documents.find(m_LoadedPath);
+		if (switched && old != m_Documents.end())
 		{
-			std::filesystem::create_directories(outPath.parent_path(), ec);
+			old->second.View = m_ViewMode;
+			old->second.Buffer = std::move(m_CodeBuffer);
 		}
-
-		std::ofstream out(outPath);
-		if (out.is_open())
+		m_LoadedPath = key;
+		auto& doc = m_Documents.at(key);
+		if (switched)
 		{
-			out << m_Event.SerializeYaml();
-			Audio::AudioSystem::Get().RegisterSoundEvent(m_Event);
-			m_StatusFeedback = SoundTr("status.saved", "Saved sound event: ") + outPath.generic_string();
-			m_StatusIsError = false;
-			m_Dirty = false;
-			RefreshAvailableFiles();
-			SyncCodeFromEvent();
+			m_ViewMode = doc.View;
+			m_SelectedViewModeIndex = static_cast<int>(m_ViewMode);
+			m_CodeBuffer = std::move(doc.Buffer);
+		}
+		if (m_CodeBuffer.Text() != doc.Current || !m_CodeBuffer.LineCount()) m_CodeBuffer.SetText(doc.Current);
+		m_CodeStatusIsError = !m_Event.DeserializeYaml(doc.Current);
+		if (m_CodeStatusIsError)
+		{
+			// Invalid text remains editable, even across a switch or a recovery.
+			if (!m_Event.DeserializeYaml(doc.Inspector) && !m_Event.DeserializeYaml(doc.Saved))
+				m_Event = Audio::SoundEvent(std::filesystem::u8path(key).stem().u8string());
+			m_ViewMode = SoundEventViewMode::Code;
+			m_SelectedViewModeIndex = 1;
+		}
+		ReadInspector();
+		if (!m_CodeStatusIsError) doc.Inspector = m_VisualState;
+		m_Dirty = doc.Dirty();
+		m_StatusIsError = m_CodeStatusIsError;
+		m_CodeStatusFeedback = m_CodeStatusIsError ? SoundTr("code.status_invalid", "Invalid YAML. Check the syntax.")
+			: SoundTr("code.status_synced", "YAML is in sync with the inspector");
+		m_StatusFeedback = m_StatusIsError ? m_CodeStatusFeedback : SoundTr("status.loaded", "Loaded sound event: ") + key;
+	}
+
+	void SoundEventEditorPanel::Capture(bool dragging)
+	{
+		auto it = m_Documents.find(m_LoadedPath);
+		if (it == m_Documents.end()) return;
+		auto& doc = it->second;
+		if (m_ViewMode == SoundEventViewMode::Code)
+		{
+			if (doc.Current != m_CodeBuffer.Text()) doc.Record(m_CodeBuffer.Text());
 		}
 		else
 		{
-			m_StatusFeedback = SoundTr("status.save_failed", "Could not write file: ") + outPath.generic_string();
-			m_StatusIsError = true;
+			WriteInspector();
+			auto next = m_Event.SerializeYaml();
+			if (next != m_VisualState)
+			{
+				m_VisualState = next;
+				doc.Inspector = next;
+				doc.Record(std::move(next), dragging);
+			}
+			if (!dragging) doc.Dragging = false;
 		}
+		m_Dirty = doc.Dirty();
+	}
+
+	bool SoundEventEditorPanel::SaveDocument(const std::string& key, std::string& error)
+	{
+		const auto it = m_Documents.find(key);
+		if (it == m_Documents.end()) return false;
+		Audio::SoundEvent validated;
+		if (!validated.DeserializeYaml(it->second.Current))
+		{
+			error = SoundTr("code.status_invalid", "Invalid YAML. Check the syntax.");
+			if (m_LoadedPath == key)
+			{
+				m_CodeStatusFeedback = error;
+				m_CodeStatusIsError = true;
+			}
+			return false;
+		}
+		if (!it->second.Commit(key, error)) return false;
+		// The runtime owns a separately parsed container. Later visual edits cannot mutate it.
+		Audio::AudioSystem::Get().RegisterSoundEvent(validated);
+		if (key == m_LoadedPath)
+		{
+			if (m_ViewMode == SoundEventViewMode::Code) { ApplyCodeToEvent(); m_CodeBuffer.MarkSaved(); }
+			m_Dirty = false;
+		}
+		RefreshAvailableFiles();
+		return true;
+	}
+
+	void SoundEventEditorPanel::SaveEvent()
+	{
+		Capture();
+		std::string error;
+		m_StatusIsError = !SaveDocument(m_LoadedPath, error);
+		m_StatusFeedback = m_StatusIsError ? SoundTr("status.save_failed", "Could not write file: ") + error
+			: SoundTr("status.saved", "Saved sound event: ") + m_LoadedPath;
 	}
 
 	void SoundEventEditorPanel::NewEvent()
 	{
-		size_t suffix = m_AvailableSoundFiles.size() + 1;
-		std::string newId = "sound_event_" + std::to_string(suffix);
-		std::string newPath = "audio/events/" + newId + ".wsound";
+		Capture();
+		size_t suffix = m_AvailableSoundFiles.size();
+		std::string id, key;
 		std::error_code ec;
-		while (std::find(m_AvailableSoundFiles.begin(), m_AvailableSoundFiles.end(), newPath) != m_AvailableSoundFiles.end()
-			|| std::filesystem::exists(Paths::AssetRoot() / newPath, ec))
+		do
 		{
-			++suffix;
-			newId = "sound_event_" + std::to_string(suffix);
-			newPath = "audio/events/" + newId + ".wsound";
-		}
-		m_Event = Audio::SoundEvent(newId, Audio::kBusSfx);
-		m_LoadedPath = newPath;
-		m_EventIdBuffer = newId;
+			id = "sound_event_" + std::to_string(++suffix);
+			key = "audio/events/" + id + ".wsound";
+		} while (m_Documents.count(key) || std::filesystem::exists(WorkbenchDraft::Physical(key), ec));
+		Audio::SoundEvent fresh(id);
 		if (!m_DefaultSlicePath.empty() && Editor::AssetSearch::Normalize(m_DefaultSlicePath, false))
-			m_Event.GetRootContainer()->variations.push_back({ m_DefaultSlicePath, 1.0f });
-		SaveEvent();
+			fresh.GetRootContainer()->variations.push_back({ m_DefaultSlicePath, 1.0f });
+		m_Documents[key].Current = fresh.SerializeYaml();
+		m_AvailableSoundFiles.push_back(key);
+		Activate(key);
+		m_StatusFeedback = WorkbenchDraft::Text("New event, not saved: ", "新建事件，尚未保存：") + key;
 	}
 
-	void SoundEventEditorPanel::ApplyCodeToEvent()
+	bool SoundEventEditorPanel::ApplyCodeToEvent()
 	{
-		std::string codeText = m_CodeBuffer.Text();
-		Audio::SoundEvent parsedEvent;
-		if (parsedEvent.DeserializeYaml(codeText))
+		Capture();
+		Audio::SoundEvent parsed;
+		if (!parsed.DeserializeYaml(m_CodeBuffer.Text()))
 		{
-			m_Event = parsedEvent;
-			m_EventIdBuffer = m_Event.GetId();
-			m_SelectedBusIndex = static_cast<int>(m_Event.GetBusId());
-			m_MinVolume = m_Event.GetMinVolume();
-			m_MaxVolume = m_Event.GetMaxVolume();
-			m_MinPitchSemi = m_Event.GetMinPitchSemitones();
-			m_MaxPitchSemi = m_Event.GetMaxPitchSemitones();
-			m_MaxInstances = static_cast<int>(m_Event.GetMaxInstances());
-			m_CooldownSeconds = m_Event.GetCooldownSeconds();
-			m_StealPolicyIndex = static_cast<int>(m_Event.GetStealPolicy());
-			m_MinDist = m_Event.GetSpatial().minDistance;
-			m_MaxDist = m_Event.GetSpatial().maxDistance;
-			m_AttenuationModelIndex = static_cast<int>(m_Event.GetSpatial().model);
-			if (m_Event.GetSpatial().mode == Audio::SpatialMode::Spatial2D) m_SpatialModeIndex = 0;
-			else if (m_Event.GetSpatial().is3D) m_SpatialModeIndex = 1;
-			else m_SpatialModeIndex = 2;
-			if (m_Event.GetRootContainer())
-			{
-				m_SelectedContainerType = static_cast<int>(m_Event.GetRootContainer()->type);
-				m_ShuffleNoRepeat = m_Event.GetRootContainer()->shuffleNoRepeat;
-			}
-			Audio::AudioSystem::Get().RegisterSoundEvent(m_Event);
-			EnsureBuffersForEvent();
-			m_CodeStatusFeedback = SoundTr("code.status_valid", "YAML validated and reloaded");
-			m_CodeStatusIsError = false;
-			m_StatusFeedback = SoundTr("code.status_synced", "YAML is in sync with the inspector");
-			m_StatusIsError = false;
-			m_Dirty = true;
+			m_StatusFeedback = m_CodeStatusFeedback = SoundTr("code.status_invalid", "Invalid YAML. Check the syntax.");
+			m_StatusIsError = m_CodeStatusIsError = true;
+			return false;
 		}
-		else
-		{
-			m_CodeStatusFeedback = SoundTr("code.status_invalid", "Invalid YAML. Check the syntax.");
-			m_CodeStatusIsError = true;
-		}
+		m_Event = std::move(parsed);
+		ReadInspector();
+		if (auto it = m_Documents.find(m_LoadedPath); it != m_Documents.end()) it->second.Inspector = m_VisualState;
+		m_CodeStatusFeedback = SoundTr("code.status_valid", "YAML validated and reloaded");
+		m_StatusFeedback = SoundTr("code.status_synced", "YAML is in sync with the inspector");
+		m_CodeStatusIsError = m_StatusIsError = false;
+		return true;
 	}
 
 	void SoundEventEditorPanel::SyncCodeFromEvent()
 	{
-		std::string yaml = m_Event.SerializeYaml();
-		m_CodeBuffer.SetText(yaml);
+		m_CodeBuffer.ReplaceAll(m_Event.SerializeYaml());
+		Capture();
 		m_CodeStatusFeedback = SoundTr("code.status_synced", "YAML is in sync with the inspector");
 		m_CodeStatusIsError = false;
 	}
 
+	void SoundEventEditorPanel::PreviewSlice(const std::string& path, float scale)
+	{
+		Capture();
+		const auto it = m_Documents.find(m_LoadedPath);
+		if (it == m_Documents.end()) return;
+		if (it->second.Current != m_AuditionSource)
+		{
+			if (!m_AuditionEvent.DeserializeYaml(it->second.Current))
+			{
+				m_StatusFeedback = SoundTr("code.status_invalid", "Invalid YAML. Check the syntax.");
+				m_StatusIsError = true;
+				return;
+			}
+			m_AuditionSource = it->second.Current;
+		}
+		auto& audio = Audio::AudioSystem::Get();
+		const auto tracks = path.empty() ? m_AuditionEvent.EvaluateTracks({}, {})
+			: std::vector<Audio::EvaluatedSoundTrack>{ { path, scale, 0.0f } };
+		StopAudition();
+		const auto& spatial = m_AuditionEvent.GetSpatial();
+		const auto listener = audio.GetListenerPosition();
+		const auto volume = m_AuditionEvent.EvaluateRandomVolume();
+		const auto pitch = m_AuditionEvent.EvaluateRandomPitch();
+		for (const auto& track : tracks)
+		{
+			const auto buffer = audio.FindAudioBuffer(track.soundAssetPath);
+			if (!buffer) continue;
+			auto& pool = audio.GetVoicePool();
+			const auto voice = pool.AllocateVoice(buffer, m_AuditionEvent.GetBusId(), volume * track.volumeScale,
+				pitch, false, 128, Audio::StealPolicy::StealReject);
+			if (voice == Audio::kInvalidVoiceHandle) continue;
+			m_AuditionVoices.push_back(voice);
+			if (auto* v = pool.FindVoice(voice))
+			{
+				if (spatial.mode == Audio::SpatialMode::Spatial2D)
+					v->SetSpatial2DParameters(glm::vec2(listener), glm::vec2(listener), spatial.halfViewWidth,
+						spatial.minDistance, spatial.maxDistance, spatial.maxPan);
+				else if (spatial.mode == Audio::SpatialMode::Spatial3D)
+					v->SetSpatialParameters(listener, audio.GetListenerForward(), spatial.minDistance,
+						spatial.maxDistance, spatial.model, spatial.innerAngle, spatial.outerAngle, spatial.outerGain);
+			}
+		}
+		m_StatusIsError = m_AuditionVoices.size() != tracks.size() || tracks.empty();
+		if (m_StatusIsError)
+			m_StatusFeedback = WorkbenchDraft::Text("Missing audio or no free preview voice.", "音频缺失或无空闲试听声部。");
+		else
+			m_StatusFeedback = path.empty() ? SoundTr("status.previewing", "Auditioning: ") + m_AuditionEvent.GetId()
+				: SoundTr("status.slice_preview", "Auditioning slice: ") + path;
+	}
+
 	void SoundEventEditorPanel::PlayAudition()
 	{
-		if (m_ViewMode == SoundEventViewMode::Code)
-		{
-			ApplyCodeToEvent();
-		}
-		else
-		{
-			SaveEvent();
-		}
-		EnsureBuffersForEvent();
-
-		auto& audio = Audio::AudioSystem::Get();
-		if (m_CurrentAuditionVoice != Audio::kInvalidVoiceHandle)
-		{
-			audio.StopVoice(m_CurrentAuditionVoice, 0.02f);
-			m_CurrentAuditionVoice = Audio::kInvalidVoiceHandle;
-		}
-
-		if (m_SpatialModeIndex == 1)
-		{
-			m_CurrentAuditionVoice = audio.PostEvent(m_Event.GetId(), glm::vec3(0.0f, 0.0f, 0.0f));
-		}
-		else if (m_SpatialModeIndex == 0)
-		{
-			m_CurrentAuditionVoice = audio.PostEvent2D(m_Event.GetId(), glm::vec2(0.0f, 0.0f));
-		}
-		else
-		{
-			m_CurrentAuditionVoice = audio.PostEvent2D(m_Event.GetId());
-		}
-		m_StatusFeedback = SoundTr("status.previewing", "Auditioning: ") + m_Event.GetId();
-		m_StatusIsError = false;
+		if (m_ViewMode == SoundEventViewMode::Code && !ApplyCodeToEvent()) return;
+		PreviewSlice({});
 	}
 
 	void SoundEventEditorPanel::StopAudition()
 	{
-		auto& audio = Audio::AudioSystem::Get();
-		if (m_CurrentAuditionVoice != Audio::kInvalidVoiceHandle)
-		{
-			audio.StopVoice(m_CurrentAuditionVoice, 0.05f);
-			m_CurrentAuditionVoice = Audio::kInvalidVoiceHandle;
-		}
+		for (auto voice : m_AuditionVoices) Audio::AudioSystem::Get().StopVoice(voice, 0.02f);
+		m_AuditionVoices.clear();
 		m_StatusFeedback = SoundTr("status.stopped", "Audition stopped.");
 		m_StatusIsError = false;
 	}
 
+	void SoundEventEditorPanel::CollectDrafts(PanelHost&, std::vector<EditorDraft>& out)
+	{
+		WorkbenchDraft::Collect(m_Documents, out,
+			[this](const auto& key, std::string& error) { return SaveDocument(key, error); },
+			[this](const auto& key) {
+				m_Documents.erase(key);
+				if (m_LoadedPath != key) return;
+				StopAudition();
+				m_LoadedPath.clear();
+				m_Dirty = false;
+				m_Event = Audio::SoundEvent("New_SoundEvent");
+				ReadInspector();
+				m_CodeBuffer.SetText(m_VisualState);
+				std::error_code ec;
+				if (std::filesystem::is_regular_file(WorkbenchDraft::Physical(key), ec)) LoadEvent(key);
+				else m_AvailableSoundFiles.erase(std::remove(m_AvailableSoundFiles.begin(), m_AvailableSoundFiles.end(), key), m_AvailableSoundFiles.end());
+			});
+	}
+
+	bool SoundEventEditorPanel::RestoreDraft(PanelHost&, const std::string& key, const std::string& bytes, std::string& error)
+	{
+		SoundDocument doc;
+		if (key.empty() || WorkbenchDraft::Normalize(key, ".wsound") != key || !doc.Restore(bytes, error)) return false;
+		auto it = m_Documents.find(key);
+		if (it != m_Documents.end() && it->second.Dirty()) return false;
+		m_Documents[key] = std::move(doc);
+		Activate(key);
+		return true;
+	}
+
 	void SoundEventEditorPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host)
 	{
+		m_ReadOnly = host.IsReadOnlyMode();
 		m_PanelTitle = SoundTr("title", "Sound Event Editor");
 		const Wui::WuiTheme& theme = host.Theme();
 		Wui::PanelBackground(ctx, rect, theme.PanelBg);
@@ -592,6 +555,9 @@ namespace World
 					else if (m_DefaultSlicePath.empty() && Editor::AssetSearch::Matches(file.Path, kSliceExtensions))
 						m_DefaultSlicePath = file.Path;
 				}
+				for (const auto& [key, doc] : m_Documents)
+					if (doc.Dirty() && std::find(m_AvailableSoundFiles.begin(), m_AvailableSoundFiles.end(), key) == m_AvailableSoundFiles.end())
+						m_AvailableSoundFiles.push_back(key);
 				std::sort(m_AvailableSoundFiles.begin(), m_AvailableSoundFiles.end());
 				if (!m_InitialScanDone)
 				{
@@ -673,13 +639,20 @@ namespace World
 				showEditor = false;
 			}
 		}
+		ctx.SetEditBinding(Wui::HashId(m_LoadedPath.c_str()), 0);
 		if (showEditor && mainRect.H > 0.0f)
 		{
-			if (m_ViewMode == SoundEventViewMode::Code)
+			if (m_LoadedPath.empty())
+			{
+				if (Wui::ButtonEx(ctx, Wui::HashId("se.empty.new"), { mainRect.X, mainRect.Y, mainRect.W, theme.ControlHeight },
+					SoundTr("sidebar.new_event", "+ New event"), theme, !m_ReadOnly, false, {})) NewEvent();
+			}
+			else if (m_ViewMode == SoundEventViewMode::Code)
 				RenderCodeView(ctx, mainRect, theme, host);
 			else
 				RenderVisualInspector(ctx, mainRect, theme, host);
 		}
+		Capture(ctx.Input().MouseDown[0]);
 		Wui::BarSurface(ctx, statusRect, theme.PanelHeader, theme.Border);
 		const auto message = m_StatusFeedback.empty()
 			? SoundTr("status.ready", "Ready. Switch between the inspector and YAML source.") : m_StatusFeedback;
@@ -721,7 +694,7 @@ namespace World
 		}
 
 		if (Wui::ButtonEx(ctx, Wui::HashId("se.top.save"), layout.SaveRect, m_Dirty ? layout.SaveDirty : layout.Save,
-				theme, true, true, SoundTr("top.save_tip", "Save the sound event (Ctrl+S)")))
+				theme, !host.IsReadOnlyMode() && !m_LoadedPath.empty(), true, SoundTr("top.save_tip", "Save the sound event (Ctrl+S)")))
 			SaveEvent();
 		if (Wui::ButtonEx(ctx, Wui::HashId("se.top.stop"), layout.StopRect, layout.Stop, theme, true, false,
 				SoundTr("top.stop_tip", "Stop the current audition")))
@@ -731,18 +704,22 @@ namespace World
 			PlayAudition();
 
 		int oldMode = m_SelectedViewModeIndex;
-		if (Wui::Segmented(ctx, Wui::HashId("se.top.mode_seg"), layout.ModeRect, layout.Modes, m_SelectedViewModeIndex, theme))
+		if (!m_LoadedPath.empty() && Wui::Segmented(ctx, Wui::HashId("se.top.mode_seg"), layout.ModeRect, layout.Modes, m_SelectedViewModeIndex, theme))
 		{
 			if (m_SelectedViewModeIndex != oldMode)
 			{
+				if (m_ViewMode == SoundEventViewMode::Code && !ApplyCodeToEvent())
+				{
+					m_SelectedViewModeIndex = oldMode;
+					return;
+				}
+				Capture();
 				m_ViewMode = static_cast<SoundEventViewMode>(m_SelectedViewModeIndex);
 				if (m_ViewMode == SoundEventViewMode::Code)
 				{
-					SyncCodeFromEvent();
-				}
-				else
-				{
-					ApplyCodeToEvent();
+					const auto it = m_Documents.find(m_LoadedPath);
+					if (it != m_Documents.end() && m_CodeBuffer.Text() != it->second.Current)
+						m_CodeBuffer.SetText(it->second.Current);
 				}
 			}
 		}
@@ -809,7 +786,7 @@ namespace World
 		const float refreshW = std::min(w * 0.5f, std::ceil(ctx.MeasureTextWidth(refresh, theme.FontSizeTitle)) + 2.0f * theme.Pad);
 		const Wui::WuiRect btnNew { rect.X + padX, botY, std::max(0.0f, w - refreshW - theme.PadSmall), theme.ControlHeight };
 		Wui::Tooltip(ctx, btnNew, SoundTr("sidebar.new_event_tip", "Create a sound event (.wsound) under audio/events/."));
-		if (Wui::Button(ctx, Wui::HashId("se.side.new"), btnNew, SoundTr("sidebar.new_event", "+ New event"), theme))
+		if (Wui::ButtonEx(ctx, Wui::HashId("se.side.new"), btnNew, SoundTr("sidebar.new_event", "+ New event"), theme, !m_ReadOnly, false, {}))
 		{
 			NewEvent();
 		}
@@ -879,8 +856,8 @@ namespace World
 		{
 			const auto bounds = field(y, label, 196.0f);
 			const float half = std::max(0.0f, (bounds.W - gap) * 0.5f);
-			Wui::SliderFloat(ctx, Wui::HashId(firstId), { bounds.X, bounds.Y, half, bounds.H }, first, low, high, theme);
-			Wui::SliderFloat(ctx, Wui::HashId(secondId), { bounds.X + half + gap, bounds.Y, half, bounds.H }, second, low, high, theme);
+			Wui::SliderFloat(ctx, Wui::HashId(firstId), { bounds.X, bounds.Y, half, bounds.H }, first, low, std::clamp(second, low, high), theme);
+			Wui::SliderFloat(ctx, Wui::HashId(secondId), { bounds.X + half + gap, bounds.Y, half, bounds.H }, second, std::clamp(first, low, high), high, theme);
 		};
 		const auto slider = [&](float& y, const std::string& label, const char* key, float& value, float min, float max, int index)
 		{
@@ -915,7 +892,7 @@ namespace World
 		const auto idFieldRect = field(c1Y, SoundTr("card.id", "Event ID"));
 		if (Wui::TextField(ctx, Wui::HashId("se.prop.id"), idFieldRect, m_EventIdBuffer, theme))
 			m_Dirty = true;
-		const std::vector<std::string> busOptions = {
+		std::vector<std::string> busOptions = {
 			SoundTr("bus.master", "Master"),
 			SoundTr("bus.music", "Music"),
 			SoundTr("bus.sfx", "SFX"),
@@ -923,6 +900,8 @@ namespace World
 			SoundTr("bus.ui", "UI"),
 			SoundTr("bus.ambience", "Ambience")
 		};
+		if (m_Event.GetBusId() > Audio::kBusAmbience)
+			busOptions.push_back("#" + std::to_string(m_Event.GetBusId()));
 		if (choice("se.prop.bus", SoundTr("card.bus", "Output bus"), busOptions, m_SelectedBusIndex, c1Y))
 			m_Dirty = true;
 		char limits[96];
@@ -951,6 +930,7 @@ namespace World
 		const std::vector<std::string> stealOptions = {
 			SoundTr("steal.oldest", "Steal oldest"),
 			SoundTr("steal.quiet", "Steal quietest"),
+			WorkbenchDraft::Text("Lowest priority", "最低优先级"),
 			SoundTr("steal.reject", "Reject new")
 		};
 		choice("se.prop.steal", SoundTr("card.steal_policy", "Voice stealing"), stealOptions, m_StealPolicyIndex, c2Y);
@@ -970,9 +950,10 @@ namespace World
 		};
 		choice("se.prop.spatial", SoundTr("spatial.mode_label", "Spatial mode"), spatialOptions, m_SpatialModeIndex, c3Y);
 		const std::vector<std::string> attenOptions = {
-			SoundTr("spatial.atten_inv_sq", "Inverse square"),
 			SoundTr("spatial.atten_linear", "Linear"),
-			SoundTr("spatial.atten_log", "Logarithmic")
+			SoundTr("spatial.atten_log", "Logarithmic"),
+			SoundTr("spatial.atten_inv_sq", "Inverse square"),
+			WorkbenchDraft::Text("Custom curve", "自定义曲线")
 		};
 		choice("se.prop.atten", SoundTr("spatial.atten_label", "Attenuation"), attenOptions, m_AttenuationModelIndex, c3Y);
 		std::snprintf(limits, sizeof(limits), " %.1f m", m_MinDist);
@@ -1122,11 +1103,7 @@ namespace World
 				const auto& btnPreview = bounds.Preview;
 				if (Wui::Button(ctx, Wui::HashId(("se.v.play." + std::to_string(vi)).c_str()), btnPreview, previewLabel, theme))
 				{
-					StopAudition();
-					auto buf = EnsureSliceBuffer(vars[vi].soundAssetPath, vi);
-					m_CurrentAuditionVoice = Audio::AudioSystem::Get().GetVoicePool().AllocateVoice(
-						buf, static_cast<Audio::BusId>(m_SelectedBusIndex), 1.0f, 1.0f, false);
-					m_StatusFeedback = SoundTr("status.slice_preview", "Auditioning slice: ") + vars[vi].soundAssetPath;
+					PreviewSlice(vars[vi].soundAssetPath);
 				}
 
 				const auto& btnDelete = bounds.Remove;
@@ -1180,11 +1157,7 @@ namespace World
 				{
 					if (!p.empty())
 					{
-						StopAudition();
-						auto buf = EnsureSliceBuffer(p, bIdx);
-						m_CurrentAuditionVoice = Audio::AudioSystem::Get().GetVoicePool().AllocateVoice(
-							buf, static_cast<Audio::BusId>(m_SelectedBusIndex), 1.0f, 1.0f, false);
-						m_StatusFeedback = SoundTr("status.slice_preview", "Auditioning slice: ") + p;
+						PreviewSlice(p);
 					}
 				}
 
@@ -1247,11 +1220,7 @@ namespace World
 				{
 					if (!p.empty())
 					{
-						StopAudition();
-						auto buf = EnsureSliceBuffer(p, pi);
-						m_CurrentAuditionVoice = Audio::AudioSystem::Get().GetVoicePool().AllocateVoice(
-							buf, static_cast<Audio::BusId>(m_SelectedBusIndex), 1.0f, 1.0f, false);
-						m_StatusFeedback = SoundTr("status.slice_preview", "Auditioning slice: ") + p;
+						PreviewSlice(p);
 					}
 				}
 
@@ -1323,11 +1292,7 @@ namespace World
 				{
 					if (!p.empty())
 					{
-						StopAudition();
-						auto buf = EnsureSliceBuffer(p, li);
-						m_CurrentAuditionVoice = Audio::AudioSystem::Get().GetVoicePool().AllocateVoice(
-							buf, static_cast<Audio::BusId>(m_SelectedBusIndex), root->layerChildren[li].first, 1.0f, false);
-						m_StatusFeedback = SoundTr("status.slice_preview", "Auditioning slice: ") + p;
+						PreviewSlice(p, root->layerChildren[li].first);
 					}
 				}
 
@@ -1402,6 +1367,17 @@ namespace World
 			return;
 		const Wui::WuiRect codeBox { rect.X, rect.Y + subBarH, rect.W, rect.H - subBarH };
 		Wui::WuiCodeEditorOptions options;
+		options.ReadOnly = host.IsReadOnlyMode();
+		options.GetClipboard = [](std::string& text) {
+			if (!Application::HasInstance()) return false;
+			text = Application::Get().GetWindow().GetClipboardText();
+			return true;
+		};
+		options.SetClipboard = [](std::string_view text) {
+			if (!Application::HasInstance()) return false;
+			Application::Get().GetWindow().SetClipboardText(std::string(text));
+			return true;
+		};
 		options.FontSize = 13.5f;
 		options.LineHeight = 20.0f;
 
@@ -1434,6 +1410,15 @@ namespace World
 		};
 
 		const Wui::WuiId editorStateId = Wui::HashId("se.code.editor_state");
-		Wui::CodeEditor(ctx, editorStateId, codeBox, m_CodeBuffer, options);
+		const auto result = Wui::CodeEditor(ctx, editorStateId, codeBox, m_CodeBuffer, options);
+		if (result.Changed)
+		{
+			Capture();
+			m_CodeStatusFeedback = WorkbenchDraft::Text("Changed — validate before auditioning.", "已修改，试听前将先校验。");
+			m_CodeStatusIsError = false;
+		}
+		if (result.SaveRequested && !host.IsReadOnlyMode()) SaveEvent();
+		if (ctx.Focus() == editorStateId && ctx.Input().Ctrl && ctx.WasKeyPressed(KeyCodes::Enter))
+			ApplyCodeToEvent();
 	}
 }

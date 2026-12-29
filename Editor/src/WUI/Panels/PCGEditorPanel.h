@@ -32,6 +32,8 @@ namespace World
 
 		void LoadGraphAsset(const std::string& logicalOrPhysicalPath);
 		void BindEntity(entt::entity e);
+		void ShowScatterTab(bool generatePreview);
+		const std::vector<PCGSpawnPoint>* PreviewFor(Entity entity) const;
 
 		void RefreshAssetCaches();
 
@@ -51,6 +53,7 @@ namespace World
 		entt::entity m_BoundEntity { entt::null };
 
 		std::string m_GraphAssetPath;
+		std::string m_GraphBaseline;
 		std::string m_ObservedRuleBinding;
 		bool m_ExplicitGraphOpen = false;
 		std::string m_ScriptOperatorPath;
@@ -69,7 +72,22 @@ namespace World
 		int m_ExpandedLayerIdx { 0 };
 
 		float m_ScaleMultiplier { 1.0f };
-		bool m_PreserveHandPainted { true };
+		bool m_AppendGenerated { false };
+		bool m_GenerateRequested { false };
+		std::weak_ptr<Scene> m_WorkScene;
+		std::weak_ptr<Scene> m_PreviewScene;
+		entt::entity m_PreviewEntity { entt::null };
+		entt::entity m_TargetEntity { entt::null };
+		std::string m_TargetAsset;
+		std::string m_BakeReport;
+		bool m_BoundExplicitly { false };
+		bool m_GraphLoadFailed { false };
+		std::string m_PreviewGraph;
+		float m_PreviewDensity { 0.0f };
+		uint32_t m_PreviewSeed { 0 };
+		std::weak_ptr<TerrainData> m_PreviewTerrain;
+		glm::mat4 m_PreviewTerrainWorld { 1.0f };
+		uint64_t m_PreviewRevision { 0 };
 
 		float m_RoadWidth { 6.0f };
 		float m_RoadCutDepth { 0.5f };

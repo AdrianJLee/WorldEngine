@@ -10,6 +10,7 @@
 #include "World/Gameplay/Framework/InputTrigger.h"
 #include "World/Gameplay/Framework/InputContext.h"
 #include "World/Gameplay/Framework/InputMap.h"
+#include "../../Editor/src/WUI/Common/GameplayDraft.h"
 #include "World/Core/Input.h"
 #include "World/Core/KeyCodes.h"
 #include "World/Core/StringPool.h"
@@ -21,6 +22,7 @@
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
+#include <fstream>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -61,6 +63,60 @@ int main()
 
 		const std::filesystem::path path =
 			std::filesystem::temp_directory_path() / "worldengine-input-test.weinput";
+
+		{
+			InputMap project, reopened;
+			std::string error, encoded;
+			CHECK(InputMap::Load("templates/project-example/assets/input.weinput", &project, &error));
+			CHECK(!project.Contexts().empty() && project.Contexts().front().IsAutoPush());
+			const auto mappings = project.Contexts().front().GetMappings().size();
+			CHECK(project.FindAction("Jump") != nullptr);
+			for (auto& action : project.Actions())
+				if (action.Name == "Jump") action.Bindings.push_back({ InputDevice::Key, 74 });
+			InputAction direction;
+			direction.Name = "Direction";
+			direction.ValueType = InputActionValueType::Axis2D;
+			project.Actions().push_back(direction);
+			CHECK(InputMap::Save(path, project, &error));
+			CHECK(InputMap::Load(path, &reopened, &error));
+			CHECK(reopened.FindAction("Direction")->ValueType == InputActionValueType::Axis2D);
+			CHECK(reopened.FindAction("Jump")->Bindings.back().Code == 74);
+			CHECK(reopened.Contexts().front().IsAutoPush() && reopened.Contexts().front().GetMappings().size() == mappings);
+			CHECK(InputMap::Encode(reopened, encoded, &error));
+
+			// Emulate an outside save in the staging window without scheduler timing.
+			World::GameplayDraft::Baseline opened, disk;
+			CHECK(opened.Capture(path) && opened.Exists && opened.Bytes == encoded);
+			const auto originalTime = std::filesystem::last_write_time(path);
+			auto external = opened.Bytes;
+			const auto key = external.find("code: 74");
+			CHECK(key != std::string::npos);
+			external.replace(key, 8, "code: 75");
+			const auto unchanged = [&](std::string& reason) { return opened.Matches(path, reason); };
+			CHECK(unchanged(error));
+			CHECK(!InputMap::SaveChecked(path, project, [&](std::string& reason) {
+				std::ofstream stream(path, std::ios::binary | std::ios::trunc);
+				stream.write(external.data(), static_cast<std::streamsize>(external.size()));
+				stream.close();
+				CHECK(stream.good());
+				std::filesystem::last_write_time(path, originalTime);
+				return unchanged(reason);
+			}, &error));
+			CHECK(!error.empty() && disk.Capture(path) && disk.Bytes == external);
+			CHECK(project.FindAction("Jump")->Bindings.back().Code == 74);
+			CHECK(InputMap::Load(path, &reopened, &error) && reopened.FindAction("Jump")->Bindings.back().Code == 75);
+			CHECK(opened.Capture(path) && InputMap::SaveChecked(path, project, unchanged, &error));
+			CHECK(disk.Capture(path) && disk.Bytes == encoded);
+
+			const auto type = encoded.find("axis2d");
+			CHECK(type != std::string::npos);
+			encoded.replace(type, 6, "2");
+			CHECK(InputMap::Decode(encoded, &reopened, &error));
+			CHECK(reopened.FindAction("Direction")->ValueType == InputActionValueType::Axis2D);
+			encoded.replace(type, 1, "42");
+			CHECK(!InputMap::Decode(encoded, &reopened, &error));
+			CHECK(reopened.FindAction("Direction")->ValueType == InputActionValueType::Axis2D);
+		}
 
 		{
 			InputMap map;

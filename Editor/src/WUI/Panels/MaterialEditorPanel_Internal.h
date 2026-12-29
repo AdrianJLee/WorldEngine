@@ -1,4 +1,5 @@
 #include "wldpch.h"
+#include "MaterialEditorPanel_DraftIO.h"
 #include "WUI/Panels/MaterialEditorPanel.h"
 #include "WUI/Language/SlangFormat.h"
 #include "WUI/Common/EditorAssetCatalog.h"

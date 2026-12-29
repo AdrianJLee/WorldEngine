@@ -1,4 +1,6 @@
 #include "wldpch.h"
+#include "WUI/Panels/SpriteAssetSafety.h"
+#include "WUI/Panels/MaterialEditorPanel_DraftIO.h"
 #include "WUI/Panels/SpriteEditorLayout.h"
 #include "WUI/Panels/SpriteAnimationEditorPanel.h"
 #include "World/Scene/Components.h"
@@ -41,31 +43,7 @@ namespace World
 
 	std::filesystem::path SpriteAnimationEditorPanel::ResolvePhysicalPath() const
 	{
-		const auto p = std::filesystem::u8path(m_LogicalPath);
-		if (std::filesystem::exists(p))
-			return std::filesystem::absolute(p);
-		std::filesystem::path fromProj = Paths::ProjectDir() / p;
-		if (std::filesystem::exists(fromProj))
-			return std::filesystem::absolute(fromProj);
-		std::filesystem::path fromAssetRoot = Paths::AssetRoot() / p;
-		if (std::filesystem::exists(fromAssetRoot))
-			return std::filesystem::absolute(fromAssetRoot);
-		const std::string s = m_LogicalPath;
-		if (s.rfind("engine/", 0) == 0 || s.rfind("engine\\", 0) == 0)
-		{
-			std::filesystem::path stripped = Paths::EngineContentRoot() / s.substr(7);
-			if (std::filesystem::exists(stripped))
-				return std::filesystem::absolute(stripped);
-		}
-		if (s.rfind("assets/", 0) == 0 || s.rfind("assets\\", 0) == 0)
-		{
-			std::filesystem::path stripped = Paths::AssetRoot() / s.substr(7);
-			if (std::filesystem::exists(stripped))
-				return std::filesystem::absolute(stripped);
-		}
-		if (!p.is_absolute())
-			return Paths::ProjectDir() / p;
-		return p;
+		return SpriteFiles::Resolve(m_LogicalPath);
 	}
 
 	void SpriteAnimationEditorPanel::EnsureAnimationAtlasLoaded(std::shared_ptr<TextureAtlas> validated)
@@ -96,19 +74,37 @@ namespace World
 
 	bool SpriteAnimationEditorPanel::Reload(std::string* message)
 	{
+		try
+		{
+			const auto file = std::filesystem::canonical(ResolvePhysicalPath());
+			auto source = SpriteFiles::ReadSource(file);
+			auto candidate = std::make_shared<SpriteAnimation>();
+			if (!candidate->DeserializeYaml(source))
+				throw std::runtime_error(SpriteFiles::Text("资产无效，原文件受保护。", "Invalid asset. Original protected."));
+			m_OriginalFile = file;
+			m_OriginalBytes = std::move(source);
+			m_Animation = std::move(candidate);
+		}
+		catch (const std::exception& error)
+		{
+			m_StatusFeedback = std::string(error.what()) + " · " + m_LogicalPath;
+			if (message) *message = m_StatusFeedback;
+			return false;
+		}
+		ResetAfterLoad();
+		m_Dirty = false;
+		m_StatusFeedback = Wui::TrFormat("panel.sprite_tools.anim.loaded", "Loaded {count} frames", { { "count", std::to_string(m_Animation->GetFrameCount()) } });
+		if (message) *message = m_StatusFeedback;
+		return true;
+	}
+
+	void SpriteAnimationEditorPanel::ResetAfterLoad()
+	{
 		m_AssetHistory.Clear();
 		m_Atlas.reset();
 		m_LoadedAtlasPath.clear();
 		m_UiTextureId = 0;
 		m_GpuTexture.reset();
-		const auto phys = ResolvePhysicalPath();
-		m_Animation = SpriteAnimation::LoadFromFile(phys.u8string());
-		if (!m_Animation)
-		{
-			m_StatusFeedback = Wui::TrFormat("panel.sprite_tools.anim.load_failed", "Failed to load animation {path}", { { "path", m_LogicalPath } });
-			if (message) *message = m_StatusFeedback;
-			return false;
-		}
 
 		m_EditAtlasPath = m_Animation->GetAtlasPath();
 		m_FrameRate = m_Animation->GetFrameRate();
@@ -118,9 +114,36 @@ namespace World
 		m_PlayheadTime = 0.0f;
 		m_IsPlaying = false;
 		SyncFromSelectedFrame();
-		m_Dirty = false;
-		m_StatusFeedback = Wui::TrFormat("panel.sprite_tools.anim.loaded", "Loaded {count} frames", { { "count", std::to_string(m_Animation->GetFrameCount()) } });
-		if (message) *message = m_StatusFeedback;
+		m_ConfirmImport = false;
+		m_ChooseVersion = false;
+	}
+
+	void SpriteAnimationEditorPanel::CollectDrafts(PanelHost&, std::vector<EditorDraft>& out)
+	{
+		if (!m_Dirty || !m_Animation) return;
+		out.push_back({m_LogicalPath, m_LogicalPath, m_Revision,
+			[this](std::string& message) { return Save(&message); },
+			[this] { Reload(); },
+			[this] { return AssetDraftIO::Pack({m_OriginalBytes, m_Animation->SerializeYaml()}); }});
+	}
+
+	bool SpriteAnimationEditorPanel::RestoreDraft(PanelHost&, const std::string& key, const std::string& bytes, std::string& error)
+	{
+		std::string baseline, draft;
+		auto candidate = std::make_shared<SpriteAnimation>();
+		if (key != m_LogicalPath || m_Dirty || !m_Animation
+			|| !AssetDraftIO::Unpack(bytes, {&baseline, &draft}) || baseline.empty()
+			|| !candidate->DeserializeYaml(draft))
+		{
+			error = SpriteFiles::Text("无法恢复草稿 ", "Cannot restore draft ") + key;
+			return false;
+		}
+		const bool conflict = m_OriginalBytes != baseline;
+		m_OriginalBytes = std::move(baseline);
+		m_Animation = std::move(candidate);
+		ResetAfterLoad();
+		MarkEdited();
+		m_StatusFeedback = conflict ? SpriteFiles::Changed() : SpriteFiles::Text("已恢复草稿", "Draft restored");
 		return true;
 	}
 
@@ -139,10 +162,8 @@ namespace World
 		// applies it explicitly, so a reference-only save must not call it.
 		m_Animation->SetLoopMode(m_LoopMode);
 
-		const auto phys = ResolvePhysicalPath();
-		if (!m_Animation->SaveToFile(phys.u8string()))
+		if (!SpriteFiles::Save(*m_Animation, ResolvePhysicalPath(), m_OriginalFile, m_OriginalBytes, m_StatusFeedback))
 		{
-			m_StatusFeedback = Wui::TrFormat("panel.sprite_tools.save_failed", "Failed to save {path}", { { "path", phys.u8string() } });
 			if (message) *message = m_StatusFeedback;
 			return false;
 		}
@@ -245,7 +266,7 @@ namespace World
 		m_SelectedFrameIndex = static_cast<int>(m_Animation->GetFrameCount()) - 1;
 		m_ActiveSampledFrame = static_cast<uint32_t>(m_SelectedFrameIndex);
 		SyncFromSelectedFrame();
-		m_Dirty = true;
+		MarkEdited();
 		m_StatusFeedback = Wui::TrFormat("panel.sprite_tools.anim.added", "Added frame {name}", { { "name", subTexture } });
 	}
 
@@ -274,7 +295,7 @@ namespace World
 		}
 
 		SyncFromSelectedFrame();
-		m_Dirty = true;
+		MarkEdited();
 		m_StatusFeedback = Wui::TrFormat("panel.sprite_tools.anim.deleted", "Deleted frame #{index}", { { "index", std::to_string(index + 1) } });
 		return true;
 	}
@@ -290,7 +311,13 @@ namespace World
 		if (!m_Animation)
 			m_Animation = std::make_shared<SpriteAnimation>("new_anim", m_FrameRate, m_LoopMode);
 
-		m_AssetHistory.Clear();
+		CommitToSelectedFrame();
+		struct ImportState { SpriteAnimation Clip; int Selected; uint32_t Sample; float Time; bool Playing; };
+		const auto capture = [&] { return ImportState{*m_Animation, m_SelectedFrameIndex,
+			m_ActiveSampledFrame, m_PlayheadTime, m_IsPlaying}; };
+		const auto before = capture();
+		m_PlayheadTime = 0;
+		m_IsPlaying = false;
 		m_Animation->ClearFrames();
 		const float dur = m_FrameRate > 0.0f ? (1.0f / m_FrameRate) : 0.0833f;
 		for (const auto& sub : m_Atlas->GetAllSubTextures())
@@ -300,7 +327,23 @@ namespace World
 		m_SelectedFrameIndex = m_Animation->GetFrameCount() > 0 ? 0 : -1;
 		m_ActiveSampledFrame = 0;
 		SyncFromSelectedFrame();
-		m_Dirty = true;
+		MarkEdited();
+		m_AssetHistory.Push(SpriteFiles::Text("替换全部帧", "Replace all frames"), before, capture(),
+			[this](const ImportState& expected, const ImportState& replacement)
+			{
+				if (!m_Animation || m_Animation->SerializeYaml() != expected.Clip.SerializeYaml()) return false;
+				*m_Animation = replacement.Clip;
+				m_SelectedFrameIndex = replacement.Selected;
+				m_ActiveSampledFrame = replacement.Sample;
+				m_PlayheadTime = replacement.Time;
+				m_IsPlaying = replacement.Playing;
+				SyncFromSelectedFrame();
+				SpriteAnimation baseline;
+				++m_Revision;
+				m_Dirty = !baseline.DeserializeYaml(m_OriginalBytes) || baseline.SerializeYaml() != m_Animation->SerializeYaml();
+				m_StatusFeedback = SpriteFiles::Text("帧及事件已恢复", "Frames and events restored");
+				return true;
+			});
 		m_StatusFeedback = Wui::TrFormat("panel.sprite_tools.anim.imported", "Imported {count} frames from the atlas", { { "count", std::to_string(m_Animation->GetFrameCount()) } });
 	}
 
@@ -308,6 +351,35 @@ namespace World
 	{
 		const Wui::WuiTheme& theme = host.Theme();
 		Wui::PanelBackground(ctx, rect, theme.PanelBg);
+		if (!m_Animation)
+		{
+			Wui::LiteralLabel(ctx, {rect.X + 8, rect.Y + 8, rect.W - 16, 24}, m_StatusFeedback, theme.Danger, theme.FontSizeBody);
+			if (Wui::Button(ctx, Wui::HashId("anim.retry"), {rect.X + 8, rect.Y + 40, 96, 24},
+				SpriteFiles::Text("重试", "Retry"), theme)) Reload();
+			return;
+		}
+		if (m_ConfirmImport)
+		{
+			const auto& frames = m_Animation->GetAllFrames();
+			const auto events = std::count_if(frames.begin(), frames.end(), [](const auto& f) { return !f.EventTag.empty(); });
+			const auto summary = SpriteFiles::Text("替换帧数 ", "Replace frames ") + std::to_string(frames.size())
+				+ " → " + std::to_string(m_Atlas ? m_Atlas->GetSubTextureCount() : 0)
+				+ SpriteFiles::Text(" · 删除事件 ", " · Events removed ") + std::to_string(events);
+			const Wui::WuiRect info {rect.X + 8, rect.Y + 8, rect.W - 16, 24};
+			SpriteFiles::Readout(ctx, "anim.import.summary", info, summary, theme.Warning, theme.FontSizeBody);
+			Wui::Tooltip(ctx, info, summary);
+			Editor::AdaptiveToolbar bar(ctx, {rect.X + 8, rect.Y + 40, rect.W - 16, 0});
+			const auto cancel = SpriteFiles::Text("取消", "Cancel");
+			const auto replace = SpriteFiles::Text("替换全部帧", "Replace all frames");
+			if (Wui::Button(ctx, Wui::HashId("anim.import.cancel"), bar.Button(cancel), cancel, theme))
+				m_ConfirmImport = false;
+			if (Wui::Button(ctx, Wui::HashId("anim.import.replace"), bar.Button(replace), replace, theme))
+			{
+				m_ConfirmImport = false;
+				ImportAllAtlasSlices();
+			}
+			return;
+		}
 
 		EnsureAnimationAtlasLoaded();
 		if (m_Animation && m_SelectedFrameIndex >= 0)
@@ -344,26 +416,48 @@ namespace World
 		const auto place = Wui::Tr("asset.atlas.place", "Place in Current Scene");
 		const auto save = Wui::Tr("panel.sprite_tools.anim.save", "Save Animation");
 		const SpriteEditor::Header header(ctx, rect, theme, m_LogicalPath, place, save);
-		if (Wui::ButtonEx(ctx, Wui::HashId("anim.btn.instantiate"), header.Place, place, theme,
+		bool placeRequested = false;
+		if (!m_ChooseVersion && Wui::ButtonEx(ctx, Wui::HashId("anim.btn.instantiate"), header.Place, place, theme,
 			!host.IsReadOnlyMode(), false, Wui::Tr("panel.sprite_tools.anim.place_tip", "Create an animated sprite in the current scene")))
 		{
-			if (m_Dirty && !Save())
-				host.Notify(m_StatusFeedback);
-			else if (auto scene = host.GetActiveScene())
+			m_ChooseVersion = m_Dirty;
+			placeRequested = !m_Dirty;
+		}
+		if (m_ChooseVersion)
+		{
+			const auto choice = SpriteFiles::ChooseVersion(ctx, {rect.X, header.Bottom, rect.W, rect.H}, theme,
+				"anim.version", place + " · " + m_LogicalPath);
+			if (choice == SpriteFiles::Choice::None) return;
+			m_ChooseVersion = false;
+			if (choice == SpriteFiles::Choice::Cancel || host.IsReadOnlyMode()) return;
+			if (choice == SpriteFiles::Choice::Save && !Save()) { host.Notify(m_StatusFeedback); return; }
+			placeRequested = true;
+		}
+		if (placeRequested)
+		{
+			SpriteAnimation saved;
+			try
 			{
-				const std::string entName = (m_Animation && !m_Animation->GetName().empty())
-					? m_Animation->GetName()
+				if (std::filesystem::canonical(ResolvePhysicalPath()) != m_OriginalFile
+					|| !saved.DeserializeYaml(SpriteFiles::ReadSource(m_OriginalFile))) throw std::runtime_error(SpriteFiles::Changed());
+				SpriteAnimation::ClearCache();
+			}
+			catch (const std::exception& e) { host.Notify(e.what()); return; }
+			if (auto scene = host.GetActiveScene())
+			{
+				const std::string entName = (!saved.GetName().empty())
+					? saved.GetName()
 					: std::filesystem::u8path(m_LogicalPath).stem().u8string();
 				Entity ent = Entity::CreateEntity(scene.get(), entName);
 				ent.AddComponent<TransformComponent>();
 				auto& sc = ent.AddComponent<SpriteComponent>();
-				if (!m_EditAtlasPath.empty())
-					sc.Texture.Path = StringPool::Get().InternPath(m_EditAtlasPath);
-				if (m_Animation && m_Animation->GetFrameCount() > 0)
-					sc.SubTextureName = StringPool::Get().InternName(m_Animation->GetAllFrames()[0].NameString);
+				if (!saved.GetAtlasPath().empty())
+					sc.Texture.Path = StringPool::Get().InternPath(saved.GetAtlasPath());
+				if (saved.GetFrameCount() > 0)
+					sc.SubTextureName = StringPool::Get().InternName(saved.GetAllFrames()[0].NameString);
 				auto& sac = ent.AddComponent<SpriteAnimatorComponent>();
 				sac.Animation.Path = StringPool::Get().InternPath(m_LogicalPath);
-				sac.LoopMode = static_cast<uint8_t>(m_LoopMode);
+				sac.LoopMode = static_cast<uint8_t>(saved.GetLoopMode());
 				sac.Playing = true;
 				host.SetSelectedEntity(ent);
 				host.MarkDocumentDirty();
@@ -399,6 +493,10 @@ namespace World
 		const auto fpsGroup = controls.Take(ctx.MeasureTextWidth(fps, theme.FontSizeCaption) + 80);
 		const auto btnLoop = controls.Take(std::max({ Editor::ToolbarButtonWidth(ctx, loop),
 			Editor::ToolbarButtonWidth(ctx, once), Editor::ToolbarButtonWidth(ctx, pingPong) }));
+		const auto undo = SpriteFiles::Text("撤销", "Undo");
+		const auto redo = SpriteFiles::Text("重做", "Redo");
+		const auto undoRect = controls.Button(undo);
+		const auto redoRect = controls.Button(redo);
 		const auto progress = controls.Take(208);
 		const auto ctrlBar = controls.Bounds();
 		Wui::PanelBackground(ctx, ctrlBar, theme.ContentBg, 4);
@@ -413,6 +511,11 @@ namespace World
 		if (Wui::Button(ctx, Wui::HashId("anim.btn.next_frame"), btnNext, next, theme))
 			NextFrame();
 
+		if (Wui::ButtonEx(ctx, Wui::HashId("anim.btn.undo"), undoRect, undo, theme,
+			CanDocumentHistory(false), false, undo + " (Ctrl+Z)")) HandleDocumentHistory(false);
+		if (Wui::ButtonEx(ctx, Wui::HashId("anim.btn.redo"), redoRect, redo, theme,
+			CanDocumentHistory(true), false, redo + " (Ctrl+Y)")) HandleDocumentHistory(true);
+
 		const float labelWidth = std::max(0.0f, fpsGroup.W - 72);
 		Wui::LiteralLabel(ctx, { fpsGroup.X, fpsGroup.Y, labelWidth, 24 }, fps, theme.TextMuted, theme.FontSizeCaption);
 		const Wui::WuiRect fpsRect { fpsGroup.X + labelWidth, fpsGroup.Y, fpsGroup.W - labelWidth, 24 };
@@ -423,7 +526,7 @@ namespace World
 			if (m_FrameRate != oldFps && m_Animation)
 			{
 				m_Animation->SetFrameRate(m_FrameRate);
-				m_Dirty = true;
+				MarkEdited();
 				SyncFromSelectedFrame();
 			}
 		}
@@ -437,7 +540,7 @@ namespace World
 			else if (m_LoopMode == AnimationLoopMode::Once) m_LoopMode = AnimationLoopMode::PingPong;
 			else m_LoopMode = AnimationLoopMode::Loop;
 			if (m_Animation) m_Animation->SetLoopMode(m_LoopMode);
-			m_Dirty = true;
+			MarkEdited();
 		}
 
 		const auto state = m_IsPlaying ? Wui::Tr("panel.sprite_tools.anim.playing", "Playing") : Wui::Tr("panel.sprite_tools.anim.paused", "Paused");
@@ -495,12 +598,12 @@ namespace World
 						return false;
 					m_Animation->SetAtlasPath(replacement);
 					EnsureAnimationAtlasLoaded();
-					m_Dirty = true;
+					MarkEdited();
 					return true;
 				});
 			m_Animation->SetAtlasPath(atlasPath);
 			EnsureAnimationAtlasLoaded(std::move(validated));
-			m_Dirty = true;
+			MarkEdited();
 			m_StatusFeedback.clear();
 		}
 		alY += 26.0f;
@@ -508,9 +611,13 @@ namespace World
 		// One-click import all slices from atlas button
 		const Wui::WuiRect btnImportAll { leftCol.X + 6.0f, alY, leftCol.W - 12.0f, 22.0f };
 		Wui::Tooltip(ctx, btnImportAll, Wui::Tr("panel.sprite_tools.anim.import_tip", "Import every atlas slice as a frame"));
-		if (Wui::Button(ctx, Wui::HashId("anim.btn.import_all"), btnImportAll, Wui::Tr("panel.sprite_tools.anim.import", "Import all frames"), theme))
+		const auto importLabel = m_Animation->GetFrameCount() > 0 ? SpriteFiles::Text("替换全部帧…", "Replace all frames…")
+			: Wui::Tr("panel.sprite_tools.anim.import", "Import all frames");
+		if (Wui::ButtonEx(ctx, Wui::HashId("anim.btn.import_all"), btnImportAll, importLabel, theme,
+			m_Atlas && m_Atlas->GetSubTextureCount() > 0, false, importLabel))
 		{
-			ImportAllAtlasSlices();
+			if (m_Animation->GetFrameCount()) m_ConfirmImport = true;
+			else ImportAllAtlasSlices();
 		}
 		alY += 28.0f;
 
@@ -705,7 +812,7 @@ namespace World
 						for (const auto& frame : frames)
 							m_Animation->AddFrame(frame);
 						SyncFromSelectedFrame();
-						m_Dirty = true;
+						MarkEdited();
 						return true;
 					});
 					m_EditFrameSub = std::move(picked);
@@ -733,7 +840,7 @@ namespace World
 
 				if (fieldsChanged)
 				{
-					m_Dirty = true;
+					MarkEdited();
 					CommitToSelectedFrame();
 				}
 			}

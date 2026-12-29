@@ -5,11 +5,13 @@
 #include "World/Core/Log.h"
 #include "World/Utils/Paths.h"
 #include "World/WUI/WuiJson.h"
+#include "World/WUI/WuiLayoutStore.h"
 #include "World/WUI/WuiLocalization.h"
 
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <ctime>
 #include <fstream>
 #include <random>
@@ -106,6 +108,14 @@ namespace World::Editor
 
 	std::filesystem::path ProjectLauncher::StorePath()
 	{
+		// A hidden, isolated session must never read or rewrite the user's
+		// recent projects when testing the launcher or creating a project.
+		const char* layout = std::getenv("WLD_WUI_LAYOUT_PATH");
+		if (layout && *layout && std::getenv("WLD_HEADLESS"))
+		{
+			const auto paths = Wui::WuiLayoutStore::PathsFor(WLD_LOCAL_DIR, {}, fs::u8path(layout));
+			return paths.Browser.parent_path() / "projects.json";
+		}
 		return std::filesystem::path(std::string(WLD_LOCAL_DIR) + "projects.json");
 	}
 

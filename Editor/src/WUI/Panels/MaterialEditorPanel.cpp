@@ -665,18 +665,12 @@ void MaterialEditorPanel::OpenMaterial(const std::string& path){
 			return;
 		}
 		m_LoadError.clear();
-		if (m_Material && m_Material->IsDirty() && m_Material->GetPath() != path)
-		{
-			m_Status = Wui::Tr("panel.material.status.unsaved_switch",
-				"Current material has unsaved changes (switched to the new material; the old edits are kept in memory)");
-			m_StatusIsError = true;
-		}
-		else
-		{
-			m_Status = Wui::Tr("panel.material.status.opened", "Opened ") + path;
-			m_StatusIsError = false;
-		}
-		m_Material = material;
+		m_Status = Wui::Tr("panel.material.status.opened", "Opened ") + path;
+		m_StatusIsError = false;
+		MaterialIO::ReadFileText(material->GetPath(), m_MaterialDiskText);
+		m_Material = material->CloneForEditing();
+		m_Material->MarkDirty(false);
+		SetMaterialHistoryBaseline(true);
 		m_Path = material->GetPath();
 		SetMaterialPathForPanel(m_Path);
 		m_ValidationRevision = 0;
@@ -702,6 +696,174 @@ void MaterialEditorPanel::OpenMaterial(const std::string& path){
 			}
 		}
 		WLD_CORE_INFO("[material-ui] opened material '{0}'", m_Path);
+	}
+
+
+void MaterialEditorPanel::SetMaterialHistoryBaseline(bool clear){
+		if (clear)
+		{
+			m_UndoMaterial.clear();
+			m_RedoMaterial.clear();
+		}
+		m_HistoryHead = m_Material->ToDocument();
+		m_SavedMaterial = m_HistoryText = MaterialIO::SerializeDocument(m_HistoryHead, &m_Material->Params());
+		m_SeenMaterialRevision = m_Material->GetRevision();
+		m_HistoryDrag = false;
+		m_Material->MarkDirty(false);
+		++m_EditSerial;
+	}
+
+
+void MaterialEditorPanel::RecordMaterialChange(bool mouseDown){
+		if (m_ShaderMode || !m_Material) return;
+		if (m_SeenMaterialRevision != m_Material->GetRevision())
+		{
+			m_SeenMaterialRevision = m_Material->GetRevision();
+			// GPU texture refreshes also advance the material revision. Only authoring
+			// data belongs on this document's undo stack.
+			auto doc = m_Material->ToDocument();
+			auto text = MaterialIO::SerializeDocument(doc, &m_Material->Params());
+			if (text != m_HistoryText)
+			{
+				if (!m_HistoryDrag)
+				{
+					m_UndoMaterial.push_back(std::move(m_HistoryHead));
+					if (m_UndoMaterial.size() > 64) m_UndoMaterial.erase(m_UndoMaterial.begin());
+				}
+				m_RedoMaterial.clear();
+				m_HistoryHead = std::move(doc);
+				m_HistoryText = std::move(text);
+				m_HistoryDrag = mouseDown;
+				++m_EditSerial;
+			}
+			m_Material->MarkDirty(m_HistoryText != m_SavedMaterial);
+		}
+		if (!mouseDown) m_HistoryDrag = false;
+	}
+
+
+bool MaterialEditorPanel::CanDocumentHistory(bool redo) const{
+		if (m_HistoryReadOnly || HasPanelModal()) return false;
+		if (m_ShaderMode) return redo ? m_ShaderBuffer.CanRedo() : m_ShaderBuffer.CanUndo();
+		return m_Material && (redo ? !m_RedoMaterial.empty() : !m_UndoMaterial.empty());
+	}
+
+
+bool MaterialEditorPanel::HandleDocumentHistory(bool redo){
+		RecordMaterialChange(false);
+		if (!CanDocumentHistory(redo)) return true;
+		if (m_ShaderMode)
+		{
+			if (redo) m_ShaderBuffer.Redo(); else m_ShaderBuffer.Undo();
+			return true;
+		}
+		auto& source = redo ? m_RedoMaterial : m_UndoMaterial;
+		auto& dest = redo ? m_UndoMaterial : m_RedoMaterial;
+		std::string error;
+		if (!m_Material->RestoreDocument(source.back(), &error))
+		{
+			m_Status = error;
+			m_StatusIsError = true;
+			return true;
+		}
+		dest.push_back(std::move(m_HistoryHead));
+		source.pop_back();
+		m_HistoryHead = m_Material->ToDocument();
+		m_HistoryText = MaterialIO::SerializeDocument(m_HistoryHead, &m_Material->Params());
+		m_Material->MarkDirty(m_HistoryText != m_SavedMaterial);
+		m_SeenMaterialRevision = m_Material->GetRevision();
+		++m_EditSerial;
+		m_ValidationRevision = 0;
+		m_PreviewDirty = m_SyncNameBuffer = true;
+		Editor::InvalidateTextureRefCatalog();
+		m_Status.clear();
+		m_StatusIsError = false;
+		return true;
+	}
+
+
+bool MaterialEditorPanel::ReloadMaterialDraft(){
+		std::string error, disk;
+		auto& library = MaterialLibrary::Get();
+		if (!m_Path.empty() && MaterialIO::ReadFileText(m_Path, disk) && library.Reload(m_Path, &error))
+		{
+			if (const auto loaded = library.Load(m_Path, &error))
+			{
+				m_Material = loaded->CloneForEditing();
+				SetMaterialHistoryBaseline(true);
+				m_MaterialDiskText = std::move(disk);
+				m_ValidationRevision = 0;
+				m_PreviewDirty = m_SyncNameBuffer = true;
+				m_Status = Wui::Tr("panel.material.status.reloaded", "Reloaded from disk ") + m_Path;
+				m_StatusIsError = false;
+				return true;
+			}
+		}
+		m_Status = Wui::Tr("panel.material.status.reload_failed", "Reload failed: ")
+			+ (error.empty() ? m_Path : error);
+		m_StatusIsError = true;
+		return false;
+	}
+
+
+void MaterialEditorPanel::CollectDrafts(PanelHost& host, std::vector<EditorDraft>& out){
+		RecordMaterialChange(m_HistoryDrag);
+		if (m_ShaderMode)
+		{
+			if (!m_ShaderBuffer.Dirty()) return;
+			out.push_back({ m_ShaderPath, m_ShaderPath, m_ShaderBuffer.Revision(),
+				[this, &host](std::string& error){
+					if (host.IsReadOnlyMode()) { error = m_ShaderPath; return false; }
+					SaveShaderDocument();
+					if (!m_ShaderBuffer.Dirty()) return true;
+					error = m_ShaderStatus;
+					return false;
+				},
+				[this]{ LoadShaderFromDisk(); },
+				[this]{ return AssetDraftIO::Pack({ m_ShaderDiskText, m_ShaderBuffer.Text() }); } });
+		}
+		else if (m_Material && m_Material->IsDirty())
+		{
+			out.push_back({ m_Path, m_Path, m_EditSerial,
+				[this, &host](std::string& error){
+					SaveCurrent(host);
+					if (!m_Material->IsDirty()) return true;
+					error = m_Status;
+					return false;
+				},
+				[this]{ ReloadMaterialDraft(); },
+				[this]{ return AssetDraftIO::Pack({ m_MaterialDiskText,
+					MaterialIO::SerializeDocument(m_Material->ToDocument(), &m_Material->Params()) }); } });
+		}
+	}
+
+
+bool MaterialEditorPanel::RestoreDraft(PanelHost&, const std::string& key, const std::string& bytes, std::string& error){
+		std::string baseline, draft;
+		if (key != (m_ShaderMode ? m_ShaderPath : m_Path)
+			|| !AssetDraftIO::Unpack(bytes, { &baseline, &draft }))
+		{
+			error = Wui::Tr("panel.material.status.load_failed", "Load failed: ") + key;
+			return false;
+		}
+		if (m_ShaderMode)
+		{
+			m_ShaderDiskChangedNotice = m_ShaderDiskText != baseline;
+			m_ShaderDiskText = std::move(baseline);
+			m_ShaderBuffer.SetText(m_ShaderDiskText);
+			m_ShaderBuffer.ReplaceAll(std::move(draft));
+			m_ShaderHighlight.Clear();
+			RefreshShaderParams();
+			m_ShaderForceCompile = !m_ShaderIsLibrary;
+			return true;
+		}
+		MaterialDocument document;
+		if (!m_Material || !MaterialIO::ParseDocument(draft, document, &error).Success
+			|| !m_Material->RestoreDocument(document, &error)) return false;
+		m_MaterialDiskText = std::move(baseline);
+		RecordMaterialChange(false);
+		m_PreviewDirty = m_SyncNameBuffer = true;
+		return true;
 	}
 
 
@@ -756,15 +918,20 @@ float MaterialEditorPanel::DrawHeader(Wui::WuiContext& ctx, const Wui::WuiRect& 
 				: Wui::Tr("panel.material.assign.undo.tooltip",
 					"Undo Assign: write the previous material path back into the entity this panel "
 					"assigned just now (one level: only that write)."));
-		const std::vector<HeaderAction> headerActions {
+		std::vector<HeaderAction> headerActions {
 			{ "material.save", Wui::Tr("panel.material.save", "Save"),
 				Wui::Tr("panel.material.save.tooltip",
-					"Save: write the current values back to the .wmat on disk."), true, true },
+					"Save: write the current values back to the .wmat on disk."), !readOnly, true },
 			{ "material.saveas", Wui::Tr("panel.material.saveas", "Save As…"),
 				Wui::Tr("panel.material.saveas.tooltip",
 					"Save As…: write a variant (default name <name>_variant) in a folder under the content "
 					"root, then keep editing the variant. The source file is never overwritten."), true, false },
-			{ "material.assign", Wui::Tr("panel.material.assign", "Assign to Selection"), assignDoc,
+			{ "material.undo", Wui::Tr("menu.edit.undo", "Undo"),
+				Wui::Tr("menu.edit.undo", "Undo") + " (Ctrl+Z)", CanDocumentHistory(false), false },
+			{ "material.redo", Wui::Tr("menu.edit.redo", "Redo"),
+				Wui::Tr("menu.edit.redo", "Redo") + " (Ctrl+Y)", CanDocumentHistory(true), false },
+			{ "material.assign", dirty ? Wui::Tr("panel.material.apply_saved", "Use saved version")
+				: Wui::Tr("panel.material.assign", "Assign to Selection"), assignDoc,
 				!readOnly, false },
 			{ "material.assign.undo", Wui::Tr("panel.material.assign.undo", "Undo Assign"), undoDoc,
 				m_AssignUndoValid && !readOnly, false },
@@ -789,6 +956,9 @@ float MaterialEditorPanel::DrawHeader(Wui::WuiContext& ctx, const Wui::WuiRect& 
 				Wui::Tr("panel.material.revert.tooltip",
 					"Revert: drop unsaved edits and read the .wmat from disk again."), true, false },
 		};
+		if (dirty)
+			headerActions.insert(headerActions.begin() + 2, HeaderAction { "material.save_apply",
+				Wui::Tr("panel.material.save_apply", "Save and apply"), assignDoc, !readOnly, false });
 		float actionX = x;
 		float actionY = y;
 		float actionsHeight = buttonH;
@@ -810,6 +980,13 @@ float MaterialEditorPanel::DrawHeader(Wui::WuiContext& ctx, const Wui::WuiRect& 
 					SaveCurrent(host);
 				else if (actionId == "material.saveas")
 					OpenSaveAsModal(ctx, host);
+				else if (actionId == "material.undo" || actionId == "material.redo")
+					HandleDocumentHistory(actionId == "material.redo");
+				else if (actionId == "material.save_apply")
+				{
+					SaveCurrent(host);
+					if (!m_StatusIsError && !m_Material->IsDirty()) AssignToSelection(host);
+				}
 				else if (actionId == "material.assign")
 					AssignToSelection(host);
 				else if (actionId == "material.assign.undo")
@@ -838,30 +1015,7 @@ float MaterialEditorPanel::DrawHeader(Wui::WuiContext& ctx, const Wui::WuiRect& 
 				else if (actionId == "material.reveal")
 					RevealMaterialOnDisk();
 				else if (actionId == "material.revert")
-				{
-					if (m_Path.empty())
-					{
-						m_Status = Wui::Tr("panel.material.status.revert_failed",
-							"Revert failed: this material has never been saved to disk");
-						m_StatusIsError = true;
-					}
-					else
-					{
-						std::string error;
-						if (MaterialLibrary::Get().Reload(m_Path, &error))
-						{
-							m_ValidationRevision = 0;
-							m_SyncNameBuffer = true;
-							m_Status = Wui::Tr("panel.material.status.reloaded", "Reloaded from disk ") + m_Path;
-							m_StatusIsError = false;
-						}
-						else
-						{
-							m_Status = Wui::Tr("panel.material.status.reload_failed", "Reload failed: ") + error;
-							m_StatusIsError = true;
-						}
-					}
-				}
+					ReloadMaterialDraft();
 			}
 			actionsHeight = (actionY - y) + buttonH;
 			actionX += actionRect.W + actionGap;
@@ -905,7 +1059,7 @@ float MaterialEditorPanel::DrawHeader(Wui::WuiContext& ctx, const Wui::WuiRect& 
 					"the engine default and stays usable.")
 				: Wui::Tr("panel.material.parent.file.tooltip",
 					"Inherits: every field this file does not write comes from this parent material. "
-					"Open Parent Material switches this window to it (unsaved edits ask first)."));
+					"Open Parent Material keeps this draft in its own tab."));
 		const std::string openParentLabel = Wui::Tr("panel.material.parent.open",
 			"Open Parent Material");
 		const float openParentWidth = std::min(std::max(0.0f, rect.W - 60.0f),
@@ -1043,43 +1197,19 @@ void MaterialEditorPanel::OpenShaderDocument(const std::string& path){
 
 
 void MaterialEditorPanel::LoadShaderFromDisk(){
-		m_ShaderCompileStatus.clear();
-		m_ShaderCompileFailed = false;
-		m_ShaderDiagnostics.clear();
-		m_ShaderForceCompile = false;
-		if (m_ShaderPath.empty())
-		{
-			m_ShaderStatus = Wui::Tr("panel.material.shader.no_path", "No shader path");
-			m_ShaderStatusIsError = true;
-			m_ShaderDiskText.clear();
-			m_ShaderDiskStampValid = false;
-			return;
-		}
-		const std::filesystem::path diskPath = ContentRootPath() / m_ShaderPath;
-		std::error_code fileError;
-		if (!std::filesystem::is_regular_file(diskPath, fileError))
-		{
-			m_ShaderStatus = Wui::Tr("panel.material.shader.status.missing", "Shader file not found: ")
-				+ m_ShaderPath;
-			m_ShaderStatusIsError = true;
-			m_ShaderBuffer.SetText(std::string());
-			m_ShaderDiskText.clear();
-			m_ShaderDiskStampValid = false;
-			RefreshShaderParams();
-			return;
-		}
-		std::ifstream input(diskPath, std::ios::binary);
-		if (!input.is_open())
+		std::string source;
+		if (m_ShaderPath.empty() || !AssetDraftIO::Read(ContentRootPath() / m_ShaderPath, source))
 		{
 			m_ShaderStatus = Wui::Tr("panel.material.shader.status.unreadable", "Cannot read: ") + m_ShaderPath;
 			m_ShaderStatusIsError = true;
-			m_ShaderBuffer.SetText(std::string());
-			m_ShaderDiskText.clear();
-			m_ShaderDiskStampValid = false;
-			RefreshShaderParams();
 			return;
 		}
-		std::string source((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+		++m_ShaderCompileSerial;
+		m_ShaderLastArtifactSource.clear();
+		m_ShaderCompileStatus.clear();
+		m_ShaderCompileFailed = false;
+		m_ShaderDiagnostics.clear();
+		m_ShaderDiagnosticFirst = 0;
 		m_ShaderBuffer.SetText(std::move(source));
 		m_ShaderHighlight.Clear();
 		RefreshShaderParams();

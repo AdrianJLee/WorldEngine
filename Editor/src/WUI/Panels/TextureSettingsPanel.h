@@ -14,6 +14,7 @@
 #include <future>
 #include <glm/glm.hpp>
 #include <mutex>
+#include <map>
 #include <string>
 #include <thread>
 #include <vector>
@@ -111,12 +112,51 @@ namespace World
 		};
 	}
 
-	class TextureSettingsPanel final : public EditorPanel
+	// Only authoring data belongs to the document. GPU resources and workers
+	// stay on the panel and are invalidated whenever the active document changes.
+	struct EditorTextureEditSession
+	{
+		enum class PreviewChannel : uint8_t { Rgb = 0, Red, Green, Blue, Alpha };
+		std::string m_AssetLogical;
+		std::string m_SourceLogical;
+		TextureImportSettings m_Settings;
+		std::string m_SourceBuffer;
+		std::string m_SourceError;
+		bool m_Loaded = false;
+		bool m_Dirty = false;
+		bool m_AssetFileExists = false;
+		std::vector<uint8_t> m_Payload;
+		bool m_Container = false;
+		bool m_LegacyAsset = false;
+		std::string m_ImportSourceLogical;
+		std::string m_LoadedSourceText;
+		std::string m_AssetFormNote;
+		std::string m_LoadError;
+		std::string m_Status;
+		bool m_StatusIsError = false;
+		std::filesystem::file_time_type m_AssetStamp {};
+		bool m_AssetStampValid = false;
+		bool m_DiskChanged = false;
+		PreviewChannel m_Channel = PreviewChannel::Rgb;
+		float m_ZoomFactor = 1.0f;
+		float m_ZoomAbsolute = 1.0f;
+		float m_CenterU = 0.5f;
+		float m_CenterV = 0.5f;
+		float m_Scroll = 0.0f;
+
+		uint64_t m_EditRevision = 1;
+		TextureImportSettings m_Baseline;
+		std::string m_BaselineDigest;
+		TextureImportSettings m_HistoryHead;
+		std::vector<TextureImportSettings> m_Undo, m_Redo;
+	};
+
+	class TextureSettingsPanel final : public EditorPanel, private EditorTextureEditSession
 	{
 	private:
 		std::string m_PanelTitle { "纹理设置" };
 	public:
-		enum class PreviewChannel : uint8_t { Rgb = 0, Red, Green, Blue, Alpha };
+		using PreviewChannel = EditorTextureEditSession::PreviewChannel;
 
 		TextureSettingsPanel();
 		~TextureSettingsPanel() override;
@@ -126,6 +166,11 @@ namespace World
 		void OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host) override;
 
 		void RequestOpenAsset(const std::string& logicalPath, bool resetConfirm = false);
+		void CollectDrafts(PanelHost& host, std::vector<EditorDraft>& out) override;
+		bool RestoreDraft(PanelHost&, const std::string& key, const std::string& bytes, std::string& error) override;
+		bool CanDocumentHistory(bool redo) const override;
+		bool HandleDocumentHistory(bool redo) override;
+		bool OnShortcut(uint32_t keyCode, bool ctrl, bool shift, bool alt) override;
 		const std::string& AssetLogicalPath() const { return m_AssetLogical; }
 
 	private:
@@ -174,23 +219,13 @@ namespace World
 		};
 
 		std::filesystem::path m_ContentRoot;
-		std::string m_AssetLogical;
-		std::string m_SourceLogical;
-		TextureImportSettings m_Settings;
-		std::string m_SourceBuffer;
-		std::string m_SourceError;
-		bool m_Loaded = false;
-		bool m_Dirty = false;
-		bool m_AssetFileExists = false;
-		std::vector<uint8_t> m_Payload;
-		bool m_Container = false;
-		bool m_LegacyAsset = false;
-		std::string m_ImportSourceLogical;
-		std::string m_LoadedSourceText;
-		std::string m_AssetFormNote;
-		std::string m_LoadError;
-		std::string m_Status;
-		bool m_StatusIsError = false;
+		std::map<std::string, EditorTextureEditSession> m_Inactive;
+		void MoveHistory(bool redo);
+		bool CheckTextureBaseline(std::string* verifiedBytes = nullptr);
+		bool PreviewEmbedded() const;
+		std::filesystem::path PreviewInputPath() const;
+		void SetTextureBaseline(bool clearHistory);
+		void ResetTexturePreview();
 
 		Editor::TextureArtifactStatus m_Artifact;
 		std::filesystem::file_time_type m_ArtifactSourceStamp {};
@@ -201,9 +236,6 @@ namespace World
 		bool m_ArtifactArtifactExists = false;
 		uint32_t m_SourceWidth = 0;
 		uint32_t m_SourceHeight = 0;
-		std::filesystem::file_time_type m_AssetStamp {};
-		bool m_AssetStampValid = false;
-		bool m_DiskChanged = false;
 
 		std::string m_PreviewSourceLogical;
 		std::vector<uint8_t> m_PreviewSourcePixels;
@@ -214,11 +246,6 @@ namespace World
 		bool m_PreviewSourceStampValid = false;
 		bool m_PreviewSourceEmbedded = false;
 
-		PreviewChannel m_Channel = PreviewChannel::Rgb;
-		float m_ZoomFactor = 1.0f;
-		float m_ZoomAbsolute = 1.0f;
-		float m_CenterU = 0.5f;
-		float m_CenterV = 0.5f;
 		bool m_PanActive = false;
 		glm::vec2 m_PanLast { 0.0f, 0.0f };
 		PreviewSlot m_Draft;
@@ -248,6 +275,7 @@ namespace World
 
 		struct AsyncSourceDecodeResult
 		{
+			uint64_t Revision = 0;
 			std::string SourceLogical;
 			bool Embedded = false;
 			std::filesystem::file_time_type Stamp {};
@@ -261,6 +289,7 @@ namespace World
 		};
 		struct AsyncArtifactInspectResult
 		{
+			uint64_t Revision = 0;
 			std::string SourceLogical;
 			uint64_t SettingsHash = 0;
 			bool ArtifactExists = false;
@@ -278,7 +307,6 @@ namespace World
 		double m_NextSyncCheck = 0.0;
 		double m_NextArtifactCheck = 0.0;
 
-		float m_Scroll = 0.0f;
 		bool m_ResetConfirmOpen = false;
 		bool m_PendingResetConfirm = false;
 		uint64_t m_LastRenderFrame = 0;

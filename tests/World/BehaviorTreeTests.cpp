@@ -9,6 +9,10 @@
 #include "World/Scene/Entity.h"
 #include "World/Scene/Components.h"
 #include "World/Core/Log.h"
+#include "World/Level/Authoring/LevelPackage.h"
+#include "World/Utils/Paths.h"
+#include <stdexcept>
+#include <chrono>
 #include "World/Core/WorldContext.h"
 
 #include <algorithm>
@@ -1687,6 +1691,186 @@ static void TestEQSTestFieldOfViewStealthEvaluation()
 	std::cout << "[PASS] TestEQSTestFieldOfViewStealthEvaluation\n";
 }
 
+static void TestBoundProjectTreeAndQuery()
+{
+	namespace fs = std::filesystem;
+	const auto require = [](bool ok, const char* message) { if (!ok) throw std::runtime_error(message); };
+	const auto example = fs::absolute("templates/project-example/assets");
+	const auto root = fs::temp_directory_path() / ("world-bt-roundtrip-" +
+		std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+	fs::create_directories(root / "ai");
+	fs::create_directories(root / "scenes");
+	const auto originalRoot = Paths::AssetRoot();
+	const auto treeFile = root / "ai/SmartObjectDemo.wbt";
+	const auto levelFile = root / "scenes/BoundAgent.wlevel";
+	const auto boardFile = root / "ai/DefaultEnemyBlackboard.wbb";
+	const auto queryFile = root / "ai/DefaultRetreat.weqs";
+	WorldContext context;
+	Level::LevelPackage exampleLevel;
+	std::string error;
+	require(exampleLevel.Load(example / "scenes/SmartObjectBehaviorDemo.wlevel", &error), "load SmartObjectBehaviorDemo");
+	auto scene = exampleLevel.Instantiate(context);
+	require(scene != nullptr, "instantiate SmartObjectBehaviorDemo");
+	auto agent = scene->GetEntityByUUID(980000000000000006ull);
+	require(agent.IsValid() && agent.HasComponent<BehaviorTreeComponent>(), "find project AI agent");
+	const auto position = agent.GetComponent<TransformComponent>().Location;
+	BehaviorTreeAsset tree;
+	require(tree.LoadFromFile((example / "ai/SmartObjectDemo.wbt").string(), &error), "load project behavior tree");
+	BlackboardAsset external;
+	require(external.LoadFromFile((example / "ai/DefaultEnemyBlackboard.wbb").string(), &error), "load project blackboard");
+	external.AddKey({ "RouteStart", BlackboardKeyType::Vector3, position });
+	require(external.SaveToFile(boardFile.string(), &error), "save isolated blackboard");
+	tree.SetBlackboardAssetPath("ai/DefaultEnemyBlackboard.wbb");
+	auto patrol = std::find_if(tree.Nodes().begin(), tree.Nodes().end(),
+		[](const auto& node) { return node.ActionType == "Patrol"; });
+	require(patrol != tree.Nodes().end(), "find patrol action");
+	// This distinct action and ID cannot come from the component's built-in tree #1.
+	patrol->ActionType = "Wait";
+	patrol->Id = 70001;
+	patrol->FloatParam = agent.GetComponent<HealthComponent>().InvulnerableDuration;
+	const float duration = patrol->FloatParam;
+	require(duration > 0.0f && tree.SaveToFile(treeFile.string(), &error), "save isolated tree");
+	const auto ref = AssetRef::FromPath("ai/SmartObjectDemo.wbt");
+	agent.AddComponent<BehaviorTreeBindingComponent>().Tree = ref;
+	Level::LevelPackage saved;
+	saved.CaptureFromScene(*scene, "BoundAgent", exampleLevel.GetGridCellSize());
+	require(saved.Save(levelFile, &error), "save level with persistent binding");
+	Paths::SetAssetRootOverride(root);
+	Level::LevelPackage reloaded;
+	require(reloaded.Load(levelFile, &error), "independent load of bound level");
+	auto loaded = reloaded.Instantiate(context);
+	require(loaded != nullptr, "instantiate bound level");
+	auto first = loaded->GetEntityByUUID(980000000000000006ull);
+	require(first.IsValid() && first.HasComponent<BehaviorTreeBindingComponent>() &&
+		first.GetComponent<BehaviorTreeBindingComponent>().Tree.Path == ref.Path, "asset path survived reload");
+	auto second = Entity::CreateEntity(loaded.get(), "Second agent");
+	second.AddComponent<TransformComponent>().Location = position;
+	second.AddComponent<BehaviorTreeComponent>();
+	second.AddComponent<BehaviorTreeBindingComponent>().Tree = ref;
+	BehaviorTreeSystem::Update(*loaded, duration * 0.5f);
+	const auto firstId = static_cast<entt::entity>(first), secondId = static_cast<entt::entity>(second);
+	auto running = BehaviorTreeSystem::Inspect(*loaded, firstId);
+	require(running.Loaded && running.Status == BehaviorStatus::Running && running.RunningNode == 70001,
+		"actual running asset node was not reported");
+	// The demo FSM historically changed the component after evaluation.
+	// A subsequent gameplay write must not falsify the tree's execution record.
+	first.GetComponent<BehaviorTreeComponent>().Status = BehaviorStatus::Success;
+	running = BehaviorTreeSystem::Inspect(*loaded, firstId);
+	require(running.Status == BehaviorStatus::Running && running.RunningNode == 70001,
+		"script-side status replaced the last actual tick");
+	require(first.GetComponent<BehaviorTreeComponent>().ExecutionTimer == duration * 0.5f, "custom action not executed");
+	auto a = BlackboardRegistry::Get().GetBlackboard(static_cast<uint32_t>(firstId));
+	auto b = BlackboardRegistry::Get().GetBlackboard(static_cast<uint32_t>(secondId));
+	require(a && b && a != b && a->Get<glm::vec3>("RouteStart") == position, "isolated board defaults");
+	a->Set("HasThreat", true);
+	require(!b->Get<bool>("HasThreat"), "shared blackboard leaked mutable values");
+	BehaviorTreeSystem::Update(*loaded, duration * 0.5f);
+	require(!BehaviorTreeSystem::Inspect(*loaded, firstId).RunningNode, "terminal tick must not mark an active node");
+
+	// A second instance of the same saved level naturally reuses EnTT handles.
+	// Keep both live and dispatch a query for the first after the second has bound.
+	auto parallel = reloaded.Instantiate(context);
+	require(parallel != nullptr, "second live instance of the bound level");
+	auto peer = parallel->GetEntityByUUID(980000000000000006ull);
+	require(peer.IsValid() && static_cast<entt::entity>(peer) == firstId, "fixture must reuse the same handle");
+	BehaviorTreeSystem::Update(*parallel, duration * 0.5f);
+	auto& boards = BlackboardRegistry::Get();
+	const auto raw = static_cast<uint32_t>(firstId);
+	auto peerBoard = boards.GetBlackboard(*parallel, raw);
+	require(peerBoard && peerBoard != a && boards.GetBlackboard(*loaded, raw) == a &&
+		!boards.GetBlackboard(raw), "ambiguous legacy lookup leaked a live scene board");
+	require(!peerBoard->Get<bool>("HasThreat") && a->Get<bool>("HasThreat"), "cross-scene value leak");
+	EQS::EQSAsset query, checked;
+	require(query.LoadFromFile((example / "ai/DefaultRetreat.weqs").string(), &error), "load retreat query");
+	patrol->ActionType = "RunEQSQuery";
+	patrol->StringParam = (example / "ai/DefaultRetreat.weqs").string();
+	patrol->FloatParam = query.GeneratorDesc.Radius;
+	BehaviorTreeRunner tactical(tree.InstantiateTree());
+	BehaviorContext tacticalCtx{ *loaded, first, first.GetComponent<BehaviorTreeComponent>(), *a, duration };
+	require(tactical.Tick(tacticalCtx) == NodeStatus::Running && a->Get<bool>("EQSQueryPending"),
+		"query must be pending in the initiating scene");
+	EQS::EnvQueryManager::Get().Update(duration, 10.0f);
+	require(a->Get<bool>("EQSQueryCompleted") && !a->Get<bool>("EQSQueryPending") &&
+		!peerBoard->HasKey("EQSQueryCompleted") && !peerBoard->HasKey("EQSQueryPending"),
+		"async query completed on the wrong scene's board");
+	tactical.Shutdown(tacticalCtx);
+	BehaviorTreeSystem::Stop(*loaded);
+	require(!boards.GetBlackboard(*loaded, raw) && boards.GetBlackboard(*parallel, raw) == peerBoard &&
+		boards.GetBlackboard(raw) == peerBoard, "stopping one scene removed its sibling's board");
+	BehaviorTreeSystem::Stop(*parallel);
+	require(!boards.GetBlackboard(raw), "stopped scene left a live blackboard index");
+	fs::remove(treeFile);
+	BehaviorTreeSystem::Update(*loaded, duration);
+	const auto failed = BehaviorTreeSystem::Inspect(*loaded, firstId);
+	require(!failed.Loaded && failed.Error.find("SmartObjectDemo.wbt") != std::string::npos, "missing asset diagnostic");
+	BehaviorTreeSystem::Stop(*loaded);
+
+	auto& generator = query.GeneratorDesc;
+	generator.Type = "Circle";
+	generator.InnerRadius = generator.OuterRadius / 3.0f;
+	require(query.SaveToFile(queryFile.string(), &error) && checked.LoadFromFile(queryFile.string(), &error), "reload annulus query");
+	require(checked.GeneratorDesc.InnerRadius == generator.InnerRadius &&
+		checked.GeneratorDesc.OuterRadius == generator.OuterRadius, "annulus changed on disk");
+	EQS::EQSQueryContext queryContext;
+	queryContext.ScenePtr = loaded.get();
+	queryContext.QuerierPos = position;
+	queryContext.QuerierEntityRaw = static_cast<uint32_t>(firstId);
+	queryContext.QueryRadius = generator.OuterRadius;
+	queryContext.GridSpacing = generator.Spacing;
+	EQS::EQSQueryResult result;
+	checked.BuildQuery()->Execute(queryContext, result);
+	require(!result.Items.empty(), "empty annulus");
+	for (const auto& item : result.Items)
+	{
+		const auto delta = item.Position - position;
+		const float distance = glm::length(glm::vec2(delta.x, delta.z));
+		require(distance + 0.001f >= generator.InnerRadius && distance <= generator.OuterRadius + 0.001f, "outside ring");
+	}
+	checked.GeneratorDesc.InnerRadius = generator.OuterRadius - generator.StepDistance * 0.5f;
+	checked.BuildQuery()->Execute(queryContext, result);
+	bool innerEdge = false, outerEdge = false;
+	for (const auto& item : result.Items)
+	{
+		const auto delta = item.Position - position;
+		const float distance = glm::length(glm::vec2(delta.x, delta.z));
+		innerEdge |= std::abs(distance - checked.GeneratorDesc.InnerRadius) < 0.001f;
+		outerEdge |= std::abs(distance - checked.GeneratorDesc.OuterRadius) < 0.001f;
+	}
+	require(innerEdge && outerEdge, "narrow annulus must include both boundaries");
+
+	// Exercise the same read-only scene lookups as Play-mode preview. Use the
+	// demo's bench geometry, facing its camera, and the station as a known target.
+	auto bench = loaded->GetEntityByUUID(980000000000000005ull);
+	auto station = loaded->GetEntityByUUID(980000000000000004ull);
+	auto camera = loaded->GetEntityByUUID(980000000000000001ull);
+	require(bench.IsValid() && station.IsValid() && camera.IsValid(), "load project EQS references");
+	auto& benchTransform = bench.GetComponent<TransformComponent>();
+	const auto facing = camera.GetComponent<TransformComponent>().Location - benchTransform.Location;
+	benchTransform.Rotation = glm::angleAxis(std::atan2(facing.x, facing.z), glm::vec3(0.0f, 1.0f, 0.0f));
+	auto& obstacle = bench.AddComponent<NavMeshObstacleComponent>();
+	obstacle.Extents = glm::vec3(0.5f); // Half the local unit cube mesh.
+	const auto expectedBox = CoverBox::FromOBB(benchTransform.Location,
+		obstacle.Extents * benchTransform.Scale, benchTransform.Rotation);
+	const auto expectedStation = station.GetComponent<TransformComponent>().Location;
+	const auto stationHandle = static_cast<uint32_t>(static_cast<entt::entity>(station));
+	loaded->OnRuntimeStart();
+	glm::vec3 resolved {};
+	uint32_t resolvedHandle = 0;
+	require(EQSCoverSystem::ResolveSceneThreatPosition(*loaded, queryContext.QuerierEntityRaw,
+		static_cast<uint32_t>(980000000000000004ull), position, resolved, &resolvedHandle) &&
+		resolvedHandle == stationHandle && resolved == expectedStation, "live EQS target differs from project station");
+	std::vector<CoverBox> boxes;
+	EQSCoverSystem::GatherSceneObstacles(*loaded, queryContext.QuerierEntityRaw, stationHandle, boxes);
+	require(std::any_of(boxes.begin(), boxes.end(), [&](const auto& box) {
+		return box.IsOriented && box.Center == expectedBox.Center && box.HalfExtents == expectedBox.HalfExtents &&
+			box.Rotation == expectedBox.Rotation;
+	}), "live EQS omitted the rotated, scaled bench");
+	loaded->OnRuntimeStop();
+	Paths::SetAssetRootOverride(originalRoot);
+	fs::remove_all(root);
+	std::cout << "[PASS] TestBoundProjectTreeAndQuery\n";
+}
+
 int main()
 {
 	Log::Init();
@@ -1721,6 +1905,7 @@ int main()
 	std::cout << "--- Running 27 ---" << std::endl; TestEQSGeneratorConeExecution();
 	std::cout << "--- Running 28 ---" << std::endl; TestEQSTestPathfindingObstacleDetour();
 	std::cout << "--- Running 29 ---" << std::endl; TestEQSTestFieldOfViewStealthEvaluation();
+	TestBoundProjectTreeAndQuery();
 	std::cout << "All passed!" << std::endl;
 	return 0;
 }

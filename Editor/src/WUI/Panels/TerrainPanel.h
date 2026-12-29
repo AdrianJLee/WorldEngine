@@ -1,6 +1,7 @@
 #pragma once
 
 #include "WUI/Common/EditorPanel.h"
+#include "WorldAssetDraft.h"
 #include "World/Terrain/Terrain.h"
 #include "World/Terrain/TerrainRenderer.h"
 #include "World/Scene/Entity.h"
@@ -29,6 +30,9 @@ namespace World
 		const char* Title() const override { return m_PanelTitle.c_str(); }
 
 		void OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host) override;
+		void CollectDrafts(PanelHost&, std::vector<EditorDraft>& out) override { m_Assets.Collect(out); }
+		bool RestoreDraft(PanelHost&, const std::string& key, const std::string& bytes, std::string& error) override;
+		bool ObserveTerrain(const std::shared_ptr<TerrainData>& data, const AssetRef& asset);
 		bool OnShortcut(uint32_t keyCode, bool ctrl, bool shift, bool alt) override;
 
 		TerrainToolTab GetToolTab() const { return m_ActiveTab; }
@@ -65,7 +69,7 @@ namespace World
 		void SetTargetHeight(float h) { m_TargetHeight = h; }
 
 		uint32_t GetActivePaintLayer() const { return m_ActivePaintLayer; }
-		void SetActivePaintLayer(uint32_t layer) { m_ActivePaintLayer = layer; m_PaintLayerIdx = static_cast<int>(layer); }
+		void SetActivePaintLayer(uint32_t layer) { if (layer >= TerrainData::LayerCount) return; m_ActivePaintLayer = layer; m_PaintLayerIdx = static_cast<int>(layer); }
 
 		Entity GetBoundEntity() const { return m_BoundEntity; }
 		TerrainData* GetActiveTerrain() { return m_Terrain.get(); }
@@ -111,6 +115,7 @@ namespace World
 
 		Entity m_BoundEntity;
 		std::shared_ptr<TerrainData> m_Terrain;
+		WorldAssetDraft<TerrainData> m_Assets;
 		std::string m_LoadedPath;
 		std::string m_StatusFeedback;
 		bool m_Dirty { false };

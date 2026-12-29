@@ -1,4 +1,5 @@
 #include "wldpch.h"
+#include "WUI/Common/GameplayDraft.h"
 #include "WUI/Panels/ScriptsPanel.h"
 
 #include "World/Core/Application.h"
@@ -91,7 +92,8 @@ namespace World
 			out << content;
 			out.close();
 			std::error_code renameError;
-			std::filesystem::rename(tempPath, target, renameError);
+			if (out) std::filesystem::rename(tempPath, target, renameError);
+			else renameError = std::make_error_code(std::errc::io_error);
 			if (renameError)
 			{
 				std::error_code cleanupError;
@@ -434,11 +436,19 @@ namespace World
 				std::vector<std::string> diagnostics;
 				WorldContext& context = Application::Get().GetContext();
 				ScriptComponentRegistry::SyncProjectComponents(context, &diagnostics);
-				if (ScriptEngine::IsInitialized() && !Modules::GameModuleReload::IsUnloaded(context))
-					ScriptEngine::GenerateLuaStubs();
+				const auto& declarations = ScriptComponentRegistry::ActiveDeclarations();
+				const bool registered = std::any_of(declarations.begin(), declarations.end(),
+					[&](const auto& decl) { return decl.LogicalPath == created; });
+				const bool canGenerate = ScriptEngine::IsInitialized() && !Modules::GameModuleReload::IsUnloaded(context);
+				const bool generated = canGenerate && ScriptEngine::GenerateLuaStubs();
 				m_SelectedDisk = created;
-				SetStatus(Wui::TrFormat("panel.scripts.created_component",
-					"Created & synced component: {path}", { { "path", created } }), false);
+				std::string status = GameplayDraft::Text("File created. ", "文件已创建。 ") + created +
+					(registered ? GameplayDraft::Text(" · Registered", " · 已注册") : GameplayDraft::Text(" · Registration failed", " · 注册失败")) +
+					(!canGenerate ? GameplayDraft::Text(" · Module unavailable, stubs skipped", " · 模块未加载，已跳过存根生成") :
+						generated ? GameplayDraft::Text(" · Stubs generated", " · 存根已生成") : GameplayDraft::Text(" · Stub generation failed", " · 存根生成失败"));
+				if (!registered && !diagnostics.empty()) status += " · " + diagnostics.front();
+				SetStatus(status, !registered || (canGenerate && !generated));
+				host.Notify(status);
 				RefreshDiskScripts(true);
 				host.OpenScriptEditor(created);
 			}
@@ -522,6 +532,8 @@ namespace World
 		// ---- Current Level Script Status & Quick Bind Bar ----
 		Ref<Scene> activeScene = host.GetActiveScene();
 		const bool hasScene = activeScene != nullptr;
+		const bool canEditLevel = hasScene && !host.IsReadOnlyMode();
+		const auto stopFirst = GameplayDraft::Text("Stop Play or Simulate to change level bindings.", "请先停止播放或模拟，再修改关卡绑定。");
 		const std::string boundLevelScript = hasScene ? activeScene->GetWorldSettings().LevelScript : std::string();
 		{
 			const Wui::WuiRect levelHeaderRect { rect.X + 8.0f, y, rect.W - 16.0f, 20.0f };
@@ -550,8 +562,8 @@ namespace World
 				const Wui::WuiRect unbindRect { rightEdge - unbindW, actionY, unbindW, 20.0f };
 				rightEdge -= (unbindW + 4.0f);
 				if (Wui::ButtonEx(ctx, Wui::HashId("scripts.level_script.unbind"), unbindRect,
-					unbind, theme, true, false,
-					Wui::Tr("panel.scripts.level_script.unbind.tooltip",
+					unbind, theme, canEditLevel, false,
+					!canEditLevel ? stopFirst : Wui::Tr("panel.scripts.level_script.unbind.tooltip",
 						"Clear the current level's Level Script binding (does not delete the file).")))
 				{
 					activeScene->GetWorldSettings().LevelScript.clear();
@@ -576,11 +588,11 @@ namespace World
 			const Wui::WuiRect createBindRect {
 				std::max(barRect.X + 4.0f, rightEdge - createBindW), actionY, createBindW, 20.0f };
 			rightEdge = createBindRect.X - 8.0f;
-			const bool canCreateBind = m_HasProject && hasScene;
+			const bool canCreateBind = m_HasProject && canEditLevel;
 			if (Wui::ButtonEx(ctx, Wui::HashId("scripts.level_script.create_bind"), createBindRect,
 				createBind, theme,
 				canCreateBind, boundLevelScript.empty(),
-				canCreateBind
+				host.IsReadOnlyMode() ? stopFirst : canCreateBind
 					? Wui::Tr("panel.scripts.level_script.create_bind.tooltip",
 						"Create a new level script under scripts/levels/ and bind it to the current scene's World Settings.")
 					: Wui::Tr("panel.scripts.level_script.no_scene",
@@ -603,8 +615,10 @@ namespace World
 					m_SelectedDisk = created;
 					RefreshDiskScripts(true);
 					host.OpenScriptEditor(created);
-					SetStatus(Wui::TrFormat("panel.scripts.level_script.bound_status",
-						"Created & bound Level Script: {path}", { { "path", created } }), false);
+					const auto message = GameplayDraft::Text("File created. Save the level to persist binding. ",
+						"文件已创建，关卡绑定待保存。 ") + (boundLevelScript.empty() ? std::string() : boundLevelScript + " → ") + created;
+					SetStatus(message, false);
+					host.Notify(message);
 				}
 				else
 				{
@@ -733,15 +747,16 @@ namespace World
 			{
 				const auto bindRect = placeAction(bindLabel);
 				if (Wui::ButtonEx(ctx, Wui::HashId(("scripts.bind_level." + std::to_string(index)).c_str()),
-					bindRect, bindLabel, theme, true, false,
-					Wui::Tr("panel.scripts.level_script.bind.tooltip",
+					bindRect, bindLabel, theme, canEditLevel, false,
+					!canEditLevel ? stopFirst : !boundLevelScript.empty() ?
+						GameplayDraft::Text("Replace binding: ", "替换绑定：") + boundLevelScript : Wui::Tr("panel.scripts.level_script.bind.tooltip",
 						"Bind this script as the current scene's Level Script.")))
 				{
 					activeScene->GetWorldSettings().LevelScript = script.LogicalPath;
 					host.MarkDocumentDirty();
 					m_SelectedDisk = script.LogicalPath;
-					SetStatus(Wui::TrFormat("panel.scripts.level_script.bound_status",
-						"Bound Level Script: {path}", { { "path", script.LogicalPath } }), false);
+					SetStatus(GameplayDraft::Text("Save level to persist binding. ", "关卡绑定待保存。 ") +
+						(boundLevelScript.empty() ? std::string() : boundLevelScript + " → ") + script.LogicalPath, false);
 				}
 			}
 
@@ -764,6 +779,11 @@ namespace World
 			{
 				std::string message;
 				const bool ok = host.ScriptsOpenExternal(script.LogicalPath, &message);
+				if (!ok)
+				{
+					host.SelectContentAsset(script.LogicalPath, "locate");
+					host.Notify(message + " · " + script.LogicalPath);
+				}
 				SetStatus(Wui::Tr("panel.scripts.external_status", "External: ") + (message.empty()
 					? (ok ? Wui::Tr("panel.scripts.ok", "OK") : Wui::Tr("panel.scripts.failed", "Failed")) : message), !ok);
 			}

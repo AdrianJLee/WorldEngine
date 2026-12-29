@@ -1,7 +1,11 @@
 #include "World/Scene/SelectionFilter.h"
+#include "World/Level/Authoring/LevelPackage.h"
 #include "World/Scene/Scene.h"
 #include "World/Scene/Entity.h"
 #include "World/Scene/Components.h"
+#include "World/Scene/SceneSerializer.h"
+#include <filesystem>
+#include <stdexcept>
 #include "World/Core/Log.h"
 #include "World/Core/WorldContext.h"
 
@@ -46,12 +50,13 @@ static void TestEntityClassification()
 	WorldContext context;
 	Scene scene(context);
 
-	// Tag-based UI
-	Entity uiEntity = Entity::CreateEntity(&scene, "UI_HealthBar");
+	// UI is explicitly classified, independently of the display label.
+	Entity uiEntity = Entity::CreateEntity(&scene, "HealthBar");
+	uiEntity.AddComponent<SelectionLayerComponent>().Layer = 7;
 	assert(SelectionFilter::ClassifyEntityLayer(uiEntity, scene) == Layer_UI);
 
-	// Tag-based Actor
 	Entity actorEntity = Entity::CreateEntity(&scene, "Player_Knight");
+	actorEntity.AddComponent<CharacterControllerComponent>();
 	assert(SelectionFilter::ClassifyEntityLayer(actorEntity, scene) == Layer_Actor);
 
 	// Component-based Light
@@ -91,6 +96,7 @@ static void TestCanSelectEntity()
 	SelectionFilter filter;
 
 	Entity player = Entity::CreateEntity(&scene, "Player");
+	player.AddComponent<CharacterControllerComponent>();
 	assert(filter.CanSelectEntity(player, scene));
 
 	// 1. Lock actor layer -> cannot select
@@ -198,6 +204,42 @@ static void TestViewportPickingFilterWorkflow()
 	std::cout << "[PASS] TestViewportPickingFilterWorkflow\n";
 }
 
+static void TestRealMannequin()
+{
+	const auto fixture = std::filesystem::path(__FILE__).parent_path().parent_path().parent_path()
+		/ "templates/project-example/assets/scenes/AnimationShowcase.wlevel";
+	WorldContext context;
+	Scene scene(context);
+	Level::LevelPackage package;
+	std::string error;
+	if (!package.Load(fixture, &error))
+		throw std::runtime_error("Could not load AnimationShowcase: " + error);
+	const auto* descriptor = package.FindEntity(910000000000000001ULL);
+	if (!descriptor || SceneSerializer::AppendEntityYaml(scene, descriptor->DocumentYaml, &error) != 1)
+		throw std::runtime_error("Could not read the AnimationShowcase mannequin: " + error);
+	SceneSerializer::FinalizeEntityImport(scene);
+	Entity actor = scene.GetEntityByUUID(910000000000000001ULL);
+	SelectionFilter filter;
+	filter.SetLayerSelectable(Layer_All, false);
+	filter.SetLayerSelectable(Layer_Actor, true);
+	if (!actor.IsValid() || !actor.HasComponent<CharacterControllerComponent>() || !filter.CanSelectEntity(actor, scene))
+		throw std::runtime_error("Real mannequin must classify as a character");
+	actor.GetComponent<TagComponent>().Tag = StringPool::Get().InternName("UI Canvas Background Light");
+	if (!filter.CanSelectEntity(actor, scene)) throw std::runtime_error("Rename changed selection category");
+	auto& explicitLayer = actor.AddComponent<SelectionLayerComponent>();
+	explicitLayer.Layer = 7;
+	if (filter.CanSelectEntity(actor, scene) || SelectionFilter::ClassifyEntityLayer(actor, scene) != Layer_UI)
+		throw std::runtime_error("Explicit category not respected");
+	explicitLayer.Layer = 0;
+	filter.SetLayerLocked(Layer_Actor, true);
+	filter.SetLayerSelectable(Layer_All, true);
+	if (filter.CanSelectEntity(actor, scene)) throw std::runtime_error("Select all unlocked a character");
+	filter.Reset();
+	Scene other(context);
+	if (!filter.CanSelectEntity(actor, scene) || filter.CanSelectEntity(actor, other))
+		throw std::runtime_error("Selection must be scoped to the active scene");
+}
+
 int main()
 {
 	Log::Init();
@@ -208,6 +250,7 @@ int main()
 	TestCanSelectEntity();
 	TestPresetsAndMultiLayerInteraction();
 	TestViewportPickingFilterWorkflow();
+	TestRealMannequin();
 
 	std::cout << "All WorldSelectionFilterTests passed successfully.\n";
 	return 0;

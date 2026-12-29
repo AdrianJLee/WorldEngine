@@ -26,5 +26,8 @@
   "profiler.thresholdPending": "基准线未就绪",
   "profiler.triangles": "三角形面数",
   "profiler.visible": "可见",
-  "profiler.vram": "显存"
+  "profiler.vram": "显存",
+  "profiler.chart": "曲线显示最近",
+  "profiler.cumulative": "累计分位统计",
+  "profiler.samples": "个样本"
 }

@@ -1,8 +1,11 @@
 #include "WUI/Panels/SettingsPanel.h"
+#include "WUI/Panels/ReadoutPanels.h"
+#include "Core/EditorPreferences.h"
 #include "WUI/Common/AssetReferenceField.h"
 #include "WUI/Shell/SettingsUi.h"
 #include "World/Ai/ProjectPackager.h"
 #include "World/Asset/ProjectManifest.h"
+#include "World/Asset/WModelIO.h"
 #include "World/Audio/AudioSettings.h"
 #include "World/Audio/AudioSystem.h"
 #include "World/Command/CommandHistory.h"
@@ -22,6 +25,10 @@
 #include "World/NavMesh/NavigationSettings.h"
 #include "World/Physics/PhysicsSettings.h"
 #include "World/Renderer/RenderSettings.h"
+#include "World/Profiling/MemoryTrack.h"
+#include "World/Renderer/Texture/TextureData.h"
+#include "World/Renderer/Texture/TextureImportSettings.h"
+#include "World/Gameplay/Framework/TimerSystem.h"
 #include "World/Scene/Components.h"
 #include "World/Scene/Entity.h"
 #include "World/Scene/Scene.h"
@@ -39,6 +46,13 @@
 #include "World/WUI/WuiContext.h"
 #include "World/WUI/WuiLocalization.h"
 #include "World/WUI/WuiScriptedInput.h"
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <Windows.h>
+#endif
 
 #include <algorithm>
 #include <chrono>
@@ -133,6 +147,7 @@ namespace
 	{
 	public:
 		fs::path ManifestPath;
+		SettingsPanel* SettingsDocument = nullptr;
 		std::vector<std::string> Scenes { "scenes/Main.wlevel", "scenes/Arena.wlevel" };
 		std::vector<DiscoveredPluginSummary> Plugins {
 			{ "com.example.engine_fx", "Engine FX", true },
@@ -147,6 +162,8 @@ namespace
 
 		Ref<Scene> ActiveScene;
 		bool DocumentDirty = false;
+		bool ReadOnly = false;
+		bool IsReadOnlyMode() const override { return ReadOnly; }
 		Ref<Scene> GetActiveScene() override { return ActiveScene; }
 		Entity GetSelectedEntity() override { return {}; }
 		void SetSelectedEntity(Entity) override {}
@@ -189,6 +206,20 @@ namespace
 
 		bool SaveProjectSettingsSnapshot(const Asset::ProjectManifest& settings, std::string* message) override
 		{
+			if (SettingsDocument)
+			{
+				auto candidate = settings;
+				std::string detail;
+				if (!SettingsDocument->CommitManifest(ManifestPath, false, candidate, detail))
+				{
+					if (message) *message = detail;
+					return false;
+				}
+				PhysicsSettings::Apply(candidate);
+				AudioSettings::Apply(candidate);
+				++SnapshotSaveCount;
+				return true;
+			}
 			Asset::ProjectManifest onDisk;
 			if (!Asset::ProjectManifest::Load(ManifestPath, &onDisk, message))
 				return false;
@@ -238,15 +269,30 @@ namespace
 
 		bool SaveProjectImportDefaults(const Asset::ModelImportSettings& settings, std::string* message) override
 		{
+			if (SettingsDocument)
+			{
+				Asset::ProjectManifest candidate;
+				candidate.ImportDefaults = settings;
+				std::string detail;
+				if (!SettingsDocument->CommitManifest(ManifestPath, true, candidate, detail))
+				{
+					if (message) *message = detail;
+					return false;
+				}
+				Asset::ModelImportSettings::SetProjectDefaults(candidate.ImportDefaults);
+				return true;
+			}
 			Asset::ProjectManifest onDisk;
 			if (!Asset::ProjectManifest::Load(ManifestPath, &onDisk, message))
 				return false;
 			onDisk.ImportDefaults = settings;
-			return Asset::ProjectManifest::Save(ManifestPath, onDisk, message);
+			if (!Asset::ProjectManifest::Save(ManifestPath, onDisk, message)) return false;
+			Asset::ModelImportSettings::SetProjectDefaults(settings);
+			return true;
 		}
 	};
 
-	void RunPanelFrame(SettingsPanel& panel, MockPanelHost& host, Wui::WuiContext& ctx,
+	void RunPanelFrame(EditorPanel& panel, MockPanelHost& host, Wui::WuiContext& ctx,
 		const glm::vec2& viewport = { 920.0f, 620.0f })
 	{
 		Wui::WuiAccessibility::Get().BeginFrame("settings-test", viewport);
@@ -259,7 +305,7 @@ namespace
 		ctx.EndFrame();
 	}
 
-	void ClickAccessNode(SettingsPanel& panel, MockPanelHost& host, Wui::WuiContext& ctx, const char* idStr)
+	void ClickAccessNode(EditorPanel& panel, MockPanelHost& host, Wui::WuiContext& ctx, const char* idStr)
 	{
 		const Wui::WuiAccessNode* node = Wui::WuiAccessibility::Get().Find(Wui::HashId(idStr));
 		if (!node)
@@ -275,6 +321,427 @@ namespace
 		Wui::WuiScriptedInput::Get().QueueClick("settings-test", center);
 		RunPanelFrame(panel, host, ctx); // press
 		RunPanelFrame(panel, host, ctx); // release
+	}
+
+	void ClickSettingsTab(SettingsPanel& panel, MockPanelHost& host, Wui::WuiContext& ctx, const char* label)
+	{
+		const Wui::WuiAccessNode* tab = nullptr;
+		for (const Wui::WuiAccessNode& node : Wui::WuiAccessibility::Get().Nodes())
+		{
+			if (node.Kind == "tab" && node.Label == label && node.Visible)
+			{
+				tab = &node;
+				break;
+			}
+		}
+		CHECK(tab != nullptr);
+		const glm::vec2 pos { tab->Rect.X + tab->Rect.W * 0.5f, tab->Rect.Y + tab->Rect.H * 0.5f };
+		Wui::WuiScriptedInput::Get().QueueClick("settings-test", pos);
+		RunPanelFrame(panel, host, ctx);
+		RunPanelFrame(panel, host, ctx);
+	}
+
+	void TestMemoryReadout()
+	{
+		using Profiling::MemoryTrack;
+		// Use the real decoded RGBA payload for the renderer's accounting calls.
+		// This test owns no graphics context and checks the panel's sampling path.
+		TextureAssetFile source;
+		std::string error;
+		CHECK(LoadTextureAssetFile("templates/project-example/assets/textures/Icon.wtex", source, error));
+		auto icon = LoadTextureDataFromMemory(source.Payload);
+		CHECK(icon.Valid && icon.Pixels.size() == size_t(icon.Width) * icon.Height * 4);
+		auto& tree = Wui::WuiAccessibility::Get();
+		tree.SetEnabled(true);
+		MemoryPanel panel;
+		MockPanelHost host;
+		Wui::WuiContext ctx;
+		const auto measure = [&] {
+			RunPanelFrame(panel, host, ctx);
+			const auto* summary = tree.Find(Wui::HashId("memory.summary"));
+			CHECK(summary && summary->Visible);
+			const auto number = [&](const std::string& key) {
+				const auto pos = summary->Value.find(key + "=");
+				CHECK(pos != std::string::npos);
+				return std::stof(summary->Value.substr(pos + key.size() + 1));
+			};
+			const float low = number("minMiB"), high = number("maxMiB");
+			CHECK(low >= 0.f && high - low >= .999f);
+			uint64_t heap[600], gpu[600];
+			const size_t count = MemoryTrack::CollectTrend(heap, gpu, 600);
+			CHECK(number("trendFrames") == static_cast<float>(count));
+			if (!count) return;
+			for (size_t i = 0; i < count; ++i)
+				for (const auto bytes : {heap[i], gpu[i]})
+				{
+					const float mib = static_cast<float>(bytes / (1024.0 * 1024.0));
+					CHECK(low <= mib && mib <= high);
+				}
+			CHECK(Near(number("trendHeapMiB"), static_cast<float>(heap[count - 1] / (1024.0 * 1024.0))));
+			CHECK(Near(number("trendGpuMiB"), static_cast<float>(gpu[count - 1] / (1024.0 * 1024.0))));
+		};
+		CHECK(!MemoryTrack::Enabled());
+		MemoryTrack::Init();
+		CHECK(MemoryTrack::Enabled());
+		uint64_t sample;
+		CHECK(MemoryTrack::CollectTrend(&sample, nullptr, 1) == 0);
+		measure();
+		MemoryTrack::RecordAllocate(icon.Pixels.data(), icon.Pixels.size());
+		MemoryTrack::RecordAllocate(source.Payload.data(), source.Payload.size());
+		const auto baseline = MemoryTrack::GpuResidentBytes();
+		MemoryTrack::Tick();
+		measure();
+		MemoryTrack::AddGpuResident("Icon.wtex", icon.Pixels.size());
+		CHECK(MemoryTrack::GpuResidentBytes() == baseline + icon.Pixels.size());
+		CHECK(MemoryTrack::HeapLiveBytes() > MemoryTrack::GpuResidentBytes());
+		MemoryTrack::Tick();
+		MemoryTrack::Tick();
+		measure();
+		MemoryTrack::RemoveGpuResident("Icon.wtex", icon.Pixels.size());
+		CHECK(MemoryTrack::GpuResidentBytes() == baseline);
+		MemoryTrack::Tick();
+		measure();
+		MemoryTrack::RecordDeallocate(icon.Pixels.data());
+		MemoryTrack::RecordDeallocate(source.Payload.data());
+		MemoryTrack::Shutdown();
+		tree.SetEnabled(false);
+	}
+
+	void TestSystemReadout()
+	{
+		const fs::path project = "templates/project-example";
+		Asset::ProjectManifest manifest;
+		std::string error;
+		CHECK(Asset::ProjectManifest::Load(project / "project.we.yaml", &manifest, &error));
+		const Timestep dt(1.f / manifest.Physics.FixedStepHz);
+		Level::LevelPackage level;
+		CHECK(level.Load(project / "assets/scenes/GameUiShowcase.wlevel", &error));
+		WorldContext context;
+		MockPanelHost host;
+		SystemsPanel panel;
+		Wui::WuiContext ctx;
+		auto& tree = Wui::WuiAccessibility::Get();
+		tree.SetEnabled(true);
+		const auto name = Gameplay::TimerSystem::kSystemName;
+		const std::string toggle = std::string("systems.enabled.") + name;
+		const auto read = [&](bool enabled) {
+			RunPanelFrame(panel, host, ctx);
+			const auto* row = tree.Find(Wui::HashId(toggle.c_str()));
+			CHECK(row && row->Visible && row->Interactive && row->Label == name);
+			CHECK(row->Value == (enabled ? "true" : "false"));
+			CHECK(host.ActiveScene->IsFrameSystemEnabled(name) == enabled);
+		};
+		const auto start = [&] {
+			host.ActiveScene = level.Instantiate(context);
+			CHECK(host.ActiveScene);
+			host.ActiveScene->EnsureDefaultFrameSystems();
+			host.ActiveScene->RunFixedFrameSystems(dt);
+			host.ActiveScene->RunFixedFrameSystems(dt);
+			host.ActiveScene->RunFrameSystems(dt);
+			const auto& samples = host.ActiveScene->GetFrameSystemTimings();
+			CHECK(std::count_if(samples.begin(), samples.end(), [&](const auto& t) { return t.Name == name; }) == 2);
+			read(true);
+		};
+		start();
+		const auto first = host.ActiveScene;
+		CHECK(first->SetFrameSystemEnabled(name, false));
+		// The last timing still says enabled. The UI must read the registry.
+		read(false);
+		for (int i = 0; i < 3; ++i)
+		{
+			first->RunFrameSystems(dt);
+			const auto& samples = first->GetFrameSystemTimings();
+			CHECK(std::none_of(samples.begin(), samples.end(), [&](const auto& t) { return t.Name == name; }));
+			read(false);
+		}
+		ClickAccessNode(panel, host, ctx, toggle.c_str());
+		CHECK(first->IsFrameSystemEnabled(name));
+		first->RunFixedFrameSystems(dt);
+		first->RunFrameSystems(dt);
+		const auto& live = first->GetFrameSystemTimings();
+		CHECK(std::any_of(live.begin(), live.end(), [&](const auto& t) { return t.Name == name && t.Enabled; }));
+		CHECK(first->SetFrameSystemEnabled(name, false));
+		read(false);
+		start();
+		CHECK(first != host.ActiveScene && !first->IsFrameSystemEnabled(name));
+		CHECK(host.ActiveScene->UnregisterFrameSystem(name));
+		RunPanelFrame(panel, host, ctx);
+		CHECK(!tree.Find(Wui::HashId(toggle.c_str())));
+		tree.SetEnabled(false);
+	}
+
+	void TestEditorPreferenceDefaults()
+	{
+		const auto root = TempRoot("we-settings-editor-preferences");
+		const auto file = root / "editor-prefs.json";
+		const auto missing = root / "missing.json";
+		auto& prefs = Editor::EditorPreferences::Get();
+		prefs.Load(file);
+		auto& registry = Settings::SettingsRegistry::Get();
+		constexpr auto key = "editor.workflow.startup_auto_open_last_project";
+		constexpr auto rowKey = "settings.editor.workflow.startup_auto_open_last_project";
+		const auto* row = registry.Find(key);
+		CHECK(row && row->Apply == Settings::SettingApply::Restart && row->IsDefault());
+		CHECK(!prefs.Data().StartupAutoOpenLastProject);
+
+		auto& tree = Wui::WuiAccessibility::Get();
+		tree.SetEnabled(true);
+		Wui::WuiContext ctx;
+		Wui::WuiTheme theme;
+		Editor::SettingsPageState page;
+		const auto frame = [&] {
+			Wui::WuiInputState input;
+			input.ViewportSize = { 920.f, 620.f };
+			tree.BeginFrame("prefs-test", input.ViewportSize);
+			Wui::WuiScriptedInput::Get().Apply("prefs-test", input);
+			ctx.BeginFrame(input);
+			const bool changed = Editor::DrawSettingsPage(ctx, { 0.f, 0.f, input.ViewportSize.x, input.ViewportSize.y },
+				theme, Settings::SettingScope::Editor, { "Workflow" }, page);
+			ctx.EndFrame();
+			return changed;
+		};
+		const auto click = [&](const char* name) {
+			const auto* node = tree.Find(Wui::HashId(name));
+			CHECK(node && node->Visible && node->Enabled && node->Interactive);
+			const auto& r = node->Rect;
+			Wui::WuiScriptedInput::Get().QueueClick("prefs-test", { r.X + r.W * .5f, r.Y + r.H * .5f });
+			bool changed = frame();
+			bool restart = page.ChangedRestart;
+			changed |= frame();
+			return std::make_pair(changed, restart || page.ChangedRestart);
+		};
+		frame();
+		CHECK(click(rowKey) == std::make_pair(true, true));
+		CHECK(!row->IsDefault() && prefs.Data().StartupAutoOpenLastProject && prefs.LastSaveError().empty());
+		prefs.Load(missing);
+		CHECK(!prefs.Data().StartupAutoOpenLastProject);
+		prefs.Load(file);
+		CHECK(!row->IsDefault() && prefs.Data().StartupAutoOpenLastProject);
+		frame();
+		click("settings.only_modified");
+		frame();
+		const auto* modified = tree.Find(Wui::HashId(rowKey));
+		CHECK(page.OnlyModified && modified && modified->Value == "true");
+		CHECK(click("settings.editor.workflow.startup_auto_open_last_project.reset") == std::make_pair(true, true));
+		frame();
+		CHECK(!tree.Find(Wui::HashId(rowKey)) && row->IsDefault());
+		prefs.Load(file);
+		CHECK(!prefs.Data().StartupAutoOpenLastProject && row->IsDefault());
+		CHECK(ReadText(file).find("\"startup_auto_open_last_project\": false") != std::string::npos);
+
+		page.OnlyModified = false;
+		frame();
+		CHECK(click("settings.editor.workflow.asset_hot_reload") == std::make_pair(true, false));
+		CHECK(!prefs.Data().AssetHotReload && prefs.LastSaveError().empty());
+		prefs.SetAssetHotReload(true);
+		frame();
+		const auto* reflected = tree.Find(Wui::HashId("settings.editor.workflow.asset_hot_reload"));
+		CHECK(reflected && reflected->Value == "true");
+		tree.SetEnabled(false);
+		std::error_code ec;
+		fs::remove_all(root, ec);
+	}
+
+	void TestSettingsCloseAndChannels()
+	{
+		ResetAllSettingsSingletons();
+		const auto root = TempRoot("we-settings-close-channels");
+		const auto project = fs::absolute("templates/project-example");
+		const auto manifestPath = root / "project.we.yaml";
+		fs::copy_file(project / "project.we.yaml", manifestPath);
+		MockPanelHost host;
+		host.ManifestPath = manifestPath;
+		Wui::WuiAccessibility::Get().SetEnabled(true);
+		Wui::WuiContext ctx;
+		SettingsPanel panel;
+		host.SettingsDocument = &panel;
+		RunPanelFrame(panel, host, ctx);
+		ClickSettingsTab(panel, host, ctx, "Import Defaults");
+		auto& registry = Settings::SettingsRegistry::Get();
+		std::string error;
+		Asset::ProjectManifest disk;
+		CHECK(Asset::ProjectManifest::Load(manifestPath, &disk, &error));
+		const auto prior = disk.ImportDefaults;
+		const float updated = prior.Scale * 2.f;
+		CHECK(registry.Set("import.model.scale", std::to_string(updated), &error));
+		RunPanelFrame(panel, host, ctx);
+		const auto* scale = Wui::WuiAccessibility::Get().Find(Wui::HashId("settings.import.model.scale"));
+		CHECK(scale && Near(std::stof(scale->Value), updated));
+		ClickAccessNode(panel, host, ctx, "settings.import.model.export_materials");
+		CHECK(registry.ReadBool("import.model.export_materials", prior.ExportMaterials) != prior.ExportMaterials);
+		CHECK(panel.FlushBeforeClose(&error));
+		CHECK(Asset::ProjectManifest::Load(manifestPath, &disk, &error));
+		CHECK(Near(disk.ImportDefaults.Scale, updated) && disk.ImportDefaults.ExportMaterials != prior.ExportMaterials);
+		CHECK(Near(Asset::ModelImportSettings::ResolveForImport().Scale, updated));
+
+		Asset::WModelData model;
+		CHECK(Asset::WModelIO::ReadFile((project / "assets/models/cloth/copper_load.wmodel").string(), model, &error));
+		model.Meta.HasSettings = true;
+		model.Meta.Settings = prior;
+		model.Meta.SettingsHash = Asset::ModelImportSettings::Hash(prior);
+		const auto localModel = (root / "copper_load.wmodel").string();
+		CHECK(Asset::WModelIO::WriteFile(localModel, model, &error));
+		bool fromAsset = false;
+		CHECK(Near(Asset::ModelImportSettings::ResolveForImport(localModel, &error, &fromAsset).Scale, prior.Scale));
+		CHECK(fromAsset);
+
+		host.ManifestPath = root / "unavailable/project.we.yaml";
+		CHECK(registry.Reset("import.model.scale", &error));
+		CHECK(!panel.FlushBeforeClose(&error) && !error.empty());
+		CHECK(Near(Asset::ModelImportSettings::ResolveForImport().Scale, updated));
+		RunPanelFrame(panel, host, ctx);
+		host.ManifestPath = manifestPath;
+		ClickAccessNode(panel, host, ctx, "settings.retry");
+		CHECK(Asset::ProjectManifest::Load(manifestPath, &disk, &error));
+		CHECK(Near(disk.ImportDefaults.Scale, Asset::ModelImportSettings::Default().Scale));
+		CHECK(Near(Asset::ModelImportSettings::ResolveForImport().Scale, disk.ImportDefaults.Scale));
+
+		ClickSettingsTab(panel, host, ctx, "Collision Matrix");
+		ClickAccessNode(panel, host, ctx, "settings.collision.filter.trace");
+		constexpr auto type = "settings.collision.ch.type.48";
+		CHECK(PhysicsSettings::Get().Channels.GetChannelType(48) == Asset::CollisionChannelType::Trace);
+		ClickAccessNode(panel, host, ctx, type);
+		CHECK(PhysicsSettings::Get().Channels.GetChannelType(48) == Asset::CollisionChannelType::Object);
+		CHECK(panel.FlushBeforeClose(&error));
+		CHECK(Asset::ProjectManifest::Load(manifestPath, &disk, &error));
+		CHECK(disk.Physics.Channels.GetChannelType(48) == Asset::CollisionChannelType::Object);
+		RunPanelFrame(panel, host, ctx);
+		CHECK(!Wui::WuiAccessibility::Get().Find(Wui::HashId(type)));
+		const auto previous = disk.Physics.Channels.GetCollisionResponse(48, 0);
+		ClickAccessNode(panel, host, ctx, "settings.collision.all_ignore");
+		CHECK(PhysicsSettings::Get().Channels.GetCollisionResponse(48, 0) == previous);
+		CHECK(PhysicsSettings::Get().Channels.GetCollisionResponse(49, 0) == Asset::CollisionResponse::Ignore);
+		CHECK(PhysicsSettings::Get().Channels.GetCollisionResponse(0, 49) == Asset::CollisionResponse::Ignore);
+		ClickAccessNode(panel, host, ctx, "settings.collision.filter.obj");
+		RunPanelFrame(panel, host, ctx);
+		const auto* object = Wui::WuiAccessibility::Get().Find(Wui::HashId(type));
+		CHECK(object && object->Value == "object");
+		ClickAccessNode(panel, host, ctx, type);
+		CHECK(panel.FlushBeforeClose(&error));
+		CHECK(Asset::ProjectManifest::Load(manifestPath, &disk, &error));
+		CHECK(disk.Physics.Channels.GetChannelType(48) == Asset::CollisionChannelType::Trace);
+
+		const auto presets = disk.Physics.Channels.Profiles;
+		CHECK(!presets.empty() && presets.front().Responses.GetResponse(48) == Asset::CollisionResponse::Block);
+		ClickAccessNode(panel, host, ctx, "settings.collision.goto_profiles");
+		RunPanelFrame(panel, host, ctx);
+		ClickAccessNode(panel, host, ctx, "settings.profile.all_ignore");
+		const auto edited = PhysicsSettings::Get().Channels.Profiles;
+		CHECK(!edited.empty() && edited.front().Responses.GetResponse(0) == Asset::CollisionResponse::Ignore);
+		CHECK(edited.front().Responses.GetResponse(48) == Asset::CollisionResponse::Ignore);
+		CHECK(panel.FlushBeforeClose(&error));
+		CHECK(Asset::ProjectManifest::Load(manifestPath, &disk, &error));
+		CHECK(disk.Physics.Channels.Profiles == edited);
+		ClickAccessNode(panel, host, ctx, "settings.profiles.reset");
+		CHECK(panel.FlushBeforeClose(&error));
+		CHECK(Asset::ProjectManifest::Load(manifestPath, &disk, &error));
+		CHECK(disk.Physics.Channels.Profiles == presets);
+		Wui::WuiAccessibility::Get().SetEnabled(false);
+		Asset::ModelImportSettings::SetProjectDefaults(prior);
+		ResetAllSettingsSingletons();
+		std::error_code ec;
+		fs::remove_all(root, ec);
+	}
+
+	void TestManifestRevisionSafety()
+	{
+		ResetAllSettingsSingletons();
+		const auto root = TempRoot("we-project-revision-safety");
+		const auto path = root / "project.we.yaml";
+		const auto source = ReadText("templates/project-example/project.we.yaml");
+		const std::string extra =
+			"\n# preserve external editor notes\n"
+			"custom_editor:\n  palette: ocean\n"
+			"audio:\n  extension:\n    master_volume: 0.17 # independent value\n"
+			"plugins:\n  toolchain:\n    release: stable\n"
+			"localization:\n  glossary: text/terms.json\n";
+		const auto original = std::string("\xEF\xBB\xBF") + source + extra;
+		WriteText(path, original);
+		std::string error;
+		Asset::ProjectManifest disk;
+		CHECK(Asset::ProjectManifest::Load(path, &disk, &error));
+		MockPanelHost host;
+		host.ManifestPath = path;
+		Wui::WuiAccessibility::Get().SetEnabled(true);
+		Wui::WuiContext ctx;
+		SettingsPanel panel;
+		host.SettingsDocument = &panel;
+		RunPanelFrame(panel, host, ctx);
+		auto& registry = Settings::SettingsRegistry::Get();
+		const auto oldTime = fs::last_write_time(path);
+		disk.DisplayName = "Other editor";
+		disk.Audio.MasterVolume = .49f;
+		CHECK(Asset::ProjectManifest::Save(path, disk, &error));
+		fs::last_write_time(path, oldTime);
+		const auto external = ReadText(path);
+		CHECK(external.compare(0, 3, "\xEF\xBB\xBF") == 0);
+		for (const auto* value : { "# preserve external editor notes", "palette: ocean", "release: stable",
+			"glossary: text/terms.json", "master_volume: 0.17 # independent value" })
+			CHECK(external.find(value) != std::string::npos);
+		CHECK(!Asset::ProjectManifest::SaveIfUnchanged(path, disk, original, &error));
+		CHECK(!Asset::ProjectManifest::SaveIfUnchanged(path, disk, {}, &error));
+		CHECK(ReadText(path) == external);
+
+		CHECK(registry.Set("audio.music_volume", "0.41", &error));
+		CHECK(panel.FlushBeforeClose(&error));
+		CHECK(Asset::ProjectManifest::Load(path, &disk, &error));
+		CHECK(disk.DisplayName == "Other editor" && Near(disk.Audio.MasterVolume, .49f));
+		CHECK(Near(disk.Audio.MusicVolume, .41f) && Near(AudioSettings::Get().MasterVolume, .49f));
+
+		disk.DisplayName = "Changed after open";
+		CHECK(Asset::ProjectManifest::Save(path, disk, &error));
+		const auto conflict = ReadText(path);
+		CHECK(registry.Set("project.display_name", "Local unsaved draft", &error));
+		CHECK(!panel.FlushBeforeClose(&error) && error.find("DisplayName") != std::string::npos);
+		CHECK(ReadText(path) == conflict && registry.ReadText("project.display_name") == "Local unsaved draft");
+		RunPanelFrame(panel, host, ctx);
+		ClickAccessNode(panel, host, ctx, "settings.use_disk");
+		RunPanelFrame(panel, host, ctx);
+		CHECK(registry.ReadText("project.display_name") == "Local unsaved draft");
+		ClickAccessNode(panel, host, ctx, "settings.discard_confirm");
+		RunPanelFrame(panel, host, ctx);
+		CHECK(registry.ReadText("project.display_name") == disk.DisplayName);
+		CHECK(panel.FlushBeforeClose(&error) && ReadText(path) == conflict);
+		Wui::WuiAccessibility::Get().SetEnabled(false);
+
+		disk.Window.Width = 1520;
+#ifdef _WIN32
+		// Reads (including readback of the staged file) remain legal, but the
+		// destination is held without FILE_SHARE_DELETE until publication fails.
+		const HANDLE pin = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+			OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+		CHECK(pin != INVALID_HANDLE_VALUE);
+		const bool published = Asset::ProjectManifest::Save(path, disk, &error);
+		CloseHandle(pin);
+		CHECK(!published && !error.empty() && ReadText(path) == conflict);
+#endif
+		CHECK(Asset::ProjectManifest::Save(path, disk, &error));
+		CHECK(Asset::ProjectManifest::Load(path, &disk, &error) && disk.Window.Width == 1520);
+		for (const auto& entry : fs::directory_iterator(root))
+			CHECK(entry.path() == path);
+
+		auto& profile = disk.Physics.Channels.Profiles.front();
+		profile.Name = "Custom: profile";
+		profile.ObjectType = 1;
+		profile.Responses.SetResponse(0, Asset::CollisionResponse::Overlap);
+		profile.Responses.SetResponse(48, Asset::CollisionResponse::Ignore);
+		for (const auto& target : { path, root / "new.we.yaml" })
+		{
+			CHECK(Asset::ProjectManifest::Save(target, disk, &error));
+			Asset::ProjectManifest reloaded;
+			CHECK(Asset::ProjectManifest::Load(target, &reloaded, &error));
+			CHECK(reloaded.Physics.Channels.Profiles == disk.Physics.Channels.Profiles);
+		}
+		for (const auto& damaged : { std::string(), source + "\n---\nother: metadata\n", source + "\nextra: [\n" })
+		{
+			WriteText(path, damaged);
+			CHECK(!Asset::ProjectManifest::Save(path, disk, &error));
+			CHECK(!error.empty() && ReadText(path) == damaged);
+		}
+		ResetAllSettingsSingletons();
+		std::error_code ec;
+		fs::remove_all(root, ec);
+		std::printf("[PASS] TestManifestRevisionSafety\n");
 	}
 
 	void TestBackwardCompatibility()
@@ -956,6 +1423,47 @@ namespace
 		CHECK(settings.Reset("project.ui_entry", &error));
 		CHECK(Asset::ProjectManifest::Load(manifestPath, &manifest, &error));
 		CHECK(manifest.UiEntry.empty() && manifest.StartScene == start);
+
+		// Exercise the same level and registry in Edit and on a runtime copy.
+		const auto editScene = host.ActiveScene;
+		const auto script = level.GetWorld().LevelScript;
+		CHECK(!script.empty() && editScene->GetWorldSettings().LevelScript == script);
+		CHECK(settings.Set("world.physics.gravity_mode", "custom", &error));
+		const float gravity = manifest.Physics.Gravity * .5f;
+		CHECK(settings.Set("world.physics.gravity", std::to_string(gravity), &error));
+		CHECK(!settings.Set("world.physics.gravity", "invalid", &error));
+		CHECK(Near(editScene->GetWorldSettings().Gravity, gravity));
+		host.ActiveScene = level.Instantiate(context);
+		CHECK(host.ActiveScene && host.ActiveScene != editScene);
+		host.ActiveScene->GetWorldSettings().Gravity = gravity;
+		host.ReadOnly = true;
+		host.DocumentDirty = false;
+		RunPanelFrame(panel, host, ctx);
+		const auto* reset = Wui::WuiAccessibility::Get().Find(Wui::HashId("settings.reset_scope"));
+		CHECK(reset && !reset->Enabled && !reset->Interactive);
+		for (const auto* key : { "world.physics.gravity_mode", "world.physics.gravity", "world.scripting.level_script", "world.ui_entry" })
+		{
+			const auto* row = settings.Find(key);
+			CHECK(row && row->IsEnabled && !row->IsEnabled());
+			CHECK(!settings.Set(key, std::string(key) == "world.physics.gravity" ? "0" : "", &error));
+			CHECK(!settings.Reset(key, &error));
+		}
+		CHECK(!Editor::ResetSettingsScope(Settings::SettingScope::World, &error));
+		CHECK(!host.DocumentDirty && Near(host.ActiveScene->GetWorldSettings().Gravity, gravity));
+		CHECK(host.ActiveScene->GetWorldSettings().LevelScript == script);
+		host.ReadOnly = false;
+		host.ActiveScene = editScene;
+		CHECK(settings.Reset("world.scripting.level_script", &error));
+		CHECK(host.DocumentDirty && editScene->GetWorldSettings().LevelScript.empty());
+		Level::LevelPackage edited, reloaded;
+		edited.CaptureFromScene(*editScene, level.GetName(), level.GetGridCellSize());
+		CHECK(edited.Save(content / "scenes/Edited.wlevel", &error));
+		CHECK(reloaded.Load(content / "scenes/Edited.wlevel", &error));
+		CHECK(reloaded.GetWorld().HasGravityOverride && Near(reloaded.GetWorld().Gravity, gravity));
+		CHECK(reloaded.GetWorld().LevelScript.empty() && level.GetWorld().LevelScript == script);
+		CHECK(settings.Reset("world.physics.gravity_mode", &error));
+		CHECK(!editScene->GetWorldSettings().HasGravityOverride());
+		CHECK(!settings.Set("world.physics.gravity", "0", &error));
 		Wui::WuiAccessibility::Get().SetEnabled(false);
 		std::error_code ec;
 		fs::remove_all(root, ec);
@@ -1019,23 +1527,7 @@ namespace
 		ClickAccessNode(panel, host, ctx, "settings.category.all");
 		{
 			// Exercise Tab 1 (Import Defaults), Tab 2 (Collision Matrix + Profiles), Tab 3 (World), then back to Tab 0.
-			const auto clickTab = [&](const char* label)
-			{
-				const Wui::WuiAccessNode* tab = nullptr;
-				for (const Wui::WuiAccessNode& node : Wui::WuiAccessibility::Get().Nodes())
-				{
-					if (node.Kind == "tab" && node.Label == label && node.Visible)
-					{
-						tab = &node;
-						break;
-					}
-				}
-				CHECK(tab != nullptr);
-				const glm::vec2 pos { tab->Rect.X + tab->Rect.W * 0.5f, tab->Rect.Y + tab->Rect.H * 0.5f };
-				Wui::WuiScriptedInput::Get().QueueClick("settings-test", pos);
-				RunPanelFrame(panel, host, ctx);
-				RunPanelFrame(panel, host, ctx);
-			};
+			const auto clickTab = [&](const char* label) { ClickSettingsTab(panel, host, ctx, label); };
 			clickTab("Import Defaults");
 			clickTab("Collision Matrix");
 			ClickAccessNode(panel, host, ctx, "settings.collision.goto_profiles");
@@ -1204,15 +1696,20 @@ int main()
 	World::Log::Init();
 	try
 	{
+		TestMemoryReadout();
+		TestSystemReadout();
 		TestBackwardCompatibility();
 		TestManifestRoundTripAndValidation();
 		TestSubsystemLinkages();
 		TestSettingsPanelTwoWayAndPersistence();
+		TestSettingsCloseAndChannels();
+		TestManifestRevisionSafety();
 		TestUiEntrySettings();
 		RunAssetReferenceFieldTests();
 		RunAssetOpenServiceTests();
 		RunAssetFavoritesTests();
 		RunAssetPickerModalTests();
+		TestEditorPreferenceDefaults();
 		std::printf("World.ProjectSettings: all checks passed\n");
 		return 0;
 	}

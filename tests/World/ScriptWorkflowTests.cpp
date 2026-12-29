@@ -30,6 +30,7 @@
 #include "World/Script/Tooling/LuauSyntax.h"
 #include "World/Utils/Paths.h"
 #include "World/WUI/WuiTextBuffer.h"
+#include "../../Editor/src/WUI/Common/GameplayDraft.h"
 
 #include "Generated/Game/GameSchemaRegistration.h"
 
@@ -94,6 +95,36 @@ namespace
 		}
 	};
 
+
+	void ScriptDraftRejectsExternalMutation()
+	{
+		const auto input = fs::path("templates/project-example/assets/scripts/levels/ScriptingShowcase.luau");
+		TempDirectory temp{ RunDirectory() / "conflict" };
+		const auto copy = temp.Path / input.filename();
+		const auto original = ReadText(input);
+		const auto local = original + "\n-- unsaved editor change\n";
+		const auto external = original + "\n-- external change\n";
+		WriteText(copy, original);
+		GameplayDraft::Baseline opened, observed, recovered;
+		std::string error, restored;
+		CHECK(opened.Capture(copy) && opened.Exists);
+		const auto snapshot = opened.Pack(local);
+		WriteText(copy, external);
+		CHECK(!opened.Matches(copy, error, &observed));
+		CHECK(observed.Exists && observed.Bytes == external && ReadText(copy) == external);
+		CHECK(recovered.Unpack(snapshot, restored, error) && restored == local);
+		CHECK(!recovered.Matches(copy, error));
+		CHECK(!recovered.Unpack(snapshot.substr(0, 12), restored, error));
+		// The overwrite button is bound to exactly the compared bytes, including equal-size rewrites.
+		CHECK(observed.Matches(copy, error));
+		auto changed = external;
+		changed[changed.size() - 2] = '!';
+		WriteText(copy, changed);
+		CHECK(!observed.Matches(copy, error) && ReadText(copy) == changed);
+		CHECK(fs::remove(copy));
+		CHECK(!observed.Matches(copy, error) && !fs::exists(copy));
+		CHECK(ReadText(input) == original);
+	}
 
 	void ResolveDiskPathHitsRealFile()
 	{
@@ -788,6 +819,7 @@ namespace
 			{ "Audio IsBeat returns valid boolean state", AudioIsBeatReturnsBoolean },
 			{ "Audio service descriptors expose RTPC parameter control and surface footstep", AudioServiceBindingsExposeRtpcAndFootstep },
 			{ "Audio SetParameter, GetParameter, SetVoiceParameter, and PlayFootstep execute correctly", AudioRtpcAndFootstepFunctionality },
+			{ "Luau conflict keeps local and external versions and rechecks compared bytes", ScriptDraftRejectsExternalMutation },
 			{ "ResolveScriptDiskPath hits a real disk file", ResolveDiskPathHitsRealFile },
 			{ "ResolveScriptDiskPath rejects invalid logical paths", ResolveDiskPathRejectsInvalidPaths },
 			{ "ResolveScriptDiskPath rejects a missing file", ResolveDiskPathRejectsMissingFile },

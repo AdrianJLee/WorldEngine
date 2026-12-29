@@ -32,6 +32,12 @@ namespace World
 		bool IsDiskBacked() const { return m_DiskBacked; }
 		bool ReadUiScriptDraft(const std::filesystem::path& path, std::string& source, std::string& error) const;
 		const std::string& StatusText() const { return m_Status; }
+		// Layout sources have a separate owner (UiDocumentSession).
+		bool Dirty() const { return !m_Layout && (m_DiskBacked || m_RecoveryOnly) && m_Buffer.Dirty(); }
+		bool Save(PanelHost& host, std::string* error = nullptr);
+		void Discard();
+		void CollectDrafts(PanelHost& host, std::vector<EditorDraft>& out) override;
+		bool RestoreDraft(PanelHost& host, const std::string& key, const std::string& bytes, std::string& error) override;
 		void LoadFromDisk();
 		void SyncLayoutPath();
 		static void RequestSourceLocation(const std::string& logicalPath, size_t byteOffset);
@@ -44,7 +50,10 @@ namespace World
 		UiDocumentSession::Ptr m_Layout;
 		uint64_t m_LayoutRevision = 0;
 		uint64_t m_PublishedBufferRevision = 0;
-		void ApplySave(PanelHost& host);
+		void ApplySave(PanelHost& host, bool overwriteCompared = false);
+		bool CheckDiskVersion(bool overwriteCompared);
+		void SetConflict(std::string disk);
+		void SaveCopy();
 		void ApplyReloadFromDisk(PanelHost& host);
 
 		void EnsureCompletionReady();
@@ -57,13 +66,15 @@ namespace World
 		std::string m_LogicalPath;
 		std::filesystem::path m_DiskPath;
 		bool m_DiskBacked = false;
+		bool m_RecoveryOnly = false;
 		bool m_HistoryReadOnly = true;
 		Wui::WuiTextBuffer m_Buffer;
 		LuauHighlightCache m_Highlight;
 		World::LuauEngineTypeSet m_EngineTypes;
-		uint64_t m_DiskFingerprint = 0;
-		uint64_t m_IgnoredFingerprint = 0;
-		uint64_t m_ConflictFingerprint = 0;
+		std::string m_DiskBaseline;
+		Wui::WuiTextBuffer m_DiskComparison;
+		bool m_Comparing = false;
+		bool m_DiskUnreadable = false;
 		bool m_ExternalConflict = false;
 		double m_NextDiskCheck = 0.0;
 		std::string m_Status;

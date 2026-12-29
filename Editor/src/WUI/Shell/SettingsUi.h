@@ -17,6 +17,7 @@ namespace World::Editor
 		bool OnlyModified = false;
 		float ScrollY = 0.0f;
 		PanelHost* Host = nullptr;
+		bool ChangedRestart = false;
 	};
 
 	bool DrawSettingsPage(Wui::WuiContext& ctx, const Wui::WuiRect& rect, const Wui::WuiTheme& theme,

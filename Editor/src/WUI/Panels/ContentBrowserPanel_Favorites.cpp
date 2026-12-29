@@ -280,10 +280,14 @@ namespace World
 		ui.Drops.clear();
 		ui.Release.reset();
 		ui.HasFocus = false;
+		const auto clearSelection = [&] {
+			ui.Selected.clear();
+			ui.Anchor.clear();
+		};
 		std::string payload;
 		const bool dragging = ctx.IsDragActive(&payload);
 		if (!dragging && !ctx.Input().MouseDown[0]) ui.DragKey.clear();
-		if (sidebar.H < HeaderHeight) return 0;
+		if (sidebar.H < HeaderHeight) { clearSelection(); return 0; }
 		const auto menu = [&](FavoriteMenu page, const std::string& target, glm::vec2 origin) {
 			ctx.CloseAllPopups();
 			ui.Menu = page;
@@ -333,7 +337,7 @@ namespace World
 			ui.Drops.push_back({ header, {}, {}, false });
 			if (ctx.IsHovered(header)) HighlightOutline(ctx, header, theme.Accent, theme.Radius, 2);
 		}
-		if (!ui.Expanded || sidebar.H < HeaderHeight + RowHeight) return HeaderHeight;
+		if (!ui.Expanded || sidebar.H < HeaderHeight + RowHeight) { clearSelection(); return HeaderHeight; }
 
 		// On short bottom docks the list temporarily occupies the entire sidebar.
 		// Collapsing its fixed header always restores the four root selectors.
@@ -355,7 +359,7 @@ namespace World
 		if (queryBefore != ui.Query)
 		{
 			ui.Scroll = 0;
-			ui.Selected.clear();
+			clearSelection();
 		}
 		const bool filtered = ui.FolderFilter || ui.MissingFilter || ui.TypeMask;
 		const std::string filterText = Wui::Tr("panel.content_browser.favorites.type", "Type");
@@ -365,10 +369,7 @@ namespace World
 		if (filtered) HighlightOutline(ctx, filter, theme.Accent, theme.Radius, 1);
 
 		const WuiRect area { sidebar.X, search.Y + search.H + Pad, sidebar.W, height - HeaderHeight - RowHeight - 2 * Pad };
-		if (area.H < 1) return height;
-		for (auto it = ui.Selected.begin(); it != ui.Selected.end(); )
-			if (!service.Contains(*it)) it = ui.Selected.erase(it);
-			else ++it;
+		if (area.H < 1) { clearSelection(); return height; }
 
 		const auto query = LowerAscii(ui.Query);
 		struct Row
@@ -411,6 +412,23 @@ namespace World
 		};
 		section({}, Ungrouped());
 		for (const auto& group : service.Groups()) section(group.Id, group.Name);
+		// Keep scrolled-off rows selected, but never act on hidden or filtered rows.
+		// A group can be toggled after this frame's row list was built.
+		std::vector<std::string> remove;
+		const auto pruneSelection = [&] {
+			if (ui.Selected.empty() && ui.Anchor.empty() && remove.empty()) return;
+			std::set<std::string> available;
+			for (const auto& row : rows)
+				if (row.Entry && (ui.Flat || !query.empty() || filtered || !ui.Folded.count(row.Group)))
+					available.insert(row.Entry->Key);
+			for (auto it = ui.Selected.begin(); it != ui.Selected.end(); )
+				if (!available.count(*it)) it = ui.Selected.erase(it);
+				else ++it;
+			if (!available.count(ui.Anchor)) ui.Anchor.clear();
+			remove.erase(std::remove_if(remove.begin(), remove.end(),
+				[&](const std::string& key) { return !available.count(key); }), remove.end());
+		};
+		pruneSelection();
 		const bool empty = visibleKeys.empty() && (entries.empty() || filtered || !query.empty());
 		const float total = (rows.size() + (empty ? 1 : 0)) * RowHeight;
 		const float gutter = total > area.H ? ScrollWidth : 0;
@@ -435,11 +453,11 @@ namespace World
 				ui.Selected = std::set<std::string>(visibleKeys.begin(), visibleKeys.end());
 		}
 
-		std::vector<std::string> remove;
 		BeginScrollArea(ctx, area, total, ui.Scroll, theme, HashId("browser.favorites.scroll"));
 		for (size_t i = 0; i < rows.size(); ++i)
 		{
 			const auto& row = rows[i];
+			if (row.Entry && !ui.Flat && query.empty() && !filtered && ui.Folded.count(row.Group)) continue;
 			const WuiRect rect { area.X, area.Y + i * RowHeight - ui.Scroll, area.W - gutter, RowHeight };
 			const auto visible = IntersectRect(rect, area);
 			if (visible.H <= 0) continue;
@@ -523,12 +541,14 @@ namespace World
 			if (row.All)
 			{
 				ui.Flat = !ui.Flat;
+				pruneSelection();
 				ui.Scroll = 0;
 				SaveState();
 			}
 			else if (group)
 			{
 				if (!ui.Folded.erase(key)) ui.Folded.insert(key);
+				pruneSelection();
 			}
 			else if (input.DoubleClicked || (keyboard && focus && ctx.WasKeyPressed(KeyCodes::Enter)))
 			{
@@ -656,6 +676,12 @@ namespace World
 		if (!ctx.IsPopupOpen(FavoritePopup())) return;
 		auto& ui = m_Favorites;
 		auto& service = AssetFavoritesService::Get();
+		if ((ui.Menu == FavoriteMenu::Entry || ui.Menu == FavoriteMenu::Move)
+			&& (!ui.Expanded || !ui.Selected.count(ui.Target)))
+		{
+			ctx.ClosePopup(FavoritePopup());
+			return;
+		}
 		std::vector<BrowserCommand> items;
 		const auto action = [&](const std::string& tag, const std::string& label, const std::string& icon,
 			std::function<void()> fn, bool enabled = true, bool danger = false, const std::string& shortcut = {}) {
@@ -682,6 +708,7 @@ namespace World
 					ui.FolderFilter = folder;
 					ui.MissingFilter = missing;
 					ui.Selected.clear();
+					ui.Anchor.clear();
 					ui.Scroll = 0;
 				});
 			};

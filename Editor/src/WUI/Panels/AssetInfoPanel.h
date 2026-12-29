@@ -19,5 +19,7 @@ namespace World
 		std::string m_Logical, m_Id, m_Title, m_Summary;
 		std::vector<std::string> m_Lines;
 		float m_Scroll = 0;
+		bool m_InputMapping = false;
+		uint32_t m_LanguageGeneration = 0;
 	};
 }

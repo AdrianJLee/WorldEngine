@@ -1,4 +1,5 @@
 #include "wldpch.h"
+#include "MaterialEditorPanel_DraftIO.h"
 #include "WUI/Common/AdaptiveToolbar.h"
 #include "WUI/Common/PanelTargets.h"
 namespace
@@ -36,6 +37,7 @@ namespace
 #include "World/Animation/AnimGraphSystem.h"
 #include "World/Animation/SkeletonRetargeter.h"
 #include "World/Core/Application.h"
+#include "World/Core/Sha256.h"
 #include "World/Core/KeyCodes.h"
 #include "World/Profiling/ProfilingMacros.h"
 #include "World/Utils/Paths.h"
@@ -153,6 +155,46 @@ namespace World
 					return engPath;
 			}
 			return assetPath;
+		}
+
+		std::filesystem::path ModelAssetTarget(const std::string& logical)
+		{
+			const auto path = std::filesystem::u8path(logical);
+			if (path.is_absolute()) return path.lexically_normal();
+			for (const auto& part : path)
+				if (part == "..") return {};
+			if (logical.rfind("assets/", 0) == 0)
+				return Paths::AssetRoot() / std::filesystem::u8path(logical.substr(7));
+			if (logical.rfind("engine/", 0) == 0 || logical.rfind("Engine/", 0) == 0)
+				return ResolveModelSourceDiskPath(logical);
+			return Paths::AssetRoot() / path;
+		}
+
+		const uint8_t* AssetBytes(const std::string& bytes)
+		{
+			return reinterpret_cast<const uint8_t*>(bytes.data());
+		}
+
+		std::string AssetString(const std::vector<uint8_t>& bytes)
+		{
+			return std::string(bytes.begin(), bytes.end());
+		}
+
+		bool MatchesModelVersion(const std::filesystem::path& file, const std::string& digest, std::string& bytes)
+		{
+			return !digest.empty() && AssetDraftIO::Read(file, bytes)
+				&& Crypto::Sha256Hex(Crypto::Sha256(AssetBytes(bytes), bytes.size())) == digest;
+		}
+
+		bool CreateClipFile(const std::filesystem::path& file, Asset::WAnimationClipData clip, std::string& error)
+		{
+			clip.Identity = GenerateAssetId();
+			const auto bytes = Asset::WAnimationClipIO::Serialize(clip);
+			Asset::WAnimationClipData intended, loaded;
+			return Asset::WAnimationClipIO::Parse(bytes.data(), bytes.size(), intended, &error)
+				&& AssetDraftIO::Write(file, AssetString(bytes), error, nullptr, true)
+				&& Asset::WAnimationClipIO::ReadFile(file.string(), loaded, &error)
+				&& Asset::WAnimationClipIO::Serialize(loaded, false) == Asset::WAnimationClipIO::Serialize(intended, false);
 		}
 
 		bool ModelSourceExistsFast(const std::string& logicalPath)
@@ -398,9 +440,390 @@ namespace World
 		return result;
 	}
 
+	void ModelPreviewPanel::ChangeModel(unsigned fields)
+	{
+		if (m_IsWPsdMode || (m_IsWClipMode && fields == Hierarchy)) return;
+		if (!m_BoneToNode.empty()) fields &= Hierarchy;
+		if (fields == 0) return;
+		m_ModelChanges |= fields;
+		if (m_IsWClipMode) m_ClipMetaDirty = true;
+		++m_EditRevision;
+	}
+
+	void ModelPreviewPanel::MapSkeleton()
+	{
+		// The mesh supplies a palette and a view only. Retain an explicit map
+		// to the original bone indices even after the user renames a bone.
+		const auto& bones = m_SkeletonSource.Bones;
+		m_NodeToBone.assign(m_Data.Nodes.size(), -1);
+		for (size_t b = 0; b < bones.size(); ++b)
+		{
+			const auto& bone = bones[b];
+			int32_t index = FindNodeByNameCI(m_Data, bone.NameStr);
+			if (index < 0 || m_NodeToBone[index] != -1)
+			{
+				m_UnmappedBones.push_back(bone.NameStr);
+				index = static_cast<int32_t>(m_Data.Nodes.size());
+				m_Data.Nodes.emplace_back();
+				m_NodeToBone.push_back(-1);
+			}
+			m_BoneToNode.push_back(index);
+			m_NodeToBone[index] = static_cast<int32_t>(b);
+			auto& node = m_Data.Nodes[index];
+			node.Name = bone.NameStr;
+			node.Translation = bone.BindPoseLocal.Translation;
+			node.Rotation = bone.BindPoseLocal.Rotation;
+			node.Scale = bone.BindPoseLocal.Scale;
+		}
+		const auto mapped = [&](int32_t parent){
+			return parent >= 0 && static_cast<size_t>(parent) < m_BoneToNode.size() ? m_BoneToNode[parent] : -1;
+		};
+		for (size_t b = 0; b < bones.size(); ++b)
+			m_Data.Nodes[m_BoneToNode[b]].Parent = mapped(bones[b].ParentIndex);
+		for (const auto& socket : m_SkeletonSource.Sockets)
+		{
+			Asset::WModelNode node;
+			node.Name = socket.NameStr;
+			node.Parent = mapped(socket.BoneIndex);
+			node.MeshIndex = -1;
+			node.Translation = socket.RelativeTransform.Translation;
+			node.Rotation = socket.RelativeTransform.Rotation;
+			node.Scale = socket.RelativeTransform.Scale;
+			m_Data.Nodes.push_back(std::move(node));
+			m_NodeToBone.push_back(-2);
+		}
+	}
+
+	bool ModelPreviewPanel::CaptureSkeleton(Asset::WSkeletonData& result, std::string& error) const
+	{
+		if (m_NodeToBone.size() != m_Data.Nodes.size() || m_BoneToNode.empty()) return false;
+		result = m_SkeletonSource;
+		result.Sockets.clear();
+		std::unordered_set<std::string> names;
+		for (size_t i = 0; i < m_NodeToBone.size(); ++i)
+		{
+			const auto b = m_NodeToBone[i];
+			if (b == -1) continue;
+			const auto& node = m_Data.Nodes[i];
+			const int32_t parent = node.Parent < 0 ? -1 : static_cast<size_t>(node.Parent) < m_NodeToBone.size()
+				? m_NodeToBone[node.Parent] : -2;
+			if ((node.Parent >= 0 && parent < 0) || node.Name.empty() || (b >= 0 && !names.insert(node.Name).second))
+			{
+				error = Wui::Tr("panel.model.skeleton.invalid", "Check the bone names and parents.") + " " + node.Name;
+				return false;
+			}
+			JointTransform* transform = nullptr;
+			if (b >= 0)
+			{
+				auto& bone = result.Bones[b];
+				bone.NameStr = node.Name;
+				bone.Name = StringPool::Get().InternName(node.Name);
+				bone.ParentIndex = parent;
+				transform = &bone.BindPoseLocal;
+			}
+			else
+			{
+				auto& socket = result.Sockets.emplace_back();
+				socket.NameStr = node.Name;
+				socket.Name = StringPool::Get().InternName(node.Name);
+				socket.BoneIndex = parent;
+				transform = &socket.RelativeTransform;
+			}
+			transform->Translation = node.Translation;
+			transform->Rotation = node.Rotation;
+			transform->Scale = node.Scale;
+		}
+		return true;
+	}
+
+	void ModelPreviewPanel::ChangePreviewMesh()
+	{
+		if (!m_AnimationBaseline.empty())
+		{
+			std::string error;
+			if (m_IsWClipMode)
+			{
+				Asset::WAnimationClipData clip;
+				if (!CaptureClip(clip)) return;
+				m_ClipSource = std::move(clip);
+			}
+			else if (!m_BoneToNode.empty())
+			{
+				Asset::WSkeletonData skeleton;
+				if (!CaptureSkeleton(skeleton, error))
+				{
+					m_Status = error;
+					m_StatusIsError = true;
+					return;
+				}
+				m_SkeletonSource = std::move(skeleton);
+			}
+			m_UseAnimationDraft = true;
+		}
+		Reload();
+		m_UseAnimationDraft = false;
+	}
+
+	bool ModelPreviewPanel::SaveSkeleton(std::string& error)
+	{
+		Asset::WSkeletonData skeleton, verify;
+		if (!CaptureSkeleton(skeleton, error)) return false;
+		const auto bytes = Asset::WSkeletonIO::Serialize(skeleton);
+		const auto disk = ModelAssetTarget(m_LogicalPath);
+		const auto encoded = AssetString(bytes);
+		if (!Asset::WSkeletonIO::Parse(bytes.data(), bytes.size(), verify, &error)
+			|| !AssetDraftIO::Write(disk, encoded, error, &m_AnimationBaseline)
+			|| !Asset::WSkeletonIO::ReadFile(disk.string(), verify, &error)
+			|| Asset::WSkeletonIO::Serialize(verify) != bytes) return false;
+		m_AnimationBaseline = encoded;
+		m_SkeletonSource = std::move(verify);
+		m_ModelChanges = 0;
+		AnimationSystem::ClearCache();
+		return true;
+	}
+
+	void ModelPreviewPanel::CaptureCollision()
+	{
+		auto& collision = m_Data.Collision;
+		collision.CollisionType = m_SelectedCollisionType;
+		collision.ConcavityThreshold = m_BakeConcavityThreshold;
+		collision.MaxVerticesPerHull = m_BakeMaxVerticesPerHull;
+		collision.DefaultCollisionProfile = m_SelectedCollisionProfile;
+		collision.ConvexHulls = m_SelectedCollisionType == 0 ? std::vector<ConvexHull>() : m_CollisionHulls;
+		collision.HullCount = static_cast<uint32_t>(collision.ConvexHulls.size());
+	}
+
+	void ModelPreviewPanel::MergeModelEdits(Asset::WModelData& full, unsigned fields) const
+	{
+		if (fields & Collision) full.Collision = m_Data.Collision;
+		if (fields & Animations) full.Animations = m_Data.Animations;
+		if (fields & Hierarchy)
+		{
+			full.Nodes = m_Data.Nodes;
+			full.Skins = m_Data.Skins;
+		}
+	}
+
+	bool ModelPreviewPanel::SaveModelEdits(unsigned fields, std::string& error,
+		const std::vector<std::string>* slots)
+	{
+		const auto disk = ModelAssetTarget(m_LogicalPath);
+		std::string baseline;
+		Asset::WModelData full;
+		if (LowerExtension(disk) != ".wmodel" || !m_DataValid
+			|| !MatchesModelVersion(disk, m_ModelDigest, baseline)
+			|| !Asset::WModelIO::Parse(AssetBytes(baseline), baseline.size(), full, &error)
+			|| full.Meta.Identity != m_Data.Meta.Identity)
+		{
+			if (error.empty()) error = Wui::Tr("panel.model.disk_changed", "Model changed on disk. Reload before saving.");
+			return false;
+		}
+		// A deletion renumbers every mapped track, even if a new socket later
+		// brings the node count back to the original value.
+		if (m_RenumberedNodes && (fields & (Hierarchy | Animations)))
+			fields |= Hierarchy | Animations;
+		MergeModelEdits(full, fields);
+		if (slots)
+		{
+			if (!m_Mesh || full.MaterialSlots.size() != slots->size() || m_Mesh->GetMaterialSlots().size() != slots->size()
+				|| (full.MaterialSlots != m_Data.MaterialSlots && full.MaterialSlots != m_Mesh->GetMaterialSlots()))
+			{
+				error = Wui::Tr("panel.model.materials.changed", "Material slots changed on disk. Reload the model and try again.");
+				return false;
+			}
+			for (size_t i = 0; i < slots->size(); ++i)
+				if ((*slots)[i] != m_Mesh->GetMaterialSlots()[i]) full.MaterialSlots[i] = (*slots)[i];
+		}
+		const auto encoded = Asset::WModelIO::Serialize(full);
+		Asset::WModelData verify;
+		if (!Asset::WModelIO::Parse(encoded.data(), encoded.size(), verify, &error)
+			|| !AssetDraftIO::Write(disk, AssetString(encoded), error, &baseline)
+			|| !Asset::WModelIO::ReadFile(disk.string(), verify, &error)
+			|| Asset::WModelIO::Serialize(verify) != encoded)
+		{
+			if (error.empty()) error = Wui::Tr("panel.model.verify_failed", "Read-back validation failed.") + " " + disk.u8string();
+			return false;
+		}
+		m_ModelDigest = Crypto::Sha256Hex(encoded);
+		if (slots) m_Data.MaterialSlots = std::move(verify.MaterialSlots);
+		m_ModelChanges &= ~fields;
+		if (fields & Hierarchy) m_RenumberedNodes = false;
+		if (fields & Animations) AnimationSystem::ClearCache();
+		return true;
+	}
+
+	std::string ModelPreviewPanel::SnapshotModel() const
+	{
+		std::string payload, error;
+		if (m_IsWClipMode)
+		{
+			Asset::WAnimationClipData clip;
+			if (!CaptureClip(clip)) return {};
+			// Recovery stores lossless keys. Normal save keeps the original file's encoding.
+			payload = AssetString(Asset::WAnimationClipIO::Serialize(clip, false));
+		}
+		else if (!m_BoneToNode.empty())
+		{
+			Asset::WSkeletonData skeleton;
+			if (!CaptureSkeleton(skeleton, error)) return {};
+			payload = AssetString(Asset::WSkeletonIO::Serialize(skeleton));
+		}
+		else if (m_ModelChanges)
+		{
+			Asset::WModelData model;
+			if (!Asset::WModelIO::ReadFile(ModelAssetTarget(m_LogicalPath).string(), model, &error)) return {};
+			MergeModelEdits(model, m_ModelChanges);
+			payload = AssetString(Asset::WModelIO::Serialize(model));
+		}
+		std::ostringstream header;
+		header.precision(9);
+		header << m_ModelChanges << ' ' << m_RenumberedNodes << ' ' << 0 << ' ' << m_SettingsDirty
+			<< ' ' << m_Settings.Scale << ' ' << static_cast<int>(m_Settings.UpAxis)
+			<< ' ' << m_Settings.GenerateNormals << ' ' << m_Settings.ExportMaterials << ' ' << m_Settings.ExportTextures
+			<< ' ' << m_Settings.ImportSkins << ' ' << m_Settings.ImportAnimations << ' ' << m_Settings.AnimationSampleRate
+			<< ' ' << m_Settings.ReuseMaterials << ' ' << m_Settings.ReuseTextures << ' ' << std::quoted(m_Settings.SharedMaterialFolder)
+			<< ' ' << m_Settings.GenerateCollision << ' ' << static_cast<int>(m_Settings.DefaultCollisionType)
+			<< ' ' << m_Settings.ConvexHullCount << ' ' << m_Settings.ConvexConcavityThreshold;
+		// The second field holds exact animation bytes or the opened model's content digest.
+		const auto& baseline = LowerExtension(std::filesystem::u8path(m_LogicalPath)) == ".wmodel"
+			? m_ModelDigest : m_AnimationBaseline;
+		return AssetDraftIO::Pack({ header.str(), baseline, payload, m_PreviewMeshPath });
+	}
+
+	bool ModelPreviewPanel::RestoreDraft(PanelHost&, const std::string& key, const std::string& bytes, std::string& error)
+	{
+		std::string header, baseline, payload, previewPath;
+		if (key != m_LogicalPath || !AssetDraftIO::Unpack(bytes, { &header, &baseline, &payload, &previewPath })) return false;
+		std::istringstream state(header);
+		auto settings = m_Settings;
+		int axis = 0, type = 0;
+		unsigned changes = 0;
+		bool settingsDirty = false, renumbered = false;
+		std::filesystem::file_time_type::duration::rep stamp = 0;
+		if (!(state >> changes >> renumbered >> stamp >> settingsDirty >> settings.Scale >> axis >> settings.GenerateNormals
+			>> settings.ExportMaterials >> settings.ExportTextures >> settings.ImportSkins >> settings.ImportAnimations
+			>> settings.AnimationSampleRate >> settings.ReuseMaterials >> settings.ReuseTextures
+			>> std::quoted(settings.SharedMaterialFolder) >> settings.GenerateCollision >> type
+			>> settings.ConvexHullCount >> settings.ConvexConcavityThreshold)
+			|| changes > 7 || axis < 0 || axis > 2 || type < 0 || type > 3) return false;
+		settings.UpAxis = static_cast<uint8_t>(axis);
+		settings.DefaultCollisionType = static_cast<uint8_t>(type);
+		const std::string ext = LowerExtension(std::filesystem::u8path(key));
+		if (ext == ".wclip" || ext == ".wskeleton")
+		{
+			if (ext == ".wclip")
+			{
+				Asset::WAnimationClipData draft;
+				if (!Asset::WAnimationClipIO::Parse(AssetBytes(payload), payload.size(), draft, &error)) return false;
+				m_ClipSource = std::move(draft);
+			}
+			else
+			{
+				Asset::WSkeletonData draft;
+				if (!Asset::WSkeletonIO::Parse(AssetBytes(payload), payload.size(), draft, &error)) return false;
+				m_SkeletonSource = std::move(draft);
+			}
+			m_AnimationBaseline = std::move(baseline);
+			m_PreviewMeshPath = std::move(previewPath);
+			m_UseAnimationDraft = true;
+			Reload();
+			m_UseAnimationDraft = false;
+			m_ClipMetaDirty = m_IsWClipMode;
+		}
+		else if (ext == ".wmodel")
+		{
+			if (m_AsyncLoadFuture.valid()) { m_AsyncLoadFuture.wait(); PollAsyncModelLoad(); }
+			if (!m_DataValid) return false;
+			if (changes)
+			{
+				Asset::WModelData draft;
+				if (!Asset::WModelIO::Parse(AssetBytes(payload), payload.size(), draft, &error)) return false;
+				if (changes & Hierarchy) { m_Data.Nodes = std::move(draft.Nodes); m_Data.Skins = std::move(draft.Skins); }
+				if (changes & Animations) m_Data.Animations = std::move(draft.Animations);
+				if (changes & Collision)
+				{
+					m_Data.Collision = std::move(draft.Collision);
+					m_CollisionHulls = m_Data.Collision.ConvexHulls;
+					m_SelectedCollisionType = m_Data.Collision.CollisionType;
+					m_SelectedCollisionProfile = m_Data.Collision.DefaultCollisionProfile;
+					m_BakeHullCount = std::max(1u, m_Data.Collision.HullCount);
+					m_BakeConcavityThreshold = m_Data.Collision.ConcavityThreshold;
+					m_BakeMaxVerticesPerHull = m_Data.Collision.MaxVerticesPerHull;
+					RebuildCollisionEdgeCache();
+				}
+				InvalidatePoseAndBoundsCache();
+			}
+			// Older recovery records have no content baseline. Allow inspection but never
+			// silently authorize a write against today's possibly unrelated disk copy.
+			m_ModelDigest = std::move(baseline);
+			if (settingsDirty) m_Settings = std::move(settings);
+			m_SettingsDirty = settingsDirty;
+		}
+		else return false;
+		m_ModelChanges = changes;
+		m_RenumberedNodes = renumbered;
+		++m_EditRevision;
+		return true;
+	}
+
+	void ModelPreviewPanel::CollectDrafts(PanelHost& host, std::vector<EditorDraft>& out)
+	{
+		if (!m_ModelChanges && !m_ClipMetaDirty && !m_SettingsDirty) return;
+		auto label = m_LogicalPath;
+		if (m_SettingsDirty) label += " · " + Wui::Tr("panel.model.import_settings.apply", "Apply & Reimport");
+		out.push_back({ m_LogicalPath, label, m_EditRevision,
+			[this, &host](std::string& error){
+				if (m_IsWClipMode)
+				{
+					SaveCurrentClipToFile();
+					if (m_StatusIsError) { error = m_Status; return false; }
+				}
+				else if (!m_BoneToNode.empty())
+				{
+					if (!SaveSkeleton(error)) return false;
+				}
+				else if (m_SettingsDirty)
+				{
+					if (!Reimport(&error)) return false;
+				}
+				else if (!SaveModelEdits(m_ModelChanges, error)) return false;
+				host.RefreshAssetCatalog(m_LogicalPath);
+				return true;
+			},
+			[this]{
+				const auto path = ModelAssetTarget(m_LogicalPath).string();
+				std::string error;
+				Asset::WSkeletonData skeleton;
+				Asset::WAnimationClipData clip;
+				Asset::WModelData model;
+				const bool valid = m_IsWClipMode ? Asset::WAnimationClipIO::ReadFile(path, clip, &error)
+					: !m_BoneToNode.empty() ? Asset::WSkeletonIO::ReadFile(path, skeleton, &error)
+					: Asset::WModelIO::ReadFile(path, model, &error);
+				if (!valid) { m_Status = error; m_StatusIsError = true; return; }
+				m_SettingsDirty = false;
+				Reload();
+			},
+			[this]{ return SnapshotModel(); } });
+	}
+
 	void ModelPreviewPanel::Reload()
 	{
 		m_AssetHistory.Clear();
+		m_EditedClipNodes.clear();
+		m_RenumberedNodes = false;
+		if (!m_UseAnimationDraft)
+		{
+			m_AnimationBaseline.clear();
+			m_ModelDigest.clear();
+			m_ModelChanges = 0;
+			m_ClipMetaDirty = false;
+			m_ClipSource = {};
+			m_SkeletonSource = {};
+		}
+		m_UnmappedBones.clear();
+		m_BoneToNode.clear();
+		m_NodeToBone.clear();
+		m_SelectedNode = -1;
 		++m_AsyncLoadRevision;
 		m_AsyncLoadRunning = false;
 		if (m_AsyncSyncFuture.valid())
@@ -432,7 +855,6 @@ namespace World
 		m_PreviewMorphWeights.clear();
 		m_EditingNotifyStates.clear();
 		m_EditingSyncMarkers.clear();
-		m_ClipMetaDirty = false;
 		m_RetargetMapComputed = false;
 		m_RetargetMap = SkeletonRetargetMap();
 		m_RetargetStatus.clear();
@@ -445,14 +867,23 @@ namespace World
 		if (ext == ".wskeleton")
 		{
 			std::string error;
-
+			if (!m_UseAnimationDraft && (!AssetDraftIO::Read(ModelAssetTarget(m_LogicalPath), m_AnimationBaseline)
+				|| !Asset::WSkeletonIO::Parse(AssetBytes(m_AnimationBaseline), m_AnimationBaseline.size(), m_SkeletonSource, &error)))
+			{
+				m_Status = Wui::Tr("panel.model.status.load_failed", "Model load failed: ")
+					+ (error.empty() ? m_LogicalPath : error);
+				m_StatusIsError = true;
+				return;
+			}
 			std::string previewPath = m_PreviewMeshPath;
+			if (previewPath.empty() && ModelSourceExistsFast(m_SkeletonSource.SourceModelPath))
+				previewPath = m_SkeletonSource.SourceModelPath;
 			if (previewPath.empty())
 			{
 				std::filesystem::path skelP(m_LogicalPath);
 				std::string stem = skelP.stem().string();
 				std::filesystem::path candidate = skelP.parent_path() / (stem + ".wmodel");
-				if (std::filesystem::exists(candidate))
+				if (ModelSourceExistsFast(candidate.generic_string()))
 					previewPath = candidate.generic_string();
 				else
 					previewPath = "engine/models/characters/mannequin.wmodel";
@@ -488,27 +919,10 @@ namespace World
 					}
 				}
 			}
-			else
-			{
-				Asset::WSkeletonData skeleton;
-				if (Asset::WSkeletonIO::ReadFile(m_LogicalPath, skeleton, &error))
-				{
-					m_Data.Nodes.clear();
-					m_Data.Nodes.resize(skeleton.Bones.size());
-					for (size_t i = 0; i < skeleton.Bones.size(); ++i)
-					{
-						const auto& bone = skeleton.Bones[i];
-						m_Data.Nodes[i].Name = bone.NameStr.empty() ? StringPool::Get().NameOf(bone.Name) : bone.NameStr;
-						m_Data.Nodes[i].Parent = bone.ParentIndex;
-						m_Data.Nodes[i].MeshIndex = -1;
-						m_Data.Nodes[i].Translation = bone.BindPoseLocal.Translation;
-						m_Data.Nodes[i].Rotation = bone.BindPoseLocal.Rotation;
-						m_Data.Nodes[i].Scale = bone.BindPoseLocal.Scale;
-					}
-					m_DataValid = true;
-				}
-			}
-
+			MapSkeleton();
+			m_DataValid = !m_SkeletonSource.Bones.empty();
+			m_Data.Animations.clear();
+			m_PreviewRestPose = true;
 			m_ShowBones = true;
 			m_ShowMesh = true;
 			m_ActiveTab = 2;
@@ -529,13 +943,14 @@ namespace World
 		if (ext == ".wclip")
 		{
 			std::string error;
-			Asset::WAnimationClipData clipData;
-			if (Asset::WAnimationClipIO::ReadFile(m_LogicalPath, clipData, &error))
+			auto& clipData = m_ClipSource;
+			if (m_UseAnimationDraft || (AssetDraftIO::Read(ModelAssetTarget(m_LogicalPath), m_AnimationBaseline)
+				&& Asset::WAnimationClipIO::Parse(AssetBytes(m_AnimationBaseline), m_AnimationBaseline.size(), clipData, &error)))
 			{
 				m_IsWClipMode = true;
+				m_AnimLoop = clipData.Loop;
 				m_EditingNotifyStates = clipData.NotifyStates;
 				m_EditingSyncMarkers = clipData.SyncMarkers;
-				m_ClipMetaDirty = false;
 				std::string previewPath = m_PreviewMeshPath;
 				if (previewPath.empty())
 				{
@@ -617,7 +1032,10 @@ namespace World
 						}
 					}
 					if (targetNode < 0)
+					{
+						m_UnmappedBones.push_back(boneName);
 						continue;
+					}
 
 					if (!ch.PositionKeys.empty())
 					{
@@ -798,35 +1216,13 @@ namespace World
 		m_CollisionStatusIsError = false;
 
 		const bool forceSync = (std::getenv("WLD_HEADLESS") != nullptr || std::getenv("WLD_CAPTURE_PREVIEW") != nullptr);
-		Ref<Mesh> cachedMesh = Mesh::FindCachedWModel(m_LogicalPath);
-		if (cachedMesh || forceSync)
-		{
-			std::string error;
-			Ref<Mesh> loadedMesh = cachedMesh ? cachedMesh : Mesh::LoadWModel(m_LogicalPath, &error);
-			Asset::WModelData metaData;
-			bool metaLoaded = false;
-			if (const Asset::WModelData* sourceData = loadedMesh ? loadedMesh->GetSkinSourceData() : nullptr)
-			{
-				metaData = *sourceData;
-				metaLoaded = true;
-			}
-			else
-			{
-				metaLoaded = Asset::WModelIO::ReadMetadata(m_LogicalPath, metaData, &error);
-			}
-			FinalizeModelLoad(std::move(loadedMesh), std::move(metaData), metaLoaded, error);
-			return;
-		}
-
 		if (m_AsyncLoadFuture.valid())
 			m_AsyncLoadFuture.wait();
 		m_Status = Wui::Tr("panel.model.status.loading", "Loading ") + m_LogicalPath + "…";
 		m_StatusIsError = false;
-		m_AsyncLoadRunning = true;
-		const uint64_t revision = m_AsyncLoadRevision;
-		const std::string logicalPath = m_LogicalPath;
-		m_AsyncLoadFuture = std::async(std::launch::async,
-			[revision, logicalPath]() -> AsyncModelLoadResult
+		// Cached meshes do not carry the original file digest. Build the editable
+		// preview and its save baseline from a single byte snapshot on both paths.
+		const auto load = [revision = m_AsyncLoadRevision, logicalPath = m_LogicalPath]() -> AsyncModelLoadResult
 			{
 				AsyncModelLoadResult res;
 				res.Revision = revision;
@@ -837,6 +1233,7 @@ namespace World
 				Asset::WModelData fullData;
 				if (!Asset::WModelIO::Parse(rawBytes.data(), rawBytes.size(), fullData, &res.Error))
 					return res;
+				res.Digest = Crypto::Sha256Hex(rawBytes);
 				rawBytes.clear();
 				rawBytes.shrink_to_fit();
 				const bool keepSkinSource = (fullData.VertexLayoutId == Mesh::kVertexLayoutSkinned)
@@ -866,7 +1263,17 @@ namespace World
 					}
 				}
 				return res;
-			});
+			};
+		if (forceSync)
+		{
+			auto res = load();
+			m_ModelDigest = std::move(res.Digest);
+			if (res.LoadedMesh) Mesh::AdoptWModel(StringPool::Get().InternPath(m_LogicalPath), res.LoadedMesh);
+			FinalizeModelLoad(std::move(res.LoadedMesh), std::move(res.Metadata), res.MetadataLoaded, res.Error);
+			return;
+		}
+		m_AsyncLoadRunning = true;
+		m_AsyncLoadFuture = std::async(std::launch::async, load);
 	}
 
 	void ModelPreviewPanel::PollAsyncModelLoad()
@@ -879,17 +1286,9 @@ namespace World
 		m_AsyncLoadRunning = false;
 		if (res.Revision != m_AsyncLoadRevision || res.LogicalPath != m_LogicalPath)
 			return;
-		Ref<Mesh> mesh = std::move(res.LoadedMesh);
-		if (mesh)
-		{
-			const PathId key = StringPool::Get().InternPath(m_LogicalPath);
-			if (!Mesh::AdoptWModel(key, mesh))
-			{
-				if (Ref<Mesh> existing = Mesh::FindCachedWModel(key))
-					mesh = std::move(existing);
-			}
-		}
-		FinalizeModelLoad(std::move(mesh), std::move(res.Metadata), res.MetadataLoaded, res.Error);
+		m_ModelDigest = std::move(res.Digest);
+		if (res.LoadedMesh) Mesh::AdoptWModel(StringPool::Get().InternPath(m_LogicalPath), res.LoadedMesh);
+		FinalizeModelLoad(std::move(res.LoadedMesh), std::move(res.Metadata), res.MetadataLoaded, res.Error);
 	}
 
 	void ModelPreviewPanel::FinalizeModelLoad(Ref<Mesh> mesh, Asset::WModelData metaData,
@@ -1001,10 +1400,16 @@ namespace World
 			return false;
 		if (!m_Data.Vertices.empty())
 			return true;
-		std::string err;
+		std::string err, bytes;
 		Asset::WModelData full;
-		if (!Asset::WModelIO::ReadFile(m_LogicalPath, full, &err))
+		if (!MatchesModelVersion(ModelAssetTarget(m_LogicalPath), m_ModelDigest, bytes)
+			|| !Asset::WModelIO::Parse(AssetBytes(bytes), bytes.size(), full, &err))
+		{
+			m_Status = err.empty() ? Wui::Tr("panel.model.disk_changed", "Model changed on disk. Reload before saving.") : err;
+			m_StatusIsError = true;
 			return false;
+		}
+		MergeModelEdits(full, m_ModelChanges);
 		m_Data = std::move(full);
 		return !m_Data.Vertices.empty();
 	}
@@ -1160,6 +1565,15 @@ namespace World
 
 	bool ModelPreviewPanel::Reimport(std::string* message)
 	{
+		std::string baseline;
+		if (m_ModelChanges || !MatchesModelVersion(ModelAssetTarget(m_LogicalPath), m_ModelDigest, baseline))
+		{
+			m_Status = m_ModelChanges ? Wui::Tr("panel.model.pending_edits", "Save model edits before reimporting.")
+				: Wui::Tr("panel.model.disk_changed", "Model changed on disk. Reload before saving.");
+			m_StatusIsError = true;
+			if (message) *message = m_Status;
+			return false;
+		}
 		if (!m_SourceExists)
 		{
 			const std::string text = Wui::Tr("panel.model.reimport.source_missing",
@@ -1862,7 +2276,7 @@ namespace World
 					resolve(i);
 			};
 
-			if (hasPreviewPoseOffsets && !m_Data.Nodes.empty())
+			if ((hasPreviewPoseOffsets || !m_BoneToNode.empty()) && !m_Data.Nodes.empty())
 			{
 				evalNodeWorldPose();
 				capturedNodeWorld = !m_CachedNodeWorld.empty();
@@ -2420,7 +2834,10 @@ namespace World
 			syncBadgeTextCol = theme.Success;
 		}
 		const bool dirty = isModelAsset && (m_NeedsReimport || m_SettingsDirty);
-		const auto instanceLabel = bar.W < 840 ? Wui::Tr("panel.model.instance.compact", "Place")
+		const bool unsaved = isModelAsset && (m_ModelChanges || m_SettingsDirty);
+		const auto savePlaceLabel = Wui::Tr("panel.model.save_place", "Save and place");
+		const auto instanceLabel = unsaved ? Wui::Tr("panel.model.place_saved", "Place saved version")
+			: bar.W < 840 ? Wui::Tr("panel.model.instance.compact", "Place")
 			: Wui::Tr("panel.model.instance", "Place in Scene");
 		const auto reimportLabel = dirty ? Wui::Tr("panel.model.reimport_dirty", "Reimport *")
 			: Wui::Tr("panel.model.reimport", "Reimport");
@@ -2435,6 +2852,7 @@ namespace World
 		const auto mesh = showMesh ? tools.Take(meshLabelW + 172) : Wui::WuiRect {};
 		const auto path = tools.Take(std::clamp(ctx.MeasureTextWidth(m_LogicalPath, theme.FontSizeBody),
 			112.0f, std::max(112.0f, bar.W * 0.32f)));
+		const auto savePlace = unsaved ? tools.Button(savePlaceLabel) : Wui::WuiRect {};
 		const auto instance = tools.Button(instanceLabel);
 		const auto reimport = tools.Button(reimportLabel);
 		const auto exportRect = tools.Button(exportLabel);
@@ -2450,27 +2868,68 @@ namespace World
 			Editor::AssetFieldOptions options;
 			options.Extensions = ".wmodel";
 			options.Owner = "model.preview.mesh/" + m_LogicalPath;
-			options.Enabled = !m_ClipMetaDirty;
-			if (!options.Enabled)
-				options.Tooltip = Wui::Tr("panel.model.preview_mesh.save_clip", "Save clip metadata before changing the preview mesh.");
 			if (Editor::AssetReferenceField(ctx, Wui::HashId(options.Owner.c_str()), { mesh.X + labelW, mesh.Y, mesh.W - labelW, mesh.H },
 				previewMeshLbl, m_PreviewMeshPath, options, host))
-				Reload();
+				ChangePreviewMesh();
 		}
-		Wui::LiteralLabel(ctx, path, m_LogicalPath, theme.Text, theme.FontSizeBody);
+		const std::string marker = (m_ModelChanges || m_ClipMetaDirty || m_SettingsDirty) ? "* " : "";
 		std::string fullPathTip = m_LogicalPath;
+		std::string warning;
+		if (!m_UnmappedBones.empty())
+		{
+			warning = Wui::Tr("panel.model.preview.unmapped", "Unmatched bones") + " ("
+				+ std::to_string(m_UnmappedBones.size()) + ")";
+			fullPathTip += "\n" + warning;
+			for (const auto& name : m_UnmappedBones) fullPathTip += "\n" + name;
+		}
+		Wui::LiteralLabel(ctx, path, marker + (warning.empty() ? m_LogicalPath : warning),
+			warning.empty() ? theme.Text : theme.Warning, theme.FontSizeBody);
 		if (!m_SourceLogical.empty())
 			fullPathTip += "\n" + Wui::Tr("panel.model.source_line", "Source: ") + m_SourceLogical;
 		Wui::Tooltip(ctx, path, fullPathTip);
+		{
+			Wui::WuiAccessNode document;
+			document.Id = Wui::HashId("model.document");
+			document.Window = Wui::WuiAccessibility::Get().CurrentWindow();
+			document.Panel = Wui::WuiAccessibility::Get().CurrentPanel();
+			document.Kind = "status";
+			document.Label = m_LogicalPath;
+			document.Value = std::string(m_DataValid ? "loaded" : "unavailable")
+				+ (marker.empty() ? ";clean" : ";dirty") + ";preview=" + m_PreviewMeshPath
+				+ ";unmatched=" + std::to_string(m_UnmappedBones.size())
+				+ ";hulls=" + std::to_string(m_CollisionHulls.size())
+				+ ";markers=" + std::to_string(m_EditingSyncMarkers.size());
+			document.Rect = path;
+			document.Tooltip = fullPathTip;
+			if (m_CollisionStatusIsError && !m_CollisionStatusMessage.empty())
+				document.Tooltip += "\n" + m_CollisionStatusMessage;
+			document.Interactive = false;
+			Wui::WuiAccessibility::Get().Register(document);
+		}
+		if (unsaved && Wui::ActionButton(ctx, Wui::HashId("model.save_place"), savePlace, savePlaceLabel,
+			theme, !host.IsReadOnlyMode(), savePlaceLabel, true))
+		{
+			std::string error;
+			if (m_SettingsDirty ? Reimport(&error) : SaveModelEdits(m_ModelChanges, error))
+			{
+				Mesh::ClearWModelCache();
+				host.RefreshAssetCatalog(m_LogicalPath);
+				m_StatusIsError = !host.InstantiateModelFile(m_LogicalPath, &error);
+			}
+			else m_StatusIsError = true;
+			m_Status = error;
+		}
 		if (Wui::ActionButton(ctx, Wui::HashId("model.instance"), instance, instanceLabel,
-			theme, isModelAsset,
+			theme, isModelAsset && !host.IsReadOnlyMode(),
 			isModelAsset
 				? Wui::Tr("panel.model.instance_tooltip", "Instantiate this model into the active scene at origin (or selection).")
 				: Wui::Tr("panel.model.instance_tooltip.disabled", "Place in Scene is only available when viewing a .wmodel asset."),
 			false))
 		{
 			std::string message;
-			m_StatusIsError = !host.InstantiateModelFile(m_LogicalPath, &message);
+			Asset::WModelData saved;
+			m_StatusIsError = !Asset::WModelIO::ReadFile(ModelAssetTarget(m_LogicalPath).string(), saved, &message)
+				|| !host.InstantiateModelFile(m_LogicalPath, &message);
 			m_Status = message;
 		}
 
@@ -3320,7 +3779,8 @@ namespace World
 		if (Wui::ButtonEx(ctx, Wui::HashId("model.anim.last"), last, ">|", theme, true, false,
 			Wui::Tr("panel.model.anim.last", "Last Frame")))
 			m_AnimTime = duration;
-		Wui::Checkbox(ctx, Wui::HashId("model.anim.loop"), loopRect, loopLabel, m_AnimLoop, theme);
+		if (Wui::Checkbox(ctx, Wui::HashId("model.anim.loop"), loopRect, loopLabel, m_AnimLoop, theme) && m_IsWClipMode)
+			ChangeModel(Animations);
 
 		const int curFrame = static_cast<int>(std::round(m_AnimTime * 30.0f));
 		const int totalFrames = static_cast<int>(std::round(duration * 30.0f));
@@ -4079,12 +4539,14 @@ namespace World
 		const float width = rect.W;
 		float y = rect.Y + 4.0f;
 
-		if (!m_Mesh && !m_DataValid)
+		if (!m_DataValid || LowerExtension(std::filesystem::u8path(m_LogicalPath)) != ".wmodel")
 		{
 			Wui::Label(ctx, { x, y }, Wui::Tr("panel.model.overview.no_mesh", "No model loaded."), theme.TextMuted, theme.FontSizeBody);
 			return 24.0f;
 		}
 
+		const auto previousOptions = std::make_tuple(m_SelectedCollisionType, m_SelectedCollisionProfile,
+			m_BakeHullCount, m_BakeConcavityThreshold, m_BakeMaxVerticesPerHull);
 		if (!m_CollisionStatusMessage.empty())
 		{
 			const Wui::WuiRect bannerRect { x, y, width, 26.0f };
@@ -4608,7 +5070,7 @@ namespace World
 
 			if (positions.empty())
 			{
-				m_CollisionStatusMessage = "Error: no valid vertex data loaded for this model";
+				m_CollisionStatusMessage = Wui::Tr("panel.model.col.invalid_geometry", "No usable geometry for collision.");
 				m_CollisionStatusIsError = true;
 			}
 			else if (m_SelectedCollisionType == 0) // None
@@ -4664,27 +5126,42 @@ namespace World
 			else // Auto Convex (type 1)
 			{
 				auto t0 = std::chrono::high_resolution_clock::now();
-				ConvexDecomposer::Decompose(positions, indices, m_BakeHullCount, m_BakeConcavityThreshold, m_CollisionHulls);
-				RebuildCollisionEdgeCache();
+				std::vector<ConvexHull> hulls;
+				ConvexDecomposer::Decompose(positions, indices, m_BakeHullCount, m_BakeConcavityThreshold, hulls);
+				const bool generated = !hulls.empty();
+				if (generated)
+				{
+					m_CollisionHulls = std::move(hulls);
+					RebuildCollisionEdgeCache();
+				}
+				else
+				{
+					m_CollisionStatusMessage = Wui::Tr("panel.model.col.invalid_geometry", "No usable geometry for collision.");
+					m_CollisionStatusIsError = true;
+				}
 				auto t1 = std::chrono::high_resolution_clock::now();
 				m_CollisionBakeTimeMs = std::chrono::duration<double, std::milli>(t1 - t0).count();
 
 				char msBuf[32];
 				std::snprintf(msBuf, sizeof(msBuf), "%.2f", m_CollisionBakeTimeMs);
-				m_CollisionStatusMessage = Wui::TrFormat("panel.model.col.status.auto_done",
+				if (generated) m_CollisionStatusMessage = Wui::TrFormat("panel.model.col.status.auto_done",
 					"Auto-convex decomposition complete: generated {count} hulls ({ms} ms, max {maxv} verts/hull)",
 					{
 						{ "count", std::to_string(m_CollisionHulls.size()) },
 						{ "ms", msBuf },
 						{ "maxv", std::to_string(m_BakeMaxVerticesPerHull) }
 					});
-				m_CollisionStatusIsError = false;
+				m_CollisionStatusIsError = !generated;
 			}
+			if (!m_CollisionStatusIsError) ChangeModel(Collision);
 		}
 		Wui::Tooltip(ctx, genBtnRect, Wui::Tr("panel.model.col.btn_generate.tip", "Compute multi-hull geometry from the current parameters and preview it in the viewport."));
 		y += 34.0f;
 
 		const float actGap = 8.0f;
+		if (previousOptions != std::make_tuple(m_SelectedCollisionType, m_SelectedCollisionProfile,
+			m_BakeHullCount, m_BakeConcavityThreshold, m_BakeMaxVerticesPerHull)) ChangeModel(Collision);
+		if (m_ModelChanges & Collision) CaptureCollision();
 		const float saveBtnW = (width - actGap) * 0.70f;
 		const float resetBtnW = width - actGap - saveBtnW;
 
@@ -4697,24 +5174,15 @@ namespace World
 		if (Wui::Button(ctx, Wui::HashId("model.col.act_save"), saveBtnRect,
 			Wui::Tr("panel.model.col.btn_save", "Save to .wmodel"), saveTheme))
 		{
-			if constexpr (HasCollisionMember<Asset::WModelData>::value)
-			{
-				m_Data.Collision.CollisionType = m_SelectedCollisionType;
-				m_Data.Collision.HullCount = static_cast<uint32_t>(m_CollisionHulls.size());
-				m_Data.Collision.ConcavityThreshold = m_BakeConcavityThreshold;
-				m_Data.Collision.MaxVerticesPerHull = m_BakeMaxVerticesPerHull;
-				m_Data.Collision.DefaultCollisionProfile = m_SelectedCollisionProfile;
-				m_Data.Collision.ConvexHulls = m_CollisionHulls;
-			}
-
+			CaptureCollision();
 			std::string saveErr;
-			if (Asset::WModelIO::WriteFile(m_LogicalPath, m_Data, &saveErr))
+			if (SaveModelEdits(Collision, saveErr))
 			{
 				m_CollisionStatusMessage = Wui::TrFormat("panel.model.col.status.saved",
 					"Saved {count} hulls to {path} (default profile: {profile})",
 					{
 						{ "count", std::to_string(m_CollisionHulls.size()) },
-						{ "path", m_LogicalPath },
+						{ "path", ModelAssetTarget(m_LogicalPath).u8string() },
 						{ "profile", m_SelectedCollisionProfile }
 					});
 				m_CollisionStatusIsError = false;
@@ -4741,6 +5209,8 @@ namespace World
 			m_CollisionHulls.clear();
 			RebuildCollisionEdgeCache();
 			m_SelectedCollisionType = 0;
+			ChangeModel(Collision);
+			CaptureCollision();
 			if constexpr (HasCollisionMember<Asset::WModelData>::value)
 			{
 				m_Data.Collision.CollisionType = 0;
@@ -5245,47 +5715,13 @@ namespace World
 
 	bool ModelPreviewPanel::SaveMaterialSlots(const std::vector<std::string>& slots)
 	{
-		// Clip, PSD and skeleton tabs also have a preview mesh. They must never
-		// receive a .wmodel payload. A static mesh preview may only hold metadata.
-		if (LowerExtension(std::filesystem::u8path(m_LogicalPath)) != ".wmodel")
-			return false;
-		std::filesystem::path disk = std::filesystem::u8path(m_LogicalPath);
-		if (!disk.is_absolute())
-		{
-			if (m_LogicalPath.rfind("engine/", 0) == 0 || m_LogicalPath.rfind("Engine/", 0) == 0)
-				disk = Paths::EngineContentRoot() / std::filesystem::u8path(m_LogicalPath.substr(7));
-			else if (m_LogicalPath.rfind("assets/", 0) == 0)
-				disk = Paths::AssetRoot() / std::filesystem::u8path(m_LogicalPath.substr(7));
-			else
-				disk = Paths::AssetRoot() / disk;
-		}
-
-		Asset::WModelData full;
 		std::string error;
-		if (Asset::WModelIO::ReadFile(disk.string(), full, &error))
-		{
-			if (!m_Mesh || full.MaterialSlots.size() != slots.size()
-				|| (full.MaterialSlots != m_Data.MaterialSlots && full.MaterialSlots != m_Mesh->GetMaterialSlots()))
-				error = Wui::Tr("panel.model.materials.changed", "Material slots changed on disk. Reload the model and try again.");
-			else
-			{
-				// Mesh resolves engine-relative material paths for display. Keep
-				// the serialized spelling of every unchanged slot intact.
-				for (size_t i = 0; i < slots.size(); ++i)
-					if (slots[i] != m_Mesh->GetMaterialSlots()[i])
-						full.MaterialSlots[i] = slots[i];
-				if (Asset::WModelIO::WriteFile(disk.string(), full, &error))
-				{
-					m_Data.MaterialSlots = full.MaterialSlots;
-					m_Status = Wui::Tr("panel.model.materials.saved_ok", "Saved material slots to .wmodel");
-					m_StatusIsError = false;
-					return true;
-				}
-			}
-		}
-		m_Status = Wui::Tr("panel.model.materials.save_failed", Wui::Tr("panel.model.clips.failure", "Save failed: ")) + error;
-		m_StatusIsError = true;
-		return false;
+		const bool saved = SaveModelEdits(0, error, &slots);
+		m_Status = saved
+			? Wui::Tr("panel.model.materials.saved_ok", "Saved material slots to .wmodel") + " " + ModelAssetTarget(m_LogicalPath).u8string()
+			: Wui::Tr("panel.model.materials.save_failed", "Save failed: ") + error;
+		m_StatusIsError = !saved;
+		return saved;
 	}
 
 	bool ModelPreviewPanel::ApplySlotChange(size_t index, const std::string& newPath, bool recordUndo)
@@ -5471,7 +5907,14 @@ void ModelPreviewPanel::DrawNodeInspector(Wui::WuiContext& ctx, const Wui::WuiRe
 			return;
 		}
 
+		if (!m_NodeToBone.empty() && m_NodeToBone[static_cast<size_t>(m_SelectedNode)] == -1)
+		{
+			Wui::LiteralLabel(ctx, bounds, Wui::Tr("panel.model.skeleton.preview_only",
+				"This node belongs to the preview mesh only."), theme.TextMuted, theme.FontSizeSmall);
+			return;
+		}
 		Asset::WModelNode& node = m_Data.Nodes[static_cast<size_t>(m_SelectedNode)];
+		const auto beforeEdit = node;
 		Wui::HighlightOutline(ctx, bounds, Alpha(theme.Accent, 0.70f), 4.0f, 1.0f);
 
 		const float x = bounds.X;
@@ -5506,7 +5949,8 @@ void ModelPreviewPanel::DrawNodeInspector(Wui::WuiContext& ctx, const Wui::WuiRe
 		}
 
 		const Wui::WuiRect keyBtnRect { x + 10.0f, cy, keyBtnW, 20.0f };
-		if (Wui::Button(ctx, Wui::HashId("model.node.key_bone"), keyBtnRect, keyLbl, theme, &compactBtnStyle))
+		if (Wui::ButtonEx(ctx, Wui::HashId("model.node.key_bone"), keyBtnRect, keyLbl, theme,
+			m_BoneToNode.empty() && !m_IsWPsdMode))
 			RecordKeyframeForNode(static_cast<uint32_t>(m_SelectedNode), m_AnimTime);
 		Wui::Tooltip(ctx, keyBtnRect, Wui::Tr("panel.model.anim.key_selected_tip", "Record keyframe for this bone at current timeline position (K)"));
 
@@ -5540,36 +5984,17 @@ void ModelPreviewPanel::DrawNodeInspector(Wui::WuiContext& ctx, const Wui::WuiRe
 			const std::string curExt = LowerExtension(std::filesystem::u8path(m_LogicalPath));
 			if (curExt == ".wclip")
 				SaveCurrentClipToFile();
-			else if (curExt == ".wskeleton")
-			{
-				Asset::WSkeletonData skeleton;
-				skeleton.Bones.reserve(m_Data.Nodes.size());
-				for (size_t i = 0; i < m_Data.Nodes.size(); ++i)
-				{
-					const auto& n = m_Data.Nodes[i];
-					Asset::SkeletonBone b;
-					b.Name = StringPool::Get().InternName(n.Name);
-					b.NameStr = n.Name;
-					b.ParentIndex = n.Parent;
-					b.BindPoseLocal.Translation = n.Translation;
-					b.BindPoseLocal.Rotation = n.Rotation;
-					b.BindPoseLocal.Scale = n.Scale;
-					skeleton.Bones.push_back(std::move(b));
-				}
-				std::string err;
-				if (Asset::WSkeletonIO::WriteFile(m_LogicalPath, skeleton, &err))
-				{ m_Status = Wui::Tr("panel.model.skeleton.saved", "Skeleton saved to ") + m_LogicalPath; m_StatusIsError = false; }
-				else{ m_Status = Wui::Tr("panel.model.skeleton.save_failed", "Failed saving skeleton: ") + err; m_StatusIsError = true; }
-			}
 			else
 			{
-				std::string err;
-				if (Asset::WModelIO::WriteFile(m_LogicalPath, m_Data, &err))
-				{ Reload(); m_Status = Wui::Tr("panel.model.skeleton.hierarchy_saved", "Hierarchy saved to .wmodel"); m_StatusIsError = false; }
-				else{ m_Status = Wui::Tr("panel.model.skeleton.hierarchy_failed", "Failed saving hierarchy: ") + err; m_StatusIsError = true; }
+				std::string error;
+				const bool saved = curExt == ".wskeleton" ? SaveSkeleton(error) : SaveModelEdits(Hierarchy, error);
+				m_Status = saved
+					? Wui::Tr("panel.model.skeleton.saved", "Skeleton saved to ") + ModelAssetTarget(m_LogicalPath).u8string()
+					: Wui::Tr("panel.model.skeleton.save_failed", "Failed saving skeleton: ") + error;
+				m_StatusIsError = !saved;
 			}
 		}
-		Wui::Tooltip(ctx, saveBtnRect, Wui::Tr("panel.model.skeleton.save_hierarchy_tip", "Save hierarchy changes into .wmodel"));
+		Wui::Tooltip(ctx, saveBtnRect, saveLbl + " · " + ModelAssetTarget(m_LogicalPath).u8string());
 		cy += 24.0f;
 
 		Wui::PanelBackground(ctx, { x + 8.0f, cy, std::max(10.0f, width - 16.0f), 1.0f }, theme.Border, 0.0f);
@@ -5593,13 +6018,15 @@ void ModelPreviewPanel::DrawNodeInspector(Wui::WuiContext& ctx, const Wui::WuiRe
 		const Wui::WuiId nameId = Wui::HashId("model.node.name_field");
 		Wui::TextFieldA11y nameA11y;
 		nameA11y.Label = nameA11y.Placeholder = Wui::Tr("panel.model.skeleton.name_field", "Node Name");
-		if (Wui::TextField(ctx, nameId, { x + labelW + 10.0f, rowY, fieldW, 20.0f }, m_SelectedNodeNameBuffer, theme, nullptr, &nameA11y))
+		if (m_IsWClipMode)
+			Wui::LiteralLabel(ctx, { x + labelW + 10.0f, rowY, fieldW, 20.0f }, node.Name, theme.TextMuted, theme.FontSizeSmall);
+		else if (Wui::TextField(ctx, nameId, { x + labelW + 10.0f, rowY, fieldW, 20.0f }, m_SelectedNodeNameBuffer, theme, nullptr, &nameA11y))
 		{
 			node.Name = m_SelectedNodeNameBuffer;
-			if (!m_Data.Skins.empty())
-				for (size_t j = 0; j < m_Data.Skins[0].JointNodes.size(); ++j)
-					if (m_Data.Skins[0].JointNodes[j] == static_cast<uint32_t>(m_SelectedNode) && j < m_Data.Skins[0].JointNames.size())
-						m_Data.Skins[0].JointNames[j] = m_SelectedNodeNameBuffer;
+			for (auto& skin : m_Data.Skins)
+				for (size_t j = 0; j < skin.JointNodes.size(); ++j)
+					if (skin.JointNodes[j] == static_cast<uint32_t>(m_SelectedNode) && j < skin.JointNames.size())
+						skin.JointNames[j] = m_SelectedNodeNameBuffer;
 		}
 		if (ctx.Focus() == nameId) ctx.SetTextInputActive(true);
 		rowY += 24.0f;
@@ -5610,7 +6037,7 @@ void ModelPreviewPanel::DrawNodeInspector(Wui::WuiContext& ctx, const Wui::WuiRe
 			if (candidateParent < 0) return false;
 			if (candidateParent == m_SelectedNode) return true;
 			int cur = candidateParent; int depth = 0;
-			while (cur >= 0 && depth < 64)
+			while (cur >= 0 && static_cast<size_t>(depth) <= m_Data.Nodes.size())
 			{ if (cur == m_SelectedNode) return true; if (static_cast<size_t>(cur) >= m_Data.Nodes.size()) break; cur = m_Data.Nodes[static_cast<size_t>(cur)].Parent; ++depth; }
 			return false;
 		};
@@ -5619,12 +6046,16 @@ void ModelPreviewPanel::DrawNodeInspector(Wui::WuiContext& ctx, const Wui::WuiRe
 		int curComboIdx = 0;
 		for (size_t idx = 0; idx < m_Data.Nodes.size(); ++idx)
 		{
-			if (static_cast<int>(idx) == m_SelectedNode || wouldCauseCycle(static_cast<int>(idx))) continue;
+			if ((!m_NodeToBone.empty() && m_NodeToBone[idx] < 0)
+				|| static_cast<int>(idx) == m_SelectedNode || wouldCauseCycle(static_cast<int>(idx))) continue;
 			std::string optName = std::to_string(idx) + ": " + (m_Data.Nodes[idx].Name.empty() ? "node" : m_Data.Nodes[idx].Name);
 			if (node.Parent == static_cast<int32_t>(idx)) curComboIdx = static_cast<int>(parentIndices.size());
 			parentIndices.push_back(static_cast<int>(idx)); parentOptions.push_back(optName);
 		}
-		if (Wui::Combo(ctx, Wui::HashId("model.node.parent_combo"), { x + labelW + 10.0f, rowY, fieldW, 20.0f }, "", parentOptions, curComboIdx, theme, parentOptions[static_cast<size_t>(curComboIdx)]))
+		if (m_IsWClipMode)
+			Wui::LiteralLabel(ctx, { x + labelW + 10.0f, rowY, fieldW, 20.0f }, parentOptions[static_cast<size_t>(curComboIdx)],
+				theme.TextMuted, theme.FontSizeSmall);
+		else if (Wui::Combo(ctx, Wui::HashId("model.node.parent_combo"), { x + labelW + 10.0f, rowY, fieldW, 20.0f }, "", parentOptions, curComboIdx, theme, parentOptions[static_cast<size_t>(curComboIdx)]))
 			if (curComboIdx >= 0 && static_cast<size_t>(curComboIdx) < parentIndices.size()) node.Parent = parentIndices[static_cast<size_t>(curComboIdx)];
 		rowY += 24.0f;
 
@@ -5651,14 +6082,26 @@ void ModelPreviewPanel::DrawNodeInspector(Wui::WuiContext& ctx, const Wui::WuiRe
 		if (scaleChanged) InvalidatePoseAndBoundsCache();
 		rowY += 26.0f;
 
+		if (beforeEdit.Name != node.Name || beforeEdit.Parent != node.Parent || beforeEdit.Translation != node.Translation
+			|| beforeEdit.Rotation != node.Rotation || beforeEdit.Scale != node.Scale)
+		{
+			ChangeModel(Hierarchy);
+			InvalidatePoseAndBoundsCache();
+		}
 		const float actBtnW = std::min(140.0f, (fieldW - 8.0f) * 0.5f);
 		const Wui::WuiRect addSocketRect { x + labelW + 10.0f, rowY, actBtnW, 22.0f };
-		if (Wui::Button(ctx, Wui::HashId("model.node.add_socket"), addSocketRect, Wui::Tr("panel.model.skeleton.add_socket", "Add Child Socket"), theme))
+		if (!m_IsWClipMode && (m_NodeToBone.empty() || m_NodeToBone[m_SelectedNode] >= 0)
+			&& Wui::Button(ctx, Wui::HashId("model.node.add_socket"), addSocketRect, Wui::Tr("panel.model.skeleton.add_socket", "Add Child Socket"), theme))
 		{
 			Asset::WModelNode socketNode; socketNode.Parent = m_SelectedNode; socketNode.MeshIndex = -1;
-			socketNode.Name = "socket_" + (node.Name.empty() ? std::to_string(m_SelectedNode) : node.Name);
+			const std::string stem = "socket_" + (node.Name.empty() ? std::to_string(m_SelectedNode) : node.Name);
+			socketNode.Name = stem;
+			for (unsigned n = 2; FindNodeByNameCI(m_Data, socketNode.Name) >= 0; ++n)
+				socketNode.Name = stem + "_" + std::to_string(n);
 			socketNode.Translation = glm::vec3(0.0f); socketNode.Rotation = glm::quat(1.0f, 0.0f, 0.0f, 0.0f); socketNode.Scale = glm::vec3(1.0f);
 			m_Data.Nodes.push_back(socketNode);
+			if (!m_NodeToBone.empty()) m_NodeToBone.push_back(-2);
+			ChangeModel(Hierarchy);
 			m_SelectedNode = static_cast<int>(m_Data.Nodes.size() - 1);
 			m_SelectedNodeNameBuffer = socketNode.Name; m_SelectedNodeTranslation = socketNode.Translation;
 			m_SelectedNodeRotationEuler = glm::vec3(0.0f); m_SelectedNodeScale = socketNode.Scale;
@@ -5667,20 +6110,42 @@ void ModelPreviewPanel::DrawNodeInspector(Wui::WuiContext& ctx, const Wui::WuiRe
 		Wui::Tooltip(ctx, addSocketRect, Wui::Tr("panel.model.skeleton.add_socket_tip", "Append a new child socket node under this bone."));
 
 		bool isSkinJoint = false;
-		if (!m_Data.Skins.empty())
-			for (uint32_t jn : m_Data.Skins[0].JointNodes) if (jn == static_cast<uint32_t>(m_SelectedNode)) { isSkinJoint = true; break; }
-		const bool canDelete = node.MeshIndex < 0 && !isSkinJoint;
+		for (const auto& skin : m_Data.Skins)
+			if (std::find(skin.JointNodes.begin(), skin.JointNodes.end(), static_cast<uint32_t>(m_SelectedNode))
+				!= skin.JointNodes.end()) isSkinJoint = true;
+		const bool canDelete = m_Data.Nodes[static_cast<size_t>(m_SelectedNode)].MeshIndex < 0 && !isSkinJoint && !m_IsWClipMode
+			&& (m_NodeToBone.empty() || (static_cast<size_t>(m_SelectedNode) < m_NodeToBone.size()
+				&& m_NodeToBone[static_cast<size_t>(m_SelectedNode)] < -1));
 		const Wui::WuiRect delSocketRect { addSocketRect.X + actBtnW + 8.0f, rowY, actBtnW, 22.0f };
 		if (canDelete)
 		{
 			if (Wui::Button(ctx, Wui::HashId("model.node.delete"), delSocketRect, Wui::Tr("panel.model.skeleton.delete_socket", "Delete Socket"), theme))
 			{
-				int32_t oldParent = node.Parent;
+				const auto oldParent = m_Data.Nodes[static_cast<size_t>(m_SelectedNode)].Parent;
+				m_RenumberedNodes = m_NodeToBone.empty();
 				for (size_t k = 0; k < m_Data.Nodes.size(); ++k)
 				{
 					if (m_Data.Nodes[k].Parent == m_SelectedNode) m_Data.Nodes[k].Parent = oldParent;
-					else if (m_Data.Nodes[k].Parent > m_SelectedNode) m_Data.Nodes[k].Parent--;
+					if (m_Data.Nodes[k].Parent > m_SelectedNode) m_Data.Nodes[k].Parent--;
 				}
+				if (!m_NodeToBone.empty())
+				{
+					m_NodeToBone.erase(m_NodeToBone.begin() + m_SelectedNode);
+					for (auto& mapped : m_BoneToNode) if (mapped > m_SelectedNode) --mapped;
+				}
+				for (auto& skin : m_Data.Skins)
+					for (auto& joint : skin.JointNodes) if (joint > static_cast<uint32_t>(m_SelectedNode)) --joint;
+				for (auto& clip : m_Data.Animations)
+				{
+					const auto remap = [this](auto& channels) {
+						channels.erase(std::remove_if(channels.begin(), channels.end(),
+							[this](const auto& ch){ return ch.TargetNode == static_cast<uint32_t>(m_SelectedNode); }), channels.end());
+						for (auto& ch : channels) if (ch.TargetNode > static_cast<uint32_t>(m_SelectedNode)) --ch.TargetNode;
+					};
+					remap(clip.Channels);
+					remap(clip.MorphChannels);
+				}
+				ChangeModel(Hierarchy | Animations);
 				m_Data.Nodes.erase(m_Data.Nodes.begin() + m_SelectedNode);
 				m_SelectedNode = -1;
 				InvalidatePoseAndBoundsCache();
@@ -5698,7 +6163,7 @@ void ModelPreviewPanel::DrawNodeInspector(Wui::WuiContext& ctx, const Wui::WuiRe
 
 	void ModelPreviewPanel::RecordKeyframeForNode(uint32_t nodeIndex, float time)
 	{
-		if (!m_DataValid || nodeIndex >= m_Data.Nodes.size())
+		if (!m_DataValid || nodeIndex >= m_Data.Nodes.size() || !m_BoneToNode.empty() || m_IsWPsdMode)
 			return;
 
 		if (m_Data.Animations.empty())
@@ -5713,6 +6178,21 @@ void ModelPreviewPanel::DrawNodeInspector(Wui::WuiContext& ctx, const Wui::WuiRe
 		if (m_AnimClipIndex < 0 || m_AnimClipIndex >= static_cast<int>(m_Data.Animations.size()))
 			m_AnimClipIndex = 0;
 
+		if (m_IsWClipMode)
+		{
+			const auto& name = m_Data.Nodes[nodeIndex].Name;
+			if (name.empty()
+				|| std::count_if(m_Data.Nodes.begin(), m_Data.Nodes.end(), [&](const auto& n){ return n.Name == name; }) != 1
+				|| std::count_if(m_ClipSource.Channels.begin(), m_ClipSource.Channels.end(),
+					[&](const auto& c){ return c.BoneNameStr == name; }) > 1)
+			{
+				m_Status = Wui::Tr("panel.model.animation.invalid", "Cannot save. Check bones, clip names and keyframes.");
+				m_StatusIsError = true;
+				return;
+			}
+			m_EditedClipNodes.insert(nodeIndex);
+		}
+		ChangeModel(Animations);
 		Asset::WModelAnimation& clip = m_Data.Animations[static_cast<size_t>(m_AnimClipIndex)];
 		if (time > clip.Duration)
 			clip.Duration = time;
@@ -5771,12 +6251,13 @@ void ModelPreviewPanel::DrawNodeInspector(Wui::WuiContext& ctx, const Wui::WuiRe
 
 	void ModelPreviewPanel::RecordKeyframeForAllNodes(float time)
 	{
-		if (!m_DataValid || m_Data.Nodes.empty())
+		if (!m_DataValid || m_Data.Nodes.empty() || !m_BoneToNode.empty() || m_IsWPsdMode)
 			return;
 
 		for (uint32_t i = 0; i < static_cast<uint32_t>(m_Data.Nodes.size()); ++i)
 		{
 			RecordKeyframeForNode(i, time);
+			if (m_StatusIsError) return;
 		}
 
 		char buf[128];
@@ -5823,7 +6304,7 @@ void ModelPreviewPanel::DrawNodeInspector(Wui::WuiContext& ctx, const Wui::WuiRe
 		y += searchH + 8.0f;
 
 		std::vector<MeshNode> tempNodes;
-		const std::vector<MeshNode>& nodes = (m_Mesh && !m_Mesh->GetNodes().empty())
+		const std::vector<MeshNode>& nodes = (!m_DataValid && m_Mesh && !m_Mesh->GetNodes().empty())
 			? m_Mesh->GetNodes()
 			: (m_DataValid ? (tempNodes = [&]() {
 				std::vector<MeshNode> r;
@@ -6086,7 +6567,7 @@ void ModelPreviewPanel::DrawNodeInspector(Wui::WuiContext& ctx, const Wui::WuiRe
 		Wui::DragFloat(ctx, Wui::HashId("model.import.scale"), { x + labelW, y, fieldW, 20 },
 			m_Settings.Scale, 0.05f, 0.01f, 100.0f, theme);
 		if (m_Settings.Scale != scaleBefore)
-			m_SettingsDirty = true;
+			{ m_SettingsDirty = true; ++m_EditRevision; }
 		Wui::Tooltip(ctx, { x + labelW, y, fieldW, 20 }, Wui::Tr("panel.model.import_settings.scale_tip", "Uniform scale baked into geometry during import."));
 
 		// Up Axis
@@ -6099,7 +6580,7 @@ void ModelPreviewPanel::DrawNodeInspector(Wui::WuiContext& ctx, const Wui::WuiRe
 			Wui::Tr("panel.model.import_settings.up", "Up Axis"), upAxes, upAxisIndex, theme))
 		{
 			m_Settings.UpAxis = upAxisIndex == 0 ? 0 : 1;
-			m_SettingsDirty = true;
+			{ m_SettingsDirty = true; ++m_EditRevision; }
 		}
 		y += 24.0f;
 
@@ -6109,7 +6590,7 @@ void ModelPreviewPanel::DrawNodeInspector(Wui::WuiContext& ctx, const Wui::WuiRe
 			Wui::Tr("panel.model.import_settings.generate_normals", "Generate Missing Normals"), generateNormals, theme))
 		{
 			m_Settings.GenerateNormals = generateNormals;
-			m_SettingsDirty = true;
+			{ m_SettingsDirty = true; ++m_EditRevision; }
 		}
 		y += 24.0f;
 
@@ -6121,7 +6602,7 @@ void ModelPreviewPanel::DrawNodeInspector(Wui::WuiContext& ctx, const Wui::WuiRe
 			Wui::Tr("panel.model.import_settings.export_materials", "Export Materials"), exportMaterials, theme))
 		{
 			m_Settings.ExportMaterials = exportMaterials;
-			m_SettingsDirty = true;
+			{ m_SettingsDirty = true; ++m_EditRevision; }
 		}
 
 		if (stack) y += 24;
@@ -6130,7 +6611,7 @@ void ModelPreviewPanel::DrawNodeInspector(Wui::WuiContext& ctx, const Wui::WuiRe
 			Wui::Tr("panel.model.import_settings.export_textures", "Export Textures"), exportTextures, theme))
 		{
 			m_Settings.ExportTextures = exportTextures;
-			m_SettingsDirty = true;
+			{ m_SettingsDirty = true; ++m_EditRevision; }
 		}
 		y += 24.0f;
 
@@ -6142,7 +6623,7 @@ void ModelPreviewPanel::DrawNodeInspector(Wui::WuiContext& ctx, const Wui::WuiRe
 			Wui::Tr("panel.model.import_settings.import_skins", "Import Skins"), importSkins, theme))
 		{
 			m_Settings.ImportSkins = importSkins;
-			m_SettingsDirty = true;
+			{ m_SettingsDirty = true; ++m_EditRevision; }
 		}
 
 		if (stack) y += 24;
@@ -6151,7 +6632,7 @@ void ModelPreviewPanel::DrawNodeInspector(Wui::WuiContext& ctx, const Wui::WuiRe
 			Wui::Tr("panel.model.import_settings.import_animations", "Import Animations"), importAnimations, theme))
 		{
 			m_Settings.ImportAnimations = importAnimations;
-			m_SettingsDirty = true;
+			{ m_SettingsDirty = true; ++m_EditRevision; }
 		}
 		y += 30.0f;
 
@@ -6162,7 +6643,7 @@ void ModelPreviewPanel::DrawNodeInspector(Wui::WuiContext& ctx, const Wui::WuiRe
 			Wui::Tr("panel.model.import_settings.reset", "Reset Defaults"), theme))
 		{
 			m_Settings = Asset::ModelImportSettings {};
-			m_SettingsDirty = true;
+			{ m_SettingsDirty = true; ++m_EditRevision; }
 		}
 		Wui::Tooltip(ctx, resetRect, Wui::Tr("panel.model.import_settings.reset_tip", "Reset settings to system defaults."));
 
@@ -6226,7 +6707,7 @@ float ModelPreviewPanel::DrawTabClips(Wui::WuiContext& ctx, const Wui::WuiRect& 
 				Wui::Tr("panel.model.clips.save_clips", "Save to .wmodel"), theme))
 			{
 				std::string err;
-				if (Asset::WModelIO::WriteFile(m_LogicalPath, m_Data, &err))
+				if (SaveModelEdits(Animations, err))
 				{
 					AnimationSystem::ClearCache();
 					m_Status = Wui::Tr("panel.model.clips.saved", "Clips saved to .wmodel");
@@ -6280,6 +6761,7 @@ float ModelPreviewPanel::DrawTabClips(Wui::WuiContext& ctx, const Wui::WuiRect& 
 					Asset::WModelAnimation copy = m_Data.Animations[static_cast<size_t>(m_AnimClipIndex)];
 					copy.Name = copy.Name + "_copy";
 					m_Data.Animations.push_back(copy);
+					ChangeModel(Animations);
 					m_AnimClipIndex = static_cast<int>(m_Data.Animations.size() - 1);
 				}
 			}
@@ -6351,6 +6833,9 @@ float ModelPreviewPanel::DrawTabClips(Wui::WuiContext& ctx, const Wui::WuiRect& 
 			const Wui::WuiId cNameId = Wui::HashId("model.active_clip.name");
 			Wui::TextFieldA11y ca11y;
 			ca11y.Label = Wui::Tr("panel.model.clips.active_name", "Active Clip Name");
+			const auto oldName = anim.Name;
+			const auto oldDuration = anim.Duration;
+			const bool oldLoop = m_AnimLoop;
 			Wui::TextField(ctx, cNameId, { nameGroup.X + clipLabelW, nameGroup.Y,
 				std::max(0.0f, nameGroup.W - clipLabelW), nameGroup.H }, anim.Name, theme, nullptr, &ca11y);
 			if (ctx.Focus() == cNameId) ctx.SetTextInputActive(true);
@@ -6360,6 +6845,8 @@ float ModelPreviewPanel::DrawTabClips(Wui::WuiContext& ctx, const Wui::WuiRect& 
 				durationGroup.Y, std::max(0.0f, durationGroup.W - durationLabelW), durationGroup.H },
 				anim.Duration, 0.05f, 0.1f, 300.0f, theme);
 			Wui::Checkbox(ctx, Wui::HashId("model.active_clip.loop"), loopRect, loopLabel, m_AnimLoop, theme);
+			if (oldName != anim.Name || oldDuration != anim.Duration || (m_IsWClipMode && oldLoop != m_AnimLoop))
+				ChangeModel(Animations);
 
 			const float py = fields.Bounds().Y + fields.Bounds().H;
 			size_t totalKeys = 0;
@@ -6579,7 +7066,7 @@ float ModelPreviewPanel::DrawTabClips(Wui::WuiContext& ctx, const Wui::WuiRect& 
 		}
 
 		y += 10.0f;
-		DrawClipNotifiesAndMarkersCard(ctx, x, y, width, host, theme);
+		if (m_IsWClipMode) DrawClipNotifiesAndMarkersCard(ctx, x, y, width, host, theme);
 		y += 10.0f;
 		DrawSkeletonRetargetCard(ctx, x, y, width, host, theme);
 
@@ -6629,10 +7116,12 @@ float ModelPreviewPanel::DrawTabClips(Wui::WuiContext& ctx, const Wui::WuiRect& 
 				: Wui::Tr("panel.model.clip_meta.save.disabled", "Export this embedded clip to a standalone .wclip first to persist NotifyStates and SyncMarkers.")))
 		{
 			SaveCurrentClipToFile();
-			m_ClipMetaDirty = false;
-			AnimationSystem::ClearCache();
-			AnimGraphSystem::ClearCache();
-			host.Notify(Wui::TrFormat("panel.model.clip_meta.saved_notify", "Saved clip notifies & markers: {path}", { { "path", m_LogicalPath } }));
+			if (!m_StatusIsError)
+			{
+				host.RefreshAssetCatalog(m_LogicalPath);
+				AnimGraphSystem::ClearCache();
+			}
+			host.Notify(m_Status);
 		}
 		cy += rowH + gap;
 
@@ -6657,7 +7146,7 @@ float ModelPreviewPanel::DrawTabClips(Wui::WuiContext& ctx, const Wui::WuiRect& 
 			ns.StartTime = std::clamp(m_AnimTime, 0.0f, duration);
 			ns.EndTime = std::clamp(ns.StartTime + std::min(0.25f, duration * 0.25f), ns.StartTime, duration);
 			m_EditingNotifyStates.push_back(std::move(ns));
-			m_ClipMetaDirty = true;
+			ChangeModel(Animations);
 		}
 		cy += rowH + gap;
 
@@ -6671,17 +7160,17 @@ float ModelPreviewPanel::DrawTabClips(Wui::WuiContext& ctx, const Wui::WuiRect& 
 			if (Wui::TextField(ctx, nId, { ix, cy, nameW, rowH }, ns.NameStr, theme))
 			{
 				ns.Name = StringPool::Get().InternName(ns.NameStr);
-				m_ClipMetaDirty = true;
+				ChangeModel(Animations);
 			}
 			if (ctx.Focus() == nId) ctx.SetTextInputActive(true);
 			if (Wui::TextField(ctx, pId, { ix + nameW + gap, cy, nameW, rowH }, ns.Payload, theme))
-				m_ClipMetaDirty = true;
+				ChangeModel(Animations);
 			if (ctx.Focus() == pId) ctx.SetTextInputActive(true);
 			if (Wui::ActionButton(ctx, Wui::HashId(("model.clip.ns.del." + std::to_string(i)).c_str()), { ix + iw - delW, cy, delW, rowH },
 				"×", theme, true, Wui::Tr("panel.model.clip_meta.del_notify.tip", "Remove this NotifyState window."), true))
 			{
 				m_EditingNotifyStates.erase(m_EditingNotifyStates.begin() + static_cast<std::ptrdiff_t>(i));
-				m_ClipMetaDirty = true;
+				ChangeModel(Animations);
 				break;
 			}
 			cy += rowH + gap;
@@ -6695,12 +7184,12 @@ float ModelPreviewPanel::DrawTabClips(Wui::WuiContext& ctx, const Wui::WuiRect& 
 			if (Wui::DragFloat(ctx, Wui::HashId(("model.clip.ns.st." + std::to_string(i)).c_str()), { ix + stLblW, cy, tW, rowH }, ns.StartTime, 0.01f, 0.0f, duration, theme))
 			{
 				ns.EndTime = std::max(ns.EndTime, ns.StartTime);
-				m_ClipMetaDirty = true;
+				ChangeModel(Animations);
 			}
 			const float etX = ix + stLblW + tW + gap * 2.0f;
 			Wui::Label(ctx, { etX, cy + (rowH - theme.FontSizeCaption) * 0.5f }, etLbl, theme.TextMuted, theme.FontSizeCaption);
 			if (Wui::DragFloat(ctx, Wui::HashId(("model.clip.ns.et." + std::to_string(i)).c_str()), { etX + etLblW, cy, tW, rowH }, ns.EndTime, 0.01f, ns.StartTime, duration, theme))
-				m_ClipMetaDirty = true;
+				ChangeModel(Animations);
 			cy += rowH + gap * 2.0f;
 		}
 
@@ -6719,7 +7208,7 @@ float ModelPreviewPanel::DrawTabClips(Wui::WuiContext& ctx, const Wui::WuiRect& 
 			mk.Name = StringPool::Get().InternName(mk.NameStr);
 			mk.Time = std::clamp(m_AnimTime, 0.0f, duration);
 			m_EditingSyncMarkers.push_back(std::move(mk));
-			m_ClipMetaDirty = true;
+			ChangeModel(Animations);
 		}
 		cy += rowH + gap;
 
@@ -6733,16 +7222,16 @@ float ModelPreviewPanel::DrawTabClips(Wui::WuiContext& ctx, const Wui::WuiRect& 
 			if (Wui::TextField(ctx, mId, { ix, cy, nameW, rowH }, mk.NameStr, theme))
 			{
 				mk.Name = StringPool::Get().InternName(mk.NameStr);
-				m_ClipMetaDirty = true;
+				ChangeModel(Animations);
 			}
 			if (ctx.Focus() == mId) ctx.SetTextInputActive(true);
 			if (Wui::DragFloat(ctx, Wui::HashId(("model.clip.mk.t." + std::to_string(i)).c_str()), { ix + nameW + gap, cy, tW, rowH }, mk.Time, 0.01f, 0.0f, duration, theme))
-				m_ClipMetaDirty = true;
+				ChangeModel(Animations);
 			if (Wui::ActionButton(ctx, Wui::HashId(("model.clip.mk.del." + std::to_string(i)).c_str()), { ix + iw - delW, cy, delW, rowH },
 				"×", theme, true, Wui::Tr("panel.model.clip_meta.del_marker.tip", "Remove this SyncMarker."), true))
 			{
 				m_EditingSyncMarkers.erase(m_EditingSyncMarkers.begin() + static_cast<std::ptrdiff_t>(i));
-				m_ClipMetaDirty = true;
+				ChangeModel(Animations);
 				break;
 			}
 			cy += rowH + gap;
@@ -6795,7 +7284,7 @@ float ModelPreviewPanel::DrawTabClips(Wui::WuiContext& ctx, const Wui::WuiRect& 
 		{
 			const std::string ext = LowerExtension(std::filesystem::u8path(m_LogicalPath));
 			if (ext == ".wskeleton")
-				return Asset::WSkeletonIO::ReadFile(m_LogicalPath, outSkel, &outErr);
+				return CaptureSkeleton(outSkel, outErr);
 			if (ext == ".wclip")
 			{
 				Asset::WAnimationClipData cd;
@@ -6868,9 +7357,7 @@ float ModelPreviewPanel::DrawTabClips(Wui::WuiContext& ctx, const Wui::WuiRect& 
 				bool gotSrcClip = false;
 				if (m_IsWClipMode)
 				{
-					gotSrcClip = Asset::WAnimationClipIO::ReadFile(m_LogicalPath, srcClip, &err);
-					srcClip.NotifyStates = m_EditingNotifyStates;
-					srcClip.SyncMarkers = m_EditingSyncMarkers;
+					gotSrcClip = CaptureClip(srcClip);
 				}
 				else if (hasClip)
 				{
@@ -6897,7 +7384,7 @@ float ModelPreviewPanel::DrawTabClips(Wui::WuiContext& ctx, const Wui::WuiRect& 
 					for (char& ch : stem)
 						if (!(std::isalnum(static_cast<unsigned char>(ch)) || ch == '_' || ch == '-')) ch = '_';
 					std::filesystem::path outPath = outDir / (stem + ".wclip");
-					if (Asset::WAnimationClipIO::WriteFile(outPath.string(), outClip, &err))
+					if (CreateClipFile(outPath, outClip, err))
 					{
 						const std::string rel = std::filesystem::relative(outPath, World::Paths::AssetRoot(), ec).generic_string();
 						m_LastRetargetedClipPath = rel.empty() ? outPath.generic_string() : rel;
@@ -6946,32 +7433,24 @@ float ModelPreviewPanel::DrawTabClips(Wui::WuiContext& ctx, const Wui::WuiRect& 
 		y = std::max(cardStart + cardH, cy + pad);
 	}
 
-	void ModelPreviewPanel::SaveCurrentClipToFile()
+	bool ModelPreviewPanel::CaptureClip(Asset::WAnimationClipData& clipData) const
 	{
-		if (m_AnimClipIndex < 0 || static_cast<size_t>(m_AnimClipIndex) >= m_Data.Animations.size())
-			return;
-
+		if (!m_IsWClipMode || m_AnimClipIndex < 0 || static_cast<size_t>(m_AnimClipIndex) >= m_Data.Animations.size())
+			return false;
 		const auto& anim = m_Data.Animations[static_cast<size_t>(m_AnimClipIndex)];
-		Asset::WAnimationClipData clipData;
-		clipData.Name = anim.Name;
-		clipData.Duration = anim.Duration;
-		clipData.SkeletonPath = "engine/models/characters/mannequin.wskeleton";
-
-		Asset::WAnimationClipData existing;
-		if (Asset::WAnimationClipIO::ReadFile(m_LogicalPath, existing))
-		{
-			clipData.SkeletonPath = existing.SkeletonPath;
-			clipData.RootTranslation = existing.RootTranslation;
-			clipData.RootRotation = existing.RootRotation;
-			clipData.Events = existing.Events;
-		}
+		clipData = m_ClipSource;
+		if (anim.Name != (clipData.Name.empty() ? std::filesystem::path(m_LogicalPath).stem().string() : clipData.Name))
+			clipData.Name = anim.Name;
+		if (anim.Duration != std::max(0.05f, clipData.Duration)) clipData.Duration = anim.Duration;
+		clipData.Loop = m_AnimLoop;
 		clipData.NotifyStates = m_EditingNotifyStates;
 		clipData.SyncMarkers = m_EditingSyncMarkers;
 
-		clipData.Channels.reserve(anim.Channels.size());
+		// A preview mesh may contain only a subset of the source skeleton. A
+		// metadata edit must not rebuild source tracks from preview channels.
 		for (const auto& ch : anim.Channels)
 		{
-			if (ch.TargetNode >= m_Data.Nodes.size())
+			if (!m_EditedClipNodes.count(ch.TargetNode) || ch.TargetNode >= m_Data.Nodes.size())
 				continue;
 			const std::string boneName = m_Data.Nodes[ch.TargetNode].Name;
 			if (boneName.empty())
@@ -7015,17 +7494,36 @@ float ModelPreviewPanel::DrawTabClips(Wui::WuiContext& ctx, const Wui::WuiRect& 
 			}
 		}
 
-		std::string saveErr;
-		if (Asset::WAnimationClipIO::WriteFile(m_LogicalPath, clipData, &saveErr))
+		return true;
+	}
+
+	void ModelPreviewPanel::SaveCurrentClipToFile()
+	{
+		std::string error;
+		Asset::WAnimationClipData draft, verify;
+		const auto disk = ModelAssetTarget(m_LogicalPath);
+		const auto bytes = CaptureClip(draft) ? Asset::WAnimationClipIO::SerializeEdits(draft,
+			AssetBytes(m_AnimationBaseline), m_AnimationBaseline.size(), &error) : std::vector<uint8_t>();
+		const auto encoded = AssetString(bytes);
+		if (bytes.empty() || !Asset::WAnimationClipIO::Parse(bytes.data(), bytes.size(), verify, &error)
+			|| !AssetDraftIO::Write(disk, encoded, error, &m_AnimationBaseline)
+			|| !Asset::WAnimationClipIO::ReadFile(disk.string(), verify, &error)
+			|| verify.Identity != draft.Identity || verify.Channels.size() != draft.Channels.size()
+			|| verify.NotifyStates.size() != draft.NotifyStates.size() || verify.SyncMarkers.size() != draft.SyncMarkers.size())
 		{
-			m_Status = Wui::Tr("panel.model.clips.saved_file", "Saved animation clip to ") + m_LogicalPath;
-			m_StatusIsError = false;
-		}
-		else
-		{
-			m_Status = Wui::Tr("panel.model.clips.failure", "Save failed: ") + saveErr;
+			m_Status = Wui::Tr("panel.model.clips.failure", "Save failed: ") + (error.empty() ? disk.u8string() : error);
 			m_StatusIsError = true;
+			return;
 		}
+		m_AnimationBaseline = encoded;
+		m_ClipSource = std::move(verify);
+		m_EditedClipNodes.clear();
+		m_ModelChanges = 0;
+		m_ClipMetaDirty = false;
+		AnimationSystem::ClearCache();
+		AnimGraphSystem::ClearCache();
+		m_Status = Wui::Tr("panel.model.clips.saved_file", "Saved animation clip to ") + disk.u8string();
+		m_StatusIsError = false;
 	}
 
 	void ModelPreviewPanel::ExportModelDialog(PanelHost& host)
@@ -7083,20 +7581,54 @@ float ModelPreviewPanel::DrawTabClips(Wui::WuiContext& ctx, const Wui::WuiRect& 
 			if (!std::isalnum(static_cast<unsigned char>(c)) && c != '_') c = '_';
 
 		std::filesystem::path dir = World::Paths::AssetRoot() / "animation";
-		if (!std::filesystem::exists(dir))
-			std::filesystem::create_directories(dir);
 		std::filesystem::path target = dir / (cleanName + ".wclip");
 
 		Asset::WSkeletonData skeleton;
 		std::vector<Asset::WAnimationClipData> extractedClips;
-		Asset::WSkeletonIO::ExtractSkeletonAndClips(m_Data, skeleton, extractedClips);
-
-		std::string skelPath = (dir / (std::filesystem::path(m_LogicalPath).stem().string() + ".wskeleton")).generic_string();
-		if (!std::filesystem::exists(skelPath))
+		std::string err;
+		if (!Asset::WSkeletonIO::ExtractSkeletonAndClips(m_Data, skeleton, extractedClips, &err) || extractedClips.empty())
 		{
-			std::string skelErr;
-			Asset::WSkeletonIO::WriteFile(skelPath, skeleton, &skelErr);
+			m_Status = Wui::Tr("panel.model.clips.export_failed", "Export failed: ") + err;
+			m_StatusIsError = true;
+			return;
+		}
+		const auto skelDisk = dir / (std::filesystem::path(m_LogicalPath).stem().string() + ".wskeleton");
+		const auto skelPath = skelDisk.lexically_relative(Paths::AssetRoot()).generic_string();
+		std::error_code existsError;
+		if (std::filesystem::exists(target, existsError) || existsError)
+		{
+			m_Status = Wui::Tr("panel.model.clips.export_failed", "Export failed: ") + target.u8string();
+			m_StatusIsError = true;
+			return;
+		}
+		if (!std::filesystem::exists(skelDisk, existsError))
+		{
+			Asset::WSkeletonData check;
+			skeleton.Identity = GenerateAssetId();
+			const auto bytes = Asset::WSkeletonIO::Serialize(skeleton);
+			if (!Asset::WSkeletonIO::Parse(bytes.data(), bytes.size(), check, &err)
+				|| !AssetDraftIO::Write(skelDisk, AssetString(bytes), err, nullptr, true)
+				|| !Asset::WSkeletonIO::ReadFile(skelDisk.string(), check, &err)
+				|| Asset::WSkeletonIO::Serialize(check) != bytes)
+			{
+				m_Status = Wui::Tr("panel.model.clips.export_failed", "Export failed: ") + err;
+				m_StatusIsError = true;
+				return;
+			}
 			host.RefreshAssetCatalog(skelPath);
+		}
+		else
+		{
+			Asset::WSkeletonData existing;
+			if (!Asset::WSkeletonIO::ReadFile(skelDisk.string(), existing, &err)
+				|| skeleton.Bones.size() != existing.Bones.size()
+				|| !std::equal(skeleton.Bones.begin(), skeleton.Bones.end(), existing.Bones.begin(),
+					[](const auto& a, const auto& b) { return a.NameStr == b.NameStr && a.ParentIndex == b.ParentIndex; }))
+			{
+				m_Status = Wui::Tr("panel.model.clips.export_failed", "Export failed: ") + skelDisk.u8string() + " " + err;
+				m_StatusIsError = true;
+				return;
+			}
 		}
 
 		Asset::WAnimationClipData toWrite;
@@ -7117,12 +7649,11 @@ float ModelPreviewPanel::DrawTabClips(Wui::WuiContext& ctx, const Wui::WuiRect& 
 			toWrite.SkeletonPath = skelPath;
 		}
 
-		std::string err;
-		if (Asset::WAnimationClipIO::WriteFile(target.generic_string(), toWrite, &err))
+		if (CreateClipFile(target, toWrite, err))
 		{
 			m_Status = Wui::Tr("panel.model.clips.exported", "Exported clip to ") + target.generic_string();
 			m_StatusIsError = false;
-			host.RefreshAssetCatalog(target.generic_string());
+			host.RefreshAssetCatalog(target.lexically_relative(Paths::AssetRoot()).generic_string());
 		}
 		else
 		{
@@ -7138,14 +7669,13 @@ float ModelPreviewPanel::DrawTabClips(Wui::WuiContext& ctx, const Wui::WuiRect& 
 			if (!std::isalnum(static_cast<unsigned char>(c)) && c != '_') c = '_';
 
 		std::filesystem::path dir = World::Paths::AssetRoot() / "animation";
-		if (!std::filesystem::exists(dir))
-			std::filesystem::create_directories(dir);
 		std::filesystem::path target = dir / (cleanName + ".wclip");
 
 		Asset::WAnimationClipData clip;
 		clip.Name = cleanName;
 		clip.Duration = std::max(0.1f, m_NewClipDurationBuffer);
-		clip.SkeletonPath = "engine/models/characters/mannequin.wskeleton";
+		clip.SkeletonPath = m_IsWClipMode ? m_ClipSource.SkeletonPath
+			: !m_BoneToNode.empty() ? m_LogicalPath : "engine/models/characters/mannequin.wskeleton";
 
 		if (m_DataValid && !m_Data.Nodes.empty())
 		{
@@ -7164,13 +7694,14 @@ float ModelPreviewPanel::DrawTabClips(Wui::WuiContext& ctx, const Wui::WuiRect& 
 		}
 
 		std::string err;
-		if (Asset::WAnimationClipIO::WriteFile(target.generic_string(), clip, &err))
+		if (CreateClipFile(target, clip, err))
 		{
 			m_Status = Wui::Tr("panel.model.clips.created", "Created animation clip: ") + target.generic_string();
 			m_StatusIsError = false;
 			m_NewClipOpen = false;
-			host.RefreshAssetCatalog(target.generic_string());
-			host.OpenModelPreview(target.generic_string());
+			const auto logical = target.lexically_relative(Paths::AssetRoot()).generic_string();
+			host.RefreshAssetCatalog(logical);
+			host.OpenModelPreview(logical);
 		}
 		else
 		{

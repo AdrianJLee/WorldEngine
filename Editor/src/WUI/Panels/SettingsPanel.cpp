@@ -28,6 +28,10 @@
 #include <cstdio>
 #include <cstdlib>
 #include <limits>
+#include <fstream>
+#ifdef _WIN32
+#include <Windows.h>
+#endif
 
 namespace World
 {
@@ -59,9 +63,9 @@ namespace World
 				return rect;
 			}
 
-			bool Button(const char* id, const std::string& label, const std::string& tip, bool selected = false)
+			bool Button(const char* id, const std::string& label, const std::string& tip, bool selected = false, bool enabled = true)
 			{
-				return Wui::ButtonEx(Context, Wui::HashId(id), Place(label), label, Theme, true, selected, tip);
+				return Wui::ButtonEx(Context, Wui::HashId(id), Place(label), label, Theme, enabled, selected, tip);
 			}
 		};
 
@@ -135,9 +139,184 @@ namespace World
 		}
 	}
 
+	bool SettingsPanel::CommitManifest(const std::filesystem::path& path, bool imports,
+		Asset::ProjectManifest& edits, std::string& error)
+	{
+		if (!m_DiskBaseline)
+		{
+			error = "No valid project manifest was loaded. Reopen settings after repairing project.we.yaml.";
+			return false;
+		}
+
+		// Keep the revision used for the merge pinned while reading its typed
+		// values. The engine compares those exact bytes again during publication.
+		Asset::ProjectManifest current;
+		std::string expected;
+		{
+#ifdef _WIN32
+			struct ReadPin
+			{
+				HANDLE File;
+				~ReadPin() { if (File != INVALID_HANDLE_VALUE) CloseHandle(File); }
+			} pin { CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+				OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr) };
+			if (pin.File == INVALID_HANDLE_VALUE)
+			{
+				error = "Manifest missing or in use. Draft retained. " + path.u8string();
+				return false;
+			}
+#endif
+			std::ifstream input(path, std::ios::binary);
+			expected.assign(std::istreambuf_iterator<char>(input), {});
+			if (!input.is_open() || input.bad() || expected.empty())
+			{
+				error = "Cannot read manifest. Draft retained. " + path.u8string();
+				return false;
+			}
+			if (!Asset::ProjectManifest::Load(path, &current, &error)) return false;
+		}
+
+		// Loaded runtime values can differ from the file. Compare edits to the
+		// original controls, and concurrent changes to the original disk values.
+		const auto merge = [&](const char* name, const auto& initial, const auto& edited,
+			const auto& original, auto& latest)
+		{
+			if (edited == initial || edited == latest) return true;
+			if (latest != original)
+			{
+				error = (Wui::GetLanguage().rfind("zh", 0) == 0
+					? "磁盘上的同一设置已更改，已保留草稿。请检查后重试或采用磁盘版本。"
+					: "The same setting changed on disk. Draft retained. Review and retry or use disk. ")
+					+ std::string(name);
+				return false;
+			}
+			latest = edited;
+			return true;
+		};
+#define MERGE_SETTING(field) if (!merge(#field, m_EditorBaseline.field, edits.field, m_DiskBaseline->field, current.field)) return false
+		if (imports)
+		{
+			MERGE_SETTING(ImportDefaults.Scale);
+			MERGE_SETTING(ImportDefaults.UpAxis);
+			MERGE_SETTING(ImportDefaults.ExportMaterials);
+			MERGE_SETTING(ImportDefaults.ExportTextures);
+			MERGE_SETTING(ImportDefaults.ImportAnimations);
+			MERGE_SETTING(ImportDefaults.ImportSkins);
+			MERGE_SETTING(ImportDefaults.AnimationSampleRate);
+			MERGE_SETTING(ImportDefaults.GenerateNormals);
+			MERGE_SETTING(ImportDefaults.ReuseMaterials);
+			MERGE_SETTING(ImportDefaults.ReuseTextures);
+			MERGE_SETTING(ImportDefaults.SharedMaterialFolder);
+			MERGE_SETTING(ImportDefaults.GenerateCollision);
+			MERGE_SETTING(ImportDefaults.DefaultCollisionType);
+			MERGE_SETTING(ImportDefaults.ConvexHullCount);
+			MERGE_SETTING(ImportDefaults.ConvexConcavityThreshold);
+		}
+		else
+		{
+			MERGE_SETTING(Id);
+			MERGE_SETTING(Version);
+			MERGE_SETTING(DisplayName);
+			MERGE_SETTING(ContentRoot);
+			MERGE_SETTING(StartScene);
+			MERGE_SETTING(UiEntry);
+			MERGE_SETTING(Renderer);
+			MERGE_SETTING(Packages);
+			MERGE_SETTING(Plugins.Enabled);
+			MERGE_SETTING(Plugins.Shipped);
+			MERGE_SETTING(Plugins.TolerateMissing);
+			MERGE_SETTING(Rendering.Culling);
+			MERGE_SETTING(Rendering.Shadows);
+			MERGE_SETTING(Rendering.ShadowMapSize);
+			MERGE_SETTING(Rendering.MaxDirectionalLights);
+			MERGE_SETTING(Rendering.MaxPointLights);
+			MERGE_SETTING(Rendering.GpuTiming);
+			MERGE_SETTING(Rendering.Vsync);
+			MERGE_SETTING(Rendering.Instancing);
+			MERGE_SETTING(Rendering.OpenGLPresentWaitMs);
+			MERGE_SETTING(Rendering.VulkanPresentWaitMs);
+			MERGE_SETTING(Rendering.Anisotropy);
+			MERGE_SETTING(Rendering.Msaa);
+			MERGE_SETTING(Rendering.RenderScale);
+			MERGE_SETTING(Physics.FixedStepHz);
+			MERGE_SETTING(Physics.Gravity);
+			MERGE_SETTING(Physics.Multithreaded);
+			MERGE_SETTING(Physics.Cloth.Mode);
+			MERGE_SETTING(Physics.Cloth.BudgetMs);
+			MERGE_SETTING(Physics.Channels.ChannelNames);
+			MERGE_SETTING(Physics.Channels.ChannelTypes);
+			MERGE_SETTING(Physics.Channels.Matrix);
+			MERGE_SETTING(Physics.Channels.Profiles);
+			MERGE_SETTING(Streaming.ViewDistance);
+			MERGE_SETTING(Streaming.UnloadDistance);
+			MERGE_SETTING(Streaming.TimeBudgetMs);
+			MERGE_SETTING(Streaming.AsyncIO);
+			MERGE_SETTING(Streaming.CellSize);
+			MERGE_SETTING(Streaming.Plane);
+			MERGE_SETTING(Streaming.MaxConcurrentLoads);
+			MERGE_SETTING(Window.Title);
+			MERGE_SETTING(Window.Width);
+			MERGE_SETTING(Window.Height);
+			MERGE_SETTING(Window.Fullscreen);
+			MERGE_SETTING(Window.Resizable);
+			MERGE_SETTING(Packaging.DefaultProfile);
+			MERGE_SETTING(Packaging.StripSourceTextures);
+			MERGE_SETTING(Packaging.OutputDir);
+			MERGE_SETTING(Input.MapPath);
+			MERGE_SETTING(Input.DefaultDeadZone);
+			MERGE_SETTING(Input.MouseSensitivity);
+			MERGE_SETTING(Input.InvertMouseY);
+			MERGE_SETTING(Input.PairingMode);
+			MERGE_SETTING(Input.EnableGamepad);
+			MERGE_SETTING(Audio.MasterVolume);
+			MERGE_SETTING(Audio.MusicVolume);
+			MERGE_SETTING(Audio.SfxVolume);
+			MERGE_SETTING(Audio.VoiceVolume);
+			MERGE_SETTING(Audio.UiVolume);
+			MERGE_SETTING(Audio.AmbienceVolume);
+			MERGE_SETTING(Audio.SpatialAudioEnabled);
+			MERGE_SETTING(Audio.MultiRayOcclusion);
+			MERGE_SETTING(Audio.MaxPhysicalVoices);
+			MERGE_SETTING(Audio.DopplerScale);
+			MERGE_SETTING(Navigation.DefaultAgentRadius);
+			MERGE_SETTING(Navigation.DefaultAgentHeight);
+			MERGE_SETTING(Navigation.MaxClimbSlopeDeg);
+			MERGE_SETTING(Navigation.StepHeight);
+			MERGE_SETTING(Navigation.VoxelSize);
+			MERGE_SETTING(Navigation.AutoRebuildOnLoad);
+			MERGE_SETTING(Scripting.HotReloadEnabled);
+			MERGE_SETTING(Scripting.HotReloadPollIntervalMs);
+			MERGE_SETTING(Scripting.SandboxInstructionLimit);
+			MERGE_SETTING(Scripting.SandboxTimeLimitMs);
+			MERGE_SETTING(Scripting.GenerateLuaStubsOnStart);
+			MERGE_SETTING(Localization.DefaultLocale);
+			MERGE_SETTING(Localization.FallbackLocale);
+			MERGE_SETTING(Localization.SupportedLocales);
+		}
+#undef MERGE_SETTING
+		if (!Asset::ProjectManifest::SaveIfUnchanged(path, current, expected, &error)) return false;
+		edits = current;
+		if (imports)
+		{
+			m_DiskBaseline->ImportDefaults = m_EditorBaseline.ImportDefaults =
+				m_Manifest.ImportDefaults = current.ImportDefaults;
+		}
+		else
+		{
+			// An import draft may still be pending while project settings flush.
+			if (m_ImportDirty) current.ImportDefaults = m_DiskBaseline->ImportDefaults;
+			m_DiskBaseline = current;
+			if (m_ImportDirty) current.ImportDefaults = m_EditorBaseline.ImportDefaults;
+			m_EditorBaseline = current;
+			if (m_ImportDirty) current.ImportDefaults = m_Manifest.ImportDefaults;
+			else Asset::ModelImportSettings::SetProjectDefaults(current.ImportDefaults);
+			m_Manifest = std::move(current);
+		}
+		return true;
+	}
+
 	bool SettingsPanel::FlushPendingSave(std::string* message)
 	{
-		m_PendingSave = false;
 		if (!m_Host)
 		{
 			const std::string err = "settings panel is not wired to a host";
@@ -150,6 +329,7 @@ namespace World
 		std::string saveMessage;
 		if (m_Host->SaveProjectSettingsSnapshot(m_Manifest, &saveMessage))
 		{
+			m_PendingSave = false;
 			m_Status = Wui::Tr("settings.status.saved", "Saved automatically to project.we.yaml");
 			m_StatusIsError = false;
 			if (message) *message = saveMessage;
@@ -162,6 +342,42 @@ namespace World
 		m_StatusIsError = true;
 		if (message) *message = m_Status;
 		return false;
+	}
+
+	bool SettingsPanel::FlushBeforeClose(std::string* message)
+	{
+		if (message) message->clear();
+		m_SaveFailure.clear();
+		std::string detail;
+		if (m_PendingSave && !FlushPendingSave(&detail))
+		{
+			m_SaveFailure = detail;
+			if (message) *message = detail;
+			return false;
+		}
+		if (!m_ImportDirty) return true;
+		detail.clear();
+		if (!m_Host || !m_Host->SaveProjectImportDefaults(m_Manifest.ImportDefaults, &detail))
+		{
+			m_SaveFailure = detail.empty() ? Wui::Tr("settings.status.save_failed", "Save failed") : detail;
+			m_Status = m_SaveFailure;
+			m_StatusIsError = true;
+			if (message) *message = m_SaveFailure;
+			return false;
+		}
+		m_ImportDirty = false;
+		m_Status = Wui::Tr("settings.status.saved", "Saved automatically to project.we.yaml");
+		m_StatusIsError = false;
+		return true;
+	}
+
+	void SettingsPanel::MarkImportDirty()
+	{
+		m_ImportDirty = true;
+		m_SaveFailure.clear();
+		m_LastChangeSeconds = SettingsNowSeconds();
+		m_Status = Wui::Tr("settings.import.pending", "Pending save — the importer still uses the saved defaults.");
+		m_StatusIsError = false;
 	}
 
 	void SettingsPanel::RegisterImportSettings()
@@ -203,13 +419,21 @@ namespace World
 			descriptor.Step = step;
 			return descriptor;
 		};
-		auto registerRow = [&registry](SettingDescriptor descriptor, ReadFn read, WriteFn write,
+		auto registerRow = [this, &registry](SettingDescriptor descriptor, ReadFn read, WriteFn write,
 			FlagFn isDefault, FlagFn reset)
 		{
 			descriptor.Read = std::move(read);
-			descriptor.Write = std::move(write);
+			descriptor.Write = [this, write = std::move(write)](const std::string& value, std::string* error) {
+				if (!write(value, error)) return false;
+				MarkImportDirty();
+				return true;
+			};
 			descriptor.IsDefault = std::move(isDefault);
-			descriptor.Reset = std::move(reset);
+			descriptor.Reset = [this, reset = std::move(reset)] {
+				if (!reset()) return false;
+				MarkImportDirty();
+				return true;
+			};
 			registry.Register(std::move(descriptor));
 		};
 
@@ -220,11 +444,12 @@ namespace World
 			[this] { return std::to_string(m_Manifest.ImportDefaults.Scale); },
 			[this](const std::string& value, std::string* error)
 			{
-				const float parsed = std::strtof(value.c_str(), nullptr);
-				if (!std::isfinite(parsed) || parsed <= 0.0f)
+				char* end = nullptr;
+				const float parsed = std::strtof(value.c_str(), &end);
+				if (end == value.c_str() || *end || !std::isfinite(parsed) || parsed < .001f || parsed > 1000.f)
 				{
 					if (error) *error = Wui::Tr("settings.import.model.scale.error",
-						"Scale must be a positive number");
+						"Scale must be between 0.001 and 1000.");
 					return false;
 				}
 				m_Manifest.ImportDefaults.Scale = parsed;
@@ -348,6 +573,11 @@ namespace World
 		page.Search = "ui_entry";
 	}
 
+	bool SettingsPanel::CanEditWorld() const
+	{
+		return m_Host && !m_Host->IsReadOnlyMode() && m_Host->GetActiveScene() != nullptr;
+	}
+
 	void SettingsPanel::RegisterUiEntry(bool world)
 	{
 		using namespace Settings;
@@ -367,7 +597,7 @@ namespace World
 			return scene ? scene->GetWorldSettings().UiEntry : std::string();
 		};
 		const auto enabled = [this, world]() {
-			return m_Host && !m_Host->IsReadOnlyMode() && (!world || m_Host->GetActiveScene() != nullptr);
+			return world ? CanEditWorld() : m_Host && !m_Host->IsReadOnlyMode();
 		};
 		descriptor.IsEnabled = enabled;
 		descriptor.DisabledReason = "Stop Play or Simulate and open an editable level.";
@@ -382,7 +612,7 @@ namespace World
 				if (error) *error = message;
 				return false;
 			};
-			if (!enabled()) return fail("UI entry is read-only while playing or without a level");
+			if (!enabled()) return fail(Wui::Tr("settings.world.stop_first", "Stop Play or Simulate and open an editable level."));
 			const auto decision = UI::ResolveUiEntry(value, {});
 			if (decision.Mode == UI::UiEntryMode::Invalid) return fail(decision.Error);
 			if (decision.Mode == UI::UiEntryMode::Document)
@@ -456,7 +686,7 @@ namespace World
 				const Scene* scene = worldOf();
 				return (scene && scene->GetWorldSettings().PhysicsDebug) ? "true" : "false";
 			};
-			descriptor.Write = [worldOf](const std::string& value, std::string* error)
+			descriptor.Write = [this, worldOf](const std::string& value, std::string* error)
 			{
 				Scene* scene = worldOf();
 				if (!scene)
@@ -466,6 +696,7 @@ namespace World
 					return false;
 				}
 				scene->GetWorldSettings().PhysicsDebug = value == "true";
+				if (CanEditWorld()) m_Host->MarkDocumentDirty();
 				return true;
 			};
 			descriptor.IsDefault = [worldOf]
@@ -473,17 +704,45 @@ namespace World
 				const Scene* scene = worldOf();
 				return !scene || !scene->GetWorldSettings().PhysicsDebug;
 			};
-			descriptor.Reset = [worldOf]
+			descriptor.Reset = [this, worldOf]
 			{
-				Scene* scene = worldOf();
-				if (!scene) return false;
-				scene->GetWorldSettings().PhysicsDebug = false;
+				if (!CanEditWorld()) return false;
+				worldOf()->GetWorldSettings().PhysicsDebug = false;
+				m_Host->MarkDocumentDirty();
 				return true;
 			};
 			descriptor.IsEnabled = [worldOf] { return worldOf() != nullptr; };
 			descriptor.DisabledReason = "No scene is open — open a .wlevel first";
 			registry.Register(std::move(descriptor));
 		}
+
+		// The registry is also used outside the property rows. Guard both the
+		// displayed state and the actual write/reset against a runtime clone.
+		const auto registerPersistent = [this, &registry](SettingDescriptor descriptor) {
+			const auto enabled = [this, dependency = descriptor.IsEnabled] {
+				return CanEditWorld() && (!dependency || dependency());
+			};
+			descriptor.IsEnabled = enabled;
+			descriptor.Write = [this, enabled, write = std::move(descriptor.Write)](const std::string& value, std::string* error) {
+				if (!enabled())
+				{
+					if (error) *error = CanEditWorld()
+						? Wui::Tr("settings.world.physics.gravity.disabled", "Switch Scene Gravity to Custom first.")
+						: Wui::Tr("settings.world.stop_first", "Stop Play or Simulate and open an editable level.");
+					return false;
+				}
+				if (!write(value, error)) return false;
+				m_Host->MarkDocumentDirty();
+				return true;
+			};
+			if (descriptor.Reset)
+				descriptor.Reset = [this, enabled, reset = std::move(descriptor.Reset)] {
+					if (!enabled() || !reset()) return false;
+					m_Host->MarkDocumentDirty();
+					return true;
+				};
+			registry.Register(std::move(descriptor));
+		};
 
 		auto modeIsCustom = [worldOf]()
 		{
@@ -513,6 +772,11 @@ namespace World
 						"No scene is open — open a .wlevel first");
 					return false;
 				}
+				if (value != "project" && value != "custom")
+				{
+					if (error) *error = Wui::Tr("settings.world.gravity_invalid", "Choose Follow project or Custom.");
+					return false;
+				}
 				if (value == "custom")
 				{
 					if (!scene->GetWorldSettings().HasGravityOverride())
@@ -532,9 +796,8 @@ namespace World
 				scene->GetWorldSettings().Gravity = std::numeric_limits<float>::quiet_NaN();
 				return true;
 			};
-			descriptor.IsEnabled = [worldOf] { return worldOf() != nullptr; };
-			descriptor.DisabledReason = "No scene is open — open a .wlevel first";
-			registry.Register(std::move(descriptor));
+			descriptor.DisabledReason = "Stop Play or Simulate and open an editable level.";
+			registerPersistent(std::move(descriptor));
 		}
 		{
 			SettingDescriptor descriptor;
@@ -567,11 +830,12 @@ namespace World
 						"No scene is open — open a .wlevel first");
 					return false;
 				}
-				const float parsed = std::strtof(value.c_str(), nullptr);
-				if (!std::isfinite(parsed))
+				char* end = nullptr;
+				const float parsed = std::strtof(value.c_str(), &end);
+				if (end == value.c_str() || *end || !std::isfinite(parsed) || parsed < -100.f || parsed > 100.f)
 				{
 					if (error) *error = Wui::Tr("settings.world.physics.gravity.error",
-						"Gravity must be a finite number");
+						"Gravity must be between -100 and 100 m/s².");
 					return false;
 				}
 				scene->GetWorldSettings().Gravity = parsed;
@@ -579,7 +843,7 @@ namespace World
 			};
 			descriptor.IsEnabled = [modeIsCustom] { return modeIsCustom(); };
 			descriptor.DisabledReason = "Gravity mode is 'Follow project' — switch it to Custom first";
-			registry.Register(std::move(descriptor));
+			registerPersistent(std::move(descriptor));
 		}
 		{
 			SettingDescriptor descriptor;
@@ -628,9 +892,8 @@ namespace World
 				scene->GetWorldSettings().LevelScript.clear();
 				return true;
 			};
-			descriptor.IsEnabled = [worldOf] { return worldOf() != nullptr; };
-			descriptor.DisabledReason = "No scene is open — open a .wlevel first";
-			registry.Register(std::move(descriptor));
+			descriptor.DisabledReason = "Stop Play or Simulate and open an editable level.";
+			registerPersistent(std::move(descriptor));
 		}
 	}
 
@@ -638,7 +901,7 @@ namespace World
 	{
 		if (m_Manifest.Physics.Channels.Profiles.empty())
 		{
-			m_Manifest.Physics.Channels = Asset::CollisionChannelConfig::Default();
+			m_Manifest.Physics.Channels.Profiles = Asset::CollisionChannelConfig::Default().Profiles;
 		}
 	}
 
@@ -716,8 +979,7 @@ namespace World
 			if (!channels.ChannelNames[i].empty())
 			{
 				activeAllChannels.push_back(i);
-				if (channels.GetChannelType(i) == Asset::CollisionChannelType::Trace ||
-					i >= Asset::CollisionChannelConfig::kTraceChannelStart)
+				if (channels.GetChannelType(i) == Asset::CollisionChannelType::Trace)
 				{
 					activeTraceChannels.push_back(i);
 				}
@@ -727,13 +989,6 @@ namespace World
 				}
 			}
 		}
-		if (activeObjectChannels.empty())
-		{
-			channels.SetChannelName(0, "Default");
-			channels.SetChannelType(0, Asset::CollisionChannelType::Object);
-			activeObjectChannels.push_back(0);
-			activeAllChannels.push_back(0);
-		}
 
 		CollisionToolbar tools { ctx, theme, subPage };
 
@@ -742,19 +997,21 @@ namespace World
 		const bool isAll = (m_ChannelFilter == 2);
 
 		if (tools.Button("settings.collision.filter.obj",
-			Wui::Tr("settings.collision.filter.obj", "Object Channels (0..47)"),
+			Wui::Tr("settings.collision.filter.obj", "Object Channels"),
 			Wui::Tr("settings.collision.filter.obj.tooltip",
 				"Filter to Object channels (physical rigid bodies and collision shapes)"), isObj))
 		{
 			m_ChannelFilter = 0;
+			m_ChannelsScrollY = m_CollisionScrollY = 0.f;
 		}
 
 		if (tools.Button("settings.collision.filter.trace",
-			Wui::Tr("settings.collision.filter.trace", "Trace Channels (48..63)"),
+			Wui::Tr("settings.collision.filter.trace", "Trace Channels"),
 			Wui::Tr("settings.collision.filter.trace.tooltip",
 				"Filter to Trace channels (Visibility, Camera, WeaponBullet, rays and sweep queries)"), isTrace))
 		{
 			m_ChannelFilter = 1;
+			m_ChannelsScrollY = m_CollisionScrollY = 0.f;
 		}
 
 		if (tools.Button("settings.collision.filter.all",
@@ -763,6 +1020,7 @@ namespace World
 				"Display full 64-channel cross-category matrix"), isAll))
 		{
 			m_ChannelFilter = 2;
+			m_ChannelsScrollY = m_CollisionScrollY = 0.f;
 		}
 
 		const auto countLabel = Wui::TrFormat("settings.collision.count", "{count} active ({objects} object, {traces} trace)",
@@ -783,50 +1041,25 @@ namespace World
 			commitPhysics();
 		}
 
-		if (tools.Button("settings.collision.all_block", Wui::Tr("settings.collision.all_block", "All Block"),
-			Wui::Tr("settings.collision.all_block.tooltip", "Set collision response between active channels to Block")))
-		{
-			const auto& targetCols = (m_ChannelFilter == 1)
-				? (activeObjectChannels.empty() ? activeTraceChannels : activeObjectChannels)
-				: ((m_ChannelFilter == 0) ? activeObjectChannels : activeAllChannels);
-			const auto& targetRows = (m_ChannelFilter == 1) ? activeTraceChannels
-				: ((m_ChannelFilter == 0) ? activeObjectChannels : activeAllChannels);
-
-			for (uint8_t a : targetRows)
-				for (uint8_t b : targetCols)
-					channels.SetCollisionResponse(a, b, Asset::CollisionResponse::Block);
+		const auto& matrixRows = m_ChannelFilter == 1 ? activeTraceChannels :
+			m_ChannelFilter == 0 ? activeObjectChannels : activeAllChannels;
+		const auto& matrixCols = m_ChannelFilter == 2 ? activeAllChannels : activeObjectChannels;
+		const bool isSymmetric = m_ChannelFilter != 1;
+		const auto batch = [&](const char* id, const std::string& label, const std::string& tip, Asset::CollisionResponse response) {
+			const bool enabled = !matrixRows.empty() && !matrixCols.empty();
+			if (!tools.Button(id, label, enabled ? tip : Wui::Tr("settings.collision.no_pairs",
+				"No active channel pairs match this filter."), false, enabled)) return;
+			for (const uint8_t a : matrixRows)
+				for (const uint8_t b : matrixCols)
+					channels.SetCollisionResponse(a, b, response);
 			commitPhysics();
-		}
-
-		if (tools.Button("settings.collision.all_overlap", Wui::Tr("settings.collision.all_overlap", "All Overlap"),
-			Wui::Tr("settings.collision.all_overlap.tooltip", "Set collision response between active channels to Overlap")))
-		{
-			const auto& targetCols = (m_ChannelFilter == 1)
-				? (activeObjectChannels.empty() ? activeTraceChannels : activeObjectChannels)
-				: ((m_ChannelFilter == 0) ? activeObjectChannels : activeAllChannels);
-			const auto& targetRows = (m_ChannelFilter == 1) ? activeTraceChannels
-				: ((m_ChannelFilter == 0) ? activeObjectChannels : activeAllChannels);
-
-			for (uint8_t a : targetRows)
-				for (uint8_t b : targetCols)
-					channels.SetCollisionResponse(a, b, Asset::CollisionResponse::Overlap);
-			commitPhysics();
-		}
-
-		if (tools.Button("settings.collision.all_ignore", Wui::Tr("settings.collision.all_ignore", "All Ignore"),
-			Wui::Tr("settings.collision.all_ignore.tooltip", "Set collision response between active channels to Ignore")))
-		{
-			const auto& targetCols = (m_ChannelFilter == 1)
-				? (activeObjectChannels.empty() ? activeTraceChannels : activeObjectChannels)
-				: ((m_ChannelFilter == 0) ? activeObjectChannels : activeAllChannels);
-			const auto& targetRows = (m_ChannelFilter == 1) ? activeTraceChannels
-				: ((m_ChannelFilter == 0) ? activeObjectChannels : activeAllChannels);
-
-			for (uint8_t a : targetRows)
-				for (uint8_t b : targetCols)
-					channels.SetCollisionResponse(a, b, Asset::CollisionResponse::Ignore);
-			commitPhysics();
-		}
+		};
+		batch("settings.collision.all_block", Wui::Tr("settings.collision.all_block", "All Block"),
+			Wui::Tr("settings.collision.all_block.tooltip", "Block every pair in the filtered matrix."), Asset::CollisionResponse::Block);
+		batch("settings.collision.all_overlap", Wui::Tr("settings.collision.all_overlap", "All Overlap"),
+			Wui::Tr("settings.collision.all_overlap.tooltip", "Overlap every pair in the filtered matrix."), Asset::CollisionResponse::Overlap);
+		batch("settings.collision.all_ignore", Wui::Tr("settings.collision.all_ignore", "All Ignore"),
+			Wui::Tr("settings.collision.all_ignore.tooltip", "Ignore every pair in the filtered matrix."), Asset::CollisionResponse::Ignore);
 
 		const std::string viewLabel = m_CollisionTriangleOnly
 			? Wui::Tr("settings.collision.view_triangle", "View: Triangle")
@@ -917,8 +1150,14 @@ namespace World
 			std::vector<uint8_t> channelsToDisplay;
 			if (m_ShowAllChannels)
 			{
-				for (uint8_t i = rangeStart; i < rangeEnd; ++i)
-					channelsToDisplay.push_back(i);
+				for (uint8_t i = 0; i < Asset::CollisionChannelConfig::kMaxChannels; ++i)
+				{
+					const bool trace = channels.ChannelNames[i].empty()
+						? i >= Asset::CollisionChannelConfig::kTraceChannelStart
+						: channels.GetChannelType(i) == Asset::CollisionChannelType::Trace;
+					if (m_ChannelFilter == 2 || trace == (m_ChannelFilter == 1))
+						channelsToDisplay.push_back(i);
+				}
 			}
 			else
 			{
@@ -942,8 +1181,8 @@ namespace World
 					continue;
 
 				const bool isActive = !channels.ChannelNames[chIdx].empty();
-				const bool isTraceSlot = (channels.GetChannelType(chIdx) == Asset::CollisionChannelType::Trace ||
-					chIdx >= Asset::CollisionChannelConfig::kTraceChannelStart);
+				const bool isTraceSlot = isActive ? channels.GetChannelType(chIdx) == Asset::CollisionChannelType::Trace
+					: chIdx >= Asset::CollisionChannelConfig::kTraceChannelStart;
 
 				char badge[16] = {};
 				std::snprintf(badge, sizeof(badge), "#%u", static_cast<unsigned>(chIdx));
@@ -961,17 +1200,32 @@ namespace World
 					if (s == static_cast<size_t>(Wui::WuiButtonStyle::State::Normal))
 						typeStyle.Colors[s].Bg = theme.ContentBg;
 				}
-				if (Wui::Button(ctx, typeId, typeRect, isTraceSlot ? Wui::Tr("settings.collision.trace_short", "Trc")
-					: Wui::Tr("settings.collision.object_short", "Obj"), theme, &typeStyle))
+				const auto typeLabel = isTraceSlot ? Wui::Tr("settings.collision.trace_short", "Trc")
+					: Wui::Tr("settings.collision.object_short", "Obj");
+				if (!isActive)
 				{
-					channels.SetChannelType(chIdx,
-						isTraceSlot ? Asset::CollisionChannelType::Object : Asset::CollisionChannelType::Trace);
-					commitPhysics();
+					Wui::ButtonEx(ctx, typeId, typeRect, typeLabel, theme, false, false,
+						Wui::Tr("settings.collision.claim_first", "Claim the slot before changing its type."));
 				}
-				Wui::Tooltip(ctx, typeRect, Wui::TrFormat("settings.collision.switch_type",
-					"Channel #{id} ({type}). Switch to {next}.",
-					{ { "id", std::to_string(chIdx) }, { "type", isTraceSlot ? traceLabel : objectLabel },
-					  { "next", isTraceSlot ? objectLabel : traceLabel } }));
+				else
+				{
+					if (Wui::Button(ctx, typeId, typeRect, typeLabel, theme, &typeStyle) &&
+						channels.SetChannelType(chIdx, isTraceSlot ? Asset::CollisionChannelType::Object : Asset::CollisionChannelType::Trace))
+						commitPhysics();
+					const auto tip = Wui::TrFormat("settings.collision.switch_type",
+						"Channel #{id} ({type}). Switch to {next}.",
+						{ { "id", std::to_string(chIdx) }, { "type", isTraceSlot ? traceLabel : objectLabel },
+						  { "next", isTraceSlot ? objectLabel : traceLabel } });
+					Wui::Tooltip(ctx, typeRect, tip);
+					if (const auto* live = Wui::WuiAccessibility::Get().Find(typeId))
+					{
+						auto node = *live;
+						node.Label = badge + std::string(" ") + channels.ChannelNames[chIdx];
+						node.Value = channels.GetChannelType(chIdx) == Asset::CollisionChannelType::Trace ? "trace" : "object";
+						node.Tooltip = tip;
+						Wui::WuiAccessibility::Get().Register(node);
+					}
+				}
 
 				const bool canClear = isActive && chIdx > 0;
 				const float fieldX = listViewport.X + 64.0f;
@@ -988,7 +1242,8 @@ namespace World
 					if (ctx.Focus() != fieldId)
 						buf = channels.ChannelNames[chIdx];
 
-					if (Wui::TextField(ctx, fieldId, fieldRect, buf, theme) && buf != channels.ChannelNames[chIdx])
+					if (Wui::TextField(ctx, fieldId, fieldRect, buf, theme) && buf != channels.ChannelNames[chIdx] &&
+						buf.find_first_not_of(" \t\r\n") != std::string::npos)
 					{
 						channels.SetChannelName(chIdx, buf);
 						commitPhysics();
@@ -1029,29 +1284,6 @@ namespace World
 		}
 
 		{
-			std::vector<uint8_t> matrixRows;
-			std::vector<uint8_t> matrixCols;
-			bool isSymmetric = false;
-
-			if (m_ChannelFilter == 0)
-			{
-				matrixRows = activeObjectChannels;
-				matrixCols = activeObjectChannels;
-				isSymmetric = true;
-			}
-			else if (m_ChannelFilter == 1)
-			{
-				matrixRows = activeTraceChannels;
-				matrixCols = activeObjectChannels.empty() ? activeTraceChannels : activeObjectChannels;
-				isSymmetric = false;
-			}
-			else
-			{
-				matrixRows = activeAllChannels;
-				matrixCols = activeAllChannels;
-				isSymmetric = true;
-			}
-
 			const size_t numRows = matrixRows.size();
 			const size_t numCols = matrixCols.size();
 			const float kRowHeaderW = std::min(104.0f, std::max(0.0f, matrixW - 44.0f));
@@ -1183,11 +1415,23 @@ namespace World
 						commitPhysics();
 					}
 
-					if (ctx.IsHovered(cellRect))
-						Wui::Tooltip(ctx, cellRect, Wui::TrFormat("settings.collision.cell.tooltip",
-							"{response}\n{from} <-> {to}\nClick to cycle: Block -> Overlap -> Ignore",
-							{ { "response", tipKind }, { "from", rowLabel },
-							  { "to", "#" + std::to_string(chB) + " " + channels.ChannelNames[chB] } }));
+					const auto combined = channels.EvaluateInteraction(chA, chB);
+					const auto effective = combined == Asset::CollisionResponse::Block ? Wui::Tr("settings.collision.block", "Block")
+						: combined == Asset::CollisionResponse::Overlap ? Wui::Tr("settings.collision.overlap", "Overlap")
+						: Wui::Tr("settings.collision.ignore", "Ignore");
+					const auto cellTip = Wui::TrFormat("settings.collision.cell.tooltip",
+							"{from} ↔ {to}\nResponse: {response} · Effective: {effective}\nClick to cycle: Block → Overlap → Ignore",
+							{ { "response", tipKind }, { "effective", effective }, { "from", rowLabel },
+							  { "to", "#" + std::to_string(chB) + " " + channels.ChannelNames[chB] } });
+					if (ctx.Focus() == cellId) ctx.SetTooltip(cellTip);
+					else Wui::Tooltip(ctx, cellRect, cellTip);
+					if (const auto* live = Wui::WuiAccessibility::Get().Find(cellId))
+					{
+						auto node = *live;
+						node.Value = tipKind;
+						node.Tooltip = cellTip;
+						Wui::WuiAccessibility::Get().Register(node);
+					}
 				}
 			}
 
@@ -1325,7 +1569,7 @@ namespace World
 			Wui::Tooltip(ctx, prevRect, Wui::Tr("settings.profile.prev_obj", "Switch to previous active Object channel"));
 			if (Wui::Button(ctx, Wui::HashId("settings.profile.next_obj"), nextRect, ">", theme))
 			{
-				for (size_t ch = profile.ObjectType + 1; ch < Asset::CollisionChannelConfig::kTraceChannelStart; ++ch)
+				for (size_t ch = profile.ObjectType + 1; ch < Asset::CollisionChannelConfig::kMaxChannels; ++ch)
 				{
 					if (!channels.ChannelNames[ch].empty() &&
 						channels.GetChannelType(static_cast<uint8_t>(ch)) == Asset::CollisionChannelType::Object)
@@ -1340,20 +1584,26 @@ namespace World
 
 			CollisionToolbar actions { ctx, theme, detailRect };
 			actions.Y = cardY + 24.0f;
+			const auto matchesProfileFilter = [&](uint8_t ch) {
+				if (channels.ChannelNames[ch].empty()) return false;
+				const bool trace = channels.GetChannelType(ch) == Asset::CollisionChannelType::Trace;
+				return m_ProfileChannelFilter == 0 || trace == (m_ProfileChannelFilter == 2);
+			};
 			const auto setAll = [&](const char* id, const std::string& label, const std::string& tip, Asset::CollisionResponse response)
 			{
 				if (actions.Button(id, label, tip))
 				{
-					profile.Responses.SetAll(response);
+					for (uint8_t ch = 0; ch < Asset::CollisionChannelConfig::kMaxChannels; ++ch)
+						if (matchesProfileFilter(ch)) profile.Responses.SetResponse(ch, response);
 					commitPhysics();
 				}
 			};
 			setAll("settings.profile.all_block", Wui::Tr("settings.profile.all_block", "All Block"),
-				Wui::Tr("settings.profile.all_block.tooltip", "Set all channel responses in this profile to Block"), Asset::CollisionResponse::Block);
+				Wui::Tr("settings.profile.all_block.tooltip", "Set visible channel responses in this profile to Block"), Asset::CollisionResponse::Block);
 			setAll("settings.profile.all_overlap", Wui::Tr("settings.profile.all_overlap", "All Overlap"),
-				Wui::Tr("settings.profile.all_overlap.tooltip", "Set all channel responses in this profile to Overlap"), Asset::CollisionResponse::Overlap);
+				Wui::Tr("settings.profile.all_overlap.tooltip", "Set visible channel responses in this profile to Overlap"), Asset::CollisionResponse::Overlap);
 			setAll("settings.profile.all_ignore", Wui::Tr("settings.profile.all_ignore", "All Ignore"),
-				Wui::Tr("settings.profile.all_ignore.tooltip", "Set all channel responses in this profile to Ignore"), Asset::CollisionResponse::Ignore);
+				Wui::Tr("settings.profile.all_ignore.tooltip", "Set visible channel responses in this profile to Ignore"), Asset::CollisionResponse::Ignore);
 
 			const auto allLabel = Wui::Tr("settings.profile.filter.all", "All");
 			const auto objectLabel = Wui::Tr("settings.collision.object", "Object");
@@ -1400,14 +1650,7 @@ namespace World
 			channelsToDisplay.reserve(Asset::CollisionChannelConfig::kMaxChannels);
 			for (uint8_t ch = 0; ch < static_cast<uint8_t>(Asset::CollisionChannelConfig::kMaxChannels); ++ch)
 			{
-				if (channels.ChannelNames[ch].empty())
-					continue;
-				const bool isChTrace = (channels.GetChannelType(ch) == Asset::CollisionChannelType::Trace ||
-					ch >= Asset::CollisionChannelConfig::kTraceChannelStart);
-				if (m_ProfileChannelFilter == 1 && isChTrace)
-					continue;
-				if (m_ProfileChannelFilter == 2 && !isChTrace)
-					continue;
+				if (!matchesProfileFilter(ch)) continue;
 				channelsToDisplay.push_back(ch);
 			}
 
@@ -1427,8 +1670,7 @@ namespace World
 					continue;
 
 				const std::string& chName = channels.ChannelNames[ch];
-				const bool isChTrace = (channels.GetChannelType(ch) == Asset::CollisionChannelType::Trace ||
-					ch >= Asset::CollisionChannelConfig::kTraceChannelStart);
+				const bool isChTrace = channels.GetChannelType(ch) == Asset::CollisionChannelType::Trace;
 				const Asset::CollisionResponse curResp = profile.Responses.GetResponse(ch);
 
 				const std::string chLabel = "#" + std::to_string(ch) + " " + chName;
@@ -1545,6 +1787,7 @@ namespace World
 			}
 			if (manifestLoaded)
 			{
+				m_DiskBaseline = loaded;
 				m_Manifest = std::move(loaded);
 			}
 			else
@@ -1597,6 +1840,7 @@ namespace World
 			m_LastLocalizationGen = LocalizationSettings::Generation();
 
 			EnsureDefaultProfiles();
+			m_EditorBaseline = m_Manifest;
 			Asset::ModelImportSettings::SetProjectDefaults(m_Manifest.ImportDefaults);
 			m_Status = Wui::Tr("settings.status.loaded", "project.we.yaml");
 			m_Initialized = true;
@@ -1610,7 +1854,7 @@ namespace World
 			m_Registered = true;
 		}
 
-		const float pad = 10.0f;
+		const float pad = theme.Pad;
 		const float tabHeight = 28.0f;
 		{
 			const std::vector<std::string> tabs {
@@ -1629,10 +1873,21 @@ namespace World
 		}
 
 		const bool needsRendererRestart = (!m_Manifest.Renderer.empty() && m_Manifest.Renderer != Renderer::GetBackendName());
-		const float footerHeight = 48.0f + (needsRendererRestart ? 28.0f : 0.0f);
+		std::string scopeNote;
+		if (m_Tab == 1 || m_Tab == 3)
+			scopeNote = m_Tab == 1
+				? Wui::Tr("settings.import.scope", "New models use project defaults. Saved per-model settings take priority.")
+				: host.IsReadOnlyMode()
+					? Wui::Tr("settings.world.runtime", "Stop Play or Simulate to edit this level. Debug drawing affects this run only.")
+					: host.GetActiveScene()
+						? Wui::Tr("settings.world.scope", "Overrides apply to this level. Save the level to keep them.")
+						: Wui::Tr("settings.world.no_scene", "No scene is open — open a .wlevel first");
+		const float noteHeight = scopeNote.empty() ? 32.f : std::max(32.f,
+			Wui::MeasureWrappedTextHeight(scopeNote, std::max(1.f, rect.W - 2.f * pad), theme.FontSizeSmall) + theme.PadSmall);
+		const float footerHeight = noteHeight + 20.f + (needsRendererRestart ? 28.0f : 0.0f);
 		const float pageTop = rect.Y + 4.0f + tabHeight + 8.0f;
 		const Wui::WuiRect page { rect.X + pad, pageTop, rect.W - pad * 2.0f,
-			std::max(140.0f, rect.Y + rect.H - pageTop - footerHeight - 6.0f) };
+			std::max(0.f, rect.Y + rect.H - pageTop - footerHeight - 6.f) };
 
 		bool changed = false;
 		bool clothCommit = false;
@@ -1706,13 +1961,7 @@ namespace World
 				RegisterImportSettings();
 				m_ImportRegistered = true;
 			}
-			if (Editor::DrawSettingsPage(ctx, page, theme, Settings::SettingScope::Import, { "Model" }, m_ImportPage))
-			{
-				m_ImportDirty = true;
-				m_LastChangeSeconds = SettingsNowSeconds();
-				m_Status = Wui::Tr("settings.status.applied", "Applied — saving...");
-				m_StatusIsError = false;
-			}
+			Editor::DrawSettingsPage(ctx, page, theme, Settings::SettingScope::Import, { "Model" }, m_ImportPage);
 		}
 		else if (m_Tab == 2)
 		{
@@ -1727,8 +1976,9 @@ namespace World
 			}
 			if (Editor::DrawSettingsPage(ctx, page, theme, Settings::SettingScope::World, { "Physics", "Scripting" }, m_WorldPage))
 			{
-				host.MarkDocumentDirty();
-				m_Status = Wui::Tr("settings.world.status.applied",
+				m_Status = host.IsReadOnlyMode()
+					? Wui::Tr("settings.world.runtime_debug", "Debug drawing affects this run only.")
+					: Wui::Tr("settings.world.status.applied",
 					"Applied to the current scene — save the scene to keep it");
 				m_StatusIsError = false;
 			}
@@ -1742,26 +1992,9 @@ namespace World
 			m_StatusIsError = false;
 		}
 
-		if (m_PendingSave && (clothCommit || SettingsNowSeconds() - m_LastChangeSeconds >= 0.4))
-		{
-			FlushPendingSave();
-		}
-
-		if (m_ImportDirty && SettingsNowSeconds() - m_LastChangeSeconds >= 0.4)
-		{
-			std::string message;
-			if (host.SaveProjectImportDefaults(m_Manifest.ImportDefaults, &message))
-			{
-				m_Status = Wui::Tr("settings.status.saved", "Saved automatically to project.we.yaml");
-				m_StatusIsError = false;
-			}
-			else
-			{
-				m_Status = message.empty() ? Wui::Tr("settings.status.save_failed", "Save failed") : message;
-				m_StatusIsError = true;
-			}
-			m_ImportDirty = false;
-		}
+		if ((m_PendingSave || m_ImportDirty) && m_SaveFailure.empty() &&
+			(clothCommit || SettingsNowSeconds() - m_LastChangeSeconds >= 0.4))
+			FlushBeforeClose();
 
 		float y = page.Y + page.H + 6.0f;
 		if (needsRendererRestart)
@@ -1775,6 +2008,21 @@ namespace World
 			y += 26.0f;
 		}
 
+		if (!scopeNote.empty())
+		{
+			const auto noteRect = Wui::WuiRect { page.X, y, page.W, noteHeight };
+			Wui::LabelWrapped(ctx, { page.X, y }, scopeNote, page.W, theme.TextMuted, theme.FontSizeSmall, theme);
+			Wui::WuiAccessNode scope;
+			scope.Id = Wui::HashId("settings.scope");
+			scope.Kind = "status";
+			scope.Label = m_PanelTitle;
+			scope.Value = scopeNote;
+			scope.Rect = noteRect;
+			scope.Interactive = false;
+			Wui::WuiAccessibility::Get().Register(scope);
+			y += noteHeight;
+		}
+		else
 		{
 			const Asset::RenderingSettings& rs = RenderSettings::Get();
 			const Asset::PhysicsSettingsData& ps = PhysicsSettings::Get();
@@ -1821,10 +2069,66 @@ namespace World
 		statusNode.Panel = Wui::WuiAccessibility::Get().CurrentPanel();
 		statusNode.Kind = "status";
 		statusNode.Label = "project settings status";
-		statusNode.Value = m_Status;
-		statusNode.Rect = { rect.X + pad, y, rect.W - pad * 2.0f, 16.0f };
+		const bool failed = !m_SaveFailure.empty();
+		auto& confirmDiscard = ctx.Persist<bool>(Wui::HashId("settings.use_disk.confirm"), false);
+		if (!failed) confirmDiscard = false;
+		const bool zh = Wui::GetLanguage().rfind("zh", 0) == 0;
+		const std::string retryText = Wui::Tr("settings.retry", "Retry save");
+		const std::string diskText = confirmDiscard ? (zh ? "确认放弃" : "Discard edits?")
+			: (zh ? "采用磁盘版本" : "Use disk");
+		const float actionWidth = std::ceil((std::max(ctx.MeasureTextWidth(retryText, theme.FontSizeBody),
+			ctx.MeasureTextWidth(diskText, theme.FontSizeBody)) + theme.Pad * 2.f) * .25f) * 4.f;
+		const float retryWidth = failed ? std::min(actionWidth, std::max(0.f, (page.W - theme.PadSmall) / 3.f)) : 0.f;
+		statusNode.Value = failed ? m_SaveFailure : m_Status;
+		statusNode.Rect = { page.X, y, std::max(0.f, page.W - 2.f * (retryWidth + theme.PadSmall)), 16.f };
 		statusNode.Interactive = false;
 		Wui::WuiAccessibility::Get().Register(statusNode);
-		Wui::LiteralLabel(ctx, statusNode.Rect, m_Status, m_StatusIsError ? theme.Danger : theme.TextMuted, theme.FontSizeSmall);
+		Wui::LiteralLabel(ctx, statusNode.Rect, statusNode.Value, failed || m_StatusIsError ? theme.Danger : theme.TextMuted, theme.FontSizeSmall);
+		Wui::Tooltip(ctx, statusNode.Rect, statusNode.Value);
+		if (!failed) return;
+		if (Wui::ButtonEx(ctx, Wui::HashId("settings.retry"),
+			{ page.X + page.W - 2.f * retryWidth - theme.PadSmall, y - 4.f, retryWidth, 20.f },
+			retryText, theme, true, true, m_SaveFailure))
+		{
+			confirmDiscard = false;
+			FlushBeforeClose();
+			return;
+		}
+		const auto diskTip = zh ? "重新读取项目清单，放弃未保存的项目和导入设置。需要再次确认。"
+			: "Reload project.we.yaml and discard unsaved project and import settings. Requires confirmation.";
+		if (!Wui::ButtonEx(ctx, Wui::HashId(confirmDiscard ? "settings.discard_confirm" : "settings.use_disk"),
+			{ page.X + page.W - retryWidth, y - 4.f, retryWidth, 20.f }, diskText, theme, true, false, diskTip))
+			return;
+		if (!confirmDiscard)
+		{
+			confirmDiscard = true;
+			return;
+		}
+		confirmDiscard = false;
+		Asset::ProjectManifest latest;
+		std::string detail;
+		if (!host.LoadProjectManifest(&latest, &detail))
+		{
+			m_SaveFailure = detail.empty() ? "Cannot read project.we.yaml" : detail;
+			return;
+		}
+		m_Manifest = m_EditorBaseline = latest;
+		m_DiskBaseline = latest;
+		RenderSettings::Apply(latest);
+		PhysicsSettings::Apply(latest);
+		StreamingSettings::Apply(latest);
+		InputSettings::Apply(latest);
+		AudioSettings::Apply(latest);
+		NavigationSettings::Apply(latest);
+		ScriptingSettings::Apply(latest);
+		const auto language = Wui::GetLanguage();
+		LocalizationSettings::Apply(latest);
+		if (Wui::GetLanguage() != language) Wui::SetLanguage(language);
+		Asset::ModelImportSettings::SetProjectDefaults(latest.ImportDefaults);
+		m_ClothHistory.Clear();
+		m_ClothDragStart.reset();
+		m_PendingSave = m_ImportDirty = m_StatusIsError = false;
+		m_SaveFailure.clear();
+		m_Status = Wui::Tr("settings.status.loaded", "project.we.yaml");
 	}
 }

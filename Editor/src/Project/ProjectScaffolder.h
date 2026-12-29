@@ -48,6 +48,13 @@ namespace World
 				std::filesystem::path ProjectRoot;
 				std::vector<std::string> Files;
 				std::vector<std::string> EntryPoints;
+				std::vector<std::string> Warnings;
+			};
+
+			struct BuildEntryChange
+			{
+				std::string Name, Before, After;
+				bool Exists = false, Merge = false, Remove = false;
 			};
 
 			struct BuildEntryResult
@@ -56,6 +63,11 @@ namespace World
 				std::string Error;
 				std::filesystem::path ProjectRoot;
 				std::string TemplateId;
+				bool Preview = false;
+				bool ShowTask = false;
+				float Scroll = 0;
+				std::vector<BuildEntryChange> Changes;
+				std::vector<std::string> Merged;
 				std::vector<std::string> Created;
 				std::vector<std::string> Skipped;
 				std::vector<std::string> Upgraded;
@@ -65,6 +77,8 @@ namespace World
 				std::vector<std::string> Backups;
 				std::vector<std::string> Warnings;
 			};
+			static BuildEntryResult PreviewBuildEntryPoints(const std::filesystem::path& projectRoot);
+			static BuildEntryResult ApplyBuildEntryPoints(const BuildEntryResult& plan, bool replaceConflicts);
 			static BuildEntryResult EnsureBuildEntryPoints(const std::filesystem::path& projectRoot);
 
 			static Result Create(const std::filesystem::path& location, const std::string& name,

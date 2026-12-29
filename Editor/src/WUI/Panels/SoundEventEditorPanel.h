@@ -1,6 +1,7 @@
 #pragma once
 
 #include "WUI/Common/EditorPanel.h"
+#include "WUI/Panels/SoundEventEditorPanel_Drafts.h"
 #include "World/Audio/SoundEvent.h"
 #include "World/Audio/AudioTypes.h"
 #include "World/WUI/WuiCodeEditor.h"
@@ -25,6 +26,15 @@ namespace World
 		const char* Title() const override { return m_PanelTitle.c_str(); }
 
 		void OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host) override;
+		void CollectDrafts(PanelHost& host, std::vector<EditorDraft>& out) override;
+		bool RestoreDraft(PanelHost& host, const std::string& key, const std::string& bytes, std::string& error) override;
+		bool CanDocumentHistory(bool redo) const override
+		{
+			if (m_ReadOnly) return false;
+			auto it = m_Documents.find(m_LoadedPath);
+			return it != m_Documents.end() && !(redo ? it->second.Redo : it->second.Undo).empty();
+		}
+		bool HandleDocumentHistory(bool redo) override;
 		bool OnShortcut(uint32_t keyCode, bool ctrl, bool shift, bool alt) override;
 
 		static void RequestOpenEvent(const std::string& path);
@@ -37,10 +47,32 @@ namespace World
 
 	private:
 		void RefreshAvailableFiles();
-		void EnsureBuffersForEvent();
+		void ReadInspector();
+		void WriteInspector();
+		void Capture(bool dragging = false);
+		void Activate(const std::string& key);
+		bool SaveDocument(const std::string& key, std::string& error);
+		void PreviewSlice(const std::string& path, float scale = 1.0f);
+		struct SoundDocument : WorkbenchDraft::Document
+		{
+			std::string Inspector;
+			Wui::WuiTextBuffer Buffer;
+			SoundEventViewMode View = SoundEventViewMode::Visual;
+			std::string Snapshot() const { return AssetDraftIO::Pack({ Document::Snapshot(), Inspector }); }
+			bool Restore(const std::string& data, std::string& error)
+			{
+				std::string content;
+				return AssetDraftIO::Unpack(data, { &content, &Inspector }) && Document::Restore(content, error);
+			}
+		};
+		std::map<std::string, SoundDocument> m_Documents;
+		bool m_ReadOnly = false;
+		std::string m_VisualState;
+		std::string m_AuditionSource;
+		Audio::SoundEvent m_AuditionEvent;
 		void PlayAudition();
 		void StopAudition();
-		void ApplyCodeToEvent();
+		bool ApplyCodeToEvent();
 		void SyncCodeFromEvent();
 
 		void RenderSidebar(Wui::WuiContext& ctx, const Wui::WuiRect& rect, const Wui::WuiTheme& theme, PanelHost& host);
@@ -91,16 +123,16 @@ namespace World
 		float m_MinDist { 1.0f };
 		float m_MaxDist { 25.0f };
 		bool m_Is3D { true };
-		int m_AttenuationModelIndex { 0 }; // 0: InverseSquare, 1: Linear, 2: Logarithmic
+		int m_AttenuationModelIndex { 0 }; // Audio::AttenuationModel
 
 		int m_SelectedContainerType { 1 }; // 0: Single, 1: Random, 2: Sequence, 3: Switch, 4: Blend, 5: Layer
 		bool m_ShuffleNoRepeat { true };
 		int m_MaxInstances { 8 };
 		float m_CooldownSeconds { 0.05f };
-		int m_StealPolicyIndex { 0 }; // 0: StealOldest, 1: StealQuiet, 2: StealReject
+		int m_StealPolicyIndex { 0 }; // Audio::StealPolicy
 		int m_SpatialModeIndex { 1 }; // 0: 2D Pan, 1: 3D Spatial, 2: None
 
-		Audio::VoiceHandle m_CurrentAuditionVoice { Audio::kInvalidVoiceHandle };
+		std::vector<Audio::VoiceHandle> m_AuditionVoices;
 		std::string m_PanelTitle { "声效事件编辑器" };
 	};
 }

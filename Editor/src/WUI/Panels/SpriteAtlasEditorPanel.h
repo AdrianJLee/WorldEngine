@@ -21,6 +21,8 @@ namespace World
 		const char* Title() const override;
 
 		void OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host) override;
+		bool CanDocumentHistory(bool redo) const override { return m_AssetHistory.Can(redo); }
+		bool HandleDocumentHistory(bool redo) override { return m_AssetHistory.Replay(redo); }
 		bool OnShortcut(uint32_t keyCode, bool ctrl, bool shift, bool alt) override
 		{
 			return m_AssetHistory.OnShortcut(keyCode, ctrl, shift, alt);
@@ -31,6 +33,8 @@ namespace World
 		bool ReadOnly() const;
 
 		bool Reload(std::string* message = nullptr);
+		void CollectDrafts(PanelHost& host, std::vector<EditorDraft>& out) override;
+		bool RestoreDraft(PanelHost& host, const std::string& key, const std::string& bytes, std::string& error) override;
 		bool SelectSprite(const std::string& name);
 		bool Save(std::string* message = nullptr);
 
@@ -61,6 +65,11 @@ namespace World
 		std::shared_ptr<TextureAtlas> m_Atlas;
 		int m_SelectedIndex { -1 };
 		bool m_Dirty { false };
+		uint64_t m_Revision = 0;
+		void MarkEdited() { ++m_Revision; m_Dirty = true; }
+		void ResetAfterLoad();
+		enum class PendingUse { None, Place, Animation };
+		PendingUse m_PendingUse = PendingUse::None;
 		// Keep the event's original arguments while the UI language changes.
 		std::function<std::string()> m_StatusFeedback;
 

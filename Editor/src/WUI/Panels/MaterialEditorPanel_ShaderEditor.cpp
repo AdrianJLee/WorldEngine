@@ -17,7 +17,7 @@ float MaterialEditorPanel::DrawShaderDocument(Wui::WuiContext& ctx, const Wui::W
 		if (m_PendingShaderSave)
 		{
 			m_PendingShaderSave = false;
-			SaveShaderDocument();
+			if (!host.IsReadOnlyMode()) SaveShaderDocument();
 		}
 		if (!m_PendingShaderFormat && ctx.Focus() == Wui::HashId("material.shader.code")
 			&& ctx.Input().Ctrl && ctx.Input().Shift && ctx.WasKeyTriggered(KeyCodes::F))
@@ -172,6 +172,15 @@ float MaterialEditorPanel::DrawShaderHeader(Wui::WuiContext& ctx, const Wui::Wui
 					"Reveal: select the .slang in Windows Explorer."),
 				true, false },
 		};
+		if (m_ShaderDiskChangedNotice)
+		{
+			const auto warning = Wui::Tr("panel.material.shader.disk.changed",
+				"The .slang changed on disk. Nothing was overwritten. Revert to load the file.");
+			actions.push_back({ "material.shader.save_copy",
+				Wui::Tr("panel.material.shader.save_copy", "Save a copy"), warning, !readOnly, false });
+			actions.push_back({ "material.shader.overwrite",
+				Wui::Tr("panel.material.saveas.overwrite", "Overwrite"), warning, !readOnly, false });
+		}
 		float actionX = x;
 		float actionY = y;
 		float actionsHeight = buttonH;
@@ -191,6 +200,10 @@ float MaterialEditorPanel::DrawShaderHeader(Wui::WuiContext& ctx, const Wui::Wui
 			{
 				if (actionId == "material.shader.save")
 					SaveShaderDocument();
+				else if (actionId == "material.shader.save_copy")
+					SaveShaderCopy(host);
+				else if (actionId == "material.shader.overwrite")
+					SaveShaderDocument(true);
 				else if (actionId == "material.shader.revert")
 					LoadShaderFromDisk();
 				else if (actionId == "material.shader.compile")
@@ -444,8 +457,9 @@ void MaterialEditorPanel::DrawShaderCode(Wui::WuiContext& ctx, const Wui::WuiRec
 		const Wui::WuiTheme& theme = host.Theme();
 		Wui::PanelBackground(ctx, rect, theme.ContentBg, theme.Radius);
 		const float wantedStrip = m_ShaderDiagnostics.empty() ? 0.0f
-			: (static_cast<float>(std::min<int>(static_cast<int>(m_ShaderDiagnostics.size()), 4)) * 16.0f
-				+ (m_ShaderDiagnostics.size() > 4 ? 14.0f : 0.0f));
+			: (static_cast<float>(std::min<int>(static_cast<int>(m_ShaderDiagnostics.size()),
+				m_ShaderDiagnosticExpanded ? 12 : 4)) * 20.0f
+				+ (m_ShaderDiagnostics.size() > 4 ? 20.0f : 0.0f));
 		const float stripHeight = std::min(wantedStrip, std::max(0.0f, rect.H - 12.0f - 40.0f));
 		const Wui::WuiRect editorRect { rect.X + 6.0f, rect.Y + 6.0f,
 			std::max(40.0f, rect.W - 12.0f), std::max(40.0f, rect.H - 12.0f - stripHeight) };
@@ -1135,6 +1149,7 @@ float MaterialEditorPanel::DrawShaderParams(Wui::WuiContext& ctx, const Wui::Wui
 
 
 void MaterialEditorPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host){
+		m_HistoryReadOnly = host.IsReadOnlyMode();
 		PollReferencesScan();
 		if (std::getenv("WLD_TRACE_3D"))
 		{
@@ -1183,6 +1198,12 @@ void MaterialEditorPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 				Wui::EndModalInputBlock(ctx);
 			ResetFocusAfterPanelBlankClick(ctx, rect, focusAtFrameStart);
 			return;
+		}
+		RecordMaterialChange(ctx.Input().MouseDown[0]);
+		if (m_PendingMaterialSave)
+		{
+			m_PendingMaterialSave = false;
+			SaveCurrent(host);
 		}
 		const float headerHeight = DrawHeader(ctx, { rect.X, rect.Y, rect.W, kHeaderBaseHeight }, host);
 		const float pad = theme.Pad;
@@ -1258,9 +1279,9 @@ void MaterialEditorPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 		{
 			Wui::EndModalInputBlock(ctx);
 			DrawSaveAsModal(ctx, host);
-			DrawOpenConfirmModal(ctx, host);
 			DrawTemplateModal(ctx, host);
 		}
+		RecordMaterialChange(ctx.Input().MouseDown[0]);
 		ResetFocusAfterPanelBlankClick(ctx, rect, focusAtFrameStart);
 	}
 

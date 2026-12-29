@@ -1,4 +1,7 @@
 #include "wldpch.h"
+#include "WUI/Panels/SpriteAssetSafety.h"
+#include "WUI/Panels/MaterialEditorPanel_DraftIO.h"
+#include "WUI/Common/AssetSearchIndex.h"
 #include "WUI/Panels/SpriteEditorLayout.h"
 #include "WUI/Panels/RuleTileEditorPanel.h"
 #include "WUI/Common/PanelTargets.h"
@@ -73,31 +76,7 @@ namespace World
 
 	std::filesystem::path RuleTileEditorPanel::ResolvePhysicalPath() const
 	{
-		const auto p = std::filesystem::u8path(m_LogicalPath);
-		if (std::filesystem::exists(p))
-			return std::filesystem::absolute(p);
-		std::filesystem::path fromProj = Paths::ProjectDir() / p;
-		if (std::filesystem::exists(fromProj))
-			return std::filesystem::absolute(fromProj);
-		std::filesystem::path fromAssetRoot = Paths::AssetRoot() / p;
-		if (std::filesystem::exists(fromAssetRoot))
-			return std::filesystem::absolute(fromAssetRoot);
-		const std::string s = m_LogicalPath;
-		if (s.rfind("engine/", 0) == 0 || s.rfind("engine\\", 0) == 0)
-		{
-			std::filesystem::path stripped = Paths::EngineContentRoot() / s.substr(7);
-			if (std::filesystem::exists(stripped))
-				return std::filesystem::absolute(stripped);
-		}
-		if (s.rfind("assets/", 0) == 0 || s.rfind("assets\\", 0) == 0)
-		{
-			std::filesystem::path stripped = Paths::AssetRoot() / s.substr(7);
-			if (std::filesystem::exists(stripped))
-				return std::filesystem::absolute(stripped);
-		}
-		if (!p.is_absolute())
-			return Paths::ProjectDir() / p;
-		return p;
+		return SpriteFiles::Resolve(m_LogicalPath);
 	}
 
 	void RuleTileEditorPanel::EnsureAtlasLoaded(std::shared_ptr<TextureAtlas> validated)
@@ -121,25 +100,69 @@ namespace World
 
 	bool RuleTileEditorPanel::Reload(std::string* message)
 	{
+		try
+		{
+			const auto file = std::filesystem::canonical(ResolvePhysicalPath());
+			auto source = SpriteFiles::ReadSource(file);
+			auto candidate = std::make_shared<RuleTile>();
+			std::string reason;
+			if (!candidate->DeserializeYaml(source, &reason))
+				throw std::runtime_error(SpriteFiles::Text("资产无效，原文件受保护。", "Invalid asset. Original protected. ") + reason);
+			m_OriginalFile = file;
+			m_OriginalBytes = std::move(source);
+			m_RuleTile = std::move(candidate);
+		}
+		catch (const std::exception& error)
+		{
+			m_StatusFeedback = std::string(error.what()) + " · " + m_LogicalPath;
+			if (message) *message = m_StatusFeedback;
+			return false;
+		}
+		ResetAfterLoad();
+		m_Dirty = false;
+		m_StatusFeedback = Wui::TrFormat("panel.sprite_tools.rule.loaded", "Loaded {name} · {count} rules", { { "name", m_RuleTile->GetName() }, { "count", std::to_string(m_RuleTile->GetRules().size()) } });
+		if (message) *message = m_StatusFeedback;
+		return true;
+	}
+
+	void RuleTileEditorPanel::ResetAfterLoad()
+	{
 		m_AssetHistory.Clear();
 		m_LoadedAtlasPath.clear();
 		m_Atlas.reset();
 		m_AtlasTextureId = 0;
-		const auto phys = ResolvePhysicalPath();
-		m_RuleTile = RuleTile::LoadFromFile(phys.u8string());
-		if (!m_RuleTile)
-		{
-			m_RuleTile = std::make_shared<RuleTile>("CustomRuleTile", "assets/textures/characters/dungeon_atlas.watlas", 1);
-			m_RuleTile->AddRule(RuleTileRule {});
-			m_StatusFeedback = Wui::TrFormat("panel.sprite_tools.rule.load_failed", "Could not read {path}. A default rule was created.", { { "path", m_LogicalPath } });
-			if (message) *message = m_StatusFeedback;
-			return false;
-		}
 
 		EnsureAtlasLoaded();
-		m_Dirty = false;
-		m_StatusFeedback = Wui::TrFormat("panel.sprite_tools.rule.loaded", "Loaded {name} · {count} rules", { { "name", m_RuleTile->GetName() }, { "count", std::to_string(m_RuleTile->GetRules().size()) } });
-		if (message) *message = m_StatusFeedback;
+		m_SelectedRuleIndex = 0;
+		m_RulesScroll = 0;
+	}
+
+	void RuleTileEditorPanel::CollectDrafts(PanelHost&, std::vector<EditorDraft>& out)
+	{
+		if (!m_Dirty || !m_RuleTile) return;
+		out.push_back({m_LogicalPath, m_LogicalPath, m_Revision,
+			[this](std::string& message) { return Save(&message); },
+			[this] { Reload(); },
+			[this] { return AssetDraftIO::Pack({m_OriginalBytes, m_RuleTile->SerializeYaml()}); }});
+	}
+
+	bool RuleTileEditorPanel::RestoreDraft(PanelHost&, const std::string& key, const std::string& bytes, std::string& error)
+	{
+		std::string baseline, draft;
+		auto candidate = std::make_shared<RuleTile>();
+		if (key != m_LogicalPath || m_Dirty || !m_RuleTile
+			|| !AssetDraftIO::Unpack(bytes, {&baseline, &draft}) || baseline.empty()
+			|| !candidate->DeserializeYaml(draft))
+		{
+			error = SpriteFiles::Text("无法恢复草稿 ", "Cannot restore draft ") + key;
+			return false;
+		}
+		const bool conflict = m_OriginalBytes != baseline;
+		m_OriginalBytes = std::move(baseline);
+		m_RuleTile = std::move(candidate);
+		ResetAfterLoad();
+		MarkEdited();
+		m_StatusFeedback = conflict ? SpriteFiles::Changed() : SpriteFiles::Text("已恢复草稿", "Draft restored");
 		return true;
 	}
 
@@ -152,14 +175,13 @@ namespace World
 			return false;
 		}
 
-		const auto phys = ResolvePhysicalPath();
-		if (!m_RuleTile->SaveToFile(phys.u8string()))
+		if (!SpriteFiles::Save(*m_RuleTile, ResolvePhysicalPath(), m_OriginalFile, m_OriginalBytes, m_StatusFeedback))
 		{
-			m_StatusFeedback = Wui::TrFormat("panel.sprite_tools.save_failed", "Failed to save {path}", { { "path", phys.u8string() } });
 			if (message) *message = m_StatusFeedback;
 			return false;
 		}
 
+		RuleTile::ClearCache();
 		m_Dirty = false;
 		m_StatusFeedback = Wui::TrFormat("panel.sprite_tools.rule.saved", "Saved rules to {path}", { { "path", m_LogicalPath } });
 		if (message) *message = m_StatusFeedback;
@@ -174,12 +196,32 @@ namespace World
 
 		if (!m_RuleTile)
 		{
-			Reload();
-			if (!m_RuleTile)
+			const Wui::WuiRect info { rect.X + 8, rect.Y + 8, rect.W - 16, 24 };
+			SpriteFiles::Readout(ctx, "ruletile.load.error", info, m_StatusFeedback, theme.Danger, theme.FontSizeBody);
+			Wui::Tooltip(ctx, info, m_StatusFeedback);
+			Editor::AdaptiveToolbar bar(ctx, {rect.X + 8, rect.Y + 40, rect.W - 16, 0});
+			const auto retry = SpriteFiles::Text("重试", "Retry");
+			const auto copy = SpriteFiles::Text("另存默认规则", "Save default rules as a copy");
+			const auto save = Wui::Tr("panel.sprite_tools.rule.save", "Save");
+			Wui::ButtonEx(ctx, Wui::HashId("ruletile.save"), bar.Button(save), save, theme, false, false, m_StatusFeedback);
+			if (Wui::Button(ctx, Wui::HashId("ruletile.retry"), bar.Button(retry), retry, theme)) Reload();
+			if (Wui::Button(ctx, Wui::HashId("ruletile.copy"), bar.Button(copy), copy, theme))
 			{
-				Wui::Label(ctx, { rect.X + 16.0f, rect.Y + 16.0f }, Wui::Tr("panel.sprite_tools.rule.no_asset", "Could not load the rule tile asset"), theme.Danger, 14.0f);
-				return;
+				try
+				{
+					const auto target = SpriteFiles::CopyPath(ResolvePhysicalPath());
+					if (!SpriteFiles::WritableProjectAsset(target)) throw std::runtime_error(SpriteFiles::WriteFailure());
+					RuleTile defaults(target.stem().u8string(), "", 1);
+					defaults.AddRule({});
+					SpriteFiles::Stage staged(target.parent_path());
+					staged.Write<RuleTile>(defaults.SerializeYaml());
+					staged.PublishNew(target);
+					Editor::AssetSearch::Invalidate();
+					host.OpenRuleTileEditor(std::filesystem::relative(target, Paths::AssetRoot()).generic_u8string());
+				}
+				catch (const std::exception& e) { host.Notify(e.what()); }
 			}
+			return;
 		}
 
 		EnsureAtlasLoaded();
@@ -246,12 +288,12 @@ namespace World
 						return false;
 					m_RuleTile->SetAtlasPath(replacement);
 					EnsureAtlasLoaded();
-					m_Dirty = true;
+					MarkEdited();
 					return true;
 				});
 			m_RuleTile->SetAtlasPath(path);
 			EnsureAtlasLoaded(std::move(validated));
-			m_Dirty = true;
+			MarkEdited();
 			m_StatusFeedback.clear();
 		}
 
@@ -260,7 +302,7 @@ namespace World
 		{
 			m_AssetHistory.Clear();
 			m_RuleTile->SetDefaultTileId(static_cast<uint16_t>(m_SelectedTileId));
-			m_Dirty = true;
+			MarkEdited();
 		}
 
 		const bool canGenerate = m_Atlas && m_SelectedTileId > 0 && m_SelectedTileId <= 65535 - 15
@@ -271,7 +313,7 @@ namespace World
 			++order.Revision;
 			m_AssetHistory.Clear();
 			*m_RuleTile = RuleTile::CreateStandard47Template(m_RuleTile->GetName(), m_RuleTile->GetAtlasPath(), static_cast<uint16_t>(m_SelectedTileId));
-			m_Dirty = true;
+			MarkEdited();
 			m_StatusFeedback = Wui::Tr("panel.sprite_tools.rule.generated", "Generated the standard 47-tile auto-tiling rule template");
 		}
 
@@ -282,7 +324,7 @@ namespace World
 			m_AssetHistory.Clear();
 			m_RuleTile->AddRule(newRule);
 			++order.Revision;
-			m_Dirty = true;
+			MarkEdited();
 		}
 
 		auto saveTheme = theme;
@@ -390,7 +432,7 @@ namespace World
 						{
 							state = static_cast<uint8_t>((state + 1) % 3);
 							m_SelectedRuleIndex = static_cast<int>(rIdx);
-							m_Dirty = true;
+							MarkEdited();
 						}
 						Wui::WuiColor fillCol { 0.14f, 0.16f, 0.20f, 1.0f };
 						Wui::WuiColor textCol = theme.TextMuted;
@@ -443,7 +485,7 @@ namespace World
 				m_AssetHistory.Clear();
 				rule.OutputTileId = static_cast<uint16_t>(m_SelectedTileId);
 				m_SelectedRuleIndex = static_cast<int>(rIdx);
-				m_Dirty = true;
+				MarkEdited();
 			}
 
 			const auto up = Wui::Tr("panel.sprite_tools.rule.up", "Up");
@@ -477,21 +519,21 @@ namespace World
 		{
 			++order.Revision;
 			rules.erase(rules.begin() + ruleToDelete);
-			m_Dirty = true;
+			MarkEdited();
 		}
 		else if (ruleToMoveUp > 0 && ruleToMoveUp < static_cast<int>(rules.size()))
 		{
 			++order.Revision;
 			std::swap(rules[ruleToMoveUp], rules[ruleToMoveUp - 1]);
 			m_SelectedRuleIndex = ruleToMoveUp - 1;
-			m_Dirty = true;
+			MarkEdited();
 		}
 		else if (ruleToMoveDown >= 0 && ruleToMoveDown + 1 < static_cast<int>(rules.size()))
 		{
 			++order.Revision;
 			std::swap(rules[ruleToMoveDown], rules[ruleToMoveDown + 1]);
 			m_SelectedRuleIndex = ruleToMoveDown + 1;
-			m_Dirty = true;
+			MarkEdited();
 		}
 
 		const float splitH = rightCol.H * 0.52f;

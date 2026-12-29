@@ -278,6 +278,16 @@ void MaterialEditorPanel::AssignToSelection(PanelHost& host){
 			m_StatusIsError = true;
 			return;
 		}
+		std::string disk, detail;
+		MaterialDocument saved;
+		if (!MaterialIO::ReadFileText(m_Path, disk)
+			|| !MaterialIO::ParseDocument(disk, saved, &detail).Success
+			|| !MaterialLibrary::Get().Reload(m_Path, &detail))
+		{
+			m_Status = Wui::Tr("panel.material.status.reload_failed", "Reload failed: ") + m_Path + " " + detail;
+			m_StatusIsError = true;
+			return;
+		}
 		Entity target;
 		std::string previous;
 		std::string message;
@@ -364,7 +374,6 @@ void MaterialEditorPanel::OpenSaveAsModal(Wui::WuiContext& ctx, PanelHost& host)
 		if (!m_Material)
 			return;
 		m_SaveAsOpen = true;
-		m_OpenConfirmOpen = false;
 		m_SaveAsOpenedFrame = static_cast<uint32_t>(ctx.Frame());
 		m_SaveAsFailure.clear();
 		m_SaveAsFailureFor.clear();
@@ -565,7 +574,7 @@ void MaterialEditorPanel::DrawSaveAsModal(Wui::WuiContext& ctx, PanelHost& host)
 				? Wui::Tr("panel.material.saveas.overwrite.tooltip",
 					"The file exists: overwrite it with the current material as a variant")
 				: Wui::Tr("panel.material.saveas.create.tooltip",
-					"Write the variant and keep editing it in this window (the source .wmat stays untouched)"));
+					"Open the new variant in its own tab and keep the original draft."));
 		const bool okClicked = ActionButton(ctx, Wui::HashId("material.saveas.ok"), okRect, okLabel,
 			okTooltip, canCreate, true, theme);
 		const bool cancelClicked = ActionButton(ctx, Wui::HashId("material.saveas.cancel"), cancelRect,
@@ -574,7 +583,7 @@ void MaterialEditorPanel::DrawSaveAsModal(Wui::WuiContext& ctx, PanelHost& host)
 			true, false, theme);
 
 		bool closeRequested = false;
-		if ((okClicked || (nameSubmitted && !justOpened)) && canCreate)
+		if ((okClicked || (nameSubmitted && !justOpened && !targetExists)) && canCreate)
 		{
 			const std::string base = MaterialBaseName(m_SaveAsName);
 			std::string error;
@@ -596,16 +605,21 @@ void MaterialEditorPanel::DrawSaveAsModal(Wui::WuiContext& ctx, PanelHost& host)
 				document.Values.Name = base;
 				document.Overridden = m_Material->Overrides();
 				document.Overridden.Set(MaterialField::Name);
-				const std::string text = MaterialIO::SerializeDocument(document);
-				const std::filesystem::path absolute = ContentRootPath() / std::filesystem::path(target);
-				if (MaterialIO::WriteFileText(absolute.generic_string(), text, &error))
+				document.HasShader = m_Material->HasShaderOverride();
+				document.Params = m_Material->ParamOverrides();
+				const std::filesystem::path absolute = ContentRootPath() / std::filesystem::u8path(target);
+				std::string prior;
+				MaterialDocument previous;
+				if (!targetExists || (AssetDraftIO::Read(absolute, prior)
+					&& MaterialIO::ParseDocument(prior, previous, &error).Success))
 				{
-					std::string reloadError;
-					if (MaterialLibrary::Get().Reload(target, &reloadError)
-						|| MaterialLibrary::Get().Load(target, &reloadError))
+					document.Identity = targetExists ? previous.Identity : GenerateAssetId();
+					const std::string text = MaterialIO::SerializeDocument(document, &m_Material->Params());
+					MaterialDocument parsed;
+					if (MaterialIO::ParseDocument(text, parsed, &error).Success
+						&& AssetDraftIO::Write(absolute, text, error, targetExists ? &prior : nullptr, !targetExists)
+						&& MaterialLibrary::Get().Reload(target, &error))
 						savedPath = MaterialLibrary::NormalizePath(target);
-					else
-						error = reloadError;
 				}
 			}
 			if (savedPath.empty())
@@ -619,8 +633,9 @@ void MaterialEditorPanel::DrawSaveAsModal(Wui::WuiContext& ctx, PanelHost& host)
 			else
 			{
 				ctx.RecordOp("material", "saveas", savedPath, m_Path);
-				OpenMaterial(savedPath);
+				host.RefreshAssetCatalog(savedPath);
 				host.SelectContentAsset(savedPath, "material-saveas");
+				host.OpenMaterialEditor(savedPath);
 				m_Status = Wui::Tr("panel.material.status.saved_as", "Saved as ") + savedPath
 					+ Wui::Tr("panel.material.status.saved_as.note",
 						" (source .wmat unchanged; the variant stores Parent: <this material> and only "
@@ -754,16 +769,8 @@ void MaterialEditorPanel::RequestOpenMaterial(Wui::WuiContext& ctx, const std::s
 			m_StatusIsError = false;
 			return;
 		}
-		if (m_Material && m_Material->IsDirty())
-		{
-			m_PendingOpenPath = normalized;
-			m_OpenConfirmOpen = true;
-			ctx.SetModal(Wui::HashId("material.openconfirm.modal"));
-			ctx.RecordOp("material", "open-ask", normalized, m_Path);
-			return;
-		}
 		ctx.RecordOp("material", "open-drop", normalized, m_Path);
-		OpenMaterial(normalized);
+		host.OpenMaterialEditor(normalized);
 	}
 
 
@@ -782,62 +789,11 @@ void MaterialEditorPanel::OpenParentMaterial(Wui::WuiContext& ctx, PanelHost& ho
 	}
 
 
-void MaterialEditorPanel::DrawOpenConfirmModal(Wui::WuiContext& ctx, PanelHost& host){
-		if (!m_OpenConfirmOpen)
-			return;
-		const Wui::WuiId modalId = Wui::HashId("material.openconfirm.modal");
-		const Wui::WuiTheme& theme = host.Theme();
-		Wui::ModalFrameDesc frameDesc;
-		frameDesc.Id = modalId;
-		frameDesc.Title = Wui::Tr("panel.material.openconfirm.title", "Open another material?");
-		frameDesc.Size = { 480.0f, 190.0f };
-		Wui::WuiRect frame;
-		bool escapePressed = false;
-		if (!Wui::BeginModalFrame(ctx, frameDesc, &frame, &escapePressed, theme))
-		{
-			m_OpenConfirmOpen = false;
-			m_PendingOpenPath.clear();
-			return;
-		}
-		Wui::Label(ctx, { frame.X + 16.0f, frame.Y + 52.0f },
-			Wui::Tr("panel.material.openconfirm.body", "This window has unsaved changes."), theme.Text, 13.0f);
-		Wui::Label(ctx, { frame.X + 16.0f, frame.Y + 74.0f },
-			EllipsizeToWidth(ctx, m_PendingOpenPath, frame.W - 32.0f, 12.0f), theme.TextMuted, 12.0f);
-		Wui::Label(ctx, { frame.X + 16.0f, frame.Y + 94.0f },
-			Wui::Tr("panel.material.openconfirm.body2",
-				"Opening it drops those edits (the file on disk is unchanged)."),
-			theme.TextMuted, 12.0f);
-		const Wui::ModalResult result = Wui::ModalFooter(ctx, frame,
-			Wui::Tr("panel.material.openconfirm.discard", "Discard & Open"),
-			Wui::Tr("panel.material.openconfirm.cancel", "Cancel"),
-			Wui::HashId("material.openconfirm.ok"), Wui::HashId("material.openconfirm.cancel"),
-			true, theme);
-		const std::string pending = m_PendingOpenPath;
-		const bool openPending = result == Wui::ModalResult::Confirm;
-		if (openPending || result == Wui::ModalResult::Cancel || escapePressed)
-		{
-			m_OpenConfirmOpen = false;
-			m_PendingOpenPath.clear();
-		}
-		Wui::EndModalFrame(ctx);
-		if (openPending)
-		{
-			if (ctx.Modal() == modalId)
-				ctx.ClearModal();
-			ctx.RecordOp("material", "open-confirmed", pending, m_Path);
-			OpenMaterial(pending);
-		}
-		else if (ctx.Modal() == modalId && !m_OpenConfirmOpen)
-			ctx.ClearModal();
-	}
-
-
 void MaterialEditorPanel::OpenTemplateModal(Wui::WuiContext& ctx){
 		if (!m_Material)
 			return;
 		m_TemplateModalOpen = true;
 		m_SaveAsOpen = false;
-		m_OpenConfirmOpen = false;
 		m_TemplateOpenedFrame = static_cast<uint32_t>(ctx.Frame());
 		ctx.SetModal(Wui::HashId("material.template.modal"));
 		ctx.RecordOp("material", "template-ask", m_Path, std::string());

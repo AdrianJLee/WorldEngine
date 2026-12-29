@@ -10,7 +10,8 @@
 
 namespace World
 {
-	class TerrainData;
+	class PhysicsPaintSurface;
+	class CompoundCommand;
 
 	class PhysicsPainterPanel final : public EditorPanel
 	{
@@ -38,7 +39,8 @@ namespace World
 		static bool GetAlignToNormal() { return s_AlignToNormal; }
 		static float GetMaxSlope() { return s_MaxSlope; }
 
-		static void PaintAt(Scene& scene, const glm::vec3& center, const glm::vec3& normal, PanelHost& host);
+		static void PaintAt(Scene& scene, const glm::vec3& center, const PhysicsPaintSurface& surface,
+			uint64_t batch, std::shared_ptr<CompoundCommand>& stroke, PanelHost& host);
 
 	private:
 		std::string m_PanelTitle { "物理画笔与散布" };
@@ -52,7 +54,10 @@ namespace World
 		static inline float s_ScaleMax { 1.25f };
 		static inline int s_PresetModelIdx { 0 };
 		static inline std::string s_CustomModelPath;
-		static inline std::string s_StatusMessage;
-		static inline size_t s_TotalPaintedCount { 0 };
+		static inline uint64_t s_LastBatch { 0 };
+		uint64_t m_ObservedBatch { 0 };
+		uint64_t m_SelectedBatch { 0 };
+		std::weak_ptr<Scene> m_BatchScene;
+		float m_ScrollY { 0.0f };
 	};
 }

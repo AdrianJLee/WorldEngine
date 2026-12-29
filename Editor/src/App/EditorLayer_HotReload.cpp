@@ -1,10 +1,17 @@
 #include "EditorLayer_Internal.h"
+#include "WUI/Common/ImportedSourceRemoval.h"
+#include "WUI/Panels/PrefabPanel.h"
+#include "World/WUI/Widgets/WuiModal.h"
+#include "World/WUI/Widgets/WuiChrome.h"
+#include "World/Utils/PlatformUtils.h"
 #include "World/Asset/AssetCatalog.h"
 #include "World/Renderer/HostPresentation.h"
 #include "World/Script/Runtime/ScriptComponentRegistry.h"
 #include "World/Script/Runtime/ScriptEngine.h"
 #include "World/Script/Runtime/ScriptingSettings.h"
 #include <map>
+#include <array>
+#include <fstream>
 #include <sstream>
 
 namespace World
@@ -512,10 +519,198 @@ void EditorLayer::RebaselineExternalSceneWatch(){
 
 
 void EditorLayer::ReopenExternalScene(){
-		if (!m_ExternalSceneChanged || !m_Document.HasPath())
-			return;
-		const std::filesystem::path target = m_Document.GetPath();
-		RequestAction([this, target]() { DoOpenScene(target); });
+		if (!m_Document.HasPath() || m_SceneState != SceneState::Edit || IsLoadingScene()) return;
+		m_ExternalSceneChanged = true;
+		auto resume = std::move(m_Conflict.Resume);
+		m_Conflict = {};
+		m_Conflict.Resume = std::move(resume);
+		m_Conflict.Open = true;
+		m_Conflict.Path = m_Document.GetPath();
+		m_Conflict.Version = m_Document.DiskVersion();
+		m_Conflict.Revision = m_Document.Revision();
+		try
+		{
+			auto disk = std::make_unique<EditorDocument>(m_Document.GetScene()->GetContext());
+			if (!disk->LoadFromFile(m_Conflict.Path))
+			{
+				m_Conflict.Status = disk->GetLastError();
+				return;
+			}
+			m_Conflict.Rows = m_Document.Compare(*disk);
+			m_Conflict.Disk = std::move(disk);
+		}
+		catch (const std::exception& exception) { m_Conflict.Status = exception.what(); }
+	}
+
+
+bool EditorLayer::DrawExternalConflict(Wui::WuiContext& ctx, const Wui::WuiTheme& theme){
+		using Decision = ExternalConflict::Decision;
+		const auto id = Wui::HashId("scene.external.compare");
+		auto& conflict = m_Conflict;
+		if (!conflict.Open || conflict.Path != m_Document.GetPath() || m_SceneState != SceneState::Edit)
+		{
+			if (ctx.Modal() == id) ctx.ClearModal();
+			if (conflict.Open) conflict = {};
+			return false;
+		}
+		ctx.SetModal(id);
+		const bool zh = Wui::GetLanguage().rfind("zh", 0) == 0;
+		const bool compare = conflict.Confirm == Decision::Compare;
+		const bool overwrite = conflict.Confirm == Decision::Overwrite;
+		const auto viewport = ctx.ViewportSize();
+		Wui::ModalFrameDesc desc;
+		desc.Id = id;
+		desc.Title = zh ? "比较本地与磁盘版本" : "Compare local and disk versions";
+		desc.Size = { std::clamp(viewport.x - 32.0f, 304.0f, 768.0f),
+			std::clamp(viewport.y - 32.0f, 240.0f, 512.0f) };
+		Wui::WuiRect frame;
+		bool escape = false;
+		if (!Wui::BeginModalFrame(ctx, desc, &frame, &escape, theme)) return true;
+		auto text = [&](const std::string& key, Wui::WuiRect rect, std::string value, const Wui::WuiColor& color)
+		{
+			auto& access = Wui::WuiAccessibility::Get();
+			Wui::WuiAccessNode node;
+			node.Id = Wui::HashId(key.c_str());
+			node.Window = access.CurrentWindow();
+			node.Panel = access.CurrentPanel();
+			node.Kind = "text";
+			node.Label = node.Value = value;
+			node.Rect = rect;
+			node.Interactive = false;
+			access.Register(node);
+			std::replace(value.begin(), value.end(), '\n', ' ');
+			Wui::LiteralLabel(ctx, rect, value, color, theme.FontSizeBody);
+		};
+		const float x = frame.X + 16, width = frame.W - 32;
+		const float half = (width - 16) * 0.5f;
+		text("scene.external.path", { x, frame.Y + 40, width, 20 }, conflict.Path.generic_u8string(), theme.TextBright);
+		const std::string local = (zh ? "本地修改 " : "Local revision ") + std::to_string(conflict.Revision)
+			+ (zh ? " · 基于 " : " · base ") + m_Document.BaselineVersion();
+		text("scene.external.local", { x, frame.Y + 64, half, 20 }, local, theme.Accent);
+		text("scene.external.disk", { x + half + 8, frame.Y + 64, half, 20 },
+			(zh ? "磁盘版本 " : "Disk version ") + conflict.Version, theme.Warning);
+		const Wui::WuiRect list { x, frame.Y + 88, width, std::max(20.0f, frame.H - 176) };
+		constexpr float rowHeight = 48;
+		Wui::BeginScrollArea(ctx, list, std::max(list.H, rowHeight * static_cast<float>(conflict.Rows.size())),
+			conflict.Scroll, theme);
+		if (conflict.Rows.empty())
+			text("scene.external.empty", { x, list.Y, width - 12, 20 }, conflict.Disk
+				? (zh ? "已载入的实体和设置没有字段差异。" : "No field differences in loaded entities or settings.")
+				: (zh ? "无法读取磁盘版本，仍可另存本地副本。" : "Disk version unavailable. You can still save a local copy."), theme.TextMuted);
+		for (size_t i = 0; i < conflict.Rows.size(); ++i)
+		{
+			const float y = list.Y + static_cast<float>(i) * rowHeight - conflict.Scroll;
+			if (y + rowHeight < list.Y) continue;
+			if (y >= list.Y + list.H) break;
+			const auto& row = conflict.Rows[i];
+			const auto key = "scene.external.field." + std::to_string(i);
+			text(key, { x, y, width - 12, 20 }, row.Field, theme.TextMuted);
+			text(key + ".local", { x, y + 20, half, 20 }, row.Local, theme.TextBright);
+			text(key + ".disk", { x + half + 8, y + 20, half - 8, 20 }, row.Disk, theme.Text);
+		}
+		Wui::EndScrollArea(ctx);
+		std::string status = conflict.Status;
+		if (!compare) status = overwrite
+			? (zh ? "确认用本地内容覆盖磁盘版本？磁盘上的外部修改会丢失。" : "Replace the disk version? Its external edits will be lost.")
+			: (zh ? "确认载入磁盘版本？未另存的本地修改、未完成输入与撤销记录将丢失。" : "Load disk version? Unsaved local edits, unfinished input and history will be lost.");
+		else if (status.empty()) status = std::to_string(conflict.Rows.size())
+			+ (zh ? " 处差异。另存副本可保留两份版本。" : " differences. Save a copy to keep both versions.");
+		text("scene.external.status", { x, frame.Y + frame.H - 80, width, 24 }, status, compare ? theme.Text : theme.Warning);
+		const Wui::ModalButtonDesc choices[] {
+			{ zh ? "取消" : "Cancel", Wui::HashId("scene.external.cancel"), true },
+			{ zh ? "另存本地副本" : "Save copy", Wui::HashId("scene.external.copy"), true },
+			{ zh ? "载入磁盘版" : "Load disk", Wui::HashId("scene.external.load"), !!conflict.Disk },
+			{ zh ? "覆盖磁盘版" : "Overwrite", Wui::HashId("scene.external.overwrite"),
+				!!conflict.Disk || conflict.Version == "missing" }
+		};
+		const Wui::ModalButtonDesc confirm[] {
+			{ zh ? "返回比较" : "Back", Wui::HashId("scene.external.back"), true },
+			{ overwrite ? (zh ? "确认覆盖" : "Confirm overwrite") : (zh ? "确认载入" : "Confirm load"),
+				Wui::HashId("scene.external.confirm"), true }
+		};
+		const int clicked = compare ? Wui::ModalButtons(ctx, frame, choices, 4, theme)
+			: Wui::ModalButtons(ctx, frame, confirm, 2, theme);
+		Wui::EndModalFrame(ctx);
+		if (escape || clicked == 0)
+		{
+			if (!compare) conflict.Confirm = Decision::Compare;
+			else { conflict = {}; ctx.ClearModal(); }
+			return true;
+		}
+		if (clicked < 0) return true;
+		if (compare && clicked == 1)
+		{
+			const auto suggestion = conflict.Path.parent_path() /
+				std::filesystem::u8path(conflict.Path.stem().u8string() + "-local" + conflict.Path.extension().u8string());
+			const auto selected = FileDialogs::SaveFile(IsEditingPrefab()
+				? "Prefab (*.wprefab)\0*.wprefab\0" : "Level (*.wlevel)\0*.wlevel\0",
+				suggestion.u8string(), IsEditingPrefab() ? "wprefab" : "wlevel");
+			if (selected.empty()) return true;
+			if (m_Document.SaveLocalCopy(std::filesystem::u8path(selected), conflict.Status))
+				conflict.Status = (zh ? "已另存本地副本 " : "Saved local copy ") + selected;
+			return true;
+		}
+		if (compare)
+		{
+			conflict.Confirm = clicked == 2 ? Decision::Load : Decision::Overwrite;
+			return true;
+		}
+		if (conflict.Revision != m_Document.Revision() || conflict.Version != m_Document.DiskVersion()
+			|| (conflict.Disk && conflict.Disk->DiskChanged()))
+		{
+			ReopenExternalScene();
+			conflict.Status = zh ? "比较期间内容已变化，请重新核对。" : "Content changed during review. Compare the refreshed versions.";
+			return true;
+		}
+		const auto fieldKey = EditorShell::SceneEditKey(m_Document.GetScene().get());
+		auto* prefab = IsEditingPrefab() ? m_Shell.PrefabPanelById("prefab:" + m_PrefabEditLogical) : nullptr;
+		conflict.Confirm = Decision::Compare;
+		if (overwrite)
+		{
+			if (!m_Document.AcceptDiskVersion(conflict.Version))
+			{
+				conflict.Status = m_Document.GetLastError();
+				return true;
+			}
+			if (IsEditingPrefab())
+			{
+				if (!prefab || !prefab->SaveToDisk(&conflict.Status)) return true;
+			}
+			else if (!m_Document.SaveTo(conflict.Path))
+			{
+				conflict.Status = m_Document.GetLastError();
+				return true;
+			}
+		}
+		else
+		{
+			if (!conflict.Disk) return true;
+			if (IsEditingPrefab())
+			{
+				if (!prefab || !prefab->AdoptDiskVersion(*conflict.Disk))
+				{
+					conflict.Status = zh ? "预制体无法载入，原稿已保留。" : "Cannot load this prefab. Kept the original draft.";
+					return true;
+				}
+			}
+			else
+			{
+				CaptureSceneReopenSnapshot();
+				m_CommandHistory.Clear();
+				m_Document = std::move(*conflict.Disk);
+				m_Document.GetScene()->SetScenePath(conflict.Path.string());
+				m_SelectedEntity = {};
+			}
+			m_Shell.DiscardPendingFields(fieldKey);
+			UpdateSceneContext(m_Document.GetScene());
+			if (!IsEditingPrefab()) RestoreSceneReopenSnapshot();
+		}
+		RebaselineExternalSceneWatch();
+		auto resume = std::move(conflict.Resume);
+		conflict = {};
+		ctx.ClearModal();
+		if (resume) resume();
+		return true;
 	}
 
 
@@ -643,8 +838,7 @@ bool EditorLayer::ImportModelFile(const std::string& sourcePath, std::string* me
 		const std::filesystem::path source = std::filesystem::absolute(sourcePath);
 		World::Asset::GltfImportResult imported;
 		std::string error;
-		if (!World::Asset::ImportFile(source, World::Paths::AssetRoot(), &imported, &error,
-			destinationLogicalDir))
+		if (!World::Asset::ImportNewModel(source, World::Paths::AssetRoot(), destinationLogicalDir, imported, error))
 		{
 			const std::string failure = "Model import failed: " + (error.empty() ? std::string("Unknown error") : error);
 			if (message) *message = failure;
@@ -708,32 +902,45 @@ bool EditorLayer::StartImportModelFileAsync(const std::string& sourcePath,
 			if (message) *message = "Import failed: output content root is empty";
 			return false;
 		}
-		const std::string dedupKey = source.generic_string() + "|" + resolvedRoot.generic_string() + "|" + destinationLogicalDir;
-		for (const PendingModelImport& pending : m_PendingModelImports)
+		const auto file = World::Asset::ModelImportFileName(source);
+		const std::filesystem::path base = destinationLogicalDir.empty() ? "models" : destinationLogicalDir;
+		std::string directory = base.generic_string(), dedupKey;
+		for (unsigned suffix = 2; ; ++suffix)
 		{
-			if (pending.Key == dedupKey)
+			const auto target = (resolvedRoot / directory / file).lexically_normal();
+			dedupKey = target.generic_string();
+			std::transform(dedupKey.begin(), dedupKey.end(), dedupKey.begin(),
+				[](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+			if (!std::filesystem::exists(target, absError) && !absError &&
+				std::none_of(m_PendingModelImports.begin(), m_PendingModelImports.end(),
+					[&](const auto& pending) { return pending.Key == dedupKey; })) break;
+			if (absError || suffix > 10000)
 			{
-				if (message) *message = "Importing " + source.filename().string() + "…";
-				return true;
+				if (message) *message = "Cannot reserve model output " + target.generic_string();
+				return false;
 			}
+			directory = (base / (std::filesystem::path(file).stem().string() + "_" + std::to_string(suffix))).generic_string();
 		}
 		if (message) *message = "Importing " + source.filename().string() + "…";
 		PendingModelImport task;
 		task.Key = dedupKey;
+		auto removal = removeSourceOnSuccess ? std::make_unique<Editor::ImportedSourceRemoval>(source) : nullptr;
 		task.Future = std::async(std::launch::async,
-			[source, resolvedRoot, destinationLogicalDir, engineContent, removeSourceOnSuccess]() -> AsyncModelImportResult
+			[source, resolvedRoot, directory, engineContent, removal = std::move(removal)]() -> AsyncModelImportResult
 			{
 				AsyncModelImportResult result;
 				result.EngineContent = engineContent;
-				result.RemoveSourceOnSuccess = removeSourceOnSuccess;
+				result.RemoveSourceOnSuccess = static_cast<bool>(removal);
 				result.SourceFile = source;
 				result.OutputRoot = resolvedRoot;
 				World::Asset::GltfImportResult imported;
 				std::string error;
-				if (!World::Asset::ImportFile(source, resolvedRoot, &imported, &error, destinationLogicalDir))
+				std::vector<uint8_t> original;
+				const bool captured = removal && removal->Capture(original);
+				if (!World::Asset::ImportNewModel(source, resolvedRoot, directory, imported, error))
 				{
 					result.Success = false;
-					result.Message = "Model import failed: " + (error.empty() ? std::string("Unknown error") : error);
+					result.Message = "Model import failed (" + source.generic_string() + "): " + (error.empty() ? std::string("Unknown error") : error);
 					return result;
 				}
 				std::string logicalModel = imported.WModelPath;
@@ -764,11 +971,13 @@ bool EditorLayer::StartImportModelFileAsync(const std::string& sourcePath,
 						texPath = "engine/" + texPath;
 					result.TexturePaths.push_back(std::move(texPath));
 				}
-				result.Message = "Imported " + logicalModel + " (mesh " + std::to_string(imported.MeshCount)
+				result.Message = "Imported " + source.generic_string() + " -> " + logicalModel + " (mesh " + std::to_string(imported.MeshCount)
 					+ " / submesh " + std::to_string(imported.SubmeshCount)
 					+ " / nodes " + std::to_string(imported.NodeCount)
 					+ " / materials " + std::to_string(imported.MaterialPaths.size())
 					+ "); opened model preview";
+				if (removal && (!captured || !removal->RemoveIfUnchanged(original)))
+					result.Message += " / source kept (changed, in use or could not remove)";
 				result.Success = true;
 				return result;
 			});
@@ -784,7 +993,9 @@ void EditorLayer::PollAsyncModelImports(){
 			PendingModelImport& task = m_PendingModelImports[index];
 			if (task.Future.valid() && task.Future.wait_for(0ms) == std::future_status::ready)
 			{
-				AsyncModelImportResult result = task.Future.get();
+				AsyncModelImportResult result;
+				try { result = task.Future.get(); }
+				catch (const std::exception& ex) { result.Message = "Model import failed (" + task.Key + "): " + ex.what(); }
 				m_PendingModelImports.erase(m_PendingModelImports.begin() + static_cast<std::ptrdiff_t>(index));
 				if (result.Success)
 				{
@@ -797,14 +1008,6 @@ void EditorLayer::PollAsyncModelImports(){
 							World::RefreshAssetCatalog(context, material);
 						for (const std::string& texture : result.TexturePaths)
 							World::RefreshAssetCatalog(context, texture);
-					}
-					if (result.RemoveSourceOnSuccess && !result.SourceFile.empty())
-					{
-						std::error_code rmEc;
-						if (std::filesystem::remove(result.SourceFile, rmEc))
-							WLD_CORE_INFO("[model] removed source after import: {0}", result.SourceFile.generic_string());
-						else if (rmEc)
-							WLD_CORE_WARN("[model] could not remove source '{0}': {1}", result.SourceFile.generic_string(), rmEc.message());
 					}
 					WLD_CORE_INFO("[model] {0}", result.Message);
 				}
@@ -885,12 +1088,14 @@ void EditorLayer::PollAssetHotReload(float deltaSeconds){
 			m_ExternalSceneChanged = false;
 			return;
 		}
-		for (const std::string& changed : m_SceneWatch.Poll(pollDelta))
+		// The manifest watcher alone cannot see edits in levels/<id>/entities.
+		// Use the loaded byte version even if another tool preserved file times.
+		m_SceneWatch.Poll(pollDelta);
+		if (!m_ExternalSceneChanged && m_Document.PollDiskChange())
 		{
-			if (!m_ExternalSceneChanged)
-				WLD_CORE_INFO("[asset-hot-reload] scene changed '{0}' -> reopen prompt (document kept)", changed);
+			WLD_CORE_INFO("[asset-hot-reload] scene changed '{0}' -> reopen prompt (document kept)", logical);
 			m_ExternalSceneChanged = true;
-			MaybeAutoReloadExternalScene();
+			if (!IsEditingPrefab()) MaybeAutoReloadExternalScene();
 		}
 	}
 
@@ -1110,7 +1315,22 @@ void EditorLayer::UpdateSceneContext(Ref<Scene> scene){
 
 void EditorLayer::RequestAction(std::function<void()> action){
 		// A hot reload or another command must not overwrite an active confirmation.
-		if (m_ShowUnsavedModal) return;
+		if (m_ShowUnsavedModal || m_Conflict.Open) return;
+		if (IsEditingPrefab())
+		{
+			const auto prefabKey = EditorShell::SceneEditKey(m_Document.GetScene().get());
+			// Preserve the original intent while an unfinished numeric/text field is reviewed.
+			if (prefabKey && ConfirmPendingFields(prefabKey, false, [this, action] { RequestAction(action); }))
+				return;
+			ClosePrefab();
+			if (IsEditingPrefab())
+			{
+				ShowError(Wui::GetLanguage().rfind("zh", 0) == 0
+					? "请先停止播放或模拟，完成预制体编辑后重试。"
+					: "Stop Play or Simulate, finish editing the prefab, and retry.");
+				return;
+			}
+		}
 		const uint64_t key = EditorShell::SceneEditKey(m_Document.GetScene().get());
 		auto leave = [this, key, action] {
 			if (key && ConfirmPendingFields(key, false, action)) return;
@@ -1140,33 +1360,26 @@ void EditorLayer::StartCooking(const std::string& target){
 				return;
 			m_CookingThread.join();
 		}
+		m_CookPreview = Editor::PreviewCook(std::filesystem::u8path(target), OpenDocumentLogicalPath(), m_Document.IsDirty());
+	}
+
+void EditorLayer::ConfirmCooking(){
+		const auto& preview = m_CookPreview;
+		if (!preview.Open || !preview.Error.empty() || (preview.Fallback && !preview.AcceptModule)
+			|| (preview.Dirty && !preview.AcceptSaved) || m_CookingThread.joinable()) return;
+		auto options = preview.Options;
+		options.StartSceneOverride = preview.Selection == 1 ? preview.Current : preview.Startup;
+		options.SceneVersion = preview.Selection == 1 ? preview.CurrentVersion : preview.StartupVersion;
+		if (options.StartSceneOverride.empty()) return;
+		m_CookPreview.Open = false;
 		m_ShowCookingProgress = true;
 		m_CookingSucceeded = false;
 		m_CookingError.clear();
 		m_CookingFinished.store(false, std::memory_order_relaxed);
 		try
 		{
-			m_CookingThread = std::thread([target, this]()
+			m_CookingThread = std::thread([options, this]()
 			{
-				namespace fs = std::filesystem;
-				Editor::CookOptions options;
-				options.PublishDir = target;
-
-				std::string manifestError;
-				World::Asset::ProjectManifest manifest;
-				const fs::path projectManifestPath = World::Paths::ProjectFile("project.we.yaml");
-				if (World::Asset::ProjectManifest::Load(projectManifestPath, &manifest, &manifestError))
-				{
-					options.StripSourceTextures = manifest.Packaging.StripSourceTextures;
-					if (m_Document.HasPath())
-					{
-						const fs::path contentRoot = manifest.ResolveContentRoot(projectManifestPath);
-						const fs::path relative = fs::relative(m_Document.GetPath(), contentRoot);
-						if (!relative.empty() && relative.generic_string().find("..") == std::string::npos)
-							options.StartSceneOverride = relative;
-					}
-				}
-
 				const Editor::CookResult cooked = Editor::CookProject(options);
 				m_CookingError = cooked.Error;
 				m_CookingSucceeded = cooked.Ok;

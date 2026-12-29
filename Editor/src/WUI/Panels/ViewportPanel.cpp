@@ -28,6 +28,7 @@
 #include "World/WUI/WuiWidgets.h"
 #include "Core/EditorPreferences.h"
 #include "WUI/Panels/TerrainPanel.h"
+#include "WUI/Panels/PCGEditorPanel.h"
 #include "WUI/Panels/FoliagePanel.h"
 #include "World/Foliage/Foliage.h"
 #include "World/Foliage/FoliageRenderer.h"
@@ -36,6 +37,7 @@
 #include "World/Core/Input.h"
 #include "WUI/Panels/NavMeshPanel.h"
 #include "WUI/Panels/PhysicsPainterPanel.h"
+#include "World/Level/PhysicsPainter.h"
 #include "World/Level/Spline3D.h"
 #include "World/Level/WhiteboxBuilder.h"
 #include "World/Scene/Hierarchy.h"
@@ -60,14 +62,78 @@
 
 namespace World
 {
-	struct PCGPreviewState
+	// Record only the authored geometry. Undo must not overwrite physics material,
+	// trigger flags, visibility or other Inspector edits made on the same collider.
+	struct ViewportColliderGeometry
 	{
-		bool Active = false;
-		entt::entity TargetEntity = entt::null;
-		std::vector<PCGSpawnPoint> Points;
-		size_t DominantBiomeCounts[5] = { 0 };
-		std::string DominantBiomeName = "None";
-		float Density = 0.0f;
+		enum class Shape { None, Box, Circle, Capsule, Polygon, Chain };
+		Shape Kind = Shape::None;
+		glm::vec2 Offset {};
+		glm::vec2 Dimensions {};
+		NameId Points {};
+
+		static ViewportColliderGeometry Read(Entity entity)
+		{
+			if (entity.HasComponent<BoxCollider2DComponent>())
+			{
+				const auto& c = entity.GetComponent<BoxCollider2DComponent>();
+				return { Shape::Box, c.Offset, c.Size };
+			}
+			if (entity.HasComponent<CircleCollider2DComponent>())
+			{
+				const auto& c = entity.GetComponent<CircleCollider2DComponent>();
+				return { Shape::Circle, c.Offset, { c.Radius, 0.0f } };
+			}
+			if (entity.HasComponent<CapsuleCollider2DComponent>())
+			{
+				const auto& c = entity.GetComponent<CapsuleCollider2DComponent>();
+				return { Shape::Capsule, c.Offset, { c.Radius, c.Length } };
+			}
+			if (entity.HasComponent<PolygonCollider2DComponent>())
+			{
+				const auto& c = entity.GetComponent<PolygonCollider2DComponent>();
+				return { Shape::Polygon, c.Offset, {}, c.Points };
+			}
+			if (entity.HasComponent<ChainCollider2DComponent>())
+			{
+				const auto& c = entity.GetComponent<ChainCollider2DComponent>();
+				return { Shape::Chain, c.Offset, {}, c.Points };
+			}
+			return {};
+		}
+
+		bool ChangedFrom(const ViewportColliderGeometry& before) const
+		{
+			return Kind == before.Kind && Kind != Shape::None
+				&& (Offset != before.Offset || Dimensions != before.Dimensions || Points != before.Points);
+		}
+
+		void Apply(Entity entity) const
+		{
+			if (Kind == Shape::Box && entity.HasComponent<BoxCollider2DComponent>())
+			{
+				auto& c = entity.GetComponent<BoxCollider2DComponent>();
+				c.Offset = Offset;
+				c.Size = Dimensions;
+			}
+			else if (Kind == Shape::Circle && entity.HasComponent<CircleCollider2DComponent>())
+			{
+				auto& c = entity.GetComponent<CircleCollider2DComponent>();
+				c.Offset = Offset;
+				c.Radius = Dimensions.x;
+			}
+			else if (Kind == Shape::Capsule && entity.HasComponent<CapsuleCollider2DComponent>())
+			{
+				auto& c = entity.GetComponent<CapsuleCollider2DComponent>();
+				c.Offset = Offset;
+				c.Radius = Dimensions.x;
+				c.Length = Dimensions.y;
+			}
+			else if (Kind == Shape::Polygon && entity.HasComponent<PolygonCollider2DComponent>())
+				entity.GetComponent<PolygonCollider2DComponent>().Points = Points;
+			else if (Kind == Shape::Chain && entity.HasComponent<ChainCollider2DComponent>())
+				entity.GetComponent<ChainCollider2DComponent>().Points = Points;
+		}
 	};
 
 	struct FoliagePreviewState
@@ -80,7 +146,6 @@ namespace World
 		float LastImpulseTime { 0.0f };
 	};
 
-	extern PCGPreviewState g_PCGPreviewState;
 	extern FoliagePreviewState g_FoliagePreviewState;
 
 	namespace
@@ -94,6 +159,29 @@ namespace World
 		static bool s_AudioGizmoActive = false;
 		static float s_AudioGizmoBeforeMin = 1.0f;
 		static float s_AudioGizmoBeforeMax = 25.0f;
+		class EditColliderGeometry final : public IEditorCommand
+		{
+		public:
+			EditColliderGeometry(const Ref<Scene>& scene, Entity owner,
+				const ViewportColliderGeometry& before, const ViewportColliderGeometry& after)
+				: m_Scene(scene), m_Owner(owner.GetComponent<UUIDComponent>().ID), m_Before(before), m_After(after) {}
+			void Execute() override { Restore(m_After); }
+			void Undo() override { Restore(m_Before); }
+			std::string_view GetName() const override { return "Edit 2D Collider"; }
+
+		private:
+			void Restore(const ViewportColliderGeometry& geometry) const
+			{
+				const auto scene = m_Scene.lock();
+				if (!scene || scene->IsActive()) return;
+				const auto owner = scene->GetEntityByUUID(m_Owner);
+				if (owner.IsValid()) geometry.Apply(owner);
+			}
+			std::weak_ptr<Scene> m_Scene;
+			uint64_t m_Owner;
+			ViewportColliderGeometry m_Before, m_After;
+		};
+
 		class TerrainModifyCommand final : public IEditorCommand
 		{
 		public:
@@ -2797,8 +2885,10 @@ namespace World
 			float pBtnX = panel.X + 8.0f;
 			if (Wui::Button(ctx, Wui::HashId("viewport.filter.preset_all"), { pBtnX, rowY, presetBtnW, 24 }, Wui::Tr("viewport.filter.all", "Select all"), theme))
 			{
-				curFilter.Reset();
+				curFilter.SetLayerSelectable(Layer_All, true);
 			}
+			Wui::Tooltip(ctx, { pBtnX, rowY, presetBtnW, 24 }, Wui::GetLanguage().rfind("zh", 0) == 0
+				? "所有分类都可选，保留锁定和可见性设置。" : "Enable all categories. Keep locks and visibility.");
 			pBtnX += presetBtnW + 4;
 			if (Wui::Button(ctx, Wui::HashId("viewport.filter.preset_actors"), { pBtnX, rowY, presetBtnW, 24 }, Wui::Tr("viewport.filter.actors", "Characters only"), theme))
 			{
@@ -2813,10 +2903,12 @@ namespace World
 				curFilter.SetLayerLocked(Layer_Decor, true);
 			}
 			pBtnX += presetBtnW + 4;
-			if (Wui::Button(ctx, Wui::HashId("viewport.filter.preset_reset"), { pBtnX, rowY, presetBtnW, 24 }, Wui::Tr("viewport.filter.reset", "Reset"), theme))
+			if (Wui::Button(ctx, Wui::HashId("viewport.filter.preset_reset"), { pBtnX, rowY, presetBtnW, 24 }, Wui::GetLanguage().rfind("zh", 0) == 0 ? "重置并清除锁定" : "Reset and unlock", theme))
 			{
 				curFilter.Reset();
 			}
+			Wui::Tooltip(ctx, { pBtnX, rowY, presetBtnW, 24 }, Wui::GetLanguage().rfind("zh", 0) == 0
+				? "显示所有分类、恢复全选并清除全部分类锁定。" : "Show and enable all categories, and remove all category locks.");
 			rowY += 28;
 
 			Wui::PanelBackground(ctx, { panel.X + 6.0f, rowY, panel.W - 12.0f, 1.0f }, theme.Border, 0.0f);
@@ -2911,19 +3003,50 @@ namespace World
 		const bool overBanner = bannerVisible && ctx.IsHovered(bannerRect);
 
 		bool gizmoEngaged = false;
-		if (m_Host.GetEditorToolMode() != EditorToolMode::Select)
-		{
-			m_GizmoActive = false;
-		}
-
 		Entity selected = m_Host.GetSelectedEntity();
+		const auto finishGizmo = [&]() {
+			if (!m_GizmoActive) return;
+			m_GizmoActive = false;
+			auto collider = std::move(m_ColliderBefore);
+			auto owner = m_GizmoOwner;
+			m_GizmoOwner = {};
+			const auto scene = m_Host.GetActiveScene();
+			if (!scene || !owner.IsValid() || owner.GetScene() != scene.get() || scene->IsActive()
+				|| !owner.HasComponent<UUIDComponent>() || !owner.HasComponent<TransformComponent>()) return;
+			if (collider)
+			{
+				const auto after = ViewportColliderGeometry::Read(owner);
+				if (after.ChangedFrom(*collider))
+				{
+					m_Host.PushCommand(std::make_unique<EditColliderGeometry>(scene, owner, *collider, after));
+					m_Host.MarkDocumentDirty();
+				}
+				return;
+			}
+			const auto& after = owner.GetComponent<TransformComponent>();
+			if (after.Location == m_GizmoBefore.Location && after.Rotation == m_GizmoBefore.Rotation
+				&& after.Scale == m_GizmoBefore.Scale) return;
+			m_Host.PushCommand(std::make_unique<EntityTransformCommand>(owner, m_GizmoBefore, after, "Gizmo Transform"));
+			m_Host.MarkDocumentDirty();
+			if (auto* seq = m_Host.GetSequencerPanel(); seq && seq->IsAutoKeyEnabled() && seq->HasLoadedSequence())
+				seq->RecordTransformKeyForEntity(owner, &m_Host);
+		};
+		if (!ctx.Input().MouseDown[0]) m_GizmoAwaitRelease = false;
+		if (m_GizmoActive && (selected != m_GizmoOwner || !selected.IsValid() || play || m_Host.IsReadOnlyMode()
+			|| m_Host.GetEditorToolMode() != EditorToolMode::Select || !m_Host.HasRenderedScene()
+			|| selected.GetScene() != m_Host.GetActiveScene().get()
+			|| m_Host.IsEditingCollider() != static_cast<bool>(m_ColliderBefore)))
+		{
+			finishGizmo();
+			m_GizmoAwaitRelease = ctx.Input().MouseDown[0];
+		}
 		const Wui::WuiRect previewRect = CameraPreviewRect(sceneRect);
 		const std::string previewLabel = m_Host.CameraPreviewLabel();
 		const bool previewVisible = m_Host.IsCameraPreviewEnabled() &&
 			m_Host.GetCameraPreviewTextureId() != 0 && !previewLabel.empty();
 		const bool overPreview = previewVisible && ctx.IsHovered(previewRect);
 		const bool clothTool = HandleClothTool(m_Host, ctx, sceneRect, selected, m_ClothStroke, overBanner || overPreview);
-		if (clothTool) m_GizmoActive = false;
+		if (clothTool || poseRigManipActive) finishGizmo();
 		if (!clothTool && !play && m_Host.GetEditorToolMode() == EditorToolMode::Select && selected.IsValid() && selected.GetScene() == m_Host.GetActiveScene().get() &&
 			selected.HasComponent<TransformComponent>() && m_Host.HasRenderedScene())
 		{
@@ -2931,11 +3054,18 @@ namespace World
 
 			auto& transform = selected.GetComponent<TransformComponent>();
 			const TransformComponent before = transform;
+			const bool editingCollider = m_Host.IsEditingCollider();
+			const auto colliderBefore = editingCollider ? ViewportColliderGeometry::Read(selected) : ViewportColliderGeometry{};
 			bool nowUsing = false;
 
 			const uint32_t entLayer = SelectionFilter::ClassifyEntityLayer(selected, *selected.GetScene());
 			const bool isLocked = m_Host.GetSelectionFilter().IsLayerLocked(entLayer);
-			const bool allowManipulation = !m_Host.IsReadOnlyMode() && !isLocked;
+			if (m_GizmoActive && (isLocked || (m_ColliderBefore && m_ColliderBefore->Kind != colliderBefore.Kind)))
+			{
+				finishGizmo();
+				m_GizmoAwaitRelease = ctx.Input().MouseDown[0];
+			}
+			const bool allowManipulation = !m_Host.IsReadOnlyMode() && !isLocked && !m_GizmoAwaitRelease;
 
 			if (poseRigManipActive && selected.GetScene() != nullptr)
 			{
@@ -3132,7 +3262,7 @@ namespace World
 					m_Host.GetGizmoOperation(), transform, sceneRect, ctx,
 					/*allowManipulation=*/allowManipulation);
 			}
-			if (nowUsing && m_Host.IsPixelSnapEnabled())
+			if (nowUsing && !editingCollider && m_Host.IsPixelSnapEnabled())
 			{
 				const float ppu = m_Host.GetPixelSnapPpu();
 				transform.Location.x = std::round(transform.Location.x * ppu) / ppu;
@@ -3178,29 +3308,17 @@ namespace World
 				}
 			}
 			gizmoEngaged = nowUsing;
-			if (!m_GizmoActive && nowUsing)
+			// Manipulators report hover as well as an active drag. Only a press
+			// starts a transaction. Release commits even while still hovering.
+			if (!m_GizmoActive && nowUsing && allowManipulation && ctx.Input().MouseClicked[0])
 			{
 				m_GizmoActive = true;
+				m_GizmoOwner = selected;
 				m_GizmoBefore = before;
+				if (editingCollider) m_ColliderBefore = std::make_shared<ViewportColliderGeometry>(colliderBefore);
 			}
-			else if (m_GizmoActive && !nowUsing)
-			{
-				m_GizmoActive = false;
-				const auto& after = selected.GetComponent<TransformComponent>();
-				if (after.Location != m_GizmoBefore.Location || after.Rotation != m_GizmoBefore.Rotation || after.Scale != m_GizmoBefore.Scale)
-				{
-					m_Host.PushCommand(std::make_unique<EntityTransformCommand>(selected, m_GizmoBefore, after, "Gizmo Transform"));
-					m_Host.MarkDocumentDirty();
-
-					if (auto* seq = m_Host.GetSequencerPanel())
-					{
-						if (seq->IsAutoKeyEnabled() && seq->HasLoadedSequence())
-						{
-							seq->RecordTransformKeyForEntity(selected, &m_Host);
-						}
-					}
-				}
-			}
+			if (m_GizmoActive && (!ctx.Input().MouseDown[0] || ctx.Input().MouseReleased[0] || !nowUsing))
+				finishGizmo();
 			}
 		}
 		const bool isPainterMode = (m_Host.GetEditorToolMode() == EditorToolMode::PhysicsPainter);
@@ -3277,15 +3395,20 @@ namespace World
 			bool hitBadge = false;
 
 			const Ref<Scene> activeScene = m_Host.GetActiveScene();
+			const auto& filter = m_Host.GetSelectionFilter();
+			const auto eligible = [&](Entity candidate) {
+				return activeScene && filter.CanSelectEntity(candidate, *activeScene);
+			};
+			if (!eligible(picked)) picked = {};
 			if (activeScene)
 			{
 				const auto& reg = std::as_const(*activeScene).GetRegistry();
 				for (auto [h, areaComp] : reg.view<NavMeshAreaModifierComponent>().each())
 				{
 					const auto* xform = reg.try_get<TransformComponent>(h);
-					if (!xform) continue;
+					if (!xform || !eligible(Entity(activeScene.get(), h))) continue;
 
-					const glm::vec3 modCenter = xform->Location;
+					const glm::vec3 modCenter(WorldMatrixOf(reg, h)[3]);
 					const glm::vec4 clipPos = pickCamera.ViewProjection * glm::vec4(modCenter, 1.0f);
 					if (clipPos.w > 0.05f)
 					{
@@ -3305,10 +3428,11 @@ namespace World
 
 					if (!hitBadge)
 					{
-						const glm::mat4 localMat = xform->GetLocalMatrix();
-					const glm::mat4 invWorld = glm::inverse(localMat);
+						const glm::mat4 localMat = WorldMatrixOf(reg, h);
+						if (std::abs(glm::determinant(localMat)) < 1e-10f) continue;
+						const glm::mat4 invWorld = glm::inverse(localMat);
 						const glm::vec3 localOrig = glm::vec3(invWorld * glm::vec4(rayOrigin, 1.0f));
-						const glm::vec3 localDir = glm::normalize(glm::vec3(invWorld * glm::vec4(rayDir, 0.0f)));
+						const glm::vec3 localDir(invWorld * glm::vec4(rayDir, 0.0f));
 						const glm::vec3 bMin = -areaComp.Extents;
 						const glm::vec3 bMax = areaComp.Extents;
 						float tmin = 0.0f;
@@ -3361,7 +3485,7 @@ namespace World
 					entt::entity h = static_cast<entt::entity>(entId);
 					if (!reg.valid(h)) continue;
 					const auto* xform = reg.try_get<TransformComponent>(h);
-					if (!xform) continue;
+					if (!xform || !eligible(Entity(activeScene.get(), h))) continue;
 
 					glm::vec3 bMin(-0.5f);
 					glm::vec3 bMax(0.5f);
@@ -3371,10 +3495,11 @@ namespace World
 						bMax = boxCol->Offset + boxCol->HalfExtents;
 					}
 
-					const glm::mat4 localMat = xform->GetLocalMatrix();
+					const glm::mat4 localMat = WorldMatrixOf(reg, h);
+					if (std::abs(glm::determinant(localMat)) < 1e-10f) continue;
 					const glm::mat4 invWorld = glm::inverse(localMat);
 					const glm::vec3 localOrig = glm::vec3(invWorld * glm::vec4(rayOrigin, 1.0f));
-					const glm::vec3 localDir = glm::normalize(glm::vec3(invWorld * glm::vec4(rayDir, 0.0f)));
+					const glm::vec3 localDir(invWorld * glm::vec4(rayDir, 0.0f));
 					float tmin = 0.0f;
 					float tmax = 2000.0f;
 					bool hitBox = true;
@@ -3560,7 +3685,7 @@ namespace World
 					? uint64_t(terrainPanel->GetActivePaintLayer()) : uint64_t(sculptMode);
 				const auto brush = brushInput("viewport.terrain.brush", owner ^ (tool << 32) ^ (uint64_t(toolTab) << 56)
 					^ reinterpret_cast<uintptr_t>(activeScene.get()) ^ reinterpret_cast<uintptr_t>(terrain.get()),
-					terrain && toolTab != TerrainToolTab::Settings);
+					terrain && terrainPanel && toolTab != TerrainToolTab::Settings && terrainPanel->ObserveTerrain(terrain, comp.TerrainAsset));
 				if (brush.Pressed || brush.Cancelled || !brush.Held || m_StrokeTerrain != terrain)
 					finishTerrain();
 				terrainHeld = brush.Held && !brush.Cancelled;
@@ -3850,14 +3975,14 @@ namespace World
 					if (shift)
 						foliagePanel->SetBrushDensity(std::clamp(foliagePanel->GetBrushDensity() - 0.2f, 0.1f, 10.0f));
 					else
-						foliagePanel->SetBrushRadius(std::clamp(foliagePanel->GetBrushRadius() - 1.0f, 1.0f, 100.0f));
+						foliagePanel->SetBrushRadius(foliagePanel->GetBrushRadius() - 1.0f);
 				}
 				else if ((focused || hovered) && ctx.WasKeyTriggered(KeyCodes::RightBracket))
 				{
 					if (shift)
 						foliagePanel->SetBrushDensity(std::clamp(foliagePanel->GetBrushDensity() + 0.2f, 0.1f, 10.0f));
 					else
-						foliagePanel->SetBrushRadius(std::clamp(foliagePanel->GetBrushRadius() + 1.0f, 1.0f, 100.0f));
+						foliagePanel->SetBrushRadius(foliagePanel->GetBrushRadius() + 1.0f);
 				}
 
 				std::shared_ptr<TerrainData> terrain = nullptr;
@@ -3878,6 +4003,9 @@ namespace World
 					}
 				}
 
+				const float terrainDeterminant = glm::determinant(glm::mat3(terrainWorld));
+				if (!std::isfinite(terrainDeterminant) || std::abs(terrainDeterminant) < 1e-10f)
+					terrain.reset();
 				const auto gesture = brushInput("viewport.foliage.brush",
 					reinterpret_cast<uintptr_t>(foliageData) ^ reinterpret_cast<uintptr_t>(activeScene.get()) ^
 					reinterpret_cast<uintptr_t>(terrain.get()) ^ static_cast<uint32_t>(layer) ^
@@ -3920,15 +4048,17 @@ namespace World
 						const bool eraseMode = !interactMode && (shift || (foliagePanel->GetTool() == FoliageBrushTool::Erase));
 						const float R = interactMode ? foliagePanel->GetInteractRadius() : foliagePanel->GetBrushRadius();
 
-						constexpr int kSegments = 32;
+						const glm::vec3 worldHitPoint(terrainWorld * glm::vec4(hit.Point, 1.0f));
+						constexpr int kSegments = 64;
+						bool valid[kSegments] {};
 						glm::vec3 ringWorld[kSegments];
 						for (int i = 0; i < kSegments; ++i)
 						{
 							const float angle = static_cast<float>(i) / static_cast<float>(kSegments) * 6.2831853f;
-							const float px = hit.Point.x + R * std::cos(angle);
-							const float pz = hit.Point.z + R * std::sin(angle);
-							const float py = terrain->SampleHeight(px, pz) + 0.05f;
-							ringWorld[i] = glm::vec3(terrainWorld * glm::vec4(px, py, pz, 1.0f));
+							const auto sample = worldHitPoint + glm::vec3(R * std::cos(angle), 0.0f, R * std::sin(angle));
+							TerrainRaycastHit projected;
+							valid[i] = terrain->ProjectWorldPoint(terrainWorld, sample, projected);
+							if (valid[i]) ringWorld[i] = projected.Point + glm::vec3(0.0f, 0.05f, 0.0f);
 						}
 
 						const Wui::WuiColor ringColor = interactMode ? Wui::WuiColor{ 0.15f, 0.85f, 0.95f, 0.95f } : (eraseMode ? theme.Danger : theme.Success);
@@ -3939,6 +4069,7 @@ namespace World
 						brushOcc.EnsureInit(activeScene, true, gizmoCamera, sceneRect, occSel);
 						for (int i = 0; i < kSegments; ++i)
 						{
+							if (!valid[i] || !valid[(i + 1) % kSegments]) continue;
 							brushOcc.PushOccludedWorldSegment(ctx,
 								ringWorld[i], ringWorld[(i + 1) % kSegments], ringColor, 2.4f,
 								entt::null, true, 0.05f, 0.05f);
@@ -3947,21 +4078,24 @@ namespace World
 						const std::vector<size_t> activeTypes = foliagePanel->GetActivePaintingTypes();
 						const bool multiSpecies = (activeTypes.size() > 1);
 
-						char hudText[160] = {};
+						char hudText[256] = {};
+						const bool zh = Wui::GetLanguage().rfind("zh", 0) == 0;
 						if (interactMode)
 						{
-							std::snprintf(hudText, sizeof(hudText), "Foliage: | : %.1fm |",
+							std::snprintf(hudText, sizeof(hudText), zh ? "植被交互 · 半径 %.1f m · 强度 %.1f"
+								: "Interact · Radius %.1f m · Strength %.1f",
 								R, foliagePanel->GetInteractStrength());
 						}
 						else if (eraseMode)
 						{
 							const bool eraseAll = (foliagePanel->GetEraseTarget() == FoliageEraseTarget::AllSpecies) || ctx.Input().Alt;
-							std::snprintf(hudText, sizeof(hudText), "Foliage: %s | R: %.1fm | Shift:",
-								eraseAll ? "All Species" : "Selected Species", R);
+							std::snprintf(hudText, sizeof(hudText), zh ? "擦除%s · 半径 %.1f m" : "Erase %s · Radius %.1f m",
+								eraseAll ? (zh ? "所有种类" : "all species") : (zh ? "选中种类" : "selected species"), R);
 						}
 						else if (multiSpecies)
 						{
-							std::snprintf(hudText, sizeof(hudText), "Foliage: %zu species | R: %.1fm | D: %.1f | Shift:",
+							std::snprintf(hudText, sizeof(hudText), zh ? "%zu 种植被 · 半径 %.1f m · 密度 %.1f · Shift 擦除"
+								: "%zu species · Radius %.1f m · Density %.1f · Shift to erase",
 								activeTypes.size(), R, foliagePanel->GetBrushDensity());
 						}
 						else
@@ -3969,7 +4103,9 @@ namespace World
 							const size_t typeIdx = !activeTypes.empty() ? activeTypes[0] : foliagePanel->GetActiveTypeIndex();
 							std::string typeName = (typeIdx < foliageData->GetTypeCount())
 								? foliageData->GetType(typeIdx).Name : "Species";
-							std::snprintf(hudText, sizeof(hudText), "Foliage: %s | R: %.1fm | D: %.1f | Shift:",
+							typeName = Wui::EllipsizeMiddleToWidth(ctx, typeName, 120.0f, theme.FontSizeSmall);
+							std::snprintf(hudText, sizeof(hudText), zh ? "%s · 半径 %.1f m · 密度 %.1f · Shift 擦除"
+								: "%s · Radius %.1f m · Density %.1f · Shift to erase",
 								typeName.c_str(), R, foliagePanel->GetBrushDensity());
 						}
 
@@ -3993,7 +4129,6 @@ namespace World
 						m_FoliagePaintCooldown += 0.016f;
 						if (m_FoliageArmed && (gesture.Pressed || gesture.Held))
 						{
-							const glm::vec3 worldHitPoint = glm::vec3(terrainWorld * glm::vec4(hit.Point, 1.0f));
 							const float distMoved = glm::distance(glm::vec2(worldHitPoint.x, worldHitPoint.z),
 								glm::vec2(m_LastFoliageHit.x, m_LastFoliageHit.z));
 
@@ -4023,6 +4158,7 @@ namespace World
 								}
 								if (affected)
 								{
+									foliageData->NoteAssetEdit();
 									m_FoliageChanged = true;
 									m_Host.MarkDocumentDirty();
 								}
@@ -4039,7 +4175,9 @@ namespace World
 		if (!foliageHeld && m_FoliageOwner)
 		{
 			if (auto* panel = m_Host.GetFoliagePanel(); m_FoliageChanged && panel && panel->GetActiveFoliage() == m_FoliageOwner)
-				panel->SaveCurrentFoliage();
+				if (!panel->SaveCurrentFoliage())
+					m_Host.Notify((Wui::GetLanguage().rfind("zh", 0) == 0 ? "植被写入失败，已保留修改。 " : "Foliage write failed. Edits kept. ")
+						+ panel->GetLoadedPath());
 			m_FoliageArmed = m_FoliageChanged = false;
 			m_FoliageOwner = nullptr;
 		}
@@ -4081,102 +4219,72 @@ namespace World
 				}
 
 				Ref<Scene> activeScene = m_Host.GetActiveScene();
-				glm::vec3 worldHitPoint { 0.0f };
-				glm::vec3 worldHitNormal { 0.0f, 1.0f, 0.0f };
-				bool hasHit = false;
-
 				if (activeScene)
 				{
-					for (auto [handle, comp] : std::as_const(*activeScene).GetRegistry().view<TerrainComponent>().each())
+					const PhysicsPaintSurface surface(*activeScene);
+					TerrainRaycastHit center;
+					if (surface.Raycast(rayOrigin, rayDir, 2000.0f, center))
 					{
-						Entity e(activeScene.get(), handle);
-						glm::mat4 tWorld { 1.0f };
-						if (e.HasComponent<TransformComponent>())
+						const glm::vec3 worldHitPoint = center.Point;
+						const float R = PhysicsPainterPanel::GetBrushRadius();
+						constexpr int kSegments = 32;
+						glm::vec3 ringWorld[kSegments];
+						bool valid[kSegments] {};
+						for (int i = 0; i < kSegments; ++i)
 						{
-							tWorld = e.GetComponent<TransformComponent>().GetLocalMatrix();
-							if (e.HasComponent<WorldTransformComponent>())
-								tWorld = e.GetComponent<WorldTransformComponent>().Matrix;
+							const float angle = static_cast<float>(i) / static_cast<float>(kSegments) * 6.2831853f;
+							const glm::vec3 offset(R * std::cos(angle), 0.0f, R * std::sin(angle));
+							TerrainRaycastHit edge;
+							valid[i] = surface.Project(worldHitPoint + offset, R, edge);
+							if (valid[i]) ringWorld[i] = edge.Point + glm::vec3(0.0f, 0.05f, 0.0f);
 						}
-						std::shared_ptr<TerrainData> tData = TerrainRenderer::GetOrCreateTerrainData(comp.TerrainAsset, comp.CellSize, comp.HeightScale);
-						if (tData)
+
+						const Wui::WuiColor ringColor { 1.0f, 0.65f, 0.15f, 0.95f };
+						ViewportOcclusionHelper brushOcc;
+						const entt::entity occSel = (selected.IsValid() && selected.GetScene() == activeScene.get())
+							? static_cast<entt::entity>(selected) : entt::null;
+						brushOcc.EnsureInit(activeScene, true, gizmoCamera, sceneRect, occSel);
+						for (int i = 0; i < kSegments; ++i)
 						{
-							const glm::mat4 invTW = glm::inverse(tWorld);
-							const glm::vec3 localOrig = glm::vec3(invTW * glm::vec4(rayOrigin, 1.0f));
-							const glm::vec3 localD = glm::normalize(glm::vec3(invTW * glm::vec4(rayDir, 0.0f)));
-							TerrainRaycastHit tHit;
-							if (tData->Raycast(localOrig, localD, 2000.0f, tHit))
-							{
-								worldHitPoint = glm::vec3(tWorld * glm::vec4(tHit.Point, 1.0f));
-								worldHitNormal = glm::normalize(glm::vec3(glm::transpose(invTW) * glm::vec4(tHit.Normal, 0.0f)));
-								hasHit = true;
-								break;
-							}
+							if (!valid[i] || !valid[(i + 1) % kSegments]) continue;
+							brushOcc.PushOccludedWorldSegment(ctx,
+								ringWorld[i], ringWorld[(i + 1) % kSegments], ringColor, 2.4f,
+								entt::null, true, 0.05f, 0.05f);
 						}
-					}
-				}
 
-				if (!hasHit && std::abs(rayDir.y) > 1e-4f)
-				{
-					const float t = (0.0f - rayOrigin.y) / rayDir.y;
-					if (t > 0.0f)
-					{
-						worldHitPoint = rayOrigin + rayDir * t;
-						worldHitNormal = glm::vec3(0.0f, 1.0f, 0.0f);
-						hasHit = true;
-					}
-				}
-
-				if (hasHit)
-				{
-					const float R = PhysicsPainterPanel::GetBrushRadius();
-					constexpr int kSegments = 32;
-					glm::vec3 ringWorld[kSegments];
-					for (int i = 0; i < kSegments; ++i)
-					{
-						const float angle = static_cast<float>(i) / static_cast<float>(kSegments) * 6.2831853f;
-						const glm::vec3 offset(R * std::cos(angle), 0.0f, R * std::sin(angle));
-						const glm::vec3 pt = worldHitPoint + offset + worldHitNormal * 0.03f;
-						ringWorld[i] = pt;
-					}
-
-					const Wui::WuiColor ringColor { 1.0f, 0.65f, 0.15f, 0.95f };
-					ViewportOcclusionHelper brushOcc;
-					const entt::entity occSel = (selected.IsValid() && selected.GetScene() == activeScene.get())
-						? static_cast<entt::entity>(selected) : entt::null;
-					brushOcc.EnsureInit(activeScene, true, gizmoCamera, sceneRect, occSel);
-					for (int i = 0; i < kSegments; ++i)
-					{
 						brushOcc.PushOccludedWorldSegment(ctx,
-							ringWorld[i], ringWorld[(i + 1) % kSegments], ringColor, 2.4f,
-							entt::null, true, 0.05f, 0.05f);
-					}
+							worldHitPoint + glm::vec3(-0.3f, 0.03f, 0.0f),
+							worldHitPoint + glm::vec3( 0.3f, 0.03f, 0.0f),
+							ringColor, 1.8f, entt::null, true, 0.05f, 0.05f);
+						brushOcc.PushOccludedWorldSegment(ctx,
+							worldHitPoint + glm::vec3(0.0f, 0.03f, -0.3f),
+							worldHitPoint + glm::vec3(0.0f, 0.03f,  0.3f),
+							ringColor, 1.8f, entt::null, true, 0.05f, 0.05f);
 
-					brushOcc.PushOccludedWorldSegment(ctx,
-						worldHitPoint + glm::vec3(-0.3f, 0.03f, 0.0f),
-						worldHitPoint + glm::vec3( 0.3f, 0.03f, 0.0f),
-						ringColor, 1.8f, entt::null, true, 0.05f, 0.05f);
-					brushOcc.PushOccludedWorldSegment(ctx,
-						worldHitPoint + glm::vec3(0.0f, 0.03f, -0.3f),
-						worldHitPoint + glm::vec3(0.0f, 0.03f,  0.3f),
-						ringColor, 1.8f, entt::null, true, 0.05f, 0.05f);
+						char hudText[160] = {};
+						std::snprintf(hudText, sizeof(hudText), Wui::GetLanguage().rfind("zh", 0) == 0
+							? "物理画笔 · 半径 %.1f m · 每次 %d 个" : "Physics brush · Radius %.1f m · %d per dab",
+							R, PhysicsPainterPanel::GetBrushDensity());
+						const float hudW = ctx.MeasureTextWidth(hudText, 12.0f);
+						const Wui::WuiRect hudRect { sceneRect.X + (sceneRect.W - hudW) * 0.5f - 8.0f, sceneRect.Y + sceneRect.H - 32.0f, hudW + 16.0f, 22.0f };
+						Wui::PanelBackground(ctx, hudRect, Wui::WuiColor{ 0.08f, 0.08f, 0.10f, 0.88f }, 4.0f);
+						Wui::HighlightOutline(ctx, hudRect, ringColor, 4.0f, 1.0f);
+						Wui::Label(ctx, { hudRect.X + 8.0f, hudRect.Y + 4.0f }, hudText, ringColor, 12.0f);
 
-					char hudText[160] = {};
-					std::snprintf(hudText, sizeof(hudText), "Physics Painter: R: %.1fm | [ /",
-						R, PhysicsPainterPanel::GetBrushDensity());
-					const float hudW = ctx.MeasureTextWidth(hudText, 12.0f);
-					const Wui::WuiRect hudRect { sceneRect.X + (sceneRect.W - hudW) * 0.5f - 8.0f, sceneRect.Y + sceneRect.H - 32.0f, hudW + 16.0f, 22.0f };
-					Wui::PanelBackground(ctx, hudRect, Wui::WuiColor{ 0.08f, 0.08f, 0.10f, 0.88f }, 4.0f);
-					Wui::HighlightOutline(ctx, hudRect, ringColor, 4.0f, 1.0f);
-					Wui::Label(ctx, { hudRect.X + 8.0f, hudRect.Y + 4.0f }, hudText, ringColor, 12.0f);
-
-					if (brush.Pressed && !brush.Cancelled) m_PhysicsBrushArmed = true;
-					if (m_PhysicsBrushArmed && (brush.Pressed || brush.Held))
-					{
-						if (brush.Pressed || ctx.Frame() - m_LastPhysicsPaintFrame >= 6)
+						if (brush.Pressed && !brush.Cancelled)
 						{
-							m_LastPhysicsPaintFrame = ctx.Frame();
-							if (activeScene)
-								PhysicsPainterPanel::PaintAt(*activeScene, worldHitPoint, worldHitNormal, m_Host);
+							m_PhysicsBrushArmed = true;
+							m_PhysicsBatch = static_cast<uint64_t>(UUID{});
+							m_PhysicsStroke.reset();
+						}
+						if (m_PhysicsBrushArmed && (brush.Pressed || brush.Held))
+						{
+							if (brush.Pressed || ctx.Frame() - m_LastPhysicsPaintFrame >= 6)
+							{
+								m_LastPhysicsPaintFrame = ctx.Frame();
+								PhysicsPainterPanel::PaintAt(*activeScene, worldHitPoint, surface,
+									m_PhysicsBatch, m_PhysicsStroke, m_Host);
+							}
 						}
 					}
 				}
@@ -4725,13 +4833,11 @@ namespace World
 
 						const float scaleFactor = std::max({ std::abs(xf.Scale.x), std::abs(xf.Scale.z), 0.1f });
 						const float pcgRadius = std::max(2.0f, pcg.BoundsRadius * scaleFactor);
-						const bool hasSharedPoints = PCGBiomeGenerator::IsSharedPreviewActive() && !PCGBiomeGenerator::GetSharedPreviewPoints().empty();
-						const bool hasLocalPreview = (g_PCGPreviewState.Active && g_PCGPreviewState.TargetEntity == selectedHandle && !g_PCGPreviewState.Points.empty());
-						const bool previewActive = hasSharedPoints || hasLocalPreview;
-
-						if (!hasSharedPoints && hasLocalPreview)
+						const auto* panel = m_Host.GetPcgEditorPanel();
+						const auto* preview = panel ? panel->PreviewFor(selected) : nullptr;
+						if (preview)
 						{
-							const auto& previewPoints = g_PCGPreviewState.Points;
+							const auto& previewPoints = *preview;
 							const size_t totalPts = previewPoints.size();
 							const size_t maxVisible = 600;
 							const size_t stride = std::max<size_t>(1, totalPts / maxVisible);
@@ -4758,7 +4864,7 @@ namespace World
 								PushProjectedSegment(ctx, overlayCamera.ViewProjection, sceneRect, cZ0, cZ1, col, 1.6f);
 							}
 						}
-						else if (!previewActive)
+						else
 						{
 							constexpr int kGrid = 10;
 							const float kStep = std::max(2.0f, (pcgRadius * 2.0f) / static_cast<float>(kGrid));
@@ -5108,85 +5214,7 @@ namespace World
 					}
 
 // ----------------------------------------------------------------------------
-					if (isPainterMode && PhysicsPainterPanel::IsActive() && !play && (focused || hovered))
-					{
-						const glm::vec2 mousePos = ctx.Input().MousePos;
-						if (mousePos.x >= sceneRect.X && mousePos.x <= sceneRect.X + sceneRect.W &&
-							mousePos.y >= sceneRect.Y && mousePos.y <= sceneRect.Y + sceneRect.H &&
-							!m_Host.IsFlyNavigating())
-						{
-							const float ndcX = ((mousePos.x - sceneRect.X) / sceneRect.W) * 2.0f - 1.0f;
-							const float ndcY = 1.0f - ((mousePos.y - sceneRect.Y) / sceneRect.H) * 2.0f;
-							const glm::mat4 invVP = glm::inverse(overlayCamera.ViewProjection);
-							glm::vec4 nearPointClip(ndcX, ndcY, -1.0f, 1.0f);
-							glm::vec4 farPointClip(ndcX, ndcY, 1.0f, 1.0f);
-							glm::vec4 nearPointWorld = invVP * nearPointClip;
-							glm::vec4 farPointWorld = invVP * farPointClip;
-							if (std::abs(nearPointWorld.w) > 1e-6f) nearPointWorld /= nearPointWorld.w;
-							if (std::abs(farPointWorld.w) > 1e-6f) farPointWorld /= farPointWorld.w;
-							glm::vec3 rayOrigin = overlayCamera.Position;
-							glm::vec3 rayDir = glm::normalize(glm::vec3(farPointWorld) - rayOrigin);
 
-							glm::vec3 hitPoint { 0.0f };
-							glm::vec3 hitNormal { 0.0f, 1.0f, 0.0f };
-							bool hasHit = false;
-
-							glm::mat4 tWorld { 1.0f };
-							for (auto [h, tc, xf] : registry.view<TerrainComponent, TransformComponent>().each())
-							{
-								tWorld = xf.GetLocalMatrix();
-								break;
-							}
-							if (terrainData)
-							{
-								const glm::mat4 invTW = glm::inverse(tWorld);
-								const glm::vec3 localOrigin = glm::vec3(invTW * glm::vec4(rayOrigin, 1.0f));
-								const glm::vec3 localDir = glm::normalize(glm::vec3(invTW * glm::vec4(rayDir, 0.0f)));
-								TerrainRaycastHit thit;
-								if (terrainData->Raycast(localOrigin, localDir, 2000.0f, thit))
-								{
-									hitPoint = glm::vec3(tWorld * glm::vec4(thit.Point, 1.0f));
-									hitNormal = glm::normalize(glm::vec3(tWorld * glm::vec4(thit.Normal, 0.0f)));
-									hasHit = true;
-								}
-							}
-							if (!hasHit && std::abs(rayDir.y) > 1e-4f)
-							{
-								const float t = -rayOrigin.y / rayDir.y;
-								if (t > 0.0f && t < 2000.0f)
-								{
-									hitPoint = rayOrigin + rayDir * t;
-									hitNormal = glm::vec3(0.0f, 1.0f, 0.0f);
-									hasHit = true;
-								}
-							}
-
-							if (hasHit)
-							{
-								const float pRadius = PhysicsPainterPanel::GetBrushRadius();
-								const Wui::WuiColor brushColor { 1.0f, 0.55f, 0.10f, 0.90f };
-
-								constexpr int kBrushSegs = 32;
-								for (int s = 0; s < kBrushSegs; ++s)
-								{
-									const float a0 = static_cast<float>(s) / static_cast<float>(kBrushSegs) * 6.2831853f;
-									const float a1 = static_cast<float>(s + 1) / static_cast<float>(kBrushSegs) * 6.2831853f;
-									const glm::vec3 p0 = hitPoint + glm::vec3(pRadius * std::cos(a0), 0.05f, pRadius * std::sin(a0));
-									const glm::vec3 p1 = hitPoint + glm::vec3(pRadius * std::cos(a1), 0.05f, pRadius * std::sin(a1));
-									occ.PushOccludedWorldSegment(ctx, p0, p1, brushColor, 2.2f,
-										entt::null, true, 0.05f, 0.05f, 0.35f, 48);
-								}
-
-								char hudBuf[128];
-								std::snprintf(hudBuf, sizeof(hudBuf), "Physics Painter: R: %.1fm |",
-									pRadius, PhysicsPainterPanel::GetBrushDensity());
-								const Wui::WuiRect hudRect { sceneRect.X + 16.0f, sceneRect.Y + sceneRect.H - 42.0f, 320.0f, 26.0f };
-								Wui::PanelBackground(ctx, hudRect, Wui::WuiColor { 0.12f, 0.14f, 0.18f, 0.92f }, 4.0f);
-								Wui::HighlightOutline(ctx, hudRect, brushColor, 4.0f, 1.0f);
-								Wui::Label(ctx, { hudRect.X + 8.0f, hudRect.Y + 6.0f }, hudBuf, brushColor, 12.0f);
-							}
-						}
-					}
 				}
 			}
 		}
@@ -5544,15 +5572,18 @@ namespace World
 		{
 			Wui::PanelBackground(ctx, bannerRect, theme.Warning, 3.0f);
 			const auto changed = Wui::Tr("viewport.external.changed", "The scene has changed on disk");
-			const auto reopen = Wui::Tr("viewport.external.reopen", "Reopen");
+			const bool zh = Wui::GetLanguage().rfind("zh", 0) == 0;
+			const std::string reopen = zh ? "比较版本" : "Compare versions";
 			const float reopenW = std::min(bannerRect.W * 0.42f, ctx.MeasureTextWidth(reopen, 15) + 20);
 			RegisterReadonlyNode(Wui::HashId("scene.external.changed"), "status", changed,
 				Wui::Tr("viewport.external.detail", "The scene file was modified externally and has not been reloaded."), bannerRect);
 			Wui::LiteralLabel(ctx, { bannerRect.X + 8, bannerRect.Y, bannerRect.W - reopenW - 24, bannerRect.H },
 				changed, theme.TextBright, 12);
-			if (Button(ctx, Wui::HashId("scene.external.reopen"),
-				{ bannerRect.X + bannerRect.W - reopenW - 8, bannerRect.Y + 3, reopenW, 20 }, reopen, theme))
+			const Wui::WuiRect compareRect { bannerRect.X + bannerRect.W - reopenW - 8, bannerRect.Y + 3, reopenW, 20 };
+			if (Button(ctx, Wui::HashId("scene.external.reopen"), compareRect, reopen, theme))
 				m_Host.ReopenExternalScene();
+			Wui::Tooltip(ctx, compareRect, zh ? "比较本地编辑和磁盘版本，再选择如何保留改动。"
+				: "Compare local edits with the disk version before choosing which changes to keep.");
 			Wui::HighlightOutline(ctx, bannerRect, theme.Border, 3.0f, 1.0f);
 		}
 		(void)theme;
@@ -5730,7 +5761,7 @@ namespace World
 					if (shift)
 						fp->SetBrushDensity(std::clamp(fp->GetBrushDensity() - 0.2f, 0.1f, 10.0f));
 					else
-						fp->SetBrushRadius(std::clamp(fp->GetBrushRadius() - 1.0f, 1.0f, 100.0f));
+						fp->SetBrushRadius(fp->GetBrushRadius() - 1.0f);
 					return true;
 				}
 				if (keyCode == KeyCodes::RightBracket)
@@ -5738,7 +5769,7 @@ namespace World
 					if (shift)
 						fp->SetBrushDensity(std::clamp(fp->GetBrushDensity() + 0.2f, 0.1f, 10.0f));
 					else
-						fp->SetBrushRadius(std::clamp(fp->GetBrushRadius() + 1.0f, 1.0f, 100.0f));
+						fp->SetBrushRadius(fp->GetBrushRadius() + 1.0f);
 					return true;
 				}
 			}

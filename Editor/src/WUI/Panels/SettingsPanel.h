@@ -32,6 +32,11 @@ namespace World
 			remap(m_Manifest.UiEntry);
 		}
 		bool FlushPendingSave(std::string* message = nullptr);
+		bool FlushBeforeClose(std::string* message = nullptr);
+
+		// The editor host resolves the path. Only the requested scope is committed.
+		bool CommitManifest(const std::filesystem::path& path, bool imports,
+			Asset::ProjectManifest& committed, std::string& error);
 
 	private:
 		std::string m_PanelTitle { "Project Settings" };
@@ -44,9 +49,14 @@ namespace World
 		Editor::SettingsPageState m_ImportPage;
 		Editor::SettingsPageState m_WorldPage;
 		bool m_ImportDirty = false;
+		std::string m_SaveFailure;
+		bool CanEditWorld() const;
+		void MarkImportDirty();
 		PanelHost* m_Host = nullptr;
 		Editor::SettingsPageState m_Page;
 		Asset::ProjectManifest m_Manifest;
+		std::optional<Asset::ProjectManifest> m_DiskBaseline;
+		Asset::ProjectManifest m_EditorBaseline;
 		Wui::WuiUndoStack m_ClothHistory;
 		std::optional<ClothQualitySettings> m_ClothDragStart;
 		bool m_ClothEditActive = false;

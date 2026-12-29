@@ -1,6 +1,8 @@
 #pragma once
 
 #include "WUI/Common/EditorPanel.h"
+#include "WUI/Common/GameplayDraft.h"
+#include <map>
 #include "World/Gameplay/Framework/BehaviorTreeAsset.h"
 #include "World/Level/AI/EQS/EQSAsset.h"
 #include <cstdint>
@@ -34,6 +36,9 @@ namespace World
 		void OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host) override;
 		bool OnShortcut(uint32_t keyCode, bool ctrl, bool shift, bool alt) override;
 
+		void CollectDrafts(PanelHost& host, std::vector<EditorDraft>& out) override;
+		bool RestoreDraft(PanelHost& host, const std::string& key, const std::string& bytes, std::string& error) override;
+		static void BindAsset(PanelHost& host, Entity entity, const std::string& path, bool board, bool builtin = false);
 		static void RequestOpenPath(const std::string& logicalPath);
 
 		void NewAsset();
@@ -85,6 +90,22 @@ namespace World
 		std::string m_LogicalPath;
 		std::string m_AssetName;
 		bool m_Dirty = false;
+		uint64_t m_Revision = 0;
+		struct Draft
+		{
+			GameplayDraft::Baseline Base;
+			std::string Edits;
+			uint64_t Revision = 0;
+		};
+		GameplayDraft::Baseline m_Base;
+		std::map<std::string, Draft> m_Parked;
+		void MarkDirty() { m_Dirty = true; ++m_Revision; }
+		Draft CaptureDraft() const;
+		bool ShowDraft(const std::string& path, const Draft& draft, bool dirty, std::string& error);
+		bool WriteDraft(const std::string& path, const Draft& draft, std::string& error);
+		void RefreshBlackboard();
+		void ParkDraft();
+		void DiscardDraft(const std::string& path);
 
 		EditorMode m_Mode = EditorMode::BehaviorTree;
 		Gameplay::BehaviorTreeAsset m_Asset;

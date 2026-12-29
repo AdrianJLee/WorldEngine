@@ -1,6 +1,7 @@
 #pragma once
 
 #include "WUI/Common/EditorPanel.h"
+#include "WUI/Common/GameplayDraft.h"
 #include "World/Gameplay/Framework/InputMap.h"
 
 #include <cstdint>
@@ -18,10 +19,15 @@ namespace World
 		const char* Title() const override { return m_PanelTitle.c_str(); }
 		void OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host) override;
 
+		bool OnShortcut(uint32_t key, bool ctrl, bool shift, bool alt) override;
+		void CollectDrafts(PanelHost& host, std::vector<EditorDraft>& out) override;
+		bool RestoreDraft(PanelHost& host, const std::string& key, const std::string& bytes, std::string& error) override;
+
 	private:
 		void EnsureLoaded();
+		void Discard();
 		bool Save();
-		void MarkDirtyAndSave(const std::string& what);
+		void MarkDirty(const std::string& what);
 
 		void RenderActionsSection(Wui::WuiContext& ctx, const Wui::WuiTheme& theme, const Wui::WuiRect& rect);
 		void RenderAxesSection(Wui::WuiContext& ctx, const Wui::WuiTheme& theme, const Wui::WuiRect& rect);
@@ -33,6 +39,13 @@ namespace World
 		Gameplay::InputMap m_Map;
 		std::filesystem::path m_Path;
 		bool m_Loaded = false;
+		bool m_LoadFailed = false;
+		bool m_Dirty = false;
+		uint64_t m_Revision = 0;
+		uint64_t m_SettingsGeneration = ~0ULL;
+		std::string m_LogicalPath;
+		GameplayDraft::Baseline m_Baseline;
+		int m_NewActionType = 0;
 		std::string m_Status;
 		bool m_StatusError = false;
 

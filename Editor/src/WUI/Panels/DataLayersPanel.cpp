@@ -4,6 +4,7 @@
 #include "World/Level/Authoring/LevelPackage.h"
 #include <unordered_map>
 #include "World/Scene/Components.h"
+#include "World/WUI/WuiAccessibility.h"
 #include "World/WUI/WuiLocalization.h"
 #include "World/WUI/WuiWidgets.h"
 #include "World/WUI/Widgets/WuiChrome.h"
@@ -17,11 +18,11 @@ namespace World
 	{
 		if (rect.W <= 16.0f || rect.H <= 16.0f)
 			return;
-		m_PanelTitle = Wui::Tr("panel.data_layers.title", "数据层");
+		m_PanelTitle = Wui::Tr("panel.data_layers.title", "Data Layers");
 		const Wui::WuiTheme& theme = host.Theme();
 
 		float y = rect.Y + 8.0f;
-		Label(ctx, { rect.X + 10.0f, y }, Wui::Tr("panel.data_layers.title", "数据层"),
+		Label(ctx, { rect.X + 10.0f, y }, m_PanelTitle,
 			theme.Text, 15.0f);
 		y += 24.0f;
 
@@ -33,6 +34,7 @@ namespace World
 			: std::filesystem::path(host.GetOpenDocumentPath());
 		if (!m_DraftValid || m_DraftFor != entry)
 		{
+			if (m_DraftFor != entry) m_ListScroll = 0;
 			m_Draft = hostLayers;
 			m_DraftValid = true;
 			m_DraftFor = entry;
@@ -50,16 +52,25 @@ namespace World
 			return;
 		}
 
+		if (host.IsReadOnlyMode())
+		{
+			Wui::LiteralLabel(ctx, {rect.X + 8, y, rect.W - 16, 24},
+				Wui::GetLanguage().rfind("zh", 0) == 0 ? "请停止运行后编辑数据层。" : "Stop playback before editing layers.",
+				theme.Warning, theme.FontSizeCaption);
+			return;
+		}
+
 		Label(ctx, { rect.X + 10.0f, y },
 			Wui::TrFormat("panel.data_layers.level", "Level: {id}",
 				{ { "id", entry.stem().string() } }),
 			theme.Text, 12.0f);
 		y += 18.0f;
-		Label(ctx, { rect.X + 10.0f, y },
-			Wui::Tr("panel.data_layers.hint",
-				"One bit per layer; default-active layers are on when the level opens."),
-			theme.TextMuted, 11.0f);
-		y += 18.0f;
+		if (rect.H >= 192)
+		{
+			Wui::LiteralLabel(ctx, {rect.X + 8, y, rect.W - 16, 20}, Wui::Tr("panel.data_layers.hint",
+				"One bit per layer; default-active layers are on when the level opens."), theme.TextMuted, theme.FontSizeCaption);
+			y += 20;
+		}
 
 		enum class LayerAction { None, Rename, ToggleDefault, Delete, Add };
 		LayerAction pending = LayerAction::None;
@@ -82,16 +93,27 @@ namespace World
 		}
 
 		const uint32_t nextMask = Level::NextFreeLayerMask(m_Draft);
+		const bool zh = Wui::GetLanguage().rfind("zh", 0) == 0;
+		const float footerY = std::max(y, rect.Y + rect.H - 56);
+		const float height = std::max(0.0f, footerY - y - 4);
+		constexpr float rowHeight = 56;
+		const float totalHeight = m_Draft.size() * rowHeight;
+		const bool scroll = totalHeight > height;
+		const Wui::WuiRect list { rect.X + 8, y, std::max(0.0f, rect.W - (scroll ? 32 : 16)), height };
+		Wui::BeginScrollArea(ctx, list, totalHeight, m_ListScroll, theme, Wui::HashId("level.layer.scroll"));
+		y -= m_ListScroll;
 
 		for (size_t index = 0; index < m_Draft.size(); ++index)
 		{
 			Level::DataLayerDefinition& layer = m_Draft[index];
 			const float rowY = y;
+			y += rowHeight;
+			if (rowY + rowHeight <= list.Y || rowY >= list.Y + list.H) continue;
 
-			const Wui::WuiRect nameRect { rect.X + 8.0f, rowY, rect.W - 16.0f - 56.0f, 22.0f };
+			const Wui::WuiRect nameRect { list.X, rowY, std::max(0.0f, list.W - 76), 24 };
 			Wui::TextFieldA11y nameA11y;
-			nameA11y.Label = Wui::Tr("panel.data_layers.layer_name_a11y", "层名称");
-			nameA11y.Placeholder = Wui::Tr("panel.data_layers.layer_placeholder", "数据层") + std::to_string(layer.LayerMask);
+			nameA11y.Label = Wui::Tr("panel.data_layers.layer_name_a11y", "Layer name");
+			nameA11y.Placeholder = Wui::Tr("panel.data_layers.layer_placeholder", "Data layer ") + std::to_string(layer.LayerMask);
 			if (Wui::TextField(ctx, Wui::HashId(("level.layer.name." + std::to_string(layer.LayerMask)).c_str()),
 				nameRect, layer.Name, theme, nullptr, &nameA11y))
 			{
@@ -100,25 +122,40 @@ namespace World
 				pendingName = layer.Name;
 			}
 			if (Button(ctx, Wui::HashId(("level.layer.delete." + std::to_string(layer.LayerMask)).c_str()),
-				{ nameRect.X + nameRect.W + 4.0f, rowY, 52.0f, 22.0f }, Wui::Tr("panel.data_layers.btn_delete", "删除"), theme))
+				{ nameRect.X + nameRect.W + 4.0f, rowY, 72, 24 }, Wui::Tr("panel.data_layers.btn_delete", "Delete"), theme))
 			{
 				pending = LayerAction::Delete;
 				pendingMask = layer.LayerMask;
 			}
 
 			const size_t entityCount = layerEntityCounts[layer.LayerMask];
-			const float secondY = rowY + 24.0f;
-			Label(ctx, { rect.X + 10.0f, secondY + 3.0f },
-				Wui::TrFormat("panel.data_layers.mask", "mask {mask} ({count})",
-					{ { "mask", std::to_string(layer.LayerMask) },
-					  { "count", std::to_string(entityCount) } }),
-				theme.TextMuted, 11.0f);
-			const Wui::WuiRect defaultRect { rect.X + 78.0f, secondY, rect.W - 86.0f - 56.0f, 20.0f };
+			const float secondY = rowY + 28;
+			const auto countText = Wui::TrFormat("panel.data_layers.mask", "mask {mask} ({count})",
+				{ { "mask", std::to_string(layer.LayerMask) }, { "count", std::to_string(entityCount) } });
+			const float maskWidth = std::min(list.W * 0.34f, ctx.MeasureTextWidth(countText, theme.FontSizeCaption) + 8);
+			const Wui::WuiRect countRect { list.X, secondY, maskWidth, 24 };
+			Wui::LiteralLabel(ctx, countRect, countText, theme.TextMuted, theme.FontSizeCaption);
+			Wui::Tooltip(ctx, countRect, countText);
+			auto& tree = Wui::WuiAccessibility::Get();
+			if (tree.Enabled() && ctx.ClipAllows(countRect))
+			{
+				Wui::WuiAccessNode node;
+				node.Id = Wui::HashId(("level.layer.count." + std::to_string(layer.LayerMask)).c_str());
+				node.Window = tree.CurrentWindow();
+				node.Panel = tree.CurrentPanel();
+				node.Kind = "text";
+				node.Rect = countRect;
+				node.Label = countText;
+				node.Value = std::to_string(entityCount);
+				node.Interactive = false;
+				tree.Register(node);
+			}
+			const Wui::WuiRect defaultRect { list.X + maskWidth, secondY, std::max(0.f, list.W - maskWidth - 76), 24 };
 			bool defaultActive = layer.DefaultActive;
 			if (Wui::Checkbox(ctx,
 				Wui::HashId(("level.layer.default." + std::to_string(layer.LayerMask)).c_str()),
 				defaultRect,
-				Wui::Tr("panel.data_layers.default_active", "默认激活"),
+				Wui::Tr("panel.data_layers.default_active", "Active by default"),
 				defaultActive, theme))
 			{
 				pending = LayerAction::ToggleDefault;
@@ -127,44 +164,44 @@ namespace World
 			}
 
 			Entity selected = host.GetSelectedEntity();
-			const bool canAssign = selected.IsValid() && selected.GetScene() == host.GetActiveScene().get();
-			const Wui::WuiRect assignRect { rect.X + rect.W - 58.0f, secondY, 50.0f, 20.0f };
-			if (Button(ctx, Wui::HashId(("level.layer.assign." + std::to_string(layer.LayerMask)).c_str()),
-				assignRect, Wui::Tr("panel.data_layers.assign", "指派"), theme))
+			const bool canAssign = selected.IsValid() && selected.GetScene() == host.GetActiveScene().get() && !host.IsReadOnlyMode();
+			const bool member = canAssign && selected.HasComponent<LevelEntityComponent>()
+				&& (selected.GetComponent<LevelEntityComponent>().DataLayerMask & layer.LayerMask) != 0;
+			const Wui::WuiRect assignRect { list.X + list.W - 72, secondY, 72, 24 };
+			const auto action = member ? (zh ? "移出" : "Remove") : (zh ? "加入" : "Join");
+			const auto hint = !canAssign ? Wui::Tr("panel.data_layers.no_selection", "Select an entity in Hierarchy first.")
+				: (member ? (zh ? "已加入，点击移出 " : "Member. Remove from ") : (zh ? "加入 " : "Join ")) + layer.Name;
+			if (Wui::ButtonEx(ctx, Wui::HashId(("level.layer.assign." + std::to_string(layer.LayerMask)).c_str()),
+				assignRect, action, theme, canAssign, member, hint))
 			{
-				if (canAssign)
-				{
-					if (selected.HasComponent<LevelEntityComponent>())
-					{
-						selected.GetComponent<LevelEntityComponent>().DataLayerMask |= layer.LayerMask;
-					}
-					else
-					{
-						selected.AddComponent<LevelEntityComponent>(LevelEntityComponent { layer.LayerMask });
-					}
-					host.MarkDocumentDirty();
-					m_Notice = Wui::TrFormat("panel.data_layers.assigned", "Assigned selected entity to layer '{layer}'.",
-						{ { "layer", layer.Name } });
-				}
+				if (!selected.HasComponent<LevelEntityComponent>())
+					selected.AddComponent<LevelEntityComponent>(LevelEntityComponent { layer.LayerMask });
+				else if (member)
+					selected.GetComponent<LevelEntityComponent>().DataLayerMask &= ~layer.LayerMask;
 				else
-				{
-					m_Error = Wui::Tr("panel.data_layers.no_selection", "Select an entity in Hierarchy first.");
-				}
+					selected.GetComponent<LevelEntityComponent>().DataLayerMask |= layer.LayerMask;
+				host.MarkDocumentDirty();
+				m_Error.clear();
+				m_Notice = std::string(member ? (zh ? "已移出 " : "Removed from ") : (zh ? "已加入 " : "Joined ")) + layer.Name;
 			}
-			y = secondY + 24.0f;
 		}
+		Wui::EndScrollArea(ctx);
+		if (scroll && height > 0)
+			Wui::ScrollBar(ctx, Wui::HashId("level.layer.bar"), {list.X + list.W + 4, list.Y, 12, height},
+				totalHeight, height, m_ListScroll, theme, false);
+		y = footerY;
 
-		const Wui::WuiRect addNameRect { rect.X + 8.0f, y, rect.W - 16.0f - 56.0f, 22.0f };
+		const Wui::WuiRect addNameRect { rect.X + 8, y, std::max(0.f, rect.W - 92), 24 };
 		{
 			Wui::TextFieldA11y addA11y;
-			addA11y.Label = Wui::Tr("panel.data_layers.new_layer_name_a11y", "新层名称");
-			addA11y.Placeholder = Wui::Tr("panel.data_layers.new_layer_placeholder", "新数据层");
+			addA11y.Label = Wui::Tr("panel.data_layers.new_layer_name_a11y", "New layer name");
+			addA11y.Placeholder = Wui::Tr("panel.data_layers.new_layer_placeholder", "New data layer");
 			Wui::TextField(ctx, Wui::HashId("level.layer.add.name"), addNameRect, m_NewLayerName, theme,
 				nullptr, &addA11y);
 		}
-		const bool canAdd = nextMask != 0 && !m_NewLayerName.empty();
+
 		if (Button(ctx, Wui::HashId("level.layer.add"),
-			{ addNameRect.X + addNameRect.W + 4.0f, y, 52.0f, 22.0f }, Wui::Tr("panel.data_layers.btn_add", "新建"), theme))
+			{ addNameRect.X + addNameRect.W + 4, y, 72, 24 }, Wui::Tr("panel.data_layers.btn_add", "Create"), theme))
 		{
 			if (nextMask == 0)
 			{
@@ -180,9 +217,9 @@ namespace World
 				pendingMask = nextMask;
 				pendingName = m_NewLayerName;
 			}
-			(void)canAdd;
+
 		}
-		y += 26.0f;
+		y += 28;
 
 		if (pending != LayerAction::None)
 		{
@@ -252,12 +289,14 @@ namespace World
 
 		if (!m_Error.empty())
 		{
-			Label(ctx, { rect.X + 10.0f, y }, m_Error, theme.Danger, 12.0f);
+			const Wui::WuiRect errorRow { rect.X + 8, y, rect.W - 16, 24 };
+			Wui::LiteralLabel(ctx, errorRow, m_Error, theme.Danger, theme.FontSizeCaption);
+			Wui::Tooltip(ctx, errorRow, m_Error);
 			y += 18.0f;
 		}
 		else if (!m_Notice.empty())
 		{
-			Label(ctx, { rect.X + 10.0f, y }, m_Notice, theme.TextMuted, 11.0f);
+			Wui::LiteralLabel(ctx, {rect.X + 8, y, rect.W - 16, 24}, m_Notice, theme.TextMuted, theme.FontSizeCaption);
 			y += 16.0f;
 		}
 	}

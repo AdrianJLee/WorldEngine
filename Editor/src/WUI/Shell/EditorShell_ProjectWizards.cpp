@@ -6,6 +6,69 @@ namespace World
 using namespace EditorShellDetail;
 
 
+void EditorShell::DrawCookConfirmation(Wui::WuiContext& ctx)
+{
+	auto& preview = m_Editor.PendingCook();
+	if (!preview.Open) return;
+	const bool zh = Wui::GetLanguage().rfind("zh", 0) == 0;
+	Wui::ModalFrameDesc desc;
+	desc.Id = Wui::HashId("cook.review");
+	desc.Title = zh ? "确认烘焙与打包" : "Review cooking and packaging";
+	desc.Size = { 640, 424 };
+	ctx.SetModal(desc.Id);
+	Wui::WuiRect frame;
+	bool escape = false;
+	if (!Wui::BeginModalFrame(ctx, desc, &frame, &escape, m_Theme)) { preview.Open = false; ctx.ClearModal(); return; }
+	const float x = frame.X + 16, width = frame.W - 32;
+	float y = frame.Y + 48;
+	const auto row = [&](const char* key, const std::string& title, const std::string& value, bool warning)
+	{
+		const Wui::WuiRect bounds { x, y, width, 24 };
+		const auto line = title + "   " + value;
+		Wui::LiteralLabel(ctx, bounds, Wui::EllipsizeMiddleToWidth(ctx, line, width, 13), warning ? m_Theme.Warning : m_Theme.Text, 13);
+		Wui::Tooltip(ctx, bounds, line);
+		RegisterShellAccessNode(Wui::HashId(key), "text", title, value, bounds, false, true, line);
+		y += 28;
+	};
+	const auto unavailable = zh ? "无可用的已保存关卡" : "No saved level available";
+	row("cook.startup", zh ? "清单启动关卡" : "Project startup", preview.Startup.empty() ? unavailable : preview.Startup.generic_u8string(), preview.Startup.empty());
+	row("cook.current", zh ? "当前关卡" : "Current level", preview.Current.empty() ? unavailable : preview.Current.generic_u8string(), preview.Current.empty());
+	if (preview.Startup != preview.Current && !preview.Startup.empty() && !preview.Current.empty())
+	{
+		const std::vector<std::string> choices { zh ? "使用项目启动关卡" : "Project startup", zh ? "使用当前已存关卡" : "Current saved level" };
+		Wui::Segmented(ctx, Wui::HashId("cook.selection"), { x, y, width, 24 }, choices, preview.Selection, m_Theme);
+		y += 32;
+	}
+	const auto selected = preview.Selection ? preview.Current : preview.Startup;
+	row("cook.selected", zh ? "实际启动关卡（磁盘版）" : "Packaged level (disk)", selected.empty() ? unavailable : selected.generic_u8string(), selected.empty());
+	row("cook.version", zh ? "打包输入版本" : "Package input revision",
+		preview.Selection ? preview.CurrentVersion : preview.StartupVersion, false);
+	row("cook.module", preview.Fallback ? (zh ? "引擎模块" : "Engine module") : (zh ? "项目模块" : "Project module"),
+		preview.Options.ApprovedModule.u8string(), preview.Fallback);
+	row("cook.output", zh ? "输出目录" : "Destination", preview.Options.PublishDir.u8string(), false);
+	if (preview.Fallback)
+	{
+		Wui::Checkbox(ctx, Wui::HashId("cook.accept_module"), { x, y, width, 24 },
+			zh ? "项目模块缺失，明确使用引擎 Game.dll" : "Project module missing. Use the engine Game.dll", preview.AcceptModule, m_Theme);
+		y += 32;
+	}
+	if (preview.Dirty)
+	{
+		Wui::Checkbox(ctx, Wui::HashId("cook.accept_saved"), { x, y, width, 24 },
+			zh ? "当前编辑尚未保存，打包时仅使用磁盘版本" : "Exclude unsaved edits and package the disk version", preview.AcceptSaved, m_Theme);
+		y += 32;
+	}
+	if (!preview.Error.empty()) row("cook.error", zh ? "无法打包" : "Cannot package", preview.Error, true);
+	const bool ready = !selected.empty() && preview.Error.empty() && (!preview.Fallback || preview.AcceptModule)
+		&& (!preview.Dirty || preview.AcceptSaved);
+	const auto action = Wui::ModalFooter(ctx, frame, zh ? "开始打包" : "Package", zh ? "取消" : "Cancel",
+		Wui::HashId("cook.confirm"), Wui::HashId("cook.cancel"), ready, m_Theme);
+	if (escape || action == Wui::ModalResult::Cancel) preview.Open = false;
+	else if (ready && action == Wui::ModalResult::Confirm) m_Editor.ConfirmCooking();
+	if (!preview.Open) ctx.ClearModal();
+	Wui::EndModalFrame(ctx);
+}
+
 // ----------------------------------------------------------------------------
 	//
 
@@ -188,6 +251,10 @@ void EditorShell::RunNewProjectCreate(Wui::WuiContext& ctx){
 		m_NewProjectCreatedTemplateName = selected != nullptr ? selected->Name : m_NewProjectTemplateId;
 		m_NewProjectCreatedStartScene = templateOwnsStartScene ? selected->DefaultScene : std::string();
 		m_NewProjectEntryPoints = result.EntryPoints;
+		m_NewProjectWarnings = result.Warnings;
+		m_NewProjectGeneratedFiles = result.Files;
+		m_NewProjectDetails = !result.Warnings.empty();
+		m_NewProjectDetailsScroll = 0;
 		m_NewProjectRoot = result.ProjectRoot;
 		m_NewProjectCreatedName = name;
 		m_NewProjectFailure.clear();
@@ -307,11 +374,52 @@ void EditorShell::DrawNewProjectModal(Wui::WuiContext& ctx){
 				m_LauncherMode ? Wui::Tr("modal.newproject.created.hint.launcher", "In launcher mode: Open Project (the default action) restarts the editor into the new project; Launch Project runs it in a separate Runtime process.")
 				: Wui::Tr("modal.newproject.created.hint", "Launch Project runs it in a separate Runtime process; Open Project restarts the editor into it; or keep working here."),
 				createdContentW, m_Theme.TextMuted, 12.0f, m_Theme, 3.0f) + 6.0f;
-			if (!m_NewProjectEntryPoints.empty())
+			const bool zh = Wui::GetLanguage().rfind("zh", 0) == 0;
+			const auto summary = std::string(m_NewProjectDetails ? "− " : "+ ") + std::to_string(m_NewProjectGeneratedFiles.size())
+				+ (zh ? " 个文件  /  " : " files  /  ") + std::to_string(m_NewProjectWarnings.size()) + (zh ? " 条警告" : " warnings");
+			const float copyW = m_NewProjectWarnings.empty() ? 0.0f : 152.0f;
+			if (Wui::ButtonEx(ctx, Wui::HashId("project.new.summary"), { labelX, cursorY, createdContentW - copyW, 24 },
+				summary, m_Theme, true, false, zh ? "展开或收起已生成的项目文件和警告" : "Show or hide generated files and warnings"))
+				m_NewProjectDetails = !m_NewProjectDetails;
+			if (!m_NewProjectWarnings.empty() && Wui::ButtonEx(ctx, Wui::HashId("project.new.copy_warnings"),
+				{ labelX + createdContentW - copyW + 8, cursorY, copyW - 8, 24 }, zh ? "复制警告" : "Copy warnings",
+				m_Theme, !!ctx.SetClipboard, false, zh ? "复制全部生成警告" : "Copy all generation warnings"))
 			{
-				std::string entryList;
-				for (const std::string& entry : m_NewProjectEntryPoints){ if (!entryList.empty()) entryList += ", "; entryList += entry; }
-				Wui::LabelWrapped(ctx, { labelX, cursorY }, Wui::TrFormat("modal.newproject.created.entrypoints", "Project root: {files}; build with build.cmd, other entry files live in .we/ (engine root record + .cmd fallback), and Visual Studio lists one launch item (ProjectRun.exe — opens this project in the editor, from .vs/launch.vs.json).", { { "files", entryList } }), createdContentW, m_Theme.TextMuted, 12.0f, m_Theme, 3.0f);
+				std::string warnings;
+				for (const auto& warning : m_NewProjectWarnings) warnings += warning + "\n";
+				ctx.SetClipboard(warnings);
+			}
+			cursorY += 32;
+			if (m_NewProjectDetails)
+			{
+				const float maxY = frame.Y + frame.H - Wui::ModalFooterPadding - Wui::ModalFooterHeight - 8;
+				const Wui::WuiRect clip { labelX, cursorY, createdContentW - 16, std::max(20.0f, maxY - cursorY) };
+				const float contentHeight = 20.0f * static_cast<float>(m_NewProjectGeneratedFiles.size() + m_NewProjectWarnings.size());
+				Wui::BeginScrollArea(ctx, clip, contentHeight, m_NewProjectDetailsScroll, m_Theme, Wui::HashId("project.new.files"));
+				float y = cursorY - m_NewProjectDetailsScroll;
+				size_t ordinal = 0;
+				const auto drawLine = [&](const std::string& line, bool warning)
+				{
+					const Wui::WuiRect row { labelX, y, clip.W, 20 };
+					y += row.H;
+					++ordinal;
+					if (!ctx.ClipAllows(row)) return;
+					Wui::LiteralLabel(ctx, row, Wui::EllipsizeMiddleToWidth(ctx, line, row.W, 12), warning ? m_Theme.Warning : m_Theme.TextMuted, 12);
+					Wui::Tooltip(ctx, row, line);
+					RegisterShellAccessNode(Wui::HashId(("project.new.file." + std::to_string(ordinal)).c_str()), "text",
+						warning ? (zh ? "警告" : "Warning") : (zh ? "生成文件" : "Generated file"), line, row, false, true, line);
+				};
+				for (const auto& warning : m_NewProjectWarnings) drawLine(warning, true);
+				for (const auto& file : m_NewProjectGeneratedFiles) drawLine(file, false);
+				Wui::EndScrollArea(ctx);
+				if (contentHeight > clip.H) Wui::ScrollBar(ctx, Wui::HashId("project.new.files.bar"),
+					{ clip.X + clip.W + 4, clip.Y, 12, clip.H }, contentHeight, clip.H, m_NewProjectDetailsScroll, m_Theme);
+			}
+			else
+			{
+				std::string entries;
+				for (const auto& entry : m_NewProjectEntryPoints) entries += (entries.empty() ? "" : "   /   ") + entry;
+				Wui::LabelWrapped(ctx, { labelX, cursorY }, entries, createdContentW, m_Theme.TextMuted, 12, m_Theme, 4);
 			}
 
 			enum class CreateAction { None, Explorer, OpenProject, LaunchProject, Close };
@@ -1343,6 +1451,7 @@ void EditorShell::DrawProjectLauncherModal(Wui::WuiContext& ctx){
 		RefreshRecentProjectsIfStale();
 		std::string openPendingPath;
 		std::string openPendingName;
+		std::string removePendingPath;
 		std::string deletePendingPath;
 		std::string deletePendingName;
 		const std::string loweredNeedle = AsciiLowerCopy(m_LauncherSearch);
@@ -1391,16 +1500,21 @@ void EditorShell::DrawProjectLauncherModal(Wui::WuiContext& ctx){
 					continue;
 				const float deleteWidth = 96.0f;
 				const Wui::WuiRect deleteRect { row.X + row.W - deleteWidth, row.Y, deleteWidth, rowHeight };
+				const Wui::WuiRect removeRect { deleteRect.X - 144.0f, row.Y, 136.0f, rowHeight };
+				if (Wui::ButtonEx(ctx, Wui::HashId(("project.launcher.recent.remove." + std::to_string(i)).c_str()),
+					removeRect, Wui::Tr("modal.project_delete.remove_from_list", "Remove from list"), m_Theme, true, false,
+					Wui::Tr("modal.project_delete.remove_from_list.tooltip", "Remove from recent projects without touching any files")))
+					removePendingPath = path;
 				const std::string name = entry.Name.empty() ? path : entry.Name;
 				if (entry.Valid)
 				{
 					const std::string label = Wui::EllipsizeMiddleToWidth(ctx, name + "    " + entry.Path,
-						deleteRect.X - row.X - 16.0f, 15.0f);
+						removeRect.X - row.X - 16.0f, 15.0f);
 					const std::string tooltip = entry.LastOpened.empty()
 						? entry.Path : entry.Path + "\n" + entry.LastOpened;
 					if (Wui::ButtonEx(ctx,
 						Wui::HashId(("project.launcher.recent." + std::to_string(i)).c_str()),
-						{ row.X, row.Y, deleteRect.X - row.X - 6.0f, rowHeight }, label, m_Theme,
+						{ row.X, row.Y, removeRect.X - row.X - 6.0f, rowHeight }, label, m_Theme,
 						true, false, tooltip))
 					{
 						openPendingPath = path;
@@ -1412,7 +1526,7 @@ void EditorShell::DrawProjectLauncherModal(Wui::WuiContext& ctx){
 					const std::string text = name + "  —  " + entry.Path + "  ("
 						+ Wui::Tr("modal.launcher.invalid", "unavailable") + ")";
 					Wui::Label(ctx, { row.X + 2.0f, row.Y + 6.0f },
-						Wui::EllipsizeMiddleToWidth(ctx, text, deleteRect.X - row.X - 10.0f, 12.0f),
+						Wui::EllipsizeMiddleToWidth(ctx, text, removeRect.X - row.X - 10.0f, 12.0f),
 						m_Theme.Danger, 12.0f);
 				}
 				if (Wui::ButtonEx(ctx,
@@ -1429,6 +1543,18 @@ void EditorShell::DrawProjectLauncherModal(Wui::WuiContext& ctx){
 			Wui::EndScrollArea(ctx);
 		}
 
+		if (!removePendingPath.empty())
+		{
+			std::string error;
+			if (Editor::ProjectLauncher::RemoveRecent(std::filesystem::u8path(removePendingPath), &error))
+			{
+				ctx.RecordOp("project", "recent-remove", "", removePendingPath);
+				RefreshRecentProjectsIfStale(true);
+				PushNotice(Wui::TrFormat("notice.project.recent_removed", "Removed {name} from recent projects. Files were kept.",
+					{ { "name", removePendingPath } }));
+			}
+			else PushNotice(error);
+		}
 		if (!openPendingPath.empty())
 		{
 			ctx.RecordOp("project", "open", openPendingName, openPendingPath);

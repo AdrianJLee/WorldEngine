@@ -1465,7 +1465,33 @@ namespace World::Editor
 		}
 	}
 
-	ProjectScaffolder::BuildEntryResult ProjectScaffolder::EnsureBuildEntryPoints(
+	// Keep custom JSON values byte-for-byte, including numbers too precise for JsonValue::Dump.
+	// Input has already been parsed. Locate only top-level keys and ignore delimiters in strings.
+	static size_t BuildEntryArrayStart(const std::string& text, const std::string& key)
+	{
+		int depth = 0;
+		for (size_t i = 0; i < text.size(); ++i)
+		{
+			if (text[i] == '{' || text[i] == '[') ++depth;
+			else if (text[i] == '}' || text[i] == ']') --depth;
+			else if (text[i] == '"')
+			{
+				const auto begin = i;
+				while (++i < text.size() && text[i] != '"') if (text[i] == '\\') ++i;
+				if (depth != 1 || i >= text.size()) continue;
+				const auto colon = text.find_first_not_of(" \r\n\t", i + 1);
+				if (colon == text.npos || text[colon] != ':') continue;
+				const auto array = text.find_first_not_of(" \r\n\t", colon + 1);
+				if (array == text.npos || text[array] != '[') continue;
+				std::string error;
+				auto decoded = Wui::JsonValue::Parse(text.substr(begin, i - begin + 1), &error);
+				if (decoded && decoded->AsString() == key) return array + 1;
+			}
+		}
+		return std::string::npos;
+	}
+
+	ProjectScaffolder::BuildEntryResult ProjectScaffolder::PreviewBuildEntryPoints(
 		const std::filesystem::path& rawProjectRoot)
 	{
 		BuildEntryResult result;
@@ -1505,68 +1531,212 @@ namespace World::Editor
 			result.TemplateId = fallbackId;
 		}
 
-		const char* const templateManagedFiles[] = { "CMakeLists.txt", "build.cmd" };
-		for (const char* fileName : templateManagedFiles)
+		const auto resolvedProject = fs::canonical(projectRoot, ec);
+		if (ec) return fail("Cannot resolve project " + projectRoot.u8string() + " " + ec.message());
+		result.Preview = true;
+		using Json = Wui::JsonValue;
+		const bool zh = Wui::GetLanguage().rfind("zh", 0) == 0;
+		const auto plan = [&](const std::string& name, std::string bytes, bool remove = false)
 		{
-			const fs::path source = templateDirectory / fileName;
-			std::error_code sourceError;
-			if (!fs::is_regular_file(source, sourceError))
-				return fail(std::string("project template is missing ") + fileName + ": "
-					+ source.u8string());
-			const UpgradeOutcome outcome = WriteUpgradableFile(projectRoot / fileName,
-				ReadTextFile(source), /*backupOnUpgrade=*/true);
-			if (!outcome.Ok)
-				return fail(outcome.Error);
-			if (outcome.Created)
-				result.Created.push_back(fileName);
-			else if (outcome.Changed)
+			const fs::path path = projectRoot / fs::u8path(name);
+			const bool exists = fs::exists(path, ec);
+			if (ec || (exists && !fs::is_regular_file(path, ec)) ||
+				fs::weakly_canonical(path, ec) != resolvedProject / fs::u8path(name) || ec)
 			{
-				result.Upgraded.push_back(fileName);
-				WLD_CORE_INFO(
-					"[project-scaffolder] upgraded '{0}' (previous version kept as '{1}')",
-					(projectRoot / fileName).u8string(),
-					outcome.BackedUp ? outcome.BackupName : std::string("<not backed up>"));
+				result.Error = (zh ? "无法安全访问 " : "Unsafe or inaccessible path ") + name;
+				return;
+			}
+			if (!exists && remove) return;
+			BuildEntryChange change { name, exists ? ReadTextFile(path) : "", std::move(bytes), exists, false, remove };
+			if (exists && (fs::file_size(path, ec) != change.Before.size() || ec))
+			{
+				result.Error = (zh ? "无法读取 " : "Cannot read ") + name;
+				return;
+			}
+			if (exists && !remove && change.Before == change.After) { result.Skipped.push_back(name); return; }
+			if (exists && !remove && (name == ".vs/launch.vs.json" || name == ".vs/ProjectSettings.json" || name == "CMakePresets.json"))
+			{
+				std::string error;
+				const size_t bom = change.Before.compare(0, 3, "\xef\xbb\xbf") == 0 ? 3 : 0;
+				auto current = Json::Parse(change.Before.substr(bom), &error);
+				const auto generated = Json::Parse(change.After, &error);
+				bool merge = current && generated && current->type == Json::Type::Object && generated->type == Json::Type::Object;
+				bool modified = false;
+				std::string patched = change.Before;
+				if (merge)
+				{
+					for (const auto& field : generated->Object)
+					{
+						auto found = std::find_if(current->Object.begin(), current->Object.end(),
+							[&](const auto& item) { return item.first == field.first; });
+						if (found == current->Object.end())
+						{
+							const auto pos = patched.find('{') + 1;
+							patched.insert(pos, "\n  " + Json::MakeString(field.first).Dump() + ": " + field.second.Dump()
+								+ (current->Object.empty() ? "\n" : ","));
+							current->Object.push_back(field);
+							modified = true;
+							continue;
+						}
+						if (field.second.type != Json::Type::Array) continue; // Preserve defaults and the active user target.
+						if (found->second.type != Json::Type::Array) { merge = false; break; }
+						for (const auto& entry : field.second.Array)
+						{
+							const auto* key = entry.Find("name");
+							if (!key) continue;
+							auto& entries = found->second.Array;
+							const auto match = std::find_if(entries.begin(), entries.end(), [&](const Json& existing)
+							{
+								return existing.Find("name") && existing.Find("name")->AsString() == key->AsString();
+							});
+							if (match == entries.end())
+							{
+								const auto pos = BuildEntryArrayStart(patched, field.first);
+								if (pos == std::string::npos) { merge = false; break; }
+								patched.insert(pos, "\n    " + entry.Dump() + (entries.empty() ? "\n" : ","));
+								entries.push_back(entry);
+								modified = true;
+							}
+							else if (match->Dump() != entry.Dump())
+							{
+								result.Warnings.push_back(name + " / " + key->AsString()
+									+ (zh ? " — 保留已有同名配置" : " — kept the existing named configuration"));
+							}
+						}
+					}
+				}
+				if (!merge || !Json::Parse(patched.substr(bom), &error))
+				{
+					result.Skipped.push_back(name);
+					result.Warnings.push_back(name + (zh ? " — 无法安全合并，保留原件" : " — cannot merge safely, original kept"));
+					return;
+				}
+				if (!modified) { result.Skipped.push_back(name); return; }
+				change.After = std::move(patched);
+				change.Merge = true;
+			}
+			(remove ? result.Removed : !exists ? result.Created : change.Merge ? result.Merged : result.Upgraded).push_back(name);
+			result.Changes.push_back(std::move(change));
+		};
+		for (const char* name : { "CMakeLists.txt", "build.cmd", "CMakePresets.json" })
+		{
+			std::string data = ReadTextFile(templateDirectory / name);
+			if (data.empty()) return fail("Missing or empty project template file: " + std::string(name));
+			if (std::string(name) == "CMakePresets.json")
+			{
+				const std::string engineRoot = ToWindowsPath(TrimTrailingSeparators(WLD_REPO_ROOT));
+				const auto local = InjectLocalPreset(data, engineRoot, UsableEngineBuildDir(engineRoot));
+				if (!local.empty()) data = local;
+			}
+			plan(name, std::move(data));
+		}
+		const std::string build = TrimTrailingSeparators(WLD_BUILD_TYPE);
+		plan(".we/engine-root.txt", ToWindowsPath(TrimTrailingSeparators(WLD_REPO_ROOT)));
+		const auto launch = LaunchVsJsonText(projectRoot);
+		plan(".vs/launch.vs.json", launch);
+		plan(".vs/ProjectSettings.json", "{\n  \"CurrentProjectSetting\": \"" + JsonEscape(std::string(kLaunchItemName) + " (" + build + ")") + "\"\n}\n");
+		if (fs::is_regular_file(projectRoot / "launch.vs.json", ec))
+		{
+			if (ReadTextFile(projectRoot / "launch.vs.json") == launch) plan("launch.vs.json", {}, true);
+			else
+			{
+				result.Skipped.push_back("launch.vs.json");
+				result.Warnings.push_back(zh ? "保留根目录的自定义 launch.vs.json" : "Kept custom launch.vs.json in the project root");
+			}
+		}
+		const std::string stem = SanitizeLauncherFileStem(projectRoot.filename().u8string());
+		for (const bool editor : { true, false })
+		{
+			const std::string base = stem + (editor ? "-Edit" : "-Play");
+			const auto artifact = FindLauncherArtifact(editor ? "WeEdit.exe" : "WePlay.exe");
+			if (!artifact.empty())
+			{
+				auto bytes = ReadTextFile(artifact);
+				if (bytes.empty() || fs::file_size(artifact, ec) != bytes.size() || ec)
+					return fail("Cannot read launcher " + artifact.u8string());
+				plan(base + ".exe", std::move(bytes));
+				plan(".we/" + base + ".cmd", {}, true);
+				plan(base + ".cmd", {}, true);
 			}
 			else
-				result.Skipped.push_back(fileName);
-			if (outcome.BackedUp)
-				result.Backups.push_back(outcome.BackupName);
+			{
+				const auto executable = TrimTrailingSeparators(WLD_OUTPUT_DIR) + (editor ? "/Editor/" : "/Runtime/")
+					+ build + (editor ? "/Editor.exe" : "/Runtime.exe");
+				plan(".we/" + base + ".cmd", LauncherCmdText(executable, true));
+			}
 		}
+		result.Ok = result.Error.empty();
+		return result;
+	}
 
-		EnsureLocalCMakePresets(templateDirectory, projectRoot, /*backupOnUpgrade=*/true,
-			&result.Created, &result.Upgraded, &result.Skipped, &result.Backups, &result.Warnings);
-
-		LaunchPlacement placement = PlaceLaunchEntryPoints(projectRoot,
-			projectRoot.filename().u8string());
-		const auto append = [](std::vector<std::string>* target,
-			const std::vector<std::string>& values)
+	ProjectScaffolder::BuildEntryResult ProjectScaffolder::ApplyBuildEntryPoints(
+		const BuildEntryResult& plan, bool replaceConflicts)
+	{
+		BuildEntryResult result;
+		result.ProjectRoot = plan.ProjectRoot;
+		result.TemplateId = plan.TemplateId;
+		result.Warnings = plan.Warnings;
+		result.Skipped = plan.Skipped;
+		const bool zh = Wui::GetLanguage().rfind("zh", 0) == 0;
+		if (!plan.Ok || !plan.Preview || plan.ProjectRoot.empty()) { result.Error = plan.Error.empty() ? "Invalid build preview" : plan.Error; return result; }
+		std::error_code ec;
+		const auto unchanged = [&](const BuildEntryChange& change)
 		{
-			target->insert(target->end(), values.begin(), values.end());
+			const auto path = result.ProjectRoot / fs::u8path(change.Name);
+			const auto root = fs::canonical(result.ProjectRoot, ec);
+			if (ec || fs::weakly_canonical(path, ec) != root / fs::u8path(change.Name) || ec) return false;
+			if (fs::exists(path, ec) != change.Exists || ec) return false;
+			return !change.Exists || (fs::file_size(path, ec) == change.Before.size() && !ec && ReadTextFile(path) == change.Before);
 		};
-		append(&result.Created, placement.Created);
-		append(&result.Refreshed, placement.Refreshed);
-		append(&result.Skipped, placement.Skipped);
-		append(&result.Removed, placement.Removed);
-		append(&result.Migrated, placement.Migrated);
-		append(&result.Backups, placement.Backups);
-		append(&result.Warnings, placement.Warnings);
-
-		std::sort(result.Created.begin(), result.Created.end());
-		std::sort(result.Skipped.begin(), result.Skipped.end());
-		std::sort(result.Upgraded.begin(), result.Upgraded.end());
-		std::sort(result.Refreshed.begin(), result.Refreshed.end());
-		std::sort(result.Removed.begin(), result.Removed.end());
-		std::sort(result.Migrated.begin(), result.Migrated.end());
-		std::sort(result.Backups.begin(), result.Backups.end());
-		WLD_CORE_INFO(
-			"[project-scaffolder] build entry points for '{0}' (template '{1}'): created={2}, skipped={3}, upgraded={4}, refreshed={5}, removed={6}",
-			projectRoot.u8string(), result.TemplateId, JoinNames(result.Created),
-			JoinNames(result.Skipped), JoinNames(result.Upgraded), JoinNames(result.Refreshed),
-			JoinNames(result.Removed));
-		WLD_CORE_INFO("[project-scaffolder] build entry backups for '{0}': migrated={1}, backups={2}",
-			projectRoot.u8string(), JoinNames(result.Migrated), JoinNames(result.Backups));
+		for (const auto& item : plan.Changes)
+		{
+			if (!unchanged(item))
+			{
+				result.Error = (zh ? "预览后文件已改变，请重新预览 " : "Changed since preview, review again ") + item.Name;
+				return result;
+			}
+		}
+		for (const auto& item : plan.Changes)
+		{
+			if (item.Exists && !item.Merge && !replaceConflicts) { result.Skipped.push_back(item.Name); continue; }
+			const auto path = result.ProjectRoot / fs::u8path(item.Name);
+			fs::create_directories(path.parent_path(), ec);
+			if (ec || !unchanged(item)) { result.Error = "Cannot update " + item.Name + " " + ec.message(); return result; }
+			if (item.Exists)
+			{
+				const auto backup = MakeFreshBackupPath(path.parent_path(), path.filename().u8string() + ".bak", true);
+				if (backup.empty() || !fs::copy_file(path, backup, fs::copy_options::none, ec) || ec || ReadTextFile(backup) != item.Before)
+				{
+					result.Error = (zh ? "备份失败，原件保留 " : "Backup failed, original kept ") + item.Name;
+					return result;
+				}
+				result.Backups.push_back(backup.lexically_relative(result.ProjectRoot).generic_u8string());
+			}
+			if (item.Remove)
+			{
+				if (!unchanged(item) || !fs::remove(path, ec)) { result.Error = "Cannot remove " + item.Name; return result; }
+				result.Removed.push_back(item.Name);
+				continue;
+			}
+			const auto temp = MakeFreshBackupPath(path.parent_path(), path.filename().u8string() + ".new", true);
+			if (temp.empty() || !WriteTextFile(temp, item.After, &result.Error) || ReadTextFile(temp) != item.After || !unchanged(item))
+				result.Error = (zh ? "无法安全更新 " : "Cannot safely update ") + item.Name;
+			else if (item.Exists) fs::rename(temp, path, ec);
+			else fs::copy_file(temp, path, fs::copy_options::none, ec);
+			if (ec) result.Error = item.Name + " " + ec.message();
+			std::error_code cleanup;
+			if (!temp.empty()) fs::remove(temp, cleanup);
+			if (!result.Error.empty()) return result;
+			(!item.Exists ? result.Created : item.Merge ? result.Merged : result.Upgraded).push_back(item.Name);
+		}
 		result.Ok = true;
 		return result;
+	}
+
+	ProjectScaffolder::BuildEntryResult ProjectScaffolder::EnsureBuildEntryPoints(const fs::path& projectRoot)
+	{
+		const auto preview = PreviewBuildEntryPoints(projectRoot);
+		return preview.Ok ? ApplyBuildEntryPoints(preview, false) : preview;
 	}
 
 	fs::path ProjectScaffolder::TemplateRoot()
@@ -1872,11 +2042,13 @@ namespace World::Editor
 			std::vector<std::string> presetWarnings;
 			EnsureLocalCMakePresets(templateInfo.Directory, staged, /*backupOnUpgrade=*/false,
 				&presetCreated, &presetUpgraded, &presetSkipped, &presetBackups, &presetWarnings);
+			result.Warnings = presetWarnings;
 			for (const std::string& warning : presetWarnings)
 				WLD_CORE_WARN("[project-scaffolder] {0}", warning);
 
 			const LaunchPlacement placement = PlaceLaunchEntryPoints(staged, name, target);
 			entryPoints = placement.EntryPoints;
+			result.Warnings.insert(result.Warnings.end(), placement.Warnings.begin(), placement.Warnings.end());
 			for (const std::string& warning : placement.Warnings)
 				WLD_CORE_WARN("[project-scaffolder] {0}", warning);
 			if (!entryPoints.empty())
@@ -1918,6 +2090,22 @@ namespace World::Editor
 
 		result.Ok = true;
 		result.ProjectRoot = target;
+		// Entry-point generation reports paths before the staging directory
+		// is published. The completion page must point at the files users can open.
+		for (auto& warning : result.Warnings)
+		{
+			const auto rebase = [&](const std::string& from, const std::string& to)
+			{
+				size_t offset = 0;
+				while ((offset = warning.find(from, offset)) != std::string::npos)
+				{
+					warning.replace(offset, from.size(), to);
+					offset += to.size();
+				}
+			};
+			rebase(staged.u8string(), target.u8string());
+			rebase(staged.generic_u8string(), target.generic_u8string());
+		}
 		result.EntryPoints = entryPoints;
 		result.Files = CollectRelativeFiles(target);
 		WLD_CORE_INFO("[project-scaffolder] created '{0}' ({1} files, template '{2}')", target.u8string(),

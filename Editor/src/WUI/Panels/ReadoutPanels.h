@@ -5,6 +5,7 @@
 #include "World/WUI/Widgets/WuiPlot.h"
 
 #include <memory>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -21,8 +22,15 @@ namespace World
 		std::shared_ptr<Wui::WuiBox> m_Root;
 		std::vector<std::shared_ptr<Wui::WuiLabel>> m_Lines;
 		std::vector<std::unique_ptr<bool>> m_Toggles;
-		std::vector<std::string> m_ToggleNames;
-		std::vector<std::shared_ptr<Wui::WuiBox>> m_Rows;
+		std::vector<std::shared_ptr<Wui::WuiCheckbox>> m_Checkboxes;
+		std::vector<bool> m_EnabledBeforePaint;
+		struct SystemRow
+		{
+			Scene::FrameSystemTiming Timing;
+			bool Sampled = false;
+		};
+		std::weak_ptr<Scene> m_DisplayedScene;
+		std::vector<SystemRow> m_SystemRows;
 	};
 
 	class MemoryPanel final : public EditorPanel
@@ -53,5 +61,19 @@ namespace World
 	private:
 		std::shared_ptr<Wui::WuiBox> m_Root;
 		std::shared_ptr<Wui::WuiScrollArea> m_Scroll;
+		struct Source { uint64_t Last = 0; std::string Name; };
+		std::map<const Wui::WuiContext*, Source> m_Sources;
+		uint64_t m_NextWindow = 1;
+		uint64_t m_NextSequence = 1;
+		std::string m_Filter, m_Result;
+
+	public:
+		struct Entry { Wui::WuiOpRecord Record; std::string Window; };
+		void Collect(Wui::WuiContext& context, const std::string& panel);
+		void Forget(Wui::WuiContext& context);
+		void Export(PanelHost& host);
+	private:
+		std::vector<Entry> m_Entries;
+		std::vector<const Entry*> VisibleEntries();
 	};
 }

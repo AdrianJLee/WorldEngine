@@ -31,11 +31,14 @@ namespace World
 		uint64_t m_LastTreeSignature = 0;
 		const Scene* m_LastTreeScene = nullptr;
 		std::string m_LastOrderKey;
+		std::string m_Search;
 		Entity m_Context;
 		Entity m_PendingDropHandle;
-		uint32_t m_PendingDropSource = 0;
+		uint32_t m_PendingDropSource = static_cast<uint32_t>(static_cast<entt::entity>(entt::null));
 		uint32_t m_PendingDropZone = 1;
-		std::string m_PendingPrefabFile;
+		std::string m_PrefabDropTarget;
+		uint64_t m_PrefabParentId = 0;
+		uint64_t m_PrefabTargetFrame = 0;
 		bool m_CreateOpen = false;
 		uint32_t m_CreateOpenedFrame = 0;
 		Entity m_CreateRoot;

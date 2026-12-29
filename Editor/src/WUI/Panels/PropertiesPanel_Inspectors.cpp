@@ -30,9 +30,11 @@
 #include "WUI/Panels/ClothAuthoring.h"
 #include "WUI/Panels/DeformableInspector.inl"
 #include "WUI/Panels/BehaviorTreeEditorPanel.h"
+#include "World/Gameplay/Framework/BehaviorTreeSystem.h"
 #include "WUI/Common/AssetReferenceField.h"
 #include "WUI/Common/AssetSearchIndex.h"
 #include "NavMeshPanel.h"
+#include "PCGEditorPanel.h"
 #include "World/Level/WhiteboxBuilder.h"
 #include "World/Level/Spline3D.h"
 #include <chrono>
@@ -82,17 +84,6 @@ namespace
 
 namespace World
 {
-	struct PCGPreviewState
-	{
-		bool Active = false;
-		entt::entity TargetEntity = entt::null;
-		std::vector<PCGSpawnPoint> Points;
-		size_t DominantBiomeCounts[5] = { 0 };
-		std::string DominantBiomeName = "None";
-		float Density = 0.0f;
-	};
-
-
 	struct FoliagePreviewState
 	{
 		bool Active = false;
@@ -103,7 +94,6 @@ namespace World
 		float LastImpulseTime { 0.0f };
 	};
 
-	PCGPreviewState g_PCGPreviewState;
 	EQSPreviewState g_EQSPreviewState;
 	FoliagePreviewState g_FoliagePreviewState;
 
@@ -646,6 +636,69 @@ static uint32_t s_LODGenEntityId = 0;
 
 				curY += dbgCardH + 8.0f;
 		return curY - rect.Y;
+	}
+
+	static float DrawSelectionLayerInspector(PanelHost& host, Wui::WuiContext& ctx, const Wui::WuiRect& rect,
+		Entity entity, SelectionLayerComponent& selection, std::vector<std::string>* changes)
+	{
+		const auto& theme = host.Theme();
+		const bool zh = Wui::GetLanguage().rfind("zh", 0) == 0;
+		const std::vector<std::string> layers = zh ?
+			std::vector<std::string>{ "自动", "背景", "装饰", "触发", "碰撞", "灯光", "角色", "UI" } :
+			std::vector<std::string>{ "Automatic", "Background", "Decoration", "Trigger", "Collision", "Light", "Character", "UI" };
+		const auto label = zh ? "选择层" : "Selection layer";
+		const Wui::WuiRect row { rect.X + theme.Pad, rect.Y + theme.PadSmall,
+			std::max(0.0f, rect.W - theme.Pad * 2), theme.ControlHeight };
+		Wui::PropertyRowDesc desc;
+		desc.Label = desc.A11yLabel = label;
+		desc.A11yEnabled = false;
+		desc.LabelWidth = Wui::PropertyRowLabelWidth(row);
+		const auto field = Wui::PropertyRow(ctx, Wui::HashId("inspect.selection.row"), row, desc, theme).FieldRect;
+		int selected = selection.Layer < layers.size() ? static_cast<int>(selection.Layer) : -1;
+		if (host.IsReadOnlyMode())
+			Wui::LiteralLabel(ctx, field, selected >= 0 ? layers[selected] : "?", theme.TextMuted, theme.FontSizeSmall);
+		else if (Wui::Combo(ctx, Wui::HashId(("inspect.selection.layer/" + std::to_string(static_cast<uint32_t>(entity))).c_str()),
+			field, label, layers, selected, theme) && selected >= 0 && static_cast<size_t>(selected) < layers.size() &&
+			selected != selection.Layer)
+			SetAssetMember(host, entity, selection, &SelectionLayerComponent::Layer, static_cast<uint8_t>(selected), "Layer", changes);
+		Wui::Tooltip(ctx, row, zh ? "指定此实体参与视口点选的层。默认自动，根据挂载的组件判断。" :
+			"Choose the viewport selection layer. Automatic (default) derives it from the entity's components.");
+		return theme.ControlHeight + theme.PadSmall * 2;
+	}
+
+	static float DrawPhysicsPaintSourceInspector(PanelHost& host, Wui::WuiContext& ctx, const Wui::WuiRect& rect,
+		Entity entity, PhysicsPaintSourceComponent& source, std::vector<std::string>* changedFields)
+	{
+		const auto& theme = host.Theme();
+		const bool zh = Wui::GetLanguage().rfind("zh", 0) == 0;
+		const float x = rect.X + theme.Pad;
+		const float w = std::max(1.0f, rect.W - 2.0f * theme.Pad);
+		std::vector<uint64_t> batches { 0 };
+		for (auto [handle, origin] : static_cast<const Scene&>(*entity.GetScene()).GetRegistry().view<PhysicsPaintSourceComponent>().each())
+			if (origin.Batch) batches.push_back(origin.Batch);
+		std::sort(batches.begin(), batches.end());
+		batches.erase(std::unique(batches.begin(), batches.end()), batches.end());
+		std::vector<std::string> choices { zh ? "未分批 · 排除清理" : "Unassigned · Exclude from cleanup" };
+		int selected = 0;
+		for (size_t i = 1; i < batches.size(); ++i)
+		{
+			choices.push_back(std::to_string(batches[i]));
+			if (batches[i] == source.Batch) selected = static_cast<int>(i);
+		}
+		Wui::Label(ctx, { x, rect.Y + 4.0f }, zh ? "画笔批次" : "Paint batch", theme.Text, theme.FontSizeSmall);
+		const Wui::WuiRect combo { x, rect.Y + 24.0f, w, 24.0f };
+		const auto id = std::to_string(static_cast<uint32_t>(entity));
+		if (Wui::Combo(ctx, Wui::HashId(("inspect.paint.batch/" + id).c_str()), combo, "", choices, selected, theme)
+			&& !host.IsReadOnlyMode() && selected >= 0 && static_cast<size_t>(selected) < batches.size()
+			&& batches[selected] != source.Batch)
+			SetAssetMember(host, entity, source, &PhysicsPaintSourceComponent::Batch, batches[selected], "Batch", changedFields);
+		Wui::Tooltip(ctx, combo, zh ? "同批实体可在物理画笔中一起清理。默认未分批，不参与清理。"
+			: "The Physics Painter can clear all entities in this batch. Unassigned objects are excluded by default.");
+		if (Wui::Button(ctx, Wui::HashId(("inspect.paint.new_batch/" + id).c_str()),
+			{ x, rect.Y + 52.0f, w, 24.0f }, zh ? "为此实体新建批次" : "Start a batch for this entity", theme)
+			&& !host.IsReadOnlyMode())
+			SetAssetMember(host, entity, source, &PhysicsPaintSourceComponent::Batch, static_cast<uint64_t>(UUID{}), "Batch", changedFields);
+		return 80.0f;
 	}
 
 	static float DrawNavMeshObstacleInspector(PanelHost& host, Wui::WuiContext& ctx, const Wui::WuiRect& rect,
@@ -6905,88 +6958,20 @@ static uint32_t s_LODGenEntityId = 0;
 		}
 		curY += 28.0f;
 
-		const auto previewLabel = Wui::Tr("panel.properties.pcg.solve_preview", "1. Solve & Preview Points");
-		const auto bakeLabel = Wui::Tr("panel.properties.pcg.bake", "2. Bake instances to scene foliage");
-		const bool stackBake = std::max(ctx.MeasureTextWidth(previewLabel, theme.FontSizeTitle),
-			ctx.MeasureTextWidth(bakeLabel, theme.FontSizeTitle)) + 16.0f > halfW;
-		if (Wui::Button(ctx, Wui::HashId("inspect.pcg.btn_generate"),
-			{ startX, curY, stackBake ? contentW : halfW, 24.0f }, previewLabel, theme))
-		{
-			Scene* scene = entity.GetScene();
-			if (scene)
-			{
-				std::shared_ptr<TerrainData> terrainData;
-				glm::mat4 terrainWorld(1.0f);
-				for (auto [h, tc] : scene->GetRegistry().view<TerrainComponent>().each())
-				{
-					Entity te(scene, h);
-					if (te.HasComponent<TransformComponent>())
-						terrainWorld = te.GetComponent<TransformComponent>().GetLocalMatrix();
-					if (te.HasComponent<WorldTransformComponent>())
-						terrainWorld = te.GetComponent<WorldTransformComponent>().Matrix;
-					terrainData = TerrainRenderer::GetOrCreateTerrainData(tc.TerrainAsset, tc.CellSize, tc.HeightScale);
-					if (terrainData) break;
-				}
-				if (!terrainData) terrainData = std::make_shared<TerrainData>(128, 128, 2.0f, 30.0f);
-
-				g_PCGPreviewState.TargetEntity = static_cast<entt::entity>(entity);
-				PCGBiomeGenerator::GenerateBiomePoints(*terrainData, *comp, g_PCGPreviewState.Points, terrainWorld);
-				g_PCGPreviewState.Active = true;
-			}
-			if (!host.IsReadOnlyMode()) host.MarkDocumentDirty();
-		}
-
-		if (Wui::Button(ctx, Wui::HashId("inspect.pcg.btn_bake_instances"),
-			{ stackBake ? startX : startX + halfW + theme.PadSmall, curY + (stackBake ? 28.0f : 0.0f),
-			  stackBake ? contentW : halfW, 24.0f }, bakeLabel, theme))
-		{
-			Scene* scene = entity.GetScene();
-			if (scene)
-			{
-				std::shared_ptr<TerrainData> terrainData;
-				glm::mat4 terrainWorld(1.0f);
-				for (auto [h, tc] : scene->GetRegistry().view<TerrainComponent>().each())
-				{
-					Entity te(scene, h);
-					if (te.HasComponent<TransformComponent>())
-						terrainWorld = te.GetComponent<TransformComponent>().GetLocalMatrix();
-					if (te.HasComponent<WorldTransformComponent>())
-						terrainWorld = te.GetComponent<WorldTransformComponent>().Matrix;
-					terrainData = TerrainRenderer::GetOrCreateTerrainData(tc.TerrainAsset, tc.CellSize, tc.HeightScale);
-					if (terrainData) break;
-				}
-				if (!terrainData) terrainData = std::make_shared<TerrainData>(128, 128, 2.0f, 30.0f);
-
-				if (g_PCGPreviewState.Points.empty())
-				{
-					g_PCGPreviewState.TargetEntity = static_cast<entt::entity>(entity);
-					PCGBiomeGenerator::GenerateBiomePoints(*terrainData, *comp, g_PCGPreviewState.Points, terrainWorld);
-					g_PCGPreviewState.Active = true;
-				}
-
-				std::shared_ptr<FoliageData> foliageData;
-				for (auto [h, folComp] : scene->GetRegistry().view<FoliageComponent>().each())
-				{
-					foliageData = FoliageRenderer::GetOrCreateFoliageData(folComp.FoliageAsset);
-					if (foliageData) break;
-				}
-
-				if (!foliageData)
-				{
-					auto& folComp = entity.HasComponent<FoliageComponent>() ? entity.GetComponent<FoliageComponent>() : entity.AddComponent<FoliageComponent>();
-					folComp.FoliageAsset = AssetRef::FromPath("foliage/default.wfoliage");
-					folComp.EnableWind = 1;
-					foliageData = FoliageRenderer::GetOrCreateFoliageData(folComp.FoliageAsset);
-				}
-
-				if (foliageData)
-				{
-					PCGBiomeGenerator::PopulateFoliageFromBiomePoints(g_PCGPreviewState.Points, *foliageData);
-				}
-			}
-			if (!host.IsReadOnlyMode()) host.MarkDocumentDirty();
-		}
-		curY += stackBake ? 56.0f : 28.0f;
+		const bool zh = Wui::GetLanguage().rfind("zh", 0) == 0;
+		const auto openScatter = [&](bool preview) {
+			host.OpenPcgEditorForEntity(entity);
+			if (auto* panel = host.GetPcgEditorPanel())
+				panel->ShowScatterTab(preview);
+		};
+		if (Wui::Button(ctx, Wui::HashId("inspect.pcg.btn_generate"), { startX, curY, contentW, 24.0f },
+			Wui::Tr("panel.properties.pcg.solve_preview", "1. Solve & Preview Points"), theme))
+			openScatter(true);
+		curY += 28.0f;
+		if (Wui::Button(ctx, Wui::HashId("inspect.pcg.btn_bake_instances"), { startX, curY, contentW, 24.0f },
+			zh ? "2. 选择目标植被层与烘焙方式…" : "2. Choose target layer and bake mode…", theme))
+			openScatter(false);
+		curY += 28.0f;
 
 		if (Wui::Button(ctx, Wui::HashId("inspect.pcg.btn_deform_spline"),
 			{ startX, curY, contentW, 24.0f }, Wui::Tr("panel.properties.pcg.flatten", "Automatically flatten and slope the terrain along the spline road"), theme))
@@ -7037,9 +7022,11 @@ static uint32_t s_LODGenEntityId = 0;
 		Wui::PanelBackground(ctx, cardRect, Wui::WuiColor{ 0.08f, 0.12f, 0.16f, 0.85f }, 4.0f);
 		Wui::HighlightOutline(ctx, cardRect, Wui::WuiColor{ 0.85f, 0.70f, 0.20f, 0.45f }, 4.0f, 1.0f);
 
-		const auto line1 = g_PCGPreviewState.Active && g_PCGPreviewState.TargetEntity == static_cast<entt::entity>(entity)
+		const auto* workbench = host.GetPcgEditorPanel();
+		const auto* preview = workbench ? workbench->PreviewFor(entity) : nullptr;
+		const auto line1 = preview
 			? Wui::TrFormat("panel.properties.pcg.preview_count", "Preview points: {count}",
-				{ { "count", std::to_string(g_PCGPreviewState.Points.size()) } })
+				{ { "count", std::to_string(preview->size()) } })
 			: Wui::Tr("panel.properties.pcg.pending", "No point preview yet. Use the preview button above.");
 		const auto line2 = Wui::TrFormat("panel.properties.pcg.summary", "Radius: {radius} m | Height: {height} m | Seed: {seed}",
 			{ { "radius", FormatFloatText(comp->BoundsRadius, 1) }, { "height", FormatFloatText(comp->BoundsHeight, 1) },
@@ -7143,7 +7130,7 @@ void LoadEQSPreset(uint8_t mode, EQSPreviewState& state)
 		glm::mat4 terrainWorld(1.0f);
 		if (scene)
 		{
-			for (auto [h, tc] : scene->GetRegistry().view<TerrainComponent>().each())
+			for (auto [h, tc] : static_cast<const Scene&>(*scene).GetRegistry().view<TerrainComponent>().each())
 			{
 				Entity te(scene, h);
 				if (te.HasComponent<TransformComponent>())
@@ -7153,19 +7140,6 @@ void LoadEQSPreset(uint8_t mode, EQSPreviewState& state)
 				terrainData = TerrainRenderer::GetOrCreateTerrainData(tc.TerrainAsset, tc.CellSize, tc.HeightScale);
 				if (terrainData) break;
 			}
-		}
-
-		if (state.PipelineTests.empty())
-		{
-			LoadEQSPreset(state.QueryMode, state);
-		}
-
-		for (auto& t : state.PipelineTests)
-		{
-			if (t.Type == 1) t.Weight = state.OcclusionWeight;
-			else if (t.Type == 3) t.Weight = state.WallProximityWeight;
-			else if (t.Type == 0) t.IdealValue = state.OptimalDistance;
-			else if (t.Type == 4) t.Weight = state.ElevationWeight;
 		}
 
 		EQS::EQSQueryContext ctx;
@@ -7180,103 +7154,9 @@ void LoadEQSPreset(uint8_t mode, EQSPreviewState& state)
 		ctx.TerrainWorldTransform = terrainWorld;
 		ctx.Obstacles = obstacles;
 
-		std::shared_ptr<EQS::IEQSGenerator> generator;
-		if (state.GeneratorMode == 1)
-		{
-			generator = std::make_shared<EQS::EQSGenerator_Circle>(0.0f, ctx.QueryRadius, ctx.GridSpacing, true);
-		}
-		else if (state.GeneratorMode == 2)
-		{
-			const float wallOff = (state.WallOffset > 0.05f) ? state.WallOffset : 0.75f;
-			generator = std::make_shared<EQS::EQSGenerator_AroundObstacles>(wallOff, true, true);
-		}
-		else if (state.GeneratorMode == 3)
-		{
-			generator = std::make_shared<EQS::EQSGenerator_Cone>(state.ConeAngle, ctx.QueryRadius, 2.0f, ctx.GridSpacing, 15.0f, true);
-		}
-		else
-		{
-			generator = std::make_shared<EQS::EQSGenerator_ProjectedGrid>(ctx.QueryRadius, ctx.GridSpacing, true);
-		}
-
-		EQS::EQSQuery::Builder builder;
-		builder.Named("EditorUniversalTacticalPipeline").UsingGenerator(generator);
-
-		for (const auto& t : state.PipelineTests)
-		{
-			if (!t.Enabled)
-				continue;
-
-			std::shared_ptr<EQS::IEQSTest> test;
-			switch (t.Type)
-			{
-			case 0: // Distance
-				test = std::make_shared<EQS::EQSTest_Distance>();
-				break;
-			case 1: // Trace
-			{
-				auto tr = std::make_shared<EQS::EQSTest_Trace>();
-				tr->InvertOcclusion = (t.Curve == 1);
-				test = tr;
-				break;
-			}
-			case 2: // Dot
-				test = std::make_shared<EQS::EQSTest_Dot>();
-				break;
-			case 3: // WallProximity
-				test = std::make_shared<EQS::EQSTest_WallProximity>();
-				break;
-			case 4: // Height
-				test = std::make_shared<EQS::EQSTest_Height>();
-				break;
-			case 5: // Overlap
-				test = std::make_shared<EQS::EQSTest_Overlap>();
-				break;
-			case 6: // FriendlyPenalty
-				test = std::make_shared<EQS::EQSTest_FriendlyPenalty>();
-				break;
-			case 7: // CoverReservation
-				test = std::make_shared<EQS::EQSTest_CoverReservation>();
-				break;
-			case 8: // Scripted
-				test = std::make_shared<EQS::EQSTest_Scripted>(t.ScriptPath);
-				break;
-			case 9: // Pathfinding
-				test = std::make_shared<EQS::EQSTest_Pathfinding>();
-				break;
-			case 10: // FieldOfView
-				test = std::make_shared<EQS::EQSTest_FieldOfView>();
-				break;
-			default:
-				break;
-			}
-
-			if (test)
-			{
-				test->Purpose = static_cast<EQS::TestPurpose>(t.Purpose);
-				test->Curve = static_cast<EQS::ScoringCurve>(t.Curve);
-				test->Weight = t.Weight;
-				test->IdealValue = t.IdealValue;
-				test->FilterMin = t.FilterMin;
-				test->FilterMax = t.FilterMax;
-				test->GaussianSigma = t.GaussianSigma;
-
-				if (t.Context == 1)
-					test->Context = std::make_shared<EQS::EQSContext_Target>(threatEntityHint, threatPos);
-				else if (t.Context == 2)
-					test->Context = std::make_shared<EQS::EQSContext_AllThreats>(threatPos);
-				else if (t.Context == 3)
-					test->Context = std::make_shared<EQS::EQSContext_CustomLocation>(threatPos);
-				else if (t.Context == 4)
-					test->Context = std::make_shared<EQS::EQSContext_AllAllies>();
-				else
-					test->Context = std::make_shared<EQS::EQSContext_Querier>();
-
-				builder.AddTest(test);
-			}
-		}
-
-		auto query = builder.Build();
+		EQS::EQSAsset preview;
+		WriteQueryPreview(state, preview);
+		const auto query = preview.BuildQuery(resolvedThreatRaw);
 		EQS::EQSQueryResult result;
 		auto t0 = std::chrono::high_resolution_clock::now();
 		const bool found = query ? query->Execute(ctx, result) : false;
@@ -7287,9 +7167,14 @@ void LoadEQSPreset(uint8_t mode, EQSPreviewState& state)
 		state.HardFilteredCount = 0;
 		state.QualifiedCount = 0;
 		state.Candidates.clear();
+		state.MinSampleDistance = state.MaxSampleDistance = 0.0f;
 
 		for (const auto& item : result.Items)
 		{
+			const auto delta = item.Position - querierPos;
+			const float distance = glm::length(glm::vec2(delta.x, delta.z));
+			if (state.Candidates.empty() || distance < state.MinSampleDistance) state.MinSampleDistance = distance;
+			state.MaxSampleDistance = std::max(state.MaxSampleDistance, distance);
 			if (item.FilteredOut)
 			{
 				state.HardFilteredCount++;
@@ -7311,28 +7196,12 @@ void LoadEQSPreset(uint8_t mode, EQSPreviewState& state)
 		state.BestCoverPos = bestPos;
 		state.BestScore = bestScore;
 		state.Evaluated = found;
+		state.SelectedCandidateIdx = -1;
 		
 		std::stable_sort(state.Candidates.begin(), state.Candidates.end(),
 			[](const EQSCandidatePreview& a, const EQSCandidatePreview& b) {
 				return a.TotalScore > b.TotalScore;
 			});
-
-		if (found && entity.IsValid() && entity.HasComponent<BehaviorTreeComponent>())
-		{
-			auto& bt = entity.GetComponent<BehaviorTreeComponent>();
-			bt.BlackboardTargetPos = bestPos;
-			bt.BlackboardValue = bestScore;
-			bt.BlackboardTag = 88;
-		}
-
-		for (const auto& t : state.PipelineTests)
-		{
-			if (t.Type == 1) EQSCoverSystem::GetMutableCustomWeights().OcclusionWeight = t.Weight;
-			else if (t.Type == 3) EQSCoverSystem::GetMutableCustomWeights().WallProximityWeight = t.Weight;
-			else if (t.Type == 0) EQSCoverSystem::GetMutableCustomWeights().DistanceWeight = t.Weight;
-			else if (t.Type == 2) EQSCoverSystem::GetMutableCustomWeights().AngleWeight = t.Weight;
-			else if (t.Type == 4) EQSCoverSystem::GetMutableCustomWeights().ElevationWeight = t.Weight;
-		}
 
 		if (found)
 		{
@@ -8033,6 +7902,11 @@ float PropertiesPanel::DrawComponentInspector(Wui::WuiContext& ctx, const Wui::W
 		else if (schema.Id.Name == "World::AnimOptimizationComponent")
 			height = DrawAnimOptimizationInspectorCard(m_Host, ctx, rect, entity,
 				*static_cast<AnimOptimizationComponent*>(instance), visibleRect, &changedFields);
+		else if (schema.Id.Name == "World::SelectionLayerComponent")
+			height = DrawSelectionLayerInspector(m_Host, ctx, rect, entity, *static_cast<SelectionLayerComponent*>(instance), &changedFields);
+		else if (schema.Id.Name == "World::PhysicsPaintSourceComponent")
+			height = DrawPhysicsPaintSourceInspector(m_Host, ctx, rect, entity,
+				*static_cast<PhysicsPaintSourceComponent*>(instance), &changedFields);
 		else if (schema.Id.Name == "World::BiomePCGComponent")
 			height = DrawBiomePCGInspector(m_Host, ctx, rect, entity, instance, schema, visibleRect, &changedFields);
 		else if (schema.Id.Name == "World::FoliageInteractionComponent")
@@ -10275,8 +10149,7 @@ float PropertiesPanel::DrawBehaviorTreeInspector(Wui::WuiContext& ctx, const Wui
 	}
 	curY += 26.0f;
 
-	// Behavior-tree components store the hash of a logical path. An incomplete
-	// index, a missing file or a built-in tree must never replace that ID.
+	// Resolve the persisted reference first. Older scenes may only have the numeric ID.
 	const auto treeDefault = Wui::Tr("panel.behaviortree.inspect.demo", "Built-in demo tree");
 	const auto hashOf = [](const std::string& path) { return static_cast<uint32_t>(std::hash<std::string>{}(path)); };
 	auto hashedField = [&](const char* key, const char* field, const std::string& label, EditorAssetKind kind,
@@ -10287,6 +10160,12 @@ float PropertiesPanel::DrawBehaviorTreeInspector(Wui::WuiContext& ctx, const Wui
 		auto found = id && !demo ? std::find_if(paths.begin(), paths.end(),
 			[&](const auto& path) { return hashOf(path) == id; }) : paths.end();
 		std::string result = found == paths.end() ? std::string() : *found;
+		if (entity.HasComponent<BehaviorTreeBindingComponent>())
+		{
+			const auto& binding = entity.GetComponent<BehaviorTreeBindingComponent>();
+			const auto& ref = kind == EditorAssetKind::BehaviorTree ? binding.Tree : binding.Blackboard;
+			if (ref.HasPath()) result = StringPool::Get().PathOf(ref.Path);
+		}
 		std::string path = result;
 		if (id && path.empty())
 			path = demo ? treeDefault : Wui::TrFormat("panel.behaviortree.inspect.unresolved",
@@ -10306,9 +10185,9 @@ float PropertiesPanel::DrawBehaviorTreeInspector(Wui::WuiContext& ctx, const Wui
 		if (Editor::AssetReferenceField(ctx, Wui::HashId(key), fieldRect, label, path, options, m_Host) && options.Enabled)
 		{
 			const bool builtin = kind == EditorAssetKind::BehaviorTree && path == treeDefault;
-			const uint32_t next = path.empty() ? 0u : builtin ? 1u : hashOf(path);
-			if (next != id) SetAssetMember(m_Host, entity, *bt, member, next, field, changedFields);
 			result = builtin ? std::string() : path;
+			BehaviorTreeEditorPanel::BindAsset(m_Host, entity, result, kind == EditorAssetKind::Blackboard, builtin);
+			if (changedFields) changedFields->push_back(field);
 		}
 		curY += theme.ControlHeight + theme.PadSmall;
 		return result;
@@ -10384,6 +10263,7 @@ float PropertiesPanel::DrawBehaviorTreeInspector(Wui::WuiContext& ctx, const Wui
 		bt->ClearPath();
 		bt->Status = BehaviorStatus::Inactive;
 		bt->ExecutionTimer = 0.0f;
+		if (m_Host.IsReadOnlyMode()) bt->AbortRequested = 1;
 		m_Host.Notify("AI");
 	}
 	Wui::Tooltip(ctx, { startX + halfBtnW + 6.0f, curY, halfBtnW, 24.0f }, Wui::Tr("panel.behaviortree.inspect.tip_reset", "Reset current node index and timer (Inactive)"));
@@ -10402,7 +10282,8 @@ float PropertiesPanel::DrawBehaviorTreeInspector(Wui::WuiContext& ctx, const Wui
 
 	std::string statusText = Wui::Tr("panel.properties.ai_monitor.inactive", "Inactive");
 	Wui::WuiColor statusColor = theme.TextMuted;
-	switch (bt->Status)
+	const auto running = Gameplay::BehaviorTreeSystem::Inspect(*entity.GetScene(), static_cast<entt::entity>(entity));
+	switch (running.Status)
 	{
 	case BehaviorStatus::Running:
 		statusText = Wui::Tr("panel.properties.ai_monitor.running", "Running");
@@ -10429,8 +10310,14 @@ float PropertiesPanel::DrawBehaviorTreeInspector(Wui::WuiContext& ctx, const Wui
 	Wui::Label(ctx, { startX + 16.0f, cardY + 3.0f }, statusText, statusColor, theme.FontSizeSmall);
 	cardY += 28.0f;
 
-	std::string activeNodeStr = "ID: #" + std::to_string(bt->CurrentNodeIndex);
-	Wui::Label(ctx, { startX + 8.0f, cardY + 2.0f }, activeNodeStr.c_str(), theme.Text, theme.FontSizeSmall);
+	std::string activeNodeStr = !running.Error.empty() ? GameplayDraft::Text("Load failed · ", "加载失败 · ") + running.Error :
+		!bt->Enabled ? GameplayDraft::Text("Disabled", "已停用") :
+		!running.Loaded ? GameplayDraft::Text("Awaiting Play", "等待播放") :
+		running.RunningNode && running.Status == BehaviorStatus::Running ? "ID #" + std::to_string(running.RunningNode) :
+		GameplayDraft::Text("Loaded · no active node", "已加载 · 当前无活动节点");
+	const Wui::WuiRect nodeRow { startX + 8.0f, cardY, contentW - 16.0f, 20.0f };
+	Wui::LiteralLabel(ctx, nodeRow, activeNodeStr, running.Error.empty() ? theme.Text : theme.Danger, theme.FontSizeSmall);
+	Wui::Tooltip(ctx, nodeRow, activeNodeStr);
 	cardY += 24.0f;
 
 	const std::string fsmNames[] = {

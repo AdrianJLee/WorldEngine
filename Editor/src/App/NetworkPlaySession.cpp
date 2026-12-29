@@ -512,6 +512,9 @@ namespace World
 		fs::path PendingRun;
 		bool Dirty = false;
 		bool PreserveConfig = false;
+		std::string PreviewDocument, PreviewPath;
+		fs::path PreviewRoot;
+		std::chrono::steady_clock::time_point PreviewChecked {};
 	};
 
 	NetworkPlaySession::NetworkPlaySession() : m_Impl(std::make_unique<Impl>()) {}
@@ -682,7 +685,22 @@ namespace World
 		}
 	}
 
-	void NetworkPlaySession::Start(const std::string& currentDocument)
+	std::string NetworkPlaySession::PreviewScene(const std::string& currentDocument)
+	{
+		auto& impl = *m_Impl;
+		const auto now = std::chrono::steady_clock::now();
+		if (impl.PreviewRoot != Paths::ProjectDir() || impl.PreviewDocument != currentDocument
+			|| now - impl.PreviewChecked > std::chrono::milliseconds(500))
+		{
+			impl.PreviewChecked = now;
+			impl.PreviewRoot = Paths::ProjectDir();
+			impl.PreviewDocument = currentDocument;
+			impl.PreviewPath = ResolveScene(impl.PreviewRoot, currentDocument);
+		}
+		return impl.PreviewPath;
+	}
+
+	void NetworkPlaySession::Start(const std::string& currentDocument, const std::string& expectedScene)
 	{
 		if (m_Phase != Phase::Idle)
 			return;
@@ -696,6 +714,12 @@ namespace World
 			return;
 		}
 		m_ScenePath = ResolveScene(impl.Root, currentDocument);
+		if (!expectedScene.empty() && m_ScenePath != expectedScene)
+		{
+			impl.PreviewChecked = {};
+			m_Error = Wui::GetLanguage().rfind("zh", 0) == 0 ? "关卡已变化，请核对后重新启动。" : "The saved level changed. Review the new path before starting.";
+			return;
+		}
 		if (m_ScenePath.empty())
 		{
 			m_Error = Wui::Tr("panel.network.no_scene", "Save a level under scenes/ or set a valid project startup level.");

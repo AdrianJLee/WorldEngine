@@ -12,6 +12,7 @@
 #include "World/Script/Runtime/ScriptFileWatch.h"
 #include "World/Modules/GameModuleReload.h"
 #include "Document/EditorDocument.h"
+#include "Core/EditorCooker.h"
 #include "World/UI/UiHost.h"
 #include "World/Command/CommandHistory.h"
 #include "World/Scene/SelectionFilter.h"
@@ -74,7 +75,7 @@ namespace World
 		bool IsEditingPrefab() const { return !m_PrefabEditLogical.empty(); }
 		const std::string& PrefabEditLogical() const { return m_PrefabEditLogical; }
 		// Instantiates prefab into current scene at origin; selects root and marks dirty on success.
-		bool InstantiatePrefabAsset(const std::string& logicalPath, std::string* message = nullptr);
+		bool InstantiatePrefabAsset(const std::string& logicalPath, std::string* message = nullptr, uint64_t parentId = 0);
 // ----------------------------------------------------------------------------
 		struct PrefabCreateResult
 		{
@@ -95,6 +96,8 @@ namespace World
 		bool AssignMaterialToSelection(const std::string& logicalPath, Entity* outEntity,
 			std::string* outPreviousPath, std::string* message = nullptr);
 		void StartCookingAction();
+		Editor::CookPreview& PendingCook() { return m_CookPreview; }
+		void ConfirmCooking();
 		void GenerateLuaStubsAction();
 		void CloseAction();
 		void DuplicateSelectedEntity();
@@ -119,6 +122,10 @@ namespace World
 		std::string DescribeAssetLoads() const;
 		EditorDocument& GetDocument() { return m_Document; }
 		std::string OpenDocumentLogicalPath() const { return CurrentDocumentLogicalPath(); }
+		std::string OpenLevelPath() const
+		{
+			return m_SuspendedSceneDocument ? m_SuspendedSceneDocument->GetPath().generic_u8string() : CurrentDocumentLogicalPath();
+		}
 
 // ----------------------------------------------------------------------------
 		bool GetEditableDataLayers(std::vector<Level::DataLayerDefinition>* out) const;
@@ -254,6 +261,7 @@ namespace World
 		bool UnloadCppModule(std::string* message = nullptr);
 		// ---- HOTR-P3-T7(P3-a):File ▸ Build & Reload C++ Module / AI `module.build_reload` ----
 		bool BuildAndReloadCppModule(std::string* message = nullptr);
+		const Editor::ProjectBuildRunner& ProjectBuild() const { return m_ProjectBuildRunner; }
 		bool IsCppModuleLoaded() const;
 
 // ----------------------------------------------------------------------------
@@ -272,7 +280,9 @@ namespace World
 
 // ----------------------------------------------------------------------------
 		bool ExternalSceneChanged() const { return m_ExternalSceneChanged; }
+		bool ExternalConflictOpen() const { return m_Conflict.Open; }
 		void ReopenExternalScene();
+		bool DrawExternalConflict(Wui::WuiContext& ctx, const Wui::WuiTheme& theme);
 
 // ----------------------------------------------------------------------------
 		bool InstantiateModelFile(const std::string& logicalPath, std::string* message = nullptr);
@@ -544,9 +554,26 @@ namespace World
 		AssetFileWatch m_PrefabWatch;
 		std::vector<std::string> m_PendingPrefabReloads;
 		std::string m_PrefabEditLogical;
+		std::unique_ptr<EditorDocument> m_SuspendedSceneDocument;
+		CommandHistory m_SuspendedSceneHistory;
+		Entity m_SuspendedSceneSelection;
+		Editor::CookPreview m_CookPreview;
 		std::filesystem::path m_SceneBeforePrefab;
 		bool m_HadSceneBeforePrefab = false;
 		bool m_ExternalSceneChanged = false;
+		struct ExternalConflict
+		{
+			enum class Decision { Compare, Load, Overwrite } Confirm = Decision::Compare;
+			std::unique_ptr<EditorDocument> Disk;
+			std::filesystem::path Path;
+			std::string Version, Status;
+			std::vector<EditorDocument::Difference> Rows;
+			std::function<void()> Resume;
+			uint64_t Revision = 0;
+			float Scroll = 0;
+			bool Open = false;
+		};
+		ExternalConflict m_Conflict;
 		struct SceneReopenSnapshot
 		{
 			bool Pending = false;

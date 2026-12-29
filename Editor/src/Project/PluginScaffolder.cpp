@@ -4,6 +4,7 @@
 #include "Project/ProjectScaffolder.h"
 
 #include "World/Plugins/PluginManifest.h"
+#include "World/Utils/Paths.h"
 #include "World/WUI/WuiJson.h"
 #include "World/WUI/WuiLocalization.h"
 
@@ -533,30 +534,32 @@ namespace World::Editor
 			return Wui::TrFormat("modal.newplugin.error.target_exists",
 				"Target directory already exists: {path}", { { "path", target.u8string() } });
 
-		fs::directory_iterator iterator(pluginsRoot, ec);
-		if (ec)
-			return {};
-		const fs::directory_iterator end;
-		while (iterator != end)
+		std::vector<fs::path> roots { pluginsRoot, fs::u8path(WLD_REPO_ROOT) / "plugins" };
+		if (!Paths::ProjectDir().empty()) roots.push_back(Paths::ProjectDir() / "plugins");
+		for (auto root = roots.begin(); root != roots.end(); ++root)
 		{
-			const fs::directory_entry& entry = *iterator;
-			std::error_code typeError;
-			if (entry.is_directory(typeError))
+			if (std::find(roots.begin(), root, *root) != root) continue;
+			if (!fs::exists(*root, ec) && !ec) continue;
+			const auto scanError = [&] {
+				return (Wui::GetLanguage().rfind("zh", 0) == 0 ? "无法检查插件目录 " : "Cannot check plugin directory ")
+					+ root->u8string() + " (" + ec.message() + ")";
+			};
+			fs::directory_iterator it(*root, ec), end;
+			if (ec) return scanError();
+			for (; it != end; it.increment(ec))
 			{
-				const fs::path manifestPath = entry.path() / kManifestFileName;
-				std::error_code fileError;
-				if (fs::is_regular_file(manifestPath, fileError))
-				{
-					std::string existingId;
-					if (FindExistingPluginId(manifestPath, &existingId) && existingId == pluginId)
-						return Wui::TrFormat("modal.newplugin.error.id_exists",
-							"A plugin with ID '{id}' already exists: {path}",
-							{ { "id", pluginId }, { "path", entry.path().u8string() } });
-				}
+				if (ec) break;
+				if (!it->is_directory(ec)) { if (ec) break; continue; }
+				const fs::path manifest = it->path() / kManifestFileName;
+				if (!fs::exists(manifest, ec)) { if (ec) break; continue; }
+				std::string existing;
+				if (FindExistingPluginId(manifest, &existing) && existing == pluginId)
+					return Wui::TrFormat("modal.newplugin.error.id_exists",
+						"A plugin with ID '{id}' already exists: {path}",
+						{ { "id", pluginId }, { "path", manifest.u8string() } })
+						+ (Wui::GetLanguage().rfind("zh", 0) == 0 ? "。请修改插件 ID。" : ". Choose another ID.");
 			}
-			iterator.increment(ec);
-			if (ec)
-				break;
+			if (ec) return scanError();
 		}
 		return {};
 	}

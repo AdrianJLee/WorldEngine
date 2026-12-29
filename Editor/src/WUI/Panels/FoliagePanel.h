@@ -1,6 +1,7 @@
 #pragma once
 
 #include "WUI/Common/EditorPanel.h"
+#include "WorldAssetDraft.h"
 #include "World/Foliage/Foliage.h"
 #include "World/Scene/Entity.h"
 
@@ -36,6 +37,10 @@ namespace World
 		const char* Title() const override { return m_PanelTitle.c_str(); }
 
 		void OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host) override;
+		void CollectDrafts(PanelHost&, std::vector<EditorDraft>& out) override { m_Assets.Collect(out); }
+		bool RestoreDraft(PanelHost&, const std::string& key, const std::string& bytes, std::string& error) override;
+		bool SaveGeneratedLayer(const std::shared_ptr<FoliageData>& data, const std::filesystem::path& path,
+			const FoliageData& candidate, std::string& error);
 		bool OnShortcut(uint32_t keyCode, bool ctrl, bool shift, bool alt) override;
 
 		FoliageBrushTool GetTool() const { return m_Tool; }
@@ -58,6 +63,7 @@ namespace World
 		FoliageData* GetActiveFoliage() { return m_Foliage.get(); }
 		const FoliageData* GetActiveFoliage() const { return m_Foliage.get(); }
 
+		static Entity CreateProjectLayer(PanelHost& host, const FoliageData& palette, bool pcg);
 		void ResetDefaultPalette();
 		bool LoadFoliageAsset(const std::string& path);
 		bool SaveFoliageAsset(const std::string& path);
@@ -96,6 +102,7 @@ namespace World
 
 		Entity m_BoundEntity;
 		std::shared_ptr<FoliageData> m_Foliage;
+		WorldAssetDraft<FoliageData> m_Assets;
 		std::string m_LoadedPath;
 		std::string m_StatusFeedback;
 		std::string m_PanelTitle { "3D 植被与生态散布" };

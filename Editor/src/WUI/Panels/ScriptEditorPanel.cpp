@@ -1,6 +1,7 @@
 #include "wldpch.h"
 #include "WUI/Panels/ScriptEditorPanel.h"
 #include "WUI/Panels/UiDesignerPanel.h"
+#include "WUI/Common/GameplayDraft.h"
 
 #include "Core/EditorPreferences.h"
 #include "World/Core/Application.h"
@@ -10,6 +11,7 @@
 #include "World/Script/Tooling/LuauFormatter.h"
 #include "World/Script/Tooling/LuauSyntax.h"
 #include "World/Utils/Paths.h"
+#include "World/Utils/PlatformUtils.h"
 #include "World/WUI/WuiAccessibility.h"
 #include "World/WUI/WuiLocalization.h"
 #include "World/WUI/Widgets/WuiChrome.h"
@@ -36,15 +38,9 @@ namespace World
 			return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
 		}
 
-		uint64_t FingerprintText(const std::string& text)
+		const char* ScriptMessage(const char* english, const char* chinese)
 		{
-			uint64_t hash = 1469598103934665603ull;
-			for (const char c : text)
-			{
-				hash ^= static_cast<uint8_t>(c);
-				hash *= 1099511628211ull;
-			}
-			return hash;
+			return Wui::GetLanguage().rfind("zh", 0) == 0 ? chinese : english;
 		}
 
 		std::string NormalizeLogicalPath(std::string path)
@@ -267,7 +263,7 @@ namespace World
 		std::string disk;
 		error.clear();
 		if (!ReadDiskFile(path, disk, &error)) return true;
-		if (m_ExternalConflict || FingerprintText(disk) != m_DiskFingerprint)
+		if (m_ExternalConflict || disk != m_DiskBaseline)
 		{
 			error = Wui::Tr("panel.ui_designer.sim.script_conflict", "Resolve the external script change before simulating.") + " " + m_LogicalPath;
 			return true;
@@ -278,11 +274,13 @@ namespace World
 
 	void ScriptEditorPanel::LoadFromDisk()
 	{
+		// Reopening a missing source must not replace its recovered, unsaved buffer.
+		if (m_RecoveryOnly && Dirty()) return;
 		m_DiskPath.clear();
-		m_DiskBacked = false;
+		m_DiskBacked = m_RecoveryOnly = false;
 		m_ExternalConflict = false;
-		m_IgnoredFingerprint = 0;
-		m_ConflictFingerprint = 0;
+		m_Comparing = m_DiskUnreadable = false;
+		m_DiskComparison.SetText({});
 
 		std::filesystem::path resolved;
 		std::string resolveError;
@@ -321,7 +319,7 @@ namespace World
 			return;
 		}
 		m_Buffer.SetText(std::move(text));
-		m_DiskFingerprint = FingerprintText(m_Buffer.Text());
+		m_DiskBaseline = m_Buffer.Text();
 		SetStatus(Wui::Tr("panel.script.status.loaded", "Loaded from disk ") + m_LogicalPath, false);
 		WLD_CORE_INFO("[script-editor] loaded '{0}' from {1} ({2} bytes)", m_LogicalPath,
 			m_DiskPath.string(), m_Buffer.Text().size());
@@ -337,11 +335,11 @@ namespace World
 		if (!m_DiskBacked)
 		{
 			std::filesystem::path resolved;
-			if (ResolveScriptDiskPath(m_LogicalPath, resolved, nullptr))
-			{
-				LoadFromDisk();
-			}
-			return;
+			if (!ResolveScriptDiskPath(m_LogicalPath, resolved, nullptr)) return;
+			if (!m_RecoveryOnly) { LoadFromDisk(); return; }
+			m_RecoveryOnly = false;
+			m_DiskBacked = true;
+			m_DiskPath = std::move(resolved);
 		}
 
 		if (m_Layout)
@@ -356,32 +354,138 @@ namespace World
 		std::string diskText;
 		std::string error;
 		if (!ReadDiskFile(m_DiskPath, diskText, &error))
-			return;
-		const uint64_t hash = FingerprintText(diskText);
-		if (hash == m_DiskFingerprint)
 		{
-			m_ExternalConflict = false;
+			m_Comparing = false;
+			m_DiskUnreadable = true;
+			SetStatus(error, true);
 			return;
 		}
-		if (hash == m_IgnoredFingerprint)
-			return;
-		if (!m_Buffer.Dirty())
+		m_DiskUnreadable = false;
+		if (diskText == m_DiskBaseline)
 		{
-			m_Buffer.SetText(std::move(diskText));
-			m_DiskFingerprint = hash;
-			m_IgnoredFingerprint = 0;
-			m_ExternalConflict = false;
+			if (m_ExternalConflict) SetStatus(ScriptMessage("Disk version restored.", "磁盘已恢复原版本。"), false);
+			m_ExternalConflict = m_Comparing = false;
+			return;
+		}
+		if (!m_Buffer.Dirty() || diskText == m_Buffer.Text())
+		{
+			m_DiskBaseline = diskText;
+			if (diskText == m_Buffer.Text()) m_Buffer.MarkSaved();
+			else m_Buffer.SetText(std::move(diskText));
+			m_ExternalConflict = m_Comparing = false;
 			SetStatus(Wui::Tr("panel.script.status.auto_reloaded",
 				"File changed on disk: reloaded automatically"), false);
 			return;
 		}
-		m_ExternalConflict = true;
-		m_ConflictFingerprint = hash;
-		SetStatus(Wui::Tr("panel.script.status.external_conflict",
-			"File changed on disk: Reload = overwrite with the disk version, Keep = continue editing"), true);
+		if (!m_ExternalConflict || m_DiskComparison.Text() != diskText)
+			SetConflict(std::move(diskText));
 	}
 
-	void ScriptEditorPanel::ApplySave(PanelHost& host)
+	void ScriptEditorPanel::SetConflict(std::string disk)
+	{
+		m_ExternalConflict = true;
+		m_DiskUnreadable = false;
+		m_Comparing = false;
+		m_DiskComparison.SetText(std::move(disk));
+		SetStatus(ScriptMessage("Disk changed. Compare before replacing either version.",
+			"磁盘版本已变更，请先比较再决定取舍。"), true);
+	}
+
+	bool ScriptEditorPanel::CheckDiskVersion(bool overwriteCompared)
+	{
+		const GameplayDraft::Baseline expected { true,
+			overwriteCompared && m_Comparing ? m_DiskComparison.Text() : m_DiskBaseline };
+		GameplayDraft::Baseline observed;
+		std::string error;
+		if (expected.Matches(m_DiskPath, error, &observed)) return true;
+		// A missing or unreadable original must never silently become an empty, overwritable script.
+		if (!observed.Exists)
+		{
+			m_Comparing = false;
+			m_DiskUnreadable = true;
+			SetStatus(error, true);
+			return false;
+		}
+		SetConflict(std::move(observed.Bytes));
+		return false;
+	}
+
+	bool ScriptEditorPanel::Save(PanelHost& host, std::string* error)
+	{
+		if (Dirty()) ApplySave(host);
+		if (error) *error = Dirty() ? m_Status : std::string();
+		return !Dirty();
+	}
+
+	void ScriptEditorPanel::Discard()
+	{
+		if (!Dirty()) return;
+		m_RecoveryOnly = false;
+		LoadFromDisk();
+	}
+
+	void ScriptEditorPanel::CollectDrafts(PanelHost& host, std::vector<EditorDraft>& out)
+	{
+		if (!Dirty()) return;
+		out.push_back({ m_LogicalPath, m_LogicalPath, m_Buffer.Revision(),
+			[this, &host](std::string& error) { return Save(host, &error); },
+			[this] { Discard(); },
+			[this] { return GameplayDraft::Baseline{ true, m_DiskBaseline }.Pack(m_Buffer.Text()); } });
+	}
+
+	bool ScriptEditorPanel::RestoreDraft(PanelHost&, const std::string& key, const std::string& bytes, std::string& error)
+	{
+		if (m_Layout || key != m_LogicalPath || Dirty()) return false;
+		GameplayDraft::Baseline base;
+		std::string edits;
+		if (!base.Unpack(bytes, edits, error) || !base.Exists) return false;
+		if (!m_DiskBacked)
+		{
+			const auto name = std::filesystem::u8path(key).filename();
+			if (UiDocumentSession::IsLuau(name) || (name.extension() != ".luau" && name.extension() != ".lua")) return false;
+			// Recovery must remain available when the source was deleted or unmounted.
+			// Do not assign a writable physical target until the host resolves it again.
+			m_DiskPath = name;
+			m_RecoveryOnly = m_DiskUnreadable = true;
+			m_Buffer.SetText(base.Bytes);
+			SetStatus(ScriptMessage("Source unavailable. Save a copy to recover the draft.", "原脚本不可用，请另存副本以恢复草稿。"), true);
+		}
+		m_DiskBaseline = std::move(base.Bytes);
+		m_Buffer.ReplaceAll(std::move(edits));
+		m_NextDiskCheck = 0.0;
+		PollExternalChange();
+		return true;
+	}
+
+	void ScriptEditorPanel::SaveCopy()
+	{
+		const auto selected = FileDialogs::SaveFile("Luau (*.luau)\0*.luau\0Lua (*.lua)\0*.lua\0",
+			m_DiskPath.stem().u8string() + "-copy" + m_DiskPath.extension().u8string(), "luau");
+		if (selected.empty()) return;
+		const auto path = std::filesystem::u8path(selected);
+		// Never replace another script (including the conflicted original) through Save Copy.
+		const auto file = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+		if (file == INVALID_HANDLE_VALUE)
+		{
+			SetStatus(ScriptMessage("Choose a new, writable file.", "请选择尚不存在且可写的新文件。"), true);
+			return;
+		}
+		const auto& text = m_Buffer.Text();
+		DWORD written = 0;
+		const bool success = text.size() <= MAXDWORD &&
+			WriteFile(file, text.data(), static_cast<DWORD>(text.size()), &written, nullptr) &&
+			written == text.size() && FlushFileBuffers(file);
+		const bool closed = CloseHandle(file) != 0;
+		if (!success || !closed)
+		{
+			DeleteFileW(path.c_str());
+			SetStatus(ScriptMessage("Failed to write copy.", "副本写入失败。"), true);
+			return;
+		}
+		SetStatus(ScriptMessage("Saved a copy. Original still pending. ", "已另存副本，原文件仍待处理。 ") + selected, false);
+	}
+
+	void ScriptEditorPanel::ApplySave(PanelHost& host, bool overwriteCompared)
 	{
 		if (host.IsReadOnlyMode())
 		{
@@ -416,6 +520,7 @@ namespace World
 			return;
 		}
 
+		if (!CheckDiskVersion(overwriteCompared)) return;
 		const std::string& text = m_Buffer.Text();
 		const std::filesystem::path tempPath = m_DiskPath.parent_path()
 			/ (m_DiskPath.filename().string() + ".tmp-"
@@ -429,16 +534,22 @@ namespace World
 				return;
 			}
 			output.write(text.data(), static_cast<std::streamsize>(text.size()));
-			output.flush();
+			output.close();
 			if (!output.good())
 			{
-				output.close();
 				std::error_code cleanup;
 				std::filesystem::remove(tempPath, cleanup);
 				SetStatus(Wui::Tr("panel.script.error.temp_write",
 					"Failed to write temporary file (editor content preserved): ") + tempPath.string(), true);
 				return;
 			}
+		}
+		// Recheck the same snapshot after staging, including any explicitly compared version.
+		if (!CheckDiskVersion(overwriteCompared))
+		{
+			std::error_code cleanup;
+			std::filesystem::remove(tempPath, cleanup);
+			return;
 		}
 		std::string replaceError;
 		if (!ReplaceFileAtomically(tempPath, m_DiskPath, &replaceError))
@@ -450,9 +561,9 @@ namespace World
 		}
 
 		m_Buffer.MarkSaved();
-		m_DiskFingerprint = FingerprintText(m_Buffer.Text());
-		m_IgnoredFingerprint = 0;
-		m_ConflictFingerprint = 0;
+		m_DiskBaseline = m_Buffer.Text();
+		m_Comparing = m_DiskUnreadable = false;
+		m_DiskComparison.SetText({});
 		m_ExternalConflict = false;
 		SetStatus(Wui::Tr("panel.script.status.saved", "Saved ") + m_LogicalPath, false);
 		WLD_CORE_INFO("[script-editor] saved '{0}' ({1} bytes)", m_LogicalPath, m_Buffer.Text().size());
@@ -477,6 +588,7 @@ namespace World
 
 	void ScriptEditorPanel::ApplyReloadFromDisk(PanelHost& host)
 	{
+		if (m_RecoveryOnly) return;
 		if (!m_DiskBacked)
 		{
 			LoadFromDisk();
@@ -503,10 +615,15 @@ namespace World
 			SetStatus(error, true);
 			return;
 		}
+		if (m_Buffer.Dirty() && text != (m_Comparing ? m_DiskComparison.Text() : m_DiskBaseline))
+		{
+			SetConflict(std::move(text));
+			return;
+		}
 		m_Buffer.SetText(std::move(text));
-		m_DiskFingerprint = FingerprintText(m_Buffer.Text());
-		m_IgnoredFingerprint = 0;
-		m_ConflictFingerprint = 0;
+		m_DiskBaseline = m_Buffer.Text();
+		m_Comparing = m_DiskUnreadable = false;
+		m_DiskComparison.SetText({});
 		m_ExternalConflict = false;
 		SetStatus(Wui::Tr("panel.script.status.reloaded",
 			"Reloaded from disk (undo history reset)"), false);
@@ -560,7 +677,7 @@ namespace World
 	{
 		const Wui::WuiTheme& theme = host.Theme();
 		SyncLayoutSource();
-		const bool readOnly = host.IsReadOnlyMode() || !m_DiskBacked ||
+		const bool readOnly = host.IsReadOnlyMode() || (!m_DiskBacked && !m_RecoveryOnly) ||
 			(m_Layout && !m_Layout->Valid() && !m_Layout->TextInvalid());
 		m_HistoryReadOnly = readOnly;
 
@@ -641,7 +758,7 @@ namespace World
 			return Wui::ButtonEx(ctx, Wui::HashId(id), bounds, label, theme, enabled, false, {});
 		};
 		const bool verify = m_Layout && m_Layout->LastSaveState() == UiDocumentSession::SaveState::AwaitingVerification;
-		if (button("script.save", verify ? Wui::Tr("panel.script.verify", "Verify") : Wui::Tr("panel.script.save", "Save"), !readOnly))
+		if (button("script.save", verify ? Wui::Tr("panel.script.verify", "Verify") : Wui::Tr("panel.script.save", "Save"), !readOnly && !m_RecoveryOnly))
 			ApplySave(host);
 		if (button("script.revert", m_Layout ? Wui::Tr("panel.script.refresh", "Refresh") : Wui::Tr("panel.script.revert", "Revert"), !readOnly && m_DiskBacked))
 			ApplyReloadFromDisk(host);
@@ -655,6 +772,18 @@ namespace World
 		}
 		if (button("script.close", Wui::Tr("panel.script.close", "Close"), true))
 			host.CloseEditorPanel(m_PanelId);
+
+		if (m_ExternalConflict || m_DiskUnreadable)
+		{
+			if (button("script.compare", m_Comparing ? ScriptMessage("Hide comparison", "收起比较") :
+				ScriptMessage("Compare", "比较"), !m_DiskUnreadable))
+				m_Comparing = !m_Comparing;
+			if (button("script.copy", ScriptMessage("Save copy…", "另存副本…"), !readOnly)) SaveCopy();
+			if (m_Comparing && button("script.reload_external", ScriptMessage("Use disk", "载入磁盘版本"), !readOnly))
+				ApplyReloadFromDisk(host);
+			if (m_Comparing && button("script.overwrite", ScriptMessage("Overwrite disk", "覆盖磁盘版本"), !readOnly))
+				ApplySave(host, true);
+		}
 
 		std::string toolbarHint = m_LogicalPath;
 		if (readOnly)
@@ -670,14 +799,7 @@ namespace World
 			readOnly ? theme.TextMuted : theme.Text, theme.FontSizeSmall);
 		const float editorTop = toolbarY + kToolbarButtonHeight + theme.PadSmall;
 
-		const std::string reload = Wui::Tr("panel.script.reload", "Reload");
-		const std::string keep = Wui::Tr("panel.script.keep", "Keep");
-		const float actionW = std::min(std::max(0.0f, (width - theme.PadSmall) * 0.5f),
-			std::max(ctx.MeasureTextWidth(reload, theme.FontSizeTitle), ctx.MeasureTextWidth(keep, theme.FontSizeTitle))
-			+ theme.Pad * 2.0f);
-		const float actionsW = m_ExternalConflict ? actionW * 2.0f + theme.PadSmall : 0.0f;
-		const bool stackActions = m_ExternalConflict && width < actionsW + 160.0f;
-		const float footerH = stackActions ? kStatusHeight * 2.0f : kStatusHeight;
+		const float footerH = kStatusHeight;
 		const Wui::WuiRect statusRect { left, std::max(editorTop, rect.Y + rect.H - footerH + theme.PadSmall),
 			width, kStatusHeight - 8.0f };
 		const int line = m_Buffer.LineOfOffset(m_Buffer.Caret());
@@ -698,31 +820,45 @@ namespace World
 				{ { "zoom", std::to_string(zoomPercent) } });
 		if (!m_Status.empty())
 			status += "   |   " + m_Status;
-		const float statusW = std::max(0.0f, statusRect.W - (stackActions ? 0.0f : actionsW + theme.PadSmall));
+		const float statusW = statusRect.W;
 		const Wui::WuiRect statusTextRect { statusRect.X, statusRect.Y, statusW, statusRect.H };
 		RegisterReadonlyNode(Wui::HashId("script.status"), "status", "script status",
 			m_LogicalPath + "  " + positionToken + status, statusTextRect);
 		Wui::LiteralLabel(ctx, statusTextRect, position + status,
 			m_StatusIsError ? theme.Danger : theme.TextMuted, theme.FontSizeSmall);
 
-		if (m_ExternalConflict)
-		{
-			const float actionY = statusRect.Y + (stackActions ? kStatusHeight : 0.0f);
-			const Wui::WuiRect keepRect { right - actionW, actionY, actionW, statusRect.H };
-			const Wui::WuiRect reloadRect { right - actionsW, actionY, actionW, statusRect.H };
-			if (Wui::Button(ctx, Wui::HashId("script.reload_external"), reloadRect, reload, theme))
-				ApplyReloadFromDisk(host);
-			if (Wui::Button(ctx, Wui::HashId("script.keep_external"), keepRect, keep, theme))
-			{
-				m_IgnoredFingerprint = m_ConflictFingerprint;
-				m_ExternalConflict = false;
-				SetStatus(Wui::Tr("panel.script.status.keep_local",
-					"Kept your edits (ignoring this version on disk)"), false);
-			}
-		}
-
-		const Wui::WuiRect editorRect { left, editorTop, width,
+		Wui::WuiRect editorRect { left, editorTop, width,
 			std::max(0.0f, statusRect.Y - theme.PadSmall - editorTop) };
+		if (m_Comparing)
+		{
+			const bool stacked = width < 640.0f;
+			Wui::WuiRect diskRect = editorRect;
+			if (stacked)
+			{
+				editorRect.H = diskRect.H = std::max(0.0f, (editorRect.H - theme.PadSmall) * 0.5f);
+				diskRect.Y += editorRect.H + theme.PadSmall;
+			}
+			else
+			{
+				editorRect.W = diskRect.W = (width - theme.PadSmall) * 0.5f;
+				diskRect.X += editorRect.W + theme.PadSmall;
+			}
+			const auto heading = [&](Wui::WuiRect& area, const char* label)
+			{
+				Wui::LiteralLabel(ctx, { area.X, area.Y, area.W, 20.0f }, label, theme.Text, theme.FontSizeSmall);
+				area.Y += 20.0f;
+				area.H = std::max(0.0f, area.H - 20.0f);
+			};
+			heading(editorRect, ScriptMessage("Local edits", "本地草稿"));
+			heading(diskRect, ScriptMessage("Disk (read only)", "磁盘版本（只读）"));
+			Wui::WuiCodeEditorOptions diskOptions;
+			diskOptions.FontSize = m_FontSize;
+			diskOptions.ReadOnly = true;
+			diskOptions.UiZoom = m_SessionZoom;
+			const auto diskId = Wui::HashId(("script.disk:" + m_LogicalPath).c_str());
+			if (ctx.Focus() == diskId) ctx.SetTextInputActive(true);
+			Wui::CodeEditor(ctx, diskId, diskRect, m_DiskComparison, diskOptions);
+		}
 		auto& accessibility = Wui::WuiAccessibility::Get();
 		Wui::WuiAccessNode editorNode;
 		editorNode.Id = Wui::HashId("script.editor");

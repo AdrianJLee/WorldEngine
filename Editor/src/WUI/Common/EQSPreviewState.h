@@ -10,6 +10,7 @@
 namespace World
 {
 	class Scene;
+	namespace EQS { class EQSAsset; }
 
 	struct EQSTestItem
 	{
@@ -52,6 +53,8 @@ namespace World
 		size_t QualifiedCount = 0;
 		size_t HardFilteredCount = 0;
 		float ExecutionTimeMs = 0.0f;
+		float MinSampleDistance = 0.0f;
+		float MaxSampleDistance = 0.0f;
 		int SelectedCandidateIdx = -1;
 
 		std::string BoundAssetPath;
@@ -61,7 +64,11 @@ namespace World
 		uint8_t GeneratorMode = 0; // 0: Projected Grid, 1: Concentric Circle, 2: Around Obstacles, 3: Cone
 		float QueryRadius = 20.0f;
 		float GridSpacing = 2.0f;
-		float RingCount = 5.0f;
+		float InnerRadius = 5.0f;
+		float OuterRadius = 25.0f;
+		float StepDistance = 1.5f;
+		bool ProjectToTerrain = true;
+		bool IncludeGrid = true;
 		float WallOffset = 0.75f;
 		float ConeAngle = 90.0f;
 		uint32_t ThreatEntityHint = 0;
@@ -77,6 +84,8 @@ namespace World
 
 	extern EQSPreviewState g_EQSPreviewState;
 
+	void SetQueryPreview(EQSPreviewState& state, const EQS::EQSAsset& asset, const std::string& logical);
+	void WriteQueryPreview(const EQSPreviewState& state, EQS::EQSAsset& asset);
 	void LoadEQSPreset(uint8_t mode, EQSPreviewState& state);
 	bool ExecuteEQSPipeline(Scene* scene, Entity entity, EQSPreviewState& state);
 }

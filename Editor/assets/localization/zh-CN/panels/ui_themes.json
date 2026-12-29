@@ -166,5 +166,11 @@
   "panel.theme.source_right": "原图右侧切片",
   "panel.theme.source_top": "原图顶部切片",
   "panel.theme.source_bottom": "原图底部切片",
-  "panel.theme.asset_read_only": "此主题资产为只读。如需编辑，请先将其复制到项目中可写的目录。"
+  "panel.theme.asset_read_only": "此主题资产为只读。如需编辑，请先将其复制到项目中可写的目录。",
+  "panel.theme.broken": "安装已损坏",
+  "panel.theme.not_installed": "未安装",
+  "panel.theme.backup": "原目录备份",
+  "panel.theme.repair": "备份并修复此版本",
+  "panel.theme.repair_tip": "校验源文件，保留原目录，恢复同一版本。页面和其他版本保持不变。",
+  "panel.theme.repaired": "已修复并校验。原目录备份位置"
 }

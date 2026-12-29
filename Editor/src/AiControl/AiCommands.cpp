@@ -15,6 +15,7 @@
 #include "World/Renderer/SpriteAnimation.h"
 #include "World/Renderer/Tilemap.h"
 #include "WUI/Panels/SpriteAtlasEditorPanel.h"
+#include "WUI/Panels/MaterialEditorPanel.h"
 #include "WUI/Panels/SpriteAnimationEditorPanel.h"
 #include "WUI/Panels/TilemapEditorPanel.h"
 #include "WUI/Panels/TerrainPanel.h"
@@ -1140,8 +1141,8 @@ namespace World
 		addCmd("scene.remove_component", "Remove a non-core schema component from an entity.", CommandEffect::Write, CommandScope::EditorOnly, "{\"type\":\"object\",\"properties\":{\"handle\":{\"type\":\"string\"},\"uuid\":{\"type\":\"string\"},\"name\":{\"type\":\"string\"},\"component\":{\"type\":\"string\"}},\"required\":[\"component\"]}");
 		addCmd("scene.create_level", "Create a new .wlevel package and open it.", CommandEffect::Write, CommandScope::EditorOnly, "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"id\":{\"type\":\"string\"}},\"required\":[\"path\"]}");
 
-		addCmd("material.get", "Get material parameters by path.", CommandEffect::Read, CommandScope::Both, "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]}");
-		addCmd("material.set", "Set material property by path and field name.", CommandEffect::Write, CommandScope::Both, "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"property\":{\"type\":\"string\"},\"value\":{\"type\":\"string\"}},\"required\":[\"path\",\"property\",\"value\"]}");
+		addCmd("material.get", "Get material parameters by path.", CommandEffect::Read, CommandScope::Both, "{\"type\":\"object\",\"properties\":{\"source\":{\"type\":\"string\",\"enum\":[\"library\",\"draft\"]},\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]}");
+		addCmd("material.set", "Set material property by path and field name.", CommandEffect::Write, CommandScope::Both, "{\"type\":\"object\",\"properties\":{\"source\":{\"type\":\"string\",\"enum\":[\"library\",\"draft\"]},\"path\":{\"type\":\"string\"},\"property\":{\"type\":\"string\"},\"value\":{\"type\":\"string\"}},\"required\":[\"path\",\"property\",\"value\"]}");
 
 		addCmd("asset.create_atlas", "Create sprite atlas asset.", CommandEffect::Write, CommandScope::EditorOnly);
 		addCmd("asset.create_anim", "Create sprite animation asset.", CommandEffect::Write, CommandScope::EditorOnly);
@@ -1150,6 +1151,7 @@ namespace World
 		addCmd("asset.open_material", "Open material in editor.", CommandEffect::Write, CommandScope::EditorOnly);
 		addCmd("asset.open_animgraph", "Open an animation graph in the Anim Graph editor.", CommandEffect::Write, CommandScope::EditorOnly, "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}}}");
 		addCmd("asset.open_physmat", "Open physics material in editor.", CommandEffect::Write, CommandScope::EditorOnly);
+		addCmd("project.cook_preview", "Open the publish confirmation for a project-relative build/<folder> destination.", CommandEffect::Write, CommandScope::EditorOnly, "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]}");
 		addCmd("asset.import_gltf", "Import glTF model into project.", CommandEffect::Write, CommandScope::EditorOnly, "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"dest\":{\"type\":\"string\"}},\"required\":[\"path\"]}");
 		addCmd("asset.export_texture", "Export a .wtex texture asset to an external image (.png/.tga/.jpg/.bmp).", CommandEffect::Write, CommandScope::EditorOnly, "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"dest\":{\"type\":\"string\"},\"format\":{\"type\":\"string\"},\"quality\":{\"type\":\"integer\"}},\"required\":[\"path\",\"dest\"]}");
 		addCmd("asset.export_model", "Export a .wmodel asset to .glb, .gltf, or .obj.", CommandEffect::Write, CommandScope::EditorOnly, "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"dest\":{\"type\":\"string\"},\"format\":{\"type\":\"string\"},\"include_materials\":{\"type\":\"boolean\"},\"include_textures\":{\"type\":\"boolean\"},\"include_animations\":{\"type\":\"boolean\"},\"include_skins\":{\"type\":\"boolean\"},\"include_morph_targets\":{\"type\":\"boolean\"}},\"required\":[\"path\",\"dest\"]}");
@@ -2008,6 +2010,15 @@ namespace World
 		}
 		if (cmd == "quit")
 		{
+			// Interactive exits follow exactly the same guard as File > Exit.
+			// A disposable headless harness has no operator to answer a modal.
+			const char* headless = std::getenv("WLD_HEADLESS");
+			if (!headless || !*headless || std::string(headless) == "0")
+			{
+				CloseAction();
+				result = "close requested";
+				return true;
+			}
 			if (!UiDocumentSession::PendingForProject(Paths::ProjectDir()).empty() ||
 				!UiDocumentSession::PendingForProject(Paths::AssetRoot()).empty())
 			{
@@ -2356,6 +2367,64 @@ namespace World
 			return false;
 		}
 // ----------------------------------------------------------------------------
+		if (cmd == "project.cook_preview")
+		{
+			if (!s_InEditorCommandDispatch)
+				return Ai::CommandRegistry::Get().Dispatch(cmd, args, result, error);
+			namespace fs = std::filesystem;
+			const auto project = m_Shell.CurrentProjectRoot();
+			if (project.empty() || m_LauncherMode || m_ShowProjectLauncher || m_SceneState != SceneState::Edit ||
+				m_Shell.IsReadOnlyMode() || m_WuiContext.Modal() || m_CookPreview.Open || m_ShowCookingProgress)
+			{
+				error = "Publish preview requires an editable project with no active dialog.";
+				return false;
+			}
+			// Replace only the native folder picker. The normal confirmation and
+			// the cooker's final destination and inventory checks are still required.
+			try
+			{
+				const auto relative = fs::u8path(arg("path"));
+				error = "Expected a project-relative build/<folder> path without links or traversal.";
+				if (relative.empty() || relative.has_root_path() || *relative.begin() != "build" ||
+					relative.parent_path().empty() || !relative.has_filename())
+					return false;
+				auto destination = fs::canonical(project);
+				for (const auto& part : relative)
+				{
+					const auto name = part.u8string();
+					if (name.empty() || static_cast<unsigned char>(name.back()) <= ' ' ||
+						!Editor::ProjectScaffolder::ValidateProjectName(name).empty())
+						return false;
+					destination /= part;
+#ifdef WLD_PLATFORM_WINDOWS
+					const auto flags = ::GetFileAttributesW(destination.c_str());
+					if (flags == INVALID_FILE_ATTRIBUTES)
+					{
+						const auto code = ::GetLastError();
+						if (code != ERROR_FILE_NOT_FOUND && code != ERROR_PATH_NOT_FOUND) return false;
+					}
+					else if ((flags & FILE_ATTRIBUTE_REPARSE_POINT) || !(flags & FILE_ATTRIBUTE_DIRECTORY))
+						return false;
+#endif
+				}
+				if (fs::weakly_canonical(destination) != destination || Ai::IsUiSourceTarget(destination))
+					return false;
+				StartCooking(destination.u8string());
+				if (!m_CookPreview.Open)
+				{
+					error = "A publish operation is already running.";
+					return false;
+				}
+				error.clear();
+				result = "{\"path\":\"" + JsonEscape(destination.generic_u8string()) + "\"}";
+				return true;
+			}
+			catch (const std::exception& ex)
+			{
+				error = std::string("Cannot preview publish destination: ") + ex.what();
+				return false;
+			}
+		}
 		if (cmd == "project.new")
 		{
 			m_Shell.AiPrefillNewProject(args.count("name") ? arg("name") : std::string(),
@@ -3470,12 +3539,13 @@ namespace World
 				return false;
 			}
 
-			std::shared_ptr<NavMesh> navMesh = m_ActiveScene->GetOrCreateNavMesh();
-			if (!navMesh)
+			if (m_ActiveScene->GetScenePath().empty())
 			{
-				error = "failed to get or create NavMesh on active scene";
+				error = "Save the untitled level before baking a navigation mesh.";
 				return false;
 			}
+			const auto destination = std::filesystem::path(m_ActiveScene->GetScenePath()).replace_extension(".wnavmesh");
+			auto navMesh = std::make_shared<NavMesh>();
 
 			NavMeshBakeSettings settings;
 			if (!arg("agent_radius").empty()) settings.AgentRadius = std::stof(arg("agent_radius"));
@@ -3508,7 +3578,17 @@ namespace World
 			}
 
 			navMesh->BakeFromScene(*m_ActiveScene, settings);
-			m_ActiveScene->SaveNavMesh();
+			if (!navMesh->GetPolygonCount())
+			{
+				error = "No walkable geometry. Previous mesh kept.";
+				return false;
+			}
+			if (!navMesh->SaveToFile(destination.string()))
+			{
+				error = "Cannot write " + destination.u8string() + ". Previous mesh kept. Check permissions and free space.";
+				return false;
+			}
+			m_ActiveScene->SetNavMesh(navMesh);
 
 			const size_t polyCount = navMesh->GetPolygonCount();
 			const size_t vertCount = navMesh->GetVertexCount();
@@ -4140,7 +4220,12 @@ namespace World
 		if (cmd == "material.get")
 		{
 			const std::string path = arg("path");
-			const Ref<Material> material = path.empty() ? nullptr : MaterialLibrary::Get().Load(path);
+			const bool draft = arg("source") == "draft";
+			auto* panel = draft ? dynamic_cast<MaterialEditorPanel*>(
+				m_Shell.FindEditorPanel("material:" + MaterialLibrary::NormalizePath(path))) : nullptr;
+			const Ref<Material> material = draft
+				? (panel && !panel->IsShaderDocument() ? panel->GetMaterial() : nullptr)
+				: (path.empty() ? nullptr : MaterialLibrary::Get().Load(path));
 			if (!material)
 			{
 				error = "material not found: " + path;
@@ -4149,6 +4234,8 @@ namespace World
 			const MaterialDesc& desc = material->GetDesc();
 			std::ostringstream out;
 			out << "{\"path\":\"" << JsonEscape(material->GetPath()) << "\""
+				<< ",\"source\":\"" << (draft ? "draft" : "library") << "\""
+				<< ",\"dirty\":" << (material->IsDirty() ? "true" : "false")
 				<< ",\"albedo\":\"" << JsonEscape(desc.AlbedoTexture) << "\""
 				<< ",\"normal\":\"" << JsonEscape(desc.NormalTexture) << "\""
 				<< ",\"baseColor\":[" << desc.BaseColor.r << "," << desc.BaseColor.g << ","
@@ -4164,10 +4251,20 @@ namespace World
 		if (cmd == "material.set")
 		{
 			const std::string path = arg("path");
-			const Ref<Material> material = path.empty() ? nullptr : MaterialLibrary::Get().Load(path);
+			const bool draft = arg("source") == "draft";
+			auto* panel = draft ? dynamic_cast<MaterialEditorPanel*>(
+				m_Shell.FindEditorPanel("material:" + MaterialLibrary::NormalizePath(path))) : nullptr;
+			const Ref<Material> material = draft
+				? (panel && !panel->IsShaderDocument() ? panel->GetMaterial() : nullptr)
+				: (path.empty() ? nullptr : MaterialLibrary::Get().Load(path));
 			if (!material)
 			{
 				error = "material not found: " + path;
+				return false;
+			}
+			if (draft && (arg("save") == "1" || arg("save") == "true"))
+			{
+				error = "Save the draft through the material panel to validate the file version.";
 				return false;
 			}
 			std::vector<std::string> applied;
@@ -4219,6 +4316,7 @@ namespace World
 				error = "nothing to set (albedo/normal/baseColor/metallic/roughness/blendMode/shadingModel/doubleSided/template)";
 				return false;
 			}
+			if (draft) material->MarkDirty();
 			bool saved = false;
 			if (arg("save") == "1" || arg("save") == "true")
 				saved = MaterialLibrary::Get().Save(material, path, nullptr);

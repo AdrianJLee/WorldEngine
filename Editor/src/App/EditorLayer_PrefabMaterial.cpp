@@ -1,5 +1,7 @@
 #include "EditorLayer_Internal.h"
 #include "World/Core/StringPool.h"
+#include "World/Scene/SceneSerializer.h"
+#include "WUI/Panels/PrefabPanel.h"
 
 namespace World
 {
@@ -7,11 +9,90 @@ namespace World
 using namespace EditorLayerDetail;
 
 
-	//
+namespace
+{
+	// Redo the exact placed version, even when its source asset has since changed.
+	class PlacePrefabCommand final : public IEditorCommand
+	{
+	public:
+		PlacePrefabCommand(Scene& scene, entt::entity root) : m_Scene(&scene)
+		{
+			const auto& registry = scene.GetRegistry();
+			if (const auto* link = registry.try_get<HierarchyComponent>(root); link && registry.valid(link->Parent))
+				m_Parent = static_cast<uint64_t>(registry.get<UUIDComponent>(link->Parent).ID);
+			std::vector<entt::entity> order;
+			Gameplay::FlattenInstanceSubtree(scene.GetRegistry(), root, order);
+			std::unordered_map<entt::entity, size_t> indices;
+			for (const auto handle : order)
+			{
+				const auto* relation = scene.GetRegistry().try_get<HierarchyComponent>(handle);
+				const auto parent = relation ? indices.find(relation->Parent) : indices.end();
+				m_Parents.push_back(parent == indices.end() ? order.size() : parent->second);
+				indices.emplace(handle, indices.size());
+				const auto& id = scene.GetRegistry().get<UUIDComponent>(handle).ID;
+				m_Ids.insert(static_cast<uint64_t>(id));
+				std::string yaml;
+				if (!SceneSerializer::SerializeEntityDocumentToYaml(Entity(&scene, handle), &yaml))
+					throw std::runtime_error("Cannot record placement for undo.");
+				m_Documents.push_back(std::move(yaml));
+			}
+		}
+
+		std::string_view GetName() const override { return "Place prefab"; }
+		void Execute() override
+		{
+			entt::entity parent = entt::null;
+			if (m_Parent)
+			{
+				const auto target = m_Scene->GetEntityByUUID(m_Parent);
+				if (!target.IsValid()) return;
+				parent = target;
+			}
+			std::string error;
+			std::vector<Entity> restored;
+			const auto count = SceneSerializer::AppendEntityDocuments(*m_Scene, m_Documents, nullptr, &restored, &error);
+			if (count != m_Documents.size())
+			{
+				for (auto entity : restored) Entity::DestroyEntity(m_Scene, entity);
+				m_Scene->FlushStructuralChanges();
+				WLD_CORE_ERROR("[prefab] Could not redo placement: {0}", error);
+				return;
+			}
+			// EnTT handles can be recycled between undo and redo.
+			for (size_t i = 0; i < restored.size(); ++i)
+				if (restored[i].HasComponent<HierarchyComponent>())
+					restored[i].GetComponent<HierarchyComponent>().Parent = m_Parents[i] < i
+						? static_cast<entt::entity>(restored[m_Parents[i]]) : parent;
+			SceneSerializer::FinalizeEntityImport(*m_Scene);
+		}
+		void Undo() override
+		{
+			auto& registry = m_Scene->GetRegistry();
+			std::vector<entt::entity> placed;
+			for (const auto handle : registry.view<UUIDComponent>())
+				if (m_Ids.count(static_cast<uint64_t>(registry.get<UUIDComponent>(handle).ID)))
+					placed.push_back(handle);
+			for (const auto handle : placed)
+			{
+				m_Scene->RemovePrefabInstance(handle);
+				Entity::DestroyEntity(m_Scene, Entity(m_Scene, handle));
+			}
+			m_Scene->FlushStructuralChanges();
+		}
+	private:
+		Scene* m_Scene;
+		uint64_t m_Parent = 0;
+		std::unordered_set<uint64_t> m_Ids;
+		std::vector<std::string> m_Documents;
+		std::vector<size_t> m_Parents;
+	};
+}
+
 void EditorLayer::OpenPrefab(const std::string& logicalPath){
-		if (logicalPath.empty())
-			return;
-		RequestAction([this, logicalPath]() { DoOpenPrefab(logicalPath); });
+		if (logicalPath.empty() || m_SceneState != SceneState::Edit || IsLoadingScene()) return;
+		auto open = [this, logicalPath]() { DoOpenPrefab(logicalPath); };
+		if (!ConfirmPendingFields(EditorShell::SceneEditKey(m_Document.GetScene().get()), false, open))
+			open();
 	}
 
 
@@ -25,78 +106,134 @@ void EditorLayer::OpenPrefabWindow(const std::string& logicalPath){
 
 
 void EditorLayer::DoOpenPrefab(const std::string& logicalPath){
-		const std::filesystem::path absolute = World::Paths::AssetRoot() / logicalPath;
-		if (!IsEditingPrefab())
+		std::string logical = logicalPath;
+		std::replace(logical.begin(), logical.end(), '\\', '/');
+		if (IsEditingPrefab() && logical == m_PrefabEditLogical) return;
+		if (Gameplay::ResolvePrefabPath(logical).empty() || m_SceneState != SceneState::Edit || IsLoadingScene()) return;
+		const std::string panelId = "prefab:" + logical;
+		m_Shell.EnsurePrefabPanelFromId(panelId);
+		auto* target = m_Shell.PrefabPanelById(panelId);
+		std::string error;
+		if (!target || !target->ReloadNow(m_ActiveScene.get(), &error))
 		{
-			m_SceneBeforePrefab = m_Document.GetPath();
-			m_HadSceneBeforePrefab = m_Document.HasPath();
-		}
-		if (!m_Document.LoadFromFile(absolute))
-		{
-			ShowError(m_Document.GetLastError());
+			ShowError(error.empty() ? "Cannot open prefab: " + logical : error);
 			return;
 		}
-		m_PrefabEditLogical = logicalPath;
-		SetSceneState(SceneState::Edit);
+		// Keep live Scene objects with the commands that hold their entity handles.
+		if (IsEditingPrefab())
+		{
+			auto* current = m_Shell.PrefabPanelById("prefab:" + m_PrefabEditLogical);
+			if (!current) return;
+			current->EndFullEdit();
+		}
+		else
+		{
+			m_SuspendedSceneDocument = std::make_unique<EditorDocument>(std::move(m_Document));
+			m_SuspendedSceneHistory = std::move(m_CommandHistory);
+			m_SuspendedSceneSelection = m_SelectedEntity;
+		}
+		target->BeginFullEdit(m_Document, m_CommandHistory, m_SelectedEntity);
+		m_PrefabEditLogical = logical;
 		UpdateSceneContext(m_Document.GetScene());
 		RebaselineExternalSceneWatch();
-		WLD_CORE_INFO("[prefab] editing '{0}' (save writes back to the asset)", logicalPath);
+		// An attached asset window otherwise continues to cover the full editor.
+		m_Shell.ActivatePanel("view");
+		WLD_CORE_INFO("[prefab] Editing '{0}'", logical);
 	}
 
 
 bool EditorLayer::SavePrefab(){
-		if (!IsEditingPrefab())
-			return false;
-		const std::filesystem::path absolute = World::Paths::AssetRoot() / m_PrefabEditLogical;
-		if (!m_Document.SaveTo(absolute))
+		if (!IsEditingPrefab() || m_SceneState != SceneState::Edit) return false;
+		if (m_Document.DiskChanged())
 		{
-			ShowError(m_Document.GetLastError());
-			WLD_CORE_WARN("[prefab] save failed: {0}", m_Document.GetLastError());
+			ReopenExternalScene();
 			return false;
 		}
-		WLD_CORE_INFO("[prefab] saved '{0}'", m_PrefabEditLogical);
+		auto* panel = m_Shell.PrefabPanelById("prefab:" + m_PrefabEditLogical);
+		std::string error;
+		if (!panel || !panel->SaveToDisk(&error))
+		{
+			ShowError(error.empty() ? "Cannot save prefab: " + m_PrefabEditLogical : error);
+			return false;
+		}
+		RebaselineExternalSceneWatch();
 		return true;
 	}
 
 
 void EditorLayer::ClosePrefab(){
-		if (!IsEditingPrefab())
-			return;
-		const std::string logical = m_PrefabEditLogical;
-		const std::filesystem::path previous = m_SceneBeforePrefab;
-		const bool hadPrevious = m_HadSceneBeforePrefab;
+		if (!IsEditingPrefab() || !m_SuspendedSceneDocument || m_SceneState != SceneState::Edit) return;
+		if (ConfirmPendingFields(EditorShell::SceneEditKey(m_Document.GetScene().get()), false,
+			[this] { ClosePrefab(); })) return;
+		auto* panel = m_Shell.PrefabPanelById("prefab:" + m_PrefabEditLogical);
+		if (!panel) return;
+		panel->EndFullEdit();
+		m_Document = std::move(*m_SuspendedSceneDocument);
+		m_SuspendedSceneDocument.reset();
+		m_CommandHistory = std::move(m_SuspendedSceneHistory);
+		m_SelectedEntity = m_SuspendedSceneSelection;
+		m_SuspendedSceneSelection = {};
 		m_PrefabEditLogical.clear();
-		m_SceneBeforePrefab.clear();
-		m_HadSceneBeforePrefab = false;
-		WLD_CORE_INFO("[prefab] leaving prefab edit session '{0}'", logical);
-		if (hadPrevious && !previous.empty())
-			DoOpenScene(previous);
-		else
-			DoNewScene();
+		UpdateSceneContext(m_Document.GetScene());
+		RebaselineExternalSceneWatch();
+		m_ExternalSceneChanged = m_Document.DiskChanged();
 	}
 
 
-bool EditorLayer::InstantiatePrefabAsset(const std::string& logicalPath, std::string* message){
+bool EditorLayer::InstantiatePrefabAsset(const std::string& logicalPath, std::string* message, uint64_t parentId){
 		if (!m_ActiveScene || logicalPath.empty())
 		{
 			if (message) *message = "no active scene";
 			return false;
 		}
-		if (m_SceneState != SceneState::Edit)
+		if (m_SceneState != SceneState::Edit || IsLoadingScene())
 		{
 			if (message)
 				*message = "Prefabs can only be instantiated in edit mode (exit Play/Simulate first)";
 			return false;
 		}
-		const std::filesystem::path absolute = World::Paths::AssetRoot() / logicalPath;
-		const Gameplay::PrefabInstanceResult result =
-			Gameplay::InstantiateFromFile(absolute, *m_ActiveScene, entt::null);
+		const auto absolute = Gameplay::ResolvePrefabPath(logicalPath);
+		std::error_code pathError;
+		if (absolute.empty() || (IsEditingPrefab() && (std::filesystem::equivalent(
+			absolute, Gameplay::ResolvePrefabPath(m_PrefabEditLogical), pathError) || pathError)))
+		{
+			if (message) *message = "Invalid or recursive prefab placement: " + logicalPath;
+			return false;
+		}
+		entt::entity parent = entt::null;
+		if (parentId)
+		{
+			const auto target = m_ActiveScene->GetEntityByUUID(parentId);
+			if (!target.IsValid())
+			{
+				if (message) *message = "The placement target no longer exists.";
+				return false;
+			}
+			parent = target;
+		}
+		Gameplay::PrefabInstanceResult result;
+		try { result = Gameplay::InstantiateFromFile(absolute, *m_ActiveScene, parent); }
+		catch (const std::exception& e) { if (message) *message = e.what(); return false; }
 		if (!result.IsValid())
 		{
 			if (message) *message = "prefab instantiate failed: " + logicalPath;
 			return false;
 		}
 		m_ActiveScene->AddPrefabInstance(logicalPath, static_cast<entt::entity>(result.Root));
+		try
+		{
+			m_CommandHistory.Push(std::make_unique<PlacePrefabCommand>(*m_ActiveScene, static_cast<entt::entity>(result.Root)));
+		}
+		catch (const std::exception& e)
+		{
+			std::vector<entt::entity> subtree;
+			Gameplay::FlattenInstanceSubtree(m_ActiveScene->GetRegistry(), static_cast<entt::entity>(result.Root), subtree);
+			m_ActiveScene->RemovePrefabInstance(static_cast<entt::entity>(result.Root));
+			for (auto handle : subtree) Entity::DestroyEntity(m_ActiveScene.get(), Entity(m_ActiveScene.get(), handle));
+			m_ActiveScene->FlushStructuralChanges();
+			if (message) *message = e.what();
+			return false;
+		}
 		m_SelectedEntity = result.Root;
 		MarkDocumentDirty();
 		if (message)
@@ -206,9 +343,21 @@ bool EditorLayer::CreatePrefabFromSelection(Entity root, const std::string& logi
 			}
 		}
 
-		const std::filesystem::path absolute = World::Paths::AssetRoot() / std::filesystem::path(logical);
+		const auto absolute = Gameplay::ResolvePrefabPath(logical);
+		if (absolute.empty() || m_Shell.HasAssetDraft(logical) || (IsEditingPrefab() && logical == m_PrefabEditLogical))
+		{
+			if (message) *message = Wui::GetLanguage().rfind("zh", 0) == 0
+				? "目标不可写或有未处理的预制体草稿，请另存或先处理草稿。" : "Invalid target or open prefab draft. Resolve the draft or choose another name.";
+			return false;
+		}
+		const auto version = Level::LevelPackage::DiskVersion(absolute);
 		std::error_code existsError;
 		const bool exists = std::filesystem::exists(absolute, existsError);
+		if (existsError || version == "unreadable" || exists != (version != "missing"))
+		{
+			if (message) *message = "Cannot verify prefab path: " + logical;
+			return false;
+		}
 		if (exists && !overwrite)
 		{
 			if (message) *message = "Target already exists: " + logical + "(not overwritten; confirm explicitly to overwrite)";
@@ -227,7 +376,7 @@ bool EditorLayer::CreatePrefabFromSelection(Entity root, const std::string& logi
 		}
 
 		std::string saveError;
-		if (!Gameplay::SaveFromScene(*m_ActiveScene, root, absolute, &saveError))
+		if (!Gameplay::SaveFromScene(*m_ActiveScene, root, absolute, &saveError, version))
 		{
 			if (message) *message = saveError.empty() ? ("Write failed: " + logical) : saveError;
 			WLD_CORE_WARN("[prefab] create failed: {0} ({1})", logical, saveError);
@@ -337,7 +486,7 @@ bool EditorLayer::PrefabInstanceRevert(Entity root, std::string* message){
 			if (message) *message = "Play/Simulate :";
 			return false;
 		}
-		Gameplay::PrefabInstanceRecord* record = m_ActiveScene && root.IsValid()
+		Gameplay::PrefabInstanceRecord* record = m_ActiveScene && root.IsValid() && root.GetScene() == m_ActiveScene.get()
 			? m_ActiveScene->FindPrefabInstance(static_cast<entt::entity>(root)) : nullptr;
 		if (!record)
 		{
@@ -361,7 +510,7 @@ bool EditorLayer::PrefabInstanceApply(Entity root, std::string* message){
 			if (message) *message = "Play/Simulate :";
 			return false;
 		}
-		Gameplay::PrefabInstanceRecord* record = m_ActiveScene && root.IsValid()
+		Gameplay::PrefabInstanceRecord* record = m_ActiveScene && root.IsValid() && root.GetScene() == m_ActiveScene.get()
 			? m_ActiveScene->FindPrefabInstance(static_cast<entt::entity>(root)) : nullptr;
 		if (!record)
 		{
@@ -375,12 +524,23 @@ bool EditorLayer::PrefabInstanceApply(Entity root, std::string* message){
 		}
 		const std::string sourcePath = record->PrefabPath;
 		std::string error;
-		if (!Gameplay::SaveFromScene(*m_ActiveScene, root, sourcePath, &error))
+		const auto absolute = Gameplay::ResolvePrefabPath(sourcePath);
+		if (absolute.empty() || m_Shell.HasAssetDraft(sourcePath) || (IsEditingPrefab() && sourcePath == m_PrefabEditLogical))
+		{
+			if (message) *message = Wui::GetLanguage().rfind("zh", 0) == 0
+				? "预制体目标无效或有未保存的草稿，请先保存或放弃草稿。" : "Invalid prefab target or unsaved draft. Save or discard the draft first.";
+			return false;
+		}
+		const auto expected = Level::LevelPackage::DiskVersion(absolute);
+		if (!Gameplay::SaveFromScene(*m_ActiveScene, root, absolute, &error, expected, true))
 		{
 			if (message) *message = "Failed to write back asset: " + error;
 			return false;
 		}
 		Gameplay::ClearOverrides(*record);
+		record->PropertyOverrides.clear();
+		if (auto* panel = m_Shell.PrefabPanelById("prefab:" + sourcePath))
+			panel->ReloadNow(m_ActiveScene.get());
 		MarkDocumentDirty();
 		if (message) *message = "Wrote back asset: " + sourcePath;
 		return true;

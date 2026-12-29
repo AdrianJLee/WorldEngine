@@ -243,9 +243,22 @@ bool EditorShell::ResolveCppSourcePath(const std::string& path, std::filesystem:
 void EditorShell::OpenInVisualStudioNow(const std::filesystem::path& absolute){
 		std::string message;
 		if (m_Editor.OpenInVisualStudio(absolute, &message))
+		{
+			PushNotice((Wui::GetLanguage().rfind("zh", 0) == 0 ? "已在 Visual Studio 打开 " : "Opened in Visual Studio ") + absolute.u8string());
 			return;
+		}
+		if (FocusContentBrowserProjectSources())
+		{
+			if (auto* browser = dynamic_cast<ContentBrowserPanel*>(FindEditorPanel("content_browser")))
+			{
+				const auto relative = absolute.lexically_normal().lexically_relative(CurrentProjectRoot().lexically_normal());
+				const auto root = !relative.empty() && _wcsicmp(relative.begin()->c_str(), L"plugins") == 0
+					? ContentBrowserPanel::RootScope::ProjectPlugins : ContentBrowserPanel::RootScope::ProjectSources;
+				browser->RevealPathInRoot(root, absolute);
+			}
+		}
 		PushNotice(Wui::TrFormat("notice.vsopen.failed", "Could not open in Visual Studio: {reason}",
-			{ { "reason", message.empty() ? absolute.string() : message } }));
+			{ { "reason", message.empty() ? absolute.u8string() : message + " · " + absolute.u8string() } }));
 		WLD_CORE_WARN("[vsopen] open failed for '{0}': {1}", absolute.string(), message);
 	}
 
@@ -308,10 +321,21 @@ bool EditorShell::InterceptClothClose(const std::string& panel, bool wholeWindow
 					}
 			};
 		}
+		if (!continueClose) continueClose = [this, panel] { CloseFloatWindow(panel, true, m_Ctx); };
+		if (InterceptDrafts(window->Panels(), continueClose))
+		{
+			if (!window->IsHidden()) window->ShowWithoutActivation();
+			return true;
+		}
 		for (const auto& id : window->Panels())
 			if (InterceptClothClose(id, false, continueClose))
 				return true;
 		return false;
+	}
+	if (InterceptDrafts({panel}, resume ? resume : std::function<void()>([this, panel] { AiClosePanel(panel); })))
+	{
+		if (window && !window->IsHidden()) window->ShowWithoutActivation();
+		return true;
 	}
 	if (panel.rfind(kUiThemePanelPrefix, 0) == 0)
 	{
@@ -350,6 +374,7 @@ bool EditorShell::InterceptClothExit(std::function<void()> resume)
 	// Re-enter the original action after one document resolves. It guards
 	// again, so multiple dirty tabs and edits made during a prompt are covered.
 	if (!resume) resume = [this] { m_Editor.CloseAction(); };
+	if (InterceptDrafts({}, resume)) return true;
 	for (const auto& id : m_Panels)
 		if ((id.rfind(kClothPanelPrefix, 0) == 0 || id.rfind(kUiThemePanelPrefix, 0) == 0) && InterceptClothClose(id, false, resume))
 			return true;
@@ -406,7 +431,7 @@ bool EditorShell::InterceptPrefabUnsaved(const std::string& panelId, PrefabPendi
 		if (m_PrefabGuardBypass || panelId.empty())
 			return false;
 		PrefabPanel* panel = PrefabPanelById(panelId);
-		if (!panel || !panel->HasUnsavedChanges())
+		if (!panel || panel->IsFullEdit() || !panel->HasUnsavedChanges())
 			return false;
 		if (m_PrefabPendingAction == action && m_PrefabPendingPanel == panelId)
 			return true;
@@ -609,19 +634,15 @@ bool EditorShell::SaveProjectImportDefaults(const Asset::ModelImportSettings& se
 			return false;
 		}
 		Asset::ProjectManifest manifest;
-		std::string error;
-		if (!Asset::ProjectManifest::Load(manifestPath, &manifest, &error))
-		{
-			if (message) *message = "Failed to read manifest: " + error;
-			return false;
-		}
 		manifest.ImportDefaults = settings;
-		if (!Asset::ProjectManifest::Save(manifestPath, manifest, &error))
+		auto* panel = dynamic_cast<SettingsPanel*>(FindEditorPanel("settings"));
+		std::string error;
+		if (!panel || !panel->CommitManifest(manifestPath, true, manifest, error))
 		{
-			if (message) *message = "Failed to write manifest: " + error;
+			if (message) *message = "Failed to write manifest: " + (panel ? error : "no active settings document");
 			return false;
 		}
-		Asset::ModelImportSettings::SetProjectDefaults(settings);
+		Asset::ModelImportSettings::SetProjectDefaults(manifest.ImportDefaults);
 		if (message)
 			*message = "Saved import defaults to " + manifestPath.filename().string();
 		return true;
@@ -760,37 +781,15 @@ bool EditorShell::SaveProjectSettingsSnapshot(const Asset::ProjectManifest& sett
 			if (message) *message = "project.we.yaml not found (no manifest in working directory)";
 			return false;
 		}
-		Asset::ProjectManifest manifest;
+		Asset::ProjectManifest manifest = settings;
+		auto* panel = dynamic_cast<SettingsPanel*>(FindEditorPanel("settings"));
 		std::string error;
-		if (!Asset::ProjectManifest::Load(manifestPath, &manifest, &error))
+		if (!panel || !panel->CommitManifest(manifestPath, false, manifest, error))
 		{
-			if (message) *message = "Failed to read manifest: " + error;
+			if (message) *message = "Failed to write manifest: " + (panel ? error : "no active settings document");
 			return false;
 		}
-		manifest.Id = settings.Id;
-		manifest.Version = settings.Version;
-		manifest.DisplayName = settings.DisplayName;
-		manifest.ContentRoot = settings.ContentRoot;
-		manifest.StartScene = settings.StartScene;
-		manifest.UiEntry = settings.UiEntry;
-		manifest.Renderer = settings.Renderer;
-		manifest.Packages = settings.Packages;
-		manifest.Plugins = settings.Plugins;
-		manifest.Rendering = settings.Rendering;
-		manifest.Physics = settings.Physics;
-		manifest.Streaming = settings.Streaming;
-		manifest.Window = settings.Window;
-		manifest.Packaging = settings.Packaging;
-		manifest.Input = settings.Input;
-		manifest.Audio = settings.Audio;
-		manifest.Navigation = settings.Navigation;
-		manifest.Scripting = settings.Scripting;
-		manifest.Localization = settings.Localization;
-		if (!Asset::ProjectManifest::Save(manifestPath, manifest, &error))
-		{
-			if (message) *message = "Failed to write manifest: " + error;
-			return false;
-		}
+		PhysicsSettings::Apply(manifest);
 		RenderSettings::Apply(manifest);
 		StreamingSettings::Apply(manifest);
 		InputSettings::Apply(manifest);
@@ -875,7 +874,7 @@ bool EditorShell::UsesSceneHistory(const std::string& panel){
 		return panel == "view" || panel == "hierarchy" || panel == "properties" ||
 			panel == "levels" || panel == "data_layers" ||
 			panel == "terrain_editor" || panel == "foliage_editor" || panel == "pcg_editor" ||
-			panel == "navmesh" || panel == "physicspainter" || panel == "sequencer_panel";
+			panel == "navmesh" || panel == "physicspainter";
 	}
 
 
@@ -1535,8 +1534,8 @@ void EditorShell::DrawMenuBar(Wui::WuiContext& ctx){
 		std::vector<MenuEntry> fileEntries;
 
 		// 1. Scene Operations
-		fileEntries.push_back({ Wui::Tr("menu.file.new", "New Scene"), false, [this] { m_Editor.GetCommandHistory().Clear(); m_Editor.NewScene(); }, false, "", Wui::HashId("menu.file.new") });
-		fileEntries.push_back({ Wui::Tr("menu.file.open", "Open Scene"), false, [this] { m_Editor.GetCommandHistory().Clear(); m_Editor.OpenScene(); }, false, "", Wui::HashId("menu.file.open") });
+		fileEntries.push_back({ Wui::Tr("menu.file.new", "New Scene"), false, [this] { m_Editor.NewScene(); }, false, "", Wui::HashId("menu.file.new") });
+		fileEntries.push_back({ Wui::Tr("menu.file.open", "Open Scene"), false, [this] { m_Editor.OpenScene(); }, false, "", Wui::HashId("menu.file.open") });
 		fileEntries.push_back({ Wui::Tr("menu.file.save", "Save Scene"), false, [this] { m_Editor.SaveScene(); }, false, "", Wui::HashId("menu.file.save") });
 
 		fileEntries.push_back({ "---", false, {}, true });
@@ -1633,27 +1632,61 @@ void EditorShell::DrawMenuBar(Wui::WuiContext& ctx){
 
 			scriptSubs.push_back({ "---", false, {}, true });
 
-			scriptSubs.push_back({ Wui::Tr("menu.file.generate_build_entry", "Generate Build Entry Points (CMake + build.cmd)"), false,
-				[this]
+			const auto reviewBuild = [this](const std::string& reason)
+			{
+				if (!m_Ctx) return;
+				const auto root = CurrentProjectRoot();
+				if (root.empty())
 				{
-					if (!m_Ctx) return;
-					const std::filesystem::path projectRoot = CurrentProjectRoot();
-					if (projectRoot.empty())
-					{
-						PushNotice(Wui::Tr("notice.build_entry.no_project", "No project is open — open or create one first."));
-						return;
-					}
-					m_BuildEntryResult = Editor::ProjectScaffolder::EnsureBuildEntryPoints(projectRoot);
-					m_BuildEntryOpen = true;
-					m_Ctx->RecordOp("project", "build-entry", projectRoot.filename().u8string(), m_BuildEntryResult.Ok ? "ok" : "failed");
-				}, false,
-				Wui::Tr("menu.file.generate_build_entry.tooltip", "Sync build entry points, launchers, and Visual Studio launch configs."),
+					PushNotice(Wui::Tr("notice.build_entry.no_project", "No project is open — open or create one first."));
+					return;
+				}
+				m_BuildEntryResult = Editor::ProjectScaffolder::PreviewBuildEntryPoints(root);
+				if (!reason.empty()) m_BuildEntryResult.Warnings.insert(m_BuildEntryResult.Warnings.begin(), reason);
+				m_BuildEntryOpen = true;
+				m_Ctx->RecordOp("project", "build-entry-preview", root.filename().u8string(), m_BuildEntryResult.Ok ? "ok" : "failed");
+			};
+			const auto viewTask = [this]
+			{
+				m_BuildEntryResult = {};
+				m_BuildEntryResult.ProjectRoot = CurrentProjectRoot();
+				m_BuildEntryResult.ShowTask = true;
+				m_BuildEntryOpen = true;
+			};
+			const bool zhBuild = Wui::GetLanguage().rfind("zh", 0) == 0;
+			scriptSubs.push_back({ Wui::Tr("menu.file.generate_build_entry", "Generate Build Entry Points (CMake + build.cmd)"), false,
+				[reviewBuild] { reviewBuild({}); }, false,
+				zhBuild ? "预览构建、启动与调试配置的变更。确认前不会写入。" : "Review build, launcher and debugger changes before writing.",
 				Wui::HashId("menu.file.generate_build_entry") });
 
 			scriptSubs.push_back({ Wui::Tr("menu.file.build_reload_cpp_module", "Build & Reload C++ Module (Game.dll)"), false,
-				[this] { m_Editor.BuildAndReloadCppModule(); }, false,
+				[this, reviewBuild, viewTask, zhBuild]
+				{
+					std::string message;
+					const bool started = m_Editor.BuildAndReloadCppModule(&message);
+					if (started)
+						PushNotice((zhBuild ? "正在构建并重载 Game.dll · " : "Building and reloading Game.dll · ") + CurrentProjectRoot().u8string());
+					else if (m_Editor.ProjectBuild().IsRunning())
+					{
+						PushNotice(zhBuild ? "已有构建正在进行，未重复启动。" : "A build is already running. No new job was started.");
+						viewTask();
+					}
+					else
+					{
+						std::error_code ec;
+						const auto root = CurrentProjectRoot();
+						if (!root.empty() && !std::filesystem::is_regular_file(root / "build.cmd", ec))
+							reviewBuild(zhBuild ? "缺少 build.cmd，无法开始构建。生成后请重新执行构建并重载。"
+								: "Missing build.cmd. Generate the build entry, then run Build & Reload again.");
+						else PushNotice(message.empty() ? CppModuleStateText() : message);
+					}
+					if (m_Ctx) m_Ctx->RecordOp("project", "build-reload", started ? "started" : "rejected", message);
+				}, false,
 				Wui::Tr("menu.file.build_reload_cpp_module.tooltip", "Unload Game.dll, build in background, then reload."),
 				Wui::HashId("menu.file.build_reload_cpp_module") });
+			scriptSubs.push_back({ zhBuild ? "查看构建任务…" : "View build task…", false, viewTask, false,
+				zhBuild ? "查看当前任务、退出码、构建日志和 Game.dll 的实际状态。" : "Inspect the current task, exit code, build log and Game.dll status.",
+				Wui::HashId("menu.file.build_task") });
 
 			scriptSubs.push_back({ Wui::Tr("menu.file.lua_stubs", "Generate Lua API Stubs"), false,
 				[this] { m_Editor.GenerateLuaStubsAction(); }, false,
@@ -1687,6 +1720,8 @@ void EditorShell::DrawMenuBar(Wui::WuiContext& ctx){
 		fileEntries.push_back({ "---", false, {}, true });
 
 		// 5. Settings
+		fileEntries.push_back({ Wui::Tr("menu.file.recovery", "Recover unsaved assets..."), false,
+			[this] { ReviewRecovery(); }, false, "", Wui::HashId("menu.file.recovery") });
 		fileEntries.push_back({ Wui::Tr("menu.file.project_settings", "Project Settings"), false,
 			[this] { if (m_Ctx) TogglePanel(*m_Ctx, "settings"); }, false,
 			Wui::Tr("menu.file.project_settings.tooltip", "Open Project Settings panel."),
@@ -1713,11 +1748,13 @@ void EditorShell::DrawMenuBar(Wui::WuiContext& ctx){
 		const bool sceneHistory = UsesSceneHistory(owner) && m_ActiveWindowTag.empty() && m_Layout.IsActive(owner);
 		const auto doc = m_PanelRegistry.find(owner);
 		const auto* ownerWindow = FindFloatHost(owner);
-		const bool mounted = owner == m_ActiveWindowTag || (ownerWindow && !ownerWindow->IsHidden()
+		const bool mounted = m_Layout.IsActive(owner) || owner == m_ActiveWindowTag || (ownerWindow && !ownerWindow->IsHidden()
 			&& ownerWindow->ActivePanel() == owner);
 		const auto canEdit = [&](bool redo)
 		{
-			if (ctx.Modal() || Wui::WuiTextFocus::Get().BlocksShortcuts()) return false;
+			// An open menu owns keyboard routing. A deliberate command click still
+			// reaches the document unless a text editor or modal owns the edit.
+			if (ctx.Modal() || Wui::WuiTextFocus::Get().Active()) return false;
 			if (sceneHistory) return redo ? cmdHistory.CanRedo() : cmdHistory.CanUndo();
 			return mounted && doc != m_PanelRegistry.end() && doc->second->CanDocumentHistory(redo);
 		};
@@ -2124,197 +2161,136 @@ void EditorShell::DrawMenuBar(Wui::WuiContext& ctx){
 	}
 
 
-void EditorShell::DrawBuildEntryModal(Wui::WuiContext& ctx){
-		const Wui::WuiId modalId = Wui::HashId("modal.build_entry");
-		if (!m_BuildEntryOpen)
-		{
-			if (ctx.Modal() == modalId)
-				ctx.ClearModal();
-			return;
-		}
-		ctx.SetModal(modalId);
-
-		Wui::WuiRect frame;
-		bool escapePressed = false;
-		Wui::ModalFrameDesc frameDesc;
-		frameDesc.Id = modalId;
-		frameDesc.Title = Wui::Tr("modal.build_entry.title", "Project Build Entry Points");
-		frameDesc.Size = { 720.0f, 420.0f };
-		if (!Wui::BeginModalFrame(ctx, frameDesc, &frame, &escapePressed, m_Theme))
-		{
-			m_BuildEntryOpen = false;
-			return;
-		}
-
-		const float labelX = frame.X + 16.0f;
-		float cursorY = frame.Y + 44.0f;
-		const auto join = [](const std::vector<std::string>& values)
-		{
-			std::string text;
-			for (const std::string& value : values)
-			{
-				if (!text.empty())
-					text += ", ";
-				text += value;
-			}
-			return text;
-		};
-
-		const std::string projectName = m_BuildEntryResult.ProjectRoot.filename().u8string();
-		const std::string projectRoot = m_BuildEntryResult.ProjectRoot.u8string();
-		const std::string guidance = Wui::TrFormat("modal.build_entry.guidance",
-			"Project root ({root}): run build.cmd; double-click {name}-Edit.exe / {name}-Play.exe. "
-			"Other entry files live in .we/ (engine-root.txt records the engine root; a .cmd fallback "
-			"appears there only when a launcher exe is missing; legacy root .cmd launchers are moved "
-			"there as legacy-*.bak, never deleted). Visual Studio has one launch item "
-			"(.vs/launch.vs.json): ProjectRun.exe — it builds Game first, then opens the editor; add "
-			"`--play` (or double-click {name}-Play.exe) to run the game instead.",
-			{ { "root", projectRoot }, { "name", projectName } });
-
-		if (!m_BuildEntryResult.Ok)
-		{
-			Wui::Label(ctx, { labelX, cursorY }, Wui::TrFormat("modal.build_entry.error",
-				"Could not generate the build entry points: {reason}",
-				{ { "reason", m_BuildEntryResult.Error } }), m_Theme.Accent, 13.0f);
-			const Wui::ModalButtonDesc buttons[1] = {
-				{ Wui::Tr("modal.build_entry.close", "Close"),
-					Wui::HashId("modal.build_entry.close"), true },
-			};
-			const int clicked = Wui::ModalButtons(ctx, frame, buttons, 1, m_Theme);
-			if (clicked == 0 || escapePressed)
-			{
-				m_BuildEntryOpen = false;
-				ctx.ClearModal();
-			}
-			Wui::EndModalFrame(ctx);
-			return;
-		}
-
-		if (!m_BuildEntryResult.Created.empty())
-		{
-			Wui::Label(ctx, { labelX, cursorY }, Wui::TrFormat("modal.build_entry.created",
-				"Created: {files}", { { "files", join(m_BuildEntryResult.Created) } }),
-				m_Theme.Text, 13.0f);
-			cursorY += 20.0f;
-		}
-		if (!m_BuildEntryResult.Upgraded.empty())
-		{
-			Wui::Label(ctx, { labelX, cursorY }, Wui::TrFormat("modal.build_entry.upgraded",
-				"Upgraded: {files}",
-				{ { "files", join(m_BuildEntryResult.Upgraded) } }),
-				m_Theme.Text, 13.0f);
-			cursorY += 20.0f;
-		}
-		if (!m_BuildEntryResult.Backups.empty())
-		{
-			Wui::Label(ctx, { labelX, cursorY }, Wui::Tr("modal.build_entry.backups",
-				"Previous versions backed up (timestamped, never overwritten):"),
-				m_Theme.TextMuted, 12.0f);
-			cursorY += 18.0f;
-			constexpr size_t kMaxListedBackups = 4;
-			const size_t listedBackups = std::min(kMaxListedBackups, m_BuildEntryResult.Backups.size());
-			for (size_t index = 0; index < listedBackups; ++index)
-			{
-				Wui::Label(ctx, { labelX + 16.0f, cursorY }, m_BuildEntryResult.Backups[index],
-					m_Theme.TextMuted, 12.0f);
-				cursorY += 16.0f;
-			}
-			if (listedBackups < m_BuildEntryResult.Backups.size())
-			{
-				Wui::Label(ctx, { labelX + 16.0f, cursorY }, Wui::TrFormat("modal.build_entry.backups_more",
-					"… and {count} more (see the editor log)",
-					{ { "count", std::to_string(m_BuildEntryResult.Backups.size() - listedBackups) } }),
-					m_Theme.TextMuted, 12.0f);
-				cursorY += 16.0f;
-			}
-		}
-		if (!m_BuildEntryResult.Migrated.empty())
-		{
-			Wui::Label(ctx, { labelX, cursorY }, Wui::TrFormat("modal.build_entry.migrated",
-				"Legacy .cmd launchers moved into .we/ (backed up as legacy-*.bak): {files}",
-				{ { "files", join(m_BuildEntryResult.Migrated) } }),
-				m_Theme.TextMuted, 13.0f);
-			cursorY += 20.0f;
-		}
-		if (!m_BuildEntryResult.Refreshed.empty())
-		{
-			Wui::Label(ctx, { labelX, cursorY }, Wui::TrFormat("modal.build_entry.refreshed",
-				"Launchers/entry files written or refreshed: {files}",
-				{ { "files", join(m_BuildEntryResult.Refreshed) } }), m_Theme.TextMuted, 13.0f);
-			cursorY += 20.0f;
-		}
-		if (!m_BuildEntryResult.Removed.empty())
-		{
-			Wui::Label(ctx, { labelX, cursorY }, Wui::TrFormat("modal.build_entry.removed",
-				"Cleaned up (generated files no longer needed): {files}",
-				{ { "files", join(m_BuildEntryResult.Removed) } }), m_Theme.TextMuted, 13.0f);
-			cursorY += 20.0f;
-		}
-		if (!m_BuildEntryResult.Skipped.empty())
-		{
-			Wui::Label(ctx, { labelX, cursorY }, Wui::TrFormat("modal.build_entry.skipped",
-				"Already up to date (not rewritten): {files}",
-				{ { "files", join(m_BuildEntryResult.Skipped) } }), m_Theme.TextMuted, 13.0f);
-			cursorY += 20.0f;
-		}
-		for (const std::string& warning : m_BuildEntryResult.Warnings)
-		{
-			Wui::Label(ctx, { labelX, cursorY }, Wui::TrFormat("modal.build_entry.warning",
-				"Warning: {text}", { { "text", warning } }), m_Theme.Accent, 12.0f);
-			cursorY += 18.0f;
-		}
-
-		Wui::Label(ctx, { labelX, cursorY }, Wui::Tr("modal.build_entry.layout",
-			"Layout: project root = 2 exe launchers + build.cmd + CMakePresets.json; .vs/ = Visual "
-			"Studio launch item + current-item setting (launch.vs.json → ProjectRun.exe, "
-			"ProjectSettings.json); .we/ = engine root (+ .cmd fallback)."),
-			m_Theme.TextMuted, 12.0f);
-		cursorY += 18.0f;
-		Wui::Label(ctx, { labelX, cursorY }, Wui::Tr("modal.build_entry.next_steps", "Next steps"),
-			m_Theme.Text, 13.0f);
-		cursorY += 20.0f;
-		Wui::Label(ctx, { labelX, cursorY }, Wui::Tr("modal.build_entry.step_build",
-			"1) In the project root, run: build.cmd"), m_Theme.TextMuted, 12.0f);
-		cursorY += 18.0f;
-		Wui::Label(ctx, { labelX, cursorY }, Wui::TrFormat("modal.build_entry.step_launch",
-			"2) Double-click {name}-Play.exe to play (or Run ▶ Launch Project); in Visual Studio pick "
-			"ProjectRun.exe (it builds Game, then opens the editor; add `--play` to run the game).",
-			{ { "name", projectName } }), m_Theme.TextMuted, 12.0f);
-
-		const Wui::ModalButtonDesc buttons[3] = {
-			{ Wui::Tr("modal.build_entry.copy", "Copy instructions"),
-				Wui::HashId("modal.build_entry.copy"), true },
-			{ Wui::Tr("modal.build_entry.explorer", "Open project folder"),
-				Wui::HashId("modal.build_entry.explorer"), true },
-			{ Wui::Tr("modal.build_entry.close", "Close"),
-				Wui::HashId("modal.build_entry.close"), true },
-		};
-		const int clicked = Wui::ModalButtons(ctx, frame, buttons, 3, m_Theme);
-		if (clicked == 0)
-		{
-			if (ctx.SetClipboard)
-				ctx.SetClipboard(guidance);
-			PushNotice(Wui::Tr("notice.build_entry.copied", "Build instructions copied to the clipboard"));
-		}
-		else if (clicked == 1)
-		{
-			const HINSTANCE shellResult = ShellExecuteW(nullptr, L"open",
-				m_BuildEntryResult.ProjectRoot.wstring().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-			if (reinterpret_cast<INT_PTR>(shellResult) <= 32)
-			{
-				PushNotice(Wui::TrFormat("notice.build_entry.explorer_failed",
-					"Could not open the project folder: {path}", { { "path", projectRoot } }));
-				WLD_CORE_WARN("[build-entry] ShellExecuteW failed ({0}) for '{1}'",
-					static_cast<long long>(reinterpret_cast<INT_PTR>(shellResult)), projectRoot);
-			}
-		}
-		else if (clicked == 2 || escapePressed)
-		{
-			m_BuildEntryOpen = false;
-			ctx.ClearModal();
-		}
-		Wui::EndModalFrame(ctx);
+void EditorShell::DrawBuildEntryModal(Wui::WuiContext& ctx)
+{
+	const auto modalId = Wui::HashId("modal.build_entry");
+	if (!m_BuildEntryOpen)
+	{
+		if (ctx.Modal() == modalId) ctx.ClearModal();
+		return;
 	}
+	auto& result = m_BuildEntryResult;
+	const bool zh = Wui::GetLanguage().rfind("zh", 0) == 0;
+	const bool preview = result.Preview && result.Ok;
+	const bool task = result.ShowTask;
+	const auto& build = m_Editor.ProjectBuild();
+	const bool running = build.IsRunning();
+	const auto project = result.ProjectRoot.u8string();
+	const auto heading = task ? (zh ? "构建任务" : "Build task") : preview ? (zh ? "预览构建入口变更" : "Review build entry changes")
+		: (zh ? "构建入口结果" : "Build entry results");
+	Wui::ModalFrameDesc desc;
+	desc.Id = modalId;
+	desc.Title = heading;
+	desc.Size = { std::clamp(ctx.ViewportSize().x - 32, 400.0f, 720.0f), std::clamp(ctx.ViewportSize().y - 32, 280.0f, 464.0f) };
+	Wui::WuiRect frame;
+	bool escape = false;
+	ctx.SetModal(modalId);
+	if (!Wui::BeginModalFrame(ctx, desc, &frame, &escape, m_Theme)) { m_BuildEntryOpen = false; return; }
+	const float x = frame.X + 16, width = frame.W - 32;
+	const Wui::WuiRect viewport { x, frame.Y + 44, width - 16, frame.H - 56 - Wui::ModalFooterPadding - Wui::ModalFooterHeight };
+	struct Line { std::string Id, Text; Wui::WuiColor Color; float Height; };
+	std::vector<Line> rows;
+	float height = 0;
+	std::string report;
+	const auto line = [&](const std::string& id, const std::string& text, Wui::WuiColor color)
+	{
+		if (text.empty()) return;
+		const float h = Wui::MeasureWrappedTextHeight(text, viewport.W, 13, 4) + 8;
+		rows.push_back({ "modal.build_entry." + id, text, color, h });
+		height += h;
+		report += text + "\n";
+	};
+	line("root", project, m_Theme.TextMuted);
+	if (task)
+	{
+		const auto status = running ? std::string(zh ? "构建中，等待当前任务完成。" : "Build in progress. Wait for this task to finish.")
+			: build.HasResult() ? (zh ? "上次构建退出码 " : "Last build exit code ") + std::to_string(build.ExitCode())
+			: std::string(zh ? "当前没有构建任务。" : "No build task yet.");
+		line("task", status, running ? m_Theme.Warning : build.HasResult() && build.ExitCode() ? m_Theme.Danger : m_Theme.Text);
+		line("module", CppModuleStateText() + "  " + m_Editor.GetCppModuleStatus().Message, m_Theme.Text);
+		if (!running && build.HasResult()) line("log", build.OutputTail(), m_Theme.TextMuted);
+	}
+	else
+	{
+		if (!result.Ok) line("error", result.Error, m_Theme.Danger);
+		if (preview)
+		{
+			line("review", zh ? "尚未写入。安全应用只新增和合并。应用全部还会替换或移除所列文件。已有文件先备份到原目录。"
+				: "No changes written. Safe apply adds and merges only. Apply all also replaces and removes the listed files. Existing files are backed up beside the originals.", m_Theme.Text);
+			if (running) line("busy", zh ? "构建中，等待任务完成再应用。" : "Wait for the current build before applying changes.", m_Theme.Warning);
+		}
+		const auto list = [&](const char* key, const char* title, const std::vector<std::string>& values, Wui::WuiColor color)
+		{
+			std::string items;
+			for (const auto& value : values) items += (items.empty() ? "" : "  ·  ") + value;
+			if (!items.empty()) line(key, std::string(title) + "   " + items, color);
+		};
+		list("warnings", zh ? "提示" : "Warnings", result.Warnings, m_Theme.Warning);
+		list("created", zh ? "新增" : "Add", result.Created, m_Theme.Text);
+		list("merged", zh ? "合并并保留自定义项" : "Merge, preserving custom entries", result.Merged, m_Theme.Text);
+		list("upgraded", zh ? "替换" : "Replace", result.Upgraded, m_Theme.Warning);
+		list("refreshed", zh ? "更新" : "Refresh", result.Refreshed, m_Theme.Text);
+		list("removed", zh ? "移除" : "Remove", result.Removed, m_Theme.Warning);
+		list("skipped", zh ? "保持不变" : "Keep unchanged", result.Skipped, m_Theme.TextMuted);
+		list("backups", zh ? "备份" : "Backups", result.Backups, m_Theme.TextMuted);
+		if (result.Ok && !preview)
+			line("next", zh ? "从项目目录运行 build.cmd，或在文件菜单中选择构建并重载 C++ 模块。"
+				: "Run build.cmd in the project folder or choose Build & Reload C++ Module in the File menu.", m_Theme.TextMuted);
+	}
+	Wui::BeginScrollArea(ctx, viewport, height, result.Scroll, m_Theme, Wui::HashId("modal.build_entry.scroll"));
+	float y = viewport.Y - result.Scroll;
+	for (const auto& row : rows)
+	{
+		const Wui::WuiRect area { x, y, viewport.W, row.Height };
+		if (ctx.ClipAllows(area))
+		{
+			Wui::LabelWrapped(ctx, { x, y }, row.Text, viewport.W, row.Color, 13, m_Theme, 4);
+			RegisterShellAccessNode(Wui::HashId(row.Id.c_str()), "text", heading, row.Text, area, false, true, row.Text);
+		}
+		y += row.Height;
+	}
+	Wui::EndScrollArea(ctx);
+	if (height > viewport.H) Wui::ScrollBar(ctx, Wui::HashId("modal.build_entry.bar"),
+		{ x + width - 12, viewport.Y, 12, viewport.H }, height, viewport.H, result.Scroll, m_Theme);
+	const bool changes = !result.Changes.empty();
+	const bool safe = !result.Created.empty() || !result.Merged.empty();
+	const Wui::ModalButtonDesc actions[] = {
+		{ zh ? "安全应用" : "Safe apply", Wui::HashId("modal.build_entry.safe"), safe && !running },
+		{ zh ? "备份并全部应用" : "Apply all", Wui::HashId("modal.build_entry.apply"), changes && !running },
+		{ zh ? "取消" : "Cancel", Wui::HashId("modal.build_entry.cancel"), true }
+	};
+	const Wui::ModalButtonDesc results[] = {
+		{ zh ? "复制详情" : "Copy details", Wui::HashId("modal.build_entry.copy"), !!ctx.SetClipboard },
+		{ zh ? "项目目录" : "Project folder", Wui::HashId("modal.build_entry.explorer"), !project.empty() },
+		{ Wui::Tr("modal.build_entry.close", "Close"), Wui::HashId("modal.build_entry.close"), true }
+	};
+	const int clicked = Wui::ModalButtons(ctx, frame, preview ? actions : results, 3, m_Theme);
+	if (escape || clicked == 2)
+	{
+		m_BuildEntryOpen = false;
+		ctx.ClearModal();
+		m_BuildEntryResult = {};
+	}
+	else if (preview && !running && (clicked == 0 || clicked == 1))
+	{
+		std::error_code ec;
+		if (CurrentProjectRoot().empty() || !std::filesystem::equivalent(CurrentProjectRoot(), result.ProjectRoot, ec))
+		{
+			result.Ok = false;
+			result.Error = zh ? "项目已切换，请重新预览。" : "The active project changed. Review again.";
+		}
+		else result = Editor::ProjectScaffolder::ApplyBuildEntryPoints(result, clicked == 1);
+		ctx.RecordOp("project", "build-entry", project, result.Ok ? "ok" : "failed");
+	}
+	else if (!preview && clicked == 0 && ctx.SetClipboard) ctx.SetClipboard(report);
+	else if (!preview && clicked == 1 && !project.empty())
+	{
+		const auto shell = ShellExecuteW(nullptr, L"open", result.ProjectRoot.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+		if (reinterpret_cast<INT_PTR>(shell) <= 32)
+			PushNotice(Wui::TrFormat("notice.build_entry.explorer_failed", "Could not open the project folder: {path}", { { "path", project } }));
+	}
+	Wui::EndModalFrame(ctx);
+}
 
 
 void EditorShell::DrawThemeCloseModal(Wui::WuiContext& ctx)
@@ -2358,6 +2334,8 @@ void EditorShell::DrawThemeCloseModal(Wui::WuiContext& ctx)
 }
 
 void EditorShell::DrawModals(Wui::WuiContext& ctx){
+		if (DraftModalOpen()) { DrawDraftModal(ctx); return; }
+		if (m_Editor.DrawExternalConflict(ctx, m_Theme)) return;
 		if (!m_ThemePendingClose.empty())
 		{
 			DrawThemeCloseModal(ctx);
@@ -2377,6 +2355,7 @@ void EditorShell::DrawModals(Wui::WuiContext& ctx){
 		DrawNewPluginModal(ctx);
 
 		DrawBuildEntryModal(ctx);
+		DrawCookConfirmation(ctx);
 
 		DrawProjectLauncherModal(ctx);
 

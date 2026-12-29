@@ -100,6 +100,7 @@ void EditorShell::TogglePanel(Wui::WuiContext& ctx, const std::string& panel){
 		{
 			if (m_ActiveWindowTag.empty() && m_Layout.IsActive(panel))
 			{
+				if (InterceptDrafts({panel}, [this, panel] { AiClosePanel(panel); })) return;
 				if (m_Layout.RemoveTab(panel))
 					RecordDockChange(ctx, "hide", panel, before);
 			}
@@ -276,9 +277,16 @@ void EditorShell::OnRender(Wui::WuiContext& ctx){
 			}
 		}
 		m_Ctx = &ctx;
+		if (auto* log = dynamic_cast<OperationsPanel*>(FindEditorPanel("operations")))
+		{
+			log->Collect(ctx, {});
+			for (const auto& window : m_FloatHosts)
+				log->Collect(window->Context(), window->Panel());
+		}
 		RestoreStartupWindows();
 		RecoverWindowPositions();
 		UpdateClothDocuments();
+		TickDrafts();
 		const glm::vec2 shellViewport = ctx.ViewportSize();
 		if (shellViewport.x <= 0.0f || shellViewport.y <= 0.0f)
 			return;
@@ -303,7 +311,6 @@ void EditorShell::OnRender(Wui::WuiContext& ctx){
 		{
 			const std::filesystem::path pending = m_PendingOpenDocument;
 			m_PendingOpenDocument.clear();
-			m_Editor.GetCommandHistory().Clear();
 			m_Editor.OpenScene(pending);
 		}		if (m_NewProjectBrowsePending)
 		{
@@ -403,7 +410,7 @@ void EditorShell::OnRender(Wui::WuiContext& ctx){
 			const Wui::WuiRect statusBarRect { 0, viewport.y - statusBarHeight, viewport.x, statusBarHeight };
 			ctx.PushHoverBlocker(RestorePromptRect(statusBarRect));
 		}
-		const bool shellModalOpen = m_WorkspaceDialog != WorkspaceDialog::None || !m_ThemePendingClose.empty() || m_ImportModalOpen || m_Editor.ShowUnsavedModal()
+		const bool shellModalOpen = DraftModalOpen() || m_Editor.ExternalConflictOpen() || m_WorkspaceDialog != WorkspaceDialog::None || !m_ThemePendingClose.empty() || m_ImportModalOpen || m_Editor.ShowUnsavedModal()
 			|| m_Editor.ShowErrorModal() || m_Editor.ShowCookingProgress()
 			|| m_Editor.IsLoadingScene()
 			|| m_PrefabPendingAction != PrefabPendingAction::None
@@ -640,6 +647,7 @@ void EditorShell::OnRender(Wui::WuiContext& ctx){
 
 		for (const Wui::PanelId& panel : m_PendingPanelCloses)
 		{
+			if (InterceptDrafts({panel}, [this, panel] { AiClosePanel(panel); })) continue;
 			const std::string before = m_Layout.Serialize();
 			if (m_Layout.RemoveTab(panel))
 				RecordDockChange(ctx, "close", panel, before);
@@ -1048,7 +1056,7 @@ void EditorShell::DrawRestorePrompt(Wui::WuiContext& ctx, const Wui::WuiRect& st
 		}
 		else
 		{
-			if (m_RestoreAskRemember)
+			if (noneClicked && m_RestoreAskRemember)
 			{
 				preferences.SetRestoreWindows(Editor::RestoreWindowsMode::None);
 				for (const auto& item : pending)

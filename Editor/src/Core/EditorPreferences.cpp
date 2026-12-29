@@ -113,6 +113,8 @@ namespace World::Editor
 	void EditorPreferences::Load(const std::filesystem::path& path)
 	{
 		m_Path = path;
+		m_Data = {};
+		m_LastSaveError.clear();
 		std::ifstream file(path, std::ios::binary);
 		std::optional<Wui::JsonValue> root;
 		if (!file)
@@ -263,15 +265,18 @@ namespace World::Editor
 			<< "  \"viewport_collider_outlines_enabled\": " << FormatBool(m_Data.ViewportColliderOutlinesEnabled) << ",\n"
 			<< "  \"navmesh_auto_dynamic_bake\": " << FormatBool(m_Data.NavMeshAutoDynamicBake) << "\n"
 			<< "}\n";
-		return static_cast<bool>(file);
+		file.close();
+		if (file) return true;
+		if (error) *error = "cannot finish writing " + m_Path.u8string();
+		return false;
 	}
 
 	void EditorPreferences::Commit()
 	{
 		++m_Generation;
-		std::string error;
-		if (!Save(&error))
-			WLD_CORE_WARN("EditorPreferences save failed: {0}", error);
+		m_LastSaveError.clear();
+		if (!Save(&m_LastSaveError))
+			WLD_CORE_WARN("EditorPreferences save failed: {0}", m_LastSaveError);
 	}
 
 	void EditorPreferences::SetLanguage(const std::string& language)
@@ -454,6 +459,7 @@ namespace World::Editor
 
 		SettingsRegistry& registry = SettingsRegistry::Get();
 		EditorPreferences& prefs = EditorPreferences::Get();
+		static const EditorPreferencesData defaults;
 
 		auto describe = [](const char* id, const char* group, SettingType type, SettingApply apply,
 			const char* label, const char* tooltip)
@@ -520,15 +526,15 @@ namespace World::Editor
 			{ SettingOption { "en", "English" }, SettingOption { "zh-CN", "Simplified Chinese" } },
 			[&prefs] { return prefs.Data().Language; },
 			[&prefs](const std::string& value, std::string*) { prefs.SetLanguage(value); return true; },
-			[&prefs] { return prefs.Data().Language == "en"; },
-			[&prefs] { prefs.SetLanguage("en"); return true; });
+			[&prefs] { return prefs.Data().Language == defaults.Language; },
+			[&prefs] { prefs.SetLanguage(defaults.Language); return true; });
 
 		addBool("editor.general.term_hints", "General", SettingApply::Immediate, "Show English Terms",
 			"Show English terms\nAppends the English term after translated feature/component/parameter names so docs and scripts can be cross-checked.\nDefault: on (only applies when the UI language is not English). Applies immediately.",
 			[&prefs] { return FormatBool(prefs.Data().TermHints); },
 			[&prefs](const std::string& value, std::string*) { prefs.SetShowTermHints(value == "true"); return true; },
-			[&prefs] { return prefs.Data().TermHints; },
-			[&prefs] { prefs.SetShowTermHints(true); return true; },
+			[&prefs] { return prefs.Data().TermHints == defaults.TermHints; },
+			[&prefs] { prefs.SetShowTermHints(defaults.TermHints); return true; },
 			false,
 			[&prefs] { return prefs.Data().Language.rfind("en", 0) != 0; },
 			"Only applies when the interface language is not English.");
@@ -539,8 +545,8 @@ namespace World::Editor
 				SettingOption { "system", "Follow System" } },
 			[&prefs] { return std::string(ThemeToString(prefs.Data().Theme)); },
 			[&prefs](const std::string& value, std::string*) { prefs.SetThemeMode(ThemeFromString(value)); return true; },
-			[&prefs] { return prefs.Data().Theme == Wui::WuiThemeMode::Dark; },
-			[&prefs] { prefs.SetThemeMode(Wui::WuiThemeMode::Dark); return true; });
+			[&prefs] { return prefs.Data().Theme == defaults.Theme; },
+			[&prefs] { prefs.SetThemeMode(defaults.Theme); return true; });
 
 		addNumber("editor.appearance.ui_scale", "Appearance", SettingType::Float, SettingApply::Immediate,
 			"UI Scale",
@@ -548,8 +554,8 @@ namespace World::Editor
 			"x", 0.8, 1.8, 0.01,
 			[&prefs] { return FormatFloat(prefs.Data().UiScale); },
 			[&prefs](const std::string& value, std::string*) { prefs.SetUiScale(static_cast<float>(std::atof(value.c_str()))); return true; },
-			[&prefs] { return std::abs(prefs.Data().UiScale - 1.30f) < 0.01f; },
-			[&prefs] { prefs.SetUiScale(1.30f); return true; });
+			[&prefs] { return std::abs(prefs.Data().UiScale - defaults.UiScale) < 0.001f; },
+			[&prefs] { prefs.SetUiScale(defaults.UiScale); return true; });
 
 		addNumber("editor.editor.script_font_size", "Editor", SettingType::Float, SettingApply::Immediate,
 			"Script Editor Font Size",
@@ -557,23 +563,23 @@ namespace World::Editor
 			"px", 10.0, 32.0, 1.0,
 			[&prefs] { return FormatFloat(prefs.Data().ScriptFontSize); },
 			[&prefs](const std::string& value, std::string*) { prefs.SetScriptFontSize(static_cast<float>(std::atof(value.c_str()))); return true; },
-			[&prefs] { return std::abs(prefs.Data().ScriptFontSize - 14.0f) < 0.01f; },
-			[&prefs] { prefs.SetScriptFontSize(14.0f); return true; });
+			[&prefs] { return std::abs(prefs.Data().ScriptFontSize - defaults.ScriptFontSize) < 0.001f; },
+			[&prefs] { prefs.SetScriptFontSize(defaults.ScriptFontSize); return true; });
 
 		addBool("editor.workflow.asset_hot_reload", "Workflow", SettingApply::Immediate, "Asset Hot Reload",
 			"Asset hot reload\nRe-imports textures/materials/models after they change on disk (content-hash based; rewriting identical content does not trigger).\nDefault: on (the WLD_ASSET_HOTRELOAD environment variable overrides). Applies immediately.",
 			[&prefs] { return FormatBool(prefs.Data().AssetHotReload); },
 			[&prefs](const std::string& value, std::string*) { prefs.SetAssetHotReload(value == "true"); return true; },
-			[&prefs] { return prefs.Data().AssetHotReload; },
-			[&prefs] { prefs.SetAssetHotReload(true); return true; });
+			[&prefs] { return prefs.Data().AssetHotReload == defaults.AssetHotReload; },
+			[&prefs] { prefs.SetAssetHotReload(defaults.AssetHotReload); return true; });
 
 		addBool("editor.workflow.scene_auto_reload", "Workflow", SettingApply::Immediate, "Scene Auto Reload",
 			"Scene auto reload\nReopens the open level when its .wlevel changes on disk, but only while the document has no unsaved edits and the editor is in Edit mode; the selection and the editor camera are restored. With unsaved edits the scene is never replaced (the viewport keeps showing the reopen prompt).\nDefault: on (the WLD_SCENE_AUTORELOAD=0 environment variable overrides). Applies immediately.",
 			[&prefs] { return FormatBool(prefs.Data().SceneAutoReload); },
 			[&prefs](const std::string& value, std::string*)
 			{ prefs.SetSceneAutoReload(value == "true"); return true; },
-			[&prefs] { return prefs.Data().SceneAutoReload; },
-			[&prefs] { prefs.SetSceneAutoReload(true); return true; });
+			[&prefs] { return prefs.Data().SceneAutoReload == defaults.SceneAutoReload; },
+			[&prefs] { prefs.SetSceneAutoReload(defaults.SceneAutoReload); return true; });
 
 		addBool("editor.workflow.startup_auto_open_last_project", "Workflow", SettingApply::Restart,
 			"Open Last Project at Startup",
@@ -586,8 +592,8 @@ namespace World::Editor
 				prefs.SetStartupAutoOpenLastProject(value == "true");
 				return true;
 			},
-			[&prefs] { return prefs.Data().StartupAutoOpenLastProject; },
-			[&prefs] { prefs.SetStartupAutoOpenLastProject(true); return true; });
+			[&prefs] { return prefs.Data().StartupAutoOpenLastProject == defaults.StartupAutoOpenLastProject; },
+			[&prefs] { prefs.SetStartupAutoOpenLastProject(defaults.StartupAutoOpenLastProject); return true; });
 
 		addEnum("editor.workflow.restore_windows", "Workflow", SettingApply::Restart, "Restore Open Windows",
 			"How to restore floating windows from the previous session at startup\nDefault: Ask (once at startup, with \"Remember my choice\").\n"
@@ -598,8 +604,8 @@ namespace World::Editor
 				SettingOption { "none", "Don't Restore" } },
 			[&prefs] { return std::string(RestoreModeToString(prefs.Data().RestoreWindows)); },
 			[&prefs](const std::string& value, std::string*) { prefs.SetRestoreWindows(RestoreModeFromString(value)); return true; },
-			[&prefs] { return prefs.Data().RestoreWindows == RestoreWindowsMode::Ask; },
-			[&prefs] { prefs.SetRestoreWindows(RestoreWindowsMode::Ask); return true; });
+			[&prefs] { return prefs.Data().RestoreWindows == defaults.RestoreWindows; },
+			[&prefs] { prefs.SetRestoreWindows(defaults.RestoreWindows); return true; });
 
 		addNumber("editor.automation.ai_control_port", "Automation", SettingType::Int, SettingApply::Restart,
 			"AI Control Port",
@@ -607,8 +613,8 @@ namespace World::Editor
 			"", 0.0, 65535.0, 1.0,
 			[&prefs] { return std::to_string(prefs.Data().AiControlPort); },
 			[&prefs](const std::string& value, std::string*) { prefs.SetAiControlPort(std::atoi(value.c_str())); return true; },
-			[&prefs] { return prefs.Data().AiControlPort == 0; },
-			[&prefs] { prefs.SetAiControlPort(0); return true; });
+			[&prefs] { return prefs.Data().AiControlPort == defaults.AiControlPort; },
+			[&prefs] { prefs.SetAiControlPort(defaults.AiControlPort); return true; });
 
 		addEnum("editor.diagnostics.log_level", "Diagnostics", SettingApply::Immediate, "Log Level",
 			"Log level\nMinimum level for the console and the log file; use Trace/Debug when investigating.\nDefault: Info. Applies immediately.",
@@ -617,43 +623,43 @@ namespace World::Editor
 				SettingOption { "error", "Error" }, SettingOption { "off", "Off" } },
 			[&prefs] { return std::string(kLogLevels[ClampLogLevel(prefs.Data().LogLevel)].Value); },
 			[&prefs](const std::string& value, std::string*) { prefs.SetLogLevel(LogLevelFromString(value)); return true; },
-			[&prefs] { return prefs.Data().LogLevel == 2; },
-			[&prefs] { prefs.SetLogLevel(2); return true; });
+			[&prefs] { return prefs.Data().LogLevel == defaults.LogLevel; },
+			[&prefs] { prefs.SetLogLevel(defaults.LogLevel); return true; });
 
 		addBool("editor.diagnostics.frame_timing", "Diagnostics", SettingApply::Restart, "Frame Timing",
 			"Frame timing\nSplits a frame into scene update / UI / record-submit phases and prints their timings (WLD_FRAME_TIMING). Debug only.\nDefault: off. Takes effect after restarting the editor.",
 			[&prefs] { return FormatBool(prefs.Data().DiagFrameTiming); },
 			[&prefs](const std::string& value, std::string*) { prefs.SetDiagFrameTiming(value == "true"); return true; },
-			[&prefs] { return !prefs.Data().DiagFrameTiming; },
-			[&prefs] { prefs.SetDiagFrameTiming(false); return true; }, true);
+			[&prefs] { return prefs.Data().DiagFrameTiming == defaults.DiagFrameTiming; },
+			[&prefs] { prefs.SetDiagFrameTiming(defaults.DiagFrameTiming); return true; }, true);
 
 		addBool("editor.diagnostics.present_trace", "Diagnostics", SettingApply::Restart, "Present Trace",
 			"Present trace\nPrints acquire/present state every frame (WLD_VK_PRESENT_TRACE) to diagnose blank windows or present failures. Debug only.\nDefault: off. Takes effect after restarting the editor.",
 			[&prefs] { return FormatBool(prefs.Data().DiagPresentTrace); },
 			[&prefs](const std::string& value, std::string*) { prefs.SetDiagPresentTrace(value == "true"); return true; },
-			[&prefs] { return !prefs.Data().DiagPresentTrace; },
-			[&prefs] { prefs.SetDiagPresentTrace(false); return true; }, true);
+			[&prefs] { return prefs.Data().DiagPresentTrace == defaults.DiagPresentTrace; },
+			[&prefs] { prefs.SetDiagPresentTrace(defaults.DiagPresentTrace); return true; }, true);
 
 		addBool("editor.diagnostics.gl_trace", "Diagnostics", SettingApply::Restart, "OpenGL Draw Trace",
 			"OpenGL draw trace\nLogs texture/FBO/program bindings and draw calls (WLD_GL_TRACE_DRAW) to diagnose black screens and wrong frames. Debug only.\nDefault: off. Takes effect after restarting the editor.",
 			[&prefs] { return FormatBool(prefs.Data().DiagGlTrace); },
 			[&prefs](const std::string& value, std::string*) { prefs.SetDiagGlTrace(value == "true"); return true; },
-			[&prefs] { return !prefs.Data().DiagGlTrace; },
-			[&prefs] { prefs.SetDiagGlTrace(false); return true; }, true);
+			[&prefs] { return prefs.Data().DiagGlTrace == defaults.DiagGlTrace; },
+			[&prefs] { prefs.SetDiagGlTrace(defaults.DiagGlTrace); return true; }, true);
 
 		addBool("editor.diagnostics.asset_trace", "Diagnostics", SettingApply::Restart, "Asset Hot Reload Trace",
 			"Asset hot reload trace\nPrints every hot-reload decision (content hash / re-import) in detail (WLD_ASSET_HOTRELOAD_TRACE). Debug only.\nDefault: off. Takes effect after restarting the editor.",
 			[&prefs] { return FormatBool(prefs.Data().DiagAssetTrace); },
 			[&prefs](const std::string& value, std::string*) { prefs.SetDiagAssetTrace(value == "true"); return true; },
-			[&prefs] { return !prefs.Data().DiagAssetTrace; },
-			[&prefs] { prefs.SetDiagAssetTrace(false); return true; }, true);
+			[&prefs] { return prefs.Data().DiagAssetTrace == defaults.DiagAssetTrace; },
+			[&prefs] { prefs.SetDiagAssetTrace(defaults.DiagAssetTrace); return true; }, true);
 
 		addBool("editor.diagnostics.vulkan_validation", "Diagnostics", SettingApply::Restart, "Vulkan Validation",
 			"Vulkan validation\nPrints VUID violations and object names (WLD_VULKAN_VALIDATION); device-lost forensics relies on it, so keep it on except while measuring performance.\nDefault: on. Takes effect after restarting the editor.",
 			[&prefs] { return FormatBool(prefs.Data().DiagVulkanValidation); },
 			[&prefs](const std::string& value, std::string*) { prefs.SetDiagVulkanValidation(value == "true"); return true; },
-			[&prefs] { return prefs.Data().DiagVulkanValidation; },
-			[&prefs] { prefs.SetDiagVulkanValidation(true); return true; }, true);
+			[&prefs] { return prefs.Data().DiagVulkanValidation == defaults.DiagVulkanValidation; },
+			[&prefs] { prefs.SetDiagVulkanValidation(defaults.DiagVulkanValidation); return true; }, true);
 
 		WLD_CORE_INFO("SettingsRegistry: Registered {0} editor preferences", registry.OfScope(SettingScope::Editor).size());
 	}

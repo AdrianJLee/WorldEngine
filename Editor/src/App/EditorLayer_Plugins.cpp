@@ -450,6 +450,11 @@ void EditorLayer::OnAttach(){
 			}
 			m_SaveService = std::make_unique<Gameplay::SaveService>(projectId,
 				[this] { return m_ActiveScene.get(); });
+			m_SaveService->SetSourceProvider([this]() -> std::pair<std::string, std::string>
+			{
+				if (m_SceneLoad.Active || !m_ActiveScene) return {};
+				return { CurrentDocumentLogicalPath(), IsPlaying() ? "play" : IsSimulating() ? "simulate" : "edit" };
+			});
 		}
 
 		LoadIconTextures();
@@ -1558,12 +1563,8 @@ void EditorLayer::CaptureScreenSequence(){
 
 
 void EditorLayer::ExportOperationLog(){
-		const std::string path = std::string(WLD_OUTPUT_DIR) + "wui-ops.json";
-		std::string error;
-		if (m_WuiContext.Ops().Save(path, &error))
-			WLD_CORE_INFO("WUI operation log exported to {0}", path);
-		else
-			WLD_CORE_WARN("Failed to export WUI operation log: {0}", error);
+		if (auto* log = dynamic_cast<OperationsPanel*>(m_Shell.FindEditorPanel("operations")))
+			log->Export(m_Shell);
 	}
 
 
@@ -1743,7 +1744,10 @@ void EditorLayer::DoNewScene(){
 		SetSceneState(SceneState::Edit);
 
 		m_Document.New();
+		m_CommandHistory.Clear();
+		m_SelectedEntity = {};
 		UpdateSceneContext(m_Document.GetScene());
+		RebaselineExternalSceneWatch();
 	}
 
 void EditorLayer::OpenScene(){
@@ -1924,7 +1928,15 @@ void EditorLayer::TickAsyncOpenScene(){
 			{
 				if (!m_SceneLoad.Package->GetName().empty())
 					m_SceneLoadStatus.LevelName = m_SceneLoad.Package->GetName();
-				m_SceneLoad.Package->BeginInstantiate(Application::Get().GetContext(), m_SceneLoad.InstState);
+				if (!m_SceneLoad.Package->BeginInstantiate(Application::Get().GetContext(), m_SceneLoad.InstState))
+				{
+					m_SceneLoad.Active = false;
+					m_SceneLoadStatus = {};
+					m_PendingSceneReopen = {};
+					ShowError((Wui::GetLanguage().rfind("zh", 0) == 0 ? "关卡实例化失败，已保留当前关卡。 " :
+						"Level instantiation failed. Current level kept. ") + m_SceneLoad.Path.u8string());
+					return;
+				}
 			}
 			m_SceneLoad.Phase = SceneLoadPhase::InstantiatingEntities;
 			m_SceneLoadStatus.Phase = SceneLoadPhase::InstantiatingEntities;
@@ -1945,6 +1957,7 @@ void EditorLayer::TickAsyncOpenScene(){
 					const std::string err = m_Document.GetLastError();
 					m_SceneLoad.Active = false;
 					m_SceneLoadStatus = SceneLoadStatus {};
+					m_PendingSceneReopen = {};
 					ShowError(err);
 					return;
 				}
@@ -1959,13 +1972,21 @@ void EditorLayer::TickAsyncOpenScene(){
 				m_SceneLoadStatus.Progress = std::max(m_SceneLoadStatus.Progress, 0.25f + 0.25f * std::clamp(frac, 0.0f, 1.0f));
 				m_SceneLoadStatus.DoneCount = doneEnts;
 				m_SceneLoadStatus.TotalCount = totalEnts;
-				if (instDone)
-					m_Document.AdoptLoadedLevel(m_SceneLoad.Path, *m_SceneLoad.Package, m_SceneLoad.InstState.TargetScene);
+				if (instDone && !m_Document.AdoptLoadedLevel(m_SceneLoad.Path, *m_SceneLoad.Package, m_SceneLoad.InstState.TargetScene))
+				{
+					m_SceneLoad.Active = false;
+					m_SceneLoadStatus = {};
+					m_PendingSceneReopen = {};
+					ShowError(m_Document.GetLastError());
+					return;
+				}
 			}
 
 			if (!instDone)
 				return;
 
+			m_CommandHistory.Clear();
+			m_SelectedEntity = {};
 			SetSceneState(SceneState::Edit);
 			UpdateSceneContext(m_Document.GetScene());
 			if (m_Document.GetScene())
@@ -2225,6 +2246,8 @@ void EditorLayer::DoOpenScene(const std::filesystem::path& path){
 			}
 			return;
 		}
+		m_CommandHistory.Clear();
+		m_SelectedEntity = {};
 		SetSceneState(SceneState::Edit);
 		UpdateSceneContext(m_Document.GetScene());
 		if (m_Document.GetScene())

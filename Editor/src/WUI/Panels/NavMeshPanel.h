@@ -10,6 +10,7 @@
 #include <vector>
 #include <chrono>
 #include <future>
+#include <filesystem>
 
 namespace World
 {
@@ -75,6 +76,11 @@ namespace World
 		void RenderProbesTab(Wui::WuiContext& ctx, float startX, float curY, float contentW, float cardH, const Wui::WuiTheme& theme, PanelHost& host, NavMesh* navMesh);
 
 		void ApplyAgentProfile(int profileIdx);
+		void BeginBake(PanelHost& host, const Ref<Scene>& scene, bool automatic);
+		void FinishBake(PanelHost& host);
+		void CancelBake();
+		uint64_t InputVersion(const Scene& scene, bool checkAssets) const;
+		void Publish(PanelHost& host, const Ref<Scene>& scene, std::shared_ptr<NavMesh> mesh, bool clear);
 
 		int m_ActiveTabIdx { 0 };
 		float m_ScrollY { 0.0f };
@@ -110,8 +116,19 @@ namespace World
 			std::future<std::shared_ptr<NavMesh>> Future;
 			std::chrono::high_resolution_clock::time_point StartTime;
 			bool IsRunning { false };
+			bool Automatic { false };
+			std::weak_ptr<Scene> Owner;
+			std::filesystem::path Project;
+			std::string ScenePath;
+			uint64_t InputVersion { 0 };
+			uint64_t DocumentRevision { 0 };
+			uint64_t Generation { 0 };
 		};
 		AsyncBakeTask m_AsyncBake;
+		uint64_t m_BakeGeneration { 0 };
+		uint64_t m_SyncedNavSettingsGen { 0 };
+		std::weak_ptr<Scene> m_ObservedScene;
+		bool m_StatusSuccess { false };
 		int m_BakeScopeIdx { 0 };
 
 		std::chrono::steady_clock::time_point m_LastSceneGeometryChange {};

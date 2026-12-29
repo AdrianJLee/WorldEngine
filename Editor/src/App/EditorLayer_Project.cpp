@@ -225,7 +225,23 @@ void EditorLayer::PollCppModuleBuild(){
 			m_Shell.NotifyCppModuleResult();
 			return;
 		}
-		WLD_CORE_INFO("[cppbuild] project build finished (exit 0); loading the new Game.dll");
+		// A successful build command alone does not guarantee a project module.
+		// Never report the engine fallback as the result of this project build.
+		const auto expected = Paths::ProjectDir() / WLD_OUTPUT_DIR / "bin" / WLD_BUILD_TYPE / "Game" / WLD_BUILD_TYPE / "Game.dll";
+		std::error_code ec;
+		if (!std::filesystem::is_regular_file(expected, ec)
+			|| !std::filesystem::equivalent(expected, Modules::GameModuleHost::ResolveDefaultPath(), ec))
+		{
+			m_CppModuleStatus.State = CppModuleState::Unloaded;
+			m_CppModuleStatus.Ok = false;
+			m_CppModuleStatus.RolledBack = false;
+			m_CppModuleStatus.ModulePath.clear();
+			m_CppModuleStatus.Message = Wui::Tr("notice.build_entry.no_module", "Project module unavailable after build") + " · " + expected.u8string();
+			++m_CppModuleStatus.Sequence;
+			m_Shell.NotifyCppModuleResult();
+			return;
+		}
+		WLD_CORE_INFO("[cppbuild] project build finished (exit 0); loading {}", expected.u8string());
 		ReloadCppModule();
 	}
 
@@ -284,7 +300,7 @@ std::string EditorLayer::CppModuleStatusJson() const{
 			<< ",\"instancesDrained\":" << status.InstancesDrained
 			<< ",\"instancesRestored\":" << status.InstancesRestored
 			<< ",\"sequence\":" << status.Sequence
-			<< ",\"modulePath\":\"" << JsonEscape(status.ModulePath) << "\""
+			<< ",\"modulePath\":\"" << JsonEscape(Application::Get().GetContext().Modules().PathOf(Modules::GameModuleReload::GameModuleId).u8string()) << "\""
 			<< ",\"message\":\"" << JsonEscape(status.Message) << "\""
 			<< ",\"diagnostics\":[";
 		for (size_t index = 0; index < status.Diagnostics.size(); ++index)
@@ -409,9 +425,13 @@ void EditorLayer::DuplicateSelectedEntity(){
 
 
 void EditorLayer::ApplyRendererChange(const std::string& name){
-		RequestProjectExit([this, name]
+		// Restart must pass the same scene, pending field and asset guards as Exit.
+		RequestAction([this, name]
 		{
-			if (Renderer::SetRequestedRenderer(name)) RestartForRendererChange();
+			RequestProjectExit([this, name]
+			{
+				if (Renderer::SetRequestedRenderer(name)) RestartForRendererChange();
+			});
 		});
 	}
 
@@ -425,15 +445,6 @@ void EditorLayer::RestartForRendererChange(){
 			return;
 		}
 		const std::filesystem::path exePath(exeBuffer);
-
-		if (m_Document.HasPath() && m_Document.IsDirty())
-		{
-			if (m_Document.SaveTo(m_Document.GetPath()))
-				WLD_CORE_INFO("Saved scene before renderer restart: {0}", m_Document.GetPath().string());
-			else
-				WLD_CORE_WARN("Scene could not be saved before renderer restart: {0}",
-					m_Document.GetLastError());
-		}
 
 		std::string arguments;
 		if (m_Document.HasPath())
@@ -916,6 +927,7 @@ void EditorLayer::ResolveUnsavedModal(bool save){
 		}
 		else if (save && !TrySave())
 		{
+			if (m_Conflict.Open) m_Conflict.Resume = std::move(action);
 			if (!m_Document.GetLastError().empty())
 				WLD_CORE_ERROR("{0}", m_Document.GetLastError());
 			return;
@@ -935,12 +947,18 @@ void EditorLayer::CancelUnsavedModal(){
 
 bool EditorLayer::TrySave(){
 		m_Document.ClearError();
+		if (IsEditingPrefab()) return SavePrefab();
+		if (m_Document.DiskChanged())
+		{
+			ReopenExternalScene();
+			return false;
+		}
 		if (!m_Document.HasPath())
 		{
-			std::string path = FileDialogs::SaveFile("Level (*.wlevel)\0*.wlevel\0");
+			std::string path = FileDialogs::SaveFile("Level (*.wlevel)\0*.wlevel\0", {}, "wlevel");
 			if (path.empty())
 				return false;
-			const bool saved = m_Document.SaveTo(std::filesystem::path(path));
+			const bool saved = m_Document.SaveTo(std::filesystem::u8path(path));
 			if (saved)
 				RebaselineExternalSceneWatch();
 			return saved;

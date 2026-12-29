@@ -37,8 +37,12 @@ namespace World
 		const char* Id() const override { return m_PanelId.c_str(); }
 		const char* Title() const override;
 		void OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host) override;
+		bool CanDocumentHistory(bool redo) const override;
+		bool HandleDocumentHistory(bool redo) override;
 		bool OnShortcut(uint32_t keyCode, bool ctrl, bool shift, bool alt) override;
 
+		void CollectDrafts(PanelHost& host, std::vector<EditorDraft>& out) override;
+		bool RestoreDraft(PanelHost& host, const std::string& key, const std::string& bytes, std::string& error) override;
 		void OpenMaterial(const std::string& path);
 		void OpenShaderDocument(const std::string& path);
 		bool IsShaderDocument() const { return m_ShaderMode; }
@@ -87,6 +91,20 @@ namespace World
 		mutable std::string m_PanelTitle;
 		mutable uint32_t m_TitleGeneration = 0;
 		Ref<Material> m_Material;
+		std::string m_MaterialDiskText;
+		bool ReloadMaterialDraft();
+		void SetMaterialHistoryBaseline(bool clear);
+		void RecordMaterialChange(bool mouseDown);
+		MaterialDocument m_HistoryHead;
+		std::vector<MaterialDocument> m_UndoMaterial, m_RedoMaterial;
+		std::string m_SavedMaterial, m_HistoryText;
+		uint64_t m_EditSerial = 0;
+		uint32_t m_SeenMaterialRevision = 0;
+		bool m_HistoryDrag = false;
+		bool m_HistoryReadOnly = false;
+		bool m_PendingMaterialSave = false;
+		bool m_ShaderDiagnosticExpanded = false;
+		int m_ShaderDiagnosticFirst = 0;
 
 // ----------------------------------------------------------------------------
 		bool m_ShaderMode = false;
@@ -231,8 +249,6 @@ namespace World
 		int m_SaveAsFolderIndex = 0;
 		std::string m_SaveAsFailure;
 		std::string m_SaveAsFailureFor;
-		bool m_OpenConfirmOpen = false;
-		std::string m_PendingOpenPath;
 		bool m_TemplateModalOpen = false;
 		uint32_t m_TemplateOpenedFrame = 0;
 		int m_TemplateIndex = 0;
@@ -359,7 +375,8 @@ namespace World
 			const ShaderColorSwatch& swatch, const Wui::WuiRect& lineRect, float textEndX);
 		float DrawShaderParams(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host);
 		void LoadShaderFromDisk();
-		void SaveShaderDocument();
+		void SaveShaderDocument(bool overwrite = false);
+		void SaveShaderCopy(PanelHost& host);
 		void ApplyShaderFormat();
 // ----------------------------------------------------------------------------
 		void PumpShaderCompile(double now);
@@ -438,11 +455,10 @@ namespace World
 		void RegisterHeaderDrop(const Wui::WuiContext& ctx, PanelHost& host, const Wui::WuiRect& rect);
 		bool TakeHeaderDrop(Wui::WuiContext& ctx, PanelHost& host);
 		void RequestOpenMaterial(Wui::WuiContext& ctx, const std::string& path, PanelHost& host);
-		void DrawOpenConfirmModal(Wui::WuiContext& ctx, PanelHost& host);
 		void OpenTemplateModal(Wui::WuiContext& ctx);
 		void CloseTemplateModal(Wui::WuiContext& ctx);
 		void DrawTemplateModal(Wui::WuiContext& ctx, PanelHost& host);
-		bool HasPanelModal() const { return m_SaveAsOpen || m_OpenConfirmOpen || m_TemplateModalOpen; }
+		bool HasPanelModal() const { return m_SaveAsOpen || m_TemplateModalOpen; }
 		static bool PayloadToLogical(const std::string& payload, std::string* logical);
 		bool FieldModified(const std::string& key) const;
 		bool PreviewOptionModified(const std::string& key) const;

@@ -45,6 +45,29 @@ int main()
 		std::filesystem::remove_all(root);
 		SaveService saves("test.project", [&scene] { return &scene; }, root);
 
+		{
+			const auto scenes = std::filesystem::path("templates/project-example/assets/scenes");
+			const auto a = scenes / "ScriptingShowcase.wlevel";
+			const auto b = scenes / "SmartObjectBehaviorDemo.wlevel";
+			CHECK(std::filesystem::exists(a) && std::filesystem::exists(b));
+			std::string level = a.generic_string(), mode = "edit";
+			saves.SetSourceProvider([&] { return std::make_pair(level, mode); });
+			CHECK(saves.Save(0));
+			const auto before = registry.get<TransformComponent>(handle).Location;
+			registry.get<TransformComponent>(handle).Location.x += 1.0f;
+			level = b.generic_string();
+			CHECK(!saves.Load(0) && saves.GetLastLoadReport().EntitiesUpdated == 0);
+			CHECK(registry.get<TransformComponent>(handle).Location.x == before.x + 1.0f);
+			level = a.generic_string();
+			mode = "play";
+			CHECK(!saves.Load(0));
+			mode = "edit";
+			CHECK(saves.Load(0));
+			CHECK(registry.get<TransformComponent>(handle).Location == before);
+			CHECK(saves.Delete(0));
+			saves.SetSourceProvider({});
+		}
+
 		CHECK(saves.Save(1, "level-a"));
 		registry.get<TransformComponent>(handle).Location = { 9.0f, 9.0f, 9.0f };
 		CHECK(saves.Load(1));

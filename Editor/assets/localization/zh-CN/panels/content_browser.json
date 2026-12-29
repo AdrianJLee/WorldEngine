@@ -496,5 +496,11 @@
   "asset.atlas.make_animation": "创建动画 (.wanim)",
   "asset.atlas.empty_name": "创建动画前，请先为每个子图命名。",
   "asset.atlas.pivot": "轴心",
-  "asset.atlas.border": "边框"
+  "asset.atlas.border": "边框",
+  "asset.info.complete": "完整文件",
+  "asset.info.active": "只读预览。可在输入映射页编辑当前映射。",
+  "asset.info.inactive": "只读预览。当前项目采用另一份输入映射，可在“项目设置 → 输入”中切换。",
+  "asset.info.active_path": "生效映射",
+  "asset.info.locate_active": "定位生效映射",
+  "asset.info.open_active": "打开生效映射"
 }

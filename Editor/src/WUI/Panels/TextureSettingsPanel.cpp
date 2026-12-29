@@ -1,4 +1,8 @@
 #include "TextureSettingsPanel_Internal.h"
+#include "MaterialEditorPanel_DraftIO.h"
+#include "World/Core/KeyCodes.h"
+#include "World/WUI/WuiContext.h"
+#include <sstream>
 #include "WUI/Common/PanelTargets.h"
 #include "WUI/Common/ThemeAssetProtection.h"
 
@@ -259,7 +263,9 @@ bool ResolveDeclaredSource(const std::string& declaredText, std::string& outLogi
 		}
 
 
-TextureAssetDocument LoadTextureAssetDocument(const std::filesystem::path& contentRoot, const std::string& logicalPath){
+static TextureAssetDocument ReadTextureDocument(const std::filesystem::path& contentRoot,
+		const std::string& logicalPath, std::string* originalBytes){
+			if (originalBytes) originalBytes->clear();
 			TextureAssetDocument document;
 			const std::string assetLogical = AssetLogicalForTexturePath(logicalPath);
 			if (assetLogical.empty())
@@ -275,10 +281,14 @@ TextureAssetDocument LoadTextureAssetDocument(const std::filesystem::path& conte
 				return document;
 			TextureAssetFile file;
 			std::string error;
-			if (!LoadTextureAssetFile(assetFile, file, error))
+			const bool loaded = originalBytes
+				? AssetDraftIO::Read(assetFile, *originalBytes) && ParseTextureAssetBytes(
+					std::vector<uint8_t>(originalBytes->begin(), originalBytes->end()), file, error)
+				: LoadTextureAssetFile(assetFile, file, error);
+			if (!loaded)
 			{
 				document.Valid = false;
-				document.Error = error;
+				document.Error = error.empty() ? assetFile.u8string() : error;
 				return document;
 			}
 			document.Settings = file.Settings;
@@ -286,6 +296,11 @@ TextureAssetDocument LoadTextureAssetDocument(const std::filesystem::path& conte
 			document.Container = !file.Payload.empty();
 			document.LegacySource = file.LegacySource;
 			return document;
+		}
+
+
+TextureAssetDocument LoadTextureAssetDocument(const std::filesystem::path& contentRoot, const std::string& logicalPath){
+			return ReadTextureDocument(contentRoot, logicalPath, nullptr);
 		}
 
 
@@ -653,51 +668,209 @@ void TextureSettingsPanel::RequestOpenAsset(const std::string& logicalPath, bool
 				}
 			}
 		}
-		const bool sameAsset = normalized == m_AssetLogical;
-		m_AssetLogical = normalized;
-		if (!sameAsset)
+		normalized = std::filesystem::path(normalized).lexically_normal().generic_string();
+		if (normalized.empty())
+			return;
+		if (normalized != m_AssetLogical)
 		{
-			m_Loaded = false;
-			m_Dirty = false;
-			m_AssetStampValid = false;
-			m_Status.clear();
-			m_StatusIsError = false;
-			m_DiskChanged = false;
-			m_Scroll = 0.0f;
-			m_SourceError.clear();
-			m_Payload.clear();
-			m_Container = false;
-			m_LegacyAsset = false;
-			m_ImportSourceLogical.clear();
-			m_AssetFormNote.clear();
-			m_LoadedSourceText.clear();
-			m_Channel = PreviewChannel::Rgb;
-			m_ZoomFactor = 1.0f;
-			m_CenterU = 0.5f;
-			m_CenterV = 0.5f;
+			auto& active = static_cast<EditorTextureEditSession&>(*this);
+			if (!m_AssetLogical.empty() && m_Loaded)
+			{
+				const std::string previous = m_AssetLogical;
+				// Clean documents do not need a copy of the full embedded image.
+				if (!m_Dirty)
+				{
+					std::vector<uint8_t>().swap(m_Payload);
+					m_Loaded = false;
+				}
+				m_Inactive.insert_or_assign(previous, std::move(active));
+			}
+			auto session = m_Inactive.extract(normalized);
+			active = session.empty() ? EditorTextureEditSession {} : std::move(session.mapped());
+			m_AssetLogical = normalized;
+			m_ResetConfirmOpen = false;
 			m_PanActive = false;
-			m_PreviewSourceLogical.clear();
-			m_PreviewSourcePixels.clear();
-			m_PreviewSourceWidth = 0;
-			m_PreviewSourceHeight = 0;
-			m_PreviewSourceValid = false;
-			m_PreviewSourceStampValid = false;
-			m_PreviewSourceEmbedded = false;
-			m_ArtifactStampsValid = false;
-			m_NextSyncCheck = 0.0;
-			m_NextArtifactCheck = 0.0;
-			m_PreviewRevision = 0;
-			m_BakedRevision = 0;
-			m_BakeDueSeconds = 0.0;
-			m_PreviewState = PreviewState::Idle;
-			m_PreviewDetail.clear();
-			m_LoadDiskArtifactRequested = true;
-			m_DraftDirty = true;
-			InvalidatePreviewTextures();
+			ResetTexturePreview();
 		}
 		m_PendingResetConfirm = resetConfirm;
 		WLD_CORE_INFO("[texture] settings panel: open '{0}'{1}", m_AssetLogical,
 			resetConfirm ? " (reset confirm)" : "");
+	}
+
+
+bool TextureSettingsPanel::CanDocumentHistory(bool redo) const{
+		return m_Loaded && !m_ResetConfirmOpen && (redo ? !m_Redo.empty() : !m_Undo.empty())
+			&& !Editor::IsProtectedThemeAsset(AssetAbsolutePath());
+	}
+
+
+bool TextureSettingsPanel::HandleDocumentHistory(bool redo){
+		if (CanDocumentHistory(redo)) MoveHistory(redo);
+		return true;
+	}
+
+
+bool TextureSettingsPanel::OnShortcut(uint32_t key, bool ctrl, bool shift, bool alt){
+		if (!ctrl || alt || !m_Loaded || Wui::WuiTextFocus::Get().BlocksShortcuts()
+			|| Editor::IsProtectedThemeAsset(AssetAbsolutePath())) return false;
+		if (key != KeyCodes::Z && key != KeyCodes::Y) return false;
+		HandleDocumentHistory(shift || key == KeyCodes::Y);
+		return true;
+	}
+
+
+void TextureSettingsPanel::CollectDrafts(PanelHost& host, std::vector<EditorDraft>& out){
+		const auto collect = [&](const EditorTextureEditSession& session){
+			if (!session.m_Dirty) return;
+			const std::string path = session.m_AssetLogical;
+			out.push_back({ path, path, session.m_EditRevision,
+				[this, path, &host](std::string& error){
+					const auto previous = m_AssetLogical;
+					if (previous != path) RequestOpenAsset(path);
+					m_Ctx = nullptr;
+					SaveAndBake(false, host);
+					const bool saved = !m_Dirty && !m_StatusIsError;
+					if (!saved) error = m_Status;
+					if (previous != path) RequestOpenAsset(previous);
+					return saved;
+				},
+				[this, path]{
+					if (path != m_AssetLogical) { m_Inactive.erase(path); return; }
+					const auto check = Editor::LoadTextureAssetDocument(m_ContentRoot, path);
+					if (!check.Valid || (m_AssetFileExists && !check.Exists))
+					{
+						m_Status = check.Error.empty() ? path : check.Error;
+						m_StatusIsError = true;
+						return;
+					}
+					ResetTexturePreview();
+					ReloadFromDisk(false);
+					SetTextureBaseline(true);
+				},
+				[this, path]{
+					const auto& session = path == m_AssetLogical
+						? static_cast<const EditorTextureEditSession&>(*this) : m_Inactive.at(path);
+					std::ostringstream view;
+					view.precision(9);
+					view << static_cast<int>(session.m_Channel) << " " << session.m_ZoomFactor << " "
+						<< session.m_CenterU << " " << session.m_CenterV << " " << session.m_BaselineDigest;
+					const std::string payload(session.m_Payload.begin(), session.m_Payload.end());
+					auto baseline = session.m_Baseline;
+					auto draft = session.m_Settings;
+					baseline.Source.clear();
+					draft.Source.clear();
+					return AssetDraftIO::Pack({ baseline.Serialize(), draft.Serialize(), session.m_Baseline.Source,
+						session.m_Settings.Source, session.m_SourceBuffer, view.str(), session.m_AssetFileExists ? "1" : "0", payload });
+				} });
+		};
+		collect(*this);
+		for (const auto& item : m_Inactive) collect(item.second);
+	}
+
+
+bool TextureSettingsPanel::RestoreDraft(PanelHost&, const std::string& key, const std::string& bytes, std::string& error){
+		std::string baseline, settings, originalPath, draftPath, source, view, exists, payload;
+		TextureImportSettings original, draft;
+		if (!IsTextureAssetPath(key)
+			|| !AssetDraftIO::Unpack(bytes, { &baseline, &settings, &originalPath, &draftPath, &source, &view, &exists, &payload })
+			|| !TextureImportSettings::Parse(baseline, original, error)
+			|| !TextureImportSettings::Parse(settings, draft, error)) return false;
+		original.Source = std::move(originalPath);
+		draft.Source = std::move(draftPath);
+		int channel = 0;
+		float zoom = 1, u = 0, v = 0;
+		std::istringstream values(view);
+		if (!(values >> channel >> zoom >> u >> v) || channel < 0 || channel > 4
+			|| !std::isfinite(zoom) || zoom <= 0 || !std::isfinite(u) || !std::isfinite(v)) return false;
+		RequestOpenAsset(key);
+		ReloadFromDisk(false);
+		m_Channel = static_cast<PreviewChannel>(channel);
+		m_ZoomFactor = zoom;
+		m_CenterU = u;
+		m_CenterV = v;
+		m_AssetFileExists = exists == "1";
+		m_BaselineDigest.clear();
+		values >> m_BaselineDigest;
+		m_Payload.assign(payload.begin(), payload.end());
+		m_Container = !m_Payload.empty();
+		m_LegacyAsset = m_AssetFileExists && !m_Container;
+		if (m_Container) m_SourceLogical = key;
+		m_LoadedSourceText = original.Source;
+		m_HistoryHead = m_Baseline = std::move(original);
+		m_Settings = std::move(draft);
+		m_SourceBuffer = std::move(source);
+		m_Loaded = true;
+		MarkSettingsDirty("restore");
+		m_Dirty = true;
+		CheckTextureBaseline();
+		ResetTexturePreview();
+		return true;
+	}
+
+
+void TextureSettingsPanel::ResetTexturePreview(){
+		m_PreviewSourceLogical.clear();
+		m_PreviewSourcePixels.clear();
+		m_SourceWidth = m_SourceHeight = m_PreviewSourceWidth = m_PreviewSourceHeight = 0;
+		m_PreviewSourceValid = m_PreviewSourceStampValid = m_PreviewSourceEmbedded = false;
+		m_Artifact = {};
+		m_ArtifactStampsValid = false;
+		m_NextSyncCheck = m_NextArtifactCheck = 0.0;
+		m_BakedRevision = 0;
+		m_PreviewState = PreviewState::Idle;
+		m_PreviewDetail.clear();
+		m_LoadDiskArtifactRequested = !m_Dirty;
+		InvalidatePreviewTextures();
+		// Never reuse an in-flight serial, even on A -> B -> A.
+		TouchPreviewRevision();
+	}
+
+
+void TextureSettingsPanel::SetTextureBaseline(bool clearHistory){
+		m_Baseline = m_HistoryHead = m_Settings;
+		if (clearHistory)
+		{
+			m_Undo.clear();
+			m_Redo.clear();
+		}
+	}
+
+
+bool TextureSettingsPanel::CheckTextureBaseline(std::string* verifiedBytes){
+		std::string bytes;
+		const auto disk = Editor::ReadTextureDocument(m_ContentRoot, m_AssetLogical, &bytes);
+		if (!m_Loaded || !disk.Valid || disk.Exists != m_AssetFileExists
+			|| (disk.Exists && ((!m_BaselineDigest.empty() && Crypto::Sha256Hex(Crypto::Sha256(
+					reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size())) != m_BaselineDigest)
+				|| disk.Settings.Serialize() != m_Baseline.Serialize()
+				|| disk.Settings.Source != m_Baseline.Source || disk.Payload != m_Payload)))
+		{
+			m_DiskChanged = true;
+			m_Status = disk.Error.empty() ? Wui::Tr("panel.texture.status.disk_changed",
+				"The .wtex changed on disk. Your edits were kept.") : disk.Error;
+			m_StatusIsError = true;
+			return false;
+		}
+		if (verifiedBytes) *verifiedBytes = std::move(bytes);
+		return true;
+	}
+
+
+void TextureSettingsPanel::MoveHistory(bool redo){
+		auto& from = redo ? m_Redo : m_Undo;
+		auto& to = redo ? m_Undo : m_Redo;
+		if (from.empty()) return;
+		to.push_back(m_Settings);
+		m_Settings = std::move(from.back());
+		from.pop_back();
+		m_Settings.Identity = m_Baseline.Identity;
+		++m_EditRevision;
+		m_HistoryHead = m_Settings;
+		m_SourceBuffer = m_Settings.Source;
+		m_SourceError.clear();
+		m_Dirty = m_Settings.Serialize() != m_Baseline.Serialize() || m_Settings.Source != m_Baseline.Source;
+		m_Status.clear();
+		ResetTexturePreview();
 	}
 
 
@@ -711,10 +884,11 @@ void TextureSettingsPanel::ReloadFromDisk(bool keepStatus){
 			m_StatusIsError = false;
 		}
 		const std::filesystem::path assetFile = AssetAbsolutePath();
-		std::error_code existsError;
-		m_AssetFileExists = !assetFile.empty() && std::filesystem::is_regular_file(assetFile, existsError);
-		const Editor::TextureAssetDocument document =
-			Editor::LoadTextureAssetDocument(m_ContentRoot, m_AssetLogical);
+		std::string originalBytes;
+		const auto document = Editor::ReadTextureDocument(m_ContentRoot, m_AssetLogical, &originalBytes);
+		m_AssetFileExists = document.Exists;
+		m_BaselineDigest = document.Valid && document.Exists ? Crypto::Sha256Hex(Crypto::Sha256(
+			reinterpret_cast<const uint8_t*>(originalBytes.data()), originalBytes.size())) : std::string();
 		if (!document.Valid)
 		{
 			m_LoadError = document.Error;
@@ -731,7 +905,9 @@ void TextureSettingsPanel::ReloadFromDisk(bool keepStatus){
 			m_Artifact.Detail = document.Error;
 			return;
 		}
+		const bool newBaseline = m_Baseline.Serialize() != document.Settings.Serialize();
 		m_Settings = document.Settings;
+		SetTextureBaseline(newBaseline);
 		m_Payload = document.Payload;
 		m_Container = document.Container;
 		m_LegacyAsset = document.Exists && !document.Container;
@@ -793,7 +969,7 @@ void TextureSettingsPanel::PollAsyncTextureWork(){
 		{
 			AsyncArtifactInspectResult res = m_AsyncArtifactFuture.get();
 			m_AsyncArtifactRunning = false;
-			if (res.SourceLogical == m_SourceLogical && res.SettingsHash == m_Settings.Hash())
+			if (res.Revision == m_PreviewRevision && res.SourceLogical == m_SourceLogical && res.SettingsHash == m_Settings.Hash())
 			{
 				m_ArtifactStampsValid = true;
 				m_ArtifactSettingsHash = res.SettingsHash;
@@ -811,8 +987,8 @@ void TextureSettingsPanel::PollAsyncTextureWork(){
 		{
 			AsyncSourceDecodeResult res = m_AsyncSourceFuture.get();
 			m_AsyncSourceRunning = false;
-			const bool currentEmbedded = m_Container && !m_Payload.empty();
-			if (res.SourceLogical == m_SourceLogical && res.Embedded == currentEmbedded)
+			const bool currentEmbedded = PreviewEmbedded();
+			if (res.Revision == m_PreviewRevision && res.SourceLogical == m_SourceLogical && res.Embedded == currentEmbedded)
 			{
 				m_PreviewSourceLogical = res.SourceLogical;
 				m_PreviewSourceEmbedded = res.Embedded;
@@ -872,10 +1048,11 @@ void TextureSettingsPanel::RefreshArtifactState(bool force){
 		const bool hasOverride = m_Dirty;
 		const TextureImportSettings settingsCopy = m_Settings;
 		m_AsyncArtifactFuture = std::async(std::launch::async,
-			[contentRoot, sourceLogical, hasOverride, settingsCopy, settingsHash,
+			[revision = m_PreviewRevision, contentRoot, sourceLogical, hasOverride, settingsCopy, settingsHash,
 			 artifactExists, sourceStamp, assetStamp, artifactStamp]() -> AsyncArtifactInspectResult
 			{
 				AsyncArtifactInspectResult res;
+				res.Revision = revision;
 				res.SourceLogical = sourceLogical;
 				res.SettingsHash = settingsHash;
 				res.ArtifactExists = artifactExists;
@@ -897,11 +1074,35 @@ void TextureSettingsPanel::TouchPreviewRevision(){
 
 
 void TextureSettingsPanel::MarkSettingsDirty(const char* field){
-		m_Dirty = true;
-		RefreshArtifactState();
+		++m_EditRevision;
+		m_Undo.push_back(m_HistoryHead);
+		if (m_Undo.size() > 128) m_Undo.erase(m_Undo.begin());
+		m_Redo.clear();
+		if (m_Settings.EffectiveSrgb() != m_HistoryHead.EffectiveSrgb() || m_Settings.Source != m_HistoryHead.Source)
+			m_PreviewSourceStampValid = false;
+		m_HistoryHead = m_Settings;
+		m_Dirty = m_Settings.Serialize() != m_Baseline.Serialize() || m_SourceBuffer != m_Baseline.Source;
+		m_LoadDiskArtifactRequested = false;
+		m_Status.clear();
 		TouchPreviewRevision();
+		RefreshArtifactState();
 		if (m_Ctx)
 			m_Ctx->RecordOp("texture", "edit", m_AssetLogical, field ? field : "");
+	}
+
+
+bool TextureSettingsPanel::PreviewEmbedded() const{
+		return m_Container && !m_Payload.empty()
+			&& (m_Settings.Source.empty() || m_Settings.Source == m_LoadedSourceText);
+	}
+
+
+std::filesystem::path TextureSettingsPanel::PreviewInputPath() const{
+		if (PreviewEmbedded()) return Editor::ResolveTextureDiskPath(m_ContentRoot, m_AssetLogical);
+		if (!m_Settings.Source.empty() && m_Settings.Source != m_LoadedSourceText)
+			return m_ContentRoot / std::filesystem::path(m_Settings.Source);
+		return m_SourceLogical.empty() ? std::filesystem::path()
+			: Editor::ResolveTextureDiskPath(m_ContentRoot, m_SourceLogical);
 	}
 
 
@@ -909,27 +1110,22 @@ bool TextureSettingsPanel::CurrentSourceBytes(std::vector<uint8_t>& outBytes, st
 		outBytes.clear();
 		outAbsoluteSource.clear();
 		outEmbedded = false;
-		if (m_Container && !m_Payload.empty())
+		if (PreviewEmbedded())
 		{
 			outBytes = m_Payload;
 			outEmbedded = true;
 			return true;
 		}
-		if (m_SourceLogical.empty())
-			return false;
-		outAbsoluteSource = Editor::ResolveTextureDiskPath(m_ContentRoot, m_SourceLogical).string();
-		return true;
+		outAbsoluteSource = PreviewInputPath().string();
+		return !outAbsoluteSource.empty();
 	}
 
 
 void TextureSettingsPanel::RefreshPreviewSource(){
 		if (m_AsyncSourceRunning)
 			return;
-		const bool embedded = m_Container && !m_Payload.empty();
-		const std::filesystem::path bytesFile = embedded
-			? Editor::ResolveTextureDiskPath(m_ContentRoot, m_AssetLogical)
-			: (m_SourceLogical.empty() ? std::filesystem::path()
-				: Editor::ResolveTextureDiskPath(m_ContentRoot, m_SourceLogical));
+		const bool embedded = PreviewEmbedded();
+		const auto bytesFile = PreviewInputPath();
 		std::error_code stampError;
 		const std::filesystem::file_time_type stamp = bytesFile.empty()
 			? std::filesystem::file_time_type {}
@@ -962,10 +1158,11 @@ void TextureSettingsPanel::RefreshPreviewSource(){
 		std::vector<uint8_t> payloadCopy = embedded ? m_Payload : std::vector<uint8_t> {};
 		const bool stampValid = !stampError;
 		m_AsyncSourceFuture = std::async(std::launch::async,
-			[sourceLogical, embedded, bytesFile, stamp, stampValid, srgb,
+			[revision = m_PreviewRevision, sourceLogical, embedded, bytesFile, stamp, stampValid, srgb,
 			 payloadCopy = std::move(payloadCopy)]() -> AsyncSourceDecodeResult
 			{
 				AsyncSourceDecodeResult res;
+				res.Revision = revision;
 				res.SourceLogical = sourceLogical;
 				res.Embedded = embedded;
 				res.Stamp = stamp;
@@ -1287,7 +1484,7 @@ void TextureSettingsPanel::PumpPreviewBake(){
 		if (m_LoadDiskArtifactRequested && !m_AsyncArtifactRunning && m_ArtifactStampsValid)
 		{
 			m_LoadDiskArtifactRequested = false;
-			if (m_Artifact.State == Editor::TextureArtifactState::Fresh && UploadArtifactFromDisk())
+			if (!m_Dirty && !m_DiskChanged && m_Artifact.State == Editor::TextureArtifactState::Fresh && UploadArtifactFromDisk())
 			{
 				m_BakedRevision = m_PreviewRevision;
 				m_PreviewState = PreviewState::Baked;
@@ -1494,6 +1691,7 @@ void TextureSettingsPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& re
 				std::string(), 0, theme);
 			m_LastRenderFrame = ctx.Frame();
 			m_RenderedOnce = true;
+			m_Ctx = nullptr;
 			return;
 		}
 
@@ -1578,6 +1776,7 @@ void TextureSettingsPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& re
 
 		m_LastRenderFrame = ctx.Frame();
 		m_RenderedOnce = true;
+		m_Ctx = nullptr;
 	}
 
 
@@ -1632,6 +1831,7 @@ void TextureSettingsPanel::DrawHeader(Wui::WuiContext& ctx, const Wui::WuiTheme&
 			node.Label = badgeText;
 			node.Value = badgeValue;
 			node.Tooltip = ArtifactSummary();
+			if (m_StatusIsError && !m_Status.empty()) node.Tooltip += "\n" + m_Status;
 			Wui::Tooltip(ctx, badgeRect, node.Tooltip);
 			node.Rect = badgeRect;
 			node.Enabled = true;
@@ -1639,10 +1839,24 @@ void TextureSettingsPanel::DrawHeader(Wui::WuiContext& ctx, const Wui::WuiTheme&
 			Wui::WuiAccessibility::Get().Register(node);
 		}
 
-		const float titleWidth = std::max(0.0f, width - badgeW - theme.Pad);
+		const auto undo = Wui::Tr("menu.edit.undo", "Undo");
+		const auto redo = Wui::Tr("menu.edit.redo", "Redo");
+		const float buttonWidth = std::ceil(std::max(ctx.MeasureTextWidth(undo, theme.FontSizeTitle),
+			ctx.MeasureTextWidth(redo, theme.FontSizeTitle))) + 2.0f * theme.Pad;
+		const float buttonsWidth = 2 * (buttonWidth + theme.PadSmall);
+		const bool wrap = width < badgeW + buttonsWidth + theme.ControlHeight * 4.0f;
+		const float left = wrap ? x : badgeRect.X - buttonsWidth;
+		const float top = wrap ? y + theme.ControlHeight + theme.PadSmall : y;
+		const bool editable = m_Loaded && !ctx.Persist<bool>(Wui::HashId("texture.theme.read_only"), false);
+		if (Wui::ButtonEx(ctx, Wui::HashId("texture.undo"), { left, top, buttonWidth, theme.ControlHeight },
+			undo, theme, editable && !m_Undo.empty(), false, undo)) MoveHistory(false);
+		if (Wui::ButtonEx(ctx, Wui::HashId("texture.redo"),
+			{ left + buttonWidth + theme.PadSmall, top, buttonWidth, theme.ControlHeight },
+			redo, theme, editable && !m_Redo.empty(), false, redo)) MoveHistory(true);
+		const float titleWidth = std::max(0.0f, width - badgeW - theme.Pad - (wrap ? 0.0f : buttonsWidth));
 		const Wui::WuiRect titleRect { x, y, titleWidth, theme.FontSizeTitle };
-		Wui::LiteralLabel(ctx, titleRect, m_AssetLogical, theme.Text, theme.FontSizeTitle);
-		y += theme.FontSizeTitle + theme.PadSmall;
+		Wui::LiteralLabel(ctx, titleRect, (m_Dirty ? "* " : "") + m_AssetLogical, theme.Text, theme.FontSizeTitle);
+		y = top + theme.ControlHeight + theme.PadSmall;
 
 		if (ctx.Persist<bool>(Wui::HashId("texture.theme.read_only"), false))
 		{
@@ -1705,7 +1919,7 @@ void TextureSettingsPanel::DrawPreviewArea(Wui::WuiContext& ctx, const Wui::WuiT
 
 		const PreviewZoomRange zoomRange = PreviewZoomFor(imageRect, m_Shown.Valid ? m_Shown.Width : 0,
 			m_Shown.Valid ? m_Shown.Height : 0);
-		m_ZoomFactor = std::clamp(m_ZoomFactor, zoomRange.MinFactor, zoomRange.MaxFactor);
+		if (m_Shown.Valid) m_ZoomFactor = std::clamp(m_ZoomFactor, zoomRange.MinFactor, zoomRange.MaxFactor);
 		const float buttonY = toolbarRect.Y + toolbarH - rowHeight;
 		const float oneToOneX = toolbarRect.X + toolbarRect.W - buttonW;
 		const float fitX = oneToOneX - buttonW - theme.PadSmall;
@@ -2032,13 +2246,19 @@ float TextureSettingsPanel::DrawSourceRow(Wui::WuiContext& ctx, const Wui::WuiTh
 		a11y.Label = actions.Label;
 		a11y.Placeholder = Wui::Tr("panel.texture.source.placeholder",
 			"(embedded bytes — optional import source)");
-		const auto sourceId = Wui::HashId("texture.field.source");
+		const auto sourceId = Wui::HashId(("texture.field.source/" + m_AssetLogical).c_str());
 		const Wui::WuiRect sourceRect { x, y, width, theme.ControlHeight };
 		if (readOnly)
 			ReadOnlyTextureValue(ctx, sourceId, sourceRect, theme, a11y.Label,
 				m_SourceBuffer.empty() ? a11y.Placeholder : m_SourceBuffer);
+		const auto previousSource = m_SourceBuffer;
 		const bool committed = !readOnly && Wui::TextFieldEx(ctx, sourceId,
 			sourceRect, m_SourceBuffer, theme, m_SourceError, &a11y);
+		if (previousSource != m_SourceBuffer)
+		{
+			++m_EditRevision;
+			m_Dirty = m_Settings.Serialize() != m_Baseline.Serialize() || m_SourceBuffer != m_Baseline.Source;
+		}
 		y += theme.ControlHeight;
 		if (!m_SourceError.empty())
 			y += theme.FontSizeCaption + 3.0f;

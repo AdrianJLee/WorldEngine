@@ -94,6 +94,32 @@ namespace World::Editor
 			return nullptr;
 		}
 
+		bool CanResetScope(SettingScope scope, PanelHost* host)
+		{
+			return scope != SettingScope::World || !host || (!host->IsReadOnlyMode() && host->GetActiveScene());
+		}
+
+		bool ResetScope(SettingScope scope, std::string* error, SettingsPageState* state)
+		{
+			if (!CanResetScope(scope, state ? state->Host : nullptr)) return false;
+			auto& registry = SettingsRegistry::Get();
+			bool changed = false;
+			for (const auto* row : registry.OfScope(scope))
+			{
+				if (!row->Reset || (row->IsDefault && row->IsDefault())) continue;
+				if (scope == SettingScope::World && row->IsEnabled && !row->IsEnabled()) continue;
+				std::string reason;
+				if (!registry.Reset(row->Id, &reason))
+				{
+					if (error && !reason.empty()) *error = reason;
+					continue;
+				}
+				changed = true;
+				if (state && row->Apply == SettingApply::Restart) state->ChangedRestart = true;
+			}
+			return changed;
+		}
+
 		bool DrawSettingRow(Wui::WuiContext& ctx, const Wui::WuiTheme& theme, const SettingDescriptor& descriptor,
 			float x, float y, float width, PanelHost* host, std::string* error, bool narrow = false)
 		{
@@ -112,7 +138,10 @@ namespace World::Editor
 			const float labelY = narrow ? y + 1.0f : y + 3.0f;
 			const bool enabled = !descriptor.IsEnabled || descriptor.IsEnabled();
 			if (!enabled && !descriptor.DisabledReason.empty())
-				tooltip += "\n" + Wui::Tr(key + ".disabled", descriptor.DisabledReason);
+				tooltip += "\n" + (descriptor.Scope == SettingScope::World && host &&
+					(host->IsReadOnlyMode() || !host->GetActiveScene())
+					? Wui::Tr("settings.world.stop_first", "Stop Play or Simulate and open an editable level.")
+					: Wui::Tr(key + ".disabled", descriptor.DisabledReason));
 
 			Wui::Tooltip(ctx, { x, y, width, kRowHeight }, tooltip);
 
@@ -322,7 +351,7 @@ namespace World::Editor
 
 			const std::string badge = ApplyBadgeText(descriptor.Apply);
 			const float badgeWidth = badge.empty() ? 0.0f : ctx.MeasureTextWidth(badge, 11.0f);
-			if (enabled && !isDefault && descriptor.Reset)
+			if (enabled && !isDefault && descriptor.Reset && CanResetScope(descriptor.Scope, host))
 			{
 				const float resetX = controlRect.X + controlRect.W + unitReserve;
 				const float maxRight = badge.empty() ? (x + width) : (x + width - badgeWidth - 8.0f);
@@ -401,6 +430,7 @@ namespace World::Editor
 		SettingScope scope, const std::vector<std::string>& groups, SettingsPageState& state)
 	{
 		SettingsRegistry& registry = SettingsRegistry::Get();
+		state.ChangedRestart = false;
 		bool changed = false;
 		std::string error;
 
@@ -438,13 +468,14 @@ namespace World::Editor
 			const float resetWidth = 160.0f;
 			const Wui::WuiRect resetRect { rect.X + rect.W - resetWidth,
 				narrowToolbar ? secondRowY : toolbarY, resetWidth, 24.0f };
-			const bool hasModified = registry.HasModified(scope);
-			if (Wui::Button(ctx, Wui::HashId("settings.reset_scope"), resetRect,
-				Wui::Tr("settings.reset", "Restore Defaults"), theme) && hasModified)
+			const bool canReset = CanResetScope(scope, state.Host);
+			const bool enabled = canReset && registry.HasModified(scope);
+			if (Wui::ButtonEx(ctx, Wui::HashId("settings.reset_scope"), resetRect,
+				Wui::Tr("settings.reset", "Restore Defaults"), theme, enabled, false, canReset ? std::string() :
+					Wui::Tr("settings.world.stop_first", "Stop Play or Simulate and open an editable level.")))
 			{
-				if (ResetSettingsScope(scope, &error))
-					changed = true;
-				else if (!error.empty())
+				changed = ResetScope(scope, &error, &state);
+				if (!error.empty())
 					Wui::Label(ctx, { rect.X, rect.Y + rect.H - 16.0f }, error, theme.Danger, 12.0f);
 			}
 		}
@@ -487,7 +518,10 @@ namespace World::Editor
 				const float rowHeight = heightOf(*descriptor);
 				const bool rowVisible = (y + rowHeight > content.Y) && (y < content.Y + content.H);
 				if (rowVisible && DrawSettingRow(ctx, theme, *descriptor, rect.X, y, rect.W, state.Host, &error, narrowRows))
+				{
 					changed = true;
+					state.ChangedRestart |= descriptor->Apply == SettingApply::Restart;
+				}
 				y += rowHeight;
 			}
 			y += 6.0f;
@@ -513,21 +547,6 @@ namespace World::Editor
 
 	bool ResetSettingsScope(SettingScope scope, std::string* error)
 	{
-		bool anyReset = false;
-		for (const SettingDescriptor* descriptor : SettingsRegistry::Get().OfScope(scope))
-		{
-			if (!descriptor->Reset)
-				continue;
-			if (descriptor->IsDefault && descriptor->IsDefault())
-				continue;
-			std::string resetError;
-			if (!SettingsRegistry::Get().Reset(descriptor->Id, &resetError))
-			{
-				if (error) *error = resetError;
-				continue;
-			}
-			anyReset = true;
-		}
-		return anyReset;
+		return ResetScope(scope, error, nullptr);
 	}
 }

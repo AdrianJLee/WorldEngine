@@ -14,6 +14,8 @@
 #endif
 
 #include "World/Core/KeyCodes.h"
+#include "World/Core/StringPool.h"
+#include "World/Scene/Components.h"
 #include "World/Renderer/AnimationSystem.h"
 #include "World/Renderer/MaterialLibrary.h"
 #include "World/Renderer/ProjectionConventions.h"
@@ -463,8 +465,13 @@ namespace World
 
 				const std::vector<glm::mat4>* liveSysPalette = nullptr;
 #if WE_HAS_ANIMGRAPH_SYSTEM
-				if (!m_Simulate && m_BoundEntity != entt::null)
-					liveSysPalette = AnimGraphSystem::GetPalette(m_BoundEntity);
+				if (!m_Simulate && !m_Dirty && m_BoundScene && m_BoundScene->IsActive() && m_BoundEntity != entt::null)
+				{
+					const auto& registry = static_cast<const Scene&>(*m_BoundScene).GetRegistry();
+					const auto* binding = registry.try_get<AnimGraphComponent>(m_BoundEntity);
+					if (binding && StringPool::Get().PathOf(binding->AnimGraphAsset.Path) == m_LoadedPath)
+						liveSysPalette = AnimGraphSystem::GetPalette(m_BoundEntity);
+				}
 #endif
 				for (size_t meshIdx = 0; meshIdx < meshes.size() && meshIdx < m_Model.Meshes.size(); ++meshIdx)
 				{

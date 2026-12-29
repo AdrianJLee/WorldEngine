@@ -57,7 +57,9 @@ PropertiesPanel::InstanceBarInfo PropertiesPanel::ResolveInstanceBar(PanelHost& 
 			? scene->FindPrefabInstance(static_cast<entt::entity>(info.Root)) : nullptr;
 		if (!record)
 			return info;
-		info.SourceMissing = !PrefabSourceExists(record->PrefabPath);
+		std::error_code sourceError;
+		const auto source = Gameplay::ResolvePrefabPath(record->PrefabPath);
+		info.SourceMissing = source.empty() || !std::filesystem::is_regular_file(source, sourceError);
 		info.CanRevert = !info.SourceMissing && Gameplay::CanRevert(*record, *scene);
 		info.CanApply = !info.SourceMissing && !record->PrefabPath.empty();
 		return info;
@@ -245,7 +247,7 @@ void PropertiesPanel::DrawPrefabActionConfirm(Wui::WuiContext& ctx){
 			Wui::Label(ctx, { frame.X + 16.0f, frame.Y + 50.0f + 18.0f * static_cast<float>(line) },
 				bodyLines[line], theme.Text, 13.0f);
 		Wui::LabelWithTerm(ctx, { frame.X + 16.0f, frame.Y + 108.0f },
-			std::filesystem::path(m_PrefabActionSource).filename().string(), std::string(),
+			Gameplay::ResolvePrefabPath(m_PrefabActionSource).generic_u8string(), std::string(),
 			theme.Warning, 13.0f, theme, frame.W - 32.0f);
 
 		const Wui::ModalButtonDesc buttons[2] = {
@@ -255,6 +257,10 @@ void PropertiesPanel::DrawPrefabActionConfirm(Wui::WuiContext& ctx){
 				: Wui::Tr("panel.properties.prefab.unpack.confirm", "Unpack"),
 				Wui::HashId("prop.prefab.action.ok"), true },
 		};
+		RegisterNode(Wui::HashId("properties.prefab.confirm.path"), "text",
+			{ frame.X + 16.0f, frame.Y + 108.0f, frame.W - 32.0f, 20.0f },
+			m_PrefabActionSource, Gameplay::ResolvePrefabPath(m_PrefabActionSource).generic_u8string(),
+			true, m_PrefabActionSource, false);
 		const int clicked = Wui::ModalButtons(ctx, frame, buttons, 2, theme);
 		bool closeRequested = false;
 		if (clicked == 1)

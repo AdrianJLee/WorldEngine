@@ -13,6 +13,12 @@
 #include "WUI/Shell/EditorShell.h"
 #include "WUI/Common/EQSPreviewState.h"
 #include "World/Level/AI/EQS/EQSAsset.h"
+#include "World/Gameplay/Framework/BehaviorTreeSystem.h"
+#include "World/Gameplay/Runtime/GameApp.h"
+#include "World/Command/CommandHistory.h"
+#include <yaml-cpp/yaml.h>
+#include <chrono>
+#include <unordered_set>
 
 #include <algorithm>
 #include <cmath>
@@ -34,118 +40,228 @@ namespace World
 			return Wui::TrFormat(std::string("panel.behaviortree.") + key, fallback,
 				std::vector<std::pair<std::string_view, std::string_view>>(args));
 		}
-		Gameplay::BlackboardKeyType ParseKeyType(const std::string& typeStr)
+		void RegisterStatus(Wui::WuiId id, const std::string& label, const std::string& value, const Wui::WuiRect& rect)
 		{
-			if (typeStr == "Bool") return Gameplay::BlackboardKeyType::Bool;
-			if (typeStr == "Int" || typeStr == "Int32") return Gameplay::BlackboardKeyType::Int32;
-			if (typeStr == "Float") return Gameplay::BlackboardKeyType::Float;
-			if (typeStr == "Double") return Gameplay::BlackboardKeyType::Double;
-			if (typeStr == "Vector2" || typeStr == "Vec2") return Gameplay::BlackboardKeyType::Vector2;
-			if (typeStr == "Vector3" || typeStr == "Vec3") return Gameplay::BlackboardKeyType::Vector3;
-			if (typeStr == "Vector4" || typeStr == "Vec4" || typeStr == "Color" || typeStr == "Quat") return Gameplay::BlackboardKeyType::Vector4;
-			if (typeStr == "Entity") return Gameplay::BlackboardKeyType::Entity;
-			if (typeStr == "String") return Gameplay::BlackboardKeyType::String;
-			if (typeStr.rfind("ArrayFloat", 0) == 0 || typeStr == "FloatArray" || typeStr == "Float[]") return Gameplay::BlackboardKeyType::ArrayFloat;
-			if (typeStr.rfind("ArrayInt", 0) == 0 || typeStr == "IntArray" || typeStr == "Int[]") return Gameplay::BlackboardKeyType::ArrayInt32;
-			if (typeStr.rfind("ArrayVector3", 0) == 0 || typeStr == "Vector3Array" || typeStr == "Vec3[]" || typeStr == "Waypoints") return Gameplay::BlackboardKeyType::ArrayVector3;
-			if (typeStr.rfind("ArrayEntity", 0) == 0 || typeStr == "EntityArray" || typeStr == "Entity[]" || typeStr == "PerceivedThreats") return Gameplay::BlackboardKeyType::ArrayEntity;
-			if (typeStr.rfind("ArrayString", 0) == 0 || typeStr == "StringArray" || typeStr == "String[]") return Gameplay::BlackboardKeyType::ArrayString;
-			return Gameplay::BlackboardKeyType::Float;
+			auto& a11y = Wui::WuiAccessibility::Get();
+			Wui::WuiAccessNode access;
+			access.Id = id;
+			access.Window = a11y.CurrentWindow();
+			access.Panel = a11y.CurrentPanel();
+			access.Kind = "status";
+			access.Label = label;
+			access.Value = value;
+			access.Rect = rect;
+			a11y.Register(access);
 		}
 
-		Gameplay::BlackboardValue ParseKeyValue(Gameplay::BlackboardKeyType type, const std::string& valStr)
+		bool EditDraftText(Wui::WuiContext& ctx, Wui::WuiId id, const Wui::WuiRect& rect,
+			std::string& value, const Wui::WuiTheme& theme)
 		{
-			switch (type)
+			// TextField returns submission, while edits (and Esc restores) happen immediately.
+			const std::string before = value;
+			Wui::TextField(ctx, id, rect, value, theme);
+			return value != before;
+		}
+
+		class BindingCommand final : public IEditorCommand
+		{
+		public:
+			BindingCommand(const Ref<Scene>& scene, Entity entity, const std::string& path, bool board, bool builtin)
+				: m_Scene(scene), m_UUID(static_cast<uint64_t>(entity.GetComponent<UUIDComponent>().ID))
 			{
-			case Gameplay::BlackboardKeyType::Bool:
-				return (valStr == "true" || valStr == "1");
-			case Gameplay::BlackboardKeyType::Int32:
-				try { return static_cast<int32_t>(std::stoi(valStr)); } catch (...) { return int32_t(0); }
-			case Gameplay::BlackboardKeyType::Float:
-				try { return std::stof(valStr); } catch (...) { return 0.0f; }
-			case Gameplay::BlackboardKeyType::Double:
-				try { return std::stod(valStr); } catch (...) { return 0.0; }
-			case Gameplay::BlackboardKeyType::Vector2:
-			{
-				float x = 0.0f, y = 0.0f;
-				if (std::sscanf(valStr.c_str(), "[%f, %f]", &x, &y) == 2 ||
-				    std::sscanf(valStr.c_str(), "%f,%f", &x, &y) == 2)
-					return glm::vec2(x, y);
-				return glm::vec2(0.0f);
+				m_HadState = entity.HasComponent<BehaviorTreeComponent>();
+				m_HadBinding = entity.HasComponent<BehaviorTreeBindingComponent>();
+				if (m_HadState) m_Before = entity.GetComponent<BehaviorTreeComponent>();
+				if (m_HadBinding) m_Old = entity.GetComponent<BehaviorTreeBindingComponent>();
+				m_After = m_Before;
+				m_New = m_Old;
+				auto& ref = board ? m_New.Blackboard : m_New.Tree;
+				ref = path.empty() ? AssetRef{} : AssetRef::FromPath(path);
+				auto& id = board ? m_After.BlackboardAssetId : m_After.TreeAssetId;
+				id = builtin ? 1u : path.empty() ? 0u : static_cast<uint32_t>(std::hash<std::string>{}(path));
+				if (!board) m_After.Enabled = 1;
 			}
-			case Gameplay::BlackboardKeyType::Vector3:
+			void Execute() override { Apply(true); }
+			void Undo() override { Apply(false); }
+			std::string_view GetName() const override { return "Bind AI asset"; }
+
+		private:
+			void Apply(bool forward)
 			{
-				float x = 0.0f, y = 0.0f, z = 0.0f;
-				if (std::sscanf(valStr.c_str(), "[%f, %f, %f]", &x, &y, &z) == 3 ||
-				    std::sscanf(valStr.c_str(), "%f,%f,%f", &x, &y, &z) == 3 ||
-				    std::sscanf(valStr.c_str(), "%f %f %f", &x, &y, &z) == 3)
+				auto scene = m_Scene.lock();
+				if (!scene || scene->IsActive()) return;
+				auto owner = scene->GetEntityByUUID(m_UUID);
+				if (!owner.IsValid()) return;
+				if (forward || m_HadState)
 				{
-					return glm::vec3(x, y, z);
+					if (!owner.HasComponent<BehaviorTreeComponent>()) owner.AddComponent<BehaviorTreeComponent>();
+					auto& state = owner.GetComponent<BehaviorTreeComponent>();
+					const auto& next = forward ? m_After : m_Before;
+					state.TreeAssetId = next.TreeAssetId;
+					state.BlackboardAssetId = next.BlackboardAssetId;
+					state.Enabled = next.Enabled;
 				}
-				return glm::vec3(0.0f);
-			}
-			case Gameplay::BlackboardKeyType::Vector4:
-			{
-				float x = 0.0f, y = 0.0f, z = 0.0f, w = 0.0f;
-				if (std::sscanf(valStr.c_str(), "[%f, %f, %f, %f]", &x, &y, &z, &w) == 4 ||
-				    std::sscanf(valStr.c_str(), "%f,%f,%f,%f", &x, &y, &z, &w) == 4)
-					return glm::vec4(x, y, z, w);
-				return glm::vec4(0.0f);
-			}
-			case Gameplay::BlackboardKeyType::Entity:
-				try { return static_cast<uint32_t>(std::stoul(valStr)); } catch (...) { return uint32_t(0); }
-			case Gameplay::BlackboardKeyType::String:
-				return valStr;
-			case Gameplay::BlackboardKeyType::ArrayFloat:
-			{
-				std::vector<float> vec;
-				std::stringstream ss(valStr);
-				float f;
-				while (ss >> f) { vec.push_back(f); if (ss.peek() == ',' || ss.peek() == ' ') ss.ignore(); }
-				return vec;
-			}
-			case Gameplay::BlackboardKeyType::ArrayInt32:
-			{
-				std::vector<int32_t> vec;
-				std::stringstream ss(valStr);
-				int32_t i;
-				while (ss >> i) { vec.push_back(i); if (ss.peek() == ',' || ss.peek() == ' ') ss.ignore(); }
-				return vec;
-			}
-			case Gameplay::BlackboardKeyType::ArrayEntity:
-			{
-				std::vector<uint32_t> vec;
-				std::stringstream ss(valStr);
-				uint32_t e;
-				while (ss >> e) { vec.push_back(e); if (ss.peek() == ',' || ss.peek() == ' ') ss.ignore(); }
-				return vec;
-			}
-			case Gameplay::BlackboardKeyType::ArrayString:
-			{
-				std::vector<std::string> vec;
-				std::stringstream ss(valStr);
-				std::string s;
-				while (std::getline(ss, s, ',')) { if (!s.empty()) vec.push_back(s); }
-				return vec;
-			}
-			case Gameplay::BlackboardKeyType::ArrayVector3:
-			{
-				std::vector<glm::vec3> vec;
-				const char* p = valStr.c_str();
-				float x, y, z;
-				while ((p = std::strchr(p, '[')) != nullptr)
+				else if (owner.HasComponent<BehaviorTreeComponent>()) owner.RemoveComponent<BehaviorTreeComponent>();
+				if (forward || m_HadBinding)
 				{
-					if (std::sscanf(p, "[%f, %f, %f]", &x, &y, &z) == 3)
-						vec.push_back(glm::vec3(x, y, z));
-					p++;
+					if (!owner.HasComponent<BehaviorTreeBindingComponent>()) owner.AddComponent<BehaviorTreeBindingComponent>();
+					owner.GetComponent<BehaviorTreeBindingComponent>() = forward ? m_New : m_Old;
 				}
-				return vec;
+				else if (owner.HasComponent<BehaviorTreeBindingComponent>()) owner.RemoveComponent<BehaviorTreeBindingComponent>();
 			}
-			default:
-				return 0.0f;
+			std::weak_ptr<Scene> m_Scene;
+			uint64_t m_UUID;
+			bool m_HadState, m_HadBinding;
+			BehaviorTreeComponent m_Before{}, m_After{};
+			BehaviorTreeBindingComponent m_Old{}, m_New{};
+		};
+
+		std::string LogicalAIPath(std::string path)
+		{
+			std::replace(path.begin(), path.end(), '\\', '/');
+			if (path.rfind("assets/", 0) == 0) path.erase(0, 7);
+			const auto relative = std::filesystem::u8path(path).lexically_normal();
+			if (relative.empty() || relative.has_root_path() || *relative.begin() == "..") return {};
+			return relative.generic_u8string();
+		}
+
+		bool EncodeKeys(const std::vector<BTBlackboardKeyDesc>& keys, Gameplay::BlackboardAsset& board, std::string& error)
+		{
+			try
+			{
+				YAML::Node root;
+				root["Keys"] = YAML::Node(YAML::NodeType::Sequence);
+				std::unordered_set<std::string> names;
+				for (const auto& key : keys)
+				{
+					if (key.KeyName.empty() || !names.insert(key.KeyName).second)
+						throw std::runtime_error(GameplayDraft::Text("Empty or duplicate key: ", "键名为空或重复：") + key.KeyName);
+					YAML::Node row;
+					row["Name"] = key.KeyName;
+					row["Type"] = key.TypeName;
+					if (key.TypeName == "String") row["Default"] = key.DefaultValue;
+					else
+					{
+						const auto value = YAML::Load(key.DefaultValue);
+						if (key.TypeName == "Bool") (void)value.as<bool>();
+						else if (key.TypeName == "Int" || key.TypeName == "Int32") (void)value.as<int32_t>();
+						else if (key.TypeName == "Entity") (void)value.as<uint32_t>();
+						else if (key.TypeName == "Float" || key.TypeName == "Double") (void)value.as<double>();
+						else if (!value.IsSequence() || (key.TypeName.rfind("Vector", 0) == 0 &&
+							value.size() != static_cast<size_t>(key.TypeName.back() - '0')))
+							throw std::runtime_error(GameplayDraft::Text("Invalid default for ", "默认值无效：") + key.KeyName);
+						row["Default"] = value;
+					}
+					root["Keys"].push_back(row);
+				}
+				return board.FromYamlString(YAML::Dump(root), &error);
 			}
+			catch (const std::exception& ex) { error = ex.what(); return false; }
+		}
+
+	}
+	void SetQueryPreview(EQSPreviewState& state, const EQS::EQSAsset& asset, const std::string& logical)
+	{
+		state = {};
+		state.PipelineTests.clear();
+		for (const auto& td : asset.Tests)
+		{
+			EQSTestItem item;
+			item.Name = td.Name;
+			item.Weight = td.Weight;
+			item.IdealValue = td.IdealValue;
+			item.FilterMin = td.FilterMin;
+			item.FilterMax = td.FilterMax;
+			item.GaussianSigma = td.GaussianSigma;
+			item.Curve = static_cast<uint8_t>(td.Curve);
+			item.Purpose = static_cast<uint8_t>(td.Purpose);
+			item.Enabled = td.Enabled;
+			if (td.TestType == "Distance") item.Type = 0;
+			else if (td.TestType == "Trace" || td.TestType == "TraceLOS") item.Type = 1;
+			else if (td.TestType == "Dot" || td.TestType == "DotAngle") item.Type = 2;
+			else if (td.TestType == "WallProximity") item.Type = 3;
+			else if (td.TestType == "Height") item.Type = 4;
+			else if (td.TestType == "Overlap") item.Type = 5;
+			else if (td.TestType == "FriendlyPenalty") item.Type = 6;
+			else if (td.TestType == "CoverReservation") item.Type = 7;
+			else if (td.TestType == "Scripted") item.Type = 8;
+			else if (td.TestType == "Pathfinding") item.Type = 9;
+			else if (td.TestType == "FieldOfView" || td.TestType == "FOV") item.Type = 10;
+			else item.Type = 0;
+
+			if (td.ContextType == "Querier") item.Context = 0;
+			else if (td.ContextType == "Threat" || td.ContextType == "Target") item.Context = 1;
+			else if (td.ContextType == "AllThreats") item.Context = 2;
+			else if (td.ContextType == "AllAllies") item.Context = 3;
+			else if (td.ContextType == "CustomLocation") item.Context = 4;
+			else item.Context = 0;
+
+			item.ScriptPath = td.ScriptPath;
+			state.PipelineTests.push_back(item);
+		}
+		state.GeneratorMode = (asset.GeneratorDesc.Type == "Circle") ? 1
+			: ((asset.GeneratorDesc.Type == "AroundObstacles") ? 2 : ((asset.GeneratorDesc.Type == "Cone") ? 3 : 0));
+		state.QueryRadius = asset.GeneratorDesc.Radius;
+		state.GridSpacing = asset.GeneratorDesc.Spacing;
+		state.WallOffset = asset.GeneratorDesc.WallOffset;
+		state.ConeAngle = asset.GeneratorDesc.ConeAngle;
+		state.InnerRadius = asset.GeneratorDesc.InnerRadius;
+		state.OuterRadius = asset.GeneratorDesc.OuterRadius;
+		state.StepDistance = asset.GeneratorDesc.StepDistance;
+		state.ProjectToTerrain = asset.GeneratorDesc.ProjectToTerrain;
+		state.IncludeGrid = asset.GeneratorDesc.IncludeGrid;
+		state.BoundAssetPath = logical;
+	}
+
+	void WriteQueryPreview(const EQSPreviewState& state, EQS::EQSAsset& asset)
+	{
+		asset.GeneratorDesc.Radius = state.QueryRadius;
+		asset.GeneratorDesc.Spacing = state.GridSpacing;
+		asset.GeneratorDesc.InnerRadius = state.InnerRadius;
+		asset.GeneratorDesc.OuterRadius = state.OuterRadius;
+		asset.GeneratorDesc.StepDistance = state.StepDistance;
+		asset.GeneratorDesc.ProjectToTerrain = state.ProjectToTerrain;
+		asset.GeneratorDesc.IncludeGrid = state.IncludeGrid;
+		asset.GeneratorDesc.WallOffset = state.WallOffset;
+		asset.GeneratorDesc.ConeAngle = state.ConeAngle;
+		if (state.GeneratorMode == 1) asset.GeneratorDesc.Type = "Circle";
+		else if (state.GeneratorMode == 2) asset.GeneratorDesc.Type = "AroundObstacles";
+		else if (state.GeneratorMode == 3) asset.GeneratorDesc.Type = "Cone";
+		else asset.GeneratorDesc.Type = "ProjectedGrid";
+
+		asset.Tests.clear();
+		for (const auto& t : state.PipelineTests)
+		{
+			EQS::EQSTestDesc td;
+			td.Name = t.Name;
+			td.Weight = t.Weight;
+			td.IdealValue = t.IdealValue;
+			td.FilterMin = t.FilterMin;
+			td.FilterMax = t.FilterMax;
+			td.GaussianSigma = t.GaussianSigma;
+			td.Curve = static_cast<EQS::ScoringCurve>(t.Curve);
+			td.Purpose = static_cast<EQS::TestPurpose>(t.Purpose);
+			td.Enabled = t.Enabled;
+			const char* typeStrs[] = {
+				"Distance", "Trace", "Dot", "WallProximity", "Height",
+				"Overlap", "FriendlyPenalty", "CoverReservation", "Scripted",
+				"Pathfinding", "FieldOfView"
+			};
+			if (t.Type < 11) td.TestType = typeStrs[t.Type];
+			else td.TestType = "Distance";
+
+			if (t.Context == 0) td.ContextType = "Querier";
+			else if (t.Context == 1) td.ContextType = "Threat";
+			else if (t.Context == 2) td.ContextType = "AllThreats";
+			else if (t.Context == 3) td.ContextType = "AllAllies";
+			else if (t.Context == 4) td.ContextType = "CustomLocation";
+			else td.ContextType = "Querier";
+
+			td.ScriptPath = t.ScriptPath;
+			asset.Tests.push_back(td);
 		}
 	}
+
 	std::string BehaviorTreeEditorPanel::s_PendingOpenPath;
 
 	void BehaviorTreeEditorPanel::UpdateTitle()
@@ -226,7 +342,7 @@ namespace World
 		m_Nodes.clear();
 		m_BlackboardKeys.clear();
 
-		m_LogicalPath = "assets/ai/new_behavior_tree.wbt";
+		m_LogicalPath = "ai/new_behavior_tree.wbt";
 		m_AssetName = "new_behavior_tree";
 		m_Dirty = false;
 
@@ -241,74 +357,21 @@ namespace World
 	void BehaviorTreeEditorPanel::ReadBlackboardKeys()
 	{
 		m_BlackboardKeys.clear();
-		for (const auto& k : m_BlackboardAsset.GetKeys())
+		const auto doc = YAML::Load(m_BlackboardAsset.ToYamlString());
+		for (const auto& row : doc["Keys"])
 		{
-			std::string valStr = "0.0";
-			if (std::holds_alternative<bool>(k.DefaultValue)) valStr = std::get<bool>(k.DefaultValue) ? "true" : "false";
-			else if (std::holds_alternative<int32_t>(k.DefaultValue)) valStr = std::to_string(std::get<int32_t>(k.DefaultValue));
-			else if (std::holds_alternative<float>(k.DefaultValue)) valStr = std::to_string(std::get<float>(k.DefaultValue));
-			else if (std::holds_alternative<glm::vec3>(k.DefaultValue))
-			{
-				const auto& v = std::get<glm::vec3>(k.DefaultValue);
-				valStr = "[" + std::to_string(v.x) + ", " + std::to_string(v.y) + ", " + std::to_string(v.z) + "]";
-			}
-			else if (std::holds_alternative<uint32_t>(k.DefaultValue)) valStr = std::to_string(std::get<uint32_t>(k.DefaultValue));
-			else if (std::holds_alternative<std::string>(k.DefaultValue)) valStr = std::get<std::string>(k.DefaultValue);
-
-			std::string typeStr = "Float";
-			switch (k.Type)
-			{
-			case Gameplay::BlackboardKeyType::Bool: typeStr = "Bool"; break;
-			case Gameplay::BlackboardKeyType::Int32: typeStr = "Int"; break;
-			case Gameplay::BlackboardKeyType::Float: typeStr = "Float"; break;
-			case Gameplay::BlackboardKeyType::Vector3: typeStr = "Vector3"; break;
-			case Gameplay::BlackboardKeyType::Entity: typeStr = "Entity"; break;
-			case Gameplay::BlackboardKeyType::String: typeStr = "String"; break;
-			}
-			m_BlackboardKeys.push_back({ k.Name, typeStr, valStr });
+			const auto value = row["Default"];
+			m_BlackboardKeys.push_back({ row["Name"].as<std::string>(), row["Type"].as<std::string>(),
+				value.IsScalar() ? value.Scalar() : YAML::Dump(value) });
 		}
 	}
 
 	std::filesystem::path BehaviorTreeEditorPanel::ResolvePhysicalPath(const std::string& logicalPath) const
 	{
-		std::string logical = logicalPath;
-		std::replace(logical.begin(), logical.end(), '\\', '/');
-		if (logical.rfind("engine/", 0) == 0 || logical.rfind("Engine/", 0) == 0)
-		{
-			std::error_code engEc;
-			const auto& engineRoot = Paths::EngineContentRoot();
-			if (!engineRoot.empty())
-			{
-				std::filesystem::path fromEngine = engineRoot / logical.substr(7);
-				if (std::filesystem::exists(fromEngine, engEc) && std::filesystem::is_regular_file(fromEngine, engEc))
-					return std::filesystem::absolute(fromEngine);
-			}
-		}
-		if (logical.rfind("assets/", 0) == 0)
-			logical = logical.substr(7);
-
-		std::filesystem::path p(logical);
-		std::error_code ec;
-		if (std::filesystem::exists(p, ec) && std::filesystem::is_regular_file(p, ec))
-			return std::filesystem::absolute(p);
-
-		const auto& assetRoot = Paths::AssetRoot();
-		if (!assetRoot.empty())
-		{
-			std::filesystem::path fromAssetRoot = assetRoot / p;
-			if (std::filesystem::exists(fromAssetRoot, ec) && std::filesystem::is_regular_file(fromAssetRoot, ec))
-				return std::filesystem::absolute(fromAssetRoot);
-		}
-
-		const auto& projDir = Paths::ProjectDir();
-		if (!projDir.empty())
-		{
-			std::filesystem::path fromProj = projDir / "assets" / p;
-			if (std::filesystem::exists(fromProj, ec) && std::filesystem::is_regular_file(fromProj, ec))
-				return std::filesystem::absolute(fromProj);
-		}
-
-		return std::filesystem::absolute(assetRoot / p);
+		auto logical = LogicalAIPath(logicalPath);
+		if (logical.empty()) return {};
+		if (logical.rfind("engine/", 0) == 0) return Paths::EngineContentRoot() / std::filesystem::u8path(logical.substr(7));
+		return Paths::AssetRoot() / std::filesystem::u8path(logical);
 	}
 
 	void BehaviorTreeEditorPanel::EnsureScriptFileExists(const std::string& logicalPath, ScriptTemplateKind kind)
@@ -370,340 +433,298 @@ namespace World
 		fout.close();
 	}
 
+	void BehaviorTreeEditorPanel::ParkDraft()
+	{
+		if (m_Dirty) m_Parked[m_LogicalPath] = CaptureDraft();
+	}
+
 	void BehaviorTreeEditorPanel::NewAsset()
 	{
-		if (m_Mode == EditorMode::Blackboard)
+		ParkDraft();
+		const std::string stem = m_Mode == EditorMode::Blackboard ? "new_blackboard" :
+			m_Mode == EditorMode::EQSQuery ? "new_eqs_query" : "new_behavior_tree";
+		const auto ext = m_Mode == EditorMode::Blackboard ? ".wbb" : m_Mode == EditorMode::EQSQuery ? ".weqs" : ".wbt";
+		m_Base = {};
+		m_BoundBlackboardPath.clear();
+		m_Asset.Clear();
+		m_BlackboardKeys.clear();
+		m_Nodes.clear();
+		m_SelectedNodeId = 0;
+		m_NextNodeId = 1;
+		for (uint32_t index = 0;; ++index)
 		{
-			m_BlackboardAsset.Clear();
-			m_BlackboardKeys = {
-				{ "TargetPos", "Vector3", "[0.0, 0.0, 0.0]" },
-				{ "TargetEntity", "Entity", "0" },
-				{ "HasThreat", "Bool", "false" },
-				{ "Value", "Float", "0.0" }
-			};
-			m_LogicalPath = "assets/ai/new_blackboard.wbb";
-			m_AssetName = "new_blackboard";
-			m_Dirty = true;
-			m_StatusFeedback = BTTr("status.new_bb", "New Blackboard Asset created");
-			UpdateTitle();
-			return;
+			m_AssetName = stem + (index ? "_" + std::to_string(index) : std::string());
+			m_LogicalPath = "ai/" + m_AssetName + ext;
+			if (!m_Parked.count(m_LogicalPath) && !std::filesystem::exists(ResolvePhysicalPath(m_LogicalPath))) break;
 		}
 		if (m_Mode == EditorMode::EQSQuery)
 		{
-			m_LogicalPath = "assets/ai/new_eqs_query.weqs";
-			m_AssetName = "new_eqs_query";
-			m_EQSAsset = EQS::EQSAsset();
-			m_EQSAsset.Name = "new_eqs_query";
-			m_Dirty = true;
-			m_StatusFeedback = BTTr("status.new_eqs", "New EQS Asset created");
-			UpdateTitle();
-			return;
+			m_EQSAsset = {};
+			m_EQSAsset.Name = m_AssetName;
+			SetQueryPreview(g_EQSPreviewState, m_EQSAsset, m_LogicalPath);
+			LoadEQSPreset(0, g_EQSPreviewState);
 		}
-
-		m_Nodes.clear();
-		m_BlackboardKeys.clear();
-		m_BoundBlackboardPath.clear();
-		m_NextNodeId = 1;
-		m_SelectedNodeId = 0;
-		m_LogicalPath = "assets/ai/new_behavior_tree.wbt";
-		m_AssetName = "new_behavior_tree";
-		m_Dirty = true;
-		m_StatusFeedback = BTTr("status.new_bt", "New empty Behavior Tree created");
+		if (m_Mode == EditorMode::BehaviorTree)
+		{
+			m_Nodes.push_back({ 1, 0, BTNodeKind::Selector, BTTr("template.root_selector", "Root selector") });
+			m_NextNodeId = 2;
+			m_SelectedNodeId = 1;
+		}
+		MarkDirty();
+		m_StatusFeedback = m_LogicalPath;
 		UpdateTitle();
+	}
+
+	BehaviorTreeEditorPanel::Draft BehaviorTreeEditorPanel::CaptureDraft() const
+	{
+		if (m_Mode == EditorMode::EQSQuery)
+		{
+			auto asset = m_EQSAsset;
+			WriteQueryPreview(g_EQSPreviewState, asset);
+			return { m_Base, asset.ToYamlString(), m_Revision };
+		}
+		// Store unparsed text in the draft so partially typed defaults survive a switch or crash.
+		Gameplay::BehaviorTreeAsset asset;
+		if (m_Mode == EditorMode::BehaviorTree)
+		{
+			asset.Nodes() = m_Nodes;
+			asset.SetBlackboardAssetPath(m_BoundBlackboardPath);
+		}
+		asset.BlackboardKeys() = m_Mode == EditorMode::BehaviorTree && !m_BoundBlackboardPath.empty()
+			? m_Asset.BlackboardKeys() : m_BlackboardKeys;
+		return { m_Base, asset.ToYamlString(), m_Revision };
+	}
+
+	void BehaviorTreeEditorPanel::RefreshBlackboard()
+	{
+		if (m_Mode != EditorMode::BehaviorTree || m_BoundBlackboardPath.empty()) return;
+		std::string error;
+		m_BlackboardKeys.clear();
+		if (m_BlackboardAsset.LoadFromFile(ResolvePhysicalPath(m_BoundBlackboardPath).string(), &error))
+			ReadBlackboardKeys();
+		else m_StatusFeedback = error;
+	}
+
+	bool BehaviorTreeEditorPanel::ShowDraft(const std::string& path, const Draft& draft, bool dirty, std::string& error)
+	{
+		const auto ext = std::filesystem::u8path(path).extension().string();
+		const bool board = ext == ".wbb" || ext == ".wblackboard";
+		const bool query = ext == ".weqs" || ext == ".weqsquery";
+		if (!board && !query && ext != ".wbt" && ext != ".wbehaviortree") return false;
+		Gameplay::BehaviorTreeAsset tree;
+		Gameplay::BlackboardAsset standalone;
+		EQS::EQSAsset eqs;
+		if (query)
+		{
+			if (!eqs.FromYamlString(draft.Edits, &error)) return false;
+		}
+		else if (board && !dirty)
+		{
+			if (!standalone.FromYamlString(draft.Edits, &error, path)) return false;
+		}
+		else if (!tree.FromYamlString(draft.Edits, &error, path)) return false;
+		if (m_LogicalPath != path) ParkDraft();
+		m_LogicalPath = path;
+		m_AssetName = std::filesystem::u8path(path).stem().u8string();
+		m_Base = draft.Base;
+		m_Mode = board ? EditorMode::Blackboard : query ? EditorMode::EQSQuery : EditorMode::BehaviorTree;
+		m_ActiveTab = board ? ViewTab::Blackboard : ViewTab::TreeOutline;
+		m_Asset = std::move(tree);
+		m_BlackboardAsset = std::move(standalone);
+		m_EQSAsset = std::move(eqs);
+		m_Nodes = m_Asset.Nodes();
+		m_NextNodeId = 1;
+		for (const auto& node : m_Nodes) m_NextNodeId = std::max(m_NextNodeId, node.Id + 1);
+		m_SelectedNodeId = m_Nodes.empty() ? 0 : m_Nodes.front().Id;
+		m_BoundBlackboardPath = m_Asset.GetBlackboardAssetPath();
+		m_BlackboardKeys = m_Asset.BlackboardKeys();
+		m_StatusFeedback = path;
+		if (board && !dirty) ReadBlackboardKeys();
+		else if (query) SetQueryPreview(g_EQSPreviewState, m_EQSAsset, path);
+		else RefreshBlackboard();
+		m_Dirty = dirty;
+		m_Revision = std::max(m_Revision, draft.Revision) + 1;
+		m_Parked.erase(path);
+		UpdateTitle();
+		return true;
 	}
 
 	bool BehaviorTreeEditorPanel::LoadAsset(const std::string& logicalPath)
 	{
-		std::string normalized = logicalPath;
-		std::replace(normalized.begin(), normalized.end(), '\\', '/');
-		std::filesystem::path physical = ResolvePhysicalPath(normalized);
-
-		const bool isWeqs = (normalized.rfind(".weqs") != std::string::npos || normalized.rfind(".weqsquery") != std::string::npos);
-		if (isWeqs)
-		{
-			m_Mode = EditorMode::EQSQuery;
-			m_LogicalPath = normalized;
-			m_AssetName = physical.stem().string();
-
-			std::string error;
-			if (!m_EQSAsset.LoadFromFile(physical.string(), &error))
-			{
-				m_EQSAsset.Name = m_AssetName;
-				m_EQSAsset.GeneratorDesc.Type = "ProjectedGrid";
-				m_EQSAsset.GeneratorDesc.Radius = 20.0f;
-				m_EQSAsset.GeneratorDesc.Spacing = 2.0f;
-				m_Dirty = true;
-				m_StatusFeedback = BTTr("status.new_eqs", "新建 EQS 空间查询资产：") + normalized;
-			}
-			else
-			{
-				m_Dirty = false;
-				m_StatusFeedback = BTTr("status.loaded_eqs", "已加载 EQS 空间查询资产 (.weqs)：") + m_LogicalPath;
-			}
-
-			g_EQSPreviewState.PipelineTests.clear();
-			for (const auto& td : m_EQSAsset.Tests)
-			{
-				EQSTestItem item;
-				item.Name = td.Name;
-				item.Weight = td.Weight;
-				item.IdealValue = td.IdealValue;
-				item.FilterMin = td.FilterMin;
-				item.FilterMax = td.FilterMax;
-				item.GaussianSigma = td.GaussianSigma;
-				item.Curve = static_cast<uint8_t>(td.Curve);
-				item.Purpose = static_cast<uint8_t>(td.Purpose);
-				item.Enabled = td.Enabled;
-				if (td.TestType == "Distance") item.Type = 0;
-				else if (td.TestType == "Trace" || td.TestType == "TraceLOS") item.Type = 1;
-				else if (td.TestType == "Dot" || td.TestType == "DotAngle") item.Type = 2;
-				else if (td.TestType == "WallProximity") item.Type = 3;
-				else if (td.TestType == "Height") item.Type = 4;
-				else if (td.TestType == "Overlap") item.Type = 5;
-				else if (td.TestType == "FriendlyPenalty") item.Type = 6;
-				else if (td.TestType == "CoverReservation") item.Type = 7;
-				else if (td.TestType == "Scripted") item.Type = 8;
-				else if (td.TestType == "Pathfinding") item.Type = 9;
-				else if (td.TestType == "FieldOfView" || td.TestType == "FOV") item.Type = 10;
-				else item.Type = 0;
-
-				if (td.ContextType == "Querier") item.Context = 0;
-				else if (td.ContextType == "Threat" || td.ContextType == "Target") item.Context = 1;
-				else if (td.ContextType == "AllThreats") item.Context = 2;
-				else if (td.ContextType == "AllAllies") item.Context = 3;
-				else if (td.ContextType == "CustomLocation") item.Context = 4;
-				else item.Context = 0;
-
-				item.ScriptPath = td.ScriptPath;
-				g_EQSPreviewState.PipelineTests.push_back(item);
-			}
-			g_EQSPreviewState.GeneratorMode = (m_EQSAsset.GeneratorDesc.Type == "Circle") ? 1
-				: ((m_EQSAsset.GeneratorDesc.Type == "AroundObstacles") ? 2 : ((m_EQSAsset.GeneratorDesc.Type == "Cone") ? 3 : 0));
-			g_EQSPreviewState.QueryRadius = m_EQSAsset.GeneratorDesc.Radius;
-			g_EQSPreviewState.GridSpacing = m_EQSAsset.GeneratorDesc.Spacing;
-			g_EQSPreviewState.WallOffset = m_EQSAsset.GeneratorDesc.WallOffset;
-			g_EQSPreviewState.ConeAngle = m_EQSAsset.GeneratorDesc.ConeAngle;
-			g_EQSPreviewState.BoundAssetPath = m_LogicalPath;
-			UpdateTitle();
-			return true;
-		}
-
-		const bool isWbb = (normalized.rfind(".wbb") != std::string::npos || normalized.rfind(".wblackboard") != std::string::npos);
-
-		if (isWbb)
-		{
-			m_Mode = EditorMode::Blackboard;
-			m_ActiveTab = ViewTab::Blackboard;
-			m_LogicalPath = normalized;
-			m_AssetName = physical.stem().string();
-
-			std::string error;
-			if (!m_BlackboardAsset.LoadFromFile(physical.string(), &error))
-			{
-				m_BlackboardAsset.Clear();
-				m_BlackboardKeys = {
-					{ "TargetPos", "Vector3", "[0.0, 0.0, 0.0]" },
-					{ "TargetEntity", "Entity", "0" },
-					{ "HasThreat", "Bool", "false" },
-					{ "Value", "Float", "0.0" }
-				};
-				m_Dirty = true;
-				m_StatusFeedback = BTTr("status.new_bb", "新建黑板资产：") + normalized;
-				return true;
-			}
-
-			ReadBlackboardKeys();
-
-			m_Dirty = false;
-			m_StatusFeedback = BTTr("status.loaded_bb", "Loaded Blackboard Asset (.wbb): ") + m_LogicalPath;
-			UpdateTitle();
-			return true;
-		}
-
-		m_Mode = EditorMode::BehaviorTree;
-		m_ActiveTab = ViewTab::TreeOutline;
-
+		const auto path = LogicalAIPath(logicalPath);
+		if (path.empty()) return false;
+		if (path == m_LogicalPath && m_Dirty) return true;
 		std::string error;
-		if (!m_Asset.LoadFromFile(physical.string(), &error))
+		if (const auto it = m_Parked.find(path); it != m_Parked.end())
 		{
-			SetDefaultTemplate();
-			m_LogicalPath = normalized;
-			m_AssetName = physical.stem().string();
-			m_Dirty = true;
-			m_StatusFeedback = BTTr("status.asset_unreadable", "资产未就绪或无法读取：") + normalized + " (已切换至默认模板)";
-			return true;
-		}
-
-		m_Nodes = m_Asset.Nodes();
-		m_BoundBlackboardPath = m_Asset.GetBlackboardAssetPath();
-		m_LogicalPath = normalized;
-		m_AssetName = physical.stem().string();
-
-		if (!m_BoundBlackboardPath.empty())
-		{
-			std::filesystem::path bbPhys = ResolvePhysicalPath(m_BoundBlackboardPath);
-			std::string bbErr;
-			if (m_BlackboardAsset.LoadFromFile(bbPhys.string(), &bbErr))
-			{
-				ReadBlackboardKeys();
-			}
-			else
-			{
-				m_BlackboardKeys = m_Asset.BlackboardKeys();
-			}
+			const auto recovered = it->second;
+			if (ShowDraft(path, recovered, true, error)) return true;
 		}
 		else
 		{
-			m_BlackboardKeys = m_Asset.BlackboardKeys();
+			Draft disk;
+			if (disk.Base.Capture(ResolvePhysicalPath(path)) && disk.Base.Exists)
+			{
+				disk.Edits = disk.Base.Bytes;
+				if (ShowDraft(path, disk, false, error)) return true;
+			}
 		}
+		m_StatusFeedback = GameplayDraft::Text("Cannot load ", "无法加载 ") + path + " " + error;
+		return false;
+	}
 
-		m_Dirty = false;
-		m_StatusFeedback = BTTr("status.loaded_bt", "Loaded Behavior Tree (.wbt): ") + m_LogicalPath;
-		UpdateTitle();
-
-		m_NextNodeId = 1;
-		for (const auto& node : m_Nodes)
+	bool BehaviorTreeEditorPanel::WriteDraft(const std::string& path, const Draft& draft, std::string& error)
+	{
+		const auto physical = ResolvePhysicalPath(path);
+		if (physical.empty() || path.rfind("engine/", 0) == 0)
 		{
-			if (node.Id >= m_NextNodeId)
-				m_NextNodeId = node.Id + 1;
+			error = GameplayDraft::Text("Choose a project asset.", "请使用项目内资产。");
+			return false;
 		}
-		m_SelectedNodeId = m_Nodes.empty() ? 1 : m_Nodes[0].Id;
-		return true;
+		if (!draft.Base.Matches(physical, error)) return false;
+		const auto ext = physical.extension().string();
+		const bool query = ext == ".weqs" || ext == ".weqsquery";
+		const bool board = ext == ".wbb" || ext == ".wblackboard";
+		std::string bytes = draft.Edits;
+		if (!query)
+		{
+			Gameplay::BehaviorTreeAsset tree;
+			Gameplay::BlackboardAsset typed;
+			if (!tree.FromYamlString(bytes, &error) || !EncodeKeys(tree.BlackboardKeys(), typed, error)) return false;
+			if (board) bytes = typed.ToYamlString();
+			else if (!tree.InstantiateTree())
+			{
+				error = GameplayDraft::Text("Invalid tree. Check the root, child links and depth.", "行为树无效，请检查根节点、子节点关系和深度。");
+				return false;
+			}
+		}
+		std::error_code ec;
+		std::filesystem::create_directories(physical.parent_path(), ec);
+		if (ec) { error = ec.message(); return false; }
+		auto temp = physical;
+		temp += ".tmp-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
+		std::ofstream out(temp, std::ios::binary | std::ios::trunc);
+		out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+		out.close();
+		GameplayDraft::Baseline check;
+		if (out && check.Capture(temp) && check.Bytes == bytes && draft.Base.Matches(physical, error))
+		{
+			const bool valid = query ? EQS::EQSAsset().FromYamlString(check.Bytes, &error) :
+				board ? Gameplay::BlackboardAsset().FromYamlString(check.Bytes, &error) :
+				Gameplay::BehaviorTreeAsset().FromYamlString(check.Bytes, &error);
+			if (valid)
+			{
+				std::filesystem::rename(temp, physical, ec);
+				if (!ec)
+				{
+					if (query) EQS::EQSAsset::ClearCache();
+					if (board && LogicalAIPath(m_BoundBlackboardPath) == path) RefreshBlackboard();
+					return true;
+				}
+				error = ec.message();
+			}
+		}
+		std::filesystem::remove(temp, ec);
+		if (error.empty()) error = GameplayDraft::Text("Could not verify ", "无法核对 ") + path;
+		return false;
 	}
 
 	bool BehaviorTreeEditorPanel::SaveAsset()
 	{
-		std::filesystem::path physical = ResolvePhysicalPath(m_LogicalPath);
-		std::error_code ec;
-		if (physical.has_parent_path())
-			std::filesystem::create_directories(physical.parent_path(), ec);
-
-		if (m_Mode == EditorMode::Blackboard)
-		{
-			m_BlackboardAsset.Clear();
-			for (const auto& k : m_BlackboardKeys)
-			{
-				Gameplay::BlackboardKeyDesc desc;
-				desc.Name = k.KeyName;
-				desc.Type = ParseKeyType(k.TypeName);
-				desc.DefaultValue = ParseKeyValue(desc.Type, k.DefaultValue);
-				m_BlackboardAsset.AddKey(desc);
-			}
-
-			std::string error;
-			if (!m_BlackboardAsset.SaveToFile(physical.string(), &error))
-			{
-				m_StatusFeedback = BTTr("status.failed_save_bb", "保存黑板资产失败：") + error;
-				return false;
-			}
-			m_Dirty = false;
-			m_StatusFeedback = BTTr("status.save_bb_success", "Blackboard asset saved successfully (.wbb): ") + m_LogicalPath;
-			UpdateTitle();
-			return true;
-		}
-		if (m_Mode == EditorMode::EQSQuery)
-		{
-			std::filesystem::path physical = ResolvePhysicalPath(m_LogicalPath);
-			m_EQSAsset.Name = m_AssetName;
-			m_EQSAsset.GeneratorDesc.Radius = g_EQSPreviewState.QueryRadius;
-			m_EQSAsset.GeneratorDesc.Spacing = g_EQSPreviewState.GridSpacing;
-			m_EQSAsset.GeneratorDesc.WallOffset = g_EQSPreviewState.WallOffset;
-			m_EQSAsset.GeneratorDesc.ConeAngle = g_EQSPreviewState.ConeAngle;
-			if (g_EQSPreviewState.GeneratorMode == 1) m_EQSAsset.GeneratorDesc.Type = "Circle";
-			else if (g_EQSPreviewState.GeneratorMode == 2) m_EQSAsset.GeneratorDesc.Type = "AroundObstacles";
-			else if (g_EQSPreviewState.GeneratorMode == 3) m_EQSAsset.GeneratorDesc.Type = "Cone";
-			else m_EQSAsset.GeneratorDesc.Type = "ProjectedGrid";
-
-			m_EQSAsset.Tests.clear();
-			for (const auto& t : g_EQSPreviewState.PipelineTests)
-			{
-				EQS::EQSTestDesc td;
-				td.Name = t.Name;
-				td.Weight = t.Weight;
-				td.IdealValue = t.IdealValue;
-				td.FilterMin = t.FilterMin;
-				td.FilterMax = t.FilterMax;
-				td.GaussianSigma = t.GaussianSigma;
-				td.Curve = static_cast<EQS::ScoringCurve>(t.Curve);
-				td.Purpose = static_cast<EQS::TestPurpose>(t.Purpose);
-				td.Enabled = t.Enabled;
-				const char* typeStrs[] = {
-					"Distance", "Trace", "Dot", "WallProximity", "Height",
-					"Overlap", "FriendlyPenalty", "CoverReservation", "Scripted",
-					"Pathfinding", "FieldOfView"
-				};
-				if (t.Type < 11) td.TestType = typeStrs[t.Type];
-				else td.TestType = "Distance";
-
-				if (t.Context == 0) td.ContextType = "Querier";
-				else if (t.Context == 1) td.ContextType = "Threat";
-				else if (t.Context == 2) td.ContextType = "AllThreats";
-				else if (t.Context == 3) td.ContextType = "AllAllies";
-				else if (t.Context == 4) td.ContextType = "CustomLocation";
-				else td.ContextType = "Querier";
-
-				td.ScriptPath = t.ScriptPath;
-				m_EQSAsset.Tests.push_back(td);
-			}
-
-			std::string error;
-			if (!m_EQSAsset.SaveToFile(physical.string(), &error))
-			{
-				m_StatusFeedback = BTFmt("status.save_eqs_failed", "保存 EQS 资产失败：{error}", {{"error", error.empty() ? physical.string() : error}});
-				return false;
-			}
-			m_Dirty = false;
-			m_StatusFeedback = BTTr("status.save_eqs_success", "已成功保存 EQS 查询资产 (.weqs)：") + m_LogicalPath;
-			UpdateTitle();
-			return true;
-		}
-
-		m_Asset.Nodes() = m_Nodes;
-		m_Asset.SetBlackboardAssetPath(m_BoundBlackboardPath);
-		if (m_BoundBlackboardPath.empty())
-		{
-			m_Asset.BlackboardKeys() = m_BlackboardKeys;
-		}
-
+		if (!m_Dirty) return true;
 		std::string error;
-		if (!m_Asset.SaveToFile(physical.string(), &error))
+		if (!WriteDraft(m_LogicalPath, CaptureDraft(), error) || !m_Base.Capture(ResolvePhysicalPath(m_LogicalPath)))
 		{
-			m_StatusFeedback = BTTr("status.failed_save_bt", "保存行为树失败：") + error;
+			m_StatusFeedback = error.empty() ? GameplayDraft::Text("Save verification failed", "保存核对失败") : error;
 			return false;
 		}
-
+		if (m_Mode == EditorMode::BehaviorTree)
+		{
+			m_Asset.Nodes() = m_Nodes;
+			m_Asset.SetBlackboardAssetPath(m_BoundBlackboardPath);
+			if (m_BoundBlackboardPath.empty()) m_Asset.BlackboardKeys() = m_BlackboardKeys;
+		}
+		else if (m_Mode == EditorMode::EQSQuery) WriteQueryPreview(g_EQSPreviewState, m_EQSAsset);
+		else if (!m_BlackboardAsset.FromYamlString(m_Base.Bytes, &m_StatusFeedback)) return false;
 		m_Dirty = false;
-		m_StatusFeedback = BTTr("status.save_bt_success", "Behavior tree saved successfully (.wbt): ") + m_LogicalPath;
+		m_StatusFeedback = GameplayDraft::Text("Saved ", "已保存 ") + m_LogicalPath;
 		UpdateTitle();
 		return true;
 	}
 
+	void BehaviorTreeEditorPanel::DiscardDraft(const std::string& path)
+	{
+		m_Parked.erase(path);
+		if (path != m_LogicalPath) return;
+		m_Dirty = false;
+		if (!LoadAsset(path)) { m_Mode = EditorMode::BehaviorTree; m_Base = {}; m_Asset.Clear(); m_BoundBlackboardPath.clear(); SetDefaultTemplate(); }
+	}
+
+	void BehaviorTreeEditorPanel::CollectDrafts(PanelHost&, std::vector<EditorDraft>& out)
+	{
+		const auto append = [&](const std::string& path, uint64_t revision)
+		{
+			out.push_back({ path, path, revision,
+				[this, path](std::string& error)
+				{
+					if (path == m_LogicalPath) { if (SaveAsset()) return true; error = m_StatusFeedback; return false; }
+					auto it = m_Parked.find(path);
+					if (it == m_Parked.end()) return true;
+					if (!WriteDraft(path, it->second, error)) return false;
+					m_Parked.erase(it);
+					return true;
+				},
+				[this, path] { DiscardDraft(path); },
+				[this, path]
+				{
+					if (path == m_LogicalPath) { const auto draft = CaptureDraft(); return draft.Base.Pack(draft.Edits); }
+					const auto it = m_Parked.find(path);
+					return it == m_Parked.end() ? std::string() : it->second.Base.Pack(it->second.Edits);
+				} });
+		};
+		if (m_Dirty) append(m_LogicalPath, m_Revision);
+		for (const auto& [path, draft] : m_Parked) append(path, draft.Revision);
+	}
+
+	bool BehaviorTreeEditorPanel::RestoreDraft(PanelHost&, const std::string& key, const std::string& bytes, std::string& error)
+	{
+		const auto path = LogicalAIPath(key);
+		if (path.empty() || (m_LogicalPath == path && m_Dirty) || m_Parked.count(path)) return false;
+		Draft draft;
+		return draft.Base.Unpack(bytes, draft.Edits, error) && ShowDraft(path, draft, true, error);
+	}
+
 	bool BehaviorTreeEditorPanel::ReloadAsset()
 	{
+		if (m_Dirty)
+		{
+			m_StatusFeedback = GameplayDraft::Text("Save or discard this draft before reloading.", "请先保存或放弃草稿再重新加载。");
+			return false;
+		}
 		return LoadAsset(m_LogicalPath);
+	}
+
+	void BehaviorTreeEditorPanel::BindAsset(PanelHost& host, Entity entity, const std::string& path, bool board, bool builtin)
+	{
+		if (host.IsReadOnlyMode() || !entity.IsValid() || !entity.HasComponent<UUIDComponent>()) return;
+		auto command = std::make_unique<BindingCommand>(host.GetActiveScene(), entity, path, board, builtin);
+		command->Execute();
+		host.PushCommand(std::move(command));
+		host.MarkDocumentDirty();
 	}
 
 	bool BehaviorTreeEditorPanel::ApplyToSelected(PanelHost& host)
 	{
 		Entity entity = host.GetSelectedEntity();
-		if (!entity.IsValid())
+		if (!entity.IsValid() || !entity.HasComponent<UUIDComponent>() || host.IsReadOnlyMode() ||
+			m_Mode != EditorMode::BehaviorTree || m_Dirty || !m_Base.Exists)
 		{
-			m_StatusFeedback = BTTr("status.apply_no_entity", "Apply failed: no entity selected in the viewport");
+			m_StatusFeedback = GameplayDraft::Text("Stop playback, select an entity and save the tree before binding.",
+				"请先停止运行、选中实体并保存行为树，再进行绑定。");
 			return false;
 		}
-
-		if (!entity.HasComponent<BehaviorTreeComponent>())
-		{
-			entity.AddComponent<BehaviorTreeComponent>();
-		}
-
-		auto& bt = entity.GetComponent<BehaviorTreeComponent>();
-		uint32_t assetHash = static_cast<uint32_t>(std::hash<std::string>{}(m_LogicalPath));
-		bt.TreeAssetId = assetHash;
-		bt.Enabled = 1;
-		host.MarkDocumentDirty();
-
-		m_StatusFeedback = BTTr("status.applied_to_entity", "Bound behavior tree to entity #") + std::to_string(static_cast<uint32_t>(static_cast<entt::entity>(entity)));
+		BindAsset(host, entity, m_LogicalPath, false);
+		m_StatusFeedback = GameplayDraft::Text("Bound. Save the level. ", "已绑定，关卡待保存。 ") + m_LogicalPath;
 		return true;
 	}
 
@@ -774,7 +795,7 @@ namespace World
 
 		m_Nodes.push_back(child);
 		m_SelectedNodeId = child.Id;
-		m_Dirty = true;
+		MarkDirty();
 		m_StatusFeedback = BTTr("status.added_child", "Added child node #") + std::to_string(child.Id);
 	}
 
@@ -808,7 +829,7 @@ namespace World
 			}), m_Nodes.end());
 
 		m_SelectedNodeId = m_Nodes.empty() ? 0 : m_Nodes[0].Id;
-		m_Dirty = true;
+		MarkDirty();
 		m_StatusFeedback = BTTr("status.deleted_node", "Deleted node and its subtree");
 	}
 
@@ -835,7 +856,7 @@ namespace World
 		if (curIdx != -1 && prevSiblingIdx != -1)
 		{
 			std::swap(m_Nodes[curIdx], m_Nodes[prevSiblingIdx]);
-			m_Dirty = true;
+			MarkDirty();
 			m_StatusFeedback = BTTr("status.moved_up", "Moved node priority up");
 		}
 	}
@@ -866,7 +887,7 @@ namespace World
 		if (curIdx != -1 && nextSiblingIdx != -1)
 		{
 			std::swap(m_Nodes[curIdx], m_Nodes[nextSiblingIdx]);
-			m_Dirty = true;
+			MarkDirty();
 			m_StatusFeedback = BTTr("status.moved_down", "Moved node priority down");
 		}
 	}
@@ -896,14 +917,27 @@ namespace World
 		const Wui::WuiTheme& theme = host.Theme();
 		Wui::PanelBackground(ctx, rect, theme.PanelBg, 0.0f);
 
-		const float toolbarH = 38.0f;
+		const bool compact = m_Mode == EditorMode::BehaviorTree && rect.W < 680.0f;
+		const float controlsH = compact ? 64.0f : 36.0f;
+		const float toolbarH = controlsH + (m_Parked.empty() ? 0.0f : 32.0f);
 		const float debuggerH = (m_Mode == EditorMode::BehaviorTree) ? 150.0f : 0.0f;
 		const float centerH = std::max(100.0f, rect.H - toolbarH - debuggerH);
 
-		const Wui::WuiRect toolbarRect { rect.X, rect.Y, rect.W, toolbarH };
+		const Wui::WuiRect toolbarRect { rect.X, rect.Y, rect.W, controlsH };
 		const Wui::WuiRect centerRect { rect.X, rect.Y + toolbarH, rect.W, centerH };
 
 		RenderToolbar(ctx, toolbarRect, host);
+		if (!m_Parked.empty())
+		{
+			std::vector<std::string> choices{ m_LogicalPath + (m_Dirty ? " *" : "") };
+			for (const auto& [path, draft] : m_Parked) choices.push_back(path + " *");
+			int index = 0;
+			if (Wui::Combo(ctx, Wui::HashId("bt.drafts"), { rect.X + theme.Pad, rect.Y + controlsH + theme.PadSmall,
+				std::max(0.0f, rect.W - 2.0f * theme.Pad), 24.0f },
+				GameplayDraft::Text("Open drafts", "已打开的草稿"), choices, index, theme) &&
+				index > 0 && static_cast<size_t>(index) < choices.size())
+				RequestOpenPath(choices[index].substr(0, choices[index].size() - 2));
+		}
 
 		if (m_Mode == EditorMode::EQSQuery)
 		{
@@ -937,9 +971,9 @@ namespace World
 		Wui::PanelBackground(ctx, rect, theme.CardBg, 0.0f);
 		Wui::HighlightOutline(ctx, rect, theme.Border, 0.0f, 1.0f);
 
-		const float curY = rect.Y + 6.0f;
-		const float btnH = 26.0f;
-		float leftX = rect.X + 10.0f;
+		float curY = rect.Y + theme.PadSmall;
+		const float btnH = 24.0f;
+		float leftX = rect.X + theme.Pad;
 
 		if (m_Mode == EditorMode::BehaviorTree)
 		{
@@ -973,8 +1007,12 @@ namespace World
 			leftX += tab2W + 16.0f;
 		}
 
-		// 2. Right-aligned action buttons
-		float rightX = rect.X + rect.W - 10.0f;
+		if (rect.H > 40.0f)
+		{
+			curY += btnH + theme.PadSmall;
+			leftX = rect.X + theme.Pad;
+		}
+		float rightX = rect.X + rect.W - theme.Pad;
 
 		// Save button
 		Wui::WuiTheme saveTheme = theme;
@@ -988,7 +1026,7 @@ namespace World
 		rightX -= saveW;
 		if (Wui::Button(ctx, Wui::HashId("bt.tb.save"), { rightX, curY, saveW, btnH }, saveLabel, saveTheme))
 		{
-			SaveAsset();
+			if (!SaveAsset()) host.Notify(m_StatusFeedback);
 		}
 		rightX -= 6.0f;
 
@@ -1008,10 +1046,13 @@ namespace World
 			Wui::WuiTheme applyTheme = theme;
 			applyTheme.ButtonBg = Wui::WuiColor { 0.20f, 0.35f, 0.60f, 0.95f };
 			applyTheme.Border = Wui::WuiColor { 0.35f, 0.60f, 0.95f, 1.0f };
-			const std::string applyLabel = BTTr("toolbar.apply", "Apply to Selected Entity");
-			const float applyW = std::max(120.0f, ctx.MeasureTextWidth(applyLabel, theme.FontSizeSmall) + 20.0f);
+			const std::string applyLabel = rect.W < 420.0f ? GameplayDraft::Text("Bind", "绑定") :
+				BTTr("toolbar.apply", "Apply to Selected Entity");
+			const float applyW = std::min(std::max(0.0f, rightX - leftX), std::max(56.0f, ctx.MeasureTextWidth(applyLabel, theme.FontSizeSmall) + 20.0f));
 			rightX -= applyW;
-			if (Wui::Button(ctx, Wui::HashId("bt.tb.apply"), { rightX, curY, applyW, btnH }, applyLabel, applyTheme))
+			if (Wui::ButtonEx(ctx, Wui::HashId("bt.tb.apply"), { rightX, curY, applyW, btnH }, applyLabel, applyTheme,
+				!host.IsReadOnlyMode() && !m_Dirty && m_Base.Exists && host.GetSelectedEntity().IsValid(), false,
+				GameplayDraft::Text("Bind this saved tree to the selection in edit mode.", "在编辑模式将已保存的行为树绑定给当前选中实体。")))
 			{
 				ApplyToSelected(host);
 			}
@@ -1187,7 +1228,8 @@ namespace World
 		if (selectedEnt.IsValid() && selectedEnt.HasComponent<BehaviorTreeComponent>())
 		{
 			auto& bt = selectedEnt.GetComponent<BehaviorTreeComponent>();
-			if (bt.Status == BehaviorStatus::Running && bt.CurrentNodeIndex == nodeId)
+			const auto run = Gameplay::BehaviorTreeSystem::Inspect(*selectedEnt.GetScene(), static_cast<entt::entity>(selectedEnt));
+			if (bt.Enabled && !m_Dirty && run.TreePath == m_LogicalPath && run.RunningNode == nodeId && run.Status == BehaviorStatus::Running)
 			{
 				isNodeRunning = true;
 			}
@@ -1321,16 +1363,16 @@ namespace World
 		curY += 24.0f;
 
 		Wui::LabelWithTerm(ctx, { startX, curY + 2.0f }, BTTr("details.label_title", "Title:"), "", theme.Text, theme.FontSizeSmall, theme, labelW - 6.0f);
-		if (Wui::TextField(ctx, Wui::HashId((std::string("bt.det.title.") + std::to_string(node->Id)).c_str()), { startX + labelW, curY, inputW, 24.0f }, node->Title, theme))
+		if (EditDraftText(ctx, Wui::HashId((std::string("bt.det.title.") + std::to_string(node->Id)).c_str()), { startX + labelW, curY, inputW, 24.0f }, node->Title, theme))
 		{
-			m_Dirty = true;
+			MarkDirty();
 		}
 		curY += 28.0f;
 
 		Wui::LabelWithTerm(ctx, { startX, curY + 2.0f }, BTTr("details.label_desc", "Description:"), "", theme.Text, theme.FontSizeSmall, theme, labelW - 6.0f);
-		if (Wui::TextField(ctx, Wui::HashId((std::string("bt.det.desc.") + std::to_string(node->Id)).c_str()), { startX + labelW, curY, inputW, 24.0f }, node->Description, theme))
+		if (EditDraftText(ctx, Wui::HashId((std::string("bt.det.desc.") + std::to_string(node->Id)).c_str()), { startX + labelW, curY, inputW, 24.0f }, node->Description, theme))
 		{
-			m_Dirty = true;
+			MarkDirty();
 		}
 		curY += 32.0f;
 
@@ -1358,7 +1400,7 @@ namespace World
 					node->ActionType = "Wait";
 					node->FloatParam = 2.0f;
 				}
-				m_Dirty = true;
+				MarkDirty();
 			}
 			kindX += kindBtnW + 4.0f;
 		};
@@ -1436,7 +1478,7 @@ namespace World
 					{
 						node->StringParam = "assets/scripts/ai/conditions/SampleCustomCondition.luau";
 					}
-					m_Dirty = true;
+					MarkDirty();
 				}
 			}
 			cardY += 28.0f;
@@ -1455,7 +1497,7 @@ namespace World
 				if (Editor::AssetReferenceField(ctx, Wui::HashId(("bt.cnd.script_combo." + std::to_string(node->Id)).c_str()),
 					{ startX + labelW, cardY, scriptInputW, 22.0f }, BTTr("action.script_selection", "Select a script"),
 					node->StringParam, script, host))
-					m_Dirty = true;
+					MarkDirty();
 
 				if (Wui::ActionButton(ctx, Wui::HashId((std::string("bt.cnd.open_script.") + std::to_string(node->Id)).c_str()),
 					{ startX + labelW + scriptInputW + 6.0f, cardY, btnW, 22.0f }, BTTr("condition.btn_open_script", "[</>] 编辑脚本"), theme, script.Enabled))
@@ -1463,7 +1505,7 @@ namespace World
 					if (node->StringParam.empty())
 					{
 						node->StringParam = "assets/scripts/ai/conditions/SampleCustomCondition.luau";
-						m_Dirty = true;
+						MarkDirty();
 					}
 					EnsureScriptFileExists(node->StringParam, ScriptTemplateKind::Condition);
 					host.OpenScriptEditor(node->StringParam);
@@ -1475,10 +1517,10 @@ namespace World
 			else if (node->ConditionType == "Custom")
 			{
 				Wui::Label(ctx, { startX + 8.0f, cardY + 2.0f }, BTTr("condition.custom_name", "Custom Name:"), theme.Text, theme.FontSizeSmall);
-				if (Wui::TextField(ctx, Wui::HashId((std::string("bt.cnd.custom_name.") + std::to_string(node->Id)).c_str()),
+				if (EditDraftText(ctx, Wui::HashId((std::string("bt.cnd.custom_name.") + std::to_string(node->Id)).c_str()),
 					{ startX + labelW, cardY, inputW - 16.0f, 22.0f }, node->ConditionType, theme))
 				{
-					m_Dirty = true;
+					MarkDirty();
 				}
 				cardY += 28.0f;
 
@@ -1486,7 +1528,7 @@ namespace World
 				if (Wui::DragFloat(ctx, Wui::HashId((std::string("bt.cnd.param.") + std::to_string(node->Id)).c_str()),
 					{ startX + labelW, cardY, inputW - 16.0f, 22.0f }, node->FloatParam, 1.0f, -9999.0f, 9999.0f, theme))
 				{
-					m_Dirty = true;
+					MarkDirty();
 				}
 			}
 			else if (node->ConditionType == "HasTarget")
@@ -1556,7 +1598,7 @@ namespace World
 				if (Wui::DragFloat(ctx, Wui::HashId((std::string("bt.cnd.param.") + std::to_string(node->Id)).c_str()),
 					{ startX + labelW, cardY, inputW - 16.0f, 22.0f }, node->FloatParam, speed, minVal, maxVal, theme))
 				{
-					m_Dirty = true;
+					MarkDirty();
 				}
 				cardY += 26.0f;
 				Wui::Label(ctx, { startX + labelW, cardY }, hintStr, theme.TextMuted, theme.FontSizeSmall);
@@ -1586,7 +1628,7 @@ namespace World
 			if (node->ActionType == "FindTacticalCover")
 			{
 				node->ActionType = "RunEQSQuery";
-				m_Dirty = true;
+				MarkDirty();
 			}
 			const bool isEqsAction = (node->ActionType == "RunEQSQuery" ||
 			                          node->ActionType == "MoveToEQSPosition" ||
@@ -1652,7 +1694,7 @@ namespace World
 					{
 						node->StringParam = "assets/scripts/ai/actions/SampleCustomAction.luau";
 					}
-					m_Dirty = true;
+					MarkDirty();
 				}
 			}
 			cardY += 26.0f;
@@ -1720,7 +1762,7 @@ namespace World
 						{ startX + labelW, cardY, pickComboW, 22.0f }, eqsLabel, node->StringParam, eqs, host))
 					{
 						g_EQSPreviewState.Evaluated = false;
-						m_Dirty = true;
+						MarkDirty();
 					}
 					std::string weqsPath = node->StringParam;
 
@@ -1728,7 +1770,7 @@ namespace World
 						{ startX + labelW + pickComboW + 6.0f, cardY, 104.0f, 22.0f }, BTTr("action.eqs_open_weqs", "[打开资产]"), theme))
 					{
 						if (!weqsPath.empty())
-							LoadAsset(weqsPath);
+							RequestOpenPath(weqsPath);
 						else
 							m_StatusFeedback = BTTr("action.eqs_no_asset", "未选择 EQS 查询资产 (.weqs)。");
 					}
@@ -1740,37 +1782,19 @@ namespace World
 					{
 						if (weqsPath.empty())
 							weqsPath = "ai/" + m_AssetName + "_Query.weqs";
-						node->StringParam = weqsPath;
-						std::filesystem::path phys = ResolvePhysicalPath(weqsPath);
+						const auto phys = ResolvePhysicalPath(weqsPath);
 						EQS::EQSAsset exportAsset;
 						exportAsset.Name = m_AssetName + "_Query";
-						exportAsset.GeneratorDesc.Radius = (node->FloatParam > 0.0f) ? node->FloatParam : 20.0f;
-						exportAsset.GeneratorDesc.Spacing = 2.0f;
-						exportAsset.GeneratorDesc.Type = (g_EQSPreviewState.GeneratorMode == 1) ? "Circle"
-							: ((g_EQSPreviewState.GeneratorMode == 2) ? "AroundObstacles" : "ProjectedGrid");
-
-						if (g_EQSPreviewState.PipelineTests.empty())
+						WriteQueryPreview(g_EQSPreviewState, exportAsset);
+						std::string error;
+						std::error_code ec;
+						if (std::filesystem::exists(phys, ec) || ec || !exportAsset.SaveToFile(phys.string(), &error))
 						{
-							LoadEQSPreset(0, g_EQSPreviewState);
+							m_StatusFeedback = GameplayDraft::Text("Export needs a new writable path. ", "导出需要新的可写路径。 ") + weqsPath + " " + error;
+							return;
 						}
-						for (const auto& t : g_EQSPreviewState.PipelineTests)
-						{
-							EQS::EQSTestDesc td;
-							td.Name = t.Name;
-							td.Weight = t.Weight;
-							td.IdealValue = t.IdealValue;
-							td.FilterMin = t.FilterMin;
-							td.FilterMax = t.FilterMax;
-							td.Curve = static_cast<EQS::ScoringCurve>(t.Curve);
-							td.Purpose = static_cast<EQS::TestPurpose>(t.Purpose);
-							td.Enabled = t.Enabled;
-							const char* typeStrs[] = { "Distance", "Trace", "Dot", "WallProximity", "Height", "Overlap", "FriendlyPenalty", "CoverReservation", "Scripted" };
-							if (t.Type < 9) td.TestType = typeStrs[t.Type];
-							td.ContextType = (t.Context == 0) ? "Querier" : ((t.Context == 1) ? "Target" : "AllThreats");
-							exportAsset.Tests.push_back(td);
-						}
-						exportAsset.SaveToFile(phys.string());
-						m_Dirty = true;
+						node->StringParam = weqsPath;
+						MarkDirty();
 						m_StatusFeedback = BTTr("action.eqs_export_success", "已成功导出 EQS 资产：") + weqsPath;
 					}
 
@@ -1789,33 +1813,9 @@ namespace World
 							EQS::EQSAsset importAsset;
 							if (importAsset.LoadFromFile(phys.string()))
 							{
-								g_EQSPreviewState.PipelineTests.clear();
-								for (const auto& td : importAsset.Tests)
-								{
-									EQSTestItem item;
-									item.Name = td.Name;
-									item.Weight = td.Weight;
-									item.IdealValue = td.IdealValue;
-									item.FilterMin = td.FilterMin;
-									item.FilterMax = td.FilterMax;
-									item.Curve = static_cast<uint8_t>(td.Curve);
-									item.Purpose = static_cast<uint8_t>(td.Purpose);
-									item.Enabled = td.Enabled;
-									if (td.TestType == "Distance") item.Type = 0;
-									else if (td.TestType == "Trace" || td.TestType == "TraceLOS") item.Type = 1;
-									else if (td.TestType == "Dot" || td.TestType == "DotAngle") item.Type = 2;
-									else if (td.TestType == "WallProximity") item.Type = 3;
-									else if (td.TestType == "Height") item.Type = 4;
-									else if (td.TestType == "Overlap") item.Type = 5;
-									else if (td.TestType == "FriendlyPenalty") item.Type = 6;
-									else if (td.TestType == "CoverReservation") item.Type = 7;
-									else if (td.TestType == "Scripted") item.Type = 8;
-									else if (td.TestType == "Pathfinding") item.Type = 9;
-									else if (td.TestType == "FieldOfView" || td.TestType == "FOV") item.Type = 10;
-									g_EQSPreviewState.PipelineTests.push_back(item);
-								}
-								g_EQSPreviewState.QueryRadius = importAsset.GeneratorDesc.Radius;
+								SetQueryPreview(g_EQSPreviewState, importAsset, weqsPath);
 								node->FloatParam = importAsset.GeneratorDesc.Radius;
+								MarkDirty();
 								m_StatusFeedback = BTTr("action.eqs_import_success", "已成功从 .weqs 导入配置：") + weqsPath;
 							}
 						}
@@ -1844,7 +1844,7 @@ namespace World
 						if (Wui::Checkbox(ctx, Wui::HashId((std::string("bt.eqs.test_en.") + std::to_string(t)).c_str()),
 							{ startX + labelW, cardY, 18.0f, 20.0f }, "", item.Enabled, theme))
 						{
-							m_Dirty = true;
+							MarkDirty();
 						}
 						char itemLabel[96];
 						std::snprintf(itemLabel, sizeof(itemLabel), "[%s] 权重:%.1f 目标:%.1f",
@@ -1876,12 +1876,12 @@ namespace World
 					if (toMoveUpTest > 0)
 					{
 						std::swap(g_EQSPreviewState.PipelineTests[toMoveUpTest], g_EQSPreviewState.PipelineTests[toMoveUpTest - 1]);
-						m_Dirty = true;
+						MarkDirty();
 					}
 					if (toDeleteTest >= 0 && toDeleteTest < static_cast<int>(g_EQSPreviewState.PipelineTests.size()))
 					{
 						g_EQSPreviewState.PipelineTests.erase(g_EQSPreviewState.PipelineTests.begin() + toDeleteTest);
-						m_Dirty = true;
+						MarkDirty();
 					}
 
 					const std::vector<std::string> kAddTestTypes = {
@@ -1914,7 +1914,7 @@ namespace World
 							else if (addChoice == 6) { newItem.Weight = 1.2f; newItem.IdealValue = 3.0f; } // Friendly: Avoidance
 							else { newItem.Purpose = 2; newItem.Weight = 1.0f; }
 							g_EQSPreviewState.PipelineTests.push_back(newItem);
-							m_Dirty = true;
+							MarkDirty();
 						}
 					}
 					cardY += 26.0f;
@@ -1957,36 +1957,28 @@ namespace World
 				if (Wui::Button(ctx, Wui::HashId((std::string("bt.act.eqs_sim.") + std::to_string(node->Id)).c_str()),
 					{ startX + 8.0f, cardY, fieldW - 16.0f, 26.0f }, BTTr("action.eqs_simulate_btn", "Simulate Node EQS"), theme))
 				{
-					if (node->ActionType != "MoveToEQSPosition" && node->FloatParam > 0.0f)
+					if (node->StringParam.find(".weqs") != std::string::npos)
 					{
-						g_EQSPreviewState.QueryRadius = node->FloatParam;
+						EQS::EQSAsset selected;
+						std::string error;
+						const auto pending = m_Parked.find(LogicalAIPath(node->StringParam));
+						const bool valid = pending == m_Parked.end()
+							? selected.LoadFromFile(ResolvePhysicalPath(node->StringParam).string(), &error)
+							: selected.FromYamlString(pending->second.Edits, &error);
+						if (!valid)
+						{
+							m_StatusFeedback = error;
+							return;
+						}
+						SetQueryPreview(g_EQSPreviewState, selected, node->StringParam);
 					}
-					if (g_EQSPreviewState.PipelineTests.empty())
+					else
 					{
-						LoadEQSPreset(0, g_EQSPreviewState);
+						if (g_EQSPreviewState.PipelineTests.empty()) LoadEQSPreset(0, g_EQSPreviewState);
+						if (node->FloatParam > 0.0f) g_EQSPreviewState.QueryRadius = node->FloatParam;
 					}
-					for (auto& t : g_EQSPreviewState.PipelineTests)
-					{
-						if (t.Type == 1) t.Weight = g_EQSPreviewState.OcclusionWeight;
-						else if (t.Type == 3) t.Weight = g_EQSPreviewState.WallProximityWeight;
-						else if (t.Type == 0) t.IdealValue = g_EQSPreviewState.OptimalDistance;
-						else if (t.Type == 4) t.Weight = g_EQSPreviewState.ElevationWeight;
-					}
-
-					Scene* scenePtr = host.GetActiveScene().get();
-					Entity simEnt = host.GetSelectedEntity();
-					ExecuteEQSPipeline(scenePtr, simEnt, g_EQSPreviewState);
-
-					if (simEnt.IsValid() && simEnt.HasComponent<BehaviorTreeComponent>())
-					{
-						auto& bt = simEnt.GetComponent<BehaviorTreeComponent>();
-						bt.BlackboardTargetPos = g_EQSPreviewState.BestCoverPos;
-						bt.BlackboardValue = g_EQSPreviewState.BestScore;
-						bt.BlackboardTag = 88;
-					}
-
+					ExecuteEQSPipeline(host.GetActiveScene().get(), host.GetSelectedEntity(), g_EQSPreviewState);
 					m_StatusFeedback = g_EQSPreviewState.LastStatus;
-					host.MarkDocumentDirty();
 				}
 				cardY += 30.0f;
 
@@ -2015,7 +2007,7 @@ namespace World
 				if (Editor::AssetReferenceField(ctx, Wui::HashId(("bt.act.script_combo." + std::to_string(node->Id)).c_str()),
 					{ startX + labelW, cardY, scriptInputW, 22.0f }, BTTr("action.script_selection", "Select a script"),
 					node->StringParam, script, host))
-					m_Dirty = true;
+					MarkDirty();
 
 				if (Wui::ActionButton(ctx, Wui::HashId((std::string("bt.act.open_script.") + std::to_string(node->Id)).c_str()),
 					{ startX + labelW + scriptInputW + 6.0f, cardY, btnW, 22.0f }, BTTr("action.btn_edit_script", "[</>] 编写脚本"), theme, script.Enabled))
@@ -2023,7 +2015,7 @@ namespace World
 					if (node->StringParam.empty())
 					{
 						node->StringParam = "assets/scripts/ai/actions/SampleCustomAction.luau";
-						m_Dirty = true;
+						MarkDirty();
 					}
 					EnsureScriptFileExists(node->StringParam, ScriptTemplateKind::Action);
 					host.OpenScriptEditor(node->StringParam);
@@ -2038,15 +2030,15 @@ namespace World
 				if (Wui::DragFloat(ctx, Wui::HashId((std::string("bt.act.float.") + std::to_string(node->Id)).c_str()),
 					{ startX + labelW, cardY, inputW - 16.0f, 22.0f }, node->FloatParam, 1.0f, 1.0f, 500.0f, theme))
 				{
-					m_Dirty = true;
+					MarkDirty();
 				}
 				cardY += 28.0f;
 
 				Wui::Label(ctx, { startX + 8.0f, cardY + 2.0f }, BTTr("action.smart_tag", "Smart Object Tag:"), theme.Text, theme.FontSizeSmall);
-				if (Wui::TextField(ctx, Wui::HashId((std::string("bt.act.str.") + std::to_string(node->Id)).c_str()),
+				if (EditDraftText(ctx, Wui::HashId((std::string("bt.act.str.") + std::to_string(node->Id)).c_str()),
 					{ startX + labelW, cardY, inputW - 16.0f, 22.0f }, node->StringParam, theme))
 				{
-					m_Dirty = true;
+					MarkDirty();
 				}
 				cardY += 26.0f;
 				Wui::Label(ctx, { startX + labelW, cardY }, BTTr("action.smart_hint", "Finds nearest smart object with this tag and writes to blackboard target"), theme.TextMuted, theme.FontSizeSmall);
@@ -2054,10 +2046,10 @@ namespace World
 			else if (node->ActionType == "Custom")
 			{
 				Wui::Label(ctx, { startX + 8.0f, cardY + 2.0f }, BTTr("action.custom_name", "Action Name:"), theme.Text, theme.FontSizeSmall);
-				if (Wui::TextField(ctx, Wui::HashId((std::string("bt.act.custom_name.") + std::to_string(node->Id)).c_str()),
+				if (EditDraftText(ctx, Wui::HashId((std::string("bt.act.custom_name.") + std::to_string(node->Id)).c_str()),
 					{ startX + labelW, cardY, inputW - 16.0f, 22.0f }, node->ActionType, theme))
 				{
-					m_Dirty = true;
+					MarkDirty();
 				}
 				cardY += 28.0f;
 
@@ -2065,15 +2057,15 @@ namespace World
 				if (Wui::DragFloat(ctx, Wui::HashId((std::string("bt.act.float.") + std::to_string(node->Id)).c_str()),
 					{ startX + labelW, cardY, inputW - 16.0f, 22.0f }, node->FloatParam, 0.5f, 0.0f, 3600.0f, theme))
 				{
-					m_Dirty = true;
+					MarkDirty();
 				}
 				cardY += 28.0f;
 
 				Wui::Label(ctx, { startX + 8.0f, cardY + 2.0f }, BTTr("action.custom_str", "String Param:"), theme.Text, theme.FontSizeSmall);
-				if (Wui::TextField(ctx, Wui::HashId((std::string("bt.act.str.") + std::to_string(node->Id)).c_str()),
+				if (EditDraftText(ctx, Wui::HashId((std::string("bt.act.str.") + std::to_string(node->Id)).c_str()),
 					{ startX + labelW, cardY, inputW - 16.0f, 22.0f }, node->StringParam, theme))
 				{
-					m_Dirty = true;
+					MarkDirty();
 				}
 			}
 			else
@@ -2154,7 +2146,7 @@ namespace World
 				if (Wui::DragFloat(ctx, Wui::HashId((std::string("bt.act.float.") + std::to_string(node->Id)).c_str()),
 					{ startX + labelW, cardY, inputW - 16.0f, 22.0f }, node->FloatParam, speed, minVal, maxVal, theme))
 				{
-					m_Dirty = true;
+					MarkDirty();
 				}
 				cardY += 26.0f;
 				Wui::Label(ctx, { startX + labelW, cardY }, hintStr, theme.TextMuted, theme.FontSizeSmall);
@@ -2205,7 +2197,7 @@ namespace World
 				if (chosenKeyIdx >= 0 && chosenKeyIdx < static_cast<int>(bbKeyOptions.size()))
 				{
 					node->StringParam = bbKeyOptions[chosenKeyIdx];
-					m_Dirty = true;
+					MarkDirty();
 				}
 			}
 			cardY += 28.0f;
@@ -2224,7 +2216,7 @@ namespace World
 				{ startX + labelW, cardY, inputW - 16.0f, 22.0f }, "", opOptions, chosenOp, theme))
 			{
 				node->CompOp = static_cast<Gameplay::ConditionOperator>(chosenOp);
-				m_Dirty = true;
+				MarkDirty();
 			}
 			cardY += 28.0f;
 
@@ -2232,7 +2224,7 @@ namespace World
 			if (Wui::DragFloat(ctx, Wui::HashId((std::string("bt.dec.val_drag.") + std::to_string(node->Id)).c_str()),
 				{ startX + labelW, cardY, inputW - 16.0f, 22.0f }, node->FloatParam, 1.0f, -99999.0f, 99999.0f, theme))
 			{
-				m_Dirty = true;
+				MarkDirty();
 			}
 			cardY += 28.0f;
 
@@ -2248,7 +2240,7 @@ namespace World
 				{ startX + labelW, cardY, inputW - 16.0f, 22.0f }, BTTr("decorator.abort_placeholder", "选择中断策略"), abortOptions, chosenAbort, theme))
 			{
 				node->AbortMode = static_cast<Gameplay::FlowAbortMode>(chosenAbort);
-				m_Dirty = true;
+				MarkDirty();
 			}
 			cardY += 26.0f;
 			Wui::Label(ctx, { startX + labelW, cardY }, BTTr("decorator.abort_tip", "Tip: LowerPriority aborts lower-priority branches (e.g. patrol) when condition becomes true"), theme.Warning, theme.FontSizeSmall);
@@ -2276,7 +2268,7 @@ namespace World
 				{ startX + labelW, cardY, inputW - 16.0f, 22.0f }, BTTr("parallel.policy_placeholder", "选择完成策略"), parPolicies, chosenPol, theme))
 			{
 				node->FloatParam = static_cast<float>(chosenPol);
-				m_Dirty = true;
+				MarkDirty();
 			}
 			cardY += 26.0f;
 			Wui::Label(ctx, { startX + labelW, cardY }, BTTr("parallel.tip", "Tip: parallel node ticks all children concurrently (e.g. move while observing, attack while playing audio)"), theme.TextMuted, theme.FontSizeSmall);
@@ -2349,9 +2341,14 @@ namespace World
 				if (m_BoundBlackboardPath.empty()) m_BlackboardKeys = m_Asset.BlackboardKeys();
 				else ReadBlackboardKeys();
 				m_Asset.SetBlackboardAssetPath(m_BoundBlackboardPath);
-				m_Dirty = true;
+				MarkDirty();
 			}
 			bx += comboW + 12.0f;
+			if (headRect.X + headRect.W - bx < 208.0f)
+			{
+				bx = headRect.X + 8.0f;
+				curY += 32.0f;
+			}
 
 			if (!m_BoundBlackboardPath.empty())
 			{
@@ -2359,7 +2356,7 @@ namespace World
 				const float openIndepW = std::max(160.0f, ctx.MeasureTextWidth(openIndepText, theme.FontSizeSmall) + 20.0f);
 				if (Wui::Button(ctx, Wui::HashId("bt.bb.btn_open_indep"), { bx, curY + 4.0f, openIndepW, 24.0f }, openIndepText, theme))
 				{
-					LoadAsset(m_BoundBlackboardPath);
+					RequestOpenPath(m_BoundBlackboardPath);
 				}
 			}
 			else
@@ -2368,26 +2365,47 @@ namespace World
 				const float exportWbbW = std::max(150.0f, ctx.MeasureTextWidth(exportWbbText, theme.FontSizeSmall) + 20.0f);
 				if (Wui::Button(ctx, Wui::HashId("bt.bb.btn_export_wbb"), { bx, curY + 4.0f, exportWbbW, 24.0f }, exportWbbText, theme))
 				{
-					std::string newWbbPath = "assets/ai/" + m_AssetName + "_Blackboard.wbb";
-					std::filesystem::path phys = ResolvePhysicalPath(newWbbPath);
-					Gameplay::BlackboardAsset exportAsset;
-					for (const auto& k : m_BlackboardKeys)
+					const std::string newWbbPath = "ai/" + m_AssetName + "_Blackboard.wbb";
+					auto exported = CaptureDraft();
+					exported.Base = {};
+					if (m_Parked.count(newWbbPath) || !WriteDraft(newWbbPath, exported, m_StatusFeedback))
 					{
-						Gameplay::BlackboardKeyDesc desc;
-						desc.Name = k.KeyName;
-						desc.Type = ParseKeyType(k.TypeName);
-						desc.DefaultValue = ParseKeyValue(desc.Type, k.DefaultValue);
-						exportAsset.AddKey(desc);
+						host.Notify(m_StatusFeedback);
+						return;
 					}
-					exportAsset.SaveToFile(phys.string());
+					m_Asset.BlackboardKeys() = m_BlackboardKeys;
 					m_BoundBlackboardPath = newWbbPath;
-					m_Dirty = true;
+					RefreshBlackboard();
+					host.RefreshAssetCatalog(newWbbPath);
+					MarkDirty();
 					m_StatusFeedback = BTTr("status.save_bb_success", "Blackboard asset saved successfully (.wbb): ") + newWbbPath;
 					UpdateTitle();
 				}
 			}
 
 			curY += 40.0f;
+		}
+
+		if (m_Mode == EditorMode::BehaviorTree && !m_BoundBlackboardPath.empty())
+		{
+			const auto label = GameplayDraft::Text("External defaults · read only · ", "外部默认值 · 只读 · ") + m_BoundBlackboardPath;
+			Wui::LiteralLabel(ctx, { rect.X + 16.0f, curY, rect.W - 32.0f, 24.0f }, label, theme.TextMuted, theme.FontSizeSmall);
+			curY += 28.0f;
+			const Wui::WuiRect list { rect.X + 16.0f, curY, std::max(0.0f, rect.W - 32.0f),
+				std::max(0.0f, rect.Y + rect.H - curY - 8.0f) };
+			float& scroll = ctx.Persist<float>(Wui::HashId("bt.bb.external.scroll"), 0.0f);
+			Wui::BeginScrollArea(ctx, list, static_cast<float>(m_BlackboardKeys.size()) * 24.0f, scroll, theme, Wui::HashId("bt.bb.external"));
+			for (const auto& key : m_BlackboardKeys)
+			{
+				const auto text = key.KeyName + "   ·   " + key.TypeName + "   =   " + key.DefaultValue;
+				const Wui::WuiRect row { list.X, curY - scroll, list.W, 24.0f };
+				RegisterStatus(Wui::HashId(("bt.bb.external." + key.KeyName).c_str()), key.KeyName, key.DefaultValue, row);
+				Wui::LiteralLabel(ctx, row, text, theme.Text, theme.FontSizeSmall);
+				Wui::Tooltip(ctx, row, text);
+				curY += 24.0f;
+			}
+			Wui::EndScrollArea(ctx);
+			return;
 		}
 
 		float curX = rect.X + 16.0f;
@@ -2397,7 +2415,7 @@ namespace World
 		if (Wui::Button(ctx, Wui::HashId("bt.bb.add"), { curX, curY, addKeyW, 24.0f }, addKeyText, theme))
 		{
 			m_BlackboardKeys.push_back({ "NewKey_" + std::to_string(m_BlackboardKeys.size()), "Float", "0.0" });
-			m_Dirty = true;
+			MarkDirty();
 		}
 		curY += 32.0f;
 
@@ -2461,9 +2479,9 @@ namespace World
 			const Wui::WuiRect rowRect { rect.X + 16.0f, curY, tableW, 26.0f };
 			Wui::PanelBackground(ctx, rowRect, (i % 2 == 0) ? theme.PanelBg : theme.CardBg, 0.0f);
 
-			if (Wui::TextField(ctx, Wui::HashId((std::string("bt.bb.k.") + std::to_string(i)).c_str()), { rowRect.X + 4.0f, curY + 2.0f, colKeyW - 8.0f, 22.0f }, bb.KeyName, theme))
+			if (EditDraftText(ctx, Wui::HashId((std::string("bt.bb.k.") + std::to_string(i)).c_str()), { rowRect.X + 4.0f, curY + 2.0f, colKeyW - 8.0f, 22.0f }, bb.KeyName, theme))
 			{
-				m_Dirty = true;
+				MarkDirty();
 			}
 
 			int typeIdx = -1;
@@ -2479,18 +2497,30 @@ namespace World
 
 			if (Wui::Combo(ctx, Wui::HashId((std::string("bt.bb.t.") + std::to_string(i)).c_str()),
 				{ rowRect.X + colKeyW + 4.0f, curY + 2.0f, colTypeW - 8.0f, 22.0f },
-				BTTr("blackboard.type_placeholder", "选择数据类型"), kBlackboardTypeLabels, typeIdx, theme))
+				BTTr("blackboard.type_placeholder", "Select type"),
+				Wui::GetLanguage().rfind("zh", 0) == 0 ? kBlackboardTypeLabels : kBlackboardTypes, typeIdx, theme))
 			{
 				if (typeIdx >= 0 && typeIdx < static_cast<int>(kBlackboardTypes.size()))
 				{
 					bb.TypeName = kBlackboardTypes[static_cast<size_t>(typeIdx)];
-					m_Dirty = true;
+					Gameplay::BlackboardAsset converted;
+					std::string error;
+					if (!EncodeKeys({ bb }, converted, error))
+					{
+						if (bb.TypeName == "Bool") bb.DefaultValue = "false";
+						else if (bb.TypeName == "Vector2") bb.DefaultValue = "[0, 0]";
+						else if (bb.TypeName == "Vector3") bb.DefaultValue = "[0, 0, 0]";
+						else if (bb.TypeName == "Vector4") bb.DefaultValue = "[0, 0, 0, 0]";
+						else if (bb.TypeName.rfind("Array", 0) == 0) bb.DefaultValue = "[]";
+						else bb.DefaultValue = "0";
+					}
+					MarkDirty();
 				}
 			}
 
-			if (Wui::TextField(ctx, Wui::HashId((std::string("bt.bb.v.") + std::to_string(i)).c_str()), { rowRect.X + colKeyW + colTypeW + 4.0f, curY + 2.0f, colValW - 8.0f, 22.0f }, bb.DefaultValue, theme))
+			if (EditDraftText(ctx, Wui::HashId((std::string("bt.bb.v.") + std::to_string(i)).c_str()), { rowRect.X + colKeyW + colTypeW + 4.0f, curY + 2.0f, colValW - 8.0f, 22.0f }, bb.DefaultValue, theme))
 			{
-				m_Dirty = true;
+				MarkDirty();
 			}
 
 			Wui::WuiTheme delTheme = theme;
@@ -2506,7 +2536,7 @@ namespace World
 		if (toDeleteIdx >= 0 && toDeleteIdx < static_cast<int>(m_BlackboardKeys.size()))
 		{
 			m_BlackboardKeys.erase(m_BlackboardKeys.begin() + toDeleteIdx);
-			m_Dirty = true;
+			MarkDirty();
 		}
 	}
 
@@ -2553,10 +2583,11 @@ void BehaviorTreeEditorPanel::RenderLiveDebugger(Wui::WuiContext& ctx, const Wui
 		}
 		Wui::Label(ctx, { startX, curY + 2.0f }, entInfo.c_str(), theme.Accent, theme.FontSizeSmall);
 
+		const auto run = Gameplay::BehaviorTreeSystem::Inspect(*entity.GetScene(), static_cast<entt::entity>(entity));
 		const char* statusStr = "[Inactive]";
 		Wui::WuiColor stColor = theme.TextMuted;
 		std::string statusStrHolder;
-		switch (bt.Status)
+		switch (run.Status)
 		{
 		case BehaviorStatus::Running:
 			statusStrHolder = BTTr("debugger.status_running", "[Running]");
@@ -2578,25 +2609,30 @@ void BehaviorTreeEditorPanel::RenderLiveDebugger(Wui::WuiContext& ctx, const Wui
 		Wui::HighlightOutline(ctx, stBadge, stColor, theme.Radius, 1.0f);
 		Wui::Label(ctx, { stBadge.X + 8.0f, stBadge.Y + 3.0f }, statusStr, stColor, theme.FontSizeSmall);
 
-		std::string nodeName = BTTr("debugger.active_node", "Active node: #") + std::to_string(bt.CurrentNodeIndex);
-		BTNodeDesc* activeNode = FindNode(bt.CurrentNodeIndex);
-		if (activeNode) nodeName += " (" + activeNode->Title + ")";
-		Wui::Label(ctx, { startX + 220.0f + badgeW + 12.0f, curY + 2.0f }, nodeName.c_str(), theme.Text, theme.FontSizeSmall);
-
-		char timerBuf[32];
-		snprintf(timerBuf, sizeof(timerBuf), "%.2fs", bt.ExecutionTimer);
-		std::string timerStr = BTTr("debugger.timer", "Timer: ") + timerBuf;
-		Wui::Label(ctx, { startX + 530.0f, curY + 2.0f }, timerStr.c_str(), theme.Warning, theme.FontSizeSmall);
-
-		std::string stateStr = BTTr("debugger.state_id", "State ID: #") + std::to_string(static_cast<unsigned int>(bt.StateMachineState));
-		Wui::Label(ctx, { startX + 640.0f, curY + 2.0f }, stateStr.c_str(), theme.Accent, theme.FontSizeSmall);
-
-		std::string stackStr = BTFmt("debugger.stack_depth", "Stack depth [{depth}]: ", {{"depth", std::to_string(bt.ActiveDepth)}});
-		for (uint8_t d = 0; d < bt.ActiveDepth && d < 8; ++d) {
-			stackStr += "-> #" + std::to_string(bt.ActivePath[d]);
+		std::string bound = "#" + std::to_string(bt.TreeAssetId);
+		if (entity.HasComponent<BehaviorTreeBindingComponent>())
+		{
+			const auto& ref = entity.GetComponent<BehaviorTreeBindingComponent>().Tree;
+			if (ref.HasPath()) bound = StringPool::Get().PathOf(ref.Path);
 		}
-		Wui::Label(ctx, { startX + 750.0f, curY + 2.0f }, stackStr.c_str(), theme.TextMuted, theme.FontSizeSmall);
-
+		std::string phase = !bt.Enabled ? GameplayDraft::Text("Disabled", "已停用") :
+			!run.Error.empty() ? GameplayDraft::Text("Failed to load", "加载失败") :
+			!run.Loaded ? GameplayDraft::Text("Bound, awaiting Play", "已绑定，等待播放") :
+			run.Status == BehaviorStatus::Running ? GameplayDraft::Text("Running", "执行中") : GameplayDraft::Text("Loaded", "已加载");
+		if (bound == "#0") phase = GameplayDraft::Text("Unbound", "未绑定");
+		else phase += " · " + bound;
+		if (!run.Error.empty() && bound != "#0") phase += " · " + run.Error;
+		if (bt.Enabled && run.Status == BehaviorStatus::Running && run.RunningNode)
+		{
+			phase += " · #" + std::to_string(run.RunningNode);
+			if (run.TreePath == m_LogicalPath && !m_Dirty)
+				if (auto* node = FindNode(run.RunningNode)) phase += " " + node->Title;
+		}
+		const float phaseX = stBadge.X + badgeW + 12.0f;
+		const Wui::WuiRect phaseRect { phaseX, curY, std::max(0.0f, rect.X + rect.W - phaseX - 8.0f), 20.0f };
+		Wui::LiteralLabel(ctx, phaseRect, phase, run.Error.empty() ? theme.Text : theme.Danger, theme.FontSizeSmall);
+		Wui::Tooltip(ctx, phaseRect, phase);
+		RegisterStatus(Wui::HashId("bt.execution"), "Behavior Tree", phase, phaseRect);
 		curY += 26.0f;
 
 		std::ostringstream ssBb;
@@ -2614,6 +2650,7 @@ void BehaviorTreeEditorPanel::RenderLiveDebugger(Wui::WuiContext& ctx, const Wui
 
 		curY += 28.0f;
 
+		const auto liveBoard = run.Loaded ? Gameplay::BlackboardRegistry::Get().GetBlackboard(*entity.GetScene(), static_cast<uint32_t>(entity)) : nullptr;
 		float twkX = startX;
 		const std::string overrideText = BTTr("debugger.override_label", "Blackboard override:");
 		Wui::Label(ctx, { twkX, curY + 4.0f }, overrideText.c_str(), theme.Accent, theme.FontSizeSmall);
@@ -2625,7 +2662,8 @@ void BehaviorTreeEditorPanel::RenderLiveDebugger(Wui::WuiContext& ctx, const Wui
 
 		if (Wui::DragFloat(ctx, Wui::HashId("bt.dbg.twk_val"), { twkX, curY, 75.0f, 22.0f }, bt.BlackboardValue, 1.0f, -9999.0f, 9999.0f, theme))
 		{
-			host.MarkDocumentDirty();
+			if (liveBoard) liveBoard->Set("Value", bt.BlackboardValue);
+			if (!host.IsReadOnlyMode()) host.MarkDocumentDirty();
 		}
 		twkX += 83.0f;
 
@@ -2637,7 +2675,8 @@ void BehaviorTreeEditorPanel::RenderLiveDebugger(Wui::WuiContext& ctx, const Wui
 		if (Wui::DragInt(ctx, Wui::HashId("bt.dbg.twk_tag"), { twkX, curY, 60.0f, 22.0f }, tagVal, 0, 99, theme))
 		{
 			bt.BlackboardTag = static_cast<uint32_t>(std::clamp<int64_t>(tagVal, 0, 99));
-			host.MarkDocumentDirty();
+			if (liveBoard) liveBoard->Set("Tag", static_cast<int32_t>(bt.BlackboardTag));
+			if (!host.IsReadOnlyMode()) host.MarkDocumentDirty();
 		}
 		twkX += 68.0f;
 
@@ -2646,7 +2685,8 @@ void BehaviorTreeEditorPanel::RenderLiveDebugger(Wui::WuiContext& ctx, const Wui
 		if (Wui::Button(ctx, Wui::HashId("bt.dbg.clear_target"), { twkX, curY, clearTargetW, 22.0f }, clearTargetText, theme))
 		{
 			bt.TargetEntity = 0;
-			host.MarkDocumentDirty();
+			if (liveBoard) liveBoard->Set("TargetEntity", uint32_t(0));
+			if (!host.IsReadOnlyMode()) host.MarkDocumentDirty();
 			m_StatusFeedback = BTTr("debugger.target_entity_zero", "目标实体为空 (TargetEntity = 0)");
 		}
 
@@ -2655,13 +2695,15 @@ void BehaviorTreeEditorPanel::RenderLiveDebugger(Wui::WuiContext& ctx, const Wui
 		float btnX = startX;
 		const float btnH = 22.0f;
 
-		const std::string stepText = BTTr("debugger.btn_step", "Step (+0.1s)");
+		const auto* app = Gameplay::GameApp::TryGet();
+		const std::string stepText = GameplayDraft::Text("Step all AI (+0.1 s)", "全部 AI 单步 (+0.1 秒)");
 		const float stepW = std::max(100.0f, ctx.MeasureTextWidth(stepText, theme.FontSizeSmall) + 16.0f);
-		if (Wui::Button(ctx, Wui::HashId("bt.dbg.step"), { btnX, curY, stepW, btnH }, stepText, theme))
+		if (Wui::ButtonEx(ctx, Wui::HashId("bt.dbg.step"), { btnX, curY, stepW, btnH }, stepText, theme,
+			app && app->IsPaused() && host.IsReadOnlyMode(), false,
+			GameplayDraft::Text("While paused, tick each active tree once.", "暂停时推进场景内所有已启用的行为树。")))
 		{
-			bt.ExecutionTimer += 0.1f;
-			host.MarkDocumentDirty();
-			m_StatusFeedback = BTTr("status.stepped", "Stepped simulation (+0.1s)");
+			Gameplay::BehaviorTreeSystem::Update(*entity.GetScene(), 0.1f);
+			m_StatusFeedback = GameplayDraft::Text("Evaluated active trees (+0.1 s)", "已推进所有已启用行为树（+0.1 秒）");
 		}
 		btnX += stepW + 8.0f;
 
@@ -2672,7 +2714,9 @@ void BehaviorTreeEditorPanel::RenderLiveDebugger(Wui::WuiContext& ctx, const Wui
 			bt.Status = BehaviorStatus::Inactive;
 			bt.ExecutionTimer = 0.0f;
 			bt.CurrentNodeIndex = 0;
-			host.MarkDocumentDirty();
+			bt.ClearPath();
+			if (host.IsReadOnlyMode()) bt.AbortRequested = 1;
+			else host.MarkDocumentDirty();
 			m_StatusFeedback = BTTr("status.reset_tree", "Reset tree state (Inactive, Timer=0)");
 		}
 		btnX += resetTreeW + 8.0f;
@@ -2681,8 +2725,9 @@ void BehaviorTreeEditorPanel::RenderLiveDebugger(Wui::WuiContext& ctx, const Wui
 		const float haltW = std::max(80.0f, ctx.MeasureTextWidth(haltText, theme.FontSizeSmall) + 16.0f);
 		if (Wui::Button(ctx, Wui::HashId("bt.dbg.halt"), { btnX, curY, haltW, btnH }, haltText, theme))
 		{
+			bt.Enabled = 0;
 			bt.Status = BehaviorStatus::Inactive;
-			host.MarkDocumentDirty();
+			if (!host.IsReadOnlyMode()) host.MarkDocumentDirty();
 			m_StatusFeedback = BTTr("status.halted", "Halted execution (Inactive)");
 		}
 		btnX += haltW + 8.0f;
@@ -2694,9 +2739,9 @@ void BehaviorTreeEditorPanel::RenderLiveDebugger(Wui::WuiContext& ctx, const Wui
 		const float evalW = std::max(110.0f, ctx.MeasureTextWidth(evalText, theme.FontSizeSmall) + 16.0f);
 		if (Wui::Button(ctx, Wui::HashId("bt.dbg.eval"), { btnX, curY, evalW, btnH }, evalText, evalTheme))
 		{
-			bt.Status = BehaviorStatus::Running;
-			host.MarkDocumentDirty();
-			m_StatusFeedback = BTTr("status.evaluated", "Running continuous evaluation (Running)");
+			bt.Enabled = 1;
+			if (!host.IsReadOnlyMode()) host.MarkDocumentDirty();
+			m_StatusFeedback = GameplayDraft::Text("Enabled. The next Play tick will evaluate the tree.", "已启用，等待下一次播放帧求值。");
 		}
 	}
 
@@ -2712,11 +2757,6 @@ void BehaviorTreeEditorPanel::RenderLiveDebugger(Wui::WuiContext& ctx, const Wui
 		const float leftW = isWide ? std::floor(availW * 0.54f) : availW;
 		const float rightW = isWide ? (availW - leftW - pad) : availW;
 
-		if (g_EQSPreviewState.PipelineTests.empty())
-		{
-			LoadEQSPreset(static_cast<uint8_t>(m_PresetModeIdx), g_EQSPreviewState);
-		}
-
 		const size_t numRules = g_EQSPreviewState.PipelineTests.size();
 
 		const float presetCardH = 40.0f;
@@ -2728,7 +2768,7 @@ void BehaviorTreeEditorPanel::RenderLiveDebugger(Wui::WuiContext& ctx, const Wui
 		const float leftContentH = presetCardH + 10.0f + genCardH + 10.0f + stackCardH + 10.0f + ruleCardH;
 
 		const float simBtnH = 32.0f;
-		const float metricsCardH = 76.0f;
+		const float metricsCardH = 96.0f;
 		const float tableCardH = 180.0f;
 		const float breakCardH = 160.0f;
 		const float rightContentH = simBtnH + 10.0f + metricsCardH + 10.0f + tableCardH + 10.0f + breakCardH;
@@ -2771,7 +2811,7 @@ void BehaviorTreeEditorPanel::RenderLiveDebugger(Wui::WuiContext& ctx, const Wui
 				m_PresetModeIdx = chosenPreset;
 				LoadEQSPreset(static_cast<uint8_t>(m_PresetModeIdx), g_EQSPreviewState);
 				m_SelectedRuleIdx = 0;
-				m_Dirty = true;
+				MarkDirty();
 				m_StatusFeedback = BTTr("eqs.status.preset_applied", "已成功应用战术预设模板。");
 			}
 
@@ -2781,7 +2821,7 @@ void BehaviorTreeEditorPanel::RenderLiveDebugger(Wui::WuiContext& ctx, const Wui
 			{
 				LoadEQSPreset(static_cast<uint8_t>(m_PresetModeIdx), g_EQSPreviewState);
 				m_SelectedRuleIdx = 0;
-				m_Dirty = true;
+				MarkDirty();
 				m_StatusFeedback = BTTr("eqs.status.preset_applied", "已成功应用战术预设模板。");
 			}
 			Wui::Tooltip(ctx, { leftStartX + labelW + presetComboW + 8.0f, py, applyBtnW, 22.0f },
@@ -2813,7 +2853,7 @@ void BehaviorTreeEditorPanel::RenderLiveDebugger(Wui::WuiContext& ctx, const Wui
 				{ leftStartX + labelW, gy, leftW - labelW - 12.0f, 22.0f }, "", genOptions, genIdx, theme))
 			{
 				g_EQSPreviewState.GeneratorMode = static_cast<uint8_t>(genIdx);
-				m_Dirty = true;
+				MarkDirty();
 			}
 			gy += 26.0f;
 
@@ -2826,7 +2866,7 @@ void BehaviorTreeEditorPanel::RenderLiveDebugger(Wui::WuiContext& ctx, const Wui
 				if (Wui::DragFloat(ctx, Wui::HashId("bt.eqs.gen_radius"),
 					{ leftStartX + labelW, gy, halfW, 22.0f }, g_EQSPreviewState.QueryRadius, 0.5f, 1.0f, 100.0f, theme))
 				{
-					m_Dirty = true;
+					MarkDirty();
 				}
 				Wui::Tooltip(ctx, { leftStartX + labelW, gy, halfW, 22.0f },
 					BTTr("eqs.radius_tooltip", "空间查询半径 (m)"));
@@ -2834,7 +2874,7 @@ void BehaviorTreeEditorPanel::RenderLiveDebugger(Wui::WuiContext& ctx, const Wui
 				if (Wui::DragFloat(ctx, Wui::HashId("bt.eqs.gen_spacing"),
 					{ leftStartX + labelW + halfW + 8.0f, gy, halfW, 22.0f }, g_EQSPreviewState.GridSpacing, 0.1f, 0.2f, 10.0f, theme))
 				{
-					m_Dirty = true;
+					MarkDirty();
 				}
 				Wui::Tooltip(ctx, { leftStartX + labelW + halfW + 8.0f, gy, halfW, 22.0f },
 					BTTr("eqs.spacing_tooltip", "采样网格点间距 (m)"));
@@ -2843,17 +2883,20 @@ void BehaviorTreeEditorPanel::RenderLiveDebugger(Wui::WuiContext& ctx, const Wui
 			{
 				Wui::Label(ctx, { leftStartX + 8.0f, gy + 2.0f },
 					BTTr("eqs.gen_inner_outer", "内径 / 外径 (m):"), theme.Text, theme.FontSizeSmall);
-				float innerR = g_EQSPreviewState.QueryRadius * 0.25f;
 				if (Wui::DragFloat(ctx, Wui::HashId("bt.eqs.gen_inner_r"),
-					{ leftStartX + labelW, gy, halfW, 22.0f }, innerR, 0.5f, 0.5f, 50.0f, theme))
+					{ leftStartX + labelW, gy, halfW, 22.0f }, g_EQSPreviewState.InnerRadius, 0.25f, 0.0f, g_EQSPreviewState.OuterRadius, theme))
 				{
-					m_Dirty = true;
+					MarkDirty();
 				}
+				Wui::Tooltip(ctx, { leftStartX + labelW, gy, halfW, 22.0f },
+					GameplayDraft::Text("Inner radius (m), default 5", "内半径（米），默认 5"));
 				if (Wui::DragFloat(ctx, Wui::HashId("bt.eqs.gen_outer_r"),
-					{ leftStartX + labelW + halfW + 8.0f, gy, halfW, 22.0f }, g_EQSPreviewState.QueryRadius, 0.5f, 1.0f, 100.0f, theme))
+					{ leftStartX + labelW + halfW + 8.0f, gy, halfW, 22.0f }, g_EQSPreviewState.OuterRadius, 0.25f, std::max(0.25f, g_EQSPreviewState.InnerRadius), 100.0f, theme))
 				{
-					m_Dirty = true;
+					MarkDirty();
 				}
+				Wui::Tooltip(ctx, { leftStartX + labelW + halfW + 8.0f, gy, halfW, 22.0f },
+					GameplayDraft::Text("Outer radius (m), default 25", "外半径（米），默认 25"));
 			}
 			else if (genIdx == 2)
 			{
@@ -2862,7 +2905,7 @@ void BehaviorTreeEditorPanel::RenderLiveDebugger(Wui::WuiContext& ctx, const Wui
 				if (Wui::DragFloat(ctx, Wui::HashId("bt.eqs.gen_wall_off"),
 					{ leftStartX + labelW, gy, halfW, 22.0f }, g_EQSPreviewState.WallOffset, 0.05f, 0.1f, 5.0f, theme))
 				{
-					m_Dirty = true;
+					MarkDirty();
 				}
 				Wui::Tooltip(ctx, { leftStartX + labelW, gy, halfW, 22.0f },
 					BTTr("eqs.wall_tooltip", "掩体表面法线偏移距离 (m)"));
@@ -2870,7 +2913,7 @@ void BehaviorTreeEditorPanel::RenderLiveDebugger(Wui::WuiContext& ctx, const Wui
 				if (Wui::DragFloat(ctx, Wui::HashId("bt.eqs.gen_wall_sp"),
 					{ leftStartX + labelW + halfW + 8.0f, gy, halfW, 22.0f }, g_EQSPreviewState.GridSpacing, 0.1f, 0.2f, 10.0f, theme))
 				{
-					m_Dirty = true;
+					MarkDirty();
 				}
 				Wui::Tooltip(ctx, { leftStartX + labelW + halfW + 8.0f, gy, halfW, 22.0f },
 					BTTr("eqs.spacing_tooltip", "采样网格点间距 (m)"));
@@ -2882,7 +2925,7 @@ void BehaviorTreeEditorPanel::RenderLiveDebugger(Wui::WuiContext& ctx, const Wui
 				if (Wui::DragFloat(ctx, Wui::HashId("bt.eqs.gen_cone_ang"),
 					{ leftStartX + labelW, gy, halfW, 22.0f }, g_EQSPreviewState.ConeAngle, 1.0f, 10.0f, 180.0f, theme))
 				{
-					m_Dirty = true;
+					MarkDirty();
 				}
 				Wui::Tooltip(ctx, { leftStartX + labelW, gy, halfW, 22.0f },
 					BTTr("eqs.cone_tooltip", "定向锥体搜索张角 (度)"));
@@ -2890,7 +2933,7 @@ void BehaviorTreeEditorPanel::RenderLiveDebugger(Wui::WuiContext& ctx, const Wui
 				if (Wui::DragFloat(ctx, Wui::HashId("bt.eqs.gen_cone_r"),
 					{ leftStartX + labelW + halfW + 8.0f, gy, halfW, 22.0f }, g_EQSPreviewState.QueryRadius, 0.5f, 1.0f, 100.0f, theme))
 				{
-					m_Dirty = true;
+					MarkDirty();
 				}
 				Wui::Tooltip(ctx, { leftStartX + labelW + halfW + 8.0f, gy, halfW, 22.0f },
 					BTTr("eqs.radius_tooltip", "空间查询半径 (m)"));
@@ -2987,7 +3030,7 @@ void BehaviorTreeEditorPanel::RenderLiveDebugger(Wui::WuiContext& ctx, const Wui
 					if (Wui::DragFloat(ctx, Wui::HashId((std::string("bt.eqs.st_wt.") + std::to_string(t)).c_str()),
 						{ wtFieldX, sy, wtFieldW, 22.0f }, item.Weight, 0.05f, -10.0f, 10.0f, theme))
 					{
-						m_Dirty = true;
+						MarkDirty();
 					}
 				}
 
@@ -3028,20 +3071,20 @@ void BehaviorTreeEditorPanel::RenderLiveDebugger(Wui::WuiContext& ctx, const Wui
 			{
 				std::swap(g_EQSPreviewState.PipelineTests[toMoveUp], g_EQSPreviewState.PipelineTests[toMoveUp - 1]);
 				m_SelectedRuleIdx = toMoveUp - 1;
-				m_Dirty = true;
+				MarkDirty();
 			}
 			if (toMoveDown >= 0 && toMoveDown + 1 < static_cast<int>(g_EQSPreviewState.PipelineTests.size()))
 			{
 				std::swap(g_EQSPreviewState.PipelineTests[toMoveDown], g_EQSPreviewState.PipelineTests[toMoveDown + 1]);
 				m_SelectedRuleIdx = toMoveDown + 1;
-				m_Dirty = true;
+				MarkDirty();
 			}
 			if (toDelete >= 0 && toDelete < static_cast<int>(g_EQSPreviewState.PipelineTests.size()))
 			{
 				g_EQSPreviewState.PipelineTests.erase(g_EQSPreviewState.PipelineTests.begin() + toDelete);
 				if (m_SelectedRuleIdx >= static_cast<int>(g_EQSPreviewState.PipelineTests.size()))
 					m_SelectedRuleIdx = static_cast<int>(g_EQSPreviewState.PipelineTests.size()) - 1;
-				m_Dirty = true;
+				MarkDirty();
 			}
 
 			// Add Rule Combo
@@ -3087,7 +3130,7 @@ void BehaviorTreeEditorPanel::RenderLiveDebugger(Wui::WuiContext& ctx, const Wui
 
 					g_EQSPreviewState.PipelineTests.push_back(newItem);
 					m_SelectedRuleIdx = static_cast<int>(g_EQSPreviewState.PipelineTests.size()) - 1;
-					m_Dirty = true;
+					MarkDirty();
 				}
 			}
 
@@ -3114,10 +3157,10 @@ void BehaviorTreeEditorPanel::RenderLiveDebugger(Wui::WuiContext& ctx, const Wui
 				// Row 1: Rule Name
 				Wui::Label(ctx, { leftStartX + 8.0f, ry + 2.0f },
 					BTTr("eqs.rule_name_label", "规则名称:"), theme.Text, theme.FontSizeSmall);
-				if (Wui::TextField(ctx, Wui::HashId("bt.eqs.rule_name"),
+				if (EditDraftText(ctx, Wui::HashId("bt.eqs.rule_name"),
 					{ leftStartX + labelW, ry, fieldW, 22.0f }, curRule.Name, theme))
 				{
-					m_Dirty = true;
+					MarkDirty();
 				}
 				ry += 26.0f;
 
@@ -3132,7 +3175,7 @@ void BehaviorTreeEditorPanel::RenderLiveDebugger(Wui::WuiContext& ctx, const Wui
 					script.Tooltip = BTTr("eqs.rule_script_tip", "Save the script reference with this query. Evaluation requires a registered evaluator.");
 					if (Editor::AssetReferenceField(ctx, Wui::HashId("bt.eqs.rule_script"),
 						{ leftStartX + labelW, ry, fieldW, theme.ControlHeight }, label, curRule.ScriptPath, script, host))
-						m_Dirty = true;
+						MarkDirty();
 					ry += theme.ControlHeight + theme.PadSmall;
 				}
 
@@ -3150,7 +3193,7 @@ void BehaviorTreeEditorPanel::RenderLiveDebugger(Wui::WuiContext& ctx, const Wui
 					{ leftStartX + labelW, ry, fieldW, 22.0f }, "", contextOptions, ctxIdx, theme))
 				{
 					curRule.Context = static_cast<uint8_t>(ctxIdx);
-					m_Dirty = true;
+					MarkDirty();
 				}
 				ry += 26.0f;
 
@@ -3167,7 +3210,7 @@ void BehaviorTreeEditorPanel::RenderLiveDebugger(Wui::WuiContext& ctx, const Wui
 					{ leftStartX + labelW, ry, fieldW, 22.0f }, purposeOptions, purpIdx, theme))
 				{
 					curRule.Purpose = static_cast<uint8_t>(purpIdx);
-					m_Dirty = true;
+					MarkDirty();
 				}
 				ry += 26.0f;
 
@@ -3187,7 +3230,7 @@ void BehaviorTreeEditorPanel::RenderLiveDebugger(Wui::WuiContext& ctx, const Wui
 						{ leftStartX + labelW, ry, fieldW, 22.0f }, "", curveOptions, curveIdx, theme))
 					{
 						curRule.Curve = static_cast<uint8_t>(curveIdx);
-						m_Dirty = true;
+						MarkDirty();
 					}
 				}
 				else
@@ -3206,7 +3249,7 @@ void BehaviorTreeEditorPanel::RenderLiveDebugger(Wui::WuiContext& ctx, const Wui
 					if (Wui::DragFloat(ctx, Wui::HashId("bt.eqs.rule_det_wt"),
 						{ leftStartX + labelW, ry, triW, 22.0f }, curRule.Weight, 0.05f, -10.0f, 10.0f, theme))
 					{
-						m_Dirty = true;
+						MarkDirty();
 					}
 					Wui::Tooltip(ctx, { leftStartX + labelW, ry, triW, 22.0f },
 						BTTr("eqs.weight_tooltip", "评分加权乘数 (Weight)"));
@@ -3214,7 +3257,7 @@ void BehaviorTreeEditorPanel::RenderLiveDebugger(Wui::WuiContext& ctx, const Wui
 					if (Wui::DragFloat(ctx, Wui::HashId("bt.eqs.rule_det_ideal"),
 						{ leftStartX + labelW + triW + 6.0f, ry, triW, 22.0f }, curRule.IdealValue, 0.5f, 0.0f, 180.0f, theme))
 					{
-						m_Dirty = true;
+						MarkDirty();
 					}
 					Wui::Tooltip(ctx, { leftStartX + labelW + triW + 6.0f, ry, triW, 22.0f },
 						BTTr("eqs.ideal_tooltip", "理想最佳目标值 (Ideal Value)"));
@@ -3222,7 +3265,7 @@ void BehaviorTreeEditorPanel::RenderLiveDebugger(Wui::WuiContext& ctx, const Wui
 					if (Wui::DragFloat(ctx, Wui::HashId("bt.eqs.rule_det_sigma"),
 						{ leftStartX + labelW + (triW + 6.0f) * 2.0f, ry, triW, 22.0f }, curRule.GaussianSigma, 0.1f, 0.1f, 50.0f, theme))
 					{
-						m_Dirty = true;
+						MarkDirty();
 					}
 					Wui::Tooltip(ctx, { leftStartX + labelW + (triW + 6.0f) * 2.0f, ry, triW, 22.0f },
 						BTTr("eqs.sigma_tooltip", "高斯钟形曲线宽度 (Gaussian Sigma)"));
@@ -3244,12 +3287,12 @@ void BehaviorTreeEditorPanel::RenderLiveDebugger(Wui::WuiContext& ctx, const Wui
 					if (Wui::DragFloat(ctx, Wui::HashId("bt.eqs.rule_fmin"),
 						{ leftStartX + labelW, ry, rangeHalfW, 22.0f }, curRule.FilterMin, 0.1f, -1000.0f, 1000.0f, theme))
 					{
-						m_Dirty = true;
+						MarkDirty();
 					}
 					if (Wui::DragFloat(ctx, Wui::HashId("bt.eqs.rule_fmax"),
 						{ leftStartX + labelW + rangeHalfW + 6.0f, ry, rangeHalfW, 22.0f }, curRule.FilterMax, 0.1f, -1000.0f, 1000.0f, theme))
 					{
-						m_Dirty = true;
+						MarkDirty();
 					}
 				}
 				else
@@ -3287,7 +3330,6 @@ void BehaviorTreeEditorPanel::RenderLiveDebugger(Wui::WuiContext& ctx, const Wui
 				Entity simEnt = host.GetSelectedEntity();
 				ExecuteEQSPipeline(scenePtr, simEnt, g_EQSPreviewState);
 				m_StatusFeedback = g_EQSPreviewState.LastStatus;
-				host.MarkDocumentDirty();
 			}
 			Wui::Tooltip(ctx, { rightStartX, rightY, rightW, simBtnH },
 				BTTr("eqs.run_sim_tip", "执行当前 EQS 管线解算，并在 3D 视口中实时绘制候选点热力图与最佳掩体位置"));
@@ -3327,6 +3369,14 @@ void BehaviorTreeEditorPanel::RenderLiveDebugger(Wui::WuiContext& ctx, const Wui
 					{{"score", bestScoreBuf}, {"x", bxBuf}, {"y", byBuf}, {"z", bzBuf}});
 				Wui::Label(ctx, { rightStartX + 8.0f, my },
 					Wui::EllipsizeMiddleToWidth(ctx, l2, rightW - 16.0f, theme.FontSizeSmall), theme.Success, theme.FontSizeSmall);
+				my += 20.0f;
+				const Wui::WuiRect distances { rightStartX + 8.0f, my, std::max(0.0f, rightW - 16.0f), 20.0f };
+				char range[80];
+				std::snprintf(range, sizeof(range), "%.3f – %.3f m", g_EQSPreviewState.MinSampleDistance,
+					g_EQSPreviewState.MaxSampleDistance);
+				const auto label = GameplayDraft::Text("Sample distances (XZ)", "采样点水平距离 (XZ)");
+				RegisterStatus(Wui::HashId("bt.eqs.sample_range"), label, range, distances);
+				Wui::LiteralLabel(ctx, distances, std::string(label) + "  " + range, theme.Text, theme.FontSizeSmall);
 			}
 			else
 			{

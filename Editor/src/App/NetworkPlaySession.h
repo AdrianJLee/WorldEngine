@@ -111,7 +111,8 @@ namespace World
 
 		const Options& Settings();
 		void Configure(Options options);
-		void Start(const std::string& currentDocument);
+		std::string PreviewScene(const std::string& currentDocument);
+		void Start(const std::string& currentDocument, const std::string& expectedScene = {});
 		void Stop();
 		void Tick();
 		void Shutdown();

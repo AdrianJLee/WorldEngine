@@ -503,7 +503,7 @@ namespace World
 		int Tab = 0, CompactView = 0;
 		float Scroll = 0, Height = 0;
 		uint64_t DiscardRevision = 0;
-		std::string Type = "Button", CopyPath, Error, Status;
+		std::string Type = "Button", CopyPath, Error, Status, InstallationError, Backup;
 		Session Draft;
 		UI::UiThemePackagePreview Info;
 		std::string PagePath, PageError, PaintError;
@@ -517,6 +517,19 @@ namespace World
 
 		Wui::WuiId Id(const std::string& key) const { return Wui::HashId((Panel + "." + key).c_str()); }
 		bool Editable() const { return Valid && !ReadOnlyHost && !Draft.ReadOnly(); }
+
+		void RefreshInstallation()
+		{
+			Installed = false;
+			InstallationError.clear();
+			if (!Package) return;
+			const auto directory = (Paths::AssetRoot() / fs::u8path(Info.Theme)).parent_path();
+			std::error_code ec;
+			if (fs::exists(directory, ec))
+				Installed = UI::VerifyInstalledUiTheme(Info.Theme, Paths::AssetRoot(), InstallationError);
+			else if (ec)
+				InstallationError = directory.u8string() + "  " + ec.message();
+		}
 
 		void Load(bool discard)
 		{
@@ -537,12 +550,7 @@ namespace World
 			}
 			Valid = true;
 			Info = std::move(next);
-			Installed = false;
-			if (Package)
-			{
-				std::error_code ec;
-				Installed = fs::is_regular_file(Paths::AssetRoot() / fs::u8path(Info.Theme), ec);
-			}
+			RefreshInstallation();
 			if (CopyPath.empty()) CopyPath = "ui/themes/" + fs::u8path(source).stem().u8string() + "-copy.wuitheme";
 			PreviewRevision = 0;
 			Scroll = 0;
@@ -593,24 +601,51 @@ namespace World
 			path("package.source", Wui::Tr("panel.theme.source", "Source"), Info.Source);
 			path("package.digest", Wui::Tr("panel.theme.digest", "Manifest digest"), Info.Digest);
 			path("package.target", Wui::Tr("panel.theme.target", "Installation path"), Info.Theme);
-			if (view.Action("install", Installed ? Wui::Tr("panel.theme.verify_install", "Verify installation")
-				: Wui::Tr("panel.theme.install", "Install package"), !ReadOnlyHost,
-				Wui::Tr("panel.theme.install_tip", "Check the digest and install a locked version. No pages change."), !Installed))
+			const bool broken = !InstallationError.empty();
+			const auto state = broken ? Wui::Tr("panel.theme.broken", "Damaged installation")
+				: Installed ? Wui::Tr("panel.theme.installed", "Installed and verified")
+				: Wui::Tr("panel.theme.not_installed", "Not installed");
+			const auto row = view.Row();
+			Literal(view.Ctx, row, state, broken ? t.Danger : (Installed ? t.Success : t.TextMuted), t.FontSizeBody);
+			Readout(view.Ctx, Id("package.state"), row, state, broken ? InstallationError : Info.Theme);
+			if (broken) view.Note(InstallationError, t.Danger);
+			if (!Backup.empty()) path("package.backup", Wui::Tr("panel.theme.backup", "Original directory"), Backup);
+			const bool verify = Installed || broken;
+			if (view.Action("install", verify ? Wui::Tr("panel.theme.verify_install", "Verify installation")
+				: Wui::Tr("panel.theme.install", "Install package"), verify || !ReadOnlyHost,
+				Wui::Tr("panel.theme.install_tip", "Check the digest and install a locked version. No pages change."), !verify))
 			{
+				Status.clear();
 				std::string installed = Info.Theme;
-				const bool done = Installed
-					? CheckPackage() && UI::VerifyInstalledUiTheme(installed, Paths::AssetRoot(), Error)
-					: UI::InstallUiThemePackage(Logical, Paths::AssetRoot(), installed, Error, nullptr, Info.Digest);
-				if (done)
+				const bool done = verify ? CheckPackage() :
+					UI::InstallUiThemePackage(Logical, Paths::AssetRoot(), installed, Error, nullptr, Info.Digest);
+				RefreshInstallation();
+				if (done && Installed)
 				{
-					Installed = true;
-					host.RefreshAssetCatalog(installed);
+					if (!verify) host.RefreshAssetCatalog(installed);
 					Status = Wui::Tr("panel.theme.installed", "Installed and verified") + "  " + installed;
 				}
-				else Installed = false;
+				else if (done) Error = InstallationError.empty()
+					? Wui::Tr("panel.theme.not_installed", "Not installed") : InstallationError;
+			}
+			if (broken && view.Action("repair", Wui::Tr("panel.theme.repair", "Back up and repair this version"),
+				!ReadOnlyHost, Wui::Tr("panel.theme.repair_tip",
+					"Verify the source, keep the original directory and restore this version. Pages and other versions stay unchanged."), true))
+			{
+				Status.clear();
+				fs::path backup;
+				const bool repaired = CheckPackage() &&
+					UI::RepairUiThemePackage(Logical, Paths::AssetRoot(), Info.Digest, backup, Error);
+				if (!backup.empty()) Backup = backup.u8string();
+				RefreshInstallation();
+				if (repaired && Installed)
+				{
+					host.RefreshAssetCatalog(Info.Theme);
+					Status = Wui::Tr("panel.theme.repaired", "Restored and verified. Original directory") + "  " + Backup;
+				}
 			}
 			if (view.Action("locateInstalled", Wui::Tr("panel.theme.locate_install", "Locate installed theme"),
-				Installed, Info.Theme)) Locate(host, Info.Theme);
+				Installed || broken, Info.Theme)) Locate(host, Info.Theme);
 			if (view.Action("source", Wui::Tr("panel.theme.open_source", "Open source theme"), true, Info.SourceTheme))
 				host.OpenAsset(Info.SourceTheme);
 			view.Note(Wui::Tr("panel.theme.files", "Dependencies") + "  " + std::to_string(Info.Files.size()), t.TextMuted);
@@ -702,7 +737,14 @@ namespace World
 			auto theme = Draft.Logical();
 			if (Package)
 			{
-				if (!Installed || !CheckPackage(&Page->Document())) return;
+				RefreshInstallation();
+				if (!Installed)
+				{
+					Status.clear();
+					Error = InstallationError.empty() ? Wui::Tr("panel.theme.install_first", "Install the package first.") : InstallationError;
+					return;
+				}
+				if (!CheckPackage(&Page->Document())) return;
 				theme = Info.Theme;
 			}
 			if (Session::ApplyToPage(PagePath, Page, PageRevision, theme, Error))
@@ -739,6 +781,7 @@ namespace World
 				const bool active = Page && Page->Document().Theme == target;
 				const auto reason = !cleanPage ? Wui::Tr("panel.theme.page_changed", "The page has edits or changed on disk. Review it in the UI Designer and preview again.")
 					: Draft.Dirty() ? Wui::Tr("panel.theme.dirty", "Save or discard the theme draft first.")
+					: Package && !InstallationError.empty() ? InstallationError
 					: Package && !Installed ? Wui::Tr("panel.theme.install_first", "Install the package first.")
 					: Wui::Tr("panel.theme.apply_tip", "Only change the selected page draft. You can undo in the UI Designer.");
 				const bool enabled = !ReadOnlyHost && cleanPage && Built && !active && !Draft.Dirty() && (!Package || Installed);

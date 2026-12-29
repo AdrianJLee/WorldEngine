@@ -84,6 +84,115 @@ int main()
 		const std::filesystem::path tempDir = std::filesystem::temp_directory_path() / "worldengine-level-tests";
 
 		{
+			// Exercise the real manifest and all 23 template entity documents, in isolation.
+			namespace fs = std::filesystem;
+			const fs::path assetRoot = "templates/project-example/assets";
+			const std::string id = "ModelAnimationShowcase";
+			const auto root = tempDir / ("transactions-" + std::to_string(static_cast<uint64_t>(UUID())));
+			const auto entry = root / "scenes" / (id + ".wlevel");
+			const auto entities = root / "levels" / id / "entities";
+			fs::create_directories(entry.parent_path());
+			fs::create_directories(entities);
+			fs::copy_file(assetRoot / "scenes" / entry.filename(), entry);
+			fs::copy(assetRoot / "levels" / id / "entities", entities, fs::copy_options::recursive);
+			LevelPackage package;
+			std::string error;
+			CHECK(package.Load(entry, &error));
+			CHECK(package.GetEntityCount() == 23);
+			const auto original = package.LoadedVersion();
+			CHECK(original == LevelPackage::DiskVersion(entry, id));
+			const auto file = entities / (std::to_string(package.GetEntity(0).EntityUUID) + ".entity");
+			const auto stamp = fs::last_write_time(file);
+			{
+				std::ofstream changed(file, std::ios::binary | std::ios::app);
+				changed << "\n# external change\n";
+			}
+			fs::last_write_time(file, stamp);
+			const auto external = LevelPackage::DiskVersion(entry, id);
+			CHECK(external != original);
+			package.SetName("Stale local title");
+			CHECK(!package.Save(entry, &error));
+			CHECK(!error.empty());
+			CHECK(LevelPackage::DiskVersion(entry, id) == external);
+			CHECK(package.Load(entry, &error));
+			const auto externalName = package.GetName();
+			const auto previousChunk = package.GetEntity(0).ChunkID;
+			const auto changedUuid = package.GetEntity(0).EntityUUID;
+			package.GetMutableEntity(0).ChunkID = previousChunk + 1;
+			package.SetName("Transactional round trip");
+			auto rejectReadOnly = [&](LevelPackage& modified, const fs::path& target)
+			{
+				// MSVC sets FILE_ATTRIBUTE_READONLY only if all write bits are removed.
+				constexpr auto writes = fs::perms::owner_write | fs::perms::group_write | fs::perms::others_write;
+				const auto oldPermissions = fs::status(target).permissions();
+				fs::permissions(target, writes, fs::perm_options::remove);
+				CHECK((fs::status(target).permissions() & writes) == fs::perms::none);
+				const bool wroteReadOnly = modified.Save(entry, &error);
+				fs::permissions(target, oldPermissions);
+				CHECK(!wroteReadOnly);
+				CHECK(error.find("Read-only: " + target.u8string()) != std::string::npos);
+				CHECK(!fs::exists(entry.string() + ".saving"));
+			};
+			// Force the last publication step to fail after entity replacement.
+			rejectReadOnly(package, entry);
+			CHECK(LevelPackage::DiskVersion(entry, id) == external);
+			LevelPackage rolledBack;
+			CHECK(rolledBack.Load(entry, &error));
+			CHECK(rolledBack.GetName() == externalName);
+			CHECK(rolledBack.FindEntity(changedUuid)->ChunkID == previousChunk);
+			CHECK(package.Save(entry, &error));
+			LevelPackage reopened;
+			CHECK(reopened.Load(entry, &error));
+			CHECK(reopened.GetName() == package.GetName());
+			CHECK(reopened.FindEntity(changedUuid)->ChunkID == previousChunk + 1);
+			CHECK(reopened.GetEntityCount() == package.GetEntityCount());
+			const auto committed = reopened.LoadedVersion();
+			// Entity-only edits must respect both the member and the package read-only flag.
+			reopened.GetMutableEntity(0).ChunkID += 1;
+			const auto member = entities / (std::to_string(reopened.GetEntity(0).EntityUUID) + ".entity");
+			rejectReadOnly(reopened, member);
+			CHECK(LevelPackage::DiskVersion(entry, id) == committed);
+			rejectReadOnly(reopened, entry);
+			CHECK(LevelPackage::DiskVersion(entry, id) == committed);
+			// Recreate an interrupted publication from the real on-disk bytes.
+			const fs::path work = entry.string() + ".saving";
+			const auto backup = work / "old" / file.filename();
+			auto journalHash = [](const fs::path& path)
+			{
+				std::ifstream input(path, std::ios::binary);
+				uint64_t hash = 14695981039346656037ull;
+				char byte;
+				while (input.get(byte)) { hash ^= static_cast<unsigned char>(byte); hash *= 1099511628211ull; }
+				CHECK(input.eof());
+				return std::to_string(hash);
+			};
+			const auto members = "{ '@entry': '" + journalHash(entry) + "', '" + file.filename().u8string()
+				+ "': '" + journalHash(file) + "' }";
+			fs::create_directories(work / "old");
+			fs::create_directories(work / "new");
+			WriteRawFile(work / "staging", "WorldEngine LevelPackage v1");
+			WriteRawFile(work / "plan.yaml", "entry: " + entry.filename().u8string() + "\nid: " + id
+				+ "\nbefore: " + members + "\nafter: " + members + "\n");
+			fs::rename(file, backup);
+			WriteRawFile(file, "# edit made after interruption\n");
+			const auto newer = journalHash(file);
+			LevelPackage recovering;
+			CHECK(!recovering.Load(entry, &error));
+			CHECK(fs::exists(backup));
+			CHECK(journalHash(file) == newer);
+			fs::rename(file, root / "kept-external-copy");
+			CHECK(recovering.Load(entry, &error));
+			CHECK(!fs::exists(work));
+			CHECK(recovering.LoadedVersion() == committed);
+			CHECK(recovering.GetEntityCount() == package.GetEntityCount());
+			reopened.GetMutableEntity(1).DocumentYaml.clear();
+			CHECK(!reopened.Save(entry, &error));
+			CHECK(LevelPackage::DiskVersion(entry, id) == committed);
+			CHECK(!fs::exists(entry.string() + ".saving"));
+			fs::remove_all(root);
+		}
+
+		{
 			// Verify ModelAnimationShowcase real project asset on disk
 			const std::filesystem::path showcasePath = "templates/project-example/assets/scenes/ModelAnimationShowcase.wlevel";
 			if (std::filesystem::exists(showcasePath))

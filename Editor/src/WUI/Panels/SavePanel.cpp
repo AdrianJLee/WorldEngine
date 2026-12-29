@@ -41,6 +41,14 @@ namespace World
 			return;
 		}
 
+		const bool zh = Wui::GetLanguage().rfind("zh", 0) == 0;
+		const std::string level = host.GetOpenDocumentPath();
+		const auto modeName = [zh](const std::string& mode) {
+			if (mode == "edit") return zh ? "编辑" : "Edit";
+			if (mode == "play") return zh ? "播放" : "Play";
+			if (mode == "simulate") return zh ? "模拟" : "Simulate";
+			return zh ? "来源未知" : "Unknown source";
+		};
 		std::unordered_map<uint32_t, Gameplay::SaveSlotInfo> bySlot;
 		for (const Gameplay::SaveSlotInfo& info : saves->ListSaves())
 			bySlot[info.Slot] = info;
@@ -67,7 +75,7 @@ namespace World
 		Wui::BeginScrollArea(ctx, rect, contentH, scroll, theme, Wui::HashId("save.scroll"));
 		float y = rect.Y + theme.Pad - scroll;
 		Wui::LiteralLabel(ctx, { left, y, width, theme.ControlHeight },
-			Wui::Tr("panel.save.slots", "Save Slots"), theme.Text, theme.FontSizeTitle);
+			Wui::Tr("panel.save.slots", "Save Slots") + "   " + (level.empty() ? (zh ? "请先保存关卡" : "Save this level first") : level), theme.Text, theme.FontSizeTitle);
 		y += headerH;
 
 		const auto drawFooter = [&]()
@@ -90,7 +98,7 @@ namespace World
 				Wui::HashId("save.empty.create"), theme);
 			if (saveRequested)
 			{
-				if (saves->Save(0, "current"))
+				if (saves->Save(0, level))
 				{
 					const std::string slotText = std::to_string(0);
 					m_Status = Wui::TrFormat("panel.save.status.saved", "Saved to slot {slot}",
@@ -122,7 +130,9 @@ namespace World
 				label += Wui::TrFormat("panel.save.invalid_slot", "(invalid: {reason})",
 					{ { "reason", found->second.Error } });
 			else
-				label += found->second.Header.LevelId + "  v" + std::to_string(found->second.Header.Version)
+				label += (found->second.Header.LevelId.empty() || found->second.Header.LevelId == "current" ?
+					std::string(zh ? "来源未知" : "Unknown source") :
+					found->second.Header.LevelId + "  [" + modeName(found->second.Header.SceneMode) + "]") + "  v" + std::to_string(found->second.Header.Version)
 					+ "  " + FormatTimestamp(found->second.Header.Timestamp);
 			const float buttonY = row.Y + row.H - theme.ControlHeight - gap;
 			float buttonX = row.X + row.W - actionsW - gap;
@@ -133,7 +143,7 @@ namespace World
 			if (Button(ctx, Wui::HashId(("save.slot." + std::to_string(slot)).c_str()),
 				{ buttonX, buttonY, actionW, theme.ControlHeight }, saveLabel, theme))
 			{
-				if (saves->Save(slot, "current"))
+				if (saves->Save(slot, level))
 				{
 					const std::string slotText = std::to_string(slot);
 					m_Status = Wui::TrFormat("panel.save.status.saved", "Saved to slot {slot}",
@@ -144,14 +154,19 @@ namespace World
 				m_StatusUntil = static_cast<double>(ctx.Frame()) + 300.0;
 			}
 			buttonX += actionW + gap;
-			if (Button(ctx, Wui::HashId(("load.slot." + std::to_string(slot)).c_str()),
-				{ buttonX, buttonY, actionW, theme.ControlHeight }, loadLabel, theme))
+			const bool matches = valid && saves->MatchesSource(found->second.Header);
+			if (Wui::ButtonEx(ctx, Wui::HashId(("load.slot." + std::to_string(slot)).c_str()),
+				{ buttonX, buttonY, actionW, theme.ControlHeight }, loadLabel, theme, matches, false,
+				matches ? (zh ? "恢复到当前关卡" : "Restore into the active level") :
+					(zh ? "请打开同一关卡并切换到存档时的模式。旧档来源未知，无法合并。" :
+						"Open the same level and mode. Saves of unknown origin cannot be merged.")))
 			{
 				if (!exists)
 					m_Status = Wui::Tr("panel.save.status.empty_slot", "Slot ") + std::to_string(slot)
 						+ Wui::Tr("panel.save.status.empty_slot_suffix", " is empty");
 				else if (saves->Load(slot))
 				{
+					if (!host.IsReadOnlyMode()) host.MarkDocumentDirty();
 					const Gameplay::SaveLoadReport& report = saves->GetLastLoadReport();
 					m_Status = Wui::Tr("panel.save.status.loaded", "Loaded slot ") + std::to_string(slot)
 						+ Wui::Tr("panel.save.status.loaded_stats", ": updated ") + std::to_string(report.EntitiesUpdated)

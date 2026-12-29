@@ -5,6 +5,9 @@
   "$owns": [
     "panel.animgraph."
   ],
+  "panel.animgraph.toolbar.apply_saved": "使用已保存版本",
+  "panel.animgraph.toolbar.save_apply": "保存并应用",
+  "panel.animgraph.blend.weight": "当前权重为 {weight}%",
   "panel.animgraph.blend.fit": "适配",
   "panel.animgraph.blend.fit.tooltip": "将混合空间视图缩放到能显示全部样本的范围。",
   "panel.animgraph.blend.grid": "网格",
@@ -57,7 +60,7 @@
   "panel.animgraph.toolbar.redo.disabled": "没有可重做的操作。",
   "panel.animgraph.toolbar.apply": "应用到所选实体",
   "panel.animgraph.toolbar.apply.compact": "应用",
-  "panel.animgraph.toolbar.apply.tooltip": "把动画图绑定到所选实体的 AnimGraphComponent，并重新加载运行时。",
+  "panel.animgraph.toolbar.apply.tooltip": "将已保存的动画图绑定到选中实体，保留当前草稿。",
   "panel.animgraph.toolbar.untitled": "未命名动画图",
   "panel.animgraph.open.path": "动画图路径",
   "panel.animgraph.open.confirm": "打开",
@@ -177,7 +180,7 @@
   "panel.animgraph.live.select": "在场景中选择一个角色",
   "panel.animgraph.live.bind.tooltip": "绑定跟随编辑器选择；不会改写资产。",
   "panel.animgraph.live.no_component": "（无 AnimGraphComponent）",
-  "panel.animgraph.live.params.tooltip": "下方参数每帧对本实体调用 AnimGraphSystem::SetParameter。",
+  "panel.animgraph.live.params.tooltip": "模拟和未保存的编辑只影响预览。关闭模拟后，参数可驱动使用此已保存动画图的运行中实体。",
   "panel.animgraph.live.apply_first": "请先应用动画图：该实体还没有 AnimGraphComponent。",
   "panel.animgraph.live.entity": "实体",
   "panel.animgraph.live.state.none": "状态：-",

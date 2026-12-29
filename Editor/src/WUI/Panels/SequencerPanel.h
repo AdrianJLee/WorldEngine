@@ -1,7 +1,7 @@
 #pragma once
 
 #include "WUI/Common/EditorPanel.h"
-#include "WUI/Panels/AssetBindingHistory.h"
+#include "WUI/Panels/SoundEventEditorPanel_Drafts.h"
 #include "World/Animation/Sequencer.h"
 
 #include <chrono>
@@ -20,6 +20,15 @@ namespace World
 		const char* Title() const override;
 
 		void OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host) override;
+		void CollectDrafts(PanelHost& host, std::vector<EditorDraft>& out) override;
+		bool RestoreDraft(PanelHost& host, const std::string& key, const std::string& bytes, std::string& error) override;
+		bool CanDocumentHistory(bool redo) const override
+		{
+			if (m_HostReadOnly) return false;
+			auto it = m_Documents.find(m_Key);
+			return it != m_Documents.end() && !(redo ? it->second.Redo : it->second.Undo).empty();
+		}
+		bool HandleDocumentHistory(bool redo) override;
 		bool OnShortcut(uint32_t keyCode, bool ctrl, bool shift, bool alt) override;
 
 		static void RequestOpenAsset(const std::string& path);
@@ -87,8 +96,9 @@ namespace World
 			ResizeEnd
 		};
 
-		void BindToSceneEntity(PanelHost& host);
-		void SpawnPlayerInScene(PanelHost& host);
+		void BindToSceneEntity(PanelHost& host, bool useSaved = false);
+		void SpawnPlayerInScene(PanelHost& host, bool useSaved = false);
+		bool PrepareApplication(bool useSaved, SequenceAssetData& saved);
 		void EvaluateScene(PanelHost& host, float prevTime, float currTime, bool isPlaying);
 
 		void AddTransformTrack(const std::string& entityName, PanelHost& host);
@@ -129,7 +139,18 @@ namespace World
 
 		static SequencerPanel* s_ActiveInstance;
 		static std::string s_PendingOpenPath;
-		Editor::AssetBindingHistory m_AssetHistory;
+		struct SequenceDocument : WorkbenchDraft::Document
+		{
+			float Time = 0.0f, Start = 0.0f, End = 0.0f, Scroll = 0.0f;
+			TrackKind Kind = TrackKind::None;
+			size_t Track = 0, Keyframe = 0;
+		};
+		std::map<std::string, SequenceDocument> m_Documents;
+		std::string m_Key = "@untitled.wseq";
+		bool m_Changed = false;
+		void Capture(bool dragging = false);
+		void Activate(const std::string& key, SequenceAssetData next);
+		bool SaveDocument(std::string key, std::string& error, bool saveAs = false);
 		std::string m_LoadedPath;
 		SequenceAssetData m_Sequence;
 		bool m_Dirty = false;

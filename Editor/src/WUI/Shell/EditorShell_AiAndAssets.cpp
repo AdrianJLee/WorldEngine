@@ -138,6 +138,7 @@ bool EditorShell::AiClosePanel(const std::string& panel)
 	}
 	else
 	{
+		if (InterceptDrafts({panel}, [this, panel] { AiClosePanel(panel); })) return false;
 		if (m_Layout.IsFloating(panel)) HideFloatPanel(panel, m_Ctx);
 		const auto before = m_Layout.Serialize();
 		if (m_Layout.RemoveTab(panel)) RecordDockChange(*m_Ctx, "close", panel, before);
@@ -528,6 +529,8 @@ void EditorShell::EraseFloatHost(FloatWindowHost* host){
 			return;
 		for (const std::string& panel : host->Panels())
 			m_LastFloatScreenRects.erase(panel);
+		if (auto* log = dynamic_cast<OperationsPanel*>(FindEditorPanel("operations")))
+			log->Forget(host->Context());
 		m_FloatHosts.erase(std::remove_if(m_FloatHosts.begin(), m_FloatHosts.end(),
 			[&](const std::unique_ptr<FloatWindowHost>& candidate) { return candidate.get() == host; }),
 			m_FloatHosts.end());

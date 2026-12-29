@@ -21,12 +21,18 @@ namespace World
 		const char* Title() const override;
 
 		void OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host) override;
+		bool CanDocumentHistory(bool redo) const override { return m_AssetHistory.Can(redo); }
+		bool HandleDocumentHistory(bool redo) override { return m_AssetHistory.Replay(redo); }
 		bool OnShortcut(uint32_t keyCode, bool ctrl, bool shift, bool alt) override
 		{
 			return m_AssetHistory.OnShortcut(keyCode, ctrl, shift, alt);
 		}
+		bool HasUnsavedChanges() const noexcept { return m_Dirty; }
+		const std::string& LogicalPath() const noexcept { return m_LogicalPath; }
 		bool Save(std::string* message = nullptr);
 		bool Reload(std::string* message = nullptr);
+		void CollectDrafts(PanelHost& host, std::vector<EditorDraft>& out) override;
+		bool RestoreDraft(PanelHost& host, const std::string& key, const std::string& bytes, std::string& error) override;
 
 	private:
 		std::filesystem::path ResolvePhysicalPath() const;
@@ -34,6 +40,8 @@ namespace World
 
 		Editor::AssetBindingHistory m_AssetHistory;
 		std::string m_LogicalPath;
+		std::filesystem::path m_OriginalFile;
+		std::string m_OriginalBytes;
 		std::string m_PanelId;
 		mutable std::string m_PanelTitle;
 		mutable uint32_t m_TitleGeneration = 0;
@@ -49,6 +57,9 @@ namespace World
 		float m_RulesScroll { 0.0f };
 		float m_PaletteScroll { 0.0f };
 		bool m_Dirty { false };
+		uint64_t m_Revision = 0;
+		void MarkEdited() { ++m_Revision; m_Dirty = true; }
+		void ResetAfterLoad();
 		std::string m_StatusFeedback;
 
 		uint8_t m_Sandbox[8 * 8] { 0 };

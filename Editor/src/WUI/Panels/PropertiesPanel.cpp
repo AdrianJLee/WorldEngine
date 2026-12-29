@@ -251,6 +251,13 @@ std::string TermText(const Wui::LocalizedLabel& label){
 
 
 Wui::LocalizedLabel SchemaComponentLabel(const Schema::TypeSchema& schema){
+			if (schema.Id.Name == "World::PhysicsPaintSourceComponent" || schema.Id.Name == "World::SelectionLayerComponent")
+			{
+				const bool layer = schema.Id.Name == "World::SelectionLayerComponent";
+				const std::string term = layer ? "Selection Layer" : "Physics Paint Source";
+				if (Wui::GetLanguage().rfind("zh", 0) != 0) return { term, {} };
+				return { layer ? "视口选择层" : "物理画笔来源", Wui::ShowTermHints() ? term : std::string{} };
+			}
 			if (schema.Id.Name == "World::DeformableComponent")
 				return Wui::TrLabel("panel.properties.deform.title", "Local deformation");
 			if (schema.Id.Name == "World::NetworkIdentityComponent")
@@ -1186,6 +1193,9 @@ bool MatchesComponentFilter(const Schema::TypeSchema& schema, const std::string&
 			if (needleLower.empty())
 				return true;
 			if (ContainsInsensitive(SchemaComponentLabel(schema).Text, needleLower))
+				return true;
+			if ((schema.Id.Name == "World::SelectionLayerComponent" && ContainsInsensitive("Selection Layer", needleLower))
+				|| (schema.Id.Name == "World::PhysicsPaintSourceComponent" && ContainsInsensitive("Physics Paint Source", needleLower)))
 				return true;
 			if (ContainsInsensitive(schema.DisplayName, needleLower))
 				return true;

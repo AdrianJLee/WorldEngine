@@ -22,6 +22,8 @@ namespace World
 		const char* Title() const override;
 
 		void OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host) override;
+		bool CanDocumentHistory(bool redo) const override { return m_AssetHistory.Can(redo); }
+		bool HandleDocumentHistory(bool redo) override { return m_AssetHistory.Replay(redo); }
 		bool OnShortcut(uint32_t keyCode, bool ctrl, bool shift, bool alt) override
 		{
 			return m_AssetHistory.OnShortcut(keyCode, ctrl, shift, alt);
@@ -31,6 +33,8 @@ namespace World
 		bool HasUnsavedChanges() const noexcept { return m_Dirty; }
 
 		bool Reload(std::string* message = nullptr);
+		void CollectDrafts(PanelHost& host, std::vector<EditorDraft>& out) override;
+		bool RestoreDraft(PanelHost& host, const std::string& key, const std::string& bytes, std::string& error) override;
 		bool Save(std::string* message = nullptr);
 
 		void Play();
@@ -53,6 +57,8 @@ namespace World
 
 		Editor::AssetBindingHistory m_AssetHistory;
 		std::string m_LogicalPath;
+		std::filesystem::path m_OriginalFile;
+		std::string m_OriginalBytes;
 		std::string m_PanelId;
 		mutable std::string m_PanelTitle;
 		mutable uint32_t m_TitleGeneration = 0;
@@ -64,6 +70,11 @@ namespace World
 		int m_SelectedFrameIndex { 0 };
 		uint32_t m_ActiveSampledFrame { 0 };
 		bool m_Dirty { false };
+		uint64_t m_Revision = 0;
+		void MarkEdited() { ++m_Revision; m_Dirty = true; }
+		void ResetAfterLoad();
+		bool m_ChooseVersion = false;
+		bool m_ConfirmImport = false;
 		std::string m_StatusFeedback;
 
 		std::chrono::steady_clock::time_point m_LastFrameTime {};

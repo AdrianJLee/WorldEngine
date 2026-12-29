@@ -226,7 +226,18 @@ namespace World
 		void ExportTextureAssetDialog(const std::filesystem::path& assetPath);
 		void ExportModelAssetDialog(const std::filesystem::path& assetPath);
 		void ExportSelectedAssetsDialog();
-		void ImportDroppedTexture(const std::filesystem::path& source, const Wui::WuiRect& panelRect);
+		void ImportDroppedTexture(const std::filesystem::path& source, const Wui::WuiRect& panelRect,
+			const std::filesystem::path& plannedTarget = {});
+		struct DropImport
+		{
+			std::filesystem::path Source, Target;
+			bool Model = false, Renamed = false;
+		};
+		std::vector<DropImport> m_DropImports;
+		std::filesystem::path m_DropRoot;
+		float m_ImportScroll = 0;
+		std::set<std::filesystem::path> m_DeletePreview;
+		float m_DeleteScroll = 0;
 		bool ResolveTextureBadge(const std::filesystem::path& sourcePath,
 			Editor::TextureArtifactState* outArtifact, bool* hasAsset);
 		void PollAsyncTasks();

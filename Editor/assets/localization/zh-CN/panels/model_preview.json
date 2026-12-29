@@ -5,6 +5,16 @@
   "$owns": [
     "panel.model."
   ],
+  "panel.model.save_place": "保存并放置",
+  "panel.model.place_saved": "放置已保存版本",
+  "panel.model.col.invalid_geometry": "没有可用于生成碰撞体的有效几何数据。",
+  "panel.model.animation.invalid": "无法保存，请检查骨骼、剪辑名称和关键帧。",
+  "panel.model.pending_edits": "请先保存模型修改，再重新导入。",
+  "panel.model.verify_failed": "重新读取文件进行校验时失败。",
+  "panel.model.disk_changed": "磁盘上的模型已更改。请重新载入后再保存。",
+  "panel.model.skeleton.preview_only": "此节点只属于预览网格。",
+  "panel.model.skeleton.invalid": "请检查骨骼名称和父子关系。",
+  "panel.model.preview.unmapped": "预览网格中未匹配的骨骼",
   "panel.model.status.load_failed": "模型加载失败: ",
   "panel.model.status.load_failed_hint": " —— 点『重新导入』从源重建这个资产",
   "panel.model.status.loaded": "已加载 ",

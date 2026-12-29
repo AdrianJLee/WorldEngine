@@ -3,6 +3,7 @@
 #include "WUI/Common/ThemeAssetProtection.h"
 #include "WUI/Panels/BehaviorTreeEditorPanel.h"
 #include "World/Asset/FbxImporter.h"
+#include "World/Level/Authoring/LevelPackage.h"
 #include "World/Utils/Paths.h"
 #include "ContentBrowserPanel_Internal.h"
 
@@ -298,6 +299,7 @@ void ContentBrowserPanel::Navigate(const std::filesystem::path& path){
 			m_Model.History.resize(m_Model.HistoryIndex + 1);
 		m_Model.History.push_back(path);
 		m_Model.HistoryIndex = static_cast<int>(m_Model.History.size()) - 1;
+		m_Model.PendingDropDest.clear();
 		m_Model.Current = path;
 		m_Model.Selected.clear();
 		m_Model.LastSelected.clear();
@@ -331,6 +333,7 @@ void ContentBrowserPanel::GoBack(){
 		if (m_Model.HistoryIndex > 0)
 		{
 			--m_Model.HistoryIndex;
+			m_Model.PendingDropDest.clear();
 			m_Model.Current = m_Model.History[m_Model.HistoryIndex];
 			m_Model.Selected.clear();
 			m_Model.LastSelected.clear();
@@ -641,7 +644,72 @@ void ContentBrowserPanel::PasteInto(const std::filesystem::path& destination){
 	}
 
 
+namespace ContentBrowserPanelDetail
+{
+	// Menus only check the reserved names. At preview and again before any
+	// mutation, inspect the whole selection, including nested level entries.
+	std::string BrowserDeletionError(const std::filesystem::path& root,
+		const std::set<std::filesystem::path>& targets, bool inspectFolders)
+	{
+		namespace fs = std::filesystem;
+		using Package = Level::LevelPackage;
+		const bool zh = Wui::GetLanguage().rfind("zh", 0) == 0;
+		const auto protectedLevel = [zh](const fs::path& file) {
+			return (zh ? "关卡入口和实体目录必须一起处理。请在关卡面板中移至恢复目录。"
+				: "Keep level entries and entity folders together. Move the level to recovery in the Levels panel.")
+				+ std::string(" · ") + file.generic_u8string();
+		};
+		const auto unsafe = [zh](const fs::path& file) {
+			return (zh ? "无法安全核对删除路径，未删除任何项目。" : "Cannot verify deletion path. Nothing was deleted.")
+				+ std::string(" · ") + file.generic_u8string();
+		};
+		for (const auto& path : targets)
+		{
+			const auto relative = path.lexically_normal().lexically_relative(root.lexically_normal());
+			if (relative.empty() || relative == "." || *relative.begin() == ".." || relative.has_root_path())
+				return unsafe(path);
+			const auto first = LowerAscii(relative.begin()->generic_u8string());
+			if (LowerExtension(path) == Package::EntryExtension || first == Package::LevelsDirName
+				|| (first == Package::ScenesDirName && relative.parent_path().empty()))
+				return protectedLevel(relative);
+			if (!inspectFolders) continue;
+			std::error_code ec;
+			const auto actual = fs::relative(path, root, ec);
+			if (ec || actual != relative) return unsafe(path);
+			const auto redirected = [](const fs::path& item) {
+#ifdef _WIN32
+				const DWORD attributes = GetFileAttributesW(item.c_str());
+				return attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+#else
+				std::error_code error;
+				return fs::is_symlink(item, error) || error;
+#endif
+			};
+			if (redirected(path)) return unsafe(path);
+			const bool directory = fs::is_directory(path, ec);
+			if (ec) return unsafe(path);
+			if (!directory) continue;
+			for (fs::recursive_directory_iterator it(path, fs::directory_options::none, ec), end;
+				!ec && it != end; it.increment(ec))
+			{
+				if (LowerExtension(it->path()) == Package::EntryExtension)
+					return protectedLevel(it->path().lexically_relative(root));
+				if (redirected(it->path())) return unsafe(it->path());
+			}
+			if (ec) return unsafe(path);
+		}
+		return {};
+	}
+}
+
 void ContentBrowserPanel::DeleteSelection(){
+		const auto blocked = BrowserDeletionError(m_Model.Root, m_Model.Selected, true);
+		if (!blocked.empty())
+		{
+			m_Host.Notify(blocked);
+			if (m_Ctx) m_Ctx->RecordOp("browser", "delete-blocked", blocked, "");
+			return;
+		}
 		const std::vector<std::filesystem::path> targets(m_Model.Selected.begin(), m_Model.Selected.end());
 		if (std::any_of(targets.begin(), targets.end(), Editor::ContainsProtectedThemeAssets))
 		{

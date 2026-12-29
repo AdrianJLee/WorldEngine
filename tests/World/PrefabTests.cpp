@@ -2,6 +2,8 @@
 #include "World/Core/StringPool.h"
 #include "World/Core/WorldContext.h"
 #include "World/Gameplay/Prefab/Prefab.h"
+#include "World/Level/Authoring/LevelPackage.h"
+#include "World/Utils/Paths.h"
 #include "World/Scene/Components.h"
 #include "World/Scene/Hierarchy.h"
 #include "World/Scene/Scene.h"
@@ -48,6 +50,55 @@ int main()
 		using namespace World::Gameplay;
 
 		WorldContext context;
+		{
+			namespace fs = std::filesystem;
+			const auto assets = fs::temp_directory_path() /
+				("worldengine-prefab-apply-" + std::to_string(static_cast<uint64_t>(UUID())));
+			const std::string logical = "prefabs/ExampleCube.wprefab";
+			fs::create_directories(assets / "prefabs");
+			const auto file = assets / logical;
+			fs::copy_file(fs::path("templates/project-example/assets") / logical, file);
+			const auto originalRoot = Paths::AssetRoot();
+			Paths::SetAssetRootOverride(assets);
+			CHECK(fs::equivalent(ResolvePrefabPath(logical), file));
+			CHECK(ResolvePrefabPath("../ExampleCube.wprefab").empty());
+			const auto version = Level::LevelPackage::DiskVersion(file);
+			auto templateScene = CreateRef<Scene>(context);
+			CHECK(SceneSerializer(templateScene).Deserialize(file.string()));
+			const auto templateEntity = *templateScene->GetRegistry().view<UUIDComponent>().begin();
+			const auto id = templateScene->GetRegistry().get<UUIDComponent>(templateEntity).ID;
+			Scene placed(context);
+			auto instance = InstantiateFromFile(ResolvePrefabPath(logical), placed);
+			CHECK(instance.IsValid());
+			CHECK(instance.Root.GetComponent<TransformComponent>().Scale.x == 1.0f);
+			instance.Root.GetComponent<TransformComponent>().SetScale({ 2.0f, 1.0f, 1.0f });
+			std::string error;
+			const auto permissions = fs::status(file).permissions();
+			// Windows maps all three write bits to one FILE_ATTRIBUTE_READONLY flag.
+			constexpr auto writes = fs::perms::owner_write | fs::perms::group_write | fs::perms::others_write;
+			fs::permissions(file, writes, fs::perm_options::remove);
+			CHECK((fs::status(file).permissions() & writes) == fs::perms::none);
+			const bool wroteReadOnly = SaveFromScene(placed, instance.Root, file, &error, version, true);
+			fs::permissions(file, permissions);
+			CHECK(!wroteReadOnly);
+			CHECK(error.find("Read-only prefab: " + file.u8string()) != std::string::npos);
+			CHECK(Level::LevelPackage::DiskVersion(file) == version);
+			CHECK(SaveFromScene(placed, instance.Root, file, &error, version, true));
+			auto independent = CreateRef<Scene>(context);
+			CHECK(SceneSerializer(independent).Deserialize(file.string()));
+			const auto loaded = *independent->GetRegistry().view<UUIDComponent>().begin();
+			CHECK(independent->GetRegistry().get<UUIDComponent>(loaded).ID == id);
+			CHECK(independent->GetRegistry().get<TransformComponent>(loaded).Scale.x == 2.0f);
+			const auto saved = ReadTextFile(file);
+			CHECK(!SaveFromScene(placed, instance.Root, file, &error, version, true));
+			CHECK(ReadTextFile(file) == saved);
+			auto& record = placed.AddPrefabInstance(logical, static_cast<entt::entity>(instance.Root));
+			instance.Root.GetComponent<TransformComponent>().SetScale({ 3.0f, 1.0f, 1.0f });
+			CHECK(RevertInstance(record, placed));
+			CHECK(instance.Root.GetComponent<TransformComponent>().Scale.x == 2.0f);
+			Paths::SetAssetRootOverride(originalRoot);
+			fs::remove_all(assets);
+		}
 		Scene source(context);
 		Scene destination(context);
 

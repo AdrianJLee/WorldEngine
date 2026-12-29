@@ -179,6 +179,7 @@ void PropertiesPanel::DrawAddComponentPicker(Wui::WuiContext& ctx, Entity entity
 		if (m_AddSearchLast != m_AddSearch)
 		{
 			m_AddSearchLast = m_AddSearch;
+			m_AddScroll = 0;
 			m_AddHighlight = -1;
 		}
 
@@ -301,7 +302,7 @@ void PropertiesPanel::DrawAddComponentPicker(Wui::WuiContext& ctx, Entity entity
 			if (!row.Header)
 				++itemCount;
 		if (m_AddHighlight >= itemCount)
-			m_AddHighlight = itemCount - 1;
+			m_AddHighlight = -1;
 		bool highlightMoved = false;
 		if (itemCount > 0 && ctx.WasKeyTriggered(KeyCodes::Down))
 		{
@@ -437,22 +438,7 @@ void PropertiesPanel::DrawAddComponentPicker(Wui::WuiContext& ctx, Entity entity
 		else
 			m_AddThumbDragging = false;
 
-		if (itemCount > 0 && !justOpened && (searchFocused || m_AddListFocus)
-			&& ctx.WasKeyPressed(KeyCodes::Enter))
-		{
-			const int wanted = m_AddHighlight >= 0 ? m_AddHighlight : 0;
-			int current = 0;
-			for (const PickerRow& row : rows)
-			{
-				if (row.Header)
-					continue;
-				if (current++ == wanted)
-				{
-					activate(*row.Schema);
-					break;
-				}
-			}
-		}
+		const bool submit = !justOpened && (searchFocused || m_AddListFocus) && ctx.WasKeyPressed(KeyCodes::Enter);
 
 		if (ctx.WasKeyPressed(KeyCodes::Tab))
 		{
@@ -469,7 +455,7 @@ void PropertiesPanel::DrawAddComponentPicker(Wui::WuiContext& ctx, Entity entity
 			{ Wui::Tr("panel.properties.add.confirm", "Add"), Wui::HashId("prop.add.confirm"), canAdd },
 		};
 		const int footerClicked = Wui::ModalButtons(ctx, frame, footerButtons, 2, theme);
-		if (footerClicked == 1 && canAdd)
+		if ((footerClicked == 1 || (footerClicked < 0 && submit)) && canAdd)
 		{
 			int current = 0;
 			for (const PickerRow& row : rows)

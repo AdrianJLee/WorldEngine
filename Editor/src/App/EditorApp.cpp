@@ -4,6 +4,7 @@
 #include "App/EditorStartup.h"
 #include "App/EditorLayer.h"
 #include "Core/EditorPreferences.h"
+#include "Project/ProjectLauncher.h"
 #include "World/WUI/WuiLocalization.h"
 #include "World/Asset/GltfImporter.h"
 #include "World/Utils/Paths.h"
@@ -306,9 +307,11 @@ namespace World
 				}
 			}
 		}
-		std::filesystem::create_directories(std::filesystem::path(WLD_LOCAL_DIR));
-		World::Editor::EditorPreferences::Get().Load(
-			std::filesystem::path(WLD_LOCAL_DIR) / "editor-prefs.json");
+		// Keep startup preferences and recent projects in the same profile.
+		// StorePath isolates both when a headless session supplies a layout.
+		const auto preferenceRoot = World::Editor::ProjectLauncher::StorePath().parent_path();
+		std::filesystem::create_directories(preferenceRoot);
+		World::Editor::EditorPreferences::Get().Load(preferenceRoot / "editor-prefs.json");
 		World::Editor::EditorPreferences::Get().Apply();
 		if (World::Editor::AiControlPort() <= 0)
 		{

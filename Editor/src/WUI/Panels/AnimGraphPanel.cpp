@@ -1,4 +1,5 @@
 #include "WUI/Panels/AnimGraphPanel.h"
+#include "MaterialEditorPanel_DraftIO.h"
 #include "WUI/Common/PanelTargets.h"
 #include "WUI/Common/AssetReferenceField.h"
 
@@ -92,13 +93,13 @@ namespace World
 
 		struct GraphToolbar
 		{
-			std::array<std::string, 8> Labels;
-			std::array<Wui::WuiRect, 8> Buttons;
+			std::array<std::string, 9> Labels;
+			std::array<Wui::WuiRect, 9> Buttons;
 			Wui::WuiRect Path;
 			float Height = kToolbarH;
 		};
 
-		GraphToolbar LayoutGraphToolbar(Wui::WuiContext& ctx, const Wui::WuiRect& bar, const Wui::WuiTheme& theme)
+		GraphToolbar LayoutGraphToolbar(Wui::WuiContext& ctx, const Wui::WuiRect& bar, const Wui::WuiTheme& theme, bool dirty)
 		{
 			const float left = bar.X + theme.Pad, gap = theme.PadSmall;
 			const float available = std::max(1.f, bar.W - 2 * theme.Pad);
@@ -110,12 +111,15 @@ namespace World
 				AGTr("toolbar.locate", "Locate"), AGTr("toolbar.save", "Save"), AGTr("toolbar.reload", "Reload"),
 				compact ? AGTr("toolbar.undo.compact", "Undo") : AGTr("toolbar.undo", "Undo"),
 				compact ? AGTr("toolbar.redo.compact", "Redo") : AGTr("toolbar.redo", "Redo"),
-				compact ? AGTr("toolbar.apply.compact", "Apply") : AGTr("toolbar.apply", "Apply to Selected Entity")
+				dirty ? AGTr("toolbar.apply_saved", "Use saved version")
+					: compact ? AGTr("toolbar.apply.compact", "Apply") : AGTr("toolbar.apply", "Apply to Selected Entity"),
+				dirty ? AGTr("toolbar.save_apply", "Save and apply") : std::string()
 			};
 			float total = -gap;
 			for (size_t i = 0; i < layout.Buttons.size(); ++i)
 			{
 				auto& button = layout.Buttons[i];
+				if (layout.Labels[i].empty()) continue;
 				button.W = std::min(available, std::ceil(ctx.MeasureTextWidth(layout.Labels[i], theme.FontSizeBody)) + 2 * theme.Pad);
 				button.H = kRowH;
 				total += button.W + gap;
@@ -127,6 +131,7 @@ namespace World
 			float x = separatePath ? left : left + available - total;
 			for (auto& button : layout.Buttons)
 			{
+				if (button.W == 0.0f) continue;
 				if (x > left && x + button.W > left + available + 0.01f)
 				{
 					x = left;
@@ -233,6 +238,40 @@ namespace World
 				return {};
 			const size_t last = text.find_last_not_of(" \t\r\n");
 			return text.substr(first, last - first + 1);
+		}
+
+		// Preserve extension properties authored by other tools (for example
+		// sync_phase in the bundled v2 graph) on a surviving state. Only the
+		// engine's own fields are regenerated from the edited graph.
+		std::string PreserveStateExtensions(const std::string& source, const std::string& canonical)
+		{
+			std::unordered_map<std::string, std::string> extra;
+			std::istringstream input(source);
+			std::string line, state;
+			while (std::getline(input, line))
+			{
+				const auto text = TrimAscii(line.substr(0, line.find('#')));
+				if (StartsWith(text, "state ")) { state = TrimAscii(text.substr(6)); continue; }
+				if (StartsWith(text, "layer ")) { state.clear(); continue; }
+				const auto colon = text.find(':');
+				if (state.empty() || colon == std::string::npos) continue;
+				const auto key = TrimAscii(text.substr(0, colon));
+				if (key == "kind" || key == "clip" || key == "loop" || key == "speed"
+					|| key == "x" || key == "y" || key == "sample" || key == "sync_group"
+					|| key == "transition" || key == "transition_inertial") continue;
+				extra[state] += line + "\n";
+			}
+			if (extra.empty()) return canonical;
+			std::istringstream generated(canonical);
+			std::string saved;
+			while (std::getline(generated, line))
+			{
+				saved += line + "\n";
+				if (!StartsWith(line, "state ")) continue;
+				const auto found = extra.find(TrimAscii(line.substr(6)));
+				if (found != extra.end()) saved += found->second;
+			}
+			return saved;
 		}
 
 		bool IsIdentifierStart(char ch)
@@ -644,124 +683,174 @@ namespace World
 		LoadAsset(pending);
 	}
 
+	void AnimGraphPanel::AdoptGraphSession(AnimGraphEditSession session, bool replace)
+	{
+		auto& active = static_cast<AnimGraphEditSession&>(*this);
+		if (!replace && (!m_LoadedPath.empty() || m_Dirty))
+		{
+			const auto previous = m_LoadedPath;
+			m_Inactive.insert_or_assign(previous, std::move(active));
+		}
+		active = std::move(session);
+		m_DragSample = m_DragPending = m_HoverSample = -1;
+		m_DragChanged = m_StateGraphPanning = m_NewStateMenuOpen = false;
+		m_StateGraphDragPending.clear();
+		m_StateGraphDragNode.clear();
+		m_EditTransactionKey.clear();
+		m_NameFieldWasFocused = false;
+		m_BoundEntity = entt::null;
+		m_BoundScene = nullptr;
+		m_BoundName.clear();
+		m_TrianglesDirty = true;
+		m_ModelKey.clear();
+		m_ModelValid = false;
+	}
+
 	void AnimGraphPanel::LoadAsset(const std::string& logicalPath)
 	{
-		const std::filesystem::path physical = ResolvePhysicalPath(logicalPath);
-		if (physical.empty())
-		{
-			SetStatus(AGFmt("status.cannot_resolve", "Cannot resolve asset path: {path}",
-				{ { "path", logicalPath } }), true);
-			return;
-		}
+		LoadGraph(logicalPath, false);
+	}
 
-		AnimGraph loaded;
+	bool AnimGraphPanel::LoadGraph(const std::string& logicalPath, bool replace)
+	{
+		const auto physical = ResolvePhysicalPath(logicalPath);
+		const std::string key = ToLogicalPath(physical);
+		if (!replace)
+		{
+			if (key == m_LoadedPath) return true;
+			auto pending = m_Inactive.extract(key);
+			if (!pending.empty())
+			{
+				AdoptGraphSession(std::move(pending.mapped()), false);
+				return true;
+			}
+		}
+		AnimGraphEditSession next;
 		std::string error;
-		if (!loaded.LoadFromFile(physical.string(), &error))
+		if (physical.empty() || !AssetDraftIO::Read(physical, next.m_DiskText)
+			|| !next.m_Graph.LoadFromText(next.m_DiskText, &error))
 		{
 			SetStatus(AGFmt("status.load_failed", "Failed to load {file}: {error}",
 				{ { "file", physical.filename().generic_string() },
-				  { "error", error.empty() ? AGTr("status.unknown_error", "unknown error") : std::string(error) } }), true);
-			return;
+				  { "error", error.empty() ? AGTr("status.unknown_error", "unknown error") : error } }), true);
+			return false;
 		}
-
-		m_Graph = std::move(loaded);
-		m_TargetModelPath = m_Graph.GetModelHint();
-		m_InitialStateHint = m_Graph.GetCurrentStateName();
-		m_UndoStack.clear();
-		m_RedoStack.clear();
-		m_UndoInitialState.clear();
-		m_EditTransactionKey.clear();
-		m_LoadedPath = ToLogicalPath(physical);
-		m_Dirty = false;
-		m_SelectedState.clear();
-		if (!m_Graph.GetStates().empty())
-			m_SelectedState = m_Graph.GetStates().begin()->first;
-		m_SelectedSample = -1;
-		m_DragSample = -1;
-		m_DragPending = -1;
-		m_DragChanged = false;
-		m_HoverSample = -1;
-		m_SelectedLayer.clear();
-		m_SelectedTransition = -1;
-		m_StateScroll = 0.0f;
-		m_LayerScroll = 0.0f;
-		m_CenterScroll = 0.0f;
-		m_TrianglesDirty = true;
-		m_ParamsInitialized = false;
-		m_NameBufferKey.clear();
-		m_SimGraphReady = false;
-		m_StateGraphPositions.clear();
-		m_StateGraphDragPending.clear();
-		m_StateGraphDragNode.clear();
-		m_NewParameterRowVisible = false;
-		m_NewParameterBuffer.clear();
-		m_LayerMaskAdvancedOpen = false;
-		m_LayerMaskScroll = 0.0f;
-		m_LayerMaskTextKey.clear();
-		m_LayerMaskTextBuffer.clear();
-		m_MaskCollapsed.clear();
-		m_TransitionEditKey.clear();
-		m_TransitionExprBuffer.clear();
-		m_TransitionValueBuffer.clear();
-		m_TransitionError.clear();
-		m_ParameterEditorOpen = false;
-		m_ParameterError.clear();
-		m_ParamScroll = 0.0f;
+		next.m_LoadedPath = key;
+		next.m_TargetModelPath = next.m_Graph.GetModelHint();
+		next.m_InitialStateHint = next.m_Graph.GetCurrentStateName();
+		next.m_SelectedState = next.m_InitialStateHint;
+		AdoptGraphSession(std::move(next), replace);
 		SetStatus(AGTr("status.loaded", "Loaded ") + m_LoadedPath, false);
+		return true;
+	}
+
+	bool AnimGraphPanel::SaveGraph(AnimGraphEditSession& session, std::string& error)
+	{
+		if (!session.m_TransitionEditKey.empty() && !session.m_TransitionError.empty())
+		{
+			error = AGTr("transitions.commit_blocked", "Fix the transition condition before saving.");
+			return false;
+		}
+		const auto physical = ResolvePhysicalPath(session.m_LoadedPath);
+		session.m_Graph.SetModelHint(session.m_TargetModelPath);
+		const auto canonical = session.m_Graph.SerializeText();
+		const auto text = PreserveStateExtensions(session.m_DiskText, canonical);
+		AnimGraph verify;
+		std::string readback;
+		if (!verify.LoadFromText(text, &error) || verify.SerializeText() != canonical
+			|| !AssetDraftIO::Write(physical, text, error,
+				session.m_DiskText.empty() ? nullptr : &session.m_DiskText, session.m_DiskText.empty())
+			|| !AssetDraftIO::Read(physical, readback) || readback != text
+			|| !verify.LoadFromText(readback, &error) || verify.SerializeText() != canonical)
+		{
+			if (error.empty()) error = physical.u8string();
+			return false;
+		}
+		session.m_LoadedPath = ToLogicalPath(physical);
+		session.m_DiskText = std::move(readback);
+		session.m_Dirty = false;
+		return true;
 	}
 
 	bool AnimGraphPanel::SaveAsset()
 	{
-		m_Graph.SetModelHint(m_TargetModelPath);
 		CommitPendingCondition();
-		if (!m_TransitionEditKey.empty() && !m_TransitionError.empty())
-		{
-			SetStatus(AGTr("transitions.commit_blocked", "Fix the transition condition before saving."), true);
-			return false;
-		}
-		if (m_LoadedPath.empty())
-			m_LoadedPath = "animation/new_graph.wanimgraph";
-
-		const std::filesystem::path physical = ResolvePhysicalPath(m_LoadedPath);
-		std::error_code ec;
-		if (!physical.parent_path().empty())
-			std::filesystem::create_directories(physical.parent_path(), ec);
-
 		std::string error;
-		if (!m_Graph.SaveToFile(physical.string(), &error))
+		if (!SaveGraph(*this, error))
 		{
-			SetStatus(AGFmt("status.save_failed", "Save failed: {error}",
-				{ { "error", error.empty() ? physical.string() : error } }), true);
+			SetStatus(AGFmt("status.save_failed", "Save failed: {error}", { { "error", error } }), true);
 			return false;
 		}
-
-		m_LoadedPath = ToLogicalPath(physical);
-		m_Dirty = false;
 		SetStatus(AGTr("status.saved", "Saved ") + m_LoadedPath, false);
 		return true;
 	}
 
 	bool AnimGraphPanel::ReloadAsset()
 	{
-		CommitPendingCondition();
 		if (m_LoadedPath.empty())
 		{
 			SetStatus(AGTr("status.nothing_to_reload", "Nothing to reload: this graph has not been saved yet"), true);
 			return false;
 		}
-		const std::string path = m_LoadedPath;
-		LoadAsset(path);
-		return m_StatusError == false;
+		return LoadGraph(m_LoadedPath, true);
+	}
+
+	void AnimGraphPanel::CollectDrafts(PanelHost&, std::vector<EditorDraft>& out)
+	{
+		const auto collect = [&](AnimGraphEditSession& session)
+		{
+			if (!session.m_Dirty) return;
+			const std::string key = session.m_LoadedPath;
+			const auto label = key.empty() ? AGTr("toolbar.untitled", "Untitled animation graph") : key;
+			out.push_back({ key.empty() ? "animation/new_graph.wanimgraph" : key, label, session.m_EditRevision,
+				[this, key](std::string& error){
+					if (key == m_LoadedPath)
+					{
+						if (SaveAsset()) return true;
+						error = m_Status;
+						return false;
+					}
+					auto& pending = m_Inactive.at(key);
+					if (!SaveGraph(pending, error)) return false;
+					if (key.empty()) m_Inactive.erase(key);
+					return true;
+				},
+				[this, key]{
+					if (key != m_LoadedPath) m_Inactive.erase(key);
+					else if (!key.empty()) ReloadAsset();
+					else { AdoptGraphSession({}, true); MakeDefaultGraph(); }
+				},
+				[&session]{
+					AnimGraph graph = session.m_Graph;
+					graph.SetModelHint(session.m_TargetModelPath);
+					return AssetDraftIO::Pack({ session.m_DiskText, graph.SerializeText(),
+						session.m_TransitionEditKey, session.m_TransitionExprBuffer, session.m_TransitionError });
+				} });
+		};
+		collect(*this);
+		for (auto& item : m_Inactive) collect(item.second);
+	}
+
+	bool AnimGraphPanel::RestoreDraft(PanelHost&, const std::string& key, const std::string& bytes, std::string& error)
+	{
+		AnimGraphEditSession next;
+		std::string graph;
+		if (!AssetDraftIO::Unpack(bytes, { &next.m_DiskText, &graph, &next.m_TransitionEditKey,
+			&next.m_TransitionExprBuffer, &next.m_TransitionError }) || !next.m_Graph.LoadFromText(graph, &error))
+			return false;
+		next.m_LoadedPath = key;
+		next.m_TargetModelPath = next.m_Graph.GetModelHint();
+		next.m_SelectedState = next.m_InitialStateHint = next.m_Graph.GetCurrentStateName();
+		next.m_Dirty = true;
+		m_Inactive.erase(key);
+		AdoptGraphSession(std::move(next), m_LoadedPath == key);
+		return true;
 	}
 
 	bool AnimGraphPanel::ApplyToSelected(PanelHost& host)
 	{
-		CommitPendingCondition();
-		if (!m_TransitionEditKey.empty() && !m_TransitionError.empty())
-		{
-			SetStatus(AGTr("transitions.commit_blocked", "Fix the transition condition before applying."), true);
-			return false;
-		}
+		// Binding consumes the persisted asset. The draft (including invalid
+		// pending text) stays local unless Save and apply was chosen.
 		Entity entity = host.GetSelectedEntity();
 		const Ref<Scene> sceneRef = host.GetActiveScene();
 		Scene* scene = sceneRef.get();
@@ -776,6 +865,13 @@ namespace World
 			return false;
 		}
 
+		std::string loadError;
+		AnimGraph saved;
+		if (host.IsReadOnlyMode() || !saved.LoadFromFile(ResolvePhysicalPath(m_LoadedPath).string(), &loadError))
+		{
+			SetStatus(loadError.empty() ? AGTr("status.scene_running", "scene is running") : loadError, true);
+			return false;
+		}
 		const entt::entity handle = entity;
 		const entt::registry& readRegistry = static_cast<const Scene&>(*scene).GetRegistry();
 		const bool hasComponent = readRegistry.try_get<AnimGraphComponent>(handle) != nullptr;
@@ -829,6 +925,7 @@ namespace World
 
 	void AnimGraphPanel::MarkDirty()
 	{
+		++m_EditRevision;
 		m_Dirty = true;
 		m_TrianglesDirty = true;
 		m_SimGraphReady = false;
@@ -905,6 +1002,9 @@ namespace World
 		m_SimGraphReady = false;
 		m_EditTransactionKey.clear();
 		MarkDirty();
+		AnimGraph saved;
+		if (!m_DiskText.empty() && saved.LoadFromText(m_DiskText, nullptr))
+			m_Dirty = saved.SerializeText() != m_Graph.SerializeText();
 	}
 
 	bool AnimGraphPanel::Undo()
@@ -1303,10 +1403,11 @@ namespace World
 	{
 		(void)host;
 #if WE_HAS_ANIMGRAPH_SYSTEM
-		if (m_BoundEntity == entt::null || m_BoundScene == nullptr)
+		if (m_Simulate || m_Dirty || m_BoundEntity == entt::null || !m_BoundScene || !m_BoundScene->IsActive())
 			return;
 		const auto& registry = static_cast<const Scene&>(*m_BoundScene).GetRegistry();
-		if (registry.try_get<AnimGraphComponent>(m_BoundEntity) == nullptr)
+		const auto* bound = registry.try_get<AnimGraphComponent>(m_BoundEntity);
+		if (!bound || StringPool::Get().PathOf(bound->AnimGraphAsset.Path) != m_LoadedPath)
 			return;
 		for (const auto& entry : m_Graph.GetParameterDefinitions())
 			AnimGraphSystem::SetParameter(m_BoundEntity, entry.first, ParamValue(entry.first));
@@ -1330,7 +1431,7 @@ namespace World
 
 	void AnimGraphPanel::UpdateSimulation(float dt)
 	{
-		if (!m_Simulate)
+		if (!m_Simulate && !m_Dirty)
 			return;
 		EnsureSimulationGraph();
 		for (const auto& entry : m_Graph.GetParameterDefinitions())
@@ -1420,11 +1521,9 @@ namespace World
 		ConsumeOpenRequest();
 		RefreshLiveBinding(host);
 		UpdateSimulation(dt);
-		PushParameters(host);
-
 		const float outer = kGap;
 		Wui::WuiRect toolbar { rect.X + outer, rect.Y + outer, rect.W - outer * 2.0f, kToolbarH };
-		toolbar.H = LayoutGraphToolbar(ctx, toolbar, theme).Height;
+		toolbar.H = LayoutGraphToolbar(ctx, toolbar, theme, m_Dirty).Height;
 		RenderToolbar(ctx, toolbar, host, theme);
 
 		float bodyTop = toolbar.Y + toolbar.H + kGap * 0.5f;
@@ -1512,11 +1611,24 @@ namespace World
 	{
 		Wui::BarSurface(ctx, bar, theme.PanelHeader, theme.Border);
 
-		const auto layout = LayoutGraphToolbar(ctx, bar, theme);
+		const auto layout = LayoutGraphToolbar(ctx, bar, theme, m_Dirty);
 		const auto path = m_LoadedPath.empty() ? AGTr("toolbar.untitled", "Untitled animation graph") : m_LoadedPath;
 		Wui::LiteralLabel(ctx, layout.Path, path + (m_Dirty ? " *" : ""),
 			m_Dirty ? theme.Warning : m_LoadedPath.empty() ? theme.TextMuted : theme.Text, theme.FontSizeBody);
 
+		{
+			Wui::WuiAccessNode document;
+			document.Id = Wui::HashId("animgraph.document");
+			document.Window = Wui::WuiAccessibility::Get().CurrentWindow();
+			document.Panel = Wui::WuiAccessibility::Get().CurrentPanel();
+			document.Kind = "status";
+			document.Label = path;
+			document.Value = m_Dirty ? "dirty" : "clean";
+			document.Tooltip = path;
+			document.Rect = layout.Path;
+			document.Interactive = false;
+			Wui::WuiAccessibility::Get().Register(document);
+		}
 		struct ToolButton
 		{
 			Wui::WuiId Id;
@@ -1540,14 +1652,17 @@ namespace World
 			{ Wui::HashId("animgraph.toolbar.redo"), !m_RedoStack.empty(),
 				m_RedoStack.empty() ? AGTr("toolbar.redo.disabled", "Nothing to redo.")
 					: AGTr("toolbar.redo.tooltip", "Redo the last undone edit (Ctrl+Y or Ctrl+Shift+Z while the panel is focused).") },
-			{ Wui::HashId("animgraph.toolbar.apply"), true,
-				AGTr("toolbar.apply.tooltip", "Bind this graph to the selected entity's AnimGraphComponent and reload the runtime.") },
+			{ Wui::HashId("animgraph.toolbar.apply"), !host.IsReadOnlyMode() && !m_LoadedPath.empty(),
+				AGTr("toolbar.apply.tooltip", "Bind the saved graph to the selected entity.") + " " + m_BoundName },
+			{ Wui::HashId("animgraph.toolbar.save_apply"), !host.IsReadOnlyMode() && m_BoundEntity != entt::null,
+				AGTr("toolbar.save_apply", "Save and apply") + " " + m_BoundName },
 		};
 
 		static_assert(std::size(buttons) == std::tuple_size_v<decltype(layout.Buttons)>);
 		for (size_t i = 0; i < std::size(buttons); ++i)
 		{
 			const auto& button = buttons[i];
+			if (layout.Labels[i].empty()) continue;
 			const bool pressed = Wui::ActionButton(ctx, button.Id, layout.Buttons[i], layout.Labels[i], theme,
 				button.Enabled, button.Tooltip, false);
 			if (pressed)
@@ -1586,6 +1701,10 @@ namespace World
 				else if (button.Id == Wui::HashId("animgraph.toolbar.redo"))
 				{
 					Redo();
+				}
+				else if (button.Id == Wui::HashId("animgraph.toolbar.save_apply"))
+				{
+					if (SaveAsset()) ApplyToSelected(host);
 				}
 				else if (button.Id == Wui::HashId("animgraph.toolbar.apply"))
 				{
@@ -1699,6 +1818,26 @@ namespace World
 		(void)host;
 		if (viewport.H <= 0 || viewport.W <= 0) return;
 		Wui::PanelBackground(ctx, viewport, theme.CardBg, theme.Radius);
+
+		// The panel has a background press target for committing in-place edits.
+		// Give each visible ListView row its own route so the background cannot
+		// swallow a selection and a release over another row is cancelled.
+		const auto pickRow = [&](const std::vector<Wui::ListViewItem>& items, const Wui::ListViewResult& result,
+			const Wui::WuiRect& area, Wui::WuiId listId)
+		{
+			int selected = result.KeyMoveTo >= 0 ? result.KeyMoveTo : result.KeyActivate;
+			for (size_t i = 0; i < items.size() && i < result.ItemRects.size(); ++i)
+			{
+				const auto row = Wui::IntersectRect(area, result.ItemRects[i]);
+				if (row.W <= 0 || row.H <= 0 || items[i].Disabled) continue;
+				if (ctx.RouteActionTarget(items[i].Id, row, "list-row", true, PanelTargets::Id(m_LoadedPath)).Activated)
+				{
+					selected = static_cast<int>(i);
+					ctx.SetFocus(listId);
+				}
+			}
+			return selected;
+		};
 		// Reserve both list headers, two action rows, and room for list contents
 		// before placing the destructive footer. The layer selection can change this frame.
 		const float minHeight = 4 * kRowH + 2 * kGap + 16 + 4 * theme.PadSmall + 152;
@@ -1767,9 +1906,11 @@ namespace World
 		{
 			const Wui::ListViewResult result = Wui::ListView(ctx, statesList, stateItems, kRowH, m_StateScroll,
 				theme, Wui::HashId("animgraph.states.list"));
-			if (result.Clicked >= 0 && static_cast<size_t>(result.Clicked) < stateNames.size())
+			const int row = pickRow(stateItems, result, statesList, Wui::HashId("animgraph.states.list"));
+			if (row >= 0 && static_cast<size_t>(row) < stateNames.size())
 			{
-				const std::string& picked = stateNames[static_cast<size_t>(result.Clicked)];
+				const std::string& picked = stateNames[static_cast<size_t>(row)];
+				m_CenterTab = 0;
 				if (picked != m_SelectedState)
 				{
 					CommitPendingCondition();
@@ -1865,9 +2006,10 @@ namespace World
 		{
 			const Wui::ListViewResult result = Wui::ListView(ctx, layersList, layerItems, kRowH, m_LayerScroll,
 				theme, Wui::HashId("animgraph.layers.list"));
-			if (result.Clicked >= 0 && static_cast<size_t>(result.Clicked) < layerNames.size())
+			const int row = pickRow(layerItems, result, layersList, Wui::HashId("animgraph.layers.list"));
+			if (row >= 0 && static_cast<size_t>(row) < layerNames.size())
 			{
-				m_SelectedLayer = layerNames[static_cast<size_t>(result.Clicked)];
+				m_SelectedLayer = layerNames[static_cast<size_t>(row)];
 				m_CenterScroll = 0.0f;
 				m_LayerCardScroll = 0.0f;
 				m_CenterTab = 1;
@@ -3534,7 +3676,7 @@ namespace World
 				component ? theme.Text : theme.Warning, theme.FontSizeSmall);
 			Wui::Tooltip(ctx, { innerX, y, innerW, 18.0f },
 				component
-					? AGTr("live.params.tooltip", "Parameters below call AnimGraphSystem::SetParameter every frame for this entity.")
+					? AGTr("live.params.tooltip", "Simulation and unsaved edits only change the preview. Disable simulation to drive the matching live graph.")
 					: AGTr("live.apply_first", "Apply this graph first: the entity has no AnimGraphComponent yet."));
 			y += 20.0f;
 		}
@@ -3563,7 +3705,7 @@ namespace World
 		std::string runtimeParams;
 		float progress = 0.0f;
 		float stateTime = 0.0f;
-		if (m_Simulate && m_SimGraphReady)
+		if ((m_Simulate || m_Dirty) && m_SimGraphReady)
 		{
 			const std::string current = m_SimGraph.GetCurrentStateName();
 			stateLine = AGTr("live.state.prefix", "State: ")
@@ -4077,7 +4219,7 @@ namespace World
 
 		auto drawToggles = [&](float tx, float ty, float totalW, bool horizontal)
 		{
-			if (component == nullptr || m_BoundScene == nullptr)
+			if (component == nullptr || m_BoundScene == nullptr || host.IsReadOnlyMode())
 				return;
 			Entity boundEntity(m_BoundScene, m_BoundEntity);
 			AnimGraphComponent* writable = static_cast<AnimGraphComponent*>(
@@ -4099,21 +4241,26 @@ namespace World
 					ty + (horizontal ? 0.0f : (kRowH + 2.0f) * static_cast<float>(i)), itemW, kRowH };
 				if (Wui::Checkbox(ctx, Wui::HashId((std::string("animgraph.toggle.") + labels[i]).c_str()),
 					r, labels[i], *values[i], theme))
-					host.MarkDocumentDirty();
+				{
+					if (i == 0) writable->EnableRootMotion = rootMotion ? 1 : 0;
+					if (i == 1 && footComp) footComp->Enabled = footIk ? 1 : 0;
+					if (i == 2) writable->RootMotion = planar ? RootMotionMode::Planar : RootMotionMode::Full;
+					if (i != 1 || footComp) host.MarkDocumentDirty();
+				}
 				Wui::Tooltip(ctx, r, i == 0
 					? AGTr("toggle.root_motion.tooltip", "Write root motion into the entity transform (AnimGraphComponent.EnableRootMotion).")
 					: (i == 1 ? AGTr("toggle.foot_ik.tooltip", "Align both feet to the terrain surface (FootIkComponent.Enabled).")
 						: AGTr("toggle.planar_root.tooltip", "Extract horizontal root motion on the XZ plane only (RootMotionMode::Planar).")));
 			}
-			writable->EnableRootMotion = rootMotion ? 1 : 0;
-			if (footComp != nullptr)
-				footComp->Enabled = footIk ? 1 : 0;
-			writable->RootMotion = planar ? RootMotionMode::Planar : RootMotionMode::Full;
 		};
 
 		if (y + kRowH + 18.0f <= bottomLimit)
 		{
-			const bool montageOn = m_SimGraph.IsMontagePlaying() || (m_BoundEntity != entt::null && AnimGraphSystem::IsMontagePlaying(m_BoundEntity));
+			const auto* binding = !m_Simulate && !m_Dirty && m_BoundScene && m_BoundScene->IsActive()
+				&& m_BoundEntity != entt::null
+				? static_cast<const Scene&>(*m_BoundScene).GetRegistry().try_get<AnimGraphComponent>(m_BoundEntity) : nullptr;
+			const bool useBinding = binding && StringPool::Get().PathOf(binding->AnimGraphAsset.Path) == m_LoadedPath;
+			const bool montageOn = m_SimGraph.IsMontagePlaying() || (useBinding && AnimGraphSystem::IsMontagePlaying(m_BoundEntity));
 			const std::string montageHdr = montageOn
 				? AGFmt("montage.playing", "Montage · Playing ({clip})", { { "clip", m_SimGraph.GetMontageClipName() } })
 				: AGTr("montage.section", "Montage Preview");
@@ -4202,7 +4349,7 @@ namespace World
 				req.Weight = 1.0f;
 				req.IsAdditive = m_MontageAdditive;
 				m_SimGraph.PlayMontage(req);
-				if (m_BoundScene && m_BoundEntity != entt::null)
+				if (useBinding)
 					AnimGraphSystem::PlayMontage(*m_BoundScene, m_BoundEntity, req);
 				SetStatus(AGFmt("status.montage_triggered", "Triggered montage: {clip}", { { "clip", ShortenPath(req.ClipName) } }), false);
 			}
@@ -4213,7 +4360,7 @@ namespace World
 					: AGTr("montage.stop.disabled", "No montage is currently playing.")))
 			{
 				m_SimGraph.StopMontage(m_MontageBlendOut);
-				if (m_BoundScene && m_BoundEntity != entt::null)
+				if (useBinding)
 					AnimGraphSystem::StopMontage(*m_BoundScene, m_BoundEntity, m_MontageBlendOut);
 			}
 		}

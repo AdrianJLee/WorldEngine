@@ -1,6 +1,7 @@
 #pragma once
 
 #include "WUI/Common/EditorPanel.h"
+#include "World/Command/CommandHistory.h"
 #include "World/Renderer/SceneRenderer.h"
 
 #include <glm/glm.hpp>
@@ -11,9 +12,7 @@
 
 namespace World
 {
-	//
-	//
-	//
+	class EditorDocument;
 	class PrefabPanel final : public EditorPanel
 	{
 	public:
@@ -30,7 +29,17 @@ namespace World
 
 		bool ReloadNow(Scene* activeScene, std::string* message = nullptr);
 
-		bool HasUnsavedChanges() const { return m_Dirty; }
+		bool HasUnsavedChanges() const;
+		bool CanDocumentHistory(bool redo) const override;
+		bool OnShortcut(uint32_t keyCode, bool ctrl, bool shift, bool alt) override;
+		bool HandleDocumentHistory(bool redo) override;
+		void CollectDrafts(PanelHost&, std::vector<EditorDraft>& out) override;
+		bool RestoreDraft(PanelHost& host, const std::string& key,
+			const std::string& bytes, std::string& error) override;
+		void BeginFullEdit(EditorDocument& document, CommandHistory& activeHistory, Entity& selection);
+		void EndFullEdit();
+		bool AdoptDiskVersion(const EditorDocument& candidate);
+		bool IsFullEdit() const { return m_FullDocument != nullptr; }
 		void DiscardUnsavedChanges();
 		bool SaveToDisk(std::string* message = nullptr);
 		bool RevertFromDisk(Scene* activeScene, std::string* message = nullptr);
@@ -52,7 +61,10 @@ namespace World
 		};
 
 		void RefreshFromDisk(Scene* activeScene, bool force);
-		void LoadStaging(Scene* activeScene);
+		bool LoadStaging(Scene* activeScene);
+		CommandHistory& History() { return m_FullHistory ? *m_FullHistory : m_History; }
+		void SyncSelection();
+		std::string Snapshot() const;
 		void RebuildRows();
 		std::vector<std::string> BuildComponentSummary(size_t rowIndex) const;
 		std::vector<std::string> BuildReadOnlySummary(entt::entity handle) const;
@@ -114,9 +126,6 @@ namespace World
 		float m_InstancesScroll = 0.0f;
 		float m_DetailsScroll = 0.0f;
 		double m_NextDiskScan = 0.0;
-		std::filesystem::file_time_type m_DiskStamp {};
-		bool m_DiskStampValid = false;
-		bool m_DiskExists = false;
 
 		Ref<SceneRenderer> m_PreviewRenderer;
 		void* m_PreviewGpuDevice = nullptr;
@@ -141,6 +150,16 @@ namespace World
 		glm::vec2 m_LastMouse { 0.0f };
 
 		bool m_Dirty = false;
+		bool m_ReadOnly = false;
+		uint64_t m_Revision = 0;
+		std::string m_Baseline;
+		CommandHistory m_History;
+		EditorDocument* m_FullDocument = nullptr;
+		CommandHistory* m_FullHistory = nullptr;
+		Entity* m_FullSelection = nullptr;
+		uint64_t m_LastFullRevision = 0;
+		std::function<void()> m_ContinueDrag;
+		entt::entity m_DragEntity = entt::null;
 		std::string m_LastSavedText;
 		std::string m_AssetWarning;
 	};

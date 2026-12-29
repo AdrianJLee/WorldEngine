@@ -1,4 +1,7 @@
 #include "wldpch.h"
+#include "WUI/Panels/SpriteAssetSafety.h"
+#include "WUI/Panels/MaterialEditorPanel_DraftIO.h"
+#include "WUI/Common/AssetSearchIndex.h"
 #include "WUI/Panels/SpriteEditorLayout.h"
 #include "WUI/Common/PanelTargets.h"
 #include "WUI/Panels/TilemapEditorPanel.h"
@@ -14,17 +17,44 @@
 #include "WUI/Common/AssetReferenceField.h"
 #include "World/WUI/WuiLocalization.h"
 #include "World/Core/StringPool.h"
+#include <yaml-cpp/yaml.h>
 
 #include <filesystem>
 #include <algorithm>
 #include <sstream>
 #include <iomanip>
 #include <cmath>
+#include <string_view>
 
 namespace World
 {
 	namespace
 	{
+		// yaml-cpp builds a node for every tile and every collision flag.
+		// Bound that working set independently of the runtime's map format.
+		constexpr int64_t kMaxEditCells = 512 * 512;
+		constexpr uintmax_t kMaxMapBytes = 8 * 1024 * 1024;
+
+		// The serializer writes dimensions before either array. Reject large
+		// maps from that bounded prefix before yaml-cpp expands two nodes per
+		// cell on the UI thread. Reordered/legacy documents still go through
+		// the full deserializer and its mandatory size and shape checks.
+		bool HeaderExceedsEditBudget(const std::string& source)
+		{
+			const std::string_view prefix = std::string_view(source).substr(0, 64 * 1024);
+			const auto end = std::min(prefix.find("\nTiles:"), prefix.find("\nCollisionMask:"));
+			if (end == std::string_view::npos) return false;
+			try
+			{
+				const auto header = YAML::Load(source.substr(0, end));
+				if (!header.IsMap() || !header["Width"] || !header["Height"]) return false;
+				const auto width = header["Width"].as<uint32_t>();
+				const auto height = header["Height"].as<uint32_t>();
+				return !width || !height || static_cast<uint64_t>(width) * height > kMaxEditCells;
+			}
+			catch (const YAML::Exception&) { return false; }
+		}
+
 		std::string TileAssetPath(std::string path)
 		{
 			std::replace(path.begin(), path.end(), '\\', '/');
@@ -78,31 +108,7 @@ namespace World
 
 	std::filesystem::path TilemapEditorPanel::ResolvePhysicalPath() const
 	{
-		const auto p = std::filesystem::u8path(m_LogicalPath);
-		if (std::filesystem::exists(p))
-			return std::filesystem::absolute(p);
-		std::filesystem::path fromProj = Paths::ProjectDir() / p;
-		if (std::filesystem::exists(fromProj))
-			return std::filesystem::absolute(fromProj);
-		std::filesystem::path fromAssetRoot = Paths::AssetRoot() / p;
-		if (std::filesystem::exists(fromAssetRoot))
-			return std::filesystem::absolute(fromAssetRoot);
-		const std::string s = m_LogicalPath;
-		if (s.rfind("engine/", 0) == 0 || s.rfind("engine\\", 0) == 0)
-		{
-			std::filesystem::path stripped = Paths::EngineContentRoot() / s.substr(7);
-			if (std::filesystem::exists(stripped))
-				return std::filesystem::absolute(stripped);
-		}
-		if (s.rfind("assets/", 0) == 0 || s.rfind("assets\\", 0) == 0)
-		{
-			std::filesystem::path stripped = Paths::AssetRoot() / s.substr(7);
-			if (std::filesystem::exists(stripped))
-				return std::filesystem::absolute(stripped);
-		}
-		if (!p.is_absolute())
-			return Paths::ProjectDir() / p;
-		return p;
+		return SpriteFiles::Resolve(m_LogicalPath);
 	}
 
 	void TilemapEditorPanel::EnsureAtlasAndTextureLoaded(std::shared_ptr<TextureAtlas> validated)
@@ -130,6 +136,36 @@ namespace World
 
 	bool TilemapEditorPanel::Reload(std::string* message)
 	{
+		try
+		{
+			const auto file = std::filesystem::canonical(ResolvePhysicalPath());
+			if (std::filesystem::file_size(file) > kMaxMapBytes)
+				throw std::runtime_error(SpriteFiles::Text("超过 8 MiB 编辑预算，只读。", "Read only. Exceeds 8 MiB editing budget."));
+			auto source = SpriteFiles::ReadSource(file);
+			auto candidate = std::make_shared<Tilemap>();
+			const auto reason = SpriteFiles::Text("格式错误或超过 262144 格的预算。", "Invalid format or more than 262144 cells.");
+			if (HeaderExceedsEditBudget(source) || !candidate->DeserializeYaml(source, kMaxEditCells))
+				throw std::runtime_error(SpriteFiles::Text("资产无效，原文件受保护。", "Invalid asset. Original protected. ") + reason);
+			m_OriginalFile = file;
+			m_OriginalBytes = std::move(source);
+			m_Tilemap = std::move(candidate);
+		}
+		catch (const std::exception& error)
+		{
+			m_StatusFeedback = std::string(error.what()) + " · " + m_LogicalPath;
+			if (message) *message = m_StatusFeedback;
+			return false;
+		}
+		ResetAfterLoad();
+		m_Dirty = false;
+		if (m_Tilemap->GetRuleTilePath().empty() || m_ActiveRuleTile)
+			m_StatusFeedback = Wui::TrFormat("panel.sprite_tools.map.loaded", "Loaded {w} × {h} map", { { "w", std::to_string(m_Tilemap->GetWidth()) }, { "h", std::to_string(m_Tilemap->GetHeight()) } });
+		if (message) *message = m_StatusFeedback;
+		return true;
+	}
+
+	void TilemapEditorPanel::ResetAfterLoad()
+	{
 		m_AssetHistory.Clear();
 		m_ActiveRuleTile.reset();
 		m_ActiveRuleTilePath.clear();
@@ -138,14 +174,6 @@ namespace World
 		m_LoadedAtlasPath.clear();
 		m_GpuTexture.reset();
 		m_UiTextureId = 0;
-		const auto phys = ResolvePhysicalPath();
-		m_Tilemap = Tilemap::LoadFromFile(phys.u8string());
-		if (!m_Tilemap)
-		{
-			m_StatusFeedback = Wui::TrFormat("panel.sprite_tools.map.load_failed", "Cannot load map {path}", { { "path", m_LogicalPath } });
-			if (message) *message = m_StatusFeedback;
-			return false;
-		}
 
 		m_EditName = m_Tilemap->GetName();
 		m_EditAtlasPath = m_Tilemap->GetAtlasPath();
@@ -159,10 +187,35 @@ namespace World
 		if (!rulePath.empty())
 			BindRuleTile(rulePath, ReadMapRule(rulePath, m_EditAtlasPath, m_Atlas), false);
 		m_HasRectStart = false;
-		m_Dirty = false;
-		if (rulePath.empty() || m_ActiveRuleTile)
-			m_StatusFeedback = Wui::TrFormat("panel.sprite_tools.map.loaded", "Loaded {w} × {h} map", { { "w", std::to_string(m_Tilemap->GetWidth()) }, { "h", std::to_string(m_Tilemap->GetHeight()) } });
-		if (message) *message = m_StatusFeedback;
+		m_ChooseVersion = false;
+	}
+
+	void TilemapEditorPanel::CollectDrafts(PanelHost&, std::vector<EditorDraft>& out)
+	{
+		if (!m_Dirty || !m_Tilemap) return;
+		out.push_back({m_LogicalPath, m_LogicalPath, m_Revision,
+			[this](std::string& message) { return Save(&message); },
+			[this] { Reload(); },
+			[this] { return AssetDraftIO::Pack({m_OriginalBytes, m_Tilemap->SerializeYaml()}); }});
+	}
+
+	bool TilemapEditorPanel::RestoreDraft(PanelHost&, const std::string& key, const std::string& bytes, std::string& error)
+	{
+		std::string baseline, draft;
+		auto candidate = std::make_shared<Tilemap>();
+		if (key != m_LogicalPath || m_Dirty || !m_Tilemap
+			|| !AssetDraftIO::Unpack(bytes, {&baseline, &draft}) || baseline.empty()
+			|| !candidate->DeserializeYaml(draft, kMaxEditCells))
+		{
+			error = SpriteFiles::Text("无法恢复草稿 ", "Cannot restore draft ") + key;
+			return false;
+		}
+		const bool conflict = m_OriginalBytes != baseline;
+		m_OriginalBytes = std::move(baseline);
+		m_Tilemap = std::move(candidate);
+		ResetAfterLoad();
+		MarkEdited();
+		m_StatusFeedback = conflict ? SpriteFiles::Changed() : SpriteFiles::Text("已恢复草稿", "Draft restored");
 		return true;
 	}
 
@@ -179,16 +232,15 @@ namespace World
 			m_Tilemap->SetName(m_EditName);
 		m_Tilemap->SetAtlasPath(m_EditAtlasPath);
 		m_Tilemap->SetRuleTilePath(m_ActiveRuleTilePath);
-		const uint32_t targetW = static_cast<uint32_t>(std::clamp<int64_t>(m_EditGridW, 1, 128));
-		const uint32_t targetH = static_cast<uint32_t>(std::clamp<int64_t>(m_EditGridH, 1, 128));
-		if (targetW != m_Tilemap->GetWidth() || targetH != m_Tilemap->GetHeight())
-			m_Tilemap->Resize(targetW, targetH);
-		m_Tilemap->SetCellSize({ std::max(0.05f, m_EditCellW), std::max(0.05f, m_EditCellH) });
-
-		const auto phys = ResolvePhysicalPath();
-		if (!m_Tilemap->SaveToFile(phys.u8string()))
+		if (m_EditGridW != m_Tilemap->GetWidth() || m_EditGridH != m_Tilemap->GetHeight())
 		{
-			m_StatusFeedback = Wui::TrFormat("panel.sprite_tools.save_failed", "Failed to save {path}", { { "path", phys.u8string() } });
+			m_StatusFeedback = SpriteFiles::Text("请先确认或取消尺寸调整。", "Confirm or cancel the resize first.");
+			if (message) *message = m_StatusFeedback;
+			return false;
+		}
+
+		if (!SpriteFiles::Save(*m_Tilemap, ResolvePhysicalPath(), m_OriginalFile, m_OriginalBytes, m_StatusFeedback))
+		{
 			if (message) *message = m_StatusFeedback;
 			return false;
 		}
@@ -329,7 +381,7 @@ namespace World
 			if (m_ActiveRuleTile)
 				m_Tilemap->ApplyRuleTileAt(static_cast<int>(x), static_cast<int>(y), *m_ActiveRuleTile);
 		}
-		m_Dirty = true;
+		MarkEdited();
 	}
 
 	void TilemapEditorPanel::FillRectCells(uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1, uint16_t tileId, bool setSolid)
@@ -337,7 +389,7 @@ namespace World
 		if (!m_Tilemap)
 			return;
 		m_Tilemap->FillRect(x0, y0, x1, y1, tileId, setSolid);
-		m_Dirty = true;
+		MarkEdited();
 	}
 
 	void TilemapEditorPanel::FloodFillCells(uint32_t startX, uint32_t startY, uint16_t tileId, bool setSolid)
@@ -345,7 +397,7 @@ namespace World
 		if (!m_Tilemap)
 			return;
 		m_Tilemap->FloodFill(startX, startY, tileId, setSolid);
-		m_Dirty = true;
+		MarkEdited();
 	}
 
 	void TilemapEditorPanel::ClearAll()
@@ -354,7 +406,7 @@ namespace World
 			return;
 		m_Tilemap->Clear();
 		m_HasRectStart = false;
-		m_Dirty = true;
+		MarkEdited();
 		m_StatusFeedback = Wui::Tr("panel.sprite_tools.map.cleared", "Cleared all tiles and collision layers");
 	}
 
@@ -364,9 +416,31 @@ namespace World
 		Wui::PanelBackground(ctx, rect, theme.PanelBg);
 
 		if (!m_Tilemap)
-			m_Tilemap = std::make_shared<Tilemap>(
-				std::filesystem::u8path(m_LogicalPath).stem().u8string(),
-				static_cast<uint32_t>(m_EditGridW), static_cast<uint32_t>(m_EditGridH));
+		{
+			const Wui::WuiRect info {rect.X + 8, rect.Y + 8, rect.W - 16, 24};
+			SpriteFiles::Readout(ctx, "tilemap.load.error", info, m_StatusFeedback, theme.Danger, theme.FontSizeBody);
+			Wui::Tooltip(ctx, info, m_StatusFeedback);
+			Editor::AdaptiveToolbar bar(ctx, {rect.X + 8, rect.Y + 40, rect.W - 16, 0});
+			const auto retry = SpriteFiles::Text("重试", "Retry");
+			const auto copy = SpriteFiles::Text("另存原文件副本", "Save unmodified copy");
+			const auto save = Wui::Tr("panel.sprite_tools.tilemap.save", "Save Map");
+			Wui::ButtonEx(ctx, Wui::HashId("tilemap.btn.save"), bar.Button(save), save, theme, false, false, m_StatusFeedback);
+			if (Wui::Button(ctx, Wui::HashId("tilemap.retry"), bar.Button(retry), retry, theme)) Reload();
+			if (Wui::Button(ctx, Wui::HashId("tilemap.copy"), bar.Button(copy), copy, theme))
+			{
+				try
+				{
+					const auto source = ResolvePhysicalPath();
+					const auto copyTo = SpriteFiles::CopyPath(source);
+					if (!SpriteFiles::WritableProjectAsset(copyTo)) throw std::runtime_error(SpriteFiles::WriteFailure());
+					std::filesystem::copy_file(source, copyTo);
+					Editor::AssetSearch::Invalidate();
+					host.Notify(copyTo.generic_u8string());
+				}
+				catch (const std::exception& e) { host.Notify(e.what()); }
+			}
+			return;
+		}
 
 		const bool changedAtlas = m_EditAtlasPath != m_Tilemap->GetAtlasPath();
 		EnsureAtlasAndTextureLoaded();
@@ -380,21 +454,43 @@ namespace World
 		const auto place = Wui::Tr("asset.atlas.place", "Place in Current Scene");
 		const auto save = Wui::Tr("panel.sprite_tools.tilemap.save", "Save Map");
 		const SpriteEditor::Header header(ctx, rect, theme, m_LogicalPath, place, save);
-		if (Wui::ButtonEx(ctx, Wui::HashId("tilemap.btn.instantiate"), header.Place, place, theme,
-			!host.IsReadOnlyMode(), false, Wui::Tr("panel.sprite_tools.tilemap.place_tip", "Create a tilemap in the current scene")))
+		bool placeRequested = false;
+		if (!m_ChooseVersion && Wui::ButtonEx(ctx, Wui::HashId("tilemap.btn.instantiate"), header.Place, place, theme,
+			!host.IsReadOnlyMode() && m_EditGridW == m_Tilemap->GetWidth() && m_EditGridH == m_Tilemap->GetHeight(), false, Wui::Tr("panel.sprite_tools.tilemap.place_tip", "Create a tilemap in the current scene")))
 		{
-			if (m_Dirty && !Save())
-				host.Notify(m_StatusFeedback);
-			else if (auto scene = host.GetActiveScene())
+			m_ChooseVersion = m_Dirty;
+			placeRequested = !m_Dirty;
+		}
+		if (m_ChooseVersion)
+		{
+			const auto choice = SpriteFiles::ChooseVersion(ctx, {rect.X, header.Bottom, rect.W, rect.H}, theme,
+				"tilemap.version", place + " · " + m_LogicalPath);
+			if (choice == SpriteFiles::Choice::None) return;
+			m_ChooseVersion = false;
+			if (choice == SpriteFiles::Choice::Cancel || host.IsReadOnlyMode()) return;
+			if (choice == SpriteFiles::Choice::Save && !Save()) { host.Notify(m_StatusFeedback); return; }
+			placeRequested = true;
+		}
+		if (placeRequested)
+		{
+			Tilemap saved;
+			try
 			{
-				const std::string entName = !m_EditName.empty()
-					? m_EditName
+				if (std::filesystem::canonical(ResolvePhysicalPath()) != m_OriginalFile
+					|| !saved.DeserializeYaml(SpriteFiles::ReadSource(m_OriginalFile))) throw std::runtime_error(SpriteFiles::Changed());
+				Tilemap::ClearCache();
+			}
+			catch (const std::exception& e) { host.Notify(e.what()); return; }
+			if (auto scene = host.GetActiveScene())
+			{
+				const std::string entName = !saved.GetName().empty()
+					? saved.GetName()
 					: std::filesystem::u8path(m_LogicalPath).stem().u8string();
 				Entity ent = Entity::CreateEntity(scene.get(), entName);
 				ent.AddComponent<TransformComponent>();
 				auto& tc = ent.AddComponent<TilemapComponent>();
 				tc.Tilemap.Path = StringPool::Get().InternPath(m_LogicalPath);
-				tc.CellSize = { m_EditCellW, m_EditCellH };
+				tc.CellSize = saved.GetCellSize();
 				tc.GenerateCollision = true;
 
 				auto& rb = ent.AddComponent<RigidBody2DComponent>();
@@ -476,7 +572,7 @@ namespace World
 			if (m_ActiveRuleTile)
 			{
 				m_Tilemap->ApplyRuleTile(*m_ActiveRuleTile);
-				m_Dirty = true;
+				MarkEdited();
 				m_StatusFeedback = Wui::Tr("panel.tilemap.rule.applied", "Applied the current rules to the entire map.");
 			}
 		}
@@ -487,7 +583,7 @@ namespace World
 		const float bodyY = bar.Y + bar.H + 8;
 		if (bodyY + 8 >= rect.Y + rect.H) return;
 		SpriteEditor::Columns columns(ctx, { rect.X + 8, bodyY, rect.W - 16, rect.Y + rect.H - bodyY - 8 },
-			theme, m_PanelId, 352, 292, 280, 424, 320, m_BodyScroll);
+			theme, m_PanelId, 352, 292, 280, 484, 320, m_BodyScroll);
 		const auto& leftCol = columns.Left;
 		Wui::PanelBackground(ctx, leftCol, theme.ContentBg, 4.0f);
 
@@ -525,7 +621,7 @@ namespace World
 			if (m_Tilemap)
 			{
 				m_Tilemap->SetGridType(static_cast<TilemapGridType>(currentTopo));
-				m_Dirty = true;
+				MarkEdited();
 			}
 		}
 		lY += 28.0f;
@@ -564,12 +660,12 @@ namespace World
 						return false;
 					m_Tilemap->SetAtlasPath(replacement);
 					EnsureAtlasAndTextureLoaded();
-					m_Dirty = true;
+					MarkEdited();
 					return true;
 				});
 			m_Tilemap->SetAtlasPath(atlasPath);
 			EnsureAtlasAndTextureLoaded(std::move(validatedAtlas));
-			m_Dirty = true;
+			MarkEdited();
 			m_StatusFeedback.clear();
 		}
 
@@ -587,23 +683,46 @@ namespace World
 		const float halfFieldW = std::max(0.0f, rowW - 4) * 0.5f;
 		const Wui::WuiRect gwRect { fieldX, lY, halfFieldW, 24 };
 		const Wui::WuiRect ghRect { fieldX + 4 + halfFieldW, lY, halfFieldW, 24 };
-		Wui::Tooltip(ctx, gwRect, Wui::Tr("panel.sprite_tools.map.grid_w", "Map width in tiles (1-128)"));
-		Wui::Tooltip(ctx, ghRect, Wui::Tr("panel.sprite_tools.map.grid_h", "Map height in tiles (1-128)"));
-		int64_t oldGW = m_EditGridW;
-		int64_t oldGH = m_EditGridH;
-		const bool gridWidthChanged = Wui::DragInt(ctx, Wui::HashId("tilemap.field.grid_w"), gwRect, m_EditGridW, 1, 128, theme);
-		const bool gridHeightChanged = Wui::DragInt(ctx, Wui::HashId("tilemap.field.grid_h"), ghRect, m_EditGridH, 1, 128, theme);
-		if (gridWidthChanged || gridHeightChanged)
+		const auto limitHint = SpriteFiles::Text("宽 × 高最多 262144 格。确认后调整尺寸。", "Width × height up to 262144 cells. Confirm to resize.");
+		Wui::Tooltip(ctx, gwRect, limitHint);
+		Wui::Tooltip(ctx, ghRect, limitHint);
+		Wui::DragInt(ctx, Wui::HashId("tilemap.field.grid_w"), gwRect, m_EditGridW, 1, kMaxEditCells, theme);
+		Wui::DragInt(ctx, Wui::HashId("tilemap.field.grid_h"), ghRect, m_EditGridH, 1, kMaxEditCells, theme);
+		lY += 28;
+		if (m_EditGridW != m_Tilemap->GetWidth() || m_EditGridH != m_Tilemap->GetHeight())
 		{
-			m_EditGridW = std::clamp<int64_t>(m_EditGridW, 1, 128);
-			m_EditGridH = std::clamp<int64_t>(m_EditGridH, 1, 128);
-			if (m_EditGridW != oldGW || m_EditGridH != oldGH)
+			const bool valid = m_EditGridW > 0 && m_EditGridH > 0 && m_EditGridW <= kMaxEditCells / m_EditGridH;
+			uint32_t tiles = 0, collisions = 0;
+			for (uint32_t y = 0; y < m_Tilemap->GetHeight(); ++y)
+				for (uint32_t x = 0; x < m_Tilemap->GetWidth(); ++x)
+					if (x >= m_EditGridW || y >= m_EditGridH)
+					{
+						tiles += m_Tilemap->GetTile(x, y) != 0;
+						collisions += m_Tilemap->IsSolid(x, y);
+					}
+			const auto loss = !valid ? limitHint : SpriteFiles::Text("将移除图块 ", "Tiles lost ") + std::to_string(tiles)
+				+ SpriteFiles::Text(" · 碰撞格 ", " · Collisions lost ") + std::to_string(collisions);
+			const Wui::WuiRect warning {leftCol.X + 8, lY, leftCol.W - 16, 24};
+			SpriteFiles::Readout(ctx, "tilemap.resize.loss", warning, loss, (tiles || collisions || !valid) ? theme.Danger : theme.Text, theme.FontSizeBody);
+			Wui::Tooltip(ctx, warning, loss);
+			lY += 28;
+			const float width = (warning.W - 4) * 0.5f;
+			if (Wui::Button(ctx, Wui::HashId("tilemap.resize.cancel"), {warning.X, lY, width, 24},
+				SpriteFiles::Text("取消", "Cancel"), theme))
+			{
+				m_EditGridW = m_Tilemap->GetWidth();
+				m_EditGridH = m_Tilemap->GetHeight();
+			}
+			if (Wui::ButtonEx(ctx, Wui::HashId("tilemap.resize.confirm"), {warning.X + width + 4, lY, width, 24},
+				SpriteFiles::Text("确认调整", "Resize"), theme, valid, false, loss))
 			{
 				m_Tilemap->Resize(static_cast<uint32_t>(m_EditGridW), static_cast<uint32_t>(m_EditGridH));
-				m_Dirty = true;
+				m_HasRectStart = false;
+				m_AssetHistory.Clear();
+				MarkEdited();
 			}
+			lY += 28;
 		}
-		lY += 28.0f;
 
 		// Cell Size W & H
 		drawLabel(cellSize);
@@ -613,14 +732,14 @@ namespace World
 		Wui::Tooltip(ctx, chRect, Wui::Tr("panel.sprite_tools.map.cell_h", "Cell height in meters"));
 		float oldCW = m_EditCellW;
 		float oldCH = m_EditCellH;
-		const bool cellWidthChanged = Wui::DragFloat(ctx, Wui::HashId("tilemap.field.cell_w"), cwRect, m_EditCellW, 0.05f, 0.05f, 64.0f, theme);
-		const bool cellHeightChanged = Wui::DragFloat(ctx, Wui::HashId("tilemap.field.cell_h"), chRect, m_EditCellH, 0.05f, 0.05f, 64.0f, theme);
+		const bool cellWidthChanged = Wui::DragFloat(ctx, Wui::HashId("tilemap.field.cell_w"), cwRect, m_EditCellW, 0.01f, std::min(0.0001f, oldCW), std::max(64.0f, oldCW), theme);
+		const bool cellHeightChanged = Wui::DragFloat(ctx, Wui::HashId("tilemap.field.cell_h"), chRect, m_EditCellH, 0.01f, std::min(0.0001f, oldCH), std::max(64.0f, oldCH), theme);
 		if (cellWidthChanged || cellHeightChanged)
 		{
 			if (m_EditCellW != oldCW || m_EditCellH != oldCH)
 			{
 				m_Tilemap->SetCellSize({ m_EditCellW, m_EditCellH });
-				m_Dirty = true;
+				MarkEdited();
 			}
 		}
 		lY += 28.0f;
@@ -662,7 +781,7 @@ namespace World
 			};
 			auto before = capture();
 			BindRuleTile(rulePath, std::move(validatedRule), true);
-			m_Dirty = true;
+			MarkEdited();
 			m_AssetHistory.Push(ruleLabel, std::move(before), capture(), [this](const RuleBinding& expected, const RuleBinding& replacement)
 			{
 				if (!m_Tilemap || m_Tilemap->GetRuleTilePath() != expected.Path || m_Tilemap->GetWidth() != expected.Width
@@ -676,7 +795,7 @@ namespace World
 				for (uint32_t y = 0; y < m_Tilemap->GetHeight(); ++y)
 					for (uint32_t x = 0; x < replacement.Width; ++x)
 						m_Tilemap->SetTile(x, y, replacement.Tiles[static_cast<size_t>(y) * replacement.Width + x]);
-				m_Dirty = true;
+				MarkEdited();
 				m_StatusFeedback.clear();
 				return true;
 			});
@@ -736,7 +855,7 @@ namespace World
 						if (m_Tilemap)
 						{
 							m_Tilemap->ApplyRuleTile(*m_ActiveRuleTile);
-							m_Dirty = true;
+							MarkEdited();
 						}
 						m_StatusFeedback = Wui::TrFormat("panel.sprite_tools.map.bound", "Bound {slot} to tile #{tile}", { { "slot", spec.name }, { "tile", std::to_string(m_SelectedTileId) } });
 					}
@@ -769,7 +888,7 @@ namespace World
 			{
 				m_RuleSlotTiles[9] = static_cast<uint16_t>(std::max(1, m_SelectedTileId));
 				RebuildRuleTileFromSlots();
-				if (m_Tilemap) { m_Tilemap->ApplyRuleTile(*m_ActiveRuleTile); m_Dirty = true; }
+				if (m_Tilemap) { m_Tilemap->ApplyRuleTile(*m_ActiveRuleTile); MarkEdited(); }
 			}
 
 			Wui::Tooltip(ctx, innerRect, Wui::Tr("panel.sprite_tools.map.inner_tip", "Bind the selected tile for inner corners."));
@@ -777,7 +896,7 @@ namespace World
 			{
 				m_RuleSlotTiles[10] = static_cast<uint16_t>(std::max(1, m_SelectedTileId));
 				RebuildRuleTileFromSlots();
-				if (m_Tilemap) { m_Tilemap->ApplyRuleTile(*m_ActiveRuleTile); m_Dirty = true; }
+				if (m_Tilemap) { m_Tilemap->ApplyRuleTile(*m_ActiveRuleTile); MarkEdited(); }
 			}
 
 			Wui::Tooltip(ctx, seqRect, Wui::Tr("panel.sprite_tools.map.sequence_tip", "Assign the selected tiles to the rule slots in sequence"));
@@ -799,7 +918,7 @@ namespace World
 				m_RuleSlotTiles[10] = wrapT(base + 9);
 				m_RuleSlotTiles[9]  = wrapT(base + 15);
 				RebuildRuleTileFromSlots();
-				if (m_Tilemap) { m_Tilemap->ApplyRuleTile(*m_ActiveRuleTile); m_Dirty = true; }
+				if (m_Tilemap) { m_Tilemap->ApplyRuleTile(*m_ActiveRuleTile); MarkEdited(); }
 				m_StatusFeedback = Wui::TrFormat("panel.sprite_tools.map.assigned", "Assigned 3×3 rules starting at tile #{tile}", { { "tile", std::to_string(base) } });
 			}
 			lY += cellH3 + 8.0f;
@@ -1036,8 +1155,10 @@ namespace World
 				{
 					const Wui::WuiRect cellRect = getCellScreenRect(x, y);
 
-					if (cellRect.X + cellRect.W < innerCanvas.X - 32.0f || cellRect.X > innerCanvas.X + innerCanvas.W + 32.0f ||
-						cellRect.Y + cellRect.H < innerCanvas.Y - 32.0f || cellRect.Y > innerCanvas.Y + innerCanvas.H + 32.0f)
+					const Wui::WuiRect bounds = activeGridType == TilemapGridType::Orthogonal
+						? cellRect : Wui::WuiRect { cellRect.X - topoCellSize.x * .5f, cellRect.Y - topoCellSize.y * .5f,
+							cellRect.W + topoCellSize.x, cellRect.H + topoCellSize.y };
+					if (!ctx.ClipAllows(bounds))
 					{
 						continue;
 					}
@@ -1061,7 +1182,7 @@ namespace World
 						{
 							Wui::PanelBackground(ctx,
 								{ cellRect.X + 1.0f, cellRect.Y + 1.0f, std::max(1.0f, cellRect.W - 2.0f), std::max(1.0f, cellRect.H - 2.0f) },
-								theme.Accent, 1.0f);
+								theme.Accent, 0.0f);
 						}
 					}
 
@@ -1069,9 +1190,11 @@ namespace World
 					{
 						if (activeGridType == TilemapGridType::Orthogonal)
 						{
+							// A rounded WUI outline costs 72 quads per tile.
+							// Rectilinear cells and merged bounds have square corners.
 							Wui::HighlightOutline(ctx,
 								{ cellRect.X + 1.0f, cellRect.Y + 1.0f, std::max(1.0f, cellRect.W - 2.0f), std::max(1.0f, cellRect.H - 2.0f) },
-								{ 0.95f, 0.38f, 0.18f, 0.85f }, 1.0f, 1.5f);
+								{ 0.95f, 0.38f, 0.18f, 0.85f }, 0.0f, 1.5f);
 						}
 						else
 						{
@@ -1113,7 +1236,10 @@ namespace World
 				{
 					for (uint32_t x = 0; x < gridW; ++x)
 					{
-						drawCellPolygonOutline(x, y, gridLineCol, 1.0f);
+						const auto cell = getCellScreenRect(x, y);
+						if (cell.X + cell.W >= innerCanvas.X - 32 && cell.X <= innerCanvas.X + innerCanvas.W + 32
+							&& cell.Y + cell.H >= innerCanvas.Y - 32 && cell.Y <= innerCanvas.Y + innerCanvas.H + 32)
+							drawCellPolygonOutline(x, y, gridLineCol, 1.0f);
 					}
 				}
 			}
@@ -1127,7 +1253,9 @@ namespace World
 					const float sy = gridOriginY + mr.Y * cellPx;
 					const float sw = mr.Width * cellPx;
 					const float sh = mr.Height * cellPx;
-					Wui::HighlightOutline(ctx, { sx, sy, sw, sh }, mergedCol, 2.0f, 2.0f);
+					const Wui::WuiRect box { sx, sy, sw, sh };
+					if (ctx.ClipAllows(box))
+						Wui::HighlightOutline(ctx, box, mergedCol, 0.0f, 2.0f);
 				}
 			}
 
@@ -1250,7 +1378,7 @@ namespace World
 					{
 						const bool nextSolid = !m_Tilemap->IsSolid(gx, gy);
 						m_Tilemap->SetSolid(gx, gy, nextSolid);
-						m_Dirty = true;
+						MarkEdited();
 					}
 				}
 			}

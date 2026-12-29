@@ -8,6 +8,9 @@
 #include "World/Scene/Components.h"
 #include "World/Scene/Hierarchy.h"
 #include "World/Command/CommandHistory.h"
+#include "World/Level/PhysicsPainter.h"
+#include "World/Renderer/Mesh.h"
+#include <map>
 
 #include <random>
 #include <cmath>
@@ -18,6 +21,24 @@
 
 namespace World
 {
+	namespace
+	{
+		class PaintStroke final : public IEditorCommand
+		{
+		public:
+			PaintStroke(const Ref<Scene>& scene, std::shared_ptr<CompoundCommand> commands)
+				: m_Scene(scene), m_Commands(std::move(commands)) {}
+			void Execute() override { if (auto scene = m_Scene.lock()) m_Commands->Redo(); }
+			void Undo() override { if (auto scene = m_Scene.lock()) m_Commands->Undo(); }
+			std::string_view GetName() const override { return "Physics Brush Stroke"; }
+			size_t GetMemorySize() const override { return sizeof(*this) + m_Commands->GetMemorySize(); }
+
+		private:
+			std::weak_ptr<Scene> m_Scene;
+			std::shared_ptr<CompoundCommand> m_Commands;
+		};
+	}
+
 	PhysicsPainterPanel::PhysicsPainterPanel() = default;
 	PhysicsPainterPanel::PhysicsPainterPanel(PanelHost&) {}
 
@@ -30,7 +51,10 @@ namespace World
 		const float pad = 8.0f;
 		const float startX = rect.X + pad;
 		const float contentW = std::max(100.0f, rect.W - pad * 2.0f);
-		float curY = rect.Y + 6.0f;
+		const bool zh = Wui::GetLanguage().rfind("zh", 0) == 0;
+		const float scrollHeight = 548.0f;
+		if (!Wui::BeginScrollArea(ctx, rect, scrollHeight, m_ScrollY, theme, Wui::HashId("painter.scroll"))) return;
+		float curY = rect.Y + 8.0f - m_ScrollY;
 
 		const Wui::WuiRect bannerRect { startX, curY, contentW, 36.0f };
 		const Wui::WuiColor bannerBg = s_Active
@@ -42,8 +66,9 @@ namespace World
 		const std::string statusTitle = s_Active
 			? Wui::Tr("panel.physics_painter.status.active", "[已激活] 点击视口可在地面或网格上投射散布物体")
 			: Wui::Tr("panel.physics_painter.status.inactive", "[未激活] 点击右侧按钮开启视口画笔");
-		Wui::Label(ctx, { bannerRect.X + 10.0f, bannerRect.Y + 10.0f }, statusTitle,
-			s_Active ? theme.Success : theme.TextMuted, 13.0f);
+		Wui::Label(ctx, { bannerRect.X + 8.0f, bannerRect.Y + 8.0f },
+			Wui::EllipsizeMiddleToWidth(ctx, statusTitle, std::max(1.0f, contentW - 124.0f), theme.FontSizeSmall),
+			s_Active ? theme.Success : theme.TextMuted, theme.FontSizeSmall);
 
 		const float toggleBtnW = 100.0f;
 		const Wui::WuiRect toggleBtnRect { bannerRect.X + bannerRect.W - toggleBtnW - 6.0f, bannerRect.Y + 6.0f, toggleBtnW, 24.0f };
@@ -185,135 +210,205 @@ namespace World
 		}
 		curY += modelCardRect.H + 12.0f;
 
-		char statBuf[128];
-		std::snprintf(statBuf, sizeof(statBuf), "%s: %zu", Wui::Tr("panel.physics_painter.stat.painted", "本次会话已散布实体").c_str(), s_TotalPaintedCount);
-		Wui::Label(ctx, { startX, curY + 2.0f }, statBuf, theme.TextMuted, theme.FontSizeSmall);
-
-		const float clearBtnW = 120.0f;
-		const Wui::WuiRect clearBtnRect { startX + contentW - clearBtnW, curY, clearBtnW, 22.0f };
-		if (Wui::Button(ctx, Wui::HashId("painter.clear_btn"), clearBtnRect, Wui::Tr("panel.physics_painter.btn.clear", "清空全部已画物体"), theme))
+		const auto scene = host.GetActiveScene();
+		if (m_BatchScene.lock() != scene)
 		{
-			Ref<Scene> sc = host.GetActiveScene();
-			if (sc)
-			{
-				sc->DeferStructuralChange([](Scene& s) {
-					std::vector<Entity> toDestroy;
-					for (const auto h : s.GetRegistry().view<TagComponent>())
-					{
-						Entity e(&s, h);
-						if (StringPool::Get().NameOf(e.GetComponent<TagComponent>().Tag).find("Painted_") == 0)
-							toDestroy.push_back(e);
-					}
-					for (auto& e : toDestroy)
-						s.DestroyEntity(e);
-				});
-				s_TotalPaintedCount = 0;
-				host.Notify("Cleared all scattered objects");
-				host.MarkDocumentDirty();
-			}
+			m_BatchScene = scene;
+			m_SelectedBatch = 0;
+			m_ObservedBatch = 0;
 		}
-		Wui::Tooltip(ctx, clearBtnRect, "Painted_");
+		std::map<uint64_t, std::vector<entt::entity>> batches;
+		if (scene)
+		{
+			for (auto [handle, origin] : std::as_const(*scene).GetRegistry().view<PhysicsPaintSourceComponent>().each())
+				if (origin.Batch) batches[origin.Batch].push_back(handle);
+		}
+		if (m_ObservedBatch != s_LastBatch && batches.count(s_LastBatch))
+			m_SelectedBatch = m_ObservedBatch = s_LastBatch;
+		if (!batches.count(m_SelectedBatch))
+			m_SelectedBatch = batches.size() == 1 ? batches.begin()->first : 0;
+
+		std::vector<std::string> names { zh ? "请选择一个批次…" : "Choose a paint batch…" };
+		std::vector<uint64_t> ids { 0 };
+		int index = 0;
+		for (const auto& [batch, handles] : batches)
+		{
+			if (batch == m_SelectedBatch) index = static_cast<int>(ids.size());
+			ids.push_back(batch);
+			names.push_back(std::to_string(batch) + " · " + std::to_string(handles.size()) + (zh ? " 个实体" : " entities"));
+		}
+		Wui::Label(ctx, { startX, curY }, zh ? "按笔触清理 · 仅当前场景" : "Clear a stroke · Current scene only",
+			theme.Accent, theme.FontSizeSmall);
+		curY += 20.0f;
+		if (Wui::Combo(ctx, Wui::HashId("painter.batch"), { startX, curY, contentW, 24.0f }, "", names, index, theme))
+			m_SelectedBatch = ids.at(index);
+		curY += 28.0f;
+		const auto* members = m_SelectedBatch ? &batches.at(m_SelectedBatch) : nullptr;
+		if (members)
+		{
+			const auto text = (zh ? "清理此批次 · " : "Clear this batch · ") + std::to_string(members->size());
+			const Wui::WuiRect button { startX, curY, contentW, 24.0f };
+			if (Wui::Button(ctx, Wui::HashId("painter.clear_btn"), button, text, theme) && scene
+				&& !host.IsReadOnlyMode() && !scene->IsActive())
+			{
+				auto cleanup = std::make_unique<CompoundCommand>("Clear Physics Brush Batch");
+				bool valid = true;
+				for (const auto handle : *members)
+				{
+					Entity entity(scene.get(), handle);
+					const auto* children = scene->GetRegistry().try_get<HierarchyChildrenComponent>(handle);
+					if ((children && !children->Children.empty()) || !entity.HasComponent<UUIDComponent>())
+					{
+						valid = false;
+						break;
+					}
+					auto command = std::make_unique<EntityDestroyCommand>(entity);
+					if (command->GetSnapshotYaml().empty()) { valid = false; break; }
+					cleanup->AddCommand(std::move(command));
+				}
+				if (valid)
+				{
+					const auto selected = host.GetSelectedEntity();
+					if (selected.IsValid() && selected.GetScene() == scene.get()
+						&& std::find(members->begin(), members->end(), static_cast<entt::entity>(selected)) != members->end())
+						host.SetSelectedEntity({});
+					cleanup->Execute();
+					host.PushCommand(std::move(cleanup));
+					host.MarkDocumentDirty();
+					host.Notify(zh ? "已清理该批次，可撤销。" : "Batch cleared. Undo is available.");
+				}
+				else host.Notify(zh ? "批次含子层级或无法备份的实体，未清理。" : "Batch has children or cannot be backed up. No changes.");
+			}
+			Wui::Tooltip(ctx, button, zh ? "仅删除具有此批次标记的实体。Ctrl+Z 可整批恢复。"
+				: "Only entities tagged with this batch ID are removed. Ctrl+Z restores them together.");
+			curY += 28.0f;
+		}
+		const std::string assignment = zh ? "旧对象可在属性中添加“物理画笔来源”并分批。"
+			: "Assign older objects via Physics Paint Source in Properties.";
+		Wui::Label(ctx, { startX, curY }, Wui::EllipsizeMiddleToWidth(ctx, assignment, contentW, theme.FontSizeSmall),
+			theme.TextMuted, theme.FontSizeSmall);
+		Wui::Tooltip(ctx, { startX, curY, contentW, 20.0f }, assignment);
+		Wui::EndScrollArea(ctx);
+		if (rect.H < scrollHeight)
+			Wui::ScrollBar(ctx, Wui::HashId("painter.scrollbar"), { rect.X + rect.W - 8.0f, rect.Y, 8.0f, rect.H },
+				scrollHeight, rect.H, m_ScrollY, theme, false);
 	}
 
-	void PhysicsPainterPanel::PaintAt(Scene& scene, const glm::vec3& center, const glm::vec3& normal, PanelHost& host)
+	void PhysicsPainterPanel::PaintAt(Scene& scene, const glm::vec3& center, const PhysicsPaintSurface& surface,
+		uint64_t batch, std::shared_ptr<CompoundCommand>& stroke, PanelHost& host)
 	{
-		if (s_BrushDensity <= 0)
-			return;
-
-		const float cosSlope = std::clamp(glm::dot(glm::normalize(normal), glm::vec3(0.0f, 1.0f, 0.0f)), -1.0f, 1.0f);
-		const float slopeDeg = std::acos(cosSlope) * 57.2957795f;
-		if (slopeDeg > s_MaxSlope)
-			return;
-
+		if (!batch || host.IsReadOnlyMode() || scene.IsActive() || host.GetActiveScene().get() != &scene) return;
+		MeshBounds prototype;
+		if (s_PresetModelIdx == 3)
+		{
+			const auto mesh = s_CustomModelPath.empty() ? nullptr : Mesh::LoadWModel(s_CustomModelPath);
+			if (!mesh)
+			{
+				host.Notify(Wui::GetLanguage().rfind("zh", 0) == 0 ? "请选择有效模型资产。" : "Choose a valid model asset.");
+				return;
+			}
+			prototype = mesh->GetBounds();
+		}
 		static std::mt19937 s_Rng(1337);
 		std::uniform_real_distribution<float> dist01(0.0f, 1.0f);
+		const auto candidates = PhysicsPainter::ScatterPoints(center, s_BrushRadius,
+			static_cast<uint32_t>(s_BrushDensity), 0.0f, s_Rng());
+		const float minUp = std::cos(glm::radians(s_MaxSlope));
+		std::vector<TerrainRaycastHit> placements;
+		for (const auto& candidate : candidates)
+		{
+			TerrainRaycastHit hit;
+			if (surface.Project(candidate, s_BrushRadius, hit) && hit.Normal.y >= minUp)
+				placements.push_back(hit);
+		}
+		if (placements.empty()) return;
+		const bool first = !stroke;
+		if (first) stroke = std::make_shared<CompoundCommand>("Physics Brush Stroke");
+		for (const auto& hit : placements)
+		{
+			const auto& normal = hit.Normal;
+			Entity spawned = Entity::CreateEntity(&scene, "Painted_" + std::to_string(batch)
+				+ "_" + std::to_string(stroke->CommandCount() + 1));
+			spawned.AddComponent<PhysicsPaintSourceComponent>().Batch = batch;
+			auto& xf = spawned.AddComponent<TransformComponent>();
 
-		scene.DeferStructuralChange([center, normal, &host, dist01](Scene& s) mutable {
-			for (int i = 0; i < s_BrushDensity; ++i)
+			glm::quat rotation(1.0f, 0.0f, 0.0f, 0.0f);
+			if (s_AlignToNormal)
 			{
-				const float r = s_BrushRadius * std::sqrt(dist01(s_Rng));
-				const float theta = dist01(s_Rng) * 6.2831853f;
-				const glm::vec3 localOffset(r * std::cos(theta), 0.0f, r * std::sin(theta));
-				const glm::vec3 spawnPos = center + localOffset;
-
-				Entity spawned = Entity::CreateEntity(&s, "Painted_" + std::to_string(s_TotalPaintedCount++));
-				auto& xf = spawned.AddComponent<TransformComponent>();
-				xf.SetLocation(spawnPos);
-
-				glm::quat rotation(1.0f, 0.0f, 0.0f, 0.0f);
-				if (s_AlignToNormal)
+				const glm::vec3 up(0.0f, 1.0f, 0.0f);
+				const glm::vec3 norm = glm::normalize(normal);
+				if (glm::length(glm::cross(up, norm)) > 1e-4f)
 				{
-					const glm::vec3 up(0.0f, 1.0f, 0.0f);
-					const glm::vec3 norm = glm::normalize(normal);
-					if (glm::length(glm::cross(up, norm)) > 1e-4f)
-					{
-						rotation = glm::rotation(up, norm);
-					}
-				}
-
-				if (s_RandomYaw)
-				{
-					const float yaw = dist01(s_Rng) * 6.2831853f;
-					const glm::quat yawRot = glm::angleAxis(yaw, glm::vec3(0.0f, 1.0f, 0.0f));
-					rotation = rotation * yawRot;
-				}
-				xf.SetRotationQuat(rotation);
-
-				const float scaleVal = s_ScaleMin + dist01(s_Rng) * (s_ScaleMax - s_ScaleMin);
-				xf.SetScale(glm::vec3(scaleVal));
-
-				switch (s_PresetModelIdx)
-				{
-				case 0:
-					{
-						auto& wb = spawned.AddComponent<WhiteboxComponent>();
-						wb.Shape = static_cast<uint8_t>(WhiteboxComponent::ShapeType::Wedge);
-						wb.Dimensions = glm::vec3(1.2f, 0.8f, 1.4f);
-						wb.GenerateCollision = 1;
-						auto& col = spawned.AddComponent<BoxCollider3DComponent>();
-						col.HalfExtents = wb.Dimensions * 0.5f;
-					}
-					break;
-				case 1:
-					{
-						auto& wb = spawned.AddComponent<WhiteboxComponent>();
-						wb.Shape = static_cast<uint8_t>(WhiteboxComponent::ShapeType::Box);
-						wb.Dimensions = glm::vec3(1.0f, 1.0f, 1.0f);
-						wb.BevelSize = 0.05f;
-						wb.GenerateCollision = 1;
-						auto& col = spawned.AddComponent<BoxCollider3DComponent>();
-						col.HalfExtents = glm::vec3(0.5f);
-					}
-					break;
-				case 2:
-					{
-						auto& wb = spawned.AddComponent<WhiteboxComponent>();
-						wb.Shape = static_cast<uint8_t>(WhiteboxComponent::ShapeType::Cylinder);
-						wb.Dimensions = glm::vec3(0.8f, 2.5f, 0.8f);
-						wb.Subdivisions = 12;
-						wb.GenerateCollision = 1;
-						auto& col = spawned.AddComponent<BoxCollider3DComponent>();
-						col.HalfExtents = glm::vec3(0.4f, 1.25f, 0.4f);
-					}
-					break;
-				case 3:
-					{
-						if (!s_CustomModelPath.empty())
-						{
-							auto& mr = spawned.AddComponent<MeshRendererComponent>();
-							mr.Mesh = AssetRef{ StringPool::Get().InternPath(s_CustomModelPath), AssetId{} };
-						}
-						else
-						{
-							auto& wb = spawned.AddComponent<WhiteboxComponent>();
-							wb.Shape = static_cast<uint8_t>(WhiteboxComponent::ShapeType::Box);
-							wb.Dimensions = glm::vec3(1.0f);
-						}
-					}
-					break;
+					rotation = glm::rotation(up, norm);
 				}
 			}
-			host.MarkDocumentDirty();
-		});
+
+			if (s_RandomYaw)
+			{
+				const float yaw = dist01(s_Rng) * 6.2831853f;
+				const glm::quat yawRot = glm::angleAxis(yaw, glm::vec3(0.0f, 1.0f, 0.0f));
+				rotation = rotation * yawRot;
+			}
+			xf.SetRotationQuat(rotation);
+
+			const float scaleVal = s_ScaleMin + dist01(s_Rng) * (s_ScaleMax - s_ScaleMin);
+			xf.SetScale(glm::vec3(scaleVal));
+
+			switch (s_PresetModelIdx)
+			{
+			case 0:
+				{
+					auto& wb = spawned.AddComponent<WhiteboxComponent>();
+					wb.Shape = static_cast<uint8_t>(WhiteboxComponent::ShapeType::Wedge);
+					wb.Dimensions = glm::vec3(1.2f, 0.8f, 1.4f);
+					wb.GenerateCollision = 1;
+					auto& col = spawned.AddComponent<BoxCollider3DComponent>();
+					col.HalfExtents = wb.Dimensions * 0.5f;
+				}
+				break;
+			case 1:
+				{
+					auto& wb = spawned.AddComponent<WhiteboxComponent>();
+					wb.Shape = static_cast<uint8_t>(WhiteboxComponent::ShapeType::Box);
+					wb.Dimensions = glm::vec3(1.0f, 1.0f, 1.0f);
+					wb.BevelSize = 0.05f;
+					wb.GenerateCollision = 1;
+					auto& col = spawned.AddComponent<BoxCollider3DComponent>();
+					col.HalfExtents = glm::vec3(0.5f);
+				}
+				break;
+			case 2:
+				{
+					auto& wb = spawned.AddComponent<WhiteboxComponent>();
+					wb.Shape = static_cast<uint8_t>(WhiteboxComponent::ShapeType::Cylinder);
+					wb.Dimensions = glm::vec3(0.8f, 2.5f, 0.8f);
+					wb.Subdivisions = 12;
+					wb.GenerateCollision = 1;
+					auto& col = spawned.AddComponent<BoxCollider3DComponent>();
+					col.HalfExtents = glm::vec3(0.4f, 1.25f, 0.4f);
+				}
+				break;
+			case 3:
+				spawned.AddComponent<MeshRendererComponent>().Mesh = AssetRef::FromPath(s_CustomModelPath);
+				break;
+			}
+			if (spawned.HasComponent<BoxCollider3DComponent>())
+			{
+				const auto& box = spawned.GetComponent<BoxCollider3DComponent>();
+				prototype.Min = box.Offset - box.HalfExtents;
+				prototype.Max = box.Offset + box.HalfExtents;
+			}
+			// Rest the scaled lower support plane on the sample instead of burying
+			// half the mesh. Transforming the normal accounts for random yaw.
+			const auto localNormal = glm::inverse(rotation) * normal;
+			const float lift = scaleVal * (glm::dot(glm::abs(localNormal), prototype.GetExtents())
+				- glm::dot(localNormal, prototype.GetCenter()));
+			const auto offset = s_AlignToNormal ? normal * lift : glm::vec3(0.0f, lift / normal.y, 0.0f);
+			xf.SetLocation(hit.Point + offset);
+			stroke->AddCommand(std::make_unique<EntityCreateCommand>(spawned));
+		}
+		s_LastBatch = batch;
+		if (first) host.PushCommand(std::make_unique<PaintStroke>(host.GetActiveScene(), stroke));
+		host.MarkDocumentDirty();
 	}
 }

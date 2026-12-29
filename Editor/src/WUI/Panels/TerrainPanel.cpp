@@ -21,6 +21,22 @@ namespace World
 {
 	namespace
 	{
+		std::filesystem::path ProjectTerrainPath(const std::string& logical)
+		{
+			if (logical.empty() || Paths::AssetRoot().empty()) return {};
+			std::error_code ec;
+			const auto root = std::filesystem::weakly_canonical(Paths::AssetRoot(), ec);
+			if (ec || root.empty()) return {};
+			auto path = std::filesystem::u8path(logical).lexically_normal();
+			const auto name = path.generic_u8string();
+			if (name.rfind("engine/", 0) == 0) return {};
+			if (name.rfind("assets/", 0) == 0) path = std::filesystem::u8path(name.substr(7));
+			path = std::filesystem::weakly_canonical(root / path, ec);
+			if (ec || path.extension() != ".wterrain") return {};
+			const auto rel = path.lexically_relative(root);
+			return rel.empty() || *rel.begin() == ".." ? std::filesystem::path{} : path;
+		}
+
 		class TerrainModifyCommand final : public IEditorCommand
 		{
 		public:
@@ -121,7 +137,7 @@ namespace World
 	}
 
 	// A layer has no persistent ID in the terrain file. Keep a session identity that
-	// survives vector reallocations, and invalidate it on removal or file reload.
+	// remains stable per fixed slot until the terrain is reloaded.
 	struct TerrainPanel::LayerTarget
 	{
 		std::weak_ptr<TerrainData> Terrain;
@@ -153,6 +169,7 @@ namespace World
 				// Presets also edit the name and surface parameters in this same command.
 				if (Before.Name != After.Name) layer.Name = value.Name;
 				if (Before.Roughness != After.Roughness) layer.Roughness = value.Roughness;
+				if (Before.Metallic != After.Metallic) layer.Metallic = value.Metallic;
 				if (Before.Tiling != After.Tiling) layer.Tiling = value.Tiling;
 				terrain->SetLayer(target->Index, layer);
 			}
@@ -202,6 +219,19 @@ namespace World
 			{ { "width", std::to_string(width) }, { "height", std::to_string(height) } });
 	}
 
+	bool TerrainPanel::ObserveTerrain(const std::shared_ptr<TerrainData>& data, const AssetRef& asset)
+	{
+		return asset.HasPath() && m_Assets.Observe(data, ProjectTerrainPath(StringPool::Get().PathOf(asset.Path)));
+	}
+
+	bool TerrainPanel::RestoreDraft(PanelHost&, const std::string& key, const std::string& bytes, std::string& error)
+	{
+		const auto file = ProjectTerrainPath(key);
+		if (file.empty()) return false;
+		const auto data = TerrainRenderer::GetOrCreateTerrainData(AssetRef::FromPath(key));
+		return m_Assets.Restore(data, file, key, bytes, error);
+	}
+
 	bool TerrainPanel::LoadTerrain(const std::string& path)
 	{
 		if (!m_Terrain)
@@ -225,14 +255,15 @@ namespace World
 		if (!m_Terrain)
 			return false;
 
-		if (m_Terrain->SaveToFile(path))
+		std::string error;
+		if (m_Assets.Save(m_Terrain, std::filesystem::u8path(path), *m_Terrain, error))
 		{
 			m_LoadedPath = path;
 			m_Dirty = false;
 			m_StatusFeedback = TPFmt("status.saved", "地形资产已保存: {path}", { { "path", path } });
 			return true;
 		}
-		m_StatusFeedback = TPFmt("status.save_failed", "保存地形资产失败: {path}", { { "path", path } });
+		m_StatusFeedback = TPFmt("status.save_failed", "保存地形资产失败: {path}", { { "path", path } }) + " · " + error;
 		return false;
 	}
 
@@ -300,7 +331,14 @@ namespace World
 			m_Terrain.reset();
 		}
 
-		if (!m_BoundEntity.IsValid() || !m_Terrain)
+		if (m_BoundEntity.IsValid() && !m_Terrain)
+		{
+			const bool zh = Wui::GetLanguage().rfind("zh", 0) == 0;
+			Wui::Label(ctx, { startX, curY }, zh ? "地形文件不可读。请修复原件或更换资产。"
+				: "Unreadable terrain. Repair or reassign the asset.", theme.Warning, theme.FontSizeSmall);
+			return;
+		}
+		if (!m_BoundEntity.IsValid())
 		{
 			if (!host.IsReadOnlyMode())
 				RenderWizard(ctx, startX, curY, contentW, theme, host);
@@ -322,6 +360,14 @@ namespace World
 			  { "h", std::to_string(m_Terrain->GetHeight()) },
 			  { "ww", std::to_string(static_cast<int>(m_Terrain->GetWorldWidth())) },
 			  { "wh", std::to_string(static_cast<int>(m_Terrain->GetWorldHeight())) } });
+		if (!ObserveTerrain(m_Terrain, m_BoundEntity.GetComponent<TerrainComponent>().TerrainAsset))
+		{
+			Wui::LiteralLabel(ctx, {startX, curY, contentW, 20}, Wui::GetLanguage().rfind("zh", 0) == 0
+				? "请绑定可读的项目地形资产后再编辑。" : "Assign a readable project terrain before editing.", theme.Warning, theme.FontSizeSmall);
+			return;
+		}
+		if (m_Assets.Dirty(m_Terrain))
+			tagBuf = (Wui::GetLanguage().rfind("zh", 0) == 0 ? "* 地形资产未保存 · " : "* Unsaved terrain · ") + tagBuf;
 		const std::string shownTag = Wui::EllipsizeMiddleToWidth(ctx, tagBuf, contentW, theme.FontSizeSmall);
 		Wui::Label(ctx, { startX, curY }, shownTag.c_str(), theme.TextMuted, theme.FontSizeSmall);
 		curY += 22.0f;
@@ -445,35 +491,48 @@ namespace World
 			Ref<Scene> scene = host.GetActiveScene();
 			if (scene)
 			{
-				Entity created;
-				const uint32_t res = static_cast<uint32_t>(m_WizardResolution);
-				const float cell = m_WizardCellSize;
-				const float hScale = m_WizardHeightScale;
-				if (scene->DeferStructuralChange([&created, cell, hScale](Scene& s)
-					{
-						created = Entity::CreateEntity(&s, "Landscape");
-						created.AddComponent<TransformComponent>();
-						auto& comp = created.AddComponent<TerrainComponent>();
-						comp.TerrainAsset = AssetRef { StringPool::Get().InternPath("terrains/default.wterrain"), AssetId{} };
-						comp.CellSize = cell;
-						comp.HeightScale = hScale;
-						comp.ChunkResolution = 64;
-					}))
+				const UUID id;
+				const auto logical = "terrains/landscape_" + std::to_string(static_cast<uint64_t>(id)) + ".wterrain";
+				const auto destination = ProjectTerrainPath(logical);
+				const auto res = static_cast<uint32_t>(m_WizardResolution);
+				const bool zh = Wui::GetLanguage().rfind("zh", 0) == 0;
+				std::error_code ec;
+				if (destination.empty() || std::filesystem::exists(destination, ec) || ec)
 				{
-					host.SetSelectedEntity(created);
-					host.MarkDocumentDirty();
-					CreateDefaultTerrain(res, res, cell);
-					if (m_Terrain)
-					{
-						m_Terrain->SetHeightScale(hScale);
-					}
-					{
-						std::error_code ec;
-						std::filesystem::create_directories(World::Paths::AssetRoot() / "terrains", ec);
-						SaveTerrain((World::Paths::AssetRoot() / "terrains/default.wterrain").generic_string());
-					}
-					m_StatusFeedback = TPTr("status.created_entity", "已在场景中成功创建 3D 地形实体。");
+					m_StatusFeedback = zh ? "无法创建独立地形文件。" : "Cannot create a separate terrain asset.";
+					return;
 				}
+				std::filesystem::create_directories(destination.parent_path(), ec);
+				CreateDefaultTerrain(res, res, m_WizardCellSize);
+				m_Terrain->SetHeightScale(m_WizardHeightScale);
+				if (ec || !SaveTerrain(destination.generic_u8string()))
+				{
+					m_StatusFeedback = zh ? "地形写入失败，未创建实体。" : "Terrain write failed. No entity created.";
+					return;
+				}
+				const auto asset = AssetRef::FromPath(logical);
+				const auto decoded = TerrainRenderer::GetOrCreateTerrainData(asset, m_WizardCellSize, m_WizardHeightScale);
+				if (!decoded || decoded->GetWidth() != res || decoded->GetHeight() != res
+					|| decoded->GetSplatmapBuffer() != m_Terrain->GetSplatmapBuffer()
+					|| decoded->GetHeightBuffer() != m_Terrain->GetHeightBuffer()
+					|| decoded->GetHoleBuffer() != m_Terrain->GetHoleBuffer())
+				{
+					std::filesystem::remove(destination, ec);
+					m_StatusFeedback = zh ? "地形重载校验失败，未创建实体。" : "Terrain verification failed. No entity created.";
+					return;
+				}
+				auto created = Entity::CreateEntity(scene.get(), "Landscape", id);
+				created.AddComponent<TransformComponent>();
+				auto& comp = created.AddComponent<TerrainComponent>();
+				comp.TerrainAsset = asset;
+				comp.CellSize = m_WizardCellSize;
+				comp.HeightScale = m_WizardHeightScale;
+				comp.ChunkResolution = 64;
+				m_Terrain = decoded;
+				host.PushCommand(std::make_unique<EntityCreateCommand>(created, "Create Terrain"));
+				host.SetSelectedEntity(created);
+				host.MarkDocumentDirty();
+				m_StatusFeedback = (zh ? "已创建地形 " : "Created terrain ") + logical;
 			}
 		}
 		currentY += 38.0f;
@@ -593,105 +652,16 @@ namespace World
 		Wui::Label(ctx, { startX, currentY + 4.0f }, TPTr("paint.title", "地表材质多层权重绘制"), theme.Accent, theme.FontSizeBody);
 		currentY += rowH;
 
-		if (m_Terrain && m_Terrain->GetLayerCount() == 0)
-		{
-			for (uint32_t idx = 0; idx < 4; ++idx)
-			{
-				TerrainLayer newLayer;
-				static const char* kDefaultNames[4] = { "草地", "泥土", "岩石", "河砂" };
-				static const char* kDefaultAlbedo[4] = {
-					"engine/textures/terrain/grass_albedo.wtex",
-					"engine/textures/terrain/dirt_albedo.wtex",
-					"engine/textures/terrain/rock_albedo.wtex",
-					"engine/textures/terrain/sand_albedo.wtex"
-				};
-				static const char* kDefaultNormal[4] = {
-					"engine/textures/terrain/grass_normal.wtex",
-					"engine/textures/terrain/dirt_normal.wtex",
-					"engine/textures/terrain/rock_normal.wtex",
-					"engine/textures/terrain/sand_normal.wtex"
-				};
-				newLayer.Name = kDefaultNames[idx % 4];
-				newLayer.AlbedoTexture = AssetRef { StringPool::Get().InternPath(kDefaultAlbedo[idx % 4]), AssetId{} };
-				newLayer.NormalTexture = AssetRef { StringPool::Get().InternPath(kDefaultNormal[idx % 4]), AssetId{} };
-				newLayer.Roughness = (idx == 2 ? 0.6f : 0.85f);
-				newLayer.Tiling = (idx == 2 ? glm::vec2(5.0f, 5.0f) : glm::vec2(10.0f, 10.0f));
-				m_Terrain->AddLayer(newLayer);
-			}
-		}
-
-		if (m_Terrain && m_ActivePaintLayer >= m_Terrain->GetLayerCount())
-			SetActivePaintLayer(0);
+		const bool zh = Wui::GetLanguage().rfind("zh", 0) == 0;
+		Wui::Label(ctx, { startX, currentY }, zh ? "固定四槽 RGBA · 替换或重置保留权重" :
+			"4 RGBA slots · Replace/reset keeps weights", theme.TextMuted, theme.FontSizeSmall);
+		currentY += 20.0f;
 		m_LayerTargets.erase(std::remove_if(m_LayerTargets.begin(), m_LayerTargets.end(),
 			[](const auto& target) { return target->Terrain.expired(); }), m_LayerTargets.end());
 
-		// 1. 动态增加与移除材质层入口
-		const float halfBtnW = (contentWidth - theme.PadSmall) * 0.5f;
-		const float btnH = 24.0f;
-		if (Wui::Button(ctx, Wui::HashId("terrain.layer.add"), { startX, currentY, halfBtnW, btnH },
-			TPTr("paint.btn_add_layer", "+ 添加材质层"), theme))
-		{
-			if (m_Terrain)
-			{
-				TerrainLayer newLayer;
-				const uint32_t newIdx = m_Terrain->GetLayerCount();
-				newLayer.Name = TPTr("paint.name", "图层") + std::to_string(newIdx + 1);
-				newLayer.Roughness = 0.85f;
-				newLayer.Tiling = glm::vec2(10.0f, 10.0f);
-				static const char* kDefaultAlbedo[4] = {
-					"engine/textures/terrain/grass_albedo.wtex",
-					"engine/textures/terrain/dirt_albedo.wtex",
-					"engine/textures/terrain/rock_albedo.wtex",
-					"engine/textures/terrain/sand_albedo.wtex"
-				};
-				static const char* kDefaultNormal[4] = {
-					"engine/textures/terrain/grass_normal.wtex",
-					"engine/textures/terrain/dirt_normal.wtex",
-					"engine/textures/terrain/rock_normal.wtex",
-					"engine/textures/terrain/sand_normal.wtex"
-				};
-				newLayer.AlbedoTexture = AssetRef { StringPool::Get().InternPath(kDefaultAlbedo[newIdx % 4]), AssetId{} };
-				newLayer.NormalTexture = AssetRef { StringPool::Get().InternPath(kDefaultNormal[newIdx % 4]), AssetId{} };
-				m_Terrain->AddLayer(newLayer);
-				SetActivePaintLayer(newIdx);
-				m_StatusFeedback = TPFmt("status.layer_added", "已添加地表材质层: {name}", { { "name", newLayer.Name } });
-				host.MarkDocumentDirty();
-			}
-		}
-		Wui::Tooltip(ctx, { startX, currentY, halfBtnW, btnH },
-			TPTr("paint.tip_add_layer", "在地形材质列表中添加一个新的自定义材质图层").c_str());
-
-		auto remTheme = theme;
-		const bool canRemove = m_Terrain && m_Terrain->GetLayerCount() > 1;
-		if (!canRemove)
-			remTheme.Text = theme.TextDisabled;
-		if (Wui::Button(ctx, Wui::HashId("terrain.layer.remove"), { startX + halfBtnW + theme.PadSmall, currentY, halfBtnW, btnH },
-			TPTr("paint.btn_remove_layer", "- 移除选中层"), remTheme) && canRemove)
-		{
-			const uint32_t toRemove = m_ActivePaintLayer;
-			if (m_Terrain->RemoveLayer(toRemove))
-			{
-				m_LayerTargets.erase(std::remove_if(m_LayerTargets.begin(), m_LayerTargets.end(),
-					[&](const auto& target) {
-						if (target->Terrain.lock() != m_Terrain) return false;
-						if (target->Index == toRemove) return true;
-						if (target->Index > toRemove) --target->Index;
-						return false;
-					}), m_LayerTargets.end());
-				SetActivePaintLayer(std::min(toRemove, m_Terrain->GetLayerCount() - 1));
-			}
-			m_StatusFeedback = TPFmt("status.layer_removed", "已移除材质层 #{index}", { { "index", std::to_string(toRemove + 1) } });
-			host.MarkDocumentDirty();
-		}
-		Wui::Tooltip(ctx, { startX + halfBtnW + theme.PadSmall, currentY, halfBtnW, btnH },
-			TPTr("paint.tip_remove_layer", "移除当前选中的材质层（至少保留 1 个图层）").c_str());
-
-		currentY += btnH + 6.0f;
-
-		// 2. 动态材质层调色板列表
 		const uint32_t layerCount = m_Terrain ? m_Terrain->GetLayerCount() : 0;
 		const float colW = (contentWidth - theme.PadSmall) * 0.5f;
-		const float itemH = 26.0f;
+		const float itemH = 24.0f;
 		static const char* kChannelPrefix[4] = { "[R] ", "[G] ", "[B] ", "[A] " };
 		for (uint32_t i = 0; i < layerCount; ++i)
 		{
@@ -699,7 +669,7 @@ namespace World
 			const int col = static_cast<int>(i % 2);
 			const Wui::WuiRect itemRect {
 				startX + static_cast<float>(col) * (colW + theme.PadSmall),
-				currentY + static_cast<float>(row) * (itemH + 3.0f),
+				currentY + static_cast<float>(row) * (itemH + 4.0f),
 				colW, itemH
 			};
 			auto itemTheme = theme;
@@ -714,7 +684,7 @@ namespace World
 			std::string layerName = (m_Terrain && i < m_Terrain->GetLayerCount() && !m_Terrain->GetLayer(i).Name.empty())
 				? m_Terrain->GetLayer(i).Name
 				: ("图层 " + std::to_string(i + 1));
-			std::string prefix = (i < 4) ? kChannelPrefix[i] : ("[" + std::to_string(i + 1) + "] ");
+			const std::string prefix = kChannelPrefix[i];
 			std::string title = prefix + layerName;
 
 			if (Wui::Button(ctx, Wui::HashId(("terrain.paint.layer." + std::to_string(i)).c_str()), itemRect, title, itemTheme))
@@ -723,9 +693,9 @@ namespace World
 			}
 		}
 		const int totalGridRows = static_cast<int>((layerCount + 1) / 2);
-		currentY += static_cast<float>(totalGridRows) * (itemH + 3.0f) + 6.0f;
+		currentY += static_cast<float>(totalGridRows) * (itemH + 4.0f) + 6.0f;
 
-		Wui::Label(ctx, { startX, currentY + 3.0f }, TPTr("paint.preset_label", "材质预设:"), theme.TextMuted, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX, currentY + 3.0f }, zh ? "替换材质" : "Replace", theme.TextMuted, theme.FontSizeSmall);
 		const float presetFieldW = contentWidth - 75.0f;
 		const Wui::WuiRect presetRect { startX + 75.0f, currentY, presetFieldW, 22.0f };
 
@@ -790,8 +760,24 @@ namespace World
 			}
 			currentY += 28.0f;
 
-			Wui::Label(ctx, { startX, currentY + 4.0f }, TPTr("paint.inspector_title", "材质层参数检视"), theme.Accent, theme.FontSizeSmall);
-			currentY += 24.0f;
+			const Wui::WuiRect resetRect { startX, currentY, contentWidth, 24.0f };
+			if (Wui::Button(ctx, Wui::HashId(("terrain.layer.reset/" + owner).c_str()), resetRect,
+				zh ? "重置当前槽 · 保留权重" : "Reset slot · Keep weights", theme) && !host.IsReadOnlyMode())
+			{
+				const auto& preset = presets[1 + m_ActivePaintLayer];
+				TerrainLayer defaults;
+				defaults.Name = preset.LocalizedName;
+				defaults.AlbedoTexture = AssetRef::FromPath(preset.Albedo);
+				defaults.NormalTexture = AssetRef::FromPath(preset.Normal);
+				constexpr float roughness[] = { 0.8f, 0.9f, 0.6f, 0.9f };
+				defaults.Roughness = roughness[m_ActivePaintLayer];
+				if (m_ActivePaintLayer == 2) defaults.Tiling = glm::vec2(5.0f);
+				commit(defaults);
+				m_StatusFeedback = (zh ? "已重置材质槽 " : "Reset material slot ") + std::to_string(m_ActivePaintLayer + 1);
+			}
+			Wui::Tooltip(ctx, resetRect, zh ? "恢复该通道的默认纹理和参数，不改动其他槽或绘制权重。"
+				: "Restore this channel's default maps and values. Other slots and painted weights are unchanged.");
+			currentY += 28.0f;
 
 			const float fieldLabelW = 85.0f;
 			Wui::Label(ctx, { startX, currentY + 4.0f }, TPTr("paint.name", "层名称:"), theme.TextMuted, theme.FontSizeSmall);
@@ -801,6 +787,7 @@ namespace World
 			if (Wui::TextField(ctx, nameId, { startX + fieldLabelW, currentY, contentWidth - fieldLabelW, 22.0f }, m_EditLayerName, theme))
 			{
 				layer.Name = m_EditLayerName;
+				m_Terrain->NoteAssetEdit();
 				host.MarkDocumentDirty();
 			}
 			currentY += 26.0f;
@@ -862,11 +849,13 @@ namespace World
 			Wui::Label(ctx, { startX, currentY + 4.0f }, TPTr("paint.roughness_tiling", "粗糙度 / 平铺:"), theme.TextMuted, theme.FontSizeSmall);
 			if (Wui::DragFloat(ctx, Wui::HashId("terrain.layer.roughness"), { startX + 65.0f, currentY, halfW, 22.0f }, layer.Roughness, 0.05f, 0.0f, 1.0f, theme))
 			{
+				m_Terrain->NoteAssetEdit();
 				host.MarkDocumentDirty();
 			}
 			if (Wui::DragFloat(ctx, Wui::HashId("terrain.layer.tiling_x"), { startX + 65.0f + halfW + theme.PadSmall, currentY, halfW, 22.0f }, layer.Tiling.x, 0.5f, 0.5f, 100.0f, theme))
 			{
 				layer.Tiling.y = layer.Tiling.x;
+				m_Terrain->NoteAssetEdit();
 				host.MarkDocumentDirty();
 			}
 			currentY += 28.0f;
@@ -883,7 +872,7 @@ namespace World
 					const uint32_t tw = m_Terrain->GetWidth();
 					const uint32_t th = m_Terrain->GetHeight();
 					glm::vec4 wVec(0.0f);
-					const uint32_t ch = m_ActivePaintLayer % 4;
+					const uint32_t ch = m_ActivePaintLayer;
 					if (ch == 0) wVec.x = 1.0f;
 					else if (ch == 1) wVec.y = 1.0f;
 					else if (ch == 2) wVec.z = 1.0f;
@@ -1023,7 +1012,7 @@ namespace World
 			currentY += 24.0f;
 		}
 
-		std::string assetRelPath = "terrains/default.wterrain";
+		std::string assetRelPath;
 		float compHeightScale = 50.0f;
 
 		if (m_BoundEntity.IsValid() && m_BoundEntity.HasComponent<TerrainComponent>())
@@ -1048,7 +1037,7 @@ namespace World
 			Wui::LabelWithTerm(ctx, { startX, currentY + 3.0f }, TPTr("manage.height_scale", "垂直高度缩放:"), "", theme.Text, theme.FontSizeSmall, theme, labelW - 4.0f);
 			if (Wui::DragFloat(ctx, Wui::HashId("terrain.settings.hscale"), { startX + labelW, currentY, fieldW, 22.0f }, comp.HeightScale, 0.5f, 0.1f, 500.0f, theme))
 			{
-				if (m_Terrain) m_Terrain->SetHeightScale(comp.HeightScale);
+				if (m_Terrain) { m_Terrain->SetHeightScale(comp.HeightScale); m_Terrain->NoteAssetEdit(); }
 				host.MarkDocumentDirty();
 			}
 			currentY += 28.0f;
@@ -1145,22 +1134,29 @@ namespace World
 		}
 		currentY += 32.0f;
 
-		const std::filesystem::path fullAssetPath = World::Paths::AssetRoot() / assetRelPath;
+		const auto fullAssetPath = ProjectTerrainPath(assetRelPath);
+		if (fullAssetPath.empty())
+		{
+			Wui::Label(ctx, { startX, currentY }, Wui::GetLanguage().rfind("zh", 0) == 0
+				? "请先绑定项目内的 .wterrain 文件。" : "Assign a project .wterrain asset first.",
+				theme.Warning, theme.FontSizeSmall);
+			return;
+		}
 
 		if (Wui::Button(ctx, Wui::HashId("terrain.save.asset"), { startX, currentY, halfW, 26.0f }, TPTr("manage.save_asset", "保存地形资产"), theme))
 		{
 			std::error_code ec;
 			std::filesystem::create_directories(fullAssetPath.parent_path(), ec);
-			SaveTerrain(fullAssetPath.generic_string());
+			if (!SaveTerrain(fullAssetPath.generic_u8string())) host.Notify(m_StatusFeedback);
 		}
 
 		if (Wui::Button(ctx, Wui::HashId("terrain.load.asset"), { startX + halfW + theme.PadSmall, currentY, halfW, 26.0f }, TPTr("manage.load_asset", "重新加载资产"), theme))
 		{
-			if (LoadTerrain(fullAssetPath.generic_string()))
-			{
-				if (m_Terrain)
-					m_Terrain->MarkDirty(0.0f, 0.0f, m_Terrain->GetWorldWidth(), m_Terrain->GetWorldHeight());
-			}
+			if (m_Assets.Dirty(m_Terrain))
+				host.Notify(Wui::GetLanguage().rfind("zh", 0) == 0 ? "地形有未保存的修改。请先保存，或关闭面板选择放弃。"
+					: "Save the terrain or discard changes when closing the panel before reloading.");
+			else if (LoadTerrain(fullAssetPath.generic_u8string()))
+				m_Assets.Refresh(m_Terrain, fullAssetPath);
 		}
 		currentY += 30.0f;
 

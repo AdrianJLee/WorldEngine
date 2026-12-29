@@ -222,10 +222,10 @@ namespace World
 			Wui::HighlightOutline(ctx, hRect, borderCol, r, 1.5f);
 		}
 
-		if (!allowManipulation)
-			return hovered >= 0;
-
 		static bool s_PolyDragging = false;
+		if (!allowManipulation || !ctx.Input().MouseDown[0] || ctx.Input().MouseClicked[0])
+			s_PolyDragging = false;
+		if (!allowManipulation) return hovered >= 0;
 		static int s_PolyActiveIndex = -1;
 		static glm::vec2 s_PolyStartMouse {};
 		static glm::vec2 s_PolyStartVertex {};
@@ -357,10 +357,10 @@ namespace World
 			Wui::HighlightOutline(ctx, hRect, borderCol, r, 1.5f);
 		}
 
-		if (!allowManipulation)
-			return hovered >= 0;
-
 		static bool s_ChainDragging = false;
+		if (!allowManipulation || !ctx.Input().MouseDown[0] || ctx.Input().MouseClicked[0])
+			s_ChainDragging = false;
+		if (!allowManipulation) return hovered >= 0;
 		static int s_ChainActiveIndex = -1;
 		static glm::vec2 s_ChainStartMouse {};
 		static glm::vec2 s_ChainStartVertex {};

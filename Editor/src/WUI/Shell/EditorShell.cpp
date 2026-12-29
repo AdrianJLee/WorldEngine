@@ -644,11 +644,15 @@ Wui::GizmoCamera EditorShell::GetGizmoCamera() const{
 
 
 void EditorShell::ReleaseIndependentWindows(){
+		FinishDrafts();
 		m_Layout = LayoutForSave();
 		SaveLayout();
 		for (const std::unique_ptr<FloatWindowHost>& host : m_FloatHosts)
 			if (host)
 				host->SetHidden(true);
+		if (auto* log = dynamic_cast<OperationsPanel*>(FindEditorPanel("operations")))
+			for (const auto& window : m_FloatHosts)
+				if (window) log->Forget(window->Context());
 		m_FloatHosts.clear();
 		m_AttachedPanels.clear();
 		m_ActiveWindowTag.clear();
@@ -770,7 +774,6 @@ void EditorShell::OpenScene(const std::filesystem::path& path){
 		//
 		if (!path.empty())
 		{
-			m_Editor.GetCommandHistory().Clear();
 			m_PendingOpenDocument = path;
 		}
 	}
@@ -780,13 +783,12 @@ std::string EditorShell::GetOpenDocumentPath() const{
 		return m_Editor.OpenDocumentLogicalPath();
 	}
 
+std::string EditorShell::GetOpenLevelPath() const{
+		return m_Editor.OpenLevelPath();
+	}
+
 
 void EditorShell::OpenPrefabEditor(const std::string& logicalPath){
-		std::string normalized = logicalPath;
-		std::replace(normalized.begin(), normalized.end(), '\\', '/');
-		if (InterceptPrefabUnsaved(std::string(kPrefabPanelPrefix) + normalized,
-			PrefabPendingAction::OpenDocument, normalized))
-			return;
 		m_Editor.OpenPrefab(logicalPath);
 	}
 

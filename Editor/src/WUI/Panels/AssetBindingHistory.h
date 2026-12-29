@@ -28,6 +28,17 @@ namespace World::Editor
 				[this, change, apply] { m_Applied = apply(change->first, change->second); });
 		}
 
+		bool Can(bool redo) const { return redo ? m_Stack.CanRedo() : m_Stack.CanUndo(); }
+
+		bool Replay(bool redo)
+		{
+			if (!Can(redo) || Wui::WuiTextFocus::Get().BlocksShortcuts()) return false;
+			m_Applied = true;
+			const bool changed = redo ? m_Stack.Redo() : m_Stack.Undo();
+			if (!m_Applied) Clear();
+			return changed && m_Applied;
+		}
+
 		bool OnShortcut(uint32_t keyCode, bool ctrl, bool shift, bool alt)
 		{
 			if (!ctrl || alt || Wui::WuiTextFocus::Get().BlocksShortcuts())
@@ -37,13 +48,7 @@ namespace World::Editor
 			if (!undo && !redo)
 				return false;
 
-			m_Applied = true;
-			if (redo)
-				m_Stack.Redo();
-			else
-				m_Stack.Undo();
-			if (!m_Applied)
-				Clear();
+			Replay(redo);
 			// Never forward an exhausted asset history to the scene's undo stack.
 			return true;
 		}

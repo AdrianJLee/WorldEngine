@@ -50,6 +50,7 @@ namespace World::Editor
 		void Load(const std::filesystem::path& path);
 		const EditorPreferencesData& Data() const { return m_Data; }
 		const std::filesystem::path& Path() const { return m_Path; }
+		const std::string& LastSaveError() const { return m_LastSaveError; }
 		uint64_t Generation() const { return m_Generation; }
 
 		void SetLanguage(const std::string& language);
@@ -83,6 +84,7 @@ namespace World::Editor
 
 		std::filesystem::path m_Path;
 		EditorPreferencesData m_Data;
+		std::string m_LastSaveError;
 		uint64_t m_Generation = 0;
 	};
 }

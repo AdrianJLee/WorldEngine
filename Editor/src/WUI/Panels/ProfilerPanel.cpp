@@ -98,18 +98,21 @@ namespace World
 					snapshot.Frame.LastMs, Wui::Tr("profiler.notMeasured", "not measured").c_str());
 			setLine(0, buffer, normal);
 
-			std::snprintf(buffer, sizeof(buffer), "%.1f FPS average", snapshot.Frame.EmaFps);
+			std::snprintf(buffer, sizeof(buffer), "%.1f FPS  ·  %s %zu %s", snapshot.Frame.EmaFps,
+				Wui::Tr("profiler.chart", "Chart: latest").c_str(), m_HistoryCount,
+				Wui::Tr("profiler.frames", "frames").c_str());
 			setLine(1, buffer, normal);
 
-			std::snprintf(buffer, sizeof(buffer),
-				"typical %.1f   slow %.1f   worst 1%% %.1f   max %.1f ms",
-				snapshot.Frame.P50Ms, snapshot.Frame.P95Ms, snapshot.Frame.P99Ms, snapshot.Frame.MaxMs);
-			setLine(2, buffer, normal);
-			std::snprintf(buffer, sizeof(buffer), "%s %u %s",
-				Wui::Tr("profiler.lastFrames", "percentiles over last").c_str(),
-				snapshot.Frame.WindowFrames,
-				Wui::Tr("profiler.frames", "frames").c_str());
-			setLine(3, buffer, muted);
+			std::snprintf(buffer, sizeof(buffer), "%s  ·  %u %s",
+				Wui::Tr("profiler.cumulative", "Cumulative percentiles").c_str(),
+				snapshot.Frame.SampleCount, Wui::Tr("profiler.samples", "samples").c_str());
+			setLine(2, buffer, muted);
+			if (snapshot.Frame.P50Ms >= 0.f)
+				std::snprintf(buffer, sizeof(buffer), "P50 %.1f   P95 %.1f   P99 %.1f   Max %.1f ms",
+					snapshot.Frame.P50Ms, snapshot.Frame.P95Ms, snapshot.Frame.P99Ms, snapshot.Frame.MaxMs);
+			else
+				std::snprintf(buffer, sizeof(buffer), "%s", Wui::Tr("profiler.thresholdPending", "baseline not ready").c_str());
+			setLine(3, buffer, normal);
 
 			if (snapshot.Frame.JankThresholdMs > 0.0f)
 				std::snprintf(buffer, sizeof(buffer), "%u %s over %.1f ms (2x typical)",
@@ -244,11 +247,12 @@ namespace World
 				snapshot.Frame.EmaFps,
 				static_cast<long long>(snapshot.Memory.CpuTotalBytes),
 				static_cast<long long>(snapshot.Memory.GpuResidentBytes));
-			node.Value = value;
+			node.Value = std::string(value) + " cumulativeSamples=" + std::to_string(snapshot.Frame.SampleCount) +
+				" chartFrames=" + std::to_string(m_HistoryCount);
 			node.Rect = { rect.X + 8.0f, rect.Y + 8.0f, rect.W - 16.0f, 16.0f };
 			node.Interactive = false;
 			node.Tooltip =
-				"chart guides: green = p50 (typical), yellow = p95, red = p99, orange = 2x p50 threshold. "
+				"Cumulative percentile guides: green = p50 (typical), yellow = p95, red = p99, orange = 2x p50 threshold. "
 				"GPU ms requires project setting rendering.gpu_timing = on (then it lags ~3 frames). "
 				"Capture: set WLD_TELEMETRY_CAPTURE=<frames> (and WLD_TELEMETRY_OUT=<path>).";
 			Wui::WuiAccessibility::Get().Register(node);

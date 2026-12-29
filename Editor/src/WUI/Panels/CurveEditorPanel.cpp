@@ -35,16 +35,6 @@ namespace World
 		return std::max(minW, ctx.MeasureTextWidth(label, kButtonFontSize) + kButtonPaddingX);
 	}
 
-	static bool SaveCurveToFile(const std::string& filepath, const CubicBezierCurve& curve)
-	{
-		return curve.SaveToFile(filepath);
-	}
-
-	static bool LoadCurveFromFile(const std::string& filepath, CubicBezierCurve& outCurve)
-	{
-		return outCurve.LoadFromFile(filepath);
-	}
-
 	static bool ClipLineSegment2D(glm::vec2& p0, glm::vec2& p1, float minX, float maxX, float minY, float maxY)
 	{
 		float t0 = 0.0f, t1 = 1.0f;
@@ -105,6 +95,8 @@ namespace World
 		, m_ExtrapComboOptions({ "Clamp ", "Cycle ", "PingPong ", "Linear " })
 	{
 		m_Curve = CubicBezierCurve::EaseInOut();
+		auto& scratch = m_Documents[m_Key];
+		scratch.Saved = scratch.Current = m_Curve.SerializeToYaml();
 		UpdateTitle();
 	}
 
@@ -112,121 +104,161 @@ namespace World
 	{
 		m_Curve = curve;
 		m_SelectedKeyframeIndex = 0;
-		m_IsDirty = true;
+		m_IsDirty = m_Changed = true;
 		UpdateTitle();
 		FrameAll();
 	}
 
-	std::filesystem::path CurveEditorPanel::ResolvePhysicalPath(const std::string& path) const
+	void CurveEditorPanel::Capture(bool dragging)
 	{
-		std::string normalized = path;
-		std::replace(normalized.begin(), normalized.end(), '\\', '/');
-		if (normalized.empty())
-			normalized = "curves/new_curve.wcurve";
-
-		std::string logical = normalized;
-		if (logical.rfind("assets/", 0) == 0 || logical.rfind("assets\\", 0) == 0)
-			logical = logical.substr(7);
-		else if (logical.rfind("engine/", 0) == 0 || logical.rfind("engine\\", 0) == 0)
+		auto& doc = m_Documents.at(m_Key);
+		doc.Selected = m_SelectedKeyframeIndex;
+		doc.Preview = m_PreviewT;
+		doc.Left = m_ViewMinTime;
+		doc.Right = m_ViewMaxTime;
+		doc.Bottom = m_ViewMinValue;
+		doc.Top = m_ViewMaxValue;
+		doc.HasView = true;
+		if (m_Changed)
 		{
-			std::filesystem::path fromEngine = Paths::EngineContentRoot() / logical.substr(7);
-			if (std::filesystem::exists(fromEngine))
-				return fromEngine;
+			doc.Record(m_Curve.SerializeToYaml(), dragging);
+			m_IsDirty = doc.Dirty();
+			m_Changed = false;
+			UpdateTitle();
 		}
+		if (!dragging) doc.Dragging = false;
+	}
 
-		std::filesystem::path p(normalized);
-		if (p.is_absolute() && std::filesystem::exists(p))
-			return p;
-
-		std::filesystem::path fromAsset = Paths::AssetRoot() / logical;
-		if (std::filesystem::exists(fromAsset))
-			return fromAsset;
-
-		std::filesystem::path fromProj = Paths::ProjectDir() / logical;
-		if (std::filesystem::exists(fromProj))
-			return fromProj;
-
-		return fromAsset;
+	void CurveEditorPanel::Activate(const std::string& key, CubicBezierCurve next)
+	{
+		const auto& doc = m_Documents.at(key);
+		m_Curve = std::move(next);
+		m_Key = key;
+		m_LoadedPath = doc.Exists ? key : std::string{};
+		m_IsDirty = doc.Dirty();
+		m_IsPlaying = m_IsPanning = m_Changed = false;
+		m_IsDraggingKeyframe = m_IsDraggingInHandle = m_IsDraggingOutHandle = false;
+		m_HoveredKeyframeIndex = -1;
+		m_SelectedKeyframeIndex = std::clamp(doc.Selected, 0, std::max(0, static_cast<int>(m_Curve.KeyframeCount()) - 1));
+		m_PreviewT = doc.Preview;
+		if (doc.HasView)
+		{
+			m_ViewMinTime = doc.Left;
+			m_ViewMaxTime = doc.Right;
+			m_ViewMinValue = doc.Bottom;
+			m_ViewMaxValue = doc.Top;
+		}
+		else FrameAll();
+		UpdateTitle();
 	}
 
 	void CurveEditorPanel::LoadAsset(const std::string& logicalPath)
 	{
-		std::filesystem::path fullPath = ResolvePhysicalPath(logicalPath);
-
-		CubicBezierCurve loaded;
-		if (LoadCurveFromFile(fullPath.string(), loaded))
-		{
-			m_Curve = loaded;
-			std::error_code ec;
-			std::filesystem::path rel = std::filesystem::relative(fullPath, Paths::AssetRoot(), ec);
-			if (!ec && !rel.empty() && rel.string().find("..") == std::string::npos)
-				m_LoadedPath = rel.generic_string();
-			else
-				m_LoadedPath = logicalPath;
-
-			m_IsDirty = false;
-			m_SelectedKeyframeIndex = 0;
-			m_StatusFeedback = CurveTr("loaded", "Curve loaded: ") + m_LoadedPath;
-			UpdateTitle();
-			FrameAll();
-		}
-		else
+		const auto key = logicalPath == "@untitled.wcurve" ? logicalPath : WorkbenchDraft::Normalize(logicalPath, ".wcurve");
+		if (key == m_Key) return;
+		auto it = m_Documents.find(key);
+		CubicBezierCurve next;
+		std::string source;
+		if (key.empty() || (it == m_Documents.end() && !AssetDraftIO::Read(WorkbenchDraft::Physical(key), source))
+			|| !next.DeserializeFromYaml(it == m_Documents.end() ? source : it->second.Current))
 		{
 			m_StatusFeedback = CurveTr("failed_to_load", "Could not load curve: ") + logicalPath;
+			return;
 		}
+		Capture();
+		if (it == m_Documents.end()) m_Documents[key].Open(std::move(source), next.SerializeToYaml());
+		Activate(key, std::move(next));
+		m_StatusFeedback = CurveTr("loaded", "Curve loaded: ") + key;
+	}
+
+	bool CurveEditorPanel::SaveDocument(std::string key, std::string& error)
+	{
+		auto it = m_Documents.find(key);
+		CubicBezierCurve check;
+		if (it == m_Documents.end() || !check.DeserializeFromYaml(it->second.Current)) return false;
+		auto target = key;
+		if (!it->second.Exists)
+		{
+			target = "curves/new_curve.wcurve";
+			std::error_code ec;
+			for (int suffix = 1; std::filesystem::exists(WorkbenchDraft::Physical(target), ec) || m_Documents.count(target); ++suffix)
+				target = "curves/new_curve_" + std::to_string(suffix) + ".wcurve";
+		}
+		if (!it->second.Commit(target, error)) return false;
+		if (target != key)
+		{
+			auto node = m_Documents.extract(it);
+			node.key() = target;
+			m_Documents.insert(std::move(node));
+		}
+		if (key == m_Key)
+		{
+			m_Key = m_LoadedPath = target;
+			m_IsDirty = false;
+			UpdateTitle();
+		}
+		return true;
 	}
 
 	bool CurveEditorPanel::SaveAsset()
 	{
-		if (m_LoadedPath.empty())
-		{
-			m_LoadedPath = "curves/new_curve.wcurve";
-		}
-
-		std::filesystem::path fullPath = ResolvePhysicalPath(m_LoadedPath);
-		if (!fullPath.is_absolute() || (fullPath.string().find(Paths::AssetRoot().string()) == std::string::npos
-			&& fullPath.string().find(Paths::EngineContentRoot().string()) == std::string::npos))
-		{
-			if (m_LoadedPath.rfind("engine/", 0) == 0 || m_LoadedPath.rfind("engine\\", 0) == 0)
-				fullPath = Paths::EngineContentRoot() / m_LoadedPath.substr(7);
-			else
-			{
-				std::string sub = m_LoadedPath;
-				if (sub.rfind("assets/", 0) == 0 || sub.rfind("assets\\", 0) == 0)
-					sub = sub.substr(7);
-				fullPath = Paths::AssetRoot() / sub;
-			}
-		}
-
-		std::error_code ec;
-		std::filesystem::create_directories(fullPath.parent_path(), ec);
-
-		if (SaveCurveToFile(fullPath.string(), m_Curve))
-		{
-			m_IsDirty = false;
-			std::filesystem::path rel = std::filesystem::relative(fullPath, Paths::AssetRoot(), ec);
-			if (!ec && !rel.empty() && rel.string().find("..") == std::string::npos)
-				m_LoadedPath = rel.generic_string();
-			m_StatusFeedback = CurveTr("saved", "Curve saved: ") + m_LoadedPath;
-			UpdateTitle();
-			return true;
-		}
-		m_StatusFeedback = CurveTr("save_failed", "Could not save curve: ") + fullPath.string();
-		return false;
+		if (m_ReadOnly) return false;
+		Capture();
+		std::string error;
+		const bool ok = SaveDocument(m_Key, error);
+		m_StatusFeedback = ok ? CurveTr("saved", "Curve saved: ") + m_LoadedPath
+			: CurveTr("save_failed", "Could not save curve: ") + error;
+		return ok;
 	}
 
 	void CurveEditorPanel::Revert()
 	{
-		if (!m_LoadedPath.empty())
-			LoadAsset(m_LoadedPath);
-		else
+		CubicBezierCurve next;
+		auto& doc = m_Documents.at(m_Key);
+		std::string disk;
+		if (doc.Exists && (!AssetDraftIO::Read(WorkbenchDraft::Physical(m_Key), disk) || !next.DeserializeFromYaml(disk)))
 		{
-			m_Curve = CubicBezierCurve::EaseInOut();
-			m_IsDirty = false;
-			m_SelectedKeyframeIndex = 0;
-			UpdateTitle();
-			FrameAll();
+			m_StatusFeedback = CurveTr("failed_to_load", "Could not load curve: ") + m_Key;
+			return;
 		}
+		if (!doc.Exists) next = CubicBezierCurve::EaseInOut();
+		Capture();
+		doc.Disk = std::move(disk);
+		doc.Saved = next.SerializeToYaml();
+		doc.Record(doc.Saved);
+		Activate(m_Key, std::move(next));
+		m_StatusFeedback = WorkbenchDraft::Text("Reverted. Ctrl+Z to undo.", "已还原，可按 Ctrl+Z 撤销。");
+	}
+
+	void CurveEditorPanel::CollectDrafts(PanelHost&, std::vector<EditorDraft>& out)
+	{
+		if (m_Changed) Capture();
+		WorkbenchDraft::Collect(m_Documents, out,
+			[this](const auto& key, std::string& error) { return SaveDocument(key, error); },
+			[this](const auto& key) {
+				if (key != m_Key) { m_Documents.erase(key); return; }
+				auto& doc = m_Documents.at(key);
+				CubicBezierCurve next;
+				if (!next.DeserializeFromYaml(doc.Saved)) next = CubicBezierCurve::EaseInOut();
+				doc.Current = doc.Saved;
+				doc.Undo.clear();
+				doc.Redo.clear();
+				Activate(key, std::move(next));
+			});
+	}
+
+	bool CurveEditorPanel::RestoreDraft(PanelHost&, const std::string& key, const std::string& bytes, std::string& error)
+	{
+		CurveDocument doc;
+		CubicBezierCurve next;
+		if (key.empty() || !doc.Restore(bytes, error) || !next.DeserializeFromYaml(doc.Current)
+			|| (doc.Exists ? WorkbenchDraft::Normalize(key, ".wcurve") != key : key != "@untitled.wcurve")) return false;
+		Capture();
+		auto it = m_Documents.find(key);
+		if (it != m_Documents.end() && it->second.Dirty()) return false;
+		m_Documents[key] = std::move(doc);
+		Activate(key, std::move(next));
+		return true;
 	}
 
 	void CurveEditorPanel::FrameAll()
@@ -272,7 +304,7 @@ namespace World
 			kf.OutTangent = 0.0f;
 			kf.Mode = TangentMode::Aligned;
 			m_Curve.PrecomputeLut(256);
-			m_IsDirty = true;
+			m_IsDirty = m_Changed = true;
 			UpdateTitle();
 		}
 	}
@@ -301,7 +333,7 @@ namespace World
 			kf.OutTangent = outSlope;
 			kf.Mode = TangentMode::Broken;
 			m_Curve.PrecomputeLut(256);
-			m_IsDirty = true;
+			m_IsDirty = m_Changed = true;
 			UpdateTitle();
 		}
 	}
@@ -310,7 +342,7 @@ namespace World
 	{
 		m_Curve.AutoSmoothTangents();
 		m_Curve.PrecomputeLut(256);
-		m_IsDirty = true;
+		m_IsDirty = m_Changed = true;
 		UpdateTitle();
 	}
 
@@ -323,15 +355,31 @@ namespace World
 			kf.OutTangent = 9999.0f;
 			kf.Mode = TangentMode::Broken;
 			m_Curve.PrecomputeLut(256);
-			m_IsDirty = true;
+			m_IsDirty = m_Changed = true;
 			UpdateTitle();
 		}
 	}
 
+	bool CurveEditorPanel::HandleDocumentHistory(bool redo)
+	{
+		if (m_ReadOnly) return false;
+		Capture();
+		auto& doc = m_Documents.at(m_Key);
+		if (doc.Step(redo))
+		{
+			CubicBezierCurve next;
+			if (next.DeserializeFromYaml(doc.Current)) Activate(m_Key, std::move(next));
+			else doc.Step(!redo);
+		}
+		return true;
+	}
+
 	bool CurveEditorPanel::OnShortcut(uint32_t keyCode, bool ctrl, bool shift, bool alt)
 	{
-		(void)shift;
-		(void)alt;
+		if (m_ReadOnly || Wui::WuiTextFocus::Get().BlocksShortcuts()) return false;
+		bool redo = false;
+		if (WorkbenchDraft::HistoryKey(keyCode, ctrl, shift, alt, redo))
+			return HandleDocumentHistory(redo);
 		if (ctrl && keyCode == KeyCodes::S)
 		{
 			SaveAsset();
@@ -386,6 +434,7 @@ namespace World
 	}
 	void CurveEditorPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host)
 	{
+		m_ReadOnly = host.IsReadOnlyMode();
 		const Wui::WuiTheme& theme = host.Theme();
 		Wui::PanelBackground(ctx, rect, theme.PanelBg);
 		Wui::WuiId baseId = 0x510000;
@@ -405,10 +454,11 @@ namespace World
 			CurveTr("extrap_pingpong", "Ping-Pong"), CurveTr("extrap_linear", "Linear")
 		};
 		const std::vector<std::string> tangentModeOptions = {
-			CurveTr("mode_aligned", "Aligned"), CurveTr("mode_free", "Free"),
+			CurveTr("mode_free", "Free"), CurveTr("mode_aligned", "Aligned"),
 			CurveTr("mode_clamped", "Clamped"), CurveTr("mode_broken", "Broken")
 		};
 		const std::string saveLabel = CurveTr("save", "Save"), revertLabel = CurveTr("revert", "Revert");
+		const std::string undoLabel = WorkbenchDraft::Text("Undo", "撤销"), redoLabel = WorkbenchDraft::Text("Redo", "重做");
 		const auto frameLabel = CurveTr("frame_all", "Frame All (F)");
 		const auto snapLabel = m_SnapToGrid ? CurveTr("snap_on", "Snap: On (0.05)") : CurveTr("snap_off", "Snap: Off (0.05)");
 		const auto tanLabel = CurveTr("tangents_label", "Tangents");
@@ -437,7 +487,7 @@ namespace World
 		struct CurveRow { WuiRect Label, Control; };
 		struct CurveLayout
 		{
-			WuiRect Title, Save, Revert, Frame, Snap, Status, TangentTitle, Canvas, Play, Eval, Add;
+			WuiRect Title, Save, Revert, Undo, Redo, Frame, Snap, Status, TangentTitle, Canvas, Play, Eval, Add;
 			std::array<WuiRect, 4> Tangents;
 			CurveRow Pre, Post, Sample;
 			WuiRect Key, Previous, Next, Mode, Delete, Footer;
@@ -463,8 +513,9 @@ namespace World
 			};
 			const float saveW = MeasureButtonWidth(ctx, saveLabel), revertW = MeasureButtonWidth(ctx, revertLabel);
 			const float frameW = MeasureButtonWidth(ctx, frameLabel), snapW = MeasureButtonWidth(ctx, snapLabel);
-			const float actionsW = saveW + revertW + frameW + snapW + 4 * gap;
-			const float titleW = available - actionsW;
+			const float undoW = MeasureButtonWidth(ctx, undoLabel), redoW = MeasureButtonWidth(ctx, redoLabel);
+			const float actionsW = saveW + revertW + undoW + redoW + frameW + snapW + 6 * gap;
+			const float titleW = std::floor(available - actionsW);
 			const bool ownRow = titleW < 144;
 			const float captionW = ownRow ? available : titleW;
 			const bool showStatus = !m_StatusFeedback.empty() && captionW >= 320;
@@ -474,6 +525,8 @@ namespace World
 			if (ownRow) newline();
 			layout.Save = next(saveW);
 			layout.Revert = next(revertW);
+			layout.Undo = next(undoW);
+			layout.Redo = next(redoW);
 			layout.Frame = next(frameW);
 			layout.Snap = next(snapW);
 			newline();
@@ -524,13 +577,28 @@ namespace World
 		Wui::BeginScrollArea(ctx, viewport, before.Height, scroll, theme, Wui::HashId("curve_editor.scroll"));
 		ctx.PopHoverBlocker();
 		const auto layout = arrange(pageW, viewport.Y - scroll, canvasH);
-		Wui::LiteralLabel(ctx, layout.Title, m_Title, theme.Text, theme.FontSizeTitle);
-		if (Wui::Button(ctx, baseId++, layout.Save, saveLabel, theme))
+		std::vector<std::string> titles, keys;
+		int current = 0;
+		for (const auto& [key, doc] : m_Documents)
 		{
-			SaveAsset();
-			host.MarkDocumentDirty();
+			if (key != m_Key && !doc.Exists && !doc.Dirty() && doc.Redo.empty()) continue;
+			if (m_Key == key) current = static_cast<int>(keys.size());
+			keys.push_back(key);
+			titles.push_back((doc.Exists ? key : CurveTr("title_untitled", "Curve Editor - [Untitled]")) + (doc.Dirty() ? " *" : ""));
 		}
-		if (Wui::Button(ctx, baseId++, layout.Revert, revertLabel, theme)) Revert();
+		if (keys.size() <= 1) Wui::LiteralLabel(ctx, layout.Title, m_Title, theme.Text, theme.FontSizeTitle);
+		else if (Wui::Combo(ctx, Wui::HashId("curve.documents"), layout.Title, m_Title, titles, current, theme)
+			&& current >= 0 && static_cast<size_t>(current) < keys.size())
+			LoadAsset(keys[current]);
+		ctx.SetEditBinding(Wui::HashId(m_Key.c_str()), 0);
+		if (Wui::ButtonEx(ctx, baseId++, layout.Save, saveLabel, theme, !m_ReadOnly, false, "Ctrl+S"))
+			SaveAsset();
+		if (Wui::ButtonEx(ctx, baseId++, layout.Revert, revertLabel, theme, !m_ReadOnly, false,
+			WorkbenchDraft::Text("Restore the last saved curve.", "恢复上次保存的曲线。"))) Revert();
+		if (Wui::ButtonEx(ctx, Wui::HashId("curve.undo"), layout.Undo, undoLabel, theme, CanDocumentHistory(false), false, "Ctrl+Z"))
+			HandleDocumentHistory(false);
+		if (Wui::ButtonEx(ctx, Wui::HashId("curve.redo"), layout.Redo, redoLabel, theme, CanDocumentHistory(true), false, "Ctrl+Y"))
+			HandleDocumentHistory(true);
 		if (Wui::Button(ctx, baseId++, layout.Frame, frameLabel, theme)) FrameAll();
 		if (Wui::Button(ctx, baseId++, layout.Snap, snapLabel, theme)) m_SnapToGrid = !m_SnapToGrid;
 		Wui::LiteralLabel(ctx, layout.Status, m_StatusFeedback, theme.TextMuted, theme.FontSizeSmall);
@@ -552,7 +620,7 @@ namespace World
 			if (Wui::Combo(ctx, baseId++, row.Control, name, extrapOptions, selected, theme))
 			{
 				value = static_cast<CurveExtrapolation>(selected);
-				m_IsDirty = true;
+				m_IsDirty = m_Changed = true;
 				UpdateTitle();
 			}
 		};
@@ -900,9 +968,8 @@ namespace World
 			size_t newIdx = m_Curve.AddKeyframe(newKf);
 			m_Curve.PrecomputeLut(256);
 			m_SelectedKeyframeIndex = static_cast<int>(newIdx);
-			m_IsDirty = true;
+			m_IsDirty = m_Changed = true;
 			UpdateTitle();
-			host.MarkDocumentDirty();
 		}
 
 		const auto dragPos = curve.In || curve.Out ? curve.Position : PanelTargets::Position(curve.Point, ctx);
@@ -923,7 +990,7 @@ namespace World
 					if (mutKf.Mode == TangentMode::Aligned)
 						mutKf.OutTangent = slope;
 					m_Curve.PrecomputeLut(256);
-					m_IsDirty = true;
+					m_IsDirty = m_Changed = true;
 					UpdateTitle();
 				}
 			}
@@ -940,7 +1007,7 @@ namespace World
 					if (mutKf.Mode == TangentMode::Aligned)
 						mutKf.InTangent = slope;
 					m_Curve.PrecomputeLut(256);
-					m_IsDirty = true;
+					m_IsDirty = m_Changed = true;
 					UpdateTitle();
 				}
 			}
@@ -976,7 +1043,7 @@ namespace World
 				mutKf.Time = std::clamp(newT, minT, maxT);
 				mutKf.Value = newV;
 				m_Curve.PrecomputeLut(256);
-				m_IsDirty = true;
+				m_IsDirty = m_Changed = true;
 				UpdateTitle();
 			}
 		}
@@ -996,9 +1063,8 @@ namespace World
 				m_Curve.PrecomputeLut(256);
 				if (m_SelectedKeyframeIndex >= static_cast<int>(m_Curve.KeyframeCount()))
 					m_SelectedKeyframeIndex = static_cast<int>(m_Curve.KeyframeCount()) - 1;
-				m_IsDirty = true;
+				m_IsDirty = m_Changed = true;
 				UpdateTitle();
-				host.MarkDocumentDirty();
 			}
 		}
 
@@ -1020,9 +1086,8 @@ namespace World
 			size_t newIdx = m_Curve.AddKeyframe(newKf);
 			m_Curve.PrecomputeLut(256);
 			m_SelectedKeyframeIndex = static_cast<int>(newIdx);
-			m_IsDirty = true;
+			m_IsDirty = m_Changed = true;
 			UpdateTitle();
-			host.MarkDocumentDirty();
 		}
 
 		if (m_Curve.KeyframeCount() > 0)
@@ -1065,7 +1130,7 @@ namespace World
 			if (changed)
 			{
 				m_Curve.PrecomputeLut(256);
-				m_IsDirty = true;
+				m_IsDirty = m_Changed = true;
 				UpdateTitle();
 			}
 			if (Wui::Button(ctx, baseId++, layout.Delete, delLabel, theme))
@@ -1074,9 +1139,8 @@ namespace World
 				m_Curve.PrecomputeLut(256);
 				if (m_SelectedKeyframeIndex >= static_cast<int>(m_Curve.KeyframeCount()))
 					m_SelectedKeyframeIndex = static_cast<int>(m_Curve.KeyframeCount()) - 1;
-				m_IsDirty = true;
+				m_IsDirty = m_Changed = true;
 				UpdateTitle();
-				host.MarkDocumentDirty();
 			}
 		}
 		Wui::PanelBackground(ctx, layout.Footer, theme.HoverBg, theme.Radius);
@@ -1104,25 +1168,21 @@ namespace World
 				if (Wui::ContextMenuItem(ctx, Wui::HashId("ctx.flat"), nextItem(), CurveTr("ctx_tan_flat", "Tangent: Flat"), theme))
 				{
 					SetSelectedTangentFlat();
-					host.MarkDocumentDirty();
 					ctx.CloseAllPopups();
 				}
 				if (Wui::ContextMenuItem(ctx, Wui::HashId("ctx.linear"), nextItem(), CurveTr("ctx_tan_linear", "Tangent: Linear"), theme))
 				{
 					SetSelectedTangentLinear();
-					host.MarkDocumentDirty();
 					ctx.CloseAllPopups();
 				}
 				if (Wui::ContextMenuItem(ctx, Wui::HashId("ctx.smooth"), nextItem(), CurveTr("ctx_tan_smooth", "Tangent: Smooth"), theme))
 				{
 					SetSelectedTangentSmooth();
-					host.MarkDocumentDirty();
 					ctx.CloseAllPopups();
 				}
 				if (Wui::ContextMenuItem(ctx, Wui::HashId("ctx.step"), nextItem(), CurveTr("ctx_tan_step", "Tangent: Step"), theme))
 				{
 					SetSelectedTangentStep();
-					host.MarkDocumentDirty();
 					ctx.CloseAllPopups();
 				}
 
@@ -1134,17 +1194,15 @@ namespace World
 					kf.Mode = TangentMode::Aligned;
 					kf.InTangent = kf.OutTangent;
 					m_Curve.PrecomputeLut(256);
-					m_IsDirty = true;
+					m_IsDirty = m_Changed = true;
 					UpdateTitle();
-					host.MarkDocumentDirty();
 					ctx.CloseAllPopups();
 				}
 				if (Wui::ContextMenuToggleItem(ctx, Wui::HashId("ctx.mode_broken"), nextItem(), CurveTr("ctx_mode_broken", "Handles: Broken"), kf.Mode == TangentMode::Broken, theme))
 				{
 					kf.Mode = TangentMode::Broken;
-					m_IsDirty = true;
+					m_IsDirty = m_Changed = true;
 					UpdateTitle();
-					host.MarkDocumentDirty();
 					ctx.CloseAllPopups();
 				}
 
@@ -1156,9 +1214,8 @@ namespace World
 					m_Curve.PrecomputeLut(256);
 					if (m_SelectedKeyframeIndex >= static_cast<int>(m_Curve.KeyframeCount()))
 						m_SelectedKeyframeIndex = static_cast<int>(m_Curve.KeyframeCount()) - 1;
-					m_IsDirty = true;
+					m_IsDirty = m_Changed = true;
 					UpdateTitle();
-					host.MarkDocumentDirty();
 					ctx.CloseAllPopups();
 				}
 			}
@@ -1181,9 +1238,8 @@ namespace World
 					size_t newIdx = m_Curve.AddKeyframe(newKf);
 					m_Curve.PrecomputeLut(256);
 					m_SelectedKeyframeIndex = static_cast<int>(newIdx);
-					m_IsDirty = true;
+					m_IsDirty = m_Changed = true;
 					UpdateTitle();
-					host.MarkDocumentDirty();
 					ctx.CloseAllPopups();
 				}
 
@@ -1201,55 +1257,51 @@ namespace World
 				{
 					m_Curve = CubicBezierCurve::Linear();
 					m_SelectedKeyframeIndex = 0;
-					m_IsDirty = true;
+					m_IsDirty = m_Changed = true;
 					UpdateTitle();
 					FrameAll();
-					host.MarkDocumentDirty();
 					ctx.CloseAllPopups();
 				}
 				if (Wui::ContextMenuItem(ctx, Wui::HashId("ctx.preset_ease_in"), nextItem(), CurveTr("ctx_preset_ease_in", "Preset: Ease In"), theme))
 				{
 					m_Curve = CubicBezierCurve::EaseIn();
 					m_SelectedKeyframeIndex = 0;
-					m_IsDirty = true;
+					m_IsDirty = m_Changed = true;
 					UpdateTitle();
 					FrameAll();
-					host.MarkDocumentDirty();
 					ctx.CloseAllPopups();
 				}
 				if (Wui::ContextMenuItem(ctx, Wui::HashId("ctx.preset_ease_out"), nextItem(), CurveTr("ctx_preset_ease_out", "Preset: Ease Out"), theme))
 				{
 					m_Curve = CubicBezierCurve::EaseOut();
 					m_SelectedKeyframeIndex = 0;
-					m_IsDirty = true;
+					m_IsDirty = m_Changed = true;
 					UpdateTitle();
 					FrameAll();
-					host.MarkDocumentDirty();
 					ctx.CloseAllPopups();
 				}
 				if (Wui::ContextMenuItem(ctx, Wui::HashId("ctx.preset_ease_in_out"), nextItem(), CurveTr("ctx_preset_ease_in_out", "Preset: Ease In-Out"), theme))
 				{
 					m_Curve = CubicBezierCurve::EaseInOut();
 					m_SelectedKeyframeIndex = 0;
-					m_IsDirty = true;
+					m_IsDirty = m_Changed = true;
 					UpdateTitle();
 					FrameAll();
-					host.MarkDocumentDirty();
 					ctx.CloseAllPopups();
 				}
 				if (Wui::ContextMenuItem(ctx, Wui::HashId("ctx.preset_bounce"), nextItem(), CurveTr("ctx_preset_bounce", "Preset: Bounce"), theme))
 				{
 					m_Curve = CubicBezierCurve::Bounce();
 					m_SelectedKeyframeIndex = 0;
-					m_IsDirty = true;
+					m_IsDirty = m_Changed = true;
 					UpdateTitle();
 					FrameAll();
-					host.MarkDocumentDirty();
 					ctx.CloseAllPopups();
 				}
 			}
 
 			Wui::EndContextMenu(ctx, contextMenuId, menuPanel, theme);
 		}
+		Capture(ctx.Input().MouseDown[0]);
 	}
 }

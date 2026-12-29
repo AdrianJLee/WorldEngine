@@ -86,8 +86,12 @@ namespace World
 			node.Enabled = true;
 			node.Interactive = true;
 			node.Visible = true;
+			node.Focused = ctx.Focus() == node.Id;
+			ctx.RegisterFocusable(node.Id, row);
+			const auto action = ctx.RouteActionTarget(node.Id, row, node.Kind.c_str(), true);
+			Wui::DrawFocusRing(ctx, row, node.Id, theme);
 			Wui::WuiAccessibility::Get().Register(node);
-			if (ctx.IsClicked(row))
+			if (action.Activated)
 				m_Category = static_cast<Category>(entry.Index);
 			y += 28.0f;
 		}
@@ -128,14 +132,32 @@ namespace World
 
 		const CategoryEntry& entry = kCategories[static_cast<size_t>(m_Category)];
 		const std::vector<std::string> groups { entry.Group };
-		if (Editor::DrawSettingsPage(ctx, content, theme, Settings::SettingScope::Editor, groups,
-			m_PageStates[static_cast<size_t>(m_Category)]))
+		auto& state = m_PageStates[static_cast<size_t>(m_Category)];
+		auto page = content;
+		page.H = std::max(0.f, content.H - theme.ControlHeight);
+		if (Editor::DrawSettingsPage(ctx, page, theme, Settings::SettingScope::Editor, groups, state))
 		{
-			m_Status = Wui::Tr("prefs.autosave", "All changes apply immediately and are saved automatically");
+			m_Status = state.ChangedRestart
+				? Wui::Tr("prefs.saved_restart", "Saved. Restart the editor to apply this change.")
+				: Wui::Tr("prefs.saved_immediate", "Saved and applied immediately.");
 			m_StatusSeconds = NowSeconds();
 		}
 
-		if (!m_Status.empty() && NowSeconds() - m_StatusSeconds < 4.0)
-			Wui::Label(ctx, { content.X, content.Y + content.H - 16.0f }, m_Status, theme.Success, 12.0f);
+		const auto& error = Editor::EditorPreferences::Get().LastSaveError();
+		if (!error.empty() || (!m_Status.empty() && NowSeconds() - m_StatusSeconds < 4.0))
+		{
+			const auto message = error.empty() ? m_Status : Wui::Tr("prefs.save_failed", "Save failed") + " · " + error;
+			const Wui::WuiRect line { content.X, content.Y + page.H, content.W, theme.ControlHeight };
+			Wui::LiteralLabel(ctx, line, message, error.empty() ? theme.Success : theme.Danger, theme.FontSizeSmall);
+			Wui::Tooltip(ctx, line, message);
+			Wui::WuiAccessNode node;
+			node.Id = Wui::HashId("prefs.status");
+			node.Kind = "status";
+			node.Label = m_PanelTitle;
+			node.Value = message;
+			node.Rect = line;
+			node.Interactive = false;
+			Wui::WuiAccessibility::Get().Register(node);
+		}
 	}
 }

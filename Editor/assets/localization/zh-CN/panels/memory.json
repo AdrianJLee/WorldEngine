@@ -12,5 +12,6 @@
   "memory.section.gpu": "各所有者的显存占用",
   "memory.section.pools": "各分配器的内存池",
   "memory.section.tags": "各子系统的堆内存占用",
-  "memory.vram": "常驻显存"
+  "memory.vram": "常驻显存",
+  "memory.axis": "纵轴范围"
 }

@@ -303,6 +303,25 @@ namespace World
 				AGTr("blend.empty", "No samples yet - use + Add Sample below."), theme.TextMuted, theme.FontSizeSmall);
 			return;
 		}
+		// Use the actual runtime evaluator, including its edge projection and
+		// degenerate-sample fallbacks, for the live point weights.
+		std::vector<std::pair<size_t, float>> weights;
+		if (blend2d)
+			state.Blend2D.Evaluate({ paramX, paramY }, weights);
+		else
+		{
+			size_t a = 0, b = 0;
+			float fraction = 0.0f;
+			state.Blend1D.Evaluate(paramX, a, b, fraction);
+			weights.emplace_back(a, 1.0f - fraction);
+			if (b != a) weights.emplace_back(b, fraction);
+		}
+		const auto weightAt = [&](size_t sample)
+		{
+			for (const auto& entry : weights)
+				if (entry.first == sample) return entry.second;
+			return 0.0f;
+		};
 		if (blend2d && m_TrianglesDirty)
 			RebuildTriangulation();
 
@@ -352,7 +371,9 @@ namespace World
 			const bool hovered = static_cast<int>(i) == m_HoverSample;
 			const float size = selected || hovered ? 11.0f : 9.0f;
 			const Wui::WuiRect dot { screen.x - size * 0.5f, screen.y - size * 0.5f, size, size };
-			Wui::PanelBackground(ctx, dot, selected ? theme.Accent : theme.CardBg, 2.0f);
+			const float influence = weightAt(i);
+			Wui::PanelBackground(ctx, dot, selected ? theme.Accent : influence > 0.0f
+				? WithAlpha(theme.Info, 0.35f + 0.65f * influence) : theme.CardBg, 2.0f);
 			Wui::HighlightOutline(ctx, dot, selected ? theme.Accent : theme.BorderStrong, 2.0f, 1.0f);
 
 			const std::string& clip = blend2d ? samples2d[i].ClipName : samples1d[i].ClipName;
@@ -436,7 +457,12 @@ namespace World
 			node.Value = value;
 			node.Rect = PanelTargets::Around(map.ToScreen(blend2d ? samples2d[i].Point.x : samples1d[i].Value,
 				blend2d ? samples2d[i].Point.y : 0.0f), 9.0f, map.Plot);
+			node.Tooltip = node.Label + "\n" + AGFmt("blend.weight", "Current weight: {weight}%",
+				{ { "weight", FormatFloat(weightAt(i) * 100.0f, 3) } }) + "\n"
+				+ AxisReadout(state.ParameterX, defX, paramX)
+				+ (blend2d ? "   " + AxisReadout(state.ParameterY, defY, paramY) : std::string());
 			node.Interactive = true;
+			Wui::Tooltip(ctx, node.Rect, node.Tooltip);
 			Wui::WuiAccessibility::Get().Register(node);
 		}
 	}

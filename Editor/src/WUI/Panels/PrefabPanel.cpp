@@ -3,6 +3,11 @@
 #include "WUI/Common/PanelTargets.h"
 #include "World/Core/StringPool.h"
 #include "WUI/Panels/PrefabPanel.h"
+#include "Document/EditorDocument.h"
+#include "World/Scene/Hierarchy.h"
+#include <optional>
+#include <tuple>
+#include <stdexcept>
 #include "WUI/Panels/ViewportPanel.h"
 
 #include "WUI/Common/AssetReferenceField.h"
@@ -42,6 +47,64 @@ namespace World
 {
 	namespace
 	{
+		// Capture only fields the compact inspector can edit. Reapplying YAML to
+		// the whole entity would also overwrite its current hierarchy or scripts.
+		using EditableState = std::tuple<std::optional<TransformComponent>, std::optional<MeshRendererComponent>,
+			std::optional<CameraComponent>, std::optional<DirectionalLightComponent>,
+			std::optional<PointLightComponent>, std::optional<AmbientLightComponent>>;
+
+		EditableState CaptureFields(Entity entity)
+		{
+			EditableState result;
+			if (!entity.IsValid()) return result;
+			auto read = [&](auto& slot)
+			{
+				using Component = typename std::decay_t<decltype(slot)>::value_type;
+				if (entity.HasComponent<Component>()) slot = entity.GetComponent<Component>();
+			};
+			std::apply([&](auto&... slot) { (read(slot), ...); }, result);
+			return result;
+		}
+
+		class PrefabFieldCommand final : public IEditorCommand
+		{
+		public:
+			PrefabFieldCommand(Entity entity, EditableState before, std::shared_ptr<EditableState> after)
+				: m_Entity(entity), m_Scene(entity.GetScene()), m_Id(entity.GetComponent<UUIDComponent>().ID),
+				  m_Before(std::move(before)), m_After(std::move(after)) {}
+			std::string_view GetName() const override { return "Edit prefab properties"; }
+			void Execute() override { Apply(*m_After); }
+			void Undo() override { Apply(m_Before); }
+		private:
+			void Apply(const EditableState& state)
+			{
+				if (!m_Entity.IsValid())
+				{
+					auto* scene = m_Scene;
+					if (!scene) return;
+					for (const auto handle : scene->GetRegistry().view<UUIDComponent>())
+						if (scene->GetRegistry().get<UUIDComponent>(handle).ID == m_Id)
+						{
+							m_Entity = Entity(scene, handle);
+							break;
+						}
+				}
+				if (!m_Entity.IsValid()) return;
+				auto write = [&](const auto& slot)
+				{
+					using Component = typename std::decay_t<decltype(slot)>::value_type;
+					if (slot && m_Entity.HasComponent<Component>()) m_Entity.GetComponent<Component>() = *slot;
+				};
+				std::apply([&](const auto&... slot) { (write(slot), ...); }, state);
+				Hierarchy::UpdateWorldTransforms(m_Entity.GetScene()->GetRegistry());
+			}
+			Entity m_Entity;
+			Scene* m_Scene;
+			UUID m_Id;
+			EditableState m_Before;
+			std::shared_ptr<EditableState> m_After;
+		};
+
 		constexpr float kRowHeight = 22.0f;
 		constexpr float kSectionHeaderHeight = 20.0f;
 		constexpr float kTwoColumnMinWidth = 560.0f;
@@ -250,9 +313,7 @@ namespace World
 
 		std::filesystem::path AbsoluteAssetPath(const std::string& logical)
 		{
-			if (logical.rfind("engine/", 0) == 0 || logical.rfind("Engine/", 0) == 0)
-				return World::Paths::EngineContentRoot() / logical.substr(7);
-			return World::Paths::AssetRoot() / logical;
+			return Gameplay::ResolvePrefabPath(logical);
 		}
 
 		bool AssetPathExists(const std::string& logical)
@@ -399,87 +460,253 @@ namespace World
 
 	bool PrefabPanel::ReloadNow(Scene* activeScene, std::string* message)
 	{
-		if (m_Dirty)
+		if (HasUnsavedChanges() || IsFullEdit())
 		{
-			if (message)
-				*message = Wui::Tr("panel.prefab.reload.dirty",
-					"Not reloaded: this window has unsaved changes (Save or Revert first).");
-			return true;
+			if (message) *message = m_Status;
+			return m_DocumentValid;
 		}
 		RefreshFromDisk(activeScene, true);
-		m_PreviewFramed = false;
-		if (message)
-			*message = m_Status;
-		return m_DocumentValid;
+		if (message) *message = m_Status;
+		return m_DocumentValid && !m_StatusIsError;
 	}
 
 	void PrefabPanel::RefreshFromDisk(Scene* activeScene, bool force)
 	{
-		if (m_Dirty && !force)
-			return;
+		if (HasUnsavedChanges() || IsFullEdit()) return;
 		const double now = NowSeconds();
-		if (!force && now < m_NextDiskScan)
-			return;
+		if (!force && now < m_NextDiskScan) return;
 		m_NextDiskScan = now + kDiskScanInterval;
-		const std::filesystem::path absolute = AbsoluteAssetPath(m_LogicalPath);
-		std::error_code ec;
-		const bool exists = std::filesystem::is_regular_file(absolute, ec);
-		const auto stamp = exists ? std::filesystem::last_write_time(absolute, ec)
-			: std::filesystem::file_time_type {};
-		if (!force && m_Staging && m_DiskStampValid && exists == m_DiskExists
-			&& (!exists || (!ec && stamp == m_DiskStamp)))
+		const auto absolute = AbsoluteAssetPath(m_LogicalPath);
+		if (m_DocumentValid && m_Staging && m_Baseline == Level::LevelPackage::DiskVersion(absolute))
 		{
+			if (force) RefreshStatusText();
 			return;
 		}
 		LoadStaging(activeScene);
-		m_DiskExists = exists;
-		m_DiskStamp = stamp;
-		m_DiskStampValid = !ec || !exists;
 	}
 
-	void PrefabPanel::LoadStaging(Scene* activeScene)
+	bool PrefabPanel::LoadStaging(Scene* activeScene)
 	{
-		m_Staging = nullptr;
-		m_Rows.clear();
-		m_Assets.clear();
-		m_DocumentValid = false;
-		m_AssetWarning.clear();
-		m_LastSavedText.clear();
-
 		WorldContext* context = activeScene ? &activeScene->GetContext()
 			: (Application::HasInstance() ? &Application::Get().GetContext() : nullptr);
-		if (!context)
+		try
 		{
-			m_Status = Wui::Tr("panel.prefab.status.no_context", "Editor context is not ready yet");
-			m_StatusIsError = true;
-			return;
+			if (!context) throw std::runtime_error("Editor context is not ready");
+			const auto absolute = AbsoluteAssetPath(m_LogicalPath);
+			const auto baseline = Level::LevelPackage::DiskVersion(absolute);
+			if (absolute.empty() || baseline == "missing" || baseline == "unreadable")
+				throw std::runtime_error("Cannot read prefab: " + m_LogicalPath);
+			auto candidate = CreateRef<Scene>(*context);
+			SceneSerializer serializer(candidate);
+			if (!serializer.Deserialize(absolute.string())) throw std::runtime_error(serializer.GetLastError());
+			if (candidate->GetRegistry().view<UUIDComponent>().empty())
+				throw std::runtime_error("Prefab has no entities");
+			if (baseline != Level::LevelPackage::DiskVersion(absolute))
+				throw std::runtime_error("Prefab changed while opening. Retry.");
+			PrefetchSceneAssets(*context, *candidate);
+			m_History.Clear();
+			m_Staging = std::move(candidate);
+			m_Baseline = baseline;
+			m_Dirty = false;
+			++m_Revision;
+			m_DocumentValid = true;
+			m_PreviewFramed = false;
+			m_AssetWarning.clear();
+			m_LastSavedText.clear();
+			RebuildRows();
+			m_Assets = CollectReferencedAssets();
+			RefreshStatusText();
+			return true;
 		}
-
-		m_Staging = CreateRef<Scene>(*context);
-		const std::filesystem::path absolute = AbsoluteAssetPath(m_LogicalPath);
-		std::error_code ec;
-		const bool onDisk = std::filesystem::is_regular_file(absolute, ec);
-
-		SceneSerializer serializer(m_Staging);
-		if (!serializer.Deserialize(absolute.string()))
+		catch (const std::exception& exception)
 		{
-			const std::string reason = serializer.GetLastError();
-			m_Status = onDisk
-				? std::string(Wui::Tr("panel.prefab.status.parse_failed",
-					"Not a parseable prefab document: ")) + reason
-				: std::string(Wui::Tr("panel.prefab.status.missing", "Prefab file not found: ")) + m_LogicalPath;
+			// Keep the existing graph, undo stack and dirty flag on any failed reload.
+			m_Status = exception.what();
 			m_StatusIsError = true;
-			m_Staging = nullptr;
-			return;
+			return false;
 		}
-
-		m_DocumentValid = true;
-		PrefetchSceneAssets(*context, *m_Staging);
-		RebuildRows();
-		m_Assets = CollectReferencedAssets();
-		RefreshStatusText();
 	}
 
+	bool PrefabPanel::HasUnsavedChanges() const
+	{
+		return m_Dirty || (m_FullDocument && m_FullDocument->IsDirty());
+	}
+
+	void PrefabPanel::BeginFullEdit(EditorDocument& document, CommandHistory& history, Entity& selection)
+	{
+		document.AttachPrefab(m_Staging, AbsoluteAssetPath(m_LogicalPath), m_Baseline, m_Dirty);
+		m_FullDocument = &document;
+		m_FullHistory = &history;
+		m_FullSelection = &selection;
+		m_LastFullRevision = document.Revision();
+		history = std::move(m_History);
+		selection = m_SelectedRow >= 0 && m_SelectedRow < static_cast<int>(m_Rows.size())
+			? Entity(m_Staging.get(), m_Rows[m_SelectedRow].Handle) : Entity {};
+	}
+
+	void PrefabPanel::SyncSelection()
+	{
+		if (!m_FullDocument) return;
+		if (m_LastFullRevision != m_FullDocument->Revision())
+		{
+			m_LastFullRevision = m_FullDocument->Revision();
+			m_Dirty = m_FullDocument->IsDirty();
+			++m_Revision;
+			RebuildRows();
+			m_Assets = CollectReferencedAssets();
+			RefreshStatusText();
+		}
+		if (m_FullSelection && m_FullSelection->IsValid() && m_FullSelection->GetScene() == m_Staging.get())
+			for (size_t i = 0; i < m_Rows.size(); ++i)
+				if (m_Rows[i].Handle == static_cast<entt::entity>(*m_FullSelection))
+					m_SelectedRow = static_cast<int>(i);
+	}
+
+	bool PrefabPanel::AdoptDiskVersion(const EditorDocument& candidate)
+	{
+		if (!m_FullDocument || candidate.GetPath() != m_FullDocument->GetPath() || !candidate.GetScene()
+			|| candidate.GetScene()->GetRegistry().view<UUIDComponent>().empty()) return false;
+		m_ContinueDrag = {};
+		m_FullHistory->Clear();
+		m_Staging = candidate.GetScene();
+		m_Baseline = candidate.BaselineVersion();
+		m_FullDocument->AttachPrefab(m_Staging, candidate.GetPath(), m_Baseline, false);
+		m_Dirty = false;
+		m_SelectedRow = 0;
+		m_PreviewFramed = false;
+		m_LastSavedText.clear();
+		m_AssetWarning.clear();
+		*m_FullSelection = Entity(m_Staging.get(), StagingRoot());
+		SyncSelection();
+		return true;
+	}
+
+	void PrefabPanel::EndFullEdit()
+	{
+		if (!m_FullDocument) return;
+		SyncSelection();
+		m_History = std::move(*m_FullHistory);
+		m_FullDocument = nullptr;
+		m_FullHistory = nullptr;
+		m_FullSelection = nullptr;
+		m_ContinueDrag = {};
+	}
+
+	bool PrefabPanel::OnShortcut(uint32_t keyCode, bool ctrl, bool shift, bool alt)
+	{
+		if (!ctrl || alt || Wui::WuiTextFocus::Get().BlocksShortcuts()) return false;
+		if (keyCode == KeyCodes::Z || (keyCode == KeyCodes::Y && !shift))
+		{
+			if (!m_ReadOnly) HandleDocumentHistory(shift || keyCode == KeyCodes::Y);
+			return true;
+		}
+		if (keyCode == KeyCodes::S && !shift)
+		{
+			if (!m_ReadOnly && HasUnsavedChanges()) SaveToDisk();
+			return true;
+		}
+		return false;
+	}
+
+	bool PrefabPanel::CanDocumentHistory(bool redo) const
+	{
+		if (m_ReadOnly) return false;
+		const auto& history = m_FullHistory ? *m_FullHistory : m_History;
+		return redo ? history.CanRedo() : history.CanUndo();
+	}
+
+	bool PrefabPanel::HandleDocumentHistory(bool redo)
+	{
+		if (m_ReadOnly) return false;
+		m_ContinueDrag = {};
+		if (!(redo ? History().Redo() : History().Undo())) return false;
+		RebuildRows();
+		MarkDirty();
+		return true;
+	}
+
+	std::string PrefabPanel::Snapshot() const
+	{
+		if (!m_Staging) return {};
+		std::string bytes = "WorldEnginePrefabDraft1\n" + m_Baseline + "\n";
+		for (const auto handle : m_Staging->GetRegistry().view<UUIDComponent>())
+		{
+			std::string yaml;
+			if (!SceneSerializer::SerializeEntityDocumentToYaml(Entity(m_Staging.get(), handle), &yaml)) return {};
+			const auto& registry = m_Staging->GetRegistry();
+			const auto* relation = registry.try_get<HierarchyComponent>(handle);
+			const auto* parent = relation && registry.valid(relation->Parent)
+				? registry.try_get<UUIDComponent>(relation->Parent) : nullptr;
+			bytes += std::to_string(parent ? static_cast<uint64_t>(parent->ID) : 0) + "\n"
+				+ std::to_string(yaml.size()) + "\n" + yaml;
+		}
+		return bytes;
+	}
+
+	void PrefabPanel::CollectDrafts(PanelHost&, std::vector<EditorDraft>& out)
+	{
+		if (!HasUnsavedChanges()) return;
+		SyncSelection();
+		out.push_back({ m_LogicalPath, Title(), m_Revision,
+			[this](std::string& error) { return SaveToDisk(&error); },
+			[this]() { DiscardUnsavedChanges(); }, [this]() { return Snapshot(); } });
+	}
+
+	bool PrefabPanel::RestoreDraft(PanelHost& host, const std::string& key, const std::string& bytes, std::string& error)
+	{
+		if (key != m_LogicalPath) return false;
+		if (IsFullEdit() || HasUnsavedChanges())
+		{
+			error = "Close or save the open prefab before restoring its draft.";
+			return false;
+		}
+		try
+		{
+			std::istringstream input(bytes);
+			std::string line, baseline;
+			if (!std::getline(input, line) || line != "WorldEnginePrefabDraft1" || !std::getline(input, baseline))
+				throw std::runtime_error("Invalid prefab draft header");
+			std::vector<std::string> docs;
+			std::vector<uint64_t> parents;
+			while (std::getline(input, line))
+			{
+				parents.push_back(std::stoull(line));
+				if (!std::getline(input, line)) throw std::runtime_error("Truncated prefab draft");
+				const auto count = std::stoull(line);
+				if (!count || count > bytes.size()) throw std::runtime_error("Invalid prefab draft length");
+				docs.emplace_back(static_cast<size_t>(count), '\0');
+				if (!input.read(docs.back().data(), static_cast<std::streamsize>(count)))
+					throw std::runtime_error("Truncated prefab draft");
+			}
+			const auto scene = host.GetActiveScene();
+			if (!scene || docs.empty()) throw std::runtime_error("Cannot restore an empty prefab");
+			auto restored = CreateRef<Scene>(scene->GetContext());
+			std::vector<Entity> entities;
+			if (SceneSerializer::AppendEntityDocuments(*restored, docs, nullptr, &entities, &error) != docs.size())
+				throw std::runtime_error("Could not restore every prefab entity: " + error);
+			std::unordered_map<uint64_t, entt::entity> ids;
+			for (auto entity : entities)
+			{
+				if (!entity.HasComponent<UUIDComponent>()) throw std::runtime_error("Missing prefab identity");
+				ids.emplace(static_cast<uint64_t>(entity.GetComponent<UUIDComponent>().ID), static_cast<entt::entity>(entity));
+				if (entity.HasComponent<HierarchyComponent>()) entity.GetComponent<HierarchyComponent>().Parent = entt::null;
+			}
+			for (size_t i = 0; i < entities.size(); ++i)
+				if (parents[i] && (!ids.count(parents[i]) || !Hierarchy::SetParent(restored->GetRegistry(),
+					static_cast<entt::entity>(entities[i]), ids.at(parents[i]))))
+					throw std::runtime_error("Invalid prefab draft hierarchy");
+			SceneSerializer::FinalizeEntityImport(*restored);
+			m_History.Clear();
+			m_Staging = std::move(restored);
+			m_DocumentValid = true;
+			m_Baseline = baseline;
+			m_PreviewFramed = false;
+			RebuildRows();
+			MarkDirty();
+			return true;
+		}
+		catch (const std::exception& exception) { error = exception.what(); return false; }
+	}
 
 	void PrefabPanel::RefreshStatusText()
 	{
@@ -512,6 +739,9 @@ namespace World
 	void PrefabPanel::MarkDirty()
 	{
 		m_Dirty = true;
+		++m_Revision;
+		if (m_FullDocument) m_FullDocument->MarkDirty();
+		if (m_Staging) Hierarchy::UpdateWorldTransforms(m_Staging->GetRegistry());
 		m_LastSavedText.clear();
 		m_Assets = CollectReferencedAssets();
 		RefreshStatusText();
@@ -529,7 +759,7 @@ namespace World
 		const auto check = [this](AssetRef asset) -> bool
 		{
 			const std::string& path = StringPool::Get().PathOf(asset.Path);
-				return false;
+			if (path.empty() || AssetPathExists(path)) return false;
 			m_AssetWarning = std::string(Wui::Tr("panel.prefab.status.asset_missing",
 				"Warning: asset path not found in the content root: ")) + path;
 			return true;
@@ -565,7 +795,14 @@ namespace World
 
 	void PrefabPanel::DiscardUnsavedChanges()
 	{
+		if (IsFullEdit()) return;
 		m_Dirty = false;
+		++m_Revision;
+		m_History.Clear();
+		m_Staging.reset();
+		m_DocumentValid = false;
+		m_Rows.clear();
+		m_Assets.clear();
 		m_AssetWarning.clear();
 		m_LastSavedText.clear();
 		m_NextDiskScan = 0.0;
@@ -581,15 +818,26 @@ namespace World
 		const entt::entity root = StagingRoot();
 		if (root == entt::null)
 		{
-			if (message) *message = Wui::Tr("panel.prefab.save.no_root",
+			m_Status = Wui::Tr("panel.prefab.save.no_root",
 				"Cannot save: this prefab has no root entity to export");
-			m_Status = *message;
+			if (message) *message = m_Status;
 			m_StatusIsError = true;
 			return false;
 		}
 		const std::filesystem::path absolute = AbsoluteAssetPath(m_LogicalPath);
 		std::string error;
-		if (!Gameplay::SaveFromScene(*m_Staging, Entity(m_Staging.get(), root), absolute, &error))
+		std::vector<entt::entity> subtree;
+		Gameplay::FlattenInstanceSubtree(m_Staging->GetRegistry(), root, subtree);
+		if (subtree.size() != m_Staging->GetRegistry().view<UUIDComponent>().size())
+		{
+			m_Status = Wui::GetLanguage().rfind("zh", 0) == 0 ?
+				"预制体只能有一个根实体。请先将其余实体移到根节点下。" : "Parent every entity under one prefab root before saving.";
+			if (message) *message = m_Status;
+			m_StatusIsError = true;
+			return false;
+		}
+		const auto expected = m_FullDocument ? m_FullDocument->TakeSaveVersion() : m_Baseline;
+		if (!Gameplay::SaveFromScene(*m_Staging, Entity(m_Staging.get(), root), absolute, &error, expected))
 		{
 			m_Status = error.empty()
 				? (std::string(Wui::Tr("panel.prefab.save.failed", "Save failed: ")) + m_LogicalPath)
@@ -599,6 +847,9 @@ namespace World
 			return false;
 		}
 		m_Dirty = false;
+		m_Baseline = Level::LevelPackage::DiskVersion(absolute);
+		if (m_FullDocument) m_FullDocument->MarkSaved(m_Baseline);
+		++m_Revision;
 		m_LastSavedText = std::string(Wui::Tr("panel.prefab.status.saved", "Saved ")) + LocalTimeStamp();
 		RefreshStatusText();
 		m_NextDiskScan = NowSeconds() + kStatusHoldInterval;
@@ -609,11 +860,7 @@ namespace World
 
 	bool PrefabPanel::RevertFromDisk(Scene* activeScene, std::string* message)
 	{
-		m_Dirty = false;
-		m_AssetWarning.clear();
-		m_LastSavedText.clear();
-		LoadStaging(activeScene);
-		if (!m_DocumentValid)
+		if (IsFullEdit() || !LoadStaging(activeScene))
 		{
 			if (message) *message = m_Status;
 			return false;
@@ -790,6 +1037,11 @@ namespace World
 	bool PrefabPanel::SetEditableField(const std::string& component, const std::string& field,
 		const std::string& value, const std::string& axis, std::string* message)
 	{
+		if (m_ReadOnly)
+		{
+			if (message) *message = "Prefab is read-only while Play or Simulate is running.";
+			return false;
+		}
 		if (!m_Staging || m_SelectedRow < 0 || m_SelectedRow >= static_cast<int>(m_Rows.size()))
 		{
 			if (message) *message = "no entity selected in the prefab window";
@@ -802,6 +1054,8 @@ namespace World
 			if (message) *message = "selected entity is no longer valid";
 			return false;
 		}
+		const Entity selected(m_Staging.get(), handle);
+		const auto before = CaptureFields(selected);
 		const auto reject = [&](const char* reason)
 		{
 			if (message)
@@ -812,7 +1066,7 @@ namespace World
 		{
 			char* end = nullptr;
 			const float parsed = std::strtof(value.c_str(), &end);
-			if (!end || end == value.c_str() || *end != 0)
+			if (!end || end == value.c_str() || *end != 0 || !std::isfinite(parsed))
 				return false;
 			*out = parsed;
 			return true;
@@ -929,6 +1183,9 @@ namespace World
 			return reject("component is not editable in the prefab window");
 		}
 
+		m_ContinueDrag = {};
+		History().Push(std::make_unique<PrefabFieldCommand>(selected, before,
+			std::make_shared<EditableState>(CaptureFields(selected))));
 		MarkDirty();
 		RefreshStatusText();
 		if (message)
@@ -1008,10 +1265,12 @@ namespace World
 	void PrefabPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host)
 	{
 		const Wui::WuiTheme& theme = host.Theme();
-		Wui::PanelBackground(ctx, rect, { 0.10f, 0.105f, 0.115f, 1.0f });
+		Wui::PanelBackground(ctx, rect, theme.PanelBg);
 
 		const Ref<Scene> activeScene = host.GetActiveScene();
 		Scene* const scene = activeScene.get();
+		if (!ctx.Input().MouseDown[0]) m_ContinueDrag = {};
+		SyncSelection();
 		RefreshFromDisk(scene, false);
 		RefreshInstances(scene);
 		if (!m_Rows.empty())
@@ -1027,7 +1286,9 @@ namespace World
 		const bool hasDocument = m_DocumentValid;
 		const bool hasInstance = !m_Instances.empty();
 		const bool readOnly = host.IsReadOnlyMode();
-		const bool canPlace = hasDocument && !readOnly;
+		m_ReadOnly = readOnly;
+		const bool canPlace = hasDocument && !readOnly && !IsFullEdit();
+		const bool chinese = Wui::GetLanguage().rfind("zh", 0) == 0;
 		const std::string unreadableHint = Wui::Tr("panel.prefab.blocked.unreadable",
 			"Unavailable: this file is not a parseable prefab document (see the status line).");
 		const std::string placeText = Wui::Tr("panel.prefab.place", "Place in Scene");
@@ -1068,11 +1329,23 @@ namespace World
 		const auto action = [&](const char* id, const std::string& text, bool enabled, const std::string& hint) {
 			return PanelActionButton(ctx, id, tools.Button(text), text, hint, enabled, theme);
 		};
-		const bool placeClicked = action("prefab.place", placeText, canPlace, placeHint);
-		const bool editClicked = action("prefab.edit", editText, hasDocument, editHint);
+		const bool placeClicked = action("prefab.place", m_Dirty
+			? (chinese ? "使用已保存版本" : "Place Saved Version") : placeText, canPlace, m_Dirty
+			? (chinese ? "放置磁盘版本并保留当前草稿。" : "Place the disk version and keep this draft.") : placeHint);
+		const bool saveAndPlace = m_Dirty && action("prefab.save_and_place",
+			chinese ? "保存并放置" : "Save and Place", canPlace,
+			chinese ? "保存并重新读取后放置。保存失败时保留草稿。" : "Place only after saving and verifying the draft.");
+		const bool editClicked = action("prefab.edit", editText, hasDocument && !IsFullEdit() && !readOnly, editHint);
 		const bool locateClicked = action("prefab.locate", locateText, hasInstance, locateHint);
-		const bool revertClicked = m_Dirty && action("prefab.revert", revertText, true, revertHint);
-		const bool saveClicked = m_Dirty && action("prefab.save", saveText, hasDocument, saveHint);
+		const bool revertClicked = m_Dirty && action("prefab.revert", revertText, !readOnly && !IsFullEdit(), IsFullEdit()
+			? (chinese ? "先返回场景，再还原预制体草稿。" : "Return to the scene before reverting this draft.") : revertHint);
+		const bool saveClicked = m_Dirty && action("prefab.save", saveText, hasDocument && !readOnly, saveHint);
+		if (action("prefab.undo", chinese ? "撤销" : "Undo", CanDocumentHistory(false),
+			chinese ? "撤销这份预制体的上次编辑 (Ctrl+Z)" : "Undo the last prefab edit (Ctrl+Z)"))
+			HandleDocumentHistory(false);
+		if (action("prefab.redo", chinese ? "重做" : "Redo", CanDocumentHistory(true),
+			chinese ? "重做这份预制体的编辑 (Ctrl+Y)" : "Redo the prefab edit (Ctrl+Y)"))
+			HandleDocumentHistory(true);
 		y = rect.Y + tools.Bounds().H + 4;
 
 		if (saveClicked)
@@ -1086,10 +1359,10 @@ namespace World
 			std::string message;
 			RevertFromDisk(scene, &message);
 		}
-		if (placeClicked)
+		if (placeClicked || saveAndPlace)
 		{
 			std::string message;
-			if (host.InstantiatePrefabAsset(m_LogicalPath, &message))
+			if ((!saveAndPlace || SaveToDisk(&message)) && host.InstantiatePrefabAsset(m_LogicalPath, &message))
 			{
 				m_Status = message.empty() ? ("placed " + m_LogicalPath) : message;
 				m_StatusIsError = false;
@@ -1492,7 +1765,11 @@ namespace World
 			: Wui::Tr("panel.prefab.entities.unavailable", "No entities: the prefab could not be read");
 		const int clicked = DrawRows(ctx, viewport, m_TreeScroll, rows, m_SelectedRow, theme, emptyText);
 		if (clicked >= 0)
+		{
 			m_SelectedRow = clicked;
+			if (m_FullSelection)
+				*m_FullSelection = Entity(m_Staging.get(), m_Rows[m_SelectedRow].Handle);
+		}
 	}
 
 
@@ -1644,6 +1921,21 @@ namespace World
 			return;
 		const float x = viewport.X + 2.0f;
 		const float width = std::max(40.0f, viewport.W - 4.0f);
+		if (m_ReadOnly)
+		{
+			const auto hint = Wui::GetLanguage().rfind("zh", 0) == 0
+				? "运行或模拟期间只读。停止后可继续编辑。" : "Read-only during Play or Simulate. Stop to edit.";
+			Wui::BeginScrollArea(ctx, viewport, std::max(viewport.H, 24.0f * (summary.size() + 1)), m_DetailsScroll, theme);
+			float y = viewport.Y - m_DetailsScroll;
+			Wui::LiteralLabel(ctx, { x, y, width, 24 }, hint, theme.Warning, theme.FontSizeBody);
+			for (const auto& line : summary)
+			{
+				y += 24;
+				Wui::LiteralLabel(ctx, { x, y, width, 24 }, line, theme.Text, theme.FontSizeBody);
+			}
+			Wui::EndScrollArea(ctx);
+			return;
+		}
 		float contentHeight = EstimateEditorHeight();
 		if (rowSelected && m_Staging)
 		{
@@ -1676,6 +1968,9 @@ namespace World
 			return;
 		}
 
+		const Entity edited(m_Staging.get(), handle);
+		const auto before = CaptureFields(edited);
+		const auto revision = m_Revision;
 		if (auto* transform = registry.try_get<TransformComponent>(handle))
 		{
 			Wui::SectionHeader(ctx, { x, y, width, 18.0f },
@@ -1939,6 +2234,22 @@ namespace World
 				MarkDirty();
 			}
 			y += 6.0f;
+		}
+
+		if (revision != m_Revision)
+		{
+			if (m_ContinueDrag && m_DragEntity == handle)
+				m_ContinueDrag();
+			else
+			{
+				auto after = std::make_shared<EditableState>(CaptureFields(edited));
+				History().Push(std::make_unique<PrefabFieldCommand>(edited, before, after));
+				if (ctx.Input().MouseDown[0])
+				{
+					m_DragEntity = handle;
+					m_ContinueDrag = [edited, after]() { *after = CaptureFields(edited); };
+				}
+			}
 		}
 
 		const std::vector<std::string> readOnly = BuildReadOnlySummary(handle);

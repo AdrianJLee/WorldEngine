@@ -29,5 +29,8 @@
   "prefs.category.automation": "自动化",
   "prefs.category.diagnostics": "诊断",
   "prefs.about.environment": "环境变量(WLD_LANG / WLD_UI_THEME / WLD_UI_SCALE / WLD_UI_TERM_HINTS)优先于该文件。",
-  "prefs.category.viewport": "视口"
+  "prefs.category.viewport": "视口",
+  "prefs.saved_restart": "已保存，重启编辑器后生效。",
+  "prefs.saved_immediate": "已保存，修改已立即生效。",
+  "prefs.save_failed": "保存失败"
 }

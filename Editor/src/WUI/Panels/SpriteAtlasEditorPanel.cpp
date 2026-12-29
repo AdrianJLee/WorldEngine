@@ -1,4 +1,6 @@
 #include "wldpch.h"
+#include "WUI/Panels/SpriteAssetSafety.h"
+#include "WUI/Panels/MaterialEditorPanel_DraftIO.h"
 #include "WUI/Panels/SpriteAtlasEditorPanel.h"
 #include "World/Renderer/SpriteAnimation.h"
 #include "WUI/Common/AssetReferenceField.h"
@@ -26,6 +28,8 @@
 #include <fstream>
 #include <iterator>
 #include <stdexcept>
+#include <unordered_map>
+#include <unordered_set>
 #ifdef _WIN32
 #include <Windows.h>
 #endif
@@ -36,6 +40,35 @@ namespace World
 	namespace
 	{
 		namespace fs = std::filesystem;
+
+		struct SliceConflicts
+		{
+			std::unordered_set<size_t> Rows;
+			std::string Reason;
+		};
+
+		SliceConflicts CheckSliceNames(const TextureAtlas& atlas)
+		{
+			SliceConflicts result;
+			std::unordered_map<std::string, size_t> names;
+			for (size_t i = 0; i < atlas.GetSubTextureCount(); ++i)
+			{
+				const auto& name = atlas.GetSubTexture(i)->Name;
+				if (name.find_first_not_of(" \t\r\n") == std::string::npos)
+				{
+					result.Rows.insert(i);
+					result.Reason = SpriteFiles::Text("切片名称不能为空", "A slice name is empty");
+					continue;
+				}
+				const auto [it, inserted] = names.emplace(name, i);
+				if (inserted) continue;
+				result.Rows.insert(i);
+				result.Rows.insert(it->second);
+				result.Reason = SpriteFiles::Text("切片重名 ", "Duplicate slice name ") + name
+					+ " (#" + std::to_string(it->second + 1) + ", #" + std::to_string(i + 1) + ")";
+			}
+			return result;
+		}
 
 		std::string AtlasLocked()
 		{
@@ -65,90 +98,9 @@ namespace World
 			};
 		}
 
-		std::string ReadSource(const fs::path& file)
-		{
-			std::ifstream input(file, std::ios::binary);
-			std::string bytes((std::istreambuf_iterator<char>(input)), {});
-			if (!input.is_open() || input.bad() || bytes.empty()) throw std::runtime_error(AtlasChanged());
-			return bytes;
-		}
-
-		bool Unchanged(const fs::path& path, const fs::path& original, fs::file_time_type stamp,
-			const std::string& bytes)
-		{
-			std::error_code ec;
-			return !original.empty() && fs::canonical(path, ec) == original && !ec
-				&& fs::last_write_time(original, ec) == stamp && !ec && ReadSource(original) == bytes;
-		}
-
-		// Stage a complete, independently deserialized file on the target volume.
-		// A private directory lets a failed replacement retain its recovery copy.
-		struct AtlasStage
-		{
-			fs::path Directory, File;
-			explicit AtlasStage(const fs::path& parent)
-				: Directory(parent / (".atlas-" + std::to_string(static_cast<uint64_t>(UUID())))),
-				  File(Directory / "asset.tmp")
-			{
-				if (!fs::create_directory(Directory)) throw std::runtime_error(AtlasWriteError());
-			}
-
-			~AtlasStage()
-			{
-				std::error_code ec;
-				fs::remove(File, ec);
-				fs::remove(Directory, ec); // Non-empty recovery directories are retained.
-			}
-
-			template<class Asset>
-			void Write(const std::string& bytes)
-			{
-				std::ofstream output(File, std::ios::binary);
-				output.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
-				output.close();
-				if (!output) throw std::runtime_error(AtlasWriteError());
-				const auto written = ReadSource(File);
-				Asset loaded;
-				if (written != bytes || !loaded.DeserializeYaml(written) || loaded.SerializeYaml() != bytes)
-					throw std::runtime_error(AtlasWriteError());
-			}
-
-			void PublishNew(const fs::path& target)
-			{
-#ifdef _WIN32
-				if (!MoveFileExW(File.c_str(), target.c_str(), MOVEFILE_WRITE_THROUGH))
-					throw std::system_error(static_cast<int>(GetLastError()), std::system_category());
-#else
-				fs::create_hard_link(File, target);
-#endif
-			}
-
-			void Replace(const fs::path& target, const std::string& previous, const std::string& next)
-			{
-				const auto backup = Directory / "original.watlas";
-				const auto recovery = Wui::Tr("asset.atlas.recovery", "Check the atlas and its retained original") +
-					" · " + backup.generic_u8string();
-#ifdef _WIN32
-				if (!ReplaceFileW(target.c_str(), File.c_str(), backup.c_str(), 0, nullptr, nullptr))
-				{
-					const std::error_code error(static_cast<int>(GetLastError()), std::system_category());
-					if (fs::exists(backup)) throw std::runtime_error(recovery);
-					throw std::system_error(error);
-				}
-#else
-				fs::create_hard_link(target, backup);
-				fs::rename(File, target);
-#endif
-				try
-				{
-					if (ReadSource(backup) != previous || ReadSource(target) != next)
-						throw std::runtime_error(recovery);
-				}
-				catch (const std::exception&) { throw std::runtime_error(recovery); }
-				std::error_code ignored;
-				fs::remove(backup, ignored);
-			}
-		};
+		using SpriteFiles::ReadSource;
+		using SpriteFiles::Unchanged;
+		using AtlasStage = SpriteFiles::Stage;
 
 		std::string AtlasLogicalPath(const fs::path& file)
 		{
@@ -245,13 +197,7 @@ namespace World
 			if (message) *message = m_StatusFeedback();
 			return false;
 		}
-		m_AssetHistory.Clear();
-
-		m_EditTexturePath = m_Atlas->GetTexturePath();
-		m_EditAtlasW = m_Atlas->GetWidth();
-		m_EditAtlasH = m_Atlas->GetHeight();
-		m_SelectedIndex = m_Atlas->GetSubTextureCount() > 0 ? 0 : -1;
-		SyncFromSelected();
+		ResetAfterLoad();
 		m_Dirty = false;
 		m_StatusFeedback = [count = m_Atlas->GetSubTextureCount()] {
 			return Wui::TrPlural("panel.atlas.loaded", "Slices loaded: {count}", count);
@@ -285,6 +231,47 @@ namespace World
 		return fs::canonical(path, ec) != m_OriginalFile || ec || Editor::IsProtectedThemeAsset(path);
 	}
 
+	void SpriteAtlasEditorPanel::ResetAfterLoad()
+	{
+		m_AssetHistory.Clear();
+
+		m_EditTexturePath = m_Atlas->GetTexturePath();
+		m_EditAtlasW = m_Atlas->GetWidth();
+		m_EditAtlasH = m_Atlas->GetHeight();
+		m_SelectedIndex = m_Atlas->GetSubTextureCount() > 0 ? 0 : -1;
+		SyncFromSelected();
+		m_PendingUse = PendingUse::None;
+	}
+
+	void SpriteAtlasEditorPanel::CollectDrafts(PanelHost&, std::vector<EditorDraft>& out)
+	{
+		if (!m_Dirty || !m_Atlas) return;
+		out.push_back({m_LogicalPath, m_LogicalPath, m_Revision,
+			[this](std::string& message) { return Save(&message); },
+			[this] { Reload(); },
+			[this] { return AssetDraftIO::Pack({m_OriginalBytes, m_Atlas->SerializeYaml()}); }});
+	}
+
+	bool SpriteAtlasEditorPanel::RestoreDraft(PanelHost&, const std::string& key, const std::string& bytes, std::string& error)
+	{
+		std::string baseline, draft;
+		auto candidate = std::make_shared<TextureAtlas>();
+		if (key != m_LogicalPath || m_Dirty || !m_Atlas || ReadOnly()
+			|| !AssetDraftIO::Unpack(bytes, {&baseline, &draft}) || baseline.empty()
+			|| !candidate->DeserializeYaml(draft))
+		{
+			error = SpriteFiles::Text("无法恢复草稿 ", "Cannot restore draft ") + key;
+			return false;
+		}
+		const bool conflict = m_OriginalBytes != baseline;
+		m_OriginalBytes = std::move(baseline);
+		m_Atlas = std::move(candidate);
+		ResetAfterLoad();
+		MarkEdited();
+		m_StatusFeedback = [conflict] { return conflict ? SpriteFiles::Changed() : SpriteFiles::Text("已恢复草稿", "Draft restored"); };
+		return true;
+	}
+
 	bool SpriteAtlasEditorPanel::Save(std::string* message)
 	{
 		try
@@ -295,6 +282,8 @@ namespace World
 				throw std::runtime_error(AtlasChanged());
 			if (ReadOnly()) throw std::runtime_error(AtlasLocked());
 			CommitToSelected();
+			const auto conflicts = CheckSliceNames(*m_Atlas);
+			if (!conflicts.Rows.empty()) throw std::runtime_error(conflicts.Reason);
 			m_Atlas->SetTexturePath(m_EditTexturePath);
 			m_Atlas->SetDimensions(static_cast<uint32_t>(std::max<int64_t>(1, m_EditAtlasW)),
 				static_cast<uint32_t>(std::max<int64_t>(1, m_EditAtlasH)));
@@ -387,12 +376,15 @@ namespace World
 		CommitToSelected();
 		const uint32_t atlasW = m_Atlas->GetWidth();
 		const uint32_t atlasH = m_Atlas->GetHeight();
-		SubTexture2D sub(name, pixelRect, atlasW, atlasH, pivot, border);
+		std::string unique = name;
+		for (size_t n = 0; unique.empty() || m_Atlas->FindSubTexture(unique); ++n)
+			unique = "sprite_" + std::to_string(n);
+		SubTexture2D sub(unique, pixelRect, atlasW, atlasH, pivot, border);
 		m_Atlas->AddSubTexture(sub);
 		m_SelectedIndex = static_cast<int>(m_Atlas->GetSubTextureCount()) - 1;
 		SyncFromSelected();
-		m_Dirty = true;
-		m_StatusFeedback = [name] {
+		MarkEdited();
+		m_StatusFeedback = [name = unique] {
 			return Wui::TrFormat("panel.atlas.added", "Added slice: {name}", {{"name", name}});
 		};
 	}
@@ -420,7 +412,7 @@ namespace World
 			m_SelectedIndex = static_cast<int>(m_Atlas->GetSubTextureCount()) - 1;
 
 		SyncFromSelected();
-		m_Dirty = true;
+		MarkEdited();
 		m_StatusFeedback = [delName] {
 			return Wui::TrFormat("panel.atlas.deleted", "Deleted slice: {name}", {{"name", delName}});
 		};
@@ -456,7 +448,7 @@ namespace World
 		m_Atlas = std::move(rebuilt);
 		m_SelectedIndex = m_Atlas->GetSubTextureCount() > 0 ? 0 : -1;
 		SyncFromSelected();
-		m_Dirty = true;
+		MarkEdited();
 		m_StatusFeedback = [count] {
 			return Wui::TrPlural("panel.atlas.grid_done", "Grid slices created: {count}", count);
 		};
@@ -626,7 +618,7 @@ namespace World
 		m_Atlas = std::move(rebuilt);
 		m_SelectedIndex = m_Atlas->GetSubTextureCount() > 0 ? 0 : -1;
 		SyncFromSelected();
-		m_Dirty = true;
+		MarkEdited();
 		m_StatusFeedback = [count] {
 			return Wui::TrPlural("panel.atlas.alpha_done", "Alpha slices created: {count}", count);
 		};
@@ -643,7 +635,20 @@ namespace World
 
 		using Wui::WuiRect;
 		const bool readOnly = ReadOnly();
-		const bool canPlace = m_Atlas && m_SelectedIndex >= 0 && !m_EditName.empty() && !host.IsReadOnlyMode();
+		const auto conflicts = m_Atlas ? CheckSliceNames(*m_Atlas) : SliceConflicts{};
+		PendingUse confirmed = PendingUse::None;
+		if (m_PendingUse != PendingUse::None)
+		{
+			const auto choice = SpriteFiles::ChooseVersion(ctx, rect, theme, "atlas.version",
+				(m_PendingUse == PendingUse::Place ? SpriteFiles::Text("放置精灵", "Place sprite")
+				: SpriteFiles::Text("生成动画", "Create animation")) + " · " + m_LogicalPath);
+			if (choice == SpriteFiles::Choice::None) return;
+			confirmed = m_PendingUse;
+			m_PendingUse = PendingUse::None;
+			if (choice == SpriteFiles::Choice::Cancel || !conflicts.Rows.empty()) return;
+			if (choice == SpriteFiles::Choice::Save && !Save()) { host.Notify(m_StatusFeedback()); return; }
+		}
+		const bool canPlace = conflicts.Rows.empty() && m_Atlas && m_SelectedIndex >= 0 && !m_EditName.empty() && !host.IsReadOnlyMode();
 		const auto lockedTip = m_OriginallyProtected ? AtlasLocked() : AtlasChanged();
 		const auto placeText = Wui::Tr("asset.atlas.place", "Place in Current Scene");
 		const auto saveText = readOnly ? Wui::Tr("asset.atlas.read_only", "Read-only")
@@ -887,19 +892,21 @@ namespace World
 		// Both scene references and animation frames must come from the exact
 		// saved source. A failed save never falls through to creating an entity.
 		const auto savedAtlas = [&]() -> std::shared_ptr<TextureAtlas> {
-			if (m_Dirty && !Save()) throw std::runtime_error(m_StatusFeedback());
+			if (!conflicts.Rows.empty()) throw std::runtime_error(conflicts.Reason);
 			if (!Unchanged(ResolvePhysicalPath(), m_OriginalFile, m_OriginalWriteTime, m_OriginalBytes))
 				throw std::runtime_error(AtlasChanged());
 			auto saved = std::make_shared<TextureAtlas>();
-			if (!saved->DeserializeYaml(m_OriginalBytes)) throw std::runtime_error(AtlasChanged());
+			if (!saved->DeserializeYaml(m_OriginalBytes) || !CheckSliceNames(*saved).Rows.empty()) throw std::runtime_error(AtlasChanged());
 			return saved;
 		};
 		const auto reportFailure = [&](const std::exception& error) {
 			m_StatusFeedback = AtlasFailure(error, dynamic_cast<const std::system_error*>(&error) ? m_LogicalPath : std::string{});
 			host.Notify(m_StatusFeedback());
 		};
-		if (Wui::ButtonEx(ctx, Wui::HashId("atlas.btn.instantiate"), layout.Place, placeText, theme, canPlace, false,
-			canPlace ? placeText : Wui::Tr("panel.atlas.place_disabled", "Select a named slice and open an editable scene.")))
+		const bool placeNow = Wui::ButtonEx(ctx, Wui::HashId("atlas.btn.instantiate"), layout.Place, placeText, theme, canPlace, false,
+			!conflicts.Reason.empty() ? conflicts.Reason : canPlace ? placeText : Wui::Tr("panel.atlas.place_disabled", "Select a named slice and open an editable scene."));
+		if (placeNow && m_Dirty) m_PendingUse = PendingUse::Place;
+		if (canPlace && ((placeNow && !m_Dirty) || confirmed == PendingUse::Place))
 		{
 			try
 			{
@@ -924,8 +931,8 @@ namespace World
 			}
 			catch (const std::exception& error) { reportFailure(error); }
 		}
-		if (Wui::ButtonEx(ctx, Wui::HashId("atlas.btn.save"), layout.Save, saveText, theme, !readOnly, false,
-			readOnly ? lockedTip : saveText) && !Save())
+		if (Wui::ButtonEx(ctx, Wui::HashId("atlas.btn.save"), layout.Save, saveText, theme, !readOnly && conflicts.Rows.empty(), false,
+			!conflicts.Reason.empty() ? conflicts.Reason : readOnly ? lockedTip : saveText) && !Save())
 			host.Notify(m_StatusFeedback());
 
 		Wui::PanelBackground(ctx, layout.Left, theme.ContentBg, theme.Radius);
@@ -941,7 +948,7 @@ namespace World
 				return false;
 			m_EditTexturePath = replacement;
 			m_Atlas->SetTexturePath(replacement);
-			m_Dirty = true;
+			MarkEdited();
 			EnsureTextureLoaded();
 			return true;
 		};
@@ -973,7 +980,7 @@ namespace World
 			if (changedWidth || changedHeight)
 			{
 				m_Atlas->SetDimensions(static_cast<uint32_t>(m_EditAtlasW), static_cast<uint32_t>(m_EditAtlasH));
-				m_Dirty = true;
+				MarkEdited();
 			}
 
 			Wui::PanelBackground(ctx, layout.Slicing, theme.PanelBg, theme.Radius);
@@ -1002,9 +1009,11 @@ namespace World
 		}
 
 		const auto makeText = Wui::Tr("asset.atlas.make_animation", "Create animation (.wanim)");
-		const bool canMake = !readOnly && m_Atlas && m_Atlas->GetSubTextureCount() > 0;
-		if (Wui::ButtonEx(ctx, Wui::HashId("atlas.btn.make_anim"), layout.Make, makeText,
-			theme, canMake, false, readOnly ? lockedTip : makeText))
+		const bool canMake = !readOnly && conflicts.Rows.empty() && m_Atlas && m_Atlas->GetSubTextureCount() > 0;
+		const bool makeNow = Wui::ButtonEx(ctx, Wui::HashId("atlas.btn.make_anim"), layout.Make, makeText,
+			theme, canMake, false, !conflicts.Reason.empty() ? conflicts.Reason : readOnly ? lockedTip : makeText);
+		if (makeNow && m_Dirty) m_PendingUse = PendingUse::Animation;
+		if (canMake && ((makeNow && !m_Dirty) || confirmed == PendingUse::Animation))
 		{
 			try
 			{
@@ -1075,13 +1084,15 @@ namespace World
 				const Wui::WuiRect itemRect { listRect.X + gap, itemY, std::max(1.f, listRect.W - height - 3 * gap), height };
 				const auto& item = allSubs[i];
 				const auto key = favoritePath + "#" + item.Name;
-				const std::string itemLabel = item.Name + " [" + std::to_string(int(item.PixelRect.z)) + "x"
+				const bool invalid = conflicts.Rows.count(i) != 0;
+				const auto identity = invalid ? key + "/" + std::to_string(i) : key;
+				const std::string itemLabel = (invalid ? "! #" + std::to_string(i + 1) + " " : std::string{}) + item.Name + " [" + std::to_string(int(item.PixelRect.z)) + "x"
 					+ std::to_string(int(item.PixelRect.w)) + "]";
-				const auto id = Wui::HashId(("atlas.item." + key).c_str());
+				const auto id = Wui::HashId(("atlas.item." + identity).c_str());
 				if (Wui::ButtonEx(ctx, id, itemRect, itemLabel, theme, true, int(i) == m_SelectedIndex, itemLabel))
 					select = static_cast<int>(i);
 				const bool starred = favorites.Contains(key);
-				if (Wui::FavoriteButton(ctx, Wui::HashId(("atlas.star." + key).c_str()),
+				if (!invalid && Wui::FavoriteButton(ctx, Wui::HashId(("atlas.star." + key).c_str()),
 					{itemRect.X + itemRect.W + gap, itemY, height, height}, starred, theme,
 					starred ? Wui::Tr("asset.field.unstar", "Remove from favorites") : Wui::Tr("asset.field.star", "Add to favorites"))
 					&& !favorites.Toggle(key))
@@ -1169,7 +1180,7 @@ namespace World
 				Wui::Tr("panel.atlas.bottom_border", "Bottom border"), Wui::Tr("panel.atlas.bottom_border.tip", "Bottom 9-slice border in pixels (0-512, default 0)."));
 			if (fieldsChanged)
 			{
-				m_Dirty = true;
+				MarkEdited();
 				CommitToSelected();
 			}
 		}
@@ -1273,7 +1284,9 @@ namespace World
 		Wui::EndScrollArea(ctx);
 
 		const WuiRect statusRect {viewport.X, viewport.Y + viewport.H, viewport.W, footerH};
-		Wui::LiteralLabel(ctx, statusRect, m_StatusFeedback(), theme.TextMuted, theme.FontSizeSmall);
+		Wui::LiteralLabel(ctx, statusRect, conflicts.Reason.empty() ? m_StatusFeedback() : conflicts.Reason,
+			conflicts.Reason.empty() ? theme.TextMuted : theme.Danger, theme.FontSizeSmall);
+		if (!conflicts.Reason.empty()) Wui::Tooltip(ctx, statusRect, conflicts.Reason);
 	}
 }
 

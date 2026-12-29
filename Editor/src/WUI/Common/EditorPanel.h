@@ -13,6 +13,7 @@
 #include "World/Asset/AssetThumbnailCache.h"
 
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -87,6 +88,10 @@ namespace World
 	{
 	public:
 		virtual ~PanelHost() = default;
+		virtual bool HasAssetDraft(const std::string&) const { return false; }
+		virtual uint64_t SceneDocumentRevision() const { return 0; }
+		virtual bool IsSceneDirty() const { return false; }
+		virtual bool SaveOpenScene() { return false; }
 		virtual Ref<Scene> GetActiveScene() = 0;
 		virtual Entity GetSelectedEntity() = 0;
 		virtual void SetSelectedEntity(Entity entity) = 0;
@@ -94,6 +99,7 @@ namespace World
 		virtual void DuplicateSelectedEntity() = 0;
 		virtual void OpenScene(const std::filesystem::path& path) = 0;
 		virtual std::string GetOpenDocumentPath() const { return {}; }
+		virtual std::string GetOpenLevelPath() const { return GetOpenDocumentPath(); }
 		virtual CommandHistory& GetCommandHistory() = 0;
 		virtual SelectionFilter& GetSelectionFilter() = 0;
 		virtual void PushCommand(std::unique_ptr<IEditorCommand> cmd) = 0;
@@ -147,6 +153,10 @@ namespace World
 		virtual bool RevealAssetInContentBrowser(const std::string& path) { (void)path; return false; }
 		virtual void OpenPrefabEditor(const std::string& logicalPath) { (void)logicalPath; }
 		virtual void OpenPrefabWindow(const std::string& logicalPath) { (void)logicalPath; }
+		virtual bool RequestPrefabPlacement(const std::string& path, uint64_t parentId, std::string* message)
+		{
+			return !parentId && InstantiatePrefabAsset(path, message);
+		}
 		virtual bool InstantiatePrefabAsset(const std::string& logicalPath, std::string* message = nullptr)
 		{
 			(void)logicalPath;
@@ -361,10 +371,23 @@ namespace World
 		virtual void SetPanelModalOwner(const std::string& panelId) { (void)panelId; }
 	};
 
+	// Callbacks only describe the current frame. The shell resolves key and revision
+	// again before any action, including when a panel changes window or document.
+	struct EditorDraft
+	{
+		std::string Key, Label;
+		uint64_t Revision = 0;
+		std::function<bool(std::string&)> Save;
+		std::function<void()> Discard;
+		std::function<std::string()> Snapshot;
+	};
+
 	class EditorPanel
 	{
 	public:
 		virtual ~EditorPanel() = default;
+		virtual void CollectDrafts(PanelHost&, std::vector<EditorDraft>&) {}
+		virtual bool RestoreDraft(PanelHost&, const std::string&, const std::string&, std::string&) { return false; }
 		virtual const char* Id() const = 0;
 		virtual const char* Title() const = 0;
 		virtual void OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host) = 0;

@@ -25,6 +25,7 @@ namespace World
 		std::string m_NewLayerName;
 		std::string m_Error;
 		std::string m_Notice;
+		float m_ListScroll = 0;
 		std::string m_PanelTitle { "数据层" };
 	};
 }

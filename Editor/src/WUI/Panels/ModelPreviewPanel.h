@@ -5,6 +5,7 @@
 #include "World/Asset/ModelImportSettings.h"
 #include "World/Asset/WModelIO.h"
 #include "World/Asset/WAnimationClipIO.h"
+#include "World/Asset/WSkeletonIO.h"
 #include "World/Animation/PoseSpaceDeformer.h"
 #include "World/Animation/SkeletonRetargeter.h"
 #include "World/Physics/ConvexDecomposition.h"
@@ -64,6 +65,8 @@ namespace World
 		const char* Id() const override { return m_PanelId.c_str(); }
 		const char* Title() const override;
 		void OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host) override;
+		bool CanDocumentHistory(bool redo) const override { return m_AssetHistory.Can(redo); }
+		bool HandleDocumentHistory(bool redo) override { return m_AssetHistory.Replay(redo); }
 		bool OnShortcut(uint32_t keyCode, bool ctrl, bool shift, bool alt) override
 		{
 			return m_AssetHistory.OnShortcut(keyCode, ctrl, shift, alt);
@@ -71,6 +74,8 @@ namespace World
 
 		const std::string& LogicalPath() const { return m_LogicalPath; }
 		void Reload();
+		void CollectDrafts(PanelHost& host, std::vector<EditorDraft>& out) override;
+		bool RestoreDraft(PanelHost&, const std::string& key, const std::string& bytes, std::string& error) override;
 		bool Reimport(std::string* message = nullptr);
 		const std::string& StatusText() const { return m_Status; }
 		void RequestPreviewCapture(const std::string& path) { m_PendingPreviewCapture = path; }
@@ -139,6 +144,30 @@ namespace World
 		void RecordKeyframeForNode(uint32_t nodeIndex, float time);
 		void RecordKeyframeForAllNodes(float time);
 		void SaveCurrentClipToFile();
+		enum ModelChange : unsigned { Hierarchy = 1, Animations = 2, Collision = 4 };
+		unsigned m_ModelChanges = 0;
+		uint64_t m_EditRevision = 1;
+		std::string m_ModelDigest;
+		std::string m_AnimationBaseline;
+		Asset::WSkeletonData m_SkeletonSource;
+		Asset::WAnimationClipData m_ClipSource;
+		std::unordered_set<uint32_t> m_EditedClipNodes;
+		bool m_RenumberedNodes = false;
+		std::vector<int32_t> m_BoneToNode;
+		std::vector<int32_t> m_NodeToBone;
+		std::vector<std::string> m_UnmappedBones;
+		bool m_UseAnimationDraft = false;
+		void ChangeModel(unsigned fields);
+		void MapSkeleton();
+		bool CaptureSkeleton(Asset::WSkeletonData& result, std::string& error) const;
+		bool CaptureClip(Asset::WAnimationClipData& result) const;
+		void ChangePreviewMesh();
+		bool SaveSkeleton(std::string& error);
+		void MergeModelEdits(Asset::WModelData& full, unsigned fields) const;
+		bool SaveModelEdits(unsigned fields, std::string& error,
+			const std::vector<std::string>* slots = nullptr);
+		void CaptureCollision();
+		std::string SnapshotModel() const;
 		void ExportActiveClipToWClip(PanelHost& host);
 		void ExportModelDialog(PanelHost& host);
 		void DrawClipNotifiesAndMarkersCard(Wui::WuiContext& ctx, float x, float& y, float width, PanelHost& host, const Wui::WuiTheme& theme);
@@ -202,6 +231,7 @@ namespace World
 			Ref<Mesh> LoadedMesh;
 			Asset::WModelData Metadata;
 			bool MetadataLoaded = false;
+			std::string Digest;
 			std::string Error;
 		};
 		std::future<AsyncModelLoadResult> m_AsyncLoadFuture;

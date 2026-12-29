@@ -9,6 +9,8 @@
 #include "WUI/Panels/ViewportPanel.h"
 #include "World/WUI/WuiWidgets.h"
 #include "World/WUI/Widgets/WuiChrome.h"
+#include "World/WUI/Widgets/WuiModal.h"
+#include <yaml-cpp/yaml.h>
 #include "World/Renderer/Renderer.h"
 #include "World/Renderer/ParticleAsset.h"
 #include "World/Renderer/VfxModule.h"
@@ -18,6 +20,8 @@
 #include "World/Scene/Components.h"
 #include "World/Utils/Paths.h"
 #include "World/Core/KeyCodes.h"
+#include "World/Core/UUID.h"
+#include "World/Utils/PlatformUtils.h"
 
 
 #include <glm/gtc/matrix_transform.hpp>
@@ -33,6 +37,31 @@
 
 namespace World
 {
+	namespace ContentBrowserPanelDetail
+	{
+		std::filesystem::path MakeUniqueAssetPath(const std::filesystem::path& dir, const std::string& base, const std::string& extension);
+	}
+
+	static bool ReadEffect(const std::string& source, ParticleAsset& next)
+	{
+		try
+		{
+			ParticleAsset parsed;
+			if (!ParticleAssetSerializer::DeserializeFromString(source, parsed)) return false;
+			if (parsed.Emitters.empty())
+			{
+				const auto root = YAML::Load(source);
+				if (!root["Emitters"] || !root["Emitters"].IsSequence()) return false;
+			}
+			for (const auto& emitter : parsed.Emitters)
+				if (!std::isfinite(emitter.EmissionRate) || emitter.EmissionRate < 0 ||
+					!std::isfinite(emitter.Lifetime) || emitter.Lifetime < 0) return false;
+			next = std::move(parsed);
+			return true;
+		}
+		catch (const std::exception&) { return false; }
+	}
+
 	static inline std::string VfxTr(std::string_view key, std::string_view fallback)
 	{
 		return Wui::Tr(std::string("panel.particle_editor.") + std::string(key), fallback);
@@ -79,7 +108,7 @@ namespace World
 	struct VfxHeaderLayout
 	{
 		std::string Title, New, Save, Undo, Redo, Modules, Visual, Code;
-		Wui::WuiRect Caption, NewButton, SaveButton, UndoButton, RedoButton, ModuleButton, VisualButton, CodeButton, Status;
+		Wui::WuiRect Caption, NewButton, SaveButton, UndoButton, RedoButton, ModuleButton, VisualButton, CodeButton, Documents, Status;
 		float Height = 0;
 	};
 
@@ -97,7 +126,8 @@ namespace World
 		VfxToolRow row(ctx, theme, bar);
 		layout.Caption = row.Next(std::ceil(ctx.MeasureTextWidth(layout.Title, theme.FontSizeBody)) + theme.Pad);
 		layout.NewButton = row.Button(layout.New);
-		layout.SaveButton = row.Button(layout.Save);
+		layout.SaveButton = row.Button(layout.Save + " *");
+		layout.Documents = row.Next(200.0f);
 		layout.UndoButton = row.Button(layout.Undo);
 		layout.RedoButton = row.Button(layout.Redo);
 		layout.ModuleButton = row.Next(std::ceil(ctx.MeasureTextWidth(layout.Modules, theme.FontSizeBody)) + 4 * theme.Pad);
@@ -395,7 +425,11 @@ void ParticleEditorPanel::RequestOpenAsset(const std::string& path)
 
 	ParticleEditorPanel::ParticleEditorPanel()
 	{
+		m_PreviewPath = "__vfx_editor_preview_" + std::to_string(static_cast<uint64_t>(UUID())) + ".wvfx";
 		NewAsset();
+		// The initial example is a clean scratchpad until the creator edits it.
+		m_Documents.at(m_Key).Saved = m_Documents.at(m_Key).Current;
+		m_Dirty = false;
 		RefreshProjectCustomModules();
 	}
 
@@ -408,6 +442,8 @@ void ParticleEditorPanel::RequestOpenAsset(const std::string& path)
 
 void ParticleEditorPanel::PushUndoSnapshot()
 	{
+		m_UndoPushed = true;
+		m_Changed = true;
 		++m_AssetBindingRevision;
 		m_UndoStack.push_back(m_Asset);
 		m_UndoExtendedStack.push_back(m_EmitterExtended);
@@ -434,7 +470,10 @@ void ParticleEditorPanel::Undo()
 			m_EmitterExtended = std::move(m_UndoExtendedStack.back());
 			m_UndoExtendedStack.pop_back();
 		}
-		m_Dirty = true;
+		m_UndoPushed = true;
+		MarkChanged();
+		m_TimelineDuration = m_Asset.Duration > 0 ? m_Asset.Duration : 5.0f;
+		Capture();
 		m_StatusFeedback = VfxTr("status_undo_ok", "已成功撤销操作");
 		EnsurePerEmitterState();
 		SyncSimulationFromAsset();
@@ -454,7 +493,10 @@ void ParticleEditorPanel::Redo()
 			m_EmitterExtended = std::move(m_RedoExtendedStack.back());
 			m_RedoExtendedStack.pop_back();
 		}
-		m_Dirty = true;
+		m_UndoPushed = true;
+		MarkChanged();
+		m_TimelineDuration = m_Asset.Duration > 0 ? m_Asset.Duration : 5.0f;
+		Capture();
 		m_StatusFeedback = VfxTr("status_redo_ok", "已成功重做操作");
 		EnsurePerEmitterState();
 		SyncSimulationFromAsset();
@@ -463,12 +505,9 @@ void ParticleEditorPanel::Redo()
 
 void ParticleEditorPanel::NewAsset()
 	{
-		m_UndoStack.clear();
-		m_RedoStack.clear();
-		m_UndoExtendedStack.clear();
-		m_RedoExtendedStack.clear();
-		++m_AssetBindingRevision;
+		Stash();
 		m_Asset = ParticleAsset();
+		m_Asset.Guid = static_cast<uint64_t>(UUID());
 		m_Asset.Name = "NewVFXSystem";
 		m_Asset.Seed = 1337;
 		m_Asset.Looping = true;
@@ -500,13 +539,10 @@ void ParticleEditorPanel::NewAsset()
 		m_Asset.Emitters.push_back(defaultEmitter);
 
 
-		m_LoadedPath.clear();
-		m_Dirty = false;
-		m_SelectedEmitterIndex = 0;
-		m_StatusFeedback = "已创建新的粒子特效资产";
-		m_IsPlaying = true;
-		EnsurePerEmitterState();
-		SyncSimulationFromAsset();
+		const auto key = "@untitled-" + std::to_string(m_Asset.Guid) + ".wvfx";
+		m_Documents[key].Current = ParticleAssetSerializer::SerializeToString(m_Asset);
+		Activate(key, std::move(m_Asset));
+		m_StatusFeedback = WorkbenchDraft::Text("New effect. Not saved yet.", "新建粒子特效，尚未保存。");
 	}
 
 
@@ -756,7 +792,7 @@ void ParticleEditorPanel::NewAsset()
 
 		m_Asset.Emitters.push_back(em);
 		m_SelectedEmitterIndex = m_Asset.Emitters.size() - 1;
-		m_Dirty = true;
+		MarkChanged();
 		m_StatusFeedback = VfxTr("status_created_emitter", "已根据模板创建发射器: ") + em.Name;
 		EnsurePerEmitterState();
 		SyncSimulationFromAsset();
@@ -789,7 +825,7 @@ void ParticleEditorPanel::NewAsset()
 
 
 		m_SelectedEmitterIndex = newIdx;
-		m_Dirty = true;
+		MarkChanged();
 		m_StatusFeedback = VfxTr("status_cloned_emitter", "已克隆发射器: ") + clone.Name;
 		SyncSimulationFromAsset();
 	}
@@ -827,7 +863,7 @@ void ParticleEditorPanel::NewAsset()
 			m_SelectedEmitterIndex = m_Asset.Emitters.size() - 1;
 
 
-		m_Dirty = true;
+		MarkChanged();
 		m_StatusFeedback = VfxTr("status_deleted_emitter", "已删除发射器: ") + delName;
 		SyncSimulationFromAsset();
 	}
@@ -855,7 +891,7 @@ void ParticleEditorPanel::NewAsset()
 
 
 		m_SelectedEmitterIndex = prev;
-		m_Dirty = true;
+		MarkChanged();
 		m_StatusFeedback = VfxTr("status_moved_up", "已上移发射器图层");
 		SyncSimulationFromAsset();
 	}
@@ -883,7 +919,7 @@ void ParticleEditorPanel::NewAsset()
 
 
 		m_SelectedEmitterIndex = next;
-		m_Dirty = true;
+		MarkChanged();
 		m_StatusFeedback = VfxTr("status_moved_down", "已下移发射器图层");
 		SyncSimulationFromAsset();
 	}
@@ -953,14 +989,18 @@ void ParticleEditorPanel::NewAsset()
 		m_PreviewEntity = Entity::CreateEntity(m_PreviewScene.get(), "VfxPreviewEntity");
 		m_PreviewEntity.AddComponent<TransformComponent>();
 		auto& vfx = m_PreviewEntity.AddComponent<VfxComponent>();
-		vfx.Effect.Path = StringPool::Get().InternPath("__vfx_editor_preview__.wvfx");
+		vfx.Effect.Path = StringPool::Get().InternPath(m_PreviewPath);
 		vfx.PlaybackState = VfxPlaybackState::Playing;
 
-		ParticleAssetRegistry::Get().RegisterAssetFromMemory("__vfx_editor_preview__.wvfx", m_Asset);
+		ParticleAsset previewAsset = m_Asset;
+		previewAsset.Guid = 0;
+		for (size_t i = 0; i < previewAsset.Emitters.size(); ++i) previewAsset.Emitters[i].Enabled = IsEmitterActive(i);
+		m_PreviewAssets.RegisterAssetFromMemory(m_PreviewPath, previewAsset);
 	}
 
 	void ParticleEditorPanel::ReleasePreviewResources()
 	{
+		ParticleAssetPreviewScope scope(m_PreviewParticles, m_PreviewAssets);
 		if (m_PreviewRenderer)
 		{
 			m_PreviewRenderer->Shutdown();
@@ -973,13 +1013,15 @@ void ParticleEditorPanel::NewAsset()
 	}
 	void ParticleEditorPanel::SyncSimulationFromAsset()
 	{
+		m_PreviewParticles.ClearAll();
 		ParticleAsset previewAsset = m_Asset;
 		previewAsset.Duration = m_TimelineDuration;
 		for (size_t i = 0; i < previewAsset.Emitters.size(); ++i)
 		{
 			previewAsset.Emitters[i].Enabled = IsEmitterActive(i);
 		}
-		ParticleAssetRegistry::Get().RegisterAssetFromMemory("__vfx_editor_preview__.wvfx", previewAsset);
+		previewAsset.Guid = 0; // Keep one stable entry across document switches.
+		m_PreviewAssets.RegisterAssetFromMemory(m_PreviewPath, previewAsset);
 		EnsurePerEmitterState();
 		m_LivePools.clear();
 		m_SimTime = 0.0f;
@@ -988,7 +1030,7 @@ void ParticleEditorPanel::NewAsset()
 		{
 			auto& vfx = m_PreviewEntity.GetComponent<VfxComponent>();
 			vfx.PlaybackState = VfxPlaybackState::Playing;
-			vfx.Effect.Path = StringPool::Get().InternPath("__vfx_editor_preview__.wvfx");
+			vfx.Effect.Path = StringPool::Get().InternPath(m_PreviewPath);
 		}
 
 
@@ -1056,7 +1098,7 @@ void ParticleEditorPanel::NewAsset()
 					for (size_t i = 0; i < m_Asset.Emitters.size(); ++i)
 					{
 						uint32_t poolId = (entId << 8) | static_cast<uint32_t>(i);
-						if (auto* p = GetGlobalParticleSystem().GetPool(poolId))
+						if (auto* p = m_PreviewParticles.GetPool(poolId))
 							p->SetSimElapsedTime(m_SimTime);
 					}
 				}
@@ -1071,6 +1113,7 @@ void ParticleEditorPanel::NewAsset()
 		if (m_PreviewScene)
 		{
 			EditorCamera dummyCam;
+			ParticleAssetPreviewScope scope(m_PreviewParticles, m_PreviewAssets);
 			m_PreviewScene->OnUpdateEditor(Timestep(dt * m_PlaybackSpeed), dummyCam);
 		}
 
@@ -1149,7 +1192,7 @@ void ParticleEditorPanel::NewAsset()
 			for (size_t i = 0; i < m_Asset.Emitters.size(); ++i)
 			{
 				uint32_t poolId = (entId << 8) | static_cast<uint32_t>(i);
-				if (auto* p = GetGlobalParticleSystem().GetPool(poolId))
+				if (auto* p = m_PreviewParticles.GetPool(poolId))
 					p->SetSimElapsedTime(m_SimTime);
 			}
 		}
@@ -1157,116 +1200,320 @@ void ParticleEditorPanel::NewAsset()
 	}
 
 
-	void ParticleEditorPanel::LoadAsset(const std::string& path)
+	void ParticleEditorPanel::Capture(bool dragging)
 	{
-		std::filesystem::path fullPath = path;
-		std::error_code ec;
-		if (!fullPath.is_absolute() || !std::filesystem::exists(fullPath, ec))
+		auto it = m_Documents.find(m_Key);
+		if (it == m_Documents.end()) return;
+		auto& doc = it->second;
+		if (m_Changed)
 		{
-			fullPath = ResolveVfxDiskPath(path);
-		}
-
-		std::string normalized;
-		if (!World::Paths::EngineContentRoot().empty()
-			&& fullPath.string().find(World::Paths::EngineContentRoot().string()) != std::string::npos)
-		{
-			std::filesystem::path rel = std::filesystem::relative(fullPath, World::Paths::EngineContentRoot(), ec);
-			normalized = "engine/" + rel.generic_string();
-		}
-		else
-		{
-			normalized = std::filesystem::relative(fullPath, World::Paths::AssetRoot(), ec).generic_string();
-		}
-		if (normalized.empty()) normalized = path;
-
-
-		ParticleAsset loaded;
-		if (ParticleAssetSerializer::Deserialize(fullPath.generic_string(), loaded))
-		{
-			m_UndoStack.clear();
-			m_RedoStack.clear();
-			m_UndoExtendedStack.clear();
-			m_RedoExtendedStack.clear();
-			++m_AssetBindingRevision;
-			m_Asset = std::move(loaded);
-			m_LoadedPath = normalized;
-			m_Dirty = false;
-			m_SelectedEmitterIndex = 0;
-			m_TimelineDuration = (m_Asset.Duration > 0.0f) ? m_Asset.Duration : 5.0f;
-			m_SimTime = 0.0f;
-			m_IsPlaying = true;
-
-			m_EmitterSolo.clear();
-			m_EmitterMute.clear();
-			m_EmitterLocked.clear();
-			m_EmitterCurveType.clear();
-			m_EmitterExtended.clear();
-			m_EmitterGradients.clear();
-			m_EmitterSizeCurves.clear();
-			m_EmitterAlphaCurves.clear();
-			m_EmitterSpeedCurves.clear();
-			m_EmitterRotationCurves.clear();
-			m_EmitterShockwaveCurves.clear();
-
-			if (m_PreviewEntity.IsValid())
+			auto source = ParticleAssetSerializer::SerializeToString(m_Asset);
+			if (source != doc.Current)
 			{
-				GetGlobalParticleSystem().RemoveEntity(static_cast<uint32_t>(m_PreviewEntity));
+				// Continuous numeric edits do not call PushUndoSnapshot. Retain the pre-drag
+				// value once for the entire gesture, just like structural operations.
+				if (!doc.Dragging && !m_UndoPushed)
+				{
+					ParticleAsset before;
+					if (ReadEffect(doc.Current, before))
+					{
+						m_UndoStack.push_back(std::move(before));
+						m_UndoExtendedStack.push_back(m_EmitterExtended);
+						if (m_UndoStack.size() > 50)
+						{
+							m_UndoStack.erase(m_UndoStack.begin());
+							m_UndoExtendedStack.erase(m_UndoExtendedStack.begin());
+						}
+						m_RedoStack.clear();
+						m_RedoExtendedStack.clear();
+					}
+				}
+				doc.Record(std::move(source), dragging, false);
 			}
-
-			EnsurePerEmitterState();
-			SyncSimulationFromAsset();
-			m_StatusFeedback = VfxTr("status_loaded_ok", "已成功加载特效资产: ") + normalized;
+			m_Dirty = doc.Dirty();
+			m_UndoPushed = m_Changed = false;
 		}
-		else
-		{
-			m_StatusFeedback = VfxTr("status_load_failed", "加载特效资产失败: ") + normalized;
-		}
+		if (!dragging) doc.Dragging = false;
 	}
 
+	void ParticleEditorPanel::Stash()
+	{
+		Capture();
+		const auto it = m_Documents.find(m_Key);
+		if (it == m_Documents.end()) return;
+		auto& doc = it->second;
+		if (!doc.Exists && !doc.Dirty() && m_UndoStack.empty() && m_RedoStack.empty())
+		{
+			m_Documents.erase(it);
+			return;
+		}
+		doc.InactiveAsset = std::make_unique<ParticleAsset>(std::move(m_Asset));
+		doc.UndoAssets = std::move(m_UndoStack);
+		doc.RedoAssets = std::move(m_RedoStack);
+		doc.UndoExtended = std::move(m_UndoExtendedStack);
+		doc.RedoExtended = std::move(m_RedoExtendedStack);
+		doc.Extended = std::move(m_EmitterExtended);
+		doc.Solo = std::move(m_EmitterSolo);
+		doc.Mute = std::move(m_EmitterMute);
+		doc.Locked = std::move(m_EmitterLocked);
+		doc.Selected = m_SelectedEmitterIndex;
+		doc.Playing = m_IsPlaying;
+		doc.Time = m_SimTime;
+	}
+
+	void ParticleEditorPanel::Activate(const std::string& key, ParticleAsset next)
+	{
+		auto& doc = m_Documents.at(key);
+		++m_AssetBindingRevision;
+		m_Key = key;
+		m_LoadedPath = doc.Exists ? key : std::string{};
+		m_Asset = doc.InactiveAsset ? std::move(*doc.InactiveAsset) : std::move(next);
+		doc.InactiveAsset.reset();
+		m_Dirty = doc.Dirty();
+		m_Changed = m_UndoPushed = false;
+		m_UndoStack = std::move(doc.UndoAssets);
+		m_RedoStack = std::move(doc.RedoAssets);
+		m_UndoExtendedStack = std::move(doc.UndoExtended);
+		m_RedoExtendedStack = std::move(doc.RedoExtended);
+		m_EmitterExtended = std::move(doc.Extended);
+		m_EmitterSolo = std::move(doc.Solo);
+		m_EmitterMute = std::move(doc.Mute);
+		m_EmitterLocked = std::move(doc.Locked);
+		m_EmitterCurveType.clear();
+		m_EmitterGradients.clear();
+		m_EmitterSizeCurves.clear();
+		m_EmitterAlphaCurves.clear();
+		m_EmitterSpeedCurves.clear();
+		m_EmitterRotationCurves.clear();
+		m_EmitterShockwaveCurves.clear();
+		m_SelectedEmitterIndex = doc.Selected;
+		m_TimelineDuration = m_Asset.Duration > 0 ? m_Asset.Duration : 5.0f;
+		m_IsPlaying = doc.Playing;
+		m_IsDraggingGizmo = m_IsScrubbing = m_IsDraggingKeyframe = m_IsDraggingInlineKf = false;
+		m_IsDraggingInlineInHandle = m_IsDraggingInlineOutHandle = m_IsDraggingInHandle = m_IsDraggingOutHandle = false;
+		m_RenamingEmitterIndex = -1;
+		m_ContextMenuOpen = m_AddModuleMenuOpen = m_NewEmitterMenuOpen = false;
+		m_CodeBuffer = doc.Current;
+		m_ViewMode = ParticleEditorViewMode::Visual;
+		EnsurePerEmitterState();
+		SyncSimulationFromAsset();
+		if (doc.Time > 0) ScrubToTime(doc.Time);
+		m_StatusFeedback = VfxTr("status_loaded_ok", "Loaded effect: ") + key;
+	}
+
+	void ParticleEditorPanel::LoadAsset(const std::string& path)
+	{
+		const auto key = m_Documents.count(path) ? path : WorkbenchDraft::Normalize(path, ".wvfx");
+		if (!key.empty() && key == m_Key) return;
+		const auto it = m_Documents.find(key);
+		ParticleAsset next;
+		std::string source;
+		if (key.empty() || (it == m_Documents.end() && !AssetDraftIO::Read(WorkbenchDraft::Physical(key), source))
+			|| !ReadEffect(it == m_Documents.end() ? source : it->second.Current, next))
+		{
+			m_StatusFeedback = VfxTr("status_load_failed", "Could not load effect: ") + path;
+			return;
+		}
+		Stash();
+		if (it == m_Documents.end()) m_Documents[key].Open(std::move(source), ParticleAssetSerializer::SerializeToString(next));
+		Activate(key, std::move(next));
+	}
+
+	bool ParticleEditorPanel::SaveDocument(std::string key, std::string& error, std::string selected)
+	{
+		auto it = m_Documents.find(key);
+		if (it == m_Documents.end()) return false;
+		auto& doc = it->second;
+		ParticleAsset parsed;
+		if (!ReadEffect(doc.Current, parsed))
+		{
+			error = VfxTr("status_save_failed", "Could not save effect: ") + key;
+			return false;
+		}
+		std::string target = key;
+		if (!doc.Exists)
+		{
+			const auto root = Paths::AssetRoot();
+			if (root.empty()) { error = WorkbenchDraft::Text("No project.", "未打开项目。"); return false; }
+			auto suggestion = ContentBrowserPanelDetail::MakeUniqueAssetPath(root, "new_particle", ".wvfx");
+			if (selected.empty()) selected = FileDialogs::SaveFile("World VFX (*.wvfx)\0*.wvfx\0\0", suggestion.u8string(), "wvfx");
+			if (selected.empty()) { error = WorkbenchDraft::Text("Save canceled.", "已取消保存。"); return false; }
+			auto file = std::filesystem::u8path(selected);
+			std::string rel;
+			if (file.extension() != ".wvfx" || !WorkbenchDraft::Within(file, root, rel))
+			{
+				error = WorkbenchDraft::Text("Choose a .wvfx file inside project assets.", "请选择项目资产目录内的 .wvfx 文件。");
+				return false;
+			}
+			const auto stem = file.stem().u8string();
+			if (std::all_of(stem.begin(), stem.end(), [](unsigned char c) { return c < 128; }))
+				file = ContentBrowserPanelDetail::MakeUniqueAssetPath(file.parent_path(), stem, ".wvfx");
+			else
+			{
+				// Keep UTF-8 names representable even when Windows uses a legacy narrow codepage.
+				std::error_code ec;
+				for (int i = 1; std::filesystem::exists(file, ec); ++i)
+					file = file.parent_path() / std::filesystem::u8path(stem + " (" + std::to_string(i) + ").wvfx");
+			}
+			target = WorkbenchDraft::Normalize(file.generic_u8string(), ".wvfx");
+			if (target.empty() || m_Documents.count(target))
+			{
+				error = WorkbenchDraft::Text("Name already in use.", "文件名已被占用。");
+				return false;
+			}
+		}
+		if (!doc.Commit(target, error)) return false;
+		if (key == m_Key)
+		{
+			m_LoadedPath = m_Key = target;
+			m_Dirty = false;
+		}
+		if (target != key)
+		{
+			auto node = m_Documents.extract(it);
+			node.key() = target;
+			m_Documents.insert(std::move(node));
+		}
+		m_CatalogRefresh = true;
+		m_StatusFeedback = VfxTr("status_saved_ok", "Saved effect: ") + target;
+		return true;
+	}
 
 	void ParticleEditorPanel::SaveAsset()
 	{
+		if (m_ReadOnly) return;
+		Capture();
 		if (m_LoadedPath.empty())
 		{
-			m_StatusFeedback = VfxTr("status_specify_path", "请先指定保存路径");
+			m_SaveKey = m_Key;
+			m_SaveFolder = "vfx";
+			m_SaveName = "new_particle";
+			m_SaveError.clear();
 			return;
 		}
+		std::string error;
+		if (!SaveDocument(m_Key, error)) m_StatusFeedback = error;
+	}
 
-
-		std::filesystem::path fullPath = m_LoadedPath;
-		if (!fullPath.is_absolute())
+	void ParticleEditorPanel::DrawSaveDialog(Wui::WuiContext& ctx, PanelHost& host)
+	{
+		if (m_SaveKey.empty()) return;
+		const auto id = Wui::HashId("vfx.save.dialog");
+		if (ctx.Modal() && ctx.Modal() != id) return;
+		if (m_ReadOnly || m_Documents.find(m_SaveKey) == m_Documents.end())
 		{
-			if (m_LoadedPath.rfind("engine/", 0) == 0 || m_LoadedPath.rfind("Engine/", 0) == 0)
-				fullPath = World::Paths::EngineContentRoot() / m_LoadedPath.substr(7);
+			if (ctx.Modal() == id) ctx.ClearModal();
+			m_SaveKey.clear();
+			host.SetPanelModalOwner({});
+			return;
+		}
+		if (!ctx.Modal())
+		{
+			ctx.SetModal(id);
+			host.SetPanelModalOwner(Id());
+		}
+		const auto& theme = host.Theme();
+		Wui::ModalFrameDesc desc;
+		desc.Id = id;
+		desc.Title = WorkbenchDraft::Text("Save new particle effect", "保存新粒子特效");
+		desc.Size = { std::min(504.0f, std::max(240.0f, ctx.ViewportSize().x - 32.0f)), 240.0f };
+		Wui::WuiRect frame;
+		bool escape = false;
+		if (!Wui::BeginModalFrame(ctx, desc, &frame, &escape, theme)) return;
+		const float x = frame.X + 16.0f, w = frame.W - 32.0f;
+		const float h = theme.ControlHeight;
+		const float first = frame.Y + 44.0f;
+		const auto browse = WorkbenchDraft::Text("Browse", "浏览");
+		const float browseWidth = std::ceil(ctx.MeasureTextWidth(browse, theme.FontSizeTitle)) + 2 * theme.Pad;
+		Wui::LiteralLabel(ctx, { x, first, w, h }, WorkbenchDraft::Text("Folder in assets", "资产目录内的文件夹"), theme.Text, theme.FontSizeSmall);
+		Wui::TextField(ctx, Wui::HashId("vfx.save.directory"), { x, first + h, w - browseWidth - theme.Pad, h }, m_SaveFolder, theme);
+		if (Wui::Button(ctx, Wui::HashId("vfx.save.browse"), { x + w - browseWidth, first + h, browseWidth, h }, browse, theme))
+		{
+			const auto folder = FileDialogs::SelectFolder(WorkbenchDraft::Text("Choose an asset folder", "选择资产目录"));
+			if (!folder.empty())
+			{
+				std::string rel;
+				if (WorkbenchDraft::Within(std::filesystem::u8path(folder) / "x.wvfx", Paths::AssetRoot(), rel))
+				{
+					m_SaveFolder = std::filesystem::u8path(rel).parent_path().generic_u8string();
+					m_SaveError.clear();
+				}
+				else m_SaveError = WorkbenchDraft::Text("Choose a folder inside assets.", "请选择资产目录内的文件夹。");
+			}
+		}
+		Wui::LiteralLabel(ctx, { x, first + 2*h + theme.PadSmall, w, h },
+			WorkbenchDraft::Text("File name (.wvfx)", "文件名（.wvfx）"), theme.Text, theme.FontSizeSmall);
+		Wui::TextField(ctx, Wui::HashId("vfx.save.name"), { x, first + 3*h + theme.PadSmall, w, h }, m_SaveName, theme);
+		Wui::LiteralLabel(ctx, { x, first + 4*h + theme.Pad, w, h },
+			m_SaveError.empty() ? WorkbenchDraft::Text("Existing names receive a suffix.", "重名时自动添加编号。") : m_SaveError,
+			m_SaveError.empty() ? theme.TextMuted : theme.Danger, theme.FontSizeSmall);
+		const auto result = Wui::ModalFooter(ctx, frame, WorkbenchDraft::Text("Save", "保存"), WorkbenchDraft::Text("Cancel", "取消"),
+			Wui::HashId("vfx.save.confirm"), Wui::HashId("vfx.save.cancel"), !m_SaveName.empty(), theme);
+		Wui::EndModalFrame(ctx);
+		bool close = escape || result == Wui::ModalResult::Cancel;
+		if (result == Wui::ModalResult::Confirm)
+		{
+			const auto dir = std::filesystem::u8path(m_SaveFolder);
+			auto name = std::filesystem::u8path(m_SaveName);
+			if (name.extension() == ".wvfx") name.replace_extension();
+			const auto stem = name.u8string();
+			if (dir.has_root_path() || name.has_parent_path() || stem.empty() || stem.back() == '.' || stem.back() == ' '
+				|| stem.find_first_of("\\/:*?\"<>|") != std::string::npos)
+				m_SaveError = WorkbenchDraft::Text("Invalid file name or folder.", "文件名或目录不合法。");
 			else
-				fullPath = World::Paths::AssetRoot() / m_LoadedPath;
+			{
+				name += ".wvfx";
+				close = SaveDocument(m_SaveKey, m_SaveError, (Paths::AssetRoot() / dir / name).generic_u8string());
+			}
 		}
-
-
-		std::error_code ec;
-		std::filesystem::create_directories(fullPath.parent_path(), ec);
-
-
-		if (ParticleAssetSerializer::Serialize(m_Asset, fullPath.generic_string()))
+		if (close)
 		{
-			m_Dirty = false;
-			m_StatusFeedback = VfxTr("status_saved_ok", "已成功保存特效资产: ") + m_LoadedPath;
-		}
-		else
-		{
-			m_StatusFeedback = VfxTr("status_save_failed", "保存特效资产失败: ") + m_LoadedPath;
+			ctx.ClearModal();
+			host.SetPanelModalOwner({});
+			m_SaveKey.clear();
 		}
 	}
 
+	void ParticleEditorPanel::CollectDrafts(PanelHost&, std::vector<EditorDraft>& out)
+	{
+		if (m_Changed) Capture();
+		WorkbenchDraft::Collect(m_Documents, out,
+			[this](const auto& key, std::string& error) { return SaveDocument(key, error); },
+			[this](const auto& key) {
+				m_Documents.erase(key);
+				if (key != m_Key) return;
+				m_Key.clear();
+				m_LoadedPath.clear();
+				NewAsset();
+				m_Documents.at(m_Key).Saved = m_Documents.at(m_Key).Current;
+				m_Dirty = false;
+				if (key.front() != '@') LoadAsset(key);
+			});
+	}
+
+	bool ParticleEditorPanel::RestoreDraft(PanelHost&, const std::string& key, const std::string& bytes, std::string& error)
+	{
+		EffectDocument doc;
+		ParticleAsset next;
+		if (key.empty() || !doc.Restore(bytes, error) || !ReadEffect(doc.Current, next)) return false;
+		if (doc.Exists ? WorkbenchDraft::Normalize(key, ".wvfx") != key
+			: key != "@untitled-" + std::to_string(next.Guid) + ".wvfx") return false;
+		auto it = m_Documents.find(key);
+		if (it != m_Documents.end() && it->second.Dirty()) return false;
+		if (key != m_Key) Stash();
+		m_Documents[key] = std::move(doc);
+		Activate(key, std::move(next));
+		return true;
+	}
 
 	void ParticleEditorPanel::ApplyCodeToAsset()
 	{
 		ParticleAsset parsed;
-		if (ParticleAssetSerializer::DeserializeFromString(m_CodeBuffer, parsed))
+		if (ReadEffect(m_CodeBuffer, parsed))
 		{
 			PushUndoSnapshot();
 			m_Asset = std::move(parsed);
-			m_Dirty = true;
+			MarkChanged();
 			m_StatusFeedback = VfxTr("status_yaml_compiled", "[成功] YAML 配置已编译并应用至视口");
 			EnsurePerEmitterState();
 			SyncSimulationFromAsset();
@@ -1287,7 +1534,7 @@ void ParticleEditorPanel::NewAsset()
 
 	bool ParticleEditorPanel::OnShortcut(uint32_t keyCode, bool ctrl, bool shift, bool alt)
 	{
-		(void)alt;
+		if (m_ReadOnly || !m_SaveKey.empty() || Wui::WuiTextFocus::Get().BlocksShortcuts()) return false;
 		if (ctrl && !shift && (keyCode == KeyCodes::Z || keyCode == 90))
 		{
 			if (CanUndo()) { Undo(); return true; }
@@ -1301,7 +1548,7 @@ void ParticleEditorPanel::NewAsset()
 			SaveAsset();
 			return true;
 		}
-		if (ctrl && keyCode == KeyCodes::Enter)
+		if (ctrl && keyCode == KeyCodes::Enter && m_ViewMode == ParticleEditorViewMode::DataManifest)
 		{
 			ApplyCodeToAsset();
 			return true;
@@ -1321,6 +1568,12 @@ void ParticleEditorPanel::NewAsset()
 		Wui::PanelBackground(ctx, rect, theme.PanelBg);
 
 
+		m_ReadOnly = host.IsReadOnlyMode();
+		if (m_CatalogRefresh)
+		{
+			host.RefreshAssetCatalog(m_LoadedPath);
+			m_CatalogRefresh = false;
+		}
 		if (!s_PendingOpenPath.empty())
 		{
 			std::string p = s_PendingOpenPath;
@@ -1346,6 +1599,7 @@ void ParticleEditorPanel::NewAsset()
 		Wui::WuiRect topBarRect {rect.X + padX, curY, contentW, 0};
 		topBarRect.H = VfxHeader(ctx, theme, topBarRect, !m_StatusFeedback.empty()).Height;
 		RenderTopBar(ctx, topBarRect, theme, host);
+		ctx.SetEditBinding(Wui::HashId(m_Key.c_str()), 0);
 		curY += topBarRect.H + theme.Pad;
 		float availH = std::max(0.f, rect.Y + rect.H - curY - theme.Pad);
 
@@ -1439,6 +1693,8 @@ void ParticleEditorPanel::NewAsset()
 
 		RenderContextMenu(ctx, theme);
 		RenderCustomModuleMenu(ctx, theme);
+		Capture(ctx.Input().MouseDown[0]);
+		DrawSaveDialog(ctx, host);
 	}
 
 
@@ -1449,17 +1705,30 @@ void ParticleEditorPanel::NewAsset()
 
 		const auto layout = VfxHeader(ctx, theme, barRect, !m_StatusFeedback.empty());
 		Wui::LiteralLabel(ctx, layout.Caption, layout.Title, theme.Accent, theme.FontSizeBody);
-		if (Wui::ButtonEx(ctx, Wui::HashId("vfx.bar.new"), layout.NewButton, layout.New, theme, true, false,
+		if (Wui::ButtonEx(ctx, Wui::HashId("vfx.bar.new"), layout.NewButton, layout.New, theme, !m_ReadOnly, false,
 			VfxTr("bar_new_tip", "Create a new effect (.wvfx).")))
 		{
-			PushUndoSnapshot();
 			NewAsset();
 		}
-		if (Wui::ButtonEx(ctx, Wui::HashId("vfx.bar.save"), layout.SaveButton, layout.Save, theme, true, false,
+		if (Wui::ButtonEx(ctx, Wui::HashId("vfx.bar.save"), layout.SaveButton, layout.Save + (m_Dirty ? " *" : ""), theme, !m_ReadOnly, false,
 			VfxTr("bar_save_tip", "Save the effect (.wvfx) (Ctrl+S).")))
 			SaveAsset();
 
-		const bool canUndo = CanUndo(), canRedo = CanRedo();
+		std::vector<std::string> names, keys;
+		int selected = 0;
+		for (const auto& [key, doc] : m_Documents)
+		{
+			if (m_Key == key) selected = static_cast<int>(keys.size());
+			keys.push_back(key);
+			const auto label = doc.Exists ? key : WorkbenchDraft::Text("Untitled ", "未命名 ") + key.substr(10, 6);
+			names.push_back(label + (doc.Dirty() ? " *" : ""));
+		}
+		if (Wui::Combo(ctx, Wui::HashId("vfx.bar.documents"), layout.Documents,
+			WorkbenchDraft::Text("Open effects", "已打开的特效"), names, selected, theme)
+			&& selected >= 0 && static_cast<size_t>(selected) < keys.size())
+			LoadAsset(keys[selected]);
+
+		const bool canUndo = CanDocumentHistory(false), canRedo = CanDocumentHistory(true);
 		if (Wui::ButtonEx(ctx, Wui::HashId("vfx.bar.undo"), layout.UndoButton, layout.Undo, theme, canUndo, false,
 			canUndo ? VfxTr("bar_undo_tip", "Undo (Ctrl+Z)") : VfxTr("bar_undo_empty", "Nothing to undo.")))
 			Undo();
@@ -1714,7 +1983,7 @@ void ParticleEditorPanel::NewAsset()
 					PushUndoSnapshot();
 					em.Name = rBufferStr;
 					m_RenamingEmitterIndex = -1;
-					m_Dirty = true;
+					MarkChanged();
 				}
 			}
 			else
@@ -2467,7 +2736,7 @@ void ParticleEditorPanel::NewAsset()
 								break;
 							}
 						}
-						m_Dirty = true;
+						MarkChanged();
 						SyncSimulationFromAsset();
 					}
 				}
@@ -2569,6 +2838,7 @@ void ParticleEditorPanel::NewAsset()
 			SceneRendererOptions options;
 			options.ShowGrid = true;
 			Camera previewCam(proj);
+			ParticleAssetPreviewScope scope(m_PreviewParticles, m_PreviewAssets);
 			m_PreviewRenderer->BeginScene(m_PreviewScene.get(), options);
 			m_PreviewRenderer->SubmitScene(previewCam, glm::inverse(view));
 			m_PreviewRenderer->EndScene();
@@ -2921,7 +3191,7 @@ void ParticleEditorPanel::NewAsset()
 					activeCurve->AutoSmoothTangents();
 				}
 				activeCurve->PrecomputeLut(256);
-				m_Dirty = true;
+				MarkChanged();
 				SyncSimulationFromAsset();
 			}
 		}
@@ -2933,7 +3203,7 @@ void ParticleEditorPanel::NewAsset()
 			PushUndoSnapshot();
 			activeCurve->AutoSmoothTangents();
 			activeCurve->PrecomputeLut(256);
-			m_Dirty = true;
+			MarkChanged();
 			SyncSimulationFromAsset();
 		}
 
@@ -3054,7 +3324,7 @@ void ParticleEditorPanel::NewAsset()
 			activeCurve->AutoSmoothTangents();
 			activeCurve->PrecomputeLut(256);
 			m_SelectedKeyframeIndex = static_cast<int>(newIdx);
-			m_Dirty = true;
+			MarkChanged();
 			SyncSimulationFromAsset();
 		}
 		if (input.Point.Pressed)
@@ -3072,7 +3342,7 @@ void ParticleEditorPanel::NewAsset()
 				float slope = -delta.y / (-delta.x);
 				activeCurve->GetKeyframeMut(m_SelectedKeyframeIndex).InTangent = slope;
 				activeCurve->PrecomputeLut(256);
-				m_Dirty = true;
+				MarkChanged();
 				SyncSimulationFromAsset();
 			}
 		}
@@ -3084,7 +3354,7 @@ void ParticleEditorPanel::NewAsset()
 				float slope = -delta.y / delta.x;
 				activeCurve->GetKeyframeMut(m_SelectedKeyframeIndex).OutTangent = slope;
 				activeCurve->PrecomputeLut(256);
-				m_Dirty = true;
+				MarkChanged();
 				SyncSimulationFromAsset();
 			}
 		}
@@ -3096,7 +3366,7 @@ void ParticleEditorPanel::NewAsset()
 			kf.Time = newTime;
 			kf.Value = newVal;
 			activeCurve->PrecomputeLut(256);
-			m_Dirty = true;
+			MarkChanged();
 			SyncSimulationFromAsset();
 		}
 
@@ -3109,7 +3379,7 @@ void ParticleEditorPanel::NewAsset()
 				activeCurve->AutoSmoothTangents();
 				activeCurve->PrecomputeLut(256);
 				m_SelectedKeyframeIndex = std::max(0, input.ContextKey - 1);
-				m_Dirty = true;
+				MarkChanged();
 				SyncSimulationFromAsset();
 			}
 		}
@@ -3148,14 +3418,14 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 		if (Wui::DragFloat(ctx, Wui::HashId("vfx.tl.duration"), durBox, m_TimelineDuration, 0.2f, 0.1f, 3600.0f, theme))
 		{
 			m_Asset.Duration = m_TimelineDuration;
-			m_Dirty = true;
+			MarkChanged();
 		}
 		if (transport("vfx.tl.loop", m_Asset.Looping ? VfxTr("tl_loop", "Loop") : VfxTr("tl_oneshot", "Once"),
 			VfxTr("tl_loop_tip", "Toggle looping or one-shot playback.")))
 		{
 			PushUndoSnapshot();
 			m_Asset.Looping = !m_Asset.Looping;
-			m_Dirty = true;
+			MarkChanged();
 			SyncSimulationFromAsset();
 		}
 
@@ -3683,7 +3953,6 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 			{
 				m_CustomModuleCodeBuffer.SetText(m_CustomModuleCodeBuffer.Text() + snippet);
 				m_EditingCustomModule.SlangSource = m_CustomModuleCodeBuffer.Text();
-				m_Dirty = true;
 			}
 			sx += bw + 3.0f;
 		};
@@ -3857,7 +4126,6 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 		if (result.Changed)
 		{
 			m_EditingCustomModule.SlangSource = m_CustomModuleCodeBuffer.Text();
-			m_Dirty = true;
 		}
 		if (result.SaveRequested)
 		{
@@ -4091,7 +4359,8 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 		{
 			previewAsset.Emitters[i].Enabled = IsEmitterActive(i);
 		}
-		ParticleAssetRegistry::Get().RegisterAssetFromMemory("__vfx_editor_preview__.wvfx", previewAsset);
+		previewAsset.Guid = 0; // Keep one stable entry across document switches.
+		m_PreviewAssets.RegisterAssetFromMemory(m_PreviewPath, previewAsset);
 
 		for (size_t i = 0; i < m_Asset.Emitters.size() && i < m_LivePools.size(); ++i)
 		{
@@ -4172,7 +4441,7 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 		if (Wui::TextField(ctx, Wui::HashId("vfx.sys.name"), nameBox, sysName, theme))
 		{
 			m_Asset.Name = sysName;
-			m_Dirty = true;
+			MarkChanged();
 		}
 		cy += 24.0f;
 
@@ -4181,7 +4450,7 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 		if (Wui::DragFloat(ctx, Wui::HashId("vfx.sys.dur"), durBox, m_TimelineDuration, 0.2f, 0.1f, 3600.0f, theme))
 		{
 			m_Asset.Duration = m_TimelineDuration;
-			m_Dirty = true;
+			MarkChanged();
 		}
 		cy += 24.0f;
 
@@ -4192,7 +4461,7 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 		{
 			PushUndoSnapshot();
 			m_Asset.Looping = loop;
-			m_Dirty = true;
+			MarkChanged();
 			SyncSimulationFromAsset();
 		}
 		cy += 24.0f;
@@ -4201,7 +4470,7 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 		const Wui::WuiRect warmBox { inspectorRect.X + 110.0f, cy, inspectorRect.W - 130.0f, 20.0f };
 		if (Wui::DragFloat(ctx, Wui::HashId("vfx.sys.warmup"), warmBox, m_Asset.WarmupTime, 0.1f, 0.0f, 60.0f, theme))
 		{
-			m_Dirty = true;
+			MarkChanged();
 		}
 		cy += 24.0f;
 
@@ -4209,7 +4478,7 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 		const Wui::WuiRect cullBox { inspectorRect.X + 110.0f, cy, inspectorRect.W - 130.0f, 20.0f };
 		if (Wui::DragFloat(ctx, Wui::HashId("vfx.sys.cull"), cullBox, m_Asset.CullDistance, 1.0f, 0.0f, 1000.0f, theme))
 		{
-			m_Dirty = true;
+			MarkChanged();
 		}
 		cy += 24.0f;
 
@@ -4219,7 +4488,7 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 		if (Wui::Checkbox(ctx, Wui::HashId("vfx.sys.pauseoff"), pauseBox, "", pauseOff, theme))
 		{
 			m_Asset.PauseWhenOffscreen = pauseOff;
-			m_Dirty = true;
+			MarkChanged();
 		}
 		cy += 30.0f;
 
@@ -4297,7 +4566,7 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 		const Wui::WuiRect activeToggleRect { inspectorRect.X + 12.0f, cy, 70.0f, 20.0f };
 		if (Wui::Checkbox(ctx, Wui::HashId("vfx.em.enabled"), activeToggleRect, VfxTr("lbl_active", "启用"), em.Enabled, theme))
 		{
-			m_Dirty = true;
+			MarkChanged();
 			UpdateLiveSimulationSettings();
 		}
 
@@ -4306,7 +4575,7 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 		Wui::Tooltip(ctx, durRect, "Emission active time within the cycle (0.0s follows the system duration)");
 		if (Wui::DragFloat(ctx, Wui::HashId("vfx.em.duration"), durRect, em.EmitterDuration, 0.1f, 0.0f, 3600.0f, theme))
 		{
-			m_Dirty = true;
+			MarkChanged();
 			UpdateLiveSimulationSettings();
 		}
 		cy += 24.0f;
@@ -4456,7 +4725,7 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 		PushUndoSnapshot();
 		auto& em = m_Asset.Emitters[m_SelectedEmitterIndex];
 		em.Modules.push_back(module);
-		m_Dirty = true;
+		MarkChanged();
 		SyncSlangShaderFromModules();
 		SyncSimulationFromAsset();
 		m_StatusFeedback = VfxFmt("status_module_added", "Added module: {name}", {{"name", module.Name}});
@@ -4470,7 +4739,7 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 		PushUndoSnapshot();
 		const std::string name = em.Modules[moduleIndex].Name;
 		em.Modules.erase(em.Modules.begin() + moduleIndex);
-		m_Dirty = true;
+		MarkChanged();
 		SyncSlangShaderFromModules();
 		SyncSimulationFromAsset();
 		m_StatusFeedback = VfxFmt("status_module_removed", "Removed module: {name}", {{"name", name}});
@@ -4483,7 +4752,7 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 		if (moduleIndex >= em.Modules.size()) return;
 		PushUndoSnapshot();
 		std::swap(em.Modules[moduleIndex], em.Modules[moduleIndex - 1]);
-		m_Dirty = true;
+		MarkChanged();
 		SyncSlangShaderFromModules();
 		SyncSimulationFromAsset();
 	}
@@ -4495,7 +4764,7 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 		if (moduleIndex + 1 >= em.Modules.size()) return;
 		PushUndoSnapshot();
 		std::swap(em.Modules[moduleIndex], em.Modules[moduleIndex + 1]);
-		m_Dirty = true;
+		MarkChanged();
 		SyncSlangShaderFromModules();
 		SyncSimulationFromAsset();
 	}
@@ -4530,7 +4799,7 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 			em.CustomSlangShaderOverride = m_SlangShaderBuffer;
 			m_SlangCompileSuccess = true;
 			m_SlangCompileError.clear();
-			m_Dirty = true;
+			MarkChanged();
 			SyncSimulationFromAsset();
 			m_StatusFeedback = VfxTr("status_compiled", "Slang compilation succeeded.");
 		}
@@ -4612,7 +4881,7 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 						}
 					}
 					curve.PrecomputeLut(256);
-					m_Dirty = true;
+					MarkChanged();
 					UpdateLiveSimulationSettings();
 				}
 			}
@@ -4634,7 +4903,7 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 			m_InlineCurveModIdx = static_cast<int>(modIdx);
 			m_InlineCurveParamIdx = fullParamId;
 			m_InlineCurveKfIdx = static_cast<int>(nIdx);
-			m_Dirty = true;
+			MarkChanged();
 			UpdateLiveSimulationSettings();
 		}
 
@@ -4652,7 +4921,7 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 				curve.AutoSmoothTangents();
 				curve.PrecomputeLut(256);
 				m_InlineCurveKfIdx = std::max(0, m_InlineCurveKfIdx - 1);
-				m_Dirty = true;
+				MarkChanged();
 				UpdateLiveSimulationSettings();
 			}
 		}
@@ -4773,7 +5042,7 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 			m_InlineCurveModIdx = static_cast<int>(modIdx);
 			m_InlineCurveParamIdx = fullParamId;
 			m_InlineCurveKfIdx = static_cast<int>(newIdx);
-			m_Dirty = true;
+			MarkChanged();
 			UpdateLiveSimulationSettings();
 		}
 		if (input.Point.Pressed)
@@ -4795,7 +5064,7 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 				kf.InTangent = slope;
 				if (kf.Mode != TangentMode::Broken) kf.OutTangent = slope;
 				curve.PrecomputeLut(256);
-				m_Dirty = true;
+				MarkChanged();
 				UpdateLiveSimulationSettings();
 			}
 		}
@@ -4809,7 +5078,7 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 				kf.OutTangent = slope;
 				if (kf.Mode != TangentMode::Broken) kf.InTangent = slope;
 				curve.PrecomputeLut(256);
-				m_Dirty = true;
+				MarkChanged();
 				UpdateLiveSimulationSettings();
 			}
 		}
@@ -4821,7 +5090,7 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 			kf.Time = newT;
 			kf.Value = newV;
 			curve.PrecomputeLut(256);
-			m_Dirty = true;
+			MarkChanged();
 			UpdateLiveSimulationSettings();
 		}
 
@@ -4834,7 +5103,7 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 			curve.AutoSmoothTangents();
 			curve.PrecomputeLut(256);
 			m_InlineCurveKfIdx = std::max(0, input.ContextKey - 1);
-			m_Dirty = true;
+			MarkChanged();
 			UpdateLiveSimulationSettings();
 		}
 	}
@@ -4943,7 +5212,7 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 						}
 					}
 					curCurve.PrecomputeLut(256);
-					m_Dirty = true;
+					MarkChanged();
 					UpdateLiveSimulationSettings();
 				}
 			}
@@ -4965,7 +5234,7 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 			m_InlineCurveModIdx = static_cast<int>(modIdx);
 			m_InlineCurveParamIdx = fullParamId;
 			m_InlineCurveKfIdx = static_cast<int>(nIdx);
-			m_Dirty = true;
+			MarkChanged();
 			UpdateLiveSimulationSettings();
 		}
 
@@ -4983,7 +5252,7 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 				curCurve.AutoSmoothTangents();
 				curCurve.PrecomputeLut(256);
 				m_InlineCurveKfIdx = std::max(0, m_InlineCurveKfIdx - 1);
-				m_Dirty = true;
+				MarkChanged();
 				UpdateLiveSimulationSettings();
 			}
 		}
@@ -5115,7 +5384,7 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 			m_InlineCurveModIdx = static_cast<int>(modIdx);
 			m_InlineCurveParamIdx = fullParamId;
 			m_InlineCurveKfIdx = static_cast<int>(newIdx);
-			m_Dirty = true;
+			MarkChanged();
 			UpdateLiveSimulationSettings();
 		}
 		if (input.Point.Pressed)
@@ -5137,7 +5406,7 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 				kf.InTangent = slope;
 				if (kf.Mode != TangentMode::Broken) kf.OutTangent = slope;
 				curCurve.PrecomputeLut(256);
-				m_Dirty = true;
+				MarkChanged();
 				UpdateLiveSimulationSettings();
 			}
 		}
@@ -5151,7 +5420,7 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 				kf.OutTangent = slope;
 				if (kf.Mode != TangentMode::Broken) kf.InTangent = slope;
 				curCurve.PrecomputeLut(256);
-				m_Dirty = true;
+				MarkChanged();
 				UpdateLiveSimulationSettings();
 			}
 		}
@@ -5163,7 +5432,7 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 			kf.Time = newT;
 			kf.Value = newV;
 			curCurve.PrecomputeLut(256);
-			m_Dirty = true;
+			MarkChanged();
 			UpdateLiveSimulationSettings();
 		}
 
@@ -5176,7 +5445,7 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 			curCurve.AutoSmoothTangents();
 			curCurve.PrecomputeLut(256);
 			m_InlineCurveKfIdx = std::max(0, input.ContextKey - 1);
-			m_Dirty = true;
+			MarkChanged();
 			UpdateLiveSimulationSettings();
 		}
 	}
@@ -5384,7 +5653,7 @@ Wui::Label(ctx, { hx, hy + 3.0f }, localizedModName, mod.Enabled ? theme.Text : 
 					em.Material.SubUVTilesX = 4;
 					em.Material.SubUVTilesY = 4;
 				}
-				m_Dirty = true;
+				MarkChanged();
 				UpdateLiveSimulationSettings();
 			};
 			assetRow(false);
@@ -5409,7 +5678,7 @@ Wui::Label(ctx, { hx, hy + 3.0f }, localizedModName, mod.Enabled ? theme.Text : 
 				else if (curBlendIdx == 3) em.Material.BlendMode = ParticleBlendMode::Opaque;
 				else em.Material.BlendMode = ParticleBlendMode::AlphaBlend;
 				mod.SetFloat("BlendMode", static_cast<float>(curBlendIdx));
-				m_Dirty = true;
+				MarkChanged();
 				UpdateLiveSimulationSettings();
 			}
 			fieldY += 24.0f;
@@ -5434,7 +5703,7 @@ Wui::Label(ctx, { hx, hy + 3.0f }, localizedModName, mod.Enabled ? theme.Text : 
 				else em.FacingMode = ParticleRenderMode::Billboard;
 				em.Material.FacingMode = em.FacingMode;
 				mod.SetFloat("FacingMode", static_cast<float>(curFacingIdx));
-				m_Dirty = true;
+				MarkChanged();
 				UpdateLiveSimulationSettings();
 			}
 			fieldY += 24.0f;
@@ -5445,7 +5714,7 @@ Wui::Label(ctx, { hx, hy + 3.0f }, localizedModName, mod.Enabled ? theme.Text : 
 			if (!isLocked && Wui::DragFloat(ctx, Wui::HashId((std::string("vfx.rend.emiss_") + std::to_string(modIdx)).c_str()), emissiveRect, em.Material.EmissiveBoost, 0.1f, 0.1f, 20.0f, theme))
 			{
 				mod.SetFloat("EmissiveBoost", em.Material.EmissiveBoost);
-				m_Dirty = true;
+				MarkChanged();
 				UpdateLiveSimulationSettings();
 			}
 			fieldY += 24.0f;
@@ -5460,14 +5729,14 @@ Wui::Label(ctx, { hx, hy + 3.0f }, localizedModName, mod.Enabled ? theme.Text : 
 			if (!isLocked && Wui::DragFloat(ctx, Wui::HashId((std::string("vfx.rend.uvx_") + std::to_string(modIdx)).c_str()), uvXRect, fTilesX, 1.0f, 1.0f, 16.0f, theme))
 			{
 				em.Material.SubUVTilesX = static_cast<uint32_t>(fTilesX);
-				m_Dirty = true;
+				MarkChanged();
 				UpdateLiveSimulationSettings();
 			}
 			Wui::Tooltip(ctx, uvYRect, "SubUV");
 			if (!isLocked && Wui::DragFloat(ctx, Wui::HashId((std::string("vfx.rend.uvy_") + std::to_string(modIdx)).c_str()), uvYRect, fTilesY, 1.0f, 1.0f, 16.0f, theme))
 			{
 				em.Material.SubUVTilesY = static_cast<uint32_t>(fTilesY);
-				m_Dirty = true;
+				MarkChanged();
 				UpdateLiveSimulationSettings();
 			}
 			fieldY += 24.0f;
@@ -5499,7 +5768,7 @@ Wui::Label(ctx, { hx, hy + 3.0f }, localizedModName, mod.Enabled ? theme.Text : 
 							param.SplitColor = !param.SplitColor;
 							if (param.SplitColor) param.EnsureColorCurves();
 						}
-						m_Dirty = true;
+						MarkChanged();
 						UpdateLiveSimulationSettings();
 					}
 
@@ -5576,7 +5845,7 @@ Wui::Label(ctx, { hx, hy + 3.0f }, localizedModName, mod.Enabled ? theme.Text : 
 				if (Wui::Combo(ctx, Wui::HashId((std::string("vfx.combo_") + std::to_string(modIdx * 100 + pIdx)).c_str()), valRect, "", comboOpts, selected, theme))
 				{
 					param.FloatVal = static_cast<float>(selected);
-					m_Dirty = true;
+					MarkChanged();
 					UpdateLiveSimulationSettings();
 				}
 				fieldY += 24.0f;
@@ -5594,7 +5863,7 @@ Wui::Label(ctx, { hx, hy + 3.0f }, localizedModName, mod.Enabled ? theme.Text : 
 							PushUndoSnapshot();
 							param.Mode = static_cast<VfxParamMode>(curMode);
 							if (param.Mode == VfxParamMode::Curve) param.EnsureColorCurves();
-							m_Dirty = true;
+							MarkChanged();
 							UpdateLiveSimulationSettings();
 						}
 
@@ -5606,7 +5875,7 @@ Wui::Label(ctx, { hx, hy + 3.0f }, localizedModName, mod.Enabled ? theme.Text : 
 		Wui::Tooltip(ctx, cValRect, param.Tooltip.empty() ? (param.Name + " - click to open the color picker (wheel/HEX/alpha)") : param.Tooltip);
 							if (Wui::ColorField(ctx, Wui::HashId((std::string("vfx.cf_") + std::to_string(modIdx * 100 + pIdx)).c_str()), cValRect, param.VecVal, theme))
 							{
-								m_Dirty = true;
+								MarkChanged();
 								UpdateLiveSimulationSettings();
 							}
 							fieldY += 24.0f;
@@ -5616,7 +5885,7 @@ Wui::Label(ctx, { hx, hy + 3.0f }, localizedModName, mod.Enabled ? theme.Text : 
 							Wui::Tooltip(ctx, cValRect, param.Tooltip.empty() ? (param.Name + "(Min Color)") : param.Tooltip);
 							if (Wui::ColorField(ctx, Wui::HashId((std::string("vfx.cf_min_") + std::to_string(modIdx * 100 + pIdx)).c_str()), cValRect, param.RandomMinVec, theme))
 							{
-								m_Dirty = true;
+								MarkChanged();
 								UpdateLiveSimulationSettings();
 							}
 							fieldY += 24.0f;
@@ -5625,7 +5894,7 @@ Wui::Label(ctx, { hx, hy + 3.0f }, localizedModName, mod.Enabled ? theme.Text : 
 							Wui::Label(ctx, { cardRect.X + 24.0f, fieldY + 3.0f }, VfxTr("lbl_max", "(最大值):"), theme.TextMuted, 9.5f);
 							if (Wui::ColorField(ctx, Wui::HashId((std::string("vfx.cf_max_") + std::to_string(modIdx * 100 + pIdx)).c_str()), cVal2Rect, param.RandomMaxVec, theme))
 							{
-								m_Dirty = true;
+								MarkChanged();
 								UpdateLiveSimulationSettings();
 							}
 							fieldY += 24.0f;
@@ -5635,7 +5904,7 @@ Wui::Label(ctx, { hx, hy + 3.0f }, localizedModName, mod.Enabled ? theme.Text : 
 							Wui::Tooltip(ctx, cValRect, param.Tooltip.empty() ? (param.Name + "(Base Color)") : param.Tooltip);
 							if (Wui::ColorField(ctx, Wui::HashId((std::string("vfx.cf_base_") + std::to_string(modIdx * 100 + pIdx)).c_str()), cValRect, param.VecVal, theme))
 							{
-								m_Dirty = true;
+								MarkChanged();
 								UpdateLiveSimulationSettings();
 							}
 
@@ -5687,7 +5956,7 @@ Wui::Label(ctx, { hx, hy + 3.0f }, localizedModName, mod.Enabled ? theme.Text : 
 							{
 								param.ColorMode[c] = static_cast<VfxParamMode>(curMode);
 								if (param.ColorMode[c] == VfxParamMode::Curve) param.EnsureColorCurves();
-								m_Dirty = true;
+								MarkChanged();
 								UpdateLiveSimulationSettings();
 							}
 
@@ -5698,24 +5967,24 @@ Wui::Label(ctx, { hx, hy + 3.0f }, localizedModName, mod.Enabled ? theme.Text : 
 							{
 								if (Wui::DragFloat(ctx, Wui::HashId((std::string("vfx.mod.col_") + s_ColorIds[c] + "_" + std::to_string(modIdx * 100 + pIdx)).c_str()), cValRect, cVal, 0.01f, 0.0f, 10.0f, theme))
 								{
-									m_Dirty = true;
+									MarkChanged();
 									UpdateLiveSimulationSettings();
 								}
 								fieldY += 24.0f;
 							}
 							else if (param.ColorMode[c] == VfxParamMode::RandomRange)
 							{
-								Wui::DragFloat(ctx, Wui::HashId((std::string("vfx.mod.col_rmin_") + s_ColorIds[c] + "_" + std::to_string(modIdx * 100 + pIdx)).c_str()), cValRect, param.ColorRandomMin[c], 0.01f, 0.0f, 10.0f, theme);
+								if (Wui::DragFloat(ctx, Wui::HashId((std::string("vfx.mod.col_rmin_") + s_ColorIds[c] + "_" + std::to_string(modIdx * 100 + pIdx)).c_str()), cValRect, param.ColorRandomMin[c], 0.01f, 0.0f, 10.0f, theme)) { MarkChanged(); UpdateLiveSimulationSettings(); }
 								fieldY += 24.0f;
 
 								const Wui::WuiRect cVal2Rect { cardRect.X + 110.0f, fieldY, cardRect.W - 138.0f, 20.0f };
 								Wui::Label(ctx, { cardRect.X + 24.0f, fieldY + 3.0f }, VfxTr("lbl_max_indented", "  最大值:"), theme.TextMuted, 9.5f);
-								Wui::DragFloat(ctx, Wui::HashId((std::string("vfx.mod.col_rmax_") + s_ColorIds[c] + "_" + std::to_string(modIdx * 100 + pIdx)).c_str()), cVal2Rect, param.ColorRandomMax[c], 0.01f, 0.0f, 10.0f, theme);
+								if (Wui::DragFloat(ctx, Wui::HashId((std::string("vfx.mod.col_rmax_") + s_ColorIds[c] + "_" + std::to_string(modIdx * 100 + pIdx)).c_str()), cVal2Rect, param.ColorRandomMax[c], 0.01f, 0.0f, 10.0f, theme)) { MarkChanged(); UpdateLiveSimulationSettings(); }
 								fieldY += 24.0f;
 							}
 							else if (param.ColorMode[c] == VfxParamMode::Curve)
 							{
-								Wui::DragFloat(ctx, Wui::HashId((std::string("vfx.mod.col_") + s_ColorIds[c] + "_" + std::to_string(modIdx * 100 + pIdx)).c_str()), cValRect, cVal, 0.01f, 0.0f, 10.0f, theme);
+								if (Wui::DragFloat(ctx, Wui::HashId((std::string("vfx.mod.col_") + s_ColorIds[c] + "_" + std::to_string(modIdx * 100 + pIdx)).c_str()), cValRect, cVal, 0.01f, 0.0f, 10.0f, theme)) { MarkChanged(); UpdateLiveSimulationSettings(); }
 
 								const Wui::WuiRect cFoldBtn { cardRect.X + cardRect.W - 146.0f, fieldY, 46.0f, 20.0f };
 								if (Wui::Button(ctx, Wui::HashId((std::string("vfx.mod.col_fold_") + s_ColorIds[c] + "_" + std::to_string(modIdx * 100 + pIdx)).c_str()), cFoldBtn, param.ColorCurveExpanded[c] ? VfxTr("curve.collapse", "Collapse") : VfxTr("curve.expand", "Expand"), theme))
@@ -5746,7 +6015,7 @@ Wui::Label(ctx, { hx, hy + 3.0f }, localizedModName, mod.Enabled ? theme.Text : 
 						PushUndoSnapshot();
 						param.Mode = static_cast<VfxParamMode>(curMode);
 						if (param.Mode == VfxParamMode::Curve) param.EnsureCurve();
-						m_Dirty = true;
+						MarkChanged();
 						UpdateLiveSimulationSettings();
 					}
 
@@ -5762,7 +6031,7 @@ Wui::Label(ctx, { hx, hy + 3.0f }, localizedModName, mod.Enabled ? theme.Text : 
 							{
 								m_Asset.UserParamsFloat[param.ExposedName.empty() ? param.Name : param.ExposedName] = param.FloatVal;
 							}
-							m_Dirty = true;
+							MarkChanged();
 							UpdateLiveSimulationSettings();
 						}
 						fieldY += 24.0f;
@@ -5770,8 +6039,8 @@ Wui::Label(ctx, { hx, hy + 3.0f }, localizedModName, mod.Enabled ? theme.Text : 
 					else if (param.Mode == VfxParamMode::RandomRange)
 					{
 						const float halfValW = (valW - 6.0f) * 0.5f;
-						Wui::DragFloat(ctx, Wui::HashId((std::string("vfx.mod.rmin_") + std::to_string(modIdx * 100 + pIdx)).c_str()), { valRect.X, valRect.Y, halfValW, valRect.H }, param.RandomMin, param.Step, param.Min, param.Max, theme);
-						Wui::DragFloat(ctx, Wui::HashId((std::string("vfx.mod.rmax_") + std::to_string(modIdx * 100 + pIdx)).c_str()), { valRect.X + halfValW + 6.0f, valRect.Y, halfValW, valRect.H }, param.RandomMax, param.Step, param.Min, param.Max, theme);
+						if (Wui::DragFloat(ctx, Wui::HashId((std::string("vfx.mod.rmin_") + std::to_string(modIdx * 100 + pIdx)).c_str()), { valRect.X, valRect.Y, halfValW, valRect.H }, param.RandomMin, param.Step, param.Min, param.Max, theme)) { MarkChanged(); UpdateLiveSimulationSettings(); }
+						if (Wui::DragFloat(ctx, Wui::HashId((std::string("vfx.mod.rmax_") + std::to_string(modIdx * 100 + pIdx)).c_str()), { valRect.X + halfValW + 6.0f, valRect.Y, halfValW, valRect.H }, param.RandomMax, param.Step, param.Min, param.Max, theme)) { MarkChanged(); UpdateLiveSimulationSettings(); }
 						fieldY += 24.0f;
 					}
 					else if (param.Mode == VfxParamMode::Curve)
@@ -5806,7 +6075,7 @@ Wui::Label(ctx, { hx, hy + 3.0f }, localizedModName, mod.Enabled ? theme.Text : 
 							PushUndoSnapshot();
 							param.Mode = static_cast<VfxParamMode>(curMode);
 							if (param.Mode == VfxParamMode::Curve) param.EnsureAxisCurves();
-							m_Dirty = true;
+							MarkChanged();
 							UpdateLiveSimulationSettings();
 						}
 
@@ -5818,17 +6087,17 @@ Wui::Label(ctx, { hx, hy + 3.0f }, localizedModName, mod.Enabled ? theme.Text : 
 						{
 							if (Wui::DragFloat(ctx, Wui::HashId((std::string("vfx.mod.v3x_") + std::to_string(modIdx * 100 + pIdx)).c_str()), { vValRect.X, vValRect.Y, subW, vValRect.H }, param.VecVal.x, param.Step, param.Min, param.Max, theme))
 							{
-								m_Dirty = true;
+								MarkChanged();
 								UpdateLiveSimulationSettings();
 							}
 							if (Wui::DragFloat(ctx, Wui::HashId((std::string("vfx.mod.v3y_") + std::to_string(modIdx * 100 + pIdx)).c_str()), { vValRect.X + subW + 4.0f, vValRect.Y, subW, vValRect.H }, param.VecVal.y, param.Step, param.Min, param.Max, theme))
 							{
-								m_Dirty = true;
+								MarkChanged();
 								UpdateLiveSimulationSettings();
 							}
 							if (Wui::DragFloat(ctx, Wui::HashId((std::string("vfx.mod.v3z_") + std::to_string(modIdx * 100 + pIdx)).c_str()), { vValRect.X + (subW + 4.0f) * 2.0f, vValRect.Y, subW, vValRect.H }, param.VecVal.z, param.Step, param.Min, param.Max, theme))
 							{
-								m_Dirty = true;
+								MarkChanged();
 								UpdateLiveSimulationSettings();
 							}
 							fieldY += 24.0f;
@@ -5836,34 +6105,34 @@ Wui::Label(ctx, { hx, hy + 3.0f }, localizedModName, mod.Enabled ? theme.Text : 
 						else if (param.Mode == VfxParamMode::RandomRange)
 						{
 							Wui::Tooltip(ctx, vValRect, param.Tooltip.empty() ? (param.Name + "(Min)") : param.Tooltip);
-							Wui::DragFloat(ctx, Wui::HashId((std::string("vfx.mod.v3rminx_") + std::to_string(modIdx * 100 + pIdx)).c_str()), { vValRect.X, vValRect.Y, subW, vValRect.H }, param.RandomMinVec.x, param.Step, param.Min, param.Max, theme);
-							Wui::DragFloat(ctx, Wui::HashId((std::string("vfx.mod.v3rminy_") + std::to_string(modIdx * 100 + pIdx)).c_str()), { vValRect.X + subW + 4.0f, vValRect.Y, subW, vValRect.H }, param.RandomMinVec.y, param.Step, param.Min, param.Max, theme);
-							Wui::DragFloat(ctx, Wui::HashId((std::string("vfx.mod.v3rminz_") + std::to_string(modIdx * 100 + pIdx)).c_str()), { vValRect.X + (subW + 4.0f) * 2.0f, vValRect.Y, subW, vValRect.H }, param.RandomMinVec.z, param.Step, param.Min, param.Max, theme);
+							if (Wui::DragFloat(ctx, Wui::HashId((std::string("vfx.mod.v3rminx_") + std::to_string(modIdx * 100 + pIdx)).c_str()), { vValRect.X, vValRect.Y, subW, vValRect.H }, param.RandomMinVec.x, param.Step, param.Min, param.Max, theme)) { MarkChanged(); UpdateLiveSimulationSettings(); }
+							if (Wui::DragFloat(ctx, Wui::HashId((std::string("vfx.mod.v3rminy_") + std::to_string(modIdx * 100 + pIdx)).c_str()), { vValRect.X + subW + 4.0f, vValRect.Y, subW, vValRect.H }, param.RandomMinVec.y, param.Step, param.Min, param.Max, theme)) { MarkChanged(); UpdateLiveSimulationSettings(); }
+							if (Wui::DragFloat(ctx, Wui::HashId((std::string("vfx.mod.v3rminz_") + std::to_string(modIdx * 100 + pIdx)).c_str()), { vValRect.X + (subW + 4.0f) * 2.0f, vValRect.Y, subW, vValRect.H }, param.RandomMinVec.z, param.Step, param.Min, param.Max, theme)) { MarkChanged(); UpdateLiveSimulationSettings(); }
 							fieldY += 24.0f;
 
 							const Wui::WuiRect vVal2Rect { cardRect.X + 110.0f, fieldY, cardRect.W - 138.0f, 20.0f };
 							const float sub2W = (vVal2Rect.W - 8.0f) / 3.0f;
 							Wui::Label(ctx, { cardRect.X + 24.0f, fieldY + 3.0f }, VfxTr("lbl_max", "(最大值):"), theme.TextMuted, 9.5f);
-							Wui::DragFloat(ctx, Wui::HashId((std::string("vfx.mod.v3rmaxx_") + std::to_string(modIdx * 100 + pIdx)).c_str()), { vVal2Rect.X, vVal2Rect.Y, sub2W, vVal2Rect.H }, param.RandomMaxVec.x, param.Step, param.Min, param.Max, theme);
-							Wui::DragFloat(ctx, Wui::HashId((std::string("vfx.mod.v3rmaxy_") + std::to_string(modIdx * 100 + pIdx)).c_str()), { vVal2Rect.X + sub2W + 4.0f, vVal2Rect.Y, sub2W, vVal2Rect.H }, param.RandomMaxVec.y, param.Step, param.Min, param.Max, theme);
-							Wui::DragFloat(ctx, Wui::HashId((std::string("vfx.mod.v3rmaxz_") + std::to_string(modIdx * 100 + pIdx)).c_str()), { vVal2Rect.X + (sub2W + 4.0f) * 2.0f, vVal2Rect.Y, sub2W, vVal2Rect.H }, param.RandomMaxVec.z, param.Step, param.Min, param.Max, theme);
+							if (Wui::DragFloat(ctx, Wui::HashId((std::string("vfx.mod.v3rmaxx_") + std::to_string(modIdx * 100 + pIdx)).c_str()), { vVal2Rect.X, vVal2Rect.Y, sub2W, vVal2Rect.H }, param.RandomMaxVec.x, param.Step, param.Min, param.Max, theme)) { MarkChanged(); UpdateLiveSimulationSettings(); }
+							if (Wui::DragFloat(ctx, Wui::HashId((std::string("vfx.mod.v3rmaxy_") + std::to_string(modIdx * 100 + pIdx)).c_str()), { vVal2Rect.X + sub2W + 4.0f, vVal2Rect.Y, sub2W, vVal2Rect.H }, param.RandomMaxVec.y, param.Step, param.Min, param.Max, theme)) { MarkChanged(); UpdateLiveSimulationSettings(); }
+							if (Wui::DragFloat(ctx, Wui::HashId((std::string("vfx.mod.v3rmaxz_") + std::to_string(modIdx * 100 + pIdx)).c_str()), { vVal2Rect.X + (sub2W + 4.0f) * 2.0f, vVal2Rect.Y, sub2W, vVal2Rect.H }, param.RandomMaxVec.z, param.Step, param.Min, param.Max, theme)) { MarkChanged(); UpdateLiveSimulationSettings(); }
 							fieldY += 24.0f;
 						}
 						else if (param.Mode == VfxParamMode::Curve)
 						{
 							if (Wui::DragFloat(ctx, Wui::HashId((std::string("vfx.mod.v3x_") + std::to_string(modIdx * 100 + pIdx)).c_str()), { vValRect.X, vValRect.Y, subW, vValRect.H }, param.VecVal.x, param.Step, param.Min, param.Max, theme))
 							{
-								m_Dirty = true;
+								MarkChanged();
 								UpdateLiveSimulationSettings();
 							}
 							if (Wui::DragFloat(ctx, Wui::HashId((std::string("vfx.mod.v3y_") + std::to_string(modIdx * 100 + pIdx)).c_str()), { vValRect.X + subW + 4.0f, vValRect.Y, subW, vValRect.H }, param.VecVal.y, param.Step, param.Min, param.Max, theme))
 							{
-								m_Dirty = true;
+								MarkChanged();
 								UpdateLiveSimulationSettings();
 							}
 							if (Wui::DragFloat(ctx, Wui::HashId((std::string("vfx.mod.v3z_") + std::to_string(modIdx * 100 + pIdx)).c_str()), { vValRect.X + (subW + 4.0f) * 2.0f, vValRect.Y, subW, vValRect.H }, param.VecVal.z, param.Step, param.Min, param.Max, theme))
 							{
-								m_Dirty = true;
+								MarkChanged();
 								UpdateLiveSimulationSettings();
 							}
 
@@ -5913,7 +6182,7 @@ Wui::Label(ctx, { hx, hy + 3.0f }, localizedModName, mod.Enabled ? theme.Text : 
 							{
 								param.AxisMode[a] = static_cast<VfxParamMode>(aCurMode);
 								if (param.AxisMode[a] == VfxParamMode::Curve) param.EnsureAxisCurve(a);
-								m_Dirty = true;
+								MarkChanged();
 								UpdateLiveSimulationSettings();
 							}
 
@@ -5924,24 +6193,24 @@ Wui::Label(ctx, { hx, hy + 3.0f }, localizedModName, mod.Enabled ? theme.Text : 
 							{
 								if (Wui::DragFloat(ctx, Wui::HashId((std::string("vfx.mod.ax_") + s_AxisIds[a] + "_" + std::to_string(modIdx * 100 + pIdx)).c_str()), aValRect, aVal, param.Step, param.Min, param.Max, theme))
 								{
-									m_Dirty = true;
+									MarkChanged();
 									UpdateLiveSimulationSettings();
 								}
 								fieldY += 24.0f;
 							}
 							else if (param.AxisMode[a] == VfxParamMode::RandomRange)
 							{
-								Wui::DragFloat(ctx, Wui::HashId((std::string("vfx.mod.ax_rmin_") + s_AxisIds[a] + "_" + std::to_string(modIdx * 100 + pIdx)).c_str()), aValRect, param.AxisRandomMin[a], param.Step, param.Min, param.Max, theme);
+								if (Wui::DragFloat(ctx, Wui::HashId((std::string("vfx.mod.ax_rmin_") + s_AxisIds[a] + "_" + std::to_string(modIdx * 100 + pIdx)).c_str()), aValRect, param.AxisRandomMin[a], param.Step, param.Min, param.Max, theme)) { MarkChanged(); UpdateLiveSimulationSettings(); }
 								fieldY += 24.0f;
 
 								const Wui::WuiRect aVal2Rect { cardRect.X + 110.0f, fieldY, cardRect.W - 138.0f, 20.0f };
 								Wui::Label(ctx, { cardRect.X + 24.0f, fieldY + 3.0f }, VfxTr("lbl_max_indented", "  最大值:"), theme.TextMuted, 9.5f);
-								Wui::DragFloat(ctx, Wui::HashId((std::string("vfx.mod.ax_rmax_") + s_AxisIds[a] + "_" + std::to_string(modIdx * 100 + pIdx)).c_str()), aVal2Rect, param.AxisRandomMax[a], param.Step, param.Min, param.Max, theme);
+								if (Wui::DragFloat(ctx, Wui::HashId((std::string("vfx.mod.ax_rmax_") + s_AxisIds[a] + "_" + std::to_string(modIdx * 100 + pIdx)).c_str()), aVal2Rect, param.AxisRandomMax[a], param.Step, param.Min, param.Max, theme)) { MarkChanged(); UpdateLiveSimulationSettings(); }
 								fieldY += 24.0f;
 							}
 							else if (param.AxisMode[a] == VfxParamMode::Curve)
 							{
-								Wui::DragFloat(ctx, Wui::HashId((std::string("vfx.mod.ax_") + s_AxisIds[a] + "_" + std::to_string(modIdx * 100 + pIdx)).c_str()), aValRect, aVal, param.Step, param.Min, param.Max, theme);
+								if (Wui::DragFloat(ctx, Wui::HashId((std::string("vfx.mod.ax_") + s_AxisIds[a] + "_" + std::to_string(modIdx * 100 + pIdx)).c_str()), aValRect, aVal, param.Step, param.Min, param.Max, theme)) { MarkChanged(); UpdateLiveSimulationSettings(); }
 
 								const Wui::WuiRect aFoldBtn { cardRect.X + cardRect.W - 146.0f, fieldY, 46.0f, 20.0f };
 								if (Wui::Button(ctx, Wui::HashId((std::string("vfx.mod.ax_fold_") + s_AxisIds[a] + "_" + std::to_string(modIdx * 100 + pIdx)).c_str()), aFoldBtn, param.AxisCurveExpanded[a] ? VfxTr("curve.collapse", "Collapse") : VfxTr("curve.expand", "Expand"), theme))

@@ -194,7 +194,8 @@ void MaterialEditorPanel::PumpShaderCompile(double now){
 		if (haveOutcome)
 		{
 			m_ShaderCompileInFlight = false;
-			if (outcome.Source != m_ShaderBuffer.Text())
+			if (outcome.Serial != m_ShaderCompileSerial || m_ShaderRequestedRevision != revision
+				|| outcome.Source != m_ShaderBuffer.Text())
 			{
 				WLD_CORE_INFO("[material-ui] shader compile #{0} dropped (source changed)", outcome.Serial);
 			}
@@ -248,6 +249,7 @@ void MaterialEditorPanel::ResetFocusAfterPanelBlankClick(Wui::WuiContext& ctx, c
 
 void MaterialEditorPanel::ApplyShaderCompileOutcome(const ShaderCompileOutcome& outcome){
 		m_ShaderDiagnostics = outcome.Diagnostics;
+		m_ShaderDiagnosticFirst = 0;
 		m_ShaderCompileFailed = !outcome.Success;
 		if (!outcome.Success)
 		{
@@ -281,7 +283,9 @@ void MaterialEditorPanel::ApplyShaderCompileOutcome(const ShaderCompileOutcome& 
 			m_ShaderErrorLine = 0;
 		m_ShaderLastArtifact = outcome.Artifact;
 		m_ShaderLastArtifactSource = outcome.Source;
-		const bool savedContents = !m_ShaderDiskText.empty() && outcome.Source == m_ShaderDiskText;
+		std::string current;
+		const bool savedContents = !m_ShaderDiskChangedNotice && outcome.Source == m_ShaderDiskText
+			&& AssetDraftIO::Read(ContentRootPath() / m_ShaderPath, current) && current == outcome.Source;
 		const std::string key = savedContents ? ShaderPathKey() : ShaderPreviewKey();
 		std::string summary = Wui::Tr("panel.material.shader.compile.ok", "Compiled: ")
 			+ std::to_string(outcome.Artifact.ByteSize())
@@ -461,18 +465,21 @@ void MaterialEditorPanel::PollShaderDiskChange(double now){
 		const std::filesystem::file_time_type writeTime =
 			std::filesystem::last_write_time(diskPath, statError);
 		if (statError)
+		{
+			m_ShaderDiskChangedNotice = m_ShaderBuffer.Dirty();
 			return;
+		}
 		const uintmax_t size = std::filesystem::file_size(diskPath, statError);
 		if (statError)
 			return;
 		if (m_ShaderDiskStampValid && writeTime == m_ShaderDiskWriteTime && size == m_ShaderDiskSize)
 			return;
-		std::ifstream input(diskPath, std::ios::binary);
-		if (!input.is_open())
+		std::string text;
+		if (!AssetDraftIO::Read(diskPath, text))
 			return;
-		std::string text((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
 		if (text == m_ShaderDiskText)
 		{
+			m_ShaderDiskChangedNotice = false;
 			m_ShaderDiskWriteTime = writeTime;
 			m_ShaderDiskSize = size;
 			m_ShaderDiskStampValid = true;
@@ -508,18 +515,45 @@ float MaterialEditorPanel::DrawShaderDiagnostics(Wui::WuiContext& ctx, const Wui
 		if (m_ShaderDiagnostics.empty() || rect.H <= 0.0f)
 			return 0.0f;
 		const Wui::WuiTheme& theme = host.Theme();
-		const float rowHeight = 16.0f;
-		const int rows = std::min<int>(static_cast<int>(m_ShaderDiagnostics.size()),
-			std::min(4, static_cast<int>(rect.H / rowHeight)));
-		if (rows <= 0)
-			return 0.0f;
+		const float rowHeight = 20.0f;
+		const int count = static_cast<int>(m_ShaderDiagnostics.size());
+		const int available = static_cast<int>(rect.H / rowHeight);
+		if (available <= 0) return 0.0f;
+		const bool header = count > 4 && available > 1;
+		const int rows = std::min(count, available - int(header));
 		float used = 0.0f;
-		for (int index = 0; index < rows; ++index)
+		if (header)
+		{
+			const float nav = std::min(32.0f, rect.W * 0.2f);
+			const auto caption = m_ShaderDiagnosticExpanded
+				? Wui::Tr("panel.material.shader.diagnostic.collapse", "Collapse diagnostics")
+				: Wui::Tr("panel.material.shader.diagnostic.expand", "Expand diagnostics");
+			const std::string range = std::to_string(m_ShaderDiagnosticFirst + 1) + "-"
+				+ std::to_string(std::min(count, m_ShaderDiagnosticFirst + rows)) + "/" + std::to_string(count);
+			if (Wui::ButtonEx(ctx, Wui::HashId("material.shader.diagnostic.expand"),
+				{ rect.X, rect.Y, rect.W - 2 * nav, rowHeight }, caption + " " + range,
+				theme, true, false, caption))
+				m_ShaderDiagnosticExpanded = !m_ShaderDiagnosticExpanded;
+			if (Wui::ButtonEx(ctx, Wui::HashId("material.shader.diagnostic.prev"),
+				{ rect.X + rect.W - 2 * nav, rect.Y, nav, rowHeight }, "<", theme,
+				m_ShaderDiagnosticFirst > 0, false, range))
+				m_ShaderDiagnosticFirst -= rows;
+			if (Wui::ButtonEx(ctx, Wui::HashId("material.shader.diagnostic.next"),
+				{ rect.X + rect.W - nav, rect.Y, nav, rowHeight }, ">", theme,
+				m_ShaderDiagnosticFirst + rows < count, false, range))
+				m_ShaderDiagnosticFirst += rows;
+			used += rowHeight;
+		}
+		if (ctx.IsHovered(rect) && ctx.Input().Wheel != 0.0f)
+			m_ShaderDiagnosticFirst += ctx.Input().Wheel < 0.0f ? 1 : -1;
+		m_ShaderDiagnosticFirst = std::clamp(m_ShaderDiagnosticFirst, 0, count - rows);
+		for (int index = m_ShaderDiagnosticFirst; index < m_ShaderDiagnosticFirst + rows; ++index)
 		{
 			const ShaderDiagnostic& diagnostic = m_ShaderDiagnostics[static_cast<size_t>(index)];
 			const Wui::WuiRect rowRect { rect.X, rect.Y + used, std::max(40.0f, rect.W), rowHeight };
 			const bool hovered = ctx.IsHovered(rowRect);
-			const bool canJump = diagnostic.InUserSource && diagnostic.Line > 0;
+			const bool canJump = diagnostic.InUserSource && diagnostic.Line > 0
+				&& diagnostic.Line <= m_ShaderBuffer.LineCount();
 			Wui::HoverRow(ctx, rowRect, hovered, false, theme, 2.0f);
 			const bool isError = diagnostic.Severity != "warning";
 			const std::string text = FormatShaderDiagnostic(diagnostic);
@@ -542,7 +576,7 @@ float MaterialEditorPanel::DrawShaderDiagnostics(Wui::WuiContext& ctx, const Wui
 				node.Value = text;
 				std::string tooltip = canJump
 					? text + "\n" + Wui::Tr("panel.material.shader.diagnostic.hint",
-						"Click to move the caret to this line in the code column.")
+						"Move the caret to this source line and column.")
 					: text;
 				if (!help.empty())
 					tooltip += "\n" + help;
@@ -557,23 +591,19 @@ float MaterialEditorPanel::DrawShaderDiagnostics(Wui::WuiContext& ctx, const Wui
 				rowRect, "button", theme, canJump, PanelTargets::Id(m_Path + "/" + text)).Activated)
 			{
 				const std::pair<size_t, size_t> range = m_ShaderBuffer.LineRange(diagnostic.Line - 1);
-				m_ShaderBuffer.SetCaret(range.first);
+				size_t caret = range.first;
+				for (int column = 1; column < diagnostic.Column && caret < range.second; ++column)
+					caret = m_ShaderBuffer.NextCodepointBoundary(m_ShaderBuffer.Text(), caret);
+				m_ShaderBuffer.SetCaret(caret);
 				ctx.SetFocus(Wui::HashId("material.shader.code"));
 				m_ShaderStatus = Wui::Tr("panel.material.shader.diagnostic.jumped", "Caret moved to line ")
-					+ std::to_string(diagnostic.Line)
+					+ std::to_string(diagnostic.Line) + ":" + std::to_string(std::max(1, diagnostic.Column))
 					+ Wui::Tr("panel.material.shader.diagnostic.jumped.unit", "");
 				m_ShaderStatusIsError = false;
 			}
 			used += rowHeight;
 		}
-		if (static_cast<int>(m_ShaderDiagnostics.size()) > rows && rect.H - used >= 14.0f)
-		{
-			const std::string more = Wui::Tr("panel.material.shader.diagnostic.more", "+")
-				+ std::to_string(m_ShaderDiagnostics.size() - static_cast<size_t>(rows))
-				+ Wui::Tr("panel.material.shader.diagnostic.more_suffix", " more diagnostics");
-			Wui::Label(ctx, { rect.X + 4.0f, rect.Y + used + 1.0f }, more, theme.TextMuted, 11.0f);
-			used += 14.0f;
-		}
+
 		return used;
 	}
 
@@ -814,63 +844,53 @@ bool MaterialEditorPanel::WriteShaderParamDefault(MaterialParamDecl decl, const 
 	}
 
 
-void MaterialEditorPanel::SaveShaderDocument(){
+void MaterialEditorPanel::SaveShaderCopy(PanelHost& host){
+		const auto original = std::filesystem::path(m_ShaderPath);
+		const auto base = original.stem().u8string() + "_draft";
+		std::error_code ec;
+		for (int index = 1; ; ++index)
+		{
+			const auto name = base + (index == 1 ? "" : "_" + std::to_string(index)) + ".slang";
+			const auto logical = original.parent_path() / std::filesystem::u8path(name);
+			const auto file = ContentRootPath() / logical;
+			if (std::filesystem::exists(file, ec)) continue;
+			std::string error;
+			if (ec || !AssetDraftIO::Write(file, m_ShaderBuffer.Text(), error, nullptr, true))
+			{
+				m_ShaderStatus = ec ? ec.message() : error;
+				m_ShaderStatusIsError = true;
+				return;
+			}
+			host.RefreshAssetCatalog(logical.generic_string());
+			m_ShaderStatus = Wui::Tr("panel.material.status.saved_as", "Saved as ") + logical.generic_string();
+			m_ShaderStatusIsError = false;
+			host.Notify(m_ShaderStatus);
+			return;
+		}
+	}
+
+
+void MaterialEditorPanel::SaveShaderDocument(bool overwrite){
 		if (m_ShaderPath.empty())
 		{
 			m_ShaderStatus = Wui::Tr("panel.material.shader.status.no_path", "No shader path");
 			m_ShaderStatusIsError = true;
 			return;
 		}
-		const std::filesystem::path target = ContentRootPath() / m_ShaderPath;
-		std::error_code dirError;
-		if (!target.parent_path().empty())
-			std::filesystem::create_directories(target.parent_path(), dirError);
-		const std::filesystem::path temporary = target.parent_path()
-			/ (target.filename().string() + ".tmp-" + std::to_string(static_cast<unsigned long>(GetCurrentProcessId())));
+		const auto target = ContentRootPath() / m_ShaderPath;
+		std::string current, error;
+		const bool readable = AssetDraftIO::Read(target, current);
+		if (!overwrite && (!readable || current != m_ShaderDiskText))
 		{
-			std::ofstream output(temporary, std::ios::binary | std::ios::trunc);
-			if (!output.is_open())
-			{
-				m_ShaderStatus = Wui::Tr("panel.material.shader.error.temp_create",
-					"Cannot create temporary file: ") + temporary.string();
-				m_ShaderStatusIsError = true;
-				return;
-			}
-			const std::string& source = m_ShaderBuffer.Text();
-			output.write(source.data(), static_cast<std::streamsize>(source.size()));
-			output.flush();
-			if (!output.good())
-			{
-				output.close();
-				std::error_code cleanupError;
-				std::filesystem::remove(temporary, cleanupError);
-				m_ShaderStatus = Wui::Tr("panel.material.shader.error.temp_write",
-					"Failed to write the temporary file (editor content preserved)");
-				m_ShaderStatusIsError = true;
-				return;
-			}
+			m_ShaderDiskChangedNotice = true;
+			m_ShaderStatus = Wui::Tr("panel.material.shader.disk.changed",
+				"The .slang changed on disk. Nothing was overwritten. Revert to load the file.");
+			m_ShaderStatusIsError = true;
+			return;
 		}
-		std::string replaceError;
-		bool replaced = false;
-#ifdef _WIN32
-		replaced = MoveFileExW(temporary.wstring().c_str(), target.wstring().c_str(),
-			MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
-		if (!replaced)
-			replaceError = Wui::Tr("panel.material.shader.error.replace_failed",
-				"Save failed (the file may be in use): ") + m_ShaderPath
-				+ " (Win32 " + std::to_string(static_cast<unsigned long>(GetLastError())) + ")";
-#else
-		std::error_code renameError;
-		std::filesystem::rename(temporary, target, renameError);
-		replaced = !renameError;
-		if (!replaced)
-			replaceError = renameError.message();
-#endif
-		if (!replaced)
+		if (!AssetDraftIO::Write(target, m_ShaderBuffer.Text(), error, readable ? &current : nullptr, !readable))
 		{
-			std::error_code cleanupError;
-			std::filesystem::remove(temporary, cleanupError);
-			m_ShaderStatus = replaceError;
+			m_ShaderStatus = error;
 			m_ShaderStatusIsError = true;
 			return;
 		}
@@ -954,11 +974,16 @@ void MaterialEditorPanel::ApplyShaderFormat(){
 
 
 bool MaterialEditorPanel::OnShortcut(uint32_t keyCode, bool ctrl, bool shift, bool alt){
-		(void)alt;
+		if (!ctrl || alt || HasPanelModal()) return false;
+		const bool editingText = Wui::WuiTextFocus::Get().BlocksShortcuts();
+		if (!editingText && (keyCode == KeyCodes::Z || keyCode == KeyCodes::Y))
+			return HandleDocumentHistory(shift || keyCode == KeyCodes::Y);
 		if (!m_ShaderMode)
-			return false;
-		if (!ctrl)
-			return false;
+		{
+			if (editingText || keyCode != KeyCodes::S || shift || !m_Material) return false;
+			m_PendingMaterialSave = true;
+			return true;
+		}
 		if (keyCode == KeyCodes::S)
 		{
 			m_PendingShaderSave = true;

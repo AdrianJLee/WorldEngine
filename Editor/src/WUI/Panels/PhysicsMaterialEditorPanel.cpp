@@ -81,95 +81,109 @@ namespace World
 
 	void PhysicsMaterialEditorPanel::LoadAsset(const std::string& path)
 	{
-		std::string normalized = path;
-		std::replace(normalized.begin(), normalized.end(), '\\', '/');
+		const auto key = WorkbenchDraft::Normalize(path, ".wphysmat");
+		if (!key.empty() && key == m_LoadedPath) return;
+		auto it = m_Documents.find(key);
+		std::string source;
+		PhysicsMaterial next;
+		if (key.empty() || (it == m_Documents.end() && !AssetDraftIO::Read(WorkbenchDraft::Physical(key), source))
+			|| !PhysicsMaterial::DeserializeYaml(it == m_Documents.end() ? source : it->second.Current, next))
+		{
+			m_StatusFeedback = PMatTr("load_failed", "Failed to load physics material: ") + path;
+			return;
+		}
+		if (it == m_Documents.end()) m_Documents[key].Open(std::move(source), next.SerializeYaml());
+		m_LoadedPath = key;
+		m_Material = next;
+		m_Dirty = m_Documents.at(key).Dirty();
+		m_StatusFeedback = PMatTr("loaded_ok", "Loaded physics material: ") + key;
+	}
 
-		std::filesystem::path target(normalized);
-		if (!target.is_absolute() && !std::filesystem::exists(target))
-		{
-			if (normalized.rfind("engine/content/", 0) == 0 || normalized.rfind("Engine/content/", 0) == 0)
-			{
-				std::filesystem::path eng = World::Paths::EngineContentRoot() / normalized.substr(15);
-				if (std::filesystem::exists(eng))
-					target = eng;
-			}
-			else if (normalized.rfind("engine/", 0) == 0 || normalized.rfind("Engine/", 0) == 0)
-			{
-				std::filesystem::path eng = World::Paths::EngineContentRoot() / normalized.substr(7);
-				if (std::filesystem::exists(eng))
-					target = eng;
-			}
-			else
-			{
-				std::filesystem::path full = World::Paths::AssetRoot() / target;
-				if (std::filesystem::exists(full))
-					target = full;
-				else if (normalized.rfind("assets/", 0) == 0 || normalized.rfind("assets\\", 0) == 0)
-				{
-					std::filesystem::path stripped = World::Paths::AssetRoot() / normalized.substr(7);
-					if (std::filesystem::exists(stripped))
-						target = stripped;
-				}
-			}
-		}
+	void PhysicsMaterialEditorPanel::Capture(bool dragging)
+	{
+		if (m_LoadedPath.empty()) return;
+		auto& doc = m_Documents.at(m_LoadedPath);
+		doc.Record(m_Material.SerializeYaml(), dragging);
+		m_Dirty = doc.Dirty();
+	}
 
-		PhysicsMaterial loaded;
-		if (PhysicsMaterial::LoadFromFile(target.string(), loaded))
+	bool PhysicsMaterialEditorPanel::SaveDocument(const std::string& key, std::string& error)
+	{
+		auto it = m_Documents.find(key);
+		PhysicsMaterial parsed;
+		if (it == m_Documents.end() || !PhysicsMaterial::DeserializeYaml(it->second.Current, parsed))
 		{
-			m_Material = loaded;
-			m_LoadedPath = normalized;
-			m_Dirty = false;
-			m_StatusFeedback = PMatTr("loaded_ok", "Loaded physics material: ") + normalized;
-			WLD_CORE_INFO("[physmat] Loaded physics material asset: {0}", normalized);
+			error = PMatTr("save_failed", "Failed to save physics material: ") + key;
+			return false;
 		}
-		else
-		{
-			m_StatusFeedback = PMatTr("load_failed", "Failed to load physics material: ") + normalized;
-			WLD_CORE_WARN("[physmat] Failed to load physics material asset: {0}", normalized);
-		}
+		if (!it->second.Commit(key, error)) return false;
+		if (key == m_LoadedPath) m_Dirty = false;
+		return true;
 	}
 
 	void PhysicsMaterialEditorPanel::SaveAsset()
 	{
-		if (m_LoadedPath.empty())
+		if (m_ReadOnly || m_LoadedPath.empty())
 		{
 			m_StatusFeedback = PMatTr("no_save_path", "No save path specified.");
 			return;
 		}
+		Capture(false);
+		std::string error;
+		m_StatusFeedback = SaveDocument(m_LoadedPath, error)
+			? PMatTr("saved_ok", "Saved physics material: ") + m_LoadedPath
+			: PMatTr("save_failed", "Failed to save physics material: ") + error;
+	}
 
-		std::filesystem::path target(m_LoadedPath);
-		if (!target.is_absolute())
-		{
-			if (m_LoadedPath.rfind("engine/", 0) == 0 || m_LoadedPath.rfind("Engine/", 0) == 0)
-				target = World::Paths::EngineContentRoot() / m_LoadedPath.substr(7);
-			else if (m_LoadedPath.rfind("engine/content/", 0) == 0 || m_LoadedPath.rfind("Engine/content/", 0) == 0)
-				target = World::Paths::EngineContentRoot() / m_LoadedPath.substr(15);
-			else if (m_LoadedPath.rfind("assets/", 0) == 0 || m_LoadedPath.rfind("assets\\", 0) == 0)
-				target = World::Paths::AssetRoot() / m_LoadedPath.substr(7);
-			else
-				target = World::Paths::AssetRoot() / target;
-		}
+	void PhysicsMaterialEditorPanel::CollectDrafts(PanelHost&, std::vector<EditorDraft>& out)
+	{
+		WorkbenchDraft::Collect(m_Documents, out,
+			[this](const auto& key, std::string& error) { return SaveDocument(key, error); },
+			[this](const auto& key) {
+				m_Documents.erase(key);
+				if (m_LoadedPath != key) return;
+				m_LoadedPath.clear();
+				m_Material = {};
+				m_Dirty = false;
+				LoadAsset(key);
+			});
+	}
 
-		std::error_code ec;
-		std::filesystem::create_directories(target.parent_path(), ec);
+	bool PhysicsMaterialEditorPanel::RestoreDraft(PanelHost&, const std::string& key, const std::string& bytes, std::string& error)
+	{
+		WorkbenchDraft::Document doc;
+		PhysicsMaterial parsed;
+		if (key.empty() || WorkbenchDraft::Normalize(key, ".wphysmat") != key || !doc.Restore(bytes, error)
+			|| !PhysicsMaterial::DeserializeYaml(doc.Current, parsed)) return false;
+		auto it = m_Documents.find(key);
+		if (it != m_Documents.end() && it->second.Dirty()) return false;
+		m_Documents[key] = std::move(doc);
+		m_LoadedPath = key;
+		m_Material = parsed;
+		m_Dirty = true;
+		m_StatusFeedback = WorkbenchDraft::Text("Recovered unsaved changes: ", "已恢复未保存更改：") + key;
+		return true;
+	}
 
-		if (m_Material.SaveToFile(target.string()))
+	bool PhysicsMaterialEditorPanel::HandleDocumentHistory(bool redo)
+	{
+		if (m_ReadOnly) return false;
+		auto it = m_Documents.find(m_LoadedPath);
+		if (it != m_Documents.end() && it->second.Step(redo))
 		{
-			m_Dirty = false;
-			m_StatusFeedback = PMatTr("saved_ok", "Saved physics material: ") + m_LoadedPath;
-			WLD_CORE_INFO("[physmat] Saved physics material: {0}", target.string());
+			PhysicsMaterial::DeserializeYaml(it->second.Current, m_Material);
+			m_Dirty = it->second.Dirty();
+			m_StatusFeedback = redo ? WorkbenchDraft::Text("Redone.", "已重做。") : WorkbenchDraft::Text("Undone.", "已撤销。");
 		}
-		else
-		{
-			m_StatusFeedback = PMatTr("save_failed", "Failed to save physics material: ") + target.string();
-			WLD_CORE_ERROR("[physmat] Failed to save physics material: {0}", target.string());
-		}
+		return true;
 	}
 
 	bool PhysicsMaterialEditorPanel::OnShortcut(uint32_t keyCode, bool ctrl, bool shift, bool alt)
 	{
-		(void)shift;
-		(void)alt;
+		if (m_ReadOnly || Wui::WuiTextFocus::Get().BlocksShortcuts()) return false;
+		bool redo = false;
+		if (WorkbenchDraft::HistoryKey(keyCode, ctrl, shift, alt, redo))
+			return HandleDocumentHistory(redo);
 		if (ctrl && keyCode == KeyCodes::S)
 		{
 			SaveAsset();
@@ -180,6 +194,7 @@ namespace World
 
 	void PhysicsMaterialEditorPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host)
 	{
+		m_ReadOnly = host.IsReadOnlyMode();
 		m_PanelTitle = PMatTr("title", "Physics Material Editor");
 		const Wui::WuiTheme& theme = host.Theme();
 		Wui::PanelBackground(ctx, rect, theme.PanelBg);
@@ -227,9 +242,9 @@ namespace World
 			labelWidth = std::max(labelWidth, std::ceil(ctx.MeasureTextWidth(label, theme.FontSizeSmall)));
 		const bool stacked = width < labelWidth + pad + 176.0f;
 		const float rowHeight = height + pad + (stacked ? height : 0.0f);
-		const float cardHeight = 4.0f * rowHeight + pad;
+		const float cardHeight = 4.0f * rowHeight + pad + height + gap;
 		const float simHeight = 2.0f * pad + height + rowHeight + (stacked ? 2.0f : 1.0f) * height;
-		const int count = static_cast<int>(std::min<size_t>(m_AvailableAssets.size(), 5));
+		const int count = static_cast<int>(m_AvailableAssets.size());
 		const int columns = std::clamp(static_cast<int>((width + gap) / (120.0f + gap)), 1, count + 1);
 		const int switchRows = (count + columns) / columns;
 		const float switchHeight = height + switchRows * (height + gap);
@@ -250,7 +265,7 @@ namespace World
 			PMatTr("current_file", "Current file: ") + titleTag, m_Dirty ? theme.Warning : theme.TextMuted, theme.FontSizeSmall);
 		const float buttonY = curY + headerHeight - pad - height;
 		const Wui::WuiRect saveBtnRect { x + width - buttonsWidth, buttonY, buttonWidth, height };
-		if (Wui::ButtonEx(ctx, Wui::HashId("pmat.btn.save"), saveBtnRect, saveLabel, theme, !m_LoadedPath.empty(),
+		if (Wui::ButtonEx(ctx, Wui::HashId("pmat.btn.save"), saveBtnRect, saveLabel, theme, !m_ReadOnly && !m_LoadedPath.empty(),
 				true, PMatTr("save_tip", "Save the physics material (Ctrl+S)")))
 			SaveAsset();
 		const Wui::WuiRect expBtnRect { x + width - buttonWidth, buttonY, buttonWidth, height };
@@ -287,22 +302,14 @@ namespace World
 			text << std::fixed << std::setprecision(digits) << value;
 			return text.str();
 		};
+		ctx.SetEditBinding(Wui::HashId(m_LoadedPath.c_str()), 0);
 		const auto fSliderRect = field(friction + number(m_Material.Friction, 2));
 		Wui::Tooltip(ctx, fSliderRect, PMatTr("friction_tip", "Surface friction. 0 = frictionless, 0.5 = standard, 1 or more = rough."));
-		float beforeF = m_Material.Friction;
+		const PhysicsMaterial before = m_Material;
 		Wui::SliderFloat(ctx, Wui::HashId("pmat.slider.f"), fSliderRect, m_Material.Friction, 0.0f, 2.0f, theme);
-		if (std::abs(m_Material.Friction - beforeF) > 1e-4f)
-		{
-			m_Dirty = true;
-		}
 		const auto rSliderRect = field(restitution + number(m_Material.Restitution, 2));
 		Wui::Tooltip(ctx, rSliderRect, PMatTr("restitution_tip", "Restitution. 0 = no bounce, 1 = perfectly elastic."));
-		float beforeR = m_Material.Restitution;
 		Wui::SliderFloat(ctx, Wui::HashId("pmat.slider.r"), rSliderRect, m_Material.Restitution, 0.0f, 1.0f, theme);
-		if (std::abs(m_Material.Restitution - beforeR) > 1e-4f)
-		{
-			m_Dirty = true;
-		}
 		const auto fcComboRect = field(frictionCombine);
 		const std::vector<std::string> combineOptions = {
 			PMatTr("combine_average", "Average ((A + B) / 2)"),
@@ -315,7 +322,6 @@ namespace World
 		if (Wui::Combo(ctx, Wui::HashId("pmat.combo.fc"), fcComboRect, frictionCombine, combineOptions, curFc, theme) && curFc != beforeFc)
 		{
 			m_Material.FrictionCombine = static_cast<PhysMatCombineMode>(curFc);
-			m_Dirty = true;
 		}
 		const auto rcComboRect = field(restitutionCombine);
 		int curRc = static_cast<int>(m_Material.RestitutionCombine);
@@ -323,8 +329,29 @@ namespace World
 		if (Wui::Combo(ctx, Wui::HashId("pmat.combo.rc"), rcComboRect, restitutionCombine, combineOptions, curRc, theme) && curRc != beforeRc)
 		{
 			m_Material.RestitutionCombine = static_cast<PhysMatCombineMode>(curRc);
-			m_Dirty = true;
 		}
+
+		const bool editable = !m_ReadOnly && !m_LoadedPath.empty();
+		const auto actionWidth = (width - 2 * gap) / 3;
+		const auto it = m_Documents.find(m_LoadedPath);
+		if (Wui::ButtonEx(ctx, Wui::HashId("pmat.reset"), { x, rowY, actionWidth, height },
+			WorkbenchDraft::Text("Reset", "复位"), theme, editable, false,
+			WorkbenchDraft::Text("Friction 0.5, restitution 0, average combine.", "摩擦力 0.5，恢复系数 0，取平均值。")))
+		{
+			m_Material = {};
+			m_StatusFeedback = WorkbenchDraft::Text("Defaults restored. Ctrl+Z to undo.", "已复位，可按 Ctrl+Z 撤销。");
+		}
+		if (!editable) m_Material = before;
+		if (before.Friction != m_Material.Friction || before.Restitution != m_Material.Restitution
+			|| before.FrictionCombine != m_Material.FrictionCombine || before.RestitutionCombine != m_Material.RestitutionCombine)
+			Capture(ctx.Input().MouseDown[0]);
+		if (it != m_Documents.end() && !ctx.Input().MouseDown[0]) it->second.Dragging = false;
+		if (Wui::ButtonEx(ctx, Wui::HashId("pmat.undo"), { x + actionWidth + gap, rowY, actionWidth, height },
+			WorkbenchDraft::Text("Undo", "撤销"), theme, editable && !it->second.Undo.empty(), false, "Ctrl+Z"))
+			HandleDocumentHistory(false);
+		if (Wui::ButtonEx(ctx, Wui::HashId("pmat.redo"), { x + 2 * (actionWidth + gap), rowY, actionWidth, height },
+			WorkbenchDraft::Text("Redo", "重做"), theme, editable && !it->second.Redo.empty(), false, "Ctrl+Y"))
+			HandleDocumentHistory(true);
 
 		curY += cardHeight + pad;
 		const Wui::WuiRect simCard { topBar.X, curY, topBar.W, simHeight };

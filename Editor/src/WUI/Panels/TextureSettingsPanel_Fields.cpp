@@ -1,4 +1,5 @@
 #include "TextureSettingsPanel_Internal.h"
+#include "MaterialEditorPanel_DraftIO.h"
 #include "WUI/Common/ThemeAssetProtection.h"
 
 namespace World
@@ -12,6 +13,8 @@ namespace
 	{
 		std::string Apply = Wui::Tr("panel.texture.apply", "Apply");
 		std::string Reimport = Wui::Tr("panel.texture.reimport", "Reimport");
+		std::string ApplyDraft = Wui::Tr("panel.texture.apply_draft", "Apply draft");
+		std::string ReimportDraft = Wui::Tr("panel.texture.reimport_draft", "Save and reimport");
 		std::string Reset = Wui::Tr("panel.texture.reset", "Reset to Defaults");
 		std::string Export = Wui::Tr("panel.texture.export", "Export…");
 		int Columns = 4;
@@ -24,7 +27,7 @@ namespace
 				return std::ceil(ctx.MeasureTextWidth(label, theme.FontSizeTitle)) + 2.0f * theme.Pad;
 			};
 			const float available = std::max(0.0f, width - 2.0f * theme.Pad);
-			const float minWidth = std::max({ measure(Apply), measure(Reimport), measure(Export) });
+			const float minWidth = std::max({ measure(ApplyDraft), measure(Apply), measure(Reimport), measure(ReimportDraft), measure(Export) });
 			Width = std::max(0.0f, (available - 3.0f * theme.PadSmall) / 4.0f);
 			if (Width < minWidth)
 			{
@@ -39,6 +42,33 @@ namespace
 	std::string TextureLockMessage()
 	{
 		return Wui::Tr("panel.theme.asset_read_only", "This theme asset is read-only. Copy it to a writable project folder to edit it.");
+	}
+
+	struct PreparedTexture
+	{
+		std::vector<uint8_t> Artifact;
+		TextureArtifactHeader Header;
+		std::string Digest;
+	};
+
+	bool WriteTexture(const std::filesystem::path& target, TextureAssetFile& asset, const std::string* baseline,
+		PreparedTexture& prepared, std::string& error)
+	{
+		std::vector<uint8_t> bytes;
+		TextureAssetFile verify;
+		if (!SerializeTextureAssetBytes(asset.Settings, asset.Payload, bytes, error, &asset.Settings.Identity)
+			|| !ParseTextureAssetBytes(bytes, verify, error) || verify.Payload != asset.Payload)
+			return false;
+		// Decode and encode the actual candidate, including every mip, before either
+		// disk file is touched. Publish these bytes without a second source read.
+		if (!TextureCompiler::BakeBytes(verify.Payload, verify.Settings, prepared.Artifact, prepared.Header, error))
+			return false;
+		prepared.Digest = Crypto::Sha256Hex(bytes);
+		const std::string_view data(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+		const auto expected = verify.Settings.Serialize();
+		return AssetDraftIO::Write(target, data, error, baseline, !baseline)
+			&& LoadTextureAssetFile(target, verify, error) && verify.Payload == asset.Payload
+			&& verify.Settings.Serialize() == expected;
 	}
 
 	bool ProtectedTextureOutput(const std::filesystem::path& source)
@@ -72,7 +102,7 @@ float TextureSettingsPanel::DrawStatusLine(Wui::WuiContext& ctx, const Wui::WuiT
 			line(Wui::Tr("panel.texture.status.dirty", "Edited — Apply saves the .wtex and re-bakes the artifact."), theme.Accent);
 		if (m_DiskChanged)
 			line(Wui::Tr("panel.texture.status.disk_changed",
-				"The .wtex changed on disk — close and reopen this panel to reload it (your edits were kept)."), theme.Warning);
+				"The .wtex changed on disk. Your edits were kept."), theme.Warning);
 		if (!m_Status.empty())
 			line(m_Status, m_StatusIsError ? theme.Danger : theme.Success);
 		return y;
@@ -135,16 +165,16 @@ void TextureSettingsPanel::DrawActions(Wui::WuiContext& ctx, const Wui::WuiTheme
 		};
 		const bool readOnly = ctx.Persist<bool>(Wui::HashId("texture.theme.read_only"), false);
 		if (Wui::ButtonEx(ctx, Wui::HashId("texture.apply"), cell(0),
-				actions.Apply, theme, !readOnly, true,
+				m_Dirty ? actions.ApplyDraft : actions.Apply, theme, m_Loaded && !readOnly, true,
 				readOnly ? TextureLockMessage() : Wui::Tr("panel.texture.apply.tooltip",
 					"Save the .wtex asset and re-bake <stem>.wtexc in the content root (the live artifact "
 					"the running game reads), then flush the material texture cache.")))
 			SaveAndBake(false, host);
 		if (Wui::ButtonEx(ctx, Wui::HashId("texture.reimport"), cell(1),
-				actions.Reimport, theme, !readOnly, false,
+				m_Dirty ? actions.ReimportDraft : actions.Reimport,
+				theme, m_Loaded && !readOnly, false,
 				readOnly ? TextureLockMessage() : Wui::Tr("panel.texture.reimport.tooltip",
-					"Force a re-bake from the current settings (same as Apply, ignoring the up-to-date "
-					"short-circuit).")))
+					"Save the current draft and re-bake the runtime texture with these settings.")))
 			SaveAndBake(true, host);
 		if (Wui::ButtonEx(ctx, Wui::HashId("texture.reset"), cell(2), actions.Reset,
 				theme, m_AssetFileExists && !readOnly, false,
@@ -245,7 +275,10 @@ void TextureSettingsPanel::SaveAndBake(bool force, PanelHost& host){
 		TextureAssetFile container;
 		container.Settings = m_Settings;
 		container.Payload = payload;
-		if (!SaveTextureAssetFile(destination, container, writeError))
+		std::string baseline;
+		if (!CheckTextureBaseline(&baseline)) return;
+		PreparedTexture prepared;
+		if (!WriteTexture(destination, container, m_AssetFileExists ? &baseline : nullptr, prepared, writeError))
 		{
 			m_Status = Wui::TrFormat("panel.texture.status.save_failed", "Cannot save the asset: {detail}",
 				{ { "detail", writeError } });
@@ -255,6 +288,7 @@ void TextureSettingsPanel::SaveAndBake(bool force, PanelHost& host){
 			return;
 		}
 		host.RefreshAssetCatalog(m_AssetLogical);
+		m_BaselineDigest = std::move(prepared.Digest);
 		m_Payload = std::move(payload);
 		m_Settings.Identity = container.Settings.Identity;
 		m_Settings.Source.clear();
@@ -264,8 +298,10 @@ void TextureSettingsPanel::SaveAndBake(bool force, PanelHost& host){
 		m_LoadedSourceText.clear();
 		m_SourceLogical = m_AssetLogical;
 		m_AssetFileExists = true;
-		m_Dirty = false;
+		SetTextureBaseline(sourceEdited);
+		m_Dirty = true;
 		m_DiskChanged = false;
+		ResetTexturePreview();
 		if (const std::filesystem::path assetFile = AssetAbsolutePath(); !assetFile.empty())
 		{
 			std::error_code stampError;
@@ -277,7 +313,8 @@ void TextureSettingsPanel::SaveAndBake(bool force, PanelHost& host){
 		}
 
 		std::string bakeError;
-		if (!Editor::BakeTextureArtifactNow(m_ContentRoot, m_AssetLogical, m_Settings, bakeError))
+		if (!Editor::CommitTextureArtifact(m_ContentRoot, m_AssetLogical, destination,
+			prepared.Artifact, prepared.Header, bakeError))
 		{
 			m_Status = Wui::TrFormat("panel.texture.status.bake_failed", "Bake failed: {detail}",
 				{ { "detail", bakeError } });
@@ -287,6 +324,7 @@ void TextureSettingsPanel::SaveAndBake(bool force, PanelHost& host){
 			RefreshArtifactState(true);
 			return;
 		}
+		m_Dirty = false;
 		m_Status = Wui::TrFormat("panel.texture.status.applied",
 			"Saved {asset} and baked {artifact}", { { "asset", m_AssetLogical },
 				{ "artifact", std::filesystem::path(ArtifactAbsolutePath()).filename().generic_string() } });
@@ -323,39 +361,41 @@ void TextureSettingsPanel::ResetAssetToDefaults(){
 			m_StatusIsError = true;
 			return;
 		}
+		std::string baseline;
+		if (!CheckTextureBaseline(&baseline)) return;
 		if (m_Container && !m_Payload.empty())
 		{
-			const AssetId preservedIdentity = m_Settings.Identity;
-			m_Settings = TextureImportSettings {};
-			m_Settings.Identity = preservedIdentity;
-			m_SourceBuffer.clear();
-			m_LoadedSourceText.clear();
-			m_SourceError.clear();
-
 			TextureAssetFile container;
-			container.Settings = m_Settings;
+			container.Settings.Identity = m_Settings.Identity;
 			container.Payload = m_Payload;
 			std::string saveError;
-			if (!SaveTextureAssetFile(assetFile, container, saveError))
+			PreparedTexture prepared;
+			if (!WriteTexture(assetFile, container, &baseline, prepared, saveError))
 			{
 				m_Status = Wui::TrFormat("panel.texture.status.save_failed", "Cannot save the asset: {detail}",
 					{ { "detail", saveError } });
 				m_StatusIsError = true;
 				return;
 			}
-			m_Settings.Identity = container.Settings.Identity;
+			m_BaselineDigest = std::move(prepared.Digest);
+			m_Settings = container.Settings;
+			m_SourceBuffer.clear();
+			m_LoadedSourceText.clear();
+			m_SourceError.clear();
+			SetTextureBaseline(true);
 			m_AssetFileExists = true;
 			std::error_code stampError;
 			const auto stamp = std::filesystem::last_write_time(assetFile, stampError);
 			m_AssetStampValid = !stampError;
 			if (!stampError)
 				m_AssetStamp = stamp;
-			m_Dirty = false;
+			m_Dirty = true;
 			m_DiskChanged = false;
 			m_SourceLogical = m_AssetLogical;
 			TouchPreviewRevision();
 			std::string bakeError;
-			if (!Editor::BakeTextureArtifactNow(m_ContentRoot, m_AssetLogical, m_Settings, bakeError))
+			if (!Editor::CommitTextureArtifact(m_ContentRoot, m_AssetLogical, assetFile,
+				prepared.Artifact, prepared.Header, bakeError))
 			{
 				m_Status = Wui::TrFormat("panel.texture.status.bake_failed", "Bake failed: {detail}",
 					{ { "detail", bakeError } });
@@ -363,6 +403,7 @@ void TextureSettingsPanel::ResetAssetToDefaults(){
 				RefreshArtifactState(true);
 				return;
 			}
+			m_Dirty = false;
 			m_Status = Wui::TrFormat("panel.texture.status.reset_container",
 				"Reset {asset} to default settings and re-baked.",
 				{ { "asset", m_AssetLogical } });
@@ -381,6 +422,13 @@ void TextureSettingsPanel::ResetAssetToDefaults(){
 
 		std::error_code removeError;
 		const bool removed = std::filesystem::remove(assetFile, removeError);
+		if (!removed && removeError)
+		{
+			m_Status = Wui::TrFormat("panel.texture.status.reset_failed", "Cannot delete the asset: {detail}",
+				{ { "detail", removeError.message() } });
+			m_StatusIsError = true;
+			return;
+		}
 		m_Settings = TextureImportSettings {};
 		m_Payload.clear();
 		m_Container = false;
@@ -391,16 +439,11 @@ void TextureSettingsPanel::ResetAssetToDefaults(){
 		m_LoadedSourceText.clear();
 		m_SourceError.clear();
 		m_AssetFileExists = false;
+		m_BaselineDigest.clear();
 		m_AssetStampValid = false;
 		m_Dirty = false;
 		m_DiskChanged = false;
-		if (!removed && removeError)
-		{
-			m_Status = Wui::TrFormat("panel.texture.status.reset_failed", "Cannot delete the asset: {detail}",
-				{ { "detail", removeError.message() } });
-			m_StatusIsError = true;
-			return;
-		}
+		SetTextureBaseline(true);
 		TouchPreviewRevision();
 		std::string resolveError;
 		std::string source;

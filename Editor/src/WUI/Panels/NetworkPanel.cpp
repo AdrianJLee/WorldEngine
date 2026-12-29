@@ -263,6 +263,23 @@ namespace World
 		return (m_Page == 1 || m_Page == 2) && m_Rules.OnShortcut(keyCode, ctrl, shift, alt);
 	}
 
+	void NetworkPanel::CollectDrafts(PanelHost& host, std::vector<EditorDraft>& drafts)
+	{
+		m_Rules.CollectDrafts(host, m_Session.State() == Phase::Idle && !m_Publish.Busy(), drafts);
+	}
+
+	bool NetworkPanel::RestoreDraft(PanelHost& host, const std::string& key, const std::string& snapshot, std::string& error)
+	{
+		if (m_Session.State() != Phase::Idle || m_Publish.Busy() || host.IsReadOnlyMode())
+		{
+			error = Tr("panel.network.rule.locked", "Stop Play, simulation and network sessions to edit project settings.");
+			return false;
+		}
+		if (!m_Rules.RestoreDraft(host, key, snapshot, error)) return false;
+		m_Page = key == "network.services.json" ? 2 : 1;
+		return true;
+	}
+
 	void NetworkPanel::DrawDiagnostics(Wui::WuiContext& ctx, const WuiRect& rect, const Wui::WuiTheme& theme)
 	{
 		using Clock = std::chrono::steady_clock;
@@ -274,6 +291,17 @@ namespace World
 		if (width < height * 4 || rect.H <= step + pad * 2) return;
 		const auto& settings = m_Session.Settings();
 		const auto& trace = m_Session.Trace();
+		const bool zh = Wui::GetLanguage().rfind("zh", 0) == 0;
+		if (m_TraceRun != trace.Run)
+		{
+			m_TraceRun = trace.Run;
+			m_Filter.clear();
+			m_TrackedObject = 0;
+			m_TraceMs = INT64_MAX;
+			m_SteppedFrame.reset();
+			m_TraceDetail = 0;
+			m_Playing = false;
+		}
 		const auto title = Tr("panel.network.trace.title", "Diagnostics");
 		const auto message = [&](const char* id, const std::string& value, const Wui::WuiColor& color)
 		{
@@ -318,18 +346,24 @@ namespace World
 		if (requested || selected)
 		{
 			m_TraceScroll = 0;
-			m_TraceMs = INT64_MAX;
+			m_TraceMs = INT64_MAX; // Each process has its own epoch.
 			m_SteppedFrame.reset();
-			m_TrackedObject = 0;
-			m_TraceDetail = 0;
 			m_Playing = false;
-			m_Filter.clear();
 			m_Session.LoadTrace(source);
 			return;
 		}
 		const WuiRect fileRow { x, y, width, height };
 		FitText(ctx, fileRow, path, theme.TextMuted, small);
 		Readout("network.trace.file", fileRow, sourceLabel, path, trace.Sources[source]);
+		y += step;
+		const auto target = trace.HasPoses && m_TraceDetail && m_TrackedObject ? to_string(m_TrackedObject)
+			: !m_Filter.empty() ? m_Filter : std::string(zh ? "全部" : "All");
+		const auto context = (zh ? "场次 " : "Run ") + trace.Run + (zh ? "    对象/筛选 " : "    Object/filter ") + target
+			+ (zh ? "    各进程独立计时（毫秒），非同步时钟" : "    Process-relative ms, clocks are not synchronized");
+		const WuiRect contextRow { x, y, width, height };
+		FitText(ctx, contextRow, context, theme.Text, small);
+		Wui::Tooltip(ctx, contextRow, context);
+		Readout("network.trace.context", contextRow, title, context);
 		y += step;
 		if (!trace.Error.empty())
 		{
@@ -580,11 +614,14 @@ namespace World
 		const float x = rect.X + pad, width = rect.W - pad * 2;
 		float y = rect.Y + pad;
 		if (width <= h * 4 || rect.H < step + pad * 2) return;
-		const auto current = m_Publish.State();
+		const bool zh = Wui::GetLanguage().rfind("zh", 0) == 0;
+		const auto& inputs = m_Publish.SavedInputs();
+		const bool dirty = m_Rules.Dirty(false) || m_Rules.Dirty(true);
+		const auto phase = m_Publish.State();
+		const auto current = dirty && (phase == State::Compiled || phase == State::Published) ? State::Stale : phase;
 		const bool busy = m_Publish.Busy();
 		const auto& result = m_Publish.Last();
 		const bool success = current == State::Published || current == State::Compiled;
-		const bool dirty = m_Rules.Dirty(false) || m_Rules.Dirty(true);
 		const auto blocked = busy ? Tr("panel.network.publish.busy", "Wait for the current operation to finish.")
 			: !editable ? Tr("panel.network.publish.locked", "Stop Play, simulation and network sessions before publishing.")
 			: dirty ? Tr("panel.network.publish.dirty", "Save or discard unsaved protocol and service changes first.") : std::string{};
@@ -606,10 +643,11 @@ namespace World
 			case State::Compiling: state = "compiling"; text = Tr("panel.network.publish.compiling", "Generating..."); break;
 			case State::Published: state = "published"; text = Tr("panel.network.publish.published", "Published"); break;
 			case State::Compiled: state = "compiled"; text = Tr("panel.network.publish.compiled", "Protocol checked"); break;
+			case State::Stale: state = "stale"; text = zh ? "旧产物已过期" : "Output out of date"; break;
 			case State::Failed: state = "failed"; text = Tr("panel.network.failed", "Failed"); break;
 			default: text = Tr("panel.network.publish.ready", "Ready to publish"); break;
 		}
-		FitText(ctx, status, text, current == State::Failed ? theme.Danger : success ? theme.Success : theme.Text, body);
+		FitText(ctx, status, text, current == State::Failed ? theme.Danger : current == State::Stale ? theme.Warning : success ? theme.Success : theme.Text, body);
 		Readout("network.publish.status", status, title, text, state);
 		if (stack) y += step;
 		const auto action = [&](const char* key, const WuiRect& bounds, const std::string& label, const std::string& tip, bool primary)
@@ -637,13 +675,16 @@ namespace World
 			: m_PublishRole == 1 ? Tr("panel.network.publish.host", "Runtime.exe includes shared, client, host and authority content. Server-only content stays out.")
 			: Tr("panel.network.publish.server", "WorldServer.exe includes shared, authority and server content. No client or host content.");
 		const auto help = Tr("panel.network.publish.hint", "Save the project first. Publishing uses the startup level on disk. Generate the protocol after changing @net declarations.");
-		const auto problem = current == State::Failed ? PublishError(result.Failure) : !busy ? blocked : std::string{};
+		const auto problem = current == State::Failed ? PublishError(result.Failure) : current == State::Stale
+			? std::string(zh ? "输入或产物已更改。保存后重新生成协议并发布，旧目录仅供核对。" : "Inputs or output changed. Save, regenerate and publish again. The previous path is for review only.")
+			: !busy ? blocked : std::string{};
+		const auto summary = m_Publish.StatusText(m_Rules.Dirty(false));
 		const auto paragraphH = [&](const std::string& value)
 		{
 			return value.empty() ? 0.0f : Wui::MeasureWrappedTextHeight(value, w, body, gap) + pad;
 		};
-		const float contentH = step * ((stackedFields ? 6 : 4) + (current == State::Published ? 1 : 0))
-			+ pad + paragraphH(problem) + paragraphH(roleHint) + paragraphH(help);
+		const float contentH = step * ((stackedFields ? 9 : 7) + (current == State::Published ? 1 : 0))
+			+ pad + paragraphH(summary) + paragraphH(problem) + paragraphH(roleHint) + paragraphH(help);
 		Wui::BeginScrollArea(ctx, viewport, contentH, m_PublishScroll, theme, HashId("network.publish.scroll"));
 		y -= m_PublishScroll;
 		const auto paragraph = [&](const char* key, const std::string& value, const Wui::WuiColor& color)
@@ -688,6 +729,7 @@ namespace World
 			FitText(ctx, { x, y, labelW, h }, label, theme.TextMuted, small);
 			FitText(ctx, field, value, theme.Text, small);
 			Readout(key, field, label, value);
+			Wui::Tooltip(ctx, field, value);
 			if (copy && Wui::ButtonEx(ctx, HashId("network.publish.copy"), { x + w - buttonW, y, buttonW, h },
 				Wui::EllipsizeMiddleToWidth(ctx, caption, buttonW - 2 * pad, body), theme, !!ctx.SetClipboard, false,
 				Tr("panel.network.publish.copy_tip", "Copy the full output path to the clipboard.")))
@@ -707,6 +749,11 @@ namespace World
 			y += step;
 		}
 		pathRow("network.publish.source", Tr("panel.network.publish.source", "Game.dll source"), m_Publish.ModulePath().u8string(), false);
+		pathRow("network.publish.startup", zh ? "启动关卡（磁盘）" : "Startup on disk", inputs.Startup, false);
+		pathRow("network.publish.config", zh ? "配置" : "Configuration", std::string("project.we.yaml  ·  ")
+			+ (inputs.Services ? "network.services.json" : (zh ? "无服务配置" : "No service file")), false);
+		pathRow("network.publish.executable", zh ? "启动程序" : "Executable", m_PublishRole == 2 ? "WorldServer.exe" : "Runtime.exe", false);
+		paragraph("network.publish.inputs", summary, inputs.ProtocolOld ? theme.Warning : theme.TextMuted);
 		y += gap;
 		paragraph("network.publish.contents", roleHint, theme.Text);
 		paragraph("network.publish.hint", help, theme.TextMuted);
@@ -761,7 +808,7 @@ namespace World
 		}
 		if (current != 0)
 		{
-			m_Rules.Draw(ctx, rect, host, current == 2, idle && !m_Publish.Busy());
+			m_Rules.Draw(ctx, rect, host, current == 2, idle && !m_Publish.Busy(), m_Publish.StatusText(m_Rules.Dirty(false)));
 			return;
 		}
 		if (rect.H <= step + pad * 2)
@@ -777,7 +824,13 @@ namespace World
 		};
 
 		// Keep Stop available even when a long player list is scrolled.
-		const auto action = idle ? Tr("panel.network.start", "Start session") : Tr("panel.network.stop", "Stop all");
+		const bool zh = Wui::GetLanguage().rfind("zh", 0) == 0;
+		const auto document = host.GetOpenDocumentPath();
+		const auto saved = idle ? m_Session.PreviewScene(document) : m_Session.ScenePath();
+		const bool dirty = idle && host.IsSceneDirty();
+		const bool fallback = idle && (document.empty() || document != saved);
+		const auto action = !idle ? Tr("panel.network.stop", "Stop all") : dirty || fallback
+			? std::string(zh ? "启动已保存版" : "Start saved version") : Tr("panel.network.start", "Start session");
 		const float actionW = std::min(width, std::max(height * 5, ctx.MeasureTextWidth(action, body) + pad * 3));
 		const WuiRect button { x + width - actionW, rect.Y + pad, actionW, height };
 		const auto state = PhaseName(phase);
@@ -792,14 +845,32 @@ namespace World
 			text({ x, button.Y, space - stateW - pad, height }, Tr("panel.network.title", "Network Play"),
 				theme.Text, theme.FontSizeHeading);
 		}
-		const auto actionTip = idle ? Tr("panel.network.start_tip",
-			"Use the last saved version of the open level, or the project startup level if unavailable.")
+		const auto actionTip = idle ? (saved.empty() ? Tr("panel.network.no_scene", "Save a level under scenes/ or set a valid project startup level.")
+			: (zh ? "仅使用已保存关卡 " : "Use the saved level only ") + saved)
 			: (stopping ? Tr("panel.network.stop_wait", "Waiting for the processes to exit.")
 				: Tr("panel.network.stop_tip", "Close all players and the server started by this session."));
-		const bool pressed = idle ? Wui::ButtonEx(ctx, HashId("network.start"), button, action, theme, true, true, actionTip)
+		const bool pressed = idle ? Wui::ButtonEx(ctx, HashId("network.start"), button, action, theme, !saved.empty(), !dirty && !fallback, actionTip)
 			: Wui::ActionButton(ctx, HashId("network.stop"), button, action, theme, !stopping, actionTip, true);
 
-		const float top = button.Y + height + pad;
+		float top = button.Y + height + pad;
+		if (idle)
+		{
+			const auto stateText = std::string(dirty ? (zh ? "有未保存修改" : "Unsaved edits")
+				: document.empty() ? (zh ? "未命名关卡" : "Untitled") : (zh ? "已保存" : "Saved"));
+			const auto detail = stateText + (fallback ? (zh ? " · 项目启动关卡  " : " · Project startup  ")
+				: (zh ? " · 当前磁盘关卡  " : " · Current level on disk  ")) + (saved.empty() ? actionTip : saved);
+			const bool offerSave = dirty || fallback;
+			const float saveW = offerSave ? std::min(width * 0.48f, 144.0f) : 0.0f;
+			const WuiRect info { x, top, width - saveW - gap, height };
+			FitText(ctx, info, detail, dirty || fallback ? theme.Warning : theme.TextMuted, small);
+			Wui::Tooltip(ctx, info, detail);
+			Readout("network.scene", info, stateText, saved, fallback ? "startup" : dirty ? "dirty" : "saved");
+			if (offerSave && Wui::ButtonEx(ctx, HashId("network.save_scene"), { x + width - saveW, top, saveW, height },
+				zh ? "先保存关卡" : "Save level first", theme, !host.IsReadOnlyMode(), false,
+				zh ? "保存当前编辑，核对关卡后再启动。" : "Save current edits and review the level before starting."))
+				host.SaveOpenScene();
+			top += step;
+		}
 		const WuiRect viewport { x, top, width, rect.Y + rect.H - pad - top };
 		if (viewport.H <= 0)
 			return;
@@ -838,7 +909,8 @@ namespace World
 		const float configH = step * ((stackChoices ? 13 : 11) + int(stackBudget) + int(stackPoses)) + gap;
 		const float peerH = step * 2 + pad;
 		const std::string hint = idle
-			? Tr("panel.network.intro", "Save changes before starting. Players use the open level on disk, then the project startup level as a fallback.")
+			? std::string(zh ? "普通播放使用当前编辑。联机会话使用上方磁盘关卡。联机发布使用项目清单中的已保存启动关卡。"
+				: "Play uses current edits. Network sessions use the saved level above. Network publishing uses the saved project startup level.")
 			: Tr("panel.network.live_hint", "Closing this panel keeps the session running. Use Stop all to end it.");
 		const auto paragraphHeight = [&](const std::string& message, float limit)
 		{
@@ -1089,7 +1161,7 @@ namespace World
 		{
 			m_Scroll = 0;
 			if (idle)
-				m_Session.Start(host.GetOpenDocumentPath());
+				m_Session.Start(document, saved);
 			else
 				m_Session.Stop();
 		}

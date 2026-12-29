@@ -380,12 +380,6 @@ namespace World
 				if (value != "opengl" && value != "vulkan")
 					return false;
 				m_Manifest.Renderer = value;
-				if (m_Host)
-				{
-					std::string ignored;
-					m_Host->SaveProjectStartupSettings(m_Manifest.Renderer, m_Manifest.StartScene,
-						m_Manifest.ContentRoot.generic_string(), &ignored);
-				}
 				markChanged();
 				return true;
 			},
@@ -405,12 +399,10 @@ namespace World
 					if (error) *error = Wui::Tr("settings.project.start_scene.error", "Start scene must be a valid relative path");
 					return false;
 				}
-				if (m_Host && !m_Host->SaveProjectStartupSettings(m_Manifest.Renderer, normalized,
-					m_Manifest.ContentRoot.generic_u8string(), error))
-					return false;
 				m_Manifest.StartScene = normalized;
 				markChanged();
-				return true;
+				// Runtime launch can follow immediately, before the debounce.
+				return FlushPendingSave(error);
 			};
 			startScene.IsDefault = [this] { return m_Manifest.StartScene.empty(); };
 			registry.Register(std::move(startScene));
@@ -430,12 +422,6 @@ namespace World
 					return false;
 				}
 				m_Manifest.ContentRoot = normalized;
-				if (m_Host)
-				{
-					std::string ignored;
-					m_Host->SaveProjectStartupSettings(m_Manifest.Renderer, m_Manifest.StartScene,
-						normalized, &ignored);
-				}
 				markChanged();
 				return true;
 			},
@@ -443,11 +429,6 @@ namespace World
 			[this, markChanged]
 			{
 				m_Manifest.ContentRoot = "assets";
-				if (m_Host)
-				{
-					std::string ignored;
-					m_Host->SaveProjectStartupSettings(m_Manifest.Renderer, m_Manifest.StartScene, "assets", &ignored);
-				}
 				markChanged();
 				return true;
 			});

@@ -160,6 +160,9 @@ namespace World
 	SequencerPanel::SequencerPanel()
 	{
 		s_ActiveInstance = this;
+		m_Sequence.Identity = GenerateAssetId();
+		auto& scratch = m_Documents[m_Key];
+		scratch.Saved = scratch.Current = SequenceIO::Serialize(m_Sequence);
 	}
 
 	SequencerPanel::~SequencerPanel()
@@ -197,49 +200,69 @@ namespace World
 		s_PendingOpenPath = path;
 	}
 
-	void SequencerPanel::LoadAsset(const std::string& path)
+	void SequencerPanel::Capture(bool dragging)
 	{
-		if (path.empty())
-			return;
-
-		std::string logical = path;
-		std::replace(logical.begin(), logical.end(), '\\', '/');
-
-		std::filesystem::path logicalPath(logical);
-		std::filesystem::path physPath = logicalPath;
-		std::error_code ec;
-		if (!std::filesystem::exists(physPath, ec))
+		auto& doc = m_Documents.at(m_Key);
+		doc.Time = m_CurrentTime;
+		doc.Start = m_ViewStart;
+		doc.End = m_ViewEnd;
+		doc.Scroll = m_ScrollY;
+		doc.Kind = m_SelectedKind;
+		doc.Track = m_SelectedTrackIdx;
+		doc.Keyframe = m_SelectedKeyIdx;
+		if (m_Changed)
 		{
-			if (logical.rfind("engine/", 0) == 0 && !Paths::EngineContentRoot().empty())
-				physPath = Paths::EngineContentRoot() / logical.substr(7);
-			else if (!Paths::AssetRoot().empty() && std::filesystem::exists(Paths::AssetRoot() / logicalPath, ec))
-				physPath = Paths::AssetRoot() / logicalPath;
-			else if (!Paths::ProjectDir().empty() && std::filesystem::exists(Paths::ProjectDir() / logicalPath, ec))
-				physPath = Paths::ProjectDir() / logicalPath;
+			doc.Record(SequenceIO::Serialize(m_Sequence), dragging);
+			m_Dirty = doc.Dirty();
+			m_Changed = false;
 		}
+		if (!dragging) doc.Dragging = false;
+	}
 
-		std::string err;
-		if (!SequenceIO::ReadFile(physPath.string(), m_Sequence, &err))
-		{
-			const std::string detail = err.empty() ? Wui::Tr("panel.sequencer.err.unknown", "unknown error") : err;
-			SetStatus(Wui::TrFormat("panel.sequencer.status.load_failed", "Failed to load sequence: {error}", { { "error", detail } }), true, false);
-			return;
-		}
-
-		m_AssetHistory.Clear();
-		m_LoadedPath = logical;
-		m_CurrentTime = 0.0f;
-		m_Playing = false;
-		m_HasPlayTick = false;
-		m_Dirty = false;
+	void SequencerPanel::Activate(const std::string& key, SequenceAssetData next)
+	{
+		const auto& doc = m_Documents.at(key);
+		m_Sequence = std::move(next);
+		m_Key = key;
+		m_LoadedPath = doc.Exists ? key : std::string{};
+		m_CurrentTime = std::clamp(doc.Time, 0.0f, std::max(0.1f, m_Sequence.Duration));
+		m_Playing = m_HasPlayTick = m_Changed = false;
+		m_ScrubbingRuler = m_PanningTimeline = m_DraggingKey = false;
+		m_ClipDragMode = ClipDragMode::None;
+		m_Dirty = doc.Dirty();
 		m_YieldedToComponents = false;
 		m_PendingEvaluateOnLoad = true;
-		m_SelectedKind = TrackKind::None;
-		m_SelectedTrackIdx = 0;
-		m_SelectedKeyIdx = 0;
-		ResetViewRange();
+		m_SelectedKind = doc.Kind;
+		m_SelectedTrackIdx = doc.Track;
+		m_SelectedKeyIdx = doc.Keyframe;
+		m_ScrollY = doc.Scroll;
+		m_ViewStart = doc.Start;
+		m_ViewEnd = doc.End;
+		if (m_ViewEnd <= m_ViewStart) ResetViewRange();
 		EnsureValidSelection();
+	}
 
+	void SequencerPanel::LoadAsset(const std::string& path)
+	{
+		const auto key = path == "@untitled.wseq" ? path : WorkbenchDraft::Normalize(path, ".wseq");
+		if (key == m_Key) return;
+		auto it = m_Documents.find(key);
+		std::string source, err;
+		SequenceAssetData next;
+		if (key.empty() || (it == m_Documents.end() && !AssetDraftIO::Read(WorkbenchDraft::Physical(key), source))
+			|| !SequenceIO::Parse(it == m_Documents.end() ? source : it->second.Current, next, &err))
+		{
+			SetStatus(Wui::TrFormat("panel.sequencer.status.load_failed", "Failed to load sequence: {error}",
+				{ { "error", err.empty() ? path : err } }), true, false);
+			return;
+		}
+		Capture();
+		if (it == m_Documents.end())
+		{
+			if (!next.Identity.IsValid()) next.Identity = GenerateAssetId();
+			m_Documents[key].Open(std::move(source), SequenceIO::Serialize(next));
+		}
+		Activate(key, std::move(next));
 		const std::string trackCount = std::to_string(m_Sequence.TotalTrackCount());
 		SetStatus(Wui::TrFormat("panel.sequencer.status.loaded", "Loaded {path} ({count} tracks)",
 			{ { "path", m_LoadedPath }, { "count", trackCount } }), false, false);
@@ -268,7 +291,7 @@ namespace World
 		fresh.Loop = true;
 
 		std::string err;
-		if (!SequenceIO::WriteFile(target.string(), fresh, &err))
+		if (!AssetDraftIO::Write(target, SequenceIO::Serialize(fresh), err, nullptr, true))
 		{
 			const std::string detail = err.empty() ? Wui::Tr("panel.sequencer.err.file", "file error") : err;
 			SetStatus(Wui::TrFormat("panel.sequencer.status.create_failed", "Failed to create sequence: {error}", { { "error", detail } }), true, false);
@@ -290,53 +313,92 @@ namespace World
 			});
 	}
 
+	bool SequencerPanel::SaveDocument(std::string key, std::string& error, bool saveAs)
+	{
+		auto it = m_Documents.find(key);
+		SequenceAssetData parsed;
+		if (it == m_Documents.end() || !SequenceIO::Parse(it->second.Current, parsed, &error)) return false;
+		auto target = key;
+		if (saveAs || !it->second.Exists)
+		{
+			std::string base = parsed.Name.empty() ? "new_sequence" : parsed.Name;
+			for (char& ch : base)
+				if (!(std::isalnum(static_cast<unsigned char>(ch)) || ch == '_' || ch == '-')) ch = '_';
+			target = "sequences/" + base + ".wseq";
+			std::error_code ec;
+			for (int i = 1; std::filesystem::exists(WorkbenchDraft::Physical(target), ec) || m_Documents.count(target); ++i)
+				target = "sequences/" + base + "_" + std::to_string(i) + ".wseq";
+		}
+		if (saveAs)
+		{
+			parsed.Identity = GenerateAssetId();
+			SequenceDocument copy;
+			copy.Current = SequenceIO::Serialize(parsed);
+			if (!copy.Commit(target, error)) return false;
+			m_Documents.emplace(target, std::move(copy));
+			Activate(target, std::move(parsed));
+		}
+		else
+		{
+			if (!it->second.Commit(target, error)) return false;
+			if (target != key)
+			{
+				auto node = m_Documents.extract(it);
+				node.key() = target;
+				m_Documents.insert(std::move(node));
+			}
+			if (key == m_Key)
+			{
+				m_LoadedPath = m_Key = target;
+				m_Dirty = false;
+			}
+		}
+		SequencerSystem::ClearCache();
+		return true;
+	}
+
 	void SequencerPanel::SaveAsset()
 	{
-		if (m_LoadedPath.empty())
-		{
-			const std::filesystem::path root = Paths::AssetRoot();
-			if (root.empty())
-			{
-				SetStatus(Wui::Tr("panel.sequencer.status.no_project_save", "No active project asset root to save sequence."), true, false);
-				return;
-			}
-			const std::filesystem::path seqDir = root / "sequences";
-			std::error_code ec;
-			std::filesystem::create_directories(seqDir, ec);
-			std::string baseName = m_Sequence.Name.empty() ? "new_sequence" : m_Sequence.Name;
-			for (char& ch : baseName)
-				if (!(std::isalnum(static_cast<unsigned char>(ch)) || ch == '_' || ch == '-')) ch = '_';
-			std::filesystem::path target = seqDir / (baseName + ".wseq");
-			for (int idx = 1; std::filesystem::exists(target, ec); ++idx)
-				target = seqDir / (baseName + "_" + std::to_string(idx) + ".wseq");
-
-			if (!m_Sequence.Identity.IsValid())
-				m_Sequence.Identity = GenerateAssetId();
-			if (m_Sequence.Name.empty())
-				m_Sequence.Name = target.stem().string();
-			const std::string rel = std::filesystem::relative(target, root, ec).generic_string();
-			m_LoadedPath = rel.empty() ? target.generic_string() : rel;
-		}
-
-		std::filesystem::path phys(m_LoadedPath);
-		if (!phys.is_absolute() && !Paths::AssetRoot().empty())
-			phys = Paths::AssetRoot() / phys;
-
-		std::error_code dirEc;
-		if (phys.has_parent_path())
-			std::filesystem::create_directories(phys.parent_path(), dirEc);
-
+		if (m_HostReadOnly) return;
+		Capture();
 		std::string err;
-		if (!SequenceIO::WriteFile(phys.string(), m_Sequence, &err))
+		if (!SaveDocument(m_Key, err))
 		{
-			const std::string detail = err.empty() ? Wui::Tr("panel.sequencer.err.file", "file error") : err;
-			SetStatus(Wui::TrFormat("panel.sequencer.status.save_failed", "Failed to save sequence: {error}", { { "error", detail } }), true, false);
+			SetStatus(Wui::TrFormat("panel.sequencer.status.save_failed", "Failed to save sequence: {error}", { { "error", err } }), true, false);
 			return;
 		}
-
-		m_Dirty = false;
-		SequencerSystem::ClearCache();
 		SetStatus(Wui::TrFormat("panel.sequencer.status.saved", "Saved sequence: {path}", { { "path", m_LoadedPath } }), false, true);
+	}
+
+	void SequencerPanel::CollectDrafts(PanelHost&, std::vector<EditorDraft>& out)
+	{
+		if (m_Changed) Capture();
+		WorkbenchDraft::Collect(m_Documents, out,
+			[this](const auto& key, std::string& error) { return SaveDocument(key, error); },
+			[this](const auto& key) {
+				if (key != m_Key) { m_Documents.erase(key); return; }
+				auto& doc = m_Documents.at(key);
+				SequenceAssetData next;
+				if (!SequenceIO::Parse(doc.Saved, next)) return;
+				doc.Current = doc.Saved;
+				doc.Undo.clear();
+				doc.Redo.clear();
+				Activate(key, std::move(next));
+			});
+	}
+
+	bool SequencerPanel::RestoreDraft(PanelHost&, const std::string& key, const std::string& bytes, std::string& error)
+	{
+		SequenceDocument doc;
+		SequenceAssetData next;
+		if (key.empty() || !doc.Restore(bytes, error) || !SequenceIO::Parse(doc.Current, next, &error)
+			|| (doc.Exists ? WorkbenchDraft::Normalize(key, ".wseq") != key : key != "@untitled.wseq")) return false;
+		Capture();
+		auto it = m_Documents.find(key);
+		if (it != m_Documents.end() && it->second.Dirty()) return false;
+		m_Documents[key] = std::move(doc);
+		Activate(key, std::move(next));
+		return true;
 	}
 
 	std::vector<SequencerPanel::LevelSequenceEntry> SequencerPanel::CollectLevelSequences(const Ref<Scene>& scene) const
@@ -409,14 +471,26 @@ namespace World
 			SequencerSystem::EvaluateAtTime(*scene, m_Sequence, prevTime, currTime, isPlaying);
 	}
 
-	void SequencerPanel::BindToSceneEntity(PanelHost& host)
+	bool SequencerPanel::PrepareApplication(bool useSaved, SequenceAssetData& saved)
 	{
-		if (m_LoadedPath.empty())
+		Capture();
+		if (!useSaved && (m_LoadedPath.empty() || m_Dirty))
 		{
 			SaveAsset();
-			if (m_LoadedPath.empty()) return;
+			if (m_LoadedPath.empty() || m_Dirty) return false;
 		}
+		std::string bytes, error;
+		if (m_LoadedPath.empty() || !AssetDraftIO::Read(WorkbenchDraft::Physical(m_LoadedPath), bytes)
+			|| !SequenceIO::Parse(bytes, saved, &error))
+		{
+			SetStatus(WorkbenchDraft::Text("Cannot apply the saved sequence. ", "无法应用已保存序列。") + error, true, false);
+			return false;
+		}
+		return true;
+	}
 
+	void SequencerPanel::BindToSceneEntity(PanelHost& host, bool useSaved)
+	{
 		Entity sel = host.GetSelectedEntity();
 		const Ref<Scene> scene = host.GetActiveScene();
 		if (!sel.IsValid() || !scene)
@@ -425,24 +499,28 @@ namespace World
 			return;
 		}
 
+		SequenceAssetData saved;
+		if (!PrepareApplication(useSaved, saved)) return;
 		const std::string entName = sel.HasComponent<TagComponent>()
 			? StringPool::Get().NameOf(sel.GetComponent<TagComponent>().Tag)
 			: std::string("Entity");
 
-		scene->DeferStructuralChange([this, sel](Scene&)
+		scene->DeferStructuralChange([sel, path = m_LoadedPath, duration = saved.Duration, count = saved.TotalTrackCount(),
+			playing = m_Playing, loop = saved.Loop, speed = m_PlaybackSpeed, time = std::min(m_CurrentTime, saved.Duration)](Scene&)
 		{
 			Entity ent = sel;
+			if (!ent.IsValid()) return;
 			if (!ent.HasComponent<SequencerComponent>())
 				ent.AddComponent<SequencerComponent>();
 
 			auto& comp = ent.GetComponent<SequencerComponent>();
-			comp.SequenceAsset = AssetRef::FromPath(m_LoadedPath);
-			comp.Duration = m_Sequence.Duration;
-			comp.ActiveTrackCount = m_Sequence.TotalTrackCount();
-			comp.Playing = m_Playing ? 1 : 0;
-			comp.Loop = m_Sequence.Loop ? 1 : 0;
-			comp.PlaybackSpeed = m_PlaybackSpeed;
-			comp.CurrentTime = m_CurrentTime;
+			comp.SequenceAsset = AssetRef::FromPath(path);
+			comp.Duration = duration;
+			comp.ActiveTrackCount = count;
+			comp.Playing = playing ? 1 : 0;
+			comp.Loop = loop ? 1 : 0;
+			comp.PlaybackSpeed = speed;
+			comp.CurrentTime = time;
 			comp.Loaded = 1;
 		});
 
@@ -450,14 +528,8 @@ namespace World
 		SetStatus(Wui::TrFormat("panel.sequencer.status.bound", "Bound sequence to {entity}", { { "entity", entName } }), false, true);
 	}
 
-	void SequencerPanel::SpawnPlayerInScene(PanelHost& host)
+	void SequencerPanel::SpawnPlayerInScene(PanelHost& host, bool useSaved)
 	{
-		if (m_LoadedPath.empty())
-		{
-			SaveAsset();
-			if (m_LoadedPath.empty()) return;
-		}
-
 		const Ref<Scene> scene = host.GetActiveScene();
 		if (!scene)
 		{
@@ -465,23 +537,28 @@ namespace World
 			return;
 		}
 
-		Entity spawned;
-		const std::string name = m_Sequence.Name.empty() ? "Level Sequencer" : (m_Sequence.Name + " Player");
-		if (scene->DeferStructuralChange([this, &spawned, name](Scene& targetScene)
+		SequenceAssetData saved;
+		if (!PrepareApplication(useSaved, saved)) return;
+		auto result = std::make_shared<Entity>();
+		const std::string name = saved.Name.empty() ? "Level Sequencer" : (saved.Name + " Player");
+		if (scene->DeferStructuralChange([result, name, path = m_LoadedPath, duration = saved.Duration,
+			count = saved.TotalTrackCount(), loop = saved.Loop, speed = m_PlaybackSpeed](Scene& targetScene)
 		{
+			Entity& spawned = *result;
 			spawned = Entity::CreateEntity(&targetScene, name);
 			spawned.AddComponent<TransformComponent>();
 			auto& comp = spawned.AddComponent<SequencerComponent>();
-			comp.SequenceAsset = AssetRef::FromPath(m_LoadedPath);
-			comp.Duration = m_Sequence.Duration;
-			comp.ActiveTrackCount = m_Sequence.TotalTrackCount();
+			comp.SequenceAsset = AssetRef::FromPath(path);
+			comp.Duration = duration;
+			comp.ActiveTrackCount = count;
 			comp.Playing = 1;
-			comp.Loop = m_Sequence.Loop ? 1 : 0;
-			comp.PlaybackSpeed = m_PlaybackSpeed;
+			comp.Loop = loop ? 1 : 0;
+			comp.PlaybackSpeed = speed;
 			comp.CurrentTime = 0.0f;
 			comp.Loaded = 1;
-		}) && spawned.IsValid())
+		}) && result->IsValid())
 		{
+			Entity spawned = *result;
 			host.SetSelectedEntity(spawned);
 			host.PushCommand(std::make_unique<EntityCreateCommand>(spawned, "Spawn Sequencer Player"));
 			host.MarkDocumentDirty();
@@ -510,7 +587,7 @@ namespace World
 		m_SelectedKind = TrackKind::Transform;
 		m_SelectedTrackIdx = m_Sequence.TransformTracks.size() - 1;
 		m_SelectedKeyIdx = 0;
-		m_Dirty = true;
+		m_Dirty = m_Changed = true;
 		SetStatus(Wui::TrFormat("panel.sequencer.status.added_transform", "Added Transform track for {target}", { { "target", addedName } }), false, false);
 	}
 
@@ -524,7 +601,7 @@ namespace World
 		m_SelectedKind = TrackKind::Morph;
 		m_SelectedTrackIdx = m_Sequence.MorphTracks.size() - 1;
 		m_SelectedKeyIdx = 0;
-		m_Dirty = true;
+		m_Dirty = m_Changed = true;
 		const std::string slotStr = std::to_string(slot);
 		SetStatus(Wui::TrFormat("panel.sequencer.status.added_morph", "Added Morph track (slot {slot})", { { "slot", slotStr } }), false, false);
 	}
@@ -542,7 +619,7 @@ namespace World
 		m_SelectedKind = TrackKind::ClipSpan;
 		m_SelectedTrackIdx = m_Sequence.AnimationSpans.size() - 1;
 		m_SelectedKeyIdx = 0;
-		m_Dirty = true;
+		m_Dirty = m_Changed = true;
 		SetStatus(Wui::TrFormat("panel.sequencer.status.added_clip", "Added Animation Clip span: {path}", { { "path", addedPath } }), false, false);
 	}
 
@@ -556,7 +633,7 @@ namespace World
 		m_SelectedKind = TrackKind::Camera;
 		m_SelectedTrackIdx = m_Sequence.CameraTracks.size() - 1;
 		m_SelectedKeyIdx = 0;
-		m_Dirty = true;
+		m_Dirty = m_Changed = true;
 		SetStatus(Wui::TrFormat("panel.sequencer.status.added_camera", "Added Camera FOV track for {target}", { { "target", addedName } }), false, false);
 	}
 
@@ -570,7 +647,7 @@ namespace World
 		m_SelectedKind = TrackKind::Light;
 		m_SelectedTrackIdx = m_Sequence.LightTracks.size() - 1;
 		m_SelectedKeyIdx = 0;
-		m_Dirty = true;
+		m_Dirty = m_Changed = true;
 		SetStatus(Wui::TrFormat("panel.sequencer.status.added_light", "Added Light track for {target}", { { "target", addedName } }), false, false);
 	}
 
@@ -585,7 +662,7 @@ namespace World
 		m_SelectedKind = TrackKind::Event;
 		m_SelectedTrackIdx = m_Sequence.Events.size() - 1;
 		m_SelectedKeyIdx = 0;
-		m_Dirty = true;
+		m_Dirty = m_Changed = true;
 		SetStatus(Wui::TrFormat("panel.sequencer.status.added_event", "Added Event cue: {name}", { { "name", addedEvent } }), false, false);
 	}
 
@@ -700,14 +777,14 @@ namespace World
 					track.Keys.erase(track.Keys.begin() + static_cast<std::ptrdiff_t>(m_SelectedKeyIdx));
 					if (m_SelectedKeyIdx >= track.Keys.size() && !track.Keys.empty())
 						m_SelectedKeyIdx = track.Keys.size() - 1;
-					m_Dirty = true;
+					m_Dirty = m_Changed = true;
 					SetStatus(Wui::Tr("panel.sequencer.status.deleted_key", "Deleted selected keyframe."), false, false);
 					return true;
 				}
 				if (allowDeleteWholeTrack)
 				{
 					m_Sequence.TransformTracks.erase(m_Sequence.TransformTracks.begin() + static_cast<std::ptrdiff_t>(m_SelectedTrackIdx));
-					m_Dirty = true;
+					m_Dirty = m_Changed = true;
 					EnsureValidSelection();
 					SetStatus(Wui::Tr("panel.sequencer.status.deleted_track", "Deleted track."), false, false);
 					return true;
@@ -723,14 +800,14 @@ namespace World
 					track.Keys.erase(track.Keys.begin() + static_cast<std::ptrdiff_t>(m_SelectedKeyIdx));
 					if (m_SelectedKeyIdx >= track.Keys.size() && !track.Keys.empty())
 						m_SelectedKeyIdx = track.Keys.size() - 1;
-					m_Dirty = true;
+					m_Dirty = m_Changed = true;
 					SetStatus(Wui::Tr("panel.sequencer.status.deleted_key", "Deleted selected keyframe."), false, false);
 					return true;
 				}
 				if (allowDeleteWholeTrack)
 				{
 					m_Sequence.MorphTracks.erase(m_Sequence.MorphTracks.begin() + static_cast<std::ptrdiff_t>(m_SelectedTrackIdx));
-					m_Dirty = true;
+					m_Dirty = m_Changed = true;
 					EnsureValidSelection();
 					SetStatus(Wui::Tr("panel.sequencer.status.deleted_track", "Deleted track."), false, false);
 					return true;
@@ -746,14 +823,14 @@ namespace World
 					track.Keys.erase(track.Keys.begin() + static_cast<std::ptrdiff_t>(m_SelectedKeyIdx));
 					if (m_SelectedKeyIdx >= track.Keys.size() && !track.Keys.empty())
 						m_SelectedKeyIdx = track.Keys.size() - 1;
-					m_Dirty = true;
+					m_Dirty = m_Changed = true;
 					SetStatus(Wui::Tr("panel.sequencer.status.deleted_key", "Deleted selected keyframe."), false, false);
 					return true;
 				}
 				if (allowDeleteWholeTrack)
 				{
 					m_Sequence.CameraTracks.erase(m_Sequence.CameraTracks.begin() + static_cast<std::ptrdiff_t>(m_SelectedTrackIdx));
-					m_Dirty = true;
+					m_Dirty = m_Changed = true;
 					EnsureValidSelection();
 					SetStatus(Wui::Tr("panel.sequencer.status.deleted_track", "Deleted track."), false, false);
 					return true;
@@ -769,14 +846,14 @@ namespace World
 					track.Keys.erase(track.Keys.begin() + static_cast<std::ptrdiff_t>(m_SelectedKeyIdx));
 					if (m_SelectedKeyIdx >= track.Keys.size() && !track.Keys.empty())
 						m_SelectedKeyIdx = track.Keys.size() - 1;
-					m_Dirty = true;
+					m_Dirty = m_Changed = true;
 					SetStatus(Wui::Tr("panel.sequencer.status.deleted_key", "Deleted selected keyframe."), false, false);
 					return true;
 				}
 				if (allowDeleteWholeTrack)
 				{
 					m_Sequence.LightTracks.erase(m_Sequence.LightTracks.begin() + static_cast<std::ptrdiff_t>(m_SelectedTrackIdx));
-					m_Dirty = true;
+					m_Dirty = m_Changed = true;
 					EnsureValidSelection();
 					SetStatus(Wui::Tr("panel.sequencer.status.deleted_track", "Deleted track."), false, false);
 					return true;
@@ -786,9 +863,9 @@ namespace World
 		case TrackKind::ClipSpan:
 			if (m_SelectedTrackIdx < m_Sequence.AnimationSpans.size())
 			{
-				m_AssetHistory.Clear();
+
 				m_Sequence.AnimationSpans.erase(m_Sequence.AnimationSpans.begin() + static_cast<std::ptrdiff_t>(m_SelectedTrackIdx));
-				m_Dirty = true;
+				m_Dirty = m_Changed = true;
 				EnsureValidSelection();
 				SetStatus(Wui::Tr("panel.sequencer.status.deleted_track", "Deleted track."), false, false);
 				return true;
@@ -798,7 +875,7 @@ namespace World
 			if (m_SelectedTrackIdx < m_Sequence.Events.size())
 			{
 				m_Sequence.Events.erase(m_Sequence.Events.begin() + static_cast<std::ptrdiff_t>(m_SelectedTrackIdx));
-				m_Dirty = true;
+				m_Dirty = m_Changed = true;
 				EnsureValidSelection();
 				SetStatus(Wui::Tr("panel.sequencer.status.deleted_key", "Deleted selected keyframe."), false, false);
 				return true;
@@ -813,14 +890,14 @@ namespace World
 					track.Keys.erase(track.Keys.begin() + static_cast<std::ptrdiff_t>(m_SelectedKeyIdx));
 					if (m_SelectedKeyIdx >= track.Keys.size() && !track.Keys.empty())
 						m_SelectedKeyIdx = track.Keys.size() - 1;
-					m_Dirty = true;
+					m_Dirty = m_Changed = true;
 					SetStatus(Wui::Tr("panel.sequencer.status.deleted_key", "Deleted selected keyframe."), false, false);
 					return true;
 				}
 				if (allowDeleteWholeTrack)
 				{
 					m_Sequence.BonePoseTracks.erase(m_Sequence.BonePoseTracks.begin() + static_cast<std::ptrdiff_t>(m_SelectedTrackIdx));
-					m_Dirty = true;
+					m_Dirty = m_Changed = true;
 					EnsureValidSelection();
 					SetStatus(Wui::Tr("panel.sequencer.status.deleted_track", "Deleted track."), false, false);
 					return true;
@@ -833,12 +910,33 @@ namespace World
 		return false;
 	}
 
+	bool SequencerPanel::HandleDocumentHistory(bool redo)
+	{
+		if (m_HostReadOnly) return false;
+		Capture();
+		auto& doc = m_Documents.at(m_Key);
+		auto& history = redo ? doc.Redo : doc.Undo;
+		if (history.empty()) return true;
+		SequenceAssetData next;
+		std::string error;
+		if (!SequenceIO::Parse(history.back(), next, &error))
+		{
+			SetStatus(WorkbenchDraft::Text("Cannot restore sequence: ", "无法恢复序列：") + error, true, false);
+			return true;
+		}
+		doc.Step(redo);
+		Activate(m_Key, std::move(next));
+		SetStatus(redo ? WorkbenchDraft::Text("Redone.", "已重做。") : WorkbenchDraft::Text("Undone.", "已撤销。"), false, true);
+		return true;
+	}
+
 	bool SequencerPanel::OnShortcut(uint32_t keyCode, bool ctrl, bool shift, bool alt)
 	{
 		if (m_HostReadOnly || Wui::WuiTextFocus::Get().BlocksShortcuts())
 			return false;
-		if (m_AssetHistory.OnShortcut(keyCode, ctrl, shift, alt))
-			return true;
+		bool redo = false;
+		if (WorkbenchDraft::HistoryKey(keyCode, ctrl, shift, alt, redo))
+			return HandleDocumentHistory(redo);
 		if (keyCode == KeyCodes::Space)
 		{
 			m_Playing = !m_Playing;
@@ -938,11 +1036,10 @@ namespace World
 
 		m_SelectedKind = TrackKind::Transform;
 		m_SelectedTrackIdx = targetIdx;
-		m_Dirty = true;
+		m_Dirty = m_Changed = true;
 
 		if (host)
 		{
-			host->MarkDocumentDirty();
 			EvaluateScene(*host, m_CurrentTime, m_CurrentTime, m_Playing);
 		}
 
@@ -1234,25 +1331,11 @@ namespace World
 			++keyedBoneCount;
 		}
 
-		m_Dirty = true;
-		if (!Paths::AssetRoot().empty())
-		{
-			SaveAsset();
-			if (!m_LoadedPath.empty() && entity.HasComponent<SequencerComponent>())
-			{
-				auto& seqComp = entity.GetComponent<SequencerComponent>();
-				if (!seqComp.SequenceAsset.HasPath())
-					seqComp.SequenceAsset = AssetRef::FromPath(m_LoadedPath);
-				seqComp.Duration = m_Sequence.Duration;
-				seqComp.ActiveTrackCount = m_Sequence.TotalTrackCount();
-			}
-			if (host && !m_LoadedPath.empty())
-				host->RefreshAssetCatalog(m_LoadedPath);
-		}
+		m_Dirty = m_Changed = true;
+		Capture();
 
 		if (host)
 		{
-			host->MarkDocumentDirty();
 			EvaluateScene(*host, m_CurrentTime, m_CurrentTime, m_Playing);
 			host->Notify(Wui::TrFormat("panel.sequencer.pose_keyed_notify",
 				"Keyed pose for {entity} @ {time}s ({bones} bones, {morphs} morph slots)",
@@ -1284,10 +1367,9 @@ namespace World
 		if (s_ActiveInstance != nullptr)
 			return s_ActiveInstance->RecordPoseKeyForEntity(entity, timeOpt, host, posedBones);
 
-		SequencerPanel* prevActive = s_ActiveInstance;
-		SequencerPanel tempPanel;
-		s_ActiveInstance = prevActive;
-		return tempPanel.RecordPoseKeyForEntity(entity, timeOpt, host, posedBones);
+		// A temporary panel would destroy the newly recorded draft immediately.
+		auto* owner = host ? host->GetSequencerPanel() : nullptr;
+		return owner && owner->RecordPoseKeyForEntity(entity, timeOpt, host, posedBones);
 	}
 
 	void SequencerPanel::SelectTrackForEntity(const std::string& entityName)
@@ -1440,6 +1522,17 @@ namespace World
 			Wui::Tr("panel.sequencer.level_picker.header", "Sequences in Current Level"),
 			theme.TextMuted, theme.FontSizeCaption);
 
+		for (const auto& [key, doc] : m_Documents)
+		{
+			if (!doc.Dirty()) continue;
+			const auto label = doc.Exists ? key : std::string(WorkbenchDraft::Text("Untitled sequence", "未命名序列"));
+			if (Wui::MenuItem(ctx, Wui::HashId(("seq.drafts." + key).c_str()), Wui::AutoPopupNextRow(ctx, itemH),
+				Wui::EllipsizeMiddleToWidth(ctx, label + " *", 240.0f, theme.FontSizeSmall), key == m_Key, true, theme))
+			{
+				LoadAsset(key);
+				ctx.ClosePopup(popupId);
+			}
+		}
 		const std::vector<LevelSequenceEntry> entries = CollectLevelSequences(host.GetActiveScene());
 		if (entries.empty())
 		{
@@ -1603,7 +1696,7 @@ namespace World
 			const Wui::WuiRect fieldRect = fieldRow(Wui::Tr("panel.sequencer.prop.name", "Name"), "");
 			const Wui::WuiId nameId = Wui::HashId("seq.set.name");
 			if (Wui::TextField(ctx, nameId, fieldRect, m_Sequence.Name, theme))
-				m_Dirty = true;
+				m_Dirty = m_Changed = true;
 			if (ctx.Focus() == nameId)
 				ctx.SetTextInputActive(true);
 		}
@@ -1620,7 +1713,7 @@ namespace World
 					m_ViewEnd = m_Sequence.Duration;
 				SequencerTimeline::NormalizeViewRange(m_Sequence.Duration, m_ViewStart, m_ViewEnd);
 				m_CurrentTime = std::clamp(m_CurrentTime, 0.0f, m_Sequence.Duration);
-				m_Dirty = true;
+				m_Dirty = m_Changed = true;
 			}
 		}
 		{
@@ -1631,7 +1724,7 @@ namespace World
 			if (Wui::DragFloat(ctx, Wui::HashId("seq.set.fps"), fieldRect, fpsVal, 1.0f, 1.0f, 120.0f, theme))
 			{
 				m_Sequence.FrameRate = std::clamp(fpsVal, 1.0f, 120.0f);
-				m_Dirty = true;
+				m_Dirty = m_Changed = true;
 			}
 		}
 		{
@@ -1649,7 +1742,7 @@ namespace World
 				Wui::Tr("panel.sequencer.prop.loop", "Loop Playback"), loopVal, theme))
 			{
 				m_Sequence.Loop = loopVal;
-				m_Dirty = true;
+				m_Dirty = m_Changed = true;
 			}
 		}
 		{
@@ -1677,22 +1770,37 @@ namespace World
 		const float itemH = 22.0f;
 		const bool hasScene = host.GetActiveScene() != nullptr;
 
+		if (Wui::MenuItem(ctx, Wui::HashId("seq.more.undo"), Wui::AutoPopupNextRow(ctx, itemH),
+			WorkbenchDraft::Text("Undo (Ctrl+Z)", "撤销 (Ctrl+Z)"), CanDocumentHistory(false), theme))
+		{
+			HandleDocumentHistory(false);
+			ctx.ClosePopup(popupId);
+		}
+		if (Wui::MenuItem(ctx, Wui::HashId("seq.more.redo"), Wui::AutoPopupNextRow(ctx, itemH),
+			WorkbenchDraft::Text("Redo (Ctrl+Y)", "重做 (Ctrl+Y)"), CanDocumentHistory(true), theme))
+		{
+			HandleDocumentHistory(true);
+			ctx.ClosePopup(popupId);
+		}
+		Wui::AutoPopupSeparator(ctx, theme, 6.0f);
 		if (Wui::MenuItem(ctx, Wui::HashId("seq.more.save"), Wui::AutoPopupNextRow(ctx, itemH),
-			Wui::Tr("panel.sequencer.menu.save", "Save Sequence (Ctrl+S)"), true, theme))
+			Wui::Tr("panel.sequencer.menu.save", "Save Sequence (Ctrl+S)"), !m_HostReadOnly, theme))
 		{
 			SaveAsset();
 			ctx.ClosePopup(popupId);
 		}
 		if (Wui::MenuItem(ctx, Wui::HashId("seq.more.saveas"), Wui::AutoPopupNextRow(ctx, itemH),
-			Wui::Tr("panel.sequencer.menu.save_as", "Save As…"), true, theme))
+			Wui::Tr("panel.sequencer.menu.save_as", "Save As…"), !m_HostReadOnly, theme))
 		{
-			m_LoadedPath.clear();
-			SaveAsset();
+			Capture();
+			std::string error;
+			if (!SaveDocument(m_Key, error, true)) SetStatus(error, true, false);
+			else host.RefreshAssetCatalog(m_LoadedPath);
 			ctx.ClosePopup(popupId);
 		}
 		Wui::AutoPopupSeparator(ctx, theme, 6.0f);
 		if (Wui::MenuItem(ctx, Wui::HashId("seq.more.new"), Wui::AutoPopupNextRow(ctx, itemH),
-			Wui::Tr("panel.sequencer.btn.new", "New Sequence"), true, theme))
+			Wui::Tr("panel.sequencer.btn.new", "New Sequence"), !m_HostReadOnly, theme))
 		{
 			NewSequence(host);
 			ctx.ClosePopup(popupId);
@@ -1705,16 +1813,33 @@ namespace World
 		}
 		Wui::AutoPopupSeparator(ctx, theme, 6.0f);
 		if (Wui::MenuItem(ctx, Wui::HashId("seq.more.bind"), Wui::AutoPopupNextRow(ctx, itemH),
-			Wui::Tr("panel.sequencer.btn.bind", "Bind to Selected Entity"), hasScene, theme))
+			m_Dirty ? WorkbenchDraft::Text("Save and bind", "保存并绑定") : Wui::Tr("panel.sequencer.btn.bind", "Bind to Selected Entity"),
+			hasScene && !m_HostReadOnly, theme))
 		{
 			BindToSceneEntity(host);
 			ctx.ClosePopup(popupId);
 		}
 		if (Wui::MenuItem(ctx, Wui::HashId("seq.more.spawn"), Wui::AutoPopupNextRow(ctx, itemH),
-			Wui::Tr("panel.sequencer.btn.spawn", "Spawn Sequence Player"), hasScene && !m_HostReadOnly, theme))
+			m_Dirty ? WorkbenchDraft::Text("Save and spawn", "保存并放置") : Wui::Tr("panel.sequencer.btn.spawn", "Spawn Sequence Player"),
+			hasScene && !m_HostReadOnly, theme))
 		{
 			SpawnPlayerInScene(host);
 			ctx.ClosePopup(popupId);
+		}
+		if (m_Dirty && !m_LoadedPath.empty() && hasScene && !m_HostReadOnly)
+		{
+			if (Wui::MenuItem(ctx, Wui::HashId("seq.more.bind_saved"), Wui::AutoPopupNextRow(ctx, itemH),
+				WorkbenchDraft::Text("Bind saved version", "绑定已保存版本"), true, theme))
+			{
+				BindToSceneEntity(host, true);
+				ctx.ClosePopup(popupId);
+			}
+			if (Wui::MenuItem(ctx, Wui::HashId("seq.more.spawn_saved"), Wui::AutoPopupNextRow(ctx, itemH),
+				WorkbenchDraft::Text("Spawn saved version", "放置已保存版本"), true, theme))
+			{
+				SpawnPlayerInScene(host, true);
+				ctx.ClosePopup(popupId);
+			}
 		}
 		if (HasLoadedSequence() && hasScene && !m_HostReadOnly)
 		{
@@ -1791,7 +1916,7 @@ namespace World
 			const float useW = MeasureButtonWidth(ctx, useLbl, theme, 52.0f, 18.0f);
 			const float textW = std::max(80.0f, fieldArea.W - useW - gap);
 			if (Wui::TextField(ctx, fieldId, { fieldArea.X, fieldArea.Y, textW, rowH }, targetName, theme))
-				m_Dirty = true;
+				m_Dirty = m_Changed = true;
 			if (ctx.Focus() == fieldId)
 				ctx.SetTextInputActive(true);
 
@@ -1803,7 +1928,7 @@ namespace World
 					: Wui::Tr("panel.sequencer.btn.use_selected.disabled", "Select an entity in the Hierarchy first.")))
 			{
 				targetName = StringPool::Get().NameOf(sel.GetComponent<TagComponent>().Tag);
-				m_Dirty = true;
+				m_Dirty = m_Changed = true;
 			}
 		};
 
@@ -1888,7 +2013,7 @@ namespace World
 					tr.Keys.push_back({ m_CurrentTime, loc, rot, scl });
 					m_SelectedKeyIdx = tr.Keys.size() - 1;
 					SortKeysPreservingIndex(tr.Keys, m_SelectedKeyIdx);
-					m_Dirty = true;
+					m_Dirty = m_Changed = true;
 					EvaluateScene(host, m_CurrentTime, m_CurrentTime, m_Playing);
 				},
 				[&]()
@@ -1897,7 +2022,7 @@ namespace World
 					{
 						tr.Keys.erase(tr.Keys.begin() + static_cast<std::ptrdiff_t>(m_SelectedKeyIdx));
 						if (m_SelectedKeyIdx >= tr.Keys.size() && !tr.Keys.empty()) m_SelectedKeyIdx = tr.Keys.size() - 1;
-						m_Dirty = true;
+						m_Dirty = m_Changed = true;
 						deletedKey = true;
 					}
 				});
@@ -1911,7 +2036,7 @@ namespace World
 				{
 					key.Time = std::clamp(timeVal, 0.0f, maxT);
 					SortKeysPreservingIndex(tr.Keys, m_SelectedKeyIdx);
-					m_Dirty = true;
+					m_Dirty = m_Changed = true;
 					EvaluateScene(host, m_CurrentTime, m_CurrentTime, m_Playing);
 				}
 				glm::vec3 posVal = key.Location;
@@ -1919,7 +2044,7 @@ namespace World
 					drawLabelledField(Wui::Tr("panel.sequencer.field.position", "Position (m)")), posVal, 0.05f, -1000.0f, 1000.0f, theme, 0))
 				{
 					key.Location = posVal;
-					m_Dirty = true;
+					m_Dirty = m_Changed = true;
 					EvaluateScene(host, m_CurrentTime, m_CurrentTime, m_Playing);
 				}
 				glm::vec3 rotVal = key.RotationEulerDeg;
@@ -1927,7 +2052,7 @@ namespace World
 					drawLabelledField(Wui::Tr("panel.sequencer.field.rotation", "Rotation (°)")), rotVal, 0.5f, -360.0f, 360.0f, theme, 0))
 				{
 					key.RotationEulerDeg = rotVal;
-					m_Dirty = true;
+					m_Dirty = m_Changed = true;
 					EvaluateScene(host, m_CurrentTime, m_CurrentTime, m_Playing);
 				}
 				glm::vec3 sclVal = key.Scale;
@@ -1935,7 +2060,7 @@ namespace World
 					drawLabelledField(Wui::Tr("panel.sequencer.field.scale", "Scale")), sclVal, 0.02f, 0.001f, 100.0f, theme, 0))
 				{
 					key.Scale = sclVal;
-					m_Dirty = true;
+					m_Dirty = m_Changed = true;
 					EvaluateScene(host, m_CurrentTime, m_CurrentTime, m_Playing);
 				}
 
@@ -1950,7 +2075,7 @@ namespace World
 					key.Location = tc.Location;
 					key.RotationEulerDeg = glm::degrees(glm::eulerAngles(tc.Rotation));
 					key.Scale = tc.Scale;
-					m_Dirty = true;
+					m_Dirty = m_Changed = true;
 				}
 			}
 
@@ -1973,7 +2098,7 @@ namespace World
 				drawLabelledField(Wui::Tr("panel.sequencer.field.morph_slot", "Channel Slot")), slotVal, 0, 7, theme))
 			{
 				mr.ChannelSlot = static_cast<uint32_t>(std::clamp<int64_t>(slotVal, 0, 7));
-				m_Dirty = true;
+				m_Dirty = m_Changed = true;
 			}
 
 			bool deletedKey = false;
@@ -1985,7 +2110,7 @@ namespace World
 					mr.Keys.push_back({ m_CurrentTime, prevW });
 					m_SelectedKeyIdx = mr.Keys.size() - 1;
 					SortKeysPreservingIndex(mr.Keys, m_SelectedKeyIdx);
-					m_Dirty = true;
+					m_Dirty = m_Changed = true;
 					EvaluateScene(host, m_CurrentTime, m_CurrentTime, m_Playing);
 				},
 				[&]()
@@ -1994,7 +2119,7 @@ namespace World
 					{
 						mr.Keys.erase(mr.Keys.begin() + static_cast<std::ptrdiff_t>(m_SelectedKeyIdx));
 						if (m_SelectedKeyIdx >= mr.Keys.size() && !mr.Keys.empty()) m_SelectedKeyIdx = mr.Keys.size() - 1;
-						m_Dirty = true;
+						m_Dirty = m_Changed = true;
 						deletedKey = true;
 					}
 				});
@@ -2008,7 +2133,7 @@ namespace World
 				{
 					key.Time = std::clamp(timeVal, 0.0f, maxT);
 					SortKeysPreservingIndex(mr.Keys, m_SelectedKeyIdx);
-					m_Dirty = true;
+					m_Dirty = m_Changed = true;
 					EvaluateScene(host, m_CurrentTime, m_CurrentTime, m_Playing);
 				}
 				float weightVal = key.Weight;
@@ -2016,7 +2141,7 @@ namespace World
 					drawLabelledField(Wui::Tr("panel.sequencer.field.weight", "Weight")), weightVal, 0.02f, 0.0f, 1.0f, theme))
 				{
 					key.Weight = std::clamp(weightVal, 0.0f, 1.0f);
-					m_Dirty = true;
+					m_Dirty = m_Changed = true;
 					EvaluateScene(host, m_CurrentTime, m_CurrentTime, m_Playing);
 				}
 			}
@@ -2046,20 +2171,9 @@ namespace World
 				const Wui::WuiId clipId = Wui::HashId(options.Owner.c_str());
 				const Wui::WuiId childId = Editor::AssetFieldPopupId(clipId);
 				assetPopupActive = ctx.IsPopupOpen(childId);
-				const std::string previous = cl.ClipPath;
 				if (Editor::AssetReferenceField(ctx, clipId, fieldArea, label, cl.ClipPath, options, host))
 				{
-					m_AssetHistory.Push(label, previous, cl.ClipPath,
-						[this, index = m_SelectedTrackIdx](const std::string& expected, const std::string& replacement)
-						{
-							if (index >= m_Sequence.AnimationSpans.size() || m_Sequence.AnimationSpans[index].ClipPath != expected)
-								return false;
-							m_Sequence.AnimationSpans[index].ClipPath = replacement;
-							m_Dirty = true;
-							m_PendingEvaluateOnLoad = true;
-							return true;
-						});
-					m_Dirty = true;
+					m_Dirty = m_Changed = true;
 					if (!m_YieldedToComponents)
 						EvaluateScene(host, m_CurrentTime, m_CurrentTime, m_Playing);
 				}
@@ -2072,21 +2186,21 @@ namespace World
 				drawLabelledField(Wui::Tr("panel.sequencer.field.start", "Start (s)")), startVal, 0.05f, 0.0f, maxT, theme))
 			{
 				SequencerTimeline::ResizeClipSpanStart(cl, startVal, maxT);
-				m_Dirty = true;
+				m_Dirty = m_Changed = true;
 			}
 			float endVal = cl.EndTime;
 			if (Wui::DragFloat(ctx, MakeSeqId("seq.pop.cl.e", m_SelectedTrackIdx),
 				drawLabelledField(Wui::Tr("panel.sequencer.field.end", "End (s)")), endVal, 0.05f, 0.05f, maxT, theme))
 			{
 				SequencerTimeline::ResizeClipSpanEnd(cl, endVal, maxT);
-				m_Dirty = true;
+				m_Dirty = m_Changed = true;
 			}
 			float speedVal = cl.PlaybackSpeed;
 			if (Wui::DragFloat(ctx, MakeSeqId("seq.pop.cl.spd", m_SelectedTrackIdx),
 				drawLabelledField(Wui::Tr("panel.sequencer.field.speed", "Speed (x)")), speedVal, 0.05f, 0.1f, 10.0f, theme))
 			{
 				cl.PlaybackSpeed = std::clamp(speedVal, 0.1f, 10.0f);
-				m_Dirty = true;
+				m_Dirty = m_Changed = true;
 			}
 
 			if (Wui::ActionButton(ctx, MakeSeqId("seq.pop.cl.del", m_SelectedTrackIdx), Wui::AutoPopupNextRow(ctx, rowH, 0.0f),
@@ -2112,7 +2226,7 @@ namespace World
 					cm.Keys.push_back({ m_CurrentTime, fov });
 					m_SelectedKeyIdx = cm.Keys.size() - 1;
 					SortKeysPreservingIndex(cm.Keys, m_SelectedKeyIdx);
-					m_Dirty = true;
+					m_Dirty = m_Changed = true;
 					EvaluateScene(host, m_CurrentTime, m_CurrentTime, m_Playing);
 				},
 				[&]()
@@ -2121,7 +2235,7 @@ namespace World
 					{
 						cm.Keys.erase(cm.Keys.begin() + static_cast<std::ptrdiff_t>(m_SelectedKeyIdx));
 						if (m_SelectedKeyIdx >= cm.Keys.size() && !cm.Keys.empty()) m_SelectedKeyIdx = cm.Keys.size() - 1;
-						m_Dirty = true;
+						m_Dirty = m_Changed = true;
 						deletedKey = true;
 					}
 				});
@@ -2135,7 +2249,7 @@ namespace World
 				{
 					key.Time = std::clamp(timeVal, 0.0f, maxT);
 					SortKeysPreservingIndex(cm.Keys, m_SelectedKeyIdx);
-					m_Dirty = true;
+					m_Dirty = m_Changed = true;
 					EvaluateScene(host, m_CurrentTime, m_CurrentTime, m_Playing);
 				}
 				float fovVal = key.FovDeg;
@@ -2143,7 +2257,7 @@ namespace World
 					drawLabelledField(Wui::Tr("panel.sequencer.field.fov", "FOV (°)")), fovVal, 0.5f, 10.0f, 150.0f, theme))
 				{
 					key.FovDeg = std::clamp(fovVal, 10.0f, 150.0f);
-					m_Dirty = true;
+					m_Dirty = m_Changed = true;
 					EvaluateScene(host, m_CurrentTime, m_CurrentTime, m_Playing);
 				}
 			}
@@ -2172,7 +2286,7 @@ namespace World
 					lt.Keys.push_back({ m_CurrentTime, inten, col });
 					m_SelectedKeyIdx = lt.Keys.size() - 1;
 					SortKeysPreservingIndex(lt.Keys, m_SelectedKeyIdx);
-					m_Dirty = true;
+					m_Dirty = m_Changed = true;
 					EvaluateScene(host, m_CurrentTime, m_CurrentTime, m_Playing);
 				},
 				[&]()
@@ -2181,7 +2295,7 @@ namespace World
 					{
 						lt.Keys.erase(lt.Keys.begin() + static_cast<std::ptrdiff_t>(m_SelectedKeyIdx));
 						if (m_SelectedKeyIdx >= lt.Keys.size() && !lt.Keys.empty()) m_SelectedKeyIdx = lt.Keys.size() - 1;
-						m_Dirty = true;
+						m_Dirty = m_Changed = true;
 						deletedKey = true;
 					}
 				});
@@ -2195,7 +2309,7 @@ namespace World
 				{
 					key.Time = std::clamp(timeVal, 0.0f, maxT);
 					SortKeysPreservingIndex(lt.Keys, m_SelectedKeyIdx);
-					m_Dirty = true;
+					m_Dirty = m_Changed = true;
 					EvaluateScene(host, m_CurrentTime, m_CurrentTime, m_Playing);
 				}
 				float intVal = key.Intensity;
@@ -2203,7 +2317,7 @@ namespace World
 					drawLabelledField(Wui::Tr("panel.sequencer.field.intensity", "Intensity")), intVal, 0.2f, 0.0f, 1000.0f, theme))
 				{
 					key.Intensity = std::max(0.0f, intVal);
-					m_Dirty = true;
+					m_Dirty = m_Changed = true;
 					EvaluateScene(host, m_CurrentTime, m_CurrentTime, m_Playing);
 				}
 				glm::vec4 rgba(key.Color, 1.0f);
@@ -2212,7 +2326,7 @@ namespace World
 					drawLabelledField(Wui::Tr("panel.sequencer.field.color", "Color (RGB)")), rgba, theme))
 				{
 					key.Color = glm::clamp(glm::vec3(rgba), glm::vec3(0.0f), glm::vec3(1.0f));
-					m_Dirty = true;
+					m_Dirty = m_Changed = true;
 					EvaluateScene(host, m_CurrentTime, m_CurrentTime, m_Playing);
 				}
 			}
@@ -2235,17 +2349,17 @@ namespace World
 				drawLabelledField(Wui::Tr("panel.sequencer.field.time", "Time (s)")), timeVal, 0.05f, 0.0f, maxT, theme))
 			{
 				ev.Time = std::clamp(timeVal, 0.0f, maxT);
-				m_Dirty = true;
+				m_Dirty = m_Changed = true;
 			}
 			const Wui::WuiId evNameId = MakeSeqId("seq.pop.ev.name", m_SelectedTrackIdx);
 			if (Wui::TextField(ctx, evNameId, drawLabelledField(Wui::Tr("panel.sequencer.field.event_name", "Event Name")), ev.EventName, theme))
-				m_Dirty = true;
+				m_Dirty = m_Changed = true;
 			if (ctx.Focus() == evNameId)
 				ctx.SetTextInputActive(true);
 
 			const Wui::WuiId evPayloadId = MakeSeqId("seq.pop.ev.load", m_SelectedTrackIdx);
 			if (Wui::TextField(ctx, evPayloadId, drawLabelledField(Wui::Tr("panel.sequencer.field.payload", "Payload")), ev.Payload, theme))
-				m_Dirty = true;
+				m_Dirty = m_Changed = true;
 			if (ctx.Focus() == evPayloadId)
 				ctx.SetTextInputActive(true);
 
@@ -2269,7 +2383,7 @@ namespace World
 					Wui::Tr("panel.sequencer.field.bone.tip", "Skeleton bone name overridden by this track.")),
 				bt.BoneName, theme))
 			{
-				m_Dirty = true;
+				m_Dirty = m_Changed = true;
 			}
 			if (ctx.Focus() == bpBoneId)
 				ctx.SetTextInputActive(true);
@@ -2290,7 +2404,7 @@ namespace World
 					bt.Keys.push_back(nextKey);
 					m_SelectedKeyIdx = bt.Keys.size() - 1;
 					SortKeysPreservingIndex(bt.Keys, m_SelectedKeyIdx);
-					m_Dirty = true;
+					m_Dirty = m_Changed = true;
 					EvaluateScene(host, m_CurrentTime, m_CurrentTime, m_Playing);
 				},
 				[&]()
@@ -2299,7 +2413,7 @@ namespace World
 					{
 						bt.Keys.erase(bt.Keys.begin() + static_cast<std::ptrdiff_t>(m_SelectedKeyIdx));
 						if (m_SelectedKeyIdx >= bt.Keys.size() && !bt.Keys.empty()) m_SelectedKeyIdx = bt.Keys.size() - 1;
-						m_Dirty = true;
+						m_Dirty = m_Changed = true;
 						deletedKey = true;
 					}
 				});
@@ -2313,7 +2427,7 @@ namespace World
 				{
 					key.Time = std::clamp(timeVal, 0.0f, maxT);
 					SortKeysPreservingIndex(bt.Keys, m_SelectedKeyIdx);
-					m_Dirty = true;
+					m_Dirty = m_Changed = true;
 					EvaluateScene(host, m_CurrentTime, m_CurrentTime, m_Playing);
 				}
 				glm::vec3 posVal = key.LocalTranslation;
@@ -2321,7 +2435,7 @@ namespace World
 					drawLabelledField(Wui::Tr("panel.sequencer.field.position", "Position (m)")), posVal, 0.01f, -1000.0f, 1000.0f, theme, 0))
 				{
 					key.LocalTranslation = posVal;
-					m_Dirty = true;
+					m_Dirty = m_Changed = true;
 					EvaluateScene(host, m_CurrentTime, m_CurrentTime, m_Playing);
 				}
 				glm::vec3 rotVal = glm::degrees(glm::eulerAngles(SafeNormalizeBoneQuat(key.LocalRotation)));
@@ -2329,7 +2443,7 @@ namespace World
 					drawLabelledField(Wui::Tr("panel.sequencer.field.rotation", "Rotation (°)")), rotVal, 0.5f, -360.0f, 360.0f, theme, 0))
 				{
 					key.LocalRotation = SafeNormalizeBoneQuat(glm::quat(glm::radians(rotVal)));
-					m_Dirty = true;
+					m_Dirty = m_Changed = true;
 					EvaluateScene(host, m_CurrentTime, m_CurrentTime, m_Playing);
 				}
 				glm::vec3 sclVal = key.LocalScale;
@@ -2337,7 +2451,7 @@ namespace World
 					drawLabelledField(Wui::Tr("panel.sequencer.field.scale", "Scale")), sclVal, 0.02f, 0.001f, 100.0f, theme, 0))
 				{
 					key.LocalScale = sclVal;
-					m_Dirty = true;
+					m_Dirty = m_Changed = true;
 					EvaluateScene(host, m_CurrentTime, m_CurrentTime, m_Playing);
 				}
 			}
@@ -2434,7 +2548,7 @@ namespace World
 				m_SelectedTrackIdx = m_ContextTrackIdx;
 				m_SelectedKeyIdx = tr.Keys.size() - 1;
 				SortKeysPreservingIndex(tr.Keys, m_SelectedKeyIdx);
-				m_Dirty = true;
+				m_Dirty = m_Changed = true;
 			}
 			else if (m_ContextKind == TrackKind::Morph && m_ContextTrackIdx < m_Sequence.MorphTracks.size())
 			{
@@ -2444,7 +2558,7 @@ namespace World
 				m_SelectedTrackIdx = m_ContextTrackIdx;
 				m_SelectedKeyIdx = mr.Keys.size() - 1;
 				SortKeysPreservingIndex(mr.Keys, m_SelectedKeyIdx);
-				m_Dirty = true;
+				m_Dirty = m_Changed = true;
 			}
 			else if (m_ContextKind == TrackKind::Camera && m_ContextTrackIdx < m_Sequence.CameraTracks.size())
 			{
@@ -2454,7 +2568,7 @@ namespace World
 				m_SelectedTrackIdx = m_ContextTrackIdx;
 				m_SelectedKeyIdx = cm.Keys.size() - 1;
 				SortKeysPreservingIndex(cm.Keys, m_SelectedKeyIdx);
-				m_Dirty = true;
+				m_Dirty = m_Changed = true;
 			}
 			else if (m_ContextKind == TrackKind::Light && m_ContextTrackIdx < m_Sequence.LightTracks.size())
 			{
@@ -2464,7 +2578,7 @@ namespace World
 				m_SelectedTrackIdx = m_ContextTrackIdx;
 				m_SelectedKeyIdx = lt.Keys.size() - 1;
 				SortKeysPreservingIndex(lt.Keys, m_SelectedKeyIdx);
-				m_Dirty = true;
+				m_Dirty = m_Changed = true;
 			}
 			else if (m_ContextKind == TrackKind::BonePose && m_ContextTrackIdx < m_Sequence.BonePoseTracks.size())
 			{
@@ -2482,7 +2596,7 @@ namespace World
 				m_SelectedTrackIdx = m_ContextTrackIdx;
 				m_SelectedKeyIdx = bt.Keys.size() - 1;
 				SortKeysPreservingIndex(bt.Keys, m_SelectedKeyIdx);
-				m_Dirty = true;
+				m_Dirty = m_Changed = true;
 			}
 			ctx.ClosePopup(menuId);
 		}
@@ -2518,6 +2632,7 @@ namespace World
 
 		EnsureValidSelection();
 
+		ctx.SetEditBinding(Wui::HashId(m_Key.c_str()), 0);
 		Entity curSel = host.GetSelectedEntity();
 		if (curSel != m_LastObservedSelectedEntity)
 		{
@@ -3277,13 +3392,13 @@ namespace World
 						tr.Keys.push_back({ m_CurrentTime, loc, rot, scl });
 						m_SelectedKeyIdx = tr.Keys.size() - 1;
 						SortKeysPreservingIndex(tr.Keys, m_SelectedKeyIdx);
-						m_Dirty = true;
+						m_Dirty = m_Changed = true;
 						EvaluateScene(host, m_CurrentTime, m_CurrentTime, m_Playing);
 					}, deleted);
 				if (deleted)
 				{
 					m_Sequence.TransformTracks.erase(m_Sequence.TransformTracks.begin() + static_cast<std::ptrdiff_t>(trackIndex));
-					m_Dirty = true;
+					m_Dirty = m_Changed = true;
 					EnsureValidSelection();
 					--trackIndex;
 					curY += rowStep;
@@ -3313,13 +3428,13 @@ namespace World
 						mr.Keys.push_back({ m_CurrentTime, mr.Keys.empty() ? 1.0f : mr.Keys.back().Weight });
 						m_SelectedKeyIdx = mr.Keys.size() - 1;
 						SortKeysPreservingIndex(mr.Keys, m_SelectedKeyIdx);
-						m_Dirty = true;
+						m_Dirty = m_Changed = true;
 						EvaluateScene(host, m_CurrentTime, m_CurrentTime, m_Playing);
 					}, deleted);
 				if (deleted)
 				{
 					m_Sequence.MorphTracks.erase(m_Sequence.MorphTracks.begin() + static_cast<std::ptrdiff_t>(trackIndex));
-					m_Dirty = true;
+					m_Dirty = m_Changed = true;
 					EnsureValidSelection();
 					--trackIndex;
 					curY += rowStep;
@@ -3356,13 +3471,13 @@ namespace World
 						bt.Keys.push_back(nextKey);
 						m_SelectedKeyIdx = bt.Keys.size() - 1;
 						SortKeysPreservingIndex(bt.Keys, m_SelectedKeyIdx);
-						m_Dirty = true;
+						m_Dirty = m_Changed = true;
 						EvaluateScene(host, m_CurrentTime, m_CurrentTime, m_Playing);
 					}, deleted);
 				if (deleted)
 				{
 					m_Sequence.BonePoseTracks.erase(m_Sequence.BonePoseTracks.begin() + static_cast<std::ptrdiff_t>(trackIndex));
-					m_Dirty = true;
+					m_Dirty = m_Changed = true;
 					EnsureValidSelection();
 					--trackIndex;
 					curY += rowStep;
@@ -3389,9 +3504,9 @@ namespace World
 					cl.TargetEntityName, cl.TargetEntityName, false, [] {}, deleted);
 				if (deleted)
 				{
-					m_AssetHistory.Clear();
+
 					m_Sequence.AnimationSpans.erase(m_Sequence.AnimationSpans.begin() + static_cast<std::ptrdiff_t>(trackIndex));
-					m_Dirty = true;
+					m_Dirty = m_Changed = true;
 					EnsureValidSelection();
 					--trackIndex;
 					curY += rowStep;
@@ -3480,13 +3595,13 @@ namespace World
 						cm.Keys.push_back({ m_CurrentTime, fov });
 						m_SelectedKeyIdx = cm.Keys.size() - 1;
 						SortKeysPreservingIndex(cm.Keys, m_SelectedKeyIdx);
-						m_Dirty = true;
+						m_Dirty = m_Changed = true;
 						EvaluateScene(host, m_CurrentTime, m_CurrentTime, m_Playing);
 					}, deleted);
 				if (deleted)
 				{
 					m_Sequence.CameraTracks.erase(m_Sequence.CameraTracks.begin() + static_cast<std::ptrdiff_t>(trackIndex));
-					m_Dirty = true;
+					m_Dirty = m_Changed = true;
 					EnsureValidSelection();
 					--trackIndex;
 					curY += rowStep;
@@ -3516,13 +3631,13 @@ namespace World
 						lt.Keys.push_back({ m_CurrentTime, inten, col });
 						m_SelectedKeyIdx = lt.Keys.size() - 1;
 						SortKeysPreservingIndex(lt.Keys, m_SelectedKeyIdx);
-						m_Dirty = true;
+						m_Dirty = m_Changed = true;
 						EvaluateScene(host, m_CurrentTime, m_CurrentTime, m_Playing);
 					}, deleted);
 				if (deleted)
 				{
 					m_Sequence.LightTracks.erase(m_Sequence.LightTracks.begin() + static_cast<std::ptrdiff_t>(trackIndex));
-					m_Dirty = true;
+					m_Dirty = m_Changed = true;
 					EnsureValidSelection();
 					--trackIndex;
 					curY += rowStep;
@@ -3548,7 +3663,7 @@ namespace World
 				if (deleted)
 				{
 					m_Sequence.Events.erase(m_Sequence.Events.begin() + static_cast<std::ptrdiff_t>(trackIndex));
-					m_Dirty = true;
+					m_Dirty = m_Changed = true;
 					EnsureValidSelection();
 					--trackIndex;
 					curY += rowStep;
@@ -3651,7 +3766,7 @@ namespace World
 					m_SelectedKind = m_DragKeyKind;
 					m_SelectedTrackIdx = m_DragKeyTrackIdx;
 					m_SelectedKeyIdx = m_DragKeyIdx;
-					m_Dirty = true;
+					m_Dirty = m_Changed = true;
 					EvaluateScene(host, m_CurrentTime, m_CurrentTime, m_Playing);
 				}
 			}
@@ -3687,7 +3802,7 @@ namespace World
 					span.StartTime = m_ClipDragOrigStart;
 					SequencerTimeline::ResizeClipSpanEnd(span, m_ClipDragOrigEnd + delta, maxT);
 				}
-				m_Dirty = true;
+				m_Dirty = m_Changed = true;
 				EvaluateScene(host, m_CurrentTime, m_CurrentTime, m_Playing);
 			}
 		}
@@ -3713,5 +3828,6 @@ namespace World
 		DrawMorePopover(ctx, moreRect, host, theme);
 		DrawEditPopover(ctx, host, theme);
 		DrawTimelineContextMenu(ctx, host, theme);
+		Capture(ctx.Input().MouseDown[0]);
 	}
 }

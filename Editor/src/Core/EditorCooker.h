@@ -10,10 +10,27 @@ namespace World::Editor
 	{
 		std::filesystem::path PublishDir;
 		std::filesystem::path StartSceneOverride;
+		// Empty for command-line cooks. Interactive cooks pin the previewed inputs.
+		std::filesystem::path ApprovedModule, ApprovedManifest;
+		std::filesystem::file_time_type ModuleTime {}, ManifestTime {};
+		std::string SceneVersion;
 		bool CheckOnly = false;
 		bool StripSourceTextures = false;
 		std::vector<std::string> Languages;
 	};
+
+	struct CookPreview
+	{
+		CookOptions Options;
+		std::filesystem::path Startup, Current;
+		std::string StartupVersion, CurrentVersion;
+		bool Open = false, Fallback = false, Dirty = false;
+		bool AcceptModule = false, AcceptSaved = false;
+		int Selection = 0;
+		std::string Error;
+	};
+
+	CookPreview PreviewCook(const std::filesystem::path& output, const std::string& document, bool dirty);
 
 	struct CookResult
 	{

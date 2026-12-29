@@ -1,7 +1,11 @@
 #include "ContentBrowserPanel_Internal.h"
+#include "WUI/Panels/SpriteAssetSafety.h"
+#include "World/Asset/GltfImporter.h"
+#include "World/Renderer/Texture/TextureData.h"
 #include "WUI/Common/PanelTargets.h"
 #include "WUI/Common/AssetFavoritesService.h"
 #include "WUI/Common/ThemeAssetProtection.h"
+#include "WUI/Common/ImportedSourceRemoval.h"
 #include "World/Renderer/TextureAtlas.h"
 #include "World/Renderer/SpriteAnimation.h"
 #include "World/Renderer/Tilemap.h"
@@ -9,10 +13,41 @@
 namespace World
 {
 
+namespace ContentBrowserPanelDetail
+{
+	std::string BrowserDeletionError(const std::filesystem::path& root,
+		const std::set<std::filesystem::path>& targets, bool inspectFolders);
+}
+
 using namespace ContentBrowserPanelDetail;
 
 namespace
 {
+	bool PublishTexture(const std::filesystem::path& target, TextureAssetFile& file, std::string& message)
+	{
+		try
+		{
+			if (!LoadTextureDataFromMemory(file.Payload).Valid)
+				throw std::runtime_error(SpriteFiles::Text("图像无法解码", "Cannot decode image"));
+			SpriteFiles::Stage stage(target.parent_path());
+			if (!SaveTextureAssetFile(stage.File, file, message)) return false;
+			const auto verified = [&](const std::filesystem::path& path) {
+				TextureAssetFile loaded;
+				return LoadTextureAssetFile(path, loaded, message) && loaded.Settings.Identity.IsValid()
+					&& loaded.Settings.Identity == file.Settings.Identity && loaded.Payload == file.Payload;
+			};
+			if (!verified(stage.File)) throw std::runtime_error(SpriteFiles::WriteFailure());
+			stage.PublishNew(target); // Exclusive creation; a late arrival is never overwritten.
+			if (!verified(target)) throw std::runtime_error(SpriteFiles::WriteFailure());
+			return true;
+		}
+		catch (const std::exception& error)
+		{
+			message = target.generic_u8string() + " · " + error.what();
+			return false;
+		}
+	}
+
 	std::string ThemeAssetLockReason()
 	{
 		return Wui::Tr("panel.theme.asset_read_only", "This theme asset is read-only. Copy it to a writable project folder to edit it.");
@@ -323,6 +358,7 @@ void ContentBrowserPanel::ImportSourceToWtex(const std::filesystem::path& source
 		target.replace_extension(".wtex");
 		if (RejectThemeWrite(m_Host, target) || (removeSource && RejectThemeWrite(m_Host, sourcePath)))
 			return;
+		auto removal = removeSource ? std::make_unique<Editor::ImportedSourceRemoval>(sourcePath) : nullptr;
 		std::vector<uint8_t> payload;
 		{
 			std::ifstream input(sourcePath, std::ios::binary | std::ios::ate);
@@ -346,37 +382,20 @@ void ContentBrowserPanel::ImportSourceToWtex(const std::filesystem::path& source
 			}
 		}
 
+		target = MakeUniqueFileName(target.parent_path(), target.filename().string());
+		if (RejectThemeWrite(m_Host, target)) return;
 		TextureAssetFile container;
-		std::string existingErr;
-		std::error_code existsEc;
-		if (std::filesystem::is_regular_file(target, existsEc))
-		{
-			TextureAssetFile existing;
-			if (LoadTextureAssetFile(target, existing, existingErr))
-				container.Settings = existing.Settings;
-		}
 		container.Payload = std::move(payload);
 		std::string saveError;
-		if (!SaveTextureAssetFile(target, container, saveError))
+		if (!PublishTexture(target, container, saveError))
 		{
 			NotifyAssetFailure(saveError);
 			WLD_CORE_WARN("[texture] import to .wtex failed: {0}", saveError);
 			return;
 		}
-		if (removeSource)
-		{
-			std::error_code rmEc;
-			for (int attempt = 0; attempt < 5; ++attempt)
-			{
-				rmEc.clear();
-				if (std::filesystem::remove(sourcePath, rmEc) || !rmEc)
-					break;
-				std::this_thread::sleep_for(std::chrono::milliseconds(15));
-			}
-			if (rmEc)
-				WLD_CORE_WARN("[texture] imported '{0}' to .wtex, but failed to remove source: {1}",
-					sourcePath.generic_string(), rmEc.message());
-		}
+		const bool kept = removal && !removal->RemoveIfUnchanged(container.Payload);
+		removal.reset();
+		if (kept) removeSource = false;
 		NotifyAssetWritten(target);
 		m_TextureBadges.erase(sourcePath);
 		m_TextureBadges.erase(target);
@@ -388,6 +407,9 @@ void ContentBrowserPanel::ImportSourceToWtex(const std::filesystem::path& source
 			assetLogical = target.generic_string();
 		m_Host.Notify(Wui::TrFormat("panel.content_browser.notice.texture_asset_created",
 			"Created {asset}", { { "asset", assetLogical } }));
+		if (kept)
+			m_Host.Notify(SpriteFiles::Text("源文件已变更、被占用或无法移除，已保留 ", "Source kept (changed, in use or could not remove): ")
+				+ sourcePath.generic_u8string());
 		WLD_CORE_INFO("[texture] imported source '{0}' -> '{1}' (removedSource={2})",
 			sourcePath.generic_string(), assetLogical, removeSource ? "yes" : "no");
 		if (m_Ctx)
@@ -437,12 +459,14 @@ void ContentBrowserPanel::ImportTextureDialog(const std::filesystem::path& destD
 	}
 
 
-void ContentBrowserPanel::ImportDroppedTexture(const std::filesystem::path& source, const Wui::WuiRect& panelRect){
+void ContentBrowserPanel::ImportDroppedTexture(const std::filesystem::path& source, const Wui::WuiRect& panelRect,
+	const std::filesystem::path& plannedTarget){
 		std::filesystem::path destination = m_Model.Current;
 		const bool overBrowser = m_Ctx != nullptr && m_Ctx->IsHovered(panelRect);
 		if (!overBrowser || !IsWithinOrEqual(destination, m_Model.Root))
 			destination = m_Model.Root / "textures";
-		if (RejectThemeWrite(m_Host, destination)) return;
+		if (!plannedTarget.empty()) destination = plannedTarget.parent_path();
+		if (!IsWithinOrEqual(destination, m_Model.Root) || RejectThemeWrite(m_Host, destination)) return;
 		std::error_code directoryError;
 		std::filesystem::create_directories(destination, directoryError);
 		if (directoryError)
@@ -476,12 +500,13 @@ void ContentBrowserPanel::ImportDroppedTexture(const std::filesystem::path& sour
 			NotifyAssetFailure("Cannot read dropped image bytes: " + source.generic_string());
 			return;
 		}
-		const std::filesystem::path target = MakeUniqueFileName(destination, source.stem().string() + ".wtex");
+		const std::filesystem::path target = plannedTarget.empty()
+			? MakeUniqueFileName(destination, source.stem().string() + ".wtex") : plannedTarget;
 		if (RejectThemeWrite(m_Host, target)) return;
 		TextureAssetFile container;
 		container.Payload = std::move(payload);
 		std::string saveError;
-		if (!SaveTextureAssetFile(target, container, saveError))
+		if (!PublishTexture(target, container, saveError))
 		{
 			NotifyAssetFailure(saveError);
 			WLD_CORE_WARN("[drop] texture import failed for '{0}': {1}", target.generic_string(), saveError);
@@ -791,74 +816,123 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 			OpenNewShaderModal(ctx);
 			m_NewShaderPendingDir.clear();
 		}
-		if (Wui::WuiAccessibility::Get().Enabled())
+
 		{
-			std::string selectedText;
-			if (!m_Model.LastSelected.empty())
+			const auto previewId = Wui::HashId("browser.import.preview");
+			bool execute = false;
+			if (m_DropImports.empty() && !ctx.Modal())
 			{
-				std::error_code selectionError;
-				const std::filesystem::path relative =
-					std::filesystem::relative(m_Model.LastSelected, m_Model.Root, selectionError);
-				selectedText = selectionError ? m_Model.LastSelected.generic_string()
-					: relative.generic_string();
+				auto dropped = Application::Get().GetWindow().ConsumeDroppedFiles();
+				AppendInjectedDroppedFiles(dropped);
+				m_DropRoot = m_Model.Root;
+				std::set<std::string> reserved;
+				for (const auto& path : dropped)
+				{
+					const std::filesystem::path source(path);
+					const auto ext = LowerExtension(source);
+					const bool model = ext == ".gltf" || ext == ".glb" || ext == ".obj" || ext == ".fbx";
+					if (!model && !IsTextureSourcePath(source))
+					{
+						host.Notify(Wui::Tr("panel.content_browser.drop.unsupported", "Unsupported file type: ") + ext);
+						continue;
+					}
+					auto folder = m_Model.Current;
+					if (!IsWithinOrEqual(folder, m_Model.Root) || (!model && !ctx.IsHovered(rect)))
+						folder = m_Model.Root / (model ? "models" : "textures");
+					if (model && folder == m_Model.Root) folder /= "models";
+					if (RejectThemeWrite(host, folder)) continue;
+					const auto file = model ? std::filesystem::path(Asset::ModelImportFileName(source))
+						: std::filesystem::path(source.stem().string() + ".wtex");
+					auto target = folder / file;
+					std::error_code ec;
+					const auto taken = [&](const std::filesystem::path& f) {
+						return reserved.count(LowerAscii(f.generic_u8string())) || std::filesystem::exists(f, ec);
+					};
+					for (size_t suffix = model ? 2 : 1; !ec && taken(target); ++suffix)
+					{
+						const auto stem = file.stem().string();
+						if (model)
+						{
+							do { target = folder / (stem + "_" + std::to_string(suffix++)) / file; }
+							while (!ec && taken(target.parent_path()));
+							--suffix;
+						}
+						else target = folder / (stem + "-" + std::to_string(suffix) + ".wtex");
+					}
+					if (ec || !IsWithinOrEqual(target, m_DropRoot) || RejectThemeWrite(host, target))
+					{
+						host.Notify(source.generic_u8string() + " · " + (ec ? ec.message() : SpriteFiles::WriteFailure()));
+						continue;
+					}
+					reserved.insert(LowerAscii(target.generic_u8string()));
+					if (model) reserved.insert(LowerAscii(target.parent_path().generic_u8string()));
+					m_DropImports.push_back({source, target, model, target != folder / file});
+				}
+				if (!m_DropImports.empty())
+				{
+					m_ImportScroll = 0;
+					execute = m_DropImports.size() == 1 && !m_DropImports.front().Renamed;
+					if (!execute) ctx.SetModal(previewId);
+				}
 			}
-			Wui::WuiAccessNode node;
-			node.Id = Wui::HashId("browser.selection");
-			node.Window = Wui::WuiAccessibility::Get().CurrentWindow();
-			node.Panel = Wui::WuiAccessibility::Get().CurrentPanel();
-			node.Kind = "text";
-			node.Label = Wui::Tr("panel.content_browser.selection", "Selected asset");
-			node.Value = selectedText;
-			node.Tooltip = Wui::Tr("panel.content_browser.selection.tooltip",
-				"Logical path of the selected asset (empty = nothing selected)");
-			node.Rect = rect;
-			node.Enabled = true;
-			node.Interactive = false;
-			Wui::WuiAccessibility::Get().Register(node);
-		}
-		{
-			std::vector<std::string> dropped = Application::Get().GetWindow().ConsumeDroppedFiles();
-			AppendInjectedDroppedFiles(dropped);
-			for (const std::string& droppedPath : dropped)
+			if (!m_DropImports.empty() && !execute)
 			{
-				const std::filesystem::path source(droppedPath);
-				const std::string extension = LowerExtension(source);
-				if (extension == ".gltf" || extension == ".glb" || extension == ".obj" || extension == ".fbx")
+				Wui::ModalFrameDesc desc;
+				desc.Id = previewId;
+				desc.Title = SpriteFiles::Text("导入预览 · 重名时保留两份", "Import preview · Keep both on conflict");
+				desc.Size = {680, 340};
+				Wui::WuiRect frame;
+				bool escape = false;
+				if (Wui::BeginModalFrame(ctx, desc, &frame, &escape, theme))
 				{
-					if (RejectThemeWrite(m_Host, m_Model.Current)) continue;
-					std::error_code destError;
-					const std::filesystem::path destRelative =
-						std::filesystem::relative(m_Model.Current, m_Model.Root, destError);
-					const std::string destination =
-						(destError || destRelative == ".") ? std::string() : destRelative.generic_string();
+					const Wui::WuiRect list {frame.X + 16, frame.Y + 44, frame.W - 32, frame.H - 104};
+					Wui::BeginScrollArea(ctx, list, 52.f * m_DropImports.size(), m_ImportScroll, theme, Wui::HashId("browser.import.rows"));
+					float y = list.Y - m_ImportScroll;
+					size_t detailIndex = 0;
+					for (const auto& item : m_DropImports)
+					{
+						const auto details = [&](const std::string& text, const Wui::WuiColor& color) {
+							const Wui::WuiRect line {list.X, y, list.W, 24};
+							SpriteFiles::Readout(ctx, "browser.import.detail." + std::to_string(detailIndex++), line, text, color, theme.FontSizeBody);
+							Wui::Tooltip(ctx, line, text);
+							y += 24;
+						};
+						details(item.Source.generic_u8string(), theme.TextMuted);
+						details((item.Renamed ? SpriteFiles::Text("重名，改为 ", "Conflict, keep as ") : "→ ")
+							+ item.Target.lexically_relative(m_DropRoot).generic_u8string(), item.Renamed ? theme.Warning : theme.Text);
+						y += 4;
+					}
+					Wui::EndScrollArea(ctx);
+					const auto choice = Wui::ModalFooter(ctx, frame, SpriteFiles::Text("导入", "Import"),
+						SpriteFiles::Text("取消", "Cancel"), Wui::HashId("browser.import.confirm"),
+						Wui::HashId("browser.import.cancel"), m_Model.Root == m_DropRoot, theme);
+					if (choice != Wui::ModalResult::None || escape)
+					{
+						execute = choice == Wui::ModalResult::Confirm && !escape;
+						if (!execute) m_DropImports.clear();
+						ctx.ClearModal();
+					}
+					Wui::EndModalFrame(ctx);
+				}
+			}
+			if (execute)
+			{
+				for (const auto& item : m_DropImports)
+				{
+					if (!item.Model)
+					{
+						ImportDroppedTexture(item.Source, rect, item.Target);
+						continue;
+					}
+					const auto dest = item.Target.parent_path().lexically_relative(m_DropRoot).generic_string();
 					std::string message;
-					if (!m_Host.RequestImportModelFileToAsync(source.string(), destination, m_Model.Root,
-						m_Model.Scope == BrowserRootScope::EngineContent, &message))
-					{
-						WLD_CORE_WARN("[drop] Failed to import '{0}': {1}", droppedPath, message);
-						if (m_Ctx) m_Ctx->RecordOp("browser", "drop-import-failed",
-							source.filename().string(), message);
-					}
-					else if (m_Ctx)
-					{
-						m_Ctx->RecordOp("browser", "drop-import-queued", source.filename().string(), message);
-					}
+					const bool queued = host.RequestImportModelFileToAsync(item.Source.string(), dest, m_DropRoot,
+						m_Model.Scope == BrowserRootScope::EngineContent, &message);
+					if (!queued) NotifyAssetFailure(item.Source.generic_u8string() + " · " + message);
+					ctx.RecordOp("browser", queued ? "drop-import-queued" : "drop-import-failed",
+						item.Source.filename().string(), message);
 				}
-				else if (IsTextureSourcePath(source))
-				{
-					ImportDroppedTexture(source, rect);
-				}
-				else
-				{
-					const std::string message = Wui::Tr("panel.content_browser.drop.unsupported",
-						"Unsupported file type: ") + extension
-						+ Wui::Tr("panel.content_browser.drop.unsupported_hint",
-							"(drop .gltf / .glb / .obj / .fbx to import a model, or .png / .jpg / .jpeg / .tga / .bmp "
-							"to import a texture)");
-					WLD_CORE_WARN("[drop] {0}", message);
-					if (m_Ctx) m_Ctx->RecordOp("browser", "drop-rejected",
-						source.filename().string(), message);
-				}
+				m_DropImports.clear();
 			}
 		}
 		if (m_TextureEpoch != host.TextureEpoch())
@@ -883,14 +957,22 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 
 		// EndFrame accepts a drop before dispatching queued clicks. A root
 		// switch in that batch must finish the move against the old root.
-		const auto acceptFileDrop = [this, &ctx]
+		struct FileDragOrigin
+		{
+			std::filesystem::path Root, Directory, File;
+			std::string Payload;
+		};
+		auto& origin = ctx.Persist<FileDragOrigin>(Wui::HashId("browser.file.drag.origin"), {});
+		const auto acceptFileDrop = [this, &ctx, origin]
 		{
 			std::string payload;
 			if (m_Model.PendingDropDest.empty() || !ctx.AcceptDrop(&payload, "file:"))
 				return;
-			if (m_Model.Scope != BrowserRootScope::ProjectPlugins)
+			if (m_Model.Scope != BrowserRootScope::ProjectPlugins && m_Model.Scope != BrowserRootScope::ProjectSources
+				&& origin.Root == m_Model.Root && origin.Directory == m_Model.Current && origin.Payload == payload
+				&& IsWithinOrEqual(origin.File, m_Model.Root) && IsWithinOrEqual(m_Model.PendingDropDest, m_Model.Root))
 			{
-				const std::filesystem::path dragged = Editor::ResolveTextureDiskPath(m_Model.Root, payload.substr(5));
+				const auto& dragged = origin.File;
 				const std::filesystem::path dest = m_Model.PendingDropDest;
 				auto sameOrAncestor = [](const std::filesystem::path& a, const std::filesystem::path& b)
 				{
@@ -907,13 +989,18 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 				};
 				const bool samePath = dragged == dest;
 				const bool sameParent = dragged.parent_path() == dest;
-				const bool intoOwnSubtree = std::filesystem::is_directory(dragged) && !samePath && sameOrAncestor(dragged, dest);
+				const bool intoOwnSubtree = !samePath && sameOrAncestor(dragged, dest);
 				if (!samePath && !sameParent && !intoOwnSubtree)
 				{
 					const std::filesystem::path movedTo = dest / dragged.filename();
 					try
 					{
 						std::string moveError;
+						const auto blocked = BrowserDeletionError(m_Model.Root, {dragged}, true);
+						if (!blocked.empty()) throw std::runtime_error(blocked);
+						if (std::filesystem::relative(dest, m_Model.Root) != dest.lexically_relative(m_Model.Root)
+							|| !std::filesystem::is_directory(dest))
+							throw std::runtime_error(SpriteFiles::Text("目标目录已变更，未移动。", "Destination changed. Nothing moved."));
 						if (Editor::ContainsProtectedThemeAssets(dragged) || Editor::IsProtectedThemeAsset(movedTo))
 							throw std::runtime_error(ThemeAssetLockReason());
 						if (!UiAssetOperations::Move(dragged, movedTo, &moveError))
@@ -975,6 +1062,7 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 				std::string logical = path.lexically_relative(m_Model.Root).generic_u8string();
 				if (m_Model.Scope == BrowserRootScope::EngineContent)
 					logical = "engine/" + logical;
+				origin = { m_Model.Root, m_Model.Current, path, "file:" + logical };
 				ctx.BeginDrag(PanelTargets::Id("browser.drag." + logical), "file:" + logical);
 			}
 			ctx.SetCursor(Wui::WuiCursor::Hand);
@@ -1029,6 +1117,7 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 				&& m_Model.HistoryIndex < static_cast<int>(m_Model.History.size()) - 1)
 			{
 				++m_Model.HistoryIndex;
+				m_Model.PendingDropDest.clear();
 				m_Model.Current = m_Model.History[m_Model.HistoryIndex];
 				m_Model.Selected.clear();
 				m_Model.LastSelected.clear();
@@ -1581,6 +1670,7 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 			const bool treeThemeLocked = Editor::IsProtectedThemeAsset(m_TreeMenuPath);
 			const bool treeReadOnlyScope = treeSourcesScope || treePluginsScope || treeThemeLocked;
 			const bool treeContainsLocked = treeThemeLocked || Editor::ContainsProtectedThemeAssets(m_TreeMenuPath);
+			const auto treeDeleteError = BrowserDeletionError(m_Model.Root, {m_TreeMenuPath}, false);
 			const std::string treeLockedReason = treeContainsLocked ? ThemeAssetLockReason() : Wui::Tr("panel.content_browser.src.locked_reason",
 				"C++ sources are built by CMake — rename or delete them in Visual Studio or File Explorer.");
 			struct TreeMenuItemLoc
@@ -1645,8 +1735,9 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 				const auto* icon = danger ? "remove" : item.Id == Wui::HashId("browser.tree.menu.rename") ? "rename"
 					: item.Id == Wui::HashId("browser.tree.menu.newfolder") ? "folder"
 					: item.Id == Wui::HashId("browser.tree.menu.openinexplorer") ? "locate" : "";
-				commands.push_back({ item.Id, item.Label, icon, {}, item.Enabled, danger, item.Action,
-					!item.Enabled && (treeReadOnlyScope || treeContainsLocked) ? treeLockedReason : std::string() });
+				const bool blocked = danger && !treeDeleteError.empty();
+				commands.push_back({ item.Id, item.Label, icon, {}, item.Enabled && !blocked, danger, item.Action,
+					blocked ? treeDeleteError : !item.Enabled && (treeReadOnlyScope || treeContainsLocked) ? treeLockedReason : std::string() });
 			}
 			RenderBrowserMenu(ctx, treePopup, m_TreeMenuPos, commands, theme, "browser-tree");
 		}
@@ -1858,6 +1949,17 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 						return sortAscending ? order < 0 : order > 0;
 					});
 			}
+			// Intersect against every matching slice, including offscreen rows.
+			// This also clears stale selections when a search returns no results.
+			if (!m_Model.Selected.empty())
+			{
+				std::set<std::filesystem::path> retained;
+				for (const auto& slice : rebuilt)
+					if (m_Model.Selected.count(slice.Path)) retained.insert(slice.Path);
+				m_Model.Selected.swap(retained);
+			}
+			if (!m_Model.Selected.count(m_Model.LastSelected))
+				m_Model.LastSelected = m_Model.Selected.empty() ? std::filesystem::path{} : *m_Model.Selected.begin();
 			m_Model.SlicesDirty = false;
 			m_Model.CachedSlicesRevision = m_Model.ListingRevision;
 			m_Model.CachedSearching = searching;
@@ -1868,6 +1970,31 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 			m_Model.CachedSortColumn = sortColumn;
 			m_Model.CachedSortAscending = sortAscending;
 			m_Model.CachedScope = m_Model.Scope;
+		}
+		if (Wui::WuiAccessibility::Get().Enabled())
+		{
+			std::string selectedText;
+			if (!m_Model.LastSelected.empty())
+			{
+				std::error_code selectionError;
+				const std::filesystem::path relative =
+					std::filesystem::relative(m_Model.LastSelected, m_Model.Root, selectionError);
+				selectedText = selectionError ? m_Model.LastSelected.generic_string()
+					: relative.generic_string();
+			}
+			Wui::WuiAccessNode node;
+			node.Id = Wui::HashId("browser.selection");
+			node.Window = Wui::WuiAccessibility::Get().CurrentWindow();
+			node.Panel = Wui::WuiAccessibility::Get().CurrentPanel();
+			node.Kind = "text";
+			node.Label = Wui::Tr("panel.content_browser.selection", "Selected asset");
+			node.Value = selectedText;
+			node.Tooltip = Wui::Tr("panel.content_browser.selection.tooltip",
+				"Logical path of the selected asset (empty = nothing selected)");
+			node.Rect = rect;
+			node.Enabled = true;
+			node.Interactive = false;
+			Wui::WuiAccessibility::Get().Register(node);
 		}
 		const std::vector<BrowserSlice>& slices = m_Model.CachedSlices;
 
@@ -1927,7 +2054,8 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 				// event order, independent of the grid's current sort order.
 				ctx.QueueCommand([this, path, directory = m_Model.Current, ctrl = ctx.Input().Ctrl, shift = ctx.Input().Shift]
 				{
-					if (m_Model.Current != directory)
+					if (m_Model.Current != directory || std::none_of(m_Model.CachedSlices.begin(), m_Model.CachedSlices.end(),
+						[&path](const BrowserSlice& slice) { return slice.Path == path; }))
 						return;
 					if (ctrl)
 					{
@@ -2032,13 +2160,14 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 		if (fileRelease)
 			DeliverCrossWindowDrop(ctx, *fileRelease);
 		FinishFavoriteDrop(ctx, fileRelease);
-		if (!folders.empty() && ctx.IsDragActive(nullptr))
+		if (fileRelease && !folders.empty() && ctx.IsDragActive(nullptr)
+			&& origin.Root == m_Model.Root && origin.Directory == m_Model.Current && origin.Payload == filePayload)
 		{
 			// The legacy drop API samples MousePos synchronously. Test only
 			// the captured up edge, even if a later move is in the same frame.
 			auto& mouse = ctx.Input().MousePos;
 			const auto hover = mouse;
-			if (fileRelease) mouse = *fileRelease;
+			mouse = *fileRelease;
 			const auto target = std::find_if(folders.rbegin(), folders.rend(),
 				[&](const FolderTarget& folder) { return ctx.IsHovered(folder.Rect); });
 			if (target != folders.rend())
@@ -2119,7 +2248,7 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 						if (!LogicalPathFor(m_Model.ContextMenuPath, &logical))
 							logical = m_Model.ContextMenuPath.generic_string();
 						std::string message;
-						if (!m_Host.InstantiatePrefabAsset(logical, &message))
+						if (!m_Host.RequestPrefabPlacement(logical, 0, &message))
 							WLD_CORE_WARN("[prefab] instantiate failed: {0}", message);
 						else
 							WLD_CORE_INFO("[prefab] {0}", message);
@@ -2368,6 +2497,7 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 				? m_Model.ContextMenuPath : m_Model.Current);
 			auto imported = m_Model.ContextMenuPath;
 			const bool importLocked = textureSourceFile && Editor::IsProtectedThemeAsset(imported.replace_extension(".wtex"));
+			const auto deleteError = BrowserDeletionError(m_Model.Root, m_Model.Selected, false);
 			std::vector<BrowserCommand> commands;
 			for (auto& item : items)
 			{
@@ -2381,6 +2511,11 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 				{
 					item.Enabled = false;
 					item.Reason = ThemeAssetLockReason();
+				}
+				if (id == "delete" && !deleteError.empty())
+				{
+					item.Enabled = false;
+					item.Reason = deleteError;
 				}
 				const bool danger = id == "delete" || id == "import-wtex-remove" || id == "import-wmodel-remove";
 				const std::string icon = danger ? "remove" : id == "copy-path" ? "copy" : id == "reveal" ? "locate"
@@ -2468,8 +2603,20 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 		}
 
 		const Wui::WuiId deleteModal = Wui::HashId("browser.delete");
-		if (m_Model.ShowDeleteModal && (ctx.Modal() == 0 || ctx.Modal() == deleteModal))
-			ctx.SetModal(deleteModal);
+		if (m_Model.ShowDeleteModal && ctx.Modal() == 0)
+		{
+			m_DeletePreview = m_Model.Selected;
+			m_DeleteScroll = 0;
+			const auto blocked = BrowserDeletionError(m_Model.Root, m_DeletePreview, true);
+			if (!blocked.empty())
+			{
+				m_Host.Notify(blocked);
+				ctx.RecordOp("browser", "delete-blocked", blocked, "");
+				m_DeletePreview.clear();
+			}
+			m_Model.ShowDeleteModal = !m_DeletePreview.empty();
+			if (m_Model.ShowDeleteModal) ctx.SetModal(deleteModal);
+		}
 		else if (!m_Model.ShowDeleteModal && ctx.Modal() == deleteModal)
 			ctx.ClearModal();
 		Wui::WuiRect panel;
@@ -2477,17 +2624,32 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 		Wui::ModalFrameDesc frameDesc;
 		frameDesc.Id = deleteModal;
 		frameDesc.Title = Wui::Tr("panel.content_browser.delete_modal.title", "Delete Confirmation");
-		frameDesc.Size = { 380.0f, 160.0f };
+		frameDesc.Size = { 560, 256 };
 		if (Wui::BeginModalFrame(ctx, frameDesc, &panel, &escapePressed, theme))
 		{
 			const std::string delMsg = Wui::TrFormat("panel.content_browser.delete_modal.body",
 				"Delete {count} item(s)? This cannot be undone.",
-				{ { "count", std::to_string(m_Model.Selected.size()) } });
-			Label(ctx, { panel.X + 16, panel.Y + 48 }, delMsg, theme.Text, 14.0f);
+				{ { "count", std::to_string(m_DeletePreview.size()) } });
+			Label(ctx, { panel.X + 16, panel.Y + 44 }, delMsg, theme.Text, 14.0f);
+			const Wui::WuiRect list {panel.X + 16, panel.Y + 68, panel.W - 32, std::max(0.f, panel.H - 128)};
+			Wui::BeginScrollArea(ctx, list, 24.f * m_DeletePreview.size(), m_DeleteScroll, theme, Wui::HashId("browser.delete.list"));
+			float lineY = list.Y - m_DeleteScroll;
+			for (const auto& path : m_DeletePreview)
+			{
+				std::error_code ec;
+				const auto text = path.lexically_relative(m_Model.Root).generic_u8string()
+					+ (std::filesystem::is_directory(path, ec) ? SpriteFiles::Text("（包含所有子项）", " (including all contents)") : "");
+				const Wui::WuiRect line {list.X, lineY, list.W, 24};
+				SpriteFiles::Readout(ctx, "browser.delete.path." + path.generic_u8string(), line, text, theme.Text, theme.FontSizeBody);
+				Wui::Tooltip(ctx, line, path.generic_u8string());
+				lineY += 24;
+			}
+			Wui::EndScrollArea(ctx);
+			const bool unchanged = !m_DeletePreview.empty() && m_DeletePreview == m_Model.Selected;
 			const Wui::ModalResult result = Wui::ModalFooter(ctx, panel,
 				Wui::Tr("panel.content_browser.delete_modal.yes", "Yes"), Wui::Tr("panel.content_browser.delete_modal.no", "No"),
-				Wui::HashId("browser.delete.yes"), Wui::HashId("browser.delete.no"), true, theme);
-			if (result == Wui::ModalResult::Confirm)
+				Wui::HashId("browser.delete.yes"), Wui::HashId("browser.delete.no"), unchanged, theme);
+			if (result == Wui::ModalResult::Confirm && unchanged)
 			{
 				if (std::any_of(m_Model.Selected.begin(), m_Model.Selected.end(), Editor::ContainsProtectedThemeAssets))
 					m_Host.Notify(ThemeAssetLockReason());

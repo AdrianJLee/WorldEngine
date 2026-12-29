@@ -2,6 +2,7 @@
 #include "WUI/Panels/NetworkRulesEditor.h"
 
 #include "WUI/Common/EditorPanel.h"
+#include "WUI/Panels/MaterialEditorPanel_DraftIO.h"
 #include "World/Core/KeyCodes.h"
 #include "World/Network/NetFields.h"
 #include "World/Schema/SchemaRegistry.h"
@@ -20,6 +21,7 @@
 #include <filesystem>
 #include <fstream>
 #include <optional>
+#include <map>
 #include <sstream>
 #include <string_view>
 #include <unordered_map>
@@ -35,6 +37,7 @@ namespace World
 		using Wui::Tr;
 		using Wui::WuiRect;
 		constexpr int LastId = 65534;
+		constexpr size_t MaxRecoveryBytes = 32 * 1024 * 1024;
 		constexpr int MaxRules = 256, MaxServices = 64;
 		constexpr int MaxUdp = 65507, MaxBody = 1048576, MaxDownload = 67108864;
 		constexpr int MaxRate = 10000, MaxBandwidth = 16777216, MessageOverhead = 25;
@@ -198,7 +201,14 @@ namespace World
 			bool Default() const { return !Rate && !Bandwidth && Priority == 1; }
 		};
 
-		struct Entry
+		struct EndpointDraft
+		{
+			std::string Host = "localhost", Path = "/";
+			bool AllowInsecure = false;
+			int Port = 443, Body = 65536, Download = MaxBody, Timeout = 10000, Concurrency = 4, Retries = 0;
+		};
+
+		struct Entry : EndpointDraft
 		{
 			std::string Name;
 			int Type = 0;
@@ -217,9 +227,8 @@ namespace World
 				const Network::FieldBinding binding { Binding.substr(0, dot), Binding.substr(dot+1), ValueType, OwnerOnly };
 				return binding.Valid(static_cast<uint32_t>(Limit));
 			}
-			std::string Host = "localhost", Path = "/";
-			bool AllowInsecure = false;
-			int Port = 443, Body = 65536, Download = MaxBody, Timeout = 10000, Concurrency = 4, Retries = 0;
+			// Inactive endpoints belong to local recovery and undo, never to the runtime file.
+			std::map<int, EndpointDraft> Endpoints;
 			std::shared_ptr<const std::string> Extra;
 			bool Secure() const { return Type <= 1; }
 			bool Udp() const { return Type == 5; }
@@ -775,6 +784,7 @@ namespace World
 			std::optional<std::string> Original;
 			std::string Extra, Error, Problem;
 			Draft Data;
+			std::bitset<LastId + 1> SavedRetired;
 			std::vector<Draft> Undo, Redo;
 			uint64_t NextRevision = 0, SavedRevision = 0;
 			Wui::WuiId Editing = 0;
@@ -828,6 +838,23 @@ namespace World
 				for (const auto& entry : Data.Rows)
 					if (entry.PublishedId && entry.PublishedId != entry.Id) ids.set(entry.PublishedId);
 				return ids;
+			}
+
+			std::string RetirementNotice() const
+			{
+				const bool zh = Wui::GetLanguage().rfind("zh", 0) == 0;
+				std::string retiring;
+				if (!Service && Dirty())
+				{
+					const auto pending = ReservedIds() & ~SavedRetired;
+					if (pending.any())
+					{
+						for (int value = 1; value <= LastId; ++value)
+							if (pending[value]) retiring += (retiring.empty() ? "" : ", ") + std::to_string(value);
+						retiring = (zh ? "保存后永久退役的编号 " : "IDs permanently retired on save ") + retiring;
+					}
+				}
+				return retiring;
 			}
 
 			std::string Encode() const
@@ -892,6 +919,124 @@ namespace World
 				}
 			}
 
+			void RefreshFields(PanelHost& host)
+			{
+				if (Service) return;
+				const bool needsFields = std::any_of(Data.Rows.begin(), Data.Rows.end(),
+					[](const Entry& row){ return row.Type == 2; });
+				if (needsFields)
+				{
+					std::map<std::string,std::string> available;
+					if (auto scene = host.GetActiveScene())
+						for (const auto* schema : scene->GetContext().Schemas().List(Schema::TypeCategory::Component))
+							for (const auto& f : schema->Fields)
+								if (const auto* type = Network::FieldBinding::TypeOf(*schema, f))
+									available.emplace(schema->Id.Name + "." + f.Name, type);
+					if (Available != available)
+					{
+						Available.swap(available);
+						CheckDraft();
+					}
+				}
+			}
+
+			// Project JSON cannot represent two unfinished services with the same
+			// name, the previous wire ID of a renamed rule, or inactive transports.
+			// Keep each row separately, with its original extension values intact.
+			std::string Snapshot() const
+			{
+				std::string rows = "[";
+				for (const auto& row : Data.Rows)
+				{
+					if (rows.size() > 1) rows += ',';
+					const auto item = Service ? "{" + row.Encode(true) + "}" : row.Encode(false);
+					rows += "{\"from\":" + std::to_string(row.PublishedId) + ",\"row\":" + Quote(item) + ",\"other\":[";
+					bool first = true;
+					for (const auto& [type, endpoint] : row.Endpoints)
+					{
+						if (type == row.Type) continue;
+						Entry other;
+						static_cast<EndpointDraft&>(other) = endpoint;
+						other.Type = type;
+						if (!first) rows += ',';
+						first = false;
+						rows += "{" + other.Encode(true) + "}";
+					}
+					rows += "]}";
+					if (rows.size() > MaxRecoveryBytes) return {};
+				}
+				rows += ']';
+				auto result = AssetDraftIO::Pack({ "network/1", Filename(), Original ? "1" : "0",
+					Original ? std::string_view(*Original) : std::string_view(""), std::to_string(Data.Selected), rows });
+				return result.size() <= MaxRecoveryBytes ? result : std::string{};
+			}
+
+			// Parse into a new document only. A failed recovery or comparison
+			// must leave the open editor, including its history, untouched.
+			bool ReadSnapshot(const std::string& key, const std::string& snapshot)
+			{
+				Service = key == "network.services.json";
+				std::string version, file, present, original, selection, rows;
+				if (key != Filename() || snapshot.size() > MaxRecoveryBytes ||
+					!AssetDraftIO::Unpack(snapshot, {&version, &file, &present, &original, &selection, &rows}) ||
+					version != "network/1" || file != key || original.size() > SizeLimit()) return false;
+				if (present == "1")
+				{
+					Original = std::move(original);
+					if (!Decode(*Original)) return false;
+				}
+				else if (present != "0" || !original.empty()) return false;
+				SavedRetired = Data.Retired;
+				auto unmatched = std::bitset<LastId + 1>{};
+				if (!Service) for (const auto& row : Data.Rows) unmatched.set(row.Id);
+				Reader::Fields records;
+				if (!Reader{ rows }.Read('[', records) || records.size() > static_cast<size_t>(Capacity())) return false;
+				BeginChange();
+				Data.Rows.clear();
+				Data.Selected = Integer(selection);
+				if (Data.Selected < 0 || Data.Selected >= std::max(1, static_cast<int>(records.size()))) return false;
+				const auto readService = [](std::string_view text, Entry& entry) {
+					Reader::Fields fields;
+					if (!Reader{ text }.Read('{', fields) || fields.size() != 1) return false;
+					entry.Name = fields.front().first;
+					return entry.Read(fields.front().second, true);
+				};
+				for (const auto& record : records)
+				{
+					Reader::Fields fields, others;
+					if (!Reader{ record.second }.Read('{', fields) || fields.size() != 3 ||
+						!Reader{ Find(fields, "other") }.Read('[', others) || others.size() >= Protocols.size()) return false;
+					const auto encoded = String(fields, "row");
+					const int published = Integer(Find(fields, "from"));
+					Entry row;
+					if (Service)
+					{
+						if (published || !readService(encoded, row)) return false;
+						for (const auto& item : others)
+						{
+							Entry other;
+							if (!readService(item.second, other) || other.Type == row.Type ||
+								!row.Endpoints.emplace(other.Type, static_cast<const EndpointDraft&>(other)).second) return false;
+						}
+					}
+					else
+					{
+						// Incomplete edits may fail validation (e.g. duplicate IDs).
+						// Still enforce all bounds used for indexing and arithmetic.
+						if (!others.empty() || !row.Read(encoded, false) || row.Id < 1 || row.Id > LastId ||
+							row.Limit < 1 || row.Limit > 60000 || row.Policy.Priority < 0 || row.Policy.Priority > 2 ||
+							published < 0 || published > LastId || (published && !unmatched[published])) return false;
+						row.PublishedId = published;
+						if (published) unmatched.reset(published);
+					}
+					Data.Rows.push_back(std::move(row));
+				}
+				// Only original IDs whose rows were deleted have already retired
+				// in the draft. A changed ID remains reversible until explicit Save.
+				Data.Retired |= unmatched;
+				return true;
+			}
+
 			void Rescan()
 			{
 				if (!Service) Sources = CodeDefinitions();
@@ -900,7 +1045,9 @@ namespace World
 
 			void Load(bool service)
 			{
+				const auto previousRevision = NextRevision;
 				*this = Document{};
+				NextRevision = previousRevision;
 				Service = service;
 				Loaded = true;
 				Path = Paths::ProjectFile(Filename());
@@ -916,6 +1063,7 @@ namespace World
 				}
 				else
 					Valid = true;
+				SavedRetired = Data.Retired;
 				if (!service) Rescan();
 			}
 
@@ -940,6 +1088,7 @@ namespace World
 					{
 						// History may cross ordinary saves, but not publication or retirement of IDs.
 						Data.Retired = ReservedIds();
+						SavedRetired = Data.Retired;
 						const bool published = std::any_of(Data.Rows.begin(), Data.Rows.end(),
 							[](const Entry& e) { return e.PublishedId != e.Id; });
 						for (auto& entry : Data.Rows) entry.PublishedId = entry.Id;
@@ -1003,13 +1152,10 @@ namespace World
 				if (action == Action::Delete && !Data.Rows.empty())
 				{
 					BeginChange();
-					const int id = Data.Rows[Data.Selected].Id;
 					const int published = Data.Rows[Data.Selected].PublishedId;
 					Data.Rows.erase(Data.Rows.begin() + Data.Selected);
 					Data.Selected = std::max(0, std::min(Data.Selected, static_cast<int>(Data.Rows.size()) - 1));
 					if (published) Data.Retired.set(published);
-					if (!Service && std::none_of(Data.Rows.begin(), Data.Rows.end(), [id](const auto& e) { return e.Id == id || e.PublishedId == id; }))
-						Data.Retired.set(id);
 				}
 				if (action == Action::Reset && !Data.Rows.empty())
 				{
@@ -1086,6 +1232,76 @@ namespace World
 		return (services ? m_Impl->Services : m_Impl->Protocol).Dirty();
 	}
 
+	void NetworkRulesEditor::CollectDrafts(PanelHost& host, bool idle, std::vector<EditorDraft>& drafts)
+	{
+		for (auto* doc : { &m_Impl->Protocol, &m_Impl->Services })
+		{
+			if (!doc->Loaded || !doc->Dirty()) continue;
+			EditorDraft item;
+			item.Key = item.Label = doc->Filename();
+			const auto notice = doc->RetirementNotice();
+			if (!notice.empty()) item.Label += " · " + notice;
+			item.Revision = doc->Data.Revision;
+			item.Snapshot = [doc] { return doc->Snapshot(); };
+			item.Discard = [this, doc] {
+				m_Impl->Pending = Action::None;
+				doc->Load(doc->Service);
+			};
+			item.Save = [this, doc, &host, idle](std::string& error) {
+				if (!idle || host.IsReadOnlyMode())
+				{
+					error = Tr("panel.network.rule.locked", "Stop Play, simulation and network sessions to edit project settings.");
+					return false;
+				}
+				if (!doc->Valid || Paths::ProjectDir().empty() || doc->Path != Paths::ProjectFile(doc->Filename()))
+					return false;
+				m_Impl->Pending = Action::None;
+				doc->RefreshFields(host);
+				doc->Apply(Action::Save);
+				if (!doc->Dirty()) return true;
+				error = doc->Problem.empty() ? doc->Error : doc->Problem;
+				return false;
+			};
+			drafts.emplace_back(std::move(item));
+		}
+	}
+
+	bool NetworkRulesEditor::ReadDraft(const std::string& key, const std::string& snapshot, bool& existed,
+		std::string& baseline, std::string& draft)
+	{
+		Document parsed;
+		if (!parsed.ReadSnapshot(key, snapshot)) return false;
+		existed = parsed.Original.has_value();
+		baseline = parsed.Original.value_or("");
+		draft = parsed.Encode();
+		return true;
+	}
+
+	bool NetworkRulesEditor::RestoreDraft(PanelHost& host, const std::string& key, const std::string& snapshot, std::string& error)
+	{
+		auto& target = key == "network.services.json" ? m_Impl->Services : m_Impl->Protocol;
+		Document restored;
+		restored.NextRevision = target.NextRevision;
+		std::error_code ec;
+		if (target.Dirty() || Paths::ProjectDir().empty() || !fs::is_regular_file(Paths::ProjectFile("project.we.yaml"), ec)
+			|| !restored.ReadSnapshot(key, snapshot))
+		{
+			error = Tr("panel.network.rule.invalid", "Malformed, duplicate or unsupported data. Fix the file and reload.");
+			return false;
+		}
+		restored.Loaded = restored.Valid = true;
+		restored.Path = Paths::ProjectFile(restored.Filename());
+		restored.RefreshFields(host);
+		restored.Rescan();
+		// Never rebase a recovered edit onto an external writer's version.
+		std::optional<std::string> current;
+		if (!ReadFileText(restored.Path, restored.SizeLimit(), current) || current != restored.Original)
+			restored.Error = Tr("panel.network.rule.external", "The file changed outside the editor or cannot be read. Reload before saving.");
+		target = std::move(restored);
+		m_Impl->Pending = Action::None;
+		return true;
+	}
+
 	bool NetworkRulesEditor::OnShortcut(uint32_t keyCode, bool ctrl, bool shift, bool alt)
 	{
 		if (!ctrl || alt || Wui::WuiTextFocus::Get().Active()) return false;
@@ -1097,29 +1313,11 @@ namespace World
 		return true;
 	}
 
-	void NetworkRulesEditor::Draw(Wui::WuiContext& ctx, const WuiRect& rect, PanelHost& host, bool service, bool idle)
+	void NetworkRulesEditor::Draw(Wui::WuiContext& ctx, const WuiRect& rect, PanelHost& host, bool service, bool idle, const std::string& publication)
 	{
 		auto& doc = service ? m_Impl->Services : m_Impl->Protocol;
 		if (!doc.Loaded || doc.Path != Paths::ProjectFile(doc.Filename())) doc.Load(service);
-		if (!service)
-		{
-			const bool needsFields = std::any_of(doc.Data.Rows.begin(), doc.Data.Rows.end(),
-				[](const Entry& row){ return row.Type == 2; });
-			if (needsFields)
-			{
-				std::map<std::string,std::string> available;
-				if (auto scene = host.GetActiveScene())
-					for (const auto* schema : scene->GetContext().Schemas().List(Schema::TypeCategory::Component))
-						for (const auto& f : schema->Fields)
-							if (const auto* type = Network::FieldBinding::TypeOf(*schema, f))
-								available.emplace(schema->Id.Name + "." + f.Name, type);
-				if (doc.Available != available)
-				{
-					doc.Available.swap(available);
-					doc.CheckDraft();
-				}
-			}
-		}
+		doc.RefreshFields(host);
 		const auto& theme = host.Theme();
 		const float pad = theme.Pad, gap = theme.PadSmall, h = theme.ControlHeight, step = h + gap;
 		const float body = theme.FontSizeBody, small = theme.FontSizeSmall;
@@ -1174,9 +1372,12 @@ namespace World
 			Tr("panel.network.rule.redo_tip", "Restore an undone edit (Ctrl+Y)."), Action::Redo);
 		button("reload", tool(2), Tr("panel.network.rule.reload", "Reload"), !locked || !doc.Dirty(),
 			Tr("panel.network.rule.reload_tip", "Read from disk and reset this document's history (Ctrl+R)."), Action::Reload);
-		const auto saveTip = !doc.Problem.empty() ? doc.Problem : !doc.Dirty() ? Tr("panel.network.rule.no_changes", "No changes to save.")
+		const bool zh = Wui::GetLanguage().rfind("zh", 0) == 0;
+		const auto retiring = doc.RetirementNotice();
+		auto saveTip = !doc.Problem.empty() ? doc.Problem : !doc.Dirty() ? Tr("panel.network.rule.no_changes", "No changes to save.")
 			: service ? Tr("panel.network.rule.save_service", "Save the approved service list for the next run (Ctrl+S).")
 			: Tr("panel.network.rule.save_protocol", "Save for the next run (Ctrl+S). Publishing or retiring IDs resets undo history.");
+		if (!retiring.empty()) saveTip += "\n" + retiring;
 		button("save", tool(3), Tr("panel.network.rule.save", "Save"), editable && doc.Dirty() && doc.Problem.empty(), saveTip, Action::Save);
 		y += step + gap;
 		if (doc.Confirm)
@@ -1254,7 +1455,8 @@ namespace World
 			row->Type == 2 && row->Binding.empty() ? 6 : 8;
 		const float fieldsH = hasRow ? step * fieldRows + pad : 0;
 		const float infoH = paragraph(hint, infoW) + (!service ? (static_cast<float>(doc.Sources.size()) + 1) * step : 0);
-		const float total = paragraph(error, width) + (locked ? paragraph(lockTip, width) : 0)
+		const auto buildStatus = !service ? publication : std::string();
+		const float total = paragraph(retiring, width) + paragraph(buildStatus, width) + paragraph(error, width) + (locked ? paragraph(lockTip, width) : 0)
 			+ (sideBySide ? std::max(fieldsH, infoH) : fieldsH + infoH);
 		Wui::BeginScrollArea(ctx, viewport, total, doc.Scroll, theme, id("scroll"));
 		y -= doc.Scroll;
@@ -1269,6 +1471,8 @@ namespace World
 			y += height;
 		};
 		notice("error", error, theme.Danger);
+		notice("retiring", retiring, theme.Warning);
+		notice("publication", buildStatus, theme.TextMuted);
 		if (locked) notice("locked", lockTip, theme.Warning);
 		const float fieldsTop = y;
 		if (hasRow)
@@ -1278,6 +1482,15 @@ namespace World
 			Wui::WuiId changed = 0;
 			bool grouped = false, cancel = false;
 			int cell = 0;
+			const auto applicable = [&](std::string_view key)
+			{
+				if (!service) return true;
+				if (key == "path") return next.Type < 4;
+				if (key == "allowInsecure") return !next.Secure();
+				if (key == "maxDownloadBytes") return next.Type == 0 || next.Type == 2;
+				if (key == "reconnects") return next.Type == 1 || next.Type == 3;
+				return true;
+			};
 			const auto field = [&](const char* key, const std::string& name, const std::string& help,
 				const std::string& value, bool wide = false)
 			{
@@ -1285,12 +1498,22 @@ namespace World
 				const float totalW = wide ? width : columnW;
 				const float titleW = std::min(pad * 16, totalW * 0.40f);
 				const WuiRect bounds { left + titleW + pad, y, std::max(gap, totalW - titleW - pad), h };
-				label({ left, y, titleW, h }, name, theme.Text, body);
-				Wui::Tooltip(ctx, { left, y, totalW, h }, editable ? help : lockTip);
-				if (!editable)
+				const bool active = applicable(key);
+				const auto tip = !active ? (zh ? "当前协议不使用此项。 " : "Unused for this protocol. ") + help : editable ? help : lockTip;
+				label({ left, y, titleW, h }, name, active ? theme.Text : theme.TextMuted, body);
+				Wui::Tooltip(ctx, { left, y, totalW, h }, tip);
+				if (!editable || !active)
 				{
 					label(bounds, value, theme.TextMuted, body);
-					Readout(id(key), bounds, name, value);
+					Readout(id(key), bounds, name, value, active ? "locked" : "not-applicable");
+					auto& access = Wui::WuiAccessibility::Get();
+					if (const auto* existing = access.Find(id(key)))
+					{
+						auto disabled = *existing;
+						disabled.Enabled = false;
+						disabled.Tooltip = tip;
+						access.Register(disabled);
+					}
 				}
 				if (!wide && columns && cell == 0) cell = 1;
 				else { y += step; cell = 0; }
@@ -1300,7 +1523,7 @@ namespace World
 				std::string& value, bool wide = false)
 			{
 				const auto bounds = field(key, name, help, value, wide);
-				if (!editable) return;
+				if (!editable || !applicable(key)) return;
 				const auto before = value;
 				bool cancelled = false;
 				const Wui::TextFieldA11y a11y{ name, {} };
@@ -1313,8 +1536,8 @@ namespace World
 			const auto integer = [&](const char* key, const std::string& name, const std::string& help,
 				int& value, int lo, int hi, const char* unit = "")
 			{
-				auto bounds = field(key, name, help, std::to_string(value) + " " + unit);
-				if (!editable) return;
+				auto bounds = field(key, name, help, std::to_string(value) + (applicable(key) && *unit ? std::string(" ") + unit : std::string()));
+				if (!editable || !applicable(key)) return;
 				if (*unit && bounds.W > pad * 12)
 				{
 					const float unitW = ctx.MeasureTextWidth(unit, small) + gap;
@@ -1334,7 +1557,7 @@ namespace World
 			{
 				const auto caption = Tr("panel.network.rule.enabled", "Enabled");
 				const auto bounds = field(key, name, help, value ? caption : Tr("panel.network.rule.disabled", "Disabled"));
-				if (!editable) return;
+				if (!editable || !applicable(key)) return;
 				const auto shown = Wui::EllipsizeMiddleToWidth(ctx, caption, std::max(gap, bounds.W - pad * 3), body);
 				if (Wui::Checkbox(ctx, id(key), bounds, shown, value, theme)) changed = id(key);
 				Describe(id(key), name, help);
@@ -1439,9 +1662,18 @@ namespace World
 					if (Wui::Combo(ctx, id("protocol"), bounds, transport, Protocols, next.Type, theme))
 					{
 						changed = id("protocol");
-						if (next.Port == selected.DefaultPort()) next.Port = next.DefaultPort();
-						if (next.Udp()) next.Body = std::min(next.Body, MaxUdp);
-						if (next.Secure()) next.AllowInsecure = false;
+						next.Endpoints[selected.Type] = static_cast<const EndpointDraft&>(selected);
+						const auto prior = next.Endpoints.find(next.Type);
+						if (prior != next.Endpoints.end()) static_cast<EndpointDraft&>(next) = prior->second;
+						else
+						{
+							if (next.Port == selected.DefaultPort()) next.Port = next.DefaultPort();
+							if (next.Udp()) next.Body = std::min(next.Body, MaxUdp);
+							if (next.Secure()) next.AllowInsecure = false;
+							if (next.Type >= 4) next.Path = "/";
+							if (next.Type != 1 && next.Type != 3) next.Retries = 0;
+							if (next.Type != 0 && next.Type != 2) next.Download = MaxBody;
+						}
 					}
 					Describe(id("protocol"), transport, help);
 				}

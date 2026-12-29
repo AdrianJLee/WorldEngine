@@ -8,6 +8,7 @@
 #include "World/Level/Cooking/LevelCooker.h"
 #include "World/Asset/ProjectManifest.h"
 #include "World/Asset/ScriptArtifact.h"
+#include "World/Core/Sha256.h"
 #include "World/Core/Vfs/PackageProvider.h"
 #include "World/Core/Vfs/Crc32.h"
 #include "World/WUI/WuiJson.h"
@@ -653,6 +654,7 @@ namespace World::Editor
 			// A project's build/publish directory is a valid destination, but
 			// never the project itself, an ancestor, or part of its content tree.
 			if (target == target.root_path() || SameOrBelow(project, target) || overlaps(assets) || overlaps(staging) ||
+				(SameOrBelow(absolute, project) && !SameOrBelow(target, project)) ||
 				(fs::exists(absolute) && (Redirected(absolute) || !fs::is_directory(absolute))) ||
 				(SameOrBelow(target, project) && !SameOrBelow(target, project / "build") &&
 					!SameOrBelow(target, project / "publish")))
@@ -1160,6 +1162,77 @@ namespace World::Editor
 		}
 	}
 
+	static fs::path ResolveCookModule(bool& fallback)
+	{
+		std::string config(WLD_COOK_CONFIG);
+		while (!config.empty() && (config.back() == '/' || config.back() == '\\')) config.pop_back();
+		const auto root = Paths::ProjectDir();
+		const auto project = root / "build" / ("x64-" + config) / "bin" / config / "Game" / config / "Game.dll";
+		std::error_code ec;
+		fallback = root.empty() || config.empty() || !fs::is_regular_file(project, ec);
+		return fallback ? fs::u8path(WLD_COOK_GAME_DLL) : project;
+	}
+
+	static std::string CookDigest(std::string_view bytes)
+	{
+		return Crypto::Sha256Hex(Crypto::Sha256(reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size()));
+	}
+
+	// Pin the bytes and resolved destination as well as the selected level.
+	// A replaced manifest or DLL can retain its original modification time.
+	static std::string CookInputVersion(const CookOptions& approved, const fs::path& moduleBytes)
+	{
+		return CookDigest(ReleaseText(approved.ApprovedManifest)) + CookDigest(ReleaseText(moduleBytes))
+			+ CookDigest(fs::weakly_canonical(fs::absolute(approved.PublishDir)).generic_u8string());
+	}
+
+	static std::string CookSceneVersion(const std::string& inputs, const fs::path& scene, const fs::path& root)
+	{
+		const auto version = Level::LevelPackage::DiskVersion(root / scene, scene.stem().u8string());
+		if (version == "missing" || version == "unreadable") return {};
+		return CookDigest(inputs + scene.generic_u8string() + "\n" + version);
+	}
+
+	CookPreview PreviewCook(const fs::path& output, const std::string& document, bool dirty)
+	{
+		CookPreview preview;
+		preview.Open = true;
+		preview.Dirty = dirty;
+		auto& options = preview.Options;
+		options.PublishDir = output;
+		options.ApprovedManifest = Paths::ProjectFile("project.we.yaml");
+		try
+		{
+			Asset::ProjectManifest manifest;
+			options.ManifestTime = fs::last_write_time(options.ApprovedManifest);
+			options.ApprovedModule = ResolveCookModule(preview.Fallback);
+			options.ModuleTime = fs::last_write_time(options.ApprovedModule);
+			const auto inputs = CookInputVersion(options, options.ApprovedModule);
+			if (!Asset::ProjectManifest::Load(options.ApprovedManifest, &manifest, &preview.Error)) return preview;
+			const auto root = manifest.ResolveContentRoot(options.ApprovedManifest);
+			const auto scene = [&](const std::string& logical, std::string& version) -> fs::path
+			{
+				const auto path = fs::u8path(logical).lexically_normal();
+				if (path.empty() || path.has_root_path() || *path.begin() == ".." || path.extension() != ".wlevel") return {};
+				std::error_code ec;
+				if (!fs::is_regular_file(root / path, ec) || fs::relative(root / path, root, ec) != path || ec) return {};
+				version = CookSceneVersion(inputs, path, root);
+				return version.empty() ? fs::path() : path;
+			};
+			preview.Startup = scene(manifest.StartScene, preview.StartupVersion);
+			if (document == manifest.StartScene)
+			{
+				preview.Current = preview.Startup;
+				preview.CurrentVersion = preview.StartupVersion;
+			}
+			else preview.Current = scene(document, preview.CurrentVersion);
+			preview.Selection = preview.Startup.empty() && !preview.Current.empty() ? 1 : 0;
+			options.StripSourceTextures = manifest.Packaging.StripSourceTextures;
+		}
+		catch (const std::exception& ex) { preview.Error = ex.what(); }
+		return preview;
+	}
+
 	CookResult CookProject(const CookOptions& requested)
 	{
 		CookResult result;
@@ -1174,6 +1247,17 @@ namespace World::Editor
 			std::string manifestError;
 			if (!World::Asset::ProjectManifest::Load(projectManifestPath, &manifest, &manifestError))
 				throw std::runtime_error("Project manifest load failed: " + manifestError);
+			const auto checkApproval = [&]()
+			{
+				if (options.ApprovedModule.empty()) return;
+				if (projectManifestPath != options.ApprovedManifest ||
+					fs::last_write_time(projectManifestPath) != options.ManifestTime ||
+					fs::last_write_time(options.ApprovedModule) != options.ModuleTime ||
+					CookSceneVersion(CookInputVersion(requested, options.ApprovedModule), options.StartSceneOverride,
+						manifest.ResolveContentRoot(projectManifestPath)) != options.SceneVersion)
+					throw std::runtime_error("The approved project, scene, Game.dll or destination changed. Review the package again.");
+			};
+			checkApproval();
 			if (manifest.Packages.empty())
 			{
 				const std::string defaultPackage =
@@ -1183,7 +1267,7 @@ namespace World::Editor
 			}
 
 			if (!options.StartSceneOverride.empty())
-				manifest.StartScene = options.StartSceneOverride.generic_string();
+				manifest.StartScene = options.StartSceneOverride.generic_u8string();
 
 			fs::path cookedDir = fs::absolute(std::string(WLD_OUTPUT_DIR) + "cooked");
 			fs::path destination;
@@ -1394,33 +1478,10 @@ namespace World::Editor
 			fs::copy_file(srcRuntimeDll, options.PublishDir / "WorldRuntime.dll", fs::copy_options::overwrite_existing);
 			WLD_CORE_INFO("Copied WorldRuntime.dll from: {0}", srcRuntimeDll.string());
 
-			fs::path srcGameDll;
-			{
-				std::string buildType(WLD_COOK_CONFIG);
-				while (!buildType.empty() && (buildType.back() == '/' || buildType.back() == '\\'))
-					buildType.pop_back();
-				const fs::path projectRoot = World::Paths::ProjectDir();
-				if (!projectRoot.empty() && !buildType.empty())
-				{
-					const fs::path projectGameDll = projectRoot / "build" / ("x64-" + buildType)
-						/ "bin" / buildType / "Game" / buildType / "Game.dll";
-					if (fs::is_regular_file(projectGameDll))
-					{
-						srcGameDll = projectGameDll;
-						WLD_CORE_INFO("[cook] Game.dll source: project build {0}", projectGameDll.string());
-					}
-					else
-					{
-						WLD_CORE_INFO("[cook] no project Game.dll at {0}; falling back to the engine build",
-							projectGameDll.string());
-					}
-				}
-			}
-			if (srcGameDll.empty())
-			{
-				srcGameDll = fs::u8path(WLD_COOK_GAME_DLL);
-				WLD_CORE_INFO("[cook] Game.dll source: engine build {0}", srcGameDll.string());
-			}
+			checkApproval();
+			bool fallback = false;
+			const auto srcGameDll = options.ApprovedModule.empty() ? ResolveCookModule(fallback) : options.ApprovedModule;
+			WLD_CORE_INFO("[cook] Game.dll source: {0}", srcGameDll.string());
 			if (!fs::is_regular_file(srcGameDll))
 				throw std::runtime_error("Game.dll could not be located: " + srcGameDll.string());
 			fs::create_directories(options.PublishDir / "bin");
@@ -1457,6 +1518,13 @@ namespace World::Editor
 			if (!World::Asset::ProjectManifest::Save(options.PublishDir / "project.we.yaml", manifest, &saveError))
 				throw std::runtime_error("Project manifest save failed: " + saveError);
 
+			Asset::ProjectManifest published;
+			if (!Asset::ProjectManifest::Load(options.PublishDir / "project.we.yaml", &published, &saveError)
+				|| published.StartScene != manifest.StartScene || published.Packages != manifest.Packages)
+				throw std::runtime_error("Published manifest reload failed: " + saveError);
+			if (!options.ApprovedModule.empty() && CookSceneVersion(CookInputVersion(requested,
+					options.PublishDir / "bin/Game.dll"), options.StartSceneOverride, options.PublishDir / "assets") != options.SceneVersion)
+				throw std::runtime_error("Published content or destination differs from the approved version.");
 			InstallRelease(*transaction, destination, prior);
 			WLD_CORE_INFO("Game Cooked Successfully to {0}", destination.string());
 			result.Ok = true;

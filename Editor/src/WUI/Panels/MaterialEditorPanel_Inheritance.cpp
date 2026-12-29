@@ -826,7 +826,8 @@ void MaterialEditorPanel::CapturePreviewTextureSequence(){
 
 
 void MaterialEditorPanel::SaveCurrent(PanelHost& host){
-		if (!m_Material)
+		RecordMaterialChange(false);
+		if (!m_Material || host.IsReadOnlyMode())
 			return;
 		std::string path = m_Path.empty() ? m_NewPathBuffer : m_Path;
 		if (m_Path.empty() && !path.empty())
@@ -848,13 +849,24 @@ void MaterialEditorPanel::SaveCurrent(PanelHost& host){
 			return;
 		}
 		std::string error;
-		if (!MaterialLibrary::Get().Save(m_Material, path, &error))
+		std::string disk;
+		if (!m_Path.empty() && (!MaterialIO::ReadFileText(m_Path, disk) || disk != m_MaterialDiskText))
+		{
+			m_Status = Wui::Tr("panel.material.external_change", "The file changed on disk. Save a copy or reload.");
+			m_StatusIsError = true;
+			return;
+		}
+		const auto published = m_Material->CloneForEditing();
+		if (!MaterialLibrary::Get().Save(published, path, &error))
 		{
 			m_Status = Wui::Tr("panel.material.status.save_failed", "Save failed: ") + error;
 			m_StatusIsError = true;
 			return;
 		}
-		m_Path = m_Material->GetPath();
+		m_Path = published->GetPath();
+		m_Material = published->CloneForEditing();
+		SetMaterialHistoryBaseline(false);
+		MaterialIO::ReadFileText(m_Path, m_MaterialDiskText);
 		SetMaterialPathForPanel(m_Path);
 		host.RefreshAssetCatalog(m_Path);
 		m_ValidationRevision = 0;

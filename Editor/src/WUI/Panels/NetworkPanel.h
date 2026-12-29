@@ -19,6 +19,8 @@ namespace World
 		const char* Title() const override { return "Network Play"; }
 		void OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host) override;
 		bool OnShortcut(uint32_t keyCode, bool ctrl, bool shift, bool alt) override;
+		void CollectDrafts(PanelHost& host, std::vector<EditorDraft>& drafts) override;
+		bool RestoreDraft(PanelHost& host, const std::string& key, const std::string& snapshot, std::string& error) override;
 
 	private:
 		NetworkPlaySession& m_Session;
@@ -34,7 +36,7 @@ namespace World
 		std::optional<size_t> m_SteppedFrame;
 		int m_TraceDetail = 0;
 		uint64_t m_TrackedObject = 0;
-		std::string m_Filter;
+		std::string m_Filter, m_TraceRun;
 		bool m_Playing = false;
 		std::chrono::steady_clock::time_point m_PlayStart;
 

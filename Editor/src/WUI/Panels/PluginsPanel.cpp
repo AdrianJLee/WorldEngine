@@ -2,6 +2,7 @@
 #include "WUI/Panels/PluginsPanel.h"
 
 #include "WUI/Shell/EditorShell.h"
+#include "WUI/Shell/PluginEditorHost.h"
 
 #include "World/Plugins/PluginManager.h"
 #include "World/WUI/WuiAccessibility.h"
@@ -53,7 +54,7 @@ namespace World
 		{
 			if (entry.State == Plugins::PluginState::Rejected)
 				return Wui::Tr("panel.plugins.state.rejected", "Rejected");
-			if (!loadError.empty())
+			if (!loadError.empty() && entry.State != Plugins::PluginState::Loaded)
 				return Wui::Tr("panel.plugins.state.load_failed", "Load failed");
 			if (disabled)
 				return restartPending
@@ -75,13 +76,17 @@ namespace World
 		void DetailLine(Wui::WuiContext& ctx, const Wui::WuiRect& pane, float y, const std::string& label,
 			const std::string& value, const Wui::WuiTheme& theme)
 		{
-			const float labelWidth = 74.0f;
-			if (!label.empty())
-				Wui::Label(ctx, { pane.X + theme.Pad, y }, label, theme.TextMuted, theme.FontSizeSmall);
-			const std::string text = Wui::EllipsizeMiddleToWidth(ctx, value,
-				std::max(40.0f, pane.W - labelWidth - theme.Pad * 2.0f), theme.FontSizeSmall);
-			if (!text.empty())
-				Wui::Label(ctx, { pane.X + labelWidth, y }, text, theme.Text, theme.FontSizeSmall);
+			const float bodyWidth = std::max(0.f, pane.W - 2.f * theme.Pad);
+			const float labelWidth = std::min(bodyWidth * .4f, 108.f);
+			const float height = theme.FontSizeSmall + 8.f;
+			const Wui::WuiRect line { pane.X + theme.Pad, y, bodyWidth, height };
+			const auto draw = [&](float x, float width, const std::string& text, const Wui::WuiColor& color) {
+				Wui::LiteralLabel(ctx, { x, y, width, height },
+					Wui::EllipsizeMiddleToWidth(ctx, text, width, theme.FontSizeSmall), color, theme.FontSizeSmall);
+			};
+			draw(line.X, std::max(0.f, labelWidth - theme.PadSmall), label, theme.TextMuted);
+			draw(line.X + labelWidth, bodyWidth - labelWidth, value, theme.Text);
+			Wui::Tooltip(ctx, line, label + " · " + value);
 		}
 
 		void RegisterNode(Wui::WuiId id, const char* kind, const std::string& label,
@@ -297,15 +302,19 @@ namespace World
 					Wui::Label(ctx, { cell.X + theme.PadSmall, row.Y + (row.H - theme.FontSizeSmall) * 0.5f },
 						text, selected ? theme.Text : theme.TextMuted, theme.FontSizeSmall);
 			}
-			RegisterNode(Wui::HashId(("plugins.row." + entry.Manifest.Id).c_str()), "plugin-row",
+			const auto rowId = Wui::HashId(("plugins.row." + entry.Manifest.Id).c_str());
+			ctx.RegisterFocusable(rowId, row);
+			const auto select = ctx.RouteActionTarget(rowId, row, "plugin-row", true);
+			Wui::DrawFocusRing(ctx, row, rowId, theme);
+			RegisterNode(rowId, "plugin-row",
 				entry.Manifest.Name.empty() ? entry.Manifest.Id : entry.Manifest.Name,
 				"id=" + entry.Manifest.Id + " name=" + entry.Manifest.Name + " scope="
 					+ Plugins::PluginScopeName(entry.Manifest.Scope) + " version=" + entry.Manifest.Version
 					+ " abi=" + std::to_string(EffectiveAbi(entry)) + " state="
 					+ Plugins::PluginStateName(entry.State) + " order=" + std::to_string(entry.Order)
 					+ " root=" + entry.Manifest.Root.generic_string(),
-				row, true, selected, entry.Diagnostic);
-			if (ctx.IsClicked(row))
+				row, true, ctx.Focus() == rowId, entry.Diagnostic);
+			if (select.Activated)
 				m_SelectedId = entry.Manifest.Id;
 		}
 		Wui::EndScrollArea(ctx);
@@ -327,10 +336,33 @@ namespace World
 		const bool restartPending = m_Shell.PluginRestartPending(selected->Manifest.Id);
 		const std::string loadError = m_Shell.PluginLoadError(selected->Manifest.Id);
 		const std::string stateText = PluginStateText(*selected, disabled, restartPending, loadError);
-		const std::string diagnostic = !selected->Diagnostic.empty() ? selected->Diagnostic : loadError;
 		const bool pendingReload = manager->HasPendingReload(selected->Manifest.Id);
 		const Plugins::PluginManager::PluginBuildProgress buildProgress =
 			manager->PluginBuildState(selected->Manifest.Id);
+		const bool loadedNow = selected->State == Plugins::PluginState::Loaded;
+		const bool buildFailed = !loadedNow && !buildProgress.Running && buildProgress.ExitCode != 0 &&
+			(buildProgress.ExitCode != -1 || !buildProgress.Output.empty());
+		std::string diagnostic;
+		if (buildFailed)
+		{
+			diagnostic = Wui::Tr("panel.plugins.build_failed", "Build failed") + " · " +
+				Wui::Tr("panel.plugins.state.unloaded", "Unloaded") +
+				" · exit " + std::to_string(buildProgress.ExitCode);
+			if (!buildProgress.Output.empty()) diagnostic += "\n" + buildProgress.Output;
+		}
+		else if (!loadedNow && !buildProgress.Running)
+			diagnostic = !selected->Diagnostic.empty() ? selected->Diagnostic : loadError;
+
+		const auto* editor = m_Shell.GetPluginEditorHost();
+		std::vector<Plugins::PluginEditorPanel> panels;
+		std::vector<Plugins::PluginEditorCommand> commands;
+		if (loadedNow && editor && (!disabled || restartPending) && !buildProgress.Running)
+		{
+			for (const auto& panel : manager->EditorPanels())
+				if (panel.PluginId == m_SelectedId && editor->HasPanel(panel.DisplayId)) panels.push_back(panel);
+			for (const auto& command : manager->EditorCommands())
+				if (command.PluginId == m_SelectedId) commands.push_back(command);
+		}
 		const Plugins::PluginLedgerCounts ledgers = manager->LedgerCounts(selected->Manifest.Id);
 		RegisterNode(Wui::HashId(("plugins.detail." + selected->Manifest.Id).c_str()), "plugin-detail",
 			selected->Manifest.Id,
@@ -338,6 +370,9 @@ namespace World
 				+ " disabled=" + (disabled ? "1" : "0")
 				+ " restart-pending=" + (restartPending ? "1" : "0")
 				+ " pending-reload=" + (pendingReload ? "1" : "0")
+				+ " build-exit=" + std::to_string(buildProgress.ExitCode)
+				+ " available-panels=" + std::to_string(panels.size())
+				+ " available-commands=" + std::to_string(commands.size())
 				+ " ledgers-total=" + std::to_string(ledgers.Total())
 				+ " scope=" + Plugins::PluginScopeName(selected->Manifest.Scope)
 				+ " version=" + selected->Manifest.Version
@@ -346,11 +381,60 @@ namespace World
 				+ " root=" + selected->Manifest.Root.generic_string(),
 			detailPane, false, false, diagnostic);
 
-		const Wui::WuiRect detailBody { detailPane.X, detailPane.Y, detailPane.W,
-			std::max(0.0f, detailPane.H - kButtonHeight - theme.Pad * 2.0f) };
-		Wui::PanelBackground(ctx, detailBody, theme.ContentBg, theme.Radius);
+		const float gap = theme.PadSmall;
+		const int columnsPerRow = detailPane.W >= 552.f ? 4 : 2;
+		const float barHeight = columnsPerRow == 4 ? kButtonHeight : kButtonHeight * 2.f + gap;
+		const Wui::WuiRect viewport { detailPane.X, detailPane.Y, detailPane.W,
+			std::max(0.f, detailPane.H - barHeight - gap) };
+		Wui::PanelBackground(ctx, viewport, theme.ContentBg, theme.Radius);
+		const float lineStep = theme.FontSizeSmall + 8.f;
+		const float textWidth = std::max(1.f, viewport.W - theme.Pad * 3.f);
+		const float diagnosticHeight = diagnostic.empty() ? 0.f :
+			Wui::MeasureWrappedTextHeight(diagnostic, textWidth, theme.FontSizeSmall) + gap;
+		const float detailHeight = lineStep * 16.f + theme.Pad * 2.f + diagnosticHeight +
+			(panels.size() + commands.size()) * (kButtonHeight + gap);
+		const auto scrollId = Wui::HashId(("plugins.details.scroll." + m_SelectedId).c_str());
+		auto& offset = ctx.Persist<float>(scrollId, 0.f);
+		auto& wasFailed = ctx.Persist<bool>(Wui::HashId(("plugins.failed." + m_SelectedId).c_str()), false);
+		if (buildFailed && !wasFailed) offset = 0.f;
+		wasFailed = buildFailed;
+		Wui::BeginScrollArea(ctx, viewport, detailHeight, offset, theme, scrollId);
+		const Wui::WuiRect detailBody { viewport.X, viewport.Y - offset, viewport.W - theme.Pad, detailHeight };
 		float y = detailBody.Y + theme.PadSmall;
-		const float lineStep = theme.FontSizeSmall + 6.0f;
+		if (!diagnostic.empty())
+		{
+			Wui::LabelWrapped(ctx, { detailBody.X + theme.Pad, y }, diagnostic, textWidth, theme.Danger,
+				theme.FontSizeSmall, theme);
+			RegisterNode(Wui::HashId(("plugins.diagnostic." + m_SelectedId).c_str()), "status",
+				Wui::Tr("panel.plugins.detail.diagnostic", "Diagnostic"), diagnostic,
+				ctx.ClippedRect({ detailBody.X + theme.Pad, y, textWidth, diagnosticHeight }), false, false, diagnostic);
+			y += diagnosticHeight;
+		}
+		const auto available = Wui::TrFormat("panel.plugins.available", "Available now: {panels} panels, {commands} commands",
+			{ { "panels", std::to_string(panels.size()) }, { "commands", std::to_string(commands.size()) } });
+		Wui::LiteralLabel(ctx, { detailBody.X + theme.Pad, y, textWidth, lineStep }, available, theme.Accent, theme.FontSizeSmall);
+		y += lineStep;
+		const auto action = [&](const std::string& key, const std::string& label, const std::string& tooltip) {
+			const Wui::WuiRect button { detailBody.X + theme.Pad, y, textWidth, kButtonHeight };
+			y += kButtonHeight + gap;
+			return Wui::ButtonEx(ctx, Wui::HashId(key.c_str()), button, label, theme, true, false, tooltip);
+		};
+		for (const auto& panel : panels)
+			if (action("plugins.open." + panel.DisplayId,
+				Wui::Tr("panel.plugins.open_panel", "Open panel") + " · " + panel.Title, panel.DisplayId))
+			{
+				m_Shell.EnsurePluginPanelFromId(panel.DisplayId);
+				host.ActivatePanel(panel.DisplayId);
+				ctx.RecordOp("plugins", "open-panel", m_SelectedId, panel.DisplayId);
+			}
+		for (const auto& command : commands)
+			if (action("plugins.run." + command.CommandName, Wui::Tr("panel.plugins.run_command", "Run command") +
+				" · " + (command.Label.empty() ? command.Id : command.Label), command.Tooltip + "\n" + command.CommandName))
+			{
+				std::string error;
+				if (!m_Shell.InvokePluginEditorCommand(command.CommandName, &error)) host.Notify(error);
+				else ctx.RecordOp("plugins", "invoke-command", m_SelectedId, command.CommandName);
+			}
 		DetailLine(ctx, detailBody, y, Wui::Tr("panel.plugins.detail.id", "ID"), selected->Manifest.Id, theme);
 		y += lineStep;
 		DetailLine(ctx, detailBody, y, Wui::Tr("panel.plugins.detail.name", "Name"),
@@ -389,18 +473,18 @@ namespace World
 		DetailLine(ctx, detailBody, y, Wui::Tr("panel.plugins.detail.pending_reload", "Pending Reload"),
 			pendingReload
 				? Wui::Tr("panel.plugins.detail.pending_reload.yes",
-					"Yes — snapshot held in this session only; press Reload to rebuild and load")
+					"Yes — this session only. Use Rebuild and load.")
 				: Wui::Tr("panel.plugins.detail.pending_reload.no", "No"),
 			theme);
 		y += lineStep;
 		std::string buildText;
 		if (buildProgress.Running)
-			buildText = "building (background CMake target)";
-		else if (buildProgress.ExitCode >= 0)
+			buildText = Wui::Tr("panel.plugins.building", "Building in background");
+		else if (buildFailed || buildProgress.ExitCode == 0)
 			buildText = "exit " + std::to_string(buildProgress.ExitCode);
 		else
 			buildText = Wui::Tr("panel.plugins.none", "(none)");
-		DetailLine(ctx, detailBody, y, "Build", buildText, theme);
+		DetailLine(ctx, detailBody, y, Wui::Tr("panel.plugins.build", "Build"), buildText, theme);
 		y += lineStep;
 		const std::string ledgerText = Wui::TrFormat("panel.plugins.detail.ledgers",
 			"{total} registered (schema {schema}, assets {assets}, importers {importers}, commands {commands}, panels {panels}, script fns {script})",
@@ -414,13 +498,14 @@ namespace World
 		DetailLine(ctx, detailBody, y, Wui::Tr("panel.plugins.detail.ledgers_label", "Ledgers"),
 			ledgerText, theme);
 		y += lineStep;
-		DetailLine(ctx, detailBody, y, Wui::Tr("panel.plugins.detail.diagnostic", "Diagnostic"),
-			diagnostic.empty() ? Wui::Tr("panel.plugins.none", "(none)") : diagnostic, theme);
+		Wui::EndScrollArea(ctx);
 
-		const Wui::WuiRect buttons { detailPane.X, detailPane.Y + detailPane.H - kButtonHeight,
-			detailPane.W, kButtonHeight };
-		const float gap = theme.PadSmall;
-		const float buttonW = std::max(56.0f, (buttons.W - gap * 3.0f) / 4.0f);
+		const float buttonW = std::max(1.f, (detailPane.W - gap * (columnsPerRow - 1)) / columnsPerRow);
+		const auto buttonAt = [&](int index) {
+			return Wui::WuiRect { detailPane.X + (index % columnsPerRow) * (buttonW + gap),
+				detailPane.Y + detailPane.H - barHeight + (index / columnsPerRow) * (kButtonHeight + gap),
+				buttonW, kButtonHeight };
+		};
 		const bool canLocate = selected->Manifest.Scope == Plugins::PluginScope::Project;
 		const std::string locateTooltip = canLocate
 			? Wui::Tr("panel.plugins.action.locate.tooltip",
@@ -428,7 +513,7 @@ namespace World
 			: Wui::Tr("panel.plugins.action.locate.engine_tooltip",
 				"Engine plugins live in <engine>/plugins — the content browser shows project plugins only.");
 		if (Wui::ButtonEx(ctx, Wui::HashId("plugins.action.locate"),
-				{ buttons.X, buttons.Y, buttonW, buttons.H },
+				buttonAt(0),
 				Wui::Tr("panel.plugins.action.locate", "Locate"), theme, canLocate, false, locateTooltip)
 			&& canLocate)
 		{
@@ -441,10 +526,10 @@ namespace World
 		}
 		const bool canCopy = !diagnostic.empty();
 		if (Wui::ButtonEx(ctx, Wui::HashId("plugins.action.copy-diagnostics"),
-				{ buttons.X + buttonW + gap, buttons.Y, buttonW, buttons.H },
+				buttonAt(1),
 				Wui::Tr("panel.plugins.action.copy_diagnostics", "Copy Diagnostics"), theme, canCopy, false,
 				canCopy ? Wui::Tr("panel.plugins.action.copy_diagnostics.tooltip",
-					"Copy this plugin's rejection/load diagnostics to the clipboard.")
+					"Copy current diagnostics, including the build exit code and error output.")
 					: Wui::Tr("panel.plugins.action.copy_diagnostics.empty",
 						"This plugin has no diagnostics."))
 			&& canCopy)
@@ -454,6 +539,8 @@ namespace World
 			text += "version: " + selected->Manifest.Version + "\n";
 			text += "state: " + std::string(Plugins::PluginStateName(selected->State)) + "\n";
 			text += "root: " + selected->Manifest.Root.generic_string() + "\n";
+			if (buildFailed || buildProgress.ExitCode == 0)
+				text += "build exit: " + std::to_string(buildProgress.ExitCode) + "\n";
 			text += "diagnostic: " + diagnostic + "\n";
 			if (ctx.SetClipboard(text))
 			{
@@ -464,14 +551,14 @@ namespace World
 		}
 		const bool buildRunning = manager->PluginBuildRunning();
 		const std::string reloadTooltip = buildRunning
-			? std::string("A plugin build is running — Reload re-enables when it finishes.")
+			? Wui::Tr("panel.plugins.build_pending", "Wait for the current build to finish.")
 			: Wui::Tr("panel.plugins.action.reload.tooltip",
 				"One-click rebuild & reload: snapshot + unload → build this plugin's CMake target in the "
 				"background → load the new DLL. On failure the plugin stays unloaded and the build output "
 				"tail is in the log and plugin.info. The snapshot lives in this editor session only.");
 		if (Wui::ButtonEx(ctx, Wui::HashId("plugins.action.reload"),
-				{ buttons.X + (buttonW + gap) * 2.0f, buttons.Y, buttonW, buttons.H },
-				Wui::Tr("panel.plugins.action.reload", "Reload"), theme, !buildRunning, false,
+				buttonAt(2),
+				Wui::Tr("panel.plugins.action.reload", "Rebuild and load"), theme, !buildRunning, false,
 				reloadTooltip))
 		{
 			Plugins::PluginManager* reloadManager = m_Shell.GetPluginManager();
@@ -496,7 +583,7 @@ namespace World
 			: Wui::Tr("panel.plugins.action.toggle.project_tooltip",
 				"Project plugins are loaded with the project — manage them in the project manifest.");
 		if (Wui::ButtonEx(ctx, Wui::HashId("plugins.action.toggle"),
-				{ buttons.X + (buttonW + gap) * 3.0f, buttons.Y, buttonW, buttons.H }, toggleLabel, theme,
+				buttonAt(3), toggleLabel, theme,
 				enginePlugin, false, toggleTooltip)
 			&& enginePlugin)
 		{

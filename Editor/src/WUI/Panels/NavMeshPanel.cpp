@@ -9,6 +9,7 @@
 #include "World/Scene/Scene.h"
 #include "World/NavMesh/NavigationSettings.h"
 #include "World/Core/Log.h"
+#include "World/Utils/Paths.h"
 
 #include <cstdio>
 #include <cmath>
@@ -18,7 +19,7 @@
 
 namespace World
 {
-		static inline uint64_t Fnv1aUpdate(uint64_t h, const void* data, size_t size)
+	static inline uint64_t Fnv1aUpdate(uint64_t h, const void* data, size_t size)
 	{
 		const uint8_t* p = static_cast<const uint8_t*>(data);
 		for (size_t i = 0; i < size; ++i)
@@ -29,66 +30,208 @@ namespace World
 		return h;
 	}
 
-	static uint64_t ComputeSceneGeometryHash(Scene& scene)
+	static const char* NavText(const char* zh, const char* en)
 	{
+		return Wui::GetLanguage().rfind("zh", 0) == 0 ? zh : en;
+	}
+
+	uint64_t NavMeshPanel::InputVersion(const Scene& scene, bool checkAssets) const
+	{
+		// Match NavMesh::ExtractSceneGeometry and the link/area fallback used by BakeSceneAsync.
+		// Disk timestamps are checked at dispatch/commit, never polled every display frame.
 		const auto& reg = scene.GetRegistry();
 		uint64_t h = 14695981039346656037ULL;
-
-		for (auto entity : reg.view<TransformComponent, WhiteboxComponent>())
+		const auto mix = [&](const auto& value) { h = Fnv1aUpdate(h, &value, sizeof(value)); };
+		mix(m_AgentRadius); mix(m_AgentHeight); mix(m_MaxSlope); mix(m_StepHeight);
+		mix(m_VoxelSize); mix(m_BakeScopeIdx); mix(NavigationSettings::Generation());
+		const auto transform = [&](entt::entity entity) {
+			mix(entity);
+			if (const auto* tr = reg.try_get<TransformComponent>(entity))
+			{
+				mix(tr->Location); mix(tr->Rotation); mix(tr->Scale);
+			}
+			if (const auto* world = reg.try_get<WorldTransformComponent>(entity)) mix(world->Matrix);
+		};
+		const auto mesh = [&](const AssetRef& asset) {
+			mix(asset.Path.Value); mix(asset.Identity.Value);
+			if (!checkAssets || !asset.HasPath()) return;
+			auto path = std::filesystem::u8path(StringPool::Get().PathOf(asset.Path));
+			std::error_code ec;
+			if (!path.is_absolute() && !std::filesystem::is_regular_file(path, ec))
+				path = Paths::AssetRoot() / path;
+			mix(std::filesystem::last_write_time(path, ec).time_since_epoch().count());
+			mix(std::filesystem::file_size(path, ec));
+		};
+		for (auto [e, wb] : reg.view<WhiteboxComponent>().each())
 		{
-			const auto& tr = reg.get<TransformComponent>(entity);
-			const auto& wb = reg.get<WhiteboxComponent>(entity);
-			h = Fnv1aUpdate(h, &tr.Location, sizeof(tr.Location));
-			h = Fnv1aUpdate(h, &tr.Rotation, sizeof(tr.Rotation));
-			h = Fnv1aUpdate(h, &tr.Scale, sizeof(tr.Scale));
-			h = Fnv1aUpdate(h, &wb.Dimensions, sizeof(wb.Dimensions));
-			const int shape = static_cast<int>(wb.Shape);
-			h = Fnv1aUpdate(h, &shape, sizeof(shape));
+			transform(e); mix(wb.Dimensions); mix(wb.Shape); mix(wb.BevelSize); mix(wb.Steps); mix(wb.Subdivisions);
 		}
-
-		for (auto entity : reg.view<TransformComponent, BoxCollider3DComponent>())
+		for (auto [e, box] : reg.view<BoxCollider3DComponent>().each())
 		{
-			if (reg.try_get<NavMeshObstacleComponent>(entity) || reg.try_get<NavMeshAgentComponent>(entity))
-				continue;
-			const auto& tr = reg.get<TransformComponent>(entity);
-			const auto& box = reg.get<BoxCollider3DComponent>(entity);
-			h = Fnv1aUpdate(h, &tr.Location, sizeof(tr.Location));
-			h = Fnv1aUpdate(h, &tr.Rotation, sizeof(tr.Rotation));
-			h = Fnv1aUpdate(h, &tr.Scale, sizeof(tr.Scale));
-			h = Fnv1aUpdate(h, &box.HalfExtents, sizeof(box.HalfExtents));
-			h = Fnv1aUpdate(h, &box.Offset, sizeof(box.Offset));
+			if (reg.any_of<NavMeshAgentComponent, NavMeshObstacleComponent>(e)) continue;
+			transform(e); mix(box.HalfExtents); mix(box.Offset);
 		}
-
-		for (auto entity : reg.view<TransformComponent, MeshRendererComponent>())
+		for (auto [e, collider] : reg.view<MeshCollider3DComponent>().each())
 		{
-			if (reg.try_get<NavMeshObstacleComponent>(entity) || reg.try_get<NavMeshAgentComponent>(entity))
-				continue;
-			const auto& tr = reg.get<TransformComponent>(entity);
-			const auto& mr = reg.get<MeshRendererComponent>(entity);
-			h = Fnv1aUpdate(h, &tr.Location, sizeof(tr.Location));
-			h = Fnv1aUpdate(h, &tr.Rotation, sizeof(tr.Rotation));
-			h = Fnv1aUpdate(h, &tr.Scale, sizeof(tr.Scale));
-			const int prim = static_cast<int>(mr.Primitive);
-			h = Fnv1aUpdate(h, &prim, sizeof(prim));
+			if (reg.any_of<NavMeshAgentComponent, NavMeshObstacleComponent>(e)) continue;
+			transform(e); mesh(collider.Mesh);
 		}
-
-		for (auto entity : reg.view<TransformComponent, TerrainComponent>())
+		for (auto [e, renderer] : reg.view<MeshRendererComponent>().each())
 		{
-			const auto& tr = reg.get<TransformComponent>(entity);
-			const auto& tc = reg.get<TerrainComponent>(entity);
-			h = Fnv1aUpdate(h, &tr.Location, sizeof(tr.Location));
-			h = Fnv1aUpdate(h, &tc.CellSize, sizeof(tc.CellSize));
+			if (reg.any_of<NavMeshAgentComponent, NavMeshObstacleComponent>(e)) continue;
+			transform(e); mesh(renderer.Mesh);
 		}
-
-		for (auto entity : reg.view<TransformComponent, NavMeshOffMeshLinkComponent>())
+		for (auto [e, tc] : reg.view<TerrainComponent>().each())
 		{
-			const auto& tr = reg.get<TransformComponent>(entity);
-			const auto& link = reg.get<NavMeshOffMeshLinkComponent>(entity);
-			h = Fnv1aUpdate(h, &tr.Location, sizeof(tr.Location));
-			h = Fnv1aUpdate(h, &link.TargetLocation, sizeof(link.TargetLocation));
+			transform(e); mix(tc.TerrainAsset.Path.Value); mix(tc.TerrainAsset.Identity.Value);
+			mix(tc.CellSize); mix(tc.HeightScale); mix(tc.HoleCutoutEnabled);
+			if (const auto terrain = TerrainRenderer::GetOrCreateTerrainData(tc.TerrainAsset, tc.CellSize, tc.HeightScale))
+			{
+				mix(terrain.get()); mix(terrain->GeometryRevision());
+			}
 		}
-
+		for (auto [e, link] : reg.view<NavMeshOffMeshLinkComponent>().each())
+		{
+			transform(e); mix(link.TargetLocation); mix(link.Cost); mix(link.LinkType); mix(link.BiDirectional);
+		}
+		for (auto [e, area] : reg.view<NavMeshAreaModifierComponent>().each())
+		{
+			transform(e); mix(area.Extents); mix(area.AreaType); mix(area.ClearanceHeight); mix(area.CostMultiplier);
+		}
+		if (checkAssets)
+		{
+			const auto& nav = scene.GetNavMesh();
+			mix(nav.get());
+			if (nav)
+			{
+				mix(nav->GetPolygonCount()); mix(nav->GetVertexCount());
+				for (const auto& link : nav->GetOffMeshLinks())
+				{
+					mix(link.Start); mix(link.End); mix(link.Cost); mix(link.LinkType); mix(link.BiDirectional);
+				}
+				for (const auto& area : nav->GetAreaModifiers())
+				{
+					mix(area.Center); mix(area.Rotation); mix(area.Extents); mix(area.AreaType);
+					mix(area.ClearanceHeight); mix(area.CostMultiplier);
+				}
+			}
+		}
 		return h;
+	}
+
+	void NavMeshPanel::CancelBake()
+	{
+		++m_BakeGeneration;
+		m_PendingAutoBake = false;
+		m_StatusSuccess = false;
+		// Keep the async future alive until it can be discarded without blocking the UI.
+		m_AsyncBake.IsRunning = false;
+	}
+
+	void NavMeshPanel::BeginBake(PanelHost& host, const Ref<Scene>& scene, bool automatic)
+	{
+		m_StatusSuccess = false;
+		if (!scene || host.IsReadOnlyMode() || m_AsyncBake.Future.valid()) return;
+		if (scene->GetScenePath().empty())
+		{
+			m_StatusFeedback = NavText("请先保存未命名关卡，再烘焙导航网格。", "Save the untitled level before baking.");
+			host.Notify(m_StatusFeedback);
+			return;
+		}
+		NavMeshBakeSettings settings;
+		settings.AgentRadius = m_AgentRadius;
+		settings.AgentHeight = m_AgentHeight;
+		settings.MaxClimbSlopeDeg = m_MaxSlope;
+		settings.StepHeight = m_StepHeight;
+		settings.VoxelSize = m_VoxelSize;
+		if (m_BakeScopeIdx == 1)
+		{
+			settings.UseCustomBounds = true;
+			const auto cam = host.GetGizmoCamera();
+			const auto focus = cam.Position + cam.Forward * cam.Distance;
+			settings.BoundsMin = focus - glm::vec3(64.0f, 32.0f, 64.0f);
+			settings.BoundsMax = focus + glm::vec3(64.0f, 32.0f, 64.0f);
+		}
+		m_AsyncBake.Owner = scene;
+		m_AsyncBake.Project = Paths::ProjectDir();
+		m_AsyncBake.ScenePath = scene->GetScenePath();
+		m_AsyncBake.Generation = ++m_BakeGeneration;
+		m_AsyncBake.Automatic = automatic;
+		m_AsyncBake.InputVersion = InputVersion(*scene, true);
+		m_AsyncBake.DocumentRevision = host.SceneDocumentRevision();
+		m_AsyncBake.StartTime = std::chrono::high_resolution_clock::now();
+		m_PendingAutoBake = false;
+		try
+		{
+			m_AsyncBake.Future = NavMesh::BakeSceneAsync(*scene, settings);
+			m_AsyncBake.IsRunning = true;
+			m_StatusFeedback = std::filesystem::path(m_AsyncBake.ScenePath).filename().u8string()
+				+ NavText(" · 正在后台烘焙", " · Baking in background");
+		}
+		catch (const std::exception& error)
+		{
+			m_StatusFeedback = NavText("无法开始烘焙 · ", "Cannot start bake · ") + std::string(error.what());
+		}
+		if (!automatic || !m_AsyncBake.IsRunning) host.Notify(m_StatusFeedback);
+	}
+
+	void NavMeshPanel::Publish(PanelHost& host, const Ref<Scene>& scene, std::shared_ptr<NavMesh> mesh, bool clear)
+	{
+		m_StatusSuccess = false;
+		const auto path = std::filesystem::path(scene->GetScenePath()).replace_extension(".wnavmesh");
+		m_StatusFeedback = path.filename().u8string();
+		if (scene->GetScenePath().empty())
+			m_StatusFeedback = NavText("请先保存未命名关卡。", "Save the untitled level first.");
+		else if (!mesh || (!clear && mesh->GetPolygonCount() == 0))
+			m_StatusFeedback += NavText(" · 无可行走几何体，原网格未改动。", " · No walkable geometry. Previous mesh kept.");
+		else if (!mesh->SaveToFile(path.string()))
+			m_StatusFeedback += NavText(" · 写入失败，原网格未改动。请检查文件权限和可用空间。",
+				" · Write failed. Previous mesh kept. Check permissions and free space.");
+		else
+		{
+			scene->SetNavMesh(mesh);
+			s_TestPath.clear();
+			s_RaycastProbe.HasTested = s_WanderProbe.HasSampled = false;
+			m_StatusSuccess = true;
+			m_StatusFeedback += clear ? NavText(" · 已清空并保存", " · Cleared and saved")
+				: NavText(" · 已保存 · ", " · Saved · ") + std::to_string(mesh->GetPolygonCount())
+					+ NavText(" 个多边形", " polygons");
+			if (!clear)
+			{
+				const auto elapsed = std::chrono::high_resolution_clock::now() - m_AsyncBake.StartTime;
+				m_StatusFeedback += " · " + std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count()) + " ms";
+			}
+		}
+		host.Notify(m_StatusFeedback);
+	}
+
+	void NavMeshPanel::FinishBake(PanelHost& host)
+	{
+		auto& task = m_AsyncBake;
+		if (!task.Future.valid() || task.Future.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready) return;
+		task.IsRunning = false;
+		const auto scene = task.Owner.lock();
+		try
+		{
+			auto mesh = task.Future.get();
+			if (task.Generation != m_BakeGeneration) return;
+			if (!scene || scene != host.GetActiveScene() || host.IsReadOnlyMode()
+				|| task.Project != Paths::ProjectDir() || task.ScenePath != scene->GetScenePath()
+				|| task.DocumentRevision != host.SceneDocumentRevision()
+				|| (task.Automatic && !AutoDynamicBake) || task.InputVersion != InputVersion(*scene, true))
+			{
+				m_StatusFeedback = NavText("场景或输入已变更，已丢弃过期结果。", "Scene or inputs changed. Discarded stale result.");
+				host.Notify(m_StatusFeedback);
+				return;
+			}
+			Publish(host, scene, std::move(mesh), false);
+		}
+		catch (const std::exception& error)
+		{
+			if (task.Generation != m_BakeGeneration) return;
+			m_StatusFeedback = NavText("导航烘焙失败 · ", "Navigation bake failed · ") + std::string(error.what());
+			host.Notify(m_StatusFeedback);
+		}
 	}
 
 	bool NavMeshPanel::ShowPolygons = true;
@@ -186,52 +329,26 @@ namespace World
 			AutoDynamicBake = Editor::EditorPreferences::Get().Data().NavMeshAutoDynamicBake;
 			s_AutoBakePrefsLoaded = true;
 		}
-		static uint64_t s_SyncedNavSettingsGen = 0;
-		const uint64_t currentNavGen = NavigationSettings::Generation();
-		if (s_SyncedNavSettingsGen != currentNavGen)
+		if (m_ObservedScene.lock() != activeScene || (!activeScene && m_AsyncBake.IsRunning))
 		{
-			s_SyncedNavSettingsGen = currentNavGen;
-			InitBakeSettingsFromProject(m_AgentRadius, m_AgentHeight, m_MaxSlope, m_StepHeight, m_VoxelSize, m_AgentProfileIdx);
+			CancelBake();
+			m_ObservedScene = activeScene;
+			m_LastSceneGeoHash = 0;
+			m_StatusFeedback.clear();
+			s_TestPath.clear();
+			s_RaycastProbe.HasTested = s_WanderProbe.HasSampled = false;
+			m_PathQueryStatus.clear(); m_LoSStatus.clear(); m_WanderStatus.clear();
 		}
-
-		if (m_AsyncBake.IsRunning && m_AsyncBake.Future.valid())
+		const uint64_t currentNavGen = NavigationSettings::Generation();
+		if (m_SyncedNavSettingsGen != currentNavGen)
 		{
-			if (m_AsyncBake.Future.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready)
-			{
-				auto newNav = m_AsyncBake.Future.get();
-				m_AsyncBake.IsRunning = false;
-
-				const auto now = std::chrono::high_resolution_clock::now();
-				const double elapsed = std::chrono::duration<double>(now - m_AsyncBake.StartTime).count();
-
-				if (activeScene)
-				{
-					activeScene->SetNavMesh(newNav);
-					activeScene->SaveNavMesh();
-					host.MarkDocumentDirty();
-
-					char msgBuf[256];
-					if (newNav->GetPolygonCount() > 0)
-					{
-						std::snprintf(msgBuf, sizeof(msgBuf), "%s", Wui::TrFormat("panel.navmesh.status.bake_success", "导航网格烘焙成功 (耗时: {time}s, {polys} 个多边形, {verts} 个顶点)", {
-							{"time", std::to_string(elapsed).substr(0, 4)},
-							{"polys", std::to_string(newNav->GetPolygonCount())},
-							{"verts", std::to_string(newNav->GetVertexCount())}
-						}).c_str());
-					}
-					else
-					{
-						std::snprintf(msgBuf, sizeof(msgBuf), "%s", Wui::TrFormat("panel.navmesh.status.bake_empty", "烘焙完成 (耗时: {time}s)，生成 0 个多边形：未找到可行走的静态几何体", {{"time", std::to_string(elapsed).substr(0, 4)}}).c_str());
-					}
-					m_StatusFeedback = msgBuf;
-					host.Notify(m_StatusFeedback);
-				}
-			}
+			m_SyncedNavSettingsGen = currentNavGen;
+			InitBakeSettingsFromProject(m_AgentRadius, m_AgentHeight, m_MaxSlope, m_StepHeight, m_VoxelSize, m_AgentProfileIdx);
 		}
 
 		if (AutoDynamicBake && !host.IsReadOnlyMode() && activeScene)
 		{
-			const uint64_t currentGeoHash = ComputeSceneGeometryHash(*activeScene);
+			const uint64_t currentGeoHash = InputVersion(*activeScene, false);
 			if (m_LastSceneGeoHash == 0)
 			{
 				m_LastSceneGeoHash = currentGeoHash;
@@ -243,44 +360,18 @@ namespace World
 				m_PendingAutoBake = true;
 			}
 
-			if (m_PendingAutoBake && !m_AsyncBake.IsRunning)
+			if (m_PendingAutoBake && !m_AsyncBake.Future.valid())
 			{
 				const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
 					std::chrono::steady_clock::now() - m_LastSceneGeometryChange).count();
 				if (elapsedMs >= 500)
 				{
 					m_PendingAutoBake = false;
-					NavMeshBakeSettings settings;
-					settings.AgentRadius = m_AgentRadius;
-					settings.AgentHeight = m_AgentHeight;
-					settings.MaxClimbSlopeDeg = m_MaxSlope;
-					settings.StepHeight = m_StepHeight;
-					settings.VoxelSize = m_VoxelSize;
-
-					settings.IncludeMeshes = true;
-					settings.IncludeTerrain = true;
-					settings.IncludeWhitebox = true;
-					settings.IncludeColliders = true;
-
-					if (m_BakeScopeIdx == 1)
-					{
-						settings.UseCustomBounds = true;
-						const auto cam = host.GetGizmoCamera();
-						const glm::vec3 focusPt = cam.Position + cam.Forward * cam.Distance;
-						settings.BoundsMin = focusPt - glm::vec3(64.0f, 32.0f, 64.0f);
-						settings.BoundsMax = focusPt + glm::vec3(64.0f, 32.0f, 64.0f);
-					}
-
-					m_AsyncBake.Future = NavMesh::BakeSceneAsync(*activeScene, settings);
-					m_AsyncBake.StartTime = std::chrono::high_resolution_clock::now();
-					m_AsyncBake.IsRunning = true;
-					m_StatusFeedback = Wui::Tr("panel.navmesh.status.auto_rebake", "[自动增量] 静态几何体发生变动，正在后台自动重烘焙...");
+					BeginBake(host, activeScene, true);
 				}
 			}
 		}
 		std::shared_ptr<NavMesh> navMesh = activeScene ? activeScene->GetNavMesh() : nullptr;
-		if (!navMesh && activeScene)
-			navMesh = activeScene->GetOrCreateNavMesh();
 
 		RenderMetricsCard(ctx, startX, curY, contentW, theme, navMesh.get());
 
@@ -326,6 +417,8 @@ namespace World
 			break;
 		}
 		Wui::EndScrollArea(ctx);
+		// Process cancel, clear and parameter edits before accepting a ready result.
+		FinishBake(host);
 
 		if (totalContentH > availH + 1.0f)
 		{
@@ -416,6 +509,11 @@ namespace World
 		if (AutoDynamicBake != prevAutoBake)
 		{
 			Editor::EditorPreferences::Get().SetNavMeshAutoDynamicBake(AutoDynamicBake);
+			if (!AutoDynamicBake)
+			{
+				m_PendingAutoBake = false;
+				if (m_AsyncBake.IsRunning && m_AsyncBake.Automatic) CancelBake();
+			}
 		}
 		Wui::Tooltip(ctx, { startX + 8.0f, innerY, contentW - 16.0f, 22.0f },
 			Wui::Tr("panel.navmesh.bake.auto_dynamic_tip", "场景中静态碰撞体（白模/网格/碰撞体）发生改动时，自动在后台增量重烘焙导航网格"));
@@ -491,13 +589,16 @@ namespace World
 		const float btnH = 26.0f;
 		const float btnW = (contentW - 16.0f - 8.0f) * 0.5f;
 
-		if (m_AsyncBake.IsRunning)
+		if (m_AsyncBake.Future.valid())
 		{
-			const auto now = std::chrono::high_resolution_clock::now();
-			const double elapsed = std::chrono::duration<double>(now - m_AsyncBake.StartTime).count();
-			const std::string bakingBtnText = Wui::TrFormat("panel.navmesh.bake.btn_baking", "正在烘焙... ({time}s)", {{"time", std::to_string(elapsed).substr(0, 4)}});
-			Wui::Button(ctx, Wui::HashId("navmesh.btn.baking"), { startX + 8.0f, innerY, btnW, btnH }, bakingBtnText, theme);
-			Wui::Tooltip(ctx, { startX + 8.0f, innerY, btnW, btnH }, Wui::Tr("panel.navmesh.status.baking", "[正在烘焙...] 工作线程正在体素化场景几何体"));
+			const bool running = m_AsyncBake.IsRunning;
+			if (Wui::Button(ctx, Wui::HashId("navmesh.btn.cancel"), { startX + 8.0f, innerY, btnW, btnH },
+				running ? NavText("取消烘焙", "Cancel bake") : NavText("等待后台结束…", "Finishing…"), theme) && running)
+			{
+				CancelBake();
+				m_StatusFeedback = NavText("已取消，本次结果不会写入。", "Cancelled. This result will not be written.");
+				host.Notify(m_StatusFeedback);
+			}
 		}
 		else
 		{
@@ -510,32 +611,7 @@ namespace World
 				}
 				else if (Ref<Scene> activeScene = host.GetActiveScene())
 				{
-					NavMeshBakeSettings settings;
-					settings.AgentRadius = m_AgentRadius;
-					settings.AgentHeight = m_AgentHeight;
-					settings.MaxClimbSlopeDeg = m_MaxSlope;
-					settings.StepHeight = m_StepHeight;
-					settings.VoxelSize = m_VoxelSize;
-
-					settings.IncludeMeshes = true;
-					settings.IncludeTerrain = true;
-					settings.IncludeWhitebox = true;
-					settings.IncludeColliders = true;
-
-					if (m_BakeScopeIdx == 1)
-					{
-						settings.UseCustomBounds = true;
-						const auto cam = host.GetGizmoCamera();
-						const glm::vec3 focusPt = cam.Position + cam.Forward * cam.Distance;
-						settings.BoundsMin = focusPt - glm::vec3(64.0f, 32.0f, 64.0f);
-						settings.BoundsMax = focusPt + glm::vec3(64.0f, 32.0f, 64.0f);
-					}
-
-					m_AsyncBake.Future = NavMesh::BakeSceneAsync(*activeScene, settings);
-					m_AsyncBake.StartTime = std::chrono::high_resolution_clock::now();
-					m_AsyncBake.IsRunning = true;
-					m_StatusFeedback = Wui::Tr("panel.navmesh.status.baking", "[正在烘焙...] 工作线程正在体素化场景几何体");
-					host.Notify(m_StatusFeedback);
+					BeginBake(host, activeScene, false);
 				}
 			}
 			Wui::Tooltip(ctx, { startX + 8.0f, innerY, btnW, btnH }, Wui::Tr("panel.navmesh.bake.btn_bake_tip", "在后台工作线程提取场景静态几何体，体素化构建三维凸多边形网格与拓扑邻接关系"));
@@ -543,15 +619,10 @@ namespace World
 
 		if (Wui::Button(ctx, Wui::HashId("navmesh.btn.clear"), { startX + 8.0f + btnW + 8.0f, innerY, btnW, btnH }, Wui::Tr("panel.navmesh.bake.btn_clear", "清空导航网格数据"), theme))
 		{
-			if (navMesh)
+			if (const auto scene = host.GetActiveScene(); scene && !host.IsReadOnlyMode())
 			{
-				navMesh->Clear();
-				s_TestPath.clear();
-				if (Ref<Scene> activeScene = host.GetActiveScene())
-					activeScene->SaveNavMesh();
-				host.MarkDocumentDirty();
-				m_StatusFeedback = Wui::Tr("panel.navmesh.status.cleared", "已清空场景导航网格数据。");
-				host.Notify(m_StatusFeedback);
+				CancelBake();
+				Publish(host, scene, std::make_shared<NavMesh>(), true);
 			}
 		}
 		Wui::Tooltip(ctx, { startX + 8.0f + btnW + 8.0f, innerY, btnW, btnH }, Wui::Tr("panel.navmesh.bake.btn_clear_tip", "清空当前场景中所有的导航网格数据与拓扑多边形"));
@@ -559,9 +630,9 @@ namespace World
 		innerY += btnH + 8.0f;
 		if (!m_StatusFeedback.empty())
 		{
-			const bool isSuccess = (navMesh && navMesh->GetPolygonCount() > 0);
-			const Wui::WuiColor statusColor = isSuccess ? theme.Success : theme.Warning;
-			Wui::Label(ctx, { startX + 8.0f, innerY }, m_StatusFeedback, statusColor, theme.FontSizeSmall);
+			const auto shown = Wui::EllipsizeMiddleToWidth(ctx, m_StatusFeedback, contentW - 16.0f, theme.FontSizeSmall);
+			Wui::Label(ctx, { startX + 8.0f, innerY }, shown, m_StatusSuccess ? theme.Success : theme.Warning, theme.FontSizeSmall);
+			Wui::Tooltip(ctx, { startX + 8.0f, innerY, contentW - 16.0f, 20.0f }, m_StatusFeedback);
 		}
 	}
 

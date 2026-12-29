@@ -20,6 +20,8 @@
 
 namespace World
 {
+	class CompoundCommand;
+	struct ViewportColliderGeometry;
 	//
 	namespace ViewChrome
 	{
@@ -150,6 +152,9 @@ namespace World
 		std::vector<std::shared_ptr<Wui::WuiImageButton>> m_Tools;
 		bool m_GizmoActive = false;
 		TransformComponent m_GizmoBefore;
+		Entity m_GizmoOwner;
+		bool m_GizmoAwaitRelease = false;
+		std::shared_ptr<ViewportColliderGeometry> m_ColliderBefore;
 		bool m_ShowReferenceGrid = true;
 		std::string m_ActiveViewSubmenu;
 		bool& m_ShowSpatialGrid = m_ShowReferenceGrid;
@@ -161,6 +166,8 @@ namespace World
 		glm::vec3 m_LastFoliageHit {};
 		float m_FoliagePaintCooldown = 0.0f;
 		uint64_t m_LastPhysicsPaintFrame = 0;
+		uint64_t m_PhysicsBatch = 0;
+		std::shared_ptr<CompoundCommand> m_PhysicsStroke;
 		std::shared_ptr<TerrainData> m_StrokeTerrain;
 		std::vector<float> m_BeforeHeights;
 		std::vector<uint32_t> m_BeforeSplatmap;
