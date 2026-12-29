@@ -235,10 +235,10 @@ namespace World::Wui
 			}
 		}
 
-		if (!allowManipulation)
-			return false;
-
 		static bool dragging = false;
+		if (!allowManipulation || !ctx.Input().MouseDown[0] || ctx.Input().MouseClicked[0])
+			dragging = false;
+		if (!allowManipulation) return false;
 		static int activeAxis = -1;
 		static glm::vec2 startMouse {};
 		static glm::vec2 startAxisScreen[3] = {};
@@ -495,10 +495,10 @@ namespace World::Wui
 
 		PushBox(ctx, sPivot, (hovered == 8) ? theme.Accent : theme.Warning, 7.0f);
 
-		if (!allowManipulation)
-			return false;
-
 		static bool s_RectDragging = false;
+		if (!allowManipulation || !ctx.Input().MouseDown[0] || ctx.Input().MouseClicked[0])
+			s_RectDragging = false;
+		if (!allowManipulation) return false;
 		static int s_RectActiveHandle = -1;
 		static glm::vec2 s_RectStartMouse {};
 		static glm::vec3 s_RectStartScale {};
@@ -645,10 +645,10 @@ namespace World::Wui
 			PushBox(ctx, handles[i], (hovered == i) ? theme.Accent : colGreen, 7.0f);
 		PushBox(ctx, sCenter, (hovered == 4) ? theme.Accent : theme.Warning, 6.0f);
 
-		if (!allowManipulation)
-			return false;
-
 		static bool s_BoxDragging = false;
+		if (!allowManipulation || !ctx.Input().MouseDown[0] || ctx.Input().MouseClicked[0])
+			s_BoxDragging = false;
+		if (!allowManipulation) return false;
 		static int s_BoxActiveHandle = -1;
 		static glm::vec2 s_BoxStartMouse {};
 		static glm::vec2 s_BoxStartSize {};
@@ -754,10 +754,10 @@ namespace World::Wui
 			PushBox(ctx, handles[i], (hovered == i) ? theme.Accent : colGreen, 7.0f);
 		PushBox(ctx, sCenter, (hovered == 4) ? theme.Accent : theme.Warning, 6.0f);
 
-		if (!allowManipulation)
-			return false;
-
 		static bool s_CircleDragging = false;
+		if (!allowManipulation || !ctx.Input().MouseDown[0] || ctx.Input().MouseClicked[0])
+			s_CircleDragging = false;
+		if (!allowManipulation) return false;
 		static int s_CircleActiveHandle = -1;
 		static glm::vec2 s_CircleStartMouse {};
 		static float s_CircleStartRadius = 0.5f;
@@ -892,10 +892,10 @@ namespace World::Wui
 			PushBox(ctx, handles[i], (hovered == i) ? theme.Accent : colGreen, 7.0f);
 		PushBox(ctx, sCenter, (hovered == 4) ? theme.Accent : theme.Warning, 6.0f);
 
-		if (!allowManipulation)
-			return false;
-
 		static bool s_CapDragging = false;
+		if (!allowManipulation || !ctx.Input().MouseDown[0] || ctx.Input().MouseClicked[0])
+			s_CapDragging = false;
+		if (!allowManipulation) return false;
 		static int s_CapActiveHandle = -1;
 		static glm::vec2 s_CapStartMouse {};
 		static float s_CapStartLength = 1.0f;

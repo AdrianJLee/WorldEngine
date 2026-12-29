@@ -845,7 +845,10 @@ namespace World::Asset
 			return bytes;
 		}
 
-		bool Parse(const uint8_t* bytes, size_t size, WAnimationClipData& out, std::string* error)
+		using ChannelRanges = std::vector<std::pair<size_t, size_t>>;
+
+		static bool ParseClip(const uint8_t* bytes, size_t size, WAnimationClipData& out,
+			std::string* error, ChannelRanges* ranges)
 		{
 			if (!bytes || size < 32)
 			{
@@ -915,6 +918,7 @@ namespace World::Asset
 			out.Channels.resize(channelCount);
 			for (uint32_t i = 0; i < channelCount; ++i)
 			{
+				const auto channelStart = offset;
 				AnimationChannel& ch = out.Channels[i];
 				if (!ReadStr(bytes, size, offset, ch.BoneNameStr)) return false;
 				ch.BoneName = StringPool::Get().InternName(ch.BoneNameStr);
@@ -957,6 +961,7 @@ namespace World::Asset
 						if (!ReadVec3(bytes, size, offset, ch.ScaleKeys[k].Value)) return false;
 					}
 				}
+				if (ranges) ranges->emplace_back(channelStart, offset);
 			}
 
 			if (static_cast<uint64_t>(eventCount) * 12ull > size - offset) return false;
@@ -1006,6 +1011,46 @@ namespace World::Asset
 
 			if (error) error->clear();
 			return true;
+		}
+
+		bool Parse(const uint8_t* bytes, size_t size, WAnimationClipData& out, std::string* error)
+		{
+			return ParseClip(bytes, size, out, error, nullptr);
+		}
+
+		std::vector<uint8_t> SerializeEdits(const WAnimationClipData& data,
+			const uint8_t* source, size_t sourceSize, std::string* error)
+		{
+			ChannelRanges before, after;
+			WAnimationClipData original, encoded;
+			if (!ParseClip(source, sourceSize, original, error, &before)) return {};
+			size_t offset = sizeof(uint32_t);
+			uint32_t version = 0;
+			if (!ReadU32(source, sourceSize, offset, version)) return {};
+			if (version == kMinSupportedVersion) return Serialize(data, false);
+
+			auto candidate = Serialize(data, true);
+			if (!ParseClip(candidate.data(), candidate.size(), encoded, error, &after)) return {};
+			const auto equalKeys = [](const auto& a, const auto& b){
+				return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(),
+					[](const auto& x, const auto& y){ return x.Time == y.Time && x.Value == y.Value; });
+			};
+			std::vector<uint8_t> result;
+			result.reserve(candidate.size());
+			size_t cursor = 0;
+			for (size_t i = 0; i < std::min(before.size(), after.size()); ++i)
+			{
+				const auto& a = original.Channels[i];
+				const auto& b = data.Channels[i];
+				if (a.BoneNameStr != b.BoneNameStr || !equalKeys(a.PositionKeys, b.PositionKeys)
+					|| !equalKeys(a.RotationKeys, b.RotationKeys) || !equalKeys(a.ScaleKeys, b.ScaleKeys))
+					continue;
+				result.insert(result.end(), candidate.begin() + cursor, candidate.begin() + after[i].first);
+				result.insert(result.end(), source + before[i].first, source + before[i].second);
+				cursor = after[i].second;
+			}
+			result.insert(result.end(), candidate.begin() + cursor, candidate.end());
+			return result;
 		}
 
 		bool WriteFile(const std::string& path, const WAnimationClipData& data, std::string* error)

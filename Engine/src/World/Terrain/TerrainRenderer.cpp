@@ -51,6 +51,7 @@ namespace World
 			const TerrainData* LastDataPtr = nullptr;
 
 			std::unordered_map<std::string, std::shared_ptr<TerrainData>> DataCache;
+			std::unordered_map<std::string, std::filesystem::file_time_type> FailedReads;
 			std::shared_ptr<TerrainData> DefaultData;
 		};
 
@@ -382,6 +383,7 @@ namespace World
 		s_State.CurrentCommandBuffer = nullptr;
 		s_State.CurrentGlobalSet = nullptr;
 		s_State.DataCache.clear();
+		s_State.FailedReads.clear();
 		s_State.DefaultData = nullptr;
 		s_State.Initialized = false;
 	}
@@ -576,25 +578,45 @@ namespace World
 			const std::string& path = StringPool::Get().PathOf(asset.Path);
 			if (!path.empty())
 			{
-				auto it = s_State.DataCache.find(path);
-				if (it != s_State.DataCache.end())
+				auto resolved = std::filesystem::u8path(path).lexically_normal();
+				if (!resolved.is_absolute())
+				{
+					const auto logical = resolved.generic_u8string();
+					if (logical.rfind("assets/", 0) == 0)
+						resolved = Paths::AssetRoot() / std::filesystem::u8path(logical.substr(7));
+					else if (logical.rfind("engine/", 0) == 0)
+						resolved = Paths::EngineContentRoot() / std::filesystem::u8path(logical.substr(7));
+					else
+						resolved = Paths::AssetRoot() / resolved;
+				}
+				const auto key = resolved.lexically_normal().generic_u8string();
+				if (const auto it = s_State.DataCache.find(key); it != s_State.DataCache.end())
 					return it->second;
 
-				std::filesystem::path resolvedPath = path;
-				if (!std::filesystem::exists(resolvedPath))
+				std::error_code ec;
+				const bool exists = std::filesystem::exists(resolved, ec);
+				if (ec) return nullptr;
+				if (exists)
 				{
-					resolvedPath = World::Paths::AssetRoot() / path;
-					if (!std::filesystem::exists(resolvedPath))
-						resolvedPath = World::Paths::ProjectFile(path);
-				}
-
-				auto data = std::make_shared<TerrainData>(256, 256, cellSize, heightScale);
-				if (data->LoadFromFile(resolvedPath.string()))
-				{
-					s_State.DataCache[path] = data;
+					const auto stamp = std::filesystem::last_write_time(resolved, ec);
+					if (ec) return nullptr;
+					const auto failed = s_State.FailedReads.find(key);
+					if (failed != s_State.FailedReads.end() && failed->second == stamp) return nullptr;
+					auto data = std::make_shared<TerrainData>();
+					if (!data->LoadFromFile(resolved.string()))
+					{
+						// Do not turn a damaged file into an editable blank heightfield.
+						// A later repair with a new timestamp will retry the read.
+						s_State.FailedReads[key] = stamp;
+						return nullptr;
+					}
+					s_State.FailedReads.erase(key);
+					s_State.DataCache[key] = data;
 					return data;
 				}
-				s_State.DataCache[path] = data;
+				if (s_State.FailedReads.count(key)) return nullptr;
+				auto data = std::make_shared<TerrainData>(256, 256, cellSize, heightScale);
+				s_State.DataCache[key] = data;
 				return data;
 			}
 		}

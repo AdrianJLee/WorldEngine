@@ -17,11 +17,12 @@ namespace World::Gameplay
 		void Flatten(const entt::registry& registry, entt::entity root, std::vector<entt::entity>& out)
 		{
 			std::vector<entt::entity> stack { root };
+			std::unordered_set<entt::entity> visited;
 			while (!stack.empty())
 			{
 				const entt::entity current = stack.back();
 				stack.pop_back();
-				if (!registry.valid(current))
+				if (!registry.valid(current) || !visited.insert(current).second)
 					continue;
 				out.push_back(current);
 				if (!registry.any_of<HierarchyComponent>(current))
@@ -169,7 +170,9 @@ namespace World::Gameplay
 		}
 
 		const Ref<Scene> fresh = CreateRef<Scene>(scene.GetContext());
-		const PrefabInstanceResult staged = InstantiateFromFile(record.PrefabPath, *fresh);
+		const PrefabInstanceResult staged = InstantiateFromFile(
+			std::filesystem::path(record.PrefabPath).is_absolute() ? std::filesystem::path(record.PrefabPath)
+				: ResolvePrefabPath(record.PrefabPath), *fresh);
 		if (!staged.IsValid())
 			return false;
 
@@ -212,7 +215,9 @@ namespace World::Gameplay
 			return fail("prefab instance root is no longer valid in the scene");
 
 		const Ref<Scene> fresh = CreateRef<Scene>(scene.GetContext());
-		const PrefabInstanceResult staged = InstantiateFromFile(record.PrefabPath, *fresh);
+		const PrefabInstanceResult staged = InstantiateFromFile(
+			std::filesystem::path(record.PrefabPath).is_absolute() ? std::filesystem::path(record.PrefabPath)
+				: ResolvePrefabPath(record.PrefabPath), *fresh);
 		if (!staged.IsValid())
 			return fail("failed to read prefab '" + record.PrefabPath
 				+ "' (missing file, invalid content or no root entity)");

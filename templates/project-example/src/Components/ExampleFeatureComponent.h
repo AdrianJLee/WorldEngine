@@ -40,27 +40,17 @@ namespace World
 
 	struct ExampleFeatureComponent
 	{
+		AssetRef Icon;
 		float Health = 100.0f;
 		float Speed = 1.0f;
-		bool Enabled = true;
-		InlineString<20> Label = "WorldEngine Example";
 		ExampleMode Mode = ExampleMode::Patrol;
-		PathId Icon;
-		glm::vec3 SpawnPoint { 0.0f, 1.0f, 0.0f };
-		glm::ivec3 GridCell { 0, 0, 0 };
-		glm::mat4 PreviewMatrix = glm::mat4(1.0f);
 		ExampleStats Stats {};
-
-		std::vector<float> Scores { 1.5f, 2.5f, 3.5f };
-		std::vector<glm::vec3> Path { { 0.0f, 0.0f, 0.0f }, { 1.0f, 0.0f, 0.0f }, { 1.0f, 0.0f, 1.0f } };
-		std::vector<ExampleStats> Squad { { 5.0f, 2 }, { 7.0f, 3 } };
-		std::vector<ExampleMode> Modes { ExampleMode::Patrol, ExampleMode::Chase };
-		std::map<std::string, float> Costs { { "gold", 3.0f }, { "wood", 5.0f } };
-		std::map<std::string, ExampleStats> Units { { "boss", { 9.0f, 4 } } };
+		InlineString<20> Label = "WorldEngine Example";
+		bool Enabled = true;
 
 		WE_SCHEMA_BODY(Game, ExampleFeatureComponent, Component)
 			WE_SCHEMA_META(Category("Examples"),
-				Doc("Pure-data example component: field declaration and inspector coverage for scalars with edit metadata, bool/string/enum/asset, editable vec3, read-only IVec3/Mat4 summaries, a nested struct and Array/Map container fields."))
+				Doc("Compact game component with a texture reference, bounded label, enum and nested statistics."))
 			WE_FIELD(Health, Float, Default(100.0f), Range(0.0f, 1000.0f), Unit("hp"), Step(1.0f),
 				Doc("Scalar sample: declared default 100; the inspector edits it with a 0..1000 range slider and shows the 'hp' unit."));
 			WE_FIELD(Speed, Float, Default(1.0f), Range(0.0f, 100.0f), Unit("m/s"), Step(0.1f),
@@ -72,15 +62,51 @@ namespace World
 			WE_FIELD(Mode, Enum, Of(ExampleMode),
 				Doc("Enum sample: WE_ENUM_SCHEMA(Game, ExampleMode, Int32) turns this into a dropdown; the scene stores the integer value."));
 			WE_FIELD(Icon, Asset, Of("Texture2D"),
-				Doc("Asset sample: searchable asset dropdown (catalog-driven); the scene stores the logical asset path while the component holds a 4-byte resident PathId."));
+				Doc("Choose a texture from the catalog. AssetRef keeps its logical path and stable asset identity."));
+			WE_FIELD(Stats, Object, Of(ExampleStats),
+				Doc("Nested struct sample: expandable child rows defined once by Game::ExampleStats (Health/Count with declared defaults)."));
+		WE_SCHEMA_END
+	};
+	static_assert(sizeof(ExampleFeatureComponent) <= 64 && std::is_trivially_copyable_v<ExampleFeatureComponent>);
+
+	struct ExamplePlacementComponent
+	{
+		glm::vec3 SpawnPoint { 0.0f, 1.0f, 0.0f };
+		glm::ivec3 GridCell { 0, 0, 0 };
+
+		WE_SCHEMA_BODY(Game, ExamplePlacementComponent, Component)
+			WE_SCHEMA_META(Category("Examples"), Doc("Spawn and grid coordinates."))
 			WE_FIELD(SpawnPoint, Vec3,
 				Doc("Editable vec3 sample: three numeric components edited together."));
 			WE_FIELD(GridCell, IVec3,
 				Doc("Read-only summary sample (IVec3): the inspector shows a non-editable summary row and the value never enters the scene file."));
+		WE_SCHEMA_END
+	};
+	static_assert(sizeof(ExamplePlacementComponent) <= 64 && std::is_trivially_copyable_v<ExamplePlacementComponent>);
+
+	struct ExamplePreviewComponent
+	{
+		glm::mat4 PreviewMatrix = glm::mat4(1.0f);
+
+		WE_SCHEMA_BODY(Game, ExamplePreviewComponent, Component)
+			WE_SCHEMA_META(Category("Examples"), Doc("A read-only preview transform."))
 			WE_FIELD(PreviewMatrix, Mat4,
 				Doc("Read-only summary sample (Mat4): same rule as GridCell — keep matrices as runtime state, not scene data."));
-			WE_FIELD(Stats, Object, Of(ExampleStats),
-				Doc("Nested struct sample: expandable child rows defined once by Game::ExampleStats (Health/Count with declared defaults)."));
+		WE_SCHEMA_END
+	};
+	static_assert(sizeof(ExamplePreviewComponent) <= 64 && std::is_trivially_copyable_v<ExamplePreviewComponent>);
+
+	// Dynamic collections belong to authoring data outside the ECS component pool.
+	struct ExampleCollections
+	{
+		std::vector<float> Scores { 1.5f, 2.5f, 3.5f };
+		std::vector<glm::vec3> Path { { 0.0f, 0.0f, 0.0f }, { 1.0f, 0.0f, 0.0f }, { 1.0f, 0.0f, 1.0f } };
+		std::vector<ExampleStats> Squad { { 5.0f, 2 }, { 7.0f, 3 } };
+		std::vector<ExampleMode> Modes { ExampleMode::Patrol, ExampleMode::Chase };
+		std::map<std::string, float> Costs { { "gold", 3.0f }, { "wood", 5.0f } };
+		std::map<std::string, ExampleStats> Units { { "boss", { 9.0f, 4 } } };
+
+		WE_SCHEMA_BODY(Game, ExampleCollections, Struct)
 			WE_FIELD(Scores, Array, Of(Float),
 				Range(0.0f, 100.0f), Unit("pts"), Step(1.0f),
 				Doc("Array<Float> sample: one row per element (row label = index), '-' removes and '+' appends."));

@@ -1,4 +1,5 @@
 #include "wldpch.h"
+#include <cmath>
 #include "World/Level/AI/EQS/EQSAsset.h"
 #include "World/Level/AI/EQS/EQSQuery.h"
 #include "World/Level/AI/EQS/EQSGenerator.h"
@@ -137,6 +138,14 @@ namespace World::EQS
 				if (g["ProjectToTerrain"]) GeneratorDesc.ProjectToTerrain = g["ProjectToTerrain"].as<bool>();
 			}
 
+			if (GeneratorDesc.Type == "Circle" && (!std::isfinite(GeneratorDesc.InnerRadius) ||
+				!std::isfinite(GeneratorDesc.OuterRadius) || !std::isfinite(GeneratorDesc.StepDistance) ||
+				GeneratorDesc.InnerRadius < 0 || GeneratorDesc.OuterRadius <= 0 ||
+				GeneratorDesc.OuterRadius < GeneratorDesc.InnerRadius || GeneratorDesc.StepDistance <= 0))
+			{
+				if (error) *error = "Invalid circle radii or step distance";
+				return false;
+			}
 			Tests.clear();
 			if (root["Tests"] && root["Tests"].IsSequence())
 			{
@@ -188,6 +197,7 @@ namespace World::EQS
 
 			ofs << ToYamlString();
 			ofs.close();
+			if (!ofs) { if (error) *error = "Failed to write query: " + physicalPath; return false; }
 			return true;
 		}
 		catch (const std::exception& e)

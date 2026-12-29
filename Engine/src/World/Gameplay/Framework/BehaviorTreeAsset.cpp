@@ -38,6 +38,16 @@ namespace World::Gameplay
 {
 	namespace
 	{
+		std::weak_ptr<Blackboard> QueryBoard(BehaviorContext& ctx, uint32_t handle)
+		{
+			auto& registry = BlackboardRegistry::Get();
+			auto board = registry.GetBlackboard(ctx.CurrentScene, handle);
+			// Standalone runners can still supply a board registered with the legacy API.
+			if (!board) board = registry.GetBlackboard(handle);
+			if (board.get() != &ctx.Board) return {};
+			return board;
+		}
+
 		std::string KindToString(BehaviorTreeNodeKind kind)
 		{
 			switch (kind)
@@ -1541,8 +1551,8 @@ else if (type == "UseSmartObject")
 
 						uint32_t reqId = EQS::EnvQueryManager::Get().RequestQuery(
 							query, queryCtx,
-							[querierRaw](const EQS::EQSQueryResult& res) {
-								auto board = BlackboardRegistry::Get().GetBlackboard(querierRaw);
+							[weak = QueryBoard(ctx, querierRaw)](const EQS::EQSQueryResult& res) {
+								auto board = weak.lock();
 								if (board)
 								{
 									if (res.Success)
@@ -1688,8 +1698,8 @@ else if (type == "UseSmartObject")
 
 							uint32_t reqId = EQS::EnvQueryManager::Get().RequestQuery(
 								query, queryCtx,
-								[querierRaw](const EQS::EQSQueryResult& res) {
-									auto board = BlackboardRegistry::Get().GetBlackboard(querierRaw);
+								[weak = QueryBoard(ctx, querierRaw)](const EQS::EQSQueryResult& res) {
+									auto board = weak.lock();
 									if (board)
 									{
 										if (res.Success)
@@ -1868,7 +1878,7 @@ else if (type == "UseSmartObject")
 			case BehaviorTreeNodeKind::Selector:
 			{
 				auto sel = std::make_shared<SelectorNode>();
-				sel->SetNodeId(static_cast<uint16_t>(desc.Id));
+				sel->SetNodeId(desc.Id);
 				sel->SetName(desc.Title);
 				for (const auto& n : nodes)
 				{
@@ -1883,7 +1893,7 @@ else if (type == "UseSmartObject")
 			case BehaviorTreeNodeKind::Sequence:
 			{
 				auto seq = std::make_shared<SequenceNode>();
-				seq->SetNodeId(static_cast<uint16_t>(desc.Id));
+				seq->SetNodeId(desc.Id);
 				seq->SetName(desc.Title);
 				for (const auto& n : nodes)
 				{
@@ -1898,7 +1908,7 @@ else if (type == "UseSmartObject")
 			case BehaviorTreeNodeKind::Parallel:
 			{
 				auto par = std::make_shared<ParallelNode>();
-				par->SetNodeId(static_cast<uint16_t>(desc.Id));
+				par->SetNodeId(desc.Id);
 				par->SetName(desc.Title);
 				for (const auto& n : nodes)
 				{
@@ -1927,7 +1937,7 @@ else if (type == "UseSmartObject")
 					desc.FloatParam,
 					childNode,
 					desc.AbortMode);
-				dec->SetNodeId(static_cast<uint16_t>(desc.Id));
+				dec->SetNodeId(desc.Id);
 				dec->SetName(desc.Title);
 				return dec;
 			}
@@ -1936,7 +1946,7 @@ else if (type == "UseSmartObject")
 				auto cond = CreateConditionNode(desc);
 				if (cond)
 				{
-					cond->SetNodeId(static_cast<uint16_t>(desc.Id));
+					cond->SetNodeId(desc.Id);
 					cond->SetName(desc.Title);
 				}
 				return cond;
@@ -1946,7 +1956,7 @@ else if (type == "UseSmartObject")
 				auto act = CreateActionNode(desc);
 				if (act)
 				{
-					act->SetNodeId(static_cast<uint16_t>(desc.Id));
+					act->SetNodeId(desc.Id);
 					act->SetName(desc.Title);
 				}
 				return act;
@@ -2035,10 +2045,20 @@ else if (type == "UseSmartObject")
 
 	bool BehaviorTreeAsset::LoadFromFile(const std::string& path, std::string* error)
 	{
+		std::ifstream in(path, std::ios::binary);
+		if (!in) { if (error) *error = "Cannot read " + path; return false; }
+		std::ostringstream bytes;
+		bytes << in.rdbuf();
+		if (in.bad()) { if (error) *error = "Cannot read " + path; return false; }
+		return FromYamlString(bytes.str(), error, path);
+	}
+
+	bool BehaviorTreeAsset::FromYamlString(const std::string& bytes, std::string* error, const std::string& path)
+	{
 		try
 		{
-			YAML::Node root = YAML::LoadFile(path);
-			if (!root || !root.IsMap())
+			YAML::Node root = YAML::Load(bytes);
+			if (!root || !root.IsMap() || !root["Nodes"].IsSequence())
 			{
 				if (error) *error = "Failed to parse YAML file: " + path;
 				return false;
@@ -2108,6 +2128,50 @@ else if (type == "UseSmartObject")
 		}
 	}
 
+	std::string BehaviorTreeAsset::ToYamlString() const
+	{
+		YAML::Emitter out;
+		out << YAML::BeginMap;
+		out << YAML::Key << "FormatVersion" << YAML::Value << 1;
+		out << YAML::Key << "AssetType" << YAML::Value << "BehaviorTree";
+		if (!m_BlackboardAssetPath.empty())
+		{
+			out << YAML::Key << "BlackboardAsset" << YAML::Value << m_BlackboardAssetPath;
+		}
+
+		out << YAML::Key << "Blackboard" << YAML::Value << YAML::BeginSeq;
+		for (const auto& key : m_BlackboardKeys)
+		{
+			out << YAML::BeginMap;
+			out << YAML::Key << "KeyName" << YAML::Value << key.KeyName;
+			out << YAML::Key << "TypeName" << YAML::Value << key.TypeName;
+			out << YAML::Key << "DefaultValue" << YAML::Value << key.DefaultValue;
+			out << YAML::EndMap;
+		}
+		out << YAML::EndSeq;
+
+		out << YAML::Key << "Nodes" << YAML::Value << YAML::BeginSeq;
+		for (const auto& node : m_Nodes)
+		{
+			out << YAML::BeginMap;
+			out << YAML::Key << "Id" << YAML::Value << node.Id;
+			out << YAML::Key << "ParentId" << YAML::Value << node.ParentId;
+			out << YAML::Key << "Kind" << YAML::Value << KindToString(node.Kind);
+			out << YAML::Key << "Title" << YAML::Value << node.Title;
+			out << YAML::Key << "Description" << YAML::Value << node.Description;
+			out << YAML::Key << "ConditionType" << YAML::Value << node.ConditionType;
+			out << YAML::Key << "ActionType" << YAML::Value << node.ActionType;
+			out << YAML::Key << "FloatParam" << YAML::Value << node.FloatParam;
+			out << YAML::Key << "StringParam" << YAML::Value << node.StringParam;
+			out << YAML::Key << "AbortMode" << YAML::Value << AbortModeToString(node.AbortMode);
+			out << YAML::Key << "CompOp" << YAML::Value << ConditionOpToString(node.CompOp);
+			out << YAML::EndMap;
+		}
+		out << YAML::EndSeq;
+		out << YAML::EndMap;
+		return out.good() ? std::string(out.c_str()) + "\n" : std::string();
+	}
+
 	bool BehaviorTreeAsset::SaveToFile(const std::string& path, std::string* error) const
 	{
 		try
@@ -2119,53 +2183,15 @@ else if (type == "UseSmartObject")
 				std::filesystem::create_directories(fsPath.parent_path(), ec);
 			}
 
-			YAML::Emitter out;
-			out << YAML::BeginMap;
-			out << YAML::Key << "FormatVersion" << YAML::Value << 1;
-			out << YAML::Key << "AssetType" << YAML::Value << "BehaviorTree";
-			if (!m_BlackboardAssetPath.empty())
+			const auto bytes = ToYamlString();
+			std::ofstream fout(path, std::ios::binary | std::ios::trunc);
+			fout << bytes;
+			fout.close();
+			if (!fout || bytes.empty())
 			{
-				out << YAML::Key << "BlackboardAsset" << YAML::Value << m_BlackboardAssetPath;
-			}
-
-			out << YAML::Key << "Blackboard" << YAML::Value << YAML::BeginSeq;
-			for (const auto& key : m_BlackboardKeys)
-			{
-				out << YAML::BeginMap;
-				out << YAML::Key << "KeyName" << YAML::Value << key.KeyName;
-				out << YAML::Key << "TypeName" << YAML::Value << key.TypeName;
-				out << YAML::Key << "DefaultValue" << YAML::Value << key.DefaultValue;
-				out << YAML::EndMap;
-			}
-			out << YAML::EndSeq;
-
-			out << YAML::Key << "Nodes" << YAML::Value << YAML::BeginSeq;
-			for (const auto& node : m_Nodes)
-			{
-				out << YAML::BeginMap;
-				out << YAML::Key << "Id" << YAML::Value << node.Id;
-				out << YAML::Key << "ParentId" << YAML::Value << node.ParentId;
-				out << YAML::Key << "Kind" << YAML::Value << KindToString(node.Kind);
-				out << YAML::Key << "Title" << YAML::Value << node.Title;
-				out << YAML::Key << "Description" << YAML::Value << node.Description;
-				out << YAML::Key << "ConditionType" << YAML::Value << node.ConditionType;
-				out << YAML::Key << "ActionType" << YAML::Value << node.ActionType;
-				out << YAML::Key << "FloatParam" << YAML::Value << node.FloatParam;
-				out << YAML::Key << "StringParam" << YAML::Value << node.StringParam;
-				out << YAML::Key << "AbortMode" << YAML::Value << AbortModeToString(node.AbortMode);
-				out << YAML::Key << "CompOp" << YAML::Value << ConditionOpToString(node.CompOp);
-				out << YAML::EndMap;
-			}
-			out << YAML::EndSeq;
-			out << YAML::EndMap;
-
-			std::ofstream fout(path);
-			if (!fout.is_open())
-			{
-				if (error) *error = "Failed to open file for writing: " + path;
+				if (error) *error = "Failed to write file: " + path;
 				return false;
 			}
-			fout << out.c_str() << "\n";
 			return true;
 		}
 		catch (const std::exception& e)
@@ -2190,8 +2216,28 @@ else if (type == "UseSmartObject")
 			}
 		}
 
+		// Guard the recursive builder and the eight-level traversal state against invalid assets.
+		std::unordered_map<uint32_t, uint32_t> parents;
+		size_t roots = 0;
+		for (const auto& node : m_Nodes)
+		{
+			if (!node.Id || !parents.emplace(node.Id, node.ParentId).second) return nullptr;
+			if (!node.ParentId) ++roots;
+		}
+		if (roots != 1) return nullptr;
+		for (const auto& node : m_Nodes)
+		{
+			uint32_t parent = node.ParentId;
+			for (size_t depth = 0; parent; ++depth)
+			{
+				const auto it = parents.find(parent);
+				if (it == parents.end() || depth >= 8) return nullptr;
+				parent = it->second;
+			}
+		}
 		std::unordered_set<uint32_t> visited;
-		return BuildSubtree(rootId, m_Nodes, visited);
+		auto root = BuildSubtree(rootId, m_Nodes, visited);
+		return visited.size() == m_Nodes.size() ? root : nullptr;
 	}
 
 	std::shared_ptr<Blackboard> BehaviorTreeAsset::InstantiateBlackboard() const
@@ -2201,14 +2247,16 @@ else if (type == "UseSmartObject")
 			BlackboardAsset bbAsset;
 			std::string err;
 			std::filesystem::path resolvedPath = m_BlackboardAssetPath;
-			if (!std::filesystem::exists(resolvedPath) && resolvedPath.is_relative())
+			if (resolvedPath.is_relative() && !std::filesystem::exists(resolvedPath))
 			{
+				if (m_BlackboardAssetPath.rfind("assets/", 0) == 0) resolvedPath = m_BlackboardAssetPath.substr(7);
 				resolvedPath = Paths::AssetRoot() / resolvedPath;
 			}
 			if (bbAsset.LoadFromFile(resolvedPath.string(), &err))
 			{
 				return bbAsset.Instantiate();
 			}
+			return nullptr;
 		}
 
 		auto bb = std::make_shared<Blackboard>();
@@ -2230,7 +2278,25 @@ else if (type == "UseSmartObject")
 			else if (key.TypeName == "ArrayEntity" || key.TypeName == "EntityArray" || key.TypeName == "Entity[]" || key.TypeName == "PerceivedThreats") ktype = BlackboardKeyType::ArrayEntity;
 			else if (key.TypeName == "ArrayString" || key.TypeName == "StringArray" || key.TypeName == "String[]") ktype = BlackboardKeyType::ArrayString;
 
-			bb->RegisterKey(key.KeyName, ktype);
+			if (key.DefaultValue.empty())
+			{
+				bb->RegisterKey(key.KeyName, ktype);
+				continue;
+			}
+			// Use the same typed YAML decoder for embedded defaults and standalone boards.
+			try
+			{
+				YAML::Node item, values;
+				item["Name"] = key.KeyName;
+				item["Type"] = key.TypeName == "Int" ? "Int32" : key.TypeName;
+				if (ktype == BlackboardKeyType::String) item["Default"] = key.DefaultValue;
+				else item["Default"] = YAML::Load(key.DefaultValue);
+				values["Keys"].push_back(item);
+				BlackboardAsset typed;
+				if (!typed.FromYamlString(YAML::Dump(values)) || typed.GetKeys().size() != 1) return nullptr;
+				bb->RegisterKey(key.KeyName, ktype, typed.GetKeys().front().DefaultValue);
+			}
+			catch (const std::exception&) { return nullptr; }
 		}
 		return bb;
 	}

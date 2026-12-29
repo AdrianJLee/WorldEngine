@@ -340,6 +340,50 @@ namespace World
 		return count;
 	}
 
+	Ref<Material> Material::CloneForEditing() const
+	{
+		return Ref<Material>(new Material(*this));
+	}
+
+	MaterialDocument Material::ToDocument() const
+	{
+		MaterialDocument document;
+		document.ParentPath = m_ParentPath;
+		document.Values = m_Desc;
+		document.Overridden = m_Overrides;
+		document.HasShader = m_HasShaderOverride;
+		document.Params = m_ParamOverrides;
+		document.Identity = m_Identity;
+		return document;
+	}
+
+	bool Material::RestoreDocument(const MaterialDocument& document, std::string* error)
+	{
+		Ref<Material> parent;
+		if (!document.ParentPath.empty())
+		{
+			if (MaterialLibrary::NormalizePath(document.ParentPath) == m_Path)
+			{
+				if (error) *error = "Material cannot inherit from itself";
+				return false;
+			}
+			parent = MaterialLibrary::Get().Load(document.ParentPath, error);
+			if (!parent) return false;
+		}
+		m_Desc = MaterialIO::MergeDocument(document, parent ? &parent->GetDesc() : nullptr);
+		m_Parent = std::move(parent);
+		m_ParentPath = document.ParentPath;
+		m_ParentWarning.clear();
+		m_Overrides = document.Overridden;
+		m_HasShaderOverride = document.HasShader;
+		m_ParamOverrides = document.Params;
+		m_Identity = document.Identity;
+		MaterialLibrary::Get().RefreshParams(*this);
+		BumpRevision();
+		MarkDirty();
+		return true;
+	}
+
 	void Material::SetDesc(const MaterialDesc& desc)
 	{
 		if (m_Desc == desc)
@@ -1187,17 +1231,19 @@ namespace World
 					return false;
 				}
 				file << text;
+				file.close();
+				if (!file)
+				{
+					if (error) *error = "Incomplete write " + temporary.string();
+					std::filesystem::remove(temporary, ec);
+					return false;
+				}
 			}
 			std::filesystem::rename(temporary, target, ec);
 			if (ec)
 			{
-				std::filesystem::remove(target, ec);
-				ec.clear();
-				std::filesystem::rename(temporary, target, ec);
-			}
-			if (ec)
-			{
 				if (error) *error = "Cannot replace " + target.string() + ": " + ec.message();
+				std::filesystem::remove(temporary, ec);
 				return false;
 			}
 			return true;

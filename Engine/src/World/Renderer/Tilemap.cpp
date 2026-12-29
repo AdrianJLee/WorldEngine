@@ -5,6 +5,7 @@
 
 #include <yaml-cpp/yaml.h>
 #include <algorithm>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <mutex>
@@ -497,58 +498,71 @@ namespace World
 
 	bool Tilemap::DeserializeYaml(const std::string& yaml)
 	{
+		// Limit malformed sparse declarations before allocating either array.
+		return DeserializeYaml(yaml, 16ull * 1024 * 1024);
+	}
+
+	bool Tilemap::DeserializeYaml(const std::string& yaml, uint64_t maxCells)
+	{
 		try
 		{
-			YAML::Node data = YAML::Load(yaml);
-			if (!data || !data.IsMap())
+			const YAML::Node data = YAML::Load(yaml);
+			if (!data || !data.IsMap() || !data["Width"] || !data["Height"])
 				return false;
 
+			Tilemap parsed;
 			if (data["Tilemap"])
-				m_Name = data["Tilemap"].as<std::string>();
+				parsed.m_Name = data["Tilemap"].as<std::string>();
 			else if (data["Name"])
-				m_Name = data["Name"].as<std::string>();
+				parsed.m_Name = data["Name"].as<std::string>();
 
 			if (data["AtlasPath"])
-				m_AtlasPath = data["AtlasPath"].as<std::string>();
+				parsed.m_AtlasPath = data["AtlasPath"].as<std::string>();
 			if (data["RuleTilePath"])
-				m_RuleTilePath = data["RuleTilePath"].as<std::string>();
+				parsed.m_RuleTilePath = data["RuleTilePath"].as<std::string>();
 			if (data["GridType"])
-				m_GridType = TilemapGridUtils::ParseGridTypeName(data["GridType"].as<std::string>().c_str());
-			if (data["Width"])
-				m_Width = std::max(1u, data["Width"].as<uint32_t>());
-			if (data["Height"])
-				m_Height = std::max(1u, data["Height"].as<uint32_t>());
-
-			if (data["CellSize"] && data["CellSize"].IsSequence() && data["CellSize"].size() == 2)
+				parsed.m_GridType = TilemapGridUtils::ParseGridTypeName(data["GridType"].as<std::string>().c_str());
+			parsed.m_Width = data["Width"].as<uint32_t>();
+			parsed.m_Height = data["Height"].as<uint32_t>();
+			if (!parsed.m_Width || !parsed.m_Height || uint64_t(parsed.m_Width) * parsed.m_Height > maxCells)
+				return false;
+			if (const auto size = data["CellSize"])
 			{
-				m_CellSize.x = data["CellSize"][0].as<float>();
-				m_CellSize.y = data["CellSize"][1].as<float>();
+				if (!size.IsSequence() || size.size() != 2) return false;
+				parsed.m_CellSize = {size[0].as<float>(), size[1].as<float>()};
+				if (!std::isfinite(parsed.m_CellSize.x) || !std::isfinite(parsed.m_CellSize.y)
+					|| parsed.m_CellSize.x <= 0 || parsed.m_CellSize.y <= 0) return false;
 			}
 
-			const size_t total = static_cast<size_t>(m_Width) * m_Height;
-			m_Tiles.assign(total, 0);
-			m_CollisionMask.assign(total, 0);
+			const size_t total = static_cast<size_t>(parsed.m_Width) * parsed.m_Height;
+			parsed.m_Tiles.assign(total, 0);
+			parsed.m_CollisionMask.assign(total, 0);
 
 			auto tilesNode = data["Tiles"];
-			if (tilesNode && tilesNode.IsSequence())
+			if (tilesNode && (!tilesNode.IsSequence() || tilesNode.size() != total)) return false;
+			if (tilesNode)
 			{
 				const size_t count = std::min(tilesNode.size(), total);
 				for (size_t i = 0; i < count; ++i)
 				{
-					m_Tiles[i] = tilesNode[i].as<uint16_t>();
+					parsed.m_Tiles[i] = tilesNode[i].as<uint16_t>();
 				}
 			}
 
 			auto maskNode = data["CollisionMask"];
-			if (maskNode && maskNode.IsSequence())
+			if (maskNode && (!maskNode.IsSequence() || maskNode.size() != total)) return false;
+			if (maskNode)
 			{
 				const size_t count = std::min(maskNode.size(), total);
 				for (size_t i = 0; i < count; ++i)
 				{
-					m_CollisionMask[i] = static_cast<uint8_t>(maskNode[i].as<int>() != 0 ? 1u : 0u);
+					const int value = maskNode[i].as<int>();
+					if (value < 0 || value > 1) return false;
+					parsed.m_CollisionMask[i] = static_cast<uint8_t>(value);
 				}
 			}
 
+			*this = std::move(parsed);
 			return true;
 		}
 		catch (const std::exception& e)

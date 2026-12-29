@@ -637,19 +637,11 @@ namespace World
 		if (key.size() < 5 || key.substr(key.size() - 5) != ".wmat")
 			key.append(".wmat");
 
-		MaterialDocument document;
-		document.ParentPath = material->m_ParentPath;
-		document.Values = material->GetDesc();
-		document.Overridden = material->m_Overrides;
-		document.HasShader = material->m_HasShaderOverride;
-		document.Params = material->m_ParamOverrides;
+		MaterialDocument document = material->ToDocument();
 		if (!material->m_Identity.IsValid())
 			material->m_Identity = GenerateAssetId();
 		document.Identity = material->m_Identity;
 		const std::string text = MaterialIO::SerializeDocument(document, &material->m_ParamDecls);
-		if (!MaterialIO::WriteFileText(key, text, error))
-			return false;
-
 		MaterialDocument verifyDocument;
 		std::string verifyError;
 		const MaterialDesc* parentDesc = material->m_Parent ? &material->m_Parent->GetDesc() : nullptr;
@@ -667,6 +659,16 @@ namespace World
 			return false;
 		}
 
+		if (!MaterialIO::WriteFileText(key, text, error))
+			return false;
+		std::string readback;
+		if (!MaterialIO::ReadFileText(key, readback) || readback != text
+			|| !MaterialIO::ParseDocument(readback, verifyDocument, &verifyError).Success)
+		{
+			if (error) *error = "Cannot verify saved material " + key + ": " + verifyError;
+			return false;
+		}
+
 		const std::string previous = material->GetPath();
 		if (!previous.empty() && previous != key)
 		{
@@ -679,7 +681,13 @@ namespace World
 		material->MarkDirty(false);
 		material->InvalidateTextures();
 		material->m_FileTime = FileWriteTime(key);
-		m_Cache[key] = material;
+		// Keep existing scene/child references live when an isolated editor
+		// copy is published. Never make that copy the active editing object.
+		const auto existing = m_Cache.find(key);
+		if (existing != m_Cache.end() && existing->second && existing->second != material)
+			AdoptResolved(*existing->second, *material);
+		else
+			m_Cache[key] = material;
 		m_Warnings.erase(key);
 		return true;
 	}

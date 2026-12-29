@@ -3132,6 +3132,7 @@ namespace World
 		// Passive asset stages never load system scripts. Unloading them here
 		// would also dispose the running scene's shared script scheduler.
 		const bool assetPreview = ClothSystem::IsAssetPreview(*this);
+		Gameplay::BehaviorTreeSystem::Stop(*this);
 		LocalVolumeSystem::Clear(*this);
 		ClothSystem::Clear(*this);
 		if (m_State == SceneState::Running)

@@ -98,6 +98,14 @@ namespace World::Gameplay
 	}
 
 
+	bool SaveService::MatchesSource(const SaveHeader& header) const
+	{
+		if (!m_Source) return true;
+		const auto source = m_Source();
+		return !source.first.empty() && source.first != "current" && !source.second.empty() &&
+			header.ProjectId == m_ProjectId && header.LevelId == source.first && header.SceneMode == source.second;
+	}
+
 	bool SaveService::Save(uint32_t slot, const std::string& levelId)
 	{
 		m_LastError.clear();
@@ -123,6 +131,14 @@ namespace World::Gameplay
 			return false;
 		}
 
+		const auto source = m_Source ? m_Source() : std::make_pair(levelId, std::string());
+		if (m_Source && (source.first.empty() || source.first == "current" || source.second.empty() ||
+			(!levelId.empty() && source.first != levelId)))
+		{
+			m_LastError = "Save requires a stable, open project level";
+			return false;
+		}
+
 		const uint64_t timestamp = static_cast<uint64_t>(
 			std::chrono::duration_cast<std::chrono::seconds>(
 				std::chrono::system_clock::now().time_since_epoch()).count());
@@ -135,7 +151,8 @@ namespace World::Gameplay
 		out << YAML::Key << "SaveHeader" << YAML::Value << YAML::BeginMap
 			<< YAML::Key << "ProjectId" << YAML::Value << m_ProjectId
 			<< YAML::Key << "Version" << YAML::Value << CurrentVersion
-			<< YAML::Key << "LevelId" << YAML::Value << levelId
+			<< YAML::Key << "LevelId" << YAML::Value << source.first
+			<< YAML::Key << "SceneMode" << YAML::Value << source.second
 			<< YAML::Key << "Timestamp" << YAML::Value << timestamp
 			<< YAML::EndMap;
 
@@ -283,7 +300,7 @@ namespace World::Gameplay
 			m_LastError = std::string("corrupt save file: ") + exception.what();
 			return false;
 		}
-		if (!root || !root.IsMap() || !root["SaveHeader"])
+		if (!root || !root.IsMap() || !root["SaveHeader"].IsMap())
 		{
 			m_LastError = "corrupt save file: missing SaveHeader";
 			return false;
@@ -306,6 +323,21 @@ namespace World::Gameplay
 			if (!migration->second(from, &root))
 			{
 				m_LastError = "migration from version " + std::to_string(from) + " failed";
+				return false;
+			}
+		}
+
+		if (m_Source)
+		{
+			const YAML::Node header = root["SaveHeader"];
+			if (!header.IsMap()) { m_LastError = "invalid save header"; return false; }
+			SaveHeader saved;
+			saved.ProjectId = header["ProjectId"].as<std::string>("");
+			saved.LevelId = header["LevelId"].as<std::string>("");
+			saved.SceneMode = header["SceneMode"].as<std::string>("");
+			if (!MatchesSource(saved))
+			{
+				m_LastError = "Save source is unknown or does not match the active project, level and mode";
 				return false;
 			}
 		}
@@ -499,6 +531,7 @@ namespace World::Gameplay
 				info.Header.ProjectId = header["ProjectId"].as<std::string>("");
 				info.Header.Version = header["Version"].as<uint32_t>(0);
 				info.Header.LevelId = header["LevelId"].as<std::string>("");
+				info.Header.SceneMode = header["SceneMode"].as<std::string>("");
 				info.Header.Timestamp = header["Timestamp"].as<uint64_t>(0);
 				info.Valid = true;
 			}

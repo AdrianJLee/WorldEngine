@@ -3,6 +3,7 @@
 #include "World/Foliage/Foliage.h"
 #include "World/Utils/Paths.h"
 #include "World/Core/Log.h"
+#include "World/Core/UUID.h"
 
 #include <yaml-cpp/yaml.h>
 #include <algorithm>
@@ -19,6 +20,35 @@ namespace World
 	namespace
 	{
 		constexpr float kPi = 3.14159265358979323846f;
+
+		template<class Graph>
+		bool WriteGraph(const Graph& graph, const std::string& path, std::string* error)
+		{
+			const std::filesystem::path destination(path);
+			auto stage = destination;
+			stage += ".tmp-" + std::to_string(static_cast<uint64_t>(UUID{}));
+			try
+			{
+				const auto text = graph.ToYamlString();
+				Graph decoded;
+				if (!decoded.FromYamlString(text, error)) return false;
+				if (!destination.parent_path().empty()) std::filesystem::create_directories(destination.parent_path());
+				std::ofstream output;
+				output.exceptions(std::ios::badbit | std::ios::failbit);
+				output.open(stage, std::ios::binary | std::ios::trunc);
+				output.write(text.data(), static_cast<std::streamsize>(text.size()));
+				output.close();
+				std::filesystem::rename(stage, destination);
+				return true;
+			}
+			catch (const std::exception& e)
+			{
+				std::error_code ec;
+				std::filesystem::remove(stage, ec);
+				if (error) *error = path + ": " + e.what();
+				return false;
+			}
+		}
 	}
 
 	// -------------------------------------------------------------------------
@@ -165,21 +195,26 @@ namespace World
 	{
 		try
 		{
-			YAML::Node root = YAML::Load(yamlStr);
-			if (!root.IsMap())
+			const auto documents = YAML::LoadAll(yamlStr);
+			if (documents.size() != 1 || !documents[0].IsMap() || !documents[0]["Layers"].IsSequence())
 			{
-				if (error) *error = "Root YAML node is not a map";
+				if (error) *error = "Expected one graph with a Layers sequence.";
 				return false;
 			}
-			if (root["SampleSpacing"]) SampleSpacing = root["SampleSpacing"].as<float>();
-			if (root["JitterFactor"]) JitterFactor = root["JitterFactor"].as<float>();
-			if (root["IsCustom"]) IsCustom = root["IsCustom"].as<bool>();
+			const auto& root = documents[0];
+			PCGRuleGraphDesc next;
+			if (root["SampleSpacing"]) next.SampleSpacing = root["SampleSpacing"].as<float>();
+			if (root["JitterFactor"]) next.JitterFactor = root["JitterFactor"].as<float>();
+			if (root["IsCustom"]) next.IsCustom = root["IsCustom"].as<bool>();
 
 			if (root["Layers"] && root["Layers"].IsSequence())
 			{
-				Layers.clear();
+				next.Layers.clear();
 				for (const auto& lNode : root["Layers"])
 				{
+					if (!lNode.IsMap() || (lNode["Entries"] && !lNode["Entries"].IsSequence())
+						|| (lNode["ColorTag"] && (!lNode["ColorTag"].IsSequence() || lNode["ColorTag"].size() != 4)))
+						throw std::runtime_error("Invalid PCG layer or entries.");
 					PCGBiomeLayerDesc layer;
 					if (lNode["LayerName"]) layer.LayerName = lNode["LayerName"].as<std::string>();
 					if (lNode["Enabled"]) layer.Enabled = lNode["Enabled"].as<bool>();
@@ -219,6 +254,7 @@ namespace World
 					{
 						for (const auto& eNode : lNode["Entries"])
 						{
+							if (!eNode.IsMap()) throw std::runtime_error("Invalid spawn entry.");
 							PCGSpawnEntry entry;
 							if (eNode["Name"]) entry.Name = eNode["Name"].as<std::string>();
 							if (eNode["MeshAsset"])
@@ -243,9 +279,12 @@ namespace World
 							layer.Entries.push_back(entry);
 						}
 					}
-					Layers.push_back(layer);
+					next.Layers.push_back(layer);
 				}
 			}
+			if (!std::isfinite(next.SampleSpacing) || next.SampleSpacing <= 0 || !std::isfinite(next.JitterFactor))
+				throw std::runtime_error("Invalid PCG sample spacing or jitter.");
+			*this = std::move(next);
 			return true;
 		}
 		catch (const std::exception& e)
@@ -257,31 +296,27 @@ namespace World
 
 	bool PCGRuleGraphDesc::SaveToFile(const std::string& physicalPath, std::string* error) const
 	{
-		std::filesystem::path p(physicalPath);
-		std::error_code ec;
-		std::filesystem::create_directories(p.parent_path(), ec);
-
-		std::ofstream ofs(physicalPath);
-		if (!ofs.is_open())
-		{
-			if (error) *error = "Failed to open file for write: " + physicalPath;
-			return false;
-		}
-		ofs << ToYamlString();
-		return true;
+		return WriteGraph(*this, physicalPath, error);
 	}
 
 	bool PCGRuleGraphDesc::LoadFromFile(const std::string& physicalPath, std::string* error)
 	{
-		std::ifstream ifs(physicalPath);
+		std::ifstream ifs(physicalPath, std::ios::binary | std::ios::ate);
 		if (!ifs.is_open())
 		{
 			if (error) *error = "Failed to open file for read: " + physicalPath;
 			return false;
 		}
-		std::stringstream ss;
-		ss << ifs.rdbuf();
-		return FromYamlString(ss.str(), error);
+		const auto size = ifs.tellg();
+		if (size <= 0) { if (error) *error = "Empty or unreadable file: " + physicalPath; return false; }
+		std::string text(static_cast<size_t>(size), '\0');
+		ifs.seekg(0);
+		if (!ifs.read(text.data(), static_cast<std::streamsize>(text.size())) || ifs.peek() != std::char_traits<char>::eof() || ifs.bad())
+		{
+			if (error) *error = "Cannot read complete file: " + physicalPath;
+			return false;
+		}
+		return FromYamlString(text, error);
 	}
 
 	// -------------------------------------------------------------------------
@@ -308,20 +343,25 @@ namespace World
 	{
 		try
 		{
-			YAML::Node root = YAML::Load(yamlStr);
-			if (!root.IsMap())
-			{
-				if (error) *error = "Root node is not a map";
-				return false;
-			}
-			if (root["FormatVersion"]) Version = root["FormatVersion"].as<uint32_t>();
-			if (root["Name"]) Name = root["Name"].as<std::string>();
+			const auto documents = YAML::LoadAll(yamlStr);
+			if (documents.size() != 1 || !documents[0].IsMap())
+				throw std::runtime_error("Expected one PCG graph document.");
+			const auto& root = documents[0];
+			PCGGraphAsset next;
+			if (root["FormatVersion"]) next.Version = root["FormatVersion"].as<uint32_t>();
+			if (!next.Version || next.Version > 2 || (root["AssetType"] && root["AssetType"].as<std::string>() != "PCGGraph"))
+				throw std::runtime_error("Unsupported PCG graph version or asset type.");
+			if (root["Name"]) next.Name = root["Name"].as<std::string>();
 			if (root["RuleGraph"])
 			{
-				YAML::Emitter emitter;
-				emitter << root["RuleGraph"];
-				return RuleGraph.FromYamlString(emitter.c_str(), error);
+				if (!next.RuleGraph.FromYamlString(YAML::Dump(root["RuleGraph"]), error)) return false;
 			}
+			else if (!root["AssetType"] && !root["FormatVersion"] && root["Layers"])
+			{
+				if (!next.RuleGraph.FromYamlString(yamlStr, error)) return false;
+			}
+			else throw std::runtime_error("Missing RuleGraph.");
+			*this = std::move(next);
 			return true;
 		}
 		catch (const std::exception& e)
@@ -333,31 +373,27 @@ namespace World
 
 	bool PCGGraphAsset::SaveToFile(const std::string& physicalPath, std::string* error) const
 	{
-		std::filesystem::path p(physicalPath);
-		std::error_code ec;
-		std::filesystem::create_directories(p.parent_path(), ec);
-
-		std::ofstream ofs(physicalPath);
-		if (!ofs.is_open())
-		{
-			if (error) *error = "Failed to open file for write: " + physicalPath;
-			return false;
-		}
-		ofs << ToYamlString();
-		return true;
+		return WriteGraph(*this, physicalPath, error);
 	}
 
 	bool PCGGraphAsset::LoadFromFile(const std::string& physicalPath, std::string* error)
 	{
-		std::ifstream ifs(physicalPath);
+		std::ifstream ifs(physicalPath, std::ios::binary | std::ios::ate);
 		if (!ifs.is_open())
 		{
 			if (error) *error = "Failed to open file for read: " + physicalPath;
 			return false;
 		}
-		std::stringstream ss;
-		ss << ifs.rdbuf();
-		return FromYamlString(ss.str(), error);
+		const auto size = ifs.tellg();
+		if (size <= 0) { if (error) *error = "Empty or unreadable file: " + physicalPath; return false; }
+		std::string text(static_cast<size_t>(size), '\0');
+		ifs.seekg(0);
+		if (!ifs.read(text.data(), static_cast<std::streamsize>(text.size())) || ifs.peek() != std::char_traits<char>::eof() || ifs.bad())
+		{
+			if (error) *error = "Cannot read complete file: " + physicalPath;
+			return false;
+		}
+		return FromYamlString(text, error);
 	}
 
 	std::shared_ptr<PCGGraphAsset> PCGGraphAsset::GetOrLoad(const std::string& logicalOrPhysicalPath)
@@ -477,6 +513,9 @@ namespace World
 	{
 		outData.Clear();
 		outData.WorldTransform = terrainWorld;
+		const auto terrainBasis = glm::mat3(terrainWorld);
+		if (std::abs(glm::determinant(terrainBasis)) < 1e-10f) return;
+		const glm::mat3 normalMatrix = glm::transpose(glm::inverse(terrainBasis));
 
 		const float w = terrain.GetWorldWidth();
 		const float h = terrain.GetWorldHeight();
@@ -581,7 +620,8 @@ namespace World
 
 				const float elev = terrain.SampleHeight(lx, lz);
 				const glm::vec3 localNormal = terrain.SampleNormal(lx, lz);
-				const float slopeDeg = std::acos(std::clamp(localNormal.y, 0.0f, 1.0f)) * (180.0f / kPi);
+				const glm::vec3 worldNormal = glm::normalize(normalMatrix * localNormal);
+				const float slopeDeg = glm::degrees(std::acos(std::clamp(worldNormal.y, -1.0f, 1.0f)));
 
 				const float n1 = std::sin(lx * 0.035f + static_cast<float>(comp.Seed)) * std::cos(lz * 0.035f);
 				const float n2 = std::sin(lx * 0.085f + static_cast<float>(comp.Seed * 3)) * std::cos(lz * 0.085f) * 0.4f;
@@ -671,7 +711,6 @@ namespace World
 					}
 				}
 
-				const glm::vec3 worldNormal = glm::normalize(glm::mat3(terrainWorld) * localNormal);
 
 				PCGPoint pt;
 				pt.Position = worldPos;
@@ -833,16 +872,22 @@ namespace World
 		float scale,
 		bool preserveHandPainted)
 	{
-		if (points.empty())
-			return 0;
+		// Keep the legacy explicit whole-layer replacement API for non-editor callers.
+		// Editor commands only use BakeFoliage and never remove hand-painted records.
+		if (points.empty() || FoliageData::IsMutationLocked() || !std::isfinite(scale) || scale <= 0) return 0;
+		if (!preserveHandPainted) foliageData.Clear();
+		return BakeFoliage(points, foliageData, scale, PCGFoliageBakeMode::ReplaceGenerated);
+	}
 
-		if (foliageData.GetTotalInstanceCount() > 0 && points.size() > 16)
-		{
-			if (preserveHandPainted)
-				foliageData.ClearPCGInstances();
-			else
-				foliageData.Clear();
-		}
+	uint32_t PCGBiomeGenerator::BakeFoliage(const std::vector<PCGSpawnPoint>& points,
+		FoliageData& foliageData, float scale, PCGFoliageBakeMode mode)
+	{
+		if (points.empty() || FoliageData::IsMutationLocked() || !std::isfinite(scale) || scale <= 0)
+			return 0;
+		for (const auto& point : points)
+			if (!std::isfinite(point.Position.x) || !std::isfinite(point.Position.y) || !std::isfinite(point.Position.z)
+				|| !std::isfinite(glm::dot(point.Normal, point.Normal)) || !std::isfinite(point.Scale))
+				return 0;
 
 		std::unordered_map<std::string, size_t> meshToTypeIndex;
 		for (size_t ti = 0; ti < foliageData.GetTypeCount(); ++ti)
@@ -897,6 +942,9 @@ namespace World
 		if (typeCount == 0)
 			return 0;
 
+		if (mode == PCGFoliageBakeMode::ReplaceGenerated)
+			foliageData.ClearPCGInstances();
+
 		uint32_t spawnedCount = 0;
 		std::mt19937 rng(1337);
 		std::uniform_real_distribution<float> angleDist(0.0f, 6.2831853f);
@@ -933,33 +981,11 @@ namespace World
 			inst.Transform = model;
 			inst.Params = glm::vec4(angleDist(rng), 1.0f, s, static_cast<float>(chosenType));
 
-			const float chunkSize = 32.0f;
-			int32_t cx = static_cast<int32_t>(std::floor(pt.Position.x / chunkSize));
-			int32_t cz = static_cast<int32_t>(std::floor(pt.Position.z / chunkSize));
-
-			bool chunkFound = false;
-			for (auto& chunk : foliageData.GetChunksMut())
-			{
-				if (chunk.ChunkX == cx && chunk.ChunkZ == cz)
-				{
-					chunk.Instances.push_back(inst);
-					chunk.DirtyBuffer = true;
-					chunkFound = true;
-					break;
-				}
-			}
-
-			if (!chunkFound)
-			{
-				FoliageChunk newChunk;
-				newChunk.ChunkX = cx;
-				newChunk.ChunkZ = cz;
-				newChunk.BoundsMin = glm::vec3(static_cast<float>(cx) * chunkSize, -1000.0f, static_cast<float>(cz) * chunkSize);
-				newChunk.BoundsMax = glm::vec3(static_cast<float>(cx + 1) * chunkSize, 1000.0f, static_cast<float>(cz + 1) * chunkSize);
-				newChunk.Instances.push_back(inst);
-				newChunk.DirtyBuffer = true;
-				foliageData.GetChunksMut().push_back(std::move(newChunk));
-			}
+			const auto cx = static_cast<int32_t>(std::floor(pt.Position.x / foliageData.m_ChunkSize));
+			const auto cz = static_cast<int32_t>(std::floor(pt.Position.z / foliageData.m_ChunkSize));
+			auto& chunk = foliageData.GetOrCreateChunk(cx, cz);
+			chunk.Instances.push_back(inst);
+			chunk.DirtyBuffer = true;
 
 			++spawnedCount;
 		}

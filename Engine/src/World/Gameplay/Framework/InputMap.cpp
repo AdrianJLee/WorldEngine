@@ -10,6 +10,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <chrono>
+#include <sstream>
+#include <stdexcept>
 #include <fstream>
 #include <string>
 #include <tuple>
@@ -139,14 +142,26 @@ namespace World::Gameplay
 	{
 		if (!out)
 			return false;
-		if (!std::filesystem::exists(path))
+		std::ifstream input(path, std::ios::binary);
+		if (!input)
 		{
 			if (error) *error = "input map not found: " + path.string();
 			return false;
 		}
+		std::ostringstream contents;
+		contents << input.rdbuf();
+		if (input.bad()) { if (error) *error = "cannot read input map"; return false; }
+		return Decode(contents.str(), out, error, path);
+	}
+
+	bool InputMap::Decode(const std::string& bytes, InputMap* out, std::string* error, const std::filesystem::path& path)
+	{
+		if (!out) return false;
 		try
 		{
-			const YAML::Node root = YAML::LoadFile(path.string());
+			const YAML::Node root = YAML::Load(bytes);
+			if (!root.IsMap() || (!root["actions"] && !root["axes"] && !root["contexts"]))
+				throw std::runtime_error("expected actions, axes or contexts");
 			InputMap parsed;
 
 			if (root["actions"])
@@ -164,10 +179,11 @@ namespace World::Gameplay
 					if (entry["type"])
 					{
 						std::string typeStr = entry["type"].as<std::string>();
-						if (typeStr == "axis1d") action.ValueType = InputActionValueType::Axis1D;
-						else if (typeStr == "axis2d") action.ValueType = InputActionValueType::Axis2D;
-						else if (typeStr == "axis3d") action.ValueType = InputActionValueType::Axis3D;
-						else action.ValueType = InputActionValueType::Button;
+						if (typeStr == "axis1d" || typeStr == "1") action.ValueType = InputActionValueType::Axis1D;
+						else if (typeStr == "axis2d" || typeStr == "2") action.ValueType = InputActionValueType::Axis2D;
+						else if (typeStr == "axis3d" || typeStr == "3") action.ValueType = InputActionValueType::Axis3D;
+						else if (typeStr == "button" || typeStr == "0") action.ValueType = InputActionValueType::Button;
+						else throw std::runtime_error("invalid input action type '" + typeStr + "' for " + action.Name);
 					}
 					for (const YAML::Node& binding : entry["bindings"])
 					{
@@ -403,7 +419,7 @@ namespace World::Gameplay
 		}
 	}
 
-	bool InputMap::Save(const std::filesystem::path& path, const InputMap& map, std::string* error)
+	bool InputMap::Encode(const InputMap& map, std::string& bytes, std::string* error)
 	{
 		try
 		{
@@ -416,7 +432,10 @@ namespace World::Gameplay
 			{
 				out << YAML::BeginMap;
 				out << YAML::Key << "name" << YAML::Value << action.Name;
-				out << YAML::Key << "type" << YAML::Value << static_cast<int>(action.ValueType);
+				static constexpr const char* types[] = { "button", "axis1d", "axis2d", "axis3d" };
+				const auto type = static_cast<size_t>(action.ValueType);
+				if (type >= std::size(types)) throw std::runtime_error("invalid input action type for " + action.Name);
+				out << YAML::Key << "type" << YAML::Value << types[type];
 				out << YAML::Key << "bindings" << YAML::Value << YAML::BeginSeq;
 				for (const InputBinding& binding : action.Bindings)
 				{
@@ -454,6 +473,7 @@ namespace World::Gameplay
 					out << YAML::Key << "name" << YAML::Value << ctx.GetName();
 					out << YAML::Key << "priority" << YAML::Value << ctx.GetPriority();
 					out << YAML::Key << "consume" << YAML::Value << ctx.ConsumesInput();
+					out << YAML::Key << "default" << YAML::Value << ctx.IsAutoPush();
 
 					out << YAML::Key << "mappings" << YAML::Value << YAML::BeginSeq;
 					for (const auto& m : ctx.GetMappings())
@@ -490,14 +510,8 @@ namespace World::Gameplay
 
 			out << YAML::EndMap;
 
-			std::filesystem::create_directories(path.parent_path());
-			std::ofstream file(path);
-			if (!file)
-			{
-				if (error) *error = "cannot write input map: " + path.string();
-				return false;
-			}
-			file << out.c_str();
+			if (!out.good()) throw std::runtime_error(out.GetLastError());
+			bytes = out.c_str();
 			if (error) error->clear();
 			return true;
 		}
@@ -506,6 +520,44 @@ namespace World::Gameplay
 			if (error) *error = std::string("input map write failed: ") + exception.what();
 			return false;
 		}
+	}
+
+	bool InputMap::Save(const std::filesystem::path& path, const InputMap& map, std::string* error)
+	{
+		return SaveChecked(path, map, {}, error);
+	}
+
+	bool InputMap::SaveChecked(const std::filesystem::path& path, const InputMap& map,
+		const std::function<bool(std::string&)>& beforeReplace, std::string* error)
+	{
+		std::string bytes;
+		if (!Encode(map, bytes, error)) return false;
+		std::error_code ec;
+		if (path.has_parent_path()) std::filesystem::create_directories(path.parent_path(), ec);
+		if (ec) { if (error) *error = ec.message(); return false; }
+		auto temp = path;
+		temp += ".tmp-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
+		std::ofstream file(temp, std::ios::binary | std::ios::trunc);
+		file.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+		file.close();
+		InputMap check;
+		std::string verified;
+		if (file && Load(temp, &check, error) && Encode(check, verified, error) && verified == bytes)
+		{
+			std::string conflict;
+			if (beforeReplace && !beforeReplace(conflict))
+			{
+				std::filesystem::remove(temp, ec);
+				if (error) *error = conflict.empty() ? "input map destination changed" : std::move(conflict);
+				return false;
+			}
+			std::filesystem::rename(temp, path, ec);
+			if (!ec) return true;
+		}
+		if (error && (ec || error->empty()))
+			*error = ec ? ec.message() : "input map failed write or round-trip verification: " + path.u8string();
+		std::filesystem::remove(temp, ec);
+		return false;
 	}
 
 	void InputMap::RebuildIndices() const

@@ -75,6 +75,13 @@ namespace World::Asset
 	public:
 	};
 
+	// Exact leaf used by the importers, shared with the editor collision preview.
+	WLD_API std::string ModelImportFileName(const std::filesystem::path& source);
+
+	// New imports only. Reserve and publish all outputs without replacing existing assets.
+	WLD_API bool ImportNewModel(const std::filesystem::path& source, const std::filesystem::path& root,
+		const std::string& destination, GltfImportResult& result, std::string& error);
+
 	WLD_API bool ImportFile(const std::filesystem::path& sourcePath,
 		const std::filesystem::path& outputRoot, GltfImportResult* result, std::string* error,
 		const std::string& destinationLogicalDir = std::string());

@@ -2004,7 +2004,24 @@ namespace World
 			return false;
 		}
 
-		stream << "version: 1\n";
+		stream << SerializeText();
+		stream.close();
+
+		if (!stream.good())
+		{
+			if (error)
+				*error = "Write '" + path + "' failed";
+			return false;
+		}
+		if (error)
+			error->clear();
+		return true;
+	}
+
+	std::string AnimGraph::SerializeText() const
+	{
+		std::ostringstream stream;
+		stream << "version: " << m_Version << "\n";
 		if (!m_GraphName.empty())
 			stream << "name: " << m_GraphName << "\n";
 		if (!m_ModelHint.empty())
@@ -2095,16 +2112,7 @@ namespace World
 				stream << " ";
 			stream << "\n";
 		}
-
-		if (!stream.good())
-		{
-			if (error)
-				*error = "Write '" + path + "' failed";
-			return false;
-		}
-		if (error)
-			error->clear();
-		return true;
+		return stream.str();
 	}
 
 	bool AnimGraph::LoadFromFile(const std::string& path)
@@ -2122,6 +2130,11 @@ namespace World
 			return false;
 		}
 		std::string text((std::istreambuf_iterator<char>(stream)), std::istreambuf_iterator<char>());
+		return LoadFromText(std::move(text), error);
+	}
+
+	bool AnimGraph::LoadFromText(std::string text, std::string* error)
+	{
 		if (text.size() >= 3 && static_cast<unsigned char>(text[0]) == 0xEF
 			&& static_cast<unsigned char>(text[1]) == 0xBB && static_cast<unsigned char>(text[2]) == 0xBF)
 			text.erase(0, 3);

@@ -105,6 +105,8 @@ namespace World
 	class WLD_API ParticleAssetRegistry
 	{
 	public:
+		// A preview owns a separate cache with the same lifetime as its particle pools.
+		ParticleAssetRegistry() = default;
 		static ParticleAssetRegistry& Get();
 
 		uint64_t RegisterAsset(const std::string& filepath);
@@ -116,8 +118,21 @@ namespace World
 		size_t Count() const { return m_Assets.size(); }
 
 	private:
-		ParticleAssetRegistry() = default;
 		std::unordered_map<uint64_t, ParticleAsset> m_Assets;
 		std::unordered_map<std::string, uint64_t> m_PathToGuid;
+	};
+
+	// Scene simulation and rendering use both lookups. Redirect them together for
+	// this thread and restore the enclosing scope even on early return.
+	class WLD_API ParticleAssetPreviewScope
+	{
+	public:
+		ParticleAssetPreviewScope(ParticleSystem& pools, ParticleAssetRegistry& assets) noexcept;
+		~ParticleAssetPreviewScope();
+		ParticleAssetPreviewScope(const ParticleAssetPreviewScope&) = delete;
+		ParticleAssetPreviewScope& operator=(const ParticleAssetPreviewScope&) = delete;
+	private:
+		ParticlePreviewScope m_Pools;
+		ParticleAssetRegistry* m_Previous;
 	};
 }

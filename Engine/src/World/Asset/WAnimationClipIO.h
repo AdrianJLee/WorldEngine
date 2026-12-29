@@ -111,6 +111,10 @@ namespace World::Asset
 	namespace WAnimationClipIO
 	{
 		WLD_API std::vector<uint8_t> Serialize(const WAnimationClipData& data, bool compress = true);
+		// Preserve the source encoding of unmodified channels. Recompression can
+		// otherwise decimate already quantized keys on each metadata-only save.
+		WLD_API std::vector<uint8_t> SerializeEdits(const WAnimationClipData& data,
+			const uint8_t* source, size_t sourceSize, std::string* error = nullptr);
 		WLD_API bool Parse(const uint8_t* bytes, size_t size, WAnimationClipData& out, std::string* error = nullptr);
 		WLD_API bool WriteFile(const std::string& path, const WAnimationClipData& data, std::string* error = nullptr);
 		WLD_API bool ReadFile(const std::string& path, WAnimationClipData& out, std::string* error = nullptr);

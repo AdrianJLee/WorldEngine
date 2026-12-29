@@ -509,5 +509,18 @@ float EmitterDuration = 0.0f;
 		std::vector<OneShotEmitter> m_OneShots;
 	};
 
+	// Preview scenes may reuse entity handles from the active level. Both Scene and
+	// SceneRenderer resolve their pools inside the same, nestable main-thread scope.
+	class WLD_API ParticlePreviewScope
+	{
+	public:
+		explicit ParticlePreviewScope(ParticleSystem& preview) noexcept;
+		~ParticlePreviewScope();
+		ParticlePreviewScope(const ParticlePreviewScope&) = delete;
+		ParticlePreviewScope& operator=(const ParticlePreviewScope&) = delete;
+	private:
+		ParticleSystem* m_Previous;
+	};
+
 	WLD_API ParticleSystem& GetGlobalParticleSystem();
 }

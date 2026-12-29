@@ -35,7 +35,14 @@ namespace World::Gameplay
 	{
 	public:
 		static bool Load(const std::filesystem::path& path, InputMap* out, std::string* error = nullptr);
+		static bool Decode(const std::string& bytes, InputMap* out, std::string* error = nullptr,
+			const std::filesystem::path& path = {});
+		static bool Encode(const InputMap& map, std::string& bytes, std::string* error = nullptr);
 		static bool Save(const std::filesystem::path& path, const InputMap& map, std::string* error = nullptr);
+		// The guard runs after the staged map has been written and independently
+		// decoded, immediately before replacing the destination.
+		static bool SaveChecked(const std::filesystem::path& path, const InputMap& map,
+			const std::function<bool(std::string&)>& beforeReplace, std::string* error = nullptr);
 
 		const std::vector<InputAction>& Actions() const { EnsureIndices(); return m_Actions; }
 		std::vector<InputAction>& Actions() { m_IndicesDirty = true; return m_Actions; }

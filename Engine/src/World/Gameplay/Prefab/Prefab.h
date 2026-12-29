@@ -24,8 +24,11 @@ namespace World::Gameplay
 	WLD_API PrefabInstanceResult Instantiate(const Scene& source, Entity sourceRoot,
 		Scene& destination, entt::entity parent = entt::null);
 
+	// Resolve editor logical paths under their mounted content root. Reject escapes.
+	WLD_API std::filesystem::path ResolvePrefabPath(const std::string& logical);
 	WLD_API bool SaveFromScene(Scene& source, Entity root,
-		const std::filesystem::path& path, std::string* error = nullptr);
+		const std::filesystem::path& path, std::string* error = nullptr,
+		const std::string& expectedVersion = {}, bool retainTemplateIds = false);
 	WLD_API PrefabInstanceResult InstantiateFromFile(const std::filesystem::path& path,
 		Scene& destination, entt::entity parent = entt::null);
 

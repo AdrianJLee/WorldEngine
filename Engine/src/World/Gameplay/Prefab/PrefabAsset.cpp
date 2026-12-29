@@ -2,6 +2,9 @@
 #include "World/Gameplay/Prefab/Prefab.h"
 
 #include "World/Core/Log.h"
+#include "World/Utils/Paths.h"
+#include "World/Level/Authoring/LevelPackage.h"
+#include <stdexcept>
 #include "World/Scene/Components.h"
 #include "World/Scene/Hierarchy.h"
 #include "World/Scene/SceneSerializer.h"
@@ -14,6 +17,17 @@ namespace World::Gameplay
 {
 	namespace
 	{
+		bool ReadPrefab(SceneSerializer& serializer, const std::filesystem::path& path)
+		{
+			if (path.empty()) return false;
+			try { return serializer.Deserialize(path.string()); }
+			catch (const std::exception& exception)
+			{
+				WLD_CORE_ERROR("Invalid prefab '{0}': {1}", path.u8string(), exception.what());
+				return false;
+			}
+		}
+
 		entt::entity FindPrefabRoot(const Scene& scene)
 		{
 			const entt::registry& registry = scene.GetRegistry();
@@ -27,46 +41,173 @@ namespace World::Gameplay
 		}
 	}
 
-	bool SaveFromScene(Scene& source, Entity root, const std::filesystem::path& path,
-		std::string* error)
+	std::filesystem::path ResolvePrefabPath(const std::string& logical)
 	{
-		if (!root.IsValid() || root.GetScene() != &source)
+		namespace fs = std::filesystem;
+		if (logical.empty()) return {};
+		try
 		{
-			if (error) *error = "prefab root is not valid in the given scene";
+			const auto relative = fs::u8path(logical).lexically_normal();
+			if (relative.has_root_path() || relative.empty() || *relative.begin() == ".."
+				|| logical.find(':') != std::string::npos) return {};
+			const auto name = relative.generic_u8string();
+			const bool engine = name.rfind("engine/", 0) == 0 || name.rfind("Engine/", 0) == 0;
+			const auto base = fs::weakly_canonical(engine ? Paths::EngineContentRoot() : Paths::AssetRoot());
+			const auto target = fs::weakly_canonical(base / (engine ? fs::u8path(name.substr(7)) : relative));
+			const auto inside = target.lexically_relative(base);
+			if (base.empty() || inside.empty() || inside.has_root_path() || *inside.begin() == "..") return {};
+			return target;
+		}
+		catch (const std::exception&) { return {}; }
+	}
+
+	bool SaveFromScene(Scene& source, Entity root, const std::filesystem::path& path,
+		std::string* error, const std::string& expectedVersion, bool retainTemplateIds)
+	{
+		namespace fs = std::filesystem;
+		fs::path stagedPath, backup;
+		bool published = false, backedUp = false;
+		std::string publishedVersion;
+		try
+		{
+			if (!root.IsValid() || root.GetScene() != &source || path.empty())
+				throw std::runtime_error("Invalid prefab root or path");
+			const auto before = Level::LevelPackage::DiskVersion(path);
+			if (before == "unreadable" || (!expectedVersion.empty() && before != expectedVersion))
+				throw std::runtime_error("Prefab changed on disk. Reload or save a copy: " + path.u8string());
+			const auto requireWritable = [&]()
+			{
+				const auto permissions = fs::status(path).permissions();
+				if (permissions == fs::perms::unknown || (permissions & fs::perms::owner_write) == fs::perms::none)
+					throw std::runtime_error("Read-only prefab: " + path.u8string());
+			};
+			if (before != "missing") requireWritable();
+
+			const Ref<Scene> staging = CreateRef<Scene>(source.GetContext());
+			const PrefabInstanceResult staged = Instantiate(source, root, *staging, entt::null);
+			if (!staged.IsValid()) throw std::runtime_error("Failed to stage prefab subtree");
+			std::vector<entt::entity> sourceOrder, stagingOrder;
+			FlattenInstanceSubtree(source.GetRegistry(), static_cast<entt::entity>(root), sourceOrder);
+			FlattenInstanceSubtree(staging->GetRegistry(), static_cast<entt::entity>(staged.Root), stagingOrder);
+			if (sourceOrder.size() != stagingOrder.size()) throw std::runtime_error("Incomplete prefab subtree");
+
+			// Applying an instance must retain the template-local IDs used by placed instances.
+			std::vector<PrefabLocalId> ids;
+			if (retainTemplateIds)
+			{
+				auto original = CreateRef<Scene>(source.GetContext());
+				SceneSerializer reader(original);
+				if (!reader.Deserialize(path.string())) throw std::runtime_error(reader.GetLastError());
+				CollectTemplateLocalIds(original->GetRegistry(), FindPrefabRoot(*original), ids);
+				if (ids.size() != sourceOrder.size())
+					throw std::runtime_error("Prefab structure changed. Export this subtree as a separate asset.");
+				if (const auto* instance = source.FindPrefabInstance(static_cast<entt::entity>(root));
+					instance && !instance->EntityMapping.empty())
+				{
+					std::unordered_map<uint64_t, PrefabLocalId> byInstance;
+					for (const auto& [local, placed] : instance->EntityMapping) byInstance.emplace(placed, local);
+					const auto rootId = ids.front();
+					const std::unordered_set<PrefabLocalId> existing(ids.begin(), ids.end());
+					for (size_t i = 0; i < sourceOrder.size(); ++i)
+					{
+						const auto* uuid = source.GetRegistry().try_get<UUIDComponent>(sourceOrder[i]);
+						const auto found = uuid ? byInstance.find(static_cast<uint64_t>(uuid->ID)) : byInstance.end();
+						if (found == byInstance.end() || !existing.count(found->second) || (i == 0 && found->second != rootId))
+							throw std::runtime_error("Prefab mapping changed. Resolve the instance structure before applying.");
+						ids[i] = found->second;
+					}
+				}
+			}
+			else
+				CollectTemplateLocalIds(source.GetRegistry(), static_cast<entt::entity>(root), ids);
+			std::unordered_set<uint64_t> unique;
+			for (size_t i = 0; i < stagingOrder.size(); ++i)
+			{
+				if (!ids[i] || !unique.insert(ids[i]).second) throw std::runtime_error("Missing or duplicate prefab UUID");
+				staging->GetRegistry().emplace_or_replace<UUIDComponent>(stagingOrder[i], UUID(ids[i]));
+			}
+			staging->GetWorldSettings() = Scene::WorldSettings {};
+			const auto suffix = ".save-" + std::to_string(static_cast<uint64_t>(UUID()));
+			stagedPath = path;
+			stagedPath += suffix;
+			backup = stagedPath;
+			backup += ".previous";
+			SceneSerializer serializer(staging);
+			if (!serializer.Serialize(stagedPath.string())) throw std::runtime_error(serializer.GetLastError());
+
+			auto verify = [&](const fs::path& file)
+			{
+				auto check = CreateRef<Scene>(source.GetContext());
+				SceneSerializer reader(check);
+				if (!reader.Deserialize(file.string())) throw std::runtime_error(reader.GetLastError());
+				std::vector<PrefabLocalId> actual;
+				CollectTemplateLocalIds(check->GetRegistry(), FindPrefabRoot(*check), actual);
+				// Sibling iteration order can change on import; the root and all IDs must survive.
+				if (actual.empty() || ids.front() != actual.front() || actual.size() != ids.size()
+					|| std::unordered_set<uint64_t>(actual.begin(), actual.end()) != unique)
+					throw std::runtime_error("Prefab subtree failed independent reload: " + file.u8string());
+				const auto& sourceRegistry = staging->GetRegistry();
+				const auto& loadedRegistry = check->GetRegistry();
+				std::unordered_map<uint64_t, entt::entity> handles;
+				for (const auto handle : loadedRegistry.view<UUIDComponent>())
+					handles.emplace(static_cast<uint64_t>(loadedRegistry.get<UUIDComponent>(handle).ID), handle);
+				auto parentId = [](const entt::registry& registry, entt::entity handle) -> uint64_t
+				{
+					const auto* link = registry.try_get<HierarchyComponent>(handle);
+					const auto* parent = link && registry.valid(link->Parent) ? registry.try_get<UUIDComponent>(link->Parent) : nullptr;
+					return parent ? static_cast<uint64_t>(parent->ID) : 0;
+				};
+				for (size_t i = 0; i < ids.size(); ++i)
+				{
+					const auto from = stagingOrder[i], to = handles.at(ids[i]);
+					const auto* lhs = sourceRegistry.try_get<TransformComponent>(from);
+					const auto* rhs = loadedRegistry.try_get<TransformComponent>(to);
+					if (parentId(sourceRegistry, from) != parentId(loadedRegistry, to)
+						|| !!lhs != !!rhs || (lhs && (glm::distance(lhs->Location, rhs->Location) > 0.0001f
+							|| glm::distance(lhs->Scale, rhs->Scale) > 0.0001f)))
+						throw std::runtime_error("Prefab transform or parent changed during reload: " + file.u8string());
+				}
+			};
+			verify(stagedPath);
+			publishedVersion = Level::LevelPackage::DiskVersion(stagedPath);
+			if (publishedVersion == "unreadable" || publishedVersion == "missing"
+				|| Level::LevelPackage::DiskVersion(path) != before)
+				throw std::runtime_error("Prefab changed while saving: " + path.u8string());
+			if (before != "missing")
+			{
+				// File attributes can change during staging without affecting DiskVersion.
+				requireWritable();
+				fs::rename(path, backup);
+				backedUp = true;
+				if (Level::LevelPackage::DiskVersion(backup) != before)
+					throw std::runtime_error("Prefab changed during replacement: " + path.u8string());
+			}
+			if (fs::exists(path)) throw std::runtime_error("A new prefab appeared while saving: " + path.u8string());
+			fs::rename(stagedPath, path);
+			published = true;
+			verify(path);
+			if (Level::LevelPackage::DiskVersion(path) != publishedVersion)
+				throw std::runtime_error("Prefab changed during reload: " + path.u8string());
+			std::error_code ignored;
+			if (backedUp) fs::remove(backup, ignored);
+			if (error) error->clear();
+			WLD_CORE_INFO("Prefab saved: {0} ({1} entities)", path.generic_string(), staged.EntityCount);
+			return true;
+		}
+		catch (const std::exception& exception)
+		{
+			std::error_code ec;
+			if (published && Level::LevelPackage::DiskVersion(path) == publishedVersion)
+				fs::rename(path, stagedPath, ec);
+			if (backedUp && !fs::exists(path, ec) && !ec) fs::rename(backup, path, ec);
+			if (!stagedPath.empty()) fs::remove(stagedPath, ec);
+			if (error)
+			{
+				*error = exception.what();
+				if (backedUp && fs::exists(backup, ec)) *error += ". Saved previous version: " + backup.u8string();
+			}
 			return false;
 		}
-
-		const Ref<Scene> staging = CreateRef<Scene>(source.GetContext());
-		const PrefabInstanceResult staged = Instantiate(source, root, *staging, entt::null);
-		if (!staged.IsValid())
-		{
-			if (error) *error = "failed to stage prefab subtree";
-			return false;
-		}
-
-		std::vector<entt::entity> sourceOrder;
-		FlattenInstanceSubtree(source.GetRegistry(), static_cast<entt::entity>(root), sourceOrder);
-		std::vector<entt::entity> stagingOrder;
-		FlattenInstanceSubtree(staging->GetRegistry(), static_cast<entt::entity>(staged.Root), stagingOrder);
-		const size_t uuidCount = std::min(sourceOrder.size(), stagingOrder.size());
-		for (size_t i = 0; i < uuidCount; ++i)
-		{
-			if (const auto* srcUuid = source.GetRegistry().try_get<UUIDComponent>(sourceOrder[i]))
-				staging->GetRegistry().emplace_or_replace<UUIDComponent>(stagingOrder[i], srcUuid->ID);
-		}
-
-		staging->GetWorldSettings() = Scene::WorldSettings {};
-
-		SceneSerializer serializer(staging);
-		if (!serializer.Serialize(path.string()))
-		{
-			if (error) *error = serializer.GetLastError().empty()
-				? ("failed to write prefab: " + path.string()) : serializer.GetLastError();
-			return false;
-		}
-		if (error) error->clear();
-		WLD_CORE_INFO("Prefab saved: {0} ({1} entities)", path.generic_string(), staged.EntityCount);
-		return true;
 	}
 
 	PrefabInstanceResult InstantiateFromFile(const std::filesystem::path& path,
@@ -75,7 +216,7 @@ namespace World::Gameplay
 		PrefabInstanceResult result;
 		const Ref<Scene> staging = CreateRef<Scene>(destination.GetContext());
 		SceneSerializer serializer(staging);
-		if (!serializer.Deserialize(path.string()))
+		if (!ReadPrefab(serializer, path))
 		{
 			WLD_CORE_ERROR("Prefab::InstantiateFromFile: {0} ({1})", path.generic_string(),
 				serializer.GetLastError());
@@ -140,7 +281,7 @@ namespace World::Gameplay
 		PrefabInstanceResult result;
 		const Ref<Scene> staging = CreateRef<Scene>(destination.GetContext());
 		SceneSerializer serializer(staging);
-		if (!serializer.Deserialize(path.string()))
+		if (!ReadPrefab(serializer, path))
 		{
 			WLD_CORE_ERROR("Prefab::InstantiateFromFileWithMapping: {0} ({1})",
 				path.generic_string(), serializer.GetLastError());

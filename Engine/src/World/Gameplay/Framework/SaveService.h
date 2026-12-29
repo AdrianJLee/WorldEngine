@@ -11,6 +11,7 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
+#include <utility>
 
 namespace World::Gameplay
 {
@@ -20,6 +21,7 @@ namespace World::Gameplay
 		uint32_t Version = 1;
 		std::string LevelId;
 		uint64_t Timestamp = 0;
+		std::string SceneMode;
 	};
 
 	struct SaveSlotInfo
@@ -50,6 +52,10 @@ namespace World::Gameplay
 		SaveService(std::string projectId, SceneProvider scene);
 		SaveService(std::string projectId, SceneProvider scene, std::filesystem::path userRoot);
 
+		// Authoring hosts opt into strict matching before any globals or entities are changed.
+		using SourceProvider = std::function<std::pair<std::string, std::string>()>;
+		void SetSourceProvider(SourceProvider provider) { m_Source = std::move(provider); }
+		bool MatchesSource(const SaveHeader& header) const;
 		bool Save(uint32_t slot, const std::string& levelId = {});
 		bool Load(uint32_t slot);
 		bool Delete(uint32_t slot);
@@ -83,6 +89,7 @@ namespace World::Gameplay
 
 		std::string m_ProjectId;
 		SceneProvider m_Scene;
+		SourceProvider m_Source;
 		std::filesystem::path m_SaveRoot;
 		std::map<std::string, GlobalValue> m_Globals;
 		std::unordered_map<uint32_t, MigrationFn> m_Migrations;

@@ -17,6 +17,7 @@
 namespace World
 {
 	class FoliageData;
+	enum class PCGFoliageBakeMode : uint8_t { ReplaceGenerated, Append };
 
 	struct PCGSpawnPoint
 	{
@@ -184,6 +185,9 @@ namespace World
 			float cutDepth,
 			float slopeTransition,
 			const glm::mat4& terrainWorld = glm::mat4(1.0f));
+
+		static uint32_t BakeFoliage(const std::vector<PCGSpawnPoint>& points, FoliageData& foliageData,
+			float scale, PCGFoliageBakeMode mode);
 
 		static uint32_t PopulateFoliageFromBiomePoints(
 			const std::vector<PCGSpawnPoint>& points,

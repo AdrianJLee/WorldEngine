@@ -3419,6 +3419,11 @@ function ui.setPage(pageInstance, nodeKey, prop, value) end
 ---@field PlayOnAwake boolean
 ---@field Looping boolean
 
+-- Component fields are exposed through Entity:GetComponent("BehaviorTreeBindingComponent"); there is no runtime global named BehaviorTreeBindingComponent.
+---@class BehaviorTreeBindingComponent
+---@field Blackboard string
+---@field Tree string
+
 -- Component fields are exposed through Entity:GetComponent("BehaviorTreeComponent"); there is no runtime global named BehaviorTreeComponent.
 ---@class BehaviorTreeComponent
 ---@field CurrentNodeIndex number
@@ -4009,6 +4014,10 @@ function ui.setPage(pageInstance, nodeKey, prop, value) end
 ---@field Friction number
 ---@field RestitutionCombine number
 
+-- Component fields are exposed through Entity:GetComponent("PhysicsPaintSourceComponent"); there is no runtime global named PhysicsPaintSourceComponent.
+---@class PhysicsPaintSourceComponent
+---@field Batch number
+
 -- Component fields are exposed through Entity:GetComponent("PixelPerfectCameraComponent"); there is no runtime global named PixelPerfectCameraComponent.
 ---@class PixelPerfectCameraComponent
 ---@field ReferenceResolution vec2
@@ -4182,6 +4191,10 @@ function ui.setPage(pageInstance, nodeKey, prop, value) end
 ---@field Speed number
 ---@field DisplayName string read-only
 
+-- Component fields are exposed through Entity:GetComponent("SelectionLayerComponent"); there is no runtime global named SelectionLayerComponent.
+---@class SelectionLayerComponent
+---@field Layer number
+
 -- Component fields are exposed through Entity:GetComponent("SequencerComponent"); there is no runtime global named SequencerComponent.
 ---@class SequencerComponent
 ---@field SequenceAsset string
@@ -4317,7 +4330,7 @@ function ui.setPage(pageInstance, nodeKey, prop, value) end
 -- Component fields are exposed through Entity:GetComponent("TerrainComponent"); there is no runtime global named TerrainComponent.
 ---@class TerrainComponent
 ---@field MinHeight number
----@field LayerCount number
+---@field LayerCount number read-only
 ---@field HoleCutoutEnabled number
 ---@field TerrainAsset string
 ---@field ChunkResolution number
@@ -4521,6 +4534,8 @@ function ui.setPage(pageInstance, nodeKey, prop, value) end
 ---@field AudioListener string Short alias for "AudioListenerComponent".
 ---@field AudioSourceComponent string Registered component type name "AudioSourceComponent".
 ---@field AudioSource string Short alias for "AudioSourceComponent".
+---@field BehaviorTreeBindingComponent string Registered component type name "BehaviorTreeBindingComponent".
+---@field BehaviorTreeBinding string Short alias for "BehaviorTreeBindingComponent".
 ---@field BehaviorTreeComponent string Registered component type name "BehaviorTreeComponent".
 ---@field BehaviorTree string Short alias for "BehaviorTreeComponent".
 ---@field BiomePCGComponent string Registered component type name "BiomePCGComponent".
@@ -4629,6 +4644,8 @@ function ui.setPage(pageInstance, nodeKey, prop, value) end
 ---@field PartitionVolume string Short alias for "PartitionVolumeComponent".
 ---@field PhysicsMaterialComponent string Registered component type name "PhysicsMaterialComponent".
 ---@field PhysicsMaterial string Short alias for "PhysicsMaterialComponent".
+---@field PhysicsPaintSourceComponent string Registered component type name "PhysicsPaintSourceComponent".
+---@field PhysicsPaintSource string Short alias for "PhysicsPaintSourceComponent".
 ---@field PixelPerfectCameraComponent string Registered component type name "PixelPerfectCameraComponent".
 ---@field PixelPerfectCamera string Short alias for "PixelPerfectCameraComponent".
 ---@field PlatformEffector2DComponent string Registered component type name "PlatformEffector2DComponent".
@@ -4659,6 +4676,8 @@ function ui.setPage(pageInstance, nodeKey, prop, value) end
 ---@field RigidBody3D string Short alias for "RigidBody3DComponent".
 ---@field SampleDataComponent string Registered component type name "SampleDataComponent".
 ---@field SampleData string Short alias for "SampleDataComponent".
+---@field SelectionLayerComponent string Registered component type name "SelectionLayerComponent".
+---@field SelectionLayer string Short alias for "SelectionLayerComponent".
 ---@field SequencerComponent string Registered component type name "SequencerComponent".
 ---@field Sequencer string Short alias for "SequencerComponent".
 ---@field ShadowCaster2DComponent string Registered component type name "ShadowCaster2DComponent".

@@ -1,5 +1,7 @@
 #include "World/Terrain/Terrain.h"
 #include "World/Core/Log.h"
+#include "World/Core/UUID.h"
+#include <filesystem>
 #include "World/Core/StringPool.h"
 
 #include <algorithm>
@@ -17,31 +19,7 @@ namespace World
 		constexpr uint32_t kTerrainVersion = 1;
 	}
 
-	TerrainData::TerrainData()
-	{
-		m_Layers.resize(4);
-		m_Layers[0].Name = "Grass";
-		m_Layers[0].Roughness = 0.8f;
-		m_Layers[0].Metallic = 0.0f;
-		m_Layers[0].Tiling = glm::vec2(10.0f, 10.0f);
-
-		m_Layers[1].Name = "Dirt";
-		m_Layers[1].Roughness = 0.9f;
-		m_Layers[1].Metallic = 0.0f;
-		m_Layers[1].Tiling = glm::vec2(10.0f, 10.0f);
-
-		m_Layers[2].Name = "Rock";
-		m_Layers[2].Roughness = 0.6f;
-		m_Layers[2].Metallic = 0.0f;
-		m_Layers[2].Tiling = glm::vec2(5.0f, 5.0f);
-
-		m_Layers[3].Name = "Sand";
-		m_Layers[3].Roughness = 0.9f;
-		m_Layers[3].Metallic = 0.0f;
-		m_Layers[3].Tiling = glm::vec2(10.0f, 10.0f);
-
-		Resize(256, 256, 1.0f);
-	}
+	TerrainData::TerrainData() : TerrainData(256, 256) {}
 
 	TerrainData::TerrainData(uint32_t width, uint32_t height, float cellSize, float heightScale)
 		: m_Width(std::max(2u, width))
@@ -49,7 +27,6 @@ namespace World
 		, m_CellSize(std::max(0.001f, cellSize))
 		, m_HeightScale(heightScale)
 	{
-		m_Layers.resize(4);
 		m_Layers[0].Name = "Grass";
 		m_Layers[0].Roughness = 0.8f;
 		m_Layers[0].Metallic = 0.0f;
@@ -80,6 +57,7 @@ namespace World
 		m_CellSize = std::max(0.001f, cellSize);
 
 		const size_t total = static_cast<size_t>(m_Width) * m_Height;
+		++m_GeometryRevision;
 		m_Heights.assign(total, 0.0f);
 		m_Splatmap.assign(total, 0x000000FF); // Layer 0 = 255 (1.0)
 		m_HoleMask.assign(total, 0);          // 0 = solid
@@ -98,7 +76,11 @@ namespace World
 	{
 		if (x >= m_Width || z >= m_Height)
 			return;
-		m_Heights[static_cast<size_t>(z) * m_Width + x] = (m_HeightScale != 0.0f ? h / m_HeightScale : h);
+		auto& sample = m_Heights[static_cast<size_t>(z) * m_Width + x];
+		const float value = (m_HeightScale != 0.0f ? h / m_HeightScale : h);
+		if (sample == value) return;
+		sample = value;
+		++m_GeometryRevision;
 		m_IsDirty = true;
 	}
 
@@ -152,6 +134,45 @@ namespace World
 		return glm::vec3(0.0f, 1.0f, 0.0f);
 	}
 
+	bool TerrainData::ProjectWorldPoint(const glm::mat4& world, const glm::vec3& hint, TerrainRaycastHit& hit) const
+	{
+		hit = {};
+		const float determinant = glm::determinant(glm::mat3(world));
+		if (!std::isfinite(determinant) || std::abs(determinant) < 1e-10f) return false;
+		const glm::mat4 inverse = glm::inverse(world);
+		const glm::vec3 vertical(inverse[1]);
+		glm::vec3 local(inverse * glm::vec4(hint, 1.0f));
+		// For yaw/scale this converges in one step. Pitch/roll also move local X/Z
+		// as we follow the world vertical, so refine against the actual heightfield.
+		for (int iteration = 0; iteration < 12; ++iteration)
+		{
+			if (!std::isfinite(local.x) || !std::isfinite(local.y) || !std::isfinite(local.z)) return false;
+			const float height = SampleHeight(local.x, local.z);
+			const glm::vec3 normal = SampleNormal(local.x, local.z);
+			const float derivative = glm::dot(normal, vertical);
+			if (std::abs(derivative) < 1e-8f) return false;
+			const float correction = (height - local.y) * normal.y / derivative;
+			if (std::abs(correction) > 0.0005f)
+			{
+				local += vertical * correction;
+				continue;
+			}
+			if (local.x < 0.0f || local.x > GetWorldWidth() || local.z < 0.0f || local.z > GetWorldHeight())
+				return false;
+			const auto gx = std::min(static_cast<uint32_t>(local.x / m_CellSize), m_Width - 1);
+			const auto gz = std::min(static_cast<uint32_t>(local.z / m_CellSize), m_Height - 1);
+			if (IsHole(gx, gz)) return false;
+			hit.Point = glm::vec3(world * glm::vec4(local.x, height, local.z, 1.0f));
+			hit.Normal = glm::normalize(glm::transpose(glm::mat3(inverse)) * normal);
+			hit.Distance = std::abs(hit.Point.y - hint.y);
+			hit.SampleX = gx;
+			hit.SampleZ = gz;
+			hit.Hit = true;
+			return true;
+		}
+		return false;
+	}
+
 	glm::vec4 TerrainData::GetSplatWeights(uint32_t x, uint32_t z) const
 	{
 		if (x >= m_Width || z >= m_Height)
@@ -187,7 +208,10 @@ namespace World
 	{
 		if (x >= m_Width || z >= m_Height)
 			return;
-		m_HoleMask[static_cast<size_t>(z) * m_Width + x] = hole ? 1 : 0;
+		auto& value = m_HoleMask[static_cast<size_t>(z) * m_Width + x];
+		if ((value != 0) == hole) return;
+		value = hole ? 1 : 0;
+		++m_GeometryRevision;
 		m_IsDirty = true;
 	}
 
@@ -198,22 +222,12 @@ namespace World
 
 	TerrainLayer& TerrainData::GetLayer(uint32_t index)
 	{
-		if (m_Layers.empty())
-		{
-			static TerrainLayer s_Def;
-			return s_Def;
-		}
-		return m_Layers[std::min(static_cast<size_t>(index), m_Layers.size() - 1)];
+		return m_Layers.at(index);
 	}
 
 	const TerrainLayer& TerrainData::GetLayer(uint32_t index) const
 	{
-		if (m_Layers.empty())
-		{
-			static TerrainLayer s_Def;
-			return s_Def;
-		}
-		return m_Layers[std::min(static_cast<size_t>(index), m_Layers.size() - 1)];
+		return m_Layers.at(index);
 	}
 
 	void TerrainData::SetLayer(uint32_t index, const TerrainLayer& layer)
@@ -221,25 +235,18 @@ namespace World
 		if (index < m_Layers.size())
 		{
 			m_Layers[index] = layer;
+			NoteAssetEdit();
 			m_IsDirty = true;
 		}
 	}
 
-	uint32_t TerrainData::AddLayer(const TerrainLayer& layer)
+	uint32_t TerrainData::AddLayer(const TerrainLayer&)
 	{
-		m_Layers.push_back(layer);
-		m_IsDirty = true;
-		return static_cast<uint32_t>(m_Layers.size() - 1);
+		return InvalidLayer;
 	}
 
-	bool TerrainData::RemoveLayer(uint32_t index)
+	bool TerrainData::RemoveLayer(uint32_t)
 	{
-		if (m_Layers.size() > 1 && index < m_Layers.size())
-		{
-			m_Layers.erase(m_Layers.begin() + index);
-			m_IsDirty = true;
-			return true;
-		}
 		return false;
 	}
 
@@ -588,7 +595,9 @@ namespace World
 		if (radius <= 0.0f || strength <= 0.0f || m_CellSize <= 0.0f)
 			return;
 
-		const uint32_t targetLayer = layerIndex % 4;
+		if (layerIndex >= m_Layers.size())
+			return;
+		const uint32_t targetLayer = layerIndex;
 		const int minX = std::max(0, static_cast<int>(std::floor((worldX - radius) / m_CellSize)));
 		const int maxX = std::min(static_cast<int>(m_Width - 1), static_cast<int>(std::ceil((worldX + radius) / m_CellSize)));
 		const int minZ = std::max(0, static_cast<int>(std::floor((worldZ - radius) / m_CellSize)));
@@ -813,14 +822,44 @@ namespace World
 		(void)minWorldZ;
 		(void)maxWorldX;
 		(void)maxWorldZ;
+		NoteAssetEdit();
 		m_IsDirty = true;
 	}
 
 	bool TerrainData::SaveToFile(const std::string& path) const
 	{
-		std::ofstream stream(path, std::ios::binary);
+		// Stage beside the target. A failed write or rename must preserve the old terrain.
+		const auto target = std::filesystem::u8path(path);
+		auto staging = target;
+		staging += ".tmp-" + std::to_string(static_cast<uint64_t>(UUID{}));
+		std::ofstream stream(staging, std::ios::binary);
 		if (!stream.is_open())
 			return false;
+
+		const bool encoded = WriteToStream(stream);
+		stream.close();
+		std::error_code error;
+		if (encoded && stream)
+		{
+			std::filesystem::rename(staging, target, error);
+			if (!error) return true;
+		}
+		std::filesystem::remove(staging, error);
+		return false;
+	}
+
+	bool TerrainData::WriteToStream(std::ostream& stream) const
+	{
+		const size_t count = static_cast<size_t>(m_Width) * m_Height;
+		if (m_Width < 2 || m_Height < 2 || m_Width > 65536 || m_Height > 65536
+			|| !std::isfinite(m_CellSize) || m_CellSize <= 0 || !std::isfinite(m_HeightScale)
+			|| m_Heights.size() != count || m_Splatmap.size() != count || m_HoleMask.size() != count)
+			return false;
+		for (const auto& layer : m_Layers)
+			if (layer.Name.size() > 256 || StringPool::Get().PathOf(layer.AlbedoTexture.Path).size() > 1024
+				|| StringPool::Get().PathOf(layer.NormalTexture.Path).size() > 1024)
+				return false;
+
 
 		stream.write(reinterpret_cast<const char*>(&kTerrainMagic), sizeof(kTerrainMagic));
 		stream.write(reinterpret_cast<const char*>(&kTerrainVersion), sizeof(kTerrainVersion));
@@ -829,9 +868,8 @@ namespace World
 		stream.write(reinterpret_cast<const char*>(&m_CellSize), sizeof(m_CellSize));
 		stream.write(reinterpret_cast<const char*>(&m_HeightScale), sizeof(m_HeightScale));
 
-		for (int i = 0; i < 4; ++i)
+		for (const TerrainLayer& layer : m_Layers)
 		{
-			const TerrainLayer& layer = m_Layers[i];
 			const uint32_t nameLen = static_cast<uint32_t>(layer.Name.size());
 			stream.write(reinterpret_cast<const char*>(&nameLen), sizeof(nameLen));
 			if (nameLen > 0)
@@ -858,7 +896,6 @@ namespace World
 			stream.write(reinterpret_cast<const char*>(&layer.Tiling), sizeof(layer.Tiling));
 		}
 
-		const size_t count = static_cast<size_t>(m_Width) * m_Height;
 		stream.write(reinterpret_cast<const char*>(m_Heights.data()), count * sizeof(float));
 		stream.write(reinterpret_cast<const char*>(m_Splatmap.data()), count * sizeof(uint32_t));
 		stream.write(reinterpret_cast<const char*>(m_HoleMask.data()), count * sizeof(uint8_t));
@@ -868,9 +905,14 @@ namespace World
 
 	bool TerrainData::LoadFromFile(const std::string& path)
 	{
-		std::ifstream stream(path, std::ios::binary);
+		std::ifstream stream(std::filesystem::u8path(path), std::ios::binary);
 		if (!stream.is_open())
 			return false;
+		return ReadFromStream(stream);
+	}
+
+	bool TerrainData::ReadFromStream(std::istream& stream)
+	{
 
 		uint32_t magic = 0;
 		uint32_t version = 0;
@@ -890,17 +932,15 @@ namespace World
 		stream.read(reinterpret_cast<char*>(&cellSize), sizeof(cellSize));
 		stream.read(reinterpret_cast<char*>(&heightScale), sizeof(heightScale));
 
-		if (width < 2 || height < 2 || width > 65536 || height > 65536)
+		if (!stream || width < 2 || height < 2 || width > 65536 || height > 65536
+			|| !std::isfinite(cellSize) || cellSize <= 0 || !std::isfinite(heightScale))
 			return false;
 
-		m_Width = width;
-		m_Height = height;
-		m_CellSize = cellSize;
-		m_HeightScale = heightScale;
-
-		for (int i = 0; i < 4; ++i)
+		// Decode the complete four-slot header and verify payload length before
+		// allocating the grid or replacing the currently edited terrain.
+		decltype(m_Layers) layers;
+		for (TerrainLayer& layer : layers)
 		{
-			TerrainLayer& layer = m_Layers[i];
 			uint32_t nameLen = 0;
 			stream.read(reinterpret_cast<char*>(&nameLen), sizeof(nameLen));
 			if (nameLen > 256)
@@ -938,17 +978,33 @@ namespace World
 			stream.read(reinterpret_cast<char*>(&layer.Tiling), sizeof(layer.Tiling));
 		}
 
-		const size_t count = static_cast<size_t>(m_Width) * m_Height;
-		m_Heights.resize(count);
-		m_Splatmap.resize(count);
-		m_HoleMask.resize(count);
+		if (!stream) return false;
+		const size_t count = static_cast<size_t>(width) * height;
+		const auto payload = stream.tellg();
+		stream.seekg(0, std::ios::end);
+		if (!stream || stream.tellg() - payload != static_cast<std::streamoff>(
+			count * (sizeof(float) + sizeof(uint32_t) + sizeof(uint8_t))))
+			return false;
+		stream.seekg(payload);
+		std::vector<float> heights(count);
+		std::vector<uint32_t> splatmap(count);
+		std::vector<uint8_t> holes(count);
+		stream.read(reinterpret_cast<char*>(heights.data()), count * sizeof(float));
+		stream.read(reinterpret_cast<char*>(splatmap.data()), count * sizeof(uint32_t));
+		stream.read(reinterpret_cast<char*>(holes.data()), count * sizeof(uint8_t));
+		if (!stream) return false;
 
-		stream.read(reinterpret_cast<char*>(m_Heights.data()), count * sizeof(float));
-		stream.read(reinterpret_cast<char*>(m_Splatmap.data()), count * sizeof(uint32_t));
-		stream.read(reinterpret_cast<char*>(m_HoleMask.data()), count * sizeof(uint8_t));
-
+		m_Width = width;
+		m_Height = height;
+		m_CellSize = cellSize;
+		m_HeightScale = heightScale;
+		m_Layers = std::move(layers);
+		m_Heights = std::move(heights);
+		m_Splatmap = std::move(splatmap);
+		m_HoleMask = std::move(holes);
+		++m_GeometryRevision;
 		m_IsDirty = true;
-		return stream.good();
+		return true;
 	}
 
 	bool TerrainData::ImportHeightmapRaw16(const std::string& path, uint32_t width, uint32_t height, float minH, float maxH)
@@ -1081,6 +1137,7 @@ namespace World
 		if (m_Width < 2 || m_Height < 2)
 			return;
 
+		++m_GeometryRevision;
 		m_Layers[0].Name = "Alpine Grass";
 		m_Layers[0].AlbedoTexture = AssetRef { StringPool::Get().InternPath("engine/textures/terrain/grass_albedo.wtex"), AssetId{} };
 		m_Layers[0].NormalTexture = AssetRef { StringPool::Get().InternPath("engine/textures/terrain/grass_normal.wtex"), AssetId{} };

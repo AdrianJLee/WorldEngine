@@ -52,6 +52,8 @@ namespace World::Gameplay
 		void SetDefaultTemplate();
 
 		bool LoadFromFile(const std::string& path, std::string* error = nullptr);
+		std::string ToYamlString() const;
+		bool FromYamlString(const std::string& bytes, std::string* error = nullptr, const std::string& path = {});
 		bool SaveToFile(const std::string& path, std::string* error = nullptr) const;
 
 		std::shared_ptr<BehaviorNode> InstantiateTree() const;

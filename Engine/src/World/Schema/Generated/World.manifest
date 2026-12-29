@@ -75,6 +75,9 @@ struct World::WaterBodyComponent
 struct World::WeatherSystemComponent
 struct World::WeatherVolumeComponent
 struct World::BiomePCGComponent
+struct World::BehaviorTreeBindingComponent
+struct World::SelectionLayerComponent
+struct World::PhysicsPaintSourceComponent
 struct World::BehaviorTreeComponent
 struct World::FoliageInteractionComponent
 struct World::LocalWindComponent

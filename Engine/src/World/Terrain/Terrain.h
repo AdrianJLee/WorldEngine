@@ -5,8 +5,10 @@
 
 #include <glm/glm.hpp>
 
+#include <array>
 #include <cstdint>
 #include <memory>
+#include <iosfwd>
 #include <string>
 #include <vector>
 
@@ -85,7 +87,11 @@ namespace World
 		uint32_t GetHeight() const { return m_Height; }
 		float GetCellSize() const { return m_CellSize; }
 		float GetHeightScale() const { return m_HeightScale; }
-		void SetHeightScale(float scale) { m_HeightScale = scale; }
+		void SetHeightScale(float scale)
+		{
+			if (scale != m_HeightScale) { m_HeightScale = scale; ++m_GeometryRevision; m_IsDirty = true; }
+		}
+		uint64_t GeometryRevision() const { return m_GeometryRevision; }
 
 		float GetWorldWidth() const { return (m_Width > 1 ? static_cast<float>(m_Width - 1) * m_CellSize : 0.0f); }
 		float GetWorldHeight() const { return (m_Height > 1 ? static_cast<float>(m_Height - 1) * m_CellSize : 0.0f); }
@@ -95,6 +101,9 @@ namespace World
 
 		float SampleHeight(float worldX, float worldZ) const;
 		glm::vec3 SampleNormal(float worldX, float worldZ) const;
+		// Intersect the vertical world line through hint with the transformed heightfield.
+		// Point/Normal are world-space. SampleX/Z index the local weight and hole grids.
+		bool ProjectWorldPoint(const glm::mat4& world, const glm::vec3& hint, TerrainRaycastHit& hit) const;
 
 		glm::vec4 GetSplatWeights(uint32_t x, uint32_t z) const;
 		void SetSplatWeights(uint32_t x, uint32_t z, const glm::vec4& weights);
@@ -102,10 +111,14 @@ namespace World
 		bool IsHole(uint32_t x, uint32_t z) const;
 		void SetHole(uint32_t x, uint32_t z, bool hole);
 
+		// WTER v1 stores exactly one material per RGBA weight channel.
+		static constexpr uint32_t LayerCount = 4;
+		static constexpr uint32_t InvalidLayer = UINT32_MAX;
 		uint32_t GetLayerCount() const;
 		TerrainLayer& GetLayer(uint32_t index);
 		const TerrainLayer& GetLayer(uint32_t index) const;
 		void SetLayer(uint32_t index, const TerrainLayer& layer);
+		// Compatibility API. A fixed channel layout cannot insert or erase slots.
 		uint32_t AddLayer(const TerrainLayer& layer);
 		bool RemoveLayer(uint32_t index);
 
@@ -130,6 +143,11 @@ namespace World
 
 		void GenerateProceduralLandscape(uint32_t seed = 2026);
 
+		// The editor stores the same validated file format in local recovery copies.
+		bool WriteToStream(std::ostream& stream) const;
+		bool ReadFromStream(std::istream& stream);
+		uint64_t AuthoringRevision() const { return m_AuthoringRevision; }
+		void NoteAssetEdit() { ++m_AuthoringRevision; }
 		bool SaveToFile(const std::string& path) const;
 		bool LoadFromFile(const std::string& path);
 		bool ImportHeightmapRaw16(const std::string& path, uint32_t width, uint32_t height, float minH, float maxH);
@@ -140,15 +158,17 @@ namespace World
 		const std::vector<uint8_t>& GetHoleBuffer() const { return m_HoleMask; }
 
 	private:
+		uint64_t m_AuthoringRevision { 0 };
 		uint32_t m_Width { 256 };
 		uint32_t m_Height { 256 };
 		float m_CellSize { 1.0f };
 		float m_HeightScale { 1.0f };
 		bool m_IsDirty { true };
+		uint64_t m_GeometryRevision { 0 };
 
 		std::vector<float> m_Heights;
 		std::vector<uint32_t> m_Splatmap; // RGBA 4 channels packed as uint32_t (R=layer0, G=layer1, B=layer2, A=layer3)
 		std::vector<uint8_t> m_HoleMask;  // 0 = solid, 1 = hole
-		std::vector<TerrainLayer> m_Layers;
+		std::array<TerrainLayer, LayerCount> m_Layers;
 	};
 }

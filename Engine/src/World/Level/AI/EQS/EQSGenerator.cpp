@@ -55,24 +55,30 @@ namespace World::EQS
 		float step = (StepDistance > 0.05f) ? StepDistance : ctx.GridSpacing;
 		if (step <= 0.05f)
 			step = 1.0f;
-		if (outerR <= 0.0f)
+		if (!std::isfinite(innerR) || !std::isfinite(outerR) || !std::isfinite(step) ||
+			innerR < 0.0f || innerR > outerR || outerR <= 0.0f)
 			return;
 
-		if (innerR <= 0.001f)
+		// StepDistance is a maximum interval. Include both edges even when the band
+		// is narrower than one step, or a single edge when both radii coincide.
+		const double intervals = std::ceil((static_cast<double>(outerR) - innerR) / step);
+		const double maxRingSamples = std::max<double>(MinPointsPerRing, std::ceil(6.283185307179586 * outerR / step));
+		// Reject malformed inputs before integer conversion or a multi-gigabyte allocation.
+		if ((intervals + 1.0) * maxRingSamples > 2097152.0) return;
+		const int ringCount = static_cast<int>(intervals);
+		for (int r = 0; r <= ringCount; ++r)
 		{
-			EQSCandidateItem center;
-			center.Position = ctx.QuerierPos;
-			center.TotalScore = 0.0f;
-			center.FilteredOut = false;
-			outItems.push_back(center);
-		}
-
-		const int ringCount = static_cast<int>((outerR - innerR) / step);
-		for (int r = 1; r <= ringCount; ++r)
-		{
-			const float radius = innerR + r * step;
+			const float radius = r == ringCount ? outerR :
+				innerR + (outerR - innerR) * (static_cast<float>(r) / static_cast<float>(ringCount));
+			if (radius == 0.0f)
+			{
+				EQSCandidateItem center;
+				center.Position = ctx.QuerierPos;
+				outItems.push_back(center);
+				continue;
+			}
 			const float circumference = 2.0f * 3.14159265f * radius;
-			const int pointCount = std::max(MinPointsPerRing, static_cast<int>(circumference / step));
+			const int pointCount = std::max(MinPointsPerRing, static_cast<int>(std::ceil(circumference / step)));
 			for (int i = 0; i < pointCount; ++i)
 			{
 				const float angle = (static_cast<float>(i) / static_cast<float>(pointCount)) * 2.0f * 3.14159265f;

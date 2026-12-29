@@ -1,6 +1,8 @@
 #include "World/Foliage/Foliage.h"
 #include "World/Core/Log.h"
 #include "World/Core/StringPool.h"
+#include "World/Core/UUID.h"
+#include <filesystem>
 
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/quaternion.hpp>
@@ -34,7 +36,7 @@ namespace World
 	namespace
 	{
 		constexpr uint32_t kFoliageMagic = 0x464F4C49; // "FOLI"
-		constexpr uint32_t kFoliageVersion = 2;
+		constexpr uint32_t kFoliageVersion = 3;
 		constexpr float kPi = 3.14159265358979323846f;
 
 		glm::mat4 AlignOrientation(const glm::vec3& normal, float yawDeg, float pitchDeg, float scale)
@@ -238,7 +240,6 @@ namespace World
 		std::uniform_real_distribution<float> dist01(0.0f, 1.0f);
 
 		uint32_t spawned = 0;
-		const glm::mat4 invTerrain = glm::inverse(terrainTransform);
 
 		for (uint32_t i = 0; i < candidateCount; ++i)
 		{
@@ -251,15 +252,9 @@ namespace World
 
 			if (terrain)
 			{
-				const glm::vec3 localPos = glm::vec3(invTerrain * glm::vec4(worldX, 0.0f, worldZ, 1.0f));
-				if (localPos.x < 0.0f || localPos.x > terrain->GetWorldWidth() ||
-					localPos.z < 0.0f || localPos.z > terrain->GetWorldHeight())
-					continue;
-
-				const uint32_t gx = std::clamp(static_cast<uint32_t>(localPos.x / terrain->GetCellSize()), 0u, terrain->GetWidth() - 1);
-				const uint32_t gz = std::clamp(static_cast<uint32_t>(localPos.z / terrain->GetCellSize()), 0u, terrain->GetHeight() - 1);
-				if (terrain->IsHole(gx, gz))
-					continue;
+				TerrainRaycastHit hit;
+				if (!terrain->ProjectWorldPoint(terrainTransform, { worldX, center.y, worldZ }, hit)) continue;
+				const uint32_t gx = hit.SampleX, gz = hit.SampleZ;
 
 				if (type.LayerMask != 0xFFFFFFFF)
 				{
@@ -274,19 +269,11 @@ namespace World
 						continue;
 				}
 
-				const float localHeight = terrain->SampleHeight(localPos.x, localPos.z);
-				const glm::vec3 localNormal = terrain->SampleNormal(localPos.x, localPos.z);
-
-				const float slopeDeg = std::acos(std::clamp(localNormal.y, 0.0f, 1.0f)) * (180.0f / kPi);
+				worldNormal = hit.Normal;
+				const float slopeDeg = glm::degrees(std::acos(std::clamp(worldNormal.y, -1.0f, 1.0f)));
 				if (slopeDeg < type.SlopeLimit.x || slopeDeg > type.SlopeLimit.y)
 					continue;
-
-				const glm::vec4 sampledWorld = terrainTransform * glm::vec4(localPos.x, localHeight, localPos.z, 1.0f);
-				worldX = sampledWorld.x;
-				worldY = sampledWorld.y;
-				worldZ = sampledWorld.z;
-				worldNormal = glm::normalize(glm::mat3(terrainTransform) * localNormal);
-
+				worldY = hit.Point.y;
 				if (worldY < type.HeightLimit.x || worldY > type.HeightLimit.y)
 					continue;
 			}
@@ -421,8 +408,6 @@ namespace World
 		if (!terrain)
 			return;
 
-		const glm::mat4 invTerrain = glm::inverse(terrainTransform);
-		const glm::mat3 normMat = glm::mat3(terrainTransform);
 
 		for (auto& chunk : m_Chunks)
 		{
@@ -435,17 +420,10 @@ namespace World
 
 				const FoliageType& type = m_Types[typeIdx];
 				const glm::vec3 worldPos(inst.Transform[3]);
-				const glm::vec3 localPos = glm::vec3(invTerrain * glm::vec4(worldPos.x, 0.0f, worldPos.z, 1.0f));
-
-				if (localPos.x < 0.0f || localPos.x > terrain->GetWorldWidth() ||
-					localPos.z < 0.0f || localPos.z > terrain->GetWorldHeight())
-					continue;
-
-				const float localHeight = terrain->SampleHeight(localPos.x, localPos.z);
-				const glm::vec3 localNormal = terrain->SampleNormal(localPos.x, localPos.z);
-
-				const glm::vec4 sampledWorld = terrainTransform * glm::vec4(localPos.x, localHeight, localPos.z, 1.0f);
-				const glm::vec3 worldNormal = glm::normalize(normMat * localNormal);
+				TerrainRaycastHit hit;
+				if (!terrain->ProjectWorldPoint(terrainTransform, worldPos, hit)) continue;
+				const auto& sampledWorld = hit.Point;
+				const auto& worldNormal = hit.Normal;
 
 				inst.Transform[3] = glm::vec4(sampledWorld.x, sampledWorld.y, sampledWorld.z, 1.0f);
 
@@ -520,12 +498,35 @@ namespace World
 
 	bool FoliageData::SaveToFile(const std::string& path) const
 	{
-		std::ofstream stream(path, std::ios::binary);
+		const std::filesystem::path destination(path);
+		auto stage = destination;
+		stage += ".tmp-" + std::to_string(static_cast<uint64_t>(UUID{}));
+		std::ofstream stream(stage, std::ios::binary);
 		if (!stream.is_open())
 			return false;
 
+		const bool encoded = WriteToStream(stream);
+		stream.close();
+		std::error_code ec;
+		if (encoded && stream)
+		{
+			std::filesystem::rename(stage, destination, ec);
+			if (!ec) return true;
+		}
+		std::filesystem::remove(stage, ec);
+		return false;
+	}
+
+	bool FoliageData::WriteToStream(std::ostream& stream) const
+	{
+		// Preserve v2 interoperability unless authored interaction settings need v3.
+		const FoliageType defaults;
+		const uint32_t version = std::any_of(m_Types.begin(), m_Types.end(), [&](const auto& type) {
+			return type.BendingStiffness != defaults.BendingStiffness || type.BendingRecovery != defaults.BendingRecovery
+				|| type.EnablePhysicalInteraction != defaults.EnablePhysicalInteraction;
+		}) ? kFoliageVersion : 2u;
 		stream.write(reinterpret_cast<const char*>(&kFoliageMagic), sizeof(kFoliageMagic));
-		stream.write(reinterpret_cast<const char*>(&kFoliageVersion), sizeof(kFoliageVersion));
+		stream.write(reinterpret_cast<const char*>(&version), sizeof(version));
 
 		const uint32_t typeCount = static_cast<uint32_t>(m_Types.size());
 		stream.write(reinterpret_cast<const char*>(&typeCount), sizeof(typeCount));
@@ -567,6 +568,14 @@ namespace World
 			const uint8_t paintingActive = type.PaintingActive ? 1 : 0;
 			stream.write(reinterpret_cast<const char*>(&paintingActive), sizeof(paintingActive));
 			stream.write(reinterpret_cast<const char*>(&type.LayerMask), sizeof(type.LayerMask));
+			if (version >= 3)
+			{
+				if (!std::isfinite(type.BendingStiffness) || !std::isfinite(type.BendingRecovery)) return false;
+				stream.write(reinterpret_cast<const char*>(&type.BendingStiffness), sizeof(float));
+				stream.write(reinterpret_cast<const char*>(&type.BendingRecovery), sizeof(float));
+				const uint8_t interaction = type.EnablePhysicalInteraction ? 1 : 0;
+				stream.write(reinterpret_cast<const char*>(&interaction), sizeof(interaction));
+			}
 		}
 
 		const uint32_t chunkCount = static_cast<uint32_t>(m_Chunks.size());
@@ -588,15 +597,28 @@ namespace World
 			}
 		}
 
-		return true;
+		return stream.good();
 	}
 
 	bool FoliageData::LoadFromFile(const std::string& path)
 	{
-		std::ifstream stream(path, std::ios::binary);
+		std::ifstream stream(path, std::ios::binary | std::ios::ate);
 		if (!stream.is_open())
 			return false;
+		return ReadFromStream(stream);
+	}
 
+	bool FoliageData::ReadFromStream(std::istream& stream)
+	{
+		stream.seekg(0, std::ios::end);
+
+		const auto fileSize = stream.tellg();
+		stream.seekg(0);
+		const auto fits = [&](uint64_t bytes) {
+			const auto offset = stream.tellg();
+			return stream.good() && offset >= 0 && fileSize >= offset
+				&& bytes <= static_cast<uint64_t>(fileSize - offset);
+		};
 		uint32_t magic = 0;
 		uint32_t version = 0;
 		stream.read(reinterpret_cast<char*>(&magic), sizeof(magic));
@@ -606,14 +628,15 @@ namespace World
 
 		uint32_t typeCount = 0;
 		stream.read(reinterpret_cast<char*>(&typeCount), sizeof(typeCount));
-		m_Types.clear();
-		m_Types.resize(typeCount);
+		if (!fits(uint64_t(typeCount) * 73u)) return false;
+		std::vector<FoliageType> types(typeCount);
 
 		for (uint32_t i = 0; i < typeCount; ++i)
 		{
-			FoliageType& type = m_Types[i];
+			FoliageType& type = types[i];
 			uint32_t nameLen = 0;
 			stream.read(reinterpret_cast<char*>(&nameLen), sizeof(nameLen));
+			if (!fits(nameLen)) return false;
 			if (nameLen > 0)
 			{
 				type.Name.resize(nameLen);
@@ -623,6 +646,7 @@ namespace World
 			uint32_t meshLen = 0;
 			stream.read(reinterpret_cast<char*>(&meshLen), sizeof(meshLen));
 			std::string meshPath;
+			if (!fits(meshLen)) return false;
 			if (meshLen > 0)
 			{
 				meshPath.resize(meshLen);
@@ -636,6 +660,7 @@ namespace World
 			uint32_t matLen = 0;
 			stream.read(reinterpret_cast<char*>(&matLen), sizeof(matLen));
 			std::string matPath;
+			if (!fits(matLen)) return false;
 			if (matLen > 0)
 			{
 				matPath.resize(matLen);
@@ -673,6 +698,16 @@ namespace World
 				stream.read(reinterpret_cast<char*>(&paintingActive), sizeof(paintingActive));
 				type.PaintingActive = (paintingActive != 0);
 				stream.read(reinterpret_cast<char*>(&type.LayerMask), sizeof(type.LayerMask));
+				if (version >= 3)
+				{
+					uint8_t interaction = 0;
+					stream.read(reinterpret_cast<char*>(&type.BendingStiffness), sizeof(float));
+					stream.read(reinterpret_cast<char*>(&type.BendingRecovery), sizeof(float));
+					stream.read(reinterpret_cast<char*>(&interaction), sizeof(interaction));
+					if (!stream || interaction > 1 || !std::isfinite(type.BendingStiffness)
+						|| !std::isfinite(type.BendingRecovery)) return false;
+					type.EnablePhysicalInteraction = interaction != 0;
+				}
 			}
 			else
 			{
@@ -683,12 +718,12 @@ namespace World
 
 		uint32_t chunkCount = 0;
 		stream.read(reinterpret_cast<char*>(&chunkCount), sizeof(chunkCount));
-		m_Chunks.clear();
-		m_Chunks.resize(chunkCount);
+		if (!fits(uint64_t(chunkCount) * (3 * sizeof(uint32_t) + 2 * sizeof(glm::vec3)))) return false;
+		std::vector<FoliageChunk> chunks(chunkCount);
 
 		for (uint32_t i = 0; i < chunkCount; ++i)
 		{
-			FoliageChunk& chunk = m_Chunks[i];
+			FoliageChunk& chunk = chunks[i];
 			stream.read(reinterpret_cast<char*>(&chunk.ChunkX), sizeof(chunk.ChunkX));
 			stream.read(reinterpret_cast<char*>(&chunk.ChunkZ), sizeof(chunk.ChunkZ));
 			stream.read(reinterpret_cast<char*>(&chunk.BoundsMin), sizeof(chunk.BoundsMin));
@@ -696,6 +731,7 @@ namespace World
 
 			uint32_t instCount = 0;
 			stream.read(reinterpret_cast<char*>(&instCount), sizeof(instCount));
+			if (!fits(uint64_t(instCount) * sizeof(FoliageInstanceData))) return false;
 			chunk.Instances.resize(instCount);
 			if (instCount > 0)
 			{
@@ -705,6 +741,9 @@ namespace World
 			chunk.DirtyBuffer = true;
 		}
 
+		if (!stream || stream.tellg() != fileSize) return false;
+		m_Types = std::move(types);
+		m_Chunks = std::move(chunks);
 		return true;
 	}
 }

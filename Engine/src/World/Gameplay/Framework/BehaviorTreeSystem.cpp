@@ -7,6 +7,10 @@
 #include "World/Scene/Scene.h"
 #include "World/Scene/Entity.h"
 #include "World/Scene/Components.h"
+#include "World/Utils/Paths.h"
+#include "World/Core/Log.h"
+#include <atomic>
+#include <filesystem>
 #include <mutex>
 #include <unordered_map>
 #include <cmath>
@@ -22,9 +26,30 @@ namespace World::Gameplay
 		struct EntityRunnerRecord
 		{
 			uint32_t TreeAssetId = 0;
+			bool AwaitingRegistration = false;
+			PathId TreePath;
+			PathId BlackboardPath;
 			std::shared_ptr<BehaviorTreeRunner> Runner;
+			std::shared_ptr<Blackboard> Board;
+			BehaviorTreeSystem::ExecutionInfo Info;
 		};
-		std::unordered_map<uint32_t, EntityRunnerRecord> s_EntityRunners;
+		// Runtime state belongs to a scene, including generation-bearing entity handles.
+		struct SceneTrees
+		{
+			uint64_t Generation = 0;
+			std::unordered_map<entt::entity, EntityRunnerRecord> Records;
+		};
+		std::atomic<uint64_t> s_Generation { 1 };
+
+		std::filesystem::path ResolveTreeAsset(std::string logical)
+		{
+			if (logical.rfind("assets/", 0) == 0) logical.erase(0, 7);
+			const bool engine = logical.rfind("engine/", 0) == 0;
+			if (engine) logical.erase(0, 7);
+			const auto rel = std::filesystem::u8path(logical).lexically_normal();
+			if (rel.empty() || rel.has_root_path() || *rel.begin() == "..") return {};
+			return (engine ? Paths::EngineContentRoot() : Paths::AssetRoot()) / rel;
+		}
 
 		std::shared_ptr<BehaviorNode> BuildDefaultDemoTree()
 		{
@@ -68,13 +93,15 @@ namespace World::Gameplay
 		std::lock_guard<std::mutex> lock(s_TreeRegistryMutex);
 		s_TreeRegistry.clear();
 		s_PathTreeRegistry.clear();
-		s_EntityRunners.clear();
+		++s_Generation;
+		BlackboardRegistry::Get().Clear();
 	}
 
 	void BehaviorTreeSystem::ClearEntityRunners()
 	{
 		std::lock_guard<std::mutex> lock(s_TreeRegistryMutex);
-		s_EntityRunners.clear();
+		++s_Generation;
+		BlackboardRegistry::Get().Clear();
 	}
 
 	std::shared_ptr<BehaviorNode> BehaviorTreeSystem::GetOrCreateTree(const std::string& assetPath)
@@ -119,79 +146,181 @@ namespace World::Gameplay
 		return nullptr;
 	}
 
+	BehaviorTreeSystem::ExecutionInfo BehaviorTreeSystem::Inspect(const Scene& scene, entt::entity entity)
+	{
+		const auto* trees = scene.GetRegistry().ctx().find<SceneTrees>();
+		if (!trees || trees->Generation != s_Generation.load()) return {};
+		const auto it = trees->Records.find(entity);
+		if (it == trees->Records.end() || !scene.GetRegistry().valid(entity)) return {};
+		const auto* bt = scene.GetRegistry().try_get<BehaviorTreeComponent>(entity);
+		if (!bt || !bt->Enabled) return {};
+		auto info = it->second.Info;
+		if (bt->AbortRequested)
+		{
+			info.Status = BehaviorStatus::Inactive;
+			info.RunningNode = 0;
+		}
+		return info;
+	}
+
+	void BehaviorTreeSystem::Stop(Scene& scene)
+	{
+		auto& registry = const_cast<entt::registry&>(std::as_const(scene).GetRegistry());
+		auto* trees = registry.ctx().find<SceneTrees>();
+		if (!trees) return;
+		for (auto& [handle, record] : trees->Records)
+		{
+			if (registry.valid(handle) && registry.all_of<BehaviorTreeComponent>(handle) && record.Runner && record.Board)
+			{
+				auto& bt = registry.get<BehaviorTreeComponent>(handle);
+				BehaviorContext ctx{ scene, Entity(&scene, handle), bt, *record.Board };
+				record.Runner->Shutdown(ctx);
+				bt.Status = BehaviorStatus::Inactive;
+				bt.ClearPath();
+			}
+			const auto raw = static_cast<uint32_t>(handle);
+			BlackboardRegistry::Get().RemoveBlackboard(scene, raw);
+		}
+		registry.ctx().erase<SceneTrees>();
+	}
+
 	void BehaviorTreeSystem::Update(Scene& scene, float dt)
 	{
 		auto& registry = const_cast<entt::registry&>(std::as_const(scene).GetRegistry());
+		auto* trees = registry.ctx().find<SceneTrees>();
+		const auto generation = s_Generation.load();
+		if (trees && trees->Generation != generation) { Stop(scene); trees = nullptr; }
+		if (!trees)
+		{
+			trees = &registry.ctx().emplace<SceneTrees>();
+			trees->Generation = generation;
+		}
+		auto& records = trees->Records;
+		for (auto it = records.begin(); it != records.end();)
+		{
+			if (registry.valid(it->first) && registry.all_of<BehaviorTreeComponent, TransformComponent>(it->first))
+			{
+				++it;
+				continue;
+			}
+			const auto raw = static_cast<uint32_t>(it->first);
+			BlackboardRegistry::Get().RemoveBlackboard(scene, raw);
+			it = records.erase(it);
+		}
 		auto view = registry.view<TransformComponent, BehaviorTreeComponent>();
 		for (auto entityHandle : view)
 		{
 			auto& bt = view.get<BehaviorTreeComponent>(entityHandle);
-			if (!bt.Enabled)
-				continue;
-
 			Entity entity(&scene, entityHandle);
-			uint32_t entityRaw = static_cast<uint32_t>((entt::entity)entityHandle);
-
-			auto board = BlackboardRegistry::Get().GetOrCreateBlackboard(entityRaw, bt.BlackboardAssetId);
-			if (board)
+			const uint32_t entityRaw = static_cast<uint32_t>(entityHandle);
+			const auto* binding = registry.try_get<BehaviorTreeBindingComponent>(entityHandle);
+			const PathId path = binding ? binding->Tree.Path : PathId{};
+			const PathId boardPath = binding ? binding->Blackboard.Path : PathId{};
+			auto it = records.find(entityHandle);
+			if (it != records.end() && (!bt.Enabled || it->second.TreePath != path ||
+				it->second.BlackboardPath != boardPath || it->second.TreeAssetId != bt.TreeAssetId ||
+				(it->second.AwaitingRegistration && GetTree(bt.TreeAssetId))))
 			{
-				if (!board->HasKey("TargetPos"))
-					board->RegisterKey("TargetPos", BlackboardKeyType::Vector3, bt.BlackboardTargetPos);
-				if (!board->HasKey("TargetEntity"))
-					board->RegisterKey("TargetEntity", BlackboardKeyType::Entity, bt.TargetEntity);
-				if (!board->HasKey("Value"))
-					board->RegisterKey("Value", BlackboardKeyType::Float, bt.BlackboardValue);
-				if (!board->HasKey("Tag"))
-					board->RegisterKey("Tag", BlackboardKeyType::Int32, static_cast<int32_t>(bt.BlackboardTag));
-			}
-
-			std::shared_ptr<BehaviorTreeRunner> runner;
-			{
-				std::lock_guard<std::mutex> lock(s_TreeRegistryMutex);
-				auto it = s_EntityRunners.find(entityRaw);
-				if (it == s_EntityRunners.end() || it->second.TreeAssetId != bt.TreeAssetId || !it->second.Runner)
+				auto& old = it->second;
+				if (old.Runner && old.Board)
 				{
-					if (it != s_EntityRunners.end() && it->second.Runner)
-					{
-						BehaviorContext oldCtx{ scene, entity, bt, *board, dt, 0 };
-						it->second.Runner->Shutdown(oldCtx);
-					}
+					BehaviorContext oldCtx{ scene, entity, bt, *old.Board, dt };
+					old.Runner->Shutdown(oldCtx);
+				}
+				BlackboardRegistry::Get().RemoveBlackboard(scene, entityRaw);
+				records.erase(it);
+				it = records.end();
+				bt.ClearPath();
+				bt.Status = BehaviorStatus::Inactive;
+			}
+			if (!bt.Enabled) continue;
 
-					std::shared_ptr<BehaviorNode> rootNode;
-					if (bt.TreeAssetId == 1)
-					{
-						rootNode = BuildDefaultDemoTree();
-					}
+			if (it == records.end())
+			{
+				auto& entry = records[entityHandle];
+				entry.TreeAssetId = bt.TreeAssetId;
+				entry.TreePath = path;
+				entry.BlackboardPath = boardPath;
+				auto& info = entry.Info;
+				std::shared_ptr<BehaviorNode> root;
+				BehaviorTreeAsset asset;
+				if (path.IsValid())
+				{
+					info.TreePath = StringPool::Get().PathOf(path);
+					const auto file = ResolveTreeAsset(info.TreePath);
+					if (file.empty() || !asset.LoadFromFile(file.string(), &info.Error))
+						info.Error = info.TreePath + " · " + info.Error;
 					else
 					{
-						auto itTree = s_TreeRegistry.find(bt.TreeAssetId);
-						if (itTree != s_TreeRegistry.end())
-							rootNode = itTree->second;
-					}
-
-					if (rootNode)
-					{
-						runner = std::make_shared<BehaviorTreeRunner>(rootNode);
-						s_EntityRunners[entityRaw] = { bt.TreeAssetId, runner };
-						BehaviorContext initCtx{ scene, entity, bt, *board, dt, 0 };
-						runner->Init(initCtx);
+						root = asset.InstantiateTree();
+						if (!root) info.Error = "Invalid tree: " + info.TreePath;
 					}
 				}
 				else
 				{
-					runner = it->second.Runner;
+					root = bt.TreeAssetId == 1 ? BuildDefaultDemoTree() : GetTree(bt.TreeAssetId);
+					entry.AwaitingRegistration = !root;
+					if (!root) info.Error = "Unregistered tree #" + std::to_string(bt.TreeAssetId);
 				}
+
+				if (root && (path.IsValid() || boardPath.IsValid()))
+				{
+					const auto external = boardPath.IsValid() ? StringPool::Get().PathOf(boardPath) : asset.GetBlackboardAssetPath();
+					if (!external.empty())
+					{
+						BlackboardAsset definition;
+						const auto file = ResolveTreeAsset(external);
+						if (file.empty() || !definition.LoadFromFile(file.string(), &info.Error))
+							info.Error = external + " · " + info.Error;
+						else entry.Board = definition.Instantiate();
+					}
+					else entry.Board = asset.InstantiateBlackboard();
+					if (!entry.Board && info.Error.empty()) info.Error = "Invalid blackboard: " + info.TreePath;
+				}
+				if (root && info.Error.empty())
+					entry.Board = BlackboardRegistry::Get().BindBlackboard(scene, entityRaw, entry.Board);
+				if (!root || !entry.Board)
+				{
+					bt.Status = BehaviorStatus::Inactive;
+					bt.ClearPath();
+					if (Log::GetCoreLogger()) WLD_CORE_WARN("[behavior-tree] {}", info.Error);
+					continue;
+				}
+				auto& initial = *entry.Board;
+				initial.RegisterKey("TargetPos", BlackboardKeyType::Vector3, bt.BlackboardTargetPos);
+				initial.RegisterKey("TargetEntity", BlackboardKeyType::Entity, bt.TargetEntity);
+				initial.RegisterKey("Value", BlackboardKeyType::Float, bt.BlackboardValue);
+				initial.RegisterKey("Tag", BlackboardKeyType::Int32, static_cast<int32_t>(bt.BlackboardTag));
+				if (path.IsValid() || boardPath.IsValid())
+				{
+					bt.BlackboardTargetPos = initial.Get<glm::vec3>("TargetPos", bt.BlackboardTargetPos);
+					bt.TargetEntity = initial.Get<uint32_t>("TargetEntity", bt.TargetEntity);
+					bt.BlackboardValue = initial.Get<float>("Value", bt.BlackboardValue);
+					bt.BlackboardTag = static_cast<uint32_t>(initial.Get<int32_t>("Tag", static_cast<int32_t>(bt.BlackboardTag)));
+				}
+				entry.Runner = std::make_shared<BehaviorTreeRunner>(std::move(root));
+				BehaviorContext initCtx{ scene, entity, bt, initial, dt };
+				entry.Runner->Init(initCtx);
+				info.Loaded = true;
+				it = records.find(entityHandle);
 			}
-
-			if (!runner)
-				continue;
-
+			auto& record = it->second;
+			auto& runner = record.Runner;
+			auto& board = record.Board;
+			if (!runner || !board) continue;
 			float prevVal = bt.BlackboardValue;
 			glm::vec3 prevPos = bt.BlackboardTargetPos;
 			uint32_t prevTag = bt.BlackboardTag;
 
 			BehaviorContext ctx{ scene, entity, bt, *board, dt, 0 };
-			runner->Tick(ctx);
+			record.Info.RunningNode = 0;
+			ctx.RunningNode = &record.Info.RunningNode;
+			const auto result = runner->Tick(ctx);
+			// Gameplay systems may also write Component.Status later this frame.
+			// The debugger describes this runner's last completed evaluation.
+			record.Info.Status = result == NodeStatus::Running ? BehaviorStatus::Running :
+				result == NodeStatus::Success ? BehaviorStatus::Success : BehaviorStatus::Failure;
+			if (result != NodeStatus::Running) record.Info.RunningNode = 0;
 
 			if (bt.BlackboardValue != prevVal)
 				board->Set("Value", bt.BlackboardValue);

@@ -76,6 +76,7 @@ namespace World
 
 		std::string SerializeYaml() const;
 		bool DeserializeYaml(const std::string& yaml);
+		bool DeserializeYaml(const std::string& yaml, uint64_t maxCells);
 
 		static std::shared_ptr<Tilemap> LoadFromFile(const std::string& filepath);
 		static std::shared_ptr<Tilemap> GetOrLoad(const std::string& filepath);

@@ -16,7 +16,9 @@ in the engine repository under `Engine/**`; its headers come from the engine bui
 
 Components describe entity data; keep logic out of them. See
 `src/Components/ExampleFeatureComponent.h` and `SampleDataComponent.h` for scalar, enum, asset,
-nested struct, Array, and Map declarations.
+and nested struct fields. Each ECS component is trivially copyable and fits in 64 bytes.
+The placement and preview components demonstrate vector and matrix fields. The separate
+`ExampleCollections` schema struct demonstrates Array and Map declarations for authoring data.
 
 ## Systems and GameProject.cpp
 

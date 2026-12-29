@@ -514,19 +514,66 @@ namespace World
 			return std::string(out.c_str()) + "\n";
 		}
 
-		bool Parse(const std::string& yamlText, SequenceAssetData& out, std::string* error)
+		static bool ParseDocument(const std::string& yamlText, SequenceAssetData& out, std::string* error)
 		{
-			out = SequenceAssetData{};
-			YAML::Node root;
-			try { root = YAML::Load(yamlText); }
-			catch (const YAML::Exception& ex) { if (error) *error = ex.what(); return false; }
-			if (!root || !root.IsMap()) { if (error) *error = "invalid .wseq YAML"; return false; }
+			const auto documents = YAML::LoadAll(yamlText);
+			if (documents.size() != 1 || !documents.front().IsMap())
+			{
+				if (error) *error = "expected one .wseq YAML map";
+				return false;
+			}
+			const auto& root = documents.front();
 
+			const auto number = [](const YAML::Node& node) {
+				const float value = node.as<float>();
+				if (!std::isfinite(value)) throw YAML::BadConversion(node.Mark());
+				return value;
+			};
+			bool recognized = root["Name"] || root["Duration"] || root["FrameRate"];
+			for (const std::string key : { "TransformTracks", "MorphTracks", "AnimationSpans", "CameraTracks",
+				"LightTracks", "Events", "BonePoseTracks" })
+			{
+				const auto tracks = root[key];
+				if (!tracks) continue;
+				recognized = true;
+				if (!tracks.IsSequence()) { if (error) *error = std::string("invalid sequence array: ") + key; return false; }
+				for (const auto& track : tracks)
+				{
+					if (!track.IsMap() || (track["Keys"] && !track["Keys"].IsSequence()))
+					{
+						if (error) *error = "invalid sequence track: " + key;
+						return false;
+					}
+					if (!track["Keys"]) continue;
+					for (const auto& frame : track["Keys"])
+					{
+						const bool bone = key == "BonePoseTracks";
+						bool valid = false;
+						if (bone || key == "TransformTracks")
+						{
+							const auto vector = [&](const char* field, size_t size) {
+								const auto value = frame[field];
+								return !value || (value.IsSequence() && value.size() == size);
+							};
+							valid = frame.IsMap() && frame["Time"] && vector(bone ? "Translation" : "Location", 3)
+								&& vector("Rotation", bone ? 4 : 3) && vector("Scale", 3);
+						}
+						else if (key == "CameraTracks" || key == "MorphTracks" || key == "LightTracks")
+							valid = frame.IsSequence() && frame.size() == (key == "LightTracks" ? 5 : 2);
+						if (!valid)
+						{
+							if (error) *error = "invalid or incomplete keyframe in " + key;
+							return false;
+						}
+					}
+				}
+			}
+			if (!recognized) { if (error) *error = "missing sequence data"; return false; }
 			if (root["AssetId"])
 				ParseAssetId(root["AssetId"].as<std::string>(), &out.Identity);
 			if (root["Name"]) out.Name = root["Name"].as<std::string>();
-			if (root["Duration"]) out.Duration = std::max(0.0f, root["Duration"].as<float>());
-			if (root["FrameRate"]) out.FrameRate = std::clamp(root["FrameRate"].as<float>(), 1.0f, 240.0f);
+			if (root["Duration"]) out.Duration = std::max(0.0f, number(root["Duration"]));
+			if (root["FrameRate"]) out.FrameRate = std::clamp(number(root["FrameRate"]), 1.0f, 240.0f);
 			if (root["Loop"]) out.Loop = root["Loop"].as<bool>();
 
 			if (root["TransformTracks"] && root["TransformTracks"].IsSequence())
@@ -540,13 +587,13 @@ namespace World
 						for (const auto& kn : tn["Keys"])
 						{
 							SeqTransformKey k;
-							if (kn["Time"]) k.Time = kn["Time"].as<float>();
+							if (kn["Time"]) k.Time = number(kn["Time"]);
 							if (kn["Location"] && kn["Location"].size() == 3)
-								k.Location = { kn["Location"][0].as<float>(), kn["Location"][1].as<float>(), kn["Location"][2].as<float>() };
+								k.Location = { number(kn["Location"][0]), number(kn["Location"][1]), number(kn["Location"][2]) };
 							if (kn["Rotation"] && kn["Rotation"].size() == 3)
-								k.RotationEulerDeg = { kn["Rotation"][0].as<float>(), kn["Rotation"][1].as<float>(), kn["Rotation"][2].as<float>() };
+								k.RotationEulerDeg = { number(kn["Rotation"][0]), number(kn["Rotation"][1]), number(kn["Rotation"][2]) };
 							if (kn["Scale"] && kn["Scale"].size() == 3)
-								k.Scale = { kn["Scale"][0].as<float>(), kn["Scale"][1].as<float>(), kn["Scale"][2].as<float>() };
+								k.Scale = { number(kn["Scale"][0]), number(kn["Scale"][1]), number(kn["Scale"][2]) };
 							tr.Keys.push_back(k);
 						}
 					}
@@ -563,7 +610,7 @@ namespace World
 					if (mn["Slot"]) mt.ChannelSlot = mn["Slot"].as<uint32_t>();
 					if (mn["Keys"] && mn["Keys"].IsSequence())
 						for (const auto& kn : mn["Keys"])
-							if (kn.size() >= 2) mt.Keys.push_back({ kn[0].as<float>(), kn[1].as<float>() });
+							if (kn.size() >= 2) mt.Keys.push_back({ number(kn[0]), number(kn[1]) });
 					out.MorphTracks.push_back(std::move(mt));
 				}
 			}
@@ -575,9 +622,9 @@ namespace World
 					SeqAnimClipSpan sp;
 					if (sn["Target"]) sp.TargetEntityName = sn["Target"].as<std::string>();
 					if (sn["Clip"]) sp.ClipPath = sn["Clip"].as<std::string>();
-					if (sn["StartTime"]) sp.StartTime = sn["StartTime"].as<float>();
-					if (sn["EndTime"]) sp.EndTime = sn["EndTime"].as<float>();
-					if (sn["Speed"]) sp.PlaybackSpeed = sn["Speed"].as<float>();
+					if (sn["StartTime"]) sp.StartTime = number(sn["StartTime"]);
+					if (sn["EndTime"]) sp.EndTime = number(sn["EndTime"]);
+					if (sn["Speed"]) sp.PlaybackSpeed = number(sn["Speed"]);
 					out.AnimationSpans.push_back(std::move(sp));
 				}
 			}
@@ -590,7 +637,7 @@ namespace World
 					if (cn["Target"]) ct.TargetEntityName = cn["Target"].as<std::string>();
 					if (cn["Keys"] && cn["Keys"].IsSequence())
 						for (const auto& kn : cn["Keys"])
-							if (kn.size() >= 2) ct.Keys.push_back({ kn[0].as<float>(), kn[1].as<float>() });
+							if (kn.size() >= 2) ct.Keys.push_back({ number(kn[0]), number(kn[1]) });
 					out.CameraTracks.push_back(std::move(ct));
 				}
 			}
@@ -604,8 +651,8 @@ namespace World
 					if (ln["Keys"] && ln["Keys"].IsSequence())
 						for (const auto& kn : ln["Keys"])
 							if (kn.size() >= 5)
-								lt.Keys.push_back({ kn[0].as<float>(), kn[1].as<float>(),
-									{ kn[2].as<float>(), kn[3].as<float>(), kn[4].as<float>() } });
+								lt.Keys.push_back({ number(kn[0]), number(kn[1]),
+									{ number(kn[2]), number(kn[3]), number(kn[4]) } });
 					out.LightTracks.push_back(std::move(lt));
 				}
 			}
@@ -615,7 +662,7 @@ namespace World
 				for (const auto& en : root["Events"])
 				{
 					SeqEventKey ev;
-					if (en["Time"]) ev.Time = en["Time"].as<float>();
+					if (en["Time"]) ev.Time = number(en["Time"]);
 					if (en["Name"]) ev.EventName = en["Name"].as<std::string>();
 					if (en["Payload"]) ev.Payload = en["Payload"].as<std::string>();
 					out.Events.push_back(std::move(ev));
@@ -634,15 +681,15 @@ namespace World
 						for (const auto& kn : bn["Keys"])
 						{
 							SeqBonePoseKey k;
-							if (kn["Time"]) k.Time = kn["Time"].as<float>();
+							if (kn["Time"]) k.Time = number(kn["Time"]);
 							if (kn["Translation"] && kn["Translation"].size() == 3)
-								k.LocalTranslation = { kn["Translation"][0].as<float>(), kn["Translation"][1].as<float>(), kn["Translation"][2].as<float>() };
+								k.LocalTranslation = { number(kn["Translation"][0]), number(kn["Translation"][1]), number(kn["Translation"][2]) };
 							if (kn["Rotation"] && kn["Rotation"].size() == 4)
 								k.LocalRotation = SafeNormalizeQuat(glm::quat(
-									kn["Rotation"][0].as<float>(), kn["Rotation"][1].as<float>(),
-									kn["Rotation"][2].as<float>(), kn["Rotation"][3].as<float>()));
+									number(kn["Rotation"][0]), number(kn["Rotation"][1]),
+									number(kn["Rotation"][2]), number(kn["Rotation"][3])));
 							if (kn["Scale"] && kn["Scale"].size() == 3)
-								k.LocalScale = { kn["Scale"][0].as<float>(), kn["Scale"][1].as<float>(), kn["Scale"][2].as<float>() };
+								k.LocalScale = { number(kn["Scale"][0]), number(kn["Scale"][1]), number(kn["Scale"][2]) };
 							bt.Keys.push_back(k);
 						}
 					}
@@ -652,6 +699,22 @@ namespace World
 
 			if (error) error->clear();
 			return true;
+		}
+
+		bool Parse(const std::string& yamlText, SequenceAssetData& out, std::string* error)
+		{
+			try
+			{
+				SequenceAssetData next;
+				if (!ParseDocument(yamlText, next, error)) return false;
+				out = std::move(next);
+				return true;
+			}
+			catch (const YAML::Exception& ex)
+			{
+				if (error) *error = ex.what();
+				return false;
+			}
 		}
 
 		bool WriteFile(const std::string& path, const SequenceAssetData& data, std::string* error)
@@ -664,6 +727,7 @@ namespace World
 			if (!f.is_open()) { if (error) *error = "cannot write '" + path + "'"; return false; }
 			const std::string text = Serialize(data);
 			f.write(text.data(), static_cast<std::streamsize>(text.size()));
+			f.close();
 			return f.good();
 		}
 

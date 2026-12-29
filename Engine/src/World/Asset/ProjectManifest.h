@@ -423,6 +423,10 @@ namespace World::Asset
 
 		static bool Load(const std::filesystem::path& path, ProjectManifest* out, std::string* error);
 		static bool Save(const std::filesystem::path& path, const ProjectManifest& manifest, std::string* error);
+		// The expected bytes must be the revision used to prepare the edit.
+		// Empty means create only. An existing empty file is never overwritten.
+		static bool SaveIfUnchanged(const std::filesystem::path& path, const ProjectManifest& manifest,
+			const std::string& expectedBytes, std::string* error);
 
 		std::filesystem::path ResolveContentRoot(const std::filesystem::path& manifestPath) const;
 		static bool Locate(const std::filesystem::path& workingDirectory, std::filesystem::path* manifestPath);

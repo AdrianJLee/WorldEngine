@@ -455,7 +455,7 @@ namespace World
 		if (outResolvedThreatEntityRaw)
 			*outResolvedThreatEntityRaw = 0;
 
-		auto& reg = scene.GetRegistry();
+		const auto& reg = static_cast<const Scene&>(scene).GetRegistry();
 
 		auto matchEntity = [&](entt::entity e, uint32_t hint) -> bool {
 			if (hint == 0) return false;
@@ -557,7 +557,7 @@ namespace World
 		uint32_t ignoreEntityRaw2,
 		std::vector<CoverBox>& outObstacles)
 	{
-		auto& reg = scene.GetRegistry();
+		const auto& reg = static_cast<const Scene&>(scene).GetRegistry();
 
 		// 1. BoxCollider3DComponent
 		auto boxView = reg.view<TransformComponent, BoxCollider3DComponent>();

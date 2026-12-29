@@ -49,6 +49,8 @@ namespace World
 
 		std::string SerializeYaml() const;
 		bool DeserializeYaml(const std::string& yaml);
+		bool DeserializeYaml(const std::string& yaml, std::string* diagnostic);
+		static void ClearCache();
 
 		static std::shared_ptr<RuleTile> LoadFromFile(const std::string& filepath);
 		static std::shared_ptr<RuleTile> GetOrLoad(const std::string& filepath);

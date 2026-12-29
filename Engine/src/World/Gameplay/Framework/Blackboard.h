@@ -11,6 +11,8 @@
 #include <memory>
 #include <mutex>
 
+namespace World { class Scene; }
+
 namespace World::Gameplay
 {
 	enum class BlackboardKeyType : uint8_t
@@ -168,6 +170,8 @@ namespace World::Gameplay
 
 		std::shared_ptr<Blackboard> Instantiate() const;
 
+		std::string ToYamlString() const;
+		bool FromYamlString(const std::string& bytes, std::string* error = nullptr, const std::string& path = {});
 		bool SaveToFile(const std::string& path, std::string* error = nullptr) const;
 		bool LoadFromFile(const std::string& path, std::string* error = nullptr);
 
@@ -180,8 +184,17 @@ namespace World::Gameplay
 	public:
 		static BlackboardRegistry& Get();
 
+		// Runtime ownership is scoped by scene generation and the full EnTT handle.
+		// Only the first owner may adopt an unclaimed legacy board.
+		std::shared_ptr<Blackboard> BindBlackboard(const Scene& scene, uint32_t entityId,
+			const std::shared_ptr<Blackboard>& authored = {});
+		std::shared_ptr<Blackboard> GetBlackboard(const Scene& scene, uint32_t entityId) const;
+		void RemoveBlackboard(const Scene& scene, uint32_t entityId);
+
+		// Legacy lookups have no scene identity. They return null on ambiguity.
 		std::shared_ptr<Blackboard> GetOrCreateBlackboard(uint32_t entityId, uint32_t assetId = 0);
 		std::shared_ptr<Blackboard> GetBlackboard(uint32_t entityId) const;
+		void SetBlackboard(uint32_t entityId, const std::shared_ptr<Blackboard>& board);
 		void RemoveBlackboard(uint32_t entityId);
 		void Clear();
 

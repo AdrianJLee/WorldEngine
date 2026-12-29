@@ -17,6 +17,8 @@ namespace World
 
 		static float Combine(PhysMatCombineMode mode, float a, float b);
 
+		std::string SerializeYaml() const;
+		static bool DeserializeYaml(const std::string& yaml, PhysicsMaterial& outMaterial);
 		bool SaveToFile(const std::string& filepath) const;
 		static bool LoadFromFile(const std::string& filepath, PhysicsMaterial& outMaterial);
 	};

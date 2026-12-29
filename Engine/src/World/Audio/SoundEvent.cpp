@@ -2,6 +2,9 @@
 #include <algorithm>
 #include <random>
 #include <sstream>
+#include <iomanip>
+#include <limits>
+#include <yaml-cpp/yaml.h>
 #include <cmath>
 
 namespace World::Audio
@@ -249,7 +252,8 @@ namespace World::Audio
 	std::string SoundEvent::SerializeYaml() const
 	{
 		std::ostringstream ss;
-		ss << "Id: \"" << m_Id << "\"\n";
+		ss << std::setprecision(std::numeric_limits<float>::max_digits10);
+		ss << "Id: " << std::quoted(m_Id) << "\n";
 		ss << "BusId: " << m_BusId << "\n";
 		ss << "MaxInstances: " << m_MaxInstances << "\n";
 		ss << "StealPolicy: " << static_cast<int>(m_StealPolicy) << "\n";
@@ -273,25 +277,25 @@ namespace World::Audio
 
 			if (m_RootContainer->type == ContainerType::Switch)
 			{
-				ss << "  SwitchParamName: \"" << m_RootContainer->switchParamName << "\"\n";
+				ss << "  SwitchParamName: " << std::quoted(m_RootContainer->switchParamName) << "\n";
 				ss << "  SwitchBranches:\n";
 				for (const auto& [branch, node] : m_RootContainer->switchBranches)
 				{
 					if (node && !node->variations.empty())
 					{
-						ss << "    " << branch << ": \"" << node->variations[0].soundAssetPath << "\"\n";
+						ss << "    " << std::quoted(branch) << ": " << std::quoted(node->variations[0].soundAssetPath) << "\n";
 					}
 				}
 			}
 			else if (m_RootContainer->type == ContainerType::Blend)
 			{
-				ss << "  BlendParamName: \"" << m_RootContainer->blendParamName << "\"\n";
+				ss << "  BlendParamName: " << std::quoted(m_RootContainer->blendParamName) << "\n";
 				ss << "  BlendPoints:\n";
 				for (const auto& pt : m_RootContainer->blendPoints)
 				{
 					std::string p = (pt.second && !pt.second->variations.empty()) ? pt.second->variations[0].soundAssetPath : "";
 					ss << "    - Threshold: " << pt.first << "\n";
-					ss << "      Path: \"" << p << "\"\n";
+					ss << "      Path: " << std::quoted(p) << "\n";
 				}
 			}
 			else if (m_RootContainer->type == ContainerType::Layer)
@@ -301,7 +305,7 @@ namespace World::Audio
 				{
 					std::string p = (layer.second && !layer.second->variations.empty()) ? layer.second->variations[0].soundAssetPath : "";
 					ss << "    - Volume: " << layer.first << "\n";
-					ss << "      Path: \"" << p << "\"\n";
+					ss << "      Path: " << std::quoted(p) << "\n";
 				}
 			}
 			else
@@ -309,7 +313,7 @@ namespace World::Audio
 				ss << "  Variations:\n";
 				for (const auto& v : m_RootContainer->variations)
 				{
-					ss << "    - Path: \"" << v.soundAssetPath << "\"\n";
+					ss << "    - Path: " << std::quoted(v.soundAssetPath) << "\n";
 					ss << "      Weight: " << v.weight << "\n";
 				}
 			}
@@ -319,199 +323,113 @@ namespace World::Audio
 
 	bool SoundEvent::DeserializeYaml(const std::string& yamlText)
 	{
-		bool parsedAnyField = false;
-		if (!m_RootContainer)
+		// Parse into an independent container. A failed edit must not mutate either the last
+		// valid event or an audio registry entry sharing its container.
+		try
 		{
-			m_RootContainer = std::make_shared<SoundContainerNode>();
-			m_RootContainer->type = ContainerType::Random;
-		}
-		else
-		{
-			m_RootContainer->variations.clear();
-			m_RootContainer->switchBranches.clear();
-			m_RootContainer->blendPoints.clear();
-			m_RootContainer->layerChildren.clear();
-		}
-
-		std::istringstream stream(yamlText);
-		std::string line;
-		enum class YamlSection { Root, Spatial, RootContainer, Variations, SwitchBranches, BlendPoints, LayerTracks };
-		YamlSection section = YamlSection::Root;
-
-		float curThreshold = 0.0f;
-		float curLayerVol = 1.0f;
-
-		while (std::getline(stream, line))
-		{
-			if (!line.empty() && line.back() == '\r') line.pop_back();
-
-			auto colonPos = line.find(':');
-			if (colonPos == std::string::npos) continue;
-
-			std::string key = line.substr(0, colonPos);
-			while (!key.empty() && (key.front() == ' ' || key.front() == '\t')) key.erase(key.begin());
-			if (!key.empty() && key.front() == '-')
+			const auto documents = YAML::LoadAll(yamlText);
+			if (documents.size() != 1) return false;
+			const auto root = documents.front();
+			const auto uniqueMap = [](const YAML::Node& map) {
+				if (!map.IsMap()) return false;
+				std::unordered_map<std::string, bool> seen;
+				for (const auto& it : map)
+					if (!seen.emplace(it.first.as<std::string>(), true).second) return false;
+				return true;
+			};
+			if (!uniqueMap(root) || !root["Id"] || !root["Id"].IsScalar()) return false;
+			SoundEvent next(root["Id"].as<std::string>());
+			if (next.m_Id.find_first_not_of(" \t\r\n") == std::string::npos) return false;
+			if (root["BusId"]) next.m_BusId = root["BusId"].as<BusId>();
+			if (next.m_BusId == kInvalidBusId) return false;
+			if (root["MaxInstances"]) next.m_MaxInstances = root["MaxInstances"].as<uint32_t>();
+			if (!next.m_MaxInstances) return false;
+			if (root["StealPolicy"])
 			{
-				key.erase(key.begin());
-				while (!key.empty() && (key.front() == ' ' || key.front() == '\t')) key.erase(key.begin());
+				const auto value = root["StealPolicy"].as<unsigned>();
+				if (value > static_cast<unsigned>(StealPolicy::StealReject)) return false;
+				next.m_StealPolicy = static_cast<StealPolicy>(value);
 			}
-
-			if (key == "Spatial") { section = YamlSection::Spatial; continue; }
-			if (key == "RootContainer") { section = YamlSection::RootContainer; continue; }
-			if (key == "Variations") { section = YamlSection::Variations; continue; }
-			if (key == "SwitchBranches") { section = YamlSection::SwitchBranches; continue; }
-			if (key == "BlendPoints") { section = YamlSection::BlendPoints; continue; }
-			if (key == "LayerTracks") { section = YamlSection::LayerTracks; continue; }
-
-			parsedAnyField = true;
-			if (key == "Id")
+			const auto number = [](const YAML::Node& node, float& value) {
+				if (node) value = node.as<float>();
+				return std::isfinite(value);
+			};
+			const auto range = [&](const YAML::Node& node, float& lo, float& hi) {
+				return !node || (node.IsSequence() && node.size() == 2 && number(node[0], lo)
+					&& number(node[1], hi) && lo <= hi);
+			};
+			if (!number(root["CooldownSeconds"], next.m_CooldownSeconds) || next.m_CooldownSeconds < 0
+				|| !range(root["VolumeRange"], next.m_MinVolume, next.m_MaxVolume) || next.m_MinVolume < 0
+				|| !range(root["PitchRange"], next.m_MinPitchSemitones, next.m_MaxPitchSemitones)) return false;
+			if (const auto spatial = root["Spatial"])
 			{
-				auto q1 = line.find('"', colonPos);
-				auto q2 = line.rfind('"');
-				if (q1 != std::string::npos && q2 != std::string::npos && q2 > q1)
-				{
-					m_Id = line.substr(q1 + 1, q2 - q1 - 1);
-				}
-				else
-				{
-					std::string v = line.substr(colonPos + 1);
-					auto s = v.find_first_not_of(" \t");
-					auto e = v.find_last_not_of(" \t\r\n");
-					if (s != std::string::npos) m_Id = v.substr(s, e - s + 1);
-				}
+				if (!uniqueMap(spatial)) return false;
+				auto& sp = next.m_Spatial;
+				if (spatial["Is3D"]) sp.is3D = spatial["Is3D"].as<bool>();
+				const auto mode = spatial["SpatialMode"] ? spatial["SpatialMode"].as<unsigned>() : (sp.is3D ? 1u : 0u);
+				const auto model = spatial["AttenuationModel"] ? spatial["AttenuationModel"].as<unsigned>() : 2u;
+				if (mode > 2 || model > 3) return false;
+				sp.mode = static_cast<SpatialMode>(mode);
+				sp.is3D = sp.mode == SpatialMode::Spatial3D;
+				sp.model = static_cast<AttenuationModel>(model);
+				if (!number(spatial["HalfViewWidth"], sp.halfViewWidth) || sp.halfViewWidth <= 0
+					|| !number(spatial["MaxPan"], sp.maxPan) || sp.maxPan < 0 || sp.maxPan > 1
+					|| !number(spatial["MinDistance"], sp.minDistance) || sp.minDistance < 0
+					|| !number(spatial["MaxDistance"], sp.maxDistance) || sp.maxDistance < sp.minDistance) return false;
 			}
-			else if (key == "BusId") m_BusId = static_cast<BusId>(std::stoul(line.substr(colonPos + 1)));
-			else if (key == "MaxInstances") m_MaxInstances = static_cast<uint32_t>(std::stoul(line.substr(colonPos + 1)));
-			else if (key == "StealPolicy") m_StealPolicy = static_cast<StealPolicy>(std::stoul(line.substr(colonPos + 1)));
-			else if (key == "CooldownSeconds") m_CooldownSeconds = std::stof(line.substr(colonPos + 1));
-			else if (key == "VolumeRange")
+			const auto container = root["RootContainer"];
+			if (!container || !uniqueMap(container) || !container["Type"]) return false;
+			auto& c = *next.m_RootContainer;
+			const auto type = container["Type"].as<unsigned>();
+			if (type > static_cast<unsigned>(ContainerType::Layer)) return false;
+			c.type = static_cast<ContainerType>(type);
+			if (container["ShuffleNoRepeat"]) c.shuffleNoRepeat = container["ShuffleNoRepeat"].as<bool>();
+			if (container["SwitchParamName"]) c.switchParamName = container["SwitchParamName"].as<std::string>();
+			if (container["BlendParamName"]) c.blendParamName = container["BlendParamName"].as<std::string>();
+			const auto child = [](const std::string& path) {
+				auto node = std::make_shared<SoundContainerNode>();
+				node->variations.push_back({ path, 1.0f });
+				return node;
+			};
+			if (const auto branches = container["SwitchBranches"]; branches && !branches.IsNull())
 			{
-				auto lb = line.find('[', colonPos);
-				auto cm = line.find(',', lb);
-				auto rb = line.find(']', cm);
-				if (lb != std::string::npos && cm != std::string::npos && rb != std::string::npos)
+				if (!uniqueMap(branches)) return false;
+				for (const auto& branch : branches)
 				{
-					m_MinVolume = std::stof(line.substr(lb + 1, cm - lb - 1));
-					m_MaxVolume = std::stof(line.substr(cm + 1, rb - cm - 1));
-				}
-			}
-			else if (key == "PitchRange")
-			{
-				auto lb = line.find('[', colonPos);
-				auto cm = line.find(',', lb);
-				auto rb = line.find(']', cm);
-				if (lb != std::string::npos && cm != std::string::npos && rb != std::string::npos)
-				{
-					m_MinPitchSemitones = std::stof(line.substr(lb + 1, cm - lb - 1));
-					m_MaxPitchSemitones = std::stof(line.substr(cm + 1, rb - cm - 1));
+					if (!branch.second.IsScalar()) return false;
+					c.switchBranches.emplace(branch.first.as<std::string>(), child(branch.second.as<std::string>()));
 				}
 			}
-			else if (key == "Is3D")
+			for (const std::string key : { "Variations", "BlendPoints", "LayerTracks" })
 			{
-				m_Spatial.is3D = (line.find("true") != std::string::npos);
-				if (m_Spatial.is3D && m_Spatial.mode == SpatialMode::None) m_Spatial.mode = SpatialMode::Spatial3D;
-			}
-			else if (key == "SpatialMode")
-			{
-				m_Spatial.mode = static_cast<SpatialMode>(std::stoul(line.substr(colonPos + 1)));
-				if (m_Spatial.mode == SpatialMode::Spatial3D) m_Spatial.is3D = true;
-			}
-			else if (key == "AttenuationModel") m_Spatial.model = static_cast<AttenuationModel>(std::stoul(line.substr(colonPos + 1)));
-			else if (key == "HalfViewWidth") m_Spatial.halfViewWidth = std::stof(line.substr(colonPos + 1));
-			else if (key == "MaxPan") m_Spatial.maxPan = std::stof(line.substr(colonPos + 1));
-			else if (key == "MinDistance") m_Spatial.minDistance = std::stof(line.substr(colonPos + 1));
-			else if (key == "MaxDistance") m_Spatial.maxDistance = std::stof(line.substr(colonPos + 1));
-			else if (key == "Type")
-			{
-				if (m_RootContainer) m_RootContainer->type = static_cast<ContainerType>(std::stoul(line.substr(colonPos + 1)));
-			}
-			else if (key == "ShuffleNoRepeat")
-			{
-				if (m_RootContainer) m_RootContainer->shuffleNoRepeat = (line.find("true") != std::string::npos);
-			}
-			else if (key == "SwitchParamName")
-			{
-				auto q1 = line.find('"', colonPos);
-				auto q2 = line.rfind('"');
-				if (q1 != std::string::npos && q2 > q1)
-					m_RootContainer->switchParamName = line.substr(q1 + 1, q2 - q1 - 1);
-				else
+				const auto items = container[key];
+				if (!items || items.IsNull()) continue; // Older emitters write an empty YAML collection as null.
+				if (!items.IsSequence()) return false;
+				for (const auto& item : items)
 				{
-					std::string v = line.substr(colonPos + 1);
-					auto s = v.find_first_not_of(" \t");
-					auto e = v.find_last_not_of(" \t\r\n");
-					if (s != std::string::npos) m_RootContainer->switchParamName = v.substr(s, e - s + 1);
-				}
-			}
-			else if (key == "BlendParamName")
-			{
-				auto q1 = line.find('"', colonPos);
-				auto q2 = line.rfind('"');
-				if (q1 != std::string::npos && q2 > q1)
-					m_RootContainer->blendParamName = line.substr(q1 + 1, q2 - q1 - 1);
-			}
-			else if (key == "Threshold")
-			{
-				curThreshold = std::stof(line.substr(colonPos + 1));
-			}
-			else if (key == "Volume")
-			{
-				curLayerVol = std::stof(line.substr(colonPos + 1));
-			}
-			else if (key == "Path")
-			{
-				auto q1 = line.find('"', colonPos);
-				auto q2 = line.rfind('"');
-				if (q1 != std::string::npos && q2 > q1)
-				{
-					std::string p = line.substr(q1 + 1, q2 - q1 - 1);
-					if (section == YamlSection::BlendPoints)
+					if (!uniqueMap(item) || !item["Path"] || !item["Path"].IsScalar()) return false;
+					const auto path = item["Path"].as<std::string>();
+					float value = 1.0f;
+					if (key == "Variations")
 					{
-						auto sub = std::make_shared<SoundContainerNode>();
-						sub->type = ContainerType::Single;
-						sub->variations.push_back({ p, 1.0f });
-						m_RootContainer->blendPoints.push_back({ curThreshold, sub });
+						if (!number(item["Weight"], value) || value < 0) return false;
+						c.variations.push_back({ path, value });
 					}
-					else if (section == YamlSection::LayerTracks)
+					else if (key == "BlendPoints")
 					{
-						auto sub = std::make_shared<SoundContainerNode>();
-						sub->type = ContainerType::Single;
-						sub->variations.push_back({ p, 1.0f });
-						m_RootContainer->layerChildren.push_back({ curLayerVol, sub });
+						if (!item["Threshold"] || !number(item["Threshold"], value)) return false;
+						c.blendPoints.emplace_back(value, child(path));
 					}
 					else
 					{
-						m_RootContainer->variations.push_back({ p, 1.0f });
+						if (!number(item["Volume"], value) || value < 0) return false;
+						c.layerChildren.emplace_back(value, child(path));
 					}
 				}
 			}
-			else if (key == "Weight")
-			{
-				if (m_RootContainer && !m_RootContainer->variations.empty())
-				{
-					try { m_RootContainer->variations.back().weight = std::stof(line.substr(colonPos + 1)); }
-					catch (...) { m_RootContainer->variations.back().weight = 1.0f; }
-				}
-			}
-			else if (section == YamlSection::SwitchBranches)
-			{
-				auto q1 = line.find('"', colonPos);
-				auto q2 = line.rfind('"');
-				if (q1 != std::string::npos && q2 > q1)
-				{
-					std::string branchSound = line.substr(q1 + 1, q2 - q1 - 1);
-					auto sub = std::make_shared<SoundContainerNode>();
-					sub->type = ContainerType::Single;
-					sub->variations.push_back({ branchSound, 1.0f });
-					m_RootContainer->switchBranches[key] = sub;
-				}
-			}
+			*this = std::move(next);
+			return true;
 		}
-		const bool hasContent = !m_Id.empty() || (m_RootContainer && (
-			!m_RootContainer->variations.empty() ||
-			!m_RootContainer->switchBranches.empty() ||
-			!m_RootContainer->blendPoints.empty() ||
-			!m_RootContainer->layerChildren.empty()));
-		return parsedAnyField && hasContent;
+		catch (const YAML::Exception&) { return false; }
 	}
 }

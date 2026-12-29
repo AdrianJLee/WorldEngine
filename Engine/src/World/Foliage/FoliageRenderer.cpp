@@ -722,33 +722,37 @@ namespace World
 		s_State.CurrentGlobalSet = globalSet;
 	}
 
+	std::filesystem::path FoliageRenderer::ResolveAssetPath(const std::string& logical)
+	{
+		if (logical.empty()) return {};
+		const auto path = std::filesystem::u8path(logical).lexically_normal();
+		if (path.is_absolute()) return path;
+		const auto relative = path.generic_u8string();
+		if (relative.rfind("assets/", 0) == 0)
+			return Paths::AssetRoot() / std::filesystem::u8path(relative.substr(7));
+		if (relative.rfind("engine/", 0) == 0)
+			return Paths::EngineContentRoot() / std::filesystem::u8path(relative.substr(7));
+		return Paths::AssetRoot() / path;
+	}
+
 	std::shared_ptr<FoliageData> FoliageRenderer::GetOrCreateFoliageData(const AssetRef& asset)
 	{
-		const std::string path = std::string(StringPool::Get().PathOf(asset.Path));
+		const auto path = ResolveAssetPath(StringPool::Get().PathOf(asset.Path));
 		if (path.empty())
 		{
 			static auto fallback = std::make_shared<FoliageData>();
 			return fallback;
 		}
-
-		auto it = s_State.FoliageCache.find(path);
-		if (it != s_State.FoliageCache.end())
+		const auto key = path.lexically_normal().generic_u8string();
+		if (const auto it = s_State.FoliageCache.find(key); it != s_State.FoliageCache.end())
 			return it->second;
 
-		std::filesystem::path resolvedPath = path;
-		if (!std::filesystem::exists(resolvedPath))
-		{
-			resolvedPath = World::Paths::AssetRoot() / path;
-			if (!std::filesystem::exists(resolvedPath))
-				resolvedPath = World::Paths::ProjectFile(path);
-		}
-
+		std::error_code error;
 		auto foliage = std::make_shared<FoliageData>();
-		if (std::filesystem::exists(resolvedPath))
-		{
-			foliage->LoadFromFile(resolvedPath.string());
-		}
-		s_State.FoliageCache[path] = foliage;
+		if (std::filesystem::exists(path, error) && !foliage->LoadFromFile(path.string()))
+			return nullptr;
+		if (error) return nullptr;
+		s_State.FoliageCache[key] = foliage;
 		return foliage;
 	}
 

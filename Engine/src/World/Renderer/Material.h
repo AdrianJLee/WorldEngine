@@ -191,6 +191,11 @@ namespace World
 		uint32_t GetRevision() const { return m_Revision; }
 		AssetId Identity() const { return m_Identity; }
 
+		// Independent editor state. The resolved parent stays a read-only reference.
+		Ref<Material> CloneForEditing() const;
+		MaterialDocument ToDocument() const;
+		bool RestoreDocument(const MaterialDocument& document, std::string* error);
+
 		void SetDesc(const MaterialDesc& desc);
 		void SetBaseColor(const glm::vec4& color) { if (m_Desc.BaseColor != color) { m_Desc.BaseColor = color; m_Overrides.Set(MaterialField::BaseColor); BumpRevision(); } }
 		void SetMetallic(float value) { if (m_Desc.Metallic != value) { m_Desc.Metallic = value; m_Overrides.Set(MaterialField::Metallic); BumpRevision(); } }

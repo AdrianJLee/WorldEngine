@@ -1038,8 +1038,22 @@ namespace World
 		return total;
 	}
 
+	static thread_local ParticleSystem* s_PreviewParticles = nullptr;
+
+	ParticlePreviewScope::ParticlePreviewScope(ParticleSystem& preview) noexcept
+		: m_Previous(s_PreviewParticles)
+	{
+		s_PreviewParticles = &preview;
+	}
+
+	ParticlePreviewScope::~ParticlePreviewScope()
+	{
+		s_PreviewParticles = m_Previous;
+	}
+
 	ParticleSystem& GetGlobalParticleSystem()
 	{
+		if (s_PreviewParticles) return *s_PreviewParticles;
 		static ParticleSystem s_GlobalInstance;
 		return s_GlobalInstance;
 	}

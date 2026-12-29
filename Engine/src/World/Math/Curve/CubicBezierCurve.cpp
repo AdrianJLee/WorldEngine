@@ -351,7 +351,7 @@ namespace World
 		try
 		{
 			YAML::Node root = YAML::Load(yaml);
-			if (!root || !root.IsMap())
+			if (!root || !root.IsMap() || !root["Keyframes"] || !root["Keyframes"].IsSequence())
 				return false;
 
 			if (root["PreExtrapolation"] && root["PreExtrapolation"].IsScalar())
@@ -365,6 +365,7 @@ namespace World
 			{
 				for (const auto& kNode : keyframesNode)
 				{
+					if (!kNode.IsMap() || !kNode["Time"] || !kNode["Value"]) return false;
 					Keyframe k;
 					if (kNode["Time"]) k.Time = kNode["Time"].as<float>();
 					if (kNode["Value"]) k.Value = kNode["Value"].as<float>();
@@ -372,6 +373,7 @@ namespace World
 					if (kNode["OutTangent"]) k.OutTangent = kNode["OutTangent"].as<float>();
 					if (kNode["Mode"] && kNode["Mode"].IsScalar())
 						k.Mode = StringToTangentMode(kNode["Mode"].as<std::string>());
+					if (!std::isfinite(k.Time) || !std::isfinite(k.Value) || std::isnan(k.InTangent) || std::isnan(k.OutTangent)) return false;
 					m_Keyframes.push_back(k);
 				}
 			}

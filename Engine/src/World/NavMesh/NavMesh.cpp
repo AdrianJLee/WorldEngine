@@ -8,6 +8,8 @@
 #include "World/Terrain/TerrainRenderer.h"
 #include "World/Asset/WModelIO.h"
 #include "World/Core/StringPool.h"
+#include "World/Core/UUID.h"
+#include <filesystem>
 
 #include <glm/gtc/quaternion.hpp>
 
@@ -2226,7 +2228,10 @@ namespace World
 
 	bool NavMesh::SaveToFile(const std::string& path) const
 	{
-		std::ofstream stream(path, std::ios::binary);
+		const std::filesystem::path destination(path);
+		auto stage = destination;
+		stage += ".tmp-" + std::to_string(static_cast<uint64_t>(UUID{}));
+		std::ofstream stream(stage, std::ios::binary);
 		if (!stream.is_open())
 			return false;
 
@@ -2271,7 +2276,15 @@ namespace World
 			stream.write(reinterpret_cast<const char*>(m_AreaModifiers.data()), modCount * sizeof(NavMeshAreaModifier));
 		}
 
-		return true;
+		stream.close();
+		std::error_code ec;
+		if (stream)
+		{
+			std::filesystem::rename(stage, destination, ec);
+			if (!ec) return true;
+		}
+		std::filesystem::remove(stage, ec);
+		return false;
 	}
 
 	bool NavMesh::LoadFromFile(const std::string& path)

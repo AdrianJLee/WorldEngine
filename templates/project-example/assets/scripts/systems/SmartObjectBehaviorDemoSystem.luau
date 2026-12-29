@@ -111,6 +111,11 @@ ecs:AddSystem("SmartObjectBehaviorDemoSystem", "Update", function(dt: number)
         if bt.Enabled == 0 then
             return
         end
+        -- The sample FSM augments the demo's built-in tree only. A custom
+        -- binding owns movement, timing, and status through its own actions.
+        if bt.TreeAssetId ~= 1 and e:HasComponent("BehaviorTreeBindingComponent") then
+            return
+        end
 
         local agentId = e:GetID()
         local healthInfo = Health.Get(agentId)

@@ -8,6 +8,21 @@
 
 namespace World
 {
+	class Scene;
+
+	// Snapshot of authoring surfaces for one cursor sample, its ring and all scattered points.
+	class WLD_API PhysicsPaintSurface
+	{
+	public:
+		explicit PhysicsPaintSurface(const Scene& scene);
+		bool Raycast(const glm::vec3& origin, const glm::vec3& direction, float distance, TerrainRaycastHit& hit) const;
+		bool Project(const glm::vec3& hint, float radius, TerrainRaycastHit& hit) const;
+
+	private:
+		struct Geometry;
+		std::shared_ptr<Geometry> m_Geometry;
+	};
+
 	class WLD_API PhysicsPainter
 	{
 	public:

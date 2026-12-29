@@ -215,7 +215,8 @@ namespace World::Asset
 				if (i == j)
 					continue;
 				int32_t p = Bones[j].ParentIndex;
-				while (p >= 0 && static_cast<size_t>(p) < n)
+				size_t depth = 0;
+				while (p >= 0 && static_cast<size_t>(p) < n && depth++ < n)
 				{
 					if (static_cast<size_t>(p) == i)
 					{
@@ -367,6 +368,25 @@ namespace World::Asset
 				if (!ReadMat4(bytes, size, offset, bone.InverseBindMatrix)) return false;
 			}
 
+			for (size_t b = 0; b < out.Bones.size(); ++b)
+			{
+				int32_t parent = out.Bones[b].ParentIndex;
+				size_t depth = 0;
+				while (parent != -1)
+				{
+					if (parent < 0 || static_cast<size_t>(parent) >= out.Bones.size() || ++depth > out.Bones.size())
+					{
+						if (error) *error = "invalid or cyclic skeleton hierarchy";
+						return false;
+					}
+					parent = out.Bones[parent].ParentIndex;
+				}
+			}
+			if (static_cast<uint64_t>(socketCount) * 48ull > size - offset)
+			{
+				if (error) *error = "truncated skeleton socket table";
+				return false;
+			}
 			out.Sockets.clear();
 			out.Sockets.resize(socketCount);
 			for (uint32_t i = 0; i < socketCount; ++i)

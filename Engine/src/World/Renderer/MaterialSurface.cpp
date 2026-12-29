@@ -492,6 +492,7 @@ namespace World
 			const std::regex colonized(
 				R"(^\s*(.+?):(\d+):(\d+)\s*:\s*(error|warning)\s*:?\s*(.*)$)",
 				std::regex::ECMAScript);
+			const std::regex detail(R"(^\s*\|\s*[\^~]+\s+(.+)$)", std::regex::ECMAScript);
 			const std::regex snippet(R"(^(\s*[|^-].*|\s*\d+\s*\|.*)$)", std::regex::ECMAScript);
 
 			const std::string userFile = LowerAscii(NormalizeSlashes(kUserSourceFileName));
@@ -536,7 +537,9 @@ namespace World
 				{
 					SurfaceDiagnostic diagnostic;
 					diagnostic.Severity = pendingSeverity.empty() ? "error" : pendingSeverity;
-					diagnostic.Message = trimmed;
+					// Slang emits its explanation on the preceding line and only the
+					// location after the arrow. Keep both for the UI and build logs.
+					diagnostic.Message = pendingMessage.empty() ? trimmed : pendingMessage + " " + trimmed;
 					diagnostic.File = match[1].str();
 					diagnostic.Line = static_cast<uint32_t>(std::stoul(match[2].str()));
 					diagnostic.Column = static_cast<uint32_t>(std::stoul(match[3].str()));
@@ -559,6 +562,23 @@ namespace World
 					diagnostics.push_back(std::move(diagnostic));
 					pendingSeverity.clear();
 					pendingMessage.clear();
+					continue;
+				}
+				if (!diagnostics.empty() && pendingMessage.empty() && std::regex_match(line, match, detail))
+				{
+					// The marked source span carries context such as the offending
+					// identifier. Keep it ahead of the long absolute path.
+					auto& message = diagnostics.back().Message;
+					const auto marker = message.find(" --> ");
+					if (marker != std::string::npos)
+					{
+						const auto note = Trim(match[1].str());
+						const auto colon = message.find(": ");
+						if (colon < marker && note.rfind(message.substr(colon + 2, marker - colon - 2), 0) == 0)
+							message.replace(colon + 2, marker - colon - 2, note);
+						else if (!note.empty())
+							message.insert(marker, " (" + note + ")");
+					}
 					continue;
 				}
 				if (std::regex_match(line, snippet))

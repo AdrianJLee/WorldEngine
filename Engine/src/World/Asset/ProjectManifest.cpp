@@ -1,5 +1,13 @@
 #include "wldpch.h"
 #include "World/Asset/ProjectManifest.h"
+#include "World/Core/UUID.h"
+#ifdef _WIN32
+#include <Windows.h>
+#elif defined(__linux__)
+#include <fcntl.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+#endif
 #include "World/UI/UiEntryResolver.h"
 #include "World/Utils/Paths.h"
 
@@ -9,6 +17,7 @@
 #include <fstream>
 #include <sstream>
 #include <string_view>
+#include <unordered_set>
 
 namespace World::Asset
 {
@@ -417,6 +426,22 @@ namespace World::Asset
 				if (error) *error = "physics.gravity must be a finite number";
 				return false;
 			}
+			std::unordered_set<std::string> profileNames;
+			for (const auto& profile : manifest.Physics.Channels.Profiles)
+			{
+				if (profile.Name.empty() || !profileNames.insert(profile.Name).second ||
+					profile.ObjectType >= CollisionChannelConfig::kMaxChannels)
+				{
+					if (error) *error = "invalid or duplicate physics.collision_profiles entry: " + profile.Name;
+					return false;
+				}
+				for (uint8_t channel = 0; channel < CollisionChannelConfig::kMaxChannels; ++channel)
+					if (profile.Responses.GetResponse(channel) > CollisionResponse::Block)
+					{
+						if (error) *error = "invalid collision profile response: " + profile.Name;
+						return false;
+					}
+			}
 			const auto& cloth = manifest.Physics.Cloth;
 			if (cloth.Mode > ClothQualityMode::Budget)
 			{
@@ -812,13 +837,31 @@ namespace World::Asset
 			return kNoLine;
 		}
 
-		size_t FindBlockKey(const std::vector<TextLine>& lines, size_t blockStart, size_t blockEnd,
-			std::string_view key)
+		std::string BlockIndent(const std::vector<TextLine>& lines, size_t blockStart, size_t blockEnd)
 		{
 			for (size_t i = blockStart + 1; i < blockEnd; ++i)
 			{
+				const std::string& text = lines[i].Text;
+				if (IsBlankOrComment(text))
+					continue;
 				size_t indent = 0;
-				if (MatchKeyLine(lines[i].Text, key, &indent, nullptr, nullptr) && indent > 0)
+				while (indent < text.size() && (text[indent] == ' ' || text[indent] == '\t'))
+					++indent;
+				if (indent > 0)
+					return text.substr(0, indent);
+				break;
+			}
+			return "  ";
+		}
+
+		size_t FindBlockKey(const std::vector<TextLine>& lines, size_t blockStart, size_t blockEnd,
+			std::string_view key)
+		{
+			const auto childIndent = BlockIndent(lines, blockStart, blockEnd).size();
+			for (size_t i = blockStart + 1; i < blockEnd; ++i)
+			{
+				size_t indent = 0;
+				if (MatchKeyLine(lines[i].Text, key, &indent, nullptr, nullptr) && indent == childIndent)
 					return i;
 			}
 			return kNoLine;
@@ -859,23 +902,6 @@ namespace World::Asset
 					return i;
 			}
 			return parentEnd;
-		}
-
-		std::string BlockIndent(const std::vector<TextLine>& lines, size_t blockStart, size_t blockEnd)
-		{
-			for (size_t i = blockStart + 1; i < blockEnd; ++i)
-			{
-				const std::string& text = lines[i].Text;
-				if (IsBlankOrComment(text))
-					continue;
-				size_t indent = 0;
-				while (indent < text.size() && (text[indent] == ' ' || text[indent] == '\t'))
-					++indent;
-				if (indent > 0)
-					return text.substr(0, indent);
-				break;
-			}
-			return "  ";
 		}
 
 		std::string FormatYamlScalar(const std::string& value)
@@ -1102,7 +1128,7 @@ namespace World::Asset
 				{ "model.reuse_materials", FormatBoolValue(imports.ReuseMaterials) },
 				{ "model.reuse_textures", FormatBoolValue(imports.ReuseTextures) },
 				{ "model.animation_sample_rate", FormatFloatValue(imports.AnimationSampleRate) },
-				{ "model.shared_material_folder", "\"" + imports.SharedMaterialFolder + "\"" },
+				{ "model.shared_material_folder", FormatYamlScalar(imports.SharedMaterialFolder) },
 			};
 		}
 
@@ -1213,10 +1239,47 @@ namespace World::Asset
 				if (index == kNoLine)
 					missing.push_back({ indent + std::string(entry.Key) + ": " + entry.Value, eol });
 				else
+				{
 					lines[index].Text = ReplaceKeyLineValue(lines[index].Text, entry.Key, entry.Value);
+					// A string list may have used block syntax. Remove only its old
+					// children, preserving sibling extension keys and comments.
+					if (!entry.Value.empty() && entry.Value.front() == '[')
+					{
+						const auto end = BlockContentEnd(lines, index, SubBlockEnd(lines, index, blockEnd));
+						if (end > index + 1) edits.push_back({ index + 1, end - index - 1, {} });
+					}
+				}
 			}
 			if (!missing.empty())
 				edits.push_back({ insertAt, 0, std::move(missing) });
+		}
+
+		void EmitCollisionProfiles(YAML::Emitter& out, const std::vector<CollisionProfile>& profiles)
+		{
+			out << YAML::BeginSeq;
+			for (const auto& profile : profiles)
+				out << YAML::BeginMap
+					<< YAML::Key << "name" << YAML::Value << profile.Name
+					<< YAML::Key << "object_type" << YAML::Value << static_cast<unsigned>(profile.ObjectType)
+					<< YAML::Key << "low" << YAML::Value << profile.Responses.Low
+					<< YAML::Key << "high" << YAML::Value << profile.Responses.High << YAML::EndMap;
+			out << YAML::EndSeq;
+		}
+
+		bool HasChannelData(const CollisionChannelConfig& channels, size_t i)
+		{
+			static const auto defaults = CollisionChannelConfig::Default();
+			return !channels.ChannelNames[i].empty() || !defaults.ChannelNames[i].empty()
+				|| channels.ChannelTypes[i] != defaults.ChannelTypes[i] || channels.Matrix[i] != defaults.Matrix[i];
+		}
+
+		std::string FormatStringList(const std::vector<std::string>& values)
+		{
+			YAML::Emitter out;
+			out << YAML::Flow << YAML::BeginSeq;
+			for (const auto& value : values) out << YAML::DoubleQuoted << value;
+			out << YAML::EndSeq;
+			return out.c_str();
 		}
 
 		std::string MergeManifestText(const std::string& original, const ProjectManifest& manifest)
@@ -1225,6 +1288,26 @@ namespace World::Asset
 			const std::string eol = FileEol(lines);
 			std::vector<TextEdit> edits;
 			std::vector<TextLine> appended;
+
+			// Expand inline maps before gathering edit offsets. Dropping the
+			// entire header value would also drop unrecognized extension fields.
+			for (const auto* key : { "rendering", "physics", "imports", "window", "packaging", "streaming",
+				"input", "audio", "navigation", "scripting", "localization", "plugins" })
+			{
+				const size_t index = FindTopLevelKey(lines, key);
+				if (index == kNoLine) continue;
+				size_t value = 0, comment = 0;
+				MatchKeyLine(lines[index].Text, key, nullptr, &value, &comment);
+				if (value >= comment || lines[index].Text[value] != '{') continue;
+				auto map = YAML::Load(lines[index].Text.substr(value, comment - value));
+				if (!map.IsMap() || map.size() == 0) continue;
+				map.SetStyle(YAML::EmitterStyle::Block);
+				std::vector<TextLine> children;
+				for (const auto& line : SplitLines(YAML::Dump(map)))
+					children.push_back({ "  " + line.Text, eol });
+				lines[index].Text = ReplaceKeyLineValue(lines[index].Text, key, "");
+				lines.insert(lines.begin() + static_cast<std::ptrdiff_t>(index + 1), children.begin(), children.end());
+			}
 
 			for (const ManifestKeyValue& entry : TopLevelKeyValues(manifest))
 			{
@@ -1301,7 +1384,7 @@ namespace World::Asset
 						channelMatrixLines.push_back({ physicsIndent + "channels:", eol });
 						for (size_t i = 0; i < CollisionChannelConfig::kMaxChannels; ++i)
 						{
-							if (manifest.Physics.Channels.ChannelNames[i].empty())
+							if (!HasChannelData(manifest.Physics.Channels, i))
 								continue;
 							channelMatrixLines.push_back({ childIndent + std::to_string(i) + ":", eol });
 							channelMatrixLines.push_back({ leafIndent + "name: " +
@@ -1313,7 +1396,7 @@ namespace World::Asset
 						channelMatrixLines.push_back({ physicsIndent + "matrix:", eol });
 						for (size_t i = 0; i < CollisionChannelConfig::kMaxChannels; ++i)
 						{
-							if (manifest.Physics.Channels.ChannelNames[i].empty())
+							if (!HasChannelData(manifest.Physics.Channels, i))
 								continue;
 							channelMatrixLines.push_back({ childIndent + std::to_string(i) + ":", eol });
 							channelMatrixLines.push_back({ leafIndent + "low: " +
@@ -1331,7 +1414,7 @@ namespace World::Asset
 				appended.push_back({ "  channels:", eol });
 				for (size_t i = 0; i < CollisionChannelConfig::kMaxChannels; ++i)
 				{
-					if (manifest.Physics.Channels.ChannelNames[i].empty())
+					if (!HasChannelData(manifest.Physics.Channels, i))
 						continue;
 					appended.push_back({ "    " + std::to_string(i) + ":", eol });
 					appended.push_back({ "      name: " + FormatYamlScalar(manifest.Physics.Channels.ChannelNames[i]), eol });
@@ -1342,11 +1425,37 @@ namespace World::Asset
 				appended.push_back({ "  matrix:", eol });
 				for (size_t i = 0; i < CollisionChannelConfig::kMaxChannels; ++i)
 				{
-					if (manifest.Physics.Channels.ChannelNames[i].empty())
+					if (!HasChannelData(manifest.Physics.Channels, i))
 						continue;
 					appended.push_back({ "    " + std::to_string(i) + ":", eol });
 					appended.push_back({ "      low: " + std::to_string(manifest.Physics.Channels.Matrix[i].Low), eol });
 					appended.push_back({ "      high: " + std::to_string(manifest.Physics.Channels.Matrix[i].High), eol });
+				}
+			}
+			const bool customProfiles = manifest.Physics.Channels.Profiles != CollisionChannelConfig::Default().Profiles;
+			if (customProfiles || hasPhysicsKey("collision_profiles"))
+			{
+				const size_t end = physicsBlockStart == kNoLine ? kNoLine : BlockEnd(lines, physicsBlockStart);
+				const auto indent = end == kNoLine ? std::string("  ") : BlockIndent(lines, physicsBlockStart, end);
+				std::vector<TextLine> replacement;
+				if (customProfiles)
+				{
+					YAML::Emitter profiles;
+					EmitCollisionProfiles(profiles, manifest.Physics.Channels.Profiles);
+					replacement.push_back({ indent + "collision_profiles:", eol });
+					for (const auto& line : SplitLines(profiles.c_str()))
+						replacement.push_back({ indent + "  " + line.Text, eol });
+				}
+				if (end == kNoLine)
+					appended.insert(appended.end(), replacement.begin(), replacement.end());
+				else
+				{
+					const size_t prior = FindBlockKey(lines, physicsBlockStart, end, "collision_profiles");
+					if (prior == kNoLine)
+						edits.push_back({ BlockContentEnd(lines, physicsBlockStart, end), 0, std::move(replacement) });
+					else
+						edits.push_back({ prior, BlockContentEnd(lines, prior, SubBlockEnd(lines, prior, end)) - prior,
+							std::move(replacement) });
 				}
 			}
 			const bool streamingPresent = FindTopLevelKey(lines, "streaming") != kNoLine;
@@ -1371,31 +1480,12 @@ namespace World::Asset
 			if (FindTopLevelKey(lines, "scripting") != kNoLine || !manifest.Scripting.IsDefault())
 				MergeManifestBlock(lines, edits, appended, "scripting", ScriptingKeyValues(manifest), eol);
 
-			const size_t localizationIndex = FindTopLevelKey(lines, "localization");
-			if (localizationIndex != kNoLine || !manifest.Localization.IsDefault())
-			{
-				std::vector<TextLine> locLines;
-				locLines.push_back({ "localization:", eol });
-				locLines.push_back({ "  default_locale: " + FormatYamlScalar(manifest.Localization.DefaultLocale), eol });
-				locLines.push_back({ "  fallback_locale: " + FormatYamlScalar(manifest.Localization.FallbackLocale), eol });
-				if (!manifest.Localization.SupportedLocales.empty())
-				{
-					locLines.push_back({ "  supported_locales:", eol });
-					for (const std::string& locale : manifest.Localization.SupportedLocales)
-						locLines.push_back({ "    - " + FormatYamlScalar(locale), eol });
-				}
-				if (localizationIndex == kNoLine)
-				{
-					for (const std::string& comment : BlockComments("localization"))
-						appended.push_back({ "# " + comment, eol });
-					appended.insert(appended.end(), locLines.begin(), locLines.end());
-				}
-				else
-				{
-					const size_t contentEnd = BlockContentEnd(lines, localizationIndex, BlockEnd(lines, localizationIndex));
-					edits.push_back({ localizationIndex, contentEnd - localizationIndex, std::move(locLines) });
-				}
-			}
+			if (FindTopLevelKey(lines, "localization") != kNoLine || !manifest.Localization.IsDefault())
+				MergeManifestBlock(lines, edits, appended, "localization", {
+					{ "default_locale", FormatYamlScalar(manifest.Localization.DefaultLocale) },
+					{ "fallback_locale", FormatYamlScalar(manifest.Localization.FallbackLocale) },
+					{ "supported_locales", FormatStringList(manifest.Localization.SupportedLocales) },
+				}, eol);
 
 			const size_t packagesIndex = FindTopLevelKey(lines, "packages");
 			if (packagesIndex == kNoLine)
@@ -1414,7 +1504,9 @@ namespace World::Asset
 			else
 			{
 				const size_t contentEnd = BlockContentEnd(lines, packagesIndex, BlockEnd(lines, packagesIndex));
-				bool existingEmpty = true;
+				size_t value = 0, comment = 0;
+				MatchKeyLine(lines[packagesIndex].Text, "packages", nullptr, &value, &comment);
+				bool existingEmpty = value >= comment || lines[packagesIndex].Text.compare(value, 2, "[]") == 0;
 				for (size_t i = packagesIndex + 1; i < contentEnd; ++i)
 				{
 					if (!IsBlankOrComment(lines[i].Text))
@@ -1444,45 +1536,12 @@ namespace World::Asset
 				}
 			}
 
-			const size_t pluginsIndex = FindTopLevelKey(lines, "plugins");
-			if (pluginsIndex != kNoLine || !manifest.Plugins.IsDefault())
-			{
-				std::vector<TextLine> pluginLines;
-				if (manifest.Plugins.Enabled.empty()
-					&& manifest.Plugins.Shipped.empty()
-					&& manifest.Plugins.TolerateMissing.empty())
-				{
-					pluginLines.push_back({ "plugins: {}", eol });
-				}
-				else
-				{
-					pluginLines.push_back({ "plugins:", eol });
-					const auto appendIdList = [&pluginLines, &eol](const char* key,
-						const std::vector<std::string>& ids)
-					{
-						if (ids.empty())
-							return;
-						pluginLines.push_back({ "  " + std::string(key) + ":", eol });
-						for (const std::string& id : ids)
-							pluginLines.push_back({ "    - " + FormatYamlScalar(id), eol });
-					};
-					appendIdList("enabled", manifest.Plugins.Enabled);
-					appendIdList("shipped", manifest.Plugins.Shipped);
-					appendIdList("tolerate_missing", manifest.Plugins.TolerateMissing);
-				}
-
-				if (pluginsIndex == kNoLine)
-				{
-					for (const std::string& comment : BlockComments("plugins"))
-						appended.push_back({ "# " + comment, eol });
-					appended.insert(appended.end(), pluginLines.begin(), pluginLines.end());
-				}
-				else
-				{
-					const size_t contentEnd = BlockContentEnd(lines, pluginsIndex, BlockEnd(lines, pluginsIndex));
-					edits.push_back({ pluginsIndex, contentEnd - pluginsIndex, std::move(pluginLines) });
-				}
-			}
+			if (FindTopLevelKey(lines, "plugins") != kNoLine || !manifest.Plugins.IsDefault())
+				MergeManifestBlock(lines, edits, appended, "plugins", {
+					{ "enabled", FormatStringList(manifest.Plugins.Enabled) },
+					{ "shipped", FormatStringList(manifest.Plugins.Shipped) },
+					{ "tolerate_missing", FormatStringList(manifest.Plugins.TolerateMissing) },
+				}, eol);
 
 			std::sort(edits.begin(), edits.end(), [](const TextEdit& left, const TextEdit& right)
 			{
@@ -1504,52 +1563,139 @@ namespace World::Asset
 					lines.back().Eol = eol;
 				lines.insert(lines.end(), appended.begin(), appended.end());
 			}
+			for (size_t i = 0; i + 1 < lines.size(); ++i)
+				if (lines[i].Eol.empty()) lines[i].Eol = eol;
 			return JoinLines(lines);
 		}
 
 		bool ReadTextFile(const std::filesystem::path& path, std::string* out)
 		{
-			std::ifstream stream(path, std::ios::binary);
-			if (!stream)
+			std::ifstream stream(path, std::ios::binary | std::ios::ate);
+			const std::streamoff size = stream.tellg();
+			if (size < 0 || static_cast<uint64_t>(size) > out->max_size()) return false;
+			stream.seekg(0);
+			std::string bytes(static_cast<size_t>(size), '\0');
+			if (!stream.read(bytes.data(), size) || stream.peek() != std::char_traits<char>::eof() || stream.bad())
 				return false;
-			std::ostringstream buffer;
-			buffer << stream.rdbuf();
-			*out = buffer.str();
+			*out = std::move(bytes);
 			return true;
 		}
 
-		bool IsYamlMapText(const std::string& text)
+		bool WriteTextFile(const std::filesystem::path& path, const std::string& text,
+			const std::string& expected, std::string* error)
 		{
-			try
+			namespace fs = std::filesystem;
+			const auto fail = [&](const std::string& reason)
 			{
-				return YAML::Load(text).IsMap();
-			}
-			catch (const std::exception&)
-			{
+				if (error) *error = reason + " · " + path.u8string();
 				return false;
-			}
-		}
-
-		bool WriteTextFile(const std::filesystem::path& path, const std::string& text, std::string* error)
-		{
-			if (!path.parent_path().empty())
+			};
+			if (!path.parent_path().empty()) fs::create_directories(path.parent_path());
+			// An exclusively created sibling directory gives the staged file and
+			// any displaced original their own names on the destination volume.
+			const auto folder = path.parent_path() / (".manifest-" + std::to_string(static_cast<uint64_t>(UUID())));
+			if (!fs::create_directory(folder)) return fail("Cannot create manifest staging directory");
+			struct Staging
 			{
-				std::error_code ec;
-				std::filesystem::create_directories(path.parent_path(), ec);
-				if (ec)
+				fs::path Folder, File;
+				~Staging()
 				{
-					if (error) *error = ec.message();
-					return false;
+					std::error_code ec;
+					fs::remove(File, ec);
+					fs::remove(Folder, ec); // Keep a nonempty recovery directory.
 				}
-			}
-			std::ofstream stream(path, std::ios::binary | std::ios::trunc);
-			if (!stream)
+			} stage { folder, folder / "project.we.yaml" };
+			const auto backup = folder / "original.yaml";
+			const auto review = [&](const std::string& why)
 			{
-				if (error) *error = "cannot open manifest for writing: " + path.string();
-				return false;
+				return fail(why + ". Check retained original at " + backup.u8string());
+			};
+#ifdef _WIN32
+			const HANDLE file = CreateFileW(stage.File.c_str(), GENERIC_WRITE, 0, nullptr,
+				CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+			if (file == INVALID_HANDLE_VALUE) return fail("Cannot create staged manifest");
+			DWORD written = 0;
+			const bool complete = !text.empty() && text.size() <= MAXDWORD &&
+				WriteFile(file, text.data(), static_cast<DWORD>(text.size()), &written, nullptr)
+				&& written == text.size() && FlushFileBuffers(file);
+			if (!CloseHandle(file) || !complete) return fail("Cannot flush staged manifest");
+#else
+			std::ofstream stream(stage.File, std::ios::binary);
+			stream.write(text.data(), static_cast<std::streamsize>(text.size()));
+			stream.close();
+			if (!stream) return fail("Cannot flush staged manifest");
+#endif
+			std::string bytes, detail;
+			ProjectManifest staged;
+			if (!ReadTextFile(stage.File, &bytes) || bytes != text ||
+				!ProjectManifest::Load(stage.File, &staged, &detail))
+				return fail("Manifest read-back failed: " + detail);
+
+			std::error_code ec;
+			if (expected.empty())
+			{
+				// Even a creator that races this publication must keep its file.
+#ifdef _WIN32
+				if (!MoveFileExW(stage.File.c_str(), path.c_str(), MOVEFILE_WRITE_THROUGH))
+					return fail("Cannot create manifest without replacing an existing file");
+#else
+				fs::create_hard_link(stage.File, path, ec);
+				if (ec) return fail(ec.message());
+#endif
+				return true;
 			}
-			stream << text;
-			return static_cast<bool>(stream);
+			if (!ReadTextFile(path, &bytes) || bytes != expected)
+				return fail("Manifest changed on disk during save. Draft retained");
+#ifdef _WIN32
+			const DWORD attributes = GetFileAttributesW(path.c_str());
+			if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & (FILE_ATTRIBUTE_REPARSE_POINT |
+				FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_READONLY)))
+				return fail("Manifest is unavailable, linked or read-only");
+			if (!ReplaceFileW(path.c_str(), stage.File.c_str(), backup.c_str(), 0, nullptr, nullptr))
+			{
+				const std::error_code reason(static_cast<int>(GetLastError()), std::system_category());
+				// Windows can move the old name before a late replacement failure.
+				// Restore only into an empty slot, never over a concurrent writer.
+				if (fs::exists(backup, ec) && !MoveFileExW(backup.c_str(), path.c_str(), MOVEFILE_WRITE_THROUGH))
+					return review("Manifest replacement failed: " + reason.message());
+				return fail("Cannot replace manifest: " + reason.message());
+			}
+#elif defined(__linux__) && defined(SYS_renameat2)
+			if (::syscall(SYS_renameat2, AT_FDCWD, stage.File.c_str(), AT_FDCWD, path.c_str(), 2) != 0)
+				return fail("Cannot exchange manifest files");
+			fs::rename(stage.File, backup, ec);
+			if (ec)
+			{
+				const auto retained = stage.File;
+				stage.File.clear();
+				return fail("Check retained manifest at " + retained.u8string());
+			}
+#else
+			return fail("This filesystem cannot safely replace a manifest");
+#endif
+			// Verify the actual displaced file, including an external save between
+			// the last read and the atomic replacement. Never delete a racing edit.
+			if (!ReadTextFile(backup, &bytes) || bytes != expected)
+			{
+#ifdef _WIN32
+				if (ReadTextFile(path, &bytes) && bytes == text)
+				{
+					const auto displaced = folder / "uncommitted.yaml";
+					if (ReplaceFileW(path.c_str(), backup.c_str(), displaced.c_str(), 0, nullptr, nullptr))
+					{
+						if (ReadTextFile(displaced, &bytes) && bytes == text)
+							fs::remove(displaced, ec);
+						else return fail("Review concurrent manifest at " + displaced.u8string());
+						return fail("Manifest changed during replacement. External version restored");
+					}
+				}
+#endif
+				return review("Manifest changed during replacement");
+			}
+			if (!ReadTextFile(path, &bytes) || bytes != text)
+				return review("Published manifest no longer matches the verified file");
+			fs::remove(backup, ec);
+			return true;
 		}
 	}
 
@@ -1562,7 +1708,19 @@ namespace World::Asset
 		}
 		try
 		{
-			const YAML::Node root = YAML::LoadFile(path.string());
+			std::string source;
+			if (!ReadTextFile(path, &source))
+			{
+				if (error) *error = "cannot read manifest: " + path.u8string();
+				return false;
+			}
+			const auto documents = YAML::LoadAll(source);
+			if (documents.size() != 1)
+			{
+				if (error) *error = "expected one manifest document: " + path.u8string();
+				return false;
+			}
+			const YAML::Node root = documents.front();
 			if (!root || !root.IsMap())
 			{
 				if (error) *error = "manifest root must be a map: " + path.string();
@@ -1659,6 +1817,36 @@ namespace World::Asset
 				if (physics["cloth_budget_ms"])
 					manifest.Physics.Cloth.BudgetMs = physics["cloth_budget_ms"].as<float>(-1.f);
 
+				if (const auto profiles = physics["collision_profiles"])
+				{
+					if (!profiles.IsSequence())
+					{
+						if (error) *error = "physics.collision_profiles must be a list";
+						return false;
+					}
+					auto& target = manifest.Physics.Channels.Profiles;
+					target.clear();
+					for (const auto& item : profiles)
+					{
+						if (!item.IsMap() || item.size() != 4 || !item["name"] || !item["object_type"]
+							|| !item["low"] || !item["high"])
+						{
+							if (error) *error = "expected collision profile name, object_type, low and high";
+							return false;
+						}
+						const auto channel = item["object_type"].as<uint32_t>();
+						if (channel >= CollisionChannelConfig::kMaxChannels)
+						{
+							if (error) *error = "collision profile object_type must be in [0, 63]";
+							return false;
+						}
+						auto& profile = target.emplace_back();
+						profile.Name = item["name"].as<std::string>();
+						profile.ObjectType = static_cast<uint8_t>(channel);
+						profile.Responses.Low = item["low"].as<uint64_t>();
+						profile.Responses.High = item["high"].as<uint64_t>();
+					}
+				}
 				if (const YAML::Node channelsNode = physics["channels"])
 				{
 					if (channelsNode.IsMap())
@@ -1978,14 +2166,43 @@ namespace World::Asset
 
 	bool ProjectManifest::Save(const std::filesystem::path& path, const ProjectManifest& manifest, std::string* error)
 	{
-		ProjectManifest copy = manifest;
-		if (!ValidateManifest(copy, error))
-			return false;
 		try
 		{
 			std::string existing;
-			if (ReadTextFile(path, &existing) && !existing.empty() && IsYamlMapText(existing))
-				return WriteTextFile(path, MergeManifestText(existing, copy), error);
+			if (std::filesystem::exists(path) && (!ReadTextFile(path, &existing) || existing.empty()))
+			{
+				if (error) *error = "cannot read existing manifest: " + path.u8string();
+				return false;
+			}
+			return SaveIfUnchanged(path, manifest, existing, error);
+		}
+		catch (const std::exception& exception)
+		{
+			if (error) *error = exception.what();
+			return false;
+		}
+	}
+
+	bool ProjectManifest::SaveIfUnchanged(const std::filesystem::path& path, const ProjectManifest& manifest,
+		const std::string& expectedBytes, std::string* error)
+	{
+		ProjectManifest copy = manifest;
+		if (!ValidateManifest(copy, error)) return false;
+		try
+		{
+			if (!expectedBytes.empty())
+			{
+				const auto documents = YAML::LoadAll(expectedBytes);
+				if (documents.size() != 1 || !documents.front().IsMap())
+				{
+					if (error) *error = "existing manifest is not a single YAML map: " + path.u8string();
+					return false;
+				}
+				const bool bom = expectedBytes.compare(0, 3, "\xEF\xBB\xBF") == 0;
+				const auto prefix = bom ? expectedBytes.substr(0, 3) : std::string();
+				const auto text = MergeManifestText(bom ? expectedBytes.substr(3) : expectedBytes, copy);
+				return WriteTextFile(path, prefix + text, expectedBytes, error);
+			}
 
 			YAML::Emitter out;
 			out << YAML::Comment("WorldEngine project manifest (project.we.yaml).");
@@ -2029,12 +2246,17 @@ namespace World::Asset
 			out << YAML::Key << "multithreaded" << YAML::Value << copy.Physics.Multithreaded;
 			out << YAML::Key << "cloth_quality" << YAML::Value << ClothQualityName(copy.Physics.Cloth.Mode);
 			out << YAML::Key << "cloth_budget_ms" << YAML::Value << copy.Physics.Cloth.BudgetMs;
+			if (copy.Physics.Channels.Profiles != CollisionChannelConfig::Default().Profiles)
+			{
+				out << YAML::Key << "collision_profiles" << YAML::Value;
+				EmitCollisionProfiles(out, copy.Physics.Channels.Profiles);
+			}
 			if (!copy.Physics.Channels.IsDefault())
 			{
 				out << YAML::Key << "channels" << YAML::Value << YAML::BeginMap;
 				for (size_t i = 0; i < CollisionChannelConfig::kMaxChannels; ++i)
 				{
-					if (!copy.Physics.Channels.ChannelNames[i].empty())
+					if (HasChannelData(copy.Physics.Channels, i))
 					{
 						out << YAML::Key << i << YAML::Value << YAML::BeginMap;
 						out << YAML::Key << "name" << YAML::Value << copy.Physics.Channels.ChannelNames[i];
@@ -2047,7 +2269,7 @@ namespace World::Asset
 				out << YAML::Key << "matrix" << YAML::Value << YAML::BeginMap;
 				for (size_t i = 0; i < CollisionChannelConfig::kMaxChannels; ++i)
 				{
-					if (!copy.Physics.Channels.ChannelNames[i].empty())
+					if (HasChannelData(copy.Physics.Channels, i))
 					{
 						out << YAML::Key << i << YAML::Value << YAML::BeginMap;
 						out << YAML::Key << "low" << YAML::Value << copy.Physics.Channels.Matrix[i].Low;
@@ -2218,7 +2440,7 @@ namespace World::Asset
 			}
 			out << YAML::EndMap;
 
-			return WriteTextFile(path, std::string(out.c_str()) + '\n', error);
+			return WriteTextFile(path, std::string(out.c_str()) + '\n', expectedBytes, error);
 		}
 		catch (const std::exception& exception)
 		{

@@ -7,6 +7,7 @@
 
 #include "World/Asset/ModelImportSettings.h"
 #include "World/Asset/WModelIO.h"
+#include "World/Asset/WAnimationClipIO.h"
 #include "World/Core/AssetId.h"
 #include "World/Core/Log.h"
 #include "World/Renderer/Material.h"
@@ -25,6 +26,8 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <mutex>
+#include <chrono>
 #include <limits>
 #include <unordered_map>
 #include <unordered_set>
@@ -120,22 +123,19 @@ namespace World::Asset
 				}
 				if (size > 0)
 					file.write(static_cast<const char*>(bytes), static_cast<std::streamsize>(size));
+				file.close();
 				if (!file)
 				{
 					if (error) *error = "write failed: " + temporary.string();
+					std::filesystem::remove(temporary, ec);
 					return false;
 				}
 			}
 			std::filesystem::rename(temporary, path, ec);
 			if (ec)
 			{
-				std::filesystem::remove(path, ec);
-				ec.clear();
-				std::filesystem::rename(temporary, path, ec);
-			}
-			if (ec)
-			{
 				if (error) *error = "cannot replace " + path.string() + ": " + ec.message();
+				std::filesystem::remove(temporary, ec);
 				return false;
 			}
 			return true;
@@ -1834,6 +1834,176 @@ namespace World::Asset
 		if (error)
 			error->clear();
 		return true;
+	}
+
+	std::string ModelImportFileName(const std::filesystem::path& source)
+	{
+		std::string extension = source.extension().string();
+		std::transform(extension.begin(), extension.end(), extension.begin(),
+			[](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+		if (extension != ".fbx") return SanitizeName(source.stem().string(), "model") + ".wmodel";
+		std::string stem;
+		for (unsigned char c : source.stem().string())
+		{
+			if (std::isalnum(c) || c == '-' || c == '_') stem.push_back(static_cast<char>(c));
+			else if (c == ' ' || c == '.' || c == ':' || c == '/' || c == '\\') stem.push_back('_');
+		}
+		const size_t first = stem.find_first_not_of('_');
+		return (first == std::string::npos ? "model" : stem.substr(first, stem.find_last_not_of('_') - first + 1)) + ".wmodel";
+	}
+
+	bool ImportNewModel(const std::filesystem::path& source, const std::filesystem::path& outputRoot,
+		const std::string& destination, GltfImportResult& result, std::string& error)
+	{
+		namespace fs = std::filesystem;
+		struct Staging
+		{
+			fs::path Directory;
+			std::vector<fs::path> Created;
+			~Staging()
+			{
+				std::error_code ec;
+				for (const auto& file : Created) fs::remove(file, ec);
+				if (!Directory.empty()) fs::remove_all(Directory, ec);
+			}
+		};
+		const auto fail = [&](std::string detail) { error = std::move(detail); return false; };
+		try
+		{
+			if (outputRoot.empty()) return fail("No output root");
+			const fs::path base = fs::path(destination.empty() ? "models" : destination).lexically_normal();
+			if (base.has_root_path() || (!base.empty() && *base.begin() == "..")) return fail("Invalid model destination");
+			fs::create_directories(outputRoot);
+			const auto root = fs::canonical(outputRoot);
+			const auto file = ModelImportFileName(source);
+			const auto stem = fs::path(file).stem().string();
+			for (unsigned suffix = 1; suffix <= 10000; ++suffix)
+			{
+				const auto dir = suffix == 1 ? base : base / (stem + "_" + std::to_string(suffix));
+				if (fs::exists(root / dir / file) || (suffix > 1 && fs::exists(root / dir))) continue;
+				const auto candidate = fs::temp_directory_path() / ("we-model-" +
+					std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + "-" + std::to_string(suffix));
+				if (!fs::create_directory(candidate)) continue;
+				Staging stage { candidate, {} };
+				GltfImportResult imported;
+				auto extension = source.extension().string();
+				std::transform(extension.begin(), extension.end(), extension.begin(),
+					[](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+				if (extension == ".gltf" || extension == ".glb")
+				{
+					GltfImportMetadata metadata;
+					std::error_code ec;
+					const auto relative = fs::relative(source, root, ec);
+					metadata.SourceLogicalPath = (!ec && !relative.empty()) ? relative.generic_string() : source.filename().string();
+					metadata.ContentRootAbsolute = root.string();
+					metadata.DestinationLogicalDir = dir.generic_string();
+					const auto existing = ModelImportSettings::FindProducedModel(source.parent_path().string(), metadata.SourceLogicalPath);
+					std::string warning;
+					const auto settings = ModelImportSettings::ResolveForImport(existing, &warning);
+					metadata.SettingsHash = ModelImportSettings::Hash(settings);
+					metadata.UpAxis = settings.UpAxis;
+					metadata.Scale = settings.Scale;
+					GltfImportBytesResult data;
+					if (!GltfImporter::ImportAsBytes(source.string(), settings, metadata, &data, &error)) return false;
+					for (const auto& item : data.Outputs)
+					{
+						const auto logical = fs::path(item.LogicalPath).lexically_normal();
+						if (logical.empty() || logical.has_root_path() || *logical.begin() == "..") return fail("Invalid model output");
+						const auto path = stage.Directory / logical;
+						if (fs::exists(path))
+						{
+							std::vector<uint8_t> previous;
+							if (ReadSourceBytes(path.string(), previous) && previous == item.Data) continue;
+							return fail("Duplicate model output " + logical.generic_string());
+						}
+						if (!WriteFileBytes(path, item.Data.data(), item.Data.size(), &error)) return false;
+					}
+					imported = std::move(data.Summary);
+					if (!warning.empty()) imported.Warnings.push_back(warning);
+				}
+				else if (!ImportFile(source, stage.Directory, &imported, &error, dir.generic_string())) return false;
+				if (fs::path(imported.WModelPath).lexically_normal() != (dir / file).lexically_normal())
+					return fail("Unexpected model output " + imported.WModelPath);
+				std::vector<fs::path> files;
+				for (const auto& item : fs::recursive_directory_iterator(stage.Directory))
+					if (item.is_regular_file()) files.push_back(item.path().lexically_relative(stage.Directory));
+				// Make the model visible last. Two imports may share a material or texture leaf
+				// even when their model names differ, so validate the entire set under the lock.
+				std::stable_partition(files.begin(), files.end(), [](const fs::path& p) { return p.extension() != ".wmodel"; });
+				static std::mutex commit;
+				std::lock_guard<std::mutex> lock(commit);
+				bool collision = false;
+				std::vector<fs::path> publish;
+				for (const auto& logical : files)
+				{
+					const auto target = root / logical;
+					if (fs::weakly_canonical(target) != target.lexically_normal()) return fail("Linked model output " + logical.generic_string());
+					if (!fs::exists(target)) { publish.push_back(logical); continue; }
+					// The glTF reader can deliberately reuse a shared texture or material.
+					// Only identical bytes or matching embedded data and import settings qualify.
+					if (target.extension() == ".wtex")
+					{
+						TextureAssetFile existing, pending;
+						std::string why;
+						if (LoadTextureAssetFile(target, existing, why) && LoadTextureAssetFile(stage.Directory / logical, pending, why)
+							&& !pending.Payload.empty() && existing.Payload == pending.Payload
+							&& existing.Settings.Usage == pending.Settings.Usage
+							&& existing.Settings.EffectiveCompression() == pending.Settings.EffectiveCompression()
+							&& existing.Settings.EffectiveSrgb() == pending.Settings.EffectiveSrgb()) continue;
+					}
+					else if (target.extension() == ".wmat")
+					{
+						std::vector<uint8_t> saved, pending;
+						if (ReadSourceBytes(target.string(), saved) && ReadSourceBytes((stage.Directory / logical).string(), pending)
+							&& !saved.empty() && saved == pending) continue;
+					}
+					collision = true;
+					break;
+				}
+				if (collision) continue;
+				for (const auto& logical : publish)
+				{
+					const auto target = root / logical;
+					fs::create_directories(target.parent_path());
+					if (!fs::copy_file(stage.Directory / logical, target, fs::copy_options::none)) return fail("Cannot publish " + logical.generic_string());
+					stage.Created.push_back(target);
+					if (fs::file_size(target) == 0 || fs::file_size(target) != fs::file_size(stage.Directory / logical))
+						return fail("Incomplete output " + logical.generic_string());
+					if (target.extension() == ".wtex")
+					{
+						TextureAssetFile texture;
+						if (!LoadTextureAssetFile(target, texture, error) || texture.Payload.empty()) return fail("Unreadable texture " + logical.generic_string());
+					}
+					else if (target.extension() == ".wclip")
+					{
+						WAnimationClipData clip;
+						if (!WAnimationClipIO::ReadFile(target.string(), clip, &error)) return fail("Unreadable animation " + logical.generic_string());
+					}
+					else if (target.extension() == ".wskeleton")
+					{
+						WSkeletonData skeleton;
+						if (!WSkeletonIO::ReadFile(target.string(), skeleton, &error)) return fail("Unreadable skeleton " + logical.generic_string());
+					}
+					else if (target.extension() == ".wmat")
+					{
+						std::string text;
+						MaterialDocument material;
+						if (!MaterialIO::ReadFileText(target.string(), text) || !MaterialIO::ParseDocument(text, material, &error).Success)
+							return fail("Unreadable material " + logical.generic_string());
+					}
+				}
+				WModelData check;
+				if (!WModelIO::ReadFile((root / imported.WModelPath).string(), check, &error) || !check.Meta.Valid ||
+					check.Vertices.size() != imported.VertexCount || check.Indices.size() != imported.IndexCount ||
+					check.Meta.SourceFingerprint != imported.SourceFingerprint)
+					return fail("Model reload mismatch " + imported.WModelPath + " " + error);
+				result = std::move(imported);
+				stage.Created.clear();
+				return true;
+			}
+			return fail("No free model destination");
+		}
+		catch (const std::exception& ex) { return fail(ex.what()); }
 	}
 
 	bool ImportFile(const std::filesystem::path& sourcePath, const std::filesystem::path& outputRoot,

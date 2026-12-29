@@ -114,7 +114,11 @@ namespace World::Level
 		void SetEntryPath(const std::filesystem::path& entryPath) { m_EntryPath = entryPath; }
 		std::filesystem::path ContentDir() const;
 
-		bool Save(const std::filesystem::path& entryPath, std::string* outError = nullptr);
+		bool Save(const std::filesystem::path& entryPath, std::string* outError = nullptr,
+			const std::string& expectedVersion = {});
+		// Content versions include sorted entity names and bytes, independent of timestamps.
+		static std::string DiskVersion(const std::filesystem::path& entryPath, const std::string& id = {});
+		const std::string& LoadedVersion() const;
 		bool SaveEntry(std::string* outError = nullptr) const;
 		bool LoadEntry(const std::filesystem::path& entryPath, std::string* outError = nullptr);
 		bool Load(const std::filesystem::path& entryPath, std::string* outError = nullptr);
@@ -142,6 +146,9 @@ namespace World::Level
 		Ref<Scene> Instantiate(WorldContext& context) const;
 
 	private:
+		bool WriteEntry(const std::filesystem::path& path, std::string* outError) const;
+		bool SaveFiles(const std::filesystem::path& entry, bool entryOnly,
+			const std::string& expectedVersion, std::string* outError) const;
 		struct Impl;
 		std::unique_ptr<Impl> m_Impl;
 		std::filesystem::path m_EntryPath;

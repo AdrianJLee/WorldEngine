@@ -325,6 +325,8 @@ namespace World
 		AnimParameterType GetParameterType(const std::string& name,
 			AnimParameterType fallback = AnimParameterType::Float) const;
 
+		std::string SerializeText() const;
+		bool LoadFromText(std::string text, std::string* error = nullptr);
 		bool SaveToFile(const std::string& path) const;
 		bool LoadFromFile(const std::string& path);
 		bool SaveToFile(const std::string& path, std::string* error) const;

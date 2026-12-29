@@ -8,6 +8,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <iosfwd>
 #include <string>
 #include <vector>
 
@@ -83,6 +84,11 @@ namespace World
 			float maxDistance, float fadeRange,
 			std::vector<FoliageInstanceData>& outInstances) const;
 
+		// The editor stores the same validated file format in local recovery copies.
+		bool WriteToStream(std::ostream& stream) const;
+		bool ReadFromStream(std::istream& stream);
+		uint64_t AuthoringRevision() const { return m_AuthoringRevision; }
+		void NoteAssetEdit() { ++m_AuthoringRevision; }
 		bool SaveToFile(const std::string& path) const;
 		bool LoadFromFile(const std::string& path);
 
@@ -92,6 +98,8 @@ namespace World
 		static bool IsMutationLocked();
 
 	private:
+		uint64_t m_AuthoringRevision { 0 };
+		friend class PCGBiomeGenerator;
 		FoliageChunk& GetOrCreateChunk(int32_t cx, int32_t cz);
 
 		std::vector<FoliageType> m_Types;

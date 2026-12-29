@@ -85,6 +85,9 @@ const TypeSchema& WeSchemaOf_WaterBodyComponent();
 const TypeSchema& WeSchemaOf_WeatherSystemComponent();
 const TypeSchema& WeSchemaOf_WeatherVolumeComponent();
 const TypeSchema& WeSchemaOf_BiomePCGComponent();
+const TypeSchema& WeSchemaOf_BehaviorTreeBindingComponent();
+const TypeSchema& WeSchemaOf_SelectionLayerComponent();
+const TypeSchema& WeSchemaOf_PhysicsPaintSourceComponent();
 const TypeSchema& WeSchemaOf_BehaviorTreeComponent();
 const TypeSchema& WeSchemaOf_FoliageInteractionComponent();
 const TypeSchema& WeSchemaOf_LocalWindComponent();
@@ -12072,8 +12075,8 @@ struct GeneratedAccess<World::TerrainComponent>
             nullptr,
             nullptr,
             nullptr,
-            FieldMetadata{ "", "", std::optional<float>(1.000000f), std::optional<float>(4.000000f), false, false, "Number of active splat material layers (1 to 4).", false, "", {  }, "", std::nullopt },
-            Value(static_cast<uint32_t>(0)),
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, true, false, "WTER v1 always uses four RGBA material slots. Legacy counts are preserved but do not enable or disable layers.", false, "", {  }, "", std::nullopt },
+            Value(4),
         };
         return schema;
     }
@@ -17775,6 +17778,240 @@ struct GeneratedAccess<World::BiomePCGComponent>
             &StorageBindingOf(),
             "PCG",
             "Spatial procedural content generation component defining generation volume, seed, density, and rule graph asset.",
+            false,
+            false,
+        };
+        return schema;
+    }
+};
+
+template <>
+struct GeneratedAccess<World::BehaviorTreeBindingComponent>
+{
+    static Value Get_Tree(const void* instance)
+    {
+        const World::BehaviorTreeBindingComponent* self = static_cast<const World::BehaviorTreeBindingComponent*>(instance);
+        return Value(AssetOps<std::remove_reference_t<decltype(self->Tree)>>::GetPath(self->Tree));
+    }
+    static void Set_Tree(void* instance, const Value& value)
+    {
+        World::BehaviorTreeBindingComponent* self = static_cast<World::BehaviorTreeBindingComponent*>(instance);
+        AssetOps<std::remove_reference_t<decltype(self->Tree)>>::SetPath(self->Tree, std::get<std::string>(value));
+    }
+    static uint64_t GetAssetIdentity_Tree(const void* instance)
+    {
+        const World::BehaviorTreeBindingComponent* self = static_cast<const World::BehaviorTreeBindingComponent*>(instance);
+        return AssetOps<std::remove_reference_t<decltype(self->Tree)>>::GetIdentity(self->Tree);
+    }
+    static void SetAssetIdentity_Tree(void* instance, uint64_t identity)
+    {
+        World::BehaviorTreeBindingComponent* self = static_cast<World::BehaviorTreeBindingComponent*>(instance);
+        AssetOps<std::remove_reference_t<decltype(self->Tree)>>::SetIdentity(self->Tree, identity);
+    }
+    static Value Get_Blackboard(const void* instance)
+    {
+        const World::BehaviorTreeBindingComponent* self = static_cast<const World::BehaviorTreeBindingComponent*>(instance);
+        return Value(AssetOps<std::remove_reference_t<decltype(self->Blackboard)>>::GetPath(self->Blackboard));
+    }
+    static void Set_Blackboard(void* instance, const Value& value)
+    {
+        World::BehaviorTreeBindingComponent* self = static_cast<World::BehaviorTreeBindingComponent*>(instance);
+        AssetOps<std::remove_reference_t<decltype(self->Blackboard)>>::SetPath(self->Blackboard, std::get<std::string>(value));
+    }
+    static uint64_t GetAssetIdentity_Blackboard(const void* instance)
+    {
+        const World::BehaviorTreeBindingComponent* self = static_cast<const World::BehaviorTreeBindingComponent*>(instance);
+        return AssetOps<std::remove_reference_t<decltype(self->Blackboard)>>::GetIdentity(self->Blackboard);
+    }
+    static void SetAssetIdentity_Blackboard(void* instance, uint64_t identity)
+    {
+        World::BehaviorTreeBindingComponent* self = static_cast<World::BehaviorTreeBindingComponent*>(instance);
+        AssetOps<std::remove_reference_t<decltype(self->Blackboard)>>::SetIdentity(self->Blackboard, identity);
+    }
+    static const FieldSchema& Field_Tree()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0xEE1C7801C297A55Dull },
+            "Tree",
+            Kind::Asset,
+            &Get_Tree,
+            &Set_Tree,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            "BehaviorTree",
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, false, false, "Behavior tree asset (*.wbt). Takes precedence over TreeAssetId.", false, "", {  }, "", std::nullopt },
+            Value(),
+            CollectionKind::None,
+            Kind::None,
+            Kind::String,
+            nullptr,
+            nullptr,
+            &GetAssetIdentity_Tree,
+            &SetAssetIdentity_Tree,
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_Blackboard()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0xD3F049A9C1C95384ull },
+            "Blackboard",
+            Kind::Asset,
+            &Get_Blackboard,
+            &Set_Blackboard,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            "Blackboard",
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, false, false, "Optional per-agent blackboard override (*.wbb). Empty uses the tree defaults.", false, "", {  }, "", std::nullopt },
+            Value(),
+            CollectionKind::None,
+            Kind::None,
+            Kind::String,
+            nullptr,
+            nullptr,
+            &GetAssetIdentity_Blackboard,
+            &SetAssetIdentity_Blackboard,
+        };
+        return schema;
+    }
+    static const StorageBinding& StorageBindingOf()
+    {
+        static const StorageBinding binding = MakeComponentStorage<World::BehaviorTreeBindingComponent>();
+        return binding;
+    }
+    static const TypeSchema& WeSchema()
+    {
+        static const TypeSchema schema = {
+            TypeId{ "World::BehaviorTreeBindingComponent" },
+            "BehaviorTreeBindingComponent",
+            WE_SCHEMA_ABI_VERSION,
+            sizeof(World::BehaviorTreeBindingComponent),
+            TypeCategory::Component,
+            {
+                Field_Tree(),
+                Field_Blackboard(),
+            },
+            &StorageBindingOf(),
+            "AI",
+            "Behavior tree asset for this agent. Leave empty to use the registered numeric tree.",
+            false,
+            false,
+        };
+        return schema;
+    }
+};
+
+template <>
+struct GeneratedAccess<World::SelectionLayerComponent>
+{
+    static Value Get_Layer(const void* instance)
+    {
+        const World::SelectionLayerComponent* self = static_cast<const World::SelectionLayerComponent*>(instance);
+        return Value(self->Layer);
+    }
+    static void Set_Layer(void* instance, const Value& value)
+    {
+        World::SelectionLayerComponent* self = static_cast<World::SelectionLayerComponent*>(instance);
+        self->Layer = std::get<uint8_t>(value);
+    }
+    static const FieldSchema& Field_Layer()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0xBD33E35D3DFC15F4ull },
+            "Layer",
+            Kind::UInt8,
+            &Get_Layer,
+            &Set_Layer,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::optional<float>(0.000000f), std::optional<float>(7.000000f), false, false, "0 Auto, 1 Background, 2 Decoration, 3 Trigger, 4 Collision, 5 Light, 6 Character, 7 UI.", false, "", {  }, "", std::nullopt },
+            Value(0),
+        };
+        return schema;
+    }
+    static const StorageBinding& StorageBindingOf()
+    {
+        static const StorageBinding binding = MakeComponentStorage<World::SelectionLayerComponent>();
+        return binding;
+    }
+    static const TypeSchema& WeSchema()
+    {
+        static const TypeSchema schema = {
+            TypeId{ "World::SelectionLayerComponent" },
+            "SelectionLayerComponent",
+            WE_SCHEMA_ABI_VERSION,
+            sizeof(World::SelectionLayerComponent),
+            TypeCategory::Component,
+            {
+                Field_Layer(),
+            },
+            &StorageBindingOf(),
+            "Editor",
+            "Overrides automatic viewport selection filtering for this entity.",
+            false,
+            false,
+        };
+        return schema;
+    }
+};
+
+template <>
+struct GeneratedAccess<World::PhysicsPaintSourceComponent>
+{
+    static Value Get_Batch(const void* instance)
+    {
+        const World::PhysicsPaintSourceComponent* self = static_cast<const World::PhysicsPaintSourceComponent*>(instance);
+        return Value(self->Batch);
+    }
+    static void Set_Batch(void* instance, const Value& value)
+    {
+        World::PhysicsPaintSourceComponent* self = static_cast<World::PhysicsPaintSourceComponent*>(instance);
+        self->Batch = std::get<uint64_t>(value);
+    }
+    static const FieldSchema& Field_Batch()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x744B7294660B43D2ull },
+            "Batch",
+            Kind::UInt64,
+            &Get_Batch,
+            &Set_Batch,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, false, false, "Physics paint batch identifier. Zero means unassigned.", false, "", {  }, "", std::nullopt },
+            Value(0),
+        };
+        return schema;
+    }
+    static const StorageBinding& StorageBindingOf()
+    {
+        static const StorageBinding binding = MakeComponentStorage<World::PhysicsPaintSourceComponent>();
+        return binding;
+    }
+    static const TypeSchema& WeSchema()
+    {
+        static const TypeSchema schema = {
+            TypeId{ "World::PhysicsPaintSourceComponent" },
+            "PhysicsPaintSourceComponent",
+            WE_SCHEMA_ABI_VERSION,
+            sizeof(World::PhysicsPaintSourceComponent),
+            TypeCategory::Component,
+            {
+                Field_Batch(),
+            },
+            &StorageBindingOf(),
+            "Physics",
+            "Identifies entities created together by the physics paint tool.",
             false,
             false,
         };
@@ -28847,6 +29084,9 @@ const TypeSchema& WeSchemaOf_WaterBodyComponent() { return GeneratedAccess<World
 const TypeSchema& WeSchemaOf_WeatherSystemComponent() { return GeneratedAccess<World::WeatherSystemComponent>::WeSchema(); }
 const TypeSchema& WeSchemaOf_WeatherVolumeComponent() { return GeneratedAccess<World::WeatherVolumeComponent>::WeSchema(); }
 const TypeSchema& WeSchemaOf_BiomePCGComponent() { return GeneratedAccess<World::BiomePCGComponent>::WeSchema(); }
+const TypeSchema& WeSchemaOf_BehaviorTreeBindingComponent() { return GeneratedAccess<World::BehaviorTreeBindingComponent>::WeSchema(); }
+const TypeSchema& WeSchemaOf_SelectionLayerComponent() { return GeneratedAccess<World::SelectionLayerComponent>::WeSchema(); }
+const TypeSchema& WeSchemaOf_PhysicsPaintSourceComponent() { return GeneratedAccess<World::PhysicsPaintSourceComponent>::WeSchema(); }
 const TypeSchema& WeSchemaOf_BehaviorTreeComponent() { return GeneratedAccess<World::BehaviorTreeComponent>::WeSchema(); }
 const TypeSchema& WeSchemaOf_FoliageInteractionComponent() { return GeneratedAccess<World::FoliageInteractionComponent>::WeSchema(); }
 const TypeSchema& WeSchemaOf_LocalWindComponent() { return GeneratedAccess<World::LocalWindComponent>::WeSchema(); }
@@ -28991,6 +29231,9 @@ const EnumSchema& WeEnumSchemaOf_WeatherType() { return GeneratedEnum<World::Wea
 			WeSchemaOf_WeatherSystemComponent(),
 			WeSchemaOf_WeatherVolumeComponent(),
 			WeSchemaOf_BiomePCGComponent(),
+			WeSchemaOf_BehaviorTreeBindingComponent(),
+			WeSchemaOf_SelectionLayerComponent(),
+			WeSchemaOf_PhysicsPaintSourceComponent(),
 			WeSchemaOf_BehaviorTreeComponent(),
 			WeSchemaOf_FoliageInteractionComponent(),
 			WeSchemaOf_LocalWindComponent(),

@@ -2,28 +2,9 @@
 #include "World/Scene/SelectionFilter.h"
 #include "World/Scene/Scene.h"
 #include "World/Scene/Components.h"
-#include "World/Core/StringPool.h"
-
-#include <algorithm>
-#include <cctype>
-#include <string_view>
 
 namespace World
 {
-	namespace
-	{
-		bool ContainsCaseInsensitive(std::string_view str, std::string_view sub)
-		{
-			if (sub.empty()) return true;
-			if (str.size() < sub.size()) return false;
-			auto it = std::search(str.begin(), str.end(), sub.begin(), sub.end(),
-				[](char ch1, char ch2) {
-					return std::tolower(static_cast<unsigned char>(ch1)) == std::tolower(static_cast<unsigned char>(ch2));
-				});
-			return it != str.end();
-		}
-	}
-
 	void SelectionFilter::SetLayerSelectable(uint32_t layerMask, bool selectable)
 	{
 		if (selectable)
@@ -72,8 +53,8 @@ namespace World
 
 	bool SelectionFilter::CanSelectEntity(Entity entity, const Scene& scene) const
 	{
-		uint32_t layer = ClassifyEntityLayer(entity, scene);
-		if (layer == 0) return false;
+		const uint32_t layer = ClassifyEntityLayer(entity, scene);
+		if (!layer || scene.IsPendingDestroy(entity) || !scene.IsEntityInActiveDataLayers(entity)) return false;
 		if ((m_VisibleMask & layer) == 0) return false;
 		if ((m_LockedMask & layer) != 0) return false;
 		if ((m_SelectableMask & layer) == 0) return false;
@@ -82,89 +63,46 @@ namespace World
 
 	uint32_t SelectionFilter::ClassifyEntityLayer(Entity entity, const Scene& scene)
 	{
+		if (!entity.IsValid() || entity.GetScene() != &scene) return 0;
 		const entt::entity handle = static_cast<entt::entity>(entity);
 		const auto& reg = scene.GetRegistry();
-		if (!reg.valid(handle)) return 0;
-
-		std::string_view name;
-		if (reg.all_of<TagComponent>(handle))
+		if (const auto* layer = reg.try_get<SelectionLayerComponent>(handle))
 		{
-			const auto& tag = reg.get<TagComponent>(handle);
-			name = StringPool::Get().NameOf(tag.Tag);
+			// Selection layers are independent of physics masks, data layers, draw
+			// ordering and the human-readable entity name. Zero means automatic.
+			constexpr uint32_t layers[] = { 0, Layer_Background, Layer_Decor, Layer_Trigger,
+				Layer_Collider, Layer_Light, Layer_Actor, Layer_UI };
+			if (layer->Layer > 0 && layer->Layer < std::size(layers)) return layers[layer->Layer];
 		}
 
-		// 1. UI Check
-		if (ContainsCaseInsensitive(name, "UI") || ContainsCaseInsensitive(name, "Canvas") || ContainsCaseInsensitive(name, "HUD"))
-			return Layer_UI;
-
-		// 2. Light Check
-		if (reg.any_of<DirectionalLightComponent, PointLightComponent, AmbientLightComponent,
-		               PointLight2DComponent, GlobalLight2DComponent, FreeformLight2DComponent>(handle) ||
-		    ContainsCaseInsensitive(name, "Light"))
-		{
+		if (reg.any_of<CharacterControllerComponent, HealthComponent, NavMeshAgentComponent>(handle))
+			return Layer_Actor;
+		if (reg.any_of<DirectionalLightComponent, PointLightComponent, AmbientLightComponent, AreaLightComponent,
+			SpotLight3DComponent, PointLight2DComponent, GlobalLight2DComponent, FreeformLight2DComponent>(handle))
 			return Layer_Light;
-		}
-
-		// 3. Trigger Check
-		bool isTrigger = false;
-		if (reg.all_of<BoxCollider2DComponent>(handle) && reg.get<BoxCollider2DComponent>(handle).IsSensor)
-			isTrigger = true;
-		else if (reg.all_of<CircleCollider2DComponent>(handle) && reg.get<CircleCollider2DComponent>(handle).IsSensor)
-			isTrigger = true;
-		else if (reg.all_of<PolygonCollider2DComponent>(handle) && reg.get<PolygonCollider2DComponent>(handle).IsSensor)
-			isTrigger = true;
-		else if (reg.all_of<CapsuleCollider2DComponent>(handle) && reg.get<CapsuleCollider2DComponent>(handle).IsSensor)
-			isTrigger = true;
-		else if (reg.all_of<CompositeCollider2DComponent>(handle) && reg.get<CompositeCollider2DComponent>(handle).IsSensor)
-			isTrigger = true;
-		else if (reg.any_of<AreaEffector2DComponent, BuoyancyEffector2DComponent, SurfaceEffector2DComponent>(handle))
-			isTrigger = true;
-		else if (ContainsCaseInsensitive(name, "Trigger"))
-			isTrigger = true;
-
-		if (isTrigger)
+		if (reg.any_of<AreaEffector2DComponent, BuoyancyEffector2DComponent, SurfaceEffector2DComponent,
+			NavMeshAreaModifierComponent, WeatherVolumeComponent, PartitionVolumeComponent>(handle))
 			return Layer_Trigger;
 
-		// 4. Collider Check
-		if (reg.any_of<BoxCollider2DComponent, CircleCollider2DComponent, CapsuleCollider2DComponent,
-		               PolygonCollider2DComponent, ChainCollider2DComponent, CompositeCollider2DComponent,
-		               BoxCollider3DComponent, SphereCollider3DComponent, CapsuleCollider3DComponent,
-		               MeshCollider3DComponent>(handle) ||
-		    ContainsCaseInsensitive(name, "Collider"))
-		{
-			return Layer_Collider;
-		}
-
-		// 5. Background Check
-		if (reg.all_of<ParallaxLayerComponent>(handle) ||
-		    ContainsCaseInsensitive(name, "Background") ||
-		    ContainsCaseInsensitive(name, "BG") ||
-		    ContainsCaseInsensitive(name, "Backdrop"))
-		{
-			return Layer_Background;
-		}
-
-		// 6. Decor Check
-		if (reg.all_of<TilemapComponent>(handle) ||
-		    ContainsCaseInsensitive(name, "Decor") ||
-		    ContainsCaseInsensitive(name, "Prop") ||
-		    ContainsCaseInsensitive(name, "Environment"))
-		{
-			return Layer_Decor;
-		}
-
-		// 7. Actor Check
-		if (reg.any_of<CharacterControllerComponent, HealthComponent, SmartObjectComponent,
-		               RigidBody2DComponent, RigidBody3DComponent, MeshRendererComponent,
-		               SkinnedMeshRendererComponent, SpriteComponent, SpriteAnimatorComponent>(handle) ||
-		    ContainsCaseInsensitive(name, "Actor") ||
-		    ContainsCaseInsensitive(name, "Player") ||
-		    ContainsCaseInsensitive(name, "Enemy") ||
-		    ContainsCaseInsensitive(name, "NPC"))
-		{
+		const auto sensor = [](const auto* collider) { return collider && collider->IsSensor; };
+		const auto* body3D = reg.try_get<RigidBody3DComponent>(handle);
+		if (sensor(body3D) || sensor(reg.try_get<BoxCollider2DComponent>(handle))
+			|| sensor(reg.try_get<CircleCollider2DComponent>(handle)) || sensor(reg.try_get<PolygonCollider2DComponent>(handle))
+			|| sensor(reg.try_get<ChainCollider2DComponent>(handle)) || sensor(reg.try_get<CapsuleCollider2DComponent>(handle))
+			|| sensor(reg.try_get<CompositeCollider2DComponent>(handle)))
+			return Layer_Trigger;
+		const auto* body2D = reg.try_get<RigidBody2DComponent>(handle);
+		if ((body2D && body2D->Type != RigidBody2DComponent::BodyType::Static)
+			|| (body3D && body3D->Type != RigidBody3DComponent::MotionType::Static))
 			return Layer_Actor;
-		}
-
-		return Layer_Actor;
+		if (reg.any_of<BoxCollider2DComponent, CircleCollider2DComponent, CapsuleCollider2DComponent,
+			PolygonCollider2DComponent, ChainCollider2DComponent, CompositeCollider2DComponent,
+			BoxCollider3DComponent, SphereCollider3DComponent, CapsuleCollider3DComponent,
+			MeshCollider3DComponent, NavMeshObstacleComponent>(handle))
+			return Layer_Collider;
+		if (reg.all_of<ParallaxLayerComponent>(handle)) return Layer_Background;
+		if (reg.any_of<SmartObjectComponent, SkinnedMeshRendererComponent, SpriteAnimatorComponent>(handle))
+			return Layer_Actor;
+		return Layer_Decor;
 	}
 }

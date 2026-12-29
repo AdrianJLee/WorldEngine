@@ -6,6 +6,7 @@
 
 #include <glm/glm.hpp>
 #include <memory>
+#include <filesystem>
 #include <unordered_map>
 
 namespace World
@@ -45,6 +46,7 @@ namespace World
 		static void ClearLocalWinds();
 		static size_t GetLocalWindCount();
 
+		static std::filesystem::path ResolveAssetPath(const std::string& logical);
 		static std::shared_ptr<FoliageData> GetOrCreateFoliageData(const AssetRef& asset);
 		static void ClearCache();
 	};

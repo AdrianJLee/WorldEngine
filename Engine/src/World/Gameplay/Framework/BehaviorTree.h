@@ -41,6 +41,8 @@ namespace World::Gameplay
 		Blackboard& Board;
 		float Dt = 0.0f;
 		uint8_t CurrentDepth = 0;
+		// Every nested context writes to the same execution record for this tick.
+		uint32_t* RunningNode = nullptr;
 
 		static Blackboard& GetFallbackBoard()
 		{
@@ -71,8 +73,16 @@ namespace World::Gameplay
 		virtual void OnAbort(BehaviorContext& ctx) { (void)ctx; }
 		virtual void Reset(BehaviorContext& ctx) { (void)ctx; }
 
-		uint16_t GetNodeId() const { return m_NodeId; }
-		void SetNodeId(uint16_t id) { m_NodeId = id; }
+		NodeStatus TickTracked(BehaviorContext& ctx)
+		{
+			const NodeStatus status = Tick(ctx);
+			if (ctx.RunningNode && !*ctx.RunningNode && status == NodeStatus::Running)
+				*ctx.RunningNode = m_NodeId;
+			return status;
+		}
+
+		uint32_t GetNodeId() const { return m_NodeId; }
+		void SetNodeId(uint32_t id) { m_NodeId = id; }
 		const std::string& GetName() const { return m_Name; }
 		void SetName(const std::string& name) { m_Name = name; }
 
@@ -84,7 +94,7 @@ namespace World::Gameplay
 		void SetParentComposite(CompositeNode* p) { m_Parent = p; }
 
 	private:
-		uint16_t m_NodeId = 0;
+		uint32_t m_NodeId = 0;
 		uint16_t m_ChildIndex = 0;
 		uint8_t m_Depth = 0;
 		CompositeNode* m_Parent = nullptr;

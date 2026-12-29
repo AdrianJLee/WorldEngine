@@ -33,7 +33,9 @@ namespace World::Modules
 			return false;
 		}
 
-		std::filesystem::path s_LastReloadTarget;
+		// The unload and load steps can straddle a project's first build.
+		// Only the rollback copy belongs to the previous image.
+		std::filesystem::path s_LastRollback;
 	}
 
 	bool GameModuleReload::IsUnloaded(const WorldContext& context)
@@ -70,15 +72,12 @@ namespace World::Modules
 			out.Message = "Game module is not loaded";
 			return false;
 		}
-		std::filesystem::path target = GameModuleHost::ResolveDefaultPath();
-		if (target.empty() || !std::filesystem::exists(target))
-			target = loaded;
-		s_LastReloadTarget = target;
-		out.ModulePath = target.string();
+		out.ModulePath = loaded.string();
 
 		const std::filesystem::path rollback = loaded.parent_path() / RollbackFileName();
 		std::error_code copyError;
-		std::filesystem::copy_file(loaded, rollback, std::filesystem::copy_options::overwrite_existing, copyError);
+		if (loaded != rollback)
+			std::filesystem::copy_file(loaded, rollback, std::filesystem::copy_options::overwrite_existing, copyError);
 		if (copyError)
 			out.Diagnostics.push_back("rollback copy failed: " + copyError.message());
 		else
@@ -91,6 +90,7 @@ namespace World::Modules
 			out.Message = "unload failed: " + error;
 			return false;
 		}
+		s_LastRollback = copyError ? std::filesystem::path{} : rollback;
 		out.ModuleUnloaded = true;
 		out.Message = "Game module unloaded, file can be rebuilt";
 		return true;
@@ -115,9 +115,7 @@ namespace World::Modules
 			return false;
 		}
 
-		std::filesystem::path path = s_LastReloadTarget;
-		if (path.empty() || !std::filesystem::exists(path))
-			path = GameModuleHost::ResolveDefaultPath();
+		const auto path = GameModuleHost::ResolveDefaultPath();
 		out.ModulePath = path.string();
 
 		std::string error;
@@ -126,13 +124,14 @@ namespace World::Modules
 		{
 			if (const WeModule* module = context.Modules().FindById(GameModuleId))
 				out.AbiVersion = module->AbiVersion;
+			s_LastRollback.clear();
 			out.Message = "Game module loaded";
 			return true;
 		}
 
 		out.Message = "load failed: " + error;
-		const std::filesystem::path rollback = path.parent_path() / RollbackFileName();
-		if (!std::filesystem::exists(rollback))
+		const std::filesystem::path rollback = s_LastRollback;
+		if (rollback.empty() || !std::filesystem::exists(rollback))
 		{
 			out.Diagnostics.push_back("no rollback copy at " + rollback.string());
 			return false;
@@ -145,6 +144,7 @@ namespace World::Modules
 			return false;
 		}
 		out.RolledBack = true;
+		out.ModulePath = rollback.string();
 		out.RollbackPath = rollback.string();
 		if (const WeModule* module = context.Modules().FindById(GameModuleId))
 			out.AbiVersion = module->AbiVersion;

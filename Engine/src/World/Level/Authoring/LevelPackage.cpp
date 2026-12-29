@@ -15,6 +15,13 @@
 #include <algorithm>
 #include <chrono>
 #include <fstream>
+#include <map>
+#include <mutex>
+#include <stdexcept>
+#include <array>
+#ifdef _WIN32
+#include <share.h>
+#endif
 #include <set>
 #include <unordered_map>
 #include <unordered_set>
@@ -96,6 +103,9 @@ namespace World::Level
 		LevelWorldSettings World;
 		std::vector<DataLayerDefinition> DataLayers;
 		std::vector<EntityDescriptor> Entities;
+		std::string Version;
+		std::string ManifestVersion;
+		std::string CaptureError;
 	};
 
 	namespace
@@ -295,7 +305,7 @@ namespace World::Level
 		return contentRoot / LevelsDirName / id;
 	}
 
-	bool LevelPackage::SaveEntry(std::string* outError) const
+	bool LevelPackage::WriteEntry(const std::filesystem::path& path, std::string* outError) const
 	{
 		try
 		{
@@ -355,7 +365,6 @@ namespace World::Level
 			}
 			out << YAML::EndMap;
 
-			const std::filesystem::path path = m_EntryPath;
 			if (path.empty())
 			{
 				if (outError) *outError = "level entry path is empty";
@@ -371,6 +380,12 @@ namespace World::Level
 				return false;
 			}
 			fout << out.c_str();
+			fout.close();
+			if (!fout || !out.good())
+			{
+				if (outError) *outError = "incomplete level entry: " + path.u8string();
+				return false;
+			}
 			return true;
 		}
 		catch (const std::exception& e)
@@ -380,64 +395,393 @@ namespace World::Level
 		}
 	}
 
-	bool LevelPackage::Save(const std::filesystem::path& entryPath, std::string* outError)
+	namespace
 	{
-		const std::filesystem::path previousEntry = m_EntryPath;
-		m_EntryPath = entryPath;
+		namespace fs = std::filesystem;
+		// Serialize publication and recovery in this process. Other editor processes
+		// also take an exclusive handle on the journal while publishing on Windows.
+		std::recursive_mutex s_LevelFiles;
+		using Versions = std::map<std::string, std::string>;
+		constexpr const char* kManifest = "@entry";
 
-		if (m_Impl->Id.empty())
-			m_Impl->Id = entryPath.stem().string();
-
-		if (!SaveEntry(outError))
+		void Require(bool ok, const std::string& detail)
 		{
-			m_EntryPath = previousEntry;
-			return false;
+			if (!ok) throw std::runtime_error(detail);
 		}
 
+		bool SingleName(const std::string& name)
+		{
+			return !name.empty() && name != "." && name != ".."
+				&& name.find_first_of("/\\:\r\n") == std::string::npos
+				&& name.find('\0') == std::string::npos && name.back() != '.' && name.back() != ' ';
+		}
+
+		void HashBytes(uint64_t& hash, const char* bytes, size_t count)
+		{
+			for (size_t i = 0; i != count; ++i)
+			{
+				hash ^= static_cast<unsigned char>(bytes[i]);
+				hash *= 1099511628211ull;
+			}
+		}
+
+		std::string FileVersion(const fs::path& file)
+		{
+			if (!fs::exists(file)) return {};
+			Require(fs::is_regular_file(file) && !fs::is_symlink(file), "Invalid file: " + file.u8string());
+			std::ifstream input(file, std::ios::binary);
+			Require(input.is_open(), "Cannot read: " + file.u8string());
+			uint64_t hash = 14695981039346656037ull;
+			std::array<char, 16384> buffer;
+			while (input)
+			{
+				input.read(buffer.data(), buffer.size());
+				HashBytes(hash, buffer.data(), static_cast<size_t>(input.gcount()));
+			}
+			Require(input.eof() && !input.bad(), "Incomplete read: " + file.u8string());
+			return std::to_string(hash);
+		}
+
+		fs::path EntityFolder(const fs::path& entry, const std::string& id)
+		{
+			Require(SingleName(id), "Invalid level identifier: " + id);
+			const auto levels = entry.parent_path().parent_path() / LevelPackage::LevelsDirName;
+			const auto content = levels / fs::u8path(id);
+			const auto entities = content / kEntitiesDirName;
+			Require(!fs::is_symlink(levels) && !fs::is_symlink(content) && !fs::is_symlink(entities),
+				"Refusing linked level directory: " + entities.u8string());
+			return entities;
+		}
+
+		Versions FilesOnDisk(const fs::path& entry, const std::string& id)
+		{
+			Versions files;
+			const auto manifest = FileVersion(entry);
+			if (!manifest.empty()) files.emplace(kManifest, manifest);
+			if (!id.empty())
+			{
+				const fs::path folder = EntityFolder(entry, id);
+				if (fs::exists(folder))
+					for (const auto& item : fs::directory_iterator(folder))
+						if (item.path().extension() == kEntityExtension)
+							files.emplace(item.path().filename().u8string(), FileVersion(item.path()));
+			}
+			return files;
+		}
+
+		std::string VersionOf(const Versions& files)
+		{
+			if (files.empty()) return "missing";
+			uint64_t hash = 14695981039346656037ull;
+			for (const auto& [name, version] : files)
+			{
+				HashBytes(hash, name.c_str(), name.size() + 1);
+				HashBytes(hash, version.c_str(), version.size() + 1);
+			}
+			return std::to_string(hash);
+		}
+
+		struct Journal
+		{
+			fs::path Entry, Work;
+			std::string Id;
+			Versions Before, After;
+			std::unique_ptr<FILE, decltype(&std::fclose)> Lock { nullptr, &std::fclose };
+
+			explicit Journal(const fs::path& entry) : Entry(entry), Work(entry)
+			{
+				Work += ".saving";
+			}
+
+			void Acquire()
+			{
+				Require(!fs::is_symlink(Work), "Invalid transaction location: " + Work.u8string());
+				const auto path = Work / "lock";
+#ifdef _WIN32
+				Lock.reset(_wfsopen(path.c_str(), L"a+b", _SH_DENYRW));
+#else
+				Lock.reset(std::fopen(path.c_str(), "a+b"));
+#endif
+				Require(!!Lock, "Level save in progress: " + Work.u8string());
+			}
+
+			fs::path Target(const std::string& name) const
+			{
+				if (name == kManifest) return Entry;
+				Require(SingleName(name) && fs::u8path(name).extension() == kEntityExtension,
+					"Invalid level journal member: " + name);
+				return EntityFolder(Entry, Id) / fs::u8path(name);
+			}
+
+			void PublishPlan()
+			{
+				YAML::Emitter plan;
+				plan << YAML::BeginMap << YAML::Key << "entry" << YAML::Value << Entry.filename().u8string()
+					<< YAML::Key << "id" << YAML::Value << Id;
+				auto write = [&](const char* label, const Versions& files)
+				{
+					plan << YAML::Key << label << YAML::Value << YAML::BeginMap;
+					for (const auto& [key, value] : files)
+						plan << YAML::Key << key << YAML::Value << value;
+					plan << YAML::EndMap;
+				};
+				write("before", Before);
+				write("after", After);
+				plan << YAML::EndMap;
+				std::ofstream stream(Work / "plan.tmp", std::ios::binary);
+				stream << plan.c_str();
+				stream.close();
+				Require(plan.good() && stream.good(), "Could not write the level transaction plan");
+				fs::rename(Work / "plan.tmp", Work / "plan.yaml");
+			}
+
+			void Record(const char* phase, const std::string& name)
+			{
+				std::ofstream stream(Work / "progress", std::ios::app | std::ios::binary);
+				stream << phase << '\t' << name << '\n';
+				stream.close();
+				Require(stream.good(), "Could not record level transaction progress");
+			}
+
+			void Finish()
+			{
+				Lock.reset();
+				// A completed journal can safely be cleaned up again on the next open.
+				std::error_code ec;
+				fs::remove_all(Work, ec);
+			}
+
+			void Rollback()
+			{
+				// Only reclaim files this transaction published. A third version
+				// belongs to a concurrent writer, so leave both it and our backup.
+				std::set<std::string> names;
+				for (const auto& file : Before) names.insert(file.first);
+				for (const auto& file : After) names.insert(file.first);
+				for (const std::string& name : names)
+				{
+					const auto target = Target(name);
+					const auto backup = Work / "old" / fs::u8path(name);
+					const auto staged = Work / "new" / fs::u8path(name);
+					const bool backedUp = fs::exists(backup);
+					if (!backedUp && Before.count(name)) continue;
+					const bool published = After.count(name) && !fs::exists(staged);
+					if (!backedUp && !published) continue;
+					if (backedUp)
+						Require(Before.count(name) && FileVersion(backup) == Before.at(name),
+							"Backup changed, kept both versions: " + backup.u8string());
+					if (fs::exists(target))
+					{
+						Require(published && FileVersion(target) == After.at(name),
+							"External change detected, kept both versions: " + target.u8string());
+						fs::rename(target, staged);
+					}
+					if (backedUp) fs::rename(backup, target);
+					Record("restored", name);
+				}
+			}
+
+			void Recover()
+			{
+				if (!fs::exists(Work)) return;
+				Acquire();
+				std::string marker;
+				{
+					std::ifstream input(Work / "staging", std::ios::binary);
+					std::getline(input, marker);
+				}
+				Require(marker == "WorldEngine LevelPackage v1" && !fs::is_symlink(Work / "new")
+					&& !fs::is_symlink(Work / "old"), "Unrecognized save workspace: " + Work.u8string());
+				if (fs::exists(Work / "plan.yaml") && !fs::exists(Work / "committed"))
+				{
+					std::ifstream input(Work / "plan.yaml", std::ios::binary);
+					const auto plan = YAML::Load(input);
+					Require(plan["entry"].as<std::string>() == Entry.filename().u8string(),
+						"Level transaction entry mismatch");
+					Id = plan["id"].as<std::string>();
+					Before = plan["before"].as<Versions>();
+					After = plan["after"].as<Versions>();
+					Require(After.count(kManifest) != 0, "Incomplete transaction plan");
+					Rollback();
+				}
+				Finish();
+			}
+		};
+	}
+
+	const std::string& LevelPackage::LoadedVersion() const { return m_Impl->Version; }
+
+	std::string LevelPackage::DiskVersion(const std::filesystem::path& entryPath, const std::string& id)
+	{
 		try
 		{
-			const std::filesystem::path entitiesDir = ContentDir() / kEntitiesDirName;
-			std::filesystem::create_directories(entitiesDir);
+			std::lock_guard<std::recursive_mutex> guard(s_LevelFiles);
+			return VersionOf(FilesOnDisk(entryPath, id));
+		}
+		catch (const std::exception&) { return "unreadable"; }
+	}
 
-			std::set<std::string> liveFiles;
-			for (const auto& entity : m_Impl->Entities)
+	bool LevelPackage::SaveFiles(const std::filesystem::path& entry, bool entryOnly,
+		const std::string& expectedVersion, std::string* outError) const
+	{
+		std::lock_guard<std::recursive_mutex> guard(s_LevelFiles);
+		Journal journal(entry);
+		bool ownsWorkspace = false, publishing = false;
+		try
+		{
+			Require(!entry.empty() && SingleName(m_Impl->Id), "Invalid level path or identifier");
+			Require(entryOnly || m_Impl->CaptureError.empty(), m_Impl->CaptureError);
+			journal.Recover();
+			journal.After.clear();
+			journal.Id = entryOnly ? std::string() : m_Impl->Id;
+			journal.Before = FilesOnDisk(entry, journal.Id);
+			const auto before = VersionOf(journal.Before);
+			Require(expectedVersion.empty() || before == expectedVersion,
+				"Level changed on disk. Compare or save a copy: " + entry.u8string());
+			if (!entryOnly)
 			{
-				const std::string filename = std::to_string(entity.EntityUUID) + kEntityExtension;
-				liveFiles.insert(filename);
-				const std::filesystem::path entityPath = entitiesDir / filename;
-				if (!const_cast<EntityDescriptor&>(entity).Save(entityPath, outError))
-					return false;
+				Require(journal.Before.empty() || journal.Before.count(kManifest),
+					"An existing entity folder has no matching level entry: " + entry.u8string());
+				if (journal.Before.count(kManifest))
+				{
+					LevelPackage existing;
+					std::string error;
+					if (!existing.Load(entry, &error)) throw std::runtime_error("Cannot replace invalid level: " + error);
+					Require(existing.GetId() == m_Impl->Id, "Target level identifier differs from its entry");
+				}
 			}
 
-			for (const auto& entry : std::filesystem::directory_iterator(entitiesDir))
+			if (entry.has_parent_path()) fs::create_directories(entry.parent_path());
+			Require(fs::create_directory(journal.Work), "Cannot reserve level transaction workspace");
+			ownsWorkspace = true;
+			journal.Acquire();
+			std::ofstream marker(journal.Work / "staging", std::ios::binary);
+			marker << "WorldEngine LevelPackage v1";
+			marker.close();
+			Require(marker.good(), "Cannot write level transaction marker");
+			const auto next = journal.Work / "new";
+			fs::create_directories(next);
+			fs::create_directories(journal.Work / "old");
+			std::string error;
+			if (!WriteEntry(next / kManifest, &error)) throw std::runtime_error(error);
+			LevelPackage check;
+			if (!check.LoadEntry(next / kManifest, &error)) throw std::runtime_error(error);
+			Require(check.GetId() == m_Impl->Id && check.GetDataLayers().size() == m_Impl->DataLayers.size(),
+				"Staged level manifest did not round trip");
+			journal.After.emplace(kManifest, FileVersion(next / kManifest));
+			if (!entryOnly)
 			{
-				if (!entry.is_regular_file() || entry.path().extension() != kEntityExtension)
-					continue;
-				if (liveFiles.count(entry.path().filename().string()) != 0)
-					continue;
-				std::error_code removeError;
-				std::filesystem::remove(entry.path(), removeError);
+				for (const auto& entity : m_Impl->Entities)
+				{
+					EntityDescriptor descriptor = entity;
+					descriptor.RefreshDerivedFromDocument();
+					Require(descriptor.EntityUUID && (!entity.EntityUUID || descriptor.EntityUUID == entity.EntityUUID),
+						"Missing or inconsistent entity UUID");
+					const auto name = std::to_string(descriptor.EntityUUID) + kEntityExtension;
+					Require(!journal.After.count(name), "Duplicate entity UUID: " + name);
+					const auto staged = next / name;
+					if (!descriptor.Save(staged, &error)) throw std::runtime_error(error);
+					EntityDescriptor loaded;
+					if (!loaded.Load(staged, &error)) throw std::runtime_error(error);
+					const auto stagedEntity = YAML::Load(loaded.DocumentYaml)["Entities"][0];
+					const auto sourceEntity = YAML::Load(descriptor.DocumentYaml)["Entities"][0];
+					Require(loaded.EntityUUID == descriptor.EntityUUID && loaded.ChunkID == descriptor.ChunkID
+						&& loaded.DataLayerMask == descriptor.DataLayerMask && loaded.Name == descriptor.Name
+						&& YAML::Dump(stagedEntity) == YAML::Dump(sourceEntity), "Entity verification failed: " + name);
+					journal.After.emplace(name, FileVersion(staged));
+				}
+				fs::create_directories(EntityFolder(entry, journal.Id));
 			}
+			Require(FilesOnDisk(entry, journal.Id) == journal.Before, "Level changed while staging: " + entry.u8string());
+			journal.PublishPlan();
+			publishing = true;
+			std::set<std::string> entities;
+			for (const auto& pair : journal.Before) entities.insert(pair.first);
+			for (const auto& pair : journal.After) entities.insert(pair.first);
+			entities.erase(kManifest);
+			auto publish = [&](const std::string& name)
+			{
+				const auto target = journal.Target(name);
+				const auto backup = journal.Work / "old" / fs::u8path(name);
+				if (journal.Before.count(name))
+				{
+					const bool unchanged = journal.After.count(name) && journal.After.at(name) == journal.Before.at(name);
+					// A read-only level also protects entity-only edits when its manifest is unchanged.
+					if (unchanged && name != kManifest) return;
+					Require(FileVersion(target) == journal.Before.at(name), "External change: " + target.u8string());
+					const auto permissions = fs::status(target).permissions();
+					Require(permissions != fs::perms::unknown && (permissions & fs::perms::owner_write) != fs::perms::none,
+						"Read-only: " + target.u8string());
+					if (unchanged) return;
+					fs::rename(target, backup);
+					journal.Record("backed-up", name);
+					Require(FileVersion(backup) == journal.Before.at(name), "External change: " + target.u8string());
+				}
+				if (journal.After.count(name))
+				{
+					Require(!fs::exists(target), "Target already exists: " + target.u8string());
+					fs::rename(next / fs::u8path(name), target);
+					journal.Record("published", name);
+				}
+			};
+			for (const auto& name : entities) publish(name);
+			publish(kManifest);
+			Require(FilesOnDisk(entry, journal.Id) == journal.After, "Level changed during publication");
+			std::ofstream commit(journal.Work / "committed", std::ios::binary);
+			commit.close();
+			Require(commit.good(), "Could not commit level transaction");
+			publishing = false;
+			journal.Finish();
+			m_Impl->ManifestVersion = VersionOf({ { kManifest, journal.After.at(kManifest) } });
+			m_Impl->Version = entryOnly ? std::string() : VersionOf(journal.After);
+			if (outError) outError->clear();
 			return true;
 		}
-		catch (const std::exception& e)
+		catch (const std::exception& failure)
 		{
-			if (outError) *outError = e.what();
+			std::string detail = failure.what();
+			if (ownsWorkspace)
+			{
+				try
+				{
+					if (publishing) journal.Rollback();
+					journal.Finish();
+				}
+				catch (const std::exception& restore)
+				{
+					detail += ". Recovery pending in " + journal.Work.u8string() + ": " + restore.what();
+				}
+			}
+			if (outError) *outError = detail;
 			return false;
 		}
+	}
+
+	bool LevelPackage::SaveEntry(std::string* outError) const
+	{
+		return SaveFiles(m_EntryPath, true, m_Impl->ManifestVersion, outError);
+	}
+
+	bool LevelPackage::Save(const std::filesystem::path& entryPath, std::string* outError,
+		const std::string& expectedVersion)
+	{
+		if (m_Impl->Id.empty()) m_Impl->Id = entryPath.stem().u8string();
+		const auto& expected = expectedVersion.empty() && m_EntryPath == entryPath ? m_Impl->Version : expectedVersion;
+		if (!SaveFiles(entryPath, false, expected, outError)) return false;
+		m_EntryPath = entryPath;
+		return true;
 	}
 
 	bool LevelPackage::LoadEntry(const std::filesystem::path& entryPath, std::string* outError)
 	{
-		if (!std::filesystem::is_regular_file(entryPath))
-		{
-			if (outError) *outError = "level entry not found: " + entryPath.u8string();
-			return false;
-		}
-
+		std::lock_guard<std::recursive_mutex> guard(s_LevelFiles);
 		try
 		{
-			YAML::Node root = YAML::LoadFile(entryPath.string());
+			Journal(entryPath).Recover();
+			Require(fs::is_regular_file(entryPath), "Level entry not found: " + entryPath.u8string());
+			const auto manifestVersion = VersionOf(FilesOnDisk(entryPath, {}));
+			std::ifstream input(entryPath, std::ios::binary);
+			YAML::Node root = YAML::Load(input);
 			if (!root || !root.IsMap())
 			{
 				if (outError) *outError = "level entry is not a map: " + entryPath.u8string();
@@ -448,6 +792,7 @@ namespace World::Level
 			m_Impl->Id = root["Id"] ? root["Id"].as<std::string>("") : std::string();
 			if (m_Impl->Id.empty())
 				m_Impl->Id = entryPath.stem().string();
+			Require(SingleName(m_Impl->Id), "Invalid level identifier: " + m_Impl->Id);
 			m_Impl->Name = root["Name"] ? root["Name"].as<std::string>("") : std::string();
 			if (m_Impl->Name.empty())
 				m_Impl->Name = m_Impl->Id;
@@ -500,6 +845,10 @@ namespace World::Level
 			NormalizeDataLayers(m_Impl->DataLayers);
 
 			m_Impl->Entities.clear();
+			m_Impl->CaptureError.clear();
+			m_Impl->Version.clear();
+			Require(manifestVersion == VersionOf(FilesOnDisk(entryPath, {})), "Level entry changed while loading");
+			m_Impl->ManifestVersion = manifestVersion;
 			return true;
 		}
 		catch (const std::exception& error)
@@ -517,6 +866,7 @@ namespace World::Level
 	bool LevelPackage::LoadWithProgress(const std::filesystem::path& entryPath,
 		std::atomic<size_t>* outDone, std::atomic<size_t>* outTotal, std::string* outError)
 	{
+		std::lock_guard<std::recursive_mutex> guard(s_LevelFiles);
 		if (outDone) outDone->store(0, std::memory_order_relaxed);
 		if (outTotal) outTotal->store(0, std::memory_order_relaxed);
 		if (!LoadEntry(entryPath, outError))
@@ -524,7 +874,10 @@ namespace World::Level
 
 		try
 		{
-			const std::filesystem::path entitiesDir = ContentDir() / kEntitiesDirName;
+			const auto version = FilesOnDisk(entryPath, GetId());
+			Require(version.count(kManifest) && VersionOf({ { kManifest, version.at(kManifest) } }) == m_Impl->ManifestVersion,
+				"Level changed while loading");
+			const std::filesystem::path entitiesDir = EntityFolder(entryPath, GetId());
 			if (std::filesystem::exists(entitiesDir))
 			{
 				std::vector<std::filesystem::path> entityFiles;
@@ -535,17 +888,21 @@ namespace World::Level
 				}
 				if (outTotal)
 					outTotal->store(entityFiles.size(), std::memory_order_release);
+				std::unordered_set<uint64_t> ids;
 				m_Impl->Entities.reserve(entityFiles.size());
 				for (size_t i = 0; i < entityFiles.size(); ++i)
 				{
 					EntityDescriptor entity;
 					if (!entity.Load(entityFiles[i], outError))
 						return false;
+					Require(entity.EntityUUID && ids.insert(entity.EntityUUID).second, "Missing or duplicate UUID: " + entityFiles[i].u8string());
 					m_Impl->Entities.push_back(std::move(entity));
 					if (outDone)
 						outDone->store(i + 1, std::memory_order_release);
 				}
 			}
+			Require(version == FilesOnDisk(entryPath, GetId()), "Level changed while loading");
+			m_Impl->Version = VersionOf(version);
 			return true;
 		}
 		catch (const std::exception& error)
@@ -619,6 +976,7 @@ namespace World::Level
 
 	void LevelPackage::CaptureFromScene(Scene& scene, const std::string& levelName, uint32_t gridCellSize)
 	{
+		m_Impl->CaptureError.clear();
 		m_Impl->Name = levelName;
 		m_Impl->Partition.GridCellSize = gridCellSize > 0 ? gridCellSize : 64;
 		m_Impl->Entities.clear();
@@ -770,7 +1128,10 @@ namespace World::Level
 			EntityDescriptor descriptor;
 			std::string documentError;
 			if (!SceneSerializer::SerializeEntityDocumentToYaml(entity, &descriptor.DocumentYaml, &documentError))
-				continue;
+			{
+				m_Impl->CaptureError = "Could not capture an entity: " + documentError;
+				return;
+			}
 			descriptor.RefreshDerivedFromDocument();
 			m_Impl->Entities.push_back(std::move(descriptor));
 		}

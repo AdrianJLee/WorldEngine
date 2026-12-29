@@ -109,7 +109,7 @@ namespace World::Gameplay
 			BehaviorContext childCtx = ctx;
 			childCtx.CurrentDepth = depth + 1;
 
-			NodeStatus status = child ? child->Tick(childCtx) : NodeStatus::Failure;
+			NodeStatus status = child ? child->TickTracked(childCtx) : NodeStatus::Failure;
 			if (status == NodeStatus::Running)
 			{
 				ctx.Component.Status = BehaviorStatus::Running;
@@ -159,7 +159,7 @@ namespace World::Gameplay
 			BehaviorContext childCtx = ctx;
 			childCtx.CurrentDepth = depth + 1;
 
-			NodeStatus status = child ? child->Tick(childCtx) : NodeStatus::Failure;
+			NodeStatus status = child ? child->TickTracked(childCtx) : NodeStatus::Failure;
 			if (status == NodeStatus::Running)
 			{
 				ctx.Component.Status = BehaviorStatus::Running;
@@ -200,7 +200,7 @@ namespace World::Gameplay
 
 			BehaviorContext childCtx = ctx;
 			childCtx.CurrentDepth = ctx.CurrentDepth + 1;
-			NodeStatus s = child->Tick(childCtx);
+			NodeStatus s = child->TickTracked(childCtx);
 			if (s == NodeStatus::Running)
 				anyRunning = true;
 			else if (s == NodeStatus::Success)
@@ -278,7 +278,7 @@ namespace World::Gameplay
 
 		BehaviorContext childCtx = ctx;
 		childCtx.CurrentDepth = ctx.CurrentDepth + 1;
-		return m_Child->Tick(childCtx);
+		return m_Child->TickTracked(childCtx);
 	}
 
 	void BehaviorDecorator::OnAbort(BehaviorContext& ctx)
@@ -522,7 +522,7 @@ namespace World::Gameplay
 		}
 
 		ctx.CurrentDepth = 0;
-		NodeStatus status = m_Root->Tick(ctx);
+		NodeStatus status = m_Root->TickTracked(ctx);
 		if (status == NodeStatus::Running)
 		{
 			ctx.Component.Status = BehaviorStatus::Running;

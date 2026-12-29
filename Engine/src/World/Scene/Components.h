@@ -2952,8 +2952,8 @@ namespace World
 				Doc("Vertex resolution per terrain chunk quad (e.g. 64x64)."));
 			WE_FIELD(LodDistanceRatio, Float, Range(0.5f, 10.0f),
 				Doc("Distance transition ratio for chunk CDLOD transitions."));
-			WE_FIELD(LayerCount, UInt32, Range(1, 4),
-				Doc("Number of active splat material layers (1 to 4)."));
+			WE_FIELD(LayerCount, UInt32, ReadOnly, Default(4),
+				Doc("WTER v1 always uses four RGBA material slots. Legacy counts are preserved but do not enable or disable layers."));
 			WE_FIELD(CastShadow, UInt8, Default(1),
 				Doc("Whether the terrain casts shadows into the scene."));
 			WE_FIELD(ReceiveShadow, UInt8, Default(1),
@@ -4003,6 +4003,47 @@ namespace World
 	static_assert(offsetof(BiomePCGComponent, AutoDeformTerrain) == 37, "AutoDeformTerrain offset mismatch");
 	static_assert(offsetof(BiomePCGComponent, LivePreview) == 38, "LivePreview offset mismatch");
 
+
+	// A persisted asset reference stays separate from the 64-byte per-frame tree state.
+	struct BehaviorTreeBindingComponent
+	{
+		AssetRef Tree;
+		AssetRef Blackboard;
+
+		WE_SCHEMA_BODY(World, BehaviorTreeBindingComponent, Component)
+			WE_SCHEMA_META(Category("AI"), Doc("Behavior tree asset for this agent. Leave empty to use the registered numeric tree."))
+			WE_FIELD(Tree, Asset, Of("BehaviorTree"), Doc("Behavior tree asset (*.wbt). Takes precedence over TreeAssetId."));
+			WE_FIELD(Blackboard, Asset, Of("Blackboard"), Doc("Optional per-agent blackboard override (*.wbb). Empty uses the tree defaults."));
+		WE_SCHEMA_END
+	};
+	static_assert(sizeof(BehaviorTreeBindingComponent) == 32 && std::is_trivially_copyable_v<BehaviorTreeBindingComponent>);
+	static_assert(offsetof(BehaviorTreeBindingComponent, Tree) == 0);
+	static_assert(offsetof(BehaviorTreeBindingComponent, Blackboard) == 16);
+
+	struct SelectionLayerComponent
+	{
+		uint8_t Layer = 0;
+
+		WE_SCHEMA_BODY(World, SelectionLayerComponent, Component)
+			WE_SCHEMA_META(Category("Editor"), Doc("Overrides automatic viewport selection filtering for this entity."))
+			WE_FIELD(Layer, UInt8, Range(0, 7), Default(0),
+				Doc("0 Auto, 1 Background, 2 Decoration, 3 Trigger, 4 Collision, 5 Light, 6 Character, 7 UI."));
+		WE_SCHEMA_END
+	};
+	static_assert(sizeof(SelectionLayerComponent) == 1 && std::is_trivially_copyable_v<SelectionLayerComponent>);
+	static_assert(offsetof(SelectionLayerComponent, Layer) == 0);
+
+	struct PhysicsPaintSourceComponent
+	{
+		uint64_t Batch = 0;
+
+		WE_SCHEMA_BODY(World, PhysicsPaintSourceComponent, Component)
+			WE_SCHEMA_META(Category("Physics"), Doc("Identifies entities created together by the physics paint tool."))
+			WE_FIELD(Batch, UInt64, Default(0), Doc("Physics paint batch identifier. Zero means unassigned."));
+		WE_SCHEMA_END
+	};
+	static_assert(sizeof(PhysicsPaintSourceComponent) == 8 && std::is_trivially_copyable_v<PhysicsPaintSourceComponent>);
+	static_assert(offsetof(PhysicsPaintSourceComponent, Batch) == 0);
 
 	enum class BehaviorStatus : uint8_t
 	{

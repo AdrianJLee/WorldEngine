@@ -1,5 +1,6 @@
 ﻿#include "wldpch.h"
 #include "World/Gameplay/Framework/Blackboard.h"
+#include "World/Scene/Scene.h"
 #include "World/Utils/Paths.h"
 
 #include <yaml-cpp/yaml.h>
@@ -308,6 +309,89 @@ namespace World::Gameplay
 		return ClearArray(GetKeyId(name));
 	}
 
+	std::string BlackboardAsset::ToYamlString() const
+	{
+		YAML::Emitter out;
+		out << YAML::BeginMap;
+		out << YAML::Key << "FormatVersion" << YAML::Value << 1;
+		out << YAML::Key << "AssetType" << YAML::Value << "Blackboard";
+		out << YAML::Key << "Keys" << YAML::Value << YAML::BeginSeq;
+
+		for (const auto& key : m_KeyDescs)
+		{
+			out << YAML::BeginMap;
+			out << YAML::Key << "Name" << YAML::Value << key.Name;
+			out << YAML::Key << "Type" << YAML::Value << KeyTypeToString(key.Type);
+			out << YAML::Key << "Default";
+			if (std::holds_alternative<bool>(key.DefaultValue))
+				out << YAML::Value << std::get<bool>(key.DefaultValue);
+			else if (std::holds_alternative<int32_t>(key.DefaultValue))
+				out << YAML::Value << std::get<int32_t>(key.DefaultValue);
+			else if (std::holds_alternative<float>(key.DefaultValue))
+				out << YAML::Value << std::get<float>(key.DefaultValue);
+			else if (std::holds_alternative<double>(key.DefaultValue))
+				out << YAML::Value << std::get<double>(key.DefaultValue);
+			else if (std::holds_alternative<glm::vec2>(key.DefaultValue))
+			{
+				const auto& v = std::get<glm::vec2>(key.DefaultValue);
+				out << YAML::Value << YAML::Flow << YAML::BeginSeq << v.x << v.y << YAML::EndSeq;
+			}
+			else if (std::holds_alternative<glm::vec3>(key.DefaultValue))
+			{
+				const auto& v = std::get<glm::vec3>(key.DefaultValue);
+				out << YAML::Value << YAML::Flow << YAML::BeginSeq << v.x << v.y << v.z << YAML::EndSeq;
+			}
+			else if (std::holds_alternative<glm::vec4>(key.DefaultValue))
+			{
+				const auto& v = std::get<glm::vec4>(key.DefaultValue);
+				out << YAML::Value << YAML::Flow << YAML::BeginSeq << v.x << v.y << v.z << v.w << YAML::EndSeq;
+			}
+			else if (std::holds_alternative<uint32_t>(key.DefaultValue))
+				out << YAML::Value << std::get<uint32_t>(key.DefaultValue);
+			else if (std::holds_alternative<std::string>(key.DefaultValue))
+				out << YAML::Value << std::get<std::string>(key.DefaultValue);
+			else if (std::holds_alternative<std::vector<float>>(key.DefaultValue))
+			{
+				out << YAML::Value << YAML::Flow << YAML::BeginSeq;
+				for (float f : std::get<std::vector<float>>(key.DefaultValue)) out << f;
+				out << YAML::EndSeq;
+			}
+			else if (std::holds_alternative<std::vector<int32_t>>(key.DefaultValue))
+			{
+				out << YAML::Value << YAML::Flow << YAML::BeginSeq;
+				for (int32_t i : std::get<std::vector<int32_t>>(key.DefaultValue)) out << i;
+				out << YAML::EndSeq;
+			}
+			else if (std::holds_alternative<std::vector<uint32_t>>(key.DefaultValue))
+			{
+				out << YAML::Value << YAML::Flow << YAML::BeginSeq;
+				for (uint32_t e : std::get<std::vector<uint32_t>>(key.DefaultValue)) out << e;
+				out << YAML::EndSeq;
+			}
+			else if (std::holds_alternative<std::vector<std::string>>(key.DefaultValue))
+			{
+				out << YAML::Value << YAML::Flow << YAML::BeginSeq;
+				for (const auto& s : std::get<std::vector<std::string>>(key.DefaultValue)) out << s;
+				out << YAML::EndSeq;
+			}
+			else if (std::holds_alternative<std::vector<glm::vec3>>(key.DefaultValue))
+			{
+				out << YAML::Value << YAML::BeginSeq;
+				for (const auto& pt : std::get<std::vector<glm::vec3>>(key.DefaultValue))
+				{
+					out << YAML::Flow << YAML::BeginSeq << pt.x << pt.y << pt.z << YAML::EndSeq;
+				}
+				out << YAML::EndSeq;
+			}
+			else
+				out << YAML::Value << 0.0f;
+			out << YAML::EndMap;
+		}
+		out << YAML::EndSeq;
+		out << YAML::EndMap;
+		return out.good() ? std::string(out.c_str()) + "\n" : std::string();
+	}
+
 	bool BlackboardAsset::SaveToFile(const std::string& path, std::string* error) const
 	{
 		try
@@ -319,92 +403,15 @@ namespace World::Gameplay
 				std::filesystem::create_directories(fsPath.parent_path(), ec);
 			}
 
-			YAML::Emitter out;
-			out << YAML::BeginMap;
-			out << YAML::Key << "FormatVersion" << YAML::Value << 1;
-			out << YAML::Key << "AssetType" << YAML::Value << "Blackboard";
-			out << YAML::Key << "Keys" << YAML::Value << YAML::BeginSeq;
-
-			for (const auto& key : m_KeyDescs)
+			const auto bytes = ToYamlString();
+			std::ofstream fout(path, std::ios::binary | std::ios::trunc);
+			fout << bytes;
+			fout.close();
+			if (!fout || bytes.empty())
 			{
-				out << YAML::BeginMap;
-				out << YAML::Key << "Name" << YAML::Value << key.Name;
-				out << YAML::Key << "Type" << YAML::Value << KeyTypeToString(key.Type);
-				out << YAML::Key << "Default";
-				if (std::holds_alternative<bool>(key.DefaultValue))
-					out << YAML::Value << std::get<bool>(key.DefaultValue);
-				else if (std::holds_alternative<int32_t>(key.DefaultValue))
-					out << YAML::Value << std::get<int32_t>(key.DefaultValue);
-				else if (std::holds_alternative<float>(key.DefaultValue))
-					out << YAML::Value << std::get<float>(key.DefaultValue);
-				else if (std::holds_alternative<double>(key.DefaultValue))
-					out << YAML::Value << std::get<double>(key.DefaultValue);
-				else if (std::holds_alternative<glm::vec2>(key.DefaultValue))
-				{
-					const auto& v = std::get<glm::vec2>(key.DefaultValue);
-					out << YAML::Value << YAML::Flow << YAML::BeginSeq << v.x << v.y << YAML::EndSeq;
-				}
-				else if (std::holds_alternative<glm::vec3>(key.DefaultValue))
-				{
-					const auto& v = std::get<glm::vec3>(key.DefaultValue);
-					out << YAML::Value << YAML::Flow << YAML::BeginSeq << v.x << v.y << v.z << YAML::EndSeq;
-				}
-				else if (std::holds_alternative<glm::vec4>(key.DefaultValue))
-				{
-					const auto& v = std::get<glm::vec4>(key.DefaultValue);
-					out << YAML::Value << YAML::Flow << YAML::BeginSeq << v.x << v.y << v.z << v.w << YAML::EndSeq;
-				}
-				else if (std::holds_alternative<uint32_t>(key.DefaultValue))
-					out << YAML::Value << std::get<uint32_t>(key.DefaultValue);
-				else if (std::holds_alternative<std::string>(key.DefaultValue))
-					out << YAML::Value << std::get<std::string>(key.DefaultValue);
-				else if (std::holds_alternative<std::vector<float>>(key.DefaultValue))
-				{
-					out << YAML::Value << YAML::Flow << YAML::BeginSeq;
-					for (float f : std::get<std::vector<float>>(key.DefaultValue)) out << f;
-					out << YAML::EndSeq;
-				}
-				else if (std::holds_alternative<std::vector<int32_t>>(key.DefaultValue))
-				{
-					out << YAML::Value << YAML::Flow << YAML::BeginSeq;
-					for (int32_t i : std::get<std::vector<int32_t>>(key.DefaultValue)) out << i;
-					out << YAML::EndSeq;
-				}
-				else if (std::holds_alternative<std::vector<uint32_t>>(key.DefaultValue))
-				{
-					out << YAML::Value << YAML::Flow << YAML::BeginSeq;
-					for (uint32_t e : std::get<std::vector<uint32_t>>(key.DefaultValue)) out << e;
-					out << YAML::EndSeq;
-				}
-				else if (std::holds_alternative<std::vector<std::string>>(key.DefaultValue))
-				{
-					out << YAML::Value << YAML::Flow << YAML::BeginSeq;
-					for (const auto& s : std::get<std::vector<std::string>>(key.DefaultValue)) out << s;
-					out << YAML::EndSeq;
-				}
-				else if (std::holds_alternative<std::vector<glm::vec3>>(key.DefaultValue))
-				{
-					out << YAML::Value << YAML::BeginSeq;
-					for (const auto& pt : std::get<std::vector<glm::vec3>>(key.DefaultValue))
-					{
-						out << YAML::Flow << YAML::BeginSeq << pt.x << pt.y << pt.z << YAML::EndSeq;
-					}
-					out << YAML::EndSeq;
-				}
-				else
-					out << YAML::Value << 0.0f;
-				out << YAML::EndMap;
-			}
-			out << YAML::EndSeq;
-			out << YAML::EndMap;
-
-			std::ofstream fout(path);
-			if (!fout.is_open())
-			{
-				if (error) *error = "Failed to open file: " + path;
+				if (error) *error = "Failed to write file: " + path;
 				return false;
 			}
-			fout << out.c_str() << "\n";
 			return true;
 		}
 		catch (const std::exception& e)
@@ -416,10 +423,20 @@ namespace World::Gameplay
 
 	bool BlackboardAsset::LoadFromFile(const std::string& path, std::string* error)
 	{
+		std::ifstream in(path, std::ios::binary);
+		if (!in) { if (error) *error = "Cannot read " + path; return false; }
+		std::ostringstream bytes;
+		bytes << in.rdbuf();
+		if (in.bad()) { if (error) *error = "Cannot read " + path; return false; }
+		return FromYamlString(bytes.str(), error, path);
+	}
+
+	bool BlackboardAsset::FromYamlString(const std::string& bytes, std::string* error, const std::string& path)
+	{
 		try
 		{
-			YAML::Node root = YAML::LoadFile(path);
-			if (!root || !root.IsMap())
+			YAML::Node root = YAML::Load(bytes);
+			if (!root || !root.IsMap() || !root["Keys"].IsSequence())
 			{
 				if (error) *error = "Invalid YAML blackboard format: " + path;
 				return false;
@@ -538,30 +555,88 @@ namespace World::Gameplay
 		return s_Instance;
 	}
 
-	std::shared_ptr<Blackboard> BlackboardRegistry::GetOrCreateBlackboard(uint32_t entityId, uint32_t assetId)
+	namespace
+	{
+		// Protected by the singleton's m_Mutex. SceneTrees owns the boards, this
+		// index is non-owning and keeps the exported BlackboardRegistry layout intact.
+		using SceneBoards = std::unordered_map<uint32_t, std::weak_ptr<Blackboard>>;
+		std::unordered_map<uint32_t, SceneBoards> s_LiveBoards;
+
+		uint32_t SceneKey(const Scene& scene)
+		{
+			return (static_cast<uint32_t>(scene.GetSceneGeneration()) << 16) | scene.GetSceneSlot();
+		}
+
+		std::shared_ptr<Blackboard> MakeDefaultBoard()
+		{
+			auto board = std::make_shared<Blackboard>();
+			board->RegisterKey("TargetPos", BlackboardKeyType::Vector3, glm::vec3(0.0f));
+			board->RegisterKey("CoverPos", BlackboardKeyType::Vector3, glm::vec3(0.0f));
+			board->RegisterKey("TargetEntity", BlackboardKeyType::Entity, uint32_t(0));
+			board->RegisterKey("Value", BlackboardKeyType::Float, 0.0f);
+			board->RegisterKey("Tag", BlackboardKeyType::Int32, int32_t(0));
+			board->RegisterKey("HasThreat", BlackboardKeyType::Bool, false);
+			return board;
+		}
+	}
+
+	std::shared_ptr<Blackboard> BlackboardRegistry::BindBlackboard(const Scene& scene, uint32_t entityId,
+		const std::shared_ptr<Blackboard>& authored)
 	{
 		std::lock_guard<std::recursive_mutex> lock(m_Mutex);
-		auto it = m_Boards.find(entityId);
-		if (it != m_Boards.end() && it->second)
-			return it->second;
+		auto& owners = s_LiveBoards[entityId];
+		auto& slot = owners[SceneKey(scene)];
+		auto board = authored ? authored : slot.lock();
+		if (auto pending = m_Boards.find(entityId); pending != m_Boards.end())
+		{
+			if (!board && owners.size() == 1) board = std::move(pending->second);
+			m_Boards.erase(pending);
+		}
+		if (!board) board = MakeDefaultBoard();
+		slot = board;
+		return board;
+	}
 
-		auto board = std::make_shared<Blackboard>();
-		board->RegisterKey("TargetPos", BlackboardKeyType::Vector3, glm::vec3(0.0f));
-		board->RegisterKey("CoverPos", BlackboardKeyType::Vector3, glm::vec3(0.0f));
-		board->RegisterKey("TargetEntity", BlackboardKeyType::Entity, uint32_t(0));
-		board->RegisterKey("Value", BlackboardKeyType::Float, 0.0f);
-		board->RegisterKey("Tag", BlackboardKeyType::Int32, int32_t(0));
-		board->RegisterKey("HasThreat", BlackboardKeyType::Bool, false);
+	std::shared_ptr<Blackboard> BlackboardRegistry::GetBlackboard(const Scene& scene, uint32_t entityId) const
+	{
+		std::lock_guard<std::recursive_mutex> lock(m_Mutex);
+		const auto live = s_LiveBoards.find(entityId);
+		if (live == s_LiveBoards.end()) return {};
+		const auto owner = live->second.find(SceneKey(scene));
+		return owner == live->second.end() ? nullptr : owner->second.lock();
+	}
 
-		m_Boards[entityId] = board;
+	void BlackboardRegistry::RemoveBlackboard(const Scene& scene, uint32_t entityId)
+	{
+		std::lock_guard<std::recursive_mutex> lock(m_Mutex);
+		const auto live = s_LiveBoards.find(entityId);
+		if (live == s_LiveBoards.end()) return;
+		live->second.erase(SceneKey(scene));
+		if (live->second.empty()) s_LiveBoards.erase(live);
+	}
+
+	std::shared_ptr<Blackboard> BlackboardRegistry::GetOrCreateBlackboard(uint32_t entityId, uint32_t /*assetId*/)
+	{
+		std::lock_guard<std::recursive_mutex> lock(m_Mutex);
+		if (s_LiveBoards.count(entityId)) return GetBlackboard(entityId);
+		auto& board = m_Boards[entityId];
+		if (!board) board = MakeDefaultBoard();
 		return board;
 	}
 
 	std::shared_ptr<Blackboard> BlackboardRegistry::GetBlackboard(uint32_t entityId) const
 	{
 		std::lock_guard<std::recursive_mutex> lock(m_Mutex);
-		auto it = m_Boards.find(entityId);
+		if (const auto live = s_LiveBoards.find(entityId); live != s_LiveBoards.end())
+			return live->second.size() == 1 ? live->second.begin()->second.lock() : nullptr;
+		const auto it = m_Boards.find(entityId);
 		return (it != m_Boards.end()) ? it->second : nullptr;
+	}
+
+	void BlackboardRegistry::SetBlackboard(uint32_t entityId, const std::shared_ptr<Blackboard>& board)
+	{
+		std::lock_guard<std::recursive_mutex> lock(m_Mutex);
+		m_Boards[entityId] = board;
 	}
 
 	void BlackboardRegistry::RemoveBlackboard(uint32_t entityId)
@@ -573,6 +648,7 @@ namespace World::Gameplay
 	void BlackboardRegistry::Clear()
 	{
 		std::lock_guard<std::recursive_mutex> lock(m_Mutex);
+		s_LiveBoards.clear();
 		m_Boards.clear();
 	}
 }

@@ -5,6 +5,7 @@
 #include <filesystem>
 
 #include <yaml-cpp/yaml.h>
+#include <algorithm>
 #include <fstream>
 #include <sstream>
 #include <functional>
@@ -15,6 +16,10 @@ namespace World
 	{
 		if (!Modules.empty()) return;
 		Modules = VfxModuleLibrary::CreateDefaultEmitterModuleStack();
+		if (EmitterType == ParticleEmitterType::Line)
+			Modules.erase(std::remove_if(Modules.begin(), Modules.end(), [](const VfxModule& mod) {
+				return mod.Id == "mod.spawn.cone";
+			}), Modules.end());
 
 		for (auto& mod : Modules)
 		{
@@ -46,9 +51,39 @@ namespace World
 			}
 			else if (mod.Id == "mod.spawn.cone")
 			{
-				mod.SetFloat("InitialSpeed", Speed);
-				mod.SetFloat("SpeedVariance", SpeedVariance);
+				// Legacy assets have explicit emitter data and no module stack. Seed the
+				// generated modules from those values so reloading an edit is lossless.
+				switch (EmitterType)
+				{
+				case ParticleEmitterType::Point:
+					mod = VfxModuleLibrary::CreatePointSpawnModule();
+					mod.SetFloat("Speed", Speed);
+					break;
+				case ParticleEmitterType::Sphere:
+					mod = VfxModuleLibrary::CreateSphereSpawnModule();
+					mod.SetFloat("OutwardSpeed", Speed);
+					break;
+				case ParticleEmitterType::Box:
+					mod = VfxModuleLibrary::CreateBoxSpawnModule();
+					mod.SetFloat("Speed", Speed);
+					break;
+				case ParticleEmitterType::Circle:
+					mod = VfxModuleLibrary::CreateRingSpawnModule(1.5f, Speed);
+					break;
+				default:
+					mod.SetFloat("InitialSpeed", Speed);
+					mod.SetFloat("SpeedVariance", SpeedVariance);
+					break;
+				}
 			}
+			else if (mod.Id == "mod.update.vortex_tornado")
+			{
+				mod.SetFloat("VortexStrength", VortexStrength);
+				mod.Enabled = VortexStrength != 0.0f;
+			}
+			else if (mod.Id == "mod.render.sprite")
+				mod = VfxModuleLibrary::CreateSpriteRendererModule(Material.BlendMode == ParticleBlendMode::Additive,
+					FacingMode == ParticleRenderMode::HorizontalQuad, Material.EmissiveBoost);
 		}
 	}
 
@@ -96,6 +131,8 @@ namespace World
 	{
 		switch (type)
 		{
+		case ParticleEmitterType::Line:   return "Line";
+		case ParticleEmitterType::Circle: return "Circle";
 		case ParticleEmitterType::Box:    return "Box";
 		case ParticleEmitterType::Sphere: return "Sphere";
 		case ParticleEmitterType::Cone:   return "Cone";
@@ -106,6 +143,8 @@ namespace World
 
 	static ParticleEmitterType StringToEmitterType(const std::string& str)
 	{
+		if (str == "Line")   return ParticleEmitterType::Line;
+		if (str == "Circle") return ParticleEmitterType::Circle;
 		if (str == "Box")    return ParticleEmitterType::Box;
 		if (str == "Sphere") return ParticleEmitterType::Sphere;
 		if (str == "Cone")   return ParticleEmitterType::Cone;
@@ -611,7 +650,7 @@ out << YAML::EndMap;
 			}
 			if (const auto* spMod = em.FindModule("mod.spawn.point"))
 			{
-				em.Speed = spMod->GetFloat("PointSpeed", em.Speed);
+				em.Speed = spMod->GetFloat("PointSpeed", spMod->GetFloat("Speed", em.Speed));
 				em.EmitterType = ParticleEmitterType::Point;
 			}
 			else if (const auto* scMod = em.FindModule("mod.spawn.cone"))
@@ -626,11 +665,12 @@ out << YAML::EndMap;
 			}
 			else if (const auto* srMod = em.FindModule("mod.spawn.ring"))
 			{
-				em.Speed = srMod->GetFloat("RingSpeed", em.Speed);
+				em.Speed = srMod->GetFloat("RingSpeed", srMod->GetFloat("InitialSpeed", em.Speed));
 				em.EmitterType = ParticleEmitterType::Circle;
 			}
 			else if (const auto* sbMod = em.FindModule("mod.spawn.box"))
 			{
+				em.Speed = sbMod->GetFloat("Speed", em.Speed);
 				em.EmitterType = ParticleEmitterType::Box;
 			}
 			if (const auto* renMod = em.FindModule("mod.render.sprite"))
@@ -763,8 +803,22 @@ out << YAML::EndMap;
 		return DeserializeFromString(strStream.str(), outAsset);
 	}
 
+	static thread_local ParticleAssetRegistry* s_PreviewAssets = nullptr;
+
+	ParticleAssetPreviewScope::ParticleAssetPreviewScope(ParticleSystem& pools, ParticleAssetRegistry& assets) noexcept
+		: m_Pools(pools), m_Previous(s_PreviewAssets)
+	{
+		s_PreviewAssets = &assets;
+	}
+
+	ParticleAssetPreviewScope::~ParticleAssetPreviewScope()
+	{
+		s_PreviewAssets = m_Previous;
+	}
+
 	ParticleAssetRegistry& ParticleAssetRegistry::Get()
 	{
+		if (s_PreviewAssets) return *s_PreviewAssets;
 		static ParticleAssetRegistry s_Instance;
 		return s_Instance;
 	}

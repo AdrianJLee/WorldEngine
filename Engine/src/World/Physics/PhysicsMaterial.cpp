@@ -7,6 +7,7 @@
 #include <cctype>
 #include <cmath>
 #include <fstream>
+#include <sstream>
 #include <string>
 
 namespace World
@@ -54,7 +55,7 @@ namespace World
 		}
 	}
 
-	bool PhysicsMaterial::SaveToFile(const std::string& filepath) const
+	std::string PhysicsMaterial::SerializeYaml() const
 	{
 		YAML::Emitter out;
 		out << YAML::BeginMap;
@@ -64,29 +65,49 @@ namespace World
 		out << YAML::Key << "RestitutionCombine" << YAML::Value << CombineModeToString(RestitutionCombine);
 		out << YAML::EndMap;
 
+		return out.good() ? std::string(out.c_str()) : std::string{};
+	}
+
+	bool PhysicsMaterial::SaveToFile(const std::string& filepath) const
+	{
+		const auto yaml = SerializeYaml();
+		if (yaml.empty()) return false;
 		std::ofstream fout(filepath);
-		if (!fout.is_open())
-			return false;
-		fout << out.c_str();
-		return true;
+		fout << yaml;
+		fout.close();
+		return fout.good();
 	}
 
 	bool PhysicsMaterial::LoadFromFile(const std::string& filepath, PhysicsMaterial& outMaterial)
 	{
+		std::ifstream input(filepath);
+		if (!input) return false;
+		std::ostringstream yaml;
+		yaml << input.rdbuf();
+		return !input.bad() && DeserializeYaml(yaml.str(), outMaterial);
+	}
+
+	bool PhysicsMaterial::DeserializeYaml(const std::string& yaml, PhysicsMaterial& outMaterial)
+	{
 		try
 		{
-			YAML::Node root = YAML::LoadFile(filepath);
-			if (!root || !root.IsMap())
+			const YAML::Node root = YAML::Load(yaml);
+			if (!root || !root.IsMap() || (!root["Friction"] && !root["Restitution"]
+				&& !root["FrictionCombine"] && !root["RestitutionCombine"]))
 				return false;
 
+			PhysicsMaterial parsed;
 			if (root["Friction"])
-				outMaterial.Friction = root["Friction"].as<float>();
+				parsed.Friction = root["Friction"].as<float>();
 			if (root["Restitution"])
-				outMaterial.Restitution = root["Restitution"].as<float>();
+				parsed.Restitution = root["Restitution"].as<float>();
 			if (root["FrictionCombine"] && root["FrictionCombine"].IsScalar())
-				outMaterial.FrictionCombine = CombineModeFromString(root["FrictionCombine"].as<std::string>());
+				parsed.FrictionCombine = CombineModeFromString(root["FrictionCombine"].as<std::string>());
 			if (root["RestitutionCombine"] && root["RestitutionCombine"].IsScalar())
-				outMaterial.RestitutionCombine = CombineModeFromString(root["RestitutionCombine"].as<std::string>());
+				parsed.RestitutionCombine = CombineModeFromString(root["RestitutionCombine"].as<std::string>());
+			if (!std::isfinite(parsed.Friction) || !std::isfinite(parsed.Restitution)
+				|| parsed.Friction < 0 || parsed.Restitution < 0 || parsed.Restitution > 1) return false;
+			outMaterial = parsed;
 			return true;
 		}
 		catch (...)

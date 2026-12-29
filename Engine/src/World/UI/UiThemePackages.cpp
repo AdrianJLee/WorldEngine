@@ -454,8 +454,8 @@ namespace World::UI
 		catch (const std::exception& e) { error = e.what(); return false; }
 	}
 
-	bool InstallUiThemePackage(const std::string& package, const fs::path& root, std::string& logical,
-		std::string& error, const UiDocument* page, const std::string& expectedDigest)
+	static bool PublishThemePackage(const std::string& package, const fs::path& root, std::string& logical,
+		std::string& error, const UiDocument* page, const std::string& expectedDigest, fs::path* backup)
 	{
 		error.clear();
 		try
@@ -484,20 +484,92 @@ namespace World::UI
 			}
 			const auto encoded = YAML::Dump(lock) + "\n";
 			WriteChecked(stage.Directory / "theme.lock.yaml", encoded);
-			if (!fs::exists(destination))
+			const auto lockLogical = (directory / "theme.lock.yaml").generic_u8string();
+			const auto verifyPublished = [&] {
+				const auto lockPath = Within(root, lockLogical);
+				Require(Digest(Read(lockPath), true) == Digest(encoded, true), "Conflicting theme lock: " + lockPath.u8string());
+				VerifyLock(root, info.Theme);
+			};
+			const bool exists = fs::exists(destination);
+			if (backup || !exists)
 			{
 				Graph staged { root };
 				staged.Staging = stage.Directory;
 				ReadPackage(Read(stage.Directory / "theme.lock.yaml"), info.Theme, staged, true);
-				stage.Publish(destination);
+				if (backup)
+				{
+					// Only a freshly inspected package fixes the destination. Never
+					// use a directory or backup path supplied by a damaged lock.
+					Require(expectedDigest == info.Digest && exists && fs::is_directory(destination) &&
+						!fs::is_symlink(fs::symlink_status(destination)), "Cannot repair theme directory: " + destination.u8string());
+					const auto lockPath = Within(root, lockLogical);
+					if (fs::exists(lockPath))
+					{
+						Require(fs::is_regular_file(lockPath), "Invalid theme lock: " + lockPath.u8string());
+						const auto prior = YAML::Load(Read(lockPath));
+						Require(prior.IsMap() && prior["Name"].as<std::string>("") == info.Name &&
+							prior["Version"].as<std::string>("") == info.Version &&
+							prior["Source"].as<std::string>("") == info.Source &&
+							prior["Digest"].as<std::string>("") == info.Digest &&
+							prior["Theme"].as<std::string>("") == info.Theme,
+							"Conflicting theme lock: " + lockPath.u8string());
+					}
+					std::string reason;
+					Require(!VerifyInstalledUiTheme(info.Theme, root, reason),
+						"Theme installation is already valid: " + info.Theme);
+					const auto old = destination.parent_path() /
+						(".theme-backup-" + destination.filename().u8string() + "-" + NewUiKey());
+					Require(!fs::exists(old) && Within(root, directory.generic_u8string()) == destination,
+						"Cannot reserve theme backup: " + old.u8string());
+					fs::rename(destination, old);
+					*backup = old;
+				}
+				try
+				{
+					stage.Publish(destination);
+					verifyPublished();
+				}
+				catch (const std::exception& failure)
+				{
+					if (!backup) throw;
+					// Preserve both trees if an external writer blocks rollback.
+					std::error_code ec;
+					if (stage.Directory.empty())
+						fs::rename(destination, destination.parent_path() / (".theme-failed-" + NewUiKey()), ec);
+					if (!ec && !fs::exists(destination, ec) && !ec)
+					{
+						fs::rename(*backup, destination, ec);
+						if (!ec) backup->clear();
+					}
+					if (!backup->empty())
+						throw std::runtime_error(std::string(failure.what()) + " Original directory: " + backup->u8string());
+					throw;
+				}
 			}
-			const auto lockPath = Within(root, (directory / "theme.lock.yaml").generic_u8string());
-			Require(Digest(Read(lockPath), true) == Digest(encoded, true), "Conflicting theme lock: " + info.Theme);
-			VerifyLock(root, info.Theme);
+			else verifyPublished();
 			logical = info.Theme;
 			return true;
 		}
 		catch (const std::exception& e) { error = e.what(); return false; }
+	}
+
+	bool InstallUiThemePackage(const std::string& package, const fs::path& root, std::string& logical,
+		std::string& error, const UiDocument* page, const std::string& expectedDigest)
+	{
+		return PublishThemePackage(package, root, logical, error, page, expectedDigest, nullptr);
+	}
+
+	bool RepairUiThemePackage(const std::string& package, const fs::path& root,
+		const std::string& expectedDigest, fs::path& backup, std::string& error)
+	{
+		backup.clear();
+		if (!ValidDigest(expectedDigest))
+		{
+			error = "Validate the theme package before repair.";
+			return false;
+		}
+		std::string installed;
+		return PublishThemePackage(package, root, installed, error, nullptr, expectedDigest, &backup);
 	}
 
 	bool CopyUiThemeAsset(const std::string& source, const fs::path& root, const fs::path& target, std::string& error)

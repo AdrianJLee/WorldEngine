@@ -128,42 +128,72 @@ namespace World
 
 	bool RuleTile::DeserializeYaml(const std::string& yaml)
 	{
+		return DeserializeYaml(yaml, nullptr);
+	}
+
+	bool RuleTile::DeserializeYaml(const std::string& yaml, std::string* diagnostic)
+	{
+		if (diagnostic) diagnostic->clear();
 		try
 		{
-			YAML::Node root = YAML::Load(yaml);
-			if (!root || !root.IsMap()) return false;
-
-			if (root["Name"]) m_Name = root["Name"].as<std::string>();
-			if (root["AtlasPath"]) m_AtlasPath = root["AtlasPath"].as<std::string>();
-			if (root["DefaultTileId"]) m_DefaultTileId = root["DefaultTileId"].as<uint16_t>();
-
-			m_Rules.clear();
-			if (root["Rules"] && root["Rules"].IsSequence())
+			const YAML::Node root = YAML::Load(yaml);
+			const auto reject = [diagnostic](const YAML::Node& node, const std::string& field) {
+				if (diagnostic)
+					*diagnostic = field + " (" + std::to_string(node.Mark().line + 1) + ", "
+						+ std::to_string(node.Mark().column + 1) + ")";
+				return false;
+			};
+			if (!root || !root.IsMap() || !(root["Name"] || root["AtlasPath"] || root["Rules"] || root["DefaultTileId"]))
+				return reject(root, "RuleTile");
+			// Legacy assets may omit a field. A present but malformed field is
+			// never silently treated as an empty list or an all-ignore rule.
+			RuleTile parsed;
+			if (root["Name"]) parsed.m_Name = root["Name"].as<std::string>();
+			if (root["AtlasPath"]) parsed.m_AtlasPath = root["AtlasPath"].as<std::string>();
+			if (root["DefaultTileId"]) parsed.m_DefaultTileId = root["DefaultTileId"].as<uint16_t>();
+			if (!parsed.m_DefaultTileId) return reject(root["DefaultTileId"], "DefaultTileId");
+			const auto rules = root["Rules"];
+			if (rules && !rules.IsSequence()) return reject(rules, "Rules");
+			if (rules)
 			{
-				for (const auto& node : root["Rules"])
+				for (const auto& node : rules)
 				{
+					if (!node.IsMap() || (!node["Neighbors"] && !node["OutputTileId"]))
+						return reject(node, "Rules[" + std::to_string(parsed.m_Rules.size()) + "]");
 					RuleTileRule rule;
-					if (node["OutputTileId"])
-						rule.OutputTileId = node["OutputTileId"].as<uint16_t>();
-					if (node["Neighbors"] && node["Neighbors"].IsSequence())
+					if (node["OutputTileId"]) rule.OutputTileId = node["OutputTileId"].as<uint16_t>();
+					if (!rule.OutputTileId) return reject(node, "OutputTileId");
+					const auto neighbors = node["Neighbors"];
+					if (neighbors)
 					{
-						int idx = 0;
-						for (const auto& nNode : node["Neighbors"])
+						if (!neighbors.IsSequence() || neighbors.size() != 8)
+							return reject(neighbors, "Neighbors[8]");
+						for (size_t i = 0; i < 8; ++i)
 						{
-							if (idx < 8)
-								rule.Neighbors[idx++] = static_cast<uint8_t>(nNode.as<int>());
+							const int value = neighbors[i].as<int>();
+							if (value < 0 || value > static_cast<int>(RuleNeighbor::NotThis))
+								return reject(neighbors[i], "Neighbors[" + std::to_string(i) + "]");
+							rule.Neighbors[i] = static_cast<uint8_t>(value);
 						}
 					}
-					m_Rules.push_back(rule);
+					parsed.AddRule(rule);
 				}
 			}
+			*this = std::move(parsed);
 			return true;
 		}
 		catch (const std::exception& e)
 		{
+			if (diagnostic) *diagnostic = e.what();
 			WLD_WARN("RuleTile::DeserializeYaml failed: {0}", e.what());
 			return false;
 		}
+	}
+
+	void RuleTile::ClearCache()
+	{
+		std::lock_guard<std::mutex> lock(s_RuleTileCacheMutex);
+		s_RuleTileCache.clear();
 	}
 
 	std::shared_ptr<RuleTile> RuleTile::LoadFromFile(const std::string& filepath)
