@@ -136,7 +136,6 @@ float MaterialEditorPanel::DrawReferences(Wui::WuiContext& ctx, const Wui::WuiRe
 		if (rect.H <= 0.0f || rect.W <= 0.0f)
 			return 0.0f;
 		const Wui::WuiTheme& theme = host.Theme();
-		const size_t shown = std::min(m_Refs.size(), kRefsMaxShown);
 		char counted[192] = {};
 		std::snprintf(counted, sizeof(counted),
 			Wui::Tr("panel.material.refs.count", "Referenced by %zu asset(s)").c_str(), m_Refs.size());
@@ -199,14 +198,20 @@ float MaterialEditorPanel::DrawReferences(Wui::WuiContext& ctx, const Wui::WuiRe
 			ctx.RecordOp("material", m_RefsOpen ? "refs-open" : "refs-close", m_Path,
 				std::to_string(m_Refs.size()));
 		}
-		if (!m_RefsOpen)
+		if (!m_RefsOpen || rect.H <= kRefsRowHeight)
 			return rect.H;
-		for (size_t index = 0; index < shown; ++index)
+		const Wui::WuiRect list { rect.X, rect.Y + kRefsRowHeight, rect.W, rect.H - kRefsRowHeight };
+		const float contentHeight = static_cast<float>(m_Refs.size()) * kRefsItemHeight;
+		auto& scroll = ctx.Persist<float>(Wui::HashId("material.refs.offset"), 0.0f);
+		Wui::BeginScrollArea(ctx, list, contentHeight, scroll, theme, Wui::HashId("material.refs.scroll"));
+		const float rail = contentHeight > list.H ? theme.Pad : 0.0f;
+		for (size_t index = static_cast<size_t>(scroll / kRefsItemHeight); index < m_Refs.size(); ++index)
 		{
 			const RefEntry& entry = m_Refs[index];
 			const Wui::WuiRect itemRect { rect.X + 6.0f,
-				rect.Y + kRefsRowHeight + static_cast<float>(index) * kRefsItemHeight,
-				std::max(40.0f, rect.W - 12.0f), kRefsItemHeight - 1.0f };
+				list.Y + static_cast<float>(index) * kRefsItemHeight - scroll,
+				std::max(0.0f, list.W - 12.0f - rail), kRefsItemHeight - 1.0f };
+			if (itemRect.Y >= list.Y + list.H) break;
 			const bool itemHovered = ctx.IsHovered(itemRect);
 			if (itemHovered)
 				Wui::PanelBackground(ctx, itemRect, theme.HoverBg, 2.0f);
@@ -218,7 +223,7 @@ float MaterialEditorPanel::DrawReferences(Wui::WuiContext& ctx, const Wui::WuiRe
 			Wui::Label(ctx, { itemRect.X + itemRect.W - typeWidth, itemRect.Y + 4.0f }, typeLabel,
 				theme.TextMuted, 11.0f);
 			const std::string itemId = "material.refs.item." + entry.Path;
-			const std::string itemTooltip = Wui::Tr("panel.material.refs.item.tooltip",
+			const std::string itemTooltip = entry.Path + "\n" + Wui::Tr("panel.material.refs.item.tooltip",
 				"Select this asset in the Content Browser (and navigate to its folder).");
 			Wui::WuiAccessNode node;
 			node.Id = Wui::HashId(itemId.c_str());
@@ -255,13 +260,10 @@ float MaterialEditorPanel::DrawReferences(Wui::WuiContext& ctx, const Wui::WuiRe
 				}
 			}
 		}
-		if (m_Refs.size() > shown)
-		{
-			const std::string more = "+" + std::to_string(m_Refs.size() - shown) + " ...";
-			Wui::Label(ctx, { rect.X + 10.0f,
-				rect.Y + kRefsRowHeight + static_cast<float>(shown) * kRefsItemHeight }, more,
-				theme.TextMuted, 11.0f);
-		}
+		Wui::EndScrollArea(ctx);
+		if (rail > 0.0f)
+			Wui::ScrollBar(ctx, Wui::HashId("material.refs.bar"), { list.X + list.W - rail, list.Y, rail, list.H },
+				contentHeight, list.H, scroll, theme, false);
 		return rect.H;
 	}
 
@@ -439,7 +441,7 @@ void MaterialEditorPanel::DrawSaveAsModal(Wui::WuiContext& ctx, PanelHost& host)
 		Wui::Label(ctx, { nameRect.X + nameRect.W + 8.0f, frame.Y + 50.0f }, ".wmat", theme.TextMuted, 13.0f);
 		const std::string nameError = SaveAsNameError();
 		if (!nameError.empty())
-			Wui::Label(ctx, { fieldX, frame.Y + 71.0f }, nameError, theme.Danger, 12.0f);
+			Wui::LiteralLabel(ctx, { fieldX, frame.Y + 68.0f, fieldW, 20.0f }, nameError, theme.Danger, theme.FontSizeSmall);
 
 		const std::string folderLabel = Wui::Tr("panel.material.saveas.folder", "Folder");
 		Wui::Label(ctx, { labelX, frame.Y + 99.0f }, folderLabel, theme.TextMuted, 13.0f);
@@ -479,7 +481,7 @@ void MaterialEditorPanel::DrawSaveAsModal(Wui::WuiContext& ctx, PanelHost& host)
 		}
 		const std::string previewLabel = Wui::Tr("panel.material.saveas.preview.label", "Will create");
 		Wui::Label(ctx, { labelX, frame.Y + 152.0f }, previewLabel, theme.TextMuted, 12.0f);
-		Wui::Label(ctx, { fieldX, frame.Y + 150.0f }, target, theme.Text, 13.0f);
+		Wui::LiteralLabel(ctx, { fieldX, frame.Y + 146.0f, fieldW, 20.0f }, target, theme.Text, 13.0f);
 		{
 			Wui::WuiAccessNode node;
 			node.Id = Wui::HashId("material.saveas.preview");
@@ -506,7 +508,7 @@ void MaterialEditorPanel::DrawSaveAsModal(Wui::WuiContext& ctx, PanelHost& host)
 		else if (targetExists)
 			warningText = Wui::Tr("panel.material.saveas.exists", "Already exists - overwriting: ") + target;
 		if (!warningText.empty())
-			Wui::Label(ctx, { fieldX, frame.Y + 176.0f }, warningText, theme.Danger, 12.0f);
+			Wui::LiteralLabel(ctx, { fieldX, frame.Y + 172.0f, fieldW, 20.0f }, warningText, theme.Danger, theme.FontSizeSmall);
 		{
 			Wui::WuiAccessNode node;
 			node.Id = Wui::HashId("material.saveas.warning");
@@ -531,8 +533,7 @@ void MaterialEditorPanel::DrawSaveAsModal(Wui::WuiContext& ctx, PanelHost& host)
 				"Variant of") + " " + m_Path
 				+ Wui::Tr("panel.material.saveas.variant.note2",
 					": the file stores Parent: <this material> plus only the fields it overrides.");
-		Wui::Label(ctx, { fieldX, frame.Y + 200.0f },
-			EllipsizeToWidth(ctx, variantNote, fieldW, 12.0f), theme.TextMuted, 12.0f);
+		Wui::LiteralLabel(ctx, { fieldX, frame.Y + 196.0f, fieldW, 20.0f }, variantNote, theme.TextMuted, theme.FontSizeSmall);
 		{
 			Wui::WuiAccessNode node;
 			node.Id = Wui::HashId("material.saveas.parent");

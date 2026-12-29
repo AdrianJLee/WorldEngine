@@ -7,14 +7,19 @@ namespace World
 using namespace MaterialEditorPanelDetail;
 
 
-	//
 float MaterialEditorPanel::DrawPreview(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host){
 		const Wui::WuiTheme& theme = host.Theme();
 		const float pad = theme.Pad;
 		const float gap = theme.PadSmall;
-		const float innerW = std::max(80.0f, rect.W - 2.0f * pad);
+		const float tabRowH = kPreviewTabHeight - 6.0f;
+		const float maxSide = rect.H - 2.0f * pad - tabRowH - 2.0f * gap - theme.ControlHeight;
+		const bool scrollCard = maxSide < kPreviewImageMinSide;
+		const float rail = scrollCard ? pad : 0.0f;
+		const float innerW = rect.W - 2.0f * pad - rail;
+		if (innerW <= 0.0f || rect.H <= 0.0f)
+			return 0.0f;
 		const int previewColumns = GridColumnCount(innerW, theme);
-		const float previewCellWidth = std::max(80.0f, (innerW
+		const float previewCellWidth = std::max(0.0f, (innerW
 			- theme.PadSmall * static_cast<float>(previewColumns - 1))
 			/ static_cast<float>(previewColumns));
 		const float previewLabelWidth = previewColumns >= 2
@@ -44,9 +49,12 @@ float MaterialEditorPanel::DrawPreview(Wui::WuiContext& ctx, const Wui::WuiRect&
 			}
 			return plans;
 		};
+		const int activeTab = std::clamp(m_PreviewTab, 0, 3);
 		int maxPreviewRows = 0;
 		for (int tab = 0; tab < 4; ++tab)
 		{
+			if (scrollCard && tab != activeTab)
+				continue;
 			int count = 0;
 			for (int index = 0; index < kRowSpecCount; ++index)
 				if (std::string_view(kRowSpecs[index].Group) == "preview" && PreviewTabFor(kRowSpecs[index].Key) == tab)
@@ -56,20 +64,36 @@ float MaterialEditorPanel::DrawPreview(Wui::WuiContext& ctx, const Wui::WuiRect&
 		const int cols = std::max(1, previewColumns);
 		const int maxPreviewLines = (maxPreviewRows + cols - 1) / cols;
 		const float rowsReserveH = static_cast<float>(maxPreviewLines) * rowH;
-		const float tabRowH = kPreviewTabHeight - 6.0f;
-		const float stripH = (tabRowH + gap) + (kPreviewNoteHeight + gap) + rowsReserveH;
-		const float side = std::clamp(innerW, kPreviewImageMinSide,
-			std::max(kPreviewImageMinSide, rect.H - 2.0f * pad - stripH));
-		const float cardH = std::min(rect.H, 2.0f * pad + side + stripH);
-		const Wui::WuiRect card { rect.X, rect.Y, rect.W, cardH };
+		const float stripH = tabRowH + kPreviewNoteHeight + 3.0f * gap + rowsReserveH;
+		const float side = std::min(innerW, std::max(kPreviewImageMinSide,
+			std::min(maxSide, rect.H - 2.0f * pad - stripH)));
+		const float contentH = 2.0f * pad + side + stripH;
+		const float cardH = scrollCard ? contentH : std::min(rect.H, contentH);
+		auto& offset = ctx.Persist<float>(Wui::HashId("material.preview.card.offset"), 0.0f);
+		offset = std::clamp(offset, 0.0f, std::max(0.0f, cardH - rect.H));
+		Wui::WuiRect view { rect.X + pad, rect.Y + pad - offset, side, side };
+		UpdatePreviewTargetSize(view);
+		const uint64_t textureId = RenderPreview();
+		// Route the wheel before moving the card. A newly revealed image must not
+		// also zoom on the wheel event that brought it under the pointer.
+		const bool scrollWheel = scrollCard && ctx.IsHovered(rect)
+			&& (textureId == 0 || !ctx.IsHovered(view));
+		if (scrollCard)
+		{
+			if (scrollWheel)
+				offset -= ctx.Input().Wheel * 40.0f;
+			const Wui::WuiRect bar { rect.X + rect.W - rail, rect.Y, rail, rect.H };
+			NoteFocusOwningRect(bar);
+			Wui::ScrollBar(ctx, Wui::HashId("material.preview.card.bar"), bar, cardH, rect.H, offset, theme, false);
+			view.Y = rect.Y + pad - offset;
+		}
+		const Wui::ClipScope clip(ctx, { rect.X, rect.Y, rect.W - rail, rect.H });
+		const Wui::WuiRect card { rect.X, rect.Y - offset, rect.W - rail, cardH };
 		m_PreviewZoneRect = card;
 		Wui::PanelBackground(ctx, card, theme.ContentBg, theme.Radius + 2.0f);
 		Wui::HighlightOutline(ctx, card, theme.BorderStrong, theme.Radius + 2.0f, 1.0f);
 
-		const Wui::WuiRect view { card.X + pad, card.Y + pad, side, side };
 		m_PreviewRect = view;
-		UpdatePreviewTargetSize(view);
-		const uint64_t textureId = RenderPreview();
 		const std::string hint = Wui::Tr("panel.material.preview.hint",
 			"Drag = orbit, wheel = zoom, double-click or F = frame");
 		if (textureId != 0)
@@ -88,7 +112,7 @@ float MaterialEditorPanel::DrawPreview(Wui::WuiContext& ctx, const Wui::WuiRect&
 			}
 			Wui::Image(ctx, pixelView, textureId, ViewChrome::kPreviewImageUv, theme);
 			const bool hovered = ctx.IsHovered(pixelView);
-			if (ctx.Input().Wheel != 0.0f && hovered)
+			if (ctx.Input().Wheel != 0.0f && hovered && !scrollWheel)
 			{
 				const float step = std::max(0.05f, m_CameraDistance * 0.1f);
 				m_CameraDistance = std::clamp(m_CameraDistance - ctx.Input().Wheel * step,
@@ -127,9 +151,9 @@ float MaterialEditorPanel::DrawPreview(Wui::WuiContext& ctx, const Wui::WuiRect&
 		}
 		else
 		{
-			Wui::Label(ctx, { view.X + pad, view.Y + pad },
+			Wui::LiteralLabel(ctx, { view.X + pad, view.Y + pad, view.W - 2.0f * pad, theme.ControlHeight },
 				Wui::Tr("panel.material.preview_unavailable", "Preview unavailable (RHI device not ready)"),
-				theme.TextMuted, 12.0f);
+				theme.TextMuted, theme.FontSizeSmall);
 		}
 		const char* tabKeys[4] = { "mesh", "bg", "light", "display" };
 		const std::vector<std::string> tabLabels {
@@ -137,7 +161,6 @@ float MaterialEditorPanel::DrawPreview(Wui::WuiContext& ctx, const Wui::WuiRect&
 			Wui::Tr("material.preview.tab.bg", "Background"),
 			Wui::Tr("material.preview.tab.light", "Lighting"),
 			Wui::Tr("material.preview.tab.display", "Display") };
-		const int activeTab = std::clamp(m_PreviewTab, 0, 3);
 		const Wui::WuiRect tabRect { card.X + pad, view.Y + view.H + gap, innerW, tabRowH };
 		int tabSelection = activeTab;
 		if (Wui::TabBar(ctx, Wui::HashId("material.preview.tabs"), tabRect, tabLabels,
@@ -152,12 +175,13 @@ float MaterialEditorPanel::DrawPreview(Wui::WuiContext& ctx, const Wui::WuiRect&
 			node.Panel = Wui::WuiAccessibility::Get().CurrentPanel();
 			node.Kind = "tab";
 			node.Label = tabLabels[static_cast<size_t>(index)];
-			node.Value = index == activeTab ? "true" : "false";
+			node.Value = index == m_PreviewTab ? "true" : "false";
 			node.Tooltip = Wui::Tr("panel.material.preview.tab.tooltip",
 				"Preview settings are split into tabs: the preview scene never changes, "
 				"only which options you are looking at.");
 			node.Rect = { tabRect.X + tabWidth * static_cast<float>(index), tabRect.Y, tabWidth,
 				tabRect.H };
+			Wui::Tooltip(ctx, node.Rect, node.Label + "\n" + node.Tooltip);
 			node.Enabled = true;
 			node.Interactive = true;
 			node.Visible = true;
@@ -169,8 +193,22 @@ float MaterialEditorPanel::DrawPreview(Wui::WuiContext& ctx, const Wui::WuiRect&
 			"Preview settings change how you look at the material (mesh, background, lighting, "
 			"display overlays). They are never saved into the .wmat and never change the material "
 			"that objects render with.");
-		const Wui::WuiRect noteRect { card.X + pad, tabRect.Y + tabRect.H + gap, innerW,
-			kPreviewNoteHeight };
+		const std::vector<RowPlan> plans = previewPlans(m_PreviewTab);
+		std::vector<const RowPlan*> refs;
+		refs.reserve(plans.size());
+		for (const RowPlan& plan : plans)
+			refs.push_back(&plan);
+		const auto lines = BuildGridLines(refs, previewColumns);
+		const Wui::WuiRect options { card.X + pad, tabRect.Y + tabRect.H + gap, innerW,
+			std::max(0.0f, card.Y + card.H - tabRect.Y - tabRect.H - gap - pad) };
+		const float optionsHeight = kPreviewNoteHeight + gap + static_cast<float>(lines.size()) * rowH;
+		auto& scroll = ctx.Persist<float>(Wui::HashId("material.preview.options.offset"), 0.0f);
+		// A short card scrolls as a unit. Only a fixed image needs a separate
+		// viewport for the settings below it.
+		if (scrollCard || activeTab != m_PreviewTab) scroll = 0.0f;
+		if (!scrollCard)
+			Wui::BeginScrollArea(ctx, options, optionsHeight, scroll, theme, Wui::HashId("material.preview.options"));
+		const Wui::WuiRect noteRect { options.X, options.Y - scroll, innerW, kPreviewNoteHeight };
 		Wui::Label(ctx, { noteRect.X, noteRect.Y },
 			EllipsizeToWidth(ctx, previewNote, noteRect.W, 11.0f), theme.TextDisabled, 11.0f);
 		Wui::Tooltip(ctx, noteRect, previewNoteDoc);
@@ -178,17 +216,12 @@ float MaterialEditorPanel::DrawPreview(Wui::WuiContext& ctx, const Wui::WuiRect&
 			noteRect, previewNoteDoc);
 		float rowY = noteRect.Y + noteRect.H + gap;
 		{
-			const std::vector<RowPlan> plans = previewPlans(activeTab);
-			std::vector<const RowPlan*> refs;
-			refs.reserve(plans.size());
-			for (const RowPlan& plan : plans)
-				refs.push_back(&plan);
-			for (const std::vector<const RowPlan*>& line : BuildGridLines(refs, previewColumns))
+			for (const std::vector<const RowPlan*>& line : lines)
 			{
 				float lineHeight = 0.0f;
 				for (const RowPlan* plan : line)
 					lineHeight = std::max(lineHeight, plan->Height);
-				if (rowY + lineHeight > card.Y + cardH + 0.5f)
+				if (rowY >= options.Y + options.H)
 					break;
 				for (size_t cell = 0; cell < line.size(); ++cell)
 				{
@@ -199,6 +232,13 @@ float MaterialEditorPanel::DrawPreview(Wui::WuiContext& ctx, const Wui::WuiRect&
 				}
 				rowY += lineHeight;
 			}
+		}
+		if (!scrollCard)
+		{
+			Wui::EndScrollArea(ctx);
+			if (optionsHeight > options.H)
+				Wui::ScrollBar(ctx, Wui::HashId("material.preview.options.bar"),
+					{ options.X + options.W, options.Y, pad, options.H }, optionsHeight, options.H, scroll, theme, false);
 		}
 		if (Wui::WuiAccessibility::Get().Enabled())
 		{
@@ -261,7 +301,7 @@ float MaterialEditorPanel::DrawPreview(Wui::WuiContext& ctx, const Wui::WuiRect&
 					"World axes drawn in the preview's corner: X red, Y green, Z blue. "
 					"They follow the preview camera; yaw/pitch of that camera are in the value."));
 		}
-		return cardH;
+		return std::min(cardH, rect.H);
 	}
 
 }

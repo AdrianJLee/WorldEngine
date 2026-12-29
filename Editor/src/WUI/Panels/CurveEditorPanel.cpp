@@ -9,6 +9,7 @@
 #include "World/Core/Log.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <fstream>
@@ -165,13 +166,13 @@ namespace World
 
 			m_IsDirty = false;
 			m_SelectedKeyframeIndex = 0;
-			m_StatusFeedback = CurveTr("loaded", "已成功加载曲线资产：") + m_LoadedPath;
+			m_StatusFeedback = CurveTr("loaded", "Curve loaded: ") + m_LoadedPath;
 			UpdateTitle();
 			FrameAll();
 		}
 		else
 		{
-			m_StatusFeedback = CurveTr("failed_to_load", "加载曲线资产失败：") + logicalPath;
+			m_StatusFeedback = CurveTr("failed_to_load", "Could not load curve: ") + logicalPath;
 		}
 	}
 
@@ -206,11 +207,11 @@ namespace World
 			std::filesystem::path rel = std::filesystem::relative(fullPath, Paths::AssetRoot(), ec);
 			if (!ec && !rel.empty() && rel.string().find("..") == std::string::npos)
 				m_LoadedPath = rel.generic_string();
-			m_StatusFeedback = CurveTr("saved", "已成功保存曲线资产：") + m_LoadedPath;
+			m_StatusFeedback = CurveTr("saved", "Curve saved: ") + m_LoadedPath;
 			UpdateTitle();
 			return true;
 		}
-		m_StatusFeedback = CurveTr("save_failed", "保存曲线资产失败：") + fullPath.string();
+		m_StatusFeedback = CurveTr("save_failed", "Could not save curve: ") + fullPath.string();
 		return false;
 	}
 
@@ -346,19 +347,14 @@ namespace World
 
 	void CurveEditorPanel::UpdateTitle()
 	{
-		char buf[256];
 		if (m_LoadedPath.empty())
-		{
-			std::string untitled = CurveTr("title_untitled", "曲线编辑器 - [未命名]");
-			std::snprintf(buf, sizeof(buf), "%s%s", untitled.c_str(), m_IsDirty ? "*" : "");
-		}
+			m_Title = CurveTr("title_untitled", "Curve Editor - [Untitled]");
 		else
 		{
-			std::string name = std::filesystem::path(m_LoadedPath).filename().string();
-			std::string fmt = CurveFmt("title_format", "曲线编辑器 - [{name}]", {{"name", name}});
-			std::snprintf(buf, sizeof(buf), "%s%s", fmt.c_str(), m_IsDirty ? "*" : "");
+			const auto name = std::filesystem::u8path(m_LoadedPath).filename().u8string();
+			m_Title = CurveFmt("title_format", "Curve Editor - [{name}]", {{"name", name}});
 		}
-		m_Title = buf;
+		if (m_IsDirty) m_Title += " *";
 	}
 
 	float CurveEditorPanel::TimeToScreenX(float t, const Wui::WuiRect& r) const
@@ -394,133 +390,176 @@ namespace World
 		Wui::PanelBackground(ctx, rect, theme.PanelBg);
 		Wui::WuiId baseId = 0x510000;
 
-		float y = rect.Y + 6.0f;
+		using Wui::WuiRect;
+		const float pad = theme.Pad, gap = theme.PadSmall, h = theme.ControlHeight;
+		if (rect.W <= 6 * pad || rect.H <= 2 * gap) return;
+		auto& generation = ctx.Persist<uint32_t>(Wui::HashId("curve_editor.language"), 0);
+		if (generation != Wui::LocalizationGeneration())
+		{
+			UpdateTitle();
+			generation = Wui::LocalizationGeneration();
+		}
 
 		const std::vector<std::string> extrapOptions = {
-			CurveTr("extrap_clamp", "保持边界 (Clamp)"),
-			CurveTr("extrap_cycle", "周期循环 (Cycle)"),
-			CurveTr("extrap_pingpong", "往返反射 (PingPong)"),
-			CurveTr("extrap_linear", "线性外推 (Linear)")
+			CurveTr("extrap_clamp", "Clamp"), CurveTr("extrap_cycle", "Cycle"),
+			CurveTr("extrap_pingpong", "Ping-Pong"), CurveTr("extrap_linear", "Linear")
 		};
-
 		const std::vector<std::string> tangentModeOptions = {
-			CurveTr("mode_aligned", "对齐联动 (Aligned)"),
-			CurveTr("mode_free", "自由独立 (Free)"),
-			CurveTr("mode_clamped", "约束切线 (Clamped)"),
-			CurveTr("mode_broken", "断开切线 (Broken)")
+			CurveTr("mode_aligned", "Aligned"), CurveTr("mode_free", "Free"),
+			CurveTr("mode_clamped", "Clamped"), CurveTr("mode_broken", "Broken")
+		};
+		const std::string saveLabel = CurveTr("save", "Save"), revertLabel = CurveTr("revert", "Revert");
+		const auto frameLabel = CurveTr("frame_all", "Frame All (F)");
+		const auto snapLabel = m_SnapToGrid ? CurveTr("snap_on", "Snap: On (0.05)") : CurveTr("snap_off", "Snap: Off (0.05)");
+		const auto tanLabel = CurveTr("tangents_label", "Tangents");
+		const std::array<std::string, 4> tangents {{
+			CurveTr("tangent_flat", "Flat"), CurveTr("tangent_linear", "Linear"),
+			CurveTr("tangent_smooth", "Smooth"), CurveTr("tangent_step", "Step")
+		}};
+		const std::array<std::string, 4> tips {{
+			CurveTr("tooltip_flat", "Set a flat tangent."), CurveTr("tooltip_linear", "Set a linear tangent."),
+			CurveTr("tooltip_smooth", "Smooth the tangent."), CurveTr("tooltip_step", "Set a stepped tangent.")
+		}};
+		const auto preLoopLabel = CurveTr("pre_loop", "Before"), postLoopLabel = CurveTr("post_loop", "After");
+		const auto playIcon = m_IsPlaying ? CurveTr("pause", "Pause") : CurveTr("play", "Play");
+		const auto evalTimeLabel = CurveTr("eval_time", "Sample time (s)");
+		const auto addKeyText = CurveTr("add_key_eval", "Add Key at Sample Time");
+		const auto delLabel = CurveTr("delete_key", "Delete");
+		const std::array<std::string, 4> propertyLabels {{
+			CurveTr("time", "Time (s)"), CurveTr("value", "Value"), CurveTr("in_tan", "In tangent"), CurveTr("out_tan", "Out tangent")
+		}};
+		const auto textW = [&](const std::string& text) { return std::ceil(ctx.MeasureTextWidth(text, theme.FontSizeSmall)); };
+		const auto comboW = [&](const std::vector<std::string>& options) {
+			float width = 0;
+			for (const auto& option : options) width = std::max(width, std::ceil(ctx.MeasureTextWidth(option, theme.FontSizeTitle)));
+			return width + 4 * pad;
+		};
+		struct CurveRow { WuiRect Label, Control; };
+		struct CurveLayout
+		{
+			WuiRect Title, Save, Revert, Frame, Snap, Status, TangentTitle, Canvas, Play, Eval, Add;
+			std::array<WuiRect, 4> Tangents;
+			CurveRow Pre, Post, Sample;
+			WuiRect Key, Previous, Next, Mode, Delete, Footer;
+			std::array<CurveRow, 4> Properties;
+			float Height = 0;
+		};
+		const auto arrange = [&](float available, float top, float canvasHeight) {
+			CurveLayout layout;
+			const float left = rect.X + pad;
+			float x = left, y = top;
+			const auto newline = [&] { x = left; y += h + gap; };
+			const auto next = [&](float requested) {
+				const float w = std::min(available, requested);
+				if (x > left && x + w > left + available) newline();
+				const WuiRect area {x, y, w, h};
+				x += w + gap;
+				return area;
+			};
+			const auto field = [&](const std::string& name, float width) {
+				const float labelW = textW(name);
+				if (x > left && x + labelW + gap + width > left + available) newline();
+				return CurveRow {next(labelW), next(width)};
+			};
+			const float saveW = MeasureButtonWidth(ctx, saveLabel), revertW = MeasureButtonWidth(ctx, revertLabel);
+			const float frameW = MeasureButtonWidth(ctx, frameLabel), snapW = MeasureButtonWidth(ctx, snapLabel);
+			const float actionsW = saveW + revertW + frameW + snapW + 4 * gap;
+			const float titleW = available - actionsW;
+			const bool ownRow = titleW < 144;
+			const float captionW = ownRow ? available : titleW;
+			const bool showStatus = !m_StatusFeedback.empty() && captionW >= 320;
+			const float titleBudget = showStatus ? std::min(captionW * 0.6f, std::ceil(ctx.MeasureTextWidth(m_Title, theme.FontSizeTitle))) : captionW;
+			layout.Title = next(titleBudget);
+			if (showStatus) layout.Status = next(captionW - titleBudget - gap);
+			if (ownRow) newline();
+			layout.Save = next(saveW);
+			layout.Revert = next(revertW);
+			layout.Frame = next(frameW);
+			layout.Snap = next(snapW);
+			newline();
+			if (!showStatus && !m_StatusFeedback.empty())
+			{
+				layout.Status = next(available);
+				newline();
+			}
+			layout.TangentTitle = next(textW(tanLabel));
+			for (size_t i = 0; i < tangents.size(); ++i)
+				layout.Tangents[i] = next(MeasureButtonWidth(ctx, tangents[i]));
+			layout.Pre = field(preLoopLabel, comboW(extrapOptions));
+			layout.Post = field(postLoopLabel, comboW(extrapOptions));
+			newline();
+			layout.Canvas = {left, y + gap, available, canvasHeight};
+			y += canvasHeight + gap + pad;
+			layout.Play = next(MeasureButtonWidth(ctx, playIcon, 72));
+			layout.Sample = field(evalTimeLabel, 80);
+			layout.Eval = next(112);
+			layout.Add = next(MeasureButtonWidth(ctx, addKeyText));
+			newline();
+			layout.Key = next(128);
+			layout.Previous = next(28);
+			layout.Next = next(28);
+			layout.Mode = next(comboW(tangentModeOptions));
+			for (size_t i = 0; i < propertyLabels.size(); ++i)
+				layout.Properties[i] = field(propertyLabels[i], 76);
+			layout.Delete = next(MeasureButtonWidth(ctx, delLabel));
+			newline();
+			layout.Footer = next(available);
+			layout.Height = y + h - top;
+			return layout;
 		};
 
-		Wui::Label(ctx, { rect.X + 12.0f, y + 4.0f }, m_Title, theme.Text, theme.FontSizeTitle);
-
-		float titleW = ctx.MeasureTextWidth(m_Title, theme.FontSizeTitle);
-		float actionX = std::max(rect.X + 240.0f, rect.X + 16.0f + titleW + 16.0f);
-
-		const std::string saveLabel = CurveTr("save", "保存");
-		const float saveW = MeasureButtonWidth(ctx, saveLabel, 56.0f);
-		if (Wui::Button(ctx, baseId++, { actionX, y, saveW, 22.0f }, saveLabel, theme))
+		const WuiRect viewport {rect.X + pad, rect.Y + gap, rect.W - 2 * pad, rect.H - 2 * gap};
+		constexpr float minCanvasH = 120;
+		const float minHeight = arrange(viewport.W, 0, minCanvasH).Height;
+		const bool overflow = minHeight > viewport.H;
+		const float pageW = viewport.W - (overflow ? 2 * pad : 0);
+		const float canvasH = minCanvasH + std::max(0.f, viewport.H - minHeight);
+		auto& scroll = ctx.Persist<float>(Wui::HashId("curve_editor.scroll.offset"), 0.f);
+		const auto before = arrange(pageW, viewport.Y - scroll, canvasH);
+		if (overflow)
+			Wui::ScrollBar(ctx, Wui::HashId("curve_editor.scroll.bar"), {viewport.X + pageW + gap, viewport.Y, 2 * pad - gap, viewport.H},
+				before.Height, viewport.H, scroll, theme, false);
+		// Keep wheel zoom local to the plot, including when the panel needs scrolling.
+		ctx.PushHoverBlocker(before.Canvas);
+		Wui::BeginScrollArea(ctx, viewport, before.Height, scroll, theme, Wui::HashId("curve_editor.scroll"));
+		ctx.PopHoverBlocker();
+		const auto layout = arrange(pageW, viewport.Y - scroll, canvasH);
+		Wui::LiteralLabel(ctx, layout.Title, m_Title, theme.Text, theme.FontSizeTitle);
+		if (Wui::Button(ctx, baseId++, layout.Save, saveLabel, theme))
 		{
 			SaveAsset();
 			host.MarkDocumentDirty();
 		}
-		actionX += saveW + 6.0f;
-
-		const std::string revertLabel = CurveTr("revert", "还原");
-		const float revertW = MeasureButtonWidth(ctx, revertLabel, 56.0f);
-		if (Wui::Button(ctx, baseId++, { actionX, y, revertW, 22.0f }, revertLabel, theme))
+		if (Wui::Button(ctx, baseId++, layout.Revert, revertLabel, theme)) Revert();
+		if (Wui::Button(ctx, baseId++, layout.Frame, frameLabel, theme)) FrameAll();
+		if (Wui::Button(ctx, baseId++, layout.Snap, snapLabel, theme)) m_SnapToGrid = !m_SnapToGrid;
+		Wui::LiteralLabel(ctx, layout.Status, m_StatusFeedback, theme.TextMuted, theme.FontSizeSmall);
+		Wui::LiteralLabel(ctx, layout.TangentTitle, tanLabel, theme.TextMuted, theme.FontSizeSmall);
+		for (size_t i = 0; i < tangents.size(); ++i)
 		{
-			Revert();
+			if (!Wui::ButtonEx(ctx, baseId++, layout.Tangents[i], tangents[i], theme, true, false, tips[i])) continue;
+			switch (i)
+			{
+			case 0: SetSelectedTangentFlat(); break;
+			case 1: SetSelectedTangentLinear(); break;
+			case 2: SetSelectedTangentSmooth(); break;
+			case 3: SetSelectedTangentStep(); break;
+			}
 		}
-		actionX += revertW + 6.0f;
+		const auto extrapolation = [&](const CurveRow& row, const std::string& name, CurveExtrapolation& value) {
+			Wui::LiteralLabel(ctx, row.Label, name, theme.TextMuted, theme.FontSizeSmall);
+			int selected = static_cast<int>(value);
+			if (Wui::Combo(ctx, baseId++, row.Control, name, extrapOptions, selected, theme))
+			{
+				value = static_cast<CurveExtrapolation>(selected);
+				m_IsDirty = true;
+				UpdateTitle();
+			}
+		};
+		extrapolation(layout.Pre, preLoopLabel, m_Curve.PreExtrapolation);
+		extrapolation(layout.Post, postLoopLabel, m_Curve.PostExtrapolation);
 
-		const std::string frameLabel = CurveTr("frame_all", "适形居中 (F)");
-		const float frameW = MeasureButtonWidth(ctx, frameLabel, 90.0f);
-		if (Wui::Button(ctx, baseId++, { actionX, y, frameW, 22.0f }, frameLabel, theme))
-		{
-			FrameAll();
-		}
-		actionX += frameW + 6.0f;
-
-		std::string snapLabel = m_SnapToGrid
-			? CurveTr("snap_on", "网格吸附: 开 (0.05)")
-			: CurveTr("snap_off", "网格吸附: 关 (0.05)");
-		const float snapW = MeasureButtonWidth(ctx, snapLabel, 120.0f);
-		if (Wui::Button(ctx, baseId++, { actionX, y, snapW, 22.0f }, snapLabel, theme))
-		{
-			m_SnapToGrid = !m_SnapToGrid;
-		}
-		actionX += snapW + 10.0f;
-
-		if (!m_StatusFeedback.empty())
-		{
-			Wui::Label(ctx, { actionX, y + 4.0f }, m_StatusFeedback, theme.Success, theme.FontSizeSmall);
-		}
-
-		y += 28.0f;
-
-		float toolX = rect.X + 12.0f;
-		const std::string tanLabel = CurveTr("tangents_label", "切线模式:");
-		Wui::Label(ctx, { toolX, y + 4.0f }, tanLabel, theme.TextMuted, theme.FontSizeSmall);
-		toolX += ctx.MeasureTextWidth(tanLabel, theme.FontSizeSmall) + 10.0f;
-
-		const std::string flatLabel = CurveTr("tangent_flat", "水平 (Flat)");
-		const float flatW = MeasureButtonWidth(ctx, flatLabel, 80.0f);
-		if (Wui::Button(ctx, baseId++, { toolX, y, flatW, 22.0f }, flatLabel, theme)) SetSelectedTangentFlat();
-		Wui::Tooltip(ctx, { toolX, y, flatW, 22.0f }, CurveTr("tooltip_flat", "设置关键帧切线为水平 (Flat)"));
-		toolX += flatW + 6.0f;
-
-		const std::string linLabel = CurveTr("tangent_linear", "线性 (Linear)");
-		const float linW = MeasureButtonWidth(ctx, linLabel, 80.0f);
-		if (Wui::Button(ctx, baseId++, { toolX, y, linW, 22.0f }, linLabel, theme)) SetSelectedTangentLinear();
-		Wui::Tooltip(ctx, { toolX, y, linW, 22.0f }, CurveTr("tooltip_linear", "设置关键帧切线为线性 (Linear)"));
-		toolX += linW + 6.0f;
-
-		const std::string smoothLabel = CurveTr("tangent_smooth", "平滑 (Smooth)");
-		const float smoothW = MeasureButtonWidth(ctx, smoothLabel, 86.0f);
-		if (Wui::Button(ctx, baseId++, { toolX, y, smoothW, 22.0f }, smoothLabel, theme)) SetSelectedTangentSmooth();
-		Wui::Tooltip(ctx, { toolX, y, smoothW, 22.0f }, CurveTr("tooltip_smooth", "设置关键帧切线为平滑 (Smooth)"));
-		toolX += smoothW + 6.0f;
-
-		const std::string stepLabel = CurveTr("tangent_step", "阶梯 (Step)");
-		const float stepW = MeasureButtonWidth(ctx, stepLabel, 80.0f);
-		if (Wui::Button(ctx, baseId++, { toolX, y, stepW, 22.0f }, stepLabel, theme)) SetSelectedTangentStep();
-		Wui::Tooltip(ctx, { toolX, y, stepW, 22.0f }, CurveTr("tooltip_step", "设置关键帧切线为阶梯 (Step)"));
-		toolX += stepW + 8.0f;
-
-		Wui::LineSegment(ctx, { toolX, y + 2.0f }, { toolX, y + 20.0f }, theme.BorderStrong, 1.0f);
-		toolX += 10.0f;
-
-		const std::string preLoopLabel = CurveTr("pre_loop", "前向循环:");
-		Wui::Label(ctx, { toolX, y + 4.0f }, preLoopLabel, theme.TextMuted, theme.FontSizeSmall);
-		toolX += ctx.MeasureTextWidth(preLoopLabel, theme.FontSizeSmall) + 8.0f;
-
-		int preExtrap = static_cast<int>(m_Curve.PreExtrapolation);
-		const float extrapW = 140.0f;
-		if (Wui::Combo(ctx, baseId++, { toolX, y, extrapW, 22.0f }, "PreLoopCombo", extrapOptions, preExtrap, theme))
-		{
-			m_Curve.PreExtrapolation = static_cast<CurveExtrapolation>(preExtrap);
-			m_IsDirty = true;
-			UpdateTitle();
-		}
-		toolX += extrapW + 12.0f;
-
-		const std::string postLoopLabel = CurveTr("post_loop", "后向循环:");
-		Wui::Label(ctx, { toolX, y + 4.0f }, postLoopLabel, theme.TextMuted, theme.FontSizeSmall);
-		toolX += ctx.MeasureTextWidth(postLoopLabel, theme.FontSizeSmall) + 8.0f;
-
-		int postExtrap = static_cast<int>(m_Curve.PostExtrapolation);
-		if (Wui::Combo(ctx, baseId++, { toolX, y, extrapW, 22.0f }, "PostLoopCombo", extrapOptions, postExtrap, theme))
-		{
-			m_Curve.PostExtrapolation = static_cast<CurveExtrapolation>(postExtrap);
-			m_IsDirty = true;
-			UpdateTitle();
-		}
-		y += 28.0f;
-
-		const float canvasMarginX = 12.0f;
-		const float canvasWidth = std::max(rect.W - canvasMarginX * 2.0f, 100.0f);
-		const float bottomBarHeight = 124.0f;
-		const float canvasHeight = std::max(rect.H - (y - rect.Y) - bottomBarHeight, 160.0f);
-		const Wui::WuiRect canvasRect { rect.X + canvasMarginX, y, canvasWidth, canvasHeight };
+		const WuiRect& canvasRect = layout.Canvas;
 
 		Wui::PanelBackground(ctx, canvasRect, theme.ContentBg, 3.0f);
 		Wui::LineSegment(ctx, { canvasRect.X, canvasRect.Y }, { canvasRect.X + canvasRect.W, canvasRect.Y }, theme.Border, 1.0f);
@@ -656,7 +695,7 @@ namespace World
 		glm::vec2 selectedKfScreenPt { 0.0f, 0.0f };
 
 		const glm::vec2 mousePos = ctx.Input().MousePos;
-		const bool inCanvas = canvasRect.Contains(mousePos);
+		const bool inCanvas = ctx.IsHovered(canvasRect);
 		m_HoveredKeyframeIndex = -1;
 		m_HoveredInHandle = false;
 		m_HoveredOutHandle = false;
@@ -968,36 +1007,14 @@ namespace World
 			FrameAll();
 		}
 
-		y += canvasHeight + 10.0f;
-		float bottomX = rect.X + 12.0f;
-
-		const std::string playIcon = m_IsPlaying ? CurveTr("pause", "|| 暂停") : CurveTr("play", "> 播放");
-		const float playBtnW = MeasureButtonWidth(ctx, playIcon, 66.0f);
-		if (Wui::Button(ctx, baseId++, { bottomX, y, playBtnW, 22.0f }, playIcon, theme))
-		{
-			m_IsPlaying = !m_IsPlaying;
-		}
-		bottomX += playBtnW + 10.0f;
-
-		const std::string evalTimeLabel = CurveTr("eval_time", "采样时间 (s):");
-		Wui::Label(ctx, { bottomX, y + 4.0f }, evalTimeLabel, theme.TextMuted, theme.FontSizeSmall);
-		bottomX += ctx.MeasureTextWidth(evalTimeLabel, theme.FontSizeSmall) + 6.0f;
-
-		if (Wui::DragFloat(ctx, baseId++, { bottomX, y, 76.0f, 22.0f }, m_PreviewT, 0.01f, 0.0f, 100.0f, theme))
-		{
+		if (Wui::Button(ctx, baseId++, layout.Play, playIcon, theme)) m_IsPlaying = !m_IsPlaying;
+		Wui::LiteralLabel(ctx, layout.Sample.Label, evalTimeLabel, theme.TextMuted, theme.FontSizeSmall);
+		if (Wui::DragFloat(ctx, baseId++, layout.Sample.Control, m_PreviewT, 0.01f, 0.0f, 100.0f, theme))
 			m_EvaluatedValue = m_Curve.Evaluate(m_PreviewT);
-		}
-		bottomX += 82.0f;
-
 		char evalValBuf[32];
 		std::snprintf(evalValBuf, sizeof(evalValBuf), "%.3f", m_EvaluatedValue);
-		std::string evalBuf = CurveFmt("eval_value", "f(t) = {val}", {{"val", evalValBuf}});
-		Wui::Label(ctx, { bottomX, y + 4.0f }, evalBuf, theme.Text, theme.FontSizeSmall);
-		bottomX += std::max(80.0f, ctx.MeasureTextWidth(evalBuf, theme.FontSizeSmall) + 12.0f);
-
-		const std::string addKeyText = CurveTr("add_key_eval", "+ 在采样时间处打点");
-		const float addKeyW = MeasureButtonWidth(ctx, addKeyText, 130.0f);
-		if (Wui::Button(ctx, baseId++, { bottomX, y, addKeyW, 22.0f }, addKeyText, theme))
+		Wui::LiteralLabel(ctx, layout.Eval, CurveFmt("eval_value", "f(t) = {val}", {{"val", evalValBuf}}), theme.Text, theme.FontSizeSmall);
+		if (Wui::Button(ctx, baseId++, layout.Add, addKeyText, theme))
 		{
 			Keyframe newKf(m_PreviewT, m_EvaluatedValue, 0.0f, 0.0f, TangentMode::Aligned);
 			size_t newIdx = m_Curve.AddKeyframe(newKf);
@@ -1007,97 +1024,51 @@ namespace World
 			UpdateTitle();
 			host.MarkDocumentDirty();
 		}
-		y += 26.0f;
 
 		if (m_Curve.KeyframeCount() > 0)
 		{
-			if (m_SelectedKeyframeIndex >= static_cast<int>(m_Curve.KeyframeCount()))
-				m_SelectedKeyframeIndex = static_cast<int>(m_Curve.KeyframeCount()) - 1;
-			if (m_SelectedKeyframeIndex < 0)
-				m_SelectedKeyframeIndex = 0;
-
+			const int last = static_cast<int>(m_Curve.KeyframeCount()) - 1;
+			m_SelectedKeyframeIndex = std::clamp(m_SelectedKeyframeIndex, 0, last);
+			if (Wui::ButtonEx(ctx, baseId++, layout.Previous, "<", theme, m_SelectedKeyframeIndex > 0, false,
+				CurveTr("previous", "Previous keyframe"))) --m_SelectedKeyframeIndex;
+			if (Wui::ButtonEx(ctx, baseId++, layout.Next, ">", theme, m_SelectedKeyframeIndex < last, false,
+				CurveTr("next", "Next keyframe"))) ++m_SelectedKeyframeIndex;
+			const auto kfTitle = CurveFmt("kf_header", "Keyframe #{index}/{total}",
+				{{"index", std::to_string(m_SelectedKeyframeIndex + 1)}, {"total", std::to_string(m_Curve.KeyframeCount())}});
+			Wui::LiteralLabel(ctx, layout.Key, kfTitle, theme.Text, theme.FontSizeSmall);
 			auto& selectedKf = m_Curve.GetKeyframeMut(m_SelectedKeyframeIndex);
-			float kfRowX = rect.X + 12.0f;
-
-			std::string kfTitle = CurveFmt("kf_header", "关键帧 #{index}/{total}:",
-				{{"index", std::to_string(m_SelectedKeyframeIndex + 1)},
-				 {"total", std::to_string(m_Curve.KeyframeCount())}});
-			Wui::Label(ctx, { kfRowX, y + 4.0f }, kfTitle, theme.Text, theme.FontSizeSmall);
-			kfRowX += ctx.MeasureTextWidth(kfTitle, theme.FontSizeSmall) + 8.0f;
-
-			if (Wui::Button(ctx, baseId++, { kfRowX, y, 24.0f, 22.0f }, "<", theme))
-			{
-				if (m_SelectedKeyframeIndex > 0) m_SelectedKeyframeIndex--;
-			}
-			kfRowX += 28.0f;
-			if (Wui::Button(ctx, baseId++, { kfRowX, y, 24.0f, 22.0f }, ">", theme))
-			{
-				if (m_SelectedKeyframeIndex + 1 < static_cast<int>(m_Curve.KeyframeCount())) m_SelectedKeyframeIndex++;
-			}
-			kfRowX += 32.0f;
-
 			int curMode = static_cast<int>(selectedKf.Mode);
-			const float kfModeW = 140.0f;
-			if (Wui::Combo(ctx, baseId++, { kfRowX, y, kfModeW, 22.0f }, "KfModeCombo", tangentModeOptions, curMode, theme))
+			bool changed = Wui::Combo(ctx, baseId++, layout.Mode, tanLabel, tangentModeOptions, curMode, theme);
+			if (changed)
 			{
 				selectedKf.Mode = static_cast<TangentMode>(curMode);
 				if (selectedKf.Mode == TangentMode::Aligned)
 					selectedKf.InTangent = selectedKf.OutTangent;
-				m_Curve.PrecomputeLut(256);
-				m_IsDirty = true;
-				UpdateTitle();
 			}
-			kfRowX += kfModeW + 8.0f;
-
-			const std::string timeLabel = CurveTr("time", "时间 (s):");
-			Wui::Label(ctx, { kfRowX, y + 4.0f }, timeLabel, theme.TextMuted, theme.FontSizeSmall);
-			kfRowX += ctx.MeasureTextWidth(timeLabel, theme.FontSizeSmall) + 6.0f;
-			if (Wui::DragFloat(ctx, baseId++, { kfRowX, y, 76.0f, 22.0f }, selectedKf.Time, 0.01f, 0.0f, 0.0f, theme))
-			{
-				m_Curve.PrecomputeLut(256);
-				m_IsDirty = true;
-				UpdateTitle();
-			}
-			kfRowX += 82.0f;
-
-			const std::string valLabel = CurveTr("value", "数值:");
-			Wui::Label(ctx, { kfRowX, y + 4.0f }, valLabel, theme.TextMuted, theme.FontSizeSmall);
-			kfRowX += ctx.MeasureTextWidth(valLabel, theme.FontSizeSmall) + 6.0f;
-			if (Wui::DragFloat(ctx, baseId++, { kfRowX, y, 76.0f, 22.0f }, selectedKf.Value, 0.01f, 0.0f, 0.0f, theme))
-			{
-				m_Curve.PrecomputeLut(256);
-				m_IsDirty = true;
-				UpdateTitle();
-			}
-			kfRowX += 82.0f;
-
-			const std::string inTanLabel = CurveTr("in_tan", "入切线:");
-			Wui::Label(ctx, { kfRowX, y + 4.0f }, inTanLabel, theme.TextMuted, theme.FontSizeSmall);
-			kfRowX += ctx.MeasureTextWidth(inTanLabel, theme.FontSizeSmall) + 6.0f;
-			if (Wui::DragFloat(ctx, baseId++, { kfRowX, y, 70.0f, 22.0f }, selectedKf.InTangent, 0.05f, 0.0f, 0.0f, theme))
+			const auto edit = [&](size_t index, float& value, float speed) {
+				const auto& field = layout.Properties[index];
+				Wui::LiteralLabel(ctx, field.Label, propertyLabels[index], theme.TextMuted, theme.FontSizeSmall);
+				return Wui::DragFloat(ctx, baseId++, field.Control, value, speed, 0.0f, 0.0f, theme);
+			};
+			changed |= edit(0, selectedKf.Time, 0.01f);
+			changed |= edit(1, selectedKf.Value, 0.01f);
+			if (edit(2, selectedKf.InTangent, 0.05f))
 			{
 				if (selectedKf.Mode == TangentMode::Aligned) selectedKf.OutTangent = selectedKf.InTangent;
-				m_Curve.PrecomputeLut(256);
-				m_IsDirty = true;
-				UpdateTitle();
+				changed = true;
 			}
-			kfRowX += 76.0f;
-
-			const std::string outTanLabel = CurveTr("out_tan", "出切线:");
-			Wui::Label(ctx, { kfRowX, y + 4.0f }, outTanLabel, theme.TextMuted, theme.FontSizeSmall);
-			kfRowX += ctx.MeasureTextWidth(outTanLabel, theme.FontSizeSmall) + 6.0f;
-			if (Wui::DragFloat(ctx, baseId++, { kfRowX, y, 70.0f, 22.0f }, selectedKf.OutTangent, 0.05f, 0.0f, 0.0f, theme))
+			if (edit(3, selectedKf.OutTangent, 0.05f))
 			{
 				if (selectedKf.Mode == TangentMode::Aligned) selectedKf.InTangent = selectedKf.OutTangent;
+				changed = true;
+			}
+			if (changed)
+			{
 				m_Curve.PrecomputeLut(256);
 				m_IsDirty = true;
 				UpdateTitle();
 			}
-			kfRowX += 76.0f;
-
-			const std::string delLabel = CurveTr("delete_key", "删除");
-			const float delW = MeasureButtonWidth(ctx, delLabel, 56.0f);
-			if (Wui::Button(ctx, baseId++, { kfRowX, y, delW, 22.0f }, delLabel, theme))
+			if (Wui::Button(ctx, baseId++, layout.Delete, delLabel, theme))
 			{
 				m_Curve.RemoveKeyframe(m_SelectedKeyframeIndex);
 				m_Curve.PrecomputeLut(256);
@@ -1108,13 +1079,11 @@ namespace World
 				host.MarkDocumentDirty();
 			}
 		}
-		y += 26.0f;
-
-		Wui::WuiRect footerRect { rect.X + 12.0f, y, rect.W - 24.0f, 20.0f };
-		Wui::PanelBackground(ctx, footerRect, theme.HoverBg, 2.0f);
-
-		std::string guideText = CurveTr("guide", "[中键拖拽] 平移画布   [滚轮] 缩放视图   [右键] 快捷菜单   [F] 适形居中   [双击画布] 新增关键帧   [Delete] 删除关键帧   [Shift] 锁定单轴   [Ctrl+S] 保存");
-		Wui::Label(ctx, { footerRect.X + 8.0f, footerRect.Y + 3.0f }, guideText, theme.TextDisabled, theme.FontSizeCaption);
+		Wui::PanelBackground(ctx, layout.Footer, theme.HoverBg, theme.Radius);
+		const auto guide = CurveTr("guide", "Middle-drag to pan   Wheel to zoom   Right-click for options   F to frame all   Double-click to add a key   Delete to remove   Shift to lock an axis   Ctrl+S to save");
+		Wui::LiteralLabel(ctx, {layout.Footer.X + pad, layout.Footer.Y, layout.Footer.W - 2 * pad, h},
+			guide, theme.TextMuted, theme.FontSizeCaption);
+		Wui::EndScrollArea(ctx);
 
 		Wui::WuiId contextMenuId = Wui::HashId("curve_editor.context_menu");
 		Wui::WuiRect menuPanel;
@@ -1132,25 +1101,25 @@ namespace World
 
 			if (m_ContextMenuOnKeyframe && hasSelectedKf)
 			{
-				if (Wui::ContextMenuItem(ctx, Wui::HashId("ctx.flat"), nextItem(), CurveTr("ctx_tan_flat", "切线模式: 水平 (Flat)"), theme))
+				if (Wui::ContextMenuItem(ctx, Wui::HashId("ctx.flat"), nextItem(), CurveTr("ctx_tan_flat", "Tangent: Flat"), theme))
 				{
 					SetSelectedTangentFlat();
 					host.MarkDocumentDirty();
 					ctx.CloseAllPopups();
 				}
-				if (Wui::ContextMenuItem(ctx, Wui::HashId("ctx.linear"), nextItem(), CurveTr("ctx_tan_linear", "切线模式: 线性 (Linear)"), theme))
+				if (Wui::ContextMenuItem(ctx, Wui::HashId("ctx.linear"), nextItem(), CurveTr("ctx_tan_linear", "Tangent: Linear"), theme))
 				{
 					SetSelectedTangentLinear();
 					host.MarkDocumentDirty();
 					ctx.CloseAllPopups();
 				}
-				if (Wui::ContextMenuItem(ctx, Wui::HashId("ctx.smooth"), nextItem(), CurveTr("ctx_tan_smooth", "切线模式: 平滑 (Smooth)"), theme))
+				if (Wui::ContextMenuItem(ctx, Wui::HashId("ctx.smooth"), nextItem(), CurveTr("ctx_tan_smooth", "Tangent: Smooth"), theme))
 				{
 					SetSelectedTangentSmooth();
 					host.MarkDocumentDirty();
 					ctx.CloseAllPopups();
 				}
-				if (Wui::ContextMenuItem(ctx, Wui::HashId("ctx.step"), nextItem(), CurveTr("ctx_tan_step", "切线模式: 阶梯 (Step)"), theme))
+				if (Wui::ContextMenuItem(ctx, Wui::HashId("ctx.step"), nextItem(), CurveTr("ctx_tan_step", "Tangent: Step"), theme))
 				{
 					SetSelectedTangentStep();
 					host.MarkDocumentDirty();
@@ -1160,7 +1129,7 @@ namespace World
 				Wui::ContextMenuSeparator(ctx, nextItem(), theme);
 
 				auto& kf = m_Curve.GetKeyframeMut(m_SelectedKeyframeIndex);
-				if (Wui::ContextMenuToggleItem(ctx, Wui::HashId("ctx.mode_aligned"), nextItem(), CurveTr("ctx_mode_aligned", "手柄联动: 对齐 (Aligned)"), kf.Mode == TangentMode::Aligned, theme))
+				if (Wui::ContextMenuToggleItem(ctx, Wui::HashId("ctx.mode_aligned"), nextItem(), CurveTr("ctx_mode_aligned", "Handles: Aligned"), kf.Mode == TangentMode::Aligned, theme))
 				{
 					kf.Mode = TangentMode::Aligned;
 					kf.InTangent = kf.OutTangent;
@@ -1170,7 +1139,7 @@ namespace World
 					host.MarkDocumentDirty();
 					ctx.CloseAllPopups();
 				}
-				if (Wui::ContextMenuToggleItem(ctx, Wui::HashId("ctx.mode_broken"), nextItem(), CurveTr("ctx_mode_broken", "手柄联动: 断开 (Broken)"), kf.Mode == TangentMode::Broken, theme))
+				if (Wui::ContextMenuToggleItem(ctx, Wui::HashId("ctx.mode_broken"), nextItem(), CurveTr("ctx_mode_broken", "Handles: Broken"), kf.Mode == TangentMode::Broken, theme))
 				{
 					kf.Mode = TangentMode::Broken;
 					m_IsDirty = true;
@@ -1181,7 +1150,7 @@ namespace World
 
 				Wui::ContextMenuSeparator(ctx, nextItem(), theme);
 
-				if (Wui::ContextMenuItem(ctx, Wui::HashId("ctx.del"), nextItem(), CurveTr("ctx_delete_kf", "删除关键帧"), theme))
+				if (Wui::ContextMenuItem(ctx, Wui::HashId("ctx.del"), nextItem(), CurveTr("ctx_delete_kf", "Delete Keyframe"), theme))
 				{
 					m_Curve.RemoveKeyframe(m_SelectedKeyframeIndex);
 					m_Curve.PrecomputeLut(256);
@@ -1198,7 +1167,7 @@ namespace World
 				char tBuf[32], vBuf[32];
 				std::snprintf(tBuf, sizeof(tBuf), "%.2f", m_ContextMenuTime);
 				std::snprintf(vBuf, sizeof(vBuf), "%.2f", m_ContextMenuValue);
-				std::string addLabel = CurveFmt("ctx_add_kf", "添加关键帧 (t={t}, v={v})", {{"t", tBuf}, {"v", vBuf}});
+				std::string addLabel = CurveFmt("ctx_add_kf", "Add Keyframe (t={t}, v={v})", {{"t", tBuf}, {"v", vBuf}});
 				if (Wui::ContextMenuItem(ctx, Wui::HashId("ctx.add_key"), nextItem(), addLabel, theme))
 				{
 					float addT = m_ContextMenuTime;
@@ -1220,7 +1189,7 @@ namespace World
 
 				Wui::ContextMenuSeparator(ctx, nextItem(), theme);
 
-				if (Wui::ContextMenuItem(ctx, Wui::HashId("ctx.frame_all"), nextItem(), CurveTr("ctx_frame_all", "适形居中视图 (Frame All)"), theme))
+				if (Wui::ContextMenuItem(ctx, Wui::HashId("ctx.frame_all"), nextItem(), CurveTr("ctx_frame_all", "Frame All"), theme))
 				{
 					FrameAll();
 					ctx.CloseAllPopups();
@@ -1228,7 +1197,7 @@ namespace World
 
 				Wui::ContextMenuSeparator(ctx, nextItem(), theme);
 
-				if (Wui::ContextMenuItem(ctx, Wui::HashId("ctx.preset_linear"), nextItem(), CurveTr("ctx_preset_linear", "经典预设: 线性 (Linear)"), theme))
+				if (Wui::ContextMenuItem(ctx, Wui::HashId("ctx.preset_linear"), nextItem(), CurveTr("ctx_preset_linear", "Preset: Linear"), theme))
 				{
 					m_Curve = CubicBezierCurve::Linear();
 					m_SelectedKeyframeIndex = 0;
@@ -1238,7 +1207,7 @@ namespace World
 					host.MarkDocumentDirty();
 					ctx.CloseAllPopups();
 				}
-				if (Wui::ContextMenuItem(ctx, Wui::HashId("ctx.preset_ease_in"), nextItem(), CurveTr("ctx_preset_ease_in", "经典预设: 缓入 (Ease In)"), theme))
+				if (Wui::ContextMenuItem(ctx, Wui::HashId("ctx.preset_ease_in"), nextItem(), CurveTr("ctx_preset_ease_in", "Preset: Ease In"), theme))
 				{
 					m_Curve = CubicBezierCurve::EaseIn();
 					m_SelectedKeyframeIndex = 0;
@@ -1248,7 +1217,7 @@ namespace World
 					host.MarkDocumentDirty();
 					ctx.CloseAllPopups();
 				}
-				if (Wui::ContextMenuItem(ctx, Wui::HashId("ctx.preset_ease_out"), nextItem(), CurveTr("ctx_preset_ease_out", "经典预设: 缓出 (Ease Out)"), theme))
+				if (Wui::ContextMenuItem(ctx, Wui::HashId("ctx.preset_ease_out"), nextItem(), CurveTr("ctx_preset_ease_out", "Preset: Ease Out"), theme))
 				{
 					m_Curve = CubicBezierCurve::EaseOut();
 					m_SelectedKeyframeIndex = 0;
@@ -1258,7 +1227,7 @@ namespace World
 					host.MarkDocumentDirty();
 					ctx.CloseAllPopups();
 				}
-				if (Wui::ContextMenuItem(ctx, Wui::HashId("ctx.preset_ease_in_out"), nextItem(), CurveTr("ctx_preset_ease_in_out", "经典预设: 缓入缓出 (Ease In-Out)"), theme))
+				if (Wui::ContextMenuItem(ctx, Wui::HashId("ctx.preset_ease_in_out"), nextItem(), CurveTr("ctx_preset_ease_in_out", "Preset: Ease In-Out"), theme))
 				{
 					m_Curve = CubicBezierCurve::EaseInOut();
 					m_SelectedKeyframeIndex = 0;
@@ -1268,7 +1237,7 @@ namespace World
 					host.MarkDocumentDirty();
 					ctx.CloseAllPopups();
 				}
-				if (Wui::ContextMenuItem(ctx, Wui::HashId("ctx.preset_bounce"), nextItem(), CurveTr("ctx_preset_bounce", "经典预设: 物理弹跳 (Bounce)"), theme))
+				if (Wui::ContextMenuItem(ctx, Wui::HashId("ctx.preset_bounce"), nextItem(), CurveTr("ctx_preset_bounce", "Preset: Bounce"), theme))
 				{
 					m_Curve = CubicBezierCurve::Bounce();
 					m_SelectedKeyframeIndex = 0;

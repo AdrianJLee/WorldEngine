@@ -2781,8 +2781,8 @@ namespace World
 		const Wui::WuiId filterPopup = Wui::HashId("viewport.filter.popup");
 		Wui::WuiRect filterPanel {};
 		if (Wui::BeginAutoPopup(ctx, filterPopup,
-			{ filterBtnRect.W > 0.0f ? std::min(filterBtnRect.X, sceneRect.X + sceneRect.W - 260.0f - kChromePad) : (sceneRect.X + sceneRect.W - 260.0f - kChromePad), rightIslandRect.Y + rightIslandRect.H + 3.0f },
-			260.0f, &filterPanel, theme, 4.0f, 240.0f))
+			{ filterBtnRect.W > 0.0f ? std::min(filterBtnRect.X, sceneRect.X + sceneRect.W - 336.0f - kChromePad) : (sceneRect.X + sceneRect.W - 336.0f - kChromePad), rightIslandRect.Y + rightIslandRect.H + 3.0f },
+			336.0f, &filterPanel, theme, 4.0f, 284.0f))
 		{
 			const Wui::WuiRect panel = filterPanel;
 			SelectionFilter& curFilter = m_Host.GetSelectionFilter();
@@ -2793,52 +2793,53 @@ namespace World
 				Wui::Tr("viewport.filter.title", "(Selection Filter)"), theme.TextMuted, 12.0f);
 			rowY += 22.0f;
 
-			const float presetBtnW = (panel.W - 16.0f - 9.0f) / 4.0f;
+			const float presetBtnW = (panel.W - 20) * 0.5f;
 			float pBtnX = panel.X + 8.0f;
-			if (Wui::Button(ctx, Wui::HashId("viewport.filter.preset_all"), { pBtnX, rowY, presetBtnW, 22.0f }, "Select All", theme))
+			if (Wui::Button(ctx, Wui::HashId("viewport.filter.preset_all"), { pBtnX, rowY, presetBtnW, 24 }, Wui::Tr("viewport.filter.all", "Select all"), theme))
 			{
 				curFilter.Reset();
 			}
-			pBtnX += presetBtnW + 3.0f;
-			if (Wui::Button(ctx, Wui::HashId("viewport.filter.preset_actors"), { pBtnX, rowY, presetBtnW, 22.0f }, "Characters Only", theme))
+			pBtnX += presetBtnW + 4;
+			if (Wui::Button(ctx, Wui::HashId("viewport.filter.preset_actors"), { pBtnX, rowY, presetBtnW, 24 }, Wui::Tr("viewport.filter.actors", "Characters only"), theme))
 			{
 				for (uint32_t mask : allFilterLayers)
 					curFilter.SetLayerSelectable(mask, mask == Layer_Actor);
 			}
-			pBtnX += presetBtnW + 3.0f;
-			if (Wui::Button(ctx, Wui::HashId("viewport.filter.preset_lock_bg"), { pBtnX, rowY, presetBtnW, 22.0f }, "BG", theme))
+			pBtnX = panel.X + 8;
+			rowY += 28;
+			if (Wui::Button(ctx, Wui::HashId("viewport.filter.preset_lock_bg"), { pBtnX, rowY, presetBtnW, 24 }, Wui::Tr("viewport.filter.background_lock", "Lock background"), theme))
 			{
 				curFilter.SetLayerLocked(Layer_Background, true);
 				curFilter.SetLayerLocked(Layer_Decor, true);
 			}
-			pBtnX += presetBtnW + 3.0f;
-			if (Wui::Button(ctx, Wui::HashId("viewport.filter.preset_reset"), { pBtnX, rowY, presetBtnW, 22.0f }, "Reset", theme))
+			pBtnX += presetBtnW + 4;
+			if (Wui::Button(ctx, Wui::HashId("viewport.filter.preset_reset"), { pBtnX, rowY, presetBtnW, 24 }, Wui::Tr("viewport.filter.reset", "Reset"), theme))
 			{
 				curFilter.Reset();
 			}
-			rowY += 26.0f;
+			rowY += 28;
 
 			Wui::PanelBackground(ctx, { panel.X + 6.0f, rowY, panel.W - 12.0f, 1.0f }, theme.Border, 0.0f);
 			rowY += 4.0f;
 
-			Wui::Label(ctx, { panel.X + 12.0f, rowY + 2.0f }, "Layers", theme.TextMuted, 11.0f);
-			Wui::Label(ctx, { panel.X + 144.0f, rowY + 2.0f }, "Optional", theme.TextMuted, 11.0f);
-			Wui::Label(ctx, { panel.X + 204.0f, rowY + 2.0f }, "Lock", theme.TextMuted, 11.0f);
+			Wui::Label(ctx, { panel.X + 12.0f, rowY + 2.0f }, Wui::Tr("viewport.filter.layers", "Layers"), theme.TextMuted, 11.0f);
+			Wui::Label(ctx, { panel.X + 152.0f, rowY + 2.0f }, Wui::Tr("viewport.filter.selectable", "Selectable"), theme.TextMuted, 11.0f);
+			Wui::Label(ctx, { panel.X + 248.0f, rowY + 2.0f }, Wui::Tr("viewport.filter.lock", "Lock"), theme.TextMuted, 11.0f);
 			rowY += 18.0f;
 
 			struct LayerDef {
-				const char* Name;
+				std::string Name;
 				uint32_t Mask;
-				const char* Tip;
+				std::string Tip;
 			};
 			const LayerDef layerDefs[] = {
-				{ "Actor ",     Layer_Actor,      "Dynamic bodies, character controllers, players, and monsters" },
-				{ "Light ",          Layer_Light,      "Directional, point, and 2D polygon lights" },
-				{ "Trigger ",      Layer_Trigger,    "(IsSensor)," },
-				{ "Collider ",     Layer_Collider,   "Static collision boxes and rigid-body shells" },
-				{ "Decor ",     Layer_Decor,      "Tilemap ," },
-				{ "Background ", Layer_Background, "2D parallax layers, distant backgrounds, and skyboxes" },
-				{ "UI ",         Layer_UI,         "UI,HUD" }
+				{ Wui::Tr("viewport.filter.actor", "Actor"),     Layer_Actor,      Wui::Tr("viewport.filter.actor_tip", "Dynamic bodies, character controllers, players, and monsters") },
+				{ Wui::Tr("viewport.filter.light", "Light"),          Layer_Light,      Wui::Tr("viewport.filter.light_tip", "Directional, point, and 2D polygon lights") },
+				{ Wui::Tr("viewport.filter.trigger", "Trigger"),      Layer_Trigger,    Wui::Tr("viewport.filter.trigger_tip", "Sensor volumes that trigger events.") },
+				{ Wui::Tr("viewport.filter.collider", "Collider"),     Layer_Collider,   Wui::Tr("viewport.filter.collider_tip", "Static collision boxes and rigid-body shells") },
+				{ Wui::Tr("viewport.filter.decor", "Decoration"),     Layer_Decor,      Wui::Tr("viewport.filter.decor_tip", "Tilemaps and decorations") },
+				{ Wui::Tr("viewport.filter.bg", "Background"), Layer_Background, Wui::Tr("viewport.filter.bg_tip", "2D parallax layers, distant backgrounds, and skyboxes") },
+				{ Wui::Tr("viewport.filter.ui", "UI"),         Layer_UI,         Wui::Tr("viewport.filter.ui_tip", "UI and HUD") }
 			};
 
 			Wui::WuiId baseId = Wui::HashId("viewport.filter.layer_items");
@@ -2851,8 +2852,8 @@ namespace World
 
 				bool selectable = curFilter.IsLayerSelectable(item.Mask);
 				const bool prevSelectable = selectable;
-				Wui::WuiRect selRect { panel.X + 140.0f, rowY + 1.0f, 50.0f, 20.0f };
-				if (Wui::Checkbox(ctx, baseId++, selRect, "Sel", selectable, theme))
+				Wui::WuiRect selRect { panel.X + 148, rowY + 1, 88, 20.0f };
+				if (Wui::Checkbox(ctx, baseId++, selRect, Wui::Tr("viewport.filter.select", "Select"), selectable, theme))
 				{
 					if (selectable != prevSelectable)
 						curFilter.SetLayerSelectable(item.Mask, selectable);
@@ -2860,8 +2861,8 @@ namespace World
 
 				bool locked = curFilter.IsLayerLocked(item.Mask);
 				const bool prevLocked = locked;
-				Wui::WuiRect lockRect { panel.X + 200.0f, rowY + 1.0f, 50.0f, 20.0f };
-				if (Wui::Checkbox(ctx, baseId++, lockRect, "Lock", locked, theme))
+				Wui::WuiRect lockRect { panel.X + 244, rowY + 1, 84, 20.0f };
+				if (Wui::Checkbox(ctx, baseId++, lockRect, Wui::Tr("viewport.filter.lock", "Lock"), locked, theme))
 				{
 					if (locked != prevLocked)
 						curFilter.SetLayerLocked(item.Mask, locked);
@@ -5531,8 +5532,8 @@ namespace World
 		{
 			const uint64_t previewTexture = m_Host.GetCameraPreviewTextureId();
 			Wui::PanelBackground(ctx, previewRect, theme.WindowBg, 3.0f);
-			Label(ctx, { previewRect.X + 6.0f, previewRect.Y + 3.0f },
-				"Camera: " + previewLabel, theme.Text, 12.0f);
+			Wui::LiteralLabel(ctx, { previewRect.X + 6, previewRect.Y, previewRect.W - 12, 18 },
+				Wui::TrFormat("viewport.camera_preview", "Camera: {name}", { { "name", previewLabel } }), theme.Text, 12.0f);
 			Image(ctx, { previewRect.X + 1.0f, previewRect.Y + 18.0f, previewRect.W - 2.0f, previewRect.H - 19.0f },
 				previewTexture, { 0, 1, 1, -1 }, theme);
 			Wui::HighlightOutline(ctx, previewRect, theme.Border, 3.0f, 1.0f);
@@ -5542,12 +5543,15 @@ namespace World
 		if (bannerVisible)
 		{
 			Wui::PanelBackground(ctx, bannerRect, theme.Warning, 3.0f);
-			RegisterReadonlyNode(Wui::HashId("scene.external.changed"), "status", "scene external change",
-				"The scene file was modified externally on disk (not auto-reloaded)", bannerRect);
-			Label(ctx, { bannerRect.X + 10.0f, bannerRect.Y + 6.0f },
-				"The scene has changed on disk", theme.TextBright, 12.0f);
+			const auto changed = Wui::Tr("viewport.external.changed", "The scene has changed on disk");
+			const auto reopen = Wui::Tr("viewport.external.reopen", "Reopen");
+			const float reopenW = std::min(bannerRect.W * 0.42f, ctx.MeasureTextWidth(reopen, 15) + 20);
+			RegisterReadonlyNode(Wui::HashId("scene.external.changed"), "status", changed,
+				Wui::Tr("viewport.external.detail", "The scene file was modified externally and has not been reloaded."), bannerRect);
+			Wui::LiteralLabel(ctx, { bannerRect.X + 8, bannerRect.Y, bannerRect.W - reopenW - 24, bannerRect.H },
+				changed, theme.TextBright, 12);
 			if (Button(ctx, Wui::HashId("scene.external.reopen"),
-				{ bannerRect.X + bannerRect.W - 104.0f, bannerRect.Y + 3.0f, 96.0f, 20.0f }, "Reopen", theme))
+				{ bannerRect.X + bannerRect.W - reopenW - 8, bannerRect.Y + 3, reopenW, 20 }, reopen, theme))
 				m_Host.ReopenExternalScene();
 			Wui::HighlightOutline(ctx, bannerRect, theme.Border, 3.0f, 1.0f);
 		}

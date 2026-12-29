@@ -1149,10 +1149,21 @@ namespace World
 			rootNodes.push_back(m_Nodes[0].Id);
 		}
 
+		const float listH = std::max(0.0f, rect.Y + rect.H - listY);
+		if (listH <= 0) return;
+		const float contentH = static_cast<float>(m_Nodes.size()) * 38.0f;
+		const float rail = contentH > listH ? 12.0f : 0.0f;
+		const Wui::WuiRect list { rect.X, listY, std::max(0.0f, rect.W - rail), listH };
+		auto& offset = ctx.Persist<float>(Wui::HashId(("bt.outline.offset." + m_LogicalPath).c_str()), 0);
+		if (rail > 0)
+			Wui::ScrollBar(ctx, Wui::HashId("bt.outline.bar"), { list.X + list.W, list.Y, rail, listH },
+				contentH, listH, offset, theme, false);
+		Wui::BeginScrollArea(ctx, list, contentH, offset, theme, Wui::HashId("bt.outline.scroll"));
+		listY -= offset;
+		const Wui::WuiRect content { list.X, listY, list.W, contentH };
 		for (uint32_t rootId : rootNodes)
-		{
-			RenderNodeCard(ctx, rootId, 0, listY, rect, host);
-		}
+			RenderNodeCard(ctx, rootId, 0, listY, content, host);
+		Wui::EndScrollArea(ctx);
 	}
 
 	void BehaviorTreeEditorPanel::RenderNodeCard(Wui::WuiContext& ctx, uint32_t nodeId, int depth, float& curY, const Wui::WuiRect& rect, PanelHost& host)
@@ -1161,7 +1172,7 @@ namespace World
 		if (!node) return;
 
 		const Wui::WuiTheme& theme = host.Theme();
-		const float indent = static_cast<float>(depth) * 22.0f;
+		const float indent = std::min(static_cast<float>(depth) * 20.0f, std::max(0.0f, rect.W - 212));
 		const float cardX = rect.X + 8.0f + indent;
 		const float cardW = rect.W - 16.0f - indent;
 		const float cardH = 34.0f;
@@ -1200,20 +1211,25 @@ namespace World
 			Wui::HighlightOutline(ctx, cardRect, theme.Border, theme.Radius, 1.0f);
 		}
 
-		if (PanelTargets::Action(ctx, "behavior.node." + std::to_string(nodeId), cardRect,
+		const float opBtnW = std::clamp((cardW - 52) / 4, 0.0f, 20.0f);
+		float opBtnX = cardX + cardW - opBtnW * 4 - 8;
+		const Wui::WuiRect selectRect { cardX, curY, std::max(0.0f, opBtnX - cardX - 4), cardH };
+		if (PanelTargets::Action(ctx, "behavior.node." + std::to_string(nodeId), selectRect,
 			node->Title, theme, true, PanelTargets::Id(m_LogicalPath + "/" + node->Title), "tree-item").Activated)
 			m_SelectedNodeId = nodeId;
 
-		const Wui::WuiRect badgeRect { cardX + 4.0f, curY + 6.0f, 38.0f, 22.0f };
-		Wui::WuiColor badgeBg = NodeKindToColor(node->Kind);
-		Wui::PanelBackground(ctx, badgeRect, badgeBg, theme.Radius);
-		Wui::Label(ctx, { cardX + 11.0f, curY + 9.0f }, NodeKindToBadge(node->Kind), Wui::WuiColor { 1.0f, 1.0f, 1.0f, 1.0f }, theme.FontSizeSmall);
-
-		float titleX = cardX + 48.0f;
+		const bool showBadge = selectRect.W >= 96;
+		if (showBadge)
+		{
+			const Wui::WuiRect badgeRect { cardX + 4.0f, curY + 6.0f, 38.0f, 22.0f };
+			Wui::PanelBackground(ctx, badgeRect, NodeKindToColor(node->Kind), theme.Radius);
+			Wui::Label(ctx, { cardX + 11.0f, curY + 9.0f }, NodeKindToBadge(node->Kind), Wui::WuiColor { 1.0f, 1.0f, 1.0f, 1.0f }, theme.FontSizeSmall);
+		}
+		const float titleX = cardX + (showBadge ? 48 : 4);
+		const float titleW = std::max(0.0f, opBtnX - titleX - 4);
 		std::string titleStr = node->Title;
 		if (isNodeRunning) titleStr += BTTr("card.running_suffix", " [RUNNING]");
 		Wui::WuiColor titleColor = isNodeRunning ? Wui::WuiColor { 1.0f, 0.85f, 0.20f, 1.0f } : (isSelected ? theme.Accent : theme.Text);
-		Wui::Label(ctx, { titleX, curY + 5.0f }, titleStr.c_str(), titleColor, theme.FontSizeSmall);
 
 		std::string subStr;
 		if (node->Kind == BTNodeKind::Condition && !node->ConditionType.empty())
@@ -1225,13 +1241,10 @@ namespace World
 			subStr = BTTr("card.act_prefix", "Act: ") + node->ActionType;
 			if (!node->StringParam.empty()) subStr += " [\"" + node->StringParam + "\"]";
 		}
+		Wui::LiteralLabel(ctx, { titleX, curY + 1, titleW, subStr.empty() ? 32.0f : 16.0f },
+			titleStr, titleColor, theme.FontSizeSmall);
 		if (!subStr.empty())
-		{
-			Wui::Label(ctx, { titleX, curY + 18.0f }, subStr.c_str(), theme.TextMuted, theme.FontSizeSmall);
-		}
-
-		float opBtnW = 20.0f;
-		float opBtnX = cardX + cardW - opBtnW * 4.0f - 8.0f;
+			Wui::LiteralLabel(ctx, { titleX, curY + 17, titleW, 16 }, subStr, theme.TextMuted, theme.FontSizeSmall);
 
 		Wui::WuiTheme opTheme = theme;
 		opTheme.FontSizeSmall = 10;

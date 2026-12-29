@@ -21,6 +21,8 @@
   "notice.newplugin.explorer_failed": "无法打开插件目录:{path}",
   "notice.browser.reveal_failed": "内容浏览器无法显示这个目录:{path}",
   "status.cppmodule": "C++ 模块",
+  "status.scene.untitled": "未命名",
+  "status.bar.label": "编辑器状态栏",
   "status.cppmodule.label": "C++ 模块状态",
   "status.cppmodule.result": "C++ 模块重载结果",
   "status.cppmodule.loaded": "已加载",

@@ -4,6 +4,7 @@
 #include "WUI/Panels/AssetBindingHistory.h"
 #include "World/Renderer/TextureAtlas.h"
 #include "World/RHI/Rhi.h"
+#include <functional>
 #include <string>
 #include <vector>
 #include <memory>
@@ -17,7 +18,7 @@ namespace World
 		~SpriteAtlasEditorPanel() override = default;
 
 		const char* Id() const override { return m_PanelId.c_str(); }
-		const char* Title() const override { return m_PanelTitle.c_str(); }
+		const char* Title() const override;
 
 		void OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host) override;
 		bool OnShortcut(uint32_t keyCode, bool ctrl, bool shift, bool alt) override
@@ -50,7 +51,8 @@ namespace World
 		Editor::AssetBindingHistory m_AssetHistory;
 		std::string m_LogicalPath;
 		std::string m_PanelId;
-		std::string m_PanelTitle;
+		mutable std::string m_PanelTitle;
+		mutable uint32_t m_TitleGeneration = 0;
 		std::filesystem::path m_OriginalFile;
 		std::filesystem::file_time_type m_OriginalWriteTime {};
 		std::string m_OriginalBytes;
@@ -59,7 +61,8 @@ namespace World
 		std::shared_ptr<TextureAtlas> m_Atlas;
 		int m_SelectedIndex { -1 };
 		bool m_Dirty { false };
-		std::string m_StatusFeedback;
+		// Keep the event's original arguments while the UI language changes.
+		std::function<std::string()> m_StatusFeedback;
 
 		std::string m_EditTexturePath;
 		int64_t m_EditAtlasW { 256 };
@@ -81,6 +84,7 @@ namespace World
 		float m_EditBorderB { 0.0f };
 
 		float m_ListScrollY { 0.0f };
+		float m_PageScrollY { 0.0f };
 		uint64_t m_UiTextureId { 0 };
 		Rhi::Handle<Rhi::Texture> m_GpuTexture { nullptr };
 		std::string m_LoadedTexturePath;

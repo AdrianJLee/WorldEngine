@@ -39,8 +39,23 @@ float MaterialEditorPanel::DrawShaderDocument(Wui::WuiContext& ctx, const Wui::W
 		const float pad = theme.Pad;
 		const float gap = theme.PadSmall;
 		const Wui::WuiRect body { rect.X, rect.Y + headerHeight, rect.W,
-			std::max(80.0f, rect.H - headerHeight) };
-		if (body.W >= kShaderThreeColumnMinWidth)
+			std::max(0.0f, rect.H - headerHeight) };
+		const float previewMinHeight = kPreviewImageMinSide + 2.0f * pad + 2.0f * theme.ControlHeight;
+		if (body.W < kShaderThreeColumnMinWidth && body.H < previewMinHeight + kParamsMinHeight + 100.0f + 3.0f * pad + gap)
+		{
+			auto& page = ctx.Persist<int>(Wui::HashId("material.shader.narrow.page"), 0);
+			const float width = std::max(0.0f, body.W - 2.0f * pad);
+			const std::vector<std::string> tabs { Wui::Tr("panel.material.shader.tab.code", "Code"),
+				Wui::Tr("panel.material.tab.parameters", "Parameters"), Wui::Tr("panel.material.preview", "Preview") };
+			Wui::TabBar(ctx, Wui::HashId("material.shader.narrow.tabs"),
+				{ body.X + pad, body.Y + gap, width, theme.ControlHeight }, tabs, page, theme);
+			const Wui::WuiRect view { body.X + pad, body.Y + theme.ControlHeight + 2.0f * gap, width,
+				std::max(0.0f, body.H - theme.ControlHeight - 2.0f * gap - pad) };
+			if (page == 0) DrawShaderCode(ctx, view, host);
+			else if (page == 1) DrawShaderParams(ctx, view, host);
+			else DrawPreview(ctx, view, host);
+		}
+		else if (body.W >= kShaderThreeColumnMinWidth)
 		{
 			const float usable = body.W - 2.0f * pad - 2.0f * gap;
 			float previewW = SessionPreviewColumnWidth() > 0.0f
@@ -54,7 +69,7 @@ float MaterialEditorPanel::DrawShaderDocument(Wui::WuiContext& ctx, const Wui::W
 			const float paramsW = std::max(kShaderParamsMinWidth, usable - previewW - codeW);
 
 			const float rowY = body.Y + gap;
-			const float rowH = std::max(80.0f, body.H - gap - pad);
+			const float rowH = std::max(0.0f, body.H - gap - pad);
 			const float previewX = body.X + pad;
 			const float previewAxis = previewX + previewW + gap * 0.5f;
 			const float codeX = previewX + previewW + gap;
@@ -93,7 +108,7 @@ float MaterialEditorPanel::DrawShaderDocument(Wui::WuiContext& ctx, const Wui::W
 		else
 		{
 			const float width = std::max(80.0f, body.W - 2.0f * pad);
-			const float cardMax = std::max(kPreviewImageMinSide + 2.0f * gap, body.H * 0.34f);
+			const float cardMax = std::max(previewMinHeight, body.H * 0.34f);
 			const Wui::WuiRect previewZone { body.X + pad, body.Y + gap, width, cardMax };
 			const float previewUsed = DrawPreview(ctx, previewZone, host);
 			const float remaining = std::max(200.0f, body.H - gap - previewUsed - 2.0f * pad);
@@ -162,12 +177,12 @@ float MaterialEditorPanel::DrawShaderHeader(Wui::WuiContext& ctx, const Wui::Wui
 		float actionsHeight = buttonH;
 		for (const ShaderAction& action : actions)
 		{
-			const float measured = ctx.MeasureTextWidth(action.Label, 13.0f) + 18.0f;
-			const float width = std::min(std::max(kActionMinWidth, measured), std::max(24.0f, rect.W - 2.0f));
-			if (actionX > x && actionX + width > x + rect.W - 2.0f)
+			const float measured = std::ceil(ctx.MeasureTextWidth(action.Label, theme.FontSizeTitle)) + 2.0f * theme.Pad;
+			const float width = std::min(std::max(kActionMinWidth, measured), rect.W);
+			if (actionX > x && actionX + width > x + rect.W)
 			{
 				actionX = x;
-				actionY += buttonH + 6.0f;
+				actionY += buttonH + gap;
 			}
 			const Wui::WuiRect actionRect { actionX, actionY, width, buttonH };
 			const std::string actionId = action.Id;
@@ -223,7 +238,7 @@ float MaterialEditorPanel::DrawShaderHeader(Wui::WuiContext& ctx, const Wui::Wui
 				}
 			}
 			actionsHeight = (actionY - y) + buttonH;
-			actionX += actionRect.W + 6.0f;
+			actionX += actionRect.W + gap;
 		}
 
 		const std::string marker = dirty ? "*" : "";
@@ -244,12 +259,12 @@ float MaterialEditorPanel::DrawShaderHeader(Wui::WuiContext& ctx, const Wui::Wui
 			node.Visible = true;
 			Wui::WuiAccessibility::Get().Register(node);
 		}
-		const float titleY = y + actionsHeight + 6.0f;
-		const std::string title = std::filesystem::path(m_ShaderPath).filename().string() + marker;
-		Wui::Label(ctx, { x + 14.0f, titleY }, title, theme.Text, kHeaderTextHeight);
-		Wui::Label(ctx, { x, titleY + kHeaderTextHeight + 2.0f },
-			EllipsizeToWidth(ctx, m_ShaderPath, std::max(40.0f, rect.W - 8.0f), kHeaderStatusHeight),
-			theme.TextMuted, kHeaderStatusHeight);
+		const float titleY = y + actionsHeight + gap;
+		const float textWidth = std::max(0.0f, rect.W - 2.0f * gap);
+		const std::string title = std::filesystem::u8path(m_ShaderPath).filename().u8string() + marker;
+		Wui::LiteralLabel(ctx, { x + gap, titleY, textWidth, theme.FontSizeBody }, title, theme.Text, theme.FontSizeBody);
+		Wui::LiteralLabel(ctx, { x + gap, titleY + theme.FontSizeBody + gap, textWidth, theme.FontSizeCaption },
+			m_ShaderPath, theme.TextMuted, theme.FontSizeCaption);
 		{
 			Wui::WuiAccessNode node;
 			node.Id = Wui::HashId("material.shader.title");
@@ -264,13 +279,13 @@ float MaterialEditorPanel::DrawShaderHeader(Wui::WuiContext& ctx, const Wui::Wui
 				"Logical path of this .slang (relative to the content root). The material editor opens "
 				"shaders in code form: preview | code | declared parameters.");
 			node.Rect = { x, titleY - 2.0f, std::max(40.0f, rect.W - 8.0f),
-				kHeaderTextHeight + kHeaderStatusHeight + 6.0f };
+				theme.FontSizeBody + theme.FontSizeCaption + 2.0f * gap };
 			node.Enabled = true;
 			node.Interactive = false;
 			node.Visible = true;
 			Wui::WuiAccessibility::Get().Register(node);
 		}
-		const float headerHeight = (titleY - rect.Y) + kHeaderTextHeight + kHeaderStatusHeight + 2.0f;
+		const float headerHeight = (titleY - rect.Y) + theme.FontSizeBody + theme.FontSizeCaption + 2.0f * gap;
 		return headerHeight;
 	}
 
@@ -740,7 +755,7 @@ float MaterialEditorPanel::DrawShaderParams(Wui::WuiContext& ctx, const Wui::Wui
 		const std::string title = m_ShaderIsLibrary
 			? Wui::Tr("panel.material.shader.library.title", "Material Function Library")
 			: Wui::Tr("panel.material.shader.params", "Shader Parameters");
-		Wui::Label(ctx, { rect.X, y + 2.0f }, title, theme.Text, 13.0f);
+		Wui::LiteralLabel(ctx, { rect.X, y, rect.W, 20.0f }, title, theme.Text, theme.FontSizeBody);
 		{
 			Wui::WuiAccessNode node;
 			node.Id = Wui::HashId("material.shader.params.header");
@@ -774,8 +789,8 @@ float MaterialEditorPanel::DrawShaderParams(Wui::WuiContext& ctx, const Wui::Wui
 		y += 22.0f;
 		if (!m_ShaderParseError.empty() && !m_ShaderIsLibrary)
 		{
-			Wui::Label(ctx, { rect.X, y }, Wui::Tr("panel.material.shader.parse_error", "Annotation error: ")
-				+ EllipsizeToWidth(ctx, m_ShaderParseError, std::max(40.0f, rect.W), 12.0f), theme.Danger, 12.0f);
+			const std::string error = Wui::Tr("panel.material.shader.parse_error", "Annotation error: ") + m_ShaderParseError;
+			Wui::LiteralLabel(ctx, { rect.X, y, rect.W, 20.0f }, error, theme.Danger, theme.FontSizeSmall);
 			Wui::WuiAccessNode node;
 			node.Id = Wui::HashId("material.shader.parse_error");
 			node.Window = Wui::WuiAccessibility::Get().CurrentWindow();
@@ -818,37 +833,16 @@ float MaterialEditorPanel::DrawShaderParams(Wui::WuiContext& ctx, const Wui::Wui
 			const std::string notice = Wui::Tr("panel.material.shader.library.notice",
 				"Material function library: no Evaluate entry — it is not baked on its own; materials "
 				"use it through #include. You can still edit and save it here.");
-			const float noticeWidth = std::max(40.0f, rect.W - 4.0f);
+			const float noticeWidth = std::max(0.0f, rect.W - theme.PadSmall);
 			const float noticeTop = y;
-			std::vector<std::string> lines;
-			std::string line;
-			size_t index = 0;
-			while (index < notice.size())
+			const float noticeHeight = std::max(0.0f, rect.Y + rect.H - y - 38.0f);
+			const Wui::WuiRect noticeRect { rect.X, y, noticeWidth, noticeHeight };
+			if (Wui::MeasureWrappedTextHeight(notice, noticeWidth, theme.FontSizeSmall) <= noticeHeight)
+				y += Wui::LabelWrapped(ctx, { rect.X, y }, notice, noticeWidth, theme.TextMuted, theme.FontSizeSmall, theme);
+			else
 			{
-				size_t end = notice.find(' ', index);
-				if (end == std::string::npos)
-					end = notice.size();
-				const std::string word = notice.substr(index, end - index);
-				index = end + 1;
-				if (word.empty())
-					continue;
-				const std::string candidate = line.empty() ? word : line + " " + word;
-				if (!line.empty() && ctx.MeasureTextWidth(candidate, 12.0f) > noticeWidth)
-				{
-					lines.push_back(line);
-					line = word;
-				}
-				else
-				{
-					line = candidate;
-				}
-			}
-			if (!line.empty())
-				lines.push_back(line);
-			for (const std::string& noticeLine : lines)
-			{
-				Wui::Label(ctx, { rect.X, y }, noticeLine, theme.TextMuted, 12.0f);
-				y += 15.0f;
+				Wui::LiteralLabel(ctx, noticeRect, notice, theme.TextMuted, theme.FontSizeSmall);
+				y += noticeHeight;
 			}
 			Wui::WuiAccessNode node;
 			node.Id = Wui::HashId("material.shader.library.notice");
@@ -920,8 +914,8 @@ float MaterialEditorPanel::DrawShaderParams(Wui::WuiContext& ctx, const Wui::Wui
 				const Wui::WuiRect headerRect { content.X, cursor, std::max(40.0f, content.W), 20.0f };
 				const bool hovered = ctx.IsHovered(headerRect);
 				Wui::HoverRow(ctx, headerRect, hovered, false, theme, 4.0f);
-				Wui::Label(ctx, { headerRect.X + 6.0f, cursor + 3.0f }, (groupOpen ? "v " : "> ") + group,
-					theme.TextMuted, 12.0f);
+				Wui::LiteralLabel(ctx, { headerRect.X + theme.PadSmall, cursor, headerRect.W - 2.0f * theme.PadSmall, headerRect.H },
+					(groupOpen ? "v " : "> ") + group, theme.TextMuted, theme.FontSizeSmall);
 				if (hovered)
 					ctx.SetCursor(Wui::WuiCursor::Hand);
 				if (PanelTargets::Action(ctx, "material.shader.group." + group + "/" + decl.Name,
@@ -1056,10 +1050,14 @@ float MaterialEditorPanel::DrawShaderParams(Wui::WuiContext& ctx, const Wui::Wui
 				ApplyShaderDefaultsToPreview();
 		}
 		if (paramRows.empty() && m_ShaderParseError.empty() && !m_ShaderIsLibrary)
-			Wui::Label(ctx, { content.X, content.Y + 2.0f },
-				Wui::Tr("panel.material.shader.params.none",
-					"This shader declares no parameters yet — add //! param lines in the code column."),
-				theme.TextMuted, 12.0f);
+		{
+			const auto message = Wui::Tr("panel.material.shader.params.none",
+				"This shader declares no parameters yet — add //! param lines in the code column.");
+			if (Wui::MeasureWrappedTextHeight(message, content.W, theme.FontSizeSmall) <= content.H)
+				Wui::LabelWrapped(ctx, { content.X, content.Y }, message, content.W, theme.TextMuted, theme.FontSizeSmall, theme);
+			else
+				Wui::LiteralLabel(ctx, content, message, theme.TextMuted, theme.FontSizeSmall);
+		}
 		const float statusY = rect.Y + rect.H - 18.0f;
 		const float compileStatusY = statusY - 14.0f;
 		const std::string compileStatus = ShaderCompileStatusLine();
@@ -1080,7 +1078,8 @@ float MaterialEditorPanel::DrawShaderParams(Wui::WuiContext& ctx, const Wui::Wui
 			node.Label = Wui::Tr("panel.material.shader.compile.status.label", "Shader compile status");
 			node.Value = compileStatus;
 			node.Tooltip = firstHelp.empty() ? compileStatus : (compileStatus + "\n" + firstHelp);
-			node.Rect = { rect.X, compileStatusY - 2.0f, std::max(40.0f, rect.W - 4.0f), 16.0f };
+			node.Rect = { rect.X, compileStatusY - 2.0f, rect.W, 14.0f };
+			Wui::Tooltip(ctx, node.Rect, node.Tooltip);
 			node.Enabled = true;
 			node.Interactive = false;
 			node.Visible = true;
@@ -1090,7 +1089,8 @@ float MaterialEditorPanel::DrawShaderParams(Wui::WuiContext& ctx, const Wui::Wui
 		{
 			const int zoomPercent = static_cast<int>(std::lround(m_ShaderZoom * 100.0f));
 			if (zoomPercent != 100 || ShaderWallClockSeconds() < m_ShaderZoomIndicatorUntil)
-				status += "   Font " + std::to_string(zoomPercent) + "%";
+				status += "   " + Wui::TrFormat("panel.material.shader.zoom", "Font {percent}%",
+					{ { "percent", std::to_string(zoomPercent) } });
 		}
 		Wui::Label(ctx, { rect.X + 2.0f, statusY },
 			EllipsizeToWidth(ctx, status, std::max(40.0f, rect.W - 4.0f), 11.0f),
@@ -1104,7 +1104,8 @@ float MaterialEditorPanel::DrawShaderParams(Wui::WuiContext& ctx, const Wui::Wui
 			node.Label = Wui::Tr("panel.material.shader.status.label", "Status");
 			node.Value = status;
 			node.Tooltip = status;
-			node.Rect = { rect.X, statusY - 2.0f, std::max(40.0f, rect.W - 4.0f), 16.0f };
+			node.Rect = { rect.X, statusY - 2.0f, rect.W, 16.0f };
+			Wui::Tooltip(ctx, node.Rect, status);
 			node.Enabled = true;
 			node.Interactive = false;
 			node.Visible = true;
@@ -1187,11 +1188,25 @@ void MaterialEditorPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 		const float pad = theme.Pad;
 		const float gap = theme.PadSmall;
 		const Wui::WuiRect body { rect.X, rect.Y + headerHeight, rect.W,
-			std::max(60.0f, rect.H - headerHeight) };
+			std::max(0.0f, rect.H - headerHeight) };
 		const bool wide = rect.W >= kTwoColumnMinWidth;
 		Wui::WuiRect previewZone;
-		Wui::WuiRect parameterRect;
-		if (wide)
+		Wui::WuiRect parameterRect {};
+		const float previewMinHeight = kPreviewImageMinSide + 2.0f * pad + 2.0f * theme.ControlHeight;
+		if (!wide && body.H < previewMinHeight + kParamsMinHeight + 2.0f * pad + gap)
+		{
+			auto& page = ctx.Persist<int>(Wui::HashId("material.narrow.page"), 0);
+			const float width = std::max(0.0f, body.W - 2.0f * pad);
+			const std::vector<std::string> tabs { Wui::Tr("panel.material.tab.parameters", "Parameters"),
+				Wui::Tr("panel.material.preview", "Preview") };
+			Wui::TabBar(ctx, Wui::HashId("material.narrow.tabs"),
+				{ body.X + pad, body.Y + gap, width, theme.ControlHeight }, tabs, page, theme);
+			const Wui::WuiRect view { body.X + pad, body.Y + theme.ControlHeight + 2.0f * gap, width,
+				std::max(0.0f, body.H - theme.ControlHeight - 2.0f * gap - pad) };
+			if (page == 0) parameterRect = view;
+			else DrawPreview(ctx, view, host);
+		}
+		else if (wide)
 		{
 			const float defaultPreviewColumn = std::clamp(body.W * kSplitterDefaultRatio,
 				kSplitterMinPreviewWidth, kSplitterDefaultMaxWidth);
@@ -1221,7 +1236,7 @@ void MaterialEditorPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 			AnnotateNode(ctx, splitterId, Wui::Tr("panel.material.splitter", "Preview / Parameters"),
 				splitterDoc);
 			previewZone = { body.X + pad, body.Y + gap, previewColumn,
-				std::max(80.0f, body.H - gap - pad) };
+				std::max(0.0f, body.H - gap - pad) };
 			parameterRect = { body.X + pad + previewColumn + pad, body.Y + gap,
 				std::max(160.0f, body.W - previewColumn - 3.0f * pad),
 				std::max(80.0f, body.H - gap - pad) };
@@ -1231,13 +1246,14 @@ void MaterialEditorPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 		{
 			const float width = std::max(80.0f, body.W - 2.0f * pad);
 			const float cardMax = std::max(kPreviewImageMinSide + 2.0f * gap,
-				body.H - gap - kParamsMinHeight - pad);
+				body.H - gap - kParamsMinHeight - 2.0f * pad);
 			previewZone = { body.X + pad, body.Y + gap, width, cardMax };
 			const float previewUsed = DrawPreview(ctx, previewZone, host);
 			parameterRect = { body.X + pad, previewZone.Y + previewUsed + pad, width,
 				std::max(60.0f, body.H - gap - previewUsed - 2.0f * pad) };
 		}
-		DrawParameters(ctx, parameterRect, host);
+		if (parameterRect.W > 0.0f && parameterRect.H > 0.0f)
+			DrawParameters(ctx, parameterRect, host);
 		if (panelModal)
 		{
 			Wui::EndModalInputBlock(ctx);

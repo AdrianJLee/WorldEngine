@@ -2,6 +2,7 @@
 #include "World/WUI/WuiWidget.h"
 
 #include "World/WUI/WuiWidgets.h"
+#include "WuiWidgets_Internal.h"
 #include "World/WUI/WuiAccessibility.h"
 #include "World/WUI/WuiLocalization.h"
 #include "World/Core/KeyCodes.h"
@@ -234,33 +235,14 @@ namespace World::Wui
 		ctx.Commands().push_back({ WuiDrawKind::Rect, m_Rect, resolved.Bg, theme.Radius });
 		if ((!disabled && (hovered || pressed || focused)) || resolved.BorderCovered)
 			ctx.Commands().push_back({ WuiDrawKind::RectOutline, m_Rect, resolved.Border, theme.Radius, 1.0f });
-		float textX = m_Rect.X + resolved.PaddingX;
-		if (CenterLabel)
-		{
-			const float width = ctx.MeasureTextWidth(localizedLabel, resolved.FontSize);
-			textX = m_Rect.X + std::max(2.0f, (m_Rect.W - width) * 0.5f);
-		}
-		ctx.Commands().push_back({ WuiDrawKind::Text,
-			{ textX, m_Rect.Y + (m_Rect.H - resolved.FontSize) * 0.5f, 0, 0 },
-			resolved.Text, 0, 1.0f, localizedLabel, resolved.FontSize, resolved.Bold });
+		const bool truncated = WuiWidgetsDetail::DrawControlLabel(ctx, m_Rect, localizedLabel, resolved.Text,
+			resolved.FontSize, resolved.PaddingX, resolved.Bold, CenterLabel);
 		if (resolved.FocusRingCovered)
 			DrawFocusRing(ctx, m_Rect, Id(), theme, &resolved.FocusRing);
 		else
 			PaintFocusRing(context);
-		if (Id() != 0)
-		{
-			WuiAccessNode node;
-			node.Id = Id();
-			node.Window = WuiAccessibility::Get().CurrentWindow();
-			node.Panel = WuiAccessibility::Get().CurrentPanel();
-			node.Kind = "button";
-			node.Label = localizedLabel;
-			node.Rect = m_Rect;
-			node.Enabled = !disabled;
-			node.Interactive = !disabled;
-			node.Focused = focused;
-			WuiAccessibility::Get().Register(node);
-		}
+		WuiWidgetsDetail::RegisterAccessNode(Id(), "button", m_Rect, localizedLabel, {}, !disabled, !disabled,
+			focused, WuiWidgetsDetail::ControlTooltip(ctx, m_Rect, localizedLabel, truncated), true);
 		if (!disabled && hovered)
 			ctx.SetCursor(WuiCursor::Hand);
 		if (ctx.ActivateButton(Id(), m_Rect, !disabled) && OnClick)
@@ -271,8 +253,9 @@ namespace World::Wui
 
 	WuiMeasure WuiCheckbox::Measure(const WuiConstraints& constraints)
 	{
+		const float width = 24.0f + MeasureTextWithHook(LocalizeLiteral(Label), CurrentTheme().FontSizeTitle, WuiFontFamily::Ui);
 		MarkClean();
-		return { std::max(constraints.MinW, std::min(24.0f, constraints.MaxW)),
+		return { std::max(constraints.MinW, std::min(width, constraints.MaxW)),
 			std::max(constraints.MinH, std::min(22.0f, constraints.MaxH)) };
 	}
 
@@ -280,19 +263,28 @@ namespace World::Wui
 	{
 		EnsureInstanceId();
 		WuiContext& ctx = context.Context();
-		RegisterFocusable(context);
+		const bool enabled = !Disabled && Value;
+		if (enabled)
+			RegisterFocusable(context);
+		if (ctx.RouteTarget(Id(), m_Rect, "checkbox", WuiTargetIntent::Activate, enabled).Activated)
+			*Value = !*Value;
 
 		const WuiRect box { m_Rect.X, m_Rect.Y + (m_Rect.H - 18.0f) * 0.5f, 18, 18 };
 		const bool value = Value ? *Value : false;
 		const WuiTheme& theme = CurrentTheme();
 		ctx.Commands().push_back({ WuiDrawKind::Rect, box, value ? theme.Accent : theme.ContentBg, 3.0f });
 		ctx.Commands().push_back({ WuiDrawKind::RectOutline, box, theme.BorderStrong, 3.0f, 1.0f });
-		ctx.Commands().push_back({ WuiDrawKind::Text, { box.X + 24, m_Rect.Y + (m_Rect.H - 15.0f) * 0.5f, 0, 0 }, theme.Text, 0, 1.0f, LocalizeLiteral(Label), 15.0f, false });
-		PaintFocusRing(context);
-		if (ctx.IsHovered(m_Rect))
+		const std::string localizedLabel = LocalizeLiteral(Label);
+		const WuiRect area { m_Rect.X + 24.0f, m_Rect.Y, m_Rect.W - 24.0f, m_Rect.H };
+		const bool truncated = WuiWidgetsDetail::DrawControlLabel(ctx, area, localizedLabel,
+			enabled ? theme.Text : theme.TextDisabled, theme.FontSizeTitle, 0.0f);
+		WuiWidgetsDetail::RegisterAccessNode(Id(), "checkbox", m_Rect, localizedLabel, value ? "true" : "false",
+			enabled, enabled, enabled && ctx.Focus() == Id(),
+			WuiWidgetsDetail::ControlTooltip(ctx, m_Rect, localizedLabel, truncated), true);
+		if (enabled)
+			PaintFocusRing(context);
+		if (enabled && ctx.IsHovered(m_Rect))
 			ctx.SetCursor(WuiCursor::Hand);
-		if (ctx.RouteTarget(Id(), m_Rect, "checkbox", WuiTargetIntent::Activate, !Disabled && Value).Activated)
-			*Value = !*Value;
 	}
 
 	// ---- WuiImage ----

@@ -48,7 +48,20 @@ WuiId ComboOptionId(WuiId comboId, size_t index);
 
 void PushLineQuad(WuiContext& ctx, glm::vec2 from, glm::vec2 to, float thickness, const WuiColor& color);
 
-std::string EllipsizeToWidth(const WuiContext& ctx, std::string_view text, float maxWidth, float fontSize);
+std::string EllipsizeToWidth(const WuiContext& ctx, std::string_view text, float maxWidth, float fontSize, bool bold = false);
+
+// The label is already localized. Return true when some of it could not be shown.
+bool DrawControlLabel(WuiContext& ctx, const WuiRect& rect, const std::string& label, const WuiColor& color,
+	float fontSize, float paddingX, bool bold = false, bool centered = false, float offsetY = 0.0f);
+struct ControlLabel
+{
+	std::string Full;
+	bool Truncated;
+};
+ControlLabel DrawControlLabelWithTerm(WuiContext& ctx, const WuiRect& rect, const std::string& label,
+	const std::string& term, const WuiColor& color, float fontSize, const WuiTheme& theme);
+std::string ControlTooltip(WuiContext& ctx, const WuiRect& rect, const std::string& label, bool truncated,
+	const std::string& explicitTip = {});
 
 
 	}

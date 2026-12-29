@@ -22,6 +22,8 @@
 
 #include <glm/gtc/matrix_transform.hpp>
 #include <algorithm>
+#include <array>
+#include <cctype>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -40,6 +42,77 @@ namespace World
 		const std::vector<std::pair<std::string_view, std::string_view>>& args)
 	{
 		return Wui::TrFormat(std::string("panel.particle_editor.") + std::string(key), fallback, args);
+	}
+
+	// Flow translated controls in design units. The same rectangles drive both
+	// layout reservation and input, even when a label needs another row.
+	struct VfxToolRow
+	{
+		Wui::WuiContext& Context;
+		const Wui::WuiTheme& Theme;
+		float Left, Right, X, Y, Height;
+		VfxToolRow(Wui::WuiContext& ctx, const Wui::WuiTheme& theme, const Wui::WuiRect& rect, float height = 24)
+			: Context(ctx), Theme(theme), Left(rect.X + theme.PadSmall), Right(rect.X + rect.W - theme.PadSmall),
+			  X(Left), Y(rect.Y + theme.PadSmall), Height(height) {}
+
+		float Remaining() const { return std::max(0.f, Right - X); }
+		float Bottom() const { return Y + Height + Theme.PadSmall; }
+		float Width(const std::string& label) const
+		{
+			return std::ceil(Context.MeasureTextWidth(label, Theme.FontSizeTitle)) + 2 * Theme.Pad;
+		}
+		Wui::WuiRect Next(float desired)
+		{
+			const float width = std::min(desired, std::max(1.f, Right - Left));
+			if (X > Left && Remaining() < width)
+			{
+				X = Left;
+				Y += Height + Theme.PadSmall;
+			}
+			Wui::WuiRect area { X, Y, width, Height };
+			X += width + Theme.PadSmall;
+			return area;
+		}
+		Wui::WuiRect Button(const std::string& label) { return Next(Width(label)); }
+	};
+
+	struct VfxHeaderLayout
+	{
+		std::string Title, New, Save, Undo, Redo, Modules, Visual, Code;
+		Wui::WuiRect Caption, NewButton, SaveButton, UndoButton, RedoButton, ModuleButton, VisualButton, CodeButton, Status;
+		float Height = 0;
+	};
+
+	static VfxHeaderLayout VfxHeader(Wui::WuiContext& ctx, const Wui::WuiTheme& theme, const Wui::WuiRect& bar, bool feedback)
+	{
+		VfxHeaderLayout layout;
+		layout.Title = VfxTr("title", "Particle Editor");
+		layout.New = VfxTr("bar_new", "New");
+		layout.Save = VfxTr("bar_save", "Save");
+		layout.Undo = VfxTr("bar_undo", "Undo");
+		layout.Redo = VfxTr("bar_redo", "Redo");
+		layout.Modules = VfxTr("bar_scratch_menu", "Custom Modules");
+		layout.Visual = VfxTr("mode_visual", "Viewport and Stack");
+		layout.Code = VfxTr("mode_code", "Module Editor");
+		VfxToolRow row(ctx, theme, bar);
+		layout.Caption = row.Next(std::ceil(ctx.MeasureTextWidth(layout.Title, theme.FontSizeBody)) + theme.Pad);
+		layout.NewButton = row.Button(layout.New);
+		layout.SaveButton = row.Button(layout.Save);
+		layout.UndoButton = row.Button(layout.Undo);
+		layout.RedoButton = row.Button(layout.Redo);
+		layout.ModuleButton = row.Next(std::ceil(ctx.MeasureTextWidth(layout.Modules, theme.FontSizeBody)) + 4 * theme.Pad);
+		layout.VisualButton = row.Button(layout.Visual);
+		layout.CodeButton = row.Button(layout.Code);
+		if (feedback) layout.Status = row.Next(row.Remaining() >= 144 ? row.Remaining() : bar.W);
+		layout.Height = row.Bottom() - bar.Y;
+		return layout;
+	}
+
+	static std::string VfxSeconds(float value)
+	{
+		std::ostringstream text;
+		text << std::fixed << std::setprecision(2) << value;
+		return text.str();
 	}
 
 	static std::string InlineCurveOwner(const std::string& path, const ParticleAsset& asset,
@@ -1265,19 +1338,16 @@ void ParticleEditorPanel::NewAsset()
 		m_CameraFocus = glm::mix(m_CameraFocus, m_TargetCameraFocus, 0.10f);
 
 
-		const float padX = 10.0f;
-		const float contentW = rect.W - padX * 2.0f;
-		float curY = rect.Y + 8.0f;
-
-
-		// =========================================================================
-		// =========================================================================
-		const Wui::WuiRect topBarRect { rect.X + padX, curY, contentW, 36.0f };
+		const float padX = theme.Pad;
+		const float contentW = rect.W - 2 * padX;
+		if (contentW <= 48 || rect.H <= 2 * padX) return;
+		float curY = rect.Y + padX;
+		m_PanelTitle = VfxTr("title", "Particle Editor");
+		Wui::WuiRect topBarRect {rect.X + padX, curY, contentW, 0};
+		topBarRect.H = VfxHeader(ctx, theme, topBarRect, !m_StatusFeedback.empty()).Height;
 		RenderTopBar(ctx, topBarRect, theme, host);
-		curY += topBarRect.H + 8.0f;
-
-
-		const float availH = std::max(400.0f, rect.H - (curY - rect.Y) - 10.0f);
+		curY += topBarRect.H + theme.Pad;
+		float availH = std::max(0.f, rect.Y + rect.H - curY - theme.Pad);
 
 
 		// =========================================================================
@@ -1302,65 +1372,68 @@ void ParticleEditorPanel::NewAsset()
 			// =========================================================================
 			// =========================================================================
 			EnsurePerEmitterState();
-			m_PanelTitle = VfxTr("title", "粒子特效编辑器 (WorldVFX Studio 2.0)");
-
-			m_OutlinerWidth = std::clamp(m_OutlinerWidth, 200.0f, 450.0f);
-			m_InspectorWidth = std::clamp(m_InspectorWidth, 260.0f, 520.0f);
-			m_TimelineHeight = std::clamp(m_TimelineHeight, 50.0f, 160.0f);
-
-
-			const float splitterThickness = 4.0f;
-			const float centerW = std::max(200.0f, contentW - m_OutlinerWidth - m_InspectorWidth - splitterThickness * 2.0f);
-
-
+			const float splitter = theme.PadSmall;
+			constexpr float minOutliner = 200, minInspector = 260, minCenter = 360;
+			const bool compact = contentW < minOutliner + minInspector + minCenter + 2 * splitter;
+			int section = 1;
+			if (compact)
+			{
+				auto& active = ctx.Persist<int>(Wui::HashId("vfx.workspace.section"), 1);
+				const std::vector<std::string> sections {VfxTr("pane.emitters", "Emitters"), VfxTr("pane.view", "Viewport"),
+					VfxTr("pane.properties", "Properties")};
+				Wui::Segmented(ctx, Wui::HashId("vfx.workspace.tabs"), {rect.X + padX, curY, contentW, theme.ControlHeight},
+					sections, active, theme);
+				section = active;
+				curY += theme.ControlHeight + splitter;
+				availH = std::max(0.f, availH - theme.ControlHeight - splitter);
+			}
+			const float sideBudget = contentW - minCenter - 2 * splitter;
+			const float leftW = compact ? 0 : std::clamp(m_OutlinerWidth, minOutliner, std::min(450.f, sideBudget - minInspector));
+			const float rightW = compact ? 0 : std::clamp(m_InspectorWidth, minInspector, std::min(520.f, sideBudget - leftW));
 			const float leftX = rect.X + padX;
-			const float leftW = m_OutlinerWidth;
-
-
-			const float leftSplitterX = leftX + leftW;
-			const float centerX = leftSplitterX + splitterThickness;
-
-
-			const float rightSplitterX = centerX + centerW;
-			const float rightX = rightSplitterX + splitterThickness;
-			const float rightW = m_InspectorWidth;
-
-
-			const float vpHeight = std::max(120.0f, availH - m_TimelineHeight - splitterThickness);
-			const float horizSplitterY = curY + vpHeight;
-			const float timelineY = horizSplitterY + splitterThickness;
-			const float timelineH = m_TimelineHeight;
-
-
-			const Wui::WuiRect outlinerRect { leftX, curY, leftW, availH };
-			const Wui::WuiRect leftSplitterRect { leftSplitterX, curY, splitterThickness, availH };
-
-
-			const Wui::WuiRect vpRect { centerX, curY, centerW, vpHeight };
-			const Wui::WuiRect horizSplitterRect { centerX, horizSplitterY, centerW, splitterThickness };
-			const Wui::WuiRect timelineRect { centerX, timelineY, centerW, timelineH };
-
-
-			const Wui::WuiRect rightSplitterRect { rightSplitterX, curY, splitterThickness, availH };
-			const Wui::WuiRect inspectorRect { rightX, curY, rightW, availH };
-
-
-			RenderOutliner(ctx, outlinerRect, theme);
-			RenderViewport(ctx, vpRect, theme, host);
-			RenderTimeline(ctx, timelineRect, theme, host);
-			RenderInspector(ctx, inspectorRect, theme, host);
-
-
-			Wui::Splitter(ctx, Wui::HashId("vfx.split.outliner"), leftSplitterRect, true,
-				m_OutlinerWidth, 200.0f, 450.0f, theme);
-
-
-			Wui::Splitter(ctx, Wui::HashId("vfx.split.timeline"), horizSplitterRect, false,
-				m_TimelineHeight, 116.0f, 400.0f, theme, /*reverse=*/true);
-
-
-			Wui::Splitter(ctx, Wui::HashId("vfx.split.inspector"), rightSplitterRect, true,
-				m_InspectorWidth, 260.0f, 520.0f, theme, /*reverse=*/true);
+			const float centerX = compact ? leftX : leftX + leftW + splitter;
+			const float centerW = compact ? contentW : contentW - leftW - rightW - 2 * splitter;
+			const float rightX = centerX + centerW + splitter;
+			if (!compact || section == 0)
+			{
+				const Wui::WuiRect outliner {leftX, curY, compact ? contentW : leftW, availH};
+				Wui::ClipScope clip(ctx, outliner);
+				RenderOutliner(ctx, outliner, theme);
+			}
+			if (!compact || section == 1)
+			{
+				const float maxTimeline = std::max(0.f, availH - 120 - splitter);
+				const float timelineH = std::clamp(m_TimelineHeight, std::min(116.f, maxTimeline), std::min(160.f, maxTimeline));
+				const float vpHeight = std::max(0.f, availH - timelineH - splitter);
+				const Wui::WuiRect vpRect {centerX, curY, centerW, vpHeight};
+				if (vpHeight > 0)
+				{
+					Wui::ClipScope clip(ctx, vpRect);
+					RenderViewport(ctx, vpRect, theme, host);
+				}
+				if (timelineH > 0)
+				{
+					const Wui::WuiRect timeline {centerX, curY + vpHeight + splitter, centerW, timelineH};
+					Wui::ClipScope clip(ctx, timeline);
+					RenderTimeline(ctx, timeline, theme, host);
+				}
+				if (maxTimeline > 116)
+					Wui::Splitter(ctx, Wui::HashId("vfx.split.timeline"), {centerX, curY + vpHeight, centerW, splitter}, false,
+						m_TimelineHeight, 116, std::min(160.f, maxTimeline), theme, true);
+			}
+			if (!compact || section == 2)
+			{
+				const Wui::WuiRect inspector {compact ? leftX : rightX, curY, compact ? contentW : rightW, availH};
+				Wui::ClipScope clip(ctx, inspector);
+				RenderInspector(ctx, inspector, theme, host);
+			}
+			if (!compact)
+			{
+				Wui::Splitter(ctx, Wui::HashId("vfx.split.outliner"), {leftX + leftW, curY, splitter, availH}, true,
+					m_OutlinerWidth, minOutliner, std::min(450.f, sideBudget - minInspector), theme);
+				Wui::Splitter(ctx, Wui::HashId("vfx.split.inspector"), {rightX - splitter, curY, splitter, availH}, true,
+					m_InspectorWidth, minInspector, std::min(520.f, sideBudget - leftW), theme, true);
+			}
 		}
 
 
@@ -1374,79 +1447,43 @@ void ParticleEditorPanel::NewAsset()
 		(void)host;
 		Wui::BarSurface(ctx, barRect, theme.PanelHeader, theme.Border);
 
-		Wui::Label(ctx, { barRect.X + 10.0f, barRect.Y + 9.0f }, VfxTr("title", "粒子特效编辑器 (WorldVFX 2.0)"), theme.Accent, 12.5f);
-
-		float tbX = barRect.X + 225.0f;
-
-		const Wui::WuiRect newBtn { tbX, barRect.Y + 6.0f, 44.0f, 24.0f };
-		Wui::Tooltip(ctx, newBtn, VfxTr("bar_new_tip", "新建特效资产 (.wvfx)"));
-		if (Wui::Button(ctx, Wui::HashId("vfx.bar.new"), newBtn, VfxTr("bar_new", "新建"), theme))
+		const auto layout = VfxHeader(ctx, theme, barRect, !m_StatusFeedback.empty());
+		Wui::LiteralLabel(ctx, layout.Caption, layout.Title, theme.Accent, theme.FontSizeBody);
+		if (Wui::ButtonEx(ctx, Wui::HashId("vfx.bar.new"), layout.NewButton, layout.New, theme, true, false,
+			VfxTr("bar_new_tip", "Create a new effect (.wvfx).")))
 		{
 			PushUndoSnapshot();
 			NewAsset();
 		}
-		tbX += 48.0f;
-
-		const Wui::WuiRect saveBtn { tbX, barRect.Y + 6.0f, 44.0f, 24.0f };
-		Wui::Tooltip(ctx, saveBtn, ".wvfx (Ctrl+S)");
-		if (Wui::Button(ctx, Wui::HashId("vfx.bar.save"), saveBtn, VfxTr("bar_save", "保存"), theme))
-		{
+		if (Wui::ButtonEx(ctx, Wui::HashId("vfx.bar.save"), layout.SaveButton, layout.Save, theme, true, false,
+			VfxTr("bar_save_tip", "Save the effect (.wvfx) (Ctrl+S).")))
 			SaveAsset();
-		}
-		tbX += 50.0f;
 
-		const bool canUndo = CanUndo();
-		const Wui::WuiRect undoBtn { tbX, barRect.Y + 6.0f, 44.0f, 24.0f };
-		Wui::Tooltip(ctx, undoBtn, canUndo ? "撤销操作 (Ctrl+Z)" : "撤销栈为空");
-		if (Wui::Button(ctx, Wui::HashId("vfx.bar.undo"), undoBtn, VfxTr("bar_undo", "撤销"), theme) && canUndo)
-		{
+		const bool canUndo = CanUndo(), canRedo = CanRedo();
+		if (Wui::ButtonEx(ctx, Wui::HashId("vfx.bar.undo"), layout.UndoButton, layout.Undo, theme, canUndo, false,
+			canUndo ? VfxTr("bar_undo_tip", "Undo (Ctrl+Z)") : VfxTr("bar_undo_empty", "Nothing to undo.")))
 			Undo();
-		}
-		tbX += 48.0f;
-
-		const bool canRedo = CanRedo();
-		const Wui::WuiRect redoBtn { tbX, barRect.Y + 6.0f, 44.0f, 24.0f };
-		Wui::Tooltip(ctx, redoBtn, canRedo ? "重做操作 (Ctrl+Y)" : "重做栈为空");
-		if (Wui::Button(ctx, Wui::HashId("vfx.bar.redo"), redoBtn, VfxTr("bar_redo", "重做"), theme) && canRedo)
-		{
+		if (Wui::ButtonEx(ctx, Wui::HashId("vfx.bar.redo"), layout.RedoButton, layout.Redo, theme, canRedo, false,
+			canRedo ? VfxTr("bar_redo_tip", "Redo (Ctrl+Y)") : VfxTr("bar_redo_empty", "Nothing to redo.")))
 			Redo();
-		}
-		tbX += 48.0f;
 
-		// -------------------------------------------------------------------------
-		// -------------------------------------------------------------------------
-		const float modMenuBtnW = 152.0f;
-		const Wui::WuiRect modMenuBtn { tbX, barRect.Y + 6.0f, modMenuBtnW, 24.0f };
-		Wui::Tooltip(ctx, modMenuBtn, VfxTr("bar_scratch_tip", "打开工程 Slang 代码草稿模块清单"));
-		if (Wui::DropdownButton(ctx, Wui::HashId("vfx.bar.mod_menu"), modMenuBtn, VfxTr("bar_scratch_menu", "自定义模块菜单"), theme, m_CustomModuleMenuOpen, 12.0f))
+		const auto& modMenuBtn = layout.ModuleButton;
+		Wui::Tooltip(ctx, modMenuBtn, VfxTr("bar_scratch_tip", "Open the project's custom Slang modules."));
+		if (Wui::DropdownButton(ctx, Wui::HashId("vfx.bar.mod_menu"), modMenuBtn, layout.Modules, theme, m_CustomModuleMenuOpen, theme.FontSizeBody))
 		{
 			m_CustomModuleMenuOpen = !m_CustomModuleMenuOpen;
 			PanelTargets::PopupOpen(ctx, Wui::HashId("vfx.bar.mod_menu"), m_CustomModuleMenuOpen);
 			if (m_CustomModuleMenuOpen)
 			{
-				m_CustomModuleMenuPos = { modMenuBtn.X, barRect.Y + barRect.H + 2.0f };
+				m_CustomModuleMenuPos = {modMenuBtn.X, modMenuBtn.Y + modMenuBtn.H + theme.PadSmall};
 				RefreshProjectCustomModules();
 			}
 		}
-		tbX += modMenuBtnW + 8.0f;
-
-		// -------------------------------------------------------------------------
-		// -------------------------------------------------------------------------
-		const float visualBtnW = 106.0f;
-		const Wui::WuiRect visualModeBtn { tbX, barRect.Y + 6.0f, visualBtnW, 24.0f };
-		Wui::Tooltip(ctx, visualModeBtn, VfxTr("mode_visual_tip", "3D 视口与可视化模块堆栈工作台"));
-		if (Wui::Button(ctx, Wui::HashId("vfx.mode.visual"), visualModeBtn,
-			m_ViewMode == ParticleEditorViewMode::Visual ? VfxTr("mode_visual_active", "[视口与模块栈]") : VfxTr("mode_visual", "  视口与模块栈"), theme))
-		{
+		if (Wui::ButtonEx(ctx, Wui::HashId("vfx.mode.visual"), layout.VisualButton, layout.Visual, theme, true,
+			m_ViewMode == ParticleEditorViewMode::Visual, VfxTr("mode_visual_tip", "Show the 3D viewport and module stack.")))
 			m_ViewMode = ParticleEditorViewMode::Visual;
-		}
-		tbX += visualBtnW + 4.0f;
-
-		const float scratchBtnW = 132.0f;
-		const Wui::WuiRect scratchModeBtn { tbX, barRect.Y + 6.0f, scratchBtnW, 24.0f };
-		Wui::Tooltip(ctx, scratchModeBtn, VfxTr("mode_code_tip", "Slang GPU Compute Shader 源码工作台"));
-		if (Wui::Button(ctx, Wui::HashId("vfx.mode.scratch"), scratchModeBtn,
-			m_ViewMode == ParticleEditorViewMode::CustomModule ? VfxTr("mode_code_active", "[代码模块编辑器]") : VfxTr("mode_code", "  代码模块编辑器"), theme))
+		if (Wui::ButtonEx(ctx, Wui::HashId("vfx.mode.scratch"), layout.CodeButton, layout.Code, theme, true,
+			m_ViewMode == ParticleEditorViewMode::CustomModule, VfxTr("mode_code_tip", "Edit Slang compute shader modules.")))
 		{
 			m_ViewMode = ParticleEditorViewMode::CustomModule;
 			RefreshProjectCustomModules();
@@ -1458,17 +1495,7 @@ void ParticleEditorPanel::NewAsset()
 					LoadCustomModuleTemplate(0);
 			}
 		}
-		tbX += scratchBtnW + 16.0f;
-
-		if (!m_StatusFeedback.empty())
-		{
-			Wui::WuiColor fbColor = (m_StatusFeedback.find("success") != std::string::npos || m_StatusFeedback.find("Success") != std::string::npos)
-				? theme.Success
-				: ((m_StatusFeedback.find("fail") != std::string::npos || m_StatusFeedback.find("Fail") != std::string::npos || m_StatusFeedback.find("error") != std::string::npos || m_StatusFeedback.find("Error") != std::string::npos)
-					? theme.Danger
-					: theme.TextMuted);
-			Wui::Label(ctx, { tbX + 8.0f, barRect.Y + 10.0f }, m_StatusFeedback, fbColor, 10.5f);
-		}
+		Wui::LiteralLabel(ctx, layout.Status, m_StatusFeedback, theme.TextMuted, theme.FontSizeSmall);
 
 
 	}
@@ -1481,110 +1508,120 @@ void ParticleEditorPanel::NewAsset()
 
 		const Wui::WuiRect headRect { outlinerRect.X, outlinerRect.Y, outlinerRect.W, 28.0f };
 		Wui::BarSurface(ctx, headRect, theme.PanelHeader, theme.Border);
-		Wui::Label(ctx, { headRect.X + 8.0f, headRect.Y + 7.0f }, VfxTr("outliner_title", "发射器大纲"), theme.Accent, 11.5f);
+		Wui::Label(ctx, { headRect.X + 8.0f, headRect.Y + 7.0f }, VfxTr("outliner_title", "Emitters"), theme.Accent, 11.5f);
 		std::string cntStr = "(" + std::to_string(m_Asset.Emitters.size()) + ")";
 		Wui::Label(ctx, { headRect.X + outlinerRect.W - 38.0f, headRect.Y + 7.0f }, cntStr, theme.TextMuted, 10.5f);
 
 
 		const Wui::WuiRect searchRect { outlinerRect.X + 6.0f, outlinerRect.Y + 32.0f, outlinerRect.W - 12.0f, 22.0f };
-		Wui::SearchField(ctx, Wui::HashId("vfx.outliner.search"), searchRect, m_FilterText, VfxTr("search_hint", "搜索发射器... (Q)"), theme);
+		const auto oldFilter = m_FilterText;
+		Wui::SearchField(ctx, Wui::HashId("vfx.outliner.search"), searchRect, m_FilterText, VfxTr("search_hint", "Search emitters..."), theme);
+		auto& scroll = ctx.Persist<float>(Wui::HashId("vfx.out.offset"), 0.0f);
+		if (oldFilter != m_FilterText) scroll = 0.0f;
 
 
-		float toolY = outlinerRect.Y + 58.0f;
-		float tx = outlinerRect.X + 6.0f;
-
-
-		const Wui::WuiRect newEmBtn { tx, toolY, 56.0f, 22.0f };
-		Wui::Tooltip(ctx, newEmBtn, VfxTr("btn_new_tip", "从预设模板或空白新建发射器图层"));
-		if (Wui::Button(ctx, Wui::HashId("vfx.out.new"), newEmBtn, VfxTr("btn_new_emitter", "+ 新建"), theme))
+		VfxToolRow tools(ctx, theme, {outlinerRect.X, outlinerRect.Y + 54, outlinerRect.W, 0});
+		const auto action = [&](const char* id, const std::string& label, bool enabled, const std::string& tooltip) {
+			return Wui::ButtonEx(ctx, Wui::HashId(id), tools.Button(label), label, theme, enabled, false, tooltip);
+		};
+		if (action("vfx.out.new", VfxTr("btn_new_emitter", "+ New"), true, VfxTr("btn_new_tip", "Add an emitter from a template.")))
 		{
 			m_NewEmitterMenuOpen = !m_NewEmitterMenuOpen;
+			if (m_NewEmitterMenuOpen) scroll = 0.0f;
 		}
-		tx += 59.0f;
-
-
-		const Wui::WuiRect cloneBtn { tx, toolY, 44.0f, 22.0f };
-		Wui::Tooltip(ctx, cloneBtn, VfxTr("btn_clone_tip", "克隆当前选中的发射器图层"));
-		if (Wui::Button(ctx, Wui::HashId("vfx.out.clone"), cloneBtn, VfxTr("btn_clone_emitter", "克隆"), theme))
-		{
+		const bool selected = m_SelectedEmitterIndex < m_Asset.Emitters.size();
+		if (action("vfx.out.clone", VfxTr("btn_clone_emitter", "Clone"), selected, VfxTr("btn_clone_tip", "Clone the selected emitter.")))
 			CloneSelectedEmitter();
-		}
-		tx += 47.0f;
-
-
-		const bool canDelete = (m_Asset.Emitters.size() > 1);
-		const Wui::WuiRect delBtn { tx, toolY, 44.0f, 22.0f };
-		Wui::Tooltip(ctx, delBtn, canDelete ? VfxTr("btn_delete_tip", "删除当前选中的发射器图层") : VfxTr("status_cant_delete", "至少保留一个发射器图层"));
-		if (Wui::Button(ctx, Wui::HashId("vfx.out.del"), delBtn, VfxTr("btn_delete_emitter", "删除"), theme) && canDelete)
-		{
+		const bool canDelete = selected && m_Asset.Emitters.size() > 1;
+		if (action("vfx.out.del", VfxTr("btn_delete_emitter", "Delete"), canDelete,
+			canDelete ? VfxTr("btn_delete_tip", "Delete the selected emitter.") : VfxTr("status_cant_delete", "Keep at least one emitter.")))
 			DeleteSelectedEmitter();
-		}
-		tx += 47.0f;
-
-
-		const bool canUp = (m_SelectedEmitterIndex > 0);
-		const Wui::WuiRect upBtn { tx, toolY, 26.0f, 22.0f };
-		Wui::Tooltip(ctx, upBtn, VfxTr("btn_up_tip", "上移发射器图层"));
-		if (Wui::Button(ctx, Wui::HashId("vfx.out.up"), upBtn, "[^]", theme) && canUp)
-		{
+		if (action("vfx.out.up", VfxTr("btn_up", "Up"), selected && m_SelectedEmitterIndex > 0, VfxTr("btn_up_tip", "Move up.")))
 			MoveEmitterUp();
-		}
-		tx += 29.0f;
-
-
-		const bool canDown = (m_SelectedEmitterIndex + 1 < m_Asset.Emitters.size());
-		const Wui::WuiRect downBtn { tx, toolY, 26.0f, 22.0f };
-		Wui::Tooltip(ctx, downBtn, VfxTr("btn_down_tip", "下移发射器图层"));
-		if (Wui::Button(ctx, Wui::HashId("vfx.out.down"), downBtn, "[v]", theme) && canDown)
-		{
+		if (action("vfx.out.down", VfxTr("btn_down", "Down"), selected && m_SelectedEmitterIndex + 1 < m_Asset.Emitters.size(),
+			VfxTr("btn_down_tip", "Move down.")))
 			MoveEmitterDown();
+
+		// Keep the template picker and system row reachable even if the toolbar wraps.
+		const float gap = theme.PadSmall, h = theme.ControlHeight;
+		const float rowHeight = std::max(theme.RowHeight, h);
+		const float rowStep = std::max(rowHeight, h + gap), summaryStep = 20.0f;
+		const float menuHeight = m_NewEmitterMenuOpen ? 4 * (h + gap) + gap : 0.0f;
+		const float firstRow = rowHeight + (m_NewEmitterMenuOpen ? menuHeight + gap : 0.0f);
+		const auto lowerAscii = [](std::string s) {
+			std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+			return s;
+		};
+		const auto filter = lowerAscii(m_FilterText);
+		std::vector<size_t> matches;
+		const size_t selectedIndex = m_SelectedEmitterIndex;
+		size_t selectedRow = selectedIndex;
+		if (!filter.empty())
+		{
+			selectedRow = static_cast<size_t>(-1);
+			for (size_t i = 0; i < m_Asset.Emitters.size(); ++i)
+			{
+				if (lowerAscii(m_Asset.Emitters[i].Name).find(filter) == std::string::npos
+					&& m_RenamingEmitterIndex != static_cast<int>(i)) continue;
+				if (i == selectedIndex) selectedRow = matches.size();
+				matches.push_back(i);
+			}
 		}
-
-
-		float listY = toolY + 26.0f;
+		const size_t count = filter.empty() ? m_Asset.Emitters.size() : matches.size();
+		const bool summary = selectedRow < count && selectedIndex < m_EmitterExtended.size();
+		const float contentH = firstRow + rowStep * static_cast<float>(count) + (summary ? summaryStep : 0.0f);
+		const float listH = std::max(0.0f, outlinerRect.Y + outlinerRect.H - tools.Bottom() - gap);
+		const float rail = contentH > listH ? 12.0f : 0.0f;
+		const Wui::WuiRect listRect { outlinerRect.X + gap, tools.Bottom(),
+			std::max(0.0f, outlinerRect.W - 2 * gap - rail), listH };
+		auto& lastSelected = ctx.Persist<size_t>(Wui::HashId("vfx.out.last_selected"), selectedIndex);
+		if (!m_NewEmitterMenuOpen && selectedRow < count && selectedIndex != lastSelected)
+		{
+			const float top = firstRow + rowStep * static_cast<float>(selectedRow);
+			scroll = std::clamp(scroll, std::min(top, top + rowStep + (summary ? summaryStep : 0.0f) - listH), top);
+		}
+		lastSelected = selectedIndex;
+		if (rail > 0)
+			Wui::ScrollBar(ctx, Wui::HashId("vfx.out.bar"), {listRect.X + listRect.W, listRect.Y, rail, listH},
+				contentH, listH, scroll, theme, false);
+		Wui::BeginScrollArea(ctx, listRect, contentH, scroll, theme, Wui::HashId("vfx.out.scroll"));
+		float listY = listRect.Y - scroll;
 		if (m_NewEmitterMenuOpen)
 		{
-			const Wui::WuiRect menuRect { outlinerRect.X + 6.0f, listY, outlinerRect.W - 12.0f, 130.0f };
-			Wui::BarSurface(ctx, menuRect, theme.PanelHeader, theme.BorderStrong);
-
-
 			const struct TemplateEntry {
 				const char* Id;
-				const char* Label;
+				std::string Label;
 				const char* Type;
-				const char* Tooltip;
+				std::string Tooltip;
 			} tEntries[] = {
-				{ "vfx.t.fount", "✦ 喷泉水流", "Fountain", "圆锥喷洒 + 重力驱动抛物线水流" },
-				{ "vfx.t.fire", "✦ 炽热火焰", "Fire", "热浮力上升 + 微型旋涡扰动 + 卷曲湍流" },
-				{ "vfx.t.spark", "✦ 飞溅火星", "Sparks", "球形爆发 + 速度方向拉伸 + 高重力弹跳" },
-				{ "vfx.t.smoke", "✦ 浓厚烟尘", "Smoke", "透明度渐进混合 + 空气阻力 + 尺寸膨胀" },
-				{ "vfx.t.beam", "✦ 能量光束", "Beam", "高密度连续线性发射 + 速度方向拉伸" },
-				{ "vfx.t.vortex", "✦ 旋涡引力", "Vortex", "中心引力阱 + 强力旋流吸引源" },
-				{ "vfx.t.burst", "✦ 冲击光环", "BurstRing", "贴地水平圆环 + 单次爆发扩散衰减" },
-				{ "vfx.t.empty", "✦ 空白模板", "Empty", "纯净基础空白模块化发射器" }
+				{ "vfx.t.fount", VfxTr("tpl_fountain", "Fountain"), "Fountain", VfxTr("tpl_fountain_tip", "A cone of water falling under gravity.") },
+				{ "vfx.t.fire", VfxTr("tpl_flame", "Flame"), "Fire", VfxTr("tpl_flame_tip", "Rising flames with vortices and turbulence.") },
+				{ "vfx.t.spark", VfxTr("tpl_sparks", "Sparks"), "Sparks", VfxTr("tpl_sparks_tip", "A burst of bouncing sparks.") },
+				{ "vfx.t.smoke", VfxTr("tpl_smoke", "Smoke"), "Smoke", VfxTr("tpl_smoke_tip", "Expanding smoke with drag and fading opacity.") },
+				{ "vfx.t.beam", VfxTr("tpl_beam", "Beam"), "Beam", VfxTr("tpl_beam_tip", "A continuous beam stretched along its velocity.") },
+				{ "vfx.t.vortex", VfxTr("tpl_vortex", "Vortex"), "Vortex", VfxTr("tpl_vortex_tip", "A swirling particle attractor.") },
+				{ "vfx.t.burst", VfxTr("tpl_burst", "Shock Ring"), "BurstRing", VfxTr("tpl_burst_tip", "An expanding ring on the ground.") },
+				{ "vfx.t.empty", VfxTr("tpl_empty", "Empty"), "Empty", VfxTr("tpl_empty_tip", "A blank emitter.") }
 			};
-
-			float my = menuRect.Y + 6.0f;
-			for (size_t t = 0; t < 8; ++t)
+			const Wui::WuiRect menuRect {listRect.X, listY, listRect.W, menuHeight};
+			Wui::BarSurface(ctx, menuRect, theme.PanelHeader, theme.BorderStrong);
+			const float colW = (menuRect.W - 3 * gap) * 0.5f;
+			for (size_t t = 0; t < std::size(tEntries); ++t)
 			{
-				const float colW = (menuRect.W - 12.0f) * 0.5f;
-				const float mx = menuRect.X + 4.0f + (t % 2) * (colW + 4.0f);
-				if (t > 0 && t % 2 == 0) my += 29.0f;
-
-				const Wui::WuiRect btnR { mx, my, colW, 25.0f };
-				Wui::Tooltip(ctx, btnR, tEntries[t].Tooltip);
-				if (Wui::Button(ctx, Wui::HashId(tEntries[t].Id), btnR, tEntries[t].Label, theme))
+				const auto& entry = tEntries[t];
+				const Wui::WuiRect button {menuRect.X + gap + (t % 2) * (colW + gap), menuRect.Y + gap + (t / 2) * (h + gap), colW, h};
+				if (Wui::ButtonEx(ctx, Wui::HashId(entry.Id), button, entry.Label, theme, true, false, entry.Tooltip))
 				{
-					AddEmitterFromTemplate(tEntries[t].Type);
+					AddEmitterFromTemplate(entry.Type);
 					m_NewEmitterMenuOpen = false;
 				}
 			}
-			listY += 116.0f;
+			listY += menuRect.H + gap;
 		}
 
 
 		const bool isSysSelected = (m_SelectedEmitterIndex >= m_Asset.Emitters.size());
-		const Wui::WuiRect sysRow { outlinerRect.X + 4.0f, listY, outlinerRect.W - 8.0f, 24.0f };
+		const Wui::WuiRect sysRow { listRect.X, listY, listRect.W, h };
 		if (isSysSelected)
 		{
 			Wui::BarSurface(ctx, sysRow, theme.Selection, theme.Accent);
@@ -1604,36 +1641,24 @@ void ParticleEditorPanel::NewAsset()
 			m_SelectedEmitterIndex = static_cast<size_t>(-1);
 		}
 
-		std::string sysTitle = " " + m_Asset.Name;
-		if (sysTitle.size() > 22) sysTitle = sysTitle.substr(0, 20) + "..";
-		Wui::Label(ctx, { sysRow.X + 6.0f, sysRow.Y + 5.0f }, sysTitle, isSysSelected ? theme.Text : theme.TextMuted, 11.0f);
-		std::string durStr = std::to_string(m_TimelineDuration).substr(0, 3) + "s" + (m_Asset.Looping ? " " : "");
-		Wui::Label(ctx, { sysRow.X + sysRow.W - 46.0f, sysRow.Y + 5.0f }, durStr, theme.TextMuted, 9.5f);
-		listY += 26.0f;
-
-
-		const float bottomPad = 10.0f;
-		float listH = std::max(60.0f, outlinerRect.H - (listY - outlinerRect.Y) - bottomPad);
-		const Wui::WuiRect listRect { outlinerRect.X + 4.0f, listY, outlinerRect.W - 8.0f, listH };
-
-
-		float rowY = listRect.Y;
-		for (size_t i = 0; i < m_Asset.Emitters.size() && rowY + 28.0f <= listRect.Y + listRect.H; ++i)
+		const auto duration = VfxSeconds(m_TimelineDuration) + "s";
+		const float durationW = std::min(sysRow.W * 0.5f, std::ceil(ctx.MeasureTextWidth(duration, theme.FontSizeCaption)));
+		Wui::LiteralLabel(ctx, {sysRow.X + theme.Pad, sysRow.Y, sysRow.W - durationW - 3 * theme.Pad, sysRow.H},
+			m_Asset.Name, isSysSelected ? theme.Text : theme.TextMuted, theme.FontSizeSmall);
+		Wui::LiteralLabel(ctx, {sysRow.X + sysRow.W - durationW - theme.Pad, sysRow.Y, durationW, sysRow.H},
+			duration, theme.TextMuted, theme.FontSizeCaption);
+		for (size_t row = 0; row < count; ++row)
 		{
-			auto& em = m_Asset.Emitters[i];
-			if (!m_FilterText.empty())
-			{
-				std::string fLow = m_FilterText;
-				std::transform(fLow.begin(), fLow.end(), fLow.begin(), ::tolower);
-				std::string nLow = em.Name;
-				std::transform(nLow.begin(), nLow.end(), nLow.begin(), ::tolower);
-				if (nLow.find(fLow) == std::string::npos) continue;
-			}
-
-
-			const bool isSelected = (i == m_SelectedEmitterIndex);
+			const size_t i = filter.empty() ? row : matches[row];
+			const bool isSelected = row == selectedRow;
 			const bool isRenaming = (m_RenamingEmitterIndex == static_cast<int>(i));
-			const Wui::WuiRect rowRect { listRect.X, rowY, listRect.W, 26.0f };
+			const float rowY = listY + rowHeight + rowStep * static_cast<float>(row)
+				+ (summary && row > selectedRow ? summaryStep : 0.0f);
+			// A focused text field must still consume input and commit/cancel when clipped.
+			if (!isRenaming && (rowY >= listRect.Y + listH ||
+				rowY + rowStep + (isSelected && summary ? summaryStep : 0.0f) <= listRect.Y)) continue;
+			auto& em = m_Asset.Emitters[i];
+			const Wui::WuiRect rowRect { listRect.X, rowY, listRect.W, rowHeight };
 
 
 			if (isSelected)
@@ -1646,18 +1671,20 @@ void ParticleEditorPanel::NewAsset()
 			}
 
 
-			Wui::WuiColor iconCol { 1.0f, 0.55f, 0.15f, 1.0f };
-			std::string iconStr = "[S]";
+			Wui::WuiColor iconCol = theme.Warning;
+			std::string iconStr = "S";
 			if (i < m_EmitterExtended.size())
 			{
 				if (m_EmitterExtended[i].RibbonEnabled) { iconCol = theme.Info; iconStr = "~"; }
-				else if (m_EmitterExtended[i].MeshEnabled) { iconCol = theme.Accent; iconStr = "[M]"; }
-				else if (m_EmitterExtended[i].LightEnabled) { iconCol = theme.Warning; iconStr = "[L]"; }
+				else if (m_EmitterExtended[i].MeshEnabled) { iconCol = theme.Accent; iconStr = "M"; }
+				else if (m_EmitterExtended[i].LightEnabled) { iconCol = theme.Warning; iconStr = "L"; }
 			}
-			Wui::Label(ctx, { rowRect.X + 4.0f, rowRect.Y + 5.0f }, iconStr, iconCol, 11.5f);
-
-
-			const Wui::WuiRect chkRect { rowRect.X + 16.0f, rowRect.Y + 4.0f, 18.0f, 18.0f };
+			constexpr float buttonSize = 20.0f;
+			const float opsW = 3 * buttonSize + 2 * gap;
+			const float iconW = rowRect.W >= opsW + 80.0f ? 16.0f : 0.0f;
+			Wui::LiteralLabel(ctx, {rowRect.X + gap, rowY, iconW, rowRect.H}, iconStr, iconCol, theme.FontSizeSmall);
+			const float buttonY = rowY + (rowRect.H - buttonSize) * 0.5f;
+			const Wui::WuiRect chkRect { rowRect.X + gap + iconW, buttonY, buttonSize, buttonSize };
 			bool en = em.Enabled;
 			if (Wui::Checkbox(ctx, Wui::HashId(("vfx.out.chk." + std::to_string(i)).c_str()), chkRect, "", en, theme))
 			{
@@ -1667,19 +1694,18 @@ void ParticleEditorPanel::NewAsset()
 			}
 
 
-			const float opsW = 68.0f;
-			const float nameW = std::max(40.0f, rowRect.W - 36.0f - opsW);
-			const Wui::WuiRect nameRect { rowRect.X + 36.0f, rowRect.Y, nameW, 26.0f };
+			const float nameX = chkRect.X + chkRect.W;
+			const float bx = rowRect.X + rowRect.W - gap - opsW;
+			const Wui::WuiRect nameRect { nameX, rowY, std::max(0.0f, bx - gap - nameX), rowRect.H };
 
 
 			if (isRenaming)
 			{
-				std::string rBufferStr(m_RenameBuffer);
-				const Wui::WuiRect rInputRect { nameRect.X, nameRect.Y + 2.0f, nameRect.W - 4.0f, 22.0f };
+				auto& rBufferStr = ctx.Persist<std::string>(Wui::HashId("vfx.out.rename.draft"), {});
+				const Wui::WuiRect rInputRect { nameRect.X, nameRect.Y + (rowRect.H - h) * 0.5f, nameRect.W, h };
 				const auto renameId = Wui::HashId("vfx.out.rename.field");
 				bool cancelled = false;
 				const bool submitted = Wui::TextField(ctx, renameId, rInputRect, rBufferStr, theme, &cancelled);
-				std::snprintf(m_RenameBuffer, sizeof(m_RenameBuffer), "%s", rBufferStr.c_str());
 				if (cancelled)
 					m_RenamingEmitterIndex = -1;
 				else if (submitted || ctx.Focus() != renameId)
@@ -1701,7 +1727,8 @@ void ParticleEditorPanel::NewAsset()
 					{
 						m_RenamingEmitterIndex = static_cast<int>(i);
 						ctx.SetFocus(Wui::HashId("vfx.out.rename.field"));
-						std::snprintf(m_RenameBuffer, sizeof(m_RenameBuffer), "%s", em.Name.c_str());
+						ctx.Persist<std::string>(Wui::HashId("vfx.out.rename.draft"), {}) = em.Name;
+						ctx.SetTextInputActive(true, true);
 					}
 					else
 					{
@@ -1715,20 +1742,15 @@ void ParticleEditorPanel::NewAsset()
 				}
 
 
-				std::string dName = em.Name;
-				if (dName.size() > 18) dName = dName.substr(0, 16) + "..";
-				Wui::Label(ctx, { nameRect.X + 2.0f, nameRect.Y + 6.0f }, dName, isSelected ? theme.Text : theme.TextMuted, 10.5f);
-				Wui::Tooltip(ctx, nameRect, VfxTr("tip_rename_emitter", "双击可重命名发射器: ") + em.Name);
+				Wui::LiteralLabel(ctx, nameRect, em.Name, isSelected ? theme.Text : theme.TextMuted, theme.FontSizeSmall);
+				Wui::Tooltip(ctx, nameRect, VfxTr("tip_rename_emitter", "Double-click to rename: ") + em.Name);
 			}
 
 
-			float bx = rowRect.X + rowRect.W - 64.0f;
-
-
-			const Wui::WuiRect sRect { bx, rowRect.Y + 3.0f, 19.0f, 20.0f };
+			const Wui::WuiRect sRect { bx, buttonY, buttonSize, buttonSize };
 			const bool isSolo = (m_EmitterSolo.size() > i && m_EmitterSolo[i]);
-			Wui::Tooltip(ctx, sRect, "(Solo) -");
-			if (Wui::Button(ctx, Wui::HashId(("vfx.out.solo." + std::to_string(i)).c_str()), sRect, isSolo ? "[S]" : "S", theme))
+			if (Wui::ButtonEx(ctx, Wui::HashId(("vfx.out.solo." + std::to_string(i)).c_str()), sRect, "S", theme,
+				true, isSolo, VfxTr("solo_tip", "Solo: preview only soloed emitters.")))
 			{
 				m_EmitterSolo[i] = !m_EmitterSolo[i]; UpdateLiveSimulationSettings();
 			}
@@ -1736,13 +1758,10 @@ void ParticleEditorPanel::NewAsset()
 			{
 				Wui::LineSegment(ctx, { sRect.X, sRect.Y + sRect.H }, { sRect.X + sRect.W, sRect.Y + sRect.H }, theme.Warning, 2.0f);
 			}
-			bx += 21.0f;
-
-
-			const Wui::WuiRect mRect { bx, rowRect.Y + 3.0f, 19.0f, 20.0f };
+			const Wui::WuiRect mRect { bx + buttonSize + gap, buttonY, buttonSize, buttonSize };
 			const bool isMute = (m_EmitterMute.size() > i && m_EmitterMute[i]);
-			Wui::Tooltip(ctx, mRect, "(Mute) -");
-			if (Wui::Button(ctx, Wui::HashId(("vfx.out.mute." + std::to_string(i)).c_str()), mRect, isMute ? "[M]" : "M", theme))
+			if (Wui::ButtonEx(ctx, Wui::HashId(("vfx.out.mute." + std::to_string(i)).c_str()), mRect, "M", theme,
+				true, isMute, VfxTr("mute_tip", "Mute: hide this emitter in the preview.")))
 			{
 				m_EmitterMute[i] = !m_EmitterMute[i]; UpdateLiveSimulationSettings();
 			}
@@ -1750,13 +1769,10 @@ void ParticleEditorPanel::NewAsset()
 			{
 				Wui::LineSegment(ctx, { mRect.X, mRect.Y + mRect.H }, { mRect.X + mRect.W, mRect.Y + mRect.H }, theme.Danger, 2.0f);
 			}
-			bx += 21.0f;
-
-
-			const Wui::WuiRect lRect { bx, rowRect.Y + 3.0f, 19.0f, 20.0f };
+			const Wui::WuiRect lRect { bx + 2 * (buttonSize + gap), buttonY, buttonSize, buttonSize };
 			const bool isLock = (m_EmitterLocked.size() > i && m_EmitterLocked[i]);
-			Wui::Tooltip(ctx, lRect, "(Lock) -");
-			if (Wui::Button(ctx, Wui::HashId(("vfx.out.lock." + std::to_string(i)).c_str()), lRect, isLock ? "[L]" : "L", theme))
+			if (Wui::ButtonEx(ctx, Wui::HashId(("vfx.out.lock." + std::to_string(i)).c_str()), lRect, "L", theme,
+				true, isLock, VfxTr("lock_tip", "Lock or unlock this emitter's properties.")))
 			{
 				m_EmitterLocked[i] = !m_EmitterLocked[i];
 			}
@@ -1791,24 +1807,32 @@ void ParticleEditorPanel::NewAsset()
 			else if (keyboard && ctx.WasKeyPressed(KeyCodes::F2))
 			{
 				m_RenamingEmitterIndex = static_cast<int>(i);
-				std::snprintf(m_RenameBuffer, sizeof(m_RenameBuffer), "%s", em.Name.c_str());
+				ctx.Persist<std::string>(Wui::HashId("vfx.out.rename.draft"), {}) = em.Name;
 				ctx.SetFocus(Wui::HashId("vfx.out.rename.field"));
 				ctx.SetTextInputActive(true, true);
 			}
 
 
-			rowY += 28.0f;
-
-
-			if (isSelected && i < m_EmitterExtended.size())
+			if (isSelected && summary)
 			{
-				const Wui::WuiRect modRow { listRect.X + 16.0f, rowY, listRect.W - 20.0f, 18.0f };
-				std::string shapeName = (em.EmitterType == ParticleEmitterType::Cone) ? "Cone" : (em.EmitterType == ParticleEmitterType::Sphere ? "Sphere" : (em.EmitterType == ParticleEmitterType::Box ? "Box" : "Point"));
-				std::string modSummary = "|-- Spawn(" + std::to_string((int)em.EmissionRate) + "p/s) | " + shapeName + " | Forces";
-				Wui::Label(ctx, { modRow.X, modRow.Y + 2.0f }, modSummary, theme.TextMuted, 9.5f);
-				rowY += 20.0f;
+				const Wui::WuiRect modRow { listRect.X + theme.Pad, rowY + rowStep, listRect.W - 2 * theme.Pad, summaryStep };
+				std::string shape;
+				switch (em.EmitterType)
+				{
+					case ParticleEmitterType::Cone: shape = VfxTr("shape.cone", "Cone"); break;
+					case ParticleEmitterType::Sphere: shape = VfxTr("shape.sphere", "Sphere"); break;
+					case ParticleEmitterType::Box: shape = VfxTr("shape.box", "Box"); break;
+					case ParticleEmitterType::Line: shape = VfxTr("shape.line", "Line"); break;
+					case ParticleEmitterType::Circle: shape = VfxTr("shape.circle", "Circle"); break;
+					default: shape = VfxTr("shape.point", "Point"); break;
+				}
+				std::ostringstream rate;
+				rate << em.EmissionRate;
+				Wui::LiteralLabel(ctx, modRow, VfxFmt("spawn_summary", "Spawn {rate} p/s | {shape} | Forces",
+					{{"rate", rate.str()}, {"shape", shape}}), theme.TextMuted, theme.FontSizeCaption);
 			}
 		}
+		Wui::EndScrollArea(ctx);
 	}
 
 
@@ -1861,7 +1885,7 @@ void ParticleEditorPanel::NewAsset()
 		if (rename)
 		{
 			m_RenamingEmitterIndex = static_cast<int>(index);
-			std::snprintf(m_RenameBuffer, sizeof(m_RenameBuffer), "%s", m_Asset.Emitters[index].Name.c_str());
+			ctx.Persist<std::string>(Wui::HashId("vfx.out.rename.draft"), {}) = m_Asset.Emitters[index].Name;
 			ctx.SetFocus(Wui::HashId("vfx.out.rename.field"));
 			ctx.SetTextInputActive(true, true);
 		}
@@ -1992,7 +2016,7 @@ void ParticleEditorPanel::NewAsset()
 			const bool isHover = ctx.IsHovered(handleRect);
 			Wui::BarSurface(ctx, handleRect, isHover ? theme.TextBright : ax.Color, ax.Color);
 			Wui::Label(ctx, { handleRect.X + 3.0f, handleRect.Y + 1.0f }, ax.Name, theme.CardBg, 9.0f);
-			Wui::Tooltip(ctx, handleRect, std::string("Snap orthographic view: +") + ax.Name);
+			Wui::Tooltip(ctx, handleRect, VfxFmt("vp_axis_tip", "Align to the +{axis} axis.", {{"axis", ax.Name}}));
 
 
 			if (PanelTargets::Action(ctx, "vfx.gimbal." + std::to_string(a),
@@ -2007,7 +2031,7 @@ void ParticleEditorPanel::NewAsset()
 
 
 		const Wui::WuiRect centerRect { gimbalCenter.x - 4.0f, gimbalCenter.y - 4.0f, 8.0f, 8.0f };
-		if (PanelTargets::Action(ctx, "vfx.gimbal.center", centerRect, "Reset view", theme).Activated)
+		if (PanelTargets::Action(ctx, "vfx.gimbal.center", centerRect, VfxTr("vp_reset", "Reset View"), theme).Activated)
 		{
 			m_OrbitYaw = 0.785f;
 			m_OrbitPitch = 0.45f;
@@ -2031,7 +2055,7 @@ void ParticleEditorPanel::NewAsset()
 		m_IsPanning = false;
 		m_IsDraggingGizmo = false;
 		m_ActiveGizmoHandle = -1;
-		m_StatusFeedback = "Viewport camera reset to default perspective";
+		m_StatusFeedback = VfxTr("status_camera_reset", "Viewport camera reset.");
 	}
 
 	void ParticleEditorPanel::FocusSelectedEmitter()
@@ -2086,7 +2110,7 @@ void ParticleEditorPanel::NewAsset()
 
 		m_TargetCameraFocus = focusPoint;
 		m_CameraDistance = targetDist;
-		m_StatusFeedback = "Focused on emitter: " + em.Name;
+		m_StatusFeedback = VfxFmt("status_focused", "Focused on emitter: {name}", {{"name", em.Name}});
 	}
 
 	// =========================================================================
@@ -2097,19 +2121,32 @@ void ParticleEditorPanel::NewAsset()
 		(void)host;
 		Wui::BarSurface(ctx, vpRect, theme.WindowBg, theme.Border);
 
-		const float islandW = 478.0f;
-		float vx = vpRect.X + vpRect.W - 85.0f - islandW;
-		const float vy = vpRect.Y + 8.0f;
-		const Wui::WuiRect vIsland { vx - 4.0f, vy - 2.0f, islandW + 8.0f, 26.0f };
-
+		const std::array<std::string, 9> viewLabels {{
+			"3D", VfxTr("vp_top", "Top"), VfxTr("vp_front", "Front"), VfxTr("vp_side", "Side"),
+			m_DisplayMode == ParticleViewportDisplayMode::Unlit ? VfxTr("vp_unlit", "Unlit") : VfxTr("vp_lit", "Lit"),
+			VfxTr("vp_heatmap_off", "Heatmap"), VfxTr("vp_bounds_off", "Bounds"),
+			VfxTr("vp_focus", "Focus (F)"), VfxTr("vp_reset", "Reset View")
+		}};
+		const float pad = theme.Pad, gap = theme.PadSmall;
 		const glm::vec2 gimbalCenter { vpRect.X + vpRect.W - 45.0f, vpRect.Y + 52.0f };
 		const float gimbalRadius = 24.0f;
 		const Wui::WuiRect gimbalRect { gimbalCenter.x - gimbalRadius - 8.0f, gimbalCenter.y - gimbalRadius - 8.0f, (gimbalRadius + 8.0f) * 2.0f, (gimbalRadius + 8.0f) * 2.0f };
-
-		const Wui::WuiRect hudRect { vpRect.X + 8.0f, vpRect.Y + 8.0f, 235.0f, 76.0f };
-
-		const float hintBarW = std::min(520.0f, vpRect.W - 16.0f);
-		const Wui::WuiRect hintBarRect { vpRect.X + 8.0f, vpRect.Y + vpRect.H - 26.0f, hintBarW, 20.0f };
+		float idealWidth = gap;
+		for (const auto& text : viewLabels)
+			idealWidth += std::ceil(ctx.MeasureTextWidth(text, theme.FontSizeTitle)) + 2 * pad + gap;
+		const float islandW = std::max(1.f, std::min(idealWidth, gimbalRect.X - vpRect.X - 2 * pad));
+		Wui::WuiRect vIsland {gimbalRect.X - pad - islandW, vpRect.Y + gap, islandW, 0};
+		VfxToolRow viewTools(ctx, theme, vIsland);
+		std::array<Wui::WuiRect, 9> viewButtons;
+		for (size_t i = 0; i < viewButtons.size(); ++i) viewButtons[i] = viewTools.Button(viewLabels[i]);
+		vIsland.H = viewTools.Bottom() - vIsland.Y;
+		const float hintBarW = std::min(600.f, vpRect.W - 2 * pad);
+		const Wui::WuiRect hintBarRect {vpRect.X + pad, vpRect.Y + vpRect.H - 24, hintBarW, 20};
+		const bool hudBeside = vIsland.X - vpRect.X >= 280 + 2 * pad;
+		const float hudY = hudBeside ? vpRect.Y + gap : viewTools.Bottom() + gap;
+		const float hudW = hudBeside ? vIsland.X - vpRect.X - 2 * pad : gimbalRect.X - vpRect.X - 2 * pad;
+		const Wui::WuiRect hudRect {vpRect.X + pad, hudY, std::min(352.f, std::max(0.f, hudW)),
+			std::clamp(hintBarRect.Y - hudY - gap, 0.f, 72.f)};
 
 		const bool isVpHovered = ctx.IsHovered(vpRect);
 		const glm::vec2 mousePos = ctx.Input().MousePos;
@@ -2709,100 +2746,67 @@ void ParticleEditorPanel::NewAsset()
 
 		Wui::BarSurface(ctx, vIsland, theme.CardBg, theme.Border);
 
-		const float viewBtnW = 34.0f;
-		const Wui::WuiRect btn3D { vx, vy, viewBtnW, 22.0f };
-		Wui::Tooltip(ctx, btn3D, "3D Free Orbit Perspective");
-		if (Wui::Button(ctx, Wui::HashId("vfx.view.3d"), btn3D, "3D", theme)) { m_OrbitYaw = 0.785f; m_OrbitPitch = 0.45f; }
-		vx += viewBtnW + 3.0f;
-
-		const Wui::WuiRect btnTop { vx, vy, viewBtnW, 22.0f };
-		Wui::Tooltip(ctx, btnTop, "XZ (Top View)");
-		if (Wui::Button(ctx, Wui::HashId("vfx.view.top"), btnTop, VfxTr("vp_top", "顶视"), theme)) { m_OrbitYaw = 0.0f; m_OrbitPitch = 1.45f; }
-		vx += viewBtnW + 3.0f;
-
-		const Wui::WuiRect btnFront { vx, vy, viewBtnW, 22.0f };
-		Wui::Tooltip(ctx, btnFront, "XY (Front View)");
-		if (Wui::Button(ctx, Wui::HashId("vfx.view.front"), btnFront, VfxTr("vp_front", "正视"), theme)) { m_OrbitYaw = 0.0f; m_OrbitPitch = 0.0f; }
-		vx += viewBtnW + 3.0f;
-
-		const Wui::WuiRect btnSide { vx, vy, viewBtnW, 22.0f };
-		Wui::Tooltip(ctx, btnSide, "ZY (Side View)");
-		if (Wui::Button(ctx, Wui::HashId("vfx.view.side"), btnSide, VfxTr("vp_side", "侧视"), theme)) { m_OrbitYaw = 1.5708f; m_OrbitPitch = 0.0f; }
-		vx += viewBtnW + 4.0f;
-
-		const Wui::WuiRect modeBtn { vx, vy, 46.0f, 22.0f };
-		Wui::Tooltip(ctx, modeBtn, "Toggle lit/unlit display mode");
-		if (Wui::Button(ctx, Wui::HashId("vfx.view.mode"), modeBtn, (m_DisplayMode == ParticleViewportDisplayMode::Unlit ? VfxTr("vp_unlit", "无光") : VfxTr("vp_lit", "光照")), theme))
-		{
-			m_DisplayMode = (m_DisplayMode == ParticleViewportDisplayMode::Unlit ? ParticleViewportDisplayMode::Lit : ParticleViewportDisplayMode::Unlit);
-		}
-		vx += 49.0f;
-
-		const Wui::WuiRect heatBtn { vx, vy, 60.0f, 22.0f };
-		Wui::Tooltip(ctx, heatBtn, "Overdraw");
-		if (Wui::Button(ctx, Wui::HashId("vfx.view.heatmap"), heatBtn, m_HeatmapMode ? VfxTr("vp_heatmap_on", "[热力图]") : VfxTr("vp_heatmap_off", "热力图"), theme))
-		{
+		const auto viewButton = [&](size_t index, const char* id, const std::string& tip, bool selected = false) {
+			return Wui::ButtonEx(ctx, Wui::HashId(id), viewButtons[index], viewLabels[index], theme, true, selected, tip);
+		};
+		if (viewButton(0, "vfx.view.3d", VfxTr("vp_orbit_tip", "Free orbit in 3D."))) { m_OrbitYaw = 0.785f; m_OrbitPitch = 0.45f; }
+		if (viewButton(1, "vfx.view.top", VfxTr("vp_top_tip", "Top view (XZ)"))) { m_OrbitYaw = 0; m_OrbitPitch = 1.45f; }
+		if (viewButton(2, "vfx.view.front", VfxTr("vp_front_tip", "Front view (XY)"))) { m_OrbitYaw = 0; m_OrbitPitch = 0; }
+		if (viewButton(3, "vfx.view.side", VfxTr("vp_side_tip", "Side view (ZY)"))) { m_OrbitYaw = 1.5708f; m_OrbitPitch = 0; }
+		if (viewButton(4, "vfx.view.mode", VfxTr("vp_lit_tip", "Toggle lit and unlit display.")))
+			m_DisplayMode = m_DisplayMode == ParticleViewportDisplayMode::Unlit ? ParticleViewportDisplayMode::Lit : ParticleViewportDisplayMode::Unlit;
+		if (viewButton(5, "vfx.view.heatmap", VfxTr("vp_heatmap_tip", "Toggle the overdraw heatmap."), m_HeatmapMode))
 			m_HeatmapMode = !m_HeatmapMode;
-		}
-		vx += 63.0f;
-
-		const Wui::WuiRect boundsBtn { vx, vy, 60.0f, 22.0f };
-		Wui::Tooltip(ctx, boundsBtn, "AABB");
-		if (Wui::Button(ctx, Wui::HashId("vfx.view.bounds"), boundsBtn, m_BoundsMode ? VfxTr("vp_bounds_on", "[包围盒]") : VfxTr("vp_bounds_off", "包围盒"), theme))
-		{
+		if (viewButton(6, "vfx.view.bounds", VfxTr("vp_bounds_tip", "Toggle axis-aligned bounding boxes."), m_BoundsMode))
 			m_BoundsMode = !m_BoundsMode;
-		}
-		vx += 63.0f;
-
-		const Wui::WuiRect focusBtn { vx, vy, 44.0f, 22.0f };
-		Wui::Tooltip(ctx, focusBtn, "Focus viewport on the selected emitter (F)");
-		if (Wui::Button(ctx, Wui::HashId("vfx.view.focus"), focusBtn, VfxTr("vp_focus", "聚焦 (F)"), theme))
-		{
+		if (viewButton(7, "vfx.view.focus", VfxTr("vp_focus_tip", "Focus the selected emitter (F).")))
 			FocusSelectedEmitter();
-		}
-		vx += 47.0f;
-
-		const Wui::WuiRect rstCamBtn { vx, vy, 64.0f, 22.0f };
-		Wui::Tooltip(ctx, rstCamBtn, "Reset viewport camera to the default position and angle");
-		if (Wui::Button(ctx, Wui::HashId("vfx.view.rstcam"), rstCamBtn, VfxTr("vp_reset", "重置视角"), theme))
-		{
+		if (viewButton(8, "vfx.view.rstcam", VfxTr("vp_reset_tip", "Reset the viewport camera.")))
 			ResetCamera();
-		}
 
 		const size_t estDrawCalls = std::max<size_t>(1, activeEmitterCount);
 		std::string overdrawAlert;
 		Wui::WuiColor overdrawCol;
 		if (totalActiveParticles < 400)
 		{
-			overdrawAlert = VfxTr("overdraw_low", "(低)");
+			overdrawAlert = VfxTr("overdraw_low", "Low");
 			overdrawCol = theme.Success;
 		}
 		else if (totalActiveParticles < 1200)
 		{
-			overdrawAlert = VfxTr("overdraw_moderate", "(中等)");
+			overdrawAlert = VfxTr("overdraw_moderate", "Moderate");
 			overdrawCol = theme.Warning;
 		}
 		else
 		{
-			overdrawAlert = VfxTr("overdraw_critical", "(极高)");
+			overdrawAlert = VfxTr("overdraw_critical", "Critical");
 			overdrawCol = theme.Danger;
 		}
 
-		Wui::BarSurface(ctx, hudRect, theme.CardBg, theme.Border);
-		Wui::Label(ctx, { hudRect.X + 8.0f, hudRect.Y + 6.0f }, VfxTr("hud_title", "3D 粒子视口"), theme.Accent, 11.5f);
-		Wui::Label(ctx, { hudRect.X + 8.0f, hudRect.Y + 22.0f },
-			"活跃粒子数: " + std::to_string(totalActiveParticles) + " | 发射器图层: " + std::to_string(activeEmitterCount) + "/" + std::to_string(m_Asset.Emitters.size()) + " | 批次:" + std::to_string(estDrawCalls),
-			theme.Text, 10.5f);
-		Wui::Label(ctx, { hudRect.X + 8.0f, hudRect.Y + 38.0f },
-			"仿真时间: " + std::to_string(m_SimTime).substr(0, 5) + "s | Heatmap: " + (m_HeatmapMode ? "[已启用]" : "[已禁用]"),
-			theme.TextMuted, 10.0f);
-		Wui::Label(ctx, { hudRect.X + 8.0f, hudRect.Y + 54.0f },
-			"重绘压力: " + overdrawAlert, overdrawCol, 10.5f);
-
-		Wui::BarSurface(ctx, hintBarRect, theme.CardBg, theme.Border);
-		Wui::Label(ctx, { hintBarRect.X + 8.0f, hintBarRect.Y + 3.0f },
-			VfxTr("vp_guide", "[右键拖拽] 环绕视角 | [中键/Shift+右键] 平移 | [滚轮] 缩放 | [左键] 拖动手柄 | [F] 聚焦"),
-			theme.TextMuted, 9.5f);
+		if (hudRect.H >= 24 && hudRect.W > 2 * pad)
+		{
+			Wui::BarSurface(ctx, hudRect, theme.CardBg, theme.Border);
+			float hudRowY = hudRect.Y + gap;
+			const auto hudLine = [&](const std::string& line, const Wui::WuiColor& color) {
+				if (hudRowY + 16 > hudRect.Y + hudRect.H) return;
+				Wui::LiteralLabel(ctx, {hudRect.X + pad, hudRowY, hudRect.W - 2 * pad, 16}, line, color, theme.FontSizeCaption);
+				hudRowY += 16;
+			};
+			if (hudRect.H >= 72) hudLine(VfxTr("hud_title", "3D Particle Viewport"), theme.Accent);
+			hudLine(VfxFmt("hud_particles", "Particles: {active} | Emitters: {layers}/{total} | Batches: {dc}",
+				{{"active", std::to_string(totalActiveParticles)}, {"layers", std::to_string(activeEmitterCount)},
+				 {"total", std::to_string(m_Asset.Emitters.size())}, {"dc", std::to_string(estDrawCalls)}}), theme.Text);
+			hudLine(VfxFmt("hud_sim_time", "Simulation: {time}s | Heatmap: {heatmap}",
+				{{"time", VfxSeconds(m_SimTime)}, {"heatmap", m_HeatmapMode ? VfxTr("vp_on", "On") : VfxTr("vp_off", "Off")}}), theme.TextMuted);
+			hudLine(VfxFmt("hud_overdraw", "Overdraw: {overdraw}", {{"overdraw", overdrawAlert}}), overdrawCol);
+		}
+		if (hintBarRect.Y >= std::max(viewTools.Bottom(), gimbalRect.Y + gimbalRect.H))
+		{
+			Wui::BarSurface(ctx, hintBarRect, theme.CardBg, theme.Border);
+			Wui::LiteralLabel(ctx, {hintBarRect.X + pad, hintBarRect.Y, hintBarRect.W - 2 * pad, hintBarRect.H},
+				VfxTr("vp_guide", "Right-drag to orbit | Middle-drag to pan | Wheel to zoom | Drag handles | F to focus"),
+				theme.TextMuted, theme.FontSizeCaption);
+		}
 	}
 
 
@@ -2815,26 +2819,27 @@ void ParticleEditorPanel::NewAsset()
 
 		// -------------------------------------------------------------
 		// -------------------------------------------------------------
-		const float treeW = 165.0f;
+		const float treeW = std::min(164.f, canvasRect.W * 0.28f);
 		const Wui::WuiRect treeRect { canvasRect.X, canvasRect.Y, treeW, canvasRect.H };
 		Wui::BarSurface(ctx, treeRect, theme.PanelBg, theme.Border);
 
 		const Wui::WuiRect treeHeader { treeRect.X, treeRect.Y, treeRect.W, 26.0f };
 		Wui::BarSurface(ctx, treeHeader, theme.PanelHeader, theme.Border);
-		Wui::Label(ctx, { treeHeader.X + 8.0f, treeHeader.Y + 6.0f }, "(Channels)", theme.Accent, 10.5f);
+		Wui::LiteralLabel(ctx, {treeHeader.X + theme.Pad, treeHeader.Y, treeHeader.W - 2 * theme.Pad, treeHeader.H},
+			VfxTr("curve.channels", "Channels"), theme.Accent, theme.FontSizeSmall);
 
 		struct ChannelDef {
 			CurveTarget Target;
 			const char* Id;
-			const char* Label;
+			std::string Label;
 			const char* ModId;
 			Wui::WuiColor Color;
 		} channels[] = {
-			{ CurveTarget::Size,      "vfx.c.ch.size",  "(Scale)",    "mod.update.scale_over_life",     theme.Info },
-			{ CurveTarget::Alpha,     "vfx.c.ch.alpha", "(Alpha)",  "mod.update.color_over_life",     theme.Warning },
-			{ CurveTarget::Rotation,  "vfx.c.ch.rot",   "(Rotation)", "mod.update.rotation_over_life",  theme.Success },
-			{ CurveTarget::Shockwave, "vfx.c.ch.shock", "(Shockwave)",  "mod.update.shockwave_expansion", theme.Accent },
-			{ CurveTarget::Speed,     "vfx.c.ch.speed", "(Speed)",    "mod.update.solve_velocity",      theme.AxisX }
+			{ CurveTarget::Size,      "vfx.c.ch.size",  VfxTr("curve.scale", "Scale"),    "mod.update.scale_over_life",     theme.Info },
+			{ CurveTarget::Alpha,     "vfx.c.ch.alpha", VfxTr("curve.alpha", "Alpha"),  "mod.update.color_over_life",     theme.Warning },
+			{ CurveTarget::Rotation,  "vfx.c.ch.rot",   VfxTr("curve.rotation", "Rotation"), "mod.update.rotation_over_life",  theme.Success },
+			{ CurveTarget::Shockwave, "vfx.c.ch.shock", VfxTr("curve.shockwave", "Shockwave"),  "mod.update.shockwave_expansion", theme.Accent },
+			{ CurveTarget::Speed,     "vfx.c.ch.speed", VfxTr("curve.speed", "Speed"),    "mod.update.solve_velocity",      theme.AxisX }
 		};
 
 		float cy = treeRect.Y + 30.0f;
@@ -2853,8 +2858,9 @@ void ParticleEditorPanel::NewAsset()
 				Wui::BarSurface(ctx, chRow, theme.HoverBg, theme.Border);
 			}
 
-			Wui::Label(ctx, { chRow.X + 6.0f, chRow.Y + 4.0f }, "●", ch.Color, 10.0f);
-			Wui::Label(ctx, { chRow.X + 20.0f, chRow.Y + 4.0f }, ch.Label, isCur ? theme.Text : (hasMod ? theme.Text : theme.TextMuted), 9.5f);
+			Wui::PanelBackground(ctx, {chRow.X + 4, chRow.Y + 8, 8, 8}, ch.Color, 4);
+			Wui::LiteralLabel(ctx, {chRow.X + 16, chRow.Y, chRow.W - 20, chRow.H}, ch.Label,
+				isCur || hasMod ? theme.Text : theme.TextMuted, theme.FontSizeSmall);
 
 			if (PanelTargets::Action(ctx, std::string("vfx.channel.") + ch.Id, chRow, ch.Label, theme, true,
 				PanelTargets::Id(m_LoadedPath + "/" + std::to_string(m_SelectedEmitterIndex)), "list-item").Activated)
@@ -2869,73 +2875,60 @@ void ParticleEditorPanel::NewAsset()
 		// -------------------------------------------------------------
 		const float graphX = treeRect.X + treeW + 4.0f;
 		const float graphW = canvasRect.W - treeW - 8.0f;
-		const Wui::WuiRect toolbarRect { graphX, canvasRect.Y, graphW, 26.0f };
-		Wui::BarSurface(ctx, toolbarRect, theme.PanelHeader, theme.Border);
+		if (graphW <= 48) return;
+		VfxToolRow workbench(ctx, theme, {graphX, canvasRect.Y, graphW, canvasRect.H}, 20);
 
 		CubicBezierCurve* activeCurve = nullptr;
 		Wui::WuiColor activeChannelCol = theme.Accent;
-		std::string activeName = "(Scale)";
-		if (m_ActiveCurveTarget == CurveTarget::Size) { activeCurve = &m_EmitterSizeCurves[m_SelectedEmitterIndex]; activeChannelCol = theme.Info; activeName = "(Scale)"; }
-		else if (m_ActiveCurveTarget == CurveTarget::Alpha) { activeCurve = &m_EmitterAlphaCurves[m_SelectedEmitterIndex]; activeChannelCol = theme.Warning; activeName = "(Alpha)"; }
-		else if (m_ActiveCurveTarget == CurveTarget::Rotation) { activeCurve = &m_EmitterRotationCurves[m_SelectedEmitterIndex]; activeChannelCol = theme.Success; activeName = "(Rotation)"; }
-		else if (m_ActiveCurveTarget == CurveTarget::Shockwave) { activeCurve = &m_EmitterShockwaveCurves[m_SelectedEmitterIndex]; activeChannelCol = theme.Accent; activeName = "(Shockwave)"; }
-		else { activeCurve = &m_EmitterSpeedCurves[m_SelectedEmitterIndex]; activeChannelCol = theme.AxisX; activeName = "(Speed)"; }
+		std::string activeName = VfxTr("curve.scale", "Scale");
+		if (m_ActiveCurveTarget == CurveTarget::Size) { activeCurve = &m_EmitterSizeCurves[m_SelectedEmitterIndex]; activeChannelCol = theme.Info; activeName = VfxTr("curve.scale", "Scale"); }
+		else if (m_ActiveCurveTarget == CurveTarget::Alpha) { activeCurve = &m_EmitterAlphaCurves[m_SelectedEmitterIndex]; activeChannelCol = theme.Warning; activeName = VfxTr("curve.alpha", "Alpha"); }
+		else if (m_ActiveCurveTarget == CurveTarget::Rotation) { activeCurve = &m_EmitterRotationCurves[m_SelectedEmitterIndex]; activeChannelCol = theme.Success; activeName = VfxTr("curve.rotation", "Rotation"); }
+		else if (m_ActiveCurveTarget == CurveTarget::Shockwave) { activeCurve = &m_EmitterShockwaveCurves[m_SelectedEmitterIndex]; activeChannelCol = theme.Accent; activeName = VfxTr("curve.shockwave", "Shockwave"); }
+		else { activeCurve = &m_EmitterSpeedCurves[m_SelectedEmitterIndex]; activeChannelCol = theme.AxisX; activeName = VfxTr("curve.speed", "Speed"); }
 
-		float hx = toolbarRect.X + 8.0f;
-		Wui::Label(ctx, { hx, toolbarRect.Y + 6.0f }, "Editing:", theme.TextMuted, 10.0f);
-		hx += 54.0f;
-		Wui::Label(ctx, { hx, toolbarRect.Y + 6.0f }, activeName, activeChannelCol, 10.0f);
-		hx += 116.0f;
-
-		Wui::Label(ctx, { hx, toolbarRect.Y + 6.0f }, "Presets:", theme.TextMuted, 10.0f);
-		hx += 52.0f;
-
+		const auto heading = VfxFmt("curve.presets", "{name} presets", {{"name", activeName}});
+		Wui::LiteralLabel(ctx, workbench.Next(std::ceil(ctx.MeasureTextWidth(heading, theme.FontSizeSmall)) + theme.Pad),
+			heading, activeChannelCol, theme.FontSizeSmall);
 		const struct PresetBarEntry {
 			const char* Id;
-			const char* Label;
+			std::string Label;
 			const char* Type;
 		} cPresets[] = {
-			{ "vfx.p.lin", "Linear", "Linear" },
-			{ "vfx.p.ein", "Fade In", "EaseIn" },
-			{ "vfx.p.eout", "Fade Out", "EaseOut" },
-			{ "vfx.p.inout", "Smooth", "EaseInOut" },
-			{ "vfx.p.bell", "Bell", "Bell" },
-			{ "vfx.p.bounce", "Bounce", "Bounce" }
+			{ "vfx.p.lin", VfxTr("curve.linear", "Linear"), "Linear" },
+			{ "vfx.p.ein", VfxTr("curve.fade_in", "Fade In"), "EaseIn" },
+			{ "vfx.p.eout", VfxTr("curve.fade_out", "Fade Out"), "EaseOut" },
+			{ "vfx.p.inout", VfxTr("curve.smooth", "Smooth"), "EaseInOut" },
+			{ "vfx.p.bell", VfxTr("curve.bell", "Bell"), "Bell" },
+			{ "vfx.p.bounce", VfxTr("curve.bounce", "Bounce"), "Bounce" }
 		};
-
 		for (const auto& cp : cPresets)
 		{
-			const float pW = 42.0f;
-			if (hx + pW < toolbarRect.X + toolbarRect.W - 100.0f)
+			if (Wui::ButtonEx(ctx, Wui::HashId(cp.Id), workbench.Button(cp.Label), cp.Label, theme, true, false, cp.Label))
 			{
-				const Wui::WuiRect pRect { hx, toolbarRect.Y + 3.0f, pW, 20.0f };
-				if (Wui::Button(ctx, Wui::HashId(cp.Id), pRect, cp.Label, theme))
+				PushUndoSnapshot();
+				if (std::string(cp.Type) == "Linear") *activeCurve = CubicBezierCurve::Linear();
+				else if (std::string(cp.Type) == "EaseIn") *activeCurve = CubicBezierCurve::EaseIn();
+				else if (std::string(cp.Type) == "EaseOut") *activeCurve = CubicBezierCurve::EaseOut();
+				else if (std::string(cp.Type) == "EaseInOut") *activeCurve = CubicBezierCurve::EaseInOut();
+				else if (std::string(cp.Type) == "Bounce") *activeCurve = CubicBezierCurve::Bounce();
+				else if (std::string(cp.Type) == "Bell")
 				{
-					PushUndoSnapshot();
-					if (std::string(cp.Type) == "Linear") *activeCurve = CubicBezierCurve::Linear();
-					else if (std::string(cp.Type) == "EaseIn") *activeCurve = CubicBezierCurve::EaseIn();
-					else if (std::string(cp.Type) == "EaseOut") *activeCurve = CubicBezierCurve::EaseOut();
-					else if (std::string(cp.Type) == "EaseInOut") *activeCurve = CubicBezierCurve::EaseInOut();
-					else if (std::string(cp.Type) == "Bounce") *activeCurve = CubicBezierCurve::Bounce();
-					else if (std::string(cp.Type) == "Bell")
-					{
-						activeCurve->Clear();
-						activeCurve->AddKeyframe(Keyframe(0.0f, 0.0f));
-						activeCurve->AddKeyframe(Keyframe(0.5f, 1.0f));
-						activeCurve->AddKeyframe(Keyframe(1.0f, 0.0f));
-						activeCurve->AutoSmoothTangents();
-					}
-					activeCurve->PrecomputeLut(256);
-					m_Dirty = true;
-					SyncSimulationFromAsset();
+					activeCurve->Clear();
+					activeCurve->AddKeyframe(Keyframe(0.0f, 0.0f));
+					activeCurve->AddKeyframe(Keyframe(0.5f, 1.0f));
+					activeCurve->AddKeyframe(Keyframe(1.0f, 0.0f));
+					activeCurve->AutoSmoothTangents();
 				}
-				hx += pW + 3.0f;
+				activeCurve->PrecomputeLut(256);
+				m_Dirty = true;
+				SyncSimulationFromAsset();
 			}
 		}
 
-		const Wui::WuiRect smoothBtn { toolbarRect.X + toolbarRect.W - 86.0f, toolbarRect.Y + 3.0f, 80.0f, 20.0f };
-		Wui::Tooltip(ctx, smoothBtn, "(Auto Tangents)");
-		if (Wui::Button(ctx, Wui::HashId("vfx.c.smooth"), smoothBtn, "Auto Smooth", theme))
+		const auto smooth = VfxTr("curve.auto_smooth", "Auto Smooth");
+		if (Wui::ButtonEx(ctx, Wui::HashId("vfx.c.smooth"), workbench.Button(smooth), smooth, theme, true, false,
+			VfxTr("curve.smooth_tip", "Smooth the curve tangents.")))
 		{
 			PushUndoSnapshot();
 			activeCurve->AutoSmoothTangents();
@@ -2944,8 +2937,9 @@ void ParticleEditorPanel::NewAsset()
 			SyncSimulationFromAsset();
 		}
 
-		const float plotTop = canvasRect.Y + 28.0f;
-		const float plotH = canvasRect.H - 34.0f;
+		const float plotTop = workbench.Bottom();
+		const float plotH = canvasRect.Y + canvasRect.H - plotTop - theme.PadSmall;
+		if (plotH <= 20) return;
 		const Wui::WuiRect plotRect { graphX + 35.0f, plotTop + 4.0f, graphW - 45.0f, plotH - 18.0f };
 		Wui::BarSurface(ctx, plotRect, theme.WindowBg, theme.Border);
 
@@ -3127,112 +3121,75 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 		Wui::BarSurface(ctx, timelineRect, theme.CardBg, theme.Border);
 
 
-		float tx = timelineRect.X + 8.0f;
-		const float ty = timelineRect.Y + 4.0f;
-
-
-		const Wui::WuiRect rBtn { tx, ty, 36.0f, 22.0f };
-		Wui::Tooltip(ctx, rBtn, "0 (Reset 0s)");
-		if (Wui::Button(ctx, Wui::HashId("vfx.vp.restart"), rBtn, VfxTr("tl_reset", "0s"), theme))
-		{
+		VfxToolRow row(ctx, theme, timelineRect, 20);
+		const auto transport = [&](const char* id, const std::string& text, const std::string& tip) {
+			return Wui::ButtonEx(ctx, Wui::HashId(id), row.Button(text), text, theme, true, false, tip);
+		};
+		if (transport("vfx.vp.restart", VfxTr("tl_reset", "0s"), VfxTr("tl_reset_tip", "Reset the timeline to zero.")))
 			SyncSimulationFromAsset();
-		}
-		tx += 40.0f;
-
-
-		const Wui::WuiRect backBtn { tx, ty, 50.0f, 22.0f };
-		Wui::Tooltip(ctx, backBtn, "Step back 1 frame (-16ms)");
-		if (Wui::Button(ctx, Wui::HashId("vfx.vp.back"), backBtn, VfxTr("tl_step_back", "-1帧"), theme))
-		{
-			float target = std::max(0.0f, m_SimTime - 0.0166f);
-			ScrubToTime(target);
-		}
-		tx += 54.0f;
-
-
-		const Wui::WuiRect pBtn { tx, ty, 48.0f, 22.0f };
-		Wui::Tooltip(ctx, pBtn, m_IsPlaying ? "(Pause)" : "(Play)");
-		if (Wui::Button(ctx, Wui::HashId("vfx.vp.play"), pBtn, m_IsPlaying ? VfxTr("tl_pause", "暂停") : VfxTr("tl_play", "播放"), theme))
-		{
-			m_IsPlaying = !m_IsPlaying;
-		}
-		tx += 52.0f;
-
-
-		const Wui::WuiRect stepBtn { tx, ty, 50.0f, 22.0f };
-		Wui::Tooltip(ctx, stepBtn, "Step forward 1 frame (+16ms)");
-		if (Wui::Button(ctx, Wui::HashId("vfx.vp.step"), stepBtn, VfxTr("tl_step_forward", "+1帧"), theme))
+		if (transport("vfx.vp.back", VfxTr("tl_step_back", "-1f"), VfxTr("tl_step_back_tip", "Step back one frame.")))
+			ScrubToTime(std::max(0.f, m_SimTime - 0.0166f));
+		const auto play = m_IsPlaying ? VfxTr("tl_pause", "Pause") : VfxTr("tl_play", "Play");
+		if (transport("vfx.vp.play", play, play)) m_IsPlaying = !m_IsPlaying;
+		if (transport("vfx.vp.step", VfxTr("tl_step_forward", "+1f"), VfxTr("tl_step_forward_tip", "Step forward one frame.")))
 		{
 			m_IsPlaying = false;
 			StepSimulation(0.0166f);
 		}
-		tx += 56.0f;
-
-
-		std::string timeStr = std::to_string(m_SimTime).substr(0, 4) + "s / " + std::to_string(m_TimelineDuration).substr(0, 3) + "s";
-		Wui::Label(ctx, { tx, ty + 4.0f }, timeStr, theme.Text, 10.5f);
-		tx += 80.0f;
-
-		Wui::Label(ctx, { tx, ty + 4.0f }, VfxTr("tl_duration", "总时长:"), theme.TextMuted, 10.0f);
-		tx += 34.0f;
-		const Wui::WuiRect durBox { tx, ty + 1.0f, 54.0f, 20.0f };
-		Wui::Tooltip(ctx, durBox, "Drag or double-click to set the effect system duration / lifetime (seconds)");
+		const auto timeStr = VfxSeconds(m_SimTime) + "s / " + VfxSeconds(m_TimelineDuration) + "s";
+		Wui::LiteralLabel(ctx, row.Next(128), timeStr, theme.Text, theme.FontSizeCaption);
+		const auto duration = VfxTr("tl_duration", "Duration (s)");
+		const auto durationGroup = row.Next(std::ceil(ctx.MeasureTextWidth(duration, theme.FontSizeCaption)) + 76);
+		const float fieldW = std::min(72.f, durationGroup.W * 0.6f);
+		const Wui::WuiRect durBox {durationGroup.X + durationGroup.W - fieldW, durationGroup.Y, fieldW, durationGroup.H};
+		Wui::LiteralLabel(ctx, {durationGroup.X, durationGroup.Y, durationGroup.W - fieldW - theme.PadSmall, durationGroup.H},
+			duration, theme.TextMuted, theme.FontSizeCaption);
+		Wui::Tooltip(ctx, durBox, VfxTr("tl_duration_tip", "Drag or click to set the effect duration (0.1-3600 seconds)."));
 		if (Wui::DragFloat(ctx, Wui::HashId("vfx.tl.duration"), durBox, m_TimelineDuration, 0.2f, 0.1f, 3600.0f, theme))
 		{
 			m_Asset.Duration = m_TimelineDuration;
 			m_Dirty = true;
 		}
-		tx += 58.0f;
-
-		const Wui::WuiRect loopBtn { tx, ty + 1.0f, 50.0f, 20.0f };
-		Wui::Tooltip(ctx, loopBtn, "Toggle between looping and one-shot playback");
-		if (Wui::Button(ctx, Wui::HashId("vfx.tl.loop"), loopBtn, m_Asset.Looping ? VfxTr("tl_loop", "[循环]") : VfxTr("tl_oneshot", "[单次]"), theme))
+		if (transport("vfx.tl.loop", m_Asset.Looping ? VfxTr("tl_loop", "Loop") : VfxTr("tl_oneshot", "Once"),
+			VfxTr("tl_loop_tip", "Toggle looping or one-shot playback.")))
 		{
 			PushUndoSnapshot();
 			m_Asset.Looping = !m_Asset.Looping;
 			m_Dirty = true;
 			SyncSimulationFromAsset();
 		}
-		tx += 54.0f;
-
 
 		const float speeds[] = { 0.1f, 0.25f, 0.5f, 1.0f, 2.0f, 4.0f };
-		const char* speedLabels[] = { "0.1", "0.25", "0.5", "1x", "2x", "4x" };
-		for (size_t s = 0; s < 6; ++s)
+		const char* speedLabels[] = { "0.1x", "0.25x", "0.5x", "1x", "2x", "4x" };
+		for (size_t s = 0; s < std::size(speeds); ++s)
 		{
-			const float sBtnW = 28.0f;
-			if (tx + sBtnW < timelineRect.X + timelineRect.W - 116.0f)
-			{
-				const Wui::WuiRect sRect { tx, ty, sBtnW, 22.0f };
-				const bool isCur = std::abs(m_PlaybackSpeed - speeds[s]) < 0.05f;
-				if (Wui::Button(ctx, Wui::HashId(("vfx.sp." + std::to_string(s)).c_str()), sRect, speedLabels[s], theme))
-				{
-					m_PlaybackSpeed = speeds[s];
-				}
-				if (isCur)
-				{
-					Wui::LineSegment(ctx, { sRect.X, sRect.Y + sRect.H }, { sRect.X + sRect.W, sRect.Y + sRect.H }, theme.Accent, 2.0f);
-				}
-				tx += sBtnW + 3.0f;
-			}
+			const bool current = std::abs(m_PlaybackSpeed - speeds[s]) < 0.05f;
+			if (Wui::ButtonEx(ctx, Wui::HashId(("vfx.sp." + std::to_string(s)).c_str()), row.Button(speedLabels[s]),
+				speedLabels[s], theme, true, current))
+				m_PlaybackSpeed = speeds[s];
 		}
+		if (row.Remaining() > 96)
+			Wui::LiteralLabel(ctx, {row.X, row.Y, row.Remaining(), row.Height},
+				VfxTr("tl_curve_embedded", "Curves are in Properties."), theme.TextMuted, theme.FontSizeCaption);
 
-
-		const float curveHintW = 150.0f;
-		const Wui::WuiRect curveHintRect { timelineRect.X + timelineRect.W - curveHintW - 8.0f, ty, curveHintW, 22.0f };
-		Wui::Label(ctx, { curveHintRect.X + 4.0f, curveHintRect.Y + 4.0f }, VfxTr("tl_curve_embedded", "[曲线已嵌入属性面板]"), theme.TextMuted, 9.5f);
-
-
-		float trackTopY = timelineRect.Y + 30.0f;
-		const float trackAreaH = timelineRect.H - 34.0f;
-		const Wui::WuiRect trackAreaRect { timelineRect.X + 8.0f, trackTopY, timelineRect.W - 16.0f, trackAreaH };
+		const float trackTopY = row.Bottom();
+		const float trackAreaH = timelineRect.Y + timelineRect.H - trackTopY - theme.PadSmall;
+		if (trackAreaH < 32 || timelineRect.W <= 96) return;
+		const Wui::WuiRect trackAreaRect {timelineRect.X + theme.Pad, trackTopY, timelineRect.W - 2 * theme.Pad, trackAreaH};
 		Wui::BarSurface(ctx, trackAreaRect, theme.ContentBg, theme.Border);
 
 
 		const Wui::WuiRect rulerRect { trackAreaRect.X + 70.0f, trackAreaRect.Y + 2.0f, trackAreaRect.W - 74.0f, 14.0f };
-		Wui::Label(ctx, { rulerRect.X, rulerRect.Y }, "0.0s", theme.TextMuted, 9.0f);
-		Wui::Label(ctx, { rulerRect.X + rulerRect.W * 0.5f - 12.0f, rulerRect.Y }, std::to_string(m_TimelineDuration * 0.5f).substr(0, 3) + "s", theme.TextMuted, 9.0f);
-		Wui::Label(ctx, { rulerRect.X + rulerRect.W - 24.0f, rulerRect.Y }, std::to_string(m_TimelineDuration).substr(0, 3) + "s", theme.TextMuted, 9.0f);
+		const float tickW = rulerRect.W / 3;
+		const auto tick = [&](int i, float time) {
+			const auto text = VfxSeconds(time) + "s";
+			const float w = std::min(tickW, std::ceil(ctx.MeasureTextWidth(text, theme.FontSizeCaption)));
+			const float x = rulerRect.X + (rulerRect.W - w) * i * 0.5f;
+			Wui::LiteralLabel(ctx, {x, rulerRect.Y, w, rulerRect.H}, text, theme.TextMuted, theme.FontSizeCaption);
+		};
+		tick(0, 0);
+		tick(1, m_TimelineDuration * 0.5f);
+		tick(2, m_TimelineDuration);
 
 
 		const float normTime = std::clamp(m_SimTime / m_TimelineDuration, 0.0f, 1.0f);
@@ -3241,7 +3198,7 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 		float laneY = trackAreaRect.Y + 18.0f;
 		const float laneH = 14.0f;
 		const Wui::WuiRect masterLane { trackAreaRect.X + 4.0f, laneY, trackAreaRect.W - 8.0f, laneH };
-		Wui::Label(ctx, { masterLane.X + 2.0f, masterLane.Y + 1.0f }, "Master", theme.Accent, 9.0f);
+		Wui::LiteralLabel(ctx, {masterLane.X, masterLane.Y, 64, laneH}, VfxTr("tl_master", "Master"), theme.Accent, theme.FontSizeCaption);
 		const Wui::WuiRect masterBar { masterLane.X + 66.0f, masterLane.Y + 1.0f, masterLane.W - 68.0f, laneH - 2.0f };
 		Wui::BarSurface(ctx, masterBar, theme.ContentBg, theme.Border);
 		if (normTime > 0.0f)
@@ -3250,14 +3207,13 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 				Wui::WuiColor { theme.Accent.R, theme.Accent.G, theme.Accent.B, 0.35f }, theme.Accent);
 		}
 
-		if (m_SelectedEmitterIndex < m_Asset.Emitters.size())
+		if (trackAreaH >= 48 && m_SelectedEmitterIndex < m_Asset.Emitters.size())
 		{
 			const auto& selEm = m_Asset.Emitters[m_SelectedEmitterIndex];
 			float emLaneY = laneY + laneH + 2.0f;
 			const float emLaneH = 14.0f;
 			const Wui::WuiRect emLane { trackAreaRect.X + 4.0f, emLaneY, trackAreaRect.W - 8.0f, emLaneH };
-			std::string emShortName = selEm.Name.substr(0, 10);
-			Wui::Label(ctx, { emLane.X + 2.0f, emLane.Y + 1.0f }, emShortName, theme.TextMuted, 9.0f);
+			Wui::LiteralLabel(ctx, {emLane.X, emLane.Y, 64, emLaneH}, selEm.Name, theme.TextMuted, theme.FontSizeCaption);
 			const Wui::WuiRect emBar { emLane.X + 66.0f, emLane.Y + 1.0f, emLane.W - 68.0f, emLaneH - 2.0f };
 			Wui::BarSurface(ctx, emBar, theme.ContentBg, theme.Border);
 
@@ -3267,7 +3223,7 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 			{
 				const Wui::WuiRect spawnBarRect { emBar.X, emBar.Y, emBar.W * spawnRatio, emBar.H };
 				Wui::BarSurface(ctx, spawnBarRect, theme.Selection, theme.Accent);
-				Wui::Tooltip(ctx, spawnBarRect, "Emission window: 0.0s - " + std::to_string(spawnDur).substr(0, 3) + "s ");
+				Wui::Tooltip(ctx, spawnBarRect, VfxFmt("tl_spawn_tip", "Emission: 0 to {end} s", {{"end", VfxSeconds(spawnDur)}}));
 			}
 
 			float tailEnd = std::min(m_TimelineDuration, spawnDur + selEm.Lifetime);
@@ -3278,7 +3234,7 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 			{
 				const Wui::WuiRect tailBarRect { emBar.X + emBar.W * tailStartRatio, emBar.Y, tailW, emBar.H };
 				Wui::BarSurface(ctx, tailBarRect, theme.CardBg, theme.Border);
-				Wui::Tooltip(ctx, tailBarRect, "Particle lifetime: " + std::to_string(spawnDur).substr(0, 3) + "s - " + std::to_string(tailEnd).substr(0, 3) + "s ");
+				Wui::Tooltip(ctx, tailBarRect, VfxFmt("tl_life_tip", "Lifetime: {start} to {end} s", {{"start", VfxSeconds(spawnDur)}, {"end", VfxSeconds(tailEnd)}}));
 			}
 		}
 
@@ -3288,7 +3244,7 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 			theme.Warning, 2.0f);
 
 
-		const auto scrub = PanelTargets::Drag(ctx, "vfx.timeline.scrub", trackAreaRect, "Simulation time",
+		const auto scrub = PanelTargets::Drag(ctx, "vfx.timeline.scrub", trackAreaRect, VfxTr("tl_time", "Simulation time"),
 			PanelTargets::Id(m_LoadedPath));
 		m_IsScrubbing = scrub.Held;
 		if (PanelTargets::Tracking(scrub))
@@ -3549,7 +3505,7 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 				m_CustomModuleCompileSuccess = true;
 				m_CustomModuleCompileError.clear();
 				m_CustomModuleErrorLine = -1;
-				m_StatusFeedback = "Slang compilation succeeded!";
+				m_StatusFeedback = VfxTr("status_compiled", "Slang compilation succeeded.");
 			}
 			else
 			{
@@ -4049,7 +4005,7 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 			{
 				VfxModuleLibrary::SaveProjectCustomModule(m_EditingCustomModule);
 				RefreshProjectCustomModules();
-				m_StatusFeedback = "Project module [" + m_EditingCustomModule.Name + "] saved to assets/vfx/modules/";
+				m_StatusFeedback = VfxFmt("status_module_saved", "Module {name} saved to assets/vfx/modules/.", {{"name", m_EditingCustomModule.Name}});
 			}
 		}
 		bY += 32.0f;
@@ -4061,7 +4017,7 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 			AddModuleToSelectedEmitter(m_EditingCustomModule);
 			SyncSimulationFromAsset();
 			m_ViewMode = ParticleEditorViewMode::Visual;
-			m_StatusFeedback = "Module [" + m_EditingCustomModule.Name + "] attached to emitter successfully!";
+			m_StatusFeedback = VfxFmt("status_module_attached", "Attached module {name} to the emitter.", {{"name", m_EditingCustomModule.Name}});
 		}
 		bY += 32.0f;
 
@@ -4503,7 +4459,7 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 		m_Dirty = true;
 		SyncSlangShaderFromModules();
 		SyncSimulationFromAsset();
-		m_StatusFeedback = "Added module: " + module.Name;
+		m_StatusFeedback = VfxFmt("status_module_added", "Added module: {name}", {{"name", module.Name}});
 	}
 
 	void ParticleEditorPanel::RemoveModuleFromSelectedEmitter(size_t moduleIndex)
@@ -4517,7 +4473,7 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 		m_Dirty = true;
 		SyncSlangShaderFromModules();
 		SyncSimulationFromAsset();
-		m_StatusFeedback = "Removed module: " + name;
+		m_StatusFeedback = VfxFmt("status_module_removed", "Removed module: {name}", {{"name", name}});
 	}
 
 	void ParticleEditorPanel::MoveModuleUp(size_t moduleIndex)
@@ -4576,13 +4532,13 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 			m_SlangCompileError.clear();
 			m_Dirty = true;
 			SyncSimulationFromAsset();
-			m_StatusFeedback = "Slang compilation succeeded!";
+			m_StatusFeedback = VfxTr("status_compiled", "Slang compilation succeeded.");
 		}
 		else
 		{
 			m_SlangCompileSuccess = false;
 			m_SlangCompileError = err;
-			m_StatusFeedback = "Slang compilation failed";
+			m_StatusFeedback = VfxTr("status_compile_failed", "Slang compilation failed.");
 		}
 	}
 
@@ -4606,33 +4562,25 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 		const bool isThisCurveActive = (m_InlineCurveModIdx == static_cast<int>(modIdx) && m_InlineCurveParamIdx == fullParamId);
 		const bool hasSelKf = (isThisCurveActive && m_InlineCurveKfIdx >= 0 && m_InlineCurveKfIdx < static_cast<int>(curve.KeyframeCount()));
 
-		const float rowH = 18.0f;
-		float curToolbarY = areaRect.Y + 2.0f;
-		float hx = areaRect.X + 4.0f;
-
+		VfxToolRow tools(ctx, theme, areaRect, 20);
 		const struct TangentModeBtn {
 			TangentMode mode;
-			const char* label;
-			const char* tip;
+			const char* key;
+			std::string label;
+			std::string tip;
 		} tModeBtns[] = {
-			{ TangentMode::Clamped, "Flat", "Horizontal flat tangent" },
-			{ TangentMode::Aligned, "Smooth", "Smooth continuous tangent" },
-			{ TangentMode::Free,    "Linear", "Linear polyline transition" },
-			{ TangentMode::Broken,  "Broken", "Broken tangent continuity" }
+			{ TangentMode::Clamped, "Flat", VfxTr("curve.flat", "Flat"), VfxTr("curve.flat_tip", "Set both tangents to zero.") },
+			{ TangentMode::Aligned, "Smooth", VfxTr("curve.smooth", "Smooth"), VfxTr("curve.smooth_tip", "Smooth the curve tangents.") },
+			{ TangentMode::Free, "Linear", VfxTr("curve.linear", "Linear"), VfxTr("curve.linear_tip", "Align tangents with adjacent keys.") },
+			{ TangentMode::Broken, "Broken", VfxTr("curve.broken", "Broken"), VfxTr("curve.broken_tip", "Edit the incoming and outgoing tangents separately.") }
 		};
 
 		for (const auto& tb : tModeBtns)
 		{
-			const float btnW = 20.0f;
-			const Wui::WuiRect bRect { hx, curToolbarY, btnW, 18.0f };
-			bool isCurrentMode = hasSelKf && (curve.GetKeyframe(m_InlineCurveKfIdx).Mode == tb.mode);
-			if (isCurrentMode)
-			{
-				Wui::BarSurface(ctx, bRect, theme.Selection, theme.Accent);
-			}
-			Wui::Tooltip(ctx, bRect, tb.tip);
-			std::string tbId = "vfx.ecv.tm_" + std::string(tb.label) + "_" + std::to_string(modIdx * 100 + pIdx) + "_" + std::to_string(subIdx);
-			if (Wui::Button(ctx, Wui::HashId(tbId.c_str()), bRect, tb.label, theme))
+			const bool current = hasSelKf && curve.GetKeyframe(m_InlineCurveKfIdx).Mode == tb.mode;
+			const auto tbId = "vfx.ecv.tm_" + std::string(tb.key) + "_" + std::to_string(modIdx * 100 + pIdx) + "_" + std::to_string(subIdx);
+			if (Wui::ButtonEx(ctx, Wui::HashId(tbId.c_str()), tools.Button(tb.label), tb.label, theme, hasSelKf, current,
+				hasSelKf ? tb.tip : VfxTr("curve.select_key", "Select a keyframe first.")))
 			{
 				if (hasSelKf)
 				{
@@ -4668,20 +4616,12 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 					UpdateLiveSimulationSettings();
 				}
 			}
-			hx += btnW + 2.0f;
 		}
 
-		if (hasSelKf)
-		{
-			hx += 8.0f;
-			const auto& selKf = curve.GetKeyframe(m_InlineCurveKfIdx);
-			std::string kfReadout = "t=" + std::to_string(selKf.Time).substr(0, 4) + " v=" + std::to_string(selKf.Value).substr(0, 4);
-			Wui::Label(ctx, { hx, curToolbarY + 3.0f }, kfReadout, theme.Accent, 9.0f);
-		}
-
-		float rx = areaRect.X + areaRect.W - 48.0f;
-		const Wui::WuiRect addKfBtn { rx, curToolbarY, 20.0f, 18.0f };
-		Wui::Tooltip(ctx, addKfBtn, "Add keyframe (double-click empty canvas to add)");
+		const auto editArea = tools.Next(60);
+		const float keyWidth = (editArea.W - theme.PadSmall) * 0.5f;
+		const Wui::WuiRect addKfBtn {editArea.X, editArea.Y, keyWidth, editArea.H};
+		Wui::Tooltip(ctx, addKfBtn, VfxTr("curve.add_tip", "Add a keyframe, or double-click the plot."));
 		std::string addKfId = "vfx.ecv.add_" + std::to_string(modIdx * 100 + pIdx) + "_" + std::to_string(subIdx);
 		if (Wui::Button(ctx, Wui::HashId(addKfId.c_str()), addKfBtn, "+", theme))
 		{
@@ -4697,13 +4637,13 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 			m_Dirty = true;
 			UpdateLiveSimulationSettings();
 		}
-		rx += 22.0f;
+
 
 		const bool canDeleteKf = (hasSelKf && curve.KeyframeCount() > 2);
-		const Wui::WuiRect delKfBtn { rx, curToolbarY, 20.0f, 18.0f };
-		Wui::Tooltip(ctx, delKfBtn, canDeleteKf ? "Delete selected keyframe" : "Select a keyframe first");
+		const Wui::WuiRect delKfBtn {editArea.X + keyWidth + theme.PadSmall, editArea.Y, keyWidth, editArea.H};
 		std::string delKfId = "vfx.ecv.del_" + std::to_string(modIdx * 100 + pIdx) + "_" + std::to_string(subIdx);
-		if (Wui::Button(ctx, Wui::HashId(delKfId.c_str()), delKfBtn, "-", theme))
+		if (Wui::ButtonEx(ctx, Wui::HashId(delKfId.c_str()), delKfBtn, "-", theme, canDeleteKf, false,
+			canDeleteKf ? VfxTr("curve.delete_tip", "Delete the selected keyframe.") : VfxTr("curve.keep_two", "Select a keyframe. At least two must remain.")))
 		{
 			if (canDeleteKf)
 			{
@@ -4717,7 +4657,15 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 			}
 		}
 
-		const float plotY = curToolbarY + rowH + 2.0f;
+		if (hasSelKf && tools.Remaining() >= 48 && m_InlineCurveKfIdx < static_cast<int>(curve.KeyframeCount()))
+		{
+			const auto& key = curve.GetKeyframe(m_InlineCurveKfIdx);
+			std::ostringstream readout;
+			readout << std::setprecision(3) << "t=" << key.Time << "  v=" << key.Value;
+			Wui::LiteralLabel(ctx, {tools.X, tools.Y, tools.Remaining(), tools.Height}, readout.str(), theme.Accent, theme.FontSizeCaption);
+		}
+		const float plotY = tools.Bottom();
+		if (plotY + theme.Pad >= areaRect.Y + areaRect.H) return;
 		const float plotH = areaRect.H - (plotY - areaRect.Y) - 3.0f;
 		const Wui::WuiRect plotRect { areaRect.X + 20.0f, plotY, areaRect.W - 26.0f, plotH };
 		Wui::BarSurface(ctx, plotRect, theme.WindowBg, theme.Border);
@@ -4923,73 +4871,47 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 		const bool isThisCurveActive = (m_InlineCurveModIdx == static_cast<int>(modIdx) && m_InlineCurveParamIdx == fullParamId);
 		const bool hasSelKf = (isThisCurveActive && m_InlineCurveKfIdx >= 0 && m_InlineCurveKfIdx < static_cast<int>(curCurve.KeyframeCount()));
 
-		const float rowH = 18.0f;
-		float curToolbarY = areaRect.Y + 2.0f;
-		float hx = areaRect.X + 4.0f;
-
+		VfxToolRow tools(ctx, theme, areaRect, 20);
 		for (int c = 0; c < curveCount; ++c)
 		{
-			const float btnW = 24.0f;
-			const Wui::WuiRect chBtn { hx, curToolbarY, btnW, 18.0f };
-			bool isCurSel = (activeChannel == c);
-			if (isCurSel)
-			{
-				Wui::BarSurface(ctx, chBtn, channelColors[c], theme.Border);
-			}
-			else
-			{
-				Wui::BarSurface(ctx, chBtn, theme.CardBg, channelColors[c]);
-			}
-			std::string chId = "vfx.mcv.ch_" + std::to_string(c) + "_" + std::to_string(modIdx * 100 + pIdx);
-			std::string shortName = (c < static_cast<int>(channelNames.size())) ? channelNames[c].substr(0, 1) : std::to_string(c);
-			Wui::Tooltip(ctx, chBtn, (c < static_cast<int>(channelNames.size()) ? channelNames[c] : "") + " curve channels (click to switch)");
-			if (Wui::Button(ctx, Wui::HashId(chId.c_str()), chBtn, shortName.c_str(), theme))
+			const auto chId = "vfx.mcv.ch_" + std::to_string(c) + "_" + std::to_string(modIdx * 100 + pIdx);
+			const auto channel = c < static_cast<int>(channelNames.size()) ? channelNames[c] : std::to_string(c);
+			const auto name = channel.substr(0, channel.find(' '));
+			const auto area = tools.Button(name);
+			if (Wui::ButtonEx(ctx, Wui::HashId(chId.c_str()), area, name, theme, true, activeChannel == c,
+				VfxFmt("curve.channel_tip", "Edit channel {name}", {{"name", name}})))
 			{
 				activeChannel = c;
 				m_InlineCurveModIdx = static_cast<int>(modIdx);
 				m_InlineCurveParamIdx = static_cast<int>(pIdx * 10 + c);
 				m_InlineCurveKfIdx = 0;
 			}
-			hx += btnW + 2.0f;
+			Wui::LineSegment(ctx, {area.X, area.Y + area.H}, {area.X + area.W, area.Y + area.H}, channelColors[c], 2);
 		}
-
-		const float allBtnW = 24.0f;
-		const Wui::WuiRect allBtn { hx, curToolbarY, allBtnW, 18.0f };
-		if (activeChannel == -1)
-		{
-			Wui::BarSurface(ctx, allBtn, theme.Selection, theme.Accent);
-		}
-		Wui::Tooltip(ctx, allBtn, "Highlight all channel curves");
-		std::string allId = "vfx.mcv.all_" + std::to_string(modIdx * 100 + pIdx);
-		if (Wui::Button(ctx, Wui::HashId(allId.c_str()), allBtn, "All", theme))
-		{
-			activeChannel = (activeChannel == -1) ? 0 : -1;
-		}
-		hx += allBtnW + 8.0f;
+		const auto all = VfxTr("curve.all", "All");
+		const auto allId = "vfx.mcv.all_" + std::to_string(modIdx * 100 + pIdx);
+		if (Wui::ButtonEx(ctx, Wui::HashId(allId.c_str()), tools.Button(all), all, theme, true, activeChannel == -1,
+			VfxTr("curve.all_tip", "Highlight all channel curves.")))
+			activeChannel = activeChannel == -1 ? 0 : -1;
 
 		const struct TangentModeBtn {
 			TangentMode mode;
-			const char* label;
-			const char* tip;
+			const char* key;
+			std::string label;
+			std::string tip;
 		} tModeBtns[] = {
-			{ TangentMode::Clamped, "Flat", "Horizontal flat tangent" },
-			{ TangentMode::Aligned, "Smooth", "Smooth continuous transition" },
-			{ TangentMode::Free,    "Linear", "Linear polyline transition" },
-			{ TangentMode::Broken,  "Broken", "Broken tangent continuity" }
+			{ TangentMode::Clamped, "Flat", VfxTr("curve.flat", "Flat"), VfxTr("curve.flat_tip", "Set both tangents to zero.") },
+			{ TangentMode::Aligned, "Smooth", VfxTr("curve.smooth", "Smooth"), VfxTr("curve.smooth_tip", "Smooth the curve tangents.") },
+			{ TangentMode::Free, "Linear", VfxTr("curve.linear", "Linear"), VfxTr("curve.linear_tip", "Align tangents with adjacent keys.") },
+			{ TangentMode::Broken, "Broken", VfxTr("curve.broken", "Broken"), VfxTr("curve.broken_tip", "Edit the incoming and outgoing tangents separately.") }
 		};
 
 		for (const auto& tb : tModeBtns)
 		{
-			const float btnW = 20.0f;
-			const Wui::WuiRect bRect { hx, curToolbarY, btnW, 18.0f };
-			bool isCurrentMode = hasSelKf && (curCurve.GetKeyframe(m_InlineCurveKfIdx).Mode == tb.mode);
-			if (isCurrentMode)
-			{
-				Wui::BarSurface(ctx, bRect, theme.Selection, theme.Accent);
-			}
-			Wui::Tooltip(ctx, bRect, tb.tip);
-			std::string tbId = "vfx.mcv.tm_" + std::string(tb.label) + "_" + std::to_string(modIdx * 100 + pIdx);
-			if (Wui::Button(ctx, Wui::HashId(tbId.c_str()), bRect, tb.label, theme))
+			const bool current = hasSelKf && curCurve.GetKeyframe(m_InlineCurveKfIdx).Mode == tb.mode;
+			const auto tbId = "vfx.mcv.tm_" + std::string(tb.key) + "_" + std::to_string(modIdx * 100 + pIdx);
+			if (Wui::ButtonEx(ctx, Wui::HashId(tbId.c_str()), tools.Button(tb.label), tb.label, theme, hasSelKf, current,
+				hasSelKf ? tb.tip : VfxTr("curve.select_key", "Select a keyframe first.")))
 			{
 				if (hasSelKf)
 				{
@@ -5025,20 +4947,12 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 					UpdateLiveSimulationSettings();
 				}
 			}
-			hx += btnW + 2.0f;
 		}
 
-		if (hasSelKf)
-		{
-			hx += 8.0f;
-			const auto& selKf = curCurve.GetKeyframe(m_InlineCurveKfIdx);
-			std::string kfReadout = "t=" + std::to_string(selKf.Time).substr(0, 4) + " v=" + std::to_string(selKf.Value).substr(0, 4);
-			Wui::Label(ctx, { hx, curToolbarY + 3.0f }, kfReadout, channelColors[curTarget], 9.0f);
-		}
-
-		float rx = areaRect.X + areaRect.W - 48.0f;
-		const Wui::WuiRect addKfBtn { rx, curToolbarY, 20.0f, 18.0f };
-		Wui::Tooltip(ctx, addKfBtn, "Add a keyframe to the current channel (double-click empty canvas to add)");
+		const auto editArea = tools.Next(60);
+		const float keyWidth = (editArea.W - theme.PadSmall) * 0.5f;
+		const Wui::WuiRect addKfBtn {editArea.X, editArea.Y, keyWidth, editArea.H};
+		Wui::Tooltip(ctx, addKfBtn, VfxTr("curve.add_tip", "Add a keyframe, or double-click the plot."));
 		std::string addKfId = "vfx.mcv.add_" + std::to_string(modIdx * 100 + pIdx);
 		if (Wui::Button(ctx, Wui::HashId(addKfId.c_str()), addKfBtn, "+", theme))
 		{
@@ -5054,13 +4968,13 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 			m_Dirty = true;
 			UpdateLiveSimulationSettings();
 		}
-		rx += 22.0f;
+
 
 		const bool canDeleteKf = (hasSelKf && curCurve.KeyframeCount() > 2);
-		const Wui::WuiRect delKfBtn { rx, curToolbarY, 20.0f, 18.0f };
-		Wui::Tooltip(ctx, delKfBtn, canDeleteKf ? "Delete selected keyframe" : "Select a keyframe first");
+		const Wui::WuiRect delKfBtn {editArea.X + keyWidth + theme.PadSmall, editArea.Y, keyWidth, editArea.H};
 		std::string delKfId = "vfx.mcv.del_" + std::to_string(modIdx * 100 + pIdx);
-		if (Wui::Button(ctx, Wui::HashId(delKfId.c_str()), delKfBtn, "-", theme))
+		if (Wui::ButtonEx(ctx, Wui::HashId(delKfId.c_str()), delKfBtn, "-", theme, canDeleteKf, false,
+			canDeleteKf ? VfxTr("curve.delete_tip", "Delete the selected keyframe.") : VfxTr("curve.keep_two", "Select a keyframe. At least two must remain.")))
 		{
 			if (canDeleteKf)
 			{
@@ -5074,7 +4988,15 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 			}
 		}
 
-		const float plotY = curToolbarY + rowH + 2.0f;
+		if (hasSelKf && tools.Remaining() >= 48 && m_InlineCurveKfIdx < static_cast<int>(curCurve.KeyframeCount()))
+		{
+			const auto& key = curCurve.GetKeyframe(m_InlineCurveKfIdx);
+			std::ostringstream readout;
+			readout << std::setprecision(3) << "t=" << key.Time << "  v=" << key.Value;
+			Wui::LiteralLabel(ctx, {tools.X, tools.Y, tools.Remaining(), tools.Height}, readout.str(), theme.Accent, theme.FontSizeCaption);
+		}
+		const float plotY = tools.Bottom();
+		if (plotY + theme.Pad >= areaRect.Y + areaRect.H) return;
 		const float plotH = areaRect.H - (plotY - areaRect.Y) - 3.0f;
 		const Wui::WuiRect plotRect { areaRect.X + 20.0f, plotY, areaRect.W - 26.0f, plotH };
 		Wui::BarSurface(ctx, plotRect, theme.WindowBg, theme.Border);
@@ -5718,7 +5640,7 @@ Wui::Label(ctx, { hx, hy + 3.0f }, localizedModName, mod.Enabled ? theme.Text : 
 							}
 
 							const Wui::WuiRect foldBtn { cardRect.X + cardRect.W - 146.0f, fieldY, 46.0f, 20.0f };
-							if (Wui::Button(ctx, Wui::HashId((std::string("vfx.p.cfold_") + std::to_string(modIdx * 100 + pIdx)).c_str()), foldBtn, param.CurveExpanded ? "Collapse ▲" : "Expand ▼", theme))
+							if (Wui::Button(ctx, Wui::HashId((std::string("vfx.p.cfold_") + std::to_string(modIdx * 100 + pIdx)).c_str()), foldBtn, param.CurveExpanded ? VfxTr("curve.collapse", "Collapse") : VfxTr("curve.expand", "Expand"), theme))
 							{
 								param.CurveExpanded = !param.CurveExpanded;
 							}
@@ -5796,7 +5718,7 @@ Wui::Label(ctx, { hx, hy + 3.0f }, localizedModName, mod.Enabled ? theme.Text : 
 								Wui::DragFloat(ctx, Wui::HashId((std::string("vfx.mod.col_") + s_ColorIds[c] + "_" + std::to_string(modIdx * 100 + pIdx)).c_str()), cValRect, cVal, 0.01f, 0.0f, 10.0f, theme);
 
 								const Wui::WuiRect cFoldBtn { cardRect.X + cardRect.W - 146.0f, fieldY, 46.0f, 20.0f };
-								if (Wui::Button(ctx, Wui::HashId((std::string("vfx.mod.col_fold_") + s_ColorIds[c] + "_" + std::to_string(modIdx * 100 + pIdx)).c_str()), cFoldBtn, param.ColorCurveExpanded[c] ? "Collapse ▲" : "Expand ▼", theme))
+								if (Wui::Button(ctx, Wui::HashId((std::string("vfx.mod.col_fold_") + s_ColorIds[c] + "_" + std::to_string(modIdx * 100 + pIdx)).c_str()), cFoldBtn, param.ColorCurveExpanded[c] ? VfxTr("curve.collapse", "Collapse") : VfxTr("curve.expand", "Expand"), theme))
 								{
 									param.ColorCurveExpanded[c] = !param.ColorCurveExpanded[c];
 								}
@@ -5855,8 +5777,8 @@ Wui::Label(ctx, { hx, hy + 3.0f }, localizedModName, mod.Enabled ? theme.Text : 
 					else if (param.Mode == VfxParamMode::Curve)
 					{
 						const Wui::WuiRect foldBtn { cardRect.X + cardRect.W - 146.0f, fieldY, 46.0f, 20.0f };
-						Wui::Tooltip(ctx, foldBtn, param.CurveExpanded ? "Collapse inline curve canvas" : "Expand inline curve canvas");
-						if (Wui::Button(ctx, Wui::HashId((std::string("vfx.p.fold_") + std::to_string(modIdx * 100 + pIdx)).c_str()), foldBtn, param.CurveExpanded ? "Collapse ▲" : "Expand ▼", theme))
+						Wui::Tooltip(ctx, foldBtn, param.CurveExpanded ? VfxTr("curve.collapse_tip", "Collapse the inline curve.") : VfxTr("curve.expand_tip", "Expand the inline curve."));
+						if (Wui::Button(ctx, Wui::HashId((std::string("vfx.p.fold_") + std::to_string(modIdx * 100 + pIdx)).c_str()), foldBtn, param.CurveExpanded ? VfxTr("curve.collapse", "Collapse") : VfxTr("curve.expand", "Expand"), theme))
 						{
 							param.CurveExpanded = !param.CurveExpanded;
 						}
@@ -5946,7 +5868,7 @@ Wui::Label(ctx, { hx, hy + 3.0f }, localizedModName, mod.Enabled ? theme.Text : 
 							}
 
 							const Wui::WuiRect foldBtn { cardRect.X + cardRect.W - 146.0f, fieldY, 46.0f, 20.0f };
-							if (Wui::Button(ctx, Wui::HashId((std::string("vfx.p.v3fold_") + std::to_string(modIdx * 100 + pIdx)).c_str()), foldBtn, param.CurveExpanded ? "Collapse ▲" : "Expand ▼", theme))
+							if (Wui::Button(ctx, Wui::HashId((std::string("vfx.p.v3fold_") + std::to_string(modIdx * 100 + pIdx)).c_str()), foldBtn, param.CurveExpanded ? VfxTr("curve.collapse", "Collapse") : VfxTr("curve.expand", "Expand"), theme))
 							{
 								param.CurveExpanded = !param.CurveExpanded;
 							}
@@ -6022,7 +5944,7 @@ Wui::Label(ctx, { hx, hy + 3.0f }, localizedModName, mod.Enabled ? theme.Text : 
 								Wui::DragFloat(ctx, Wui::HashId((std::string("vfx.mod.ax_") + s_AxisIds[a] + "_" + std::to_string(modIdx * 100 + pIdx)).c_str()), aValRect, aVal, param.Step, param.Min, param.Max, theme);
 
 								const Wui::WuiRect aFoldBtn { cardRect.X + cardRect.W - 146.0f, fieldY, 46.0f, 20.0f };
-								if (Wui::Button(ctx, Wui::HashId((std::string("vfx.mod.ax_fold_") + s_AxisIds[a] + "_" + std::to_string(modIdx * 100 + pIdx)).c_str()), aFoldBtn, param.AxisCurveExpanded[a] ? "Collapse ▲" : "Expand ▼", theme))
+								if (Wui::Button(ctx, Wui::HashId((std::string("vfx.mod.ax_fold_") + s_AxisIds[a] + "_" + std::to_string(modIdx * 100 + pIdx)).c_str()), aFoldBtn, param.AxisCurveExpanded[a] ? VfxTr("curve.collapse", "Collapse") : VfxTr("curve.expand", "Expand"), theme))
 								{
 									param.AxisCurveExpanded[a] = !param.AxisCurveExpanded[a];
 								}

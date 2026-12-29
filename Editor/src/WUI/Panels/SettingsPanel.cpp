@@ -20,6 +20,7 @@
 #include "World/WUI/WuiAccessibility.h"
 #include "World/WUI/WuiLocalization.h"
 #include "World/WUI/WuiWidgets.h"
+#include "World/WUI/Widgets/WuiChrome.h"
 
 #include <algorithm>
 #include <chrono>
@@ -33,6 +34,36 @@ namespace World
 	namespace
 	{
 		const SettingsPanel* s_RegistryOwner = nullptr;
+
+		// Keep measurement, painting and hit targets on the same row when labels change language.
+		struct CollisionToolbar
+		{
+			Wui::WuiContext& Context;
+			const Wui::WuiTheme& Theme;
+			const Wui::WuiRect& Bounds;
+			float X = Bounds.X;
+			float Y = Bounds.Y;
+
+			void NextRow()
+			{
+				X = Bounds.X;
+				Y += Theme.ControlHeight + Theme.PadSmall;
+			}
+
+			Wui::WuiRect Place(const std::string& text)
+			{
+				const float w = std::min(Bounds.W, Context.MeasureTextWidth(text, Theme.FontSizeTitle) + 2.0f * Theme.Pad);
+				if (X > Bounds.X && X + w > Bounds.X + Bounds.W) NextRow();
+				const Wui::WuiRect rect { X, Y, w, Theme.ControlHeight };
+				X += w + Theme.PadSmall;
+				return rect;
+			}
+
+			bool Button(const char* id, const std::string& label, const std::string& tip, bool selected = false)
+			{
+				return Wui::ButtonEx(Context, Wui::HashId(id), Place(label), label, Theme, true, selected, tip);
+			}
+		};
 
 		double SettingsNowSeconds()
 		{
@@ -625,10 +656,40 @@ namespace World
 		};
 		Wui::TabBar(ctx, Wui::HashId("settings.collision.subtabs"), subTabRect, subTabs, m_CollisionSubTab, theme);
 
-		const Wui::WuiRect subPage { page.X, page.Y + 32.0f, page.W, std::max(60.0f, page.H - 32.0f) };
-		if (m_CollisionSubTab == 1)
+		const Wui::WuiRect viewport { page.X, page.Y + 32.0f, page.W, std::max(0.0f, page.H - 32.0f) };
+		if (viewport.W <= 0.0f || viewport.H <= 0.0f) return;
+		const bool profiles = m_CollisionSubTab == 1;
+		const auto offsetId = Wui::HashId(profiles ? "settings.profiles.offset" : "settings.matrix.offset");
+		float& offset = ctx.Persist<float>(offsetId, 0.0f);
+		const auto minHeight = [](float width) { return width < 360.0f ? 448.0f : (width < 640.0f ? 336.0f : 212.0f); };
+		const bool overflow = minHeight(viewport.W) > viewport.H;
+		const float rail = overflow ? std::min(theme.Pad, viewport.W) : 0.0f;
+		const Wui::WuiRect body { viewport.X, viewport.Y, viewport.W - rail, viewport.H };
+		const float contentHeight = std::max(minHeight(body.W), body.H);
+		if (overflow)
+			Wui::ScrollBar(ctx, Wui::HashId(profiles ? "settings.profiles.viewport" : "settings.matrix.viewport"),
+				{ body.X + body.W, body.Y, rail, body.H }, contentHeight, body.H, offset, theme, false);
+		else
+			offset = 0.0f;
+
+		// Inner lists handle the wheel first. Only a wheel that left both lists in place
+		// (outside a list or at its limit) can move the surrounding page.
+		const float& listOffset = profiles ? m_ProfileListScrollY : m_ChannelsScrollY;
+		const float& tableOffset = profiles ? m_ProfileScrollY : m_CollisionScrollY;
+		const float listBefore = listOffset;
+		const float tableBefore = tableOffset;
+		const float wheel = overflow && ctx.IsHovered(viewport) ? ctx.Input().Wheel : 0.0f;
+		const auto finishScroll = [&]()
+		{
+			if (wheel != 0.0f && listOffset == listBefore && tableOffset == tableBefore)
+				offset = std::clamp(offset - wheel * 40.0f, 0.0f, contentHeight - body.H);
+		};
+		Wui::ClipScope clip(ctx, body);
+		const Wui::WuiRect subPage { body.X, body.Y - offset, body.W, contentHeight };
+		if (profiles)
 		{
 			RenderCollisionProfiles(ctx, subPage, theme, host);
+			finishScroll();
 			return;
 		}
 
@@ -674,69 +735,56 @@ namespace World
 			activeAllChannels.push_back(0);
 		}
 
-		float curY = subPage.Y;
-		float curX = subPage.X;
+		CollisionToolbar tools { ctx, theme, subPage };
 
 		const bool isObj = (m_ChannelFilter == 0);
 		const bool isTrace = (m_ChannelFilter == 1);
 		const bool isAll = (m_ChannelFilter == 2);
 
-		if (Wui::ButtonEx(ctx, Wui::HashId("settings.collision.filter.obj"),
-			{ curX, curY, 144.0f, 24.0f },
-			Wui::Tr("settings.collision.filter.obj", "Object Channels (0..47)"), theme, true, isObj,
+		if (tools.Button("settings.collision.filter.obj",
+			Wui::Tr("settings.collision.filter.obj", "Object Channels (0..47)"),
 			Wui::Tr("settings.collision.filter.obj.tooltip",
-				"Filter to Object channels (physical rigid bodies and collision shapes)")))
+				"Filter to Object channels (physical rigid bodies and collision shapes)"), isObj))
 		{
 			m_ChannelFilter = 0;
 		}
-		curX += 148.0f;
 
-		if (Wui::ButtonEx(ctx, Wui::HashId("settings.collision.filter.trace"),
-			{ curX, curY, 140.0f, 24.0f },
-			Wui::Tr("settings.collision.filter.trace", "Trace Channels (48..63)"), theme, true, isTrace,
+		if (tools.Button("settings.collision.filter.trace",
+			Wui::Tr("settings.collision.filter.trace", "Trace Channels (48..63)"),
 			Wui::Tr("settings.collision.filter.trace.tooltip",
-				"Filter to Trace channels (Visibility, Camera, WeaponBullet, rays and sweep queries)")))
+				"Filter to Trace channels (Visibility, Camera, WeaponBullet, rays and sweep queries)"), isTrace))
 		{
 			m_ChannelFilter = 1;
 		}
-		curX += 144.0f;
 
-		if (Wui::ButtonEx(ctx, Wui::HashId("settings.collision.filter.all"),
-			{ curX, curY, 116.0f, 24.0f },
-			Wui::Tr("settings.collision.filter.all", "All Channels (0..63)"), theme, true, isAll,
+		if (tools.Button("settings.collision.filter.all",
+			Wui::Tr("settings.collision.filter.all", "All Channels (0..63)"),
 			Wui::Tr("settings.collision.filter.all.tooltip",
-				"Display full 64-channel cross-category matrix")))
+				"Display full 64-channel cross-category matrix"), isAll))
 		{
 			m_ChannelFilter = 2;
 		}
-		curX += 124.0f;
 
-		char countBuf[128] = {};
-		std::snprintf(countBuf, sizeof(countBuf), "%d Active (%d Obj, %d Trace)",
-			static_cast<int>(activeAllChannels.size()),
-			static_cast<int>(activeObjectChannels.size()),
-			static_cast<int>(activeTraceChannels.size()));
-		Wui::Label(ctx, { curX + 4.0f, curY + 5.0f }, countBuf, theme.TextMuted, 12.0f);
+		const auto countLabel = Wui::TrFormat("settings.collision.count", "{count} active ({objects} object, {traces} trace)",
+			{ { "count", std::to_string(activeAllChannels.size()) },
+			  { "objects", std::to_string(activeObjectChannels.size()) },
+			  { "traces", std::to_string(activeTraceChannels.size()) } });
+		if (tools.X + ctx.MeasureTextWidth(countLabel, theme.FontSizeSmall) > subPage.X + subPage.W)
+			tools.NextRow();
+		Wui::LiteralLabel(ctx, { tools.X, tools.Y, subPage.X + subPage.W - tools.X, theme.ControlHeight },
+			countLabel, theme.TextMuted, theme.FontSizeSmall);
+		tools.NextRow();
 
-		curY = subPage.Y + 28.0f;
-		curX = subPage.X;
-
-		if (Wui::Button(ctx, Wui::HashId("settings.collision.reset"),
-			{ curX, curY, 104.0f, 24.0f },
-			Wui::Tr("settings.collision.reset", "Reset Defaults"), theme))
+		if (tools.Button("settings.collision.reset", Wui::Tr("settings.collision.reset", "Reset Defaults"),
+			Wui::Tr("settings.collision.reset.tooltip", "Reset all collision channels, matrix, and profiles to factory defaults")))
 		{
 			channels = Asset::CollisionChannelConfig::Default();
 			EnsureDefaultProfiles();
 			commitPhysics();
 		}
-		Wui::Tooltip(ctx, { curX, curY, 104.0f, 24.0f },
-			Wui::Tr("settings.collision.reset.tooltip",
-				"Reset all collision channels, matrix, and profiles to factory defaults"));
-		curX += 108.0f;
 
-		if (Wui::Button(ctx, Wui::HashId("settings.collision.all_block"),
-			{ curX, curY, 84.0f, 24.0f },
-			Wui::Tr("settings.collision.all_block", "All Block"), theme))
+		if (tools.Button("settings.collision.all_block", Wui::Tr("settings.collision.all_block", "All Block"),
+			Wui::Tr("settings.collision.all_block.tooltip", "Set collision response between active channels to Block")))
 		{
 			const auto& targetCols = (m_ChannelFilter == 1)
 				? (activeObjectChannels.empty() ? activeTraceChannels : activeObjectChannels)
@@ -749,14 +797,9 @@ namespace World
 					channels.SetCollisionResponse(a, b, Asset::CollisionResponse::Block);
 			commitPhysics();
 		}
-		Wui::Tooltip(ctx, { curX, curY, 84.0f, 24.0f },
-			Wui::Tr("settings.collision.all_block.tooltip",
-				"Set collision response between active channels to Block"));
-		curX += 88.0f;
 
-		if (Wui::Button(ctx, Wui::HashId("settings.collision.all_overlap"),
-			{ curX, curY, 88.0f, 24.0f },
-			Wui::Tr("settings.collision.all_overlap", "All Overlap"), theme))
+		if (tools.Button("settings.collision.all_overlap", Wui::Tr("settings.collision.all_overlap", "All Overlap"),
+			Wui::Tr("settings.collision.all_overlap.tooltip", "Set collision response between active channels to Overlap")))
 		{
 			const auto& targetCols = (m_ChannelFilter == 1)
 				? (activeObjectChannels.empty() ? activeTraceChannels : activeObjectChannels)
@@ -769,14 +812,9 @@ namespace World
 					channels.SetCollisionResponse(a, b, Asset::CollisionResponse::Overlap);
 			commitPhysics();
 		}
-		Wui::Tooltip(ctx, { curX, curY, 88.0f, 24.0f },
-			Wui::Tr("settings.collision.all_overlap.tooltip",
-				"Set collision response between active channels to Overlap"));
-		curX += 92.0f;
 
-		if (Wui::Button(ctx, Wui::HashId("settings.collision.all_ignore"),
-			{ curX, curY, 84.0f, 24.0f },
-			Wui::Tr("settings.collision.all_ignore", "All Ignore"), theme))
+		if (tools.Button("settings.collision.all_ignore", Wui::Tr("settings.collision.all_ignore", "All Ignore"),
+			Wui::Tr("settings.collision.all_ignore.tooltip", "Set collision response between active channels to Ignore")))
 		{
 			const auto& targetCols = (m_ChannelFilter == 1)
 				? (activeObjectChannels.empty() ? activeTraceChannels : activeObjectChannels)
@@ -789,40 +827,26 @@ namespace World
 					channels.SetCollisionResponse(a, b, Asset::CollisionResponse::Ignore);
 			commitPhysics();
 		}
-		Wui::Tooltip(ctx, { curX, curY, 84.0f, 24.0f },
-			Wui::Tr("settings.collision.all_ignore.tooltip",
-				"Set collision response between active channels to Ignore"));
-		curX += 88.0f;
 
 		const std::string viewLabel = m_CollisionTriangleOnly
 			? Wui::Tr("settings.collision.view_triangle", "View: Triangle")
 			: Wui::Tr("settings.collision.view_full", "View: Full Grid");
-		if (Wui::Button(ctx, Wui::HashId("settings.collision.view_mode"),
-			{ curX, curY, 116.0f, 24.0f }, viewLabel, theme))
-		{
+		if (tools.Button("settings.collision.view_mode", viewLabel,
+			Wui::Tr("settings.collision.view_mode.tooltip", "Toggle between Full Matrix and Lower Triangle view")))
 			m_CollisionTriangleOnly = !m_CollisionTriangleOnly;
-		}
-		Wui::Tooltip(ctx, { curX, curY, 116.0f, 24.0f },
-			Wui::Tr("settings.collision.view_mode.tooltip",
-				"Toggle between Full Matrix and Lower Triangle view"));
-		curX += 120.0f;
 
-		char profBtnBuf[64] = {};
-		std::snprintf(profBtnBuf, sizeof(profBtnBuf), "Profiles (%d)...",
-			static_cast<int>(channels.Profiles.size()));
-		if (Wui::Button(ctx, Wui::HashId("settings.collision.goto_profiles"),
-			{ curX, curY, 112.0f, 24.0f }, profBtnBuf, theme))
-		{
+		const auto profileLabel = Wui::TrFormat("settings.collision.goto_profiles", "Profiles ({count})...",
+			{ { "count", std::to_string(channels.Profiles.size()) } });
+		if (tools.Button("settings.collision.goto_profiles", profileLabel,
+			Wui::Tr("settings.collision.goto_profiles.tooltip", "Switch to Collision Profiles selector and manager")))
 			m_CollisionSubTab = 1;
-		}
-		Wui::Tooltip(ctx, { curX, curY, 112.0f, 24.0f },
-			Wui::Tr("settings.collision.goto_profiles.tooltip", "Switch to Collision Profiles selector and manager"));
 
-		const float contentTop = subPage.Y + 56.0f;
-		const float contentH = std::max(60.0f, subPage.H - 56.0f);
+		tools.NextRow();
+		const float contentTop = tools.Y;
+		const float contentH = std::max(0.0f, subPage.Y + subPage.H - contentTop);
 		const bool narrow = subPage.W < 640.0f;
 		const float listW = narrow ? subPage.W : 260.0f;
-		const float listH = narrow ? 160.0f : contentH;
+		const float listH = narrow ? std::clamp(contentH * 0.45f, 72.0f, 160.0f) : contentH;
 		const Wui::WuiRect listRect { subPage.X, contentTop, listW, listH };
 
 		const float matrixX = narrow ? subPage.X : subPage.X + listW + 12.0f;
@@ -830,20 +854,25 @@ namespace World
 		const float matrixW = narrow ? subPage.W : subPage.W - listW - 12.0f;
 		const float matrixH = narrow ? std::max(60.0f, contentH - listH - 8.0f) : contentH;
 		const Wui::WuiRect matrixRect { matrixX, matrixY, matrixW, matrixH };
+		const auto traceLabel = Wui::Tr("settings.collision.trace", "Trace");
+		const auto objectLabel = Wui::Tr("settings.collision.object", "Object");
 
 		{
-			Wui::Label(ctx, { listRect.X + 2.0f, listRect.Y + 3.0f },
-				Wui::Tr("settings.collision.channels", "Active Channels"), theme.Text, 13.0f);
-
+			const auto add = Wui::Tr("settings.collision.add", "+ Add Slot");
 			const std::string filterLabel = m_ShowAllChannels
 				? Wui::Tr("settings.collision.show_all", "All Slots")
 				: Wui::Tr("settings.collision.show_active", "Active");
-			if (Wui::Button(ctx, Wui::HashId("settings.collision.ch.filter"),
-				{ listRect.X + listRect.W - 136.0f, listRect.Y, 64.0f, 20.0f }, filterLabel, theme))
+			const float addW = std::min(listRect.W * 0.48f, ctx.MeasureTextWidth(add, theme.FontSizeTitle) + 16.0f);
+			const float filterW = std::min(listRect.W * 0.48f, ctx.MeasureTextWidth(filterLabel, theme.FontSizeTitle) + 16.0f);
+			const Wui::WuiRect addRect { listRect.X + listRect.W - addW, listRect.Y, addW, 20.0f };
+			const Wui::WuiRect filterRect { addRect.X - filterW - 4.0f, listRect.Y, filterW, 20.0f };
+			Wui::LiteralLabel(ctx, { listRect.X, listRect.Y, filterRect.X - listRect.X - 4.0f, 20.0f },
+				Wui::Tr("settings.collision.channels", "Active Channels"), theme.Text, theme.FontSizeSmall);
+			if (Wui::Button(ctx, Wui::HashId("settings.collision.ch.filter"), filterRect, filterLabel, theme))
 			{
 				m_ShowAllChannels = !m_ShowAllChannels;
 			}
-			Wui::Tooltip(ctx, { listRect.X + listRect.W - 136.0f, listRect.Y, 64.0f, 20.0f },
+			Wui::Tooltip(ctx, filterRect,
 				Wui::Tr("settings.collision.ch.filter.tooltip",
 					"Toggle between active channels and all available slots in category"));
 
@@ -864,8 +893,7 @@ namespace World
 			if (nextFreeSlot != -1)
 			{
 				if (Wui::Button(ctx, Wui::HashId("settings.collision.ch.add"),
-					{ listRect.X + listRect.W - 68.0f, listRect.Y, 68.0f, 20.0f },
-					Wui::Tr("settings.collision.add", "+ Add Slot"), theme))
+					addRect, add, theme))
 				{
 					const uint8_t slot = static_cast<uint8_t>(nextFreeSlot);
 					const bool isSlotTrace = (slot >= Asset::CollisionChannelConfig::kTraceChannelStart);
@@ -878,7 +906,7 @@ namespace World
 						channels.Matrix[k].SetResponse(slot, Asset::CollisionResponse::Block);
 					commitPhysics();
 				}
-				Wui::Tooltip(ctx, { listRect.X + listRect.W - 68.0f, listRect.Y, 68.0f, 20.0f },
+				Wui::Tooltip(ctx, addRect,
 					Wui::Tr("settings.collision.add.tooltip", "Claim next available channel slot in this category"));
 			}
 
@@ -933,15 +961,17 @@ namespace World
 					if (s == static_cast<size_t>(Wui::WuiButtonStyle::State::Normal))
 						typeStyle.Colors[s].Bg = theme.ContentBg;
 				}
-				if (Wui::Button(ctx, typeId, typeRect, isTraceSlot ? "Trc" : "Obj", theme, &typeStyle))
+				if (Wui::Button(ctx, typeId, typeRect, isTraceSlot ? Wui::Tr("settings.collision.trace_short", "Trc")
+					: Wui::Tr("settings.collision.object_short", "Obj"), theme, &typeStyle))
 				{
 					channels.SetChannelType(chIdx,
 						isTraceSlot ? Asset::CollisionChannelType::Object : Asset::CollisionChannelType::Trace);
 					commitPhysics();
 				}
-				Wui::Tooltip(ctx, typeRect, isTraceSlot
-					? ("Channel #" + std::to_string(chIdx) + " Type: Trace. Click to switch to Object.")
-					: ("Channel #" + std::to_string(chIdx) + " Type: Object. Click to switch to Trace."));
+				Wui::Tooltip(ctx, typeRect, Wui::TrFormat("settings.collision.switch_type",
+					"Channel #{id} ({type}). Switch to {next}.",
+					{ { "id", std::to_string(chIdx) }, { "type", isTraceSlot ? traceLabel : objectLabel },
+					  { "next", isTraceSlot ? objectLabel : traceLabel } }));
 
 				const bool canClear = isActive && chIdx > 0;
 				const float fieldX = listViewport.X + 64.0f;
@@ -991,7 +1021,8 @@ namespace World
 							channels.Matrix[k].SetResponse(chIdx, Asset::CollisionResponse::Block);
 						commitPhysics();
 					}
-					Wui::Tooltip(ctx, fieldRect, "Activate and claim channel slot #" + std::to_string(chIdx));
+					Wui::Tooltip(ctx, fieldRect, Wui::TrFormat("settings.collision.claim.tooltip",
+						"Activate and claim channel slot #{id}", { { "id", std::to_string(chIdx) } }));
 				}
 			}
 			Wui::EndScrollArea(ctx);
@@ -1023,31 +1054,50 @@ namespace World
 
 			const size_t numRows = matrixRows.size();
 			const size_t numCols = matrixCols.size();
-			constexpr float kRowHeaderW = 104.0f;
-			constexpr float kColW = 42.0f;
+			const float kRowHeaderW = std::min(104.0f, std::max(0.0f, matrixW - 44.0f));
+			constexpr float kColW = 44.0f;
 			constexpr float kHeaderH = 24.0f;
 			constexpr float kRowH = 24.0f;
 
-			const std::string cornerLabel = (m_ChannelFilter == 1) ? "Trace / Obj" : "Channel";
-			Wui::Label(ctx, { matrixRect.X + 4.0f, matrixRect.Y + 4.0f },
-				cornerLabel, theme.TextMuted, 11.0f);
+			const size_t capacity = std::max<size_t>(1, static_cast<size_t>((matrixW - kRowHeaderW) / kColW));
+			auto& first = ctx.Persist<size_t>(Wui::HashId("settings.collision.first_column"), 0);
+			const size_t lastStart = numCols > capacity ? numCols - capacity : 0;
+			first = std::min(first, lastStart);
+			if (lastStart > 0)
+			{
+				const float navW = std::min(kRowHeaderW * 0.5f, 28.0f);
+				if (Wui::ButtonEx(ctx, Wui::HashId("settings.collision.prev_columns"),
+					{ matrixRect.X, matrixRect.Y, navW, 20.0f }, "<", theme, first > 0, false,
+					Wui::Tr("settings.collision.prev_columns", "Previous channels")))
+					first = first > capacity ? first - capacity : 0;
+				if (Wui::ButtonEx(ctx, Wui::HashId("settings.collision.next_columns"),
+					{ matrixRect.X + kRowHeaderW - navW, matrixRect.Y, navW, 20.0f }, ">", theme, first < lastStart, false,
+					Wui::Tr("settings.collision.next_columns", "Next channels")))
+					first = std::min(lastStart, first + capacity);
+				Wui::LiteralLabel(ctx, { matrixRect.X + navW + 4.0f, matrixRect.Y, kRowHeaderW - navW * 2.0f - 8.0f, 20.0f },
+					std::to_string(first + 1) + "-" + std::to_string(first + capacity), theme.TextMuted, theme.FontSizeCaption);
+			}
+			else
+			{
+				Wui::LiteralLabel(ctx, { matrixRect.X + 4.0f, matrixRect.Y, kRowHeaderW - 8.0f, kHeaderH }, m_ChannelFilter == 1
+					? Wui::Tr("settings.collision.trace_object", "Trace / Obj") : Wui::Tr("settings.collision.channel", "Channel"),
+					theme.TextMuted, theme.FontSizeCaption);
+			}
 
-			for (size_t c = 0; c < numCols; ++c)
+			const size_t end = std::min(numCols, first + capacity);
+			for (size_t c = first; c < end; ++c)
 			{
 				const uint8_t chB = matrixCols[c];
-				const float colX = matrixRect.X + kRowHeaderW + static_cast<float>(c) * kColW;
-				if (colX + kColW > matrixRect.X + matrixRect.W + 4.0f)
-					break;
+				const float colX = matrixRect.X + kRowHeaderW + static_cast<float>(c - first) * kColW;
 				const Wui::WuiRect colHeaderRect { colX, matrixRect.Y, kColW, kHeaderH };
 
 				const std::string& colName = channels.ChannelNames[chB];
-				const std::string shortName = Wui::EllipsizeMiddleToWidth(ctx, colName, kColW - 18.0f, 11.0f);
-				const std::string colLabel = "#" + std::to_string(chB) + " " + shortName;
-
-				Wui::Label(ctx, { colX + 2.0f, matrixRect.Y + 4.0f }, colLabel, theme.TextMuted, 11.0f);
+				const std::string colLabel = "#" + std::to_string(chB) + " " + colName;
+				Wui::LiteralLabel(ctx, { colX + 2.0f, matrixRect.Y, kColW - 4.0f, kHeaderH },
+					colLabel, theme.TextMuted, theme.FontSizeCaption);
 				const bool isTraceB = (channels.GetChannelType(chB) == Asset::CollisionChannelType::Trace);
-				Wui::Tooltip(ctx, colHeaderRect,
-					"Column #" + std::to_string(chB) + ": " + colName + (isTraceB ? " (Trace)" : " (Object)"));
+				Wui::Tooltip(ctx, colHeaderRect, Wui::TrFormat("settings.collision.column", "Column {channel} ({type})",
+					{ { "channel", colLabel }, { "type", isTraceB ? traceLabel : objectLabel } }));
 			}
 
 			const float rowsTop = matrixRect.Y + kHeaderH + 2.0f;
@@ -1068,21 +1118,17 @@ namespace World
 				const Wui::WuiRect rowHeaderRect { rowsViewport.X, rowY, kRowHeaderW, kRowH };
 
 				const std::string& rName = channels.ChannelNames[chA];
-				const std::string shortRName = Wui::EllipsizeMiddleToWidth(ctx, rName, kRowHeaderW - 34.0f, 11.0f);
-				const std::string rowLabel = "#" + std::to_string(chA) + " " + shortRName;
-
+				const std::string rowLabel = "#" + std::to_string(chA) + " " + rName;
 				const bool isTraceA = (channels.GetChannelType(chA) == Asset::CollisionChannelType::Trace);
-				Wui::Label(ctx, { rowsViewport.X + 4.0f, rowY + 4.0f }, rowLabel,
-					isTraceA ? theme.Warning : theme.Text, 11.0f);
-				Wui::Tooltip(ctx, rowHeaderRect,
-					"Row #" + std::to_string(chA) + ": " + rName + (isTraceA ? " (Trace)" : " (Object)"));
+				Wui::LiteralLabel(ctx, { rowsViewport.X + 4.0f, rowY, kRowHeaderW - 8.0f, kRowH },
+					rowLabel, isTraceA ? theme.Warning : theme.Text, theme.FontSizeCaption);
+				Wui::Tooltip(ctx, rowHeaderRect, Wui::TrFormat("settings.collision.row", "Row {channel} ({type})",
+					{ { "channel", rowLabel }, { "type", isTraceA ? traceLabel : objectLabel } }));
 
-				for (size_t c = 0; c < numCols; ++c)
+				for (size_t c = first; c < end; ++c)
 				{
 					const uint8_t chB = matrixCols[c];
-					const float cellX = rowsViewport.X + kRowHeaderW + static_cast<float>(c) * kColW;
-					if (cellX + kColW > rowsViewport.X + rowsViewport.W + 4.0f)
-						break;
+					const float cellX = rowsViewport.X + kRowHeaderW + static_cast<float>(c - first) * kColW;
 					const Wui::WuiRect cellRect { cellX, rowY, kColW - 2.0f, kRowH - 2.0f };
 
 					if (isSymmetric && m_CollisionTriangleOnly && c > r)
@@ -1101,26 +1147,26 @@ namespace World
 					else
 						nextResp = Asset::CollisionResponse::Block;
 
-					std::string cellLabel = "[-]";
-					std::string tipKind = "Ignore";
+					std::string cellLabel = Wui::Tr("settings.collision.ignore_short", "[-]");
+					std::string tipKind = Wui::Tr("settings.collision.ignore", "Ignore");
 					Wui::WuiColor textColor = theme.TextDisabled;
 
 					if (current == Asset::CollisionResponse::Block)
 					{
-						cellLabel = "[B]";
-						tipKind = "Block";
+						cellLabel = Wui::Tr("settings.collision.block_short", "[B]");
+						tipKind = Wui::Tr("settings.collision.block", "Block");
 						textColor = theme.Success;
 					}
 					else if (current == Asset::CollisionResponse::Overlap)
 					{
-						cellLabel = "[O]";
-						tipKind = "Overlap";
+						cellLabel = Wui::Tr("settings.collision.overlap_short", "[O]");
+						tipKind = Wui::Tr("settings.collision.overlap", "Overlap");
 						textColor = theme.Warning;
 					}
 
 					Wui::WuiButtonStyle cellStyle;
 					cellStyle.FontSize = 11.0f;
-					cellStyle.PaddingX = (cellRect.W - 18.0f) * 0.5f;
+					cellStyle.PaddingX = std::max(0.0f, (cellRect.W - ctx.MeasureTextWidth(cellLabel, cellStyle.FontSize)) * 0.5f);
 					for (size_t s = 0; s < Wui::WuiButtonStyle::StateCount; ++s)
 					{
 						cellStyle.Colors[s].Text = textColor;
@@ -1137,15 +1183,17 @@ namespace World
 						commitPhysics();
 					}
 
-					const std::string tipStr = tipKind + "\n#" + std::to_string(chA) + " (" + rName +
-						") <-> #" + std::to_string(chB) + " (" + channels.ChannelNames[chB] +
-						")\nClick to cycle: Block -> Overlap -> Ignore";
-					Wui::Tooltip(ctx, cellRect, tipStr);
+					if (ctx.IsHovered(cellRect))
+						Wui::Tooltip(ctx, cellRect, Wui::TrFormat("settings.collision.cell.tooltip",
+							"{response}\n{from} <-> {to}\nClick to cycle: Block -> Overlap -> Ignore",
+							{ { "response", tipKind }, { "from", rowLabel },
+							  { "to", "#" + std::to_string(chB) + " " + channels.ChannelNames[chB] } }));
 				}
 			}
 
 			Wui::EndScrollArea(ctx);
 		}
+		finishScroll();
 	}
 
 	void SettingsPanel::RenderCollisionProfiles(Wui::WuiContext& ctx, const Wui::WuiRect& page,
@@ -1164,33 +1212,24 @@ namespace World
 			m_StatusIsError = false;
 		};
 
-		float curX = page.X;
-		const float toolBarY = page.Y;
-		if (Wui::Button(ctx, Wui::HashId("settings.profiles.back"),
-			{ curX, toolBarY, 116.0f, 24.0f },
-			Wui::Tr("settings.profiles.back", "< Back to Matrix"), theme))
-		{
+		CollisionToolbar tools { ctx, theme, page };
+		if (tools.Button("settings.profiles.back", Wui::Tr("settings.profiles.back", "< Back to Matrix"),
+			Wui::Tr("settings.profiles.back.tooltip", "Return to Collision Matrix grid view")))
 			m_CollisionSubTab = 0;
-		}
-		Wui::Tooltip(ctx, { curX, toolBarY, 116.0f, 24.0f }, "Return to Collision Matrix grid view");
-		curX += 120.0f;
-
-		if (Wui::Button(ctx, Wui::HashId("settings.profiles.reset"),
-			{ curX, toolBarY, 156.0f, 24.0f },
-			Wui::Tr("settings.profiles.reset", "Reset Default Profiles"), theme))
+		if (tools.Button("settings.profiles.reset", Wui::Tr("settings.profiles.reset", "Reset Default Profiles"),
+			Wui::Tr("settings.profiles.reset.tooltip", "Restore preset collision profiles to default response configurations")))
 		{
 			channels.Profiles = Asset::CollisionChannelConfig::Default().Profiles;
 			EnsureDefaultProfiles();
 			commitPhysics();
 		}
-		Wui::Tooltip(ctx, { curX, toolBarY, 156.0f, 24.0f },
-			"Restore preset collision profiles to default response configurations");
 
-		const float contentTop = page.Y + 28.0f;
-		const float contentH = std::max(60.0f, page.H - 28.0f);
+		tools.NextRow();
+		const float contentTop = tools.Y;
+		const float contentH = std::max(0.0f, page.Y + page.H - contentTop);
 		const bool narrow = page.W < 600.0f;
 		const float listW = narrow ? page.W : 220.0f;
-		const float listH = narrow ? 140.0f : contentH;
+		const float listH = narrow ? std::clamp(contentH * 0.28f, 64.0f, 140.0f) : contentH;
 		const Wui::WuiRect profListRect { page.X, contentTop, listW, listH };
 
 		const float detailX = narrow ? page.X : page.X + listW + 12.0f;
@@ -1200,11 +1239,9 @@ namespace World
 		const Wui::WuiRect detailRect { detailX, detailY, detailW, detailH };
 
 		{
-			char profHeaderBuf[64] = {};
-			std::snprintf(profHeaderBuf, sizeof(profHeaderBuf), "Profiles (%d)",
-				static_cast<int>(channels.Profiles.size()));
-			Wui::Label(ctx, { profListRect.X + 2.0f, profListRect.Y + 2.0f },
-				profHeaderBuf, theme.Text, 13.0f);
+			Wui::LiteralLabel(ctx, { profListRect.X, profListRect.Y, profListRect.W, 20.0f },
+				Wui::TrFormat("settings.profiles.count", "Profiles ({count})",
+					{ { "count", std::to_string(channels.Profiles.size()) } }), theme.Text, theme.FontSizeSmall);
 
 			const float listBodyTop = profListRect.Y + 24.0f;
 			const float listBodyH = std::max(20.0f, profListRect.H - 24.0f);
@@ -1233,7 +1270,7 @@ namespace World
 				}
 
 				if (Wui::ButtonEx(ctx, itemId, itemRect, itemLabel, theme, true, isSelected,
-					"Select profile: " + prof.Name))
+					Wui::TrFormat("settings.profiles.select", "Select profile: {name}", { { "name", itemLabel } })))
 				{
 					m_SelectedProfile = static_cast<int>(i);
 				}
@@ -1251,21 +1288,28 @@ namespace World
 			auto& profile = channels.Profiles[static_cast<size_t>(m_SelectedProfile)];
 
 			float cardY = detailRect.Y;
-			Wui::Label(ctx, { detailRect.X + 2.0f, cardY + 2.0f },
-				"Profile: " + profile.Name, theme.Text, 14.0f);
-
+			const auto profileTitle = Wui::TrFormat("settings.profile.title", "Profile: {name}", { { "name", profile.Name } });
 			const std::string objTypeName = (profile.ObjectType < Asset::CollisionChannelConfig::kMaxChannels &&
 				!channels.ChannelNames[profile.ObjectType].empty())
 				? channels.ChannelNames[profile.ObjectType]
-				: "Channel #" + std::to_string(profile.ObjectType);
+				: Wui::Tr("settings.collision.channel", "Channel");
+			const auto objectTitle = Wui::TrFormat("settings.profile.object_type", "Object Type: #{id} ({name})",
+				{ { "id", std::to_string(profile.ObjectType) }, { "name", objTypeName } });
+			const float nameW = ctx.MeasureTextWidth(profileTitle, theme.FontSizeBody);
+			const float objectW = ctx.MeasureTextWidth(objectTitle, theme.FontSizeSmall);
+			const float navW = std::min(24.0f, std::max(0.0f, (detailW - 4.0f) * 0.5f));
+			const float prevX = detailX + detailW - 2.0f * navW - 4.0f;
+			const bool stacked = nameW + objectW + 16.0f > prevX - detailX;
+			Wui::LiteralLabel(ctx, { detailX, cardY, stacked ? detailW : nameW, 20.0f }, profileTitle,
+				theme.Text, theme.FontSizeBody);
+			if (stacked) cardY += 24.0f;
+			const float typeX = stacked ? detailX : detailX + nameW + 8.0f;
+			Wui::LiteralLabel(ctx, { typeX, cardY, prevX - typeX - 4.0f, 20.0f }, objectTitle,
+				theme.Accent, theme.FontSizeSmall);
 
-			char objTypeBuf[128] = {};
-			std::snprintf(objTypeBuf, sizeof(objTypeBuf), "Object Type: #%u (%s)",
-				static_cast<unsigned>(profile.ObjectType), objTypeName.c_str());
-			Wui::Label(ctx, { detailRect.X + 180.0f, cardY + 2.0f }, objTypeBuf, theme.Accent, 12.0f);
-
-			if (Wui::Button(ctx, Wui::HashId("settings.profile.prev_obj"),
-				{ detailRect.X + 380.0f, cardY, 24.0f, 20.0f }, "<", theme))
+			const Wui::WuiRect prevRect { prevX, cardY, navW, 20.0f };
+			const Wui::WuiRect nextRect { prevX + navW + 4.0f, cardY, navW, 20.0f };
+			if (Wui::Button(ctx, Wui::HashId("settings.profile.prev_obj"), prevRect, "<", theme))
 			{
 				for (int ch = static_cast<int>(profile.ObjectType) - 1; ch >= 0; --ch)
 				{
@@ -1278,10 +1322,8 @@ namespace World
 					}
 				}
 			}
-			Wui::Tooltip(ctx, { detailRect.X + 380.0f, cardY, 24.0f, 20.0f }, "Switch to previous active Object channel");
-
-			if (Wui::Button(ctx, Wui::HashId("settings.profile.next_obj"),
-				{ detailRect.X + 408.0f, cardY, 24.0f, 20.0f }, ">", theme))
+			Wui::Tooltip(ctx, prevRect, Wui::Tr("settings.profile.prev_obj", "Switch to previous active Object channel"));
+			if (Wui::Button(ctx, Wui::HashId("settings.profile.next_obj"), nextRect, ">", theme))
 			{
 				for (size_t ch = profile.ObjectType + 1; ch < Asset::CollisionChannelConfig::kTraceChannelStart; ++ch)
 				{
@@ -1294,68 +1336,65 @@ namespace World
 					}
 				}
 			}
-			Wui::Tooltip(ctx, { detailRect.X + 408.0f, cardY, 24.0f, 20.0f }, "Switch to next active Object channel");
+			Wui::Tooltip(ctx, nextRect, Wui::Tr("settings.profile.next_obj", "Switch to next active Object channel"));
 
-			cardY += 28.0f;
-			float batchX = detailRect.X;
-
-			if (Wui::Button(ctx, Wui::HashId("settings.profile.all_block"),
-				{ batchX, cardY, 84.0f, 22.0f }, Wui::Tr("settings.profile.all_block", "All Block"), theme))
+			CollisionToolbar actions { ctx, theme, detailRect };
+			actions.Y = cardY + 24.0f;
+			const auto setAll = [&](const char* id, const std::string& label, const std::string& tip, Asset::CollisionResponse response)
 			{
-				profile.Responses.SetAll(Asset::CollisionResponse::Block);
-				commitPhysics();
-			}
-			Wui::Tooltip(ctx, { batchX, cardY, 84.0f, 22.0f }, "Set all channel responses in this profile to Block");
-			batchX += 88.0f;
+				if (actions.Button(id, label, tip))
+				{
+					profile.Responses.SetAll(response);
+					commitPhysics();
+				}
+			};
+			setAll("settings.profile.all_block", Wui::Tr("settings.profile.all_block", "All Block"),
+				Wui::Tr("settings.profile.all_block.tooltip", "Set all channel responses in this profile to Block"), Asset::CollisionResponse::Block);
+			setAll("settings.profile.all_overlap", Wui::Tr("settings.profile.all_overlap", "All Overlap"),
+				Wui::Tr("settings.profile.all_overlap.tooltip", "Set all channel responses in this profile to Overlap"), Asset::CollisionResponse::Overlap);
+			setAll("settings.profile.all_ignore", Wui::Tr("settings.profile.all_ignore", "All Ignore"),
+				Wui::Tr("settings.profile.all_ignore.tooltip", "Set all channel responses in this profile to Ignore"), Asset::CollisionResponse::Ignore);
 
-			if (Wui::Button(ctx, Wui::HashId("settings.profile.all_overlap"),
-				{ batchX, cardY, 92.0f, 22.0f }, Wui::Tr("settings.profile.all_overlap", "All Overlap"), theme))
-			{
-				profile.Responses.SetAll(Asset::CollisionResponse::Overlap);
-				commitPhysics();
-			}
-			Wui::Tooltip(ctx, { batchX, cardY, 92.0f, 22.0f }, "Set all channel responses in this profile to Overlap");
-			batchX += 96.0f;
-
-			if (Wui::Button(ctx, Wui::HashId("settings.profile.all_ignore"),
-				{ batchX, cardY, 84.0f, 22.0f }, Wui::Tr("settings.profile.all_ignore", "All Ignore"), theme))
-			{
-				profile.Responses.SetAll(Asset::CollisionResponse::Ignore);
-				commitPhysics();
-			}
-			Wui::Tooltip(ctx, { batchX, cardY, 84.0f, 22.0f }, "Set all channel responses in this profile to Ignore");
-			batchX += 96.0f;
-
-			const bool profFilterAll = (m_ProfileChannelFilter == 0);
-			const bool profFilterObj = (m_ProfileChannelFilter == 1);
-			const bool profFilterTrace = (m_ProfileChannelFilter == 2);
-
-			if (Wui::ButtonEx(ctx, Wui::HashId("settings.profile.filter.all"),
-				{ batchX, cardY, 64.0f, 22.0f }, "All", theme, true, profFilterAll, "Show all active channels"))
-			{
+			const auto allLabel = Wui::Tr("settings.profile.filter.all", "All");
+			const auto objectLabel = Wui::Tr("settings.collision.object", "Object");
+			const auto traceLabel = Wui::Tr("settings.collision.trace", "Trace");
+			const float filtersW = ctx.MeasureTextWidth(allLabel, theme.FontSizeTitle)
+				+ ctx.MeasureTextWidth(objectLabel, theme.FontSizeTitle) + ctx.MeasureTextWidth(traceLabel, theme.FontSizeTitle)
+				+ theme.Pad * 6.0f + theme.PadSmall * 2.0f;
+			if (actions.X + filtersW > detailX + detailW) actions.NextRow();
+			if (actions.Button("settings.profile.filter.all", allLabel,
+				Wui::Tr("settings.profile.filter.all.tooltip", "Show all active channels"), m_ProfileChannelFilter == 0))
 				m_ProfileChannelFilter = 0;
-			}
-			batchX += 68.0f;
-
-			if (Wui::ButtonEx(ctx, Wui::HashId("settings.profile.filter.obj"),
-				{ batchX, cardY, 72.0f, 22.0f }, "Object", theme, true, profFilterObj, "Filter to Object channels"))
-			{
+			if (actions.Button("settings.profile.filter.obj", objectLabel,
+				Wui::Tr("settings.profile.filter.obj.tooltip", "Filter to Object channels"), m_ProfileChannelFilter == 1))
 				m_ProfileChannelFilter = 1;
-			}
-			batchX += 76.0f;
-
-			if (Wui::ButtonEx(ctx, Wui::HashId("settings.profile.filter.trace"),
-				{ batchX, cardY, 72.0f, 22.0f }, "Trace", theme, true, profFilterTrace, "Filter to Trace channels"))
-			{
+			if (actions.Button("settings.profile.filter.trace", traceLabel,
+				Wui::Tr("settings.profile.filter.trace.tooltip", "Filter to Trace channels"), m_ProfileChannelFilter == 2))
 				m_ProfileChannelFilter = 2;
-			}
 
-			const float tableTop = cardY + 28.0f;
-			const float tableH = std::max(40.0f, detailRect.H - 58.0f);
-
-			Wui::Label(ctx, { detailRect.X + 4.0f, tableTop + 2.0f }, "Target Channel", theme.TextMuted, 11.0f);
-			Wui::Label(ctx, { detailRect.X + 160.0f, tableTop + 2.0f }, "Type", theme.TextMuted, 11.0f);
-			Wui::Label(ctx, { detailRect.X + 224.0f, tableTop + 2.0f }, "Response Selection", theme.TextMuted, 11.0f);
+			actions.NextRow();
+			const float tableTop = actions.Y;
+			const auto block = Wui::Tr("settings.collision.block", "Block");
+			const auto overlap = Wui::Tr("settings.collision.overlap", "Overlap");
+			const auto ignore = Wui::Tr("settings.collision.ignore", "Ignore");
+			const float responseW = std::min(std::max(0.0f, (detailW - 8.0f) / 3.0f),
+				std::max({ ctx.MeasureTextWidth(block, theme.FontSizeSmall), ctx.MeasureTextWidth(overlap, theme.FontSizeSmall),
+					ctx.MeasureTextWidth(ignore, theme.FontSizeSmall) }) + 16.0f);
+			const float responsesW = responseW * 3.0f + 8.0f;
+			const float typeW = std::max(ctx.MeasureTextWidth(objectLabel, theme.FontSizeSmall),
+				ctx.MeasureTextWidth(traceLabel, theme.FontSizeSmall)) + 12.0f;
+			const bool splitRow = detailW < responsesW + typeW + 112.0f;
+			const float rowHeight = splitRow ? 48.0f : 28.0f;
+			const float typeColumnX = detailX + detailW - typeW - (splitRow ? 0.0f : responsesW);
+			const float channelW = typeColumnX - detailX - 8.0f;
+			const float responseX = detailX + detailW - responsesW;
+			Wui::LiteralLabel(ctx, { detailX + 4.0f, tableTop, channelW, 20.0f },
+				Wui::Tr("settings.profile.channel", "Target Channel"), theme.TextMuted, theme.FontSizeCaption);
+			Wui::LiteralLabel(ctx, { typeColumnX, tableTop, typeW, 20.0f },
+				Wui::Tr("settings.profile.type", "Type"), theme.TextMuted, theme.FontSizeCaption);
+			if (!splitRow)
+				Wui::LiteralLabel(ctx, { responseX, tableTop, responsesW, 20.0f },
+					Wui::Tr("settings.profile.response", "Response Selection"), theme.TextMuted, theme.FontSizeCaption);
 
 			std::vector<uint8_t> channelsToDisplay;
 			channelsToDisplay.reserve(Asset::CollisionChannelConfig::kMaxChannels);
@@ -1373,18 +1412,18 @@ namespace World
 			}
 
 			const float rowsViewportTop = tableTop + 20.0f;
-			const float rowsViewportH = std::max(20.0f, tableH - 20.0f);
+			const float rowsViewportH = std::max(20.0f, detailY + detailH - rowsViewportTop);
 			const Wui::WuiRect tableArea { detailRect.X, rowsViewportTop, detailRect.W, rowsViewportH };
 
-			const float totalTableH = static_cast<float>(channelsToDisplay.size()) * 26.0f;
+			const float totalTableH = static_cast<float>(channelsToDisplay.size()) * rowHeight;
 			Wui::BeginScrollArea(ctx, tableArea, totalTableH, m_ProfileScrollY, theme,
 				Wui::HashId("settings.profile.responses.scroll"));
 
 			for (size_t rowIdx = 0; rowIdx < channelsToDisplay.size(); ++rowIdx)
 			{
 				const uint8_t ch = channelsToDisplay[rowIdx];
-				const float rowY = tableArea.Y + static_cast<float>(rowIdx) * 26.0f - m_ProfileScrollY;
-				if (rowY + 26.0f < tableArea.Y || rowY > tableArea.Y + tableArea.H)
+				const float rowY = tableArea.Y + static_cast<float>(rowIdx) * rowHeight - m_ProfileScrollY;
+				if (rowY + rowHeight < tableArea.Y || rowY > tableArea.Y + tableArea.H)
 					continue;
 
 				const std::string& chName = channels.ChannelNames[ch];
@@ -1393,69 +1432,37 @@ namespace World
 				const Asset::CollisionResponse curResp = profile.Responses.GetResponse(ch);
 
 				const std::string chLabel = "#" + std::to_string(ch) + " " + chName;
-				Wui::Label(ctx, { tableArea.X + 4.0f, rowY + 5.0f }, chLabel, theme.Text, 12.0f);
+				Wui::LiteralLabel(ctx, { detailX + 4.0f, rowY, channelW, 20.0f }, chLabel, theme.Text, theme.FontSizeSmall);
+				Wui::LiteralLabel(ctx, { typeColumnX, rowY, typeW, 20.0f }, isChTrace ? traceLabel : objectLabel,
+					isChTrace ? theme.Warning : theme.Accent, theme.FontSizeSmall);
 
-				Wui::Label(ctx, { tableArea.X + 160.0f, rowY + 5.0f },
-					isChTrace ? "Trace" : "Object", isChTrace ? theme.Warning : theme.Accent, 11.0f);
-
-				const float btnBaseX = tableArea.X + 224.0f;
-				const bool isBlock = (curResp == Asset::CollisionResponse::Block);
-				const bool isOverlap = (curResp == Asset::CollisionResponse::Overlap);
-				const bool isIgnore = (curResp == Asset::CollisionResponse::Ignore);
-
-				const Wui::WuiId blockId = Wui::HashId(("settings.profile.resp.b." + std::to_string(m_SelectedProfile) + "." + std::to_string(ch)).c_str());
-				Wui::WuiButtonStyle blockStyle;
-				blockStyle.FontSize = 11.0f;
-				blockStyle.PaddingX = 8.0f;
-				for (size_t s = 0; s < Wui::WuiButtonStyle::StateCount; ++s)
+				const auto response = [&](int index, const char* id, const std::string& label,
+					Asset::CollisionResponse value, const Wui::WuiColor& color)
 				{
-					blockStyle.Colors[s].Text = isBlock ? theme.Success : theme.TextDisabled;
-					if (s == static_cast<size_t>(Wui::WuiButtonStyle::State::Normal))
-						blockStyle.Colors[s].Bg = isBlock ? theme.ActiveBg : theme.ContentBg;
-				}
-				if (Wui::Button(ctx, blockId, { btnBaseX, rowY + 2.0f, 56.0f, 22.0f }, "[B] Block", theme, &blockStyle))
-				{
-					profile.Responses.SetResponse(ch, Asset::CollisionResponse::Block);
-					commitPhysics();
-				}
-				Wui::Tooltip(ctx, { btnBaseX, rowY + 2.0f, 56.0f, 22.0f },
-					"Block — Profile '" + profile.Name + "' <-> Channel '" + chName + "'");
-
-				const Wui::WuiId overlapId = Wui::HashId(("settings.profile.resp.o." + std::to_string(m_SelectedProfile) + "." + std::to_string(ch)).c_str());
-				Wui::WuiButtonStyle overlapStyle;
-				overlapStyle.FontSize = 11.0f;
-				overlapStyle.PaddingX = 6.0f;
-				for (size_t s = 0; s < Wui::WuiButtonStyle::StateCount; ++s)
-				{
-					overlapStyle.Colors[s].Text = isOverlap ? theme.Warning : theme.TextDisabled;
-					if (s == static_cast<size_t>(Wui::WuiButtonStyle::State::Normal))
-						overlapStyle.Colors[s].Bg = isOverlap ? theme.ActiveBg : theme.ContentBg;
-				}
-				if (Wui::Button(ctx, overlapId, { btnBaseX + 60.0f, rowY + 2.0f, 68.0f, 22.0f }, "[O] Overlap", theme, &overlapStyle))
-				{
-					profile.Responses.SetResponse(ch, Asset::CollisionResponse::Overlap);
-					commitPhysics();
-				}
-				Wui::Tooltip(ctx, { btnBaseX + 60.0f, rowY + 2.0f, 68.0f, 22.0f },
-					"Overlap — Profile '" + profile.Name + "' <-> Channel '" + chName + "'");
-
-				const Wui::WuiId ignoreId = Wui::HashId(("settings.profile.resp.i." + std::to_string(m_SelectedProfile) + "." + std::to_string(ch)).c_str());
-				Wui::WuiButtonStyle ignoreStyle;
-				ignoreStyle.FontSize = 11.0f;
-				ignoreStyle.PaddingX = 8.0f;
-				for (size_t s = 0; s < Wui::WuiButtonStyle::StateCount; ++s)
-				{
-					ignoreStyle.Colors[s].Text = isIgnore ? theme.Text : theme.TextDisabled;
-					if (s == static_cast<size_t>(Wui::WuiButtonStyle::State::Normal))
-						ignoreStyle.Colors[s].Bg = isIgnore ? theme.ActiveBg : theme.ContentBg;
-				}
-				if (Wui::Button(ctx, ignoreId, { btnBaseX + 132.0f, rowY + 2.0f, 56.0f, 22.0f }, "[-] Ignore", theme, &ignoreStyle))
-				{
-					profile.Responses.SetResponse(ch, Asset::CollisionResponse::Ignore);
-					commitPhysics();
-				}
-				Wui::Tooltip(ctx, { btnBaseX + 132.0f, rowY + 2.0f, 56.0f, 22.0f },
-					"Ignore — Profile '" + profile.Name + "' <-> Channel '" + chName + "'");
+					const bool selected = curResp == value;
+					const Wui::WuiRect button { responseX + index * (responseW + 4.0f),
+						rowY + (splitRow ? 20.0f : 0.0f), responseW, 24.0f };
+					Wui::WuiButtonStyle style;
+					style.FontSize = theme.FontSizeSmall;
+					style.PaddingX = theme.Pad;
+					for (auto& state : style.Colors)
+						state.Text = selected ? color : theme.TextMuted;
+					style.Colors[static_cast<size_t>(Wui::WuiButtonStyle::State::Normal)].Bg =
+						selected ? theme.ActiveBg : theme.ContentBg;
+					const auto key = id + std::to_string(m_SelectedProfile) + "." + std::to_string(ch);
+					if (Wui::Button(ctx, Wui::HashId(key.c_str()), button, label, theme, &style))
+					{
+						profile.Responses.SetResponse(ch, value);
+						commitPhysics();
+					}
+					if (ctx.IsHovered(button))
+						Wui::Tooltip(ctx, button, Wui::TrFormat("settings.profile.response.tooltip",
+							"{response} — Profile '{profile}' <-> Channel '{channel}'",
+							{ { "response", label }, { "profile", profile.Name }, { "channel", chName } }));
+				};
+				response(0, "settings.profile.resp.b.", block, Asset::CollisionResponse::Block, theme.Success);
+				response(1, "settings.profile.resp.o.", overlap, Asset::CollisionResponse::Overlap, theme.Warning);
+				response(2, "settings.profile.resp.i.", ignore, Asset::CollisionResponse::Ignore, theme.Text);
 			}
 
 			Wui::EndScrollArea(ctx);
@@ -1760,7 +1767,7 @@ namespace World
 		if (needsRendererRestart)
 		{
 			if (Wui::Button(ctx, Wui::HashId("settings.project.renderer.restart"),
-				{ rect.X + pad, y, 220.0f, 22.0f },
+				{ rect.X + pad, y, std::min(220.0f, page.W), 22.0f },
 				Wui::Tr("settings.project.renderer.restart", "Restart Now to Apply"), theme))
 			{
 				host.ApplyProjectRendererChange(m_Manifest.Renderer);
@@ -1778,20 +1785,21 @@ namespace World
 			std::snprintf(gravBuf, sizeof(gravBuf), "%.2f", ps.Gravity);
 			char volBuf[24] = {};
 			std::snprintf(volBuf, sizeof(volBuf), "%.2f", as.MasterVolume);
-
+			const auto on = Wui::Tr("settings.footer.on", "on");
+			const auto off = Wui::Tr("settings.footer.off", "off");
 			const std::string renderLine = Wui::TrFormat("settings.footer.render_summary",
 				"Render: cull={culling} shadow={shadows} vsync={vsync} inst={instancing} sm={shadow_size} lights={dir_lights}+{point_lights} aniso={anisotropy}",
 				{
-					{ "culling", rs.Culling ? "on" : "off" },
-					{ "shadows", rs.Shadows ? "on" : "off" },
-					{ "vsync", Renderer::IsVsyncEnabled() ? "on" : "off" },
-					{ "instancing", rs.Instancing ? "on" : "off" },
+					{ "culling", rs.Culling ? on : off },
+					{ "shadows", rs.Shadows ? on : off },
+					{ "vsync", Renderer::IsVsyncEnabled() ? on : off },
+					{ "instancing", rs.Instancing ? on : off },
 					{ "shadow_size", std::to_string(Renderer3D::GetShadowMapSize()) },
 					{ "dir_lights", std::to_string(Renderer3D::GetMaxDirectionalLights()) },
 					{ "point_lights", std::to_string(Renderer3D::GetMaxPointLights()) },
 					{ "anisotropy", std::to_string(rs.Anisotropy) },
 				});
-			Wui::Label(ctx, { rect.X + pad, y }, renderLine, theme.TextMuted, 11.0f);
+			Wui::LiteralLabel(ctx, { page.X, y, page.W, 16.0f }, renderLine, theme.TextMuted, theme.FontSizeCaption);
 			y += 16.0f;
 
 			const std::string runtimeLine = Wui::TrFormat("settings.footer.runtime_summary",
@@ -1803,7 +1811,7 @@ namespace World
 					{ "voices", std::to_string(as.MaxPhysicalVoices) },
 					{ "locale", ls.DefaultLocale },
 				});
-			Wui::Label(ctx, { rect.X + pad, y }, runtimeLine, theme.TextMuted, 11.0f);
+			Wui::LiteralLabel(ctx, { page.X, y, page.W, 16.0f }, runtimeLine, theme.TextMuted, theme.FontSizeCaption);
 			y += 16.0f;
 		}
 
@@ -1817,7 +1825,6 @@ namespace World
 		statusNode.Rect = { rect.X + pad, y, rect.W - pad * 2.0f, 16.0f };
 		statusNode.Interactive = false;
 		Wui::WuiAccessibility::Get().Register(statusNode);
-		Wui::Label(ctx, { rect.X + pad, y }, m_Status,
-			m_StatusIsError ? theme.Danger : theme.TextMuted, 12.0f);
+		Wui::LiteralLabel(ctx, statusNode.Rect, m_Status, m_StatusIsError ? theme.Danger : theme.TextMuted, theme.FontSizeSmall);
 	}
 }

@@ -311,6 +311,153 @@ namespace
 		return false;
 	}
 
+	void CheckFittedControls()
+	{
+		const WuiTheme theme {};
+		const WuiId id = HashId("test.fit.label");
+		const WuiRect rect { 20, 20, 66, 24 };
+		const std::string full = u8"适应窗口大小";
+		const std::string reason = u8"请先选择图集";
+		const bool hints = ShowTermHints();
+		bool checked = false;
+		WuiContext ctx;
+		auto& access = WuiAccessibility::Get();
+		access.SetEnabled(true);
+		const auto begin = [&](bool click = false) {
+			WuiInputState input;
+			input.ViewportSize = { 640, 480 };
+			input.MousePos = { rect.X + 4, rect.Y + 8 };
+			input.MouseClicked[0] = input.MouseReleased[0] = click;
+			access.BeginFrame("main", input.ViewportSize);
+			ctx.BeginFrame(input);
+		};
+		const auto texts = [&](const WuiRect& area) {
+			ctx.EndFrame();
+			std::vector<std::string> result;
+			for (const auto& cmd : ctx.Commands())
+			{
+				if (cmd.Kind != WuiDrawKind::Text) continue;
+				const float width = MeasureTextWithHook(cmd.Text, cmd.FontSize, cmd.Family, cmd.Bold);
+				CHECK(!cmd.Text.empty() && World::Utf8::IsValid(cmd.Text));
+				CHECK(cmd.Rect.X >= area.X && cmd.Rect.X + width <= area.X + area.W + 0.001f);
+				CHECK(cmd.Rect.Y >= area.Y && cmd.Rect.Y + cmd.FontSize <= area.Y + area.H + 0.001f);
+				result.push_back(cmd.Text);
+			}
+			return result;
+		};
+		const auto clipped = [&](const std::string& label, const std::string& tip, const char* kind) {
+			const auto drawn = texts(rect);
+			CHECK(drawn.size() == 1 && drawn.front().find(u8"\u2026") != std::string::npos);
+			CHECK(ctx.Tooltip() == tip);
+			const auto* node = access.FindByLabel(label, kind);
+			CHECK(node && node->Label == label && node->Tooltip == tip);
+			return node;
+		};
+
+		begin();
+		Button(ctx, id, rect, "Fit", theme);
+		CHECK(clipped(full, full, "button")->Value.empty());
+		begin();
+		CHECK(!ButtonEx(ctx, id, rect, "Fit", theme, false, false, "Select an atlas first"));
+		const auto* disabled = clipped(full, reason, "button");
+		CHECK(!disabled->Enabled && !disabled->Interactive && disabled->Value == reason);
+		begin();
+		ActionButton(ctx, id, rect, "Fit", theme);
+		clipped(full, full, "button");
+		begin();
+		Toggle(ctx, id, rect, "Fit", theme);
+		CHECK(clipped(full, full, "toggle")->Value == "off");
+		begin();
+		CheckboxMixed(ctx, id, rect, "Fit", checked, true, theme);
+		CHECK(clipped(full, full, "checkbox")->Value == "mixed");
+		int selected = 0;
+		begin();
+		Segmented(ctx, id, rect, { "Fit" }, selected, theme);
+		clipped(full, full, "segmented-option");
+		begin();
+		TabBar(ctx, id, rect, { "Fit" }, selected, theme);
+		clipped(full, full, "tab");
+
+		for (bool show : { true, false })
+		{
+			SetShowTermHints(show);
+			const std::string name = show ? full + " (Fit)" : full;
+			begin();
+			Checkbox(ctx, id, rect, "Fit", "Fit", checked, theme);
+			clipped(name, name, "checkbox");
+			begin();
+			LabelWithTerm(ctx, { rect.X, rect.Y }, "Fit", "Fit", theme.Text, theme.FontSizeBody, theme, rect.W);
+			const auto narrow = texts(rect);
+			CHECK(narrow.size() == 1 && narrow.front() == u8"适应窗\u2026" && ctx.Tooltip() == name);
+			const WuiRect wide { rect.X, rect.Y, 200, rect.H };
+			begin();
+			LabelWithTerm(ctx, { wide.X, wide.Y }, "Fit", "Fit", theme.Text, theme.FontSizeBody, theme, wide.W);
+			const auto shown = texts(wide);
+			CHECK(shown.size() == (show ? 2 : 1) && shown.front() == full);
+			if (show)
+			{
+				CHECK(shown.back() == "Fit");
+				CHECK(Near(ctx.Commands().back().Rect.X, wide.X + ctx.MeasureTextWidth(full, theme.FontSizeBody) + 6));
+			}
+		}
+		SetShowTermHints(hints);
+		begin();
+		const WuiRect compact { rect.X, rect.Y, 20, 20 };
+		Button(ctx, id, compact, "+", theme);
+		CHECK(texts(compact) == std::vector<std::string> { "+" } && ctx.Tooltip().empty());
+		begin();
+		Checkbox(ctx, id, compact, "Fit", checked, theme);
+		CHECK(texts(compact).empty() && ctx.Tooltip() == full);
+		begin();
+		ctx.SetTooltip(reason);
+		Button(ctx, id, rect, "Fit", theme);
+		CHECK(!texts(rect).empty() && ctx.Tooltip() == reason);
+
+		WuiPaintContext paint(ctx);
+		WuiCheckbox checkbox;
+		checkbox.SetId(HashId("test.fit.retained.checkbox"));
+		checkbox.Label = "Fit";
+		checkbox.Value = &checked;
+		CHECK(Near(checkbox.Measure({}).Width, 24 + ctx.MeasureTextWidth(full, theme.FontSizeTitle)));
+		checkbox.Arrange(rect);
+		// Route input against the presented checkbox, not the button that occupied its slot.
+		begin();
+		checkbox.Paint(paint);
+		CHECK(clipped(full, full, "checkbox")->Value == "false");
+		begin(true);
+		checkbox.Paint(paint);
+		CHECK(clipped(full, full, "checkbox")->Value == "true" && checked);
+		checked = false;
+		begin();
+		checkbox.Paint(paint);
+		CHECK(clipped(full, full, "checkbox")->Value == "false");
+
+		WuiButton styled;
+		styled.SetId(HashId("test.fit.retained.button"));
+		styled.Label = "Fit";
+		styled.Style.FontSize = 18.0f;
+		styled.Style.Bold = true;
+		styled.CenterLabel = true;
+		styled.Arrange(rect);
+		SetStyledMeasureHook(&styled, [](std::string_view text, float size, WuiFontFamily, bool bold) {
+			const auto count = std::count_if(text.begin(), text.end(), [](char c) { return !World::Utf8::IsContinuation(c); });
+			return static_cast<float>(count) * size * (bold ? 1.0f : 0.5f);
+		});
+		for (bool retained : { false, true })
+		{
+			begin();
+			if (retained) styled.Paint(paint);
+			else Button(ctx, id, rect, "Fit", theme, &styled.Style);
+			clipped(full, full, "button");
+			const auto& cmd = ctx.Commands().back();
+			CHECK(cmd.Bold && Near(cmd.FontSize, 18) && cmd.Text == u8"适\u2026");
+			CHECK(Near(cmd.Rect.X, rect.X + (retained ? (rect.W - 36) * 0.5f : theme.Pad)));
+		}
+		ClearTextMeasureHook(&styled);
+		access.SetEnabled(false);
+		access.Clear();
+	}
+
 	void CheckStepperDraftAndKeyOwnership()
 	{
 		WuiContext ctx;
@@ -2063,6 +2210,8 @@ int main()
 			{
 				const fs::path dir = root / "inline";
 				WriteText(dir / "inline" / "zh-CN" / "a.json", "{ \"a\": \"zh-a\" }");
+				WriteText(dir / "inline" / "literals" / "zh-CN.json",
+					u8R"({"Fit":"适应窗口大小","Select an atlas first":"请先选择图集"})");
 				ClearLocalizationLayers();
 				RegisterLocalizationLayer("inline", dir / "inline", 0);
 				SetLanguage("en");
@@ -2080,6 +2229,7 @@ int main()
 				SetLanguage("zh-CN");
 				ReloadLocalization();
 				CHECK(Tr("a", "inline-a") == "zh-a");
+				CheckFittedControls();
 			}
 
 			{
@@ -6498,6 +6648,21 @@ int main()
 			const WuiId comboId = HashId("test.m19a.combo");
 			const float triggerTextX = rect.X + 6.0f;
 			const float triggerTextY = rect.Y + (rect.H - 15.0f) * 0.5f;
+
+			// Texture usage and units must reach the draw list intact, including the part before '/'.
+			const std::vector<std::string> usage { u8"法线(R/G,BC5)", "Normal (R/G, BC5)", "m/s", "On/Off" };
+			for (int i = 0; i < static_cast<int>(usage.size()); ++i)
+			{
+				WuiContext ctx;
+				int choice = i;
+				accessibility.BeginFrame("main", idle.ViewportSize);
+				accessibility.SetPanel("test");
+				ctx.BeginFrame(idle);
+				CHECK(!Combo(ctx, comboId, rect, "Usage", usage, choice, theme));
+				ctx.EndFrame();
+				const auto* text = FindTextCommand(ctx.Commands(), triggerTextX, triggerTextY);
+				CHECK(text != nullptr && text->Text == usage[i]);
+			}
 
 			int selected = 1;
 			WuiContext ctxDefault;

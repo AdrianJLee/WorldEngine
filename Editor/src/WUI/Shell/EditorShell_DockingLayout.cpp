@@ -1,7 +1,7 @@
 #include "WUI/Common/AssetReferenceField.h"
 #include "EditorShell_Internal.h"
 #include "World/Renderer/GIProbeSolver.h"
-#include "World/Core/Utf8.h"
+#include "World/WUI/Widgets/WuiChrome.h"
 
 namespace World
 {
@@ -631,8 +631,8 @@ void EditorShell::OnRender(Wui::WuiContext& ctx){
 		if (ctx.IsDragActive(&dragPayload))
 		{
 			std::string label = dragPayload;
-			if (dragPayload.rfind("panel:", 0) == 0) label = "Dock Panel: " + dragPayload.substr(6);
-			else if (dragPayload.rfind("file:", 0) == 0) label = "Move File: " + dragPayload.substr(5);
+			if (dragPayload.rfind("panel:", 0) == 0) label = Wui::Tr("panel.dock_action", "Dock panel") + " · " + PanelTitle(dragPayload.substr(6));
+			else if (dragPayload.rfind("file:", 0) == 0) label = Wui::Tr("panel.move_file", "Move file") + " · " + dragPayload.substr(5);
 			ctx.PushOverlay();
 			Label(ctx, ctx.Input().MousePos + glm::vec2 { 14, 14 }, label, m_Theme.Text, 13.0f);
 			ctx.PopOverlay();
@@ -702,7 +702,7 @@ void EditorShell::DrawStatusBar(Wui::WuiContext& ctx, const Wui::WuiRect& rect){
 
 		EditorDocument& document = m_Editor.GetDocument();
 		const std::string sceneName = document.HasPath()
-			? document.GetPath().filename().string() : std::string("Untitled");
+			? document.GetPath().filename().u8string() : Wui::Tr("status.scene.untitled", "Untitled");
 		std::string left = std::string(Wui::Tr("status.scene", "Scene")) + ": " + sceneName;
 		if (document.IsDirty())
 			left += " *";
@@ -723,9 +723,10 @@ void EditorShell::DrawStatusBar(Wui::WuiContext& ctx, const Wui::WuiRect& rect){
 		if (const std::size_t pending = m_Editor.PendingAssetLoads(); pending > 0)
 			rightText = std::string(Wui::Tr("status.assets.loading", "loading assets")) + ": "
 				+ std::to_string(pending) + "   " + rightText;
-		const float rightWidth = ctx.MeasureTextWidth(rightText, 12.0f);
-		const float textY = rect.Y + (rect.H - 14.0f) * 0.5f;
-		Wui::Label(ctx, { rect.X + 10.0f, textY }, left, m_Theme.TextMuted, 12.0f);
+		// Keep the document, module and renderer in disjoint regions, including at high DPI.
+		const float available = std::max(0.0f, rect.W - 16);
+		const float rightWidth = std::min(available * 0.45f, std::ceil(ctx.MeasureTextWidth(rightText, 12.0f)));
+		const Wui::WuiRect renderer { rect.X + rect.W - 8 - rightWidth, rect.Y, rightWidth, rect.H };
 
 // ----------------------------------------------------------------------------
 		{
@@ -733,26 +734,22 @@ void EditorShell::DrawStatusBar(Wui::WuiContext& ctx, const Wui::WuiRect& rect){
 			const std::string moduleTitle = std::string(Wui::Tr("status.cppmodule", "C++ module")) + ": "
 				+ CppModuleStateText();
 			const std::string moduleHint = CppModuleHintText();
-			std::string chipText = moduleHint.empty() ? moduleTitle : (moduleTitle + " — " + moduleHint);
-			const float leftWidth = ctx.MeasureTextWidth(left, 12.0f);
-			const float rightReserve = rightWidth + 24.0f;
-			float chipX = rect.X + 10.0f + leftWidth + 12.0f;
-			float chipWidth = ctx.MeasureTextWidth(chipText, 12.0f) + 12.0f;
-			const float limit = rect.X + rect.W - rightReserve;
-			if (chipX + chipWidth > limit)
-			{
-				std::string cut = chipText;
-				while (cut.size() > 8 && ctx.MeasureTextWidth(cut + "…", 12.0f) + 12.0f > limit - chipX)
-					World::Utf8::PopBack(cut);
-				chipText = cut.empty() ? std::string() : (cut + "…");
-				chipWidth = std::max(0.0f, limit - chipX);
-			}
+			const float contentW = std::max(0.0f, available - rightWidth - 24);
+			const float titleW = std::ceil(ctx.MeasureTextWidth(moduleTitle, 12.0f));
+			const float leftWidth = std::min(std::ceil(ctx.MeasureTextWidth(left, 12.0f)),
+				contentW - std::min(titleW, contentW * 0.45f));
+			const Wui::WuiRect documentRect { rect.X + 8, rect.Y, leftWidth, rect.H };
+			Wui::LiteralLabel(ctx, documentRect, left, m_Theme.TextMuted, 12.0f);
+			const float chipX = documentRect.X + leftWidth + 12;
+			const float chipWidth = contentW - leftWidth;
+			const std::string fullText = moduleHint.empty() ? moduleTitle : moduleTitle + " — " + moduleHint;
+			const bool fitsHint = ctx.MeasureTextWidth(fullText, 12.0f) <= chipWidth;
+			const auto& chipText = fitsHint ? fullText : moduleTitle;
 			const bool moduleLoaded = m_Editor.IsCppModuleLoaded();
-			const Wui::WuiRect chip { chipX, rect.Y + 2.0f, std::max(0.0f, chipWidth), rect.H - 4.0f };
-			if (!chipText.empty() && chip.W > 4.0f)
-				Wui::Label(ctx, { chip.X + 6.0f, textY }, chipText,
-					moduleLoaded ? m_Theme.TextMuted : m_Theme.Warning, 12.0f);
-			std::string moduleTooltip = CppModuleHintText();
+			const Wui::WuiRect chip { chipX, rect.Y + 2, std::min(chipWidth,
+				std::ceil(ctx.MeasureTextWidth(chipText, 12.0f))), rect.H - 4 };
+			Wui::LiteralLabel(ctx, chip, chipText, moduleLoaded ? m_Theme.TextMuted : m_Theme.Warning, 12.0f);
+			std::string moduleTooltip = titleW > chipWidth ? fullText : moduleHint;
 			if (!module.Message.empty())
 				moduleTooltip += (moduleTooltip.empty() ? "" : "\n") + module.Message;
 			size_t shown = 0;
@@ -769,6 +766,7 @@ void EditorShell::DrawStatusBar(Wui::WuiContext& ctx, const Wui::WuiRect& rect){
 					+ Wui::Tr("status.cppmodule.diagnostics.more",
 						"more migration diagnostics (see the AI channel module.status)");
 			}
+			if (!moduleTooltip.empty()) Wui::Tooltip(ctx, chip, moduleTooltip);
 			Wui::WuiAccessNode moduleNode;
 			moduleNode.Id = Wui::HashId("cppmodule.status");
 			moduleNode.Window = "main";
@@ -805,14 +803,13 @@ void EditorShell::DrawStatusBar(Wui::WuiContext& ctx, const Wui::WuiRect& rect){
 				Wui::WuiAccessibility::Get().Register(resultNode);
 			}
 		}
-		Wui::Label(ctx, { rect.X + rect.W - rightWidth - 10.0f, textY }, rightText,
-			m_Theme.TextMuted, 12.0f);
+		Wui::LiteralLabel(ctx, renderer, rightText, m_Theme.TextMuted, 12.0f);
 		Wui::WuiAccessNode node;
 		node.Id = Wui::HashId("shell.status");
 		node.Window = "main";
 		node.Panel = "shell";
 		node.Kind = "status";
-		node.Label = "editor status bar";
+		node.Label = Wui::Tr("status.bar.label", "Editor status bar");
 		node.Value = left + "   |   " + rightText;
 		node.Rect = rect;
 		node.Enabled = false;
@@ -1291,10 +1288,13 @@ void EditorShell::DrawAttachBar(Wui::WuiContext& ctx){
 
 		float x = bar.X + 6.0f;
 		{
-			const float mainW = 62.0f;
+			const auto mainTitle = Wui::Tr("panel.main_workspace", "Main");
+			const float reserve = m_AttachedPanels.empty() ? 0.0f : 32.0f;
+			const float mainW = std::clamp(std::max(64.0f, ctx.MeasureTextWidth(mainTitle, 12.5f) + 16),
+				0.0f, std::max(0.0f, bar.W - 116 - reserve));
 			const Wui::WuiRect tab { x, bar.Y + 3.0f, mainW, bar.H - 6.0f };
 			const bool active = m_ActiveWindowTag.empty();
-			Wui::AttachTag(ctx, tab, "Main", active, false, m_Theme);
+			Wui::AttachTag(ctx, tab, mainTitle, active, false, m_Theme);
 			const std::string previousPanel = ctx.PanelId();
 			ctx.SetPanelId("main");
 			const auto mainId = Wui::HashId("shell.attach.main");
@@ -1303,7 +1303,7 @@ void EditorShell::DrawAttachBar(Wui::WuiContext& ctx){
 				m_ActiveWindowTag.clear();
 			Wui::DrawFocusRing(ctx, tab, mainId, m_Theme);
 			ctx.SetPanelId(previousPanel);
-			RegisterAttachNode("main", tab, active ? "active" : "inactive", "Main", true);
+			RegisterAttachNode("main", tab, active ? "active" : "inactive", mainTitle, true);
 			x += mainW + 4.0f;
 		}
 
@@ -1331,7 +1331,7 @@ void EditorShell::DrawAttachBar(Wui::WuiContext& ctx){
 			const std::string& p = m_AttachedPanels[i];
 			const std::string title = PanelTitle(p);
 			const float tw = ctx.MeasureTextWidth(title, 12.5f);
-			const float w = std::clamp(tw + 26.0f, 68.0f, 160.0f);
+			const float w = std::clamp(std::ceil(tw) + 32.0f, 68.0f, 224.0f);
 			const bool act = (m_ActiveWindowTag == p);
 			if (act)
 				activePanelIdx = static_cast<int>(i);
@@ -1346,8 +1346,12 @@ void EditorShell::DrawAttachBar(Wui::WuiContext& ctx){
 		if (x + totalPanelsW > maxRight && !allTabs.empty())
 		{
 			hasOverflow = true;
-			const float availW = std::max(68.0f, maxRight - x - overflowBtnW - 4.0f);
-			if (activePanelIdx < 0)
+			const float availW = std::max(0.0f, maxRight - x - overflowBtnW - 4.0f);
+			for (auto& tab : allTabs)
+				tab.Width = std::min(tab.Width, std::max(0.0f, availW - 4));
+			if (availW < 72)
+				endIdx = 0;
+			else if (activePanelIdx < 0)
 			{
 				startIdx = 0;
 				float curW = 0.0f;
@@ -1428,7 +1432,7 @@ void EditorShell::DrawAttachBar(Wui::WuiContext& ctx){
 				const bool outside = !ctx.IsHovered(bar);
 				ctx.PushOverlay();
 				Label(ctx, { ctx.Input().MousePos.x + 14.0f, ctx.Input().MousePos.y + 14.0f },
-					outside ? tabInfo.Title + " -> Floating Window" : tabInfo.Title,
+					outside ? tabInfo.Title + " → " + Wui::Tr("panel.floating_window", "Floating window") : tabInfo.Title,
 					m_Theme.Text, 13.0f);
 				ctx.PopOverlay();
 			}
@@ -1462,7 +1466,7 @@ void EditorShell::DrawAttachBar(Wui::WuiContext& ctx){
 			if (btnHovered)
 			{
 				ctx.SetCursor(Wui::WuiCursor::Hand);
-				Wui::Tooltip(ctx, overflowBtnRect, Wui::LocalizeLiteral("More tabs...") + " (" + std::to_string(overflowPanels.size()) + ")");
+				Wui::Tooltip(ctx, overflowBtnRect, Wui::Tr("panel.more_tabs", "More tabs…") + " (" + std::to_string(overflowPanels.size()) + ")");
 			}
 
 			Label(ctx, { overflowBtnRect.X + (overflowBtnRect.W - 12.0f) * 0.5f, overflowBtnRect.Y + 4.0f },
@@ -1766,7 +1770,7 @@ void EditorShell::RenderFloatWindow(Wui::WuiContext& ctx, Wui::DockFloat& window
 		ctx.Commands().push_back({ Wui::WuiDrawKind::RectOutline, rect, m_Theme.Border, 5.0f, 1.0f });
 		const Wui::WuiRect title { rect.X, rect.Y, rect.W, titleH };
 		ctx.Commands().push_back({ Wui::WuiDrawKind::Rect, title, m_Theme.PanelHeader, 5.0f });
-		Label(ctx, { title.X + 10.0f, title.Y + 4.0f }, PanelTitle(window.Panel), m_Theme.Text, 14.0f);
+		Wui::LiteralLabel(ctx, { title.X + 8, title.Y, title.W - 36, title.H }, PanelTitle(window.Panel), m_Theme.Text, 14);
 
 		const Wui::WuiRect close { title.X + title.W - 22.0f, title.Y + 5.0f, 14.0f, 14.0f };
 		const bool overClose = ctx.IsHovered(close);

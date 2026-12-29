@@ -1,4 +1,5 @@
 #include "wldpch.h"
+#include "WUI/Common/AdaptiveToolbar.h"
 #include "WUI/Common/PanelTargets.h"
 #include "World/Core/StringPool.h"
 #include "WUI/Panels/PrefabPanel.h"
@@ -369,13 +370,24 @@ namespace World
 		}
 	}
 
+	const char* PrefabPanel::Title() const
+	{
+		const auto generation = Wui::LocalizationGeneration();
+		if (m_PanelTitle.empty() || m_TitleGeneration != generation)
+		{
+			m_TitleGeneration = generation;
+			const auto path = std::filesystem::u8path(m_LogicalPath);
+			const auto label = Wui::Tr("panel.prefab.title", "Prefab");
+			m_PanelTitle = label + " - " + path.filename().generic_u8string();
+		}
+		return m_PanelTitle.c_str();
+	}
+
 	PrefabPanel::PrefabPanel(std::string logicalPath)
 	{
 		Renderer::RegisterDeviceReleaseHook(this, [this] { ReleasePreviewResources(); });
 		m_LogicalPath = NormalizePath(std::move(logicalPath));
 		m_PanelId = "prefab:" + m_LogicalPath;
-		const std::string name = std::filesystem::path(m_LogicalPath).filename().string();
-		m_PanelTitle = "Prefab - " + (name.empty() ? m_LogicalPath : name);
 		m_Status = Wui::Tr("panel.prefab.status.loading", "Loading prefab...");
 	}
 
@@ -1012,25 +1024,6 @@ namespace World
 		const float pad = 8.0f;
 		float y = rect.Y + 6.0f;
 
-		const std::string fileName = std::filesystem::path(m_LogicalPath).filename().string();
-		const std::string title = std::string(Wui::Tr("panel.prefab.title", "Prefab")) + ": "
-			+ (fileName.empty() ? m_LogicalPath : fileName) + (m_Dirty ? " *" : "");
-		if (rect.W >= 380.0f)
-			Wui::Label(ctx, { rect.X + pad, y + 4.0f }, TruncateUtf8(title, 72), theme.Text, 14.0f);
-		RegisterNode(Wui::HashId("prefab.title"), "title",
-			{ rect.X + pad, y, std::max(0.0f, rect.W * 0.5f), 22.0f },
-			Wui::Tr("panel.prefab.title", "Prefab"), title, true,
-			Wui::Tr("panel.prefab.title.tooltip",
-				"Editing this window writes back into the asset file (Save). A trailing * marks unsaved edits."),
-			false);
-		if (m_Dirty)
-			RegisterNode(Wui::HashId("prefab.dirty"), "status",
-				{ rect.X + pad, y + 22.0f, 120.0f, 14.0f },
-				Wui::Tr("panel.prefab.dirty", "Unsaved changes"), "true", true,
-				Wui::Tr("panel.prefab.dirty.tooltip",
-					"This window has edits that are not written into the .wprefab yet; Save writes them, Revert reloads from disk."),
-				false);
-
 		const bool hasDocument = m_DocumentValid;
 		const bool hasInstance = !m_Instances.empty();
 		const bool readOnly = host.IsReadOnlyMode();
@@ -1062,24 +1055,25 @@ namespace World
 		const std::string revertHint = Wui::Tr("panel.prefab.revert.tooltip",
 			"Discard the edits in this window and reload the asset from disk.");
 
-		const float buttonH = 24.0f;
-		float buttonRight = rect.X + rect.W - pad;
-		const auto placeButton = [&](const char* id, const std::string& text, float& right, bool enabled,
-			const std::string& hint)
-		{
-			const float width = std::max(96.0f, ctx.MeasureTextWidth(text, 13.0f) + 20.0f);
-			const Wui::WuiRect button { right - width, y, width, buttonH };
-			right = button.X - 6.0f;
-			return PanelActionButton(ctx, id, button, text, hint, enabled, theme);
+		Editor::AdaptiveToolbar tools(ctx, { rect.X, rect.Y, rect.W, 0 });
+		const auto title = std::string(Title()) + (m_Dirty ? " *" : "");
+		const auto titleRect = tools.Take(std::clamp(ctx.MeasureTextWidth(title, theme.FontSizeBody) + 8, 128.0f, rect.W * 0.4f + 128));
+		Wui::LiteralLabel(ctx, titleRect, title, theme.Text, theme.FontSizeBody);
+		RegisterNode(Wui::HashId("prefab.title"), "title", titleRect, Wui::Tr("panel.prefab.title", "Prefab"), title, true,
+			Wui::Tr("panel.prefab.title.tooltip", "Save writes changes to the prefab file. An asterisk marks unsaved edits."), false);
+		if (m_Dirty)
+			RegisterNode(Wui::HashId("prefab.dirty"), "status", titleRect,
+				Wui::Tr("panel.prefab.dirty", "Unsaved changes"), "true", true,
+				Wui::Tr("panel.prefab.dirty.tooltip", "Save writes the changes. Revert reloads the prefab from disk."), false);
+		const auto action = [&](const char* id, const std::string& text, bool enabled, const std::string& hint) {
+			return PanelActionButton(ctx, id, tools.Button(text), text, hint, enabled, theme);
 		};
-		const bool saveClicked = m_Dirty
-			? placeButton("prefab.save", saveText, buttonRight, hasDocument, saveHint) : false;
-		const bool revertClicked = m_Dirty
-			? placeButton("prefab.revert", revertText, buttonRight, true, revertHint) : false;
-		const bool locateClicked = placeButton("prefab.locate", locateText, buttonRight, hasInstance, locateHint);
-		const bool editClicked = placeButton("prefab.edit", editText, buttonRight, hasDocument, editHint);
-		const bool placeClicked = placeButton("prefab.place", placeText, buttonRight, canPlace, placeHint);
-		y += buttonH + 6.0f;
+		const bool placeClicked = action("prefab.place", placeText, canPlace, placeHint);
+		const bool editClicked = action("prefab.edit", editText, hasDocument, editHint);
+		const bool locateClicked = action("prefab.locate", locateText, hasInstance, locateHint);
+		const bool revertClicked = m_Dirty && action("prefab.revert", revertText, true, revertHint);
+		const bool saveClicked = m_Dirty && action("prefab.save", saveText, hasDocument, saveHint);
+		y = rect.Y + tools.Bounds().H + 4;
 
 		if (saveClicked)
 		{
@@ -1124,7 +1118,7 @@ namespace World
 		RegisterNode(Wui::HashId("prefab.status"), "status", statusRect,
 			Wui::Tr("panel.prefab.status", "Prefab status"), m_Status, true,
 			m_StatusIsError ? m_Status : std::string(), false);
-		Wui::Label(ctx, { statusRect.X + 1.0f, statusRect.Y + 2.0f }, TruncateUtf8(m_Status, 180),
+		Wui::LiteralLabel(ctx, statusRect, m_Status,
 			m_StatusIsError ? theme.Danger : theme.TextMuted, 12.0f);
 		y += statusRect.H + 6.0f;
 

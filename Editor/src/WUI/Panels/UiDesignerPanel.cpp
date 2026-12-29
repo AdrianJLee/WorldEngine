@@ -2651,57 +2651,62 @@ namespace World
 		{
 // ----------------------------------------------------------------------------
 			{
-				const bool isPoint = (node->Anchor.Min == node->Anchor.Max);
+				const auto& anchor = node->Anchor;
 				std::string modeDesc;
-				if (isPoint)
+				if (anchor.Min == anchor.Max)
 				{
-					if (node->Anchor.Min == glm::vec2(0.0f, 0.0f)) modeDesc = "Top-Left ";
-					else if (node->Anchor.Min == glm::vec2(0.5f, 0.0f)) modeDesc = "Top-Center ";
-					else if (node->Anchor.Min == glm::vec2(1.0f, 0.0f)) modeDesc = "Top-Right ";
-					else if (node->Anchor.Min == glm::vec2(0.0f, 0.5f)) modeDesc = "Middle-Left ";
-					else if (node->Anchor.Min == glm::vec2(0.5f, 0.5f)) modeDesc = "Center ";
-					else if (node->Anchor.Min == glm::vec2(1.0f, 0.5f)) modeDesc = "Middle-Right ";
-					else if (node->Anchor.Min == glm::vec2(0.0f, 1.0f)) modeDesc = "Bottom-Left ";
-					else if (node->Anchor.Min == glm::vec2(0.5f, 1.0f)) modeDesc = "Bottom-Center ";
-					else if (node->Anchor.Min == glm::vec2(1.0f, 1.0f)) modeDesc = "Bottom-Right ";
-					else modeDesc = "Custom Point ";
+					modeDesc = Wui::Tr("panel.ui_designer.anchor.custom_point", "Custom Point");
+					for (const auto& preset : kAnchorPresets)
+						if (preset.Min == anchor.Min && preset.Max == anchor.Max)
+						{
+							modeDesc = Wui::Tr(preset.Key, preset.Label);
+							break;
+						}
 				}
+				else if (anchor.Min == glm::vec2(0) && anchor.Max == glm::vec2(1))
+					modeDesc = Wui::Tr("panel.ui_designer.anchor.full", "Stretch All");
+				else if (anchor.Min.x == 0 && anchor.Max.x == 1)
+					modeDesc = Wui::Tr("panel.ui_designer.anchor.preset.stretch_horizontal", "Stretch Horizontal");
+				else if (anchor.Min.y == 0 && anchor.Max.y == 1)
+					modeDesc = Wui::Tr("panel.ui_designer.anchor.preset.stretch_vertical", "Stretch Vertical");
 				else
-				{
-					if (node->Anchor.Min == glm::vec2(0.0f, 0.0f) && node->Anchor.Max == glm::vec2(1.0f, 1.0f))
-						modeDesc = "Stretch All";
-					else if (node->Anchor.Min.x == 0.0f && node->Anchor.Max.x == 1.0f)
-						modeDesc = "Stretch Horizontal";
-					else if (node->Anchor.Min.y == 0.0f && node->Anchor.Max.y == 1.0f)
-						modeDesc = "Stretch Vertical";
-					else
-						modeDesc = "Custom Stretch";
-				}
+					modeDesc = Wui::Tr("panel.ui_designer.anchor.custom_stretch", "Custom Stretch");
 
-				const Wui::WuiRect infoRow = nextRow(18.0f);
-				Wui::Label(ctx, glm::vec2 { infoRow.X + 2.0f, infoRow.Y + 2.0f },
-					"Anchor Mode: " + modeDesc, theme.Accent, theme.FontSizeCaption);
+				Wui::LiteralLabel(ctx, nextRow(20), Wui::TrFormat("panel.ui_designer.anchor.mode", "Anchor mode: {mode}",
+					{{"mode", modeDesc}}), theme.Accent, theme.FontSizeSmall);
 
-				const Wui::WuiRect presetBar = nextRow(24.0f);
-				const float btnW = (presetBar.W - 12.0f) / 4.0f;
-				auto drawPresetBtn = [&](int idx, const char* label, glm::vec2 minA, glm::vec2 maxA) {
-					const Wui::WuiRect bRect { presetBar.X + idx * (btnW + 4.0f), presetBar.Y, btnW, 24.0f };
-					const bool isActive = (node->Anchor.Min == minA && node->Anchor.Max == maxA);
+				const std::array<std::string, 4> labels {{
+					Wui::Tr("panel.ui_designer.anchor.preset.top_left", "Top Left"),
+					Wui::Tr("panel.ui_designer.anchor.preset.center", "Center"),
+					Wui::Tr("panel.ui_designer.anchor.quick_horizontal", "Stretch X"),
+					Wui::Tr("panel.ui_designer.anchor.full", "Stretch All")
+				}};
+				float widest = 0;
+				for (const auto& text : labels)
+					widest = std::max(widest, ctx.MeasureTextWidth(text, theme.FontSizeTitle) + 2 * theme.Pad);
+				const float gap = theme.PadSmall;
+				const int columns = inner.W >= 4 * widest + 3 * gap ? 4 : inner.W >= 2 * widest + gap ? 2 : 1;
+				const float btnW = (inner.W - (columns - 1) * gap) / columns;
+				const auto presetBar = nextRow((4 / columns) * (theme.ControlHeight + gap));
+				auto drawPresetBtn = [&](int idx, glm::vec2 minA, glm::vec2 maxA) {
+					const Wui::WuiRect bRect {presetBar.X + (idx % columns) * (btnW + gap),
+						presetBar.Y + (idx / columns) * (theme.ControlHeight + gap), btnW, theme.ControlHeight};
+					const bool isActive = anchor.Min == minA && anchor.Max == maxA;
 					const auto key = "ui_designer.anchor.quick." + std::to_string(idx);
-					if (Wui::ButtonEx(ctx, Wui::HashId(key.c_str()), bRect, label, theme, !m_ReadOnly, isActive,
-						Wui::Tr("panel.ui_designer.anchor.preset", "Set anchor preset") + " " + label))
+					const auto tip = Wui::Tr("panel.ui_designer.anchor.preset.label_prefix", "Anchor preset: ") + labels[idx];
+					if (Wui::ButtonEx(ctx, Wui::HashId(key.c_str()), bRect, labels[idx], theme, !m_ReadOnly, isActive, tip))
 					{
-						NoteNodeEdit("Change Anchor Preset");
+						NoteNodeEdit(Wui::Tr("panel.ui_designer.anchor.preset", "Set anchor preset"));
 						node->Anchor.Min = minA;
 						node->Anchor.Max = maxA;
 						m_ScreenDirty = true;
 						m_Dirty = true;
 					}
 				};
-				drawPresetBtn(0, "TopLeft", { 0.0f, 0.0f }, { 0.0f, 0.0f });
-				drawPresetBtn(1, "Center", { 0.5f, 0.5f }, { 0.5f, 0.5f });
-				drawPresetBtn(2, "StretchX", { 0.0f, node->Anchor.Min.y }, { 1.0f, node->Anchor.Max.y });
-				drawPresetBtn(3, "Full", { 0.0f, 0.0f }, { 1.0f, 1.0f });
+				drawPresetBtn(0, {0, 0}, {0, 0});
+				drawPresetBtn(1, {0.5f, 0.5f}, {0.5f, 0.5f});
+				drawPresetBtn(2, {0, anchor.Min.y}, {1, anchor.Max.y});
+				drawPresetBtn(3, {0, 0}, {1, 1});
 			}
 
 			for (const FloatRowDef& def : kAnchorFloatRows)
@@ -3644,15 +3649,23 @@ namespace World
 		MarkerCross(ctx, maxCanvas, theme.Warning);
 
 		const float markerFont = theme.FontSizeCaption;
-		Wui::Label(ctx, glm::vec2 { minCanvas.x + 5.0f, minCanvas.y - 13.0f },
-			Wui::EllipsizeMiddleToWidth(ctx, "Min", 24.0f, markerFont), theme.Success, markerFont);
-		Wui::Label(ctx, glm::vec2 { maxCanvas.x + 5.0f, maxCanvas.y - 13.0f },
-			Wui::EllipsizeMiddleToWidth(ctx, "Max", 24.0f, markerFont), theme.Warning, markerFont);
-		if (anchor.RelativeToSafeArea)
+		const auto markerLabel = [&](glm::vec2 point, const std::string& text, const Wui::WuiColor& color, bool below = false) {
+			const float w = std::min(canvasRect.W, std::ceil(ctx.MeasureTextWidth(text, markerFont)) + theme.PadSmall);
+			const float h = markerFont + theme.PadSmall;
+			const float x = point.x + theme.Pad + w <= canvasRect.X + canvasRect.W
+				? point.x + theme.Pad : std::max(canvasRect.X, point.x - theme.Pad - w);
+			const float y = below ? point.y + theme.PadSmall : point.y - h;
+			Wui::LiteralLabel(ctx, {x, y, w, h}, text, color, markerFont);
+		};
+		if (anchor.Min == anchor.Max)
+			markerLabel(minCanvas, Wui::Tr("panel.ui_designer.section.anchor", "Anchor"), theme.Accent);
+		else
 		{
-			Wui::Label(ctx, glm::vec2 { minCanvas.x + 5.0f, minCanvas.y + 4.0f }, "Safe",
-				theme.Warning, markerFont);
+			markerLabel(minCanvas, Wui::Tr("panel.ui_designer.anchor.marker_min", "Min"), theme.Success);
+			markerLabel(maxCanvas, Wui::Tr("panel.ui_designer.anchor.marker_max", "Max"), theme.Warning);
 		}
+		if (anchor.RelativeToSafeArea)
+			markerLabel(minCanvas, Wui::Tr("panel.ui_designer.anchor.marker_safe", "Safe Area"), theme.Warning, true);
 
 		if (!allowPresets)
 			return;

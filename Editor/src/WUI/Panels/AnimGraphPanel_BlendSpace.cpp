@@ -109,9 +109,11 @@ namespace World
 		{
 			BlendMap map;
 			map.TwoD = twoD;
-			map.Plot = { canvas.X + kCanvasPadLeft, canvas.Y + 8.0f,
-				std::max(40.0f, canvas.W - kCanvasPadLeft - 8.0f),
-				std::max(40.0f, canvas.H - kCanvasPadBottom - 8.0f) };
+			// Both sample hit-testing and rendering reserve the same tool strip.
+			constexpr float plotTop = kRowH + 12.0f;
+			map.Plot = { canvas.X + kCanvasPadLeft, canvas.Y + plotTop,
+				std::max(1.0f, canvas.W - kCanvasPadLeft - 8.0f),
+				std::max(1.0f, canvas.H - kCanvasPadBottom - plotTop) };
 
 			float minX = defX != nullptr ? defX->MinValue : 0.0f;
 			float maxX = defX != nullptr ? defX->MaxValue : (twoD ? 6.0f : 4.0f);
@@ -215,51 +217,57 @@ namespace World
 
 		Wui::PanelBackground(ctx, map.Plot, theme.PanelBg, 2.0f);
 
-		const float btnW = 38.0f;
-		const float btnH = 18.0f;
-		const float topBtnY = canvas.Y + 4.0f;
-		float topBtnX = canvas.X + canvas.W - btnW * 2.0f - 12.0f;
-
-		if (Wui::Button(ctx, Wui::HashId("animgraph.blend.fit"), { topBtnX, topBtnY, btnW, btnH }, "Fit", theme))
+		const auto fit = AGTr("blend.fit", "Fit");
+		const auto grid = AGTr("blend.grid", "Grid");
+		const float gap = theme.PadSmall;
+		const float btnW = std::max(1.f, std::min((canvas.W - 3 * gap) * 0.5f,
+			std::ceil(std::max(ctx.MeasureTextWidth(fit, theme.FontSizeTitle), ctx.MeasureTextWidth(grid, theme.FontSizeTitle))) + 2 * theme.Pad));
+		const Wui::WuiRect gridRect {canvas.X + canvas.W - gap - btnW, canvas.Y + gap, btnW, kRowH};
+		const Wui::WuiRect fitRect {gridRect.X - gap - btnW, gridRect.Y, btnW, kRowH};
+		if (Wui::ButtonEx(ctx, Wui::HashId("animgraph.blend.fit"), fitRect, fit, theme, true, false,
+			AGTr("blend.fit.tooltip", "Fit the blend space to the samples.")))
 		{
 			m_DragSample = -1;
 			m_DragPending = -1;
 		}
-		Wui::Tooltip(ctx, { topBtnX, topBtnY, btnW, btnH }, "Fit blend space view to sample bounds.");
-		topBtnX += btnW + 4.0f;
-
-		if (m_BlendShowGrid)
-			Wui::PanelBackground(ctx, { topBtnX, topBtnY, btnW, btnH }, WithAlpha(theme.Accent, 0.25f), 3.0f);
-		if (Wui::Button(ctx, Wui::HashId("animgraph.blend.grid"), { topBtnX, topBtnY, btnW, btnH }, "Grid", theme))
+		if (Wui::ButtonEx(ctx, Wui::HashId("animgraph.blend.grid"), gridRect, grid, theme, true, m_BlendShowGrid,
+			AGTr("blend.grid.tooltip", "Show or hide grid lines.")))
 			m_BlendShowGrid = !m_BlendShowGrid;
-		Wui::Tooltip(ctx, { topBtnX, topBtnY, btnW, btnH }, "Toggle reference grid lines.");
 
-		const int xDivisions = 6;
+		std::string axes = "X  " + AxisTitle(state.ParameterX, defX);
+		if (blend2d) axes += "    Y  " + AxisTitle(state.ParameterY, defY);
+		Wui::LiteralLabel(ctx, {canvas.X + gap, fitRect.Y, fitRect.X - canvas.X - 2 * gap, kRowH},
+			axes, theme.TextMuted, theme.FontSizeCaption);
+		const int xDivisions = std::clamp(static_cast<int>(map.Plot.W / 48), 1, 6);
 		const int yDivisions = blend2d ? 4 : 2;
 		for (int i = 0; i <= xDivisions; ++i)
 		{
 			const float x = map.Plot.X + map.Plot.W * static_cast<float>(i) / static_cast<float>(xDivisions);
-			Wui::LineSegment(ctx, { x, map.Plot.Y }, { x, map.Plot.Y + map.Plot.H },
-				WithAlpha(theme.Border, 0.55f), 1.0f);
+			if (m_BlendShowGrid)
+				Wui::LineSegment(ctx, { x, map.Plot.Y }, { x, map.Plot.Y + map.Plot.H },
+					WithAlpha(theme.Border, 0.55f), 1.0f);
 			const float value = map.MinX + (map.MaxX - map.MinX) * static_cast<float>(i)
 				/ static_cast<float>(xDivisions);
 			char label[32] = {};
 			std::snprintf(label, sizeof(label), "%.1f", static_cast<double>(value));
-			Wui::Label(ctx, { x - 9.0f, map.Plot.Y + map.Plot.H + 3.0f }, label, theme.TextMuted,
-				theme.FontSizeCaption);
+			const float cell = map.Plot.W / xDivisions;
+			const float w = std::min(cell, std::ceil(ctx.MeasureTextWidth(label, theme.FontSizeCaption)) + gap);
+			const float labelX = std::min(x - 0.5f * w, canvas.X + canvas.W - w);
+			Wui::LiteralLabel(ctx, {labelX, map.Plot.Y + map.Plot.H, w, kCanvasPadBottom}, label, theme.TextMuted, theme.FontSizeCaption);
 		}
 		for (int i = 0; i <= yDivisions; ++i)
 		{
 			const float y = map.Plot.Y + map.Plot.H * static_cast<float>(i) / static_cast<float>(yDivisions);
-			Wui::LineSegment(ctx, { map.Plot.X, y }, { map.Plot.X + map.Plot.W, y },
-				WithAlpha(theme.Border, 0.55f), 1.0f);
+			if (m_BlendShowGrid)
+				Wui::LineSegment(ctx, { map.Plot.X, y }, { map.Plot.X + map.Plot.W, y },
+					WithAlpha(theme.Border, 0.55f), 1.0f);
 			if (blend2d)
 			{
 				const float value = map.MaxY - (map.MaxY - map.MinY) * static_cast<float>(i)
 					/ static_cast<float>(yDivisions);
 				char label[32] = {};
 				std::snprintf(label, sizeof(label), "%.0f", static_cast<double>(value));
-				Wui::Label(ctx, { map.Plot.X - 34.0f, y - 7.0f }, label, theme.TextMuted, theme.FontSizeCaption);
+				Wui::LiteralLabel(ctx, {canvas.X + gap, y - 8, kCanvasPadLeft - 2 * gap, 16}, label, theme.TextMuted, theme.FontSizeCaption);
 			}
 		}
 
@@ -268,13 +276,7 @@ namespace World
 		Wui::LineSegment(ctx, { map.Plot.X, map.Plot.Y }, { map.Plot.X, map.Plot.Y + map.Plot.H },
 			theme.BorderStrong, 1.0f);
 
-		const std::string axisX = AxisTitle(state.ParameterX, defX);
-		const float axisXW = ctx.MeasureTextWidth(axisX, theme.FontSizeCaption);
-		Wui::Label(ctx, { std::max(map.Plot.X, map.Plot.X + map.Plot.W - axisXW), map.Plot.Y - 1.0f }, axisX,
-			theme.TextMuted, theme.FontSizeCaption);
-		if (blend2d)
-			Wui::Label(ctx, { map.Plot.X + 4.0f, map.Plot.Y + 2.0f }, AxisTitle(state.ParameterY, defY),
-				theme.TextMuted, theme.FontSizeCaption);
+
 
 		const std::vector<BlendSample2D>& samples2d = state.Blend2D.GetSamples();
 		const std::vector<BlendSample1D>& samples1d = state.Blend1D.GetSamples();
@@ -297,7 +299,7 @@ namespace World
 
 		if (sampleCount == 0)
 		{
-			Wui::Label(ctx, { map.Plot.X + 12.0f, map.Plot.Y + map.Plot.H * 0.5f - 8.0f },
+			Wui::LiteralLabel(ctx, {map.Plot.X + gap, map.Plot.Y + 0.5f * (map.Plot.H - kRowH), map.Plot.W - 2 * gap, kRowH},
 				AGTr("blend.empty", "No samples yet - use + Add Sample below."), theme.TextMuted, theme.FontSizeSmall);
 			return;
 		}
@@ -310,7 +312,7 @@ namespace World
 				? AGFmt("blend.need_three", "Add at least 3 samples to form blend triangles (currently {count}).",
 					{ { "count", std::to_string(samples2d.size()) } })
 				: AGTr("blend.collinear", "Samples are collinear - add a point off the line to form triangles.");
-			Wui::Label(ctx, { map.Plot.X + 12.0f, map.Plot.Y + map.Plot.H * 0.5f - 8.0f }, hint,
+			Wui::LiteralLabel(ctx, {map.Plot.X + gap, map.Plot.Y + 0.5f * (map.Plot.H - kRowH), map.Plot.W - 2 * gap, kRowH}, hint,
 				theme.Warning, theme.FontSizeSmall);
 		}
 		if (blend2d)

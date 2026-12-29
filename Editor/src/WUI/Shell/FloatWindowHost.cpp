@@ -129,6 +129,15 @@ namespace World
 			return true;
 		if (m_Window->ShouldClose())
 			return false;
+		if (!ActivePanel().empty())
+		{
+			const auto title = TitleOf(ActivePanel());
+			if (title != m_Title)
+			{
+				m_Title = title;
+				m_Window->SetTitle(m_Title);
+			}
+		}
 		const glm::vec2 size { static_cast<float>(m_Window->GetWidth()), static_cast<float>(m_Window->GetHeight()) };
 		if (size.x < 8.0f || size.y < 8.0f)
 			return true;

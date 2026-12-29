@@ -43,38 +43,7 @@ float& SessionPreviewColumnWidth(){
 
 
 bool ActionButton(Wui::WuiContext& ctx, Wui::WuiId id, const Wui::WuiRect& rect, const std::string& label, const std::string& tooltip, bool enabled, bool primary, const Wui::WuiTheme& theme){
-			const bool hovered = ctx.IsHovered(rect);
-			const Wui::WuiColor fill = !enabled ? theme.PanelBg
-				: (primary ? theme.Accent : (hovered ? theme.ButtonHover : theme.ButtonBg));
-			Wui::PanelBackground(ctx, rect, fill, 3.0f);
-			Wui::HighlightOutline(ctx, rect,
-				enabled ? (hovered ? theme.Accent : theme.Border) : theme.Border, 3.0f, 1.0f);
-			const Wui::WuiColor textColor = !enabled ? theme.TextDisabled
-				: (primary ? theme.WindowBg : theme.Text);
-			Wui::Label(ctx, { rect.X + 8.0f, rect.Y + (rect.H - 14.0f) * 0.5f }, label, textColor, 13.0f);
-			Wui::WuiAccessNode node;
-			node.Id = id;
-			node.Window = Wui::WuiAccessibility::Get().CurrentWindow();
-			node.Panel = Wui::WuiAccessibility::Get().CurrentPanel();
-			node.Kind = "button";
-			node.Label = label;
-			node.Value = tooltip;
-			node.Tooltip = tooltip;
-			node.Rect = rect;
-			node.Enabled = enabled;
-			node.Interactive = true;
-			node.Visible = true;
-			Wui::WuiAccessibility::Get().Register(node);
-			Wui::DrawFocusRing(ctx, rect, id, theme);
-			ctx.RegisterFocusable(id, rect);
-			if (hovered)
-			{
-				if (enabled)
-					ctx.SetCursor(Wui::WuiCursor::Hand);
-				if (!tooltip.empty())
-					ctx.SetTooltip(tooltip);
-			}
-			return ctx.RouteActionTarget(id, rect, "button", enabled).Activated;
+			return Wui::ButtonEx(ctx, id, rect, label, theme, enabled, primary, tooltip);
 		}
 
 
@@ -135,13 +104,6 @@ glm::vec3 QuantizeMaterialValue(const glm::vec3& value){
 		}
 
 
-std::string ShortenPath(const std::string& path){
-			if (path.size() <= 46)
-				return path;
-			return "…" + path.substr(path.size() - 45);
-		}
-
-
 std::string ToLowerAscii(const std::string& text){
 			std::string result = text;
 			std::transform(result.begin(), result.end(), result.begin(),
@@ -166,7 +128,7 @@ std::string EllipsizeToWidth(const Wui::WuiContext& ctx, const std::string& text
 				if (ctx.MeasureTextWidth(candidate, fontSize) <= width)
 					return candidate;
 			}
-			return dots;
+			return {};
 		}
 
 
@@ -635,15 +597,29 @@ MaterialEditorPanel::MaterialEditorPanel(std::string materialPath){
 	}
 
 
+const char* MaterialEditorPanel::Title() const{
+		const uint32_t generation = Wui::LocalizationGeneration();
+		if (m_PanelTitle.empty() || m_TitleGeneration != generation)
+		{
+			const std::string prefix = !m_ShaderMode
+				? Wui::Tr("panel.material.window_title", "Material - ")
+				: m_ShaderIsLibrary
+					? Wui::Tr("panel.material.shader.library.window_title", "Material Function - ")
+					: Wui::Tr("panel.material.shader.window_title", "Material Shader - ");
+			m_PanelTitle = prefix + (m_TitleStem.empty()
+				? Wui::Tr("panel.material.unsaved_new", "(unsaved new material)") : m_TitleStem);
+			m_TitleGeneration = generation;
+		}
+		return m_PanelTitle.c_str();
+	}
+
+
 void MaterialEditorPanel::SetMaterialPathForPanel(const std::string& path){
 		const std::string key = path.empty() ? std::string("(unsaved)") : MaterialLibrary::NormalizePath(path);
 		m_PanelId = "material:" + key;
 		m_NewPathAttempted = false;
-		std::filesystem::path file(key);
-		std::string name = file.stem().string();
-		if (name.empty())
-			name = Wui::Tr("panel.material.untitled", "Material");
-		m_PanelTitle = Wui::Tr("panel.material.window_title", "Material - ") + name;
+		m_TitleStem = path.empty() ? std::string() : std::filesystem::u8path(key).stem().u8string();
+		m_PanelTitle.clear();
 		m_Search.clear();
 		m_ScrollY = 0.0f;
 		m_RevealField.clear();
@@ -755,7 +731,7 @@ float MaterialEditorPanel::DrawHeader(Wui::WuiContext& ctx, const Wui::WuiRect& 
 		const float x = rect.X;
 		const float y = rect.Y + gap;
 		const float buttonH = theme.ControlHeight;
-		const float actionGap = 6.0f;
+		const float actionGap = theme.PadSmall;
 		const bool dirty = m_Material && m_Material->IsDirty();
 		const bool readOnly = host.IsReadOnlyMode();
 
@@ -818,9 +794,9 @@ float MaterialEditorPanel::DrawHeader(Wui::WuiContext& ctx, const Wui::WuiRect& 
 		float actionsHeight = buttonH;
 		for (const HeaderAction& action : headerActions)
 		{
-			const float measured = ctx.MeasureTextWidth(action.Label, 13.0f) + 18.0f;
-			const float width = std::min(std::max(kActionMinWidth, measured), std::max(24.0f, rect.W - 2.0f));
-			if (actionX > x && actionX + width > x + rect.W - 2.0f)
+			const float measured = std::ceil(ctx.MeasureTextWidth(action.Label, theme.FontSizeTitle)) + 2.0f * theme.Pad;
+			const float width = std::min(std::max(kActionMinWidth, measured), rect.W);
+			if (actionX > x && actionX + width > x + rect.W)
 			{
 				actionX = x;
 				actionY += buttonH + actionGap;
@@ -893,10 +869,18 @@ float MaterialEditorPanel::DrawHeader(Wui::WuiContext& ctx, const Wui::WuiRect& 
 
 		const std::string dirtyText = dirty ? Wui::Tr("panel.material.dirty", "* Unsaved changes")
 			: Wui::Tr("panel.material.clean", "Saved");
-		const float dirtyWidth = ctx.MeasureTextWidth(dirtyText, 11.0f);
-		const Wui::WuiRect dirtyRect { x + rect.W - dirtyWidth - 6.0f, y + 5.0f, dirtyWidth, 16.0f };
-		Wui::Label(ctx, { dirtyRect.X, dirtyRect.Y }, dirtyText,
-			dirty ? theme.Warning : theme.TextDisabled, 11.0f);
+		const float dirtyWidth = std::min(rect.W, std::ceil(ctx.MeasureTextWidth(dirtyText, theme.FontSizeCaption)));
+		const float dirtyX = x + rect.W - dirtyWidth;
+		float dirtyY = actionY + (buttonH - theme.FontSizeCaption) * 0.5f;
+		if (actionX > dirtyX)
+		{
+			dirtyY = y + actionsHeight + gap;
+			actionsHeight += gap + theme.FontSizeCaption;
+		}
+		const Wui::WuiRect dirtyRect { dirtyX, dirtyY, dirtyWidth, theme.FontSizeCaption };
+		Wui::Label(ctx, { dirtyRect.X, dirtyRect.Y },
+			EllipsizeToWidth(ctx, dirtyText, dirtyWidth, theme.FontSizeCaption),
+			dirty ? theme.Warning : theme.TextDisabled, theme.FontSizeCaption);
 		const std::string dirtyDoc = Wui::Tr("panel.material.dirty.tooltip",
 			"Unsaved changes are kept in memory until you press Save; the file on disk is unchanged.");
 		Wui::Tooltip(ctx, dirtyRect, dirtyDoc);
@@ -924,8 +908,8 @@ float MaterialEditorPanel::DrawHeader(Wui::WuiContext& ctx, const Wui::WuiRect& 
 					"Open Parent Material switches this window to it (unsaved edits ask first)."));
 		const std::string openParentLabel = Wui::Tr("panel.material.parent.open",
 			"Open Parent Material");
-		const float openParentWidth = std::min(std::max(60.0f, rect.W - 60.0f),
-			ctx.MeasureTextWidth(openParentLabel, 12.0f) + 18.0f);
+		const float openParentWidth = std::min(std::max(0.0f, rect.W - 60.0f),
+			std::ceil(ctx.MeasureTextWidth(openParentLabel, theme.FontSizeTitle)) + 2.0f * theme.Pad);
 		const Wui::WuiRect openParentRect { x + rect.W - openParentWidth - 4.0f, parentRowY,
 			openParentWidth, parentRowH };
 		const bool canOpenParent = !parentIsEngineDefault && !parentMissing
@@ -944,6 +928,7 @@ float MaterialEditorPanel::DrawHeader(Wui::WuiContext& ctx, const Wui::WuiRect& 
 		Wui::Label(ctx, { x, parentRowY + 5.0f },
 			EllipsizeToWidth(ctx, parentLine, parentBudget, 12.0f),
 			parentMissing ? theme.Danger : theme.TextMuted, 12.0f);
+		Wui::Tooltip(ctx, { x, parentRowY, parentBudget, parentRowH }, parentLine + "\n" + parentDoc);
 		RegisterReadOnlyNode(Wui::HashId("material.parent"),
 			Wui::Tr("panel.material.parent", "Inherits"), parentText,
 			{ x, parentRowY, parentBudget, parentRowH }, parentDoc);
@@ -965,18 +950,15 @@ float MaterialEditorPanel::DrawHeader(Wui::WuiContext& ctx, const Wui::WuiRect& 
 
 		const float lineY = parentRowY + parentRowH + gap + parentWarningHeight;
 		const MaterialDesc& desc = m_Material->GetDesc();
-		std::filesystem::path file(m_Path.empty() ? std::string() : m_Path);
-		std::string fallbackName = file.stem().string();
-		if (fallbackName.empty())
-			fallbackName = Wui::Tr("panel.material.untitled", "Material");
-		const std::string name = desc.Name.empty() ? fallbackName : desc.Name;
+		const std::string name = !desc.Name.empty() ? desc.Name : !m_TitleStem.empty()
+			? m_TitleStem : Wui::Tr("panel.material.untitled", "Material");
 		const float nameWidth = std::max(40.0f,
 			std::min(rect.W * 0.5f, ctx.MeasureTextWidth(name, 13.0f)));
 		Wui::Label(ctx, { x, lineY }, EllipsizeToWidth(ctx, name, nameWidth, 13.0f), theme.Text, 13.0f);
 		const std::string nameDoc = Wui::Tr("panel.material.name.tooltip",
 			"Material display name (the .wmat Name field). Asset identity is the file path; rename the file "
 			"in the Content Browser to change where it lives.");
-		Wui::Tooltip(ctx, { x, lineY, nameWidth, kHeaderTextHeight }, nameDoc);
+		Wui::Tooltip(ctx, { x, lineY, nameWidth, kHeaderTextHeight }, name + "\n" + nameDoc);
 		RegisterReadOnlyNode(Wui::HashId("material.name"),
 			Wui::Tr("panel.material.name", "Material name"), name,
 			{ x, lineY, nameWidth, kHeaderTextHeight }, nameDoc);
@@ -986,12 +968,12 @@ float MaterialEditorPanel::DrawHeader(Wui::WuiContext& ctx, const Wui::WuiRect& 
 			const float pathWidth = rect.W - (pathX - x) - 6.0f;
 			const std::string pathText = m_Path.empty()
 				? Wui::Tr("panel.material.unsaved_new", "(unsaved new material)")
-				: ShortenPath(m_Path);
+				: m_Path;
 			Wui::Label(ctx, { pathX, lineY + 2.0f },
-				EllipsizeToWidth(ctx, pathText, pathWidth, 11.0f), theme.TextMuted, 11.0f);
+				Wui::EllipsizeMiddleToWidth(ctx, pathText, pathWidth, 11.0f), theme.TextMuted, 11.0f);
 			const std::string pathDoc = Wui::Tr("panel.material.path.tooltip",
 				"Source asset path, relative to the project content root.");
-			Wui::Tooltip(ctx, { pathX, lineY, pathWidth, kHeaderTextHeight }, pathDoc);
+			Wui::Tooltip(ctx, { pathX, lineY, pathWidth, kHeaderTextHeight }, pathText + "\n" + pathDoc);
 			RegisterReadOnlyNode(Wui::HashId("material.path"),
 				Wui::Tr("panel.material.path", "Source path"), pathText,
 				{ pathX, lineY, pathWidth, kHeaderTextHeight }, pathDoc);
@@ -1018,6 +1000,7 @@ float MaterialEditorPanel::DrawHeader(Wui::WuiContext& ctx, const Wui::WuiRect& 
 				std::max(20.0f, rect.W - 8.0f), kHeaderStatusHeight };
 			Wui::Label(ctx, { x, statusRect.Y }, EllipsizeToWidth(ctx, m_Status, rect.W - 8.0f, 11.0f),
 				m_StatusIsError ? theme.Danger : theme.TextMuted, 11.0f);
+			Wui::Tooltip(ctx, statusRect, m_Status);
 			RegisterReadOnlyNode(Wui::HashId("material.status"),
 				Wui::Tr("panel.material.status", "Status"), m_Status, statusRect,
 				Wui::Tr("panel.material.status.tooltip",
@@ -1038,10 +1021,6 @@ void MaterialEditorPanel::OpenShaderDocument(const std::string& path){
 		m_ShaderMode = true;
 		m_ShaderPath = MaterialLibrary::NormalizePath(normalized);
 		m_ShaderIsLibrary = IsMaterialLibraryShaderPath(m_ShaderPath);
-		m_PanelTitle = (m_ShaderIsLibrary
-			? Wui::Tr("panel.material.shader.library.window_title", "Material Function - ")
-			: Wui::Tr("panel.material.shader.window_title", "Material Shader - "))
-			+ std::filesystem::path(m_ShaderPath).stem().string();
 		m_Path.clear();
 		m_LoadError.clear();
 		m_ShaderGroupOpen.clear();

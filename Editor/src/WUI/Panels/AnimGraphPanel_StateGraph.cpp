@@ -706,11 +706,10 @@ namespace World
 				const float badgeH = std::clamp(16.0f * m_StateGraphZoom, 12.0f, 22.0f);
 				const float pad = std::clamp(8.0f * m_StateGraphZoom, 4.0f, 12.0f);
 				const float badgeX = rect.X + rect.W - badgeW - pad;
-				const std::string badgeText = BadgeText(state->Kind);
-				const std::string nodeTitleText = Wui::EllipsizeMiddleToWidth(ctx, name,
-					std::max(20.0f, badgeX - rect.X - pad - 4.0f), titleFont);
-				Wui::Label(ctx, { rect.X + pad, rect.Y + std::max(4.0f, 7.0f * m_StateGraphZoom) },
-					nodeTitleText, theme.Text, titleFont);
+				const std::string kind = BadgeText(state->Kind);
+				const std::string badgeText = kind == "CLIP" ? SGTr("badge.clip", "Clip") : kind;
+				Wui::LiteralLabel(ctx, { rect.X + pad, rect.Y + std::max(4.0f, 7.0f * m_StateGraphZoom),
+					badgeX - rect.X - pad - 4, titleFont + 2 }, name, theme.Text, titleFont);
 				Wui::Badge(ctx, { badgeX, rect.Y + std::max(3.0f, 6.0f * m_StateGraphZoom), badgeW, badgeH },
 					badgeText, Alpha(theme.Accent, 0.22f), theme.Accent, theme, badgeFont);
 				const std::string nodeTooltip = SGFmt("state_graph.node.tooltip", "{name} · {type} · {initial}",
@@ -720,7 +719,7 @@ namespace World
 
 				char value[128] = {};
 				std::snprintf(value, sizeof(value), "zoom=%.2f initial=%d selected=%d type=%s",
-					m_StateGraphZoom, initial ? 1 : 0, selected ? 1 : 0, badgeText.c_str());
+					m_StateGraphZoom, initial ? 1 : 0, selected ? 1 : 0, kind.c_str());
 				Wui::WuiAccessNode node;
 				node.Id = Wui::HashId(("animgraph.state_graph.node." + name).c_str());
 				node.Window = Wui::WuiAccessibility::Get().CurrentWindow();

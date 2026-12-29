@@ -37,7 +37,13 @@
     "panel.physicspainter",
     "panel.atlas_prefix",
     "panel.animation_prefix",
-    "panel.tilemap_prefix"
+    "panel.tilemap_prefix",
+    "panel.main_workspace",
+    "panel.floating_window",
+    "panel.more_tabs",
+    "panel.dock_action",
+    "panel.move_file",
+    "panel.ruletile_prefix"
   ],
   "panel.hierarchy": "层级",
   "panel.properties": "属性",
@@ -73,5 +79,11 @@
   "panel.physicspainter": "物理画笔",
   "panel.atlas_prefix": "图集: ",
   "panel.animation_prefix": "动画: ",
-  "panel.tilemap_prefix": "瓦片地图: "
+  "panel.tilemap_prefix": "瓦片地图: ",
+  "panel.main_workspace": "主界面",
+  "panel.floating_window": "浮动窗口",
+  "panel.more_tabs": "更多标签页…",
+  "panel.dock_action": "停靠面板",
+  "panel.move_file": "移动文件",
+  "panel.ruletile_prefix": "规则瓦片："
 }

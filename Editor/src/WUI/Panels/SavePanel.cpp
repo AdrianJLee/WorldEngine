@@ -34,9 +34,10 @@ namespace World
 		Gameplay::SaveService* saves = host.GetSaveService();
 		if (!saves)
 		{
-			Label(ctx, { rect.X + 10.0f, rect.Y + 10.0f },
+			Wui::LabelWrapped(ctx, { rect.X + theme.Pad, rect.Y + theme.Pad },
 				Wui::Tr("panel.save.service_unavailable",
-					"Save service unavailable (needs project manifest and active scene)."), theme.TextMuted, 14.0f);
+					"Save service unavailable (needs project manifest and active scene)."),
+				std::max(0.0f, rect.W - theme.Pad * 2.0f), theme.TextMuted, theme.FontSizeBody, theme);
 			return;
 		}
 
@@ -44,24 +45,43 @@ namespace World
 		for (const Gameplay::SaveSlotInfo& info : saves->ListSaves())
 			bySlot[info.Slot] = info;
 
-		float y = rect.Y + 8.0f;
-		Label(ctx, { rect.X + 10.0f, y }, "Save Slots", theme.Text, 15.0f);
-		y += 26.0f;
+		const float width = std::max(0.0f, rect.W - 2.0f * theme.Pad);
+		const float left = rect.X + theme.Pad;
+		const float gap = theme.PadSmall;
+		const std::string saveLabel = Wui::Tr("panel.save.action.save", "Save");
+		const std::string loadLabel = Wui::Tr("panel.save.action.load", "Load");
+		const std::string deleteLabel = Wui::Tr("panel.save.action.delete", "Delete");
+		const float actionW = std::min(std::max(0.0f, (width - gap * 4.0f) / 3.0f),
+			std::max({ ctx.MeasureTextWidth(saveLabel, theme.FontSizeTitle),
+				ctx.MeasureTextWidth(loadLabel, theme.FontSizeTitle),
+				ctx.MeasureTextWidth(deleteLabel, theme.FontSizeTitle) }) + theme.Pad * 2.0f);
+		const float actionsW = actionW * 3.0f + gap * 2.0f;
+		const bool stacked = width < actionsW + 200.0f;
+		const float rowH = theme.ControlHeight + gap * 2.0f + (stacked ? 20.0f : 0.0f);
+		const float headerH = 28.0f;
+		const float footerH = 48.0f;
+		const float bodyH = bySlot.empty() ? std::max(104.0f, rect.H - headerH - footerH - theme.Pad)
+			: kSlotCount * (rowH + gap);
+		const float contentH = theme.Pad + headerH + bodyH + footerH;
+		float& scroll = ctx.Persist<float>(Wui::HashId("save.scroll.offset"), 0.0f);
+		Wui::BeginScrollArea(ctx, rect, contentH, scroll, theme, Wui::HashId("save.scroll"));
+		float y = rect.Y + theme.Pad - scroll;
+		Wui::LiteralLabel(ctx, { left, y, width, theme.ControlHeight },
+			Wui::Tr("panel.save.slots", "Save Slots"), theme.Text, theme.FontSizeTitle);
+		y += headerH;
 
 		const auto drawFooter = [&]()
 		{
 			if (!m_Status.empty() && static_cast<double>(ctx.Frame()) < m_StatusUntil)
-				Label(ctx, { rect.X + 10.0f, y + 4.0f }, m_Status, theme.TextMuted, 13.0f);
-			Label(ctx, { rect.X + 10.0f, rect.Y + rect.H - 22.0f },
-				Wui::Tr("panel.save.dir", "Directory: ") + saves->GetSaveRoot().string(), theme.TextMuted, 12.0f);
+				Wui::LiteralLabel(ctx, { left, y, width, 20.0f }, m_Status, theme.TextMuted, theme.FontSizeSmall);
+			Wui::LiteralLabel(ctx, { left, std::max(y + 20.0f, rect.Y + rect.H - 28.0f), width, 20.0f },
+				Wui::Tr("panel.save.dir", "Directory: ") + saves->GetSaveRoot().u8string(), theme.TextMuted, theme.FontSizeSmall);
+			Wui::EndScrollArea(ctx);
 		};
 
 		if (bySlot.empty())
 		{
-			const float emptyTop = y;
-			const float emptyBottom = rect.Y + rect.H - 26.0f;
-			const Wui::WuiRect emptyRect { rect.X + 8.0f, emptyTop, std::max(0.0f, rect.W - 16.0f),
-				std::max(0.0f, emptyBottom - emptyTop) };
+			const Wui::WuiRect emptyRect { left, y, width, bodyH };
 			const bool saveRequested = Wui::EmptyState(ctx, emptyRect, std::string(),
 				Wui::Tr("panel.save.empty.title", "No saves yet"),
 				Wui::Tr("panel.save.empty.hint",
@@ -80,40 +100,39 @@ namespace World
 					m_Status = Wui::Tr("panel.save.status.save_failed", "Save failed: ") + saves->GetLastError();
 				m_StatusUntil = static_cast<double>(ctx.Frame()) + 300.0;
 			}
-			y = rect.Y + rect.H - 46.0f;
+			y += bodyH;
 			drawFooter();
 			return;
 		}
 
-		const float actionW = 62.0f;
-		const float rowH = 26.0f;
 		for (uint32_t slot = 0; slot < kSlotCount; ++slot)
 		{
 			const auto found = bySlot.find(slot);
 			const bool exists = found != bySlot.end();
 			const bool valid = exists && found->second.Valid;
 
-			const Wui::WuiRect row { rect.X + 8.0f, y, rect.W - 16.0f, rowH };
+			const Wui::WuiRect row { left, y, width, rowH };
 			Wui::PanelBackground(ctx, row, theme.PanelHeader, 1.0f);
 
-			std::string label = "Slot " + std::to_string(slot) + "  ";
+			std::string label = Wui::TrFormat("panel.save.slot", "Slot {slot}",
+				{ { "slot", std::to_string(slot) } }) + "  ";
 			if (!exists)
-				label += "(empty)";
+				label += Wui::Tr("panel.save.empty_slot", "(empty)");
 			else if (!valid)
-				label += "(invalid: " + found->second.Error + ")";
+				label += Wui::TrFormat("panel.save.invalid_slot", "(invalid: {reason})",
+					{ { "reason", found->second.Error } });
 			else
 				label += found->second.Header.LevelId + "  v" + std::to_string(found->second.Header.Version)
 					+ "  " + FormatTimestamp(found->second.Header.Timestamp);
-			Label(ctx, { row.X + 6.0f, row.Y + 6.0f }, label,
-				valid ? theme.Text : theme.TextMuted, 13.0f);
+			const float buttonY = row.Y + row.H - theme.ControlHeight - gap;
+			float buttonX = row.X + row.W - actionsW - gap;
+			const float labelW = stacked ? row.W - theme.Pad * 2.0f : buttonX - row.X - theme.Pad - gap;
+			Wui::LiteralLabel(ctx, { row.X + theme.Pad, row.Y + gap, labelW, stacked ? 20.0f : theme.ControlHeight },
+				label, valid ? theme.Text : theme.TextMuted, theme.FontSizeSmall);
 
-			const float buttonY = row.Y + 2.0f;
-			float buttonX = row.X + row.W - actionW * 3.0f - 10.0f;
 			if (Button(ctx, Wui::HashId(("save.slot." + std::to_string(slot)).c_str()),
-				{ buttonX, buttonY, actionW, 22.0f }, "Save", theme))
+				{ buttonX, buttonY, actionW, theme.ControlHeight }, saveLabel, theme))
 			{
-				const std::string before = saves->GetLastError();
-				(void)before;
 				if (saves->Save(slot, "current"))
 				{
 					const std::string slotText = std::to_string(slot);
@@ -124,9 +143,9 @@ namespace World
 					m_Status = Wui::Tr("panel.save.status.save_failed", "Save failed: ") + saves->GetLastError();
 				m_StatusUntil = static_cast<double>(ctx.Frame()) + 300.0;
 			}
-			buttonX += actionW + 4.0f;
+			buttonX += actionW + gap;
 			if (Button(ctx, Wui::HashId(("load.slot." + std::to_string(slot)).c_str()),
-				{ buttonX, buttonY, actionW, 22.0f }, "Load", theme))
+				{ buttonX, buttonY, actionW, theme.ControlHeight }, loadLabel, theme))
 			{
 				if (!exists)
 					m_Status = Wui::Tr("panel.save.status.empty_slot", "Slot ") + std::to_string(slot)
@@ -147,16 +166,16 @@ namespace World
 					m_Status = Wui::Tr("panel.save.status.load_failed", "Load failed: ") + saves->GetLastError();
 				m_StatusUntil = static_cast<double>(ctx.Frame()) + 300.0;
 			}
-			buttonX += actionW + 4.0f;
+			buttonX += actionW + gap;
 			if (Button(ctx, Wui::HashId(("delete.slot." + std::to_string(slot)).c_str()),
-				{ buttonX, buttonY, actionW, 22.0f }, "Delete", theme))
+				{ buttonX, buttonY, actionW, theme.ControlHeight }, deleteLabel, theme))
 			{
 				m_Status = saves->Delete(slot)
 					? Wui::Tr("panel.save.status.deleted", "Deleted slot ") + std::to_string(slot)
 					: Wui::Tr("panel.save.status.delete_failed", "Delete failed (slot is empty)");
 				m_StatusUntil = static_cast<double>(ctx.Frame()) + 300.0;
 			}
-			y += rowH + 6.0f;
+			y += rowH + gap;
 		}
 
 		drawFooter();

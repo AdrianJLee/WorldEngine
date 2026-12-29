@@ -20,6 +20,7 @@
 #include "World/Renderer/GIProbeSolver.h"
 #include "World/Renderer/PostProcess/LightingPostProcess.h"
 #include "World/WUI/WuiWidget.h"
+#include "World/WUI/Widgets/WuiChrome.h"
 #include "World/Scene/Components.h"
 #include "World/Scene/Hierarchy.h"
 #include <unordered_set>
@@ -52,6 +53,31 @@
 #include "World/Terrain/Terrain.h"
 #include "World/Terrain/TerrainRenderer.h"
 #include "WUI/Common/EQSPreviewState.h"
+
+namespace
+{
+	// Presets share columns within a group. Their last row determines where the next group starts.
+	struct InspectorPresetGrid
+	{
+		float Left, Top, Width;
+		int Columns, Count;
+
+		InspectorPresetGrid(const World::Wui::WuiRect& rect, float y, int count, float minWidth)
+			: Left(rect.X + 12.0f), Top(y), Width(std::max(0.0f, rect.W - 24.0f)),
+			  Columns(std::clamp(static_cast<int>((Width + 4.0f) / (minWidth + 4.0f)), 1, count)), Count(count)
+		{
+			if (count == 4 && Columns == 3) Columns = 2;
+		}
+
+		World::Wui::WuiRect Cell(int index) const
+		{
+			const float width = std::max(0.0f, (Width + 4.0f) / Columns - 4.0f);
+			return { Left + (index % Columns) * (width + 4.0f), Top + (index / Columns) * 28.0f, width, 24.0f };
+		}
+
+		float Bottom() const { return Top + ((Count + Columns - 1) / Columns) * 28.0f; }
+	};
+}
 
 
 namespace World
@@ -392,14 +418,14 @@ static uint32_t s_LODGenEntityId = 0;
 
 		// =========================================================================
 		// =========================================================================
-		Wui::Label(ctx, { startX, curY + 2.0f }, "[Config] Agent Properties", theme.Accent, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX, curY + 2.0f }, Wui::Tr("panel.properties.nav.agent", "Agent Properties"), theme.Accent, theme.FontSizeSmall);
 		curY += 22.0f;
 
 		const float paramLabelW = 120.0f;
 		const float paramFieldW = contentW - paramLabelW;
 
 		// Movement speed
-		Wui::Label(ctx, { startX, curY + 2.0f }, "Move Speed (m/s):", theme.Text, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX, curY + 2.0f }, Wui::Tr("panel.properties.nav.speed", "Move Speed (m/s):"), theme.Text, theme.FontSizeSmall);
 		if (Wui::DragFloat(ctx, Wui::HashId("inspect.nav_agent.speed"),
 			{ startX + paramLabelW, curY, paramFieldW, 22.0f }, agent->Speed, 0.1f, 0.1f, 50.0f, theme))
 		{
@@ -419,7 +445,7 @@ static uint32_t s_LODGenEntityId = 0;
 		curY += 26.0f;
 
 		// Stopping distance
-		Wui::Label(ctx, { startX, curY + 2.0f }, "Stopping Distance (m):", theme.Text, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX, curY + 2.0f }, Wui::Tr("panel.properties.nav.stopping_distance", "Stopping Distance (m):"), theme.Text, theme.FontSizeSmall);
 		if (Wui::DragFloat(ctx, Wui::HashId("inspect.nav_agent.stop_dist"),
 			{ startX + paramLabelW, curY, paramFieldW, 22.0f }, agent->StoppingDistance, 0.05f, 0.01f, 10.0f, theme))
 		{
@@ -429,7 +455,7 @@ static uint32_t s_LODGenEntityId = 0;
 		curY += 26.0f;
 
 		// Agent radius
-		Wui::Label(ctx, { startX, curY + 2.0f }, "Agent Radius (m):", theme.Text, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX, curY + 2.0f }, Wui::Tr("panel.properties.nav.radius", "Agent Radius (m):"), theme.Text, theme.FontSizeSmall);
 		if (Wui::DragFloat(ctx, Wui::HashId("inspect.nav_agent.radius"),
 			{ startX + paramLabelW, curY, paramFieldW, 22.0f }, agent->AgentRadius, 0.05f, 0.1f, 5.0f, theme))
 		{
@@ -439,7 +465,7 @@ static uint32_t s_LODGenEntityId = 0;
 		curY += 26.0f;
 
 		// Standing height
-		Wui::Label(ctx, { startX, curY + 2.0f }, "Standing Height (m):", theme.Text, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX, curY + 2.0f }, Wui::Tr("panel.properties.nav.height", "Standing Height (m):"), theme.Text, theme.FontSizeSmall);
 		if (Wui::DragFloat(ctx, Wui::HashId("inspect.nav_agent.height"),
 			{ startX + paramLabelW, curY, paramFieldW, 22.0f }, agent->AgentHeight, 0.05f, 0.1f, 10.0f, theme))
 		{
@@ -449,7 +475,7 @@ static uint32_t s_LODGenEntityId = 0;
 		curY += 26.0f;
 
 		// Crouch height
-		Wui::Label(ctx, { startX, curY + 2.0f }, "Crouch Height (m):", theme.Text, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX, curY + 2.0f }, Wui::Tr("panel.properties.nav.crouch_height", "Crouch Height (m):"), theme.Text, theme.FontSizeSmall);
 		if (Wui::DragFloat(ctx, Wui::HashId("inspect.nav_agent.crouch_height"),
 			{ startX + paramLabelW, curY, paramFieldW, 22.0f }, agent->CrouchHeight, 0.05f, 0.1f, 10.0f, theme))
 		{
@@ -459,7 +485,7 @@ static uint32_t s_LODGenEntityId = 0;
 		curY += 26.0f;
 
 		// Area mask
-		Wui::Label(ctx, { startX, curY + 2.0f }, "Area Mask:", theme.Text, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX, curY + 2.0f }, Wui::Tr("panel.properties.nav.mask", "Area Mask:"), theme.Text, theme.FontSizeSmall);
 		int64_t maskVal = static_cast<int64_t>(agent->AreaMask);
 		if (Wui::DragInt(ctx, Wui::HashId("inspect.nav_agent.area_mask"),
 			{ startX + paramLabelW, curY, paramFieldW, 22.0f }, maskVal, 0, 0xFFFFFFFF, theme))
@@ -472,7 +498,7 @@ static uint32_t s_LODGenEntityId = 0;
 
 		bool autoRepath = (agent->AutoRepath != 0);
 		if (Wui::Checkbox(ctx, Wui::HashId("inspect.nav_agent.auto_repath"),
-			{ startX, curY, contentW, 22.0f }, "Auto Repath", autoRepath, theme))
+			{ startX, curY, contentW, 22.0f }, Wui::Tr("panel.properties.nav.repath", "Auto Repath"), autoRepath, theme))
 		{
 			agent->AutoRepath = autoRepath ? 1 : 0;
 			if (changedFields) changedFields->push_back("AutoRepath");
@@ -489,29 +515,29 @@ static uint32_t s_LODGenEntityId = 0;
 		Wui::HighlightOutline(ctx, dbgRect, theme.Border, theme.Radius, 1.0f);
 
 		float dbgY = curY + dbgCardPad;
-		Wui::Label(ctx, { startX + 8.0f, dbgY + 2.0f }, "[Debug] Runtime Debug", theme.Warning, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX + 8.0f, dbgY + 2.0f }, Wui::Tr("panel.properties.nav.debug", "Runtime Debug"), theme.Warning, theme.FontSizeSmall);
 		dbgY += 22.0f;
 
-		const char* statusDesc = "[Idle] Idle";
+		std::string statusDesc = Wui::Tr("panel.properties.nav.idle", "Idle");
 		Wui::WuiColor statusColor = theme.TextMuted;
 		if (agent->ReachedDestination)
 		{
-			statusDesc = "[Arrived] Reached Destination";
+			statusDesc = Wui::Tr("panel.properties.nav.arrived", "Reached Destination");
 			statusColor = theme.Success;
 		}
 		else if (agent->HasPath)
 		{
-			statusDesc = "[Navigating] Navigating";
+			statusDesc = Wui::Tr("panel.properties.nav.navigating", "Navigating");
 			statusColor = theme.Info;
 		}
 		Wui::Label(ctx, { startX + 8.0f, dbgY + 2.0f }, statusDesc, statusColor, theme.FontSizeBody);
 		dbgY += 24.0f;
 
 		bool isCrouching = (agent->Crouching != 0);
-		char crouchLabel[64];
-		std::snprintf(crouchLabel, sizeof(crouchLabel), "Pose: %s (Height: %.2fm)",
-			isCrouching ? "Crouching" : "Standing",
-			agent->GetEffectiveHeight());
+		const std::string crouchLabel = Wui::TrFormat("panel.properties.nav.pose", "{pose} (height: {height} m)",
+			{ { "pose", isCrouching ? Wui::Tr("panel.properties.nav.crouching", "Crouching")
+				: Wui::Tr("panel.properties.nav.standing", "Standing") },
+			  { "height", FormatFloatText(agent->GetEffectiveHeight(), 2) } });
 		if (Wui::Checkbox(ctx, Wui::HashId("inspect.nav_agent.dbg_crouch"),
 			{ startX + 8.0f, dbgY, contentW - 16.0f, 20.0f }, crouchLabel, isCrouching, theme))
 		{
@@ -520,7 +546,7 @@ static uint32_t s_LODGenEntityId = 0;
 			host.MarkDocumentDirty();
 		}
 		Wui::Tooltip(ctx, { startX + 8.0f, dbgY, contentW - 16.0f, 20.0f },
-			"Toggle crouch/stand pose for navigation testing");
+			Wui::Tr("panel.properties.nav.pose.tip", "Toggle crouch/stand pose for navigation testing"));
 		dbgY += 24.0f;
 
 		const float coordLabelW = 16.0f;
@@ -552,20 +578,21 @@ static uint32_t s_LODGenEntityId = 0;
 		dbgY += 24.0f;
 
 		const Wui::WuiRect pickBtnRect { startX + 8.0f, dbgY, contentW - 16.0f, 22.0f };
-		if (Wui::Button(ctx, Wui::HashId("inspect.nav_agent.btn_cam_dest"), pickBtnRect, "[Focus] Set to Viewport Focus", theme))
+		if (Wui::Button(ctx, Wui::HashId("inspect.nav_agent.btn_cam_dest"), pickBtnRect, Wui::Tr("panel.properties.nav.focus", "Set to Viewport Focus"), theme))
 		{
 			const auto cam = host.GetGizmoCamera();
 			agent->Destination = cam.Position + cam.Forward * cam.Distance;
 			if (changedFields) changedFields->push_back("Destination");
 			host.MarkDocumentDirty();
 		}
-		Wui::Tooltip(ctx, pickBtnRect, "Use viewport camera focus as navigation target");
+		Wui::Tooltip(ctx, pickBtnRect, Wui::Tr("panel.properties.nav.focus.tip", "Use viewport camera focus as navigation target"));
 		dbgY += 26.0f;
 
-		const float clrFieldW = contentW - 16.0f - 85.0f;
-		const float resetBtnW = 78.0f;
+		const auto resetLabel = Wui::Tr("panel.properties.nav.reset", "Reset Defaults");
+		const float resetBtnW = std::min(contentW * 0.48f, ctx.MeasureTextWidth(resetLabel, theme.FontSizeTitle) + 16.0f);
+		const float clrFieldW = std::max(0.0f, contentW - 16.0f - resetBtnW - 6.0f);
 
-		Wui::Label(ctx, { startX + 8.0f, dbgY + 2.0f }, "Path Line Color:", theme.Text, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX + 8.0f, dbgY + 2.0f }, Wui::Tr("panel.properties.nav.path_color", "Path Line Color:"), theme.Text, theme.FontSizeSmall);
 		dbgY += 20.0f;
 
 		const Wui::WuiRect pathClrRect { startX + 8.0f, dbgY, clrFieldW, 20.0f };
@@ -579,19 +606,19 @@ static uint32_t s_LODGenEntityId = 0;
 			if (changedFields) changedFields->push_back("PathColor");
 			host.MarkDocumentDirty();
 		}
-		Wui::Tooltip(ctx, pathClrRect, "Open color picker to customize path corridor line color");
+		Wui::Tooltip(ctx, pathClrRect, Wui::Tr("panel.properties.nav.path_color.tip", "Open color picker to customize path corridor line color"));
 
 		const Wui::WuiRect resetPathClrBtn { startX + 8.0f + clrFieldW + 6.0f, dbgY, resetBtnW, 20.0f };
-		if (Wui::Button(ctx, Wui::HashId("inspect.nav_agent.btn_reset_path_clr"), resetPathClrBtn, "Reset Defaults", theme))
+		if (Wui::Button(ctx, Wui::HashId("inspect.nav_agent.btn_reset_path_clr"), resetPathClrBtn, resetLabel, theme))
 		{
 			agent->ClearCustomColor();
 			if (changedFields) changedFields->push_back("PathColor");
 			host.MarkDocumentDirty();
 		}
-		Wui::Tooltip(ctx, resetPathClrBtn, "Reset path line color to default");
+		Wui::Tooltip(ctx, resetPathClrBtn, Wui::Tr("panel.properties.nav.path_reset.tip", "Reset path line color to default"));
 		dbgY += 26.0f;
 
-		Wui::Label(ctx, { startX + 8.0f, dbgY + 2.0f }, "Agent Marker Color:", theme.Text, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX + 8.0f, dbgY + 2.0f }, Wui::Tr("panel.properties.nav.agent_color", "Agent Marker Color:"), theme.Text, theme.FontSizeSmall);
 		dbgY += 20.0f;
 
 		const Wui::WuiRect agentClrRect { startX + 8.0f, dbgY, clrFieldW, 20.0f };
@@ -605,16 +632,16 @@ static uint32_t s_LODGenEntityId = 0;
 			if (changedFields) changedFields->push_back("AgentColor");
 			host.MarkDocumentDirty();
 		}
-		Wui::Tooltip(ctx, agentClrRect, "Open color picker to customize agent cylinder marker color");
+		Wui::Tooltip(ctx, agentClrRect, Wui::Tr("panel.properties.nav.agent_color.tip", "Open color picker to customize agent cylinder marker color"));
 
 		const Wui::WuiRect resetAgentClrBtn { startX + 8.0f + clrFieldW + 6.0f, dbgY, resetBtnW, 20.0f };
-		if (Wui::Button(ctx, Wui::HashId("inspect.nav_agent.btn_reset_agent_clr"), resetAgentClrBtn, "Reset Defaults", theme))
+		if (Wui::Button(ctx, Wui::HashId("inspect.nav_agent.btn_reset_agent_clr"), resetAgentClrBtn, resetLabel, theme))
 		{
 			agent->ClearCustomAgentColor();
 			if (changedFields) changedFields->push_back("AgentColor");
 			host.MarkDocumentDirty();
 		}
-		Wui::Tooltip(ctx, resetAgentClrBtn, "Reset agent marker color to default");
+		Wui::Tooltip(ctx, resetAgentClrBtn, Wui::Tr("panel.properties.nav.agent_reset.tip", "Reset agent marker color to default"));
 		dbgY += 26.0f;
 
 				curY += dbgCardH + 8.0f;
@@ -635,20 +662,20 @@ static uint32_t s_LODGenEntityId = 0;
 		const float contentW = rect.W - pad * 2.0f;
 		float curY = rect.Y + 4.0f;
 
-		Wui::Label(ctx, { startX, curY + 2.0f }, "Carving Status:", theme.Accent, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX, curY + 2.0f }, Wui::Tr("panel.properties.nav.carving", "Carving Status:"), theme.Accent, theme.FontSizeSmall);
 		curY += 20.0f;
 
 		if (obs->CarveNavMesh)
 		{
-			Wui::Label(ctx, { startX + 4.0f, curY + 2.0f }, "[Active] Carving Active -", theme.Warning, theme.FontSizeBody);
+			Wui::Label(ctx, { startX + 4.0f, curY + 2.0f }, Wui::Tr("panel.properties.nav.active", "Carving Active"), theme.Warning, theme.FontSizeBody);
 		}
 		else
 		{
-			Wui::Label(ctx, { startX + 4.0f, curY + 2.0f }, "[Disabled] Pass-Through", theme.TextMuted, theme.FontSizeBody);
+			Wui::Label(ctx, { startX + 4.0f, curY + 2.0f }, Wui::Tr("panel.properties.nav.inactive", "Pass-Through"), theme.TextMuted, theme.FontSizeBody);
 		}
 		curY += 24.0f;
 
-		Wui::Label(ctx, { startX, curY + 2.0f }, "Extents (Half Size m):", theme.Text, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX, curY + 2.0f }, Wui::Tr("panel.properties.nav.extents", "Extents (Half Size m):"), theme.Text, theme.FontSizeSmall);
 		curY += 20.0f;
 
 		const float coordLabelW = 16.0f;
@@ -679,7 +706,7 @@ static uint32_t s_LODGenEntityId = 0;
 		}
 		curY += 26.0f;
 
-		Wui::Label(ctx, { startX, curY + 2.0f }, "Apply Shape Preset:", theme.TextMuted, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX, curY + 2.0f }, Wui::Tr("panel.properties.nav.preset", "Apply Shape Preset:"), theme.TextMuted, theme.FontSizeSmall);
 		curY += 18.0f;
 
 		const float presetBtnGap = 6.0f;
@@ -693,7 +720,7 @@ static uint32_t s_LODGenEntityId = 0;
 			if (changedFields) changedFields->push_back("Extents");
 			host.MarkDocumentDirty();
 		}
-		Wui::Tooltip(ctx, { startX, curY, presetBtnW, presetBtnH }, "Apply barrier/gate half extents (2.0m, 1.0m, 0.5m)");
+		Wui::Tooltip(ctx, { startX, curY, presetBtnW, presetBtnH }, Wui::Tr("panel.properties.nav.barrier.tip", "Apply barrier/gate half extents (2.0m, 1.0m, 0.5m)"));
 
 		if (Wui::Button(ctx, Wui::HashId("inspect.nav_obstacle.preset_crate"),
 			{ startX + presetBtnW + presetBtnGap, curY, presetBtnW, presetBtnH }, "0.8m", theme))
@@ -702,7 +729,7 @@ static uint32_t s_LODGenEntityId = 0;
 			if (changedFields) changedFields->push_back("Extents");
 			host.MarkDocumentDirty();
 		}
-		Wui::Tooltip(ctx, { startX + presetBtnW + presetBtnGap, curY, presetBtnW, presetBtnH }, "Apply wooden crate half extents (0.8m, 0.8m, 0.8m)");
+		Wui::Tooltip(ctx, { startX + presetBtnW + presetBtnGap, curY, presetBtnW, presetBtnH }, Wui::Tr("panel.properties.nav.crate.tip", "Apply wooden crate half extents (0.8m, 0.8m, 0.8m)"));
 
 		if (Wui::Button(ctx, Wui::HashId("inspect.nav_obstacle.preset_boulder"),
 			{ startX + (presetBtnW + presetBtnGap) * 2.0f, curY, presetBtnW, presetBtnH }, "1.5m", theme))
@@ -711,13 +738,13 @@ static uint32_t s_LODGenEntityId = 0;
 			if (changedFields) changedFields->push_back("Extents");
 			host.MarkDocumentDirty();
 		}
-		Wui::Tooltip(ctx, { startX + (presetBtnW + presetBtnGap) * 2.0f, curY, presetBtnW, presetBtnH }, "Apply boulder half extents (1.5m, 1.5m, 1.5m)");
+		Wui::Tooltip(ctx, { startX + (presetBtnW + presetBtnGap) * 2.0f, curY, presetBtnW, presetBtnH }, Wui::Tr("panel.properties.nav.rock.tip", "Apply boulder half extents (1.5m, 1.5m, 1.5m)"));
 
 		curY += presetBtnH + 8.0f;
 
 		bool carve = (obs->CarveNavMesh != 0);
 		if (Wui::Checkbox(ctx, Wui::HashId("inspect.nav_obstacle.carve_chk"),
-			{ startX, curY, contentW, 22.0f }, "Carve NavMesh", carve, theme))
+			{ startX, curY, contentW, 22.0f }, Wui::Tr("panel.properties.nav.carve", "Carve NavMesh"), carve, theme))
 		{
 			obs->CarveNavMesh = carve ? 1 : 0;
 			if (changedFields) changedFields->push_back("CarveNavMesh");
@@ -786,13 +813,14 @@ static uint32_t s_LODGenEntityId = 0;
 					{
 						host.RefreshAssetCatalog(gen.RelativePath);
 					}
-					s_LODGenNotification = "Asynchronously generated " + std::to_string(res.Generated.size()) + "LOD !";
+					s_LODGenNotification = Wui::TrFormat("panel.properties.lod.generated", "Generated LOD levels: {count}",
+						{ { "count", std::to_string(res.Generated.size()) } });
 					s_LODGenEntityId = s_AsyncInspectEntityId;
 					host.Notify(s_LODGenNotification);
 				}
 				else
 				{
-					s_LODGenNotification = "Generation failed: " + res.Error;
+					s_LODGenNotification = Wui::Tr("panel.properties.lod.failed", "Generation failed: ") + res.Error;
 					s_LODGenEntityId = s_AsyncInspectEntityId;
 					host.Notify(s_LODGenNotification);
 				}
@@ -813,39 +841,44 @@ static uint32_t s_LODGenEntityId = 0;
 		const float distance = glm::length(cameraPos - entPos);
 
 		const uint8_t activeLOD = lod->CurrentLOD;
-		std::string badgeText = "[LOD 0 (Base)]";
+		std::string badgeText = Wui::Tr("panel.properties.lod.base", "[LOD 0 (Base)]");
 		Wui::WuiColor badgeCol { 0.20f, 0.90f, 0.20f, 1.0f };
 		Wui::WuiColor bgCol { 0.05f, 0.22f, 0.08f, 0.90f };
 
 		if (activeLOD == 255)
 		{
-			badgeText = "[CULLED View Distance]";
+			badgeText = Wui::Tr("panel.properties.lod.culled", "[CULLED View Distance]");
 			badgeCol = Wui::WuiColor{ 0.95f, 0.20f, 0.20f, 1.0f };
 			bgCol = Wui::WuiColor{ 0.25f, 0.05f, 0.05f, 0.90f };
 		}
 		else if (activeLOD >= 1 && activeLOD <= 7)
 		{
-			static const char* s_LodNames[8] = {
-				"[LOD 0 (Base)]", "[LOD 1 (High)]", "[LOD 2 ]", "[LOD 3 ]",
-				"[LOD 4 (Low)]", "[LOD 5 (Very Low)]", "[LOD 6 (Silhouette)]", "[LOD 7 (Micro)]"
+			const std::string lodNames[] = {
+				Wui::Tr("panel.properties.lod.base", "[LOD 0 (Base)]"), Wui::Tr("panel.properties.lod.high", "LOD 1 (High)"),
+				"LOD 2", "LOD 3", Wui::Tr("panel.properties.lod.low", "LOD 4 (Low)"),
+				Wui::Tr("panel.properties.lod.very_low", "LOD 5 (Very Low)"),
+				Wui::Tr("panel.properties.lod.silhouette", "LOD 6 (Silhouette)"), Wui::Tr("panel.properties.lod.micro", "LOD 7 (Micro)")
 			};
-			badgeText = s_LodNames[activeLOD];
+			badgeText = lodNames[activeLOD];
 			const glm::vec4 col = MeshLODManager::Get().GetLODColor(activeLOD);
 			badgeCol = Wui::WuiColor{ col.r, col.g, col.b, 1.0f };
 			bgCol = Wui::WuiColor{ col.r * 0.25f, col.g * 0.25f, col.b * 0.25f, 0.90f };
 		}
 
-		const Wui::WuiRect bannerRect { startX, curY, contentW, 28.0f };
+		const auto distText = Wui::TrFormat("panel.properties.lod.stats", "Dist: {distance} m | Bias: {bias} | Hyst: {hysteresis} m",
+			{ { "distance", FormatFloatText(distance, 1) }, { "bias", FormatFloatText(lod->LODBias, 2) },
+			  { "hysteresis", FormatFloatText(lod->Hysteresis, 1) } });
+		const float distW = ctx.MeasureTextWidth(distText, theme.FontSizeSmall);
+		const float badgeW = ctx.MeasureTextWidth(badgeText, theme.FontSizeBody);
+		const bool stackStats = distW + badgeW + 24.0f > contentW;
+		const Wui::WuiRect bannerRect { startX, curY, contentW, stackStats ? 48.0f : 28.0f };
 		Wui::PanelBackground(ctx, bannerRect, bgCol, 4.0f);
 		Wui::HighlightOutline(ctx, bannerRect, badgeCol, 4.0f, 1.2f);
-		Wui::Label(ctx, { bannerRect.X + 8.0f, bannerRect.Y + 6.0f }, badgeText, badgeCol, theme.FontSizeBody);
-
-		char distText[96];
-		std::snprintf(distText, sizeof(distText), "Dist: %.1fm | Bias: %.2f | Hyst: %.1fm",
-			distance, lod->LODBias, lod->Hysteresis);
-		const float distW = ctx.MeasureTextWidth(distText, theme.FontSizeSmall);
-		Wui::Label(ctx, { bannerRect.X + bannerRect.W - distW - 8.0f, bannerRect.Y + 7.0f }, distText, theme.Text, theme.FontSizeSmall);
-		curY += 34.0f;
+		Wui::LiteralLabel(ctx, { startX + 8.0f, curY + 4.0f, stackStats ? contentW - 16.0f : badgeW, 20.0f },
+			badgeText, badgeCol, theme.FontSizeBody);
+		Wui::LiteralLabel(ctx, { startX + (stackStats ? 8.0f : contentW - distW - 8.0f), curY + (stackStats ? 24.0f : 4.0f),
+			stackStats ? contentW - 16.0f : distW, 20.0f }, distText, theme.Text, theme.FontSizeSmall);
+		curY += bannerRect.H + 4.0f;
 
 		// =========================================================================
 		// =========================================================================
@@ -856,9 +889,9 @@ static uint32_t s_LODGenEntityId = 0;
 			Wui::HighlightOutline(ctx, runningRect, theme.Accent, 3.0f, 1.0f);
 			const auto now = std::chrono::high_resolution_clock::now();
 			const double elapsed = std::chrono::duration<double>(now - s_AsyncInspectLODStartTime).count();
-			char b[128];
-			std::snprintf(b, sizeof(b), "LOD (%.1fs,UI 60+ FPS)", elapsed);
-			Wui::Label(ctx, { runningRect.X + 8.0f, runningRect.Y + 5.0f }, b, theme.Accent, theme.FontSizeSmall);
+			Wui::LiteralLabel(ctx, { startX + 8.0f, curY, contentW - 16.0f, runningRect.H },
+				Wui::TrFormat("panel.properties.lod.elapsed", "Generating LODs ({seconds} s)",
+					{ { "seconds", FormatFloatText(static_cast<float>(elapsed), 1) } }), theme.Accent, theme.FontSizeSmall);
 			curY += 32.0f;
 		}
 		else if (s_LODGenEntityId == static_cast<uint32_t>(entity) && !s_LODGenNotification.empty())
@@ -866,7 +899,7 @@ static uint32_t s_LODGenEntityId = 0;
 			const Wui::WuiRect noteRect { startX, curY, contentW, 24.0f };
 			Wui::PanelBackground(ctx, noteRect, Wui::WuiColor{ 0.10f, 0.35f, 0.15f, 0.90f }, 3.0f);
 			Wui::HighlightOutline(ctx, noteRect, Wui::WuiColor{ 0.25f, 0.85f, 0.35f, 1.0f }, 3.0f, 1.0f);
-			Wui::Label(ctx, { noteRect.X + 8.0f, noteRect.Y + 4.0f }, s_LODGenNotification, Wui::WuiColor{ 0.40f, 0.98f, 0.50f, 1.0f }, theme.FontSizeSmall);
+			Wui::LiteralLabel(ctx, { noteRect.X + 8.0f, noteRect.Y, contentW - 16.0f, noteRect.H }, s_LODGenNotification, Wui::WuiColor{ 0.40f, 0.98f, 0.50f, 1.0f }, theme.FontSizeSmall);
 			curY += 28.0f;
 		}
 
@@ -875,13 +908,14 @@ static uint32_t s_LODGenEntityId = 0;
 		autoGenTheme.ButtonBg = theme.ActiveBg;
 		autoGenTheme.Border = theme.Accent;
 		if (Wui::Button(ctx, Wui::HashId("inspect.lod.autogen_bind"), autoGenRect,
-			s_AsyncInspectLODRunning ? "[Generating in background, please wait...]" : "[Auto-generate and configure LOD (background, 60+ FPS)]", autoGenTheme))
+			s_AsyncInspectLODRunning ? Wui::Tr("panel.properties.lod.generating", "Generating in background...")
+				: Wui::Tr("panel.properties.lod.generate", "Generate and configure LODs"), autoGenTheme))
 		{
 			if (!s_AsyncInspectLODRunning)
 			{
 				if (!entity.HasComponent<MeshRendererComponent>())
 				{
-					s_LODGenNotification = ": MeshRendererComponent";
+					s_LODGenNotification = Wui::Tr("panel.properties.lod.missing_renderer", "Add a MeshRendererComponent first.");
 					s_LODGenEntityId = static_cast<uint32_t>(entity);
 					host.Notify(s_LODGenNotification);
 				}
@@ -894,7 +928,7 @@ static uint32_t s_LODGenEntityId = 0;
 
 					if (sourceMeshPath.empty())
 					{
-						s_LODGenNotification = ": .wmodel";
+						s_LODGenNotification = Wui::Tr("panel.properties.lod.missing_model", "Assign a .wmodel asset first.");
 						s_LODGenEntityId = static_cast<uint32_t>(entity);
 						host.Notify(s_LODGenNotification);
 					}
@@ -969,21 +1003,14 @@ static uint32_t s_LODGenEntityId = 0;
 
 		// =========================================================================
 		// =========================================================================
-		const std::vector<std::string> forceOptions = {
-			"Auto ",
-			"Force LOD 0 ",
-			"Force LOD 1 ",
-			"Force LOD 2 ",
-			"Force LOD 3 ",
-			"Force LOD 4 ",
-			"Force LOD 5 ",
-			"Force LOD 6 ",
-			"Force LOD 7 "
-		};
+		std::vector<std::string> forceOptions { Wui::Tr("panel.properties.lod.auto", "Auto") };
+		for (int level = 0; level <= 7; ++level)
+			forceOptions.push_back(Wui::TrFormat("panel.properties.lod.forced", "Force LOD {level}",
+				{ { "level", std::to_string(level) } }));
 		const int8_t curForced = (lod->ForcedLOD >= 0) ? lod->ForcedLOD : MeshLODManager::Get().GetForcedLOD();
 		int selectedForce = (curForced >= 0 && curForced <= 7) ? (curForced + 1) : 0;
 		const int beforeForce = selectedForce;
-		Wui::Label(ctx, { startX, curY + 2.0f }, "(Force LOD):", theme.Text, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX, curY + 2.0f }, Wui::Tr("panel.properties.lod.force", "Force LOD:"), theme.Text, theme.FontSizeSmall);
 		if (Wui::Combo(ctx, Wui::HashId("inspect.lod.force_combo"),
 			{ startX + paramLabelW, curY, paramFieldW, 22.0f }, "", forceOptions, selectedForce, theme))
 		{
@@ -999,7 +1026,7 @@ static uint32_t s_LODGenEntityId = 0;
 
 		// =========================================================================
 		// =========================================================================
-		auto drawDistField = [&](const char* label, const char* fieldName, float& val, float minV, float maxV, uint32_t idHash)
+		auto drawDistField = [&](const std::string& label, const char* fieldName, float& val, float minV, float maxV, uint32_t idHash)
 		{
 			Wui::Label(ctx, { startX, curY + 2.0f }, label, theme.Text, theme.FontSizeSmall);
 			if (Wui::DragFloat(ctx, idHash,
@@ -1018,13 +1045,13 @@ static uint32_t s_LODGenEntityId = 0;
 		drawDistField("LOD5 (m):", "LOD5Distance", lod->LOD5Distance, 5.0f, 3000.0f, Wui::HashId("inspect.lod.dist5"));
 		drawDistField("LOD6 (m):", "LOD6Distance", lod->LOD6Distance, 6.0f, 3500.0f, Wui::HashId("inspect.lod.dist6"));
 		drawDistField("LOD7 (m):", "LOD7Distance", lod->LOD7Distance, 7.0f, 4000.0f, Wui::HashId("inspect.lod.dist7"));
-		drawDistField("Cull Distance (m):", "CullDistance", lod->CullDistance, 10.0f, 5000.0f, Wui::HashId("inspect.lod.cull_dist"));
-		drawDistField("Hysteresis (m):", "Hysteresis", lod->Hysteresis, 0.1f, 50.0f, Wui::HashId("inspect.lod.hysteresis"));
-		drawDistField("(Bias):", "LODBias", lod->LODBias, 0.1f, 10.0f, Wui::HashId("inspect.lod.bias"));
+		drawDistField(Wui::Tr("panel.properties.lod.cull", "Cull Distance (m):"), "CullDistance", lod->CullDistance, 10.0f, 5000.0f, Wui::HashId("inspect.lod.cull_dist"));
+		drawDistField(Wui::Tr("panel.properties.lod.hysteresis", "Hysteresis (m):"), "Hysteresis", lod->Hysteresis, 0.1f, 50.0f, Wui::HashId("inspect.lod.hysteresis"));
+		drawDistField(Wui::Tr("panel.properties.lod.bias", "(Bias):"), "LODBias", lod->LODBias, 0.1f, 10.0f, Wui::HashId("inspect.lod.bias"));
 
 		bool crossFade = (lod->EnableCrossFade != 0);
 		if (Wui::Checkbox(ctx, Wui::HashId("inspect.lod.cross_fade"),
-			{ startX, curY, contentW, 22.0f }, "Cross Fade", crossFade, theme))
+			{ startX, curY, contentW, 22.0f }, Wui::Tr("panel.properties.lod.fade", "Cross Fade"), crossFade, theme))
 		{
 			lod->EnableCrossFade = crossFade ? 1 : 0;
 			if (changedFields) changedFields->push_back("EnableCrossFade");
@@ -1034,7 +1061,7 @@ static uint32_t s_LODGenEntityId = 0;
 
 		// =========================================================================
 		// =========================================================================
-		std::string lod0MeshName = "(No Mesh)";
+		std::string lod0MeshName = Wui::Tr("panel.properties.lod.empty", "(No Mesh)");
 		std::string sourceMeshPath;
 		if (entity.HasComponent<MeshRendererComponent>())
 		{
@@ -1048,9 +1075,9 @@ static uint32_t s_LODGenEntityId = 0;
 			{
 				switch (mr.Primitive)
 				{
-				case MeshRendererComponent::PrimitiveShape::Cube: lod0MeshName = "Cube "; break;
-				case MeshRendererComponent::PrimitiveShape::Sphere: lod0MeshName = "Sphere "; break;
-				case MeshRendererComponent::PrimitiveShape::Plane: lod0MeshName = "Plane "; break;
+				case MeshRendererComponent::PrimitiveShape::Cube: lod0MeshName = Wui::Tr("panel.properties.lod.cube", "Cube"); break;
+				case MeshRendererComponent::PrimitiveShape::Sphere: lod0MeshName = Wui::Tr("panel.properties.lod.sphere", "Sphere"); break;
+				case MeshRendererComponent::PrimitiveShape::Plane: lod0MeshName = Wui::Tr("panel.properties.lod.plane", "Plane"); break;
 				}
 			}
 		}
@@ -1058,7 +1085,7 @@ static uint32_t s_LODGenEntityId = 0;
 		const Wui::WuiRect lod0Rect { startX + paramLabelW, curY, paramFieldW, 22.0f };
 		Wui::PanelBackground(ctx, lod0Rect, theme.CardBg, 3.0f);
 		Wui::HighlightOutline(ctx, lod0Rect, theme.Border, 3.0f, 1.0f);
-		Wui::Label(ctx, { lod0Rect.X + 6.0f, lod0Rect.Y + 3.0f }, lod0MeshName, theme.TextDisabled, theme.FontSizeSmall);
+		Wui::LiteralLabel(ctx, { lod0Rect.X + 8.0f, lod0Rect.Y, lod0Rect.W - 16.0f, lod0Rect.H }, lod0MeshName, theme.TextDisabled, theme.FontSizeSmall);
 		curY += 26.0f;
 
 		int discoveredLODCount = 0;
@@ -1094,8 +1121,8 @@ static uint32_t s_LODGenEntityId = 0;
 			Wui::PanelBackground(ctx, autoBadge, Wui::WuiColor{ 0.08f, 0.25f, 0.12f, 0.90f }, 3.0f);
 			Wui::HighlightOutline(ctx, autoBadge, theme.Success, 3.0f, 1.0f);
 			std::string badgeStr = Wui::TrFormat("panel.properties.lod.auto_ready", "[Auto-inherit ready: found {count} matching LOD assets, auto-bound by the renderer]", { { "count", std::to_string(discoveredLODCount) } });
-			Wui::Label(ctx, { autoBadge.X + 8.0f, autoBadge.Y + 5.0f }, badgeStr, theme.Success, theme.FontSizeSmall);
-			Wui::Tooltip(ctx, autoBadge, "Modern AAA asset-driven LOD: entities do not configure slots manually; the renderer matches LOD assets by name automatically.");
+			Wui::LiteralLabel(ctx, { autoBadge.X + 8.0f, autoBadge.Y, autoBadge.W - 16.0f, autoBadge.H }, badgeStr, theme.Success, theme.FontSizeSmall);
+			Wui::Tooltip(ctx, autoBadge, Wui::Tr("panel.properties.lod.inherit.tip", "Modern AAA asset-driven LOD: entities do not configure slots manually; the renderer matches LOD assets by name automatically."));
 			curY += 28.0f;
 		}
 
@@ -1112,7 +1139,7 @@ static uint32_t s_LODGenEntityId = 0;
 		const Wui::WuiRect quickSetRect { startX, curY, btnHalfW, 26.0f };
 		const Wui::WuiRect focusRect { startX + btnHalfW + 6.0f, curY, btnHalfW, 26.0f };
 
-		if (Wui::Button(ctx, Wui::HashId("inspect.lod.quick_set"), quickSetRect, "[Quick Set] 8", theme))
+		if (Wui::Button(ctx, Wui::HashId("inspect.lod.quick_set"), quickSetRect, Wui::Tr("panel.properties.lod.quick", "Set 8 LODs"), theme))
 		{
 			lod->LOD1Distance = 15.0f;
 			lod->LOD2Distance = 30.0f;
@@ -1142,13 +1169,13 @@ static uint32_t s_LODGenEntityId = 0;
 			}
 			host.MarkDocumentDirty();
 		}
-		Wui::Tooltip(ctx, quickSetRect, "Apply the standard 8-level distance ladder (15m-180m) and inherit same-name LOD assets automatically.");
+		Wui::Tooltip(ctx, quickSetRect, Wui::Tr("panel.properties.lod.quick.tip", "Apply the standard 8-level distance ladder (15m-180m) and inherit same-name LOD assets automatically."));
 
-		if (Wui::Button(ctx, Wui::HashId("inspect.lod.focus"), focusRect, "[Focus]", theme))
+		if (Wui::Button(ctx, Wui::HashId("inspect.lod.focus"), focusRect, Wui::Tr("panel.properties.lod.focus", "Focus"), theme))
 		{
 			host.ResetViewportCamera();
 		}
-		Wui::Tooltip(ctx, focusRect, "Reset the viewport camera and smoothly focus on this entity");
+		Wui::Tooltip(ctx, focusRect, Wui::Tr("panel.properties.lod.focus.tip", "Reset the viewport camera and smoothly focus on this entity"));
 
 		curY += 32.0f;
 		return curY - rect.Y;
@@ -1177,7 +1204,7 @@ static uint32_t s_LODGenEntityId = 0;
 			Wui::Tr("panel.properties.decal.asset.tip", "Clear to use the engine default decal."), changedFields);
 		curY += 28.0f;
 
-		Wui::Label(ctx, { startX, curY + 2.0f }, "Extents (X/Z face width, Y depth in meters):", theme.Text, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX, curY + 2.0f }, Wui::Tr("panel.properties.decal.extents", "Extents (X/Z face width, Y depth in meters):"), theme.Text, theme.FontSizeSmall);
 		curY += 20.0f;
 
 		const float coordLabelW = 16.0f;
@@ -1190,7 +1217,7 @@ static uint32_t s_LODGenEntityId = 0;
 			if (changedFields) changedFields->push_back("Extents");
 			host.MarkDocumentDirty();
 		}
-		Wui::Tooltip(ctx, { startX + coordLabelW, curY, coordFieldW, 22.0f }, "X half size (m): local horizontal half-width of the projection");
+		Wui::Tooltip(ctx, { startX + coordLabelW, curY, coordFieldW, 22.0f }, Wui::Tr("panel.properties.decal.x.tip", "X half size (m): local horizontal half-width of the projection"));
 
 		Wui::Label(ctx, { startX + coordLabelW + coordFieldW + 6.0f, curY + 2.0f }, "Y", theme.AxisY, theme.FontSizeSmall);
 		if (Wui::DragFloat(ctx, Wui::HashId("inspect.decal.ext_y"),
@@ -1199,7 +1226,7 @@ static uint32_t s_LODGenEntityId = 0;
 			if (changedFields) changedFields->push_back("Extents");
 			host.MarkDocumentDirty();
 		}
-		Wui::Tooltip(ctx, { startX + coordLabelW * 2.0f + coordFieldW + 6.0f, curY, coordFieldW, 22.0f }, "Y half size (m): penetration depth along the projection normal");
+		Wui::Tooltip(ctx, { startX + coordLabelW * 2.0f + coordFieldW + 6.0f, curY, coordFieldW, 22.0f }, Wui::Tr("panel.properties.decal.y.tip", "Y half size (m): penetration depth along the projection normal"));
 
 		Wui::Label(ctx, { startX + (coordLabelW + coordFieldW + 6.0f) * 2.0f, curY + 2.0f }, "Z", theme.AxisZ, theme.FontSizeSmall);
 		if (Wui::DragFloat(ctx, Wui::HashId("inspect.decal.ext_z"),
@@ -1208,17 +1235,17 @@ static uint32_t s_LODGenEntityId = 0;
 			if (changedFields) changedFields->push_back("Extents");
 			host.MarkDocumentDirty();
 		}
-		Wui::Tooltip(ctx, { startX + (coordLabelW + coordFieldW + 6.0f) * 2.0f + coordLabelW, curY, coordFieldW, 22.0f }, "Z half size (m): local vertical half-length of the projection");
+		Wui::Tooltip(ctx, { startX + (coordLabelW + coordFieldW + 6.0f) * 2.0f + coordLabelW, curY, coordFieldW, 22.0f }, Wui::Tr("panel.properties.decal.z.tip", "Z half size (m): local vertical half-length of the projection"));
 		curY += 28.0f;
 
-		Wui::Label(ctx, { startX, curY + 2.0f }, "(Fade Factor):", theme.Text, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX, curY + 2.0f }, Wui::Tr("panel.properties.decal.fade", "Fade Factor:"), theme.Text, theme.FontSizeSmall);
 		if (Wui::DragFloat(ctx, Wui::HashId("inspect.decal.fade_factor"),
 			{ startX + 130.0f, curY, contentW - 130.0f, 22.0f }, comp->FadeFactor, 0.01f, 0.0f, 1.0f, theme))
 		{
 			if (changedFields) changedFields->push_back("FadeFactor");
 			host.MarkDocumentDirty();
 		}
-		Wui::Tooltip(ctx, { startX + 130.0f, curY, contentW - 130.0f, 22.0f }, "Decal opacity multiplier (0.0 = fully transparent, 1.0 = fully opaque)");
+		Wui::Tooltip(ctx, { startX + 130.0f, curY, contentW - 130.0f, 22.0f }, Wui::Tr("panel.properties.decal.fade.tip", "Decal opacity multiplier (0.0 = fully transparent, 1.0 = fully opaque)"));
 		curY += 26.0f;
 
 		Wui::Label(ctx, { startX, curY + 2.0f }, Wui::Tr("panel.properties.decal.normal_cutoff", "Normal Cutoff (deg):"), theme.Text, theme.FontSizeSmall);
@@ -1232,29 +1259,29 @@ static uint32_t s_LODGenEntityId = 0;
 			Wui::Tr("panel.properties.decal.normal_cutoff.tip", "Maximum angle between surface normal and projection direction (recommended 60 deg). Fades smoothly on steep surfaces to prevent stretching artifacts"));
 		curY += 26.0f;
 
-		Wui::Label(ctx, { startX, curY + 2.0f }, "(Target Mask):", theme.Text, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX, curY + 2.0f }, Wui::Tr("panel.properties.decal.targets", "Target Mask:"), theme.Text, theme.FontSizeSmall);
 		curY += 20.0f;
 
 		const float chkHalfW = (contentW - 6.0f) * 0.5f;
 		bool affectTerrain = comp->AffectTerrain != 0;
 		if (Wui::Checkbox(ctx, Wui::HashId("inspect.decal.chk_terrain"),
-			{ startX, curY, chkHalfW, 22.0f }, "Terrain", affectTerrain, theme))
+			{ startX, curY, chkHalfW, 22.0f }, Wui::Tr("panel.properties.decal.terrain", "Terrain"), affectTerrain, theme))
 		{
 			comp->AffectTerrain = affectTerrain ? 1 : 0;
 			if (changedFields) changedFields->push_back("AffectTerrain");
 			host.MarkDocumentDirty();
 		}
-		Wui::Tooltip(ctx, { startX, curY, chkHalfW, 22.0f }, "Landscape 3D");
+		Wui::Tooltip(ctx, { startX, curY, chkHalfW, 22.0f }, Wui::Tr("panel.properties.decal.terrain.tip", "Landscape 3D"));
 
 		bool affectMeshes = comp->AffectMeshes != 0;
 		if (Wui::Checkbox(ctx, Wui::HashId("inspect.decal.chk_meshes"),
-			{ startX + chkHalfW + 6.0f, curY, chkHalfW, 22.0f }, "Meshes", affectMeshes, theme))
+			{ startX + chkHalfW + 6.0f, curY, chkHalfW, 22.0f }, Wui::Tr("panel.properties.decal.meshes", "Meshes"), affectMeshes, theme))
 		{
 			comp->AffectMeshes = affectMeshes ? 1 : 0;
 			if (changedFields) changedFields->push_back("AffectMeshes");
 			host.MarkDocumentDirty();
 		}
-		Wui::Tooltip(ctx, { startX + chkHalfW + 6.0f, curY, chkHalfW, 22.0f }, "Project onto static and dynamic 3D mesh surfaces");
+		Wui::Tooltip(ctx, { startX + chkHalfW + 6.0f, curY, chkHalfW, 22.0f }, Wui::Tr("panel.properties.decal.meshes.tip", "Project onto static and dynamic 3D mesh surfaces"));
 		curY += 28.0f;
 
 		return curY - rect.Y;
@@ -1316,15 +1343,15 @@ static uint32_t s_LODGenEntityId = 0;
 				const Wui::WuiRect badgeRect { startX, curY, contentW, 24.0f };
 				Wui::PanelBackground(ctx, badgeRect, Wui::WuiColor{ 0.08f, 0.28f, 0.12f, 0.90f }, 3.0f);
 				Wui::HighlightOutline(ctx, badgeRect, theme.Success, 3.0f, 1.0f);
-				char badgeText[128];
-				std::snprintf(badgeText, sizeof(badgeText), "[Pre-baked in Asset: %u Hulls | %s]",
-					s_BakedCache.HullCount, s_BakedCache.Profile.c_str());
-				Wui::Label(ctx, { badgeRect.X + 8.0f, badgeRect.Y + 4.0f }, badgeText, theme.Success, theme.FontSizeSmall);
+			const auto badgeText = Wui::TrFormat("panel.properties.convex.baked", "Pre-baked: {count} hulls | {profile}",
+				{ { "count", std::to_string(s_BakedCache.HullCount) }, { "profile", s_BakedCache.Profile } });
+			Wui::LiteralLabel(ctx, { startX + 8.0f, curY, contentW - 16.0f, badgeRect.H },
+				badgeText, theme.Success, theme.FontSizeSmall);
 				curY += 28.0f;
 
 				const Wui::WuiRect syncBtnRect { startX, curY, contentW, 22.0f };
 				if (Wui::Button(ctx, Wui::HashId("inspect.convex.sync_asset"), syncBtnRect,
-					"Sync Parameters from Asset ", theme))
+					Wui::Tr("panel.properties.convex.sync", "Sync Parameters from Asset"), theme))
 				{
 					Asset::WModelData mdata;
 					std::string loadErr;
@@ -1354,7 +1381,7 @@ static uint32_t s_LODGenEntityId = 0;
 					}
 					host.MarkDocumentDirty();
 				}
-				Wui::Tooltip(ctx, syncBtnRect, "Synchronize hull count and concavity tolerance from the model import settings");
+				Wui::Tooltip(ctx, syncBtnRect, Wui::Tr("panel.properties.convex.sync.tip", "Synchronize hull count and concavity tolerance from the model import settings"));
 				curY += 26.0f;
 			}
 			else
@@ -1362,14 +1389,13 @@ static uint32_t s_LODGenEntityId = 0;
 				const Wui::WuiRect badgeRect { startX, curY, contentW, 24.0f };
 				Wui::PanelBackground(ctx, badgeRect, Wui::WuiColor{ 0.28f, 0.20f, 0.08f, 0.90f }, 3.0f);
 				Wui::HighlightOutline(ctx, badgeRect, theme.Warning, 3.0f, 1.0f);
-				Wui::Label(ctx, { badgeRect.X + 8.0f, badgeRect.Y + 4.0f },
-					"[Runtime Decomposed (CPU)]", theme.Warning, theme.FontSizeSmall);
+				Wui::LiteralLabel(ctx, { startX + 8.0f, curY, contentW - 16.0f, badgeRect.H },
+					Wui::Tr("panel.properties.convex.runtime", "[Runtime Decomposed (CPU)]"), theme.Warning, theme.FontSizeSmall);
 				curY += 26.0f;
 
-				Wui::Label(ctx, { startX, curY + 2.0f },
-					"Tip: Double-click model in Content Browser to pre-bake in Model Editor.",
-					theme.TextMuted, theme.FontSizeCaption);
-				curY += 20.0f;
+				curY += Wui::LabelWrapped(ctx, { startX, curY + 2.0f },
+					Wui::Tr("panel.properties.convex.prebake.tip", "Tip: Double-click model in Content Browser to pre-bake in Model Editor."),
+					contentW, theme.TextMuted, theme.FontSizeCaption, theme) + theme.PadSmall;
 			}
 		}
 
@@ -1381,7 +1407,7 @@ static uint32_t s_LODGenEntityId = 0;
 			Wui::Tr("panel.properties.convex.source.tip", "Clear to use the mesh on this entity."), changedFields);
 		curY += 26.0f;
 
-		Wui::Label(ctx, { startX, curY + 2.0f }, "(Hull Count 1~16):", theme.Text, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX, curY + 2.0f }, Wui::Tr("panel.properties.convex.hull_count", "Hull Count 1~16:"), theme.Text, theme.FontSizeSmall);
 		int64_t hullCount = static_cast<int64_t>(comp->HullCount);
 		if (Wui::DragInt(ctx, Wui::HashId("inspect.convex.hull_count"),
 			{ startX + 160.0f, curY, contentW - 160.0f, 22.0f }, hullCount, 1, 16, theme))
@@ -1394,7 +1420,7 @@ static uint32_t s_LODGenEntityId = 0;
 			Wui::Tr("panel.properties.convex.hull_count.tip", "Maximum convex hull count [1..16]. 1 uses a single QuickHull; >=2 runs V-HACD decomposition."));
 		curY += 26.0f;
 
-		Wui::Label(ctx, { startX, curY + 2.0f }, "(Concavity Error):", theme.Text, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX, curY + 2.0f }, Wui::Tr("panel.properties.convex.concavity", "Concavity Error:"), theme.Text, theme.FontSizeSmall);
 		if (Wui::DragFloat(ctx, Wui::HashId("inspect.convex.concavity"),
 			{ startX + 160.0f, curY, contentW - 160.0f, 22.0f }, comp->ConcavityThreshold, 0.005f, 0.001f, 1.0f, theme))
 		{
@@ -1402,10 +1428,10 @@ static uint32_t s_LODGenEntityId = 0;
 			host.MarkDocumentDirty();
 		}
 		Wui::Tooltip(ctx, { startX + 160.0f, curY, contentW - 160.0f, 22.0f },
-			"Concavity tolerance (default 0.05). Smaller values produce finer hulls; larger values merge more aggressively");
+			Wui::Tr("panel.properties.convex.concavity.tip", "Concavity tolerance (default 0.05). Smaller values produce finer hulls; larger values merge more aggressively"));
 		curY += 26.0f;
 
-		Wui::Label(ctx, { startX, curY + 2.0f }, "(Max Vertices):", theme.Text, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX, curY + 2.0f }, Wui::Tr("panel.properties.convex.vertices", "Max Vertices:"), theme.Text, theme.FontSizeSmall);
 		int64_t maxVerts = static_cast<int64_t>(comp->MaxVerticesPerHull);
 		if (Wui::DragInt(ctx, Wui::HashId("inspect.convex.max_verts"),
 			{ startX + 160.0f, curY, contentW - 160.0f, 22.0f }, maxVerts, 8, 128, theme))
@@ -1415,23 +1441,23 @@ static uint32_t s_LODGenEntityId = 0;
 			host.MarkDocumentDirty();
 		}
 		Wui::Tooltip(ctx, { startX + 160.0f, curY, contentW - 160.0f, 22.0f },
-			". Jolt");
+			Wui::Tr("panel.properties.convex.vertices.tip", "Maximum vertices per Jolt convex hull (8–128)."));
 		curY += 26.0f;
 
 		bool isTrigger = comp->IsTrigger != 0;
 		if (Wui::Checkbox(ctx, Wui::HashId("inspect.convex.is_trigger"),
-			{ startX, curY, contentW, 22.0f }, "Is Trigger Volume", isTrigger, theme))
+			{ startX, curY, contentW, 22.0f }, Wui::Tr("panel.properties.convex.trigger", "Is Trigger Volume"), isTrigger, theme))
 		{
 			comp->IsTrigger = isTrigger ? 1 : 0;
 			if (changedFields) changedFields->push_back("IsTrigger");
 			host.MarkDocumentDirty();
 		}
-		Wui::Tooltip(ctx, { startX, curY, contentW, 22.0f }, "Only sense physics contact events (OnTriggerEnter/Exit); no rigid-body push or blocking.");
+		Wui::Tooltip(ctx, { startX, curY, contentW, 22.0f }, Wui::Tr("panel.properties.convex.trigger.tip", "Only sense physics contact events (OnTriggerEnter/Exit); no rigid-body push or blocking."));
 		curY += 26.0f;
 
 		const float pBtnGap = 4.0f;
 		const float pBtnW = (contentW - pBtnGap * 2.0f) / 3.0f;
-		if (Wui::Button(ctx, Wui::HashId("inspect.convex.preset_single"), { startX, curY, pBtnW, 22.0f }, "1 Hull", theme))
+		if (Wui::Button(ctx, Wui::HashId("inspect.convex.preset_single"), { startX, curY, pBtnW, 22.0f }, Wui::Tr("panel.properties.convex.single", "1 Hull"), theme))
 		{
 			comp->HullCount = 1;
 			comp->ConcavityThreshold = 0.05f;
@@ -1439,7 +1465,7 @@ static uint32_t s_LODGenEntityId = 0;
 			if (changedFields) { changedFields->push_back("HullCount"); changedFields->push_back("ConcavityThreshold"); }
 			host.MarkDocumentDirty();
 		}
-		if (Wui::Button(ctx, Wui::HashId("inspect.convex.preset_standard"), { startX + (pBtnW + pBtnGap), curY, pBtnW, 22.0f }, "4 Hulls", theme))
+		if (Wui::Button(ctx, Wui::HashId("inspect.convex.preset_standard"), { startX + (pBtnW + pBtnGap), curY, pBtnW, 22.0f }, Wui::Tr("panel.properties.convex.standard", "4 Hulls"), theme))
 		{
 			comp->HullCount = 4;
 			comp->ConcavityThreshold = 0.03f;
@@ -1447,7 +1473,7 @@ static uint32_t s_LODGenEntityId = 0;
 			if (changedFields) { changedFields->push_back("HullCount"); changedFields->push_back("ConcavityThreshold"); }
 			host.MarkDocumentDirty();
 		}
-		if (Wui::Button(ctx, Wui::HashId("inspect.convex.preset_precise"), { startX + (pBtnW + pBtnGap) * 2.0f, curY, pBtnW, 22.0f }, "8 Hulls", theme))
+		if (Wui::Button(ctx, Wui::HashId("inspect.convex.preset_precise"), { startX + (pBtnW + pBtnGap) * 2.0f, curY, pBtnW, 22.0f }, Wui::Tr("panel.properties.convex.precise", "8 Hulls"), theme))
 		{
 			comp->HullCount = 8;
 			comp->ConcavityThreshold = 0.01f;
@@ -1474,23 +1500,23 @@ static uint32_t s_LODGenEntityId = 0;
 		const float contentW = rect.W - pad * 2.0f;
 		float curY = rect.Y + 4.0f;
 
-		Wui::Label(ctx, { startX, curY + 2.0f }, "(Whitebox Shape):", theme.Accent, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX, curY + 2.0f }, Wui::Tr("panel.properties.whitebox.shape", "Whitebox Shape:"), theme.Accent, theme.FontSizeSmall);
 		curY += 20.0f;
 
 		const std::vector<std::string> shapeOptions = {
-			"Box",
-			"Cylinder",
-			"Sphere",
-			"Stairs",
-			"Wedge",
-			"Arch"
+			Wui::Tr("panel.properties.whitebox.box", "Box"),
+			Wui::Tr("panel.properties.whitebox.cylinder", "Cylinder"),
+			Wui::Tr("panel.properties.whitebox.sphere", "Sphere"),
+			Wui::Tr("panel.properties.whitebox.stairs", "Stairs"),
+			Wui::Tr("panel.properties.whitebox.wedge", "Wedge"),
+			Wui::Tr("panel.properties.whitebox.arch", "Arch")
 		};
 		int currentShapeIdx = static_cast<int>(comp->Shape);
 		if (currentShapeIdx < 0 || currentShapeIdx >= static_cast<int>(shapeOptions.size()))
 			currentShapeIdx = 0;
 
 		const Wui::WuiRect shapeRect { startX, curY, contentW, 22.0f };
-		Wui::Tooltip(ctx, shapeRect, "Select a parametric procedural geometry shape");
+		Wui::Tooltip(ctx, shapeRect, Wui::Tr("panel.properties.whitebox.shape.tip", "Select a parametric procedural geometry shape"));
 		const int beforeShape = currentShapeIdx;
 		if (Wui::SearchableCombo(ctx, Wui::HashId("inspect.whitebox.shape_combo"), shapeRect, "",
 			shapeOptions, currentShapeIdx, theme, "", false) && currentShapeIdx != beforeShape)
@@ -1501,7 +1527,7 @@ static uint32_t s_LODGenEntityId = 0;
 		}
 		curY += 28.0f;
 
-		Wui::Label(ctx, { startX, curY + 2.0f }, "Dimensions (X width, Y height, Z length in meters):", theme.Text, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX, curY + 2.0f }, Wui::Tr("panel.properties.whitebox.dimensions", "Dimensions (X width, Y height, Z length in meters):"), theme.Text, theme.FontSizeSmall);
 		curY += 20.0f;
 
 		const float coordLabelW = 14.0f;
@@ -1517,7 +1543,7 @@ static uint32_t s_LODGenEntityId = 0;
 			if (changedFields) changedFields->push_back("Dimensions");
 			host.MarkDocumentDirty();
 		}
-		Wui::Tooltip(ctx, { startX + coordLabelW + 2.0f, curY, coordFieldW, 22.0f }, "Width X (m)");
+		Wui::Tooltip(ctx, { startX + coordLabelW + 2.0f, curY, coordFieldW, 22.0f }, Wui::Tr("panel.properties.whitebox.width.tip", "Width X (m)"));
 
 		// Y
 		const float col1X = startX + coordLabelW + coordFieldW + 6.0f;
@@ -1530,7 +1556,7 @@ static uint32_t s_LODGenEntityId = 0;
 			if (changedFields) changedFields->push_back("Dimensions");
 			host.MarkDocumentDirty();
 		}
-		Wui::Tooltip(ctx, { col1X + coordLabelW + 2.0f, curY, coordFieldW, 22.0f }, "Height Y (m)");
+		Wui::Tooltip(ctx, { col1X + coordLabelW + 2.0f, curY, coordFieldW, 22.0f }, Wui::Tr("panel.properties.whitebox.height.tip", "Height Y (m)"));
 
 		// Z
 		const float col2X = col1X + coordLabelW + coordFieldW + 6.0f;
@@ -1543,12 +1569,12 @@ static uint32_t s_LODGenEntityId = 0;
 			if (changedFields) changedFields->push_back("Dimensions");
 			host.MarkDocumentDirty();
 		}
-		Wui::Tooltip(ctx, { col2X + coordLabelW + 2.0f, curY, coordFieldW, 22.0f }, "Length/Depth Z (m)");
+		Wui::Tooltip(ctx, { col2X + coordLabelW + 2.0f, curY, coordFieldW, 22.0f }, Wui::Tr("panel.properties.whitebox.depth.tip", "Length/Depth Z (m)"));
 		curY += 28.0f;
 
 		if (comp->GetShapeType() == WhiteboxComponent::ShapeType::Stairs)
 		{
-			Wui::Label(ctx, { startX, curY + 2.0f }, "(Steps):", theme.Text, theme.FontSizeSmall);
+			Wui::Label(ctx, { startX, curY + 2.0f }, Wui::Tr("panel.properties.whitebox.steps", "Steps:"), theme.Text, theme.FontSizeSmall);
 			curY += 20.0f;
 			int64_t stepsVal = comp->Steps;
 			if (Wui::DragInt(ctx, Wui::HashId("inspect.whitebox.steps"),
@@ -1558,12 +1584,12 @@ static uint32_t s_LODGenEntityId = 0;
 				if (changedFields) changedFields->push_back("Steps");
 				host.MarkDocumentDirty();
 			}
-			Wui::Tooltip(ctx, { startX, curY, contentW, 22.0f }, "Stair steps (1 ~ 64)");
+			Wui::Tooltip(ctx, { startX, curY, contentW, 22.0f }, Wui::Tr("panel.properties.whitebox.steps.tip", "Stair steps (1 ~ 64)"));
 			curY += 28.0f;
 		}
 		else if (comp->GetShapeType() == WhiteboxComponent::ShapeType::Cylinder || comp->GetShapeType() == WhiteboxComponent::ShapeType::Sphere || comp->GetShapeType() == WhiteboxComponent::ShapeType::Arch)
 		{
-			Wui::Label(ctx, { startX, curY + 2.0f }, "(Subdivisions):", theme.Text, theme.FontSizeSmall);
+			Wui::Label(ctx, { startX, curY + 2.0f }, Wui::Tr("panel.properties.whitebox.subdivisions", "Subdivisions:"), theme.Text, theme.FontSizeSmall);
 			curY += 20.0f;
 			int64_t subVal = comp->Subdivisions;
 			if (Wui::DragInt(ctx, Wui::HashId("inspect.whitebox.subdivs"),
@@ -1573,12 +1599,12 @@ static uint32_t s_LODGenEntityId = 0;
 				if (changedFields) changedFields->push_back("Subdivisions");
 				host.MarkDocumentDirty();
 			}
-			Wui::Tooltip(ctx, { startX, curY, contentW, 22.0f }, "Cylinder/arc subdivisions (3 ~ 64)");
+			Wui::Tooltip(ctx, { startX, curY, contentW, 22.0f }, Wui::Tr("panel.properties.whitebox.subdivisions.tip", "Cylinder/arc subdivisions (3 ~ 64)"));
 			curY += 28.0f;
 		}
 		else if (comp->GetShapeType() == WhiteboxComponent::ShapeType::Box)
 		{
-			Wui::Label(ctx, { startX, curY + 2.0f }, "(Bevel Size):", theme.Text, theme.FontSizeSmall);
+			Wui::Label(ctx, { startX, curY + 2.0f }, Wui::Tr("panel.properties.whitebox.bevel", "Bevel Size:"), theme.Text, theme.FontSizeSmall);
 			curY += 20.0f;
 			float bevel = comp->BevelSize;
 			if (Wui::DragFloat(ctx, Wui::HashId("inspect.whitebox.bevel"),
@@ -1588,23 +1614,23 @@ static uint32_t s_LODGenEntityId = 0;
 				if (changedFields) changedFields->push_back("BevelSize");
 				host.MarkDocumentDirty();
 			}
-			Wui::Tooltip(ctx, { startX, curY, contentW, 22.0f }, "Box edge bevel radius (0.0 ~ 0.5 m)");
+			Wui::Tooltip(ctx, { startX, curY, contentW, 22.0f }, Wui::Tr("panel.properties.whitebox.bevel.tip", "Box edge bevel radius (0.0 ~ 0.5 m)"));
 			curY += 28.0f;
 		}
 
 		bool genCol = comp->GenerateCollision != 0;
 		const Wui::WuiRect colRect { startX, curY, contentW, 22.0f };
-		if (Wui::Checkbox(ctx, Wui::HashId("inspect.whitebox.gencol"), colRect, "Generate Collision", genCol, theme))
+		if (Wui::Checkbox(ctx, Wui::HashId("inspect.whitebox.gencol"), colRect, Wui::Tr("panel.properties.whitebox.collision", "Generate Collision"), genCol, theme))
 		{
 			comp->GenerateCollision = genCol ? 1 : 0;
 			if (changedFields) changedFields->push_back("GenerateCollision");
 			host.MarkDocumentDirty();
 		}
-		Wui::Tooltip(ctx, colRect, "Generate a static physics collider for this whitebox entity");
+		Wui::Tooltip(ctx, colRect, Wui::Tr("panel.properties.whitebox.collision.tip", "Generate a static physics collider for this whitebox entity"));
 		curY += 28.0f;
 
 		const Wui::WuiRect bakeBtnRect { startX, curY, contentW, 26.0f };
-		if (Wui::Button(ctx, Wui::HashId("inspect.whitebox.bake_btn"), bakeBtnRect, "Bake to Static Mesh ", theme))
+		if (Wui::Button(ctx, Wui::HashId("inspect.whitebox.bake_btn"), bakeBtnRect, Wui::Tr("panel.properties.whitebox.bake", "Bake to Static Mesh"), theme))
 		{
 			WhiteboxMesh mesh;
 			switch (comp->GetShapeType())
@@ -1666,12 +1692,12 @@ static uint32_t s_LODGenEntityId = 0;
 						entity.AddComponent<MeshRendererComponent>();
 					auto& mr = entity.GetComponent<MeshRendererComponent>();
 					mr.Mesh = AssetRef{ StringPool::Get().InternPath(modelRelPath), AssetId{} };
-					host.Notify("Baked whitebox mesh: " + modelRelPath);
+					host.Notify(Wui::Tr("panel.properties.whitebox.baked", "Baked whitebox mesh: ") + modelRelPath);
 					host.MarkDocumentDirty();
 				}
 				else
 				{
-					host.Notify("Bake failed: " + writeErr);
+					host.Notify(Wui::Tr("panel.properties.bake_failed", "Bake failed: ") + writeErr);
 				}
 			}
 		}
@@ -1695,7 +1721,7 @@ static uint32_t s_LODGenEntityId = 0;
 		const float contentW = rect.W - pad * 2.0f;
 		float curY = rect.Y + 4.0f;
 
-		Wui::Label(ctx, { startX, curY + 2.0f }, "Spline Road Settings:", theme.Accent, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX, curY + 2.0f }, Wui::Tr("panel.properties.spline.settings", "Spline Road Settings:"), theme.Accent, theme.FontSizeSmall);
 		curY += 20.0f;
 
 		// SceneRenderer resolves the extruded road's surface as a material
@@ -1708,7 +1734,7 @@ static uint32_t s_LODGenEntityId = 0;
 			Wui::Tr("panel.properties.spline.surface.tip", "Clear to inherit the renderer material on this entity."), changedFields);
 		curY += theme.ControlHeight + theme.PadSmall;
 
-		Wui::Label(ctx, { startX, curY + 2.0f }, "(Road Width):", theme.Text, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX, curY + 2.0f }, Wui::Tr("panel.properties.spline.width", "Road Width:"), theme.Text, theme.FontSizeSmall);
 		curY += 20.0f;
 		float roadW = comp->RoadWidth;
 		const Wui::WuiRect widthRect { startX, curY, contentW, 22.0f };
@@ -1718,10 +1744,10 @@ static uint32_t s_LODGenEntityId = 0;
 			if (changedFields) changedFields->push_back("RoadWidth");
 			host.MarkDocumentDirty();
 		}
-		Wui::Tooltip(ctx, widthRect, "Total width of the extruded road cross-section (m)");
+		Wui::Tooltip(ctx, widthRect, Wui::Tr("panel.properties.spline.width.tip", "Total width of the extruded road cross-section (m)"));
 		curY += 28.0f;
 
-		Wui::Label(ctx, { startX, curY + 2.0f }, "(Mesh Spacing):", theme.Text, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX, curY + 2.0f }, Wui::Tr("panel.properties.spline.spacing", "Mesh Spacing:"), theme.Text, theme.FontSizeSmall);
 		curY += 20.0f;
 		float spacing = comp->MeshSpacing;
 		const Wui::WuiRect spaceRect { startX, curY, contentW, 22.0f };
@@ -1731,43 +1757,43 @@ static uint32_t s_LODGenEntityId = 0;
 			if (changedFields) changedFields->push_back("MeshSpacing");
 			host.MarkDocumentDirty();
 		}
-		Wui::Tooltip(ctx, spaceRect, "Sampling step along the spline arc length (m)");
+		Wui::Tooltip(ctx, spaceRect, Wui::Tr("panel.properties.spline.spacing.tip", "Sampling step along the spline arc length (m)"));
 		curY += 28.0f;
 
 		bool closed = comp->ClosedLoop != 0;
 		const Wui::WuiRect closedRect { startX, curY, contentW, 22.0f };
-		if (Wui::Checkbox(ctx, Wui::HashId("inspect.spline.closed"), closedRect, "Closed Loop", closed, theme))
+		if (Wui::Checkbox(ctx, Wui::HashId("inspect.spline.closed"), closedRect, Wui::Tr("panel.properties.spline.closed", "Closed Loop"), closed, theme))
 		{
 			comp->ClosedLoop = closed ? 1 : 0;
 			if (changedFields) changedFields->push_back("ClosedLoop");
 			host.MarkDocumentDirty();
 		}
-		Wui::Tooltip(ctx, closedRect, "Close the spline by connecting its first and last control points");
+		Wui::Tooltip(ctx, closedRect, Wui::Tr("panel.properties.spline.closed.tip", "Close the spline by connecting its first and last control points"));
 		curY += 26.0f;
 
 		bool extrude = comp->ExtrudeRoad != 0;
 		const Wui::WuiRect extrudeRect { startX, curY, contentW, 22.0f };
-		if (Wui::Checkbox(ctx, Wui::HashId("inspect.spline.extrude"), extrudeRect, "Extrude Road", extrude, theme))
+		if (Wui::Checkbox(ctx, Wui::HashId("inspect.spline.extrude"), extrudeRect, Wui::Tr("panel.properties.spline.extrude", "Extrude Road"), extrude, theme))
 		{
 			comp->ExtrudeRoad = extrude ? 1 : 0;
 			if (changedFields) changedFields->push_back("ExtrudeRoad");
 			host.MarkDocumentDirty();
 		}
-		Wui::Tooltip(ctx, extrudeRect, "Automatically generate continuous double-sided road geometry along the curve");
+		Wui::Tooltip(ctx, extrudeRect, Wui::Tr("panel.properties.spline.extrude.tip", "Automatically generate continuous double-sided road geometry along the curve"));
 		curY += 26.0f;
 
 		bool genCol = comp->GenerateCollision != 0;
 		const Wui::WuiRect colRect { startX, curY, contentW, 22.0f };
-		if (Wui::Checkbox(ctx, Wui::HashId("inspect.spline.gencol"), colRect, "Generate Collision", genCol, theme))
+		if (Wui::Checkbox(ctx, Wui::HashId("inspect.spline.gencol"), colRect, Wui::Tr("panel.properties.whitebox.collision", "Generate Collision"), genCol, theme))
 		{
 			comp->GenerateCollision = genCol ? 1 : 0;
 			if (changedFields) changedFields->push_back("GenerateCollision");
 			host.MarkDocumentDirty();
 		}
-		Wui::Tooltip(ctx, colRect, "Generate a physics collision mesh for the extruded road");
+		Wui::Tooltip(ctx, colRect, Wui::Tr("panel.properties.spline.collision.tip", "Generate a physics collision mesh for the extruded road"));
 		curY += 28.0f;
 
-		Wui::Label(ctx, { startX, curY + 2.0f }, "(Control Knots):", theme.Accent, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX, curY + 2.0f }, Wui::Tr("panel.properties.spline.knots", "Control Knots:"), theme.Accent, theme.FontSizeSmall);
 		curY += 20.0f;
 
 		Ref<Scene> scene = host.GetActiveScene();
@@ -1809,7 +1835,7 @@ static uint32_t s_LODGenEntityId = 0;
 			{
 				host.SetSelectedEntity(knot);
 			}
-			Wui::Tooltip(ctx, selBtn, "Select and focus this control point in the viewport");
+			Wui::Tooltip(ctx, selBtn, Wui::Tr("panel.properties.spline.select.tip", "Select and focus this control point in the viewport"));
 
 			const Wui::WuiRect delBtn { rowRect.X + rowRect.W - 26.0f, rowRect.Y + 1.0f, 24.0f, 20.0f };
 			if (Wui::Button(ctx, Wui::HashId(("spline.knot.del." + std::to_string(i)).c_str()), delBtn, "x", theme))
@@ -1820,13 +1846,13 @@ static uint32_t s_LODGenEntityId = 0;
 				});
 				host.MarkDocumentDirty();
 			}
-			Wui::Tooltip(ctx, delBtn, "Delete this control point");
+			Wui::Tooltip(ctx, delBtn, Wui::Tr("panel.properties.spline.remove.tip", "Delete this control point"));
 
 			innerY += 24.0f;
 		}
 
 		const Wui::WuiRect addKnotBtn { knotsBoxRect.X + 4.0f, innerY + 2.0f, knotsBoxRect.W - 8.0f, 22.0f };
-		if (Wui::Button(ctx, Wui::HashId("inspect.spline.add_knot"), addKnotBtn, "Add Knot", theme))
+		if (Wui::Button(ctx, Wui::HashId("inspect.spline.add_knot"), addKnotBtn, Wui::Tr("panel.properties.spline.append", "Add Knot"), theme))
 		{
 			glm::vec3 newPos { 0.0f };
 			if (!knots.empty())
@@ -1847,12 +1873,12 @@ static uint32_t s_LODGenEntityId = 0;
 			});
 			host.MarkDocumentDirty();
 		}
-		Wui::Tooltip(ctx, addKnotBtn, "Append a new control point at the end of the spline");
+		Wui::Tooltip(ctx, addKnotBtn, Wui::Tr("panel.properties.spline.append.tip", "Append a new control point at the end of the spline"));
 
 		curY += knotsBoxH + 8.0f;
 
 		const Wui::WuiRect bakeRoadBtn { startX, curY, contentW, 26.0f };
-		if (Wui::Button(ctx, Wui::HashId("inspect.spline.bake_road"), bakeRoadBtn, "Bake Road to Static Mesh ", theme))
+		if (Wui::Button(ctx, Wui::HashId("inspect.spline.bake_road"), bakeRoadBtn, Wui::Tr("panel.properties.spline.bake", "Bake Road to Static Mesh"), theme))
 		{
 			if (knots.size() >= 2)
 			{
@@ -1908,18 +1934,18 @@ static uint32_t s_LODGenEntityId = 0;
 							entity.AddComponent<MeshRendererComponent>();
 						auto& mr = entity.GetComponent<MeshRendererComponent>();
 						mr.Mesh = AssetRef{ StringPool::Get().InternPath(modelRelPath), AssetId{} };
-						host.Notify("Baked spline road mesh: " + modelRelPath);
+						host.Notify(Wui::Tr("panel.properties.spline.baked", "Baked spline road mesh: ") + modelRelPath);
 						host.MarkDocumentDirty();
 					}
 					else
 					{
-						host.Notify("Bake failed: " + writeErr);
+						host.Notify(Wui::Tr("panel.properties.bake_failed", "Bake failed: ") + writeErr);
 					}
 				}
 			}
 			else
 			{
-				host.Notify("A spline road requires at least 2 control points.");
+				host.Notify(Wui::Tr("panel.properties.spline.minimum", "A spline road requires at least 2 control points."));
 			}
 		}
 		Wui::Tooltip(ctx, bakeRoadBtn, ".wmodel");
@@ -1946,24 +1972,23 @@ static uint32_t s_LODGenEntityId = 0;
 		const Wui::WuiRect badgeRect { startX, curY, 144.0f, 18.0f };
 		const Wui::WuiColor badgeBg { 0.05f, 0.40f, 0.65f, 0.28f };
 		const Wui::WuiColor badgeBorder { 0.15f, 0.70f, 0.95f, 0.90f };
-		Wui::Badge(ctx, badgeRect, "PHYSICAL WATER BODY", badgeBg, badgeBorder, theme, 10.5f, true, 3.0f);
+		Wui::Badge(ctx, badgeRect, Wui::Tr("panel.properties.water.title", "PHYSICAL WATER BODY"), badgeBg, badgeBorder, theme, 10.5f, true, 3.0f);
 
-		char subTitle[64];
-		std::snprintf(subTitle, sizeof(subTitle), ": %dx%d",
-			static_cast<int>(comp->WaveOctaves),
-			static_cast<int>(comp->GridResolution),
-			static_cast<int>(comp->GridResolution));
-		Wui::Label(ctx, { startX + 152.0f, curY + 2.0f }, subTitle, theme.TextMuted, theme.FontSizeSmall);
+		const auto subTitle = Wui::TrFormat("panel.properties.water.grid", "{octaves} octaves | Grid {size}x{size}",
+			{ { "octaves", std::to_string(static_cast<int>(comp->WaveOctaves)) },
+			  { "size", std::to_string(static_cast<int>(comp->GridResolution)) } });
+		Wui::LiteralLabel(ctx, { startX + 152.0f, curY, contentW - 152.0f, 20.0f },
+			subTitle, theme.TextMuted, theme.FontSizeSmall);
 		curY += 26.0f;
 
 		const float fieldLabelW = 150.0f;
 		const float fieldControlW = contentW - fieldLabelW;
 
-		Wui::Label(ctx, { startX, curY + 2.0f }, "(Domain & Mesh):", theme.Accent, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX, curY + 2.0f }, Wui::Tr("panel.properties.water.domain", "Domain & Mesh:"), theme.Accent, theme.FontSizeSmall);
 		curY += 20.0f;
 
 		// Grid Resolution
-		Wui::Label(ctx, { startX, curY + 3.0f }, "(Tessellation):", theme.Text, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX, curY + 3.0f }, Wui::Tr("panel.properties.water.resolution", "Tessellation:"), theme.Text, theme.FontSizeSmall);
 		int64_t gridRes = comp->GridResolution;
 		if (Wui::DragInt(ctx, Wui::HashId("inspect.water.grid_res"),
 			{ startX + fieldLabelW, curY, fieldControlW, 22.0f }, gridRes, 8, 64, theme))
@@ -1972,14 +1997,14 @@ static uint32_t s_LODGenEntityId = 0;
 			if (changedFields) changedFields->push_back("GridResolution");
 			host.MarkDocumentDirty();
 		}
-		Wui::Tooltip(ctx, { startX, curY, contentW, 22.0f }, "Water mesh subdivisions per axis [8, 64]; higher values produce finer waves");
+		Wui::Tooltip(ctx, { startX, curY, contentW, 22.0f }, Wui::Tr("panel.properties.water.resolution.tip", "Water mesh subdivisions per axis [8, 64]; higher values produce finer waves"));
 		curY += 26.0f;
 
-		Wui::Label(ctx, { startX, curY + 2.0f }, "Gerstner (Wave Dynamics):", theme.Accent, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX, curY + 2.0f }, Wui::Tr("panel.properties.water.dynamics", "Gerstner (Wave Dynamics):"), theme.Accent, theme.FontSizeSmall);
 		curY += 20.0f;
 
 		// Wave Direction Angle
-		Wui::Label(ctx, { startX, curY + 3.0f }, "(Heading deg):", theme.Text, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX, curY + 3.0f }, Wui::Tr("panel.properties.water.heading", "Heading deg:"), theme.Text, theme.FontSizeSmall);
 		float waveHeading = comp->WaveDirectionAngle;
 		if (Wui::DragFloat(ctx, Wui::HashId("inspect.water.heading"),
 			{ startX + fieldLabelW, curY, fieldControlW, 22.0f }, waveHeading, 1.0f, 0.0f, 360.0f, theme))
@@ -1988,23 +2013,23 @@ static uint32_t s_LODGenEntityId = 0;
 			if (changedFields) changedFields->push_back("WaveDirectionAngle");
 			host.MarkDocumentDirty();
 		}
-		Wui::Tooltip(ctx, { startX, curY, contentW, 22.0f }, "Primary wave heading [0, 360] degrees");
+		Wui::Tooltip(ctx, { startX, curY, contentW, 22.0f }, Wui::Tr("panel.properties.water.heading.tip", "Primary wave heading [0, 360] degrees"));
 		curY += 26.0f;
 
 		// Wave Coupling to Atmospheric Wind
 		bool coupleWind = comp->WaveCouplingWind != 0;
 		if (Wui::Checkbox(ctx, Wui::HashId("inspect.water.chk_couple_wind"),
-			{ startX, curY, contentW, 20.0f }, "Couple Wave Heading to Atmospheric Wind", coupleWind, theme))
+			{ startX, curY, contentW, 20.0f }, Wui::Tr("panel.properties.water.wind", "Couple Wave Heading to Atmospheric Wind"), coupleWind, theme))
 		{
 			comp->WaveCouplingWind = coupleWind ? 1 : 0;
 			if (changedFields) changedFields->push_back("WaveCouplingWind");
 			host.MarkDocumentDirty();
 		}
-		Wui::Tooltip(ctx, { startX, curY, contentW, 20.0f }, "When enabled, wave direction and steepness are driven by the scene weather wind vector");
+		Wui::Tooltip(ctx, { startX, curY, contentW, 20.0f }, Wui::Tr("panel.properties.water.wind.tip", "When enabled, wave direction and steepness are driven by the scene weather wind vector"));
 		curY += 24.0f;
 
 		// Wave Steepness
-		Wui::Label(ctx, { startX, curY + 3.0f }, "(Steepness Q):", theme.Text, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX, curY + 3.0f }, Wui::Tr("panel.properties.water.steepness", "Steepness Q:"), theme.Text, theme.FontSizeSmall);
 		float steepness = comp->WaveSteepness;
 		if (Wui::DragFloat(ctx, Wui::HashId("inspect.water.steepness"),
 			{ startX + fieldLabelW, curY, fieldControlW, 22.0f }, steepness, 0.01f, 0.01f, 1.0f, theme))
@@ -2013,11 +2038,11 @@ static uint32_t s_LODGenEntityId = 0;
 			if (changedFields) changedFields->push_back("WaveSteepness");
 			host.MarkDocumentDirty();
 		}
-		Wui::Tooltip(ctx, { startX, curY, contentW, 22.0f }, "Gerstner [0.01, 1.0]");
+		Wui::Tooltip(ctx, { startX, curY, contentW, 22.0f }, Wui::Tr("panel.properties.water.steepness.tip", "Gerstner [0.01, 1.0]"));
 		curY += 26.0f;
 
 		// Wave Length
-		Wui::Label(ctx, { startX, curY + 3.0f }, "(Wavelength m):", theme.Text, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX, curY + 3.0f }, Wui::Tr("panel.properties.water.wavelength", "Wavelength m:"), theme.Text, theme.FontSizeSmall);
 		float waveLen = comp->WaveLength;
 		if (Wui::DragFloat(ctx, Wui::HashId("inspect.water.wavelength"),
 			{ startX + fieldLabelW, curY, fieldControlW, 22.0f }, waveLen, 0.5f, 1.0f, 300.0f, theme))
@@ -2026,11 +2051,11 @@ static uint32_t s_LODGenEntityId = 0;
 			if (changedFields) changedFields->push_back("WaveLength");
 			host.MarkDocumentDirty();
 		}
-		Wui::Tooltip(ctx, { startX, curY, contentW, 22.0f }, "Base wave length [1.0, 300.0] m");
+		Wui::Tooltip(ctx, { startX, curY, contentW, 22.0f }, Wui::Tr("panel.properties.water.wavelength.tip", "Base wave length [1.0, 300.0] m"));
 		curY += 26.0f;
 
 		// Wave Speed
-		Wui::Label(ctx, { startX, curY + 3.0f }, "(Wave Speed m/s):", theme.Text, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX, curY + 3.0f }, Wui::Tr("panel.properties.water.speed", "Wave Speed m/s:"), theme.Text, theme.FontSizeSmall);
 		float speed = comp->WaveSpeed;
 		if (Wui::DragFloat(ctx, Wui::HashId("inspect.water.wavespeed"),
 			{ startX + fieldLabelW, curY, fieldControlW, 22.0f }, speed, 0.1f, 0.1f, 30.0f, theme))
@@ -2039,11 +2064,11 @@ static uint32_t s_LODGenEntityId = 0;
 			if (changedFields) changedFields->push_back("WaveSpeed");
 			host.MarkDocumentDirty();
 		}
-		Wui::Tooltip(ctx, { startX, curY, contentW, 22.0f }, "Primary wave speed [0.1, 30.0] m/s");
+		Wui::Tooltip(ctx, { startX, curY, contentW, 22.0f }, Wui::Tr("panel.properties.water.speed.tip", "Primary wave speed [0.1, 30.0] m/s"));
 		curY += 26.0f;
 
 		// Wave Octaves
-		Wui::Label(ctx, { startX, curY + 3.0f }, "(Wave Octaves):", theme.Text, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX, curY + 3.0f }, Wui::Tr("panel.properties.water.octaves", "Wave Octaves:"), theme.Text, theme.FontSizeSmall);
 		int64_t octaves = comp->WaveOctaves;
 		if (Wui::DragInt(ctx, Wui::HashId("inspect.water.octaves"),
 			{ startX + fieldLabelW, curY, fieldControlW, 22.0f }, octaves, 1, 8, theme))
@@ -2052,14 +2077,14 @@ static uint32_t s_LODGenEntityId = 0;
 			if (changedFields) changedFields->push_back("WaveOctaves");
 			host.MarkDocumentDirty();
 		}
-		Wui::Tooltip(ctx, { startX, curY, contentW, 22.0f }, "Number of stacked Gerstner harmonics [1, 8]; more layers produce richer wave micro-surfaces.");
+		Wui::Tooltip(ctx, { startX, curY, contentW, 22.0f }, Wui::Tr("panel.properties.water.octaves.tip", "Number of stacked Gerstner harmonics [1, 8]; more layers produce richer wave micro-surfaces."));
 		curY += 30.0f;
 
-		Wui::Label(ctx, { startX, curY + 2.0f }, "(Optics & Material):", theme.Accent, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX, curY + 2.0f }, Wui::Tr("panel.properties.water.optics", "Optics & Material:"), theme.Accent, theme.FontSizeSmall);
 		curY += 20.0f;
 
 		// Water Color
-		Wui::Label(ctx, { startX, curY + 3.0f }, "(Absorption Tint):", theme.Text, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX, curY + 3.0f }, Wui::Tr("panel.properties.water.tint", "Absorption Tint:"), theme.Text, theme.FontSizeSmall);
 		const Wui::WuiRect clrRect { startX + fieldLabelW, curY, fieldControlW, 22.0f };
 		glm::vec4 curCol(comp->WaterColor.r, comp->WaterColor.g, comp->WaterColor.b, 1.0f);
 		if (Wui::ColorField(ctx, Wui::HashId("inspect.water.color"), clrRect, curCol, theme))
@@ -2068,11 +2093,11 @@ static uint32_t s_LODGenEntityId = 0;
 			if (changedFields) changedFields->push_back("WaterColor");
 			host.MarkDocumentDirty();
 		}
-		Wui::Tooltip(ctx, clrRect, "Beer-Lambert");
+		Wui::Tooltip(ctx, clrRect, Wui::Tr("panel.properties.water.tint.tip", "Beer-Lambert"));
 		curY += 26.0f;
 
 		// Water Clarity
-		Wui::Label(ctx, { startX, curY + 3.0f }, "(Clarity Depth m):", theme.Text, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX, curY + 3.0f }, Wui::Tr("panel.properties.water.clarity", "Clarity Depth m:"), theme.Text, theme.FontSizeSmall);
 		float clarity = comp->WaterClarity;
 		if (Wui::DragFloat(ctx, Wui::HashId("inspect.water.clarity"),
 			{ startX + fieldLabelW, curY, fieldControlW, 22.0f }, clarity, 0.2f, 0.1f, 100.0f, theme))
@@ -2081,13 +2106,13 @@ static uint32_t s_LODGenEntityId = 0;
 			if (changedFields) changedFields->push_back("WaterClarity");
 			host.MarkDocumentDirty();
 		}
-		Wui::Tooltip(ctx, { startX, curY, contentW, 22.0f }, "Water light extinction depth [0.1, 100.0] m");
+		Wui::Tooltip(ctx, { startX, curY, contentW, 22.0f }, Wui::Tr("panel.properties.water.clarity.tip", "Water light extinction depth [0.1, 100.0] m"));
 		curY += 26.0f;
 
 		// Enable Foam & Caustics
 		bool foam = comp->EnableFoam != 0;
 		if (Wui::Checkbox(ctx, Wui::HashId("inspect.water.chk_foam"),
-			{ startX, curY, contentW, 20.0f }, "Wave Crest Foam", foam, theme))
+			{ startX, curY, contentW, 20.0f }, Wui::Tr("panel.properties.water.foam", "Wave Crest Foam"), foam, theme))
 		{
 			comp->EnableFoam = foam ? 1 : 0;
 			if (changedFields) changedFields->push_back("EnableFoam");
@@ -2097,7 +2122,7 @@ static uint32_t s_LODGenEntityId = 0;
 
 		bool caustics = comp->EnableCaustics != 0;
 		if (Wui::Checkbox(ctx, Wui::HashId("inspect.water.chk_caustics"),
-			{ startX, curY, contentW, 20.0f }, "Caustics Projection", caustics, theme))
+			{ startX, curY, contentW, 20.0f }, Wui::Tr("panel.properties.water.caustics", "Caustics Projection"), caustics, theme))
 		{
 			comp->EnableCaustics = caustics ? 1 : 0;
 			if (changedFields) changedFields->push_back("EnableCaustics");
@@ -2105,12 +2130,12 @@ static uint32_t s_LODGenEntityId = 0;
 		}
 		curY += 28.0f;
 
-		Wui::Label(ctx, { startX, curY + 2.0f }, "(Hydrodynamics & Buoyancy):", theme.Accent, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX, curY + 2.0f }, Wui::Tr("panel.properties.water.hydro", "Hydrodynamics & Buoyancy:"), theme.Accent, theme.FontSizeSmall);
 		curY += 20.0f;
 
 		bool buoyancy = comp->EnableBuoyancy != 0;
 		if (Wui::Checkbox(ctx, Wui::HashId("inspect.water.chk_buoyancy"),
-			{ startX, curY, contentW, 20.0f }, "Enable Physics Buoyancy", buoyancy, theme))
+			{ startX, curY, contentW, 20.0f }, Wui::Tr("panel.properties.water.buoyancy", "Enable Physics Buoyancy"), buoyancy, theme))
 		{
 			comp->EnableBuoyancy = buoyancy ? 1 : 0;
 			if (changedFields) changedFields->push_back("EnableBuoyancy");
@@ -2128,11 +2153,11 @@ static uint32_t s_LODGenEntityId = 0;
 			if (changedFields) changedFields->push_back("FluidDensity");
 			host.MarkDocumentDirty();
 		}
-		Wui::Tooltip(ctx, { startX, curY, contentW, 22.0f }, "Fluid density (fresh water 1000, sea water 1025, heavy oil 900)");
+		Wui::Tooltip(ctx, { startX, curY, contentW, 22.0f }, Wui::Tr("panel.properties.water.density.tip", "Fluid density (fresh water 1000, sea water 1025, heavy oil 900)"));
 		curY += 26.0f;
 
 		// Fluid Damping
-		Wui::Label(ctx, { startX, curY + 3.0f }, "(Viscous Drag):", theme.Text, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX, curY + 3.0f }, Wui::Tr("panel.properties.water.drag", "Viscous Drag:"), theme.Text, theme.FontSizeSmall);
 		float damping = comp->FluidDamping;
 		if (Wui::DragFloat(ctx, Wui::HashId("inspect.water.damping"),
 			{ startX + fieldLabelW, curY, fieldControlW, 22.0f }, damping, 0.02f, 0.05f, 1.0f, theme))
@@ -2141,7 +2166,7 @@ static uint32_t s_LODGenEntityId = 0;
 			if (changedFields) changedFields->push_back("FluidDamping");
 			host.MarkDocumentDirty();
 		}
-		Wui::Tooltip(ctx, { startX, curY, contentW, 22.0f }, "Viscous drag coefficient in fluid [0.05, 1.0]");
+		Wui::Tooltip(ctx, { startX, curY, contentW, 22.0f }, Wui::Tr("panel.properties.water.drag.tip", "Viscous drag coefficient in fluid [0.05, 1.0]"));
 		curY += 30.0f;
 
 		const float cardH = 58.0f;
@@ -2166,8 +2191,8 @@ static uint32_t s_LODGenEntityId = 0;
 			"Density: {density} kg/m3 | Buoyancy: {state}",
 			{ { "density", densBuf }, { "state", buoyancyState } });
 
-		Wui::Label(ctx, { cardRect.X + 8.0f, cardRect.Y + 6.0f }, teleLine1, theme.Accent, 11.5f);
-		Wui::Label(ctx, { cardRect.X + 8.0f, cardRect.Y + 28.0f }, teleLine2,
+		Wui::LiteralLabel(ctx, { cardRect.X + 8.0f, cardRect.Y + 4.0f, cardRect.W - 16.0f, 20.0f }, teleLine1, theme.Accent, 11.5f);
+		Wui::LiteralLabel(ctx, { cardRect.X + 8.0f, cardRect.Y + 26.0f, cardRect.W - 16.0f, 20.0f }, teleLine2,
 			comp->EnableBuoyancy ? theme.Info : theme.TextMuted, 11.5f);
 
 		curY += cardH + 12.0f;
@@ -4166,7 +4191,7 @@ static uint32_t s_LODGenEntityId = 0;
 		const Wui::WuiRect telemetryRect { outInnerX, y, outInnerW, 18.0f };
 		const std::string clipped = Wui::EllipsizeMiddleToWidth(ctx, telemetryText, outInnerW, theme.FontSizeCaption);
 		Wui::Label(ctx, { outInnerX, y + 2.0f }, clipped, theme.TextMuted, theme.FontSizeCaption);
-		Wui::Tooltip(ctx, telemetryRect, telemetryTooltip);
+		Wui::Tooltip(ctx, telemetryRect, clipped == telemetryText ? telemetryTooltip : telemetryText + "\n" + telemetryTooltip);
 		y += 24.0f;
 
 		outNextY = y;
@@ -4189,11 +4214,12 @@ static uint32_t s_LODGenEntityId = 0;
 		const Wui::WuiRect cardRect { rect.X + pad, rect.Y + gap, std::max(140.0f, rect.W - pad * 2.0f), cardH };
 
 		const float flowSpeed = glm::length(comp.FlowVelocity);
-		const char* regime = (comp.BuoyancyScale >= 1.0f) ? "Floating" : "Sinking";
-		char telemetryBuf[160] = {};
-		std::snprintf(telemetryBuf, sizeof(telemetryBuf),
-			"%s | Density: %.0f kg/m3 | Water Y: %.2fm | Flow: %.1f m/s",
-			regime, comp.FluidDensity, comp.WaterLevelY, flowSpeed);
+		const auto telemetryBuf = Wui::TrFormat("panel.properties.buoyancy.telemetry",
+			"{state} | Density: {density} kg/m3 | Water Y: {height} m | Flow: {flow} m/s",
+			{ { "state", comp.BuoyancyScale >= 1.0f ? Wui::Tr("panel.properties.buoyancy.floating", "Floating")
+				: Wui::Tr("panel.properties.buoyancy.sinking", "Sinking") },
+			  { "density", FormatFloatText(comp.FluidDensity, 0) }, { "height", FormatFloatText(comp.WaterLevelY, 2) },
+			  { "flow", FormatFloatText(flowSpeed, 1) } });
 
 		float innerX = 0.0f, innerW = 0.0f, y = 0.0f;
 		BeginPhysicsInspectorCard(ctx, cardRect, theme.Info,
@@ -4269,11 +4295,11 @@ static uint32_t s_LODGenEntityId = 0;
 		const Wui::WuiRect cardRect { rect.X + pad, rect.Y + gap, std::max(140.0f, rect.W - pad * 2.0f), cardH };
 
 		const char* driveLabel = (comp.DriveMode == 1) ? "RWD" : ((comp.DriveMode == 2) ? "FWD" : "AWD");
-		const char* stateLabel = (comp.Enabled != 0) ? "Active" : "Disabled";
-		char telemetryBuf[160] = {};
-		std::snprintf(telemetryBuf, sizeof(telemetryBuf),
-			"Speed: %.1f km/h | Wheels: %u/4 | %s | %s",
-			comp.CurrentSpeedKmh, static_cast<unsigned>(comp.GroundedWheels), driveLabel, stateLabel);
+		const auto telemetryBuf = Wui::TrFormat("panel.properties.vehicle.telemetry",
+			"Speed: {speed} km/h | Wheels: {wheels}/4 | {drive} | {state}",
+			{ { "speed", FormatFloatText(comp.CurrentSpeedKmh, 1) }, { "wheels", std::to_string(comp.GroundedWheels) },
+			  { "drive", driveLabel }, { "state", comp.Enabled ? Wui::Tr("panel.properties.vehicle.active", "Active")
+				: Wui::Tr("panel.properties.vehicle.disabled", "Disabled") } });
 
 		float innerX = 0.0f, innerW = 0.0f, y = 0.0f;
 		BeginPhysicsInspectorCard(ctx, cardRect, theme.Accent,
@@ -6111,12 +6137,12 @@ static uint32_t s_LODGenEntityId = 0;
 		const float cardH = 116.0f;
 		const Wui::WuiRect cardRect { rect.X + pad, rect.Y + gap, std::max(140.0f, rect.W - pad * 2.0f), cardH };
 
-		const char* stateLabel = (comp.State == 0) ? "Kinematic" : ((comp.State == 2) ? "Powered" : "Dynamic");
-		const char* presetLabel = (comp.Preset == 1) ? "Quadruped" : ((comp.Preset == 2) ? "Chain" : "Humanoid");
-		char telemetryBuf[160] = {};
-		std::snprintf(telemetryBuf, sizeof(telemetryBuf),
-			"State: %s | Bones: %u | Max Sep: %.4fm | %s",
-			stateLabel, static_cast<unsigned>(comp.ActiveBoneCount), comp.CurrentMaxSeparation, presetLabel);
+		std::string stateLabel = (comp.State == 0) ? Wui::Tr("panel.properties.physics_summary.kinematic", "Kinematic") : ((comp.State == 2) ? Wui::Tr("panel.properties.physics_summary.powered", "Powered") : Wui::Tr("panel.properties.physics_summary.dynamic", "Dynamic"));
+		std::string presetLabel = (comp.Preset == 1) ? Wui::Tr("panel.properties.physics_summary.quadruped", "Quadruped") : ((comp.Preset == 2) ? Wui::Tr("panel.properties.physics_summary.chain", "Chain") : Wui::Tr("panel.properties.physics_summary.humanoid", "Humanoid"));
+		const auto telemetryBuf = Wui::TrFormat("panel.properties.ragdoll.telemetry",
+			"State: {state} | Bones: {bones} | Max Sep: {distance} m | {preset}",
+			{ { "state", stateLabel }, { "bones", std::to_string(comp.ActiveBoneCount) },
+			  { "distance", FormatFloatText(comp.CurrentMaxSeparation, 4) }, { "preset", presetLabel } });
 
 		float innerX = 0.0f, innerW = 0.0f, y = 0.0f;
 		BeginPhysicsInspectorCard(ctx, cardRect, theme.Warning,
@@ -6235,12 +6261,11 @@ static uint32_t s_LODGenEntityId = 0;
 		const float cardH = 88.0f;
 		const Wui::WuiRect cardRect { rect.X + pad, rect.Y + gap, std::max(140.0f, rect.W - pad * 2.0f), cardH };
 
-		const char* shapeLabel = (comp.ShapePreset == 1) ? "Cube" : ((comp.ShapePreset == 2) ? "Cloth" : "Sphere");
-		char telemetryBuf[160] = {};
-		std::snprintf(telemetryBuf, sizeof(telemetryBuf),
-			"Shape: %s | Grid: %u | Vol: %.2fx | Iters: %u",
-			shapeLabel, static_cast<unsigned>(comp.GridResolution), comp.CurrentVolumeRatio,
-			static_cast<unsigned>(comp.SolverIterations));
+		std::string shapeLabel = (comp.ShapePreset == 1) ? Wui::Tr("panel.properties.physics_summary.cube", "Cube") : ((comp.ShapePreset == 2) ? Wui::Tr("panel.properties.physics_summary.cloth", "Cloth") : Wui::Tr("panel.properties.physics_summary.sphere", "Sphere"));
+		const auto telemetryBuf = Wui::TrFormat("panel.properties.softbody.telemetry",
+			"Shape: {shape} | Grid: {grid} | Vol: {volume}x | Iters: {iterations}",
+			{ { "shape", shapeLabel }, { "grid", std::to_string(comp.GridResolution) },
+			  { "volume", FormatFloatText(comp.CurrentVolumeRatio, 2) }, { "iterations", std::to_string(comp.SolverIterations) } });
 
 		float innerX = 0.0f, innerW = 0.0f, rowY = 0.0f;
 		BeginPhysicsInspectorCard(ctx, cardRect, theme.Success,
@@ -6316,12 +6341,12 @@ static uint32_t s_LODGenEntityId = 0;
 		const float cardH = 116.0f;
 		const Wui::WuiRect cardRect { rect.X + pad, rect.Y + gap, std::max(140.0f, rect.W - pad * 2.0f), cardH };
 
-		const char* statusLabel = (comp.IsFractured != 0) ? "Shattered" : "Intact";
-		char telemetryBuf[160] = {};
-		std::snprintf(telemetryBuf, sizeof(telemetryBuf),
-			"Status: %s | Damage: %.1f / %.1f | Debris: %u / %u",
-			statusLabel, comp.AccumulatedDamage, comp.DamageThreshold,
-			static_cast<unsigned>(comp.SpawnedDebrisCount), static_cast<unsigned>(comp.ChunkCount));
+		std::string statusLabel = (comp.IsFractured != 0) ? Wui::Tr("panel.properties.physics_summary.shattered", "Shattered") : Wui::Tr("panel.properties.physics_summary.intact", "Intact");
+		const auto telemetryBuf = Wui::TrFormat("panel.properties.destructible.telemetry",
+			"Status: {state} | Damage: {damage} / {threshold} | Debris: {debris} / {count}",
+			{ { "state", statusLabel }, { "damage", FormatFloatText(comp.AccumulatedDamage, 1) },
+			  { "threshold", FormatFloatText(comp.DamageThreshold, 1) }, { "debris", std::to_string(comp.SpawnedDebrisCount) },
+			  { "count", std::to_string(comp.ChunkCount) } });
 
 		float innerX = 0.0f, innerW = 0.0f, rowY = 0.0f;
 		BeginPhysicsInspectorCard(ctx, cardRect, theme.Danger,
@@ -6453,23 +6478,23 @@ static uint32_t s_LODGenEntityId = 0;
 		const float cardH = 116.0f;
 		const Wui::WuiRect cardRect { rect.X + pad, rect.Y + gap, std::max(140.0f, rect.W - pad * 2.0f), cardH };
 
-		const char* kindName = "Fixed";
+		std::string kindName = Wui::Tr("panel.properties.physics_summary.fixed", "Fixed");
 		switch (comp.Type)
 		{
-		case JointComponent::JointKind::Distance: kindName = "Distance"; break;
-		case JointComponent::JointKind::Hinge: kindName = "Hinge"; break;
-		case JointComponent::JointKind::Slider: kindName = "Slider"; break;
-		case JointComponent::JointKind::Cone: kindName = "Cone"; break;
-		case JointComponent::JointKind::SwingTwist: kindName = "SwingTwist"; break;
-		case JointComponent::JointKind::SixDOF: kindName = "SixDOF"; break;
+		case JointComponent::JointKind::Distance: kindName = Wui::Tr("panel.properties.physics_summary.distance", "Distance"); break;
+		case JointComponent::JointKind::Hinge: kindName = Wui::Tr("panel.properties.physics_summary.hinge", "Hinge"); break;
+		case JointComponent::JointKind::Slider: kindName = Wui::Tr("panel.properties.physics_summary.slider", "Slider"); break;
+		case JointComponent::JointKind::Cone: kindName = Wui::Tr("panel.properties.physics_summary.cone", "Cone"); break;
+		case JointComponent::JointKind::SwingTwist: kindName = Wui::Tr("panel.properties.physics_summary.swingtwist", "SwingTwist"); break;
+		case JointComponent::JointKind::SixDOF: kindName = Wui::Tr("panel.properties.physics_summary.sixdof", "SixDOF"); break;
 		default: break;
 		}
-		const char* linkState = (comp.Connected != entt::null) ? "Linked" : "World Anchor";
-		char telemetryBuf[160] = {};
-		std::snprintf(telemetryBuf, sizeof(telemetryBuf),
-			"%s | %s | Motor: %s (v=%.1f, F=%.0f)",
-			kindName, linkState, comp.EnableMotor ? "ON" : "OFF",
-			comp.MotorTargetVelocity, comp.MotorMaxForce);
+		std::string linkState = (comp.Connected != entt::null) ? Wui::Tr("panel.properties.physics_summary.linked", "Linked") : Wui::Tr("panel.properties.physics_summary.world_anchor", "World Anchor");
+		const auto telemetryBuf = Wui::TrFormat("panel.properties.joint.telemetry",
+			"{kind} | {link} | Motor: {motor} (v={speed}, F={force})",
+			{ { "kind", kindName }, { "link", linkState }, { "motor", comp.EnableMotor
+				? Wui::Tr("panel.properties.joint.on", "On") : Wui::Tr("panel.properties.joint.off", "Off") },
+			  { "speed", FormatFloatText(comp.MotorTargetVelocity, 1) }, { "force", FormatFloatText(comp.MotorMaxForce, 0) } });
 
 		float innerX = 0.0f, innerW = 0.0f, rowY = 0.0f;
 		BeginPhysicsInspectorCard(ctx, cardRect, theme.Accent,
@@ -6720,7 +6745,7 @@ static uint32_t s_LODGenEntityId = 0;
 		const Wui::WuiRect badgeRect { startX, curY, 210.0f, 18.0f };
 		const Wui::WuiColor badgeBg { 0.35f, 0.30f, 0.08f, 0.35f };
 		const Wui::WuiColor badgeBorder { 0.95f, 0.80f, 0.20f, 0.90f };
-		Wui::Badge(ctx, badgeRect, "BIOME PCG GENERATOR", badgeBg, badgeBorder, theme, 10.5f, true, 3.0f);
+		Wui::Badge(ctx, badgeRect, Wui::Tr("panel.properties.pcg.title", "BIOME PCG GENERATOR"), badgeBg, badgeBorder, theme, 10.5f, true, 3.0f);
 		curY += 24.0f;
 
 		const Wui::WuiRect openBtnRect { startX, curY, contentW, 26.0f };
@@ -6733,10 +6758,10 @@ static uint32_t s_LODGenEntityId = 0;
 		{
 			host.OpenPcgEditorForEntity(entity, comp->RuleAsset.HasPath() ? StringPool::Get().PathOf(comp->RuleAsset.Path) : "");
 		}
-		Wui::Tooltip(ctx, openBtnRect, "Open PCG graph");
+		Wui::Tooltip(ctx, openBtnRect, Wui::Tr("panel.properties.pcg.open.tip", "Open PCG graph"));
 		curY += 32.0f;
 
-		Wui::Label(ctx, { startX, curY + 2.0f }, "PCG (.wpcggraph):", theme.Accent, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX, curY + 2.0f }, Wui::Tr("panel.properties.pcg.asset", "PCG (.wpcggraph):"), theme.Accent, theme.FontSizeSmall);
 		curY += 20.0f;
 
 		DrawAssetMember(host, ctx, { startX, curY, std::max(0.0f, contentW - 92.0f), 24.0f }, entity, *comp,
@@ -6769,40 +6794,56 @@ static uint32_t s_LODGenEntityId = 0;
 		curY += 28.0f;
 
 		const float halfW = (contentW - theme.PadSmall) * 0.5f;
-		Wui::Label(ctx, { startX, curY + 2.0f }, "Spatial generation range and sampling density:", theme.Text, theme.FontSizeSmall);
+		Wui::LiteralLabel(ctx, { startX, curY, contentW, 20.0f },
+			Wui::Tr("panel.properties.pcg.bounds", "Spatial generation range and sampling density:"), theme.Text, theme.FontSizeSmall);
 		curY += 20.0f;
 
-		Wui::Label(ctx, { startX, curY + 2.0f }, "(Radius m):", theme.TextMuted, theme.FontSizeSmall);
+		const auto radiusLabel = Wui::Tr("panel.properties.pcg.radius", "Radius m:");
+		const auto heightLabel = Wui::Tr("panel.properties.pcg.height", "Height m:");
+		const auto densityLabel = Wui::Tr("panel.properties.pcg.density", "Density:");
+		const auto clearanceLabel = Wui::Tr("panel.properties.pcg.clearance", "Road clearance (m):");
+		const float widestLabel = std::max({ ctx.MeasureTextWidth(radiusLabel, theme.FontSizeSmall),
+			ctx.MeasureTextWidth(heightLabel, theme.FontSizeSmall), ctx.MeasureTextWidth(densityLabel, theme.FontSizeSmall),
+			ctx.MeasureTextWidth(clearanceLabel, theme.FontSizeSmall) }) + theme.Pad;
+		const bool stackFields = halfW < widestLabel + 80.0f;
+		const float columnW = stackFields ? contentW : halfW;
+		const float labelW = std::min(widestLabel, std::max(0.0f, columnW * 0.55f));
+		const float fieldW = std::max(0.0f, columnW - labelW);
+		const float secondX = stackFields ? startX : startX + halfW + theme.PadSmall;
+
+		Wui::LiteralLabel(ctx, { startX, curY, labelW - theme.PadSmall, 24.0f }, radiusLabel, theme.TextMuted, theme.FontSizeSmall);
 		if (Wui::DragFloat(ctx, Wui::HashId("inspect.pcg.radius"),
-			{ startX + 130.0f, curY, halfW - 130.0f, 22.0f }, comp->BoundsRadius, 1.0f, 1.0f, 2000.0f, theme))
+			{ startX + labelW, curY, fieldW, 24.0f }, comp->BoundsRadius, 1.0f, 1.0f, 2000.0f, theme))
 		{
 			comp->BoundsRadius = std::clamp(comp->BoundsRadius, 1.0f, 2000.0f);
 			if (changedFields) changedFields->push_back("BoundsRadius");
 			if (!host.IsReadOnlyMode()) host.MarkDocumentDirty();
 		}
 
-		Wui::Label(ctx, { startX + halfW + theme.PadSmall, curY + 2.0f }, "(Height m):", theme.TextMuted, theme.FontSizeSmall);
+		if (stackFields) curY += 28.0f;
+		Wui::LiteralLabel(ctx, { secondX, curY, labelW - theme.PadSmall, 24.0f }, heightLabel, theme.TextMuted, theme.FontSizeSmall);
 		if (Wui::DragFloat(ctx, Wui::HashId("inspect.pcg.height"),
-			{ startX + halfW + theme.PadSmall + 130.0f, curY, halfW - 130.0f, 22.0f }, comp->BoundsHeight, 1.0f, 1.0f, 1000.0f, theme))
+			{ secondX + labelW, curY, fieldW, 24.0f }, comp->BoundsHeight, 1.0f, 1.0f, 1000.0f, theme))
 		{
 			comp->BoundsHeight = std::clamp(comp->BoundsHeight, 1.0f, 1000.0f);
 			if (changedFields) changedFields->push_back("BoundsHeight");
 			if (!host.IsReadOnlyMode()) host.MarkDocumentDirty();
 		}
-		curY += 26.0f;
+		curY += 28.0f;
 
-		Wui::Label(ctx, { startX, curY + 2.0f }, "(Density):", theme.TextMuted, theme.FontSizeSmall);
+		Wui::LiteralLabel(ctx, { startX, curY, labelW - theme.PadSmall, 24.0f }, densityLabel, theme.TextMuted, theme.FontSizeSmall);
 		if (Wui::DragFloat(ctx, Wui::HashId("inspect.pcg.density"),
-			{ startX + 130.0f, curY, halfW - 130.0f, 22.0f }, comp->DensityMultiplier, 0.05f, 0.05f, 10.0f, theme))
+			{ startX + labelW, curY, fieldW, 24.0f }, comp->DensityMultiplier, 0.05f, 0.05f, 10.0f, theme))
 		{
 			comp->DensityMultiplier = std::clamp(comp->DensityMultiplier, 0.05f, 10.0f);
 			if (changedFields) changedFields->push_back("DensityMultiplier");
 			if (!host.IsReadOnlyMode()) host.MarkDocumentDirty();
 		}
 
-		Wui::Label(ctx, { startX + halfW + theme.PadSmall, curY + 2.0f }, "Road clearance (m):", theme.TextMuted, theme.FontSizeSmall);
+		if (stackFields) curY += 28.0f;
+		Wui::LiteralLabel(ctx, { secondX, curY, labelW - theme.PadSmall, 24.0f }, clearanceLabel, theme.TextMuted, theme.FontSizeSmall);
 		if (Wui::DragFloat(ctx, Wui::HashId("inspect.pcg.clearance"),
-			{ startX + halfW + theme.PadSmall + 130.0f, curY, halfW - 130.0f, 22.0f }, comp->ClearanceMargin, 0.5f, 0.0f, 50.0f, theme))
+			{ secondX + labelW, curY, fieldW, 24.0f }, comp->ClearanceMargin, 0.5f, 0.0f, 50.0f, theme))
 		{
 			comp->ClearanceMargin = std::clamp(comp->ClearanceMargin, 0.0f, 50.0f);
 			if (changedFields) changedFields->push_back("ClearanceMargin");
@@ -6810,16 +6851,20 @@ static uint32_t s_LODGenEntityId = 0;
 		}
 		curY += 28.0f;
 
-		Wui::Label(ctx, { startX, curY + 2.0f }, "(Seed):", theme.TextMuted, theme.FontSizeSmall);
+		const auto randomSeed = Wui::Tr("panel.properties.pcg.random_seed", "Random seed");
+		const float seedLabelW = std::min(std::max(0.0f, contentW * 0.32f), 88.0f);
+		Wui::LiteralLabel(ctx, { startX, curY, seedLabelW - theme.PadSmall, 24.0f },
+			Wui::Tr("panel.properties.pcg.seed", "Seed:"), theme.TextMuted, theme.FontSizeSmall);
+		const float randomW = std::min(contentW * 0.40f, ctx.MeasureTextWidth(randomSeed, theme.FontSizeTitle) + 16.0f);
 		int64_t seedVal = static_cast<int64_t>(comp->Seed);
 		if (Wui::DragInt(ctx, Wui::HashId("inspect.pcg.seed"),
-			{ startX + 140.0f, curY, contentW - 225.0f, 22.0f }, seedVal, 0, 9999999, theme))
+			{ startX + seedLabelW, curY, std::max(0.0f, contentW - seedLabelW - randomW - 4.0f), 22.0f }, seedVal, 0, 9999999, theme))
 		{
 			comp->Seed = static_cast<uint32_t>(seedVal);
 			if (changedFields) changedFields->push_back("Seed");
 			if (!host.IsReadOnlyMode()) host.MarkDocumentDirty();
 		}
-		if (Wui::Button(ctx, Wui::HashId("inspect.pcg.btn_rand_seed"), { startX + contentW - 80.0f, curY, 80.0f, 22.0f }, "Random seed", theme))
+		if (Wui::Button(ctx, Wui::HashId("inspect.pcg.btn_rand_seed"), { startX + contentW - randomW, curY, randomW, 22.0f }, randomSeed, theme))
 		{
 			comp->Seed = static_cast<uint32_t>(rand() % 900000 + 10000);
 			if (changedFields) changedFields->push_back("Seed");
@@ -6827,18 +6872,22 @@ static uint32_t s_LODGenEntityId = 0;
 		}
 		curY += 26.0f;
 
+		const auto playLabel = Wui::Tr("panel.properties.pcg.play", "Generate on Play");
+		const auto wireLabel = Wui::Tr("panel.properties.pcg.wire", "Live viewport wireframe");
+		const bool stackFlags = std::max(ctx.MeasureTextWidth(playLabel, theme.FontSizeTitle),
+			ctx.MeasureTextWidth(wireLabel, theme.FontSizeTitle)) + 28.0f > halfW;
 		bool genOnPlay = comp->GenerateOnPlay != 0;
 		if (Wui::Checkbox(ctx, Wui::HashId("inspect.pcg.gen_on_play"),
-			{ startX, curY, halfW, 20.0f }, "Play", genOnPlay, theme))
+			{ startX, curY, stackFlags ? contentW : halfW, 20.0f }, playLabel, genOnPlay, theme))
 		{
 			comp->GenerateOnPlay = genOnPlay ? 1 : 0;
 			if (changedFields) changedFields->push_back("GenerateOnPlay");
 			if (!host.IsReadOnlyMode()) host.MarkDocumentDirty();
 		}
-
+		if (stackFlags) curY += 24.0f;
 		bool livePreview = comp->LivePreview != 0;
 		if (Wui::Checkbox(ctx, Wui::HashId("inspect.pcg.live_preview"),
-			{ startX + halfW + theme.PadSmall, curY, halfW, 20.0f }, "Real-time viewport wireframe", livePreview, theme))
+			{ stackFlags ? startX : startX + halfW + theme.PadSmall, curY, stackFlags ? contentW : halfW, 20.0f }, wireLabel, livePreview, theme))
 		{
 			comp->LivePreview = livePreview ? 1 : 0;
 			if (changedFields) changedFields->push_back("LivePreview");
@@ -6848,7 +6897,7 @@ static uint32_t s_LODGenEntityId = 0;
 
 		bool autoDeform = comp->AutoDeformTerrain != 0;
 		if (Wui::Checkbox(ctx, Wui::HashId("inspect.pcg.autodeform"),
-			{ startX, curY, contentW, 20.0f }, "Auto Deform Along Splines", autoDeform, theme))
+			{ startX, curY, contentW, 20.0f }, Wui::Tr("panel.properties.pcg.deform", "Auto Deform Along Splines"), autoDeform, theme))
 		{
 			comp->AutoDeformTerrain = autoDeform ? 1 : 0;
 			if (changedFields) changedFields->push_back("AutoDeformTerrain");
@@ -6856,8 +6905,12 @@ static uint32_t s_LODGenEntityId = 0;
 		}
 		curY += 28.0f;
 
+		const auto previewLabel = Wui::Tr("panel.properties.pcg.solve_preview", "1. Solve & Preview Points");
+		const auto bakeLabel = Wui::Tr("panel.properties.pcg.bake", "2. Bake instances to scene foliage");
+		const bool stackBake = std::max(ctx.MeasureTextWidth(previewLabel, theme.FontSizeTitle),
+			ctx.MeasureTextWidth(bakeLabel, theme.FontSizeTitle)) + 16.0f > halfW;
 		if (Wui::Button(ctx, Wui::HashId("inspect.pcg.btn_generate"),
-			{ startX, curY, halfW, 26.0f }, Wui::Tr("panel.properties.pcg.solve_preview", "1. Solve & Preview Points"), theme))
+			{ startX, curY, stackBake ? contentW : halfW, 24.0f }, previewLabel, theme))
 		{
 			Scene* scene = entity.GetScene();
 			if (scene)
@@ -6884,7 +6937,8 @@ static uint32_t s_LODGenEntityId = 0;
 		}
 
 		if (Wui::Button(ctx, Wui::HashId("inspect.pcg.btn_bake_instances"),
-			{ startX + halfW + theme.PadSmall, curY, halfW, 26.0f }, "2. Bake instances to scene foliage", theme))
+			{ stackBake ? startX : startX + halfW + theme.PadSmall, curY + (stackBake ? 28.0f : 0.0f),
+			  stackBake ? contentW : halfW, 24.0f }, bakeLabel, theme))
 		{
 			Scene* scene = entity.GetScene();
 			if (scene)
@@ -6932,10 +6986,10 @@ static uint32_t s_LODGenEntityId = 0;
 			}
 			if (!host.IsReadOnlyMode()) host.MarkDocumentDirty();
 		}
-		curY += 30.0f;
+		curY += stackBake ? 56.0f : 28.0f;
 
 		if (Wui::Button(ctx, Wui::HashId("inspect.pcg.btn_deform_spline"),
-			{ startX, curY, contentW, 24.0f }, "Automatically flatten and slope the terrain along the spline road", theme))
+			{ startX, curY, contentW, 24.0f }, Wui::Tr("panel.properties.pcg.flatten", "Automatically flatten and slope the terrain along the spline road"), theme))
 		{
 			Scene* scene = entity.GetScene();
 			if (scene)
@@ -6983,21 +7037,15 @@ static uint32_t s_LODGenEntityId = 0;
 		Wui::PanelBackground(ctx, cardRect, Wui::WuiColor{ 0.08f, 0.12f, 0.16f, 0.85f }, 4.0f);
 		Wui::HighlightOutline(ctx, cardRect, Wui::WuiColor{ 0.85f, 0.70f, 0.20f, 0.45f }, 4.0f, 1.0f);
 
-		char line1[128], line2[128];
-		if (g_PCGPreviewState.Active && g_PCGPreviewState.TargetEntity == static_cast<entt::entity>(entity))
-		{
-			std::snprintf(line1, sizeof(line1), ": %zu", g_PCGPreviewState.Points.size());
-			std::snprintf(line2, sizeof(line2), ": %.1fm | : %.1fm |",
-				comp->BoundsRadius, comp->BoundsHeight, comp->Seed);
-		}
-		else
-		{
-			std::snprintf(line1, sizeof(line1), "Point cloud status: pending (click the button above to preview)");
-			std::snprintf(line2, sizeof(line2), ": %.1fm | : %.1fm |",
-				comp->BoundsRadius, comp->BoundsHeight, comp->Seed);
-		}
-		Wui::Label(ctx, { startX + 8.0f, curY + 6.0f }, line1, theme.Text, theme.FontSizeSmall);
-		Wui::Label(ctx, { startX + 8.0f, curY + 30.0f }, line2, theme.TextMuted, theme.FontSizeSmall);
+		const auto line1 = g_PCGPreviewState.Active && g_PCGPreviewState.TargetEntity == static_cast<entt::entity>(entity)
+			? Wui::TrFormat("panel.properties.pcg.preview_count", "Preview points: {count}",
+				{ { "count", std::to_string(g_PCGPreviewState.Points.size()) } })
+			: Wui::Tr("panel.properties.pcg.pending", "No point preview yet. Use the preview button above.");
+		const auto line2 = Wui::TrFormat("panel.properties.pcg.summary", "Radius: {radius} m | Height: {height} m | Seed: {seed}",
+			{ { "radius", FormatFloatText(comp->BoundsRadius, 1) }, { "height", FormatFloatText(comp->BoundsHeight, 1) },
+			  { "seed", std::to_string(comp->Seed) } });
+		Wui::LiteralLabel(ctx, { startX + 8.0f, curY + 4.0f, contentW - 16.0f, 24.0f }, line1, theme.Text, theme.FontSizeSmall);
+		Wui::LiteralLabel(ctx, { startX + 8.0f, curY + 28.0f, contentW - 16.0f, 24.0f }, line2, theme.TextMuted, theme.FontSizeSmall);
 		curY += 66.0f;
 
 		return curY - rect.Y;
@@ -7337,13 +7385,13 @@ void LoadEQSPreset(uint8_t mode, EQSPreviewState& state)
 		const Wui::WuiRect badgeRect { startX, curY, 230.0f, 18.0f };
 		const Wui::WuiColor badgeBg { 0.08f, 0.35f, 0.25f, 0.35f };
 		const Wui::WuiColor badgeBorder { 0.20f, 0.90f, 0.65f, 0.90f };
-		Wui::Badge(ctx, badgeRect, "FOLIAGE PHYSICAL INTERACTION", badgeBg, badgeBorder, theme, 10.5f, true, 3.0f);
+		Wui::Badge(ctx, badgeRect, Wui::Tr("panel.properties.foliage_interaction.title", "FOLIAGE PHYSICAL INTERACTION"), badgeBg, badgeBorder, theme, 10.5f, true, 3.0f);
 		curY += 26.0f;
 
 		const float fieldLabelW = 120.0f;
 		const float fieldControlW = contentW - fieldLabelW;
 
-		Wui::Label(ctx, { startX, curY + 2.0f }, "(Radius):", theme.Text, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX, curY + 2.0f }, Wui::Tr("panel.properties.foliage_interaction.radius", "Radius:"), theme.Text, theme.FontSizeSmall);
 		if (Wui::DragFloat(ctx, Wui::HashId("inspect.foliage.radius"),
 			{ startX + fieldLabelW, curY, fieldControlW, 22.0f }, comp->PushRadius, 0.1f, 0.2f, 10.0f, theme))
 		{
@@ -7351,10 +7399,10 @@ void LoadEQSPreset(uint8_t mode, EQSPreviewState& state)
 			if (changedFields) changedFields->push_back("PushRadius");
 			if (!host.IsReadOnlyMode()) host.MarkDocumentDirty();
 		}
-		Wui::Tooltip(ctx, { startX + fieldLabelW, curY, fieldControlW, 22.0f }, "Displacement bend radius (0.2~10.0 m)");
+		Wui::Tooltip(ctx, { startX + fieldLabelW, curY, fieldControlW, 22.0f }, Wui::Tr("panel.properties.foliage_interaction.radius.tip", "Displacement bend radius (0.2~10.0 m)"));
 		curY += 26.0f;
 
-		Wui::Label(ctx, { startX, curY + 2.0f }, "(Strength):", theme.Text, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX, curY + 2.0f }, Wui::Tr("panel.properties.foliage_interaction.strength", "Strength:"), theme.Text, theme.FontSizeSmall);
 		if (Wui::DragFloat(ctx, Wui::HashId("inspect.foliage.strength"),
 			{ startX + fieldLabelW, curY, fieldControlW, 22.0f }, comp->PushStrength, 0.1f, 0.1f, 5.0f, theme))
 		{
@@ -7362,10 +7410,10 @@ void LoadEQSPreset(uint8_t mode, EQSPreviewState& state)
 			if (changedFields) changedFields->push_back("PushStrength");
 			if (!host.IsReadOnlyMode()) host.MarkDocumentDirty();
 		}
-		Wui::Tooltip(ctx, { startX + fieldLabelW, curY, fieldControlW, 22.0f }, "Displacement strength (0.1~5.0)");
+		Wui::Tooltip(ctx, { startX + fieldLabelW, curY, fieldControlW, 22.0f }, Wui::Tr("panel.properties.foliage_interaction.strength.tip", "Displacement strength (0.1~5.0)"));
 		curY += 26.0f;
 
-		Wui::Label(ctx, { startX, curY + 2.0f }, "(Recovery):", theme.Text, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX, curY + 2.0f }, Wui::Tr("panel.properties.foliage_interaction.recovery", "Recovery:"), theme.Text, theme.FontSizeSmall);
 		if (Wui::DragFloat(ctx, Wui::HashId("inspect.foliage.recovery"),
 			{ startX + fieldLabelW, curY, fieldControlW, 22.0f }, comp->RecoverySpeed, 0.2f, 0.5f, 20.0f, theme))
 		{
@@ -7373,12 +7421,12 @@ void LoadEQSPreset(uint8_t mode, EQSPreviewState& state)
 			if (changedFields) changedFields->push_back("RecoverySpeed");
 			if (!host.IsReadOnlyMode()) host.MarkDocumentDirty();
 		}
-		Wui::Tooltip(ctx, { startX + fieldLabelW, curY, fieldControlW, 22.0f }, "Spring recovery rate (0.5~20.0 /s)");
+		Wui::Tooltip(ctx, { startX + fieldLabelW, curY, fieldControlW, 22.0f }, Wui::Tr("panel.properties.foliage_interaction.recovery.tip", "Spring recovery rate (0.5~20.0 /s)"));
 		curY += 26.0f;
 
 		bool leaveTracks = comp->LeaveTracks != 0;
 		if (Wui::Checkbox(ctx, Wui::HashId("inspect.foliage.tracks"),
-			{ startX, curY, contentW, 20.0f }, "Leave Tracks", leaveTracks, theme))
+			{ startX, curY, contentW, 20.0f }, Wui::Tr("panel.properties.foliage_interaction.tracks", "Leave Tracks"), leaveTracks, theme))
 		{
 			comp->LeaveTracks = leaveTracks ? 1 : 0;
 			if (changedFields) changedFields->push_back("LeaveTracks");
@@ -7387,7 +7435,7 @@ void LoadEQSPreset(uint8_t mode, EQSPreviewState& state)
 		curY += 26.0f;
 
 		if (Wui::Button(ctx, Wui::HashId("inspect.foliage.btn_impulse"),
-			{ startX, curY, contentW, 24.0f }, "Simulate Push Impulse", theme))
+			{ startX, curY, contentW, 24.0f }, Wui::Tr("panel.properties.foliage_interaction.simulate", "Simulate Push Impulse"), theme))
 		{
 			const glm::vec3 entPos = entity.HasComponent<TransformComponent>()
 				? entity.GetComponent<TransformComponent>().Location : glm::vec3(0.0f);
@@ -7410,7 +7458,7 @@ void LoadEQSPreset(uint8_t mode, EQSPreviewState& state)
 		curY += 28.0f;
 
 		if (Wui::Button(ctx, Wui::HashId("inspect.foliage.btn_inject_wind"),
-			{ startX, curY, contentW, 24.0f }, "Inject Impulse to Foliage", theme))
+			{ startX, curY, contentW, 24.0f }, Wui::Tr("panel.properties.foliage_interaction.impulse", "Inject Impulse to Foliage"), theme))
 		{
 			const glm::vec3 entPos = entity.HasComponent<TransformComponent>()
 				? entity.GetComponent<TransformComponent>().Location : glm::vec3(0.0f);
@@ -7427,7 +7475,7 @@ void LoadEQSPreset(uint8_t mode, EQSPreviewState& state)
 
 		const size_t activeCells = FoliageInteractionSystem::GetActiveCellCount();
 		std::string line1;
-		char line2[128];
+		std::string line2;
 		if (g_FoliagePreviewState.Active && g_FoliagePreviewState.TargetEntity == static_cast<entt::entity>(entity))
 		{
 			const glm::vec3 d = g_FoliagePreviewState.Displacement;
@@ -7445,17 +7493,19 @@ void LoadEQSPreset(uint8_t mode, EQSPreviewState& state)
 					{ "mag", magBuf },
 					{ "cells", std::to_string(activeCells) }
 				});
-			std::snprintf(line2, sizeof(line2), "Physics: dynamic response  |  Trails: %s", comp->LeaveTracks ? "Recorded" : "Disabled");
+			line2 = comp->LeaveTracks ? Wui::Tr("panel.properties.foliage.recording", "Dynamic response | Trails: recorded")
+				: Wui::Tr("panel.properties.foliage.no_tracks", "Dynamic response | Trails: disabled");
 		}
 		else
 		{
 			line1 = Wui::TrFormat("panel.properties.foliage.tele_idle",
 				"Idle (Displacement: 0.00, 0.00, 0.00) | Active Cells: {cells}",
 				{ { "cells", std::to_string(activeCells) } });
-			std::snprintf(line2, sizeof(line2), "Damping recovery: %.1f /s  |  Radius: %.1f m", comp->RecoverySpeed, comp->PushRadius);
+			line2 = Wui::TrFormat("panel.properties.foliage.recovery", "Damping recovery: {speed} /s | Radius: {radius} m",
+				{ { "speed", FormatFloatText(comp->RecoverySpeed, 1) }, { "radius", FormatFloatText(comp->PushRadius, 1) } });
 		}
-		Wui::Label(ctx, { startX + 8.0f, curY + 8.0f }, line1, theme.Accent, theme.FontSizeBody);
-		Wui::Label(ctx, { startX + 8.0f, curY + 34.0f }, line2, theme.TextMuted, theme.FontSizeSmall);
+		Wui::LiteralLabel(ctx, { startX + 8.0f, curY + 4.0f, contentW - 16.0f, 24.0f }, line1, theme.Accent, theme.FontSizeBody);
+		Wui::LiteralLabel(ctx, { startX + 8.0f, curY + 32.0f, contentW - 16.0f, 24.0f }, line2, theme.TextMuted, theme.FontSizeSmall);
 		curY += 72.0f;
 
 		return curY - rect.Y;
@@ -8459,23 +8509,30 @@ float PropertiesPanel::DrawPhysicsMaterialInspector(Wui::WuiContext& ctx, const 
 
 		if (!currentPath.empty())
 		{
-			const float btnW = 160.0f;
-			const Wui::WuiRect editBtnRect { rect.X + 8.0f, y, btnW, 22.0f };
-			Wui::Tooltip(ctx, editBtnRect, "Open this asset in the Physics Material Editor for fine-tuning");
-			if (Wui::Button(ctx, Wui::HashId("pmat.inspector.open"), editBtnRect, "[Edit] Open Physics Material Editor", theme))
+			const auto editLabel = Wui::Tr("panel.properties.physics_material.edit", "Open Physics Material Editor");
+			const auto syncLabel = Wui::Tr("panel.properties.pmat.sync", "Sync from Asset");
+			const float editW = ctx.MeasureTextWidth(editLabel, theme.FontSizeTitle) + 16.0f;
+			const float syncW = ctx.MeasureTextWidth(syncLabel, theme.FontSizeTitle) + 16.0f;
+			const float available = std::max(0.0f, rect.W - 16.0f);
+			const bool stacked = editW + syncW + 4.0f > available;
+			const Wui::WuiRect editBtnRect { rect.X + 8.0f, y, stacked ? available : editW, 24.0f };
+			Wui::Tooltip(ctx, editBtnRect, Wui::Tr("panel.properties.physics_material.edit.tip", "Open this asset in the Physics Material Editor for fine-tuning"));
+			if (Wui::Button(ctx, Wui::HashId("pmat.inspector.open"), editBtnRect, editLabel, theme))
 			{
 				m_Host.OpenPhysicsMaterialEditor(currentPath);
 			}
 
-			const Wui::WuiRect syncBtnRect { rect.X + 8.0f + btnW + 6.0f, y, 130.0f, 22.0f };
+			if (stacked) y += 28.0f;
+			const Wui::WuiRect syncBtnRect { editBtnRect.X + (stacked ? 0.0f : editW + 4.0f), y,
+				stacked ? available : syncW, 24.0f };
 			if (Wui::ButtonEx(ctx, Wui::HashId("pmat.inspector.sync"), syncBtnRect,
-				Wui::Tr("panel.properties.pmat.sync", "Sync from Asset"), theme, !m_ReadOnly, false,
+				syncLabel, theme, !m_ReadOnly, false,
 				Wui::Tr("panel.properties.pmat.sync.tip", "Reload friction and restitution values from the asset.")))
 			{
 				m_AssetBefore = Schema::ReadStructValue(schema, instance);
 				syncMaterial();
 			}
-			y += 26.0f;
+			y += 28.0f;
 		}
 	}
 
@@ -8508,10 +8565,13 @@ float PropertiesPanel::DrawAudioSourceInspector(Wui::WuiContext& ctx, const Wui:
 		std::max(0.0f, rect.W - 24.0f), theme.FontSizeSmall), hasSound ? theme.Accent : theme.TextMuted, theme.FontSizeSmall);
 	y += 22.0f;
 
-	const Wui::WuiRect btnPlay { rect.X + 12.0f, y, 80.0f, 24.0f };
-	const Wui::WuiRect btnStop { rect.X + 98.0f, y, 80.0f, 24.0f };
+	const InspectorPresetGrid audioGrid(rect, y, 3, 80.0f);
+	const auto btnPlay = audioGrid.Cell(0);
+	const auto btnStop = audioGrid.Cell(1);
 
-	std::string playTooltip = hasSound ? ("Preview sound: " + soundEventId) : "No sound assigned. Bind a sound asset first.";
+	const std::string playTooltip = hasSound
+		? Wui::TrFormat("panel.properties.audio.preview.tip", "Preview sound: {sound}", { { "sound", soundEventId } })
+		: Wui::Tr("panel.properties.audio.empty.tip", "No sound assigned. Bind a sound asset first.");
 
 	Wui::Tooltip(ctx, btnPlay, playTooltip);
 	if (Wui::Button(ctx, Wui::HashId("prop.audiosrc.play"), btnPlay, Wui::Tr("panel.properties.audio.preview", "Preview"), theme))
@@ -8530,13 +8590,13 @@ float PropertiesPanel::DrawAudioSourceInspector(Wui::WuiContext& ctx, const Wui:
 		}
 	}
 
-	Wui::Tooltip(ctx, btnStop, "Stop sound preview");
+	Wui::Tooltip(ctx, btnStop, Wui::Tr("panel.properties.audio.stop.tip", "Stop sound preview"));
 	if (Wui::Button(ctx, Wui::HashId("prop.audiosrc.stop"), btnStop, Wui::Tr("panel.properties.audio.stop", "Stop"), theme))
 	{
 		Audio::AudioSystem::Get().StopAll(0.05f);
 	}
 
-	const Wui::WuiRect btnEdit { rect.X + 184.0f, y, 96.0f, 24.0f };
+	const auto btnEdit = audioGrid.Cell(2);
 	if (Wui::ButtonEx(ctx, Wui::HashId("prop.audiosrc.edit"), btnEdit,
 		Wui::Tr("panel.properties.audio.edit_event", "Edit Event"), theme, !hasSound || event, false, ".wsound"))
 	{
@@ -8550,7 +8610,7 @@ float PropertiesPanel::DrawAudioSourceInspector(Wui::WuiContext& ctx, const Wui:
 		}
 	}
 
-	float curY = y + 30.0f;
+	float curY = audioGrid.Bottom();
 	float noticeY = curY + 4.0f;
 	if (hasSound)
 	{
@@ -8573,67 +8633,68 @@ float PropertiesPanel::DrawSpriteInspector(Wui::WuiContext& ctx, const Wui::WuiR
 	if (!sprite) return height;
 
 	// Pivot Presets
-	Wui::Label(ctx, { rect.X + 12.0f, y + 2.0f }, "(Pivot Presets):", theme.TextMuted, 11.5f);
+	Wui::Label(ctx, { rect.X + 12.0f, y + 2.0f }, Wui::Tr("panel.properties.sprite.pivot", "Pivot Presets:"), theme.TextMuted, 11.5f);
 	y += 20.0f;
 
-	const float btnW = 90.0f;
-	const float btnH = 22.0f;
-	const Wui::WuiRect btnCenter { rect.X + 12.0f, y, btnW, btnH };
-	const Wui::WuiRect btnFoot   { rect.X + 108.0f, y, btnW, btnH };
-	const Wui::WuiRect btnTopLeft{ rect.X + 204.0f, y, btnW, btnH };
+	const InspectorPresetGrid pivotGrid(rect, y, 3, 76.0f);
+	const auto btnCenter = pivotGrid.Cell(0);
+	const auto btnFoot = pivotGrid.Cell(1);
+	const auto btnTopLeft = pivotGrid.Cell(2);
 
-	Wui::Tooltip(ctx, btnCenter, "Set to geometric center (0.5, 0.5)");
-	if (Wui::Button(ctx, Wui::HashId("prop.sprite.pivot_center"), btnCenter, "Center (0.5, 0.5)", theme))
+	Wui::Tooltip(ctx, btnCenter, Wui::Tr("panel.properties.sprite.center.tip", "Set to geometric center (0.5, 0.5)"));
+	if (Wui::Button(ctx, Wui::HashId("prop.sprite.pivot_center"), btnCenter, Wui::Tr("panel.properties.sprite.center", "Center (0.5, 0.5)"), theme))
 	{
 		sprite->Pivot = { 0.5f, 0.5f };
 		if (changedFields) changedFields->push_back("Pivot");
 	}
 
-	Wui::Tooltip(ctx, btnFoot, "Set to feet center (0.5, 0.0) - for characters standing on the ground");
-	if (Wui::Button(ctx, Wui::HashId("prop.sprite.pivot_foot"), btnFoot, "Feet (0.5, 0.0)", theme))
+	Wui::Tooltip(ctx, btnFoot, Wui::Tr("panel.properties.sprite.feet.tip", "Set to feet center (0.5, 0.0) - for characters standing on the ground"));
+	if (Wui::Button(ctx, Wui::HashId("prop.sprite.pivot_foot"), btnFoot, Wui::Tr("panel.properties.sprite.feet", "Feet (0.5, 0.0)"), theme))
 	{
 		sprite->Pivot = { 0.5f, 0.0f };
 		if (changedFields) changedFields->push_back("Pivot");
 	}
 
-	Wui::Tooltip(ctx, btnTopLeft, "Set top-left (0.0, 1.0) for UI or grid tiles");
-	if (Wui::Button(ctx, Wui::HashId("prop.sprite.pivot_topleft"), btnTopLeft, "Top-Left (0.0, 1.0)", theme))
+	Wui::Tooltip(ctx, btnTopLeft, Wui::Tr("panel.properties.sprite.top_left.tip", "Set top-left (0.0, 1.0) for UI or grid tiles"));
+	if (Wui::Button(ctx, Wui::HashId("prop.sprite.pivot_topleft"), btnTopLeft, Wui::Tr("panel.properties.sprite.top_left", "Top-Left (0.0, 1.0)"), theme))
 	{
 		sprite->Pivot = { 0.0f, 1.0f };
 		if (changedFields) changedFields->push_back("Pivot");
 	}
-	y += 28.0f;
+	y = pivotGrid.Bottom();
 
 	// Quick Flip Toggles
-	Wui::Label(ctx, { rect.X + 12.0f, y + 2.0f }, "(Quick Flip):", theme.TextMuted, 11.5f);
+	Wui::Label(ctx, { rect.X + 12.0f, y + 2.0f }, Wui::Tr("panel.properties.sprite.flip", "Quick Flip:"), theme.TextMuted, 11.5f);
 	y += 20.0f;
 
-	const Wui::WuiRect btnFlipX { rect.X + 12.0f, y, 110.0f, btnH };
-	const Wui::WuiRect btnFlipY { rect.X + 128.0f, y, 110.0f, btnH };
+	const InspectorPresetGrid flipGrid(rect, y, 2, 80.0f);
+	const auto btnFlipX = flipGrid.Cell(0);
+	const auto btnFlipY = flipGrid.Cell(1);
 
-	std::string flipXText = sprite->FlipX ? "[OK] X" : "X";
-	if (Wui::Button(ctx, Wui::HashId("prop.sprite.flip_x"), btnFlipX, flipXText, theme))
+	std::string flipXText = Wui::Tr("panel.properties.sprite.flip_x", "Flip X");
+	if (Wui::ButtonEx(ctx, Wui::HashId("prop.sprite.flip_x"), btnFlipX, flipXText, theme, true, sprite->FlipX, {}))
 	{
 		sprite->FlipX = !sprite->FlipX;
 		if (changedFields) changedFields->push_back("FlipX");
 	}
 
-	std::string flipYText = sprite->FlipY ? "[OK] Y" : "Y";
-	if (Wui::Button(ctx, Wui::HashId("prop.sprite.flip_y"), btnFlipY, flipYText, theme))
+	std::string flipYText = Wui::Tr("panel.properties.sprite.flip_y", "Flip Y");
+	if (Wui::ButtonEx(ctx, Wui::HashId("prop.sprite.flip_y"), btnFlipY, flipYText, theme, true, sprite->FlipY, {}))
 	{
 		sprite->FlipY = !sprite->FlipY;
 		if (changedFields) changedFields->push_back("FlipY");
 	}
-	y += 28.0f;
+	y = flipGrid.Bottom();
 
 	// Quick Sorting Layer Presets
-	Wui::Label(ctx, { rect.X + 12.0f, y + 2.0f }, "(Sorting Layer):", theme.TextMuted, 11.5f);
+	Wui::Label(ctx, { rect.X + 12.0f, y + 2.0f }, Wui::Tr("panel.properties.sprite.sorting", "Sorting Layer:"), theme.TextMuted, 11.5f);
 	y += 20.0f;
 
-	const Wui::WuiRect btnLyrBg  { rect.X + 12.0f, y, 70.0f, btnH };
-	const Wui::WuiRect btnLyrDef { rect.X + 88.0f, y, 70.0f, btnH };
-	const Wui::WuiRect btnLyrEnt { rect.X + 164.0f, y, 70.0f, btnH };
-	const Wui::WuiRect btnLyrFg  { rect.X + 240.0f, y, 70.0f, btnH };
+	const InspectorPresetGrid layerGrid(rect, y, 4, 48.0f);
+	const auto btnLyrBg = layerGrid.Cell(0);
+	const auto btnLyrDef = layerGrid.Cell(1);
+	const auto btnLyrEnt = layerGrid.Cell(2);
+	const auto btnLyrFg = layerGrid.Cell(3);
 
 	if (Wui::Button(ctx, Wui::HashId("prop.sprite.lyr_bg"), btnLyrBg, "-10", theme))
 	{
@@ -8655,7 +8716,7 @@ float PropertiesPanel::DrawSpriteInspector(Wui::WuiContext& ctx, const Wui::WuiR
 		sprite->SortingLayer = 20;
 		if (changedFields) changedFields->push_back("SortingLayer");
 	}
-	y += 28.0f;
+	y = layerGrid.Bottom();
 
 	return (y + 10.0f) - rect.Y;
 }
@@ -8671,33 +8732,32 @@ float PropertiesPanel::DrawCapsuleCollider2DInspector(Wui::WuiContext& ctx, cons
 	auto* cap = static_cast<World::CapsuleCollider2DComponent*>(instance);
 	if (!cap) return height;
 
-	Wui::Label(ctx, { rect.X + 12.0f, y + 2.0f }, "(Direction):", theme.TextMuted, 11.5f);
+	Wui::Label(ctx, { rect.X + 12.0f, y + 2.0f }, Wui::Tr("panel.properties.collider2d.direction", "Direction:"), theme.TextMuted, 11.5f);
 	y += 20.0f;
 
-	const float btnW = 100.0f;
-	const float btnH = 22.0f;
-	const Wui::WuiRect btnVert { rect.X + 12.0f, y, btnW, btnH };
-	const Wui::WuiRect btnHoriz{ rect.X + 118.0f, y, btnW, btnH };
+	const InspectorPresetGrid directionGrid(rect, y, 2, 92.0f);
+	const auto btnVert = directionGrid.Cell(0);
+	const auto btnHoriz = directionGrid.Cell(1);
 
-	std::string vertText = cap->Direction == 0 ? "[OK] Vertical" : "Vertical";
-	if (Wui::Button(ctx, Wui::HashId("prop.cap2d.vert"), btnVert, vertText, theme))
+	std::string vertText = Wui::Tr("panel.properties.collider2d.vertical", "Vertical");
+	if (Wui::ButtonEx(ctx, Wui::HashId("prop.cap2d.vert"), btnVert, vertText, theme, true, cap->Direction == 0, {}))
 	{
 		cap->Direction = 0;
 		if (changedFields) changedFields->push_back("Direction");
 	}
 
-	std::string horizText = cap->Direction == 1 ? "[OK] Horizontal" : "Horizontal";
-	if (Wui::Button(ctx, Wui::HashId("prop.cap2d.horiz"), btnHoriz, horizText, theme))
+	std::string horizText = Wui::Tr("panel.properties.collider2d.horizontal", "Horizontal");
+	if (Wui::ButtonEx(ctx, Wui::HashId("prop.cap2d.horiz"), btnHoriz, horizText, theme, true, cap->Direction == 1, {}))
 	{
 		cap->Direction = 1;
 		if (changedFields) changedFields->push_back("Direction");
 	}
-	y += 28.0f;
+	y = directionGrid.Bottom();
 
 	const bool editingCollider = m_Host.IsEditingCollider();
 	const Wui::WuiRect btnEditCol { rect.X + 12.0f, y, std::min(220.0f, rect.W - 24.0f), 24.0f };
 	std::string editColText = editingCollider ? Wui::Tr("panel.properties.collider2d.done_editing", "Done Editing") : Wui::Tr("panel.properties.collider2d.edit_collider", "Edit Collider");
-	Wui::Tooltip(ctx, btnEditCol, "Edit the capsule collider in the viewport");
+	Wui::Tooltip(ctx, btnEditCol, Wui::Tr("panel.properties.collider2d.capsule.tip", "Edit the capsule collider in the viewport"));
 	if (Wui::Button(ctx, Wui::HashId("prop.cap2d.edit"), btnEditCol, editColText, theme))
 	{
 		m_Host.SetEditingCollider(!editingCollider);
@@ -8718,7 +8778,7 @@ float PropertiesPanel::DrawBoxCollider2DInspector(Wui::WuiContext& ctx, const Wu
 	const bool editingCollider = m_Host.IsEditingCollider();
 	const Wui::WuiRect btnEditCol { rect.X + 12.0f, y, std::min(220.0f, rect.W - 24.0f), 24.0f };
 	std::string editColText = editingCollider ? Wui::Tr("panel.properties.collider2d.done_editing", "Done Editing") : Wui::Tr("panel.properties.collider2d.edit_collider", "Edit Collider");
-	Wui::Tooltip(ctx, btnEditCol, "Edit the box collider in the viewport");
+	Wui::Tooltip(ctx, btnEditCol, Wui::Tr("panel.properties.collider2d.box.tip", "Edit the box collider in the viewport"));
 	if (Wui::Button(ctx, Wui::HashId("prop.box2d.edit"), btnEditCol, editColText, theme))
 	{
 		m_Host.SetEditingCollider(!editingCollider);
@@ -8739,7 +8799,7 @@ float PropertiesPanel::DrawCircleCollider2DInspector(Wui::WuiContext& ctx, const
 	const bool editingCollider = m_Host.IsEditingCollider();
 	const Wui::WuiRect btnEditCol { rect.X + 12.0f, y, std::min(220.0f, rect.W - 24.0f), 24.0f };
 	std::string editColText = editingCollider ? Wui::Tr("panel.properties.collider2d.done_editing", "Done Editing") : Wui::Tr("panel.properties.collider2d.edit_collider", "Edit Collider");
-	Wui::Tooltip(ctx, btnEditCol, "Edit the circle collider in the viewport");
+	Wui::Tooltip(ctx, btnEditCol, Wui::Tr("panel.properties.collider2d.circle.tip", "Edit the circle collider in the viewport"));
 	if (Wui::Button(ctx, Wui::HashId("prop.circle2d.edit"), btnEditCol, editColText, theme))
 	{
 		m_Host.SetEditingCollider(!editingCollider);
@@ -8760,15 +8820,14 @@ float PropertiesPanel::DrawSpriteAnimatorInspector(Wui::WuiContext& ctx, const W
 	auto* anim = static_cast<World::SpriteAnimatorComponent*>(instance);
 	if (!anim) return height;
 
-	Wui::Label(ctx, { rect.X + 12.0f, y + 2.0f }, "(Playback Controls):", theme.TextMuted, 11.5f);
+	Wui::Label(ctx, { rect.X + 12.0f, y + 2.0f }, Wui::Tr("panel.properties.sprite_anim.controls", "Playback Controls:"), theme.TextMuted, 11.5f);
 	y += 20.0f;
 
-	const float btnW = 80.0f;
-	const float btnH = 22.0f;
-	const Wui::WuiRect btnPlay { rect.X + 12.0f, y, btnW, btnH };
-	const Wui::WuiRect btnReset{ rect.X + 98.0f, y, btnW, btnH };
+	const InspectorPresetGrid playbackGrid(rect, y, 2, 76.0f);
+	const auto btnPlay = playbackGrid.Cell(0);
+	const auto btnReset = playbackGrid.Cell(1);
 
-	std::string playText = anim->Playing ? Wui::Tr("panel.properties.sprite_anim.pause", "|| Pause") : Wui::Tr("panel.properties.sprite_anim.play", "Play");
+	std::string playText = anim->Playing ? Wui::Tr("panel.properties.sprite_anim.pause", "Pause") : Wui::Tr("panel.properties.sprite_anim.play", "Play");
 	if (Wui::Button(ctx, Wui::HashId("prop.anim.play"), btnPlay, playText, theme))
 	{
 		anim->Playing = !anim->Playing;
@@ -8783,36 +8842,37 @@ float PropertiesPanel::DrawSpriteAnimatorInspector(Wui::WuiContext& ctx, const W
 		anim->Finished = false;
 		if (changedFields) { changedFields->push_back("CurrentTime"); changedFields->push_back("CurrentFrame"); }
 	}
-	y += 28.0f;
+	y = playbackGrid.Bottom();
 
-	Wui::Label(ctx, { rect.X + 12.0f, y + 2.0f }, "(Loop Mode):", theme.TextMuted, 11.5f);
+	Wui::Label(ctx, { rect.X + 12.0f, y + 2.0f }, Wui::Tr("panel.properties.sprite_anim.mode", "Loop Mode:"), theme.TextMuted, 11.5f);
 	y += 20.0f;
 
-	const Wui::WuiRect btnLoop { rect.X + 12.0f, y, 70.0f, btnH };
-	const Wui::WuiRect btnOnce { rect.X + 88.0f, y, 70.0f, btnH };
-	const Wui::WuiRect btnPing { rect.X + 164.0f, y, 80.0f, btnH };
+	const InspectorPresetGrid loopGrid(rect, y, 3, 76.0f);
+	const auto btnLoop = loopGrid.Cell(0);
+	const auto btnOnce = loopGrid.Cell(1);
+	const auto btnPing = loopGrid.Cell(2);
 
-	std::string loopStr = anim->LoopMode == 0 ? "[OK]" : "Loop";
-	if (Wui::Button(ctx, Wui::HashId("prop.anim.mode_loop"), btnLoop, loopStr, theme))
+	std::string loopStr = Wui::Tr("panel.properties.sprite_anim.loop", "Loop");
+	if (Wui::ButtonEx(ctx, Wui::HashId("prop.anim.mode_loop"), btnLoop, loopStr, theme, true, anim->LoopMode == 0, {}))
 	{
 		anim->LoopMode = 0;
 		if (changedFields) changedFields->push_back("LoopMode");
 	}
 
-	std::string onceStr = anim->LoopMode == 1 ? "[OK]" : "One-shot";
-	if (Wui::Button(ctx, Wui::HashId("prop.anim.mode_once"), btnOnce, onceStr, theme))
+	std::string onceStr = Wui::Tr("panel.properties.sprite_anim.once", "One-shot");
+	if (Wui::ButtonEx(ctx, Wui::HashId("prop.anim.mode_once"), btnOnce, onceStr, theme, true, anim->LoopMode == 1, {}))
 	{
 		anim->LoopMode = 1;
 		if (changedFields) changedFields->push_back("LoopMode");
 	}
 
-	std::string pingStr = anim->LoopMode == 2 ? "[OK]" : "Ping-pong";
-	if (Wui::Button(ctx, Wui::HashId("prop.anim.mode_ping"), btnPing, pingStr, theme))
+	std::string pingStr = Wui::Tr("panel.properties.sprite_anim.ping", "Ping-pong");
+	if (Wui::ButtonEx(ctx, Wui::HashId("prop.anim.mode_ping"), btnPing, pingStr, theme, true, anim->LoopMode == 2, {}))
 	{
 		anim->LoopMode = 2;
 		if (changedFields) changedFields->push_back("LoopMode");
 	}
-	y += 28.0f;
+	y = loopGrid.Bottom();
 
 	std::string statusMsg = anim->Playing
 		? Wui::TrFormat("panel.properties.sprite_anim.playing", "Playing | Progress: {time}s | Frame {frame}", { { "time", std::to_string(anim->CurrentTime).substr(0, 4) }, { "frame", std::to_string(anim->CurrentFrame) } })
@@ -8839,36 +8899,35 @@ float PropertiesPanel::DrawFreeformLight2DInspector(Wui::WuiContext& ctx, const 
 	Wui::Label(ctx, { rect.X + 12.0f, y + 2.0f }, summary, theme.TextMuted, 11.5f);
 	y += 20.0f;
 
-	const float btnW = 96.0f;
-	const float btnH = 22.0f;
-	const Wui::WuiRect btnTrapezoid { rect.X + 12.0f, y, btnW, btnH };
-	const Wui::WuiRect btnCone      { rect.X + 114.0f, y, btnW, btnH };
-	const Wui::WuiRect btnDiamond   { rect.X + 216.0f, y, btnW, btnH };
+	const InspectorPresetGrid lightGrid(rect, y, 3, 100.0f);
+	const auto btnTrapezoid = lightGrid.Cell(0);
+	const auto btnCone = lightGrid.Cell(1);
+	const auto btnDiamond = lightGrid.Cell(2);
 
-		Wui::Tooltip(ctx, btnTrapezoid, "Trapezoid preset: -1,-0.7;1,-0.7;0.6,0.8;-0.6,0.8");
-	if (Wui::Button(ctx, Wui::HashId("prop.freeform.preset_trapezoid"), btnTrapezoid, "[Size] Trapezoid Light Area", theme))
+		Wui::Tooltip(ctx, btnTrapezoid, Wui::Tr("panel.properties.freeform2d.trapezoid.tip", "Trapezoid preset: -1,-0.7;1,-0.7;0.6,0.8;-0.6,0.8"));
+	if (Wui::Button(ctx, Wui::HashId("prop.freeform.preset_trapezoid"), btnTrapezoid, Wui::Tr("panel.properties.freeform2d.trapezoid", "Trapezoid Light Area"), theme))
 	{
 		light->Points = StringPool::Get().InternName("-1,-0.7;1,-0.7;0.6,0.8;-0.6,0.8");
 		m_Host.MarkDocumentDirty();
 		if (changedFields) changedFields->push_back("Points");
 	}
 
-		Wui::Tooltip(ctx, btnCone, "Cone preset: 0,-1;1.2,1;-1.2,1");
-	if (Wui::Button(ctx, Wui::HashId("prop.freeform.preset_cone"), btnCone, "[Size] Spot Light Cone", theme))
+		Wui::Tooltip(ctx, btnCone, Wui::Tr("panel.properties.freeform2d.cone.tip", "Cone preset: 0,-1;1.2,1;-1.2,1"));
+	if (Wui::Button(ctx, Wui::HashId("prop.freeform.preset_cone"), btnCone, Wui::Tr("panel.properties.freeform2d.cone", "Spot Light Cone"), theme))
 	{
 		light->Points = StringPool::Get().InternName("0,-1;1.2,1;-1.2,1");
 		m_Host.MarkDocumentDirty();
 		if (changedFields) changedFields->push_back("Points");
 	}
 
-		Wui::Tooltip(ctx, btnDiamond, "Diamond preset: 0,-1;1,0;0,1;-1,0");
-	if (Wui::Button(ctx, Wui::HashId("prop.freeform.preset_diamond"), btnDiamond, "[Size] Diamond Skylight", theme))
+		Wui::Tooltip(ctx, btnDiamond, Wui::Tr("panel.properties.freeform2d.diamond.tip", "Diamond preset: 0,-1;1,0;0,1;-1,0"));
+	if (Wui::Button(ctx, Wui::HashId("prop.freeform.preset_diamond"), btnDiamond, Wui::Tr("panel.properties.freeform2d.diamond", "Diamond Skylight"), theme))
 	{
 		light->Points = StringPool::Get().InternName("0,-1;1,0;0,1;-1,0");
 		m_Host.MarkDocumentDirty();
 		if (changedFields) changedFields->push_back("Points");
 	}
-	y += 28.0f;
+	y = lightGrid.Bottom();
 
 	return (y + 6.0f) - rect.Y;
 }
@@ -8884,21 +8943,20 @@ float PropertiesPanel::DrawTilemapInspector(Wui::WuiContext& ctx, const Wui::Wui
 	auto* tmComp = static_cast<World::TilemapComponent*>(instance);
 	if (!tmComp) return height;
 
-	Wui::Label(ctx, { rect.X + 12.0f, y + 2.0f }, "(Grid Topology):", theme.TextMuted, 11.0f);
+	Wui::Label(ctx, { rect.X + 12.0f, y + 2.0f }, Wui::Tr("panel.properties.tilemap.topology", "Grid Topology:"), theme.TextMuted, 11.0f);
 	y += 20.0f;
 
-	const float topoBtnW = 64.0f;
-	const float topoBtnH = 22.0f;
-	struct TopoPreset { const char* id; const char* label; uint8_t type; float cw; float ch; };
+	const InspectorPresetGrid topologyGrid(rect, y, 4, 104.0f);
+	struct TopoPreset { const char* id; std::string label; uint8_t type; float cw; float ch; };
 	const TopoPreset topos[4] = {
-		{ "prop.tm.topo_ortho", "Orthographic", 0, 1.0f, 1.0f },
-		{ "prop.tm.topo_iso",   "Isometric 2.5D", 1, 1.5f, 0.75f },
-		{ "prop.tm.topo_hexp",  "Pointy Hex", 2, 1.0f, 1.0f },
-		{ "prop.tm.topo_hexf",  "Flat Hex", 3, 1.0f, 1.0f }
+		{ "prop.tm.topo_ortho", Wui::Tr("panel.properties.tilemap.ortho", "Orthographic"), 0, 1.0f, 1.0f },
+		{ "prop.tm.topo_iso",   Wui::Tr("panel.properties.tilemap.iso", "Isometric 2.5D"), 1, 1.5f, 0.75f },
+		{ "prop.tm.topo_hexp",  Wui::Tr("panel.properties.tilemap.pointy", "Pointy Hex"), 2, 1.0f, 1.0f },
+		{ "prop.tm.topo_hexf",  Wui::Tr("panel.properties.tilemap.flat", "Flat Hex"), 3, 1.0f, 1.0f }
 	};
 	for (int i = 0; i < 4; ++i)
 	{
-		const Wui::WuiRect bRect { rect.X + 12.0f + i * (topoBtnW + 4.0f), y, topoBtnW, topoBtnH };
+		const auto bRect = topologyGrid.Cell(i);
 		auto btnTheme = theme;
 		if (tmComp->GridType == topos[i].type)
 		{
@@ -8918,22 +8976,21 @@ float PropertiesPanel::DrawTilemapInspector(Wui::WuiContext& ctx, const Wui::Wui
 			}
 		}
 	}
-	y += 28.0f;
+	y = topologyGrid.Bottom();
 
-	Wui::Label(ctx, { rect.X + 12.0f, y + 2.0f }, "(Collider Mode):", theme.TextMuted, 11.0f);
+	Wui::Label(ctx, { rect.X + 12.0f, y + 2.0f }, Wui::Tr("panel.properties.tilemap.collision", "Collider Mode:"), theme.TextMuted, 11.0f);
 	y += 20.0f;
 
-	const float colBtnW = 86.0f;
-	const float colBtnH = 22.0f;
-	struct ColPreset { const char* id; const char* label; const char* tip; uint8_t type; };
+	const InspectorPresetGrid colliderGrid(rect, y, 3, 108.0f);
+	struct ColPreset { const char* id; std::string label; std::string tip; uint8_t type; };
 	const ColPreset colliders[3] = {
-		{ "prop.tm.col_merged", "Greedy Rectangles", "0: MergedBoxes (prop.tm.col_merged)", 0 },
-		{ "prop.tm.col_chain",  "Edge Chain",   "1: CompositeChain (prop.tm.col_chain)", 1 },
-		{ "prop.tm.col_none",   "No Collision",   "2: None Tilemap (prop.tm.col_none)", 2 }
+		{ "prop.tm.col_merged", Wui::Tr("panel.properties.tilemap.merged", "Greedy Rectangles"), Wui::Tr("panel.properties.tilemap.merged.tip", "Merge adjacent solid tiles into boxes."), 0 },
+		{ "prop.tm.col_chain",  Wui::Tr("panel.properties.tilemap.chain", "Edge Chain"),   Wui::Tr("panel.properties.tilemap.chain.tip", "Use a continuous chain along the tile edges."), 1 },
+		{ "prop.tm.col_none",   Wui::Tr("panel.properties.tilemap.none", "No Collision"),   Wui::Tr("panel.properties.tilemap.none.tip", "Disable tile collisions."), 2 }
 	};
 	for (int i = 0; i < 3; ++i)
 	{
-		const Wui::WuiRect bRect { rect.X + 12.0f + i * (colBtnW + 4.0f), y, colBtnW, colBtnH };
+		const auto bRect = colliderGrid.Cell(i);
 		auto btnTheme = theme;
 		if (tmComp->ColliderType == colliders[i].type)
 		{
@@ -8953,13 +9010,14 @@ float PropertiesPanel::DrawTilemapInspector(Wui::WuiContext& ctx, const Wui::Wui
 			}
 		}
 	}
-	y += 28.0f;
+	y = colliderGrid.Bottom();
 
 	const std::string tmPath = tmComp->Tilemap.HasPath() ? StringPool::Get().PathOf(tmComp->Tilemap.Path) : "";
 
 	const Wui::WuiRect btnOpen { rect.X + 12.0f, y, std::min(220.0f, rect.W - 24.0f), 24.0f };
-	Wui::Tooltip(ctx, btnOpen, tmPath.empty() ? "No tilemap asset is linked" : ("Open in Tilemap Workbench: " + tmPath));
-	if (Wui::Button(ctx, Wui::HashId("prop.tilemap.open"), btnOpen, "[Map] Open Tilemap Editor", theme))
+	Wui::Tooltip(ctx, btnOpen, tmPath.empty() ? Wui::Tr("panel.properties.tilemap.unbound", "No tilemap asset is linked")
+		: Wui::TrFormat("panel.properties.tilemap.open.tip", "Open in Tilemap Workbench: {path}", { { "path", tmPath } }));
+	if (Wui::Button(ctx, Wui::HashId("prop.tilemap.open"), btnOpen, Wui::Tr("panel.properties.tilemap.open", "Open Tilemap Editor"), theme))
 	{
 		if (!tmPath.empty())
 			m_Host.OpenTilemapEditor(tmPath);
@@ -8971,13 +9029,15 @@ float PropertiesPanel::DrawTilemapInspector(Wui::WuiContext& ctx, const Wui::Wui
 		if (auto tm = Tilemap::GetOrLoad(tmPath))
 		{
 			const size_t mergedCount = tm->ComputeMergedColliderRects().size();
-			std::string colModeStr = tmComp->ColliderType == 0
-			? ("Greedy rectangles (" + std::to_string(mergedCount) + " items)")
-				: (tmComp->ColliderType == 1 ? "Smooth edge chain" : "None");
-			std::string summary = "Mesh: " + std::to_string(tm->GetWidth()) + "x" + std::to_string(tm->GetHeight())
-				+ " | Painted tiles: " + std::to_string(tm->CountPaintedTiles())
-				+ " | Collision mode: " + colModeStr;
-			Wui::Label(ctx, { rect.X + 12.0f, y + 2.0f }, summary, theme.Accent, 10.5f);
+			const std::string colModeStr = tmComp->ColliderType == 0
+				? Wui::TrFormat("panel.properties.tilemap.box_count", "Merged rectangles ({count})",
+					{ { "count", std::to_string(mergedCount) } })
+				: (tmComp->ColliderType == 1 ? colliders[1].label : colliders[2].label);
+			const auto summary = Wui::TrFormat("panel.properties.tilemap.summary",
+				"Grid: {size} | Painted tiles: {count} | Collision: {mode}",
+				{ { "size", std::to_string(tm->GetWidth()) + "x" + std::to_string(tm->GetHeight()) },
+				  { "count", std::to_string(tm->CountPaintedTiles()) }, { "mode", colModeStr } });
+			Wui::LiteralLabel(ctx, { rect.X + 12.0f, y, rect.W - 24.0f, 20.0f }, summary, theme.Accent, theme.FontSizeCaption);
 			y += 20.0f;
 		}
 	}
@@ -8997,11 +9057,10 @@ float PropertiesPanel::DrawPixelPerfectCameraInspector(Wui::WuiContext& ctx, con
 	auto* ppc = static_cast<World::PixelPerfectCameraComponent*>(instance);
 	if (!ppc) return height;
 
-	Wui::Label(ctx, { rect.X + 12.0f, y + 2.0f }, "Common retro pixel resolution presets:", theme.TextMuted, 11.0f);
+	Wui::Label(ctx, { rect.X + 12.0f, y + 2.0f }, Wui::Tr("panel.properties.pixel_camera.presets", "Common retro pixel resolution presets:"), theme.TextMuted, 11.0f);
 	y += 20.0f;
 
-	const float btnW = 64.0f;
-	const float btnH = 22.0f;
+	const InspectorPresetGrid resolutionGrid(rect, y, 4, 84.0f);
 	struct ResPreset { const char* id; const char* label; int w; int h; };
 	const ResPreset presets[4] = {
 		{ "prop.ppc.320", "320x180", 320, 180 },
@@ -9011,18 +9070,20 @@ float PropertiesPanel::DrawPixelPerfectCameraInspector(Wui::WuiContext& ctx, con
 	};
 	for (int i = 0; i < 4; ++i)
 	{
-		const Wui::WuiRect bRect { rect.X + 12.0f + static_cast<float>(i) * (btnW + 4.0f), y, btnW, btnH };
+		const auto bRect = resolutionGrid.Cell(i);
 		if (Wui::Button(ctx, Wui::HashId(presets[i].id), bRect, presets[i].label, theme))
 		{
 			ppc->ReferenceResolution = { presets[i].w, presets[i].h };
 			if (changedFields) changedFields->push_back("ReferenceResolution");
 		}
 	}
-	y += 28.0f;
+	y = resolutionGrid.Bottom();
 
-	std::string status = "Current integer scale: " + std::to_string(ppc->CurrentScale) + "x | PPU: "
-		+ std::to_string(ppc->PixelsPerUnit) + "px/m |" + (ppc->SnapToPixelGrid ? "On" : "Close");
-	Wui::Label(ctx, { rect.X + 12.0f, y + 2.0f }, status, theme.Accent, 10.5f);
+	const auto status = Wui::TrFormat("panel.properties.pixel_camera.status", "Scale: {scale}x | {ppu} px/m | Pixel snap: {snap}",
+		{ { "scale", std::to_string(ppc->CurrentScale) }, { "ppu", std::to_string(ppc->PixelsPerUnit) },
+		  { "snap", ppc->SnapToPixelGrid ? Wui::Tr("panel.properties.pixel_camera.on", "On")
+			: Wui::Tr("panel.properties.pixel_camera.off", "Off") } });
+	Wui::LiteralLabel(ctx, { rect.X + 12.0f, y, rect.W - 24.0f, 20.0f }, status, theme.Accent, theme.FontSizeCaption);
 	y += 20.0f;
 
 	return (y + 6.0f) - rect.Y;
@@ -9039,11 +9100,10 @@ float PropertiesPanel::DrawParallaxLayerInspector(Wui::WuiContext& ctx, const Wu
 	auto* plx = static_cast<World::ParallaxLayerComponent*>(instance);
 	if (!plx) return height;
 
-	Wui::Label(ctx, { rect.X + 12.0f, y + 2.0f }, "(ScrollFactor):", theme.TextMuted, 11.0f);
+	Wui::Label(ctx, { rect.X + 12.0f, y + 2.0f }, Wui::Tr("panel.properties.pixel_camera.scroll", "ScrollFactor:"), theme.TextMuted, 11.0f);
 	y += 20.0f;
 
-	const float btnW = 68.0f;
-	const float btnH = 22.0f;
+	const InspectorPresetGrid parallaxGrid(rect, y, 4, 56.0f);
 	struct PlxPreset { const char* id; const char* label; float fx; float fy; };
 	const PlxPreset presets[4] = {
 		{ "prop.plx.sky", "0.0", 0.0f, 0.0f },
@@ -9053,14 +9113,14 @@ float PropertiesPanel::DrawParallaxLayerInspector(Wui::WuiContext& ctx, const Wu
 	};
 	for (int i = 0; i < 4; ++i)
 	{
-		const Wui::WuiRect bRect { rect.X + 12.0f + static_cast<float>(i) * (btnW + 4.0f), y, btnW, btnH };
+		const auto bRect = parallaxGrid.Cell(i);
 		if (Wui::Button(ctx, Wui::HashId(presets[i].id), bRect, presets[i].label, theme))
 		{
 			plx->ScrollFactor = { presets[i].fx, presets[i].fy };
 			if (changedFields) changedFields->push_back("ScrollFactor");
 		}
 	}
-	y += 28.0f;
+	y = parallaxGrid.Bottom();
 
 	return (y + 6.0f) - rect.Y;
 }
@@ -9076,27 +9136,26 @@ float PropertiesPanel::DrawPolygonCollider2DInspector(Wui::WuiContext& ctx, cons
 	auto* poly = static_cast<World::PolygonCollider2DComponent*>(instance);
 	if (!poly) return height;
 
-	Wui::Label(ctx, { rect.X + 12.0f, y + 2.0f }, "(Presets):", theme.TextMuted, 11.5f);
+	Wui::Label(ctx, { rect.X + 12.0f, y + 2.0f }, Wui::Tr("panel.properties.collider2d.presets", "Presets:"), theme.TextMuted, 11.5f);
 	y += 20.0f;
 
-	const float btnW = 60.0f;
-	const float btnH = 22.0f;
-	const Wui::WuiRect btnTri   { rect.X + 12.0f, y, btnW, btnH };
-	const Wui::WuiRect btnQuad  { rect.X + 76.0f, y, btnW, btnH };
-	const Wui::WuiRect btnPenta { rect.X + 140.0f, y, btnW, btnH };
-	const Wui::WuiRect btnStar  { rect.X + 204.0f, y, btnW, btnH };
+	const InspectorPresetGrid shapeGrid(rect, y, 4, 72.0f);
+	const auto btnTri = shapeGrid.Cell(0);
+	const auto btnQuad = shapeGrid.Cell(1);
+	const auto btnPenta = shapeGrid.Cell(2);
+	const auto btnStar = shapeGrid.Cell(3);
 
-	if (Wui::Button(ctx, Wui::HashId("prop.poly2d.preset_tri"), btnTri, "Triangle", theme))
+	if (Wui::Button(ctx, Wui::HashId("prop.poly2d.preset_tri"), btnTri, Wui::Tr("panel.properties.collider2d.triangle", "Triangle"), theme))
 	{
 		poly->SetPoints({ { -0.5f, -0.5f }, { 0.5f, -0.5f }, { 0.0f, 0.5f } });
 		if (changedFields) changedFields->push_back("Points");
 	}
-	if (Wui::Button(ctx, Wui::HashId("prop.poly2d.preset_quad"), btnQuad, "Rectangle", theme))
+	if (Wui::Button(ctx, Wui::HashId("prop.poly2d.preset_quad"), btnQuad, Wui::Tr("panel.properties.collider2d.rectangle", "Rectangle"), theme))
 	{
 		poly->SetPoints({ { -0.5f, -0.5f }, { 0.5f, -0.5f }, { 0.5f, 0.5f }, { -0.5f, 0.5f } });
 		if (changedFields) changedFields->push_back("Points");
 	}
-	if (Wui::Button(ctx, Wui::HashId("prop.poly2d.preset_penta"), btnPenta, "Pentagon", theme))
+	if (Wui::Button(ctx, Wui::HashId("prop.poly2d.preset_penta"), btnPenta, Wui::Tr("panel.properties.collider2d.pentagon", "Pentagon"), theme))
 	{
 		std::vector<glm::vec2> pts;
 		for (int i = 0; i < 5; ++i)
@@ -9107,7 +9166,7 @@ float PropertiesPanel::DrawPolygonCollider2DInspector(Wui::WuiContext& ctx, cons
 		poly->SetPoints(pts);
 		if (changedFields) changedFields->push_back("Points");
 	}
-	if (Wui::Button(ctx, Wui::HashId("prop.poly2d.preset_star"), btnStar, "Star", theme))
+	if (Wui::Button(ctx, Wui::HashId("prop.poly2d.preset_star"), btnStar, Wui::Tr("panel.properties.collider2d.star", "Star"), theme))
 	{
 		std::vector<glm::vec2> pts;
 		for (int i = 0; i < 10; ++i)
@@ -9119,12 +9178,12 @@ float PropertiesPanel::DrawPolygonCollider2DInspector(Wui::WuiContext& ctx, cons
 		poly->SetPoints(pts);
 		if (changedFields) changedFields->push_back("Points");
 	}
-	y += 28.0f;
+	y = shapeGrid.Bottom();
 
 	const bool editingCollider = m_Host.IsEditingCollider();
 	const Wui::WuiRect btnEditCol { rect.X + 12.0f, y, std::min(220.0f, rect.W - 24.0f), 24.0f };
 	std::string editColText = editingCollider ? Wui::Tr("panel.properties.collider2d.done_editing", "Done Editing") : Wui::Tr("panel.properties.collider2d.edit_polygon", "Edit Polygon");
-	Wui::Tooltip(ctx, btnEditCol, "Edit the polygon collider in the viewport");
+	Wui::Tooltip(ctx, btnEditCol, Wui::Tr("panel.properties.collider2d.polygon.tip", "Edit the polygon collider in the viewport"));
 	if (Wui::Button(ctx, Wui::HashId("prop.poly2d.edit"), btnEditCol, editColText, theme))
 	{
 		m_Host.SetEditingCollider(!editingCollider);
@@ -9145,46 +9204,45 @@ float PropertiesPanel::DrawChainCollider2DInspector(Wui::WuiContext& ctx, const 
 	auto* chain = static_cast<World::ChainCollider2DComponent*>(instance);
 	if (!chain) return height;
 
-	Wui::Label(ctx, { rect.X + 12.0f, y + 2.0f }, "(Presets):", theme.TextMuted, 11.5f);
+	Wui::Label(ctx, { rect.X + 12.0f, y + 2.0f }, Wui::Tr("panel.properties.collider2d.presets", "Presets:"), theme.TextMuted, 11.5f);
 	y += 20.0f;
 
-	const float btnW = 60.0f;
-	const float btnH = 22.0f;
-	const Wui::WuiRect btnFlat   { rect.X + 12.0f, y, btnW, btnH };
-	const Wui::WuiRect btnSlope  { rect.X + 76.0f, y, btnW, btnH };
-	const Wui::WuiRect btnValley { rect.X + 140.0f, y, btnW, btnH };
-	const Wui::WuiRect btnWave   { rect.X + 204.0f, y, btnW, btnH };
+	const InspectorPresetGrid chainGrid(rect, y, 4, 72.0f);
+	const auto btnFlat = chainGrid.Cell(0);
+	const auto btnSlope = chainGrid.Cell(1);
+	const auto btnValley = chainGrid.Cell(2);
+	const auto btnWave = chainGrid.Cell(3);
 
-	if (Wui::Button(ctx, Wui::HashId("prop.chain2d.preset_flat"), btnFlat, "Flat Ground", theme))
+	if (Wui::Button(ctx, Wui::HashId("prop.chain2d.preset_flat"), btnFlat, Wui::Tr("panel.properties.collider2d.flat", "Flat Ground"), theme))
 	{
 		chain->SetPoints({ { -3.0f, 0.0f }, { -1.0f, 0.0f }, { 1.0f, 0.0f }, { 3.0f, 0.0f } });
 		chain->Loop = false;
 		if (changedFields) { changedFields->push_back("Points"); changedFields->push_back("Loop"); }
 	}
-	if (Wui::Button(ctx, Wui::HashId("prop.chain2d.preset_slope"), btnSlope, "Slope", theme))
+	if (Wui::Button(ctx, Wui::HashId("prop.chain2d.preset_slope"), btnSlope, Wui::Tr("panel.properties.collider2d.slope", "Slope"), theme))
 	{
 		chain->SetPoints({ { -3.0f, -1.0f }, { -1.0f, 0.0f }, { 1.0f, 1.0f }, { 3.0f, 2.0f } });
 		chain->Loop = false;
 		if (changedFields) { changedFields->push_back("Points"); changedFields->push_back("Loop"); }
 	}
-	if (Wui::Button(ctx, Wui::HashId("prop.chain2d.preset_valley"), btnValley, "U-Shaped Valley", theme))
+	if (Wui::Button(ctx, Wui::HashId("prop.chain2d.preset_valley"), btnValley, Wui::Tr("panel.properties.collider2d.valley", "U-Shaped Valley"), theme))
 	{
 		chain->SetPoints({ { -3.0f, 2.0f }, { -1.5f, 0.0f }, { 1.5f, 0.0f }, { 3.0f, 2.0f } });
 		chain->Loop = false;
 		if (changedFields) { changedFields->push_back("Points"); changedFields->push_back("Loop"); }
 	}
-	if (Wui::Button(ctx, Wui::HashId("prop.chain2d.preset_wave"), btnWave, "Waves", theme))
+	if (Wui::Button(ctx, Wui::HashId("prop.chain2d.preset_wave"), btnWave, Wui::Tr("panel.properties.collider2d.waves", "Waves"), theme))
 	{
 		chain->SetPoints({ { -3.0f, 0.0f }, { -1.5f, 1.0f }, { 0.0f, 0.0f }, { 1.5f, -1.0f }, { 3.0f, 0.0f } });
 		chain->Loop = false;
 		if (changedFields) { changedFields->push_back("Points"); changedFields->push_back("Loop"); }
 	}
-	y += 28.0f;
+	y = chainGrid.Bottom();
 
 	const bool editingCollider = m_Host.IsEditingCollider();
 	const Wui::WuiRect btnEditCol { rect.X + 12.0f, y, std::min(220.0f, rect.W - 24.0f), 24.0f };
 	std::string editColText = editingCollider ? Wui::Tr("panel.properties.collider2d.done_editing", "Done Editing") : Wui::Tr("panel.properties.collider2d.edit_chain", "Edit Chain");
-	Wui::Tooltip(ctx, btnEditCol, "Edit the chain collider in the viewport");
+	Wui::Tooltip(ctx, btnEditCol, Wui::Tr("panel.properties.collider2d.chain.tip", "Edit the chain collider in the viewport"));
 	if (Wui::Button(ctx, Wui::HashId("prop.chain2d.edit"), btnEditCol, editColText, theme))
 	{
 		m_Host.SetEditingCollider(!editingCollider);
@@ -9205,18 +9263,17 @@ float PropertiesPanel::DrawCompositeCollider2DInspector(Wui::WuiContext& ctx, co
 	auto* comp = static_cast<World::CompositeCollider2DComponent*>(instance);
 	if (!comp) return height;
 
-	Wui::Label(ctx, { rect.X + 12.0f, y + 2.0f }, "(Geometry Type):", theme.TextMuted, 11.5f);
+	Wui::Label(ctx, { rect.X + 12.0f, y + 2.0f }, Wui::Tr("panel.properties.comp2d.geometry", "Geometry Type:"), theme.TextMuted, 11.5f);
 	y += 20.0f;
 
-	const float btnW = 120.0f;
-	const float btnH = 24.0f;
-	const Wui::WuiRect btnPoly  { rect.X + 12.0f, y, btnW, btnH };
-	const Wui::WuiRect btnChain { rect.X + 138.0f, y, btnW, btnH };
+	const InspectorPresetGrid geometryGrid(rect, y, 2, 112.0f);
+	const auto btnPoly = geometryGrid.Cell(0);
+	const auto btnChain = geometryGrid.Cell(1);
 
 	const std::string polyText = (comp->GeometryType == 0) ? Wui::Tr("panel.properties.comp2d.polygons_active", "* Polygons") : Wui::Tr("panel.properties.comp2d.polygons", "Polygons");
 	const std::string chainText = (comp->GeometryType == 1) ? Wui::Tr("panel.properties.comp2d.chain_active", "* OutlineChain") : Wui::Tr("panel.properties.comp2d.chain", "OutlineChain");
 
-	Wui::Tooltip(ctx, btnPoly, "Merge into a polygon union (Box2D polygon collider)");
+	Wui::Tooltip(ctx, btnPoly, Wui::Tr("panel.properties.comp2d.polygons.tip", "Merge into a polygon union (Box2D polygon collider)"));
 	if (Wui::Button(ctx, Wui::HashId("prop.comp2d.geom_poly"), btnPoly, polyText, theme))
 	{
 		comp->GeometryType = 0;
@@ -9224,14 +9281,14 @@ float PropertiesPanel::DrawCompositeCollider2DInspector(Wui::WuiContext& ctx, co
 		m_Host.MarkDocumentDirty();
 	}
 
-	Wui::Tooltip(ctx, btnChain, "Merge into a closed outline chain (Box2D chain collider)");
+	Wui::Tooltip(ctx, btnChain, Wui::Tr("panel.properties.comp2d.chain.tip", "Merge into a closed outline chain (Box2D chain collider)"));
 	if (Wui::Button(ctx, Wui::HashId("prop.comp2d.geom_chain"), btnChain, chainText, theme))
 	{
 		comp->GeometryType = 1;
 		if (changedFields) changedFields->push_back("GeometryType");
 		m_Host.MarkDocumentDirty();
 	}
-	y += 30.0f;
+	y = geometryGrid.Bottom();
 
 	int boxCount = 0;
 	int circleCount = 0;
@@ -9281,14 +9338,14 @@ float PropertiesPanel::DrawCompositeCollider2DInspector(Wui::WuiContext& ctx, co
 		Wui::Label(ctx, { cardRect.X + 10.0f, cardRect.Y + 6.0f }, summary, theme.Success, 11.5f);
 
 		std::string geomNote = (comp->GeometryType == 0)
-			? "Composite target: polygon union (Polygons mode)"
-			: "Composite target: closed outline (OutlineChain mode)";
+			? Wui::Tr("panel.properties.comp2d.polygon_target", "Composite target: polygon union (Polygons mode)")
+			: Wui::Tr("panel.properties.comp2d.chain_target", "Composite target: closed outline (OutlineChain mode)");
 		Wui::Label(ctx, { cardRect.X + 10.0f, cardRect.Y + 28.0f }, geomNote, theme.TextMuted, 10.5f);
 	}
 	else
 	{
-		Wui::Label(ctx, { cardRect.X + 10.0f, cardRect.Y + 6.0f }, "[Note] No sub-colliders aggregated yet", theme.Warning, 11.5f);
-		Wui::Label(ctx, { cardRect.X + 10.0f, cardRect.Y + 24.0f }, "Shape: Box/Polygon", theme.TextMuted, 10.5f);
+		Wui::Label(ctx, { cardRect.X + 10.0f, cardRect.Y + 6.0f }, Wui::Tr("panel.properties.comp2d.empty", "No sub-colliders aggregated yet"), theme.Warning, 11.5f);
+		Wui::Label(ctx, { cardRect.X + 10.0f, cardRect.Y + 24.0f }, Wui::Tr("panel.properties.comp2d.shapes", "Shape: Box/Polygon"), theme.TextMuted, 10.5f);
 	}
 	y += cardH + 8.0f;
 
@@ -9306,13 +9363,12 @@ float PropertiesPanel::DrawPlatformEffector2DInspector(Wui::WuiContext& ctx, con
 	auto* effector = static_cast<World::PlatformEffector2DComponent*>(instance);
 	if (!effector) return height;
 
-	Wui::Label(ctx, { rect.X + 12.0f, y + 2.0f }, "(Presets):", theme.TextMuted, 11.5f);
+	Wui::Label(ctx, { rect.X + 12.0f, y + 2.0f }, Wui::Tr("panel.properties.collider2d.presets", "Presets:"), theme.TextMuted, 11.5f);
 	y += 20.0f;
 
-	const float btnW = 96.0f;
-	const float btnH = 22.0f;
-	const Wui::WuiRect btn180 { rect.X + 12.0f, y, btnW, btnH };
-	const Wui::WuiRect btn90  { rect.X + 114.0f, y, btnW, btnH };
+	const InspectorPresetGrid platformGrid(rect, y, 2, 120.0f);
+	const auto btn180 = platformGrid.Cell(0);
+	const auto btn90 = platformGrid.Cell(1);
 
 	if (Wui::Button(ctx, Wui::HashId("prop.plat2d.preset_180"), btn180, Wui::Tr("panel.properties.plat2d.preset_180", "Upper hemisphere 180 deg"), theme))
 	{
@@ -9328,7 +9384,7 @@ float PropertiesPanel::DrawPlatformEffector2DInspector(Wui::WuiContext& ctx, con
 		effector->OneWay = true;
 		if (changedFields) { changedFields->push_back("SurfaceArc"); changedFields->push_back("RotationalOffset"); changedFields->push_back("OneWay"); }
 	}
-	y += 28.0f;
+	y = platformGrid.Bottom();
 
 	return (y + 6.0f) - rect.Y;
 }
@@ -9344,17 +9400,16 @@ float PropertiesPanel::DrawPointLight2DInspector(Wui::WuiContext& ctx, const Wui
 	auto* light = static_cast<World::PointLight2DComponent*>(instance);
 	if (!light) return height;
 
-	Wui::Label(ctx, { rect.X + 12.0f, y + 2.0f }, "Light Presets:", theme.TextMuted, 11.5f);
+	Wui::Label(ctx, { rect.X + 12.0f, y + 2.0f }, Wui::Tr("panel.properties.light2d.presets", "Light Presets:"), theme.TextMuted, 11.5f);
 	y += 20.0f;
 
-	const float btnW = 84.0f;
-	const float btnH = 22.0f;
-	const Wui::WuiRect btnTorch   { rect.X + 12.0f, y, btnW, btnH };
-	const Wui::WuiRect btnCrystal { rect.X + 102.0f, y, btnW, btnH };
-	const Wui::WuiRect btnSpot    { rect.X + 192.0f, y, btnW, btnH };
+	const InspectorPresetGrid lightGrid(rect, y, 3, 104.0f);
+	const auto btnTorch = lightGrid.Cell(0);
+	const auto btnCrystal = lightGrid.Cell(1);
+	const auto btnSpot = lightGrid.Cell(2);
 
 	Wui::Tooltip(ctx, btnTorch, Wui::Tr("panel.properties.light2d.preset_torch.tip", "(Intensity=1.8, OuterRadius=5.5m, 360 deg)"));
-	if (Wui::Button(ctx, Wui::HashId("prop.light2d.preset_torch"), btnTorch, "Torch Warm Light", theme))
+	if (Wui::Button(ctx, Wui::HashId("prop.light2d.preset_torch"), btnTorch, Wui::Tr("panel.properties.light2d.torch", "Torch Warm Light"), theme))
 	{
 		light->Color = { 1.0f, 0.62f, 0.22f };
 		light->Intensity = 1.8f;
@@ -9375,7 +9430,7 @@ float PropertiesPanel::DrawPointLight2DInspector(Wui::WuiContext& ctx, const Wui
 	}
 
 	Wui::Tooltip(ctx, btnCrystal, Wui::Tr("panel.properties.light2d.preset_crystal.tip", "(Intensity=1.5, OuterRadius=4.5m, 360 deg)"));
-	if (Wui::Button(ctx, Wui::HashId("prop.light2d.preset_crystal"), btnCrystal, "Magic Crystal", theme))
+	if (Wui::Button(ctx, Wui::HashId("prop.light2d.preset_crystal"), btnCrystal, Wui::Tr("panel.properties.light2d.crystal", "Magic Crystal"), theme))
 	{
 		light->Color = { 0.25f, 0.82f, 1.0f };
 		light->Intensity = 1.5f;
@@ -9396,7 +9451,7 @@ float PropertiesPanel::DrawPointLight2DInspector(Wui::WuiContext& ctx, const Wui
 	}
 
 	Wui::Tooltip(ctx, btnSpot, Wui::Tr("panel.properties.light2d.preset_spot.tip", "(Intensity=2.0, OuterRadius=8.0m, 32-65 deg)"));
-	if (Wui::Button(ctx, Wui::HashId("prop.light2d.preset_spot"), btnSpot, "Cone Flashlight", theme))
+	if (Wui::Button(ctx, Wui::HashId("prop.light2d.preset_spot"), btnSpot, Wui::Tr("panel.properties.light2d.spot", "Cone Flashlight"), theme))
 	{
 		light->Color = { 0.95f, 0.96f, 0.85f };
 		light->Intensity = 2.0f;
@@ -9415,7 +9470,7 @@ float PropertiesPanel::DrawPointLight2DInspector(Wui::WuiContext& ctx, const Wui
 			changedFields->push_back("OuterAngle");
 		}
 	}
-	y += 28.0f;
+	y = lightGrid.Bottom();
 
 	return (y + 6.0f) - rect.Y;
 }
@@ -9431,18 +9486,17 @@ float PropertiesPanel::DrawGlobalLight2DInspector(Wui::WuiContext& ctx, const Wu
 	auto* globalLight = static_cast<World::GlobalLight2DComponent*>(instance);
 	if (!globalLight) return height;
 
-	Wui::Label(ctx, { rect.X + 12.0f, y + 2.0f }, "(Atmosphere Presets):", theme.TextMuted, 11.5f);
+	Wui::Label(ctx, { rect.X + 12.0f, y + 2.0f }, Wui::Tr("panel.properties.light2d.atmosphere", "Atmosphere Presets:"), theme.TextMuted, 11.5f);
 	y += 20.0f;
 
-	const float btnW = 64.0f;
-	const float btnH = 22.0f;
-	const Wui::WuiRect btnDay     { rect.X + 12.0f, y, btnW, btnH };
-	const Wui::WuiRect btnDusk    { rect.X + 80.0f, y, btnW, btnH };
-	const Wui::WuiRect btnDungeon { rect.X + 148.0f, y, btnW, btnH };
-	const Wui::WuiRect btnNight   { rect.X + 216.0f, y, btnW, btnH };
+	const InspectorPresetGrid atmosphereGrid(rect, y, 4, 80.0f);
+	const auto btnDay = atmosphereGrid.Cell(0);
+	const auto btnDusk = atmosphereGrid.Cell(1);
+	const auto btnDungeon = atmosphereGrid.Cell(2);
+	const auto btnNight = atmosphereGrid.Cell(3);
 
-	Wui::Tooltip(ctx, btnDay, "(Intensity=1.0, DirectionIntensity=0.15)");
-	if (Wui::Button(ctx, Wui::HashId("prop.glight2d.preset_day"), btnDay, "Clear Day", theme))
+	Wui::Tooltip(ctx, btnDay, Wui::Tr("panel.properties.light2d.day.tip", "(Intensity=1.0, DirectionIntensity=0.15)"));
+	if (Wui::Button(ctx, Wui::HashId("prop.glight2d.preset_day"), btnDay, Wui::Tr("panel.properties.light2d.day", "Clear Day"), theme))
 	{
 		globalLight->Color = { 1.0f, 1.0f, 1.0f };
 		globalLight->Intensity = 1.0f;
@@ -9456,8 +9510,8 @@ float PropertiesPanel::DrawGlobalLight2DInspector(Wui::WuiContext& ctx, const Wu
 		}
 	}
 
-	Wui::Tooltip(ctx, btnDusk, "(Intensity=0.8, Direction=(-0.6, -0.8), DirectionIntensity=0.45)");
-	if (Wui::Button(ctx, Wui::HashId("prop.glight2d.preset_dusk"), btnDusk, "Sunset", theme))
+	Wui::Tooltip(ctx, btnDusk, Wui::Tr("panel.properties.light2d.sunset.tip", "(Intensity=0.8, Direction=(-0.6, -0.8), DirectionIntensity=0.45)"));
+	if (Wui::Button(ctx, Wui::HashId("prop.glight2d.preset_dusk"), btnDusk, Wui::Tr("panel.properties.light2d.sunset", "Sunset"), theme))
 	{
 		globalLight->Color = { 1.0f, 0.72f, 0.48f };
 		globalLight->Intensity = 0.8f;
@@ -9473,8 +9527,8 @@ float PropertiesPanel::DrawGlobalLight2DInspector(Wui::WuiContext& ctx, const Wu
 		}
 	}
 
-	Wui::Tooltip(ctx, btnDungeon, "(Intensity=0.45, DirectionIntensity=0.35)");
-	if (Wui::Button(ctx, Wui::HashId("prop.glight2d.preset_dungeon"), btnDungeon, "Dark Dungeon", theme))
+	Wui::Tooltip(ctx, btnDungeon, Wui::Tr("panel.properties.light2d.dungeon.tip", "(Intensity=0.45, DirectionIntensity=0.35)"));
+	if (Wui::Button(ctx, Wui::HashId("prop.glight2d.preset_dungeon"), btnDungeon, Wui::Tr("panel.properties.light2d.dungeon", "Dark Dungeon"), theme))
 	{
 		globalLight->Color = { 0.22f, 0.25f, 0.35f };
 		globalLight->Intensity = 0.45f;
@@ -9488,8 +9542,8 @@ float PropertiesPanel::DrawGlobalLight2DInspector(Wui::WuiContext& ctx, const Wu
 		}
 	}
 
-	Wui::Tooltip(ctx, btnNight, "(Intensity=0.55, Direction=(0.3, -0.95), DirectionIntensity=0.4)");
-	if (Wui::Button(ctx, Wui::HashId("prop.glight2d.preset_night"), btnNight, "Quiet Moonlit Night", theme))
+	Wui::Tooltip(ctx, btnNight, Wui::Tr("panel.properties.light2d.night.tip", "(Intensity=0.55, Direction=(0.3, -0.95), DirectionIntensity=0.4)"));
+	if (Wui::Button(ctx, Wui::HashId("prop.glight2d.preset_night"), btnNight, Wui::Tr("panel.properties.light2d.night", "Quiet Moonlit Night"), theme))
 	{
 		globalLight->Color = { 0.35f, 0.48f, 0.75f };
 		globalLight->Intensity = 0.55f;
@@ -9504,7 +9558,7 @@ float PropertiesPanel::DrawGlobalLight2DInspector(Wui::WuiContext& ctx, const Wu
 			changedFields->push_back("DirectionIntensity");
 		}
 	}
-	y += 28.0f;
+	y = atmosphereGrid.Bottom();
 
 	return (y + 6.0f) - rect.Y;
 }
@@ -9520,25 +9574,25 @@ float PropertiesPanel::DrawShadowCaster2DInspector(Wui::WuiContext& ctx, const W
 	auto* caster = static_cast<World::ShadowCaster2DComponent*>(instance);
 	if (!caster) return height;
 
-	Wui::Label(ctx, { rect.X + 12.0f, y + 2.0f }, "(Hull Shape):", theme.TextMuted, 11.5f);
+	Wui::Label(ctx, { rect.X + 12.0f, y + 2.0f }, Wui::Tr("panel.properties.shadow2d.hull", "Hull Shape:"), theme.TextMuted, 11.5f);
 	y += 20.0f;
 
-	const float btnH = 22.0f;
-	const Wui::WuiRect btnShapeBox  { rect.X + 12.0f, y, 108.0f, btnH };
-	const Wui::WuiRect btnShapePoly { rect.X + 126.0f, y, 124.0f, btnH };
+	const InspectorPresetGrid hullGrid(rect, y, 2, 92.0f);
+	const auto btnShapeBox = hullGrid.Cell(0);
+	const auto btnShapePoly = hullGrid.Cell(1);
 
-	const std::string boxText = (caster->ShapeType == 0) ? "[OK] Box" : "Box";
-	Wui::Tooltip(ctx, btnShapeBox, "Size (ShapeType=0)");
-	if (Wui::Button(ctx, Wui::HashId("prop.shadow2d.shape_box"), btnShapeBox, boxText, theme))
+	const std::string boxText = Wui::Tr("panel.properties.shadow2d.box", "Box");
+	Wui::Tooltip(ctx, btnShapeBox, Wui::Tr("panel.properties.shadow2d.box.tip", "Size (ShapeType=0)"));
+	if (Wui::ButtonEx(ctx, Wui::HashId("prop.shadow2d.shape_box"), btnShapeBox, boxText, theme, true, caster->ShapeType == 0, {}))
 	{
 		caster->ShapeType = 0;
 		m_Host.MarkDocumentDirty();
 		if (changedFields) changedFields->push_back("ShapeType");
 	}
 
-	const std::string polyText = (caster->ShapeType == 1) ? "[OK] Polygon" : "Polygon";
-	Wui::Tooltip(ctx, btnShapePoly, "Points (ShapeType=1)");
-	if (Wui::Button(ctx, Wui::HashId("prop.shadow2d.shape_poly"), btnShapePoly, polyText, theme))
+	const std::string polyText = Wui::Tr("panel.properties.shadow2d.polygon", "Polygon");
+	Wui::Tooltip(ctx, btnShapePoly, Wui::Tr("panel.properties.shadow2d.polygon.tip", "Points (ShapeType=1)"));
+	if (Wui::ButtonEx(ctx, Wui::HashId("prop.shadow2d.shape_poly"), btnShapePoly, polyText, theme, true, caster->ShapeType == 1, {}))
 	{
 		caster->ShapeType = 1;
 		if (!caster->Points.IsValid())
@@ -9549,18 +9603,18 @@ float PropertiesPanel::DrawShadowCaster2DInspector(Wui::WuiContext& ctx, const W
 		m_Host.MarkDocumentDirty();
 		if (changedFields) changedFields->push_back("ShapeType");
 	}
-	y += 28.0f;
+	y = hullGrid.Bottom();
 
-	Wui::Label(ctx, { rect.X + 12.0f, y + 2.0f }, "(Polygon Presets):", theme.TextMuted, 11.5f);
+	Wui::Label(ctx, { rect.X + 12.0f, y + 2.0f }, Wui::Tr("panel.properties.shadow2d.presets", "Polygon Presets:"), theme.TextMuted, 11.5f);
 	y += 20.0f;
 
-	const float presetW = 76.0f;
-	const Wui::WuiRect btnSquare  { rect.X + 12.0f, y, presetW, btnH };
-	const Wui::WuiRect btnOctagon { rect.X + 94.0f, y, presetW, btnH };
-	const Wui::WuiRect btnLWall   { rect.X + 176.0f, y, presetW, btnH };
+	const InspectorPresetGrid polygonGrid(rect, y, 3, 92.0f);
+	const auto btnSquare = polygonGrid.Cell(0);
+	const auto btnOctagon = polygonGrid.Cell(1);
+	const auto btnLWall = polygonGrid.Cell(2);
 
-	Wui::Tooltip(ctx, btnSquare, "Generate a 1x1 square shadow outline and switch to polygon mode");
-	if (Wui::Button(ctx, Wui::HashId("prop.shadow2d.preset_square"), btnSquare, "Square", theme))
+	Wui::Tooltip(ctx, btnSquare, Wui::Tr("panel.properties.shadow2d.square.tip", "Generate a 1x1 square shadow outline and switch to polygon mode"));
+	if (Wui::Button(ctx, Wui::HashId("prop.shadow2d.preset_square"), btnSquare, Wui::Tr("panel.properties.shadow2d.square", "Square"), theme))
 	{
 		caster->ShapeType = 1;
 		caster->SetPoints({ { -0.5f, -0.5f }, { 0.5f, -0.5f }, { 0.5f, 0.5f }, { -0.5f, 0.5f } });
@@ -9568,8 +9622,8 @@ float PropertiesPanel::DrawShadowCaster2DInspector(Wui::WuiContext& ctx, const W
 		if (changedFields) { changedFields->push_back("ShapeType"); changedFields->push_back("Points"); }
 	}
 
-	Wui::Tooltip(ctx, btnOctagon, "Generate an 8-vertex octagonal shadow outline and switch to polygon mode");
-	if (Wui::Button(ctx, Wui::HashId("prop.shadow2d.preset_octagon"), btnOctagon, "Octagonal Prism", theme))
+	Wui::Tooltip(ctx, btnOctagon, Wui::Tr("panel.properties.shadow2d.octagon.tip", "Generate an 8-vertex octagonal shadow outline and switch to polygon mode"));
+	if (Wui::Button(ctx, Wui::HashId("prop.shadow2d.preset_octagon"), btnOctagon, Wui::Tr("panel.properties.shadow2d.octagon", "Octagonal Prism"), theme))
 	{
 		std::vector<glm::vec2> pts;
 		pts.reserve(8);
@@ -9584,8 +9638,8 @@ float PropertiesPanel::DrawShadowCaster2DInspector(Wui::WuiContext& ctx, const W
 		if (changedFields) { changedFields->push_back("ShapeType"); changedFields->push_back("Points"); }
 	}
 
-	Wui::Tooltip(ctx, btnLWall, "Generate a 6-vertex L-shaped wall shadow outline and switch to polygon mode");
-	if (Wui::Button(ctx, Wui::HashId("prop.shadow2d.preset_lwall"), btnLWall, "L-Shaped Wall", theme))
+	Wui::Tooltip(ctx, btnLWall, Wui::Tr("panel.properties.shadow2d.wall.tip", "Generate a 6-vertex L-shaped wall shadow outline and switch to polygon mode"));
+	if (Wui::Button(ctx, Wui::HashId("prop.shadow2d.preset_lwall"), btnLWall, Wui::Tr("panel.properties.shadow2d.wall", "L-Shaped Wall"), theme))
 	{
 		caster->ShapeType = 1;
 		caster->SetPoints({
@@ -9599,7 +9653,7 @@ float PropertiesPanel::DrawShadowCaster2DInspector(Wui::WuiContext& ctx, const W
 		m_Host.MarkDocumentDirty();
 		if (changedFields) { changedFields->push_back("ShapeType"); changedFields->push_back("Points"); }
 	}
-	y += 28.0f;
+	y = polygonGrid.Bottom();
 
 	return (y + 6.0f) - rect.Y;
 }
@@ -9615,7 +9669,7 @@ float PropertiesPanel::DrawDistanceJoint2DInspector(Wui::WuiContext& ctx, const 
 	auto* joint = static_cast<World::DistanceJoint2DComponent*>(instance);
 	if (!joint) return height;
 
-	Wui::Label(ctx, { rect.X + 12.0f, y + 2.0f }, "(Distance Joint Presets):", theme.TextMuted, 11.5f);
+	Wui::Label(ctx, { rect.X + 12.0f, y + 2.0f }, Wui::Tr("panel.properties.joint2d.distance", "Distance Joint Presets:"), theme.TextMuted, 11.5f);
 	y += 20.0f;
 
 	const float gap = 6.0f;
@@ -9626,8 +9680,8 @@ float PropertiesPanel::DrawDistanceJoint2DInspector(Wui::WuiContext& ctx, const 
 	const Wui::WuiRect btnSpring { rect.X + 12.0f + btnW + gap, y, btnW, btnH };
 	const Wui::WuiRect btnRope   { rect.X + 12.0f + (btnW + gap) * 2.0f, y, btnW, btnH };
 
-	Wui::Tooltip(ctx, btnRigid, "Rigid: no spring (EnableSpring=false, Hertz=0.0)");
-	if (Wui::Button(ctx, Wui::HashId("prop.dist2d.preset_rigid"), btnRigid, "Rigid", theme))
+	Wui::Tooltip(ctx, btnRigid, Wui::Tr("panel.properties.joint2d.rigid.tip", "Rigid: no spring (EnableSpring=false, Hertz=0.0)"));
+	if (Wui::Button(ctx, Wui::HashId("prop.dist2d.preset_rigid"), btnRigid, Wui::Tr("panel.properties.joint2d.rigid", "Rigid"), theme))
 	{
 		joint->EnableSpring = false;
 		joint->Hertz = 0.0f;
@@ -9639,8 +9693,8 @@ float PropertiesPanel::DrawDistanceJoint2DInspector(Wui::WuiContext& ctx, const 
 		}
 	}
 
-	Wui::Tooltip(ctx, btnSpring, "Spring: 5 Hz (EnableSpring=true, Hertz=5.0, DampingRatio=0.7)");
-	if (Wui::Button(ctx, Wui::HashId("prop.dist2d.preset_spring"), btnSpring, "Spring 5Hz", theme))
+	Wui::Tooltip(ctx, btnSpring, Wui::Tr("panel.properties.joint2d.spring.tip", "Spring: 5 Hz (EnableSpring=true, Hertz=5.0, DampingRatio=0.7)"));
+	if (Wui::Button(ctx, Wui::HashId("prop.dist2d.preset_spring"), btnSpring, Wui::Tr("panel.properties.joint2d.spring", "Spring 5Hz"), theme))
 	{
 		joint->EnableSpring = true;
 		joint->Hertz = 5.0f;
@@ -9654,8 +9708,8 @@ float PropertiesPanel::DrawDistanceJoint2DInspector(Wui::WuiContext& ctx, const 
 		}
 	}
 
-	Wui::Tooltip(ctx, btnRope, "Rope: 0-3 m (EnableLimit=true, MinDistance=0.0, MaxDistance=3.0)");
-	if (Wui::Button(ctx, Wui::HashId("prop.dist2d.preset_rope"), btnRope, "Limit", theme))
+	Wui::Tooltip(ctx, btnRope, Wui::Tr("panel.properties.joint2d.rope.tip", "Rope: 0-3 m (EnableLimit=true, MinDistance=0.0, MaxDistance=3.0)"));
+	if (Wui::Button(ctx, Wui::HashId("prop.dist2d.preset_rope"), btnRope, Wui::Tr("panel.properties.joint2d.rope", "Limit"), theme))
 	{
 		joint->EnableLimit = true;
 		joint->MinDistance = 0.0f;
@@ -9684,7 +9738,7 @@ float PropertiesPanel::DrawRevoluteJoint2DInspector(Wui::WuiContext& ctx, const 
 	auto* joint = static_cast<World::RevoluteJoint2DComponent*>(instance);
 	if (!joint) return height;
 
-	Wui::Label(ctx, { rect.X + 12.0f, y + 2.0f }, "(Revolute Joint Presets):", theme.TextMuted, 11.5f);
+	Wui::Label(ctx, { rect.X + 12.0f, y + 2.0f }, Wui::Tr("panel.properties.joint2d.pivot", "Revolute Joint Presets:"), theme.TextMuted, 11.5f);
 	y += 20.0f;
 
 	const float gap = 6.0f;
@@ -9695,7 +9749,7 @@ float PropertiesPanel::DrawRevoluteJoint2DInspector(Wui::WuiContext& ctx, const 
 	const Wui::WuiRect btnPend   { rect.X + 12.0f + btnW + gap, y, btnW, btnH };
 	const Wui::WuiRect btnMotor  { rect.X + 12.0f + (btnW + gap) * 2.0f, y, btnW, btnH };
 
-	Wui::Tooltip(ctx, btnFree, "Free: 360 degrees (EnableLimit=false, EnableMotor=false)");
+	Wui::Tooltip(ctx, btnFree, Wui::Tr("panel.properties.joint2d.free.tip", "Free: 360 degrees (EnableLimit=false, EnableMotor=false)"));
 	if (Wui::Button(ctx, Wui::HashId("prop.revolute2d.preset_free"), btnFree, Wui::Tr("panel.properties.rev2d.preset_free", "Free Hinge 360 deg"), theme))
 	{
 		joint->EnableLimit = false;
@@ -9708,7 +9762,7 @@ float PropertiesPanel::DrawRevoluteJoint2DInspector(Wui::WuiContext& ctx, const 
 		}
 	}
 
-	Wui::Tooltip(ctx, btnPend, "Pendulum: -45 to +45 degrees (EnableLimit=true, LowerAngle=-45.0, UpperAngle=45.0)");
+	Wui::Tooltip(ctx, btnPend, Wui::Tr("panel.properties.joint2d.pendulum.tip", "Pendulum: -45 to +45 degrees (EnableLimit=true, LowerAngle=-45.0, UpperAngle=45.0)"));
 	if (Wui::Button(ctx, Wui::HashId("prop.revolute2d.preset_pendulum"), btnPend, Wui::Tr("panel.properties.rev2d.preset_pendulum", "Pendulum +/-45 deg"), theme))
 	{
 		joint->EnableLimit = true;
@@ -9723,7 +9777,7 @@ float PropertiesPanel::DrawRevoluteJoint2DInspector(Wui::WuiContext& ctx, const 
 		}
 	}
 
-	Wui::Tooltip(ctx, btnMotor, "Motor: 180 deg/s (EnableMotor=true, MotorSpeed=180.0, MaxMotorTorque=25.0)");
+	Wui::Tooltip(ctx, btnMotor, Wui::Tr("panel.properties.joint2d.motor.tip", "Motor: 180 deg/s (EnableMotor=true, MotorSpeed=180.0, MaxMotorTorque=25.0)"));
 	if (Wui::Button(ctx, Wui::HashId("prop.revolute2d.preset_motor"), btnMotor, Wui::Tr("panel.properties.rev2d.preset_motor", "Rotating Motor (180 deg/s)"), theme))
 	{
 		joint->EnableMotor = true;
@@ -9753,7 +9807,7 @@ float PropertiesPanel::DrawPrismaticJoint2DInspector(Wui::WuiContext& ctx, const
 	auto* joint = static_cast<World::PrismaticJoint2DComponent*>(instance);
 	if (!joint) return height;
 
-	Wui::Label(ctx, { rect.X + 12.0f, y + 2.0f }, "(Prismatic Joint Presets):", theme.TextMuted, 11.5f);
+	Wui::Label(ctx, { rect.X + 12.0f, y + 2.0f }, Wui::Tr("panel.properties.joint2d.slider", "Prismatic Joint Presets:"), theme.TextMuted, 11.5f);
 	y += 20.0f;
 
 	const float gap = 6.0f;
@@ -9764,8 +9818,8 @@ float PropertiesPanel::DrawPrismaticJoint2DInspector(Wui::WuiContext& ctx, const
 	const Wui::WuiRect btnLiftY  { rect.X + 12.0f + btnW + gap, y, btnW, btnH };
 	const Wui::WuiRect btnMotor  { rect.X + 12.0f + (btnW + gap) * 2.0f, y, btnW, btnH };
 
-	Wui::Tooltip(ctx, btnRailX, "Rail X: +/-2.0 m (Axis={1, 0}, LowerTranslation=-2.0, UpperTranslation=2.0, EnableLimit=true)");
-	if (Wui::Button(ctx, Wui::HashId("prop.prismatic2d.preset_rail_x"), btnRailX, "Horizontal Rail X", theme))
+	Wui::Tooltip(ctx, btnRailX, Wui::Tr("panel.properties.joint2d.rail.tip", "Horizontal rail along X, limited to -2 to 2 m."));
+	if (Wui::Button(ctx, Wui::HashId("prop.prismatic2d.preset_rail_x"), btnRailX, Wui::Tr("panel.properties.joint2d.rail", "Horizontal Rail X"), theme))
 	{
 		joint->Axis = { 1.0f, 0.0f };
 		joint->LowerTranslation = -2.0f;
@@ -9781,8 +9835,8 @@ float PropertiesPanel::DrawPrismaticJoint2DInspector(Wui::WuiContext& ctx, const
 		}
 	}
 
-	Wui::Tooltip(ctx, btnLiftY, "Lift Y: -1.5 to 3.0 m (Axis={0, 1}, LowerTranslation=-1.5, UpperTranslation=3.0, EnableLimit=true)");
-	if (Wui::Button(ctx, Wui::HashId("prop.prismatic2d.preset_lift_y"), btnLiftY, "Vertical Lift Y", theme))
+	Wui::Tooltip(ctx, btnLiftY, Wui::Tr("panel.properties.joint2d.lift.tip", "Vertical lift along Y, limited to -1.5 to 3 m."));
+	if (Wui::Button(ctx, Wui::HashId("prop.prismatic2d.preset_lift_y"), btnLiftY, Wui::Tr("panel.properties.joint2d.lift", "Vertical Lift Y"), theme))
 	{
 		joint->Axis = { 0.0f, 1.0f };
 		joint->LowerTranslation = -1.5f;
@@ -9798,8 +9852,8 @@ float PropertiesPanel::DrawPrismaticJoint2DInspector(Wui::WuiContext& ctx, const
 		}
 	}
 
-	Wui::Tooltip(ctx, btnMotor, "Motor: 2 m/s (EnableMotor=true, MotorSpeed=2.0, MaxMotorForce=100.0)");
-	if (Wui::Button(ctx, Wui::HashId("prop.prismatic2d.preset_motor"), btnMotor, "Reciprocating Motor", theme))
+	Wui::Tooltip(ctx, btnMotor, Wui::Tr("panel.properties.joint2d.slide_motor.tip", "Motor: 2 m/s (EnableMotor=true, MotorSpeed=2.0, MaxMotorForce=100.0)"));
+	if (Wui::Button(ctx, Wui::HashId("prop.prismatic2d.preset_motor"), btnMotor, Wui::Tr("panel.properties.joint2d.slide_motor", "Reciprocating Motor"), theme))
 	{
 		joint->EnableMotor = true;
 		joint->MotorSpeed = 2.0f;
@@ -9828,7 +9882,7 @@ float PropertiesPanel::DrawWheelJoint2DInspector(Wui::WuiContext& ctx, const Wui
 	auto* joint = static_cast<World::WheelJoint2DComponent*>(instance);
 	if (!joint) return height;
 
-	Wui::Label(ctx, { rect.X + 12.0f, y + 2.0f }, "(Wheel Joint Presets):", theme.TextMuted, 11.5f);
+	Wui::Label(ctx, { rect.X + 12.0f, y + 2.0f }, Wui::Tr("panel.properties.joint2d.wheel", "Wheel Joint Presets:"), theme.TextMuted, 11.5f);
 	y += 20.0f;
 
 	const float gap = 6.0f;
@@ -9839,7 +9893,7 @@ float PropertiesPanel::DrawWheelJoint2DInspector(Wui::WuiContext& ctx, const Wui
 	const Wui::WuiRect btnSport   { rect.X + 12.0f + btnW + gap, y, btnW, btnH };
 	const Wui::WuiRect btnMotor   { rect.X + 12.0f + (btnW + gap) * 2.0f, y, btnW, btnH };
 
-	Wui::Tooltip(ctx, btnOffroad, "(Hertz=4.0, DampingRatio=0.7, LowerTranslation=-0.3, UpperTranslation=0.3)");
+	Wui::Tooltip(ctx, btnOffroad, Wui::Tr("panel.properties.joint2d.offroad.tip", "(Hertz=4.0, DampingRatio=0.7, LowerTranslation=-0.3, UpperTranslation=0.3)"));
 	if (Wui::Button(ctx, Wui::HashId("prop.wheel2d.preset_offroad"), btnOffroad, "4Hz", theme))
 	{
 		joint->Hertz = 4.0f;
@@ -9858,7 +9912,7 @@ float PropertiesPanel::DrawWheelJoint2DInspector(Wui::WuiContext& ctx, const Wui
 		}
 	}
 
-	Wui::Tooltip(ctx, btnSport, "(Hertz=8.0, DampingRatio=0.85, LowerTranslation=-0.1, UpperTranslation=0.1)");
+	Wui::Tooltip(ctx, btnSport, Wui::Tr("panel.properties.joint2d.sport.tip", "(Hertz=8.0, DampingRatio=0.85, LowerTranslation=-0.1, UpperTranslation=0.1)"));
 	if (Wui::Button(ctx, Wui::HashId("prop.wheel2d.preset_sport"), btnSport, "8Hz", theme))
 	{
 		joint->Hertz = 8.0f;
@@ -9877,8 +9931,8 @@ float PropertiesPanel::DrawWheelJoint2DInspector(Wui::WuiContext& ctx, const Wui
 		}
 	}
 
-	Wui::Tooltip(ctx, btnMotor, "Motor: 720 deg/s (EnableMotor=true, MotorSpeed=720.0, MaxMotorTorque=30.0)");
-	if (Wui::Button(ctx, Wui::HashId("prop.wheel2d.preset_motor"), btnMotor, "Wheel Motor", theme))
+	Wui::Tooltip(ctx, btnMotor, Wui::Tr("panel.properties.joint2d.wheel_motor.tip", "Motor: 720 deg/s (EnableMotor=true, MotorSpeed=720.0, MaxMotorTorque=30.0)"));
+	if (Wui::Button(ctx, Wui::HashId("prop.wheel2d.preset_motor"), btnMotor, Wui::Tr("panel.properties.joint2d.wheel_motor", "Wheel Motor"), theme))
 	{
 		joint->EnableMotor = true;
 		joint->MotorSpeed = 720.0f;
@@ -9908,7 +9962,7 @@ float PropertiesPanel::DrawAreaEffector2DInspector(Wui::WuiContext& ctx, const W
 	auto* effector = static_cast<World::AreaEffector2DComponent*>(instance);
 	if (!effector) return height;
 
-	Wui::Label(ctx, { rect.X + 12.0f, y + 2.0f }, "(Area Effector Presets):", theme.TextMuted, 11.5f);
+	Wui::Label(ctx, { rect.X + 12.0f, y + 2.0f }, Wui::Tr("panel.properties.effect2d.area", "Area Effector Presets:"), theme.TextMuted, 11.5f);
 	y += 20.0f;
 
 	const float gap = 6.0f;
@@ -9919,8 +9973,8 @@ float PropertiesPanel::DrawAreaEffector2DInspector(Wui::WuiContext& ctx, const W
 	const Wui::WuiRect btnUpdraft   { rect.X + 12.0f, y, btnW, btnH };
 	const Wui::WuiRect btnCrosswind { rect.X + 12.0f + btnW + gap, y, btnW, btnH };
 
-	Wui::Tooltip(ctx, btnUpdraft, "Updraft: upward lift (ForceDirection={0, 1}, ForceMagnitude=18.0, ForceMode=0 [directional field])");
-	if (Wui::Button(ctx, Wui::HashId("prop.area2d.preset_updraft"), btnUpdraft, "Updraft", theme))
+	Wui::Tooltip(ctx, btnUpdraft, Wui::Tr("panel.properties.effect2d.updraft.tip", "Directional lift upwards, magnitude 18."));
+	if (Wui::Button(ctx, Wui::HashId("prop.area2d.preset_updraft"), btnUpdraft, Wui::Tr("panel.properties.effect2d.updraft", "Updraft"), theme))
 	{
 		effector->ForceDirection = { 0.0f, 1.0f };
 		effector->ForceMagnitude = 18.0f;
@@ -9934,8 +9988,8 @@ float PropertiesPanel::DrawAreaEffector2DInspector(Wui::WuiContext& ctx, const W
 		}
 	}
 
-	Wui::Tooltip(ctx, btnCrosswind, "Crosswind: horizontal right (ForceDirection={1, 0}, ForceMagnitude=15.0, ForceMode=0 [directional field])");
-	if (Wui::Button(ctx, Wui::HashId("prop.area2d.preset_crosswind"), btnCrosswind, "Crosswind", theme))
+	Wui::Tooltip(ctx, btnCrosswind, Wui::Tr("panel.properties.effect2d.crosswind.tip", "Directional wind to the right, magnitude 15."));
+	if (Wui::Button(ctx, Wui::HashId("prop.area2d.preset_crosswind"), btnCrosswind, Wui::Tr("panel.properties.effect2d.crosswind", "Crosswind"), theme))
 	{
 		effector->ForceDirection = { 1.0f, 0.0f };
 		effector->ForceMagnitude = 15.0f;
@@ -9953,8 +10007,8 @@ float PropertiesPanel::DrawAreaEffector2DInspector(Wui::WuiContext& ctx, const W
 	const Wui::WuiRect btnAttractor { rect.X + 12.0f, y, btnW, btnH };
 	const Wui::WuiRect btnRepulsor  { rect.X + 12.0f + btnW + gap, y, btnW, btnH };
 
-	Wui::Tooltip(ctx, btnAttractor, "Gravity Well: attract toward center (ForceMode=1 [point gravity], ForceMagnitude=25.0)");
-	if (Wui::Button(ctx, Wui::HashId("prop.area2d.preset_attractor"), btnAttractor, "Attractor", theme))
+	Wui::Tooltip(ctx, btnAttractor, Wui::Tr("panel.properties.effect2d.attractor.tip", "Gravity Well: attract toward center (ForceMode=1 [point gravity], ForceMagnitude=25.0)"));
+	if (Wui::Button(ctx, Wui::HashId("prop.area2d.preset_attractor"), btnAttractor, Wui::Tr("panel.properties.effect2d.attractor", "Attractor"), theme))
 	{
 		effector->ForceMode = 1;
 		effector->ForceMagnitude = 25.0f;
@@ -9966,8 +10020,8 @@ float PropertiesPanel::DrawAreaEffector2DInspector(Wui::WuiContext& ctx, const W
 		}
 	}
 
-	Wui::Tooltip(ctx, btnRepulsor, "Shock Repulsion: push outward (ForceMode=2 [point repulsion], ForceMagnitude=30.0)");
-	if (Wui::Button(ctx, Wui::HashId("prop.area2d.preset_repulsor"), btnRepulsor, "Repulsor", theme))
+	Wui::Tooltip(ctx, btnRepulsor, Wui::Tr("panel.properties.effect2d.repulsor.tip", "Shock Repulsion: push outward (ForceMode=2 [point repulsion], ForceMagnitude=30.0)"));
+	if (Wui::Button(ctx, Wui::HashId("prop.area2d.preset_repulsor"), btnRepulsor, Wui::Tr("panel.properties.effect2d.repulsor", "Repulsor"), theme))
 	{
 		effector->ForceMode = 2;
 		effector->ForceMagnitude = 30.0f;
@@ -9994,7 +10048,7 @@ float PropertiesPanel::DrawBuoyancyEffector2DInspector(Wui::WuiContext& ctx, con
 	auto* effector = static_cast<World::BuoyancyEffector2DComponent*>(instance);
 	if (!effector) return height;
 
-	Wui::Label(ctx, { rect.X + 12.0f, y + 2.0f }, "(Buoyancy Presets):", theme.TextMuted, 11.5f);
+	Wui::Label(ctx, { rect.X + 12.0f, y + 2.0f }, Wui::Tr("panel.properties.effect2d.buoyancy", "Buoyancy Presets:"), theme.TextMuted, 11.5f);
 	y += 20.0f;
 
 	const float gap = 6.0f;
@@ -10006,8 +10060,8 @@ float PropertiesPanel::DrawBuoyancyEffector2DInspector(Wui::WuiContext& ctx, con
 	const Wui::WuiRect btnRiver { rect.X + 12.0f + btnW + gap, y, btnW, btnH };
 	const Wui::WuiRect btnMud   { rect.X + 12.0f + (btnW + gap) * 2.0f, y, btnW, btnH };
 
-	Wui::Tooltip(ctx, btnWater, "Water (Density=2.0, LinearDrag=2.5, AngularDrag=1.5, FlowVelocity={0, 0})");
-	if (Wui::Button(ctx, Wui::HashId("prop.buoy2d.preset_water"), btnWater, "Still Deep Pool", theme))
+	Wui::Tooltip(ctx, btnWater, Wui::Tr("panel.properties.effect2d.water.tip", "Still water: density 2, linear drag 2.5, angular drag 1.5."));
+	if (Wui::Button(ctx, Wui::HashId("prop.buoy2d.preset_water"), btnWater, Wui::Tr("panel.properties.effect2d.water", "Still Deep Pool"), theme))
 	{
 		effector->Density = 2.0f;
 		effector->LinearDrag = 2.5f;
@@ -10023,8 +10077,8 @@ float PropertiesPanel::DrawBuoyancyEffector2DInspector(Wui::WuiContext& ctx, con
 		}
 	}
 
-	Wui::Tooltip(ctx, btnRiver, "River X (Density=1.8, LinearDrag=2.0, FlowVelocity={4.0, 0})");
-	if (Wui::Button(ctx, Wui::HashId("prop.buoy2d.preset_river"), btnRiver, "Rapid River (Right)", theme))
+	Wui::Tooltip(ctx, btnRiver, Wui::Tr("panel.properties.effect2d.river.tip", "River: density 1.8, linear drag 2, flow to the right at 4."));
+	if (Wui::Button(ctx, Wui::HashId("prop.buoy2d.preset_river"), btnRiver, Wui::Tr("panel.properties.effect2d.river", "Rapid River (Right)"), theme))
 	{
 		effector->Density = 1.8f;
 		effector->LinearDrag = 2.0f;
@@ -10038,8 +10092,8 @@ float PropertiesPanel::DrawBuoyancyEffector2DInspector(Wui::WuiContext& ctx, con
 		}
 	}
 
-	Wui::Tooltip(ctx, btnMud, "Mud (Density=3.0, LinearDrag=6.0, AngularDrag=4.0)");
-	if (Wui::Button(ctx, Wui::HashId("prop.buoy2d.preset_mud"), btnMud, "High-Viscosity Mud", theme))
+	Wui::Tooltip(ctx, btnMud, Wui::Tr("panel.properties.effect2d.mud.tip", "Mud (Density=3.0, LinearDrag=6.0, AngularDrag=4.0)"));
+	if (Wui::Button(ctx, Wui::HashId("prop.buoy2d.preset_mud"), btnMud, Wui::Tr("panel.properties.effect2d.mud", "High-Viscosity Mud"), theme))
 	{
 		effector->Density = 3.0f;
 		effector->LinearDrag = 6.0f;
@@ -10068,7 +10122,7 @@ float PropertiesPanel::DrawSurfaceEffector2DInspector(Wui::WuiContext& ctx, cons
 	auto* effector = static_cast<World::SurfaceEffector2DComponent*>(instance);
 	if (!effector) return height;
 
-	Wui::Label(ctx, { rect.X + 12.0f, y + 2.0f }, "(Conveyor Presets):", theme.TextMuted, 11.5f);
+	Wui::Label(ctx, { rect.X + 12.0f, y + 2.0f }, Wui::Tr("panel.properties.effect2d.conveyor", "Conveyor Presets:"), theme.TextMuted, 11.5f);
 	y += 20.0f;
 
 	const float gap = 6.0f;
@@ -10080,7 +10134,7 @@ float PropertiesPanel::DrawSurfaceEffector2DInspector(Wui::WuiContext& ctx, cons
 	const Wui::WuiRect btnFast    { rect.X + 12.0f + btnW + gap, y, btnW, btnH };
 	const Wui::WuiRect btnReverse { rect.X + 12.0f + (btnW + gap) * 2.0f, y, btnW, btnH };
 
-	Wui::Tooltip(ctx, btnNormal, "Conveyor: 3.0 m/s (Speed=3.0, ForceScale=1.0)");
+	Wui::Tooltip(ctx, btnNormal, Wui::Tr("panel.properties.effect2d.normal.tip", "Conveyor: 3.0 m/s (Speed=3.0, ForceScale=1.0)"));
 	if (Wui::Button(ctx, Wui::HashId("prop.surf2d.preset_normal"), btnNormal, "3m/s", theme))
 	{
 		effector->Speed = 3.0f;
@@ -10093,7 +10147,7 @@ float PropertiesPanel::DrawSurfaceEffector2DInspector(Wui::WuiContext& ctx, cons
 		}
 	}
 
-	Wui::Tooltip(ctx, btnFast, "Conveyor: 8.0 m/s (Speed=8.0, ForceScale=2.0)");
+	Wui::Tooltip(ctx, btnFast, Wui::Tr("panel.properties.effect2d.fast.tip", "Conveyor: 8.0 m/s (Speed=8.0, ForceScale=2.0)"));
 	if (Wui::Button(ctx, Wui::HashId("prop.surf2d.preset_fast"), btnFast, "8m/s", theme))
 	{
 		effector->Speed = 8.0f;
@@ -10106,7 +10160,7 @@ float PropertiesPanel::DrawSurfaceEffector2DInspector(Wui::WuiContext& ctx, cons
 		}
 	}
 
-	Wui::Tooltip(ctx, btnReverse, "Conveyor: -3.0 m/s (Speed=-3.0, ForceScale=1.0)");
+	Wui::Tooltip(ctx, btnReverse, Wui::Tr("panel.properties.effect2d.reverse.tip", "Conveyor: -3.0 m/s (Speed=-3.0, ForceScale=1.0)"));
 	if (Wui::Button(ctx, Wui::HashId("prop.surf2d.preset_reverse"), btnReverse, "-3m/s", theme))
 	{
 		effector->Speed = -3.0f;
@@ -10136,21 +10190,22 @@ float PropertiesPanel::DrawVfxInspector(Wui::WuiContext& ctx, const Wui::WuiRect
 	if (comp)
 	{
 		const Wui::WuiRect openBtnRect { rect.X + 8.0f, y, 220.0f, 24.0f };
-		Wui::Tooltip(ctx, openBtnRect, "WorldVFX 3D");
-		if (Wui::Button(ctx, Wui::HashId("vfx.comp.open_studio"), openBtnRect, "VFX", theme))
+		Wui::Tooltip(ctx, openBtnRect, Wui::Tr("panel.properties.vfx.open.tip", "WorldVFX 3D"));
+		if (Wui::Button(ctx, Wui::HashId("vfx.comp.open_studio"), openBtnRect, Wui::Tr("panel.properties.vfx.open", "VFX"), theme))
 		{
 			const std::string logical = comp->Effect.HasPath() ? StringPool::Get().PathOf(comp->Effect.Path) : "";
 			m_Host.OpenParticleEditor(logical);
 		}
 		y += 28.0f;
 
-		Wui::Label(ctx, { rect.X + 8.0f, y + 3.0f }, "(Transport):", theme.Accent, 11.0f);
-		float bx = rect.X + 140.0f;
-		const float bw = 46.0f;
+		Wui::Label(ctx, { rect.X + 8.0f, y + 3.0f }, Wui::Tr("panel.properties.vfx.transport", "Transport:"), theme.Accent, 11.0f);
+	y += 20.0f;
+	float bx = rect.X + 8.0f;
+	const float bw = std::max(0.0f, (rect.W - 24.0f) / 3.0f);
 
 		const Wui::WuiRect playBtn { bx, y, bw, 22.0f };
-		Wui::Tooltip(ctx, playBtn, "Start or resume the effect");
-		if (Wui::Button(ctx, Wui::HashId("vfx.comp.play"), playBtn, "[Play]", theme))
+		Wui::Tooltip(ctx, playBtn, Wui::Tr("panel.properties.vfx.play.tip", "Start or resume the effect"));
+		if (Wui::Button(ctx, Wui::HashId("vfx.comp.play"), playBtn, Wui::Tr("panel.properties.vfx.play", "[Play]"), theme))
 		{
 			comp->PlaybackState = VfxPlaybackState::Playing;
 			if (changedFields) changedFields->push_back("PlaybackState");
@@ -10158,8 +10213,8 @@ float PropertiesPanel::DrawVfxInspector(Wui::WuiContext& ctx, const Wui::WuiRect
 		bx += bw + 4.0f;
 
 		const Wui::WuiRect pauseBtn { bx, y, bw, 22.0f };
-		Wui::Tooltip(ctx, pauseBtn, "Pause the effect simulation");
-		if (Wui::Button(ctx, Wui::HashId("vfx.comp.pause"), pauseBtn, "[Pause]", theme))
+		Wui::Tooltip(ctx, pauseBtn, Wui::Tr("panel.properties.vfx.pause.tip", "Pause the effect simulation"));
+		if (Wui::Button(ctx, Wui::HashId("vfx.comp.pause"), pauseBtn, Wui::Tr("panel.properties.vfx.pause", "[Pause]"), theme))
 		{
 			comp->PlaybackState = VfxPlaybackState::Paused;
 			if (changedFields) changedFields->push_back("PlaybackState");
@@ -10167,8 +10222,8 @@ float PropertiesPanel::DrawVfxInspector(Wui::WuiContext& ctx, const Wui::WuiRect
 		bx += bw + 4.0f;
 
 		const Wui::WuiRect resetBtn { bx, y, bw, 22.0f };
-		Wui::Tooltip(ctx, resetBtn, "Reset the effect simulation to the start");
-		if (Wui::Button(ctx, Wui::HashId("vfx.comp.reset"), resetBtn, "[Reset]", theme))
+		Wui::Tooltip(ctx, resetBtn, Wui::Tr("panel.properties.vfx.reset.tip", "Reset the effect simulation to the start"));
+		if (Wui::Button(ctx, Wui::HashId("vfx.comp.reset"), resetBtn, Wui::Tr("panel.properties.vfx.reset", "[Reset]"), theme))
 		{
 			uint32_t entId = static_cast<uint32_t>(static_cast<entt::entity>(entity));
 			for (size_t i = 0; i < 8; ++i)
@@ -10182,8 +10237,8 @@ float PropertiesPanel::DrawVfxInspector(Wui::WuiContext& ctx, const Wui::WuiRect
 		}
 		y += 28.0f;
 
-		Wui::Label(ctx, { rect.X + 8.0f, y + 3.0f }, "Tip: select official effect assets from the picker above or [Engine Content] in the Content Browser", theme.TextMuted, 10.0f);
-		y += 18.0f;
+		y += Wui::LabelWrapped(ctx, { rect.X + 8.0f, y + 3.0f }, Wui::Tr("panel.properties.vfx.hint", "Tip: select official effect assets from the picker above or [Engine Content] in the Content Browser"), rect.W - 16.0f, theme.TextMuted, theme.FontSizeCaption, theme);
+	y += 8.0f;
 	}
 
 	return (y - rect.Y);
@@ -10342,28 +10397,28 @@ float PropertiesPanel::DrawBehaviorTreeInspector(Wui::WuiContext& ctx, const Wui
 	Wui::HighlightOutline(ctx, cardRect, theme.Border, theme.Radius, 1.0f);
 	float cardY = curY + 8.0f;
 
-	Wui::Label(ctx, { startX + 8.0f, cardY }, "AI (Runtime Monitor)", theme.Warning, theme.FontSizeSmall);
+	Wui::Label(ctx, { startX + 8.0f, cardY }, Wui::Tr("panel.properties.ai_monitor.title", "AI (Runtime Monitor)"), theme.Warning, theme.FontSizeSmall);
 	cardY += 22.0f;
 
-	const char* statusText = "[Inactive] Inactive";
+	std::string statusText = Wui::Tr("panel.properties.ai_monitor.inactive", "Inactive");
 	Wui::WuiColor statusColor = theme.TextMuted;
 	switch (bt->Status)
 	{
 	case BehaviorStatus::Running:
-		statusText = "[Running] Running";
+		statusText = Wui::Tr("panel.properties.ai_monitor.running", "Running");
 		statusColor = theme.Warning;
 		break;
 	case BehaviorStatus::Success:
-		statusText = "[Success] Success";
+		statusText = Wui::Tr("panel.properties.ai_monitor.success", "Success");
 		statusColor = theme.Success;
 		break;
 	case BehaviorStatus::Failure:
-		statusText = "[Failure] Failure";
+		statusText = Wui::Tr("panel.properties.ai_monitor.failure", "Failure");
 		statusColor = theme.Danger;
 		break;
 	case BehaviorStatus::Inactive:
 	default:
-		statusText = "[Inactive] Inactive";
+		statusText = Wui::Tr("panel.properties.ai_monitor.inactive", "Inactive");
 		statusColor = theme.TextMuted;
 		break;
 	}
@@ -10378,21 +10433,25 @@ float PropertiesPanel::DrawBehaviorTreeInspector(Wui::WuiContext& ctx, const Wui
 	Wui::Label(ctx, { startX + 8.0f, cardY + 2.0f }, activeNodeStr.c_str(), theme.Text, theme.FontSizeSmall);
 	cardY += 24.0f;
 
-	const char* fsmNames[] = {
-		"0 - Patrolling ",
-		"1 - SeekingSmartObject ",
-		"2 - Interacting ",
-		"3 - CoolingDown "
+	const std::string fsmNames[] = {
+		Wui::Tr("panel.properties.ai_monitor.patrol", "Patrolling"),
+		Wui::Tr("panel.properties.ai_monitor.seek", "Seeking smart object"),
+		Wui::Tr("panel.properties.ai_monitor.interact", "Interacting"),
+		Wui::Tr("panel.properties.ai_monitor.cooldown", "Cooling down")
 	};
-	const char* fsmDesc = (bt->StateMachineState < 4) ? fsmNames[bt->StateMachineState] : "Unknown";
-	std::string fsmText = "FSM:" + std::string(fsmDesc);
-	Wui::Label(ctx, { startX + 8.0f, cardY + 2.0f }, fsmText.c_str(), theme.Accent, theme.FontSizeSmall);
+	const auto fsmDesc = bt->StateMachineState < 4 ? fsmNames[bt->StateMachineState]
+		: Wui::Tr("panel.properties.ai_monitor.unknown", "Unknown");
+	const auto fsmText = Wui::TrFormat("panel.properties.ai_monitor.fsm", "FSM: {id} - {state}",
+		{ { "id", std::to_string(bt->StateMachineState) }, { "state", fsmDesc } });
+	Wui::LiteralLabel(ctx, { startX + 8.0f, cardY, contentW - 16.0f, 20.0f }, fsmText, theme.Accent, theme.FontSizeSmall);
 	cardY += 24.0f;
 
-	std::ostringstream ss;
-	ss << ": Pos(" << static_cast<int>(bt->BlackboardTargetPos.x) << "," << static_cast<int>(bt->BlackboardTargetPos.y) << "," << static_cast<int>(bt->BlackboardTargetPos.z) << ") "
-	   << "| Ent#" << bt->TargetEntity << " | Timer:" << bt->ExecutionTimer << "s | Val:" << bt->BlackboardValue;
-	Wui::Label(ctx, { startX + 8.0f, cardY + 2.0f }, ss.str().c_str(), theme.TextMuted, theme.FontSizeSmall);
+	const auto info = Wui::TrFormat("panel.properties.ai_monitor.blackboard",
+		"Target: {position} | Entity #{entity} | Timer: {time} s | Value: {value}",
+		{ { "position", FormatFloatText(bt->BlackboardTargetPos.x, 1) + ", " + FormatFloatText(bt->BlackboardTargetPos.y, 1)
+			+ ", " + FormatFloatText(bt->BlackboardTargetPos.z, 1) }, { "entity", std::to_string(bt->TargetEntity) },
+		  { "time", FormatFloatText(bt->ExecutionTimer, 2) }, { "value", FormatFloatText(bt->BlackboardValue, 2) } });
+	Wui::LiteralLabel(ctx, { startX + 8.0f, cardY, contentW - 16.0f, 20.0f }, info, theme.TextMuted, theme.FontSizeSmall);
 
 	curY += cardH + 12.0f;
 	return (curY - rect.Y);
@@ -10417,12 +10476,12 @@ float PropertiesPanel::DrawSmartObjectInspector(Wui::WuiContext& ctx, const Wui:
 
 	// =========================================================================
 	// =========================================================================
-	Wui::Label(ctx, { startX, curY + 2.0f }, " Smart Object Properties", theme.Accent, theme.FontSizeSmall);
+	Wui::Label(ctx, { startX, curY + 2.0f }, Wui::Tr("panel.properties.smart.title", "Smart Object Properties"), theme.Accent, theme.FontSizeSmall);
 	curY += 22.0f;
 
 	bool enabled = so->Enabled;
 	if (Wui::Checkbox(ctx, Wui::HashId("inspect.so.enabled"),
-		{ startX, curY, contentW, 22.0f }, "Enabled", enabled, theme))
+		{ startX, curY, contentW, 22.0f }, Wui::Tr("panel.properties.smart.enabled", "Enabled"), enabled, theme))
 	{
 		so->Enabled = enabled;
 		if (changedFields) changedFields->push_back("Enabled");
@@ -10430,7 +10489,7 @@ float PropertiesPanel::DrawSmartObjectInspector(Wui::WuiContext& ctx, const Wui:
 	}
 	curY += 26.0f;
 
-	Wui::Label(ctx, { startX, curY + 2.0f }, "(Distance m):", theme.Text, theme.FontSizeSmall);
+	Wui::Label(ctx, { startX, curY + 2.0f }, Wui::Tr("panel.properties.smart.distance", "Distance m:"), theme.Text, theme.FontSizeSmall);
 	if (Wui::DragFloat(ctx, Wui::HashId("inspect.so.interact_dist"),
 		{ startX + paramLabelW, curY, paramFieldW, 22.0f }, so->InteractionDistance, 0.1f, 0.1f, 30.0f, theme))
 	{
@@ -10439,7 +10498,7 @@ float PropertiesPanel::DrawSmartObjectInspector(Wui::WuiContext& ctx, const Wui:
 	}
 	curY += 26.0f;
 
-	Wui::Label(ctx, { startX, curY + 2.0f }, "(Cooldown s):", theme.Text, theme.FontSizeSmall);
+	Wui::Label(ctx, { startX, curY + 2.0f }, Wui::Tr("panel.properties.smart.cooldown", "Cooldown s:"), theme.Text, theme.FontSizeSmall);
 	if (Wui::DragFloat(ctx, Wui::HashId("inspect.so.cooldown_dur"),
 		{ startX + paramLabelW, curY, paramFieldW, 22.0f }, so->CooldownDuration, 0.1f, 0.0f, 60.0f, theme))
 	{
@@ -10448,7 +10507,7 @@ float PropertiesPanel::DrawSmartObjectInspector(Wui::WuiContext& ctx, const Wui:
 	}
 	curY += 26.0f;
 
-	Wui::Label(ctx, { startX, curY + 2.0f }, "(Facing Deg):", theme.Text, theme.FontSizeSmall);
+	Wui::Label(ctx, { startX, curY + 2.0f }, Wui::Tr("panel.properties.smart.facing", "Facing Deg:"), theme.Text, theme.FontSizeSmall);
 	if (Wui::DragFloat(ctx, Wui::HashId("inspect.so.facing_angle"),
 		{ startX + paramLabelW, curY, paramFieldW, 22.0f }, so->FacingAngleDeg, 1.0f, 0.0f, 360.0f, theme))
 	{
@@ -10457,7 +10516,7 @@ float PropertiesPanel::DrawSmartObjectInspector(Wui::WuiContext& ctx, const Wui:
 	}
 	curY += 26.0f;
 
-	Wui::Label(ctx, { startX, curY + 2.0f }, "(SlotOffset):", theme.Text, theme.FontSizeSmall);
+	Wui::Label(ctx, { startX, curY + 2.0f }, Wui::Tr("panel.properties.smart.offset", "SlotOffset:"), theme.Text, theme.FontSizeSmall);
 	curY += 22.0f;
 	const float coordLabelW = 16.0f;
 	const float coordFieldW = (contentW - coordLabelW * 3.0f - 12.0f) / 3.0f;
@@ -10485,7 +10544,7 @@ float PropertiesPanel::DrawSmartObjectInspector(Wui::WuiContext& ctx, const Wui:
 	}
 	curY += 26.0f;
 
-	Wui::Label(ctx, { startX, curY + 2.0f }, "(ActivityTag):", theme.Text, theme.FontSizeSmall);
+	Wui::Label(ctx, { startX, curY + 2.0f }, Wui::Tr("panel.properties.smart.tag", "ActivityTag:"), theme.Text, theme.FontSizeSmall);
 	int64_t actTag = static_cast<int64_t>(so->ActivityTag);
 	if (Wui::DragInt(ctx, Wui::HashId("inspect.so.activity_tag"),
 		{ startX + paramLabelW, curY, paramFieldW, 22.0f }, actTag, 0, 0xFFFFFFFF, theme))
@@ -10504,27 +10563,26 @@ float PropertiesPanel::DrawSmartObjectInspector(Wui::WuiContext& ctx, const Wui:
 	Wui::HighlightOutline(ctx, cardRect, theme.Border, theme.Radius, 1.0f);
 	float cardY = curY + 8.0f;
 
-	Wui::Label(ctx, { startX + 8.0f, cardY }, " Slot State", theme.Warning, theme.FontSizeSmall);
+	Wui::Label(ctx, { startX + 8.0f, cardY }, Wui::Tr("panel.properties.smart.state", "Slot State"), theme.Warning, theme.FontSizeSmall);
 	cardY += 22.0f;
 
-	const char* slotStateText = "[Available] 0";
+	std::string slotStateText = Wui::Tr("panel.properties.smart.available", "Available");
 	Wui::WuiColor slotStateColor { 0.2f, 0.85f, 0.35f, 1.0f }; // Green
 	switch (so->SlotState)
 	{
 	case SmartObjectSlotState::Available:
-		slotStateText = "[Available] 0=/";
 		slotStateColor = Wui::WuiColor { 0.2f, 0.85f, 0.35f, 1.0f }; // Green
 		break;
 	case SmartObjectSlotState::Claimed:
-		slotStateText = "[Claimed] 1=";
+		slotStateText = Wui::Tr("panel.properties.smart.claimed", "Claimed");
 		slotStateColor = Wui::WuiColor { 0.95f, 0.85f, 0.2f, 1.0f }; // Yellow
 		break;
 	case SmartObjectSlotState::InUse:
-		slotStateText = "[InUse] 2=";
+		slotStateText = Wui::Tr("panel.properties.smart.in_use", "In use");
 		slotStateColor = Wui::WuiColor { 0.25f, 0.65f, 0.95f, 1.0f }; // Blue
 		break;
 	case SmartObjectSlotState::Cooldown:
-		slotStateText = "[Cooldown] 3=";
+		slotStateText = Wui::Tr("panel.properties.smart.cooling", "Cooling down");
 		slotStateColor = Wui::WuiColor { 0.95f, 0.55f, 0.15f, 1.0f }; // Orange
 		break;
 	}
@@ -10535,9 +10593,9 @@ float PropertiesPanel::DrawSmartObjectInspector(Wui::WuiContext& ctx, const Wui:
 	Wui::Label(ctx, { startX + 16.0f, cardY + 4.0f }, slotStateText, slotStateColor, theme.FontSizeSmall);
 	cardY += 30.0f;
 
-	char cdBuf[64];
-	std::snprintf(cdBuf, sizeof(cdBuf), "Cooldown: %.2f s / %.2f s", so->CooldownTimer, so->CooldownDuration);
-	Wui::Label(ctx, { startX + 8.0f, cardY + 2.0f }, cdBuf, theme.Text, theme.FontSizeSmall);
+	const auto cooldownText = Wui::TrFormat("panel.properties.smart.cooldown_status", "Cooldown: {time} s / {total} s",
+		{ { "time", FormatFloatText(so->CooldownTimer, 2) }, { "total", FormatFloatText(so->CooldownDuration, 2) } });
+	Wui::LiteralLabel(ctx, { startX + 8.0f, cardY, contentW - 16.0f, 20.0f }, cooldownText, theme.Text, theme.FontSizeSmall);
 	cardY += 20.0f;
 
 	const Wui::WuiRect pbRect { startX + 8.0f, cardY, contentW - 16.0f, 10.0f };
@@ -10552,17 +10610,16 @@ float PropertiesPanel::DrawSmartObjectInspector(Wui::WuiContext& ctx, const Wui:
 	Wui::HighlightOutline(ctx, pbRect, theme.Border, 3.0f, 1.0f);
 	cardY += 18.0f;
 
-	char claimantBuf[64];
-	if (so->ClaimedByEntity != 0)
-		std::snprintf(claimantBuf, sizeof(claimantBuf), "ID: %u", so->ClaimedByEntity);
-	else
-		std::snprintf(claimantBuf, sizeof(claimantBuf), "ID: (None / 0)");
-	Wui::Label(ctx, { startX + 8.0f, cardY + 2.0f }, claimantBuf, (so->ClaimedByEntity != 0) ? theme.Warning : theme.TextMuted, theme.FontSizeSmall);
+	const auto claimant = so->ClaimedByEntity != 0
+		? Wui::TrFormat("panel.properties.smart.owner", "Claimant ID: {id}", { { "id", std::to_string(so->ClaimedByEntity) } })
+		: Wui::Tr("panel.properties.smart.no_owner", "No claimant");
+	Wui::LiteralLabel(ctx, { startX + 8.0f, cardY, contentW - 16.0f, 20.0f }, claimant,
+		so->ClaimedByEntity != 0 ? theme.Warning : theme.TextMuted, theme.FontSizeSmall);
 	cardY += 26.0f;
 
 	const float btnW = (contentW - 24.0f) * 0.5f;
 	const Wui::WuiRect releaseBtnRect { startX + 8.0f, cardY, btnW, 24.0f };
-	if (Wui::Button(ctx, Wui::HashId("inspect.so.btn_release"), releaseBtnRect, "[Release] Reset slot", theme))
+	if (Wui::Button(ctx, Wui::HashId("inspect.so.btn_release"), releaseBtnRect, Wui::Tr("panel.properties.smart.release", "Reset slot"), theme))
 	{
 		so->SlotState = SmartObjectSlotState::Available;
 		so->ClaimedByEntity = 0;
@@ -10573,13 +10630,13 @@ float PropertiesPanel::DrawSmartObjectInspector(Wui::WuiContext& ctx, const Wui:
 			changedFields->push_back("ClaimedByEntity");
 			changedFields->push_back("CooldownTimer");
 		}
-		m_Host.Notify("Available");
+		m_Host.Notify(Wui::Tr("panel.properties.smart.available", "Available"));
 		m_Host.MarkDocumentDirty();
 	}
-	Wui::Tooltip(ctx, releaseBtnRect, "Available");
+	Wui::Tooltip(ctx, releaseBtnRect, Wui::Tr("panel.properties.smart.available", "Available"));
 
 	const Wui::WuiRect claimBtnRect { startX + 8.0f + btnW + 8.0f, cardY, btnW, 24.0f };
-	if (Wui::Button(ctx, Wui::HashId("inspect.so.btn_force_claim"), claimBtnRect, "[Occupied] Toggle occupancy test", theme))
+	if (Wui::Button(ctx, Wui::HashId("inspect.so.btn_force_claim"), claimBtnRect, Wui::Tr("panel.properties.smart.claim", "Toggle occupancy test"), theme))
 	{
 		so->SlotState = SmartObjectSlotState::Claimed;
 		so->ClaimedByEntity = static_cast<uint32_t>(static_cast<entt::entity>(entity));
@@ -10588,10 +10645,10 @@ float PropertiesPanel::DrawSmartObjectInspector(Wui::WuiContext& ctx, const Wui:
 			changedFields->push_back("SlotState");
 			changedFields->push_back("ClaimedByEntity");
 		}
-		m_Host.Notify("Claimed");
+		m_Host.Notify(Wui::Tr("panel.properties.smart.claimed", "Claimed"));
 		m_Host.MarkDocumentDirty();
 	}
-	Wui::Tooltip(ctx, claimBtnRect, "Claimed");
+	Wui::Tooltip(ctx, claimBtnRect, Wui::Tr("panel.properties.smart.claimed", "Claimed"));
 	cardY += 32.0f;
 
 	curY += cardH + 12.0f;
@@ -10606,15 +10663,17 @@ float PropertiesPanel::DrawEditorOnlyInspector(Wui::WuiContext& ctx, const Wui::
 	const Wui::WuiTheme& theme = m_Host.Theme();
 	float y = rect.Y;
 
-	const float cardH = 46.0f;
+	const auto hint = Wui::Tr("panel.properties.editor_only.tip",
+		"This entity and its children will be excluded during level cook and standalone runtime.");
+	const float hintW = std::max(1.0f, rect.W - 16.0f);
+	const float cardH = 32.0f + Wui::MeasureWrappedTextHeight(hint, hintW, theme.FontSizeCaption);
 	const Wui::WuiRect cardRect{ rect.X, y, rect.W, cardH };
 	Wui::PanelBackground(ctx, cardRect, Wui::WuiColor{ 0.15f, 0.10f, 0.05f, 0.85f }, 6.0f);
 	Wui::HighlightOutline(ctx, cardRect, Wui::WuiColor{ 0.95f, 0.55f, 0.15f, 0.90f }, 6.0f, 1.0f);
 
 	Wui::Label(ctx, { cardRect.X + 8.0f, cardRect.Y + 6.0f },
 		Wui::Tr("panel.properties.editor_only.badge", "[Editor-Only Entity]"), Wui::WuiColor{ 0.95f, 0.60f, 0.18f, 1.0f }, 12.0f);
-	Wui::Label(ctx, { cardRect.X + 8.0f, cardRect.Y + 24.0f },
-		"This entity and its children will be excluded during level cook and standalone runtime.", theme.TextMuted, 11.0f);
+	Wui::LabelWrapped(ctx, { cardRect.X + 8.0f, cardRect.Y + 24.0f }, hint, hintW, theme.TextMuted, theme.FontSizeCaption, theme);
 
 	y += cardH + 8.0f;
 

@@ -101,11 +101,11 @@
   "panel.input_map.axis.lt": "左扳机 (LT)",
   "panel.input_map.axis.rt": "右扳机 (RT)",
   "panel.input_map.trigger.type": "触发类型",
-  "panel.input_map.trigger.pressed": "按下 (Pressed)",
-  "panel.input_map.trigger.released": "释放 (Released)",
-  "panel.input_map.trigger.hold": "长按 (Hold)",
-  "panel.input_map.trigger.tap": "轻点 (Tap)",
-  "panel.input_map.trigger.double_tap": "双击 (DoubleTap)",
-  "panel.input_map.trigger.pulse": "连发 (Pulse)",
-  "panel.input_map.trigger.chord": "和弦组合 (Chord)"
+  "panel.input_map.trigger.pressed": "按下",
+  "panel.input_map.trigger.released": "释放",
+  "panel.input_map.trigger.hold": "长按",
+  "panel.input_map.trigger.tap": "轻点",
+  "panel.input_map.trigger.double_tap": "双击",
+  "panel.input_map.trigger.pulse": "连发",
+  "panel.input_map.trigger.chord": "组合键"
 }

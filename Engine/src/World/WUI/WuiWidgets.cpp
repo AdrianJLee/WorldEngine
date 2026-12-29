@@ -1,6 +1,7 @@
 #include "WuiWidgets_Internal.h"
 #include "World/WUI/WuiTree.h"
 #include "World/WUI/WuiWidget.h"
+#include "World/WUI/WuiTextLayout.h"
 #include "World/Core/Utf8.h"
 #include "World/WUI/WuiLocalization.h"
 
@@ -92,36 +93,106 @@ void PushLineQuad(WuiContext& ctx, glm::vec2 from, glm::vec2 to, float thickness
 		}
 
 
-std::string EllipsizeToWidth(const WuiContext& ctx, std::string_view text, float maxWidth, float fontSize){
-			if (maxWidth <= 0.0f || text.empty())
-				return std::string(text);
-			if (ctx.MeasureTextWidth(text, fontSize) <= maxWidth)
-				return std::string(text);
-			std::string out;
-			size_t i = 0;
-			bool any = false;
-			while (i < text.size())
-			{
-				const size_t begin = i;
-				size_t length = 1;
-				const unsigned char lead = static_cast<unsigned char>(text[i]);
-				if ((lead & 0xE0) == 0xC0) length = 2;
-				else if ((lead & 0xF0) == 0xE0) length = 3;
-				else if ((lead & 0xF8) == 0xF0) length = 4;
-				length = std::min(length, text.size() - i);
-				i += length;
-				std::string candidate = out;
-				candidate.append(text.substr(begin, length));
-				if (ctx.MeasureTextWidth(candidate, fontSize) + 12.0f > maxWidth)
-					break;
-				any = true;
-				out = std::move(candidate);
-			}
-			if (!any)
-				return std::string();
-			out += "…";
-			return out;
+static float ControlTextWidth(const WuiContext& ctx, std::string_view text, float fontSize, bool bold)
+{
+	if (!bold)
+		return ctx.MeasureTextWidth(text, fontSize);
+	if (const auto run = TextLayout::Lookup(text, fontSize, WuiFontFamily::Ui, true, ctx.Mount()))
+		return run->Width;
+	return MeasureTextWithHook(text, fontSize, WuiFontFamily::Ui, true);
+}
+
+std::string EllipsizeToWidth(const WuiContext& ctx, std::string_view text, float maxWidth, float fontSize, bool bold)
+{
+	if (maxWidth <= 0.0f || text.empty())
+		return {};
+	if (ControlTextWidth(ctx, text, fontSize, bold) <= maxWidth)
+		return std::string(text);
+
+	// Measure complete candidates so the ellipsis uses the same face and size as the label.
+	constexpr auto dots = u8"\u2026";
+	if (ControlTextWidth(ctx, dots, fontSize, bold) > maxWidth)
+		return {};
+	std::vector<size_t> boundaries;
+	for (size_t i = 0; i < text.size(); ++i)
+		if (!World::Utf8::IsContinuation(text[i]))
+			boundaries.push_back(i);
+	std::string best = dots;
+	size_t lo = 0, hi = boundaries.size();
+	while (lo + 1 < hi)
+	{
+		const size_t mid = lo + (hi - lo) / 2;
+		std::string candidate(text.substr(0, boundaries[mid]));
+		candidate += dots;
+		if (ControlTextWidth(ctx, candidate, fontSize, bold) <= maxWidth)
+		{
+			best = std::move(candidate);
+			lo = mid;
 		}
+		else
+			hi = mid;
+	}
+	return best;
+}
+
+bool DrawControlLabel(WuiContext& ctx, const WuiRect& rect, const std::string& label, const WuiColor& color,
+	float fontSize, float paddingX, bool bold, bool centered, float offsetY)
+{
+	if (label.empty())
+		return false;
+	if (rect.W <= 0.0f || rect.H <= 0.0f)
+		return true;
+	const float size = std::min(fontSize, rect.H);
+	const float width = ControlTextWidth(ctx, label, size, bold);
+	const bool truncated = width > rect.W;
+	// Give up padding before dropping a compact icon or a label that fits edge to edge.
+	std::string shortened;
+	if (truncated)
+	{
+		shortened = EllipsizeToWidth(ctx, label, rect.W - 2.0f * paddingX, size, bold);
+		if (shortened.empty() && paddingX > 0.0f)
+			shortened = EllipsizeToWidth(ctx, label, rect.W, size, bold);
+		if (shortened.empty())
+			return true;
+	}
+	const float shownWidth = truncated ? ControlTextWidth(ctx, shortened, size, bold) : width;
+	const float inset = std::max(0.0f, (rect.W - shownWidth) * 0.5f);
+	const float x = rect.X + (centered ? inset : std::min(paddingX, inset));
+	const float y = rect.Y + std::clamp((rect.H - size) * 0.5f + offsetY, 0.0f, rect.H - size);
+	ctx.Commands().push_back({ WuiDrawKind::Text, { x, y, 0, 0 }, color, 0, 1.0f,
+		truncated ? shortened : label, size, bold });
+	return truncated;
+}
+
+ControlLabel DrawControlLabelWithTerm(WuiContext& ctx, const WuiRect& rect, const std::string& label,
+	const std::string& term, const WuiColor& color, float fontSize, const WuiTheme& theme)
+{
+	ControlLabel result { LocalizeLiteral(label), false };
+	result.Truncated = DrawControlLabel(ctx, rect, result.Full, color, fontSize, 0.0f);
+	if (!term.empty() && ShowTermHints() && term != result.Full)
+	{
+		// Keep the original English term and give the translated label first use of the row.
+		if (!result.Truncated && rect.W > 0.0f && rect.H > 0.0f)
+		{
+			const float advance = ctx.MeasureTextWidth(result.Full, std::min(fontSize, rect.H)) + 6.0f;
+			const WuiRect termRect { rect.X + advance, rect.Y, rect.W - advance, rect.H };
+			result.Truncated = DrawControlLabel(ctx, termRect, term, theme.TextMuted, theme.FontSizeCaption, 0.0f);
+		}
+		result.Full += " (" + term + ")";
+	}
+	return result;
+}
+
+std::string ControlTooltip(WuiContext& ctx, const WuiRect& rect, const std::string& label, bool truncated,
+	const std::string& explicitTip)
+{
+	if (!truncated && explicitTip.empty())
+		return {};
+	std::string tip = explicitTip.empty() ? label : LocalizeLiteral(explicitTip);
+	if ((!explicitTip.empty() || ctx.Tooltip().empty()) && ctx.IsHovered(rect))
+		ctx.SetTooltip(tip);
+	return tip;
+}
 
 }
 
@@ -153,56 +224,10 @@ void LabelWithTerm(WuiContext& ctx, const glm::vec2& pos, const std::string& tex
 
 
 void LabelWithTerm(WuiContext& ctx, const glm::vec2& pos, const std::string& text, const std::string& term, const WuiColor& color, float fontSize, const WuiTheme& theme, float width){
-		const float gap = 6.0f;
-		const float termSize = theme.FontSizeCaption;
-		const bool hasTerm = !term.empty();
-		const bool limited = width > 0.0f;
-		const float textWidth = ctx.MeasureTextWidth(text, fontSize);
-		const float termWidth = hasTerm ? ctx.MeasureTextWidth(term, termSize) : 0.0f;
-		const bool overflows = limited && textWidth + (hasTerm ? gap + termWidth : 0.0f) > width;
-
-		if (!overflows)
-		{
-			Label(ctx, pos, text, color, fontSize);
-			if (hasTerm)
-				ctx.Commands().push_back({ WuiDrawKind::Text, { pos.x + textWidth + gap, pos.y + (fontSize - termSize) * 0.5f, 0, 0 },
-					theme.TextMuted, 0, 1.0f, term, termSize, false });
-			return;
-		}
-
-		if (limited)
-		{
-			const WuiRect labelHoverRect { pos.x, pos.y - 2.0f, width, fontSize + 4.0f };
-			if (ctx.IsHovered(labelHoverRect))
-			{
-				std::string tip = text;
-				if (hasTerm)
-					tip += " (" + term + ")";
-				ctx.SetTooltip(tip);
-			}
-		}
-
-		if (textWidth <= width)
-		{
-			Label(ctx, pos, text, color, fontSize);
-			if (!hasTerm)
-				return;
-			const float termBudget = width - textWidth - gap;
-			if (termBudget <= 0.0f)
-				return;
-			const std::string shownTerm = termWidth <= termBudget
-				? term
-				: EllipsizeToWidth(ctx, term, termBudget, termSize);
-			if (shownTerm.empty())
-				return;
-			ctx.Commands().push_back({ WuiDrawKind::Text, { pos.x + textWidth + gap, pos.y + (fontSize - termSize) * 0.5f, 0, 0 },
-				theme.TextMuted, 0, 1.0f, shownTerm, termSize, false });
-			return;
-		}
-
-		const std::string shownText = EllipsizeToWidth(ctx, text, width, fontSize);
-		if (!shownText.empty())
-			Label(ctx, pos, shownText, color, fontSize);
+		const auto shown = DrawControlLabelWithTerm(ctx, { pos.x, pos.y, width, fontSize }, text, term,
+			color, fontSize, theme);
+		if (shown.Truncated)
+			ControlTooltip(ctx, { pos.x, pos.y - 2.0f, width, fontSize + 4.0f }, shown.Full, true);
 	}
 
 float LabelWrapped(WuiContext& ctx, const glm::vec2& pos, const std::string& text, float maxWidth,
@@ -496,7 +521,7 @@ bool ResetDefaultButton(WuiContext& ctx, WuiId id, const WuiRect& rect, bool mod
 			previous.y - tangentY * arrowLength + tangentX * arrowHalf };
 		PushLineQuad(ctx, previous, arrowA, stroke, color);
 		PushLineQuad(ctx, previous, arrowB, stroke, color);
-		RegisterAccessNode(id, "button", rect, label.empty() ? std::string("Reset") : label,
+		RegisterAccessNode(id, "button", rect, label.empty() ? Tr("wui.prop.reset.name", "Reset") : label,
 			modified ? "modified" : "default", modified, modified, focused, tooltip);
 		if (modified)
 			ctx.RegisterFocusable(id, rect);

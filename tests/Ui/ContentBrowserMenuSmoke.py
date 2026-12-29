@@ -38,7 +38,7 @@ def wait(description, probe, timeout=6):
 
 
 @contextmanager
-def editor(exe, project, out, label, width=1920, restore_layout=None, ui_scale=1):
+def editor(exe, project, out, label, width=1920, restore_layout=None, ui_scale=1, language=None, height=1080):
     # A full-width browser lets the same asset grid exercise both window edges.
     layout = out / (label + ".layout.json")
     layout.write_text(json.dumps({"version": 2, "root": {
@@ -52,8 +52,10 @@ def editor(exe, project, out, label, width=1920, restore_layout=None, ui_scale=1
         port = sock.getsockname()[1]
     env = {k: v for k, v in os.environ.items() if not k.startswith("WLD_")}
     env.update(WLD_WINDOW_HIDDEN="1", WLD_HEADLESS="1", WLD_RESTORE_WINDOWS="layout" if restore_layout else "none", WLD_UI_SCALE=str(ui_scale),
-               WLD_WINDOW_SIZE=f"{width}x1080", WLD_WUI_LAYOUT_PATH=str(layout), WLD_U30_TRACE="1",
+               WLD_WINDOW_SIZE=f"{width}x{height}", WLD_WUI_LAYOUT_PATH=str(layout), WLD_U30_TRACE="1",
                WLD_MCP_AUTO_LAUNCH="0", WLD_PROJECT_DIR=str(project))
+    if language:
+        env["WLD_LANG"] = language
     scene = project / "assets/scenes/ScriptingShowcase.wlevel"
     command = [str(exe), "--headless", "--project", str(project), "-scene", str(scene), f"--ai-control={port}"]
     log = out / (label + ".log")

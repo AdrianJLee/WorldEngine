@@ -28,7 +28,7 @@ foreach ($name in @(
     'ContentBrowserMenuSmoke', 'EditorSceneInputSmoke', 'EditorViewportBrushSmoke',
     'EditorFoliageBrushSmoke', 'EditorPhysicsBrushSmoke', 'EditorImeSmoke',
     'EditorPanelInputSmoke', 'EditorWindowLifecycleSmoke', 'EditorWorkspaceSmoke',
-    'EditorPluginPanelSmoke',
+    'EditorPluginPanelSmoke', 'EditorLocalizationSmoke',
     'UiDesignerWorkflowSmoke', 'UiDesignerSimulationSmoke', 'UiExternalImagesSmoke',
     'UiDesignerMoveSmoke', 'UiDesignerDropdownSmoke', 'AssetReferenceSmoke', 'AssetPreviewSmoke'
 )) {
@@ -59,6 +59,7 @@ Invoke-WorldUiSmoke 'UiPackageSmoke' 'offline' @(
 | Check | Evidence to inspect |
 | --- | --- |
 | Menu and document workflow | The intended new file exists exactly once. Cancel leaves the directory unchanged. An independent Editor reads the saved document. |
+| Editor localization | Check Chinese and English document titles, toolbar labels, button hit rectangles at 100% and 150%, compact panel tabs, read-only theme atlases and pivot edits after reloading a project atlas. |
 | Dropdown visibility | Compare the six painted state options and hover feedback in the main, narrow and detached windows. Selecting a state shows its actual colors and leaves the document unchanged. |
 | Asset selection | Inspect the atlas and sprite after selection, undo, redo, save and reload. Check the model, material, audio waveform and sprite animation captures. The material field and scene component must agree after both Inspector and scene edits. |
 | Scene and terrain | `scene-input.json` pairs real component values with inspector readings. `brush.json` and the saved terrain rasters show the changed footprint and exact undo/redo. |

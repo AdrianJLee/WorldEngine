@@ -1,5 +1,6 @@
 #include "World/Asset/AssetThumbnailCache.h"
 #include "World/Utils/Paths.h"
+#include <cctype>
 #include <fstream>
 #include "WuiWidgets_Internal.h"
 #include "World/WUI/WuiTree.h"
@@ -370,22 +371,18 @@ bool ActionButton(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::str
 		ctx.Commands().push_back({ WuiDrawKind::Rect, rect, fill, 3.0f });
 		ctx.Commands().push_back({ WuiDrawKind::RectOutline, rect,
 			enabled ? (hovered ? (danger ? theme.Danger : theme.Accent) : theme.Border) : theme.Border, 3.0f, 1.0f });
-		const float size = kPropertyLabelSize;
-		ctx.Commands().push_back({ WuiDrawKind::Text,
-			{ rect.X + 8.0f, rect.Y + (rect.H - size) * 0.5f - 1.0f, 0, 0 },
-			enabled ? (danger && hovered ? theme.Danger : theme.Text) : theme.TextDisabled, 0, 1.0f, label, size,
-			false });
-		RegisterRowNode(id, "button", rect, label, tooltip, enabled, enabled, focused, tooltip);
+		const std::string localizedLabel = LocalizeLiteral(label);
+		const bool truncated = DrawControlLabel(ctx, rect, localizedLabel,
+			enabled ? (danger && hovered ? theme.Danger : theme.Text) : theme.TextDisabled,
+			kPropertyLabelSize, theme.Pad, false, false, -1.0f);
+		const std::string tip = ControlTooltip(ctx, rect, localizedLabel, truncated, tooltip);
+		RegisterAccessNode(id, "button", rect, localizedLabel, tooltip.empty() ? tooltip : tip,
+			enabled, enabled, focused, tip, true);
 		if (enabled)
 			ctx.RegisterFocusable(id, rect);
 		DrawFocusRing(ctx, rect, id, theme);
-		if (hoveredAny)
-		{
-			if (enabled)
-				ctx.SetCursor(WuiCursor::Hand);
-			if (!tooltip.empty())
-				Tooltip(ctx, rect, tooltip);
-		}
+		if (hovered)
+			ctx.SetCursor(WuiCursor::Hand);
 		return ctx.ActivateButton(id, rect, enabled);
 	}
 
@@ -875,14 +872,18 @@ namespace
 		outName.clear();
 		outDir.clear();
 		if (raw.empty() || raw.front() == '(') return false;
-		const size_t slash = raw.find_last_of("/\\");
-		bool hasExt = false;
-		const size_t dot = raw.find_last_of('.');
-		if (dot != std::string_view::npos && (slash == std::string_view::npos || dot > slash))
+		// A slash in a label (R/G, On/Off, m/s) is not evidence of a file.
+		// Look for an extension on the path itself, before any source hint.
+		const auto path = StripAssetDisplaySuffix(raw);
+		const size_t slash = path.find_last_of("/\\");
+		const size_t dot = path.find_last_of('.');
+		if (dot == std::string_view::npos || dot + 1 == path.size()
+			|| (slash != std::string_view::npos && dot <= slash + 1)) return false;
+		if (slash == std::string_view::npos)
 		{
-			std::string ext(raw.substr(dot));
+			std::string ext(path.substr(dot));
 			std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-			hasExt = (ext == ".wmodel" || ext == ".wmat" || ext == ".wtex" || ext == ".wclip"
+			const bool hasExt = (ext == ".wmodel" || ext == ".wmat" || ext == ".wtex" || ext == ".wclip"
 				|| ext == ".wanimgraph" || ext == ".wskeleton" || ext == ".wsound" || ext == ".wprefab"
 				|| ext == ".wlevel" || ext == ".weqs" || ext == ".wbt" || ext == ".wbb"
 				|| ext == ".wcurve" || ext == ".wvfx" || ext == ".wvfxmod" || ext == ".watlas"
@@ -891,17 +892,15 @@ namespace
 				|| ext == ".lua" || ext == ".luau" || ext == ".png" || ext == ".jpg" || ext == ".jpeg"
 				|| ext == ".tga" || ext == ".bmp" || ext == ".gltf" || ext == ".glb"
 				|| ext == ".wav" || ext == ".ogg" || ext == ".mp3");
-		}
-		if (slash == std::string_view::npos && !hasExt) return false;
-		if (slash != std::string_view::npos)
-		{
-			if (slash > 0 && raw[slash - 1] == ' ' && slash + 1 < raw.size() && raw[slash + 1] == ' ') return false;
-			outDir = std::string(raw.substr(0, slash));
-			outName = std::string(raw.substr(slash + 1));
-			if (outName.empty()) outName = std::string(raw);
+			if (!hasExt) return false;
+			outName = std::string(raw);
 			return true;
 		}
-		outName = std::string(raw);
+		if (!std::isalpha(static_cast<unsigned char>(path[dot + 1]))
+			|| (slash > 0 && path[slash - 1] == ' ' && path[slash + 1] == ' '))
+			return false;
+		outDir = std::string(path.substr(0, slash));
+		outName = std::string(raw.substr(slash + 1));
 		return true;
 	}
 
@@ -1055,7 +1054,7 @@ namespace
 		const float valueBudget = std::max(10.0f, (rect.X + rect.W - rightInset - locateBtnW) - (rect.X + textOffset));
 		std::string fName, fDir;
 		const std::string shownTrigger = SplitAssetDisplayPath(rawTrigger, fName, fDir)
-			? EllipsizeTailToWidth(ctx, fName, valueBudget, 14.0f)
+			? EllipsizeTailToWidth(ctx, fName, valueBudget, 15.0f)
 			: EllipsizeTailToWidth(ctx, triggerText, valueBudget, 15.0f);
 		ctx.Commands().push_back({ WuiDrawKind::Text, { rect.X + textOffset, rect.Y + (rect.H - 15.0f) * 0.5f, 0, 0 },
 			theme.Text, 0, 1.0f, shownTrigger, 15.0f, false });

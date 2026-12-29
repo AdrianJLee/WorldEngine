@@ -22,6 +22,7 @@
 #endif
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cmath>
 #include <cstdio>
@@ -87,6 +88,56 @@ namespace World
 		{
 			return Wui::TrFormat(std::string("panel.animgraph.") + key, fallback,
 				std::vector<std::pair<std::string_view, std::string_view>>(args));
+		}
+
+		struct GraphToolbar
+		{
+			std::array<std::string, 8> Labels;
+			std::array<Wui::WuiRect, 8> Buttons;
+			Wui::WuiRect Path;
+			float Height = kToolbarH;
+		};
+
+		GraphToolbar LayoutGraphToolbar(Wui::WuiContext& ctx, const Wui::WuiRect& bar, const Wui::WuiTheme& theme)
+		{
+			const float left = bar.X + theme.Pad, gap = theme.PadSmall;
+			const float available = std::max(1.f, bar.W - 2 * theme.Pad);
+			const bool compact = bar.W < 760;
+			GraphToolbar layout;
+			layout.Labels = {
+				AGTr("toolbar.open", "Open"),
+				compact ? AGTr("toolbar.preview_3d.compact", "3D") : AGTr("toolbar.preview_3d", "3D Preview"),
+				AGTr("toolbar.locate", "Locate"), AGTr("toolbar.save", "Save"), AGTr("toolbar.reload", "Reload"),
+				compact ? AGTr("toolbar.undo.compact", "Undo") : AGTr("toolbar.undo", "Undo"),
+				compact ? AGTr("toolbar.redo.compact", "Redo") : AGTr("toolbar.redo", "Redo"),
+				compact ? AGTr("toolbar.apply.compact", "Apply") : AGTr("toolbar.apply", "Apply to Selected Entity")
+			};
+			float total = -gap;
+			for (size_t i = 0; i < layout.Buttons.size(); ++i)
+			{
+				auto& button = layout.Buttons[i];
+				button.W = std::min(available, std::ceil(ctx.MeasureTextWidth(layout.Labels[i], theme.FontSizeBody)) + 2 * theme.Pad);
+				button.H = kRowH;
+				total += button.W + gap;
+			}
+			const bool separatePath = available - total < 96 + theme.Pad;
+			float y = bar.Y + theme.Pad;
+			layout.Path = {left, y, separatePath ? available : available - total - theme.Pad, kRowH};
+			if (separatePath) y += kRowH + gap;
+			float x = separatePath ? left : left + available - total;
+			for (auto& button : layout.Buttons)
+			{
+				if (x > left && x + button.W > left + available + 0.01f)
+				{
+					x = left;
+					y += kRowH + gap;
+				}
+				button.X = x;
+				button.Y = y;
+				x += button.W + gap;
+			}
+			layout.Height = y + kRowH + theme.Pad - bar.Y;
+			return layout;
 		}
 
 		std::string KindLabel(AnimStateKind kind)
@@ -1372,7 +1423,8 @@ namespace World
 		PushParameters(host);
 
 		const float outer = kGap;
-		const Wui::WuiRect toolbar { rect.X + outer, rect.Y + outer, rect.W - outer * 2.0f, kToolbarH };
+		Wui::WuiRect toolbar { rect.X + outer, rect.Y + outer, rect.W - outer * 2.0f, kToolbarH };
+		toolbar.H = LayoutGraphToolbar(ctx, toolbar, theme).Height;
 		RenderToolbar(ctx, toolbar, host, theme);
 
 		float bodyTop = toolbar.Y + toolbar.H + kGap * 0.5f;
@@ -1460,75 +1512,43 @@ namespace World
 	{
 		Wui::BarSurface(ctx, bar, theme.PanelHeader, theme.Border);
 
+		const auto layout = LayoutGraphToolbar(ctx, bar, theme);
+		const auto path = m_LoadedPath.empty() ? AGTr("toolbar.untitled", "Untitled animation graph") : m_LoadedPath;
+		Wui::LiteralLabel(ctx, layout.Path, path + (m_Dirty ? " *" : ""),
+			m_Dirty ? theme.Warning : m_LoadedPath.empty() ? theme.TextMuted : theme.Text, theme.FontSizeBody);
+
 		struct ToolButton
 		{
 			Wui::WuiId Id;
-			std::string Label;
-			float Width;
 			bool Enabled;
 			std::string Tooltip;
 		};
-		const bool compactBar = bar.W < 760.0f;
-
 		const ToolButton buttons[] = {
-			{ Wui::HashId("animgraph.toolbar.open"), AGTr("toolbar.open", "Open"), compactBar ? 52.0f : 58.0f, true,
+			{ Wui::HashId("animgraph.toolbar.open"), true,
 				AGTr("toolbar.open.tooltip", "Open a .wanimgraph by logical path (content-root relative, or engine/...).") },
-			{ Wui::HashId("animgraph.toolbar.preview_3d"),
-				compactBar ? AGTr("toolbar.preview_3d.compact", "3D") : AGTr("toolbar.preview_3d", "3D Preview"),
-				compactBar ? 42.0f : 86.0f, true,
+			{ Wui::HashId("animgraph.toolbar.preview_3d"), true,
 				AGTr("toolbar.preview_3d.tooltip", "Show or hide the embedded real-time 3D animation graph preview.") },
-			{ Wui::HashId("animgraph.toolbar.locate"), compactBar ? AGTr("toolbar.locate", "Find") : AGTr("toolbar.locate", "Locate"),
-				compactBar ? 48.0f : 62.0f, !m_LoadedPath.empty(),
+			{ Wui::HashId("animgraph.toolbar.locate"), !m_LoadedPath.empty(),
 				AGTr("toolbar.locate.tooltip", "Reveal the asset file in the OS file explorer.") },
-			{ Wui::HashId("animgraph.toolbar.save"), AGTr("toolbar.save", "Save"), compactBar ? 50.0f : 54.0f, true,
+			{ Wui::HashId("animgraph.toolbar.save"), true,
 				AGTr("toolbar.save.tooltip", "Save the graph to its .wanimgraph file (Ctrl+S while the panel is focused).") },
-			{ Wui::HashId("animgraph.toolbar.reload"), AGTr("toolbar.reload", "Reload"), compactBar ? 56.0f : 66.0f,
-				!m_LoadedPath.empty(), AGTr("toolbar.reload.tooltip", "Discard unsaved edits and load the file again (Ctrl+R while the panel is focused).") },
-			{ Wui::HashId("animgraph.toolbar.undo"),
-				compactBar ? AGTr("toolbar.undo.compact", "Undo") : AGTr("toolbar.undo", "Undo"),
-				compactBar ? 48.0f : 58.0f, !m_UndoStack.empty(),
+			{ Wui::HashId("animgraph.toolbar.reload"), !m_LoadedPath.empty(),
+				AGTr("toolbar.reload.tooltip", "Discard unsaved edits and load the file again (Ctrl+R while the panel is focused).") },
+			{ Wui::HashId("animgraph.toolbar.undo"), !m_UndoStack.empty(),
 				m_UndoStack.empty() ? AGTr("toolbar.undo.disabled", "Nothing to undo.")
 					: AGTr("toolbar.undo.tooltip", "Undo the last animation-graph edit (Ctrl+Z while the panel is focused).") },
-			{ Wui::HashId("animgraph.toolbar.redo"),
-				compactBar ? AGTr("toolbar.redo.compact", "Redo") : AGTr("toolbar.redo", "Redo"),
-				compactBar ? 48.0f : 58.0f, !m_RedoStack.empty(),
+			{ Wui::HashId("animgraph.toolbar.redo"), !m_RedoStack.empty(),
 				m_RedoStack.empty() ? AGTr("toolbar.redo.disabled", "Nothing to redo.")
 					: AGTr("toolbar.redo.tooltip", "Redo the last undone edit (Ctrl+Y or Ctrl+Shift+Z while the panel is focused).") },
-			{ Wui::HashId("animgraph.toolbar.apply"),
-				compactBar ? AGTr("toolbar.apply.compact", "Apply") : AGTr("toolbar.apply", "Apply to Selected Entity"), compactBar ? 56.0f : 176.0f, true,
+			{ Wui::HashId("animgraph.toolbar.apply"), true,
 				AGTr("toolbar.apply.tooltip", "Bind this graph to the selected entity's AnimGraphComponent and reload the runtime.") },
 		};
 
-		float totalW = 0.0f;
-		for (const ToolButton& button : buttons)
-			totalW += button.Width;
-		totalW += static_cast<float>(std::size(buttons) - 1) * theme.PadSmall;
-
-		float buttonX = bar.X + bar.W - theme.Pad - totalW;
-		const float buttonY = bar.Y + (bar.H - kRowH) * 0.5f;
-
-		const std::string pathText = m_LoadedPath.empty() ? AGTr("toolbar.untitled", "Untitled animation graph") : m_LoadedPath;
-		const float pathW = buttonX - (bar.X + theme.Pad) - theme.Pad;
-		if (pathW > 64.0f)
+		static_assert(std::size(buttons) == std::tuple_size_v<decltype(layout.Buttons)>);
+		for (size_t i = 0; i < std::size(buttons); ++i)
 		{
-			const std::string clipped = Wui::EllipsizeMiddleToWidth(ctx, pathText, pathW - 18.0f,
-				theme.FontSizeBody);
-			Wui::Label(ctx, { bar.X + theme.Pad, bar.Y + (bar.H - theme.FontSizeBody) * 0.5f - 1.0f },
-				clipped, m_LoadedPath.empty() ? theme.TextMuted : theme.Text, theme.FontSizeBody);
-			Wui::Tooltip(ctx, { bar.X + theme.Pad, bar.Y, pathW, bar.H }, pathText);
-			if (m_Dirty)
-			{
-				const float dirtyX = bar.X + theme.Pad
-					+ ctx.MeasureTextWidth(clipped, theme.FontSizeBody) + 4.0f;
-				Wui::Label(ctx, { dirtyX, bar.Y + (bar.H - theme.FontSizeTitle) * 0.5f - 1.0f },
-					"*", theme.Warning, theme.FontSizeTitle);
-			}
-		}
-
-		for (const ToolButton& button : buttons)
-		{
-			const Wui::WuiRect r { buttonX, buttonY, button.Width, kRowH };
-			const bool pressed = Wui::ActionButton(ctx, button.Id, r, button.Label, theme,
+			const auto& button = buttons[i];
+			const bool pressed = Wui::ActionButton(ctx, button.Id, layout.Buttons[i], layout.Labels[i], theme,
 				button.Enabled, button.Tooltip, false);
 			if (pressed)
 			{
@@ -1572,7 +1592,6 @@ namespace World
 					ApplyToSelected(host);
 				}
 			}
-			buttonX += button.Width + theme.PadSmall;
 		}
 
 		if (m_StatusAge > 0.0f)
@@ -1674,11 +1693,28 @@ namespace World
 	// ---------------------------------------------------------------------------
 	// ---------------------------------------------------------------------------
 
-	void AnimGraphPanel::RenderLeftColumn(Wui::WuiContext& ctx, const Wui::WuiRect& area, PanelHost& host,
+	void AnimGraphPanel::RenderLeftColumn(Wui::WuiContext& ctx, const Wui::WuiRect& viewport, PanelHost& host,
 		const Wui::WuiTheme& theme)
 	{
 		(void)host;
-		Wui::PanelBackground(ctx, area, theme.CardBg, theme.Radius);
+		if (viewport.H <= 0 || viewport.W <= 0) return;
+		Wui::PanelBackground(ctx, viewport, theme.CardBg, theme.Radius);
+		// Reserve both list headers, two action rows, and room for list contents
+		// before placing the destructive footer. The layer selection can change this frame.
+		const float minHeight = 4 * kRowH + 2 * kGap + 16 + 4 * theme.PadSmall + 152;
+		Wui::WuiRect area = viewport;
+		auto& scroll = ctx.Persist<float>(Wui::HashId("animgraph.left.offset"), 0.0f);
+		if (viewport.H < minHeight)
+		{
+			area.W -= 16;
+			area.H = minHeight;
+			Wui::ScrollBar(ctx, Wui::HashId("animgraph.left.scroll"),
+				{viewport.X + viewport.W - 12, viewport.Y, 12, viewport.H}, minHeight, viewport.H, scroll, theme, false);
+			area.Y -= scroll;
+		}
+		else scroll = 0;
+		const auto oldStateScroll = m_StateScroll, oldLayerScroll = m_LayerScroll;
+		Wui::ClipScope clip(ctx, viewport);
 
 		// ---- States ----
 		Wui::Label(ctx, { area.X + theme.Pad, area.Y + 5.0f }, AGTr("states.header", "STATES"), theme.TextMuted,
@@ -1696,8 +1732,8 @@ namespace World
 		}
 
 		const float deleteH = kRowH + theme.PadSmall;
-		const float layersHeaderH = kRowH + kGap;
-		const float footerH = m_SelectedLayer.empty() ? 0.0f : (kRowH + theme.PadSmall);
+		const float layersHeaderH = kRowH + 16.0f + kGap;
+		const float footerH = kRowH + theme.PadSmall;
 		const float listTop = area.Y + kRowH + 1.0f;
 		const float listBottom = area.Y + area.H - footerH - theme.PadSmall;
 		const float listBudget = std::max(140.0f, listBottom - listTop - deleteH - layersHeaderH);
@@ -1859,6 +1895,9 @@ namespace World
 				MarkDirty();
 			}
 		}
+		if (viewport.H < minHeight && ctx.IsHovered(viewport)
+			&& oldStateScroll == m_StateScroll && oldLayerScroll == m_LayerScroll)
+			scroll = std::clamp(scroll - ctx.Input().Wheel * 40.0f, 0.0f, minHeight - viewport.H);
 	}
 
 	void AnimGraphPanel::RenderLayersCard(Wui::WuiContext& ctx, const Wui::WuiRect& area, PanelHost& host,

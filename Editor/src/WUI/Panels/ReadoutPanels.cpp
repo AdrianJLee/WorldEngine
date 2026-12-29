@@ -9,35 +9,72 @@
 #include "World/WUI/WuiWidget.h"
 #include "World/WUI/WuiAccessibility.h"
 #include "World/WUI/WuiLocalization.h"
+#include "World/WUI/WuiWidgets.h"
+#include "World/WUI/Widgets/WuiChrome.h"
+#include <algorithm>
 
 namespace World
 {
 	namespace
 	{
-		std::string FormatBytes(size_t bytes)
+		void FitReadout(Wui::WuiContext& ctx, Wui::WuiLabel& label, float right)
 		{
-			const char* units[] = { "B", "KB", "MB", "GB", "TB" };
-			double value = static_cast<double>(bytes);
-			int unit = 0;
-			while (value >= 1024 && unit < 4)
-			{
-				value /= 1024;
-				++unit;
-			}
-			char buffer[64];
-			std::snprintf(buffer, sizeof(buffer), "%.2f %s", value, units[unit]);
-			return buffer;
+			const auto& bounds = label.Rect();
+			const float width = std::max(0.0f, right - bounds.X);
+			const auto visible = ctx.ClippedRect({ bounds.X, bounds.Y, width, bounds.H });
+			if (visible.W <= 0.0f || visible.H <= 0.0f)
+				return;
+			const std::string shown = Wui::EllipsizeMiddleToWidth(ctx, label.Text, width, label.FontSize);
+			if (shown != label.Text && ctx.IsHovered(visible))
+				ctx.SetTooltip(label.Text);
+			label.Text = shown;
 		}
 
-		const char* AllocatorTypeName(AllocatorType type)
+		void LayoutReadout(Wui::WuiContext& ctx, const Wui::WuiRect& rect, const Wui::WuiTheme& theme,
+			const std::shared_ptr<Wui::WuiBox>& root, const char* scrollId, const char* offsetId)
 		{
-			switch (type)
+			const Wui::WuiRect view { rect.X + theme.Pad, rect.Y + theme.Pad,
+				std::max(0.0f, rect.W - theme.Pad * 2.0f), std::max(0.0f, rect.H - theme.Pad * 2.0f) };
+			const bool rebuild = root->IsDirty();
+			const float height = std::max(view.H, root->Measure({}).Height);
+			// Measure clears the dirty flag even when newly added rows still need arranging.
+			if (rebuild)
+				root->Invalidate();
+			auto& scroll = ctx.Persist<float>(Wui::HashId(offsetId), 0.0f);
+			Wui::BeginScrollArea(ctx, view, height, scroll, theme, Wui::HashId(scrollId));
+			Wui::LayoutWidgetTree(root, { view.X, view.Y - scroll, view.W, height });
+		}
+
+		std::string ReadoutToken(const char* prefix, const std::string& token)
+		{
+			const std::string key = prefix + token;
+			return Wui::HasLocalizationKey(key) ? Wui::Tr(key, token) : token;
+		}
+
+		constexpr float kOperationHeight = 16.0f;
+		constexpr float kOperationPitch = kOperationHeight + 1.0f;
+
+		void DrawOperationRows(Wui::WuiContext& ctx, const Wui::WuiRect& content)
+		{
+			const auto visible = ctx.ClippedRect(content);
+			if (visible.W <= 0.0f || visible.H <= 0.0f)
+				return;
+			const auto& records = ctx.Ops().Records();
+			const auto first = static_cast<size_t>(std::max(0.0f, visible.Y - content.Y) / kOperationPitch);
+			for (size_t i = first; i < records.size(); ++i)
 			{
-				case AllocatorType::Stack: return "Stack";
-				case AllocatorType::Pool: return "Pool";
-				case AllocatorType::DualTrack: return "DualTrack";
-				case AllocatorType::Linear: return "Linear";
-				default: return "Unknown";
+				const float y = content.Y + static_cast<float>(i) * kOperationPitch;
+				if (y >= visible.Y + visible.H)
+					break;
+				if (y + kOperationHeight <= visible.Y)
+					continue;
+				const auto& record = records[records.size() - 1 - i];
+				const auto text = Wui::TrFormat("panel.readouts.operations.record", "F{frame} [{category}] {action}",
+					{ { "frame", std::to_string(record.Frame) },
+					  { "category", ReadoutToken("panel.readouts.category.", record.Category) },
+					  { "action", ReadoutToken("panel.readouts.action.", record.Action) } })
+					+ (record.Target.empty() ? "" : " " + record.Target) + (record.Detail.empty() ? "" : " " + record.Detail);
+				Wui::LiteralLabel(ctx, { content.X, y, content.W, kOperationHeight }, text, Wui::CurrentTheme().Text, 12.0f);
 			}
 		}
 	}
@@ -65,8 +102,8 @@ namespace World
 				m_Root->Add(label);
 				m_Lines.push_back(label);
 			}
-			m_Lines[0]->Text = "No active scene.";
-			m_Lines[0]->Color = { 0.55f, 0.58f, 0.62f, 1.0f };
+			m_Lines[0]->Text = Wui::Tr("panel.readouts.systems.no_scene", "No active scene.");
+			m_Lines[0]->Color = host.Theme().TextMuted;
 		}
 		else
 		{
@@ -86,10 +123,10 @@ namespace World
 						m_Lines.push_back(label);
 					}
 				}
-				m_Lines[0]->Text = "Systems Pipeline:";
-				m_Lines[0]->Color = { 0.55f, 0.58f, 0.62f, 1.0f };
-				m_Lines[1]->Text = "No system timings available (idle or unsimulated).";
-				m_Lines[1]->Color = { 0.55f, 0.58f, 0.62f, 1.0f };
+				m_Lines[0]->Text = Wui::Tr("panel.readouts.systems.title", "Systems Pipeline:");
+				m_Lines[0]->Color = host.Theme().TextMuted;
+				m_Lines[1]->Text = Wui::Tr("panel.readouts.systems.no_timings", "No system timings available (idle or unsimulated).");
+				m_Lines[1]->Color = host.Theme().TextMuted;
 			}
 			else
 			{
@@ -114,10 +151,11 @@ namespace World
 							auto toggle = std::make_unique<bool>(true);
 							auto check = std::make_shared<Wui::WuiCheckbox>();
 							check->Value = toggle.get();
-							rowBox->Add(check);
+							constexpr float rowHeight = 22.0f;
+							rowBox->Add(check, { 0, 1e30f, 0, rowHeight });
 							auto label = std::make_shared<Wui::WuiLabel>();
 							label->FontSize = 14;
-							rowBox->Add(label);
+							rowBox->Add(label, { 0, 1e30f, 0, rowHeight, 1 });
 							m_Root->Add(rowBox);
 							m_Rows.push_back(rowBox);
 							m_Toggles.push_back(std::move(toggle));
@@ -134,11 +172,12 @@ namespace World
 					}
 				}
 
-				m_Lines[0]->Text = "Systems Pipeline:";
-				m_Lines[0]->Color = { 0.55f, 0.58f, 0.62f, 1.0f };
+				m_Lines[0]->Text = Wui::Tr("panel.readouts.systems.title", "Systems Pipeline:");
+				m_Lines[0]->Color = host.Theme().TextMuted;
 
-				m_Lines[1]->Text = "Systems Count: " + std::to_string(timings.size());
-				m_Lines[1]->Color = { 1.0f, 1.0f, 1.0f, 1.0f };
+				m_Lines[1]->Text = Wui::TrFormat("panel.readouts.systems.count", "Systems Count: {count}",
+					{ { "count", std::to_string(timings.size()) } });
+				m_Lines[1]->Color = host.Theme().Text;
 
 				double totalMs = 0.0;
 				size_t disabledCount = 0;
@@ -162,23 +201,24 @@ namespace World
 						}
 					}
 
-					char buffer[256];
-					std::snprintf(buffer, sizeof(buffer), "[%s] %s: %s (%s)%s - %.3f ms",
-						Gameplay::SystemPhaseName(timing.Phase),
-						timing.Owner.c_str(),
-						timing.Name.c_str(),
-						timing.ParallelSafe ? "Parallel" : "Main Thread",
-						timing.Enabled ? "" : " (off)",
-						timing.Milliseconds);
-
-					m_Lines[2 + i]->Text = buffer;
-					m_Lines[2 + i]->Color = { 0.85f, 0.88f, 0.92f, 1.0f };
+					char elapsed[32];
+					std::snprintf(elapsed, sizeof(elapsed), "%.3f", timing.Milliseconds);
+					m_Lines[2 + i]->Text = Wui::TrFormat("panel.readouts.systems.timing",
+						"[{phase}] {owner}: {name} ({thread}){disabled} - {time} ms",
+						{ { "phase", ReadoutToken("panel.readouts.phase.", Gameplay::SystemPhaseName(timing.Phase)) },
+						  { "owner", timing.Owner }, { "name", timing.Name },
+						  { "thread", timing.ParallelSafe ? Wui::Tr("panel.readouts.systems.parallel", "Parallel")
+							: Wui::Tr("panel.readouts.systems.main", "Main Thread") },
+						  { "disabled", timing.Enabled ? "" : Wui::Tr("panel.readouts.systems.disabled", " (off)") },
+						  { "time", elapsed } });
+					m_Lines[2 + i]->Color = host.Theme().Text;
 				}
 
 				char summaryBuffer[128];
-				std::snprintf(summaryBuffer, sizeof(summaryBuffer), "Total Pipeline Time: %.3f ms", totalMs);
-				m_Lines[2 + timings.size()]->Text = summaryBuffer;
-				m_Lines[2 + timings.size()]->Color = { 0.45f, 0.85f, 0.45f, 1.0f };
+				std::snprintf(summaryBuffer, sizeof(summaryBuffer), "%.3f", totalMs);
+				m_Lines[2 + timings.size()]->Text = Wui::TrFormat("panel.readouts.systems.total",
+					"Total Pipeline Time: {time} ms", { { "time", summaryBuffer } });
+				m_Lines[2 + timings.size()]->Color = host.Theme().Success;
 
 				{
 					Wui::WuiAccessNode node;
@@ -197,7 +237,7 @@ namespace World
 			}
 		}
 
-		Wui::LayoutWidgetTree(m_Root, { rect.X + 8, rect.Y + 8, rect.W - 16, rect.H - 16 });
+		LayoutReadout(ctx, rect, host.Theme(), m_Root, "systems.scroll", "systems.offset");
 		if (!scene || scene->GetFrameSystemTimings().empty())
 		{
 			const auto& status = m_Lines.back();
@@ -210,11 +250,14 @@ namespace World
 			node.Interactive = false;
 			Wui::WuiAccessibility::Get().Register(node);
 		}
+		for (const auto& line : m_Lines)
+			FitReadout(ctx, *line, rect.X + rect.W - host.Theme().Pad);
 		Wui::WuiPaintContext paint(ctx);
 		m_Root->Paint(paint);
+		Wui::EndScrollArea(ctx);
 	}
 
-	void MemoryPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost&)
+	void MemoryPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host)
 	{
 		Profiling::MemoryTrack::AllocatorStat allocators[Profiling::MemoryTrack::kMaxAllocators];
 		const size_t allocatorCount =
@@ -269,9 +312,9 @@ namespace World
 			m_Lines[index]->Color = color;
 		};
 
-		const Wui::WuiColor normal { 0.85f, 0.88f, 0.92f, 1.0f };
-		const Wui::WuiColor muted { 0.55f, 0.58f, 0.62f, 1.0f };
-		const Wui::WuiColor section { 0.62f, 0.72f, 0.88f, 1.0f };
+		const auto& normal = host.Theme().Text;
+		const auto& muted = host.Theme().TextMuted;
+		const auto& section = host.Theme().Accent;
 
 		{
 			uint64_t liveTrend[MemoryPanel::kTrendFrames] = {};
@@ -311,23 +354,6 @@ namespace World
 
 		size_t cursor = 0;
 		char buffer[192];
-		const auto fitName = [](char* out, size_t outSize, const char* name)
-		{
-			const char* source = name ? name : "?";
-			const size_t kField = 18;
-			const size_t length = std::strlen(source);
-			if (length <= kField)
-			{
-				std::snprintf(out, outSize, "%-16s", source);
-				return;
-			}
-			size_t cut = kField - 1;
-			while (cut > 0 && (static_cast<unsigned char>(source[cut]) & 0xC0u) == 0x80u)
-				--cut;
-			char head[22] = {};
-			std::memcpy(head, source, cut);
-			std::snprintf(out, outSize, "%s…", head);
-		};
 
 		std::snprintf(buffer, sizeof(buffer), "%s %.1f MB (%s %.1f)   %s %llu",
 			Wui::Tr("memory.heap", "Heap").c_str(),
@@ -353,13 +379,10 @@ namespace World
 		for (size_t i = 0; i < allocatorCount; ++i)
 		{
 			const auto& stat = allocators[i];
-			char name[24];
-			fitName(name, sizeof(name), stat.Name);
-			std::snprintf(buffer, sizeof(buffer), "%s %.2f / %.1f MB",
-				name,
+			std::snprintf(buffer, sizeof(buffer), "%.2f / %.1f MB",
 				static_cast<double>(stat.UsedBytes) / (1024.0 * 1024.0),
 				static_cast<double>(stat.TotalReserved) / (1024.0 * 1024.0));
-			setLine(cursor++, buffer, normal);
+			setLine(cursor++, (std::string(stat.Name ? stat.Name : "?") + "  " + buffer).c_str(), normal);
 		}
 
 		std::snprintf(buffer, sizeof(buffer), "-- %s (%zu) --",
@@ -368,13 +391,10 @@ namespace World
 		for (size_t i = 0; i < tagCount; ++i)
 		{
 			const auto& stat = tags[i];
-			char name[24];
-			fitName(name, sizeof(name), stat.Name);
-			std::snprintf(buffer, sizeof(buffer), "%s %.3f MB  (%llu)",
-				name,
+			std::snprintf(buffer, sizeof(buffer), "%.3f MB  (%llu)",
 				static_cast<double>(stat.LiveBytes) / (1024.0 * 1024.0),
 				static_cast<unsigned long long>(stat.LiveCount));
-			setLine(cursor++, buffer, stat.LiveBytes > 0 ? normal : muted);
+			setLine(cursor++, (std::string(stat.Name ? stat.Name : "?") + "  " + buffer).c_str(), stat.LiveBytes > 0 ? normal : muted);
 		}
 
 		std::snprintf(buffer, sizeof(buffer), "-- %s (%zu) --",
@@ -383,13 +403,10 @@ namespace World
 		for (size_t i = 0; i < gpuCount; ++i)
 		{
 			const auto& stat = gpu[i];
-			char name[24];
-			fitName(name, sizeof(name), stat.Name);
-			std::snprintf(buffer, sizeof(buffer), "%s %.2f MB  (%llu)",
-				name,
+			std::snprintf(buffer, sizeof(buffer), "%.2f MB  (%llu)",
 				static_cast<double>(stat.Bytes) / (1024.0 * 1024.0),
 				static_cast<unsigned long long>(stat.LiveCount));
-			setLine(cursor++, buffer, normal);
+			setLine(cursor++, (std::string(stat.Name ? stat.Name : "?") + "  " + buffer).c_str(), normal);
 		}
 
 		{
@@ -415,9 +432,12 @@ namespace World
 			Wui::WuiAccessibility::Get().Register(node);
 		}
 
-		Wui::LayoutWidgetTree(m_Root, { rect.X + 8, rect.Y + 8, rect.W - 16, rect.H - 16 });
+		LayoutReadout(ctx, rect, host.Theme(), m_Root, "memory.scroll", "memory.offset");
+		for (const auto& line : m_Lines)
+			FitReadout(ctx, *line, rect.X + rect.W - host.Theme().Pad);
 		Wui::WuiPaintContext paint(ctx);
 		m_Root->Paint(paint);
+		Wui::EndScrollArea(ctx);
 	}
 
 	void OperationsPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost&)
@@ -428,40 +448,24 @@ namespace World
 			m_Root->Direction = Wui::WuiDirection::Column;
 			m_Root->Gap = 4;
 			m_Scroll = std::make_shared<Wui::WuiScrollArea>();
-			m_Content = std::make_shared<Wui::WuiBox>();
-			m_Content->Gap = 1;
-			m_Scroll->Child = m_Content;
+			// Reserve the full scrollable extent without retaining a widget per record.
+			m_Scroll->Child = std::make_shared<Wui::WuiSpacer>();
 			m_Root->Add(m_Scroll, { 0, 1e30f, 0, 1e30f, 1 });
 
 			auto clear = std::make_shared<Wui::WuiButton>();
-			clear->Label = "Clear";
-			clear->OnClick = [&ctx] { ctx.Ops().Clear(); ctx.RecordOp("ops", "clear", "", ""); };
 			m_Root->Add(clear);
 		}
+		auto clear = std::static_pointer_cast<Wui::WuiButton>(m_Root->Children().back().Widget);
+		clear->Label = Wui::Tr("panel.readouts.operations.clear", "Clear");
+		clear->OnClick = [&ctx] { ctx.Ops().Clear(); ctx.RecordOp("ops", "clear", "", ""); };
 
-		const std::vector<Wui::WuiOpRecord>& records = ctx.Ops().Records();
-		if (m_Content->Children().size() != records.size())
-		{
-			m_Content = std::make_shared<Wui::WuiBox>();
-			m_Content->Gap = 1;
-			for (size_t i = 0; i < records.size(); ++i)
-				m_Content->Add(std::make_shared<Wui::WuiLabel>());
-			m_Scroll->Child = m_Content;
-			m_Root->Invalidate();
-		}
-		for (size_t i = 0; i < m_Content->Children().size() && i < records.size(); ++i)
-		{
-			const auto& record = records[records.size() - 1 - i];
-			auto label = std::static_pointer_cast<Wui::WuiLabel>(m_Content->Children()[i].Widget);
-			label->Text = "F" + std::to_string(record.Frame) + " [" + record.Category + "] " + record.Action +
-				(record.Target.empty() ? "" : " " + record.Target) + (record.Detail.empty() ? "" : " " + record.Detail);
-			label->FontSize = 12;
-			label->FixedHeight = 16;
-		}
-		m_Scroll->ContentHeight = records.size() * 17.0f + 8;
+		m_Scroll->ContentHeight = static_cast<float>(ctx.Ops().Count()) * kOperationPitch + 8.0f;
 
 		Wui::LayoutWidgetTree(m_Root, { rect.X + 8, rect.Y + 8, rect.W - 16, rect.H - 16 });
 		Wui::WuiPaintContext paint(ctx);
 		m_Root->Paint(paint);
+		// Paint has applied this frame's wheel and arranged the child at the new offset.
+		Wui::ClipScope clip(ctx, m_Scroll->Rect());
+		DrawOperationRows(ctx, m_Scroll->Child->Rect());
 	}
 }

@@ -1,4 +1,5 @@
 #include "wldpch.h"
+#include "WUI/Panels/SpriteEditorLayout.h"
 #include "WUI/Common/PanelTargets.h"
 #include "WUI/Panels/TilemapEditorPanel.h"
 #include "World/Renderer/TextureAtlas.h"
@@ -56,18 +57,28 @@ namespace World
 		}
 	}
 
+	const char* TilemapEditorPanel::Title() const
+	{
+		const auto generation = Wui::LocalizationGeneration();
+		if (m_PanelTitle.empty() || m_TitleGeneration != generation)
+		{
+			m_TitleGeneration = generation;
+			m_PanelTitle = Wui::Tr("panel.tilemap_prefix", "Tilemap: ") + std::filesystem::u8path(m_LogicalPath).filename().generic_u8string();
+		}
+		return m_PanelTitle.c_str();
+	}
+
 	TilemapEditorPanel::TilemapEditorPanel(std::string logicalPath)
 		: m_LogicalPath(std::move(logicalPath))
 	{
 		std::replace(m_LogicalPath.begin(), m_LogicalPath.end(), '\\', '/');
 		m_PanelId = "tilemap:" + m_LogicalPath;
-		m_PanelTitle = "Tilemap: " + std::filesystem::path(m_LogicalPath).filename().string();
 		Reload();
 	}
 
 	std::filesystem::path TilemapEditorPanel::ResolvePhysicalPath() const
 	{
-		std::filesystem::path p(m_LogicalPath);
+		const auto p = std::filesystem::u8path(m_LogicalPath);
 		if (std::filesystem::exists(p))
 			return std::filesystem::absolute(p);
 		std::filesystem::path fromProj = Paths::ProjectDir() / p;
@@ -128,10 +139,10 @@ namespace World
 		m_GpuTexture.reset();
 		m_UiTextureId = 0;
 		const auto phys = ResolvePhysicalPath();
-		m_Tilemap = Tilemap::LoadFromFile(phys.string());
+		m_Tilemap = Tilemap::LoadFromFile(phys.u8string());
 		if (!m_Tilemap)
 		{
-			m_StatusFeedback = "Tilemap:" + m_LogicalPath;
+			m_StatusFeedback = Wui::TrFormat("panel.sprite_tools.map.load_failed", "Cannot load map {path}", { { "path", m_LogicalPath } });
 			if (message) *message = m_StatusFeedback;
 			return false;
 		}
@@ -150,8 +161,7 @@ namespace World
 		m_HasRectStart = false;
 		m_Dirty = false;
 		if (rulePath.empty() || m_ActiveRuleTile)
-			m_StatusFeedback = "Ready: Loaded " + std::to_string(m_Tilemap->GetWidth()) + "x"
-				+ std::to_string(m_Tilemap->GetHeight()) + " tilemap";
+			m_StatusFeedback = Wui::TrFormat("panel.sprite_tools.map.loaded", "Loaded {w} × {h} map", { { "w", std::to_string(m_Tilemap->GetWidth()) }, { "h", std::to_string(m_Tilemap->GetHeight()) } });
 		if (message) *message = m_StatusFeedback;
 		return true;
 	}
@@ -160,7 +170,7 @@ namespace World
 	{
 		if (!m_Tilemap)
 		{
-			m_StatusFeedback = "No tilemap data available to save";
+			m_StatusFeedback = Wui::Tr("panel.sprite_tools.map.none", "No tilemap data available to save");
 			if (message) *message = m_StatusFeedback;
 			return false;
 		}
@@ -176,16 +186,16 @@ namespace World
 		m_Tilemap->SetCellSize({ std::max(0.05f, m_EditCellW), std::max(0.05f, m_EditCellH) });
 
 		const auto phys = ResolvePhysicalPath();
-		if (!m_Tilemap->SaveToFile(phys.string()))
+		if (!m_Tilemap->SaveToFile(phys.u8string()))
 		{
-			m_StatusFeedback = "Save failed: " + phys.string();
+			m_StatusFeedback = Wui::TrFormat("panel.sprite_tools.save_failed", "Failed to save {path}", { { "path", phys.u8string() } });
 			if (message) *message = m_StatusFeedback;
 			return false;
 		}
 
 		Tilemap::ClearCache();
 		m_Dirty = false;
-		m_StatusFeedback = "Tilemap saved: " + m_LogicalPath;
+		m_StatusFeedback = Wui::TrFormat("panel.sprite_tools.map.saved", "Saved tilemap {path}", { { "path", m_LogicalPath } });
 		if (message) *message = m_StatusFeedback;
 		return true;
 	}
@@ -345,7 +355,7 @@ namespace World
 		m_Tilemap->Clear();
 		m_HasRectStart = false;
 		m_Dirty = true;
-		m_StatusFeedback = "Cleared all tiles and collision layers";
+		m_StatusFeedback = Wui::Tr("panel.sprite_tools.map.cleared", "Cleared all tiles and collision layers");
 	}
 
 	void TilemapEditorPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host)
@@ -355,7 +365,7 @@ namespace World
 
 		if (!m_Tilemap)
 			m_Tilemap = std::make_shared<Tilemap>(
-				std::filesystem::path(m_LogicalPath).stem().string(),
+				std::filesystem::u8path(m_LogicalPath).stem().u8string(),
 				static_cast<uint32_t>(m_EditGridW), static_cast<uint32_t>(m_EditGridH));
 
 		const bool changedAtlas = m_EditAtlasPath != m_Tilemap->GetAtlasPath();
@@ -366,28 +376,20 @@ namespace World
 			BindRuleTile(rulePath, ReadMapRule(rulePath, m_EditAtlasPath, m_Atlas), false);
 		}
 
-		float curY = rect.Y + 6.0f;
-
-		// 1. Top Bar: Header, logical path, Save button, and Instantiate in Scene button
-		const Wui::WuiRect topBar { rect.X + 8.0f, curY, rect.W - 16.0f, 32.0f };
-		Wui::BarSurface(ctx, topBar, theme.PanelHeader, theme.Border);
-		Wui::Label(ctx, { topBar.X + 10.0f, topBar.Y + 7.0f }, "2D tilemap (Tilemap & Palette Workstation)", theme.Accent, 13.5f);
-
-		std::string pathText = "Asset: " + m_LogicalPath;
-		Wui::Label(ctx, { topBar.X + 350.0f, topBar.Y + 8.0f }, pathText, theme.TextMuted, 11.0f);
-
-		const float btnTopW = 126.0f;
-		const Wui::WuiRect btnInst { topBar.X + topBar.W - 240.0f, topBar.Y + 4.0f, btnTopW, 24.0f };
-		Wui::Tooltip(ctx, btnInst, "Create a tilemap entity in the current scene");
-		if (Wui::Button(ctx, Wui::HashId("tilemap.btn.instantiate"), btnInst, "🏗 Place in Current Scene", theme))
+		if (rect.W < 80 || rect.H < 40) return;
+		const auto place = Wui::Tr("asset.atlas.place", "Place in Current Scene");
+		const auto save = Wui::Tr("panel.sprite_tools.tilemap.save", "Save Map");
+		const SpriteEditor::Header header(ctx, rect, theme, m_LogicalPath, place, save);
+		if (Wui::ButtonEx(ctx, Wui::HashId("tilemap.btn.instantiate"), header.Place, place, theme,
+			!host.IsReadOnlyMode(), false, Wui::Tr("panel.sprite_tools.tilemap.place_tip", "Create a tilemap in the current scene")))
 		{
-			if (m_Dirty)
-				Save();
-			if (auto scene = host.GetActiveScene())
+			if (m_Dirty && !Save())
+				host.Notify(m_StatusFeedback);
+			else if (auto scene = host.GetActiveScene())
 			{
 				const std::string entName = !m_EditName.empty()
 					? m_EditName
-					: std::filesystem::path(m_LogicalPath).stem().string();
+					: std::filesystem::u8path(m_LogicalPath).stem().u8string();
 				Entity ent = Entity::CreateEntity(scene.get(), entName);
 				ent.AddComponent<TransformComponent>();
 				auto& tc = ent.AddComponent<TilemapComponent>();
@@ -400,125 +402,75 @@ namespace World
 
 				host.SetSelectedEntity(ent);
 				host.MarkDocumentDirty();
-				m_StatusFeedback = "Created tilemap entity in the current scene '" + entName + "' with a static rigid body";
+				m_StatusFeedback = Wui::TrFormat("panel.sprite_tools.map.placed", "Placed tilemap {name} with a static rigid body", { { "name", entName } });
 			}
 			else
 			{
-				m_StatusFeedback = "No active scene; cannot place the entity";
+				m_StatusFeedback = Wui::Tr("panel.sprite_tools.no_scene", "Open a scene before placing an entity.");
 			}
 		}
 
-		const Wui::WuiRect btnSave { topBar.X + topBar.W - 110.0f, topBar.Y + 4.0f, 102.0f, 24.0f };
-		Wui::Tooltip(ctx, btnSave, "Save the tilemap (.wtilemap)");
-		if (Wui::Button(ctx, Wui::HashId("tilemap.btn.save"), btnSave, m_Dirty ? "💾 Save Map *" : "💾 Save Map", theme))
+		if (Wui::ButtonEx(ctx, Wui::HashId("tilemap.btn.save"), header.Save, save + (m_Dirty ? " *" : ""), theme,
+			true, false, Wui::Tr("panel.sprite_tools.tilemap.save_tip", "Save the map (.wtilemap)")))
 		{
 			Save();
 		}
 
-		curY += 38.0f;
-
-		// 2. Tool Strip (Tools: Brush, Eraser, FloodFill, RectFill, CollisionToggle, Options, Clear)
-		const Wui::WuiRect toolBar { rect.X + 8.0f, curY, rect.W - 16.0f, 34.0f };
-		Wui::PanelBackground(ctx, toolBar, theme.ContentBg, 3.0f);
-
-		float tX = toolBar.X + 8.0f;
-
-		// Brush
-		const bool isBrush = (m_ActiveTool == TilePaintTool::Brush);
-		const Wui::WuiRect btnBrush { tX, toolBar.Y + 5.0f, 68.0f, 24.0f };
-		Wui::Tooltip(ctx, btnBrush, "Brush tool: click or drag to paint the selected tile");
-		if (Wui::Button(ctx, Wui::HashId("tilemap.tool.brush"), btnBrush, isBrush ? "✔ Brush" : "🖌 Brush", theme))
+		struct Tool
 		{
-			m_ActiveTool = TilePaintTool::Brush;
-			m_HasRectStart = false;
+			const char* Id;
+			TilePaintTool Type;
+			std::string Label, Tip;
+			Wui::WuiRect Bounds {};
+		};
+		Tool tools[] = {
+			{ "tilemap.tool.brush", TilePaintTool::Brush, Wui::Tr("panel.sprite_tools.map.brush", "Brush"),
+				Wui::Tr("panel.sprite_tools.map.brush_tip", "Click or drag to paint the selected tile.") },
+			{ "tilemap.tool.eraser", TilePaintTool::Eraser, Wui::Tr("panel.sprite_tools.map.eraser", "Eraser"),
+				Wui::Tr("panel.sprite_tools.map.eraser_tip", "Click or drag to remove tiles and collision.") },
+			{ "tilemap.tool.flood", TilePaintTool::FloodFill, Wui::Tr("panel.sprite_tools.map.fill", "Fill"),
+				Wui::Tr("panel.sprite_tools.map.fill_tip", "Fill a connected region with the selected tile.") },
+			{ "tilemap.tool.rect", TilePaintTool::RectFill, Wui::Tr("panel.sprite_tools.map.rect", "Rectangle"),
+				Wui::Tr("panel.sprite_tools.map.rect_tip", "Click two opposite corners to fill a rectangle.") },
+			{ "tilemap.tool.collision", TilePaintTool::CollisionToggle, Wui::Tr("panel.sprite_tools.map.collision", "Collision"),
+				Wui::Tr("panel.sprite_tools.map.collision_tip", "Click a cell to toggle collision.") }
+		};
+		const auto paintSolid = Wui::Tr("panel.sprite_tools.map.solid", "Paint collision");
+		const auto showCollision = Wui::Tr("panel.sprite_tools.map.show", "Show colliders");
+		const auto autoTile = Wui::Tr("panel.sprite_tools.map.auto", "Auto-tile");
+		const auto apply = Wui::Tr("panel.sprite_tools.map.apply", "Apply to map");
+		const auto clear = Wui::Tr("panel.sprite_tools.map.clear", "Clear");
+		Editor::AdaptiveToolbar strip(ctx, { rect.X + 8, header.Bottom + 8, rect.W - 16, 0 });
+		for (auto& tool : tools) tool.Bounds = strip.Button(tool.Label);
+		const auto btnSolid = strip.Button(paintSolid);
+		const auto btnShow = strip.Button(showCollision);
+		const auto btnAuto = strip.Button(autoTile);
+		const auto btnApply = strip.Button(apply);
+		const auto btnClear = strip.Button(clear);
+		const auto bar = strip.Bounds();
+		Wui::PanelBackground(ctx, bar, theme.ContentBg, 4);
+		for (const auto& tool : tools)
+		{
+			if (Wui::ButtonEx(ctx, Wui::HashId(tool.Id), tool.Bounds, tool.Label, theme, true, tool.Type == m_ActiveTool, tool.Tip))
+			{
+				m_ActiveTool = tool.Type;
+				m_HasRectStart = false;
+			}
 		}
-		tX += 74.0f;
-
-		// Eraser
-		const bool isEraser = (m_ActiveTool == TilePaintTool::Eraser);
-		const Wui::WuiRect btnEraser { tX, toolBar.Y + 5.0f, 76.0f, 24.0f };
-		Wui::Tooltip(ctx, btnEraser, "Eraser tool: click or drag to remove tiles and collision");
-		if (Wui::Button(ctx, Wui::HashId("tilemap.tool.eraser"), btnEraser, isEraser ? "✔ Eraser" : "🧹 Eraser", theme))
-		{
-			m_ActiveTool = TilePaintTool::Eraser;
-			m_HasRectStart = false;
-		}
-		tX += 82.0f;
-
-		// Flood Fill
-		const bool isFlood = (m_ActiveTool == TilePaintTool::FloodFill);
-		const Wui::WuiRect btnFlood { tX, toolBar.Y + 5.0f, 76.0f, 24.0f };
-		Wui::Tooltip(ctx, btnFlood, "Flood fill tool: fill a connected region with the selected tile");
-		if (Wui::Button(ctx, Wui::HashId("tilemap.tool.flood"), btnFlood, isFlood ? "✔ Fill" : "🪣 Fill", theme))
-		{
-			m_ActiveTool = TilePaintTool::FloodFill;
-			m_HasRectStart = false;
-		}
-		tX += 82.0f;
-
-		// Rect Fill
-		const bool isRect = (m_ActiveTool == TilePaintTool::RectFill);
-		const Wui::WuiRect btnRect { tX, toolBar.Y + 5.0f, 88.0f, 24.0f };
-		Wui::Tooltip(ctx, btnRect, "Rectangle fill tool: click two corners to fill a region");
-		if (Wui::Button(ctx, Wui::HashId("tilemap.tool.rect"), btnRect, isRect ? "✔ Rectangle Fill" : "⬜ Rectangle Fill", theme))
-		{
-			m_ActiveTool = TilePaintTool::RectFill;
-			m_HasRectStart = false;
-		}
-		tX += 94.0f;
-
-		// Collision Toggle Tool
-		const bool isCol = (m_ActiveTool == TilePaintTool::CollisionToggle);
-		const Wui::WuiRect btnCol { tX, toolBar.Y + 5.0f, 88.0f, 24.0f };
-		Wui::Tooltip(ctx, btnCol, "Collision paint tool: toggle collision on the clicked cell");
-		if (Wui::Button(ctx, Wui::HashId("tilemap.tool.collision"), btnCol, isCol ? "✔ Collision Paint" : "🧱 Collision Paint", theme))
-		{
-			m_ActiveTool = TilePaintTool::CollisionToggle;
-			m_HasRectStart = false;
-		}
-		tX += 98.0f;
-
-		// Paint Solid Checkbox
-		const Wui::WuiRect btnSolidToggle { tX, toolBar.Y + 5.0f, 130.0f, 24.0f };
-		Wui::Tooltip(ctx, btnSolidToggle, "Enable painting collision on tiles.");
-		std::string solidStr = m_PaintSolid ? "✔ Paint Collision: On" : "Paint Collision: Off";
-		if (Wui::Button(ctx, Wui::HashId("tilemap.btn.paint_solid"), btnSolidToggle, solidStr, theme))
-		{
+		if (Wui::ButtonEx(ctx, Wui::HashId("tilemap.btn.paint_solid"), btnSolid, paintSolid, theme, true, m_PaintSolid,
+			Wui::Tr("panel.sprite_tools.map.solid_tip", "Paint collision along with the tile.")))
 			m_PaintSolid = !m_PaintSolid;
-		}
-		tX += 136.0f;
-
-		// Show Collision Outline Checkbox
-		const Wui::WuiRect btnShowCol { tX, toolBar.Y + 5.0f, 120.0f, 24.0f };
-		Wui::Tooltip(ctx, btnShowCol, "Show or hide collision outlines in the tilemap canvas.");
-		std::string showColStr = m_ShowCollisionOverlay ? "👁 Show Colliders: On" : "👁 Show Colliders: Off";
-		if (Wui::Button(ctx, Wui::HashId("tilemap.btn.show_collision"), btnShowCol, showColStr, theme))
-		{
+		if (Wui::ButtonEx(ctx, Wui::HashId("tilemap.btn.show_collision"), btnShow, showCollision, theme, true, m_ShowCollisionOverlay,
+			Wui::Tr("panel.sprite_tools.map.show_tip", "Show collision outlines on the map.")))
 			m_ShowCollisionOverlay = !m_ShowCollisionOverlay;
-		}
-		tX += 126.0f;
-
-		// Auto-Tile Toggle
-		const Wui::WuiRect btnAutoTile { tX, toolBar.Y + 5.0f, 126.0f, 24.0f };
-		Wui::Tooltip(ctx, btnAutoTile, "Enable 8-neighbor auto-tiling: painted tiles switch to the matching edge or corner tile");
-		std::string autoStr = m_AutoTileMode ? "✔ Auto-tiling: On" : "⚡ Auto-tiling: Off";
-		auto autoBtnTheme = theme;
-		if (m_AutoTileMode)
-		{
-			autoBtnTheme.ButtonBg = theme.ActiveBg;
-			autoBtnTheme.Border = theme.Accent;
-		}
-		if (Wui::Button(ctx, Wui::HashId("tilemap.btn.auto_tile"), btnAutoTile, autoStr, autoBtnTheme))
+		if (Wui::ButtonEx(ctx, Wui::HashId("tilemap.btn.auto_tile"), btnAuto, autoTile, theme, true, m_AutoTileMode,
+			Wui::Tr("panel.sprite_tools.map.auto_tip", "Choose edge and corner tiles based on neighboring tiles.")))
 		{
 			m_AutoTileMode = !m_AutoTileMode;
 			RebuildRuleTileFromSlots();
 		}
-		tX += 132.0f;
-
-		// Apply Auto-Tile All
-		const Wui::WuiRect btnApplyAll { tX, toolBar.Y + 5.0f, 134.0f, 24.0f };
-		Wui::Tooltip(ctx, btnApplyAll, "Apply auto-tiling to the whole map");
-		if (Wui::Button(ctx, Wui::HashId("tilemap.btn.apply_all"), btnApplyAll, "⚡ Auto-tile Whole Map", theme))
+		if (Wui::ButtonEx(ctx, Wui::HashId("tilemap.btn.apply_all"), btnApply, apply, theme, true, false,
+			Wui::Tr("panel.sprite_tools.map.apply_tip", "Apply auto-tiling to the whole map.")))
 		{
 			RebuildRuleTileFromSlots();
 			if (m_ActiveRuleTile)
@@ -528,43 +480,46 @@ namespace World
 				m_StatusFeedback = Wui::Tr("panel.tilemap.rule.applied", "Applied the current rules to the entire map.");
 			}
 		}
-		tX += 140.0f;
-
-		// Clear Grid
-		const Wui::WuiRect btnClear { tX, toolBar.Y + 5.0f, 68.0f, 24.0f };
-		Wui::Tooltip(ctx, btnClear, "Clear all tiles and collision data");
-		if (Wui::Button(ctx, Wui::HashId("tilemap.btn.clear"), btnClear, "🗑 Clear", theme))
-		{
+		if (Wui::ActionButton(ctx, Wui::HashId("tilemap.btn.clear"), btnClear, clear, theme, true,
+			Wui::Tr("panel.sprite_tools.map.clear_tip", "Clear all tiles and collision data."), true))
 			ClearAll();
-		}
 
-		curY += 40.0f;
-		const float contentH = rect.H - (curY - rect.Y) - 8.0f;
-		const float leftW = std::min(340.0f, rect.W * 0.35f);
-		const float rightX = rect.X + 8.0f + leftW + 8.0f;
-		const float rightW = rect.W - 16.0f - leftW - 8.0f;
-
-		// 3. Left Column: Map Config & Visual Tile Palette
-		const Wui::WuiRect leftCol { rect.X + 8.0f, curY, leftW, contentH };
+		const float bodyY = bar.Y + bar.H + 8;
+		if (bodyY + 8 >= rect.Y + rect.H) return;
+		SpriteEditor::Columns columns(ctx, { rect.X + 8, bodyY, rect.W - 16, rect.Y + rect.H - bodyY - 8 },
+			theme, m_PanelId, 352, 292, 280, 424, 320, m_BodyScroll);
+		const auto& leftCol = columns.Left;
 		Wui::PanelBackground(ctx, leftCol, theme.ContentBg, 4.0f);
 
 		float lY = leftCol.Y + 8.0f;
-		Wui::Label(ctx, { leftCol.X + 10.0f, lY }, "(Map & Atlas Setup)", theme.Text, 12.0f);
+		Wui::Label(ctx, { leftCol.X + 10.0f, lY }, Wui::Tr("panel.sprite_tools.map.setup", "Map and atlas"), theme.Text, 12.0f);
 		lY += 22.0f;
 
-		// Grid Topology Dropdown
-		Wui::Label(ctx, { leftCol.X + 10.0f, lY + 3.0f }, "Grid topology:", theme.TextMuted, 11.0f);
-		const Wui::WuiRect topoRect { leftCol.X + 68.0f, lY, leftCol.W - 76.0f, 22.0f };
-		Wui::Tooltip(ctx, topoRect, "Map topology: Orthogonal or 2.5D Isometric");
+		const auto topology = Wui::Tr("panel.sprite_tools.map.topology", "Grid type");
+		const auto dimensions = Wui::Tr("panel.sprite_tools.map.dimensions", "Map size");
+		const auto cellSize = Wui::Tr("panel.sprite_tools.map.cell_size", "Cell size (m)");
+		const auto atlasLabel = Wui::Tr("panel.tilemap.atlas", "Tile atlas");
+		const auto ruleLabel = Wui::Tr("panel.tilemap.rule", "Rule tile");
+		const auto open = Wui::Tr("panel.sprite_tools.map.open", "Open");
+		const float fieldLabelW = std::min(leftCol.W * 0.34f, 8 + std::max({
+			ctx.MeasureTextWidth(topology, theme.FontSizeCaption), ctx.MeasureTextWidth(dimensions, theme.FontSizeCaption),
+			ctx.MeasureTextWidth(cellSize, theme.FontSizeCaption), ctx.MeasureTextWidth(atlasLabel, theme.FontSizeCaption),
+			ctx.MeasureTextWidth(ruleLabel, theme.FontSizeCaption) }));
+		const float fieldX = leftCol.X + 8 + fieldLabelW;
+		const float rowW = std::max(0.0f, leftCol.W - fieldLabelW - 16);
+		const auto drawLabel = [&](const std::string& label) {
+			Wui::LiteralLabel(ctx, { leftCol.X + 8, lY, fieldLabelW - 4, 24 }, label, theme.TextMuted, theme.FontSizeCaption);
+		};
+		drawLabel(topology);
+		const Wui::WuiRect topoRect { fieldX, lY, rowW, 24 };
+		Wui::Tooltip(ctx, topoRect, Wui::Tr("panel.sprite_tools.map.topology_tip", "Choose an orthogonal, isometric or hexagonal grid."));
 		const std::vector<std::string> topoOptions = {
-			"(Orthogonal)",
-			"2.5D (Isometric)",
-			"(Hex Pointy)",
-			"(Hex Flat)"
+			Wui::Tr("panel.sprite_tools.map.orthogonal", "Orthogonal"), Wui::Tr("panel.sprite_tools.map.isometric", "2.5D isometric"),
+			Wui::Tr("panel.sprite_tools.map.pointy", "Pointy-top hex"), Wui::Tr("panel.sprite_tools.map.flat", "Flat-top hex")
 		};
 		int currentTopo = m_Tilemap ? static_cast<int>(m_Tilemap->GetGridType()) : 0;
 		const int beforeTopo = currentTopo;
-		if (Wui::Combo(ctx, Wui::HashId("tilemap.field.topology"), topoRect, "Topology", topoOptions, currentTopo, theme)
+		if (Wui::Combo(ctx, Wui::HashId("tilemap.field.topology"), topoRect, topology, topoOptions, currentTopo, theme)
 			&& currentTopo != beforeTopo)
 		{
 			if (m_Tilemap)
@@ -573,15 +528,12 @@ namespace World
 				m_Dirty = true;
 			}
 		}
-		lY += 26.0f;
+		lY += 28.0f;
 
-		const std::string atlasLabel = Wui::Tr("panel.tilemap.atlas", "Tile atlas");
-		const float fieldLabelW = std::min(72.0f, leftCol.W * 0.28f);
-		const float openBtnW = std::min(72.0f, leftCol.W * 0.24f);
-		const float fieldW = leftCol.W - fieldLabelW - openBtnW - 20.0f;
-		Wui::LabelWithTerm(ctx, { leftCol.X + 8.0f, lY + 4.0f }, atlasLabel, "", theme.TextMuted,
-			theme.FontSizeCaption, theme, fieldLabelW - 4.0f);
-		const Wui::WuiRect atlasFieldRect { leftCol.X + 8.0f + fieldLabelW, lY, fieldW, 24.0f };
+		const float openBtnW = std::min(rowW * 0.35f, Editor::ToolbarButtonWidth(ctx, open));
+		const float fieldW = std::max(0.0f, rowW - openBtnW - 4);
+		drawLabel(atlasLabel);
+		const Wui::WuiRect atlasFieldRect { fieldX, lY, fieldW, 24 };
 		Editor::AssetFieldOptions atlasOptions;
 		atlasOptions.Extensions = ".watlas";
 		atlasOptions.Owner = m_PanelId + "/atlas";
@@ -621,26 +573,27 @@ namespace World
 			m_StatusFeedback.clear();
 		}
 
-		const Wui::WuiRect btnOpenAtlas { atlasFieldRect.X + atlasFieldRect.W + 4.0f, lY, openBtnW, 22.0f };
-		Wui::Tooltip(ctx, btnOpenAtlas, "Open the linked sprite atlas");
-		if (Wui::Button(ctx, Wui::HashId("tilemap.btn.open_atlas"), btnOpenAtlas, "Open Atlas", theme))
+		const Wui::WuiRect btnOpenAtlas { atlasFieldRect.X + atlasFieldRect.W + 4.0f, lY, openBtnW, 24.0f };
+		Wui::Tooltip(ctx, btnOpenAtlas, Wui::Tr("panel.sprite_tools.map.open_atlas", "Open the linked sprite atlas"));
+		if (Wui::Button(ctx, Wui::HashId("tilemap.btn.open_atlas"), btnOpenAtlas, open, theme))
 		{
 			if (!m_EditAtlasPath.empty())
 				host.OpenAtlasEditor(m_EditAtlasPath);
 		}
-		lY += 26.0f;
+		lY += 28.0f;
 
 		// Grid Width & Height
-		Wui::Label(ctx, { leftCol.X + 10.0f, lY + 3.0f }, "Grid width/height:", theme.TextMuted, 11.0f);
-		const float halfFieldW = (leftCol.W - 82.0f) * 0.5f;
-		const Wui::WuiRect gwRect { leftCol.X + 68.0f, lY, halfFieldW, 22.0f };
-		const Wui::WuiRect ghRect { leftCol.X + 72.0f + halfFieldW, lY, halfFieldW, 22.0f };
-		Wui::Tooltip(ctx, gwRect, "Map width in tiles (1-128)");
-		Wui::Tooltip(ctx, ghRect, "Map height in tiles (1-128)");
+		drawLabel(dimensions);
+		const float halfFieldW = std::max(0.0f, rowW - 4) * 0.5f;
+		const Wui::WuiRect gwRect { fieldX, lY, halfFieldW, 24 };
+		const Wui::WuiRect ghRect { fieldX + 4 + halfFieldW, lY, halfFieldW, 24 };
+		Wui::Tooltip(ctx, gwRect, Wui::Tr("panel.sprite_tools.map.grid_w", "Map width in tiles (1-128)"));
+		Wui::Tooltip(ctx, ghRect, Wui::Tr("panel.sprite_tools.map.grid_h", "Map height in tiles (1-128)"));
 		int64_t oldGW = m_EditGridW;
 		int64_t oldGH = m_EditGridH;
-		if (Wui::DragInt(ctx, Wui::HashId("tilemap.field.grid_w"), gwRect, m_EditGridW, 1, 128, theme) ||
-			Wui::DragInt(ctx, Wui::HashId("tilemap.field.grid_h"), ghRect, m_EditGridH, 1, 128, theme))
+		const bool gridWidthChanged = Wui::DragInt(ctx, Wui::HashId("tilemap.field.grid_w"), gwRect, m_EditGridW, 1, 128, theme);
+		const bool gridHeightChanged = Wui::DragInt(ctx, Wui::HashId("tilemap.field.grid_h"), ghRect, m_EditGridH, 1, 128, theme);
+		if (gridWidthChanged || gridHeightChanged)
 		{
 			m_EditGridW = std::clamp<int64_t>(m_EditGridW, 1, 128);
 			m_EditGridH = std::clamp<int64_t>(m_EditGridH, 1, 128);
@@ -650,18 +603,19 @@ namespace World
 				m_Dirty = true;
 			}
 		}
-		lY += 26.0f;
+		lY += 28.0f;
 
 		// Cell Size W & H
-		Wui::Label(ctx, { leftCol.X + 10.0f, lY + 3.0f }, "Cell size:", theme.TextMuted, 11.0f);
-		const Wui::WuiRect cwRect { leftCol.X + 68.0f, lY, halfFieldW, 22.0f };
-		const Wui::WuiRect chRect { leftCol.X + 72.0f + halfFieldW, lY, halfFieldW, 22.0f };
-		Wui::Tooltip(ctx, cwRect, "Cell width in meters");
-		Wui::Tooltip(ctx, chRect, "Cell height in meters");
+		drawLabel(cellSize);
+		const Wui::WuiRect cwRect { fieldX, lY, halfFieldW, 24 };
+		const Wui::WuiRect chRect { fieldX + 4 + halfFieldW, lY, halfFieldW, 24 };
+		Wui::Tooltip(ctx, cwRect, Wui::Tr("panel.sprite_tools.map.cell_w", "Cell width in meters"));
+		Wui::Tooltip(ctx, chRect, Wui::Tr("panel.sprite_tools.map.cell_h", "Cell height in meters"));
 		float oldCW = m_EditCellW;
 		float oldCH = m_EditCellH;
-		if (Wui::DragFloat(ctx, Wui::HashId("tilemap.field.cell_w"), cwRect, m_EditCellW, 0.05f, 0.05f, 64.0f, theme) ||
-			Wui::DragFloat(ctx, Wui::HashId("tilemap.field.cell_h"), chRect, m_EditCellH, 0.05f, 0.05f, 64.0f, theme))
+		const bool cellWidthChanged = Wui::DragFloat(ctx, Wui::HashId("tilemap.field.cell_w"), cwRect, m_EditCellW, 0.05f, 0.05f, 64.0f, theme);
+		const bool cellHeightChanged = Wui::DragFloat(ctx, Wui::HashId("tilemap.field.cell_h"), chRect, m_EditCellH, 0.05f, 0.05f, 64.0f, theme);
+		if (cellWidthChanged || cellHeightChanged)
 		{
 			if (m_EditCellW != oldCW || m_EditCellH != oldCH)
 			{
@@ -671,9 +625,7 @@ namespace World
 		}
 		lY += 28.0f;
 
-		const std::string ruleLabel = Wui::Tr("panel.tilemap.rule", "Rule tile");
-		Wui::LabelWithTerm(ctx, { leftCol.X + 8.0f, lY + 4.0f }, ruleLabel, "", theme.TextMuted,
-			theme.FontSizeCaption, theme, fieldLabelW - 4.0f);
+		drawLabel(ruleLabel);
 		const Wui::WuiRect rtComboRect { atlasFieldRect.X, lY, fieldW, 24.0f };
 		std::shared_ptr<RuleTile> validatedRule;
 		Editor::AssetFieldOptions ruleOptions;
@@ -731,30 +683,32 @@ namespace World
 		}
 
 		const Wui::WuiRect btnOpenRt { rtComboRect.X + rtComboRect.W + 4.0f, lY, openBtnW, 24.0f };
-		if (Wui::ActionButton(ctx, Wui::HashId("tilemap.btn.open_ruletile"), btnOpenRt, "Open Rules", theme,
-			!m_ActiveRuleTilePath.empty(), "Open the rule tile in the rule tile editor", false))
+		if (Wui::ActionButton(ctx, Wui::HashId("tilemap.btn.open_ruletile"), btnOpenRt, open, theme,
+			!m_ActiveRuleTilePath.empty(), Wui::Tr("panel.sprite_tools.map.open_rule", "Open the rule tile in the rule tile editor"), false))
 			host.OpenRuleTileEditor(m_ActiveRuleTilePath);
 		lY += 28.0f;
 
 		const bool localRules = m_ActiveRuleTilePath.empty();
 		const std::string localTip = Wui::Tr("panel.tilemap.rule.unlink", "Clear the rule tile to edit local rules.");
-		Wui::Label(ctx, { leftCol.X + 10.0f, lY }, localRules ? "⚡ Auto-tile 3x3 rules (select a tile below, then click a direction to bind):" : localTip, theme.Accent, 11.0f);
-		lY += 18.0f;
-		Wui::Label(ctx, { leftCol.X + 10.0f, lY }, "Logic: check neighbors up/down/left/right and switch to edge/corner tiles where no neighbor exists", theme.TextMuted, 10.0f);
-		lY += 16.0f;
+		Wui::LiteralLabel(ctx, { leftCol.X + 8, lY, leftCol.W - 16, 20 },
+			localRules ? Wui::Tr("panel.sprite_tools.map.rules", "3×3 rules · Select a tile, then assign a direction") : localTip, theme.Accent, theme.FontSizeCaption);
+		lY += 20;
+		Wui::LiteralLabel(ctx, { leftCol.X + 8, lY, leftCol.W - 16, 20 },
+			Wui::Tr("panel.sprite_tools.map.logic", "Missing neighbors determine edges and corners."), theme.TextMuted, theme.FontSizeCaption);
+		lY += 20;
 
 		{
-			struct RuleSlotSpec { int slotIdx; const char* id; const char* name; const char* ruleTip; };
+			struct RuleSlotSpec { int slotIdx; const char* id; std::string name, ruleTip; };
 			const RuleSlotSpec gridSlots[9] = {
-				{ 0, "tilemap.rule.nw", "↖ Top-Left", "[Top-Left Outer Corner] Top empty + left empty + right/bottom tiles. Click to bind the selected tile to the top-left corner." },
-				{ 1, "tilemap.rule.n",  "↑ Top Edge", "[Top Edge] Top empty + left/right/bottom tiles. Click to bind the selected tile to the top edge." },
-				{ 2, "tilemap.rule.ne", "↗ Top-Right", "[Top-Right Outer Corner] Top empty + right empty + left/bottom tiles. Click to bind the selected tile to the top-right corner." },
-				{ 3, "tilemap.rule.w",  "← Left Edge", "[Left Edge] Left empty + top/bottom/right tiles. Click to bind the selected tile to the left edge." },
-				{ 4, "tilemap.rule.c",  "■ Center", "[Center Solid] Surrounded on all four sides. Click to bind the selected tile to the center." },
-				{ 5, "tilemap.rule.e",  "→ Right Edge", "[Right Edge] Right empty + top/bottom/left tiles. Click to bind the selected tile to the right edge." },
-				{ 6, "tilemap.rule.sw", "↙ Bottom-Left", "[Bottom-Left Outer Corner] Bottom empty + left empty + right/top tiles. Click to bind the selected tile to the bottom-left corner." },
-				{ 7, "tilemap.rule.s",  "↓ Bottom Edge", "[Bottom Edge] Bottom empty + left/right/top tiles. Click to bind the selected tile to the bottom edge." },
-				{ 8, "tilemap.rule.se", "↘ Bottom-Right", "[Bottom-Right Outer Corner] Bottom empty + right empty + left/top tiles. Click to bind the selected tile to the bottom-right corner." }
+				{ 0, "tilemap.rule.nw", Wui::Tr("panel.sprite_tools.map.nw", "NW"), Wui::Tr("panel.sprite_tools.map.nw_tip", "Top and left empty. Click to bind the selected tile.") },
+				{ 1, "tilemap.rule.n", Wui::Tr("panel.sprite_tools.map.n", "N"), Wui::Tr("panel.sprite_tools.map.n_tip", "Top empty. Click to bind the selected tile.") },
+				{ 2, "tilemap.rule.ne", Wui::Tr("panel.sprite_tools.map.ne", "NE"), Wui::Tr("panel.sprite_tools.map.ne_tip", "Top and right empty. Click to bind the selected tile.") },
+				{ 3, "tilemap.rule.w", Wui::Tr("panel.sprite_tools.map.w", "W"), Wui::Tr("panel.sprite_tools.map.w_tip", "Left empty. Click to bind the selected tile.") },
+				{ 4, "tilemap.rule.c", Wui::Tr("panel.sprite_tools.map.c", "Center"), Wui::Tr("panel.sprite_tools.map.c_tip", "Tiles on all four sides. Click to bind the selected tile.") },
+				{ 5, "tilemap.rule.e", Wui::Tr("panel.sprite_tools.map.e", "E"), Wui::Tr("panel.sprite_tools.map.e_tip", "Right empty. Click to bind the selected tile.") },
+				{ 6, "tilemap.rule.sw", Wui::Tr("panel.sprite_tools.map.sw", "SW"), Wui::Tr("panel.sprite_tools.map.sw_tip", "Bottom and left empty. Click to bind the selected tile.") },
+				{ 7, "tilemap.rule.s", Wui::Tr("panel.sprite_tools.map.s", "S"), Wui::Tr("panel.sprite_tools.map.s_tip", "Bottom empty. Click to bind the selected tile.") },
+				{ 8, "tilemap.rule.se", Wui::Tr("panel.sprite_tools.map.se", "SE"), Wui::Tr("panel.sprite_tools.map.se_tip", "Bottom and right empty. Click to bind the selected tile.") },
 			};
 
 			const float matX = leftCol.X + 8.0f;
@@ -771,7 +725,8 @@ namespace World
 					const uint16_t boundTile = m_RuleSlotTiles[spec.slotIdx];
 					const Wui::WuiRect slotRect { matX + c * (cellW3 + 4.0f), lY + r * (cellH3 + 3.0f), cellW3, cellH3 };
 					const std::string slotLabel = std::string(spec.name) + " #" + std::to_string(boundTile);
-					Wui::Tooltip(ctx, slotRect, spec.ruleTip);
+					const bool showThumb = m_UiTextureId != 0 && m_Atlas && boundTile >= 1 && boundTile <= m_Atlas->GetSubTextureCount()
+						&& m_Atlas->GetWidth() > 0 && m_Atlas->GetHeight() > 0 && cellW3 >= ctx.MeasureTextWidth(slotLabel, 15) + 32;
 					auto slotTheme = theme;
 					if (spec.slotIdx == 4) slotTheme.Border = theme.Accent;
 					if (Wui::ActionButton(ctx, Wui::HashId(spec.id), slotRect, slotLabel, slotTheme, localRules, localRules ? spec.ruleTip : localTip, false))
@@ -783,10 +738,9 @@ namespace World
 							m_Tilemap->ApplyRuleTile(*m_ActiveRuleTile);
 							m_Dirty = true;
 						}
-						m_StatusFeedback = std::string("Bound rule slot [") + spec.name + "] to tile #" + std::to_string(m_SelectedTileId);
+						m_StatusFeedback = Wui::TrFormat("panel.sprite_tools.map.bound", "Bound {slot} to tile #{tile}", { { "slot", spec.name }, { "tile", std::to_string(m_SelectedTileId) } });
 					}
-					if (m_UiTextureId != 0 && m_Atlas && boundTile >= 1 && boundTile <= m_Atlas->GetSubTextureCount()
-						&& m_Atlas->GetWidth() > 0 && m_Atlas->GetHeight() > 0)
+					if (showThumb)
 					{
 						if (const SubTexture2D* sub = m_Atlas->GetSubTexture(static_cast<size_t>(boundTile - 1)))
 						{
@@ -810,24 +764,24 @@ namespace World
 			const Wui::WuiRect innerRect { matX + (cellW3 + 4.0f), lY, cellW3, cellH3 };
 			const Wui::WuiRect seqRect   { matX + 2.0f * (cellW3 + 4.0f), lY, cellW3, cellH3 };
 
-			Wui::Tooltip(ctx, isoRect, "[Isolated Tile] Used when there are no neighbors on any side. Click to bind the selected tile.");
-			if (Wui::ActionButton(ctx, Wui::HashId("tilemap.rule.iso"), isoRect, "● Isolated #" + std::to_string(m_RuleSlotTiles[9]), theme, localRules, localRules ? "" : localTip, false))
+			Wui::Tooltip(ctx, isoRect, Wui::Tr("panel.sprite_tools.map.isolated_tip", "Bind the selected tile for isolated cells."));
+			if (Wui::ActionButton(ctx, Wui::HashId("tilemap.rule.iso"), isoRect, Wui::Tr("panel.sprite_tools.map.isolated", "Isolated #") + std::to_string(m_RuleSlotTiles[9]), theme, localRules, localRules ? "" : localTip, false))
 			{
 				m_RuleSlotTiles[9] = static_cast<uint16_t>(std::max(1, m_SelectedTileId));
 				RebuildRuleTileFromSlots();
 				if (m_Tilemap) { m_Tilemap->ApplyRuleTile(*m_ActiveRuleTile); m_Dirty = true; }
 			}
 
-			Wui::Tooltip(ctx, innerRect, "[Inner Corner] Used when all four sides have tiles but a diagonal is missing. Click to bind the selected tile.");
-			if (Wui::ActionButton(ctx, Wui::HashId("tilemap.rule.inner"), innerRect, "✚ Inner Corner #" + std::to_string(m_RuleSlotTiles[10]), theme, localRules, localRules ? "" : localTip, false))
+			Wui::Tooltip(ctx, innerRect, Wui::Tr("panel.sprite_tools.map.inner_tip", "Bind the selected tile for inner corners."));
+			if (Wui::ActionButton(ctx, Wui::HashId("tilemap.rule.inner"), innerRect, Wui::Tr("panel.sprite_tools.map.inner", "Inner #") + std::to_string(m_RuleSlotTiles[10]), theme, localRules, localRules ? "" : localTip, false))
 			{
 				m_RuleSlotTiles[10] = static_cast<uint16_t>(std::max(1, m_SelectedTileId));
 				RebuildRuleTileFromSlots();
 				if (m_Tilemap) { m_Tilemap->ApplyRuleTile(*m_ActiveRuleTile); m_Dirty = true; }
 			}
 
-			Wui::Tooltip(ctx, seqRect, "Assign the selected tiles to the rule slots in sequence");
-			if (Wui::ActionButton(ctx, Wui::HashId("tilemap.rule.seq"), seqRect, "↻ Assign Sequentially", theme, localRules, localRules ? "" : localTip, false))
+			Wui::Tooltip(ctx, seqRect, Wui::Tr("panel.sprite_tools.map.sequence_tip", "Assign the selected tiles to the rule slots in sequence"));
+			if (Wui::ActionButton(ctx, Wui::HashId("tilemap.rule.seq"), seqRect, Wui::Tr("panel.sprite_tools.map.sequence", "Sequence"), theme, localRules, localRules ? "" : localTip, false))
 			{
 				const uint16_t base = static_cast<uint16_t>(std::max(1, m_SelectedTileId));
 				const uint16_t maxT = (m_Atlas && m_Atlas->GetSubTextureCount() > 0)
@@ -846,13 +800,13 @@ namespace World
 				m_RuleSlotTiles[9]  = wrapT(base + 15);
 				RebuildRuleTileFromSlots();
 				if (m_Tilemap) { m_Tilemap->ApplyRuleTile(*m_ActiveRuleTile); m_Dirty = true; }
-				m_StatusFeedback = "Assigned 3x3 rules sequentially starting at tile #" + std::to_string(base) + "";
+				m_StatusFeedback = Wui::TrFormat("panel.sprite_tools.map.assigned", "Assigned 3×3 rules starting at tile #{tile}", { { "tile", std::to_string(base) } });
 			}
 			lY += cellH3 + 8.0f;
 		}
 
 		// Visual Tile Palette Header
-		Wui::Label(ctx, { leftCol.X + 10.0f, lY }, "(Visual Tile Palette)", theme.Accent, 11.5f);
+		Wui::Label(ctx, { leftCol.X + 10.0f, lY }, Wui::Tr("panel.sprite_tools.map.palette", "Tile palette"), theme.Accent, 11.5f);
 		lY += 20.0f;
 
 		const float palH = std::max(40.0f, leftCol.H - (lY - leftCol.Y) - 6.0f);
@@ -865,6 +819,7 @@ namespace World
 			const float rowH = 34.0f;
 			const size_t tileCount = std::min<size_t>(allSubs.size(), 65535u);
 			const float totalH = static_cast<float>(tileCount) * rowH + 8.0f;
+			if (totalH > palRect.H) columns.ReserveWheel(palRect);
 			Wui::BeginScrollArea(ctx, palRect, totalH, m_PaletteScrollY, theme, Wui::HashId("tilemap.scroll.palette"));
 
 			float itemY = palRect.Y - m_PaletteScrollY + 4.0f;
@@ -915,67 +870,56 @@ namespace World
 		}
 		else
 		{
-			Wui::Label(ctx, { palRect.X + 16.0f, palRect.Y + 16.0f }, "No valid atlas linked, or the atlas has no sub-slices", theme.TextMuted, 11.5f);
+			Wui::LiteralLabel(ctx, { palRect.X + 8, palRect.Y + 8, palRect.W - 16, 24 }, Wui::Tr("panel.sprite_tools.empty_atlas", "Link an atlas with at least one sprite."), theme.TextMuted, theme.FontSizeCaption);
 		}
 
 		// 4. Right Column: Interactive 2D Tile Grid Canvas + Viewport Zoom/Pan + Status Bar
-		const Wui::WuiRect rightCol { rightX, curY, rightW, contentH };
-		Wui::PanelBackground(ctx, rightCol, theme.ContentBg, 4.0f);
-
-		std::string toolTitle = "(Brush)";
-		if (m_ActiveTool == TilePaintTool::Eraser) toolTitle = "(Eraser)";
-		else if (m_ActiveTool == TilePaintTool::FloodFill) toolTitle = "(Flood Fill)";
-		else if (m_ActiveTool == TilePaintTool::RectFill) toolTitle = "(Rect Fill)";
-		else if (m_ActiveTool == TilePaintTool::CollisionToggle) toolTitle = "(Collision)";
-
-		// 4.1 Canvas Viewport Toolbar (Tool Status on left, Zoom Controls on right)
-		const Wui::WuiRect canvasBar { rightCol.X + 8.0f, rightCol.Y + 6.0f, rightCol.W - 16.0f, 26.0f };
-		Wui::PanelBackground(ctx, canvasBar, theme.PanelHeader, 3.0f);
-
-		std::string toolInfo = "2D Grid Canvas - Current tool: " + toolTitle + " | Selected tile #" + std::to_string(m_SelectedTileId);
-		Wui::Label(ctx, { canvasBar.X + 8.0f, canvasBar.Y + 5.0f }, toolInfo, theme.Accent, 11.5f);
-
-		// Zoom Control Buttons on the right (compact footprint to prevent canvas clipping)
-		const float zoomCtrlW = 210.0f;
-		float zX = std::max(canvasBar.X + 160.0f, canvasBar.X + canvasBar.W - zoomCtrlW);
-		const std::string zoomPercentStr = "Zoom: " + std::to_string(static_cast<int>(std::round(m_Zoom * 100.0f))) + "%";
-		Wui::Label(ctx, { zX, canvasBar.Y + 6.0f }, zoomPercentStr, theme.Text, 11.0f);
-		zX += 64.0f;
-
-		const Wui::WuiRect btnZoomIn { zX, canvasBar.Y + 2.0f, 32.0f, 22.0f };
-		Wui::Tooltip(ctx, btnZoomIn, "Zoom in on the map canvas");
+		const auto& rightCol = columns.Right;
+		Wui::PanelBackground(ctx, rightCol, theme.ContentBg, 4);
+		const auto fit = Wui::Tr("panel.sprite_tools.map.fit", "Fit");
+		const auto zoom = std::to_string(static_cast<int>(std::round(m_Zoom * 100))) + "%";
+		Editor::AdaptiveToolbar canvasTools(ctx, { rightCol.X + 8, rightCol.Y + 8, rightCol.W - 16, 0 });
+		const float zoomToolsW = 44 + 32 + 32 + Editor::ToolbarButtonWidth(ctx, fit) + Editor::ToolbarButtonWidth(ctx, "1:1") + 20;
+		const auto toolInfo = canvasTools.Take(std::clamp(rightCol.W - 32 - zoomToolsW, 80.0f, 144.0f));
+		const auto zoomInfo = canvasTools.Take(44);
+		const auto btnZoomIn = canvasTools.Take(32);
+		const auto btnZoomOut = canvasTools.Take(32);
+		const auto btnFit = canvasTools.Button(fit);
+		const auto btn11 = canvasTools.Button("1:1");
+		const auto canvasBar = canvasTools.Bounds();
+		Wui::PanelBackground(ctx, canvasBar, theme.PanelHeader, 4);
+		for (const auto& tool : tools)
+			if (tool.Type == m_ActiveTool)
+				Wui::LiteralLabel(ctx, toolInfo, tool.Label + " · #" + std::to_string(m_SelectedTileId), theme.Accent, theme.FontSizeCaption);
+		Wui::LiteralLabel(ctx, zoomInfo, zoom, theme.Text, theme.FontSizeCaption);
+		Wui::Tooltip(ctx, btnZoomIn, Wui::Tr("panel.sprite_tools.map.zoom_in", "Zoom in on the map canvas"));
 		if (Wui::Button(ctx, Wui::HashId("tilemap.btn.zoom_in"), btnZoomIn, "+", theme))
 		{
 			SetZoom(m_Zoom * 1.25f);
 		}
-		zX += 36.0f;
 
-		const Wui::WuiRect btnZoomOut { zX, canvasBar.Y + 2.0f, 32.0f, 22.0f };
-		Wui::Tooltip(ctx, btnZoomOut, "Zoom out of the map canvas");
+		Wui::Tooltip(ctx, btnZoomOut, Wui::Tr("panel.sprite_tools.map.zoom_out", "Zoom out of the map canvas"));
 		if (Wui::Button(ctx, Wui::HashId("tilemap.btn.zoom_out"), btnZoomOut, "-", theme))
 		{
 			SetZoom(m_Zoom * 0.8f);
 		}
-		zX += 36.0f;
 
-		const Wui::WuiRect btnFit { zX, canvasBar.Y + 2.0f, 44.0f, 22.0f };
-		Wui::Tooltip(ctx, btnFit, "Fit the map to the view");
-		if (Wui::Button(ctx, Wui::HashId("tilemap.btn.zoom_fit"), btnFit, "⟲ Fit", theme))
+		Wui::Tooltip(ctx, btnFit, Wui::Tr("panel.sprite_tools.map.zoom_fit", "Fit the map to the view"));
+		if (Wui::Button(ctx, Wui::HashId("tilemap.btn.zoom_fit"), btnFit, fit, theme))
 		{
 			ResetView();
 		}
-		zX += 48.0f;
 
-		// [1:1]
-		const Wui::WuiRect btn11 { zX, canvasBar.Y + 2.0f, 26.0f, 22.0f };
-		Wui::Tooltip(ctx, btn11, "Reset zoom to 100%");
+		Wui::Tooltip(ctx, btn11, Wui::Tr("panel.sprite_tools.map.zoom_reset", "Reset zoom to 100%"));
 		if (Wui::Button(ctx, Wui::HashId("tilemap.btn.zoom_100"), btn11, "1:1", theme))
 		{
 			m_Zoom = 1.0f;
 		}
 
 		// 4.2 Interactive Canvas Surface
-		const Wui::WuiRect innerCanvas { rightCol.X + 8.0f, rightCol.Y + 36.0f, rightCol.W - 16.0f, std::max(60.0f, rightCol.H - 64.0f) };
+		const float canvasY = canvasBar.Y + canvasBar.H + 4;
+		const Wui::WuiRect innerCanvas { rightCol.X + 8, canvasY, rightCol.W - 16, rightCol.Y + rightCol.H - canvasY - 48 };
+		columns.ReserveWheel(innerCanvas);
 		Wui::DrawPanelSurface(ctx, innerCanvas, theme);
 
 		// Handle Mouse Wheel Zooming (centered on mouse cursor)
@@ -1187,7 +1131,7 @@ namespace World
 				}
 			}
 
-			const auto paint = PanelTargets::Drag(ctx, "tilemap.paint", innerCanvas, "Tile canvas",
+			const auto paint = PanelTargets::Drag(ctx, "tilemap.paint", innerCanvas, Wui::Tr("panel.sprite_tools.map.canvas", "Tile canvas"),
 				PanelTargets::Id(m_LogicalPath + "/" + std::to_string(static_cast<int>(m_ActiveTool)) + "/"
 					+ std::to_string(gridW) + "x" + std::to_string(gridH) + "/" + std::to_string(m_SelectedTileId)));
 			const glm::vec2 mouse = paint.Pressed ? paint.PressPosition : PanelTargets::Position(paint, ctx);
@@ -1287,7 +1231,7 @@ namespace World
 							m_HasRectStart = true;
 							m_RectStartX = gx;
 							m_RectStartY = gy;
-							m_StatusFeedback = "Rectangle start: (" + std::to_string(gx) + ", " + std::to_string(gy) + "), click the end point to fill";
+							m_StatusFeedback = Wui::TrFormat("panel.sprite_tools.map.start", "Start at ({x}, {y}). Click the opposite corner.", { { "x", std::to_string(gx) }, { "y", std::to_string(gy) } });
 						}
 						else
 						{
@@ -1299,7 +1243,7 @@ namespace World
 									m_Tilemap->ApplyRuleTile(*m_ActiveRuleTile);
 							}
 							m_HasRectStart = false;
-							m_StatusFeedback = "Rectangle fill complete";
+							m_StatusFeedback = Wui::Tr("panel.sprite_tools.map.filled", "Rectangle fill complete");
 						}
 					}
 					else if (m_ActiveTool == TilePaintTool::CollisionToggle && clicked)
@@ -1318,17 +1262,11 @@ namespace World
 		const uint32_t solidCount = m_Tilemap->CountSolidTiles();
 		const size_t mergedCount = mergedRects.size();
 
-		std::ostringstream statusLine;
-		statusLine << "Painted tiles: " << paintedCount
-				   << " | Standalone collision cells: " << solidCount
-				   << "-> Box2D :" << mergedCount << " cells"
-				   << " | Zoom: " << static_cast<int>(std::round(m_Zoom * 100.0f)) << "%"
-				   << " | Tip: mouse wheel zooms; hold right/middle mouse to pan";
-		if (!m_StatusFeedback.empty())
-			statusLine << "  |  " << m_StatusFeedback;
-
-		// canvasClip pop on scope exit
-
-		Wui::Label(ctx, { rightCol.X + 12.0f, rightCol.Y + rightCol.H - 22.0f }, statusLine.str(), theme.TextMuted, 10.5f);
+		const auto stats = Wui::TrFormat("panel.sprite_tools.map.stats", "Tiles {tiles} · Collision cells {solid} · Box2D shapes {merged}", { { "tiles", std::to_string(paintedCount) }, { "solid", std::to_string(solidCount) }, { "merged", std::to_string(mergedCount) } });
+		const auto hint = Wui::Tr("panel.sprite_tools.map.hint", "Scroll to zoom. Drag with the right or middle button to pan.");
+		Wui::LiteralLabel(ctx, { rightCol.X + 8, rightCol.Y + rightCol.H - 44, rightCol.W - 16, 20 },
+			stats, theme.TextMuted, theme.FontSizeCaption);
+		Wui::LiteralLabel(ctx, { rightCol.X + 8, rightCol.Y + rightCol.H - 24, rightCol.W - 16, 20 },
+			m_StatusFeedback.empty() ? hint : m_StatusFeedback, theme.TextMuted, theme.FontSizeCaption);
 	}
 }

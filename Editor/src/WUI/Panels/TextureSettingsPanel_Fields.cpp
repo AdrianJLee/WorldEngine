@@ -8,6 +8,34 @@ using namespace TextureSettingsPanelDetail;
 
 namespace
 {
+	struct TextureActions
+	{
+		std::string Apply = Wui::Tr("panel.texture.apply", "Apply");
+		std::string Reimport = Wui::Tr("panel.texture.reimport", "Reimport");
+		std::string Reset = Wui::Tr("panel.texture.reset", "Reset to Defaults");
+		std::string Export = Wui::Tr("panel.texture.export", "Export…");
+		int Columns = 4;
+		float Width = 0.0f;
+
+		TextureActions(const Wui::WuiContext& ctx, const Wui::WuiTheme& theme, float width)
+		{
+			const auto measure = [&](const std::string& label)
+			{
+				return std::ceil(ctx.MeasureTextWidth(label, theme.FontSizeTitle)) + 2.0f * theme.Pad;
+			};
+			const float available = std::max(0.0f, width - 2.0f * theme.Pad);
+			const float minWidth = std::max({ measure(Apply), measure(Reimport), measure(Export) });
+			Width = std::max(0.0f, (available - 3.0f * theme.PadSmall) / 4.0f);
+			if (Width < minWidth)
+			{
+				Columns = 2;
+				Width = std::max(0.0f, (available - theme.PadSmall) / 2.0f);
+			}
+			if (Width < measure(Reset))
+				Reset = Wui::Tr("panel.texture.reset.compact", "Reset");
+		}
+	};
+
 	std::string TextureLockMessage()
 	{
 		return Wui::Tr("panel.theme.asset_read_only", "This theme asset is read-only. Copy it to a writable project folder to edit it.");
@@ -21,42 +49,32 @@ namespace
 	}
 }
 
+namespace TextureSettingsPanelDetail
+{
+	float TextureActionBarHeight(const Wui::WuiContext& ctx, const Wui::WuiTheme& theme, float width)
+	{
+		const int rows = 4 / TextureActions(ctx, theme, width).Columns;
+		return 2.0f * theme.Pad + rows * theme.ControlHeight + (rows - 1) * theme.PadSmall;
+	}
+}
+
 float TextureSettingsPanel::DrawStatusLine(Wui::WuiContext& ctx, const Wui::WuiTheme& theme, const Wui::WuiRect& rect, float y){
 		const float x = rect.X;
 		const float width = std::max(0.0f, rect.W);
-		Wui::Label(ctx, { x, y }, EllipsizeToWidth(ctx, ArtifactSummary(), width, theme.FontSizeSmall),
-			m_Artifact.State == Editor::TextureArtifactState::Fresh ? theme.Text : theme.Warning,
-			theme.FontSizeSmall);
-		y += theme.FontSizeSmall + 3.0f;
-
+		const auto line = [&](const std::string& text, const Wui::WuiColor& color)
+		{
+			const float lineHeight = theme.FontSizeSmall + 3.0f;
+			Wui::LiteralLabel(ctx, { x, y, width, lineHeight }, text, color, theme.FontSizeSmall);
+			y += lineHeight;
+		};
+		line(ArtifactSummary(), m_Artifact.State == Editor::TextureArtifactState::Fresh ? theme.Text : theme.Warning);
 		if (m_Dirty && !ctx.Persist<bool>(Wui::HashId("texture.theme.read_only"), false))
-		{
-			Wui::Label(ctx, { x, y },
-				EllipsizeToWidth(ctx,
-					Wui::Tr("panel.texture.status.dirty",
-						"Edited — Apply saves the .wtex and re-bakes the artifact."),
-					width, theme.FontSizeSmall),
-				theme.Accent, theme.FontSizeSmall);
-			y += theme.FontSizeSmall + 3.0f;
-		}
+			line(Wui::Tr("panel.texture.status.dirty", "Edited — Apply saves the .wtex and re-bakes the artifact."), theme.Accent);
 		if (m_DiskChanged)
-		{
-			Wui::Label(ctx, { x, y },
-				EllipsizeToWidth(ctx,
-					Wui::Tr("panel.texture.status.disk_changed",
-						"The .wtex changed on disk — close and reopen this panel to reload it (your edits "
-						"were kept)."),
-					width, theme.FontSizeSmall),
-				theme.Warning, theme.FontSizeSmall);
-			y += theme.FontSizeSmall + 3.0f;
-		}
+			line(Wui::Tr("panel.texture.status.disk_changed",
+				"The .wtex changed on disk — close and reopen this panel to reload it (your edits were kept)."), theme.Warning);
 		if (!m_Status.empty())
-		{
-			Wui::Label(ctx, { x, y },
-				EllipsizeToWidth(ctx, m_Status, width, theme.FontSizeSmall),
-				m_StatusIsError ? theme.Danger : theme.Success, theme.FontSizeSmall);
-			y += theme.FontSizeSmall + 3.0f;
-		}
+			line(m_Status, m_StatusIsError ? theme.Danger : theme.Success);
 		return y;
 	}
 
@@ -68,7 +86,7 @@ void TextureSettingsPanel::ExportTexture(PanelHost& host){
 		const std::filesystem::path assetRel(m_AssetLogical);
 		const std::string defaultName = assetRel.stem().string() + ".png";
 		const std::string picked = FileDialogs::SaveFile(
-			"PNG Image (*.png)\0*.png\0TGA Image (*.tga)\0*.tga\0JPEG Image (*.jpg;*.jpeg)\0*.jpg;*.jpeg\0BMP Image (*.bmp)\0*.bmp\0All Files (*.*)\0*.*\0",
+			"PNG (*.png)\0*.png\0TGA (*.tga)\0*.tga\0JPEG (*.jpg;*.jpeg)\0*.jpg;*.jpeg\0BMP (*.bmp)\0*.bmp\0*.*\0*.*\0",
 			defaultName, "png");
 		if (picked.empty())
 			return;
@@ -107,33 +125,28 @@ void TextureSettingsPanel::ExportTexture(PanelHost& host){
 
 void TextureSettingsPanel::DrawActions(Wui::WuiContext& ctx, const Wui::WuiTheme& theme, PanelHost& host, const Wui::WuiRect& rect){
 		Wui::DrawPanelSurface(ctx, rect, theme);
-		const float gap = theme.PadSmall;
-		const float buttonH = rect.H - theme.Pad * 2.0f;
-		const float availW = std::max(220.0f, rect.W - theme.Pad * 2.0f - gap * 3.0f);
-		const float buttonW = availW / 4.0f;
-		const float buttonY = rect.Y + theme.Pad;
-		const Wui::WuiRect applyRect { rect.X + theme.Pad, buttonY, buttonW, buttonH };
-		const Wui::WuiRect reimportRect { applyRect.X + buttonW + gap, buttonY, buttonW, buttonH };
-		const Wui::WuiRect resetRect { reimportRect.X + buttonW + gap, buttonY, buttonW, buttonH };
-		const Wui::WuiRect exportRect { resetRect.X + buttonW + gap, buttonY,
-			std::max(56.0f, rect.W - theme.Pad * 2.0f - (buttonW + gap) * 3.0f), buttonH };
-		const bool compact = buttonW < 96.0f;
+		const TextureActions actions(ctx, theme, rect.W);
+		const auto cell = [&](int index)
+		{
+			return Wui::WuiRect {
+				rect.X + theme.Pad + (index % actions.Columns) * (actions.Width + theme.PadSmall),
+				rect.Y + theme.Pad + (index / actions.Columns) * (theme.ControlHeight + theme.PadSmall),
+				actions.Width, theme.ControlHeight };
+		};
 		const bool readOnly = ctx.Persist<bool>(Wui::HashId("texture.theme.read_only"), false);
-		if (Wui::ButtonEx(ctx, Wui::HashId("texture.apply"), applyRect,
-				Wui::Tr("panel.texture.apply", "Apply"), theme, !readOnly, true,
+		if (Wui::ButtonEx(ctx, Wui::HashId("texture.apply"), cell(0),
+				actions.Apply, theme, !readOnly, true,
 				readOnly ? TextureLockMessage() : Wui::Tr("panel.texture.apply.tooltip",
 					"Save the .wtex asset and re-bake <stem>.wtexc in the content root (the live artifact "
 					"the running game reads), then flush the material texture cache.")))
 			SaveAndBake(false, host);
-		if (Wui::ButtonEx(ctx, Wui::HashId("texture.reimport"), reimportRect,
-				Wui::Tr("panel.texture.reimport", "Reimport"), theme, !readOnly, false,
+		if (Wui::ButtonEx(ctx, Wui::HashId("texture.reimport"), cell(1),
+				actions.Reimport, theme, !readOnly, false,
 				readOnly ? TextureLockMessage() : Wui::Tr("panel.texture.reimport.tooltip",
 					"Force a re-bake from the current settings (same as Apply, ignoring the up-to-date "
 					"short-circuit).")))
 			SaveAndBake(true, host);
-		if (Wui::ButtonEx(ctx, Wui::HashId("texture.reset"), resetRect,
-				compact ? Wui::Tr("panel.texture.reset.compact", "Reset")
-					: Wui::Tr("panel.texture.reset", "Reset to Defaults"),
+		if (Wui::ButtonEx(ctx, Wui::HashId("texture.reset"), cell(2), actions.Reset,
 				theme, m_AssetFileExists && !readOnly, false,
 				readOnly ? TextureLockMessage() : m_AssetFileExists
 					? (m_Container
@@ -151,8 +164,8 @@ void TextureSettingsPanel::DrawActions(Wui::WuiContext& ctx, const Wui::WuiTheme
 			ctx.RecordOp("texture", "reset-ask", m_AssetLogical,
 				m_Container ? "confirm reset container settings" : "confirm delete .wtex");
 		}
-		if (Wui::ButtonEx(ctx, Wui::HashId("texture.export"), exportRect,
-				Wui::Tr("panel.texture.export", "Export…"), theme, !m_AssetLogical.empty(), false,
+		if (Wui::ButtonEx(ctx, Wui::HashId("texture.export"), cell(3),
+				actions.Export, theme, !m_AssetLogical.empty(), false,
 				Wui::Tr("panel.texture.export.tooltip",
 					"Export this texture asset to an external image (.png / .tga / .jpg / .bmp).")))
 		{
@@ -208,7 +221,7 @@ void TextureSettingsPanel::SaveAndBake(bool force, PanelHost& host){
 				m_Status = Wui::TrFormat("panel.texture.status.import_failed",
 					"Cannot import '{path}': {detail}",
 					{ { "path", trimmedSource }, { "detail", readError.empty()
-							? std::string("empty file") : readError } });
+							? Wui::Tr("panel.texture.status.empty_file", "empty file") : readError } });
 				m_StatusIsError = true;
 				m_SourceError = readError;
 				if (m_Ctx)
@@ -458,16 +471,14 @@ void TextureSettingsPanel::DrawResetConfirmModal(Wui::WuiContext& ctx, const Wui
 						{ { "asset", m_AssetLogical } }),
 				width, 14.0f),
 			theme.Text, 14.0f);
-		Wui::Label(ctx, { x, frame.Y + 78.0f },
-			EllipsizeToWidth(ctx,
+		Wui::LabelWrapped(ctx, { x, frame.Y + 78.0f },
 				m_Container
 					? Wui::Tr("panel.texture.reset.body2_container",
 						"Resets usage/compression/sampling settings to engine defaults (usage = color, BC7) while keeping the embedded image bytes and AssetId, then re-bakes.")
 					: Wui::Tr("panel.texture.reset.body2",
 						"The source image keeps working with the engine defaults (usage = color, BC7); the "
 						"artifact is re-baked and the material texture cache is flushed."),
-				width, 12.0f),
-			theme.TextMuted, 12.0f);
+			width, theme.TextMuted, theme.FontSizeSmall, theme);
 		const Wui::ModalResult result = Wui::ModalFooter(ctx, frame,
 			m_Container
 				? Wui::Tr("panel.texture.reset.confirm_container", "Reset Settings")

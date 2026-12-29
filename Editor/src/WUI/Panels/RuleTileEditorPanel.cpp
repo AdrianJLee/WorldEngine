@@ -1,4 +1,5 @@
 #include "wldpch.h"
+#include "WUI/Panels/SpriteEditorLayout.h"
 #include "WUI/Panels/RuleTileEditorPanel.h"
 #include "WUI/Common/PanelTargets.h"
 #include "WUI/Common/AssetReferenceField.h"
@@ -41,12 +42,22 @@ namespace World
 		}
 	}
 
+	const char* RuleTileEditorPanel::Title() const
+	{
+		const auto generation = Wui::LocalizationGeneration();
+		if (m_PanelTitle.empty() || m_TitleGeneration != generation)
+		{
+			m_TitleGeneration = generation;
+			m_PanelTitle = Wui::Tr("panel.ruletile_prefix", "Rule Tile: ") + std::filesystem::u8path(m_LogicalPath).filename().generic_u8string();
+		}
+		return m_PanelTitle.c_str();
+	}
+
 	RuleTileEditorPanel::RuleTileEditorPanel(std::string logicalPath)
 		: m_LogicalPath(std::move(logicalPath))
 	{
 		std::replace(m_LogicalPath.begin(), m_LogicalPath.end(), '\\', '/');
 		m_PanelId = "ruletile:" + m_LogicalPath;
-		m_PanelTitle = "Rule Tile: " + std::filesystem::path(m_LogicalPath).filename().string();
 		InitSandbox();
 		Reload();
 	}
@@ -62,7 +73,7 @@ namespace World
 
 	std::filesystem::path RuleTileEditorPanel::ResolvePhysicalPath() const
 	{
-		std::filesystem::path p(m_LogicalPath);
+		const auto p = std::filesystem::u8path(m_LogicalPath);
 		if (std::filesystem::exists(p))
 			return std::filesystem::absolute(p);
 		std::filesystem::path fromProj = Paths::ProjectDir() / p;
@@ -115,19 +126,19 @@ namespace World
 		m_Atlas.reset();
 		m_AtlasTextureId = 0;
 		const auto phys = ResolvePhysicalPath();
-		m_RuleTile = RuleTile::LoadFromFile(phys.string());
+		m_RuleTile = RuleTile::LoadFromFile(phys.u8string());
 		if (!m_RuleTile)
 		{
 			m_RuleTile = std::make_shared<RuleTile>("CustomRuleTile", "assets/textures/characters/dungeon_atlas.watlas", 1);
 			m_RuleTile->AddRule(RuleTileRule {});
-			m_StatusFeedback = "Could not read the rule file; created a default rule template: " + m_LogicalPath;
+			m_StatusFeedback = Wui::TrFormat("panel.sprite_tools.rule.load_failed", "Could not read {path}. A default rule was created.", { { "path", m_LogicalPath } });
 			if (message) *message = m_StatusFeedback;
 			return false;
 		}
 
 		EnsureAtlasLoaded();
 		m_Dirty = false;
-		m_StatusFeedback = "Ready: loaded rule tile " + m_RuleTile->GetName() + " (contains " + std::to_string(m_RuleTile->GetRules().size()) + " rules)";
+		m_StatusFeedback = Wui::TrFormat("panel.sprite_tools.rule.loaded", "Loaded {name} · {count} rules", { { "name", m_RuleTile->GetName() }, { "count", std::to_string(m_RuleTile->GetRules().size()) } });
 		if (message) *message = m_StatusFeedback;
 		return true;
 	}
@@ -136,21 +147,21 @@ namespace World
 	{
 		if (!m_RuleTile)
 		{
-			m_StatusFeedback = "No rule tile data to save";
+			m_StatusFeedback = Wui::Tr("panel.sprite_tools.rule.none", "No rule tile data to save");
 			if (message) *message = m_StatusFeedback;
 			return false;
 		}
 
 		const auto phys = ResolvePhysicalPath();
-		if (!m_RuleTile->SaveToFile(phys.string()))
+		if (!m_RuleTile->SaveToFile(phys.u8string()))
 		{
-			m_StatusFeedback = "Failed to save rule tile: " + phys.string();
+			m_StatusFeedback = Wui::TrFormat("panel.sprite_tools.save_failed", "Failed to save {path}", { { "path", phys.u8string() } });
 			if (message) *message = m_StatusFeedback;
 			return false;
 		}
 
 		m_Dirty = false;
-		m_StatusFeedback = "Rule tile saved: " + m_LogicalPath;
+		m_StatusFeedback = Wui::TrFormat("panel.sprite_tools.rule.saved", "Saved rules to {path}", { { "path", m_LogicalPath } });
 		if (message) *message = m_StatusFeedback;
 		return true;
 	}
@@ -166,7 +177,7 @@ namespace World
 			Reload();
 			if (!m_RuleTile)
 			{
-				Wui::Label(ctx, { rect.X + 16.0f, rect.Y + 16.0f }, "Could not load the rule tile asset", theme.Danger, 14.0f);
+				Wui::Label(ctx, { rect.X + 16.0f, rect.Y + 16.0f }, Wui::Tr("panel.sprite_tools.rule.no_asset", "Could not load the rule tile asset"), theme.Danger, 14.0f);
 				return;
 			}
 		}
@@ -186,23 +197,25 @@ namespace World
 			order.Asset = m_RuleTile;
 			++order.Revision;
 		}
-		const bool splitBar = rect.W < 864.0f;
-		const float barH = splitBar ? 68.0f : 36.0f;
-		const Wui::WuiRect barRect { rect.X, rect.Y, rect.W, barH };
-		Wui::PanelBackground(ctx, barRect, theme.PanelHeader, 0.0f);
-		Wui::LineSegment(ctx, { barRect.X, barRect.Y + barH }, { barRect.X + barRect.W, barRect.Y + barH }, theme.Border, 1.0f);
-
-		float curX = rect.X + 12.0f;
-		float btnY = rect.Y + 6.0f;
-		const float btnH = 24.0f;
-
-		const std::string title = Wui::Tr("panel.ruletile.workbench", "Rule Tile Workbench");
-		const float titleW = std::min(ctx.MeasureTextWidth(title, theme.FontSizeBody) + 8.0f, rect.W * 0.25f);
-		Wui::LabelWithTerm(ctx, { curX, btnY + 4.0f }, title, "", theme.Text, theme.FontSizeBody, theme, titleW - 4.0f);
-		curX += titleW;
-		const std::string atlasLabel = Wui::Tr("panel.ruletile.atlas", "Rule tile atlas");
-		const float atlasW = std::clamp(rect.X + rect.W - curX - (splitBar ? 92.0f : 560.0f), 64.0f, 260.0f);
-		const Wui::WuiRect atlasRect { curX, btnY, atlasW, btnH };
+		if (rect.W < 80 || rect.H < 40) return;
+		const auto atlasLabel = Wui::Tr("panel.ruletile.atlas", "Rule tile atlas");
+		const auto defLabel = Wui::TrFormat("panel.sprite_tools.rule.default", "Default #{id}", { { "id", std::to_string(m_RuleTile->GetDefaultTileId()) } });
+		const auto setDefault = Wui::Tr("panel.sprite_tools.rule.set", "Set default");
+		const auto generate = Wui::Tr("panel.sprite_tools.rule.generate", "Generate 47-tile rules");
+		const auto add = Wui::Tr("panel.sprite_tools.rule.add", "Add rule");
+		const auto save = Wui::Tr("panel.sprite_tools.rule.save", "Save");
+		Editor::AdaptiveToolbar strip(ctx, rect);
+		const auto title = strip.Take(ctx.MeasureTextWidth(atlasLabel, theme.FontSizeCaption));
+		const auto atlasRect = strip.Take(std::clamp(rect.W * 0.3f, 152.0f, 288.0f));
+		const auto defRect = strip.Take(ctx.MeasureTextWidth(defLabel, theme.FontSizeCaption) + 8);
+		const auto btnSetDef = strip.Button(setDefault);
+		const auto btnTmpl = strip.Button(generate);
+		const auto btnAddRule = strip.Button(add);
+		const auto btnSave = strip.Button(save);
+		const auto barRect = strip.Bounds();
+		Wui::BarSurface(ctx, barRect, theme.PanelHeader, theme.Border);
+		Wui::LiteralLabel(ctx, title, atlasLabel, theme.Text, theme.FontSizeCaption);
+		Wui::LiteralLabel(ctx, defRect, defLabel, theme.TextMuted, theme.FontSizeCaption);
 		std::shared_ptr<TextureAtlas> validated;
 		Editor::AssetFieldOptions options;
 		options.Extensions = ".watlas";
@@ -241,43 +254,28 @@ namespace World
 			m_Dirty = true;
 			m_StatusFeedback.clear();
 		}
-		curX += atlasW + 8.0f;
-		if (splitBar)
-		{
-			curX = rect.X + 12.0f;
-			btnY += 32.0f;
-		}
 
-		std::string defLabel = "Default slice: #" + std::to_string(m_RuleTile->GetDefaultTileId());
-		Wui::Label(ctx, { curX, btnY + 4.0f }, defLabel, theme.TextMuted, 12.0f);
-		curX += ctx.MeasureTextWidth(defLabel, 12.0f) + 6.0f;
-
-		const Wui::WuiRect btnSetDef { curX, btnY, 78.0f, btnH };
-		Wui::Tooltip(ctx, btnSetDef, "Set the slice selected on the right as the default");
-		if (Wui::Button(ctx, baseId++, btnSetDef, "Set as Current", theme))
+		Wui::Tooltip(ctx, btnSetDef, Wui::Tr("panel.sprite_tools.rule.tip", "Use the selected sprite as the default."));
+		if (Wui::Button(ctx, baseId++, btnSetDef, setDefault, theme))
 		{
 			m_AssetHistory.Clear();
 			m_RuleTile->SetDefaultTileId(static_cast<uint16_t>(m_SelectedTileId));
 			m_Dirty = true;
 		}
-		curX += 86.0f;
 
-		const Wui::WuiRect btnTmpl { curX, btnY, 150.0f, btnH };
 		const bool canGenerate = m_Atlas && m_SelectedTileId > 0 && m_SelectedTileId <= 65535 - 15
 			&& static_cast<size_t>(m_SelectedTileId) + 15 <= m_Atlas->GetSubTextureCount();
-		if (Wui::ActionButton(ctx, baseId++, btnTmpl, "⚡ Generate 47-Tile Standard Rules", theme, canGenerate,
+		if (Wui::ActionButton(ctx, baseId++, btnTmpl, generate, theme, canGenerate,
 			Wui::Tr("panel.ruletile.template.tip", "Generate topology rules using 16 consecutive slices starting at the selection."), false))
 		{
 			++order.Revision;
 			m_AssetHistory.Clear();
 			*m_RuleTile = RuleTile::CreateStandard47Template(m_RuleTile->GetName(), m_RuleTile->GetAtlasPath(), static_cast<uint16_t>(m_SelectedTileId));
 			m_Dirty = true;
-			m_StatusFeedback = "Generated the standard 47-tile auto-tiling rule template";
+			m_StatusFeedback = Wui::Tr("panel.sprite_tools.rule.generated", "Generated the standard 47-tile auto-tiling rule template");
 		}
-		curX += 158.0f;
 
-		const Wui::WuiRect btnAddRule { curX, btnY, 82.0f, btnH };
-		if (Wui::Button(ctx, baseId++, btnAddRule, "+ Add Rule", theme))
+		if (Wui::Button(ctx, baseId++, btnAddRule, add, theme))
 		{
 			RuleTileRule newRule {};
 			newRule.OutputTileId = static_cast<uint16_t>(m_SelectedTileId);
@@ -286,32 +284,32 @@ namespace World
 			++order.Revision;
 			m_Dirty = true;
 		}
-		curX += 90.0f;
 
-		const Wui::WuiRect btnSave { rect.X + rect.W - 84.0f, rect.Y + 6.0f, 72.0f, btnH };
 		auto saveTheme = theme;
 		if (m_Dirty) { saveTheme.ButtonBg = theme.ActiveBg; saveTheme.Border = theme.Accent; }
-		if (Wui::Button(ctx, Wui::HashId("ruletile.save"), btnSave, "💾 Save", saveTheme))
+		if (Wui::Button(ctx, Wui::HashId("ruletile.save"), btnSave, save, saveTheme))
 		{
 			Save();
 		}
 
-		const float contentY = barRect.Y + barH + 4.0f;
-		const float contentH = rect.H - barH - 28.0f;
-		const float leftW = std::max(360.0f, (rect.W - 16.0f) * 0.58f);
-		const float rightW = rect.W - leftW - 16.0f;
-
-		const Wui::WuiRect leftCol { rect.X + 8.0f, contentY, leftW, contentH };
-		const Wui::WuiRect rightCol { leftCol.X + leftCol.W + 8.0f, contentY, rightW, contentH };
+		const float contentY = barRect.Y + barRect.H + 8;
+		const float statY = rect.Y + rect.H - 24;
+		if (statY <= contentY + 4) return;
+		Wui::LiteralLabel(ctx, { rect.X + 12, statY, rect.W - 24, 24 }, m_StatusFeedback, theme.TextMuted, theme.FontSizeCaption);
+		SpriteEditor::Columns columns(ctx, { rect.X + 8, contentY, rect.W - 16, statY - contentY - 4 },
+			theme, m_PanelId, rect.W * 0.55f, 304, 260, 240, 308, m_BodyScroll);
+		const auto& leftCol = columns.Left;
+		const auto& rightCol = columns.Right;
 
 		auto& rules = m_RuleTile->GetRules();
 		const float cardH = 96.0f;
 		const float totalRulesH = static_cast<float>(rules.size()) * (cardH + 8.0f) + 16.0f;
 
-		Wui::Label(ctx, { leftCol.X + 4.0f, leftCol.Y + 2.0f },
-			"Rule list (" + std::to_string(rules.size()) + " rules, matched top to bottom):", theme.TextMuted, 12.0f);
+		Wui::LiteralLabel(ctx, { leftCol.X + 4, leftCol.Y, leftCol.W - 8, 20 },
+			Wui::TrFormat("panel.sprite_tools.rule.list", "{count} rules · Matched top to bottom", { { "count", std::to_string(rules.size()) } }), theme.TextMuted, theme.FontSizeCaption);
 
 		const Wui::WuiRect rulesScrollRect { leftCol.X, leftCol.Y + 22.0f, leftCol.W, leftCol.H - 22.0f };
+		if (totalRulesH > rulesScrollRect.H) columns.ReserveWheel(rulesScrollRect);
 		Wui::BeginScrollArea(ctx, rulesScrollRect, totalRulesH, m_RulesScroll, theme);
 
 		float cardY = rulesScrollRect.Y + 6.0f - m_RulesScroll;
@@ -319,6 +317,10 @@ namespace World
 		int ruleToMoveUp = -1;
 		int ruleToMoveDown = -1;
 
+		const std::string directions[] = {
+			Wui::Tr("panel.sprite_tools.rule.nw", "Top left"), Wui::Tr("panel.sprite_tools.rule.n", "Top"), Wui::Tr("panel.sprite_tools.rule.ne", "Top right"), Wui::Tr("panel.sprite_tools.rule.w", "Left"),
+			Wui::Tr("panel.sprite_tools.rule.e", "Right"), Wui::Tr("panel.sprite_tools.rule.sw", "Bottom left"), Wui::Tr("panel.sprite_tools.rule.s", "Bottom"), Wui::Tr("panel.sprite_tools.rule.se", "Bottom right")
+		};
 		for (size_t rIdx = 0; rIdx < rules.size(); ++rIdx)
 		{
 			if (cardY + cardH < rulesScrollRect.Y || cardY > rulesScrollRect.Y + rulesScrollRect.H)
@@ -341,7 +343,8 @@ namespace World
 
 			ctx.RegisterFocusable(rowId, card);
 			Wui::DrawFocusRing(ctx, card, rowId, theme);
-			PanelTargets::Access(rowId, card, "list-item", "Rule " + std::to_string(rIdx + 1), true,
+			const auto name = Wui::TrFormat("panel.sprite_tools.rule.name", "Rule {number}", { { "number", std::to_string(rIdx + 1) } });
+			PanelTargets::Access(rowId, card, "list-item", name, true,
 				"output=" + std::to_string(rule.OutputTileId) + " selected=" + std::to_string(isCardSelected));
 			const float mX = card.X + 8.0f;
 			const float mY = card.Y + 6.0f;
@@ -375,12 +378,11 @@ namespace World
 						}
 						else
 						{
-							Wui::Label(ctx, { cRect.X + 4.0f, cRect.Y + 6.0f }, "#" + std::to_string(rule.OutputTileId), theme.Text, 10.0f);
+							Wui::LiteralLabel(ctx, { cRect.X + 2, cRect.Y, cRect.W - 4, cRect.H }, "#" + std::to_string(rule.OutputTileId), theme.Text, 10);
 						}
 					}
 					else
 					{
-						static constexpr const char* directions[] = { "NW", "N", "NE", "W", "E", "SW", "S", "SE" };
 						const auto id = PanelTargets::Id(ruleKey + ".neighbor." + std::to_string(nIdx));
 						const bool editable = !host.IsReadOnlyMode();
 						auto& state = rule.Neighbors[nIdx];
@@ -398,23 +400,23 @@ namespace World
 						{
 							fillCol = { 0.18f, 0.65f, 0.28f, 1.0f };
 							textCol = { 1.0f, 1.0f, 1.0f, 1.0f };
-							glyph = "✓";
+							glyph = "+";
 						}
 						else if (state == static_cast<uint8_t>(RuleNeighbor::NotThis))
 						{
 							fillCol = { 0.78f, 0.22f, 0.22f, 1.0f };
 							textCol = { 1.0f, 1.0f, 1.0f, 1.0f };
-							glyph = "✕";
+							glyph = "x";
 						}
 
 						Wui::PanelBackground(ctx, cRect, fillCol, 2.0f);
 						Wui::LineSegment(ctx, { cRect.X, cRect.Y }, { cRect.X + cRect.W, cRect.Y }, theme.Border, 0.5f);
 						Wui::Label(ctx, { cRect.X + 8.0f, cRect.Y + 5.0f }, glyph, textCol, 12.0f);
 
-						const std::string label = "Rule " + std::to_string(rIdx + 1) + " / " + directions[nIdx];
-						const char* condition = state == 1 ? "This" : state == 2 ? "Not This" : "Any";
+						const std::string label = name + " / " + directions[nIdx];
+						const auto condition = state == 1 ? Wui::Tr("panel.sprite_tools.rule.same", "Same tile") : state == 2 ? Wui::Tr("panel.sprite_tools.rule.other", "Different tile") : Wui::Tr("panel.sprite_tools.rule.any", "Any");
 						PanelTargets::Access(id, cRect, "button", label, editable, std::to_string(state));
-						Wui::Tooltip(ctx, cRect, label + ": " + condition + " (Any / This / Not This)");
+						Wui::Tooltip(ctx, cRect, label + ": " + condition + Wui::Tr("panel.sprite_tools.rule.cycle", " (Click to change condition)"));
 						if (editable)
 						{
 							ctx.RegisterFocusable(id, cRect);
@@ -430,10 +432,13 @@ namespace World
 			}
 
 			const float infoX = mX + 3.0f * (cellSize + cellGap) + 14.0f;
-			Wui::Label(ctx, { infoX, card.Y + 8.0f }, "Rule #" + std::to_string(rIdx + 1) + ": output slice #" + std::to_string(rule.OutputTileId), theme.Text, 12.0f);
+			const float infoW = std::max(0.0f, card.X + card.W - infoX - 8);
+			Wui::LiteralLabel(ctx, { infoX, card.Y + 4, infoW, 20 },
+				Wui::TrFormat("panel.sprite_tools.rule.output", "{rule} · Output #{tile}", { { "rule", name }, { "tile", std::to_string(rule.OutputTileId) } }), theme.Text, theme.FontSizeCaption);
 
-			const Wui::WuiRect btnBindTile { infoX, card.Y + 30.0f, 110.0f, 22.0f };
-			if (Wui::Button(ctx, PanelTargets::Id(ruleKey + ".assign." + std::to_string(order.Revision)), btnBindTile, "Assign Current Slice", theme))
+			const auto assign = Wui::Tr("panel.sprite_tools.rule.assign", "Assign selected sprite");
+			const Wui::WuiRect btnBindTile { infoX, card.Y + 28, std::min(infoW, Editor::ToolbarButtonWidth(ctx, assign)), 24 };
+			if (Wui::Button(ctx, PanelTargets::Id(ruleKey + ".assign." + std::to_string(order.Revision)), btnBindTile, assign, theme))
 			{
 				m_AssetHistory.Clear();
 				rule.OutputTileId = static_cast<uint16_t>(m_SelectedTileId);
@@ -441,21 +446,24 @@ namespace World
 				m_Dirty = true;
 			}
 
-			const float actBtnW = 26.0f;
-			const float actY = card.Y + 58.0f;
-			const Wui::WuiRect btnUp   { infoX, actY, actBtnW, 22.0f };
-			const Wui::WuiRect btnDown { infoX + 30.0f, actY, actBtnW, 22.0f };
-			const Wui::WuiRect btnDel  { infoX + 66.0f, actY, 44.0f, 22.0f };
+			const auto up = Wui::Tr("panel.sprite_tools.rule.up", "Up");
+			const auto down = Wui::Tr("panel.sprite_tools.rule.down", "Down");
+			const auto remove = Wui::Tr("panel.sprite_tools.rule.remove", "Delete");
+			const float actBtnW = std::min(64.0f, std::max(0.0f, infoW - 8) / 3);
+			const float actY = card.Y + 60;
+			const Wui::WuiRect btnUp { infoX, actY, actBtnW, 24 };
+			const Wui::WuiRect btnDown { infoX + actBtnW + 4, actY, actBtnW, 24 };
+			const Wui::WuiRect btnDel { infoX + 2 * (actBtnW + 4), actY, actBtnW, 24 };
 
-			if (Wui::Button(ctx, PanelTargets::Id(ruleKey + ".up." + std::to_string(order.Revision)), btnUp, "↑", theme))
+			if (Wui::Button(ctx, PanelTargets::Id(ruleKey + ".up." + std::to_string(order.Revision)), btnUp, up, theme))
 			{
 				ruleToMoveUp = static_cast<int>(rIdx);
 			}
-			if (Wui::Button(ctx, PanelTargets::Id(ruleKey + ".down." + std::to_string(order.Revision)), btnDown, "↓", theme))
+			if (Wui::Button(ctx, PanelTargets::Id(ruleKey + ".down." + std::to_string(order.Revision)), btnDown, down, theme))
 			{
 				ruleToMoveDown = static_cast<int>(rIdx);
 			}
-			if (Wui::Button(ctx, PanelTargets::Id(ruleKey + ".delete." + std::to_string(order.Revision)), btnDel, "Delete", theme))
+			if (Wui::Button(ctx, PanelTargets::Id(ruleKey + ".delete." + std::to_string(order.Revision)), btnDel, remove, theme))
 			{
 				ruleToDelete = static_cast<int>(rIdx);
 			}
@@ -490,8 +498,8 @@ namespace World
 		const Wui::WuiRect paletteRect { rightCol.X, rightCol.Y, rightCol.W, splitH };
 		const Wui::WuiRect sandboxRect { rightCol.X, rightCol.Y + splitH + 8.0f, rightCol.W, rightCol.H - splitH - 8.0f };
 
-		Wui::Label(ctx, { paletteRect.X + 4.0f, paletteRect.Y + 2.0f },
-			"Atlas slice palette (selected #" + std::to_string(m_SelectedTileId) + "):", theme.TextMuted, 12.0f);
+		Wui::LiteralLabel(ctx, { paletteRect.X + 4, paletteRect.Y, paletteRect.W - 8, 20 },
+			Wui::TrFormat("panel.sprite_tools.rule.palette", "Sprite palette · Selected #{tile}", { { "tile", std::to_string(m_SelectedTileId) } }), theme.TextMuted, theme.FontSizeCaption);
 
 		const size_t tileCount = m_Atlas ? std::min<size_t>(m_Atlas->GetSubTextureCount(), 65535u) : 0;
 		const float pGridPad = 4.0f;
@@ -501,6 +509,7 @@ namespace World
 		const float totalPaletteH = static_cast<float>(pRows) * (pTileSize + pGridPad) + 12.0f;
 
 		const Wui::WuiRect palScrollRect { paletteRect.X, paletteRect.Y + 22.0f, paletteRect.W, paletteRect.H - 22.0f };
+		if (totalPaletteH > palScrollRect.H) columns.ReserveWheel(palScrollRect);
 		Wui::BeginScrollArea(ctx, palScrollRect, totalPaletteH, m_PaletteScroll, theme);
 
 		float palY = palScrollRect.Y + 4.0f - m_PaletteScroll;
@@ -535,10 +544,10 @@ namespace World
 				if (PanelTargets::Existing(ctx, tileId, tRect, "list-item", theme, true,
 					PanelTargets::Id(m_LoadedAtlasPath)).Activated)
 					m_SelectedTileId = tId;
-				PanelTargets::Access(tileId, tRect, "list-item", "Slice " + std::to_string(tId),
+				PanelTargets::Access(tileId, tRect, "list-item", Wui::TrFormat("panel.sprite_tools.rule.slice", "Sprite #{tile}", { { "tile", std::to_string(tId) } }),
 					true, m_SelectedTileId == tId ? "selected" : "");
 
-				Wui::Tooltip(ctx, tRect, "Slice #" + std::to_string(tId));
+				Wui::Tooltip(ctx, tRect, Wui::TrFormat("panel.sprite_tools.rule.slice", "Sprite #{tile}", { { "tile", std::to_string(tId) } }));
 			}
 			palY += pTileSize + pGridPad;
 		}
@@ -546,15 +555,17 @@ namespace World
 		Wui::EndScrollArea(ctx);
 
 		Wui::LineSegment(ctx, { sandboxRect.X, sandboxRect.Y - 4.0f }, { sandboxRect.X + sandboxRect.W, sandboxRect.Y - 4.0f }, theme.Border, 1.0f);
-		Wui::Label(ctx, { sandboxRect.X + 4.0f, sandboxRect.Y + 2.0f }, "Auto-tiling live sandbox (left-click paint / right-click erase):", theme.TextMuted, 12.0f);
-
-		const Wui::WuiRect btnClearSand { sandboxRect.X + sandboxRect.W - 80.0f, sandboxRect.Y, 74.0f, 20.0f };
-		if (Wui::Button(ctx, Wui::HashId("ruletile.sandbox.reset"), btnClearSand, "Reset Sandbox", theme))
+		const auto clear = Wui::Tr("panel.sprite_tools.rule.reset", "Reset");
+		const float clearW = std::min(sandboxRect.W * 0.4f, Editor::ToolbarButtonWidth(ctx, clear));
+		const Wui::WuiRect btnClearSand { sandboxRect.X + sandboxRect.W - clearW, sandboxRect.Y, clearW, 24 };
+		Wui::LiteralLabel(ctx, { sandboxRect.X + 4, sandboxRect.Y, sandboxRect.W - clearW - 8, 24 },
+			Wui::Tr("panel.sprite_tools.rule.preview", "Preview · Left paint, right erase"), theme.TextMuted, theme.FontSizeCaption);
+		if (Wui::Button(ctx, Wui::HashId("ruletile.sandbox.reset"), btnClearSand, clear, theme))
 		{
 			InitSandbox();
 		}
 
-		const float sCellSize = std::min(26.0f, (sandboxRect.H - 30.0f) / 8.0f);
+		const float sCellSize = std::min({ 26.0f, (sandboxRect.H - 32) / 8, sandboxRect.W / 8 });
 		const float sStartX = sandboxRect.X + (sandboxRect.W - 8.0f * sCellSize) * 0.5f;
 		const float sStartY = sandboxRect.Y + 26.0f;
 
@@ -600,7 +611,7 @@ namespace World
 				const auto scRect = cellRect(sx, sy);
 				const bool isSolid = m_Sandbox[sy * 8 + sx] != 0;
 				PanelTargets::Access(PanelTargets::Id(cellKey(sx, sy)), scRect, "drag",
-					"Sandbox " + std::to_string(sx) + "," + std::to_string(sy), true, isSolid ? "1" : "0");
+					Wui::TrFormat("panel.sprite_tools.rule.cell", "Preview {x},{y}", { { "x", std::to_string(sx) }, { "y", std::to_string(sy) } }), true, isSolid ? "1" : "0");
 				if (isSolid)
 				{
 					uint16_t resolvedId = m_RuleTile->ResolveTile(sandMap, sx, sy);
@@ -634,8 +645,6 @@ namespace World
 			}
 		}
 
-		const float statY = rect.Y + rect.H - 22.0f;
-		Wui::LineSegment(ctx, { rect.X + 8.0f, statY }, { rect.X + rect.W - 8.0f, statY }, theme.Border, 1.0f);
-		Wui::Label(ctx, { rect.X + 12.0f, statY + 4.0f }, m_StatusFeedback, theme.TextMuted, 11.5f);
+
 	}
 }

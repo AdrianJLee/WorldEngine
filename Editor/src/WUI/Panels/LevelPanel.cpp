@@ -389,7 +389,7 @@ namespace World
 		if (m_FilteredIndices.empty() && !m_SearchFilter.empty())
 		{
 			Label(ctx, { rect.X + 10.0f, y + 8.0f },
-				"No matching levels found.", theme.TextMuted, 13.0f);
+				Wui::Tr("panel.levels.no_match", "No matching levels found."), theme.TextMuted, 13.0f);
 		}
 		else
 		{

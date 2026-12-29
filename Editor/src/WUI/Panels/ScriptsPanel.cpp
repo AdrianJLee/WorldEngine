@@ -23,8 +23,6 @@ namespace World
 {
 	namespace
 	{
-		constexpr float kRowButtonHeight = 22.0f;
-		constexpr float kDiskRowHeight = 24.0f;
 		constexpr float kProjectRowHeight = 24.0f;
 		constexpr float kDiskHeaderHeight = 24.0f;
 		constexpr float kSectionGap = 8.0f;
@@ -33,16 +31,6 @@ namespace World
 		double NowSeconds()
 		{
 			return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
-		}
-
-		std::string TruncateUtf8(const std::string& text, std::size_t maxBytes)
-		{
-			if (text.size() <= maxBytes)
-				return text;
-			std::size_t cut = maxBytes;
-			while (cut > 0 && (static_cast<unsigned char>(text[cut]) & 0xC0) == 0x80)
-				--cut;
-			return text.substr(0, cut) + "...";
 		}
 
 		void RegisterReadonlyNode(Wui::WuiId id, const char* kind, const std::string& label,
@@ -89,7 +77,7 @@ namespace World
 			if (dirError)
 			{
 				if (error)
-					*error = "failed to create directory: " + dirError.message();
+					*error = Wui::Tr("panel.scripts.error.directory", "failed to create directory: ") + dirError.message();
 				return false;
 			}
 			const std::filesystem::path tempPath = parent / (target.filename().string() + ".tmp-write");
@@ -97,7 +85,7 @@ namespace World
 			if (!out.is_open())
 			{
 				if (error)
-					*error = "failed to write file: " + target.string();
+					*error = Wui::Tr("panel.scripts.error.write", "failed to write file: ") + target.string();
 				return false;
 			}
 			out << content;
@@ -109,7 +97,7 @@ namespace World
 				std::error_code cleanupError;
 				std::filesystem::remove(tempPath, cleanupError);
 				if (error)
-					*error = "failed to finalize file: " + renameError.message();
+					*error = Wui::Tr("panel.scripts.error.finalize", "failed to finalize file: ") + renameError.message();
 				return false;
 			}
 			return true;
@@ -204,7 +192,7 @@ namespace World
 			if (assetRoot.empty())
 			{
 				if (outError)
-					*outError = "no content root mounted";
+					*outError = Wui::Tr("panel.scripts.error.root", "no content root mounted");
 				return false;
 			}
 			for (int index = 0; index <= 1000; ++index)
@@ -221,7 +209,7 @@ namespace World
 				return true;
 			}
 			if (outError)
-				*outError = "unable to allocate unique script name under " + subDir;
+				*outError = Wui::Tr("panel.scripts.error.unique", "unable to allocate unique script name under ") + subDir;
 			return false;
 		}
 	}
@@ -383,22 +371,35 @@ namespace World
 
 		Wui::PanelBackground(ctx, rect, theme.PanelBg);
 
-		const float rightLimit = rect.X + rect.W - 8.0f;
-		float y = rect.Y + 8.0f;
-		float btnX = rect.X + 8.0f;
-
-		const auto placeToolbarButton = [&](const char* idText, float width, const std::string& label,
+		const float left = rect.X + theme.Pad;
+		const float width = std::max(0.0f, rect.W - theme.Pad * 2.0f);
+		const float rightLimit = left + width;
+		const Wui::WuiRect viewport { rect.X, rect.Y, rect.W, std::max(0.0f, rect.H - kStatusReserve) };
+		float& contentHeight = ctx.Persist<float>(Wui::HashId("scripts.content.height"), 0.0f);
+		float& scroll = ctx.Persist<float>(Wui::HashId("scripts.scroll.offset"), 0.0f);
+		Wui::BeginScrollArea(ctx, viewport, contentHeight, scroll, theme, Wui::HashId("scripts.scroll"));
+		const float origin = viewport.Y - scroll;
+		float y = origin + theme.Pad;
+		float btnX = left;
+		const auto buttonWidth = [&](const std::string& label)
+		{
+			return ctx.MeasureTextWidth(label, theme.FontSizeTitle) + theme.Pad * 2.0f;
+		};
+		const auto placeToolbarButton = [&](const char* idText, const std::string& label,
 			bool enabled, const std::string& tooltip) -> bool
 		{
-			if (btnX + 40.0f > rightLimit)
-				return false;
-			const float clampedW = std::min(width, rightLimit - btnX);
-			const Wui::WuiRect btnRect { btnX, y, clampedW, 24.0f };
-			btnX += clampedW + 4.0f;
+			const float clampedW = std::min(width, buttonWidth(label));
+			if (btnX > left && btnX + clampedW > rightLimit)
+			{
+				btnX = left;
+				y += theme.ControlHeight + theme.PadSmall;
+			}
+			const Wui::WuiRect btnRect { btnX, y, clampedW, theme.ControlHeight };
+			btnX += clampedW + theme.PadSmall;
 			return Wui::ButtonEx(ctx, Wui::HashId(idText), btnRect, label, theme, enabled, false, tooltip);
 		};
 
-		if (placeToolbarButton("scripts.new", 112.0f,
+		if (placeToolbarButton("scripts.new",
 			Wui::Tr("panel.scripts.new", "New System"),
 			m_HasProject,
 			Wui::Tr("panel.scripts.new.tooltip",
@@ -409,17 +410,17 @@ namespace World
 			if (host.ScriptsCreateFromTemplate(created, &message))
 			{
 				m_SelectedDisk = created;
-				SetStatus(message.empty() ? ("created " + created) : message, false);
+				SetStatus(message.empty() ? (Wui::Tr("panel.scripts.created", "created ") + created) : message, false);
 				RefreshDiskScripts(true);
 				host.OpenScriptEditor(created);
 			}
 			else
 			{
-				SetStatus(message.empty() ? std::string("create failed") : message, true);
+				SetStatus(message.empty() ? Wui::Tr("panel.scripts.error.create", "create failed") : message, true);
 			}
 		}
 
-		if (placeToolbarButton("scripts.new_component", 112.0f,
+		if (placeToolbarButton("scripts.new_component",
 			Wui::Tr("panel.scripts.new_component", "New Component"),
 			m_HasProject,
 			Wui::Tr("panel.scripts.new_component.tooltip",
@@ -443,11 +444,11 @@ namespace World
 			}
 			else
 			{
-				SetStatus(error.empty() ? std::string("create component failed") : error, true);
+				SetStatus(error.empty() ? Wui::Tr("panel.scripts.error.component", "create component failed") : error, true);
 			}
 		}
 
-		if (placeToolbarButton("scripts.new_ai_action", 104.0f,
+		if (placeToolbarButton("scripts.new_ai_action",
 			Wui::Tr("panel.scripts.new_ai_action", "New AI Node"),
 			m_HasProject,
 			Wui::Tr("panel.scripts.new_ai_action.tooltip",
@@ -466,11 +467,11 @@ namespace World
 			}
 			else
 			{
-				SetStatus(error.empty() ? std::string("create AI node failed") : error, true);
+				SetStatus(error.empty() ? Wui::Tr("panel.scripts.error.ai", "create AI node failed") : error, true);
 			}
 		}
 
-		if (placeToolbarButton("scripts.new_library", 96.0f,
+		if (placeToolbarButton("scripts.new_library",
 			Wui::Tr("panel.scripts.new_library", "New Library"),
 			m_HasProject,
 			Wui::Tr("panel.scripts.new_library.tooltip",
@@ -489,29 +490,31 @@ namespace World
 			}
 			else
 			{
-				SetStatus(error.empty() ? std::string("create library failed") : error, true);
+				SetStatus(error.empty() ? Wui::Tr("panel.scripts.error.library", "create library failed") : error, true);
 			}
 		}
 		y += 30.0f;
 
 		const auto drawStatusLine = [&]()
 		{
-			const Wui::WuiRect statusRect { rect.X + 8.0f, rect.Y + rect.H - 22.0f, rect.W - 16.0f, 20.0f };
-			const std::string status = m_Status.empty() ? std::string("idle") : m_Status;
+			contentHeight = y - origin + theme.Pad;
+			Wui::EndScrollArea(ctx);
+			const Wui::WuiRect statusRect { left, rect.Y + rect.H - 24.0f, width, 20.0f };
+			const std::string status = m_Status.empty() ? Wui::Tr("panel.scripts.idle", "Idle") : m_Status;
 			RegisterReadonlyNode(Wui::HashId("scripts.status"), "status", "scripts status", status, statusRect);
-			Wui::Label(ctx, { statusRect.X + 2.0f, statusRect.Y + 3.0f },
-				TruncateUtf8(status, 150), m_StatusIsError ? theme.Danger : theme.TextMuted, 12.0f);
+			Wui::LiteralLabel(ctx, statusRect, status, m_StatusIsError ? theme.Danger : theme.TextMuted, theme.FontSizeSmall);
 		};
 
 		if (!m_HasProject)
 		{
 			const Wui::WuiRect emptyRect { rect.X + 8.0f, y, std::max(0.0f, rect.W - 16.0f),
-				std::max(0.0f, rect.Y + rect.H - kStatusReserve - y - 8.0f) };
+				std::max(72.0f, origin + viewport.H - y - theme.Pad) };
 			(void)Wui::EmptyState(ctx, emptyRect, std::string(),
 				Wui::Tr("panel.scripts.project_sources.no_project.title", "No project open"),
 				Wui::Tr("panel.scripts.project_sources.no_project",
 					"No project is open — open or create one in the launcher; its C++ sources show up here."),
 				std::string(), 0, theme);
+			y += emptyRect.H;
 			drawStatusLine();
 			return;
 		}
@@ -526,20 +529,28 @@ namespace World
 				Wui::Tr("panel.scripts.level_script.header", "Current Level Script"), theme.Accent, theme);
 			y += 24.0f;
 
-			const Wui::WuiRect barRect { rect.X + 8.0f, y, std::max(0.0f, rect.W - 16.0f), 28.0f };
-			Wui::PanelBackground(ctx, barRect, theme.PanelHeader, 4.0f);
-
-			float rightEdge = barRect.X + barRect.W - 4.0f;
-			const float unbindW = 60.0f;
-			const float openW = 64.0f;
-			const float createBindW = 112.0f;
+			const bool bound = hasScene && !boundLevelScript.empty();
+			const std::string unbind = Wui::Tr("panel.scripts.level_script.unbind", "Unbind");
+			const std::string open = Wui::Tr("panel.scripts.level_script.open", "Open");
+			const std::string createBind = Wui::Tr("panel.scripts.level_script.create_bind", "New & Bind");
+			const float gaps = bound ? 8.0f : 0.0f;
+			const float desired = buttonWidth(createBind) + (bound ? buttonWidth(open) + buttonWidth(unbind) : 0.0f);
+			const float scale = std::clamp((width - 8.0f - gaps) / desired, 0.0f, 1.0f);
+			const bool stacked = width < desired + gaps + 144.0f;
+			const Wui::WuiRect barRect { left, y, width, stacked ? 52.0f : 28.0f };
+			Wui::PanelBackground(ctx, barRect, theme.PanelHeader, theme.Radius);
+			float rightEdge = rightLimit - 4.0f;
+			const float actionY = y + barRect.H - 24.0f;
+			const float unbindW = buttonWidth(unbind) * scale;
+			const float openW = buttonWidth(open) * scale;
+			const float createBindW = buttonWidth(createBind) * scale;
 
 			if (hasScene && !boundLevelScript.empty())
 			{
-				const Wui::WuiRect unbindRect { rightEdge - unbindW, barRect.Y + 4.0f, unbindW, 20.0f };
+				const Wui::WuiRect unbindRect { rightEdge - unbindW, actionY, unbindW, 20.0f };
 				rightEdge -= (unbindW + 4.0f);
 				if (Wui::ButtonEx(ctx, Wui::HashId("scripts.level_script.unbind"), unbindRect,
-					Wui::Tr("panel.scripts.level_script.unbind", "Unbind"), theme, true, false,
+					unbind, theme, true, false,
 					Wui::Tr("panel.scripts.level_script.unbind.tooltip",
 						"Clear the current level's Level Script binding (does not delete the file).")))
 				{
@@ -549,10 +560,10 @@ namespace World
 						"Unbound Level Script from current scene (save scene to persist)."), false);
 				}
 
-				const Wui::WuiRect openRect { rightEdge - openW, barRect.Y + 4.0f, openW, 20.0f };
+				const Wui::WuiRect openRect { rightEdge - openW, actionY, openW, 20.0f };
 				rightEdge -= (openW + 4.0f);
 				if (Wui::ButtonEx(ctx, Wui::HashId("scripts.level_script.open"), openRect,
-					Wui::Tr("panel.scripts.level_script.open", "Open"), theme, true, false,
+					open, theme, true, false,
 					Wui::Tr("panel.scripts.level_script.open.tooltip",
 						"Open the bound Level Script in the built-in script editor.")))
 				{
@@ -563,11 +574,11 @@ namespace World
 			}
 
 			const Wui::WuiRect createBindRect {
-				std::max(barRect.X + 4.0f, rightEdge - createBindW), barRect.Y + 4.0f, createBindW, 20.0f };
+				std::max(barRect.X + 4.0f, rightEdge - createBindW), actionY, createBindW, 20.0f };
 			rightEdge = createBindRect.X - 8.0f;
 			const bool canCreateBind = m_HasProject && hasScene;
 			if (Wui::ButtonEx(ctx, Wui::HashId("scripts.level_script.create_bind"), createBindRect,
-				Wui::Tr("panel.scripts.level_script.create_bind", "New & Bind"), theme,
+				createBind, theme,
 				canCreateBind, boundLevelScript.empty(),
 				canCreateBind
 					? Wui::Tr("panel.scripts.level_script.create_bind.tooltip",
@@ -597,11 +608,11 @@ namespace World
 				}
 				else
 				{
-					SetStatus(error.empty() ? std::string("failed to create level script") : error, true);
+					SetStatus(error.empty() ? Wui::Tr("panel.scripts.error.level", "failed to create level script") : error, true);
 				}
 			}
 
-			const float textAvailW = std::max(0.0f, rightEdge - (barRect.X + 8.0f));
+			const float textAvailW = stacked ? barRect.W - 16.0f : std::max(0.0f, rightEdge - (barRect.X + 8.0f));
 			const Wui::WuiRect valueRect { barRect.X + 8.0f, barRect.Y + 4.0f, textAvailW, 20.0f };
 			const std::string displayLevelScript = !hasScene
 				? Wui::Tr("panel.scripts.level_script.no_scene_short", "(No active scene)")
@@ -611,27 +622,24 @@ namespace World
 			RegisterReadonlyNode(Wui::HashId("scripts.level_script.value"), "text",
 				Wui::Tr("panel.scripts.level_script.header", "Current Level Script"),
 				boundLevelScript, valueRect);
-			const std::size_t maxChars = static_cast<std::size_t>(std::max(12.0f, textAvailW / 7.0f));
-			Wui::Label(ctx, { valueRect.X, valueRect.Y + 2.0f },
-				TruncateUtf8(displayLevelScript, maxChars),
-				boundLevelScript.empty() ? theme.TextMuted : theme.Accent, 12.0f);
-			y += 32.0f;
+			Wui::LiteralLabel(ctx, valueRect, displayLevelScript,
+				boundLevelScript.empty() ? theme.TextMuted : theme.Accent, theme.FontSizeSmall);
+			y += barRect.H + theme.PadSmall;
 		}
 
 		if (m_ProjectSources.empty() && m_DiskScripts.empty())
 		{
 			const Wui::WuiRect emptyRect { rect.X + 8.0f, y, std::max(0.0f, rect.W - 16.0f),
-				std::max(0.0f, rect.Y + rect.H - kStatusReserve - y - 8.0f) };
+				std::max(72.0f, origin + viewport.H - y - theme.Pad) };
 			(void)Wui::EmptyState(ctx, emptyRect, std::string(),
 				Wui::Tr("panel.scripts.empty.title", "No scripts yet"),
 				Wui::Tr("panel.scripts.empty.hint",
 					"Use the toolbar above or File > New Lua ... to create System, Component, Level, AI Action, or Library scripts."),
 				std::string(), 0, theme);
+			y += emptyRect.H;
 			drawStatusLine();
 			return;
 		}
-
-		const float listBottom = rect.Y + rect.H - kStatusReserve;
 
 		y += kSectionGap;
 		const std::string projectHeader = Wui::TrFormat("panel.scripts.project_sources.header",
@@ -670,20 +678,14 @@ namespace World
 			y += kProjectRowHeight + 6.0f;
 			if (m_ProjectSources.empty())
 			{
-				Wui::Label(ctx, { rect.X + 12.0f, y + 1.0f },
-					TruncateUtf8(Wui::Tr("panel.scripts.project_sources.empty",
-						"No C++ sources yet — use File > New C++ ... or drop files into <project>/src/."), 110),
-					theme.TextMuted, 12.0f);
-				Wui::Label(ctx, { rect.X + 12.0f, y + kProjectRowHeight + 1.0f },
-					TruncateUtf8(sourceRoot, 110), theme.TextMuted, 11.0f);
-				y += kProjectRowHeight * 2.0f;
+				Wui::LiteralLabel(ctx, { left + 4.0f, y, width - 8.0f, kProjectRowHeight },
+					Wui::Tr("panel.scripts.project_sources.empty",
+						"No C++ sources yet — use File > New C++ ... or drop files into <project>/src/."),
+					theme.TextMuted, theme.FontSizeSmall);
+				y += kProjectRowHeight;
 			}
-			else
-			{
-				Wui::Label(ctx, { rect.X + 12.0f, y + 1.0f },
-					TruncateUtf8(sourceRoot, 110), theme.TextMuted, 11.0f);
-				y += 16.0f;
-			}
+			Wui::LiteralLabel(ctx, { left + 4.0f, y, width - 8.0f, 20.0f }, sourceRoot, theme.TextMuted, theme.FontSizeCaption);
+			y += 20.0f;
 		}
 
 		y += kSectionGap;
@@ -692,16 +694,20 @@ namespace World
 		Wui::SectionHeader(ctx, { rect.X + 8.0f, y, rect.W - 16.0f, 20.0f }, diskHeader, theme.Accent, theme);
 		y += kDiskHeaderHeight;
 
-		const std::size_t maxDiskRows = std::max<std::size_t>(1,
-			static_cast<std::size_t>(std::max(0.0f, listBottom - y) / kDiskRowHeight));
-		const std::size_t visibleDiskRows = std::min(m_DiskScripts.size(), maxDiskRows);
-		std::size_t drawnDiskRows = 0;
-		for (std::size_t index = 0; index < visibleDiskRows; ++index)
+		const std::string openLabel = Wui::Tr("panel.scripts.open_in_engine", "Open in Editor");
+		const std::string externalLabel = Wui::Tr("panel.scripts.external", "External");
+		const std::string bindLabel = Wui::Tr("panel.scripts.level_script.bind", "Bind");
+		const float totalButtonWidth = buttonWidth(bindLabel) + buttonWidth(openLabel) + buttonWidth(externalLabel);
+		const bool stackRows = width < totalButtonWidth + 144.0f;
+		const float diskRowHeight = stackRows ? 52.0f : 32.0f;
+		const float listTop = y;
+		for (std::size_t index = 0; index < m_DiskScripts.size(); ++index)
 		{
-			if (y + kDiskRowHeight > listBottom + 0.5f)
-				break;
+			const float rowY = listTop + static_cast<float>(index) * diskRowHeight;
+			if (rowY > viewport.Y + viewport.H) break;
+			if (rowY + diskRowHeight < viewport.Y) continue;
 			const DiskScript& script = m_DiskScripts[index];
-			const Wui::WuiRect rowRect { rect.X + 8.0f, y, rect.W - 16.0f, kDiskRowHeight - 2.0f };
+			const Wui::WuiRect rowRect { left, rowY, width, diskRowHeight - 4.0f };
 			const bool isLevelScriptFile = script.LogicalPath.rfind("scripts/levels/", 0) == 0;
 			const bool isBoundLevel = !boundLevelScript.empty() && script.LogicalPath == boundLevelScript;
 			const bool selected = script.LogicalPath == m_SelectedDisk || isBoundLevel;
@@ -709,18 +715,25 @@ namespace World
 			RegisterReadonlyNode(Wui::HashId(("scripts.disk." + std::to_string(index)).c_str()),
 				"list-item", script.LogicalPath, script.DiskPath.string(), rowRect);
 
-			const Wui::WuiRect externalRect {
-				rowRect.X + rowRect.W - 70.0f, rowRect.Y + 1.0f, 66.0f, 20.0f };
-			const Wui::WuiRect openRect {
-				externalRect.X - 100.0f, rowRect.Y + 1.0f, 96.0f, 20.0f };
-			float labelRightLimit = openRect.X - 8.0f;
-
-			if (isLevelScriptFile && hasScene && !isBoundLevel)
+			const bool canBind = isLevelScriptFile && hasScene && !isBoundLevel;
+			const float actionY = rowRect.Y + rowRect.H - 24.0f;
+			const float desired = totalButtonWidth - (canBind ? 0.0f : buttonWidth(bindLabel));
+			const float scale = std::clamp((width - (canBind ? 16.0f : 12.0f)) / desired, 0.0f, 1.0f);
+			float labelRightLimit = rightLimit - 4.0f;
+			const auto placeAction = [&](const std::string& label)
 			{
-				const Wui::WuiRect bindRect { openRect.X - 60.0f, rowRect.Y + 1.0f, 56.0f, 20.0f };
-				labelRightLimit = bindRect.X - 8.0f;
+				const float w = buttonWidth(label) * scale;
+				const Wui::WuiRect bounds { labelRightLimit - w, actionY, w, 20.0f };
+				labelRightLimit = bounds.X - 4.0f;
+				return bounds;
+			};
+			const auto externalRect = placeAction(externalLabel);
+			const auto openRect = placeAction(openLabel);
+			if (canBind)
+			{
+				const auto bindRect = placeAction(bindLabel);
 				if (Wui::ButtonEx(ctx, Wui::HashId(("scripts.bind_level." + std::to_string(index)).c_str()),
-					bindRect, Wui::Tr("panel.scripts.level_script.bind", "Bind"), theme, true, false,
+					bindRect, bindLabel, theme, true, false,
 					Wui::Tr("panel.scripts.level_script.bind.tooltip",
 						"Bind this script as the current scene's Level Script.")))
 				{
@@ -735,34 +748,27 @@ namespace World
 			std::string rowLabel = script.LogicalPath;
 			if (isBoundLevel)
 				rowLabel += " " + Wui::Tr("panel.scripts.level_script.active_tag", "[Level]");
-			const std::size_t rowMaxChars = static_cast<std::size_t>(
-				std::max(16.0f, (labelRightLimit - (rowRect.X + 8.0f)) / 7.0f));
-			Wui::Label(ctx, { rowRect.X + 8.0f, rowRect.Y + 3.0f },
-				TruncateUtf8(rowLabel, rowMaxChars), selected ? theme.Accent : theme.Text, 12.0f);
+			const float labelW = stackRows ? width - 16.0f : labelRightLimit - left - 8.0f;
+			Wui::LiteralLabel(ctx, { left + 8.0f, rowY + 4.0f, labelW, 20.0f },
+				rowLabel, selected ? theme.Accent : theme.Text, theme.FontSizeSmall);
 
 			if (Wui::Button(ctx, Wui::HashId(("scripts.open." + std::to_string(index)).c_str()),
-				openRect, Wui::Tr("panel.scripts.open_in_engine", "Open in Editor"), theme))
+				openRect, openLabel, theme))
 			{
 				m_SelectedDisk = script.LogicalPath;
 				host.OpenScriptEditor(script.LogicalPath);
-				SetStatus("open in editor: " + script.LogicalPath, false);
+				SetStatus(Wui::Tr("panel.scripts.opened", "open in editor: ") + script.LogicalPath, false);
 			}
 			if (Wui::Button(ctx, Wui::HashId(("scripts.external." + std::to_string(index)).c_str()),
-				externalRect, Wui::Tr("panel.scripts.external", "External"), theme))
+				externalRect, externalLabel, theme))
 			{
 				std::string message;
 				const bool ok = host.ScriptsOpenExternal(script.LogicalPath, &message);
-				SetStatus("external: " + (message.empty() ? (ok ? std::string("ok") : std::string("failed")) : message), !ok);
+				SetStatus(Wui::Tr("panel.scripts.external_status", "External: ") + (message.empty()
+					? (ok ? Wui::Tr("panel.scripts.ok", "OK") : Wui::Tr("panel.scripts.failed", "Failed")) : message), !ok);
 			}
-			y += kDiskRowHeight;
-			++drawnDiskRows;
 		}
-		if (m_DiskScripts.size() > drawnDiskRows)
-		{
-			Wui::Label(ctx, { rect.X + 12.0f, y }, "+" + std::to_string(m_DiskScripts.size() - drawnDiskRows)
-				+ " more disk script(s); enlarge the window to see them", theme.TextMuted, 12.0f);
-			y += 16.0f;
-		}
+		y = listTop + static_cast<float>(m_DiskScripts.size()) * diskRowHeight;
 
 		drawStatusLine();
 	}

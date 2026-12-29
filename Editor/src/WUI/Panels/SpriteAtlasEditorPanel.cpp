@@ -7,6 +7,7 @@
 #include "WUI/Common/ThemeAssetProtection.h"
 #include "World/Core/UUID.h"
 #include "World/WUI/WuiLocalization.h"
+#include "World/WUI/WuiAccessibility.h"
 #include "World/Scene/Components.h"
 #include "World/Core/Log.h"
 #include "World/Utils/Paths.h"
@@ -18,6 +19,7 @@
 
 #include <filesystem>
 #include <algorithm>
+#include <array>
 #include <sstream>
 #include <iomanip>
 #include <cmath>
@@ -48,6 +50,19 @@ namespace World
 		std::string AtlasWriteError()
 		{
 			return Wui::Tr("asset.atlas.write_error", "Cannot write or verify the asset.");
+		}
+
+		std::function<std::string()> AtlasFailure(const std::exception& error, std::string path = {})
+		{
+			// Native filesystem errors are not necessarily UTF-8 on Windows.
+			if (const auto* system = dynamic_cast<const std::system_error*>(&error))
+				return [path, code = std::to_string(system->code().value())] {
+					return Wui::TrFormat("panel.atlas.file_error", "File operation failed (error {code}) · {path}",
+						{{"code", code}, {"path", path}});
+				};
+			return [path, reason = std::string(error.what())] {
+				return path.empty() ? reason : reason + " · " + path;
+			};
 		}
 
 		std::string ReadSource(const fs::path& file)
@@ -154,8 +169,18 @@ namespace World
 	{
 		std::replace(m_LogicalPath.begin(), m_LogicalPath.end(), '\\', '/');
 		m_PanelId = "atlas:" + m_LogicalPath;
-		m_PanelTitle = "Atlas: " + std::filesystem::u8path(m_LogicalPath).filename().generic_u8string();
 		Reload();
+	}
+
+	const char* SpriteAtlasEditorPanel::Title() const
+	{
+		const auto generation = Wui::LocalizationGeneration();
+		if (m_PanelTitle.empty() || m_TitleGeneration != generation)
+		{
+			m_PanelTitle = Wui::Tr("panel.atlas_prefix", "Atlas: ") + fs::u8path(m_LogicalPath).filename().generic_u8string();
+			m_TitleGeneration = generation;
+		}
+		return m_PanelTitle.c_str();
 	}
 
 	std::filesystem::path SpriteAtlasEditorPanel::ResolvePhysicalPath() const
@@ -216,8 +241,8 @@ namespace World
 		}
 		catch (const std::exception& error)
 		{
-			m_StatusFeedback = m_LogicalPath + " · " + error.what();
-			if (message) *message = m_StatusFeedback;
+			m_StatusFeedback = AtlasFailure(error, m_LogicalPath);
+			if (message) *message = m_StatusFeedback();
 			return false;
 		}
 		m_AssetHistory.Clear();
@@ -228,8 +253,10 @@ namespace World
 		m_SelectedIndex = m_Atlas->GetSubTextureCount() > 0 ? 0 : -1;
 		SyncFromSelected();
 		m_Dirty = false;
-		m_StatusFeedback = "Ready: Loaded " + std::to_string(m_Atlas->GetSubTextureCount()) + " sub-sprites";
-		if (message) *message = m_StatusFeedback;
+		m_StatusFeedback = [count = m_Atlas->GetSubTextureCount()] {
+			return Wui::TrPlural("panel.atlas.loaded", "Slices loaded: {count}", count);
+		};
+		if (message) *message = m_StatusFeedback();
 		return true;
 	}
 
@@ -283,15 +310,17 @@ namespace World
 		}
 		catch (const std::exception& error)
 		{
-			m_StatusFeedback = m_LogicalPath + " · " + error.what();
-			if (message) *message = m_StatusFeedback;
+			m_StatusFeedback = AtlasFailure(error, m_LogicalPath);
+			if (message) *message = m_StatusFeedback();
 			return false;
 		}
 		TextureAtlas::ClearCache();
 		Editor::AssetSearch::Invalidate();
 		m_Dirty = false;
-		m_StatusFeedback = "Atlas saved: " + m_LogicalPath;
-		if (message) *message = m_StatusFeedback;
+		m_StatusFeedback = [path = m_LogicalPath] {
+			return Wui::TrFormat("panel.atlas.saved", "Atlas saved: {path}", {{"path", path}});
+		};
+		if (message) *message = m_StatusFeedback();
 		return true;
 	}
 
@@ -363,7 +392,9 @@ namespace World
 		m_SelectedIndex = static_cast<int>(m_Atlas->GetSubTextureCount()) - 1;
 		SyncFromSelected();
 		m_Dirty = true;
-		m_StatusFeedback = "Added sub-sprite: " + name;
+		m_StatusFeedback = [name] {
+			return Wui::TrFormat("panel.atlas.added", "Added slice: {name}", {{"name", name}});
+		};
 	}
 
 	bool SpriteAtlasEditorPanel::DeleteSprite(size_t index)
@@ -390,7 +421,9 @@ namespace World
 
 		SyncFromSelected();
 		m_Dirty = true;
-		m_StatusFeedback = "Deleted sub-sprite: " + delName;
+		m_StatusFeedback = [delName] {
+			return Wui::TrFormat("panel.atlas.deleted", "Deleted slice: {name}", {{"name", delName}});
+		};
 		return true;
 	}
 
@@ -403,7 +436,11 @@ namespace World
 		const uint32_t atlasH = m_Atlas->GetHeight();
 		const int cols = static_cast<int>(atlasW / cellW);
 		const int rows = static_cast<int>(atlasH / cellH);
-		if (cols <= 0 || rows <= 0) return;
+		if (cols <= 0 || rows <= 0)
+		{
+			m_StatusFeedback = [] { return Wui::Tr("panel.atlas.grid_empty", "The cell is larger than the atlas."); };
+			return;
+		}
 
 		auto rebuilt = std::make_shared<TextureAtlas>(m_Atlas->GetTexturePath(), atlasW, atlasH);
 		int count = 0;
@@ -420,7 +457,9 @@ namespace World
 		m_SelectedIndex = m_Atlas->GetSubTextureCount() > 0 ? 0 : -1;
 		SyncFromSelected();
 		m_Dirty = true;
-		m_StatusFeedback = "Auto grid slicing complete: " + std::to_string(count) + " sub-sprites";
+		m_StatusFeedback = [count] {
+			return Wui::TrPlural("panel.atlas.grid_done", "Grid slices created: {count}", count);
+		};
 	}
 
 	void SpriteAtlasEditorPanel::AutoAlphaSlice(float alphaThreshold)
@@ -429,7 +468,7 @@ namespace World
 		std::string texPath = m_EditTexturePath.empty() ? (m_Atlas ? m_Atlas->GetTexturePath() : "") : m_EditTexturePath;
 		if (texPath.empty())
 		{
-			m_StatusFeedback = ", Alpha";
+			m_StatusFeedback = [] { return Wui::Tr("panel.atlas.need_texture", "Choose a source texture before slicing by alpha."); };
 			return;
 		}
 
@@ -460,14 +499,18 @@ namespace World
 
 		if (texPhys.empty() || !std::filesystem::exists(texPhys))
 		{
-			m_StatusFeedback = "Texture file not found on disk: " + texPath;
+			m_StatusFeedback = [texPath] {
+				return Wui::TrFormat("panel.atlas.missing_texture", "Texture file not found: {path}", {{"path", texPath}});
+			};
 			return;
 		}
 
 		TextureData texData = LoadTextureData(texPhys.string(), false);
 		if (!texData.Valid || texData.Pixels.empty() || texData.Width == 0 || texData.Height == 0)
 		{
-			m_StatusFeedback = "Failed to decode texture pixels: " + texPhys.filename().string();
+			m_StatusFeedback = [file = texPhys.filename().u8string()] {
+				return Wui::TrFormat("panel.atlas.decode_error", "Cannot decode texture: {file}", {{"file", file}});
+			};
 			return;
 		}
 
@@ -547,8 +590,12 @@ namespace World
 
 		if (boxes.empty())
 		{
-			m_StatusFeedback = "Alpha (Alpha :" +
-				std::to_string(alphaThreshold) + ", filtering out tiny fragments)";
+			m_StatusFeedback = [alphaThreshold] {
+				std::ostringstream value;
+				value << alphaThreshold;
+				return Wui::TrFormat("panel.atlas.alpha_empty", "No regions of at least 4 x 4 px exceed the alpha threshold ({value}).",
+					{{"value", value.str()}});
+			};
 			return;
 		}
 
@@ -580,7 +627,9 @@ namespace World
 		m_SelectedIndex = m_Atlas->GetSubTextureCount() > 0 ? 0 : -1;
 		SyncFromSelected();
 		m_Dirty = true;
-		m_StatusFeedback = "Alpha :" + std::to_string(count) + " sub-sprites";
+		m_StatusFeedback = [count] {
+			return Wui::TrPlural("panel.atlas.alpha_done", "Alpha slices created: {count}", count);
+		};
 	}
 
 	void SpriteAtlasEditorPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host)
@@ -592,25 +641,253 @@ namespace World
 			m_EditTexturePath = m_Atlas->GetTexturePath();
 		EnsureTextureLoaded();
 
-		float curY = rect.Y + 6.0f;
-
-		// 1. Top Bar: Header, logical path, Save button
-		const Wui::WuiRect topBar { rect.X + 8.0f, curY, rect.W - 16.0f, 32.0f };
-		Wui::BarSurface(ctx, topBar, theme.PanelHeader, theme.Border);
+		using Wui::WuiRect;
 		const bool readOnly = ReadOnly();
 		const bool canPlace = m_Atlas && m_SelectedIndex >= 0 && !m_EditName.empty() && !host.IsReadOnlyMode();
 		const auto lockedTip = m_OriginallyProtected ? AtlasLocked() : AtlasChanged();
-		const float saveW = std::min(120.0f, std::max(0.0f, (topBar.W - 24.0f) * 0.4f));
-		const float placeW = std::min(184.0f, std::max(0.0f, topBar.W - saveW - 24.0f));
-		const Wui::WuiRect btnSave { topBar.X + topBar.W - saveW - 8, topBar.Y + 4, saveW, 24 };
-		const Wui::WuiRect btnInst { btnSave.X - placeW - 8, topBar.Y + 4, placeW, 24 };
-		const Wui::WuiRect caption { topBar.X + 8, topBar.Y + 4, btnInst.X - topBar.X - 16, 24 };
-		Wui::LiteralLabel(ctx, caption, m_LogicalPath, readOnly ? theme.Warning : theme.Text, theme.FontSizeBody);
+		const auto placeText = Wui::Tr("asset.atlas.place", "Place in Current Scene");
+		const auto saveText = readOnly ? Wui::Tr("asset.atlas.read_only", "Read-only")
+			: Wui::Tr("asset.atlas.save", "Save Atlas") + (m_Dirty ? " *" : "");
+		const auto title = Wui::Tr("panel.atlas.editor", "2D Atlas Editor");
+		const auto textureLabel = Wui::TrLabel("panel.atlas.source_texture", "Source texture");
+		const auto sizeLabel = Wui::TrLabel("panel.atlas.size", "Size (px)");
+		const auto gridLabel = Wui::TrLabel("panel.atlas.cell", "Cell size (px)");
+		const auto thresholdLabel = Wui::TrLabel("panel.atlas.threshold", "Alpha threshold");
+		const auto gridText = Wui::Tr("panel.atlas.grid", "Slice by Grid");
+		const auto alphaText = Wui::Tr("panel.atlas.alpha", "Slice by Alpha");
+		const auto addText = Wui::Tr("panel.atlas.add", "Add Slice");
+		const auto deleteText = Wui::Tr("panel.atlas.delete", "Delete Slice");
+		const auto nameLabel = Wui::TrLabel("panel.atlas.name", "Name");
+		const auto rectLabel = Wui::TrLabel("panel.atlas.rect", "X/Y/W/H (px)");
+		const auto pivotLabel = Wui::TrLabel("asset.atlas.pivot", "Pivot");
+		const auto borderLabel = Wui::TrLabel("panel.atlas.border", "9-slice L/R/T/B (px)");
+		struct Preset
+		{
+			const char* Id;
+			std::string Label;
+			float X, Y;
+		};
+		const std::array<Preset, 6> presets {{
+			{ "atlas.btn.pivot_topleft", Wui::Tr("panel.atlas.top_left", "Top Left"), 0, 1 },
+			{ "atlas.btn.pivot_center", Wui::Tr("panel.atlas.center", "Center"), 0.5f, 0.5f },
+			{ "atlas.btn.pivot_topright", Wui::Tr("panel.atlas.top_right", "Top Right"), 1, 1 },
+			{ "atlas.btn.pivot_bottomleft", Wui::Tr("panel.atlas.bottom_left", "Bottom Left"), 0, 0 },
+			{ "atlas.btn.pivot_bottom", Wui::Tr("panel.atlas.bottom", "Bottom Center"), 0.5f, 0 },
+			{ "atlas.btn.pivot_bottomright", Wui::Tr("panel.atlas.bottom_right", "Bottom Right"), 1, 0 }
+		}};
+
+		const float pad = theme.Pad, gap = theme.PadSmall, height = theme.ControlHeight;
+		const float step = height + gap, scrollWidth = pad + gap;
+		if (rect.W <= 6 * pad + scrollWidth || rect.H <= 2 * gap) return;
+		const auto width = [&](const std::string& text, float size) {
+			return std::ceil(ctx.MeasureTextWidth(text, size) / gap) * gap;
+		};
+		const auto buttonWidth = [&](const std::string& text) { return width(text, theme.FontSizeTitle) + 2 * pad; };
+		const auto labelWidth = [&](const Wui::LocalizedLabel& label) { return width(label.Text, theme.FontSizeSmall); };
+		const float setupLabelW = std::max(labelWidth(textureLabel), labelWidth(sizeLabel));
+		const float autoLabelW = std::max(labelWidth(gridLabel), labelWidth(thresholdLabel));
+		const float propertyLabelW = std::max({labelWidth(nameLabel), labelWidth(rectLabel), labelWidth(pivotLabel), labelWidth(borderLabel)});
+		const float placeW = buttonWidth(placeText), saveW = buttonWidth(saveText);
+		const float titleW = width(title, theme.FontSizeTitle);
+		const float sliceButtonW = std::max(buttonWidth(gridText), buttonWidth(alphaText));
+		const float editW = std::max(buttonWidth(addText), buttonWidth(deleteText));
+		float presetW = 0;
+		for (const auto& preset : presets) presetW = std::max(presetW, buttonWidth(preset.Label));
+
+		// Calculate all rows before routing input. Reflow once with a scrollbar gutter
+		// if the measured page is too tall, so drawing, hit targets and scrolling agree.
+		struct FieldRow
+		{
+			WuiRect Label;
+			std::array<WuiRect, 4> Fields;
+		};
+		struct Layout
+		{
+			WuiRect Header, Title, Path, Place, Save;
+			WuiRect Left, TextureTitle, SizeInfo, LockInfo, Slicing, SliceTitle, Make, List;
+			FieldRow Source, Size, Grid, Threshold, SliceActions, EditActions;
+			WuiRect Right, InspectorTitle, Canvas;
+			FieldRow Name, Region, Pivot, Border;
+			std::array<WuiRect, 6> Presets;
+			float Height = 0;
+		};
+		const float footerH = std::min(height, (rect.H - 2 * gap) * 0.4f);
+		const WuiRect viewport {rect.X + pad, rect.Y + gap, rect.W - 2 * pad, rect.H - footerH - 2 * gap};
+		const auto measure = [&](float pageW, float top) {
+			Layout l {};
+			const float x = viewport.X;
+			const float headerW = pageW - 2 * pad, actionsW = placeW + gap + saveW;
+			const bool wrap = headerW < titleW + 2 * pad + 96 + actionsW;
+			float y = top + gap;
+			const float captionW = wrap ? headerW : headerW - actionsW - pad;
+			const bool splitPath = captionW < titleW + pad + 96;
+			l.Title = {x + pad, y, std::min(captionW, titleW), height};
+			if (splitPath) y += step;
+			const float pathInset = splitPath ? 0.f : titleW + pad;
+			l.Path = {x + pad + pathInset, y, captionW - pathInset, height};
+			if (wrap) y += step;
+			if (headerW >= actionsW)
+			{
+				l.Save = {x + pageW - pad - saveW, y, saveW, height};
+				l.Place = {l.Save.X - gap - placeW, y, placeW, height};
+			}
+			else
+			{
+				l.Place = {x + pad, y, headerW, height};
+				y += step;
+				l.Save = {x + pad, y, headerW, height};
+			}
+			y += height + gap;
+			l.Header = {x, top, pageW, y - top};
+			y += pad;
+
+			const float minNumberW = std::max(60.f, width("8192", theme.FontSizeBody) + 2 * pad);
+			const float minRightW = 2 * pad + 4 * minNumberW + 3 * gap;
+			const float minLeftW = 256;
+			const bool stacked = pageW < minLeftW + pad + minRightW;
+			const float leftW = stacked ? pageW : std::clamp(pageW * 0.4f, minLeftW, std::min(320.f, pageW - pad - minRightW));
+			const float sectionY = y;
+			const auto line = [&](float left, float available) {
+				const WuiRect row {left, y, available, height};
+				y += step;
+				return row;
+			};
+			const auto fields = [&](float left, float available, float labelW, int count, float minW, float maxW) {
+				FieldRow row {};
+				if (labelW > 0)
+				{
+					if (available < labelW + pad + count * minW + (count - 1) * gap)
+						row.Label = line(left, available);
+					else
+					{
+						row.Label = {left, y, labelW, height};
+						left += labelW + pad;
+						available -= labelW + pad;
+					}
+				}
+				int columns = count;
+				while (columns > 1 && available < columns * minW + (columns - 1) * gap) columns /= 2;
+				const float fieldW = std::min(maxW, (available - (columns - 1) * gap) / columns);
+				for (int i = 0; i < count; ++i)
+					row.Fields[i] = {left + (i % columns) * (fieldW + gap), y + (i / columns) * step, fieldW, height};
+				y += (count / columns) * step;
+				return row;
+			};
+
+			const float lx = x + pad, lw = leftW - 2 * pad;
+			y += gap;
+			l.TextureTitle = line(lx, lw);
+			l.Source = fields(lx, lw, setupLabelW, 1, 128, lw);
+			if (readOnly)
+			{
+				l.SizeInfo = line(lx, lw);
+				l.LockInfo = line(lx, lw);
+			}
+			else
+			{
+				l.Size = fields(lx, lw, setupLabelW, 2, minNumberW, lw);
+				y += gap;
+				const float gridTop = y, gx = lx + pad, gw = lw - 2 * pad;
+				y += gap;
+				l.SliceTitle = line(gx, gw);
+				l.Grid = fields(gx, gw, autoLabelW, 2, minNumberW, gw);
+				l.Threshold = fields(gx, gw, autoLabelW, 1, minNumberW, gw);
+				l.SliceActions = fields(gx, gw, 0, 2, sliceButtonW, gw);
+				y += gap;
+				l.Slicing = {lx, gridTop, lw, y - gridTop};
+				y += pad;
+				l.EditActions = fields(lx, lw, 0, 2, editW, lw);
+			}
+			l.Make = line(lx, lw);
+			const float listTop = y + gap;
+			const float listBottom = listTop + (stacked ? 4 : 3) * step + 2 * gap + pad;
+			const float rightY = stacked ? listBottom + pad : sectionY;
+			const float rightX = stacked ? x : x + leftW + pad;
+			const float rightW = stacked ? pageW : pageW - leftW - pad;
+			const float rx = rightX + pad, rw = rightW - 2 * pad;
+			y = rightY + gap;
+			l.InspectorTitle = line(rx, rw);
+			if (readOnly) y += 4 * step;
+			else
+			{
+				const float inlineW = propertyLabelW + pad + 4 * minNumberW + 3 * gap;
+				const float labelW = rw >= inlineW ? propertyLabelW : rw;
+				l.Name = fields(rx, rw, labelW, 1, 128, 396);
+				l.Region = fields(rx, rw, labelW, 4, minNumberW, 96);
+				l.Pivot = fields(rx, rw, labelW, 2, minNumberW, 96);
+				const float inset = l.Pivot.Fields[0].X - rx;
+				const float groupW = std::min(rw - inset, std::max(396.f, 3 * presetW + 2 * gap));
+				const int columns = groupW >= 3 * presetW + 2 * gap ? 3 : groupW >= 2 * presetW + gap ? 2 : 1;
+				const float preW = (groupW - (columns - 1) * gap) / columns;
+				for (int i = 0; i < 6; ++i)
+					l.Presets[i] = {rx + inset + (i % columns) * (preW + gap), y + (i / columns) * step, preW, height};
+				y += (6 / columns) * step;
+				l.Border = fields(rx, rw, labelW, 4, minNumberW, 96);
+			}
+
+			const float canvasTop = y + gap;
+			const float bottom = std::max({top + viewport.H, listBottom, canvasTop + 6 * step + pad});
+			const float leftBottom = stacked ? listBottom : bottom;
+			l.Left = {x, sectionY, leftW, leftBottom - sectionY};
+			l.List = {lx, listTop, lw, leftBottom - pad - listTop};
+			l.Right = {rightX, rightY, rightW, bottom - rightY};
+			l.Canvas = {rx, canvasTop, rw, bottom - pad - canvasTop};
+			l.Height = bottom - top;
+			return l;
+		};
+
+		const bool pageOverflows = measure(viewport.W, 0).Height > viewport.H;
+		const float pageW = viewport.W - (pageOverflows ? scrollWidth + gap : 0);
+		const auto before = measure(pageW, viewport.Y - m_PageScrollY);
+		const float listHeight = (m_Atlas ? m_Atlas->GetSubTextureCount() : 0) * step + 2 * gap;
+		const float wheel = ctx.Input().Wheel;
+		const bool listWheel = ctx.IsHovered(before.List) && listHeight > before.List.H &&
+			((wheel < 0 && m_ListScrollY < listHeight - before.List.H) || (wheel > 0 && m_ListScrollY > 0));
+		if (pageOverflows)
+			Wui::ScrollBar(ctx, Wui::HashId("atlas.scroll.page.bar"),
+				{viewport.X + pageW + gap, viewport.Y, scrollWidth, viewport.H}, before.Height, viewport.H, m_PageScrollY, theme, false);
+		// Only the innermost scrollable region consumes a wheel event.
+		if (listWheel) ctx.PushHoverBlocker(before.List);
+		Wui::BeginScrollArea(ctx, viewport, before.Height, m_PageScrollY, theme, Wui::HashId("atlas.scroll.page"));
+		if (listWheel) ctx.PopHoverBlocker();
+		const auto layout = measure(pageW, viewport.Y - m_PageScrollY);
+		const auto label = [&](const WuiRect& area, const Wui::LocalizedLabel& text) {
+			const bool fitsTerm = !text.Term.empty() && ctx.MeasureTextWidth(text.Text, theme.FontSizeSmall)
+				+ 6 + ctx.MeasureTextWidth(text.Term, theme.FontSizeCaption) <= area.W;
+			Wui::LabelWithTerm(ctx, {area.X, area.Y + (area.H - theme.FontSizeSmall) * 0.5f},
+				text.Text, fitsTerm ? text.Term : std::string(), theme.TextMuted, theme.FontSizeSmall, theme, area.W);
+			if (!fitsTerm && !text.Term.empty() && Wui::ShowTermHints())
+				Wui::Tooltip(ctx, area, text.Text + " (" + text.Term + ")");
+		};
+		const auto describe = [&](Wui::WuiId id, const WuiRect& area, const std::string& name, const std::string& tip) {
+			Wui::Tooltip(ctx, area, tip);
+			auto& access = Wui::WuiAccessibility::Get();
+			if (access.Enabled())
+				if (const auto* control = access.Find(id))
+				{
+					auto node = *control;
+					node.Label = name;
+					node.Tooltip = tip;
+					node.Localized = true;
+					access.Register(node);
+				}
+		};
+		const auto number = [&](const char* key, const WuiRect& area, float& value, float speed, float low, float high,
+			const std::string& name, const std::string& tip) {
+			const auto id = Wui::HashId(key);
+			const bool changed = Wui::DragFloat(ctx, id, area, value, speed, low, high, theme);
+			describe(id, area, name, tip);
+			return changed;
+		};
+
+		Wui::BarSurface(ctx, layout.Header, theme.PanelHeader, theme.Border);
+		Wui::LiteralLabel(ctx, layout.Title, title, theme.Accent, theme.FontSizeTitle);
+		Wui::LiteralLabel(ctx, layout.Path, m_LogicalPath, readOnly ? theme.Warning : theme.TextMuted, theme.FontSizeSmall);
 
 		// Both scene references and animation frames must come from the exact
 		// saved source. A failed save never falls through to creating an entity.
 		const auto savedAtlas = [&]() -> std::shared_ptr<TextureAtlas> {
-			if (m_Dirty && !Save()) throw std::runtime_error(m_StatusFeedback);
+			if (m_Dirty && !Save()) throw std::runtime_error(m_StatusFeedback());
 			if (!Unchanged(ResolvePhysicalPath(), m_OriginalFile, m_OriginalWriteTime, m_OriginalBytes))
 				throw std::runtime_error(AtlasChanged());
 			auto saved = std::make_shared<TextureAtlas>();
@@ -618,12 +895,11 @@ namespace World
 			return saved;
 		};
 		const auto reportFailure = [&](const std::exception& error) {
-			m_StatusFeedback = error.what();
-			host.Notify(m_StatusFeedback);
+			m_StatusFeedback = AtlasFailure(error, dynamic_cast<const std::system_error*>(&error) ? m_LogicalPath : std::string{});
+			host.Notify(m_StatusFeedback());
 		};
-		const auto placeText = Wui::Tr("asset.atlas.place", "Place in Current Scene");
-		if (Wui::ButtonEx(ctx, Wui::HashId("atlas.btn.instantiate"), btnInst,
-			Wui::EllipsizeMiddleToWidth(ctx, placeText, placeW - 16, theme.FontSizeBody), theme, canPlace, false, placeText))
+		if (Wui::ButtonEx(ctx, Wui::HashId("atlas.btn.instantiate"), layout.Place, placeText, theme, canPlace, false,
+			canPlace ? placeText : Wui::Tr("panel.atlas.place_disabled", "Select a named slice and open an editable scene.")))
 		{
 			try
 			{
@@ -642,36 +918,19 @@ namespace World
 				sc.Pivot = sprite->Pivot;
 				host.SetSelectedEntity(ent);
 				host.MarkDocumentDirty();
-				m_StatusFeedback = "Created sprite entity in the current scene '" + sprite->Name + "'";
+				m_StatusFeedback = [name = sprite->Name] {
+					return Wui::TrFormat("panel.atlas.placed", "Placed sprite in the current scene: {name}", {{"name", name}});
+				};
 			}
 			catch (const std::exception& error) { reportFailure(error); }
 		}
-		const auto saveText = readOnly ? Wui::Tr("asset.atlas.read_only", "Read-only")
-			: Wui::Tr("asset.atlas.save", "Save Atlas") + (m_Dirty ? " *" : "");
-		if (Wui::ButtonEx(ctx, Wui::HashId("atlas.btn.save"), btnSave,
-			Wui::EllipsizeMiddleToWidth(ctx, saveText, saveW - 16, theme.FontSizeBody),
-			theme, !readOnly, false, readOnly ? lockedTip : saveText) && !Save())
-			host.Notify(m_StatusFeedback);
+		if (Wui::ButtonEx(ctx, Wui::HashId("atlas.btn.save"), layout.Save, saveText, theme, !readOnly, false,
+			readOnly ? lockedTip : saveText) && !Save())
+			host.Notify(m_StatusFeedback());
 
-		curY += 38.0f;
-		const float contentH = rect.H - (curY - rect.Y) - 8.0f;
-		const float leftW = std::min(320.0f, rect.W * 0.36f);
-		const float rightX = rect.X + 8.0f + leftW + 8.0f;
-		const float rightW = rect.W - 16.0f - leftW - 8.0f;
-
-		// 2. Left Column: Texture Configuration, Auto Grid Slicing, Slices List
-		const Wui::WuiRect leftCol { rect.X + 8.0f, curY, leftW, contentH };
-		Wui::PanelBackground(ctx, leftCol, theme.ContentBg, 4.0f);
-
-		float lY = leftCol.Y + 8.0f;
-		Wui::Label(ctx, { leftCol.X + 10.0f, lY }, "Texture Configuration", theme.Text, 12.0f);
-		lY += 22.0f;
-
-		const std::string textureLabel = Wui::Tr("panel.atlas.source_texture", "Source texture");
-		const float textureLabelW = std::min(ctx.MeasureTextWidth(textureLabel, theme.FontSizeCaption) + 8.0f, leftCol.W * 0.40f);
-		Wui::LabelWithTerm(ctx, { leftCol.X + 8.0f, lY + 4.0f }, textureLabel, "", theme.TextMuted,
-			theme.FontSizeCaption, theme, textureLabelW - 4.0f);
-		const Wui::WuiRect texRect { leftCol.X + 8.0f + textureLabelW, lY, leftCol.W - 16.0f - textureLabelW, 24.0f };
+		Wui::PanelBackground(ctx, layout.Left, theme.ContentBg, theme.Radius);
+		Wui::LiteralLabel(ctx, layout.TextureTitle, Wui::Tr("panel.atlas.texture", "Texture Settings"), theme.Text, theme.FontSizeBody);
+		label(layout.Source.Label, textureLabel);
 		Editor::AssetFieldOptions textureOptions;
 		textureOptions.Extensions = ".wtex";
 		textureOptions.Owner = m_PanelId + "/source";
@@ -687,112 +946,64 @@ namespace World
 			return true;
 		};
 		std::string texture = m_EditTexturePath;
-		if (Editor::AssetReferenceField(ctx, Wui::HashId(textureOptions.Owner.c_str()), texRect,
-			textureLabel, texture, textureOptions, host))
+		if (Editor::AssetReferenceField(ctx, Wui::HashId(textureOptions.Owner.c_str()), layout.Source.Fields[0],
+			textureLabel.Text, texture, textureOptions, host))
 		{
 			const std::string previous = m_EditTexturePath;
 			if (setTexture(previous, texture))
-				m_AssetHistory.Push(textureLabel, previous, texture, setTexture);
+				m_AssetHistory.Push(textureLabel.Text, previous, texture, setTexture);
 		}
-		lY += 26.0f;
 
 		if (readOnly)
 		{
-			const auto size = std::to_string(m_EditAtlasW) + " × " + std::to_string(m_EditAtlasH) + " px";
-			Wui::LiteralLabel(ctx, { leftCol.X + 8, lY, leftCol.W - 16, 24 }, size, theme.TextMuted, theme.FontSizeSmall);
-			lY += 24;
-			Wui::LiteralLabel(ctx, { leftCol.X + 8, lY, leftCol.W - 16, 24 }, lockedTip, theme.Warning, theme.FontSizeSmall);
-			lY += 28;
+			const auto size = std::to_string(m_EditAtlasW) + " x " + std::to_string(m_EditAtlasH) + " px";
+			Wui::LiteralLabel(ctx, layout.SizeInfo, size, theme.TextMuted, theme.FontSizeSmall);
+			Wui::LiteralLabel(ctx, layout.LockInfo, lockedTip, theme.Warning, theme.FontSizeSmall);
 		}
 		else
 		{
-			// Dimensions input
-			Wui::Label(ctx, { leftCol.X + 10.0f, lY + 3.0f }, "Sheet size:", theme.TextMuted, 11.0f);
-			const float dimW = (leftCol.W - 100.0f) * 0.5f;
-			const Wui::WuiRect dimRectW { leftCol.X + 70.0f, lY, dimW, 22.0f };
-			const Wui::WuiRect dimRectH { leftCol.X + 74.0f + dimW, lY, dimW, 22.0f };
-			int64_t oldW = m_EditAtlasW;
-			int64_t oldH = m_EditAtlasH;
-			if (Wui::DragInt(ctx, Wui::HashId("atlas.field.tex_w"), dimRectW, m_EditAtlasW, 1, 8192, theme) ||
-				Wui::DragInt(ctx, Wui::HashId("atlas.field.tex_h"), dimRectH, m_EditAtlasH, 1, 8192, theme))
+			label(layout.Size.Label, sizeLabel);
+			const auto widthId = Wui::HashId("atlas.field.tex_w"), heightId = Wui::HashId("atlas.field.tex_h");
+			const bool changedWidth = Wui::DragInt(ctx, widthId, layout.Size.Fields[0], m_EditAtlasW, 1, 8192, theme);
+			const bool changedHeight = Wui::DragInt(ctx, heightId, layout.Size.Fields[1], m_EditAtlasH, 1, 8192, theme);
+			describe(widthId, layout.Size.Fields[0], Wui::Tr("panel.atlas.width", "Atlas width"),
+				Wui::Tr("panel.atlas.width.tip", "Atlas width in pixels (1-8192)."));
+			describe(heightId, layout.Size.Fields[1], Wui::Tr("panel.atlas.height", "Atlas height"),
+				Wui::Tr("panel.atlas.height.tip", "Atlas height in pixels (1-8192)."));
+			if (changedWidth || changedHeight)
 			{
-				if (m_EditAtlasW != oldW || m_EditAtlasH != oldH)
-				{
-					if (m_Atlas) m_Atlas->SetDimensions(static_cast<uint32_t>(m_EditAtlasW), static_cast<uint32_t>(m_EditAtlasH));
-					m_Dirty = true;
-				}
+				m_Atlas->SetDimensions(static_cast<uint32_t>(m_EditAtlasW), static_cast<uint32_t>(m_EditAtlasH));
+				m_Dirty = true;
 			}
-			lY += 30.0f;
 
-			// Auto Grid & Alpha Slicing Box
-			const Wui::WuiRect gridBox { leftCol.X + 6.0f, lY, leftCol.W - 12.0f, 84.0f };
-			Wui::PanelBackground(ctx, gridBox, theme.PanelBg, 3.0f);
-			Wui::Label(ctx, { gridBox.X + 8.0f, gridBox.Y + 5.0f }, "Auto Slicing", theme.Accent, 11.0f);
-
-			// Row 1: Grid Slicing
-			float gX = gridBox.X + 8.0f;
-			Wui::Label(ctx, { gX, gridBox.Y + 28.0f }, "Cell width:", theme.TextMuted, 10.5f);
-			gX += 28.0f;
-			const Wui::WuiRect gwRect { gX, gridBox.Y + 26.0f, 38.0f, 20.0f };
-			Wui::DragFloat(ctx, Wui::HashId("atlas.field.grid_w"), gwRect, m_GridCellW, 1.0f, 4.0f, 512.0f, theme);
-			gX += 42.0f;
-
-			Wui::Label(ctx, { gX, gridBox.Y + 28.0f }, "Height:", theme.TextMuted, 10.5f);
-			gX += 18.0f;
-			const Wui::WuiRect ghRect { gX, gridBox.Y + 26.0f, 38.0f, 20.0f };
-			Wui::DragFloat(ctx, Wui::HashId("atlas.field.grid_h"), ghRect, m_GridCellH, 1.0f, 4.0f, 512.0f, theme);
-			gX += 42.0f;
-
-			const Wui::WuiRect btnAutoGrid { gX, gridBox.Y + 25.0f, gridBox.W - (gX - gridBox.X) - 6.0f, 22.0f };
-			Wui::Tooltip(ctx, btnAutoGrid, "Slice the atlas into a uniform grid");
-			if (Wui::Button(ctx, Wui::HashId("atlas.btn.auto_grid"), btnAutoGrid, "⚡ Auto Slice", theme))
-			{
+			Wui::PanelBackground(ctx, layout.Slicing, theme.PanelBg, theme.Radius);
+			Wui::LiteralLabel(ctx, layout.SliceTitle, Wui::Tr("panel.atlas.slicing", "Auto Slicing"), theme.Accent, theme.FontSizeSmall);
+			label(layout.Grid.Label, gridLabel);
+			number("atlas.field.grid_w", layout.Grid.Fields[0], m_GridCellW, 1, 4, 512,
+				Wui::Tr("panel.atlas.cell_width", "Cell width"), Wui::Tr("panel.atlas.cell_width.tip", "Cell width in pixels (4-512, default 64)."));
+			number("atlas.field.grid_h", layout.Grid.Fields[1], m_GridCellH, 1, 4, 512,
+				Wui::Tr("panel.atlas.cell_height", "Cell height"), Wui::Tr("panel.atlas.cell_height.tip", "Cell height in pixels (4-512, default 64)."));
+			label(layout.Threshold.Label, thresholdLabel);
+			number("atlas.field.alpha_th", layout.Threshold.Fields[0], m_AlphaThreshold, 0.01f, 0.01f, 0.99f, thresholdLabel.Text,
+				Wui::Tr("panel.atlas.threshold.tip", "Keep pixels with alpha above this value (0.01-0.99, default 0.05)."));
+			if (Wui::ButtonEx(ctx, Wui::HashId("atlas.btn.auto_grid"), layout.SliceActions.Fields[0], gridText, theme, true, false,
+				Wui::Tr("panel.atlas.grid.tip", "Replace the existing slices with a uniform grid.")))
 				AutoGridSlice(m_GridCellW, m_GridCellH);
-			}
-
-			// Row 2: Alpha Slicing
-			float aX = gridBox.X + 8.0f;
-			Wui::Label(ctx, { aX, gridBox.Y + 56.0f }, "Threshold:", theme.TextMuted, 10.5f);
-			aX += 28.0f;
-			const Wui::WuiRect thRect { aX, gridBox.Y + 54.0f, 48.0f, 20.0f };
-			Wui::DragFloat(ctx, Wui::HashId("atlas.field.alpha_th"), thRect, m_AlphaThreshold, 0.01f, 0.01f, 0.99f, theme);
-			aX += 52.0f;
-
-			const Wui::WuiRect btnAutoAlpha { aX, gridBox.Y + 53.0f, gridBox.W - (aX - gridBox.X) - 6.0f, 22.0f };
-			Wui::Tooltip(ctx, btnAutoAlpha, "Slice the atlas by transparent regions");
-			if (Wui::Button(ctx, Wui::HashId("atlas.btn.auto_alpha"), btnAutoAlpha, "✂ Alpha", theme))
-			{
+			if (Wui::ButtonEx(ctx, Wui::HashId("atlas.btn.auto_alpha"), layout.SliceActions.Fields[1], alphaText, theme, true, false,
+				Wui::Tr("panel.atlas.alpha.tip", "Replace the existing slices with connected regions above the alpha threshold.")))
 				AutoAlphaSlice(m_AlphaThreshold);
-			}
-			lY += 90.0f;
 
-			// Actions: Add Slice / Delete Slice / Generate Animation (.wanim)
-			const float btnHalfW = (leftCol.W - 20.0f) * 0.5f;
-			const Wui::WuiRect btnAdd { leftCol.X + 6.0f, lY, btnHalfW, 22.0f };
-			Wui::Tooltip(ctx, btnAdd, "Add a new slice");
-			if (Wui::Button(ctx, Wui::HashId("atlas.btn.add"), btnAdd, "+ Add Slice", theme))
-			{
-				size_t curCount = m_Atlas ? m_Atlas->GetSubTextureCount() : 0;
-				std::string newName = "sprite_" + std::to_string(curCount);
-				AddSprite(newName, { 0.0f, 0.0f, 32.0f, 32.0f });
-			}
-
-			const Wui::WuiRect btnDel { leftCol.X + 10.0f + btnHalfW, lY, btnHalfW, 22.0f };
-			Wui::Tooltip(ctx, btnDel, "Delete the selected slice");
-			if (Wui::Button(ctx, Wui::HashId("atlas.btn.del"), btnDel, "✖ Delete Slice", theme))
-			{
-				if (m_SelectedIndex >= 0)
-					DeleteSprite(static_cast<size_t>(m_SelectedIndex));
-			}
-			lY += 26.0f;
+			if (Wui::ButtonEx(ctx, Wui::HashId("atlas.btn.add"), layout.EditActions.Fields[0], addText, theme, true, false,
+				Wui::Tr("panel.atlas.add.tip", "Add a 32 x 32 px slice.")))
+				AddSprite("sprite_" + std::to_string(m_Atlas->GetSubTextureCount()), {0, 0, 32, 32});
+			if (Wui::ButtonEx(ctx, Wui::HashId("atlas.btn.del"), layout.EditActions.Fields[1], deleteText, theme, m_SelectedIndex >= 0, false,
+				Wui::Tr("panel.atlas.delete.tip", "Delete the selected slice.")))
+				DeleteSprite(static_cast<size_t>(m_SelectedIndex));
 		}
 
-		// One-click generate animation (.wanim) from all slices
-		const Wui::WuiRect btnMakeAnim { leftCol.X + 6.0f, lY, leftCol.W - 12.0f, 22.0f };
 		const auto makeText = Wui::Tr("asset.atlas.make_animation", "Create animation (.wanim)");
 		const bool canMake = !readOnly && m_Atlas && m_Atlas->GetSubTextureCount() > 0;
-		if (Wui::ButtonEx(ctx, Wui::HashId("atlas.btn.make_anim"), btnMakeAnim,
-			Wui::EllipsizeMiddleToWidth(ctx, makeText, btnMakeAnim.W - 16, theme.FontSizeBody),
+		if (Wui::ButtonEx(ctx, Wui::HashId("atlas.btn.make_anim"), layout.Make, makeText,
 			theme, canMake, false, readOnly ? lockedTip : makeText))
 		{
 			try
@@ -831,42 +1042,47 @@ namespace World
 				SpriteAnimation::ClearCache();
 				host.RefreshAssetCatalog(animationKey);
 				host.OpenAnimationEditor(animationKey);
-				m_StatusFeedback = "Generated sequence animation: " + target.filename().u8string();
+				m_StatusFeedback = [file = target.filename().u8string()] {
+					return Wui::TrFormat("panel.atlas.generated", "Animation created: {file}", {{"file", file}});
+				};
 			}
 			catch (const std::exception& error) { reportFailure(error); }
 		}
-		lY += 28.0f;
 
-		// Slices List with ScrollArea
-		const float listH = std::max(0.0f, leftCol.H - (lY - leftCol.Y) - 6.0f);
-		const Wui::WuiRect listRect { leftCol.X + 6.0f, lY, leftCol.W - 12.0f, listH };
-		Wui::PanelBackground(ctx, listRect, theme.PanelBg, 2.0f);
-
-		if (m_Atlas && listH > 0.0f)
+		Wui::PanelBackground(ctx, layout.List, theme.PanelBg, theme.Radius);
+		if (m_Atlas)
 		{
 			const auto& allSubs = m_Atlas->GetAllSubTextures();
 			const auto favoritePath = fs::u8path(m_LogicalPath).is_absolute() || m_OriginallyProtected
 				? AtlasLogicalPath(m_OriginalFile) : Editor::AssetSearch::LogicalPath(m_LogicalPath);
-			const float totalH = static_cast<float>(allSubs.size()) * 28.0f + 8.0f;
+			const float totalH = static_cast<float>(allSubs.size()) * step + 2 * gap;
 			auto& favorites = Editor::AssetFavoritesService::Get();
-			Wui::BeginScrollArea(ctx, listRect, totalH, m_ListScrollY, theme, Wui::HashId("atlas.scroll.list"));
-			int select = -1;
-			for (size_t i = size_t(std::max(0.f, m_ListScrollY) / 28); i < allSubs.size(); ++i)
+			WuiRect listRect = layout.List;
+			if (totalH > listRect.H)
 			{
-				const float itemY = listRect.Y - m_ListScrollY + 4 + 28.f * i;
+				listRect.W -= scrollWidth + gap;
+				Wui::ScrollBar(ctx, Wui::HashId("atlas.scroll.list.bar"),
+					{listRect.X + listRect.W + gap, listRect.Y, scrollWidth, listRect.H}, totalH, listRect.H, m_ListScrollY, theme, false);
+			}
+			if (!listWheel && wheel != 0) ctx.PushHoverBlocker(listRect);
+			Wui::BeginScrollArea(ctx, listRect, totalH, m_ListScrollY, theme, Wui::HashId("atlas.scroll.list"));
+			if (!listWheel && wheel != 0) ctx.PopHoverBlocker();
+			int select = -1;
+			for (size_t i = size_t(std::max(0.f, m_ListScrollY) / step); i < allSubs.size(); ++i)
+			{
+				const float itemY = listRect.Y - m_ListScrollY + gap + step * i;
 				if (itemY >= listRect.Y + listRect.H) break;
-				const Wui::WuiRect itemRect { listRect.X + 4, itemY, std::max(1.f, listRect.W - 48), 24 };
+				const Wui::WuiRect itemRect { listRect.X + gap, itemY, std::max(1.f, listRect.W - height - 3 * gap), height };
 				const auto& item = allSubs[i];
 				const auto key = favoritePath + "#" + item.Name;
 				const std::string itemLabel = item.Name + " [" + std::to_string(int(item.PixelRect.z)) + "x"
 					+ std::to_string(int(item.PixelRect.w)) + "]";
 				const auto id = Wui::HashId(("atlas.item." + key).c_str());
-				if (Wui::ButtonEx(ctx, id, itemRect, Wui::EllipsizeMiddleToWidth(ctx, itemLabel,
-					std::max(1.f, itemRect.W - 16), 15.f), theme, true, int(i) == m_SelectedIndex))
+				if (Wui::ButtonEx(ctx, id, itemRect, itemLabel, theme, true, int(i) == m_SelectedIndex, itemLabel))
 					select = static_cast<int>(i);
 				const bool starred = favorites.Contains(key);
 				if (Wui::FavoriteButton(ctx, Wui::HashId(("atlas.star." + key).c_str()),
-					{itemRect.X + itemRect.W + 4, itemY, 24, 24}, starred, theme,
+					{itemRect.X + itemRect.W + gap, itemY, height, height}, starred, theme,
 					starred ? Wui::Tr("asset.field.unstar", "Remove from favorites") : Wui::Tr("asset.field.star", "Add to favorites"))
 					&& !favorites.Toggle(key))
 					host.Notify(favorites.Error());
@@ -880,217 +1096,114 @@ namespace World
 			Wui::EndScrollArea(ctx);
 		}
 
-		// 3. Right Column: Inspector + Visual Preview Canvas
-		const Wui::WuiRect rightCol { rightX, curY, rightW, contentH };
-		Wui::PanelBackground(ctx, rightCol, theme.ContentBg, 4.0f);
-
-		Wui::Label(ctx, { rightCol.X + 12.0f, rightCol.Y + 8.0f }, "Sprite Inspector", theme.Text, 12.5f);
-
-		float inspY = rightCol.Y + 30.0f;
-		if (readOnly && m_SelectedIndex >= 0 && m_Atlas)
+		Wui::PanelBackground(ctx, layout.Right, theme.ContentBg, theme.Radius);
+		Wui::LiteralLabel(ctx, layout.InspectorTitle, Wui::Tr("panel.atlas.inspector", "Sprite Inspector"), theme.Text, theme.FontSizeBody);
+		const bool selected = m_Atlas && m_SelectedIndex >= 0 && m_SelectedIndex < static_cast<int>(m_Atlas->GetSubTextureCount());
+		WuiRect infoRect = layout.InspectorTitle;
+		const auto info = [&](const std::string& text) {
+			infoRect.Y += step;
+			Wui::LiteralLabel(ctx, infoRect, text, theme.TextMuted, theme.FontSizeSmall);
+		};
+		if (!selected)
 		{
-			const auto info = [&](const std::string& text) {
-				Wui::LiteralLabel(ctx, { rightCol.X + 12, inspY, rightCol.W - 24, 24 }, text, theme.Text, theme.FontSizeSmall);
-				inspY += 24;
-			};
+			info(readOnly ? lockedTip : Wui::Tr("panel.atlas.empty", "Select a slice or click Add Slice."));
+		}
+		else if (readOnly)
+		{
 			info(m_EditName);
 			std::ostringstream dimensions, pivot, border;
-			dimensions << "X " << m_EditRectX << "   Y " << m_EditRectY << "   " << m_EditRectW << " × " << m_EditRectH << " px";
-			pivot << Wui::Tr("asset.atlas.pivot", "Pivot") << "   " << m_EditPivotX << ", " << m_EditPivotY;
-			border << Wui::Tr("asset.atlas.border", "Border") << "   " << m_EditBorderL << ", " << m_EditBorderR
-				<< ", " << m_EditBorderT << ", " << m_EditBorderB << " px";
+			dimensions << "X " << m_EditRectX << "   Y " << m_EditRectY << "   " << m_EditRectW << " x " << m_EditRectH << " px";
+			pivot << pivotLabel.Text << "   " << m_EditPivotX << ", " << m_EditPivotY;
+			border << borderLabel.Text << "   " << m_EditBorderL << ", " << m_EditBorderR << ", " << m_EditBorderT << ", " << m_EditBorderB;
 			info(dimensions.str());
 			info(pivot.str());
 			info(border.str());
 		}
-		else if (!readOnly && m_SelectedIndex >= 0 && m_Atlas && m_SelectedIndex < static_cast<int>(m_Atlas->GetSubTextureCount()))
+		else
 		{
-			bool fieldsChanged = false;
+			label(layout.Name.Label, nameLabel);
+			const auto nameId = Wui::HashId("atlas.field.name");
+			const auto oldName = m_EditName;
+			bool fieldsChanged = Wui::TextField(ctx, nameId, layout.Name.Fields[0], m_EditName, theme) || m_EditName != oldName;
+			describe(nameId, layout.Name.Fields[0], nameLabel.Text, Wui::Tr("panel.atlas.name.tip", "Slice name used by sprites and animation frames."));
 
-			// Row 1: Name field
-			Wui::Label(ctx, { rightCol.X + 12.0f, inspY + 4.0f }, "(Name):", theme.TextMuted, 11.5f);
-			const Wui::WuiRect nameRect { rightCol.X + 120.0f, inspY, std::min(260.0f, rightCol.W - 140.0f), 24.0f };
-			Wui::Tooltip(ctx, nameRect, "Slice name");
-			std::string oldName = m_EditName;
-			if (Wui::TextField(ctx, Wui::HashId("atlas.field.name"), nameRect, m_EditName, theme) || m_EditName != oldName)
+			label(layout.Region.Label, rectLabel);
+			fieldsChanged |= number("atlas.field.x", layout.Region.Fields[0], m_EditRectX, 1, 0, 8192,
+				Wui::Tr("panel.atlas.x", "Slice X"), Wui::Tr("panel.atlas.x.tip", "Horizontal offset from the left edge in pixels (default 0)."));
+			fieldsChanged |= number("atlas.field.y", layout.Region.Fields[1], m_EditRectY, 1, 0, 8192,
+				Wui::Tr("panel.atlas.y", "Slice Y"), Wui::Tr("panel.atlas.y.tip", "Vertical offset from the top edge in pixels (default 0)."));
+			fieldsChanged |= number("atlas.field.w", layout.Region.Fields[2], m_EditRectW, 1, 1, 8192,
+				Wui::Tr("panel.atlas.w", "Slice width"), Wui::Tr("panel.atlas.w.tip", "Slice width in pixels (1-8192, default 32)."));
+			fieldsChanged |= number("atlas.field.h", layout.Region.Fields[3], m_EditRectH, 1, 1, 8192,
+				Wui::Tr("panel.atlas.h", "Slice height"), Wui::Tr("panel.atlas.h.tip", "Slice height in pixels (1-8192, default 32)."));
+
+			label(layout.Pivot.Label, pivotLabel);
+			fieldsChanged |= number("atlas.field.pivot_x", layout.Pivot.Fields[0], m_EditPivotX, 0.01f, 0, 1,
+				Wui::Tr("panel.atlas.pivot_x", "Pivot X"), Wui::Tr("panel.atlas.pivot_x.tip", "Horizontal pivot from left (0) to right (1). Default 0.5."));
+			fieldsChanged |= number("atlas.field.pivot_y", layout.Pivot.Fields[1], m_EditPivotY, 0.01f, 0, 1,
+				Wui::Tr("panel.atlas.pivot_y", "Pivot Y"), Wui::Tr("panel.atlas.pivot_y.tip", "Vertical pivot from bottom (0) to top (1). Default 0.5."));
+
+			const auto coord = [](float value) { return value == 0 ? "0.0" : value == 1 ? "1.0" : "0.5"; };
+			for (size_t i = 0; i < presets.size(); ++i)
 			{
-				fieldsChanged = true;
-			}
-			inspY += 30.0f;
-
-			// Row 2: Pixel Rect (X, Y, W, H)
-			Wui::Label(ctx, { rightCol.X + 12.0f, inspY + 4.0f }, "Rect X/Y/W/H:", theme.TextMuted, 11.5f);
-			float fW = std::min(70.0f, (rightCol.W - 150.0f) / 4.0f);
-			float fX = rightCol.X + 120.0f;
-
-			const Wui::WuiRect rX { fX, inspY, fW, 24.0f };
-			Wui::Tooltip(ctx, rX, "Slice X coordinate");
-			if (Wui::DragFloat(ctx, Wui::HashId("atlas.field.x"), rX, m_EditRectX, 1.0f, 0.0f, 8192.0f, theme))
-				fieldsChanged = true;
-			fX += fW + 4.0f;
-
-			const Wui::WuiRect rY { fX, inspY, fW, 24.0f };
-			Wui::Tooltip(ctx, rY, "Slice Y coordinate");
-			if (Wui::DragFloat(ctx, Wui::HashId("atlas.field.y"), rY, m_EditRectY, 1.0f, 0.0f, 8192.0f, theme))
-				fieldsChanged = true;
-			fX += fW + 4.0f;
-
-			const Wui::WuiRect rW { fX, inspY, fW, 24.0f };
-			Wui::Tooltip(ctx, rW, "Slice width");
-			if (Wui::DragFloat(ctx, Wui::HashId("atlas.field.w"), rW, m_EditRectW, 1.0f, 1.0f, 8192.0f, theme))
-				fieldsChanged = true;
-			fX += fW + 4.0f;
-
-			const Wui::WuiRect rH { fX, inspY, fW, 24.0f };
-			Wui::Tooltip(ctx, rH, "Slice height");
-			if (Wui::DragFloat(ctx, Wui::HashId("atlas.field.h"), rH, m_EditRectH, 1.0f, 1.0f, 8192.0f, theme))
-				fieldsChanged = true;
-
-			inspY += 30.0f;
-
-			// Row 3: Pivot (X, Y)
-			Wui::Label(ctx, { rightCol.X + 12.0f, inspY + 4.0f }, "Pivot:", theme.TextMuted, 11.5f);
-			const Wui::WuiRect pX { rightCol.X + 120.0f, inspY, fW, 24.0f };
-			Wui::Tooltip(ctx, pX, "Horizontal pivot [0..1]");
-			if (Wui::DragFloat(ctx, Wui::HashId("atlas.field.pivot_x"), pX, m_EditPivotX, 0.01f, 0.0f, 1.0f, theme))
-				fieldsChanged = true;
-
-			const Wui::WuiRect pY { rightCol.X + 120.0f + fW + 4.0f, inspY, fW, 24.0f };
-			Wui::Tooltip(ctx, pY, "Vertical pivot [0..1]");
-			if (Wui::DragFloat(ctx, Wui::HashId("atlas.field.pivot_y"), pY, m_EditPivotY, 0.01f, 0.0f, 1.0f, theme))
-				fieldsChanged = true;
-
-			inspY += 26.0f;
-
-			// Fast Preset Buttons (2 rows of 3 buttons)
-			float preX = rightCol.X + 120.0f;
-			const float preW = 85.0f;
-			const Wui::WuiRect btnP0 { preX, inspY, preW, 20.0f };
-			Wui::Tooltip(ctx, btnP0, "Set geometric center (0.5, 0.5)");
-			if (Wui::Button(ctx, Wui::HashId("atlas.btn.pivot_center"), btnP0, "Center (0.5, 0.5)", theme))
-			{
-				m_EditPivotX = 0.5f; m_EditPivotY = 0.5f; fieldsChanged = true;
-			}
-			preX += preW + 4.0f;
-
-			const Wui::WuiRect btnP1 { preX, inspY, preW, 20.0f };
-			Wui::Tooltip(ctx, btnP1, "Set feet center (0.5, 0.0)");
-			if (Wui::Button(ctx, Wui::HashId("atlas.btn.pivot_bottom"), btnP1, "Feet (0.5, 0.0)", theme))
-			{
-				m_EditPivotX = 0.5f; m_EditPivotY = 0.0f; fieldsChanged = true;
-			}
-			preX += preW + 4.0f;
-
-			const Wui::WuiRect btnP2 { preX, inspY, preW, 20.0f };
-			Wui::Tooltip(ctx, btnP2, "Set top-left (0.0, 1.0)");
-			if (Wui::Button(ctx, Wui::HashId("atlas.btn.pivot_topleft"), btnP2, "Top-Left (0.0, 1.0)", theme))
-			{
-				m_EditPivotX = 0.0f; m_EditPivotY = 1.0f; fieldsChanged = true;
+				const auto& p = presets[i];
+				const auto tip = Wui::TrFormat("panel.atlas.preset.tip", "Set pivot to {name} ({x}, {y})",
+					{{"name", p.Label}, {"x", coord(p.X)}, {"y", coord(p.Y)}});
+				if (Wui::ButtonEx(ctx, Wui::HashId(p.Id), layout.Presets[i], p.Label, theme, true,
+					m_EditPivotX == p.X && m_EditPivotY == p.Y, tip))
+				{
+					m_EditPivotX = p.X;
+					m_EditPivotY = p.Y;
+					fieldsChanged = true;
+				}
 			}
 
-			inspY += 24.0f;
-
-			preX = rightCol.X + 120.0f;
-			const Wui::WuiRect btnP3 { preX, inspY, preW, 20.0f };
-			Wui::Tooltip(ctx, btnP3, "Set top-right (1.0, 1.0)");
-			if (Wui::Button(ctx, Wui::HashId("atlas.btn.pivot_topright"), btnP3, "Top-Right (1.0, 1.0)", theme))
-			{
-				m_EditPivotX = 1.0f; m_EditPivotY = 1.0f; fieldsChanged = true;
-			}
-			preX += preW + 4.0f;
-
-			const Wui::WuiRect btnP4 { preX, inspY, preW, 20.0f };
-			Wui::Tooltip(ctx, btnP4, "Set bottom-left (0.0, 0.0)");
-			if (Wui::Button(ctx, Wui::HashId("atlas.btn.pivot_bottomleft"), btnP4, "Bottom-Left (0.0, 0.0)", theme))
-			{
-				m_EditPivotX = 0.0f; m_EditPivotY = 0.0f; fieldsChanged = true;
-			}
-			preX += preW + 4.0f;
-
-			const Wui::WuiRect btnP5 { preX, inspY, preW, 20.0f };
-			Wui::Tooltip(ctx, btnP5, "Set bottom-right (1.0, 0.0)");
-			if (Wui::Button(ctx, Wui::HashId("atlas.btn.pivot_bottomright"), btnP5, "Bottom-Right (1.0, 0.0)", theme))
-			{
-				m_EditPivotX = 1.0f; m_EditPivotY = 0.0f; fieldsChanged = true;
-			}
-
-			inspY += 28.0f;
-
-			// Row 4: 9-Slice Border (L, R, T, B)
-			Wui::Label(ctx, { rightCol.X + 12.0f, inspY + 4.0f }, "Border:", theme.TextMuted, 11.5f);
-			float bX = rightCol.X + 120.0f;
-
-			const Wui::WuiRect bL { bX, inspY, fW, 24.0f };
-			Wui::Tooltip(ctx, bL, "Left border");
-			if (Wui::DragFloat(ctx, Wui::HashId("atlas.field.border_l"), bL, m_EditBorderL, 1.0f, 0.0f, 512.0f, theme))
-				fieldsChanged = true;
-			bX += fW + 4.0f;
-
-			const Wui::WuiRect bR { bX, inspY, fW, 24.0f };
-			Wui::Tooltip(ctx, bR, "Right border");
-			if (Wui::DragFloat(ctx, Wui::HashId("atlas.field.border_r"), bR, m_EditBorderR, 1.0f, 0.0f, 512.0f, theme))
-				fieldsChanged = true;
-			bX += fW + 4.0f;
-
-			const Wui::WuiRect bT { bX, inspY, fW, 24.0f };
-			Wui::Tooltip(ctx, bT, "Top border");
-			if (Wui::DragFloat(ctx, Wui::HashId("atlas.field.border_t"), bT, m_EditBorderT, 1.0f, 0.0f, 512.0f, theme))
-				fieldsChanged = true;
-			bX += fW + 4.0f;
-
-			const Wui::WuiRect bB { bX, inspY, fW, 24.0f };
-			Wui::Tooltip(ctx, bB, "Bottom border");
-			if (Wui::DragFloat(ctx, Wui::HashId("atlas.field.border_b"), bB, m_EditBorderB, 1.0f, 0.0f, 512.0f, theme))
-				fieldsChanged = true;
-
+			label(layout.Border.Label, borderLabel);
+			fieldsChanged |= number("atlas.field.border_l", layout.Border.Fields[0], m_EditBorderL, 1, 0, 512,
+				Wui::Tr("panel.atlas.left", "Left border"), Wui::Tr("panel.atlas.left.tip", "Left 9-slice border in pixels (0-512, default 0)."));
+			fieldsChanged |= number("atlas.field.border_r", layout.Border.Fields[1], m_EditBorderR, 1, 0, 512,
+				Wui::Tr("panel.atlas.right", "Right border"), Wui::Tr("panel.atlas.right.tip", "Right 9-slice border in pixels (0-512, default 0)."));
+			fieldsChanged |= number("atlas.field.border_t", layout.Border.Fields[2], m_EditBorderT, 1, 0, 512,
+				Wui::Tr("panel.atlas.top", "Top border"), Wui::Tr("panel.atlas.top.tip", "Top 9-slice border in pixels (0-512, default 0)."));
+			fieldsChanged |= number("atlas.field.border_b", layout.Border.Fields[3], m_EditBorderB, 1, 0, 512,
+				Wui::Tr("panel.atlas.bottom_border", "Bottom border"), Wui::Tr("panel.atlas.bottom_border.tip", "Bottom 9-slice border in pixels (0-512, default 0)."));
 			if (fieldsChanged)
 			{
 				m_Dirty = true;
 				CommitToSelected();
 			}
-			inspY += 30.0f;
-		}
-		else
-		{
-			Wui::LiteralLabel(ctx, { rightCol.X + 12, inspY + 8, rightCol.W - 24, 24 },
-				readOnly ? lockedTip : "Select a slice in the list on the left, or click [+ Add Slice]", theme.TextMuted, theme.FontSizeSmall);
-			inspY += 60.0f;
 		}
 
-		// 4. Visual Slice & 9-Slice Preview Canvas
-		float canvasY = inspY + 8.0f;
-		float canvasH = (rightCol.Y + rightCol.H - 26.0f) - canvasY;
-		if (canvasH > 50.0f)
+		const auto& canvasBox = layout.Canvas;
+		Wui::PanelBackground(ctx, canvasBox, theme.PanelBg, theme.Radius);
+		const auto preview = selected && !m_EditName.empty()
+			? Wui::TrFormat("panel.atlas.preview_name", "Slice Preview · {name}", {{"name", m_EditName}})
+			: Wui::Tr("panel.atlas.preview", "Slice Preview");
+		Wui::LiteralLabel(ctx, {canvasBox.X + pad, canvasBox.Y, canvasBox.W - 2 * pad, height}, preview, theme.Accent, theme.FontSizeSmall);
+		const WuiRect innerCanvas {canvasBox.X + gap, canvasBox.Y + height, canvasBox.W - 2 * gap, canvasBox.H - 2 * height};
+		Wui::DrawPanelSurface(ctx, innerCanvas, theme);
+
+		if (selected && innerCanvas.W > 3 * pad)
 		{
-			const Wui::WuiRect canvasBox { rightCol.X + 8.0f, canvasY, rightCol.W - 16.0f, canvasH };
-			Wui::PanelBackground(ctx, canvasBox, theme.PanelBg, 3.0f);
+			const float sliceW = m_EditRectW > 0.0f ? m_EditRectW : 32.0f;
+			const float sliceH = m_EditRectH > 0.0f ? m_EditRectH : 32.0f;
 
-			std::string sliceName = (m_SelectedIndex >= 0 && !m_EditName.empty()) ? m_EditName : "(none)";
-			Wui::Label(ctx, { canvasBox.X + 10.0f, canvasBox.Y + 6.0f }, "Slice Preview · " + sliceName, theme.Accent, 12.0f);
+			const float maxDrawW = innerCanvas.W - 3 * pad;
+			const float maxDrawH = innerCanvas.H - 3 * pad;
+			float scale = std::min(maxDrawW / sliceW, maxDrawH / sliceH);
+			if (scale > 1.0f) scale = std::floor(scale);
 
-			const Wui::WuiRect innerCanvas { canvasBox.X + 6.0f, canvasBox.Y + 24.0f, canvasBox.W - 12.0f, canvasBox.H - 30.0f };
-			Wui::DrawPanelSurface(ctx, innerCanvas, theme);
+			const float drawW = sliceW * scale;
+			const float drawH = sliceH * scale;
+			const Wui::WuiRect imgRect {
+				innerCanvas.X + (innerCanvas.W - drawW) * 0.5f,
+				innerCanvas.Y + (innerCanvas.H - drawH) * 0.5f,
+				drawW,
+				drawH
+			};
 
-			if (m_SelectedIndex >= 0 && m_Atlas)
 			{
-				const float sliceW = m_EditRectW > 0.0f ? m_EditRectW : 32.0f;
-				const float sliceH = m_EditRectH > 0.0f ? m_EditRectH : 32.0f;
-
-				const float maxDrawW = innerCanvas.W - 24.0f;
-				const float maxDrawH = innerCanvas.H - 24.0f;
-				float scale = std::min(maxDrawW / sliceW, maxDrawH / sliceH);
-				if (scale > 1.0f) scale = std::floor(scale);
-				scale = std::max(scale, 0.1f);
-
-				const float drawW = sliceW * scale;
-				const float drawH = sliceH * scale;
-				const Wui::WuiRect imgRect {
-					innerCanvas.X + (innerCanvas.W - drawW) * 0.5f,
-					innerCanvas.Y + (innerCanvas.H - drawH) * 0.5f,
-					drawW,
-					drawH
-				};
-
+				Wui::ClipScope clip(ctx, innerCanvas);
 				if (m_UiTextureId != 0 && m_Atlas->GetWidth() > 0 && m_Atlas->GetHeight() > 0)
 				{
 					const float invW = 1.0f / static_cast<float>(m_Atlas->GetWidth());
@@ -1111,7 +1224,7 @@ namespace World
 				// 9-Slice Guidelines (green overlay lines)
 				if (m_EditBorderL > 0.0f || m_EditBorderR > 0.0f || m_EditBorderT > 0.0f || m_EditBorderB > 0.0f)
 				{
-					const Wui::WuiColor guideCol { 0.25f, 0.95f, 0.40f, 0.85f };
+					const auto guideCol = theme.Success;
 					if (m_EditBorderL > 0.0f)
 					{
 						float lx = imgRect.X + m_EditBorderL * scale;
@@ -1137,27 +1250,30 @@ namespace World
 				// Pivot Crosshair (cyan cross)
 				const float pvScreenX = imgRect.X + m_EditPivotX * imgRect.W;
 				const float pvScreenY = imgRect.Y + (1.0f - m_EditPivotY) * imgRect.H;
-				const Wui::WuiColor pvCol { 0.15f, 0.95f, 0.95f, 1.0f };
+				const auto pvCol = theme.Info;
 				Wui::LineSegment(ctx, { pvScreenX - 8.0f, pvScreenY }, { pvScreenX + 8.0f, pvScreenY }, pvCol, 1.5f);
 				Wui::LineSegment(ctx, { pvScreenX, pvScreenY - 8.0f }, { pvScreenX, pvScreenY + 8.0f }, pvCol, 1.5f);
-
-				// Bottom Tag
-				std::ostringstream tagStr;
-				tagStr << static_cast<int>(sliceW) << " x " << static_cast<int>(sliceH) << " px ("
-					   << static_cast<int>(scale) << "x scale) - anchor: (" << std::fixed << std::setprecision(2) << m_EditPivotX
-					   << ", " << m_EditPivotY << ")";
-				if (m_EditBorderL > 0.0f || m_EditBorderR > 0.0f || m_EditBorderT > 0.0f || m_EditBorderB > 0.0f)
-				{
-					tagStr << " - 9-slice: [" << static_cast<int>(m_EditBorderL) << ", " << static_cast<int>(m_EditBorderR)
-						   << ", " << static_cast<int>(m_EditBorderT) << ", " << static_cast<int>(m_EditBorderB) << "]";
-				}
-				Wui::Label(ctx, { innerCanvas.X + 8.0f, innerCanvas.Y + innerCanvas.H - 16.0f }, tagStr.str(), theme.TextMuted, 10.0f);
 			}
-		}
 
-		// Status Feedback Bar
-		const Wui::WuiRect statusRect { rightCol.X + 12.0f, rightCol.Y + rightCol.H - 22.0f, rightCol.W - 24.0f, 18.0f };
-		Wui::LiteralLabel(ctx, statusRect, m_StatusFeedback, theme.TextMuted, theme.FontSizeCaption);
+			std::ostringstream zoom, pivot;
+			zoom << std::setprecision(3) << scale;
+			pivot << std::fixed << std::setprecision(2) << m_EditPivotX << ", " << m_EditPivotY;
+			auto tag = Wui::TrFormat("panel.atlas.preview_info", "{width} x {height} px · Zoom {scale}x · Pivot ({pivot})",
+				{{"width", std::to_string(static_cast<int>(sliceW))}, {"height", std::to_string(static_cast<int>(sliceH))},
+				 {"scale", zoom.str()}, {"pivot", pivot.str()}});
+			if (m_EditBorderL > 0 || m_EditBorderR > 0 || m_EditBorderT > 0 || m_EditBorderB > 0)
+			{
+				std::ostringstream borders;
+				borders << m_EditBorderL << ", " << m_EditBorderR << ", " << m_EditBorderT << ", " << m_EditBorderB;
+				tag += Wui::TrFormat("panel.atlas.preview_border", " · 9-slice [{border}] px", {{"border", borders.str()}});
+			}
+			Wui::LiteralLabel(ctx, {canvasBox.X + pad, innerCanvas.Y + innerCanvas.H, canvasBox.W - 2 * pad, height},
+				tag, theme.TextMuted, theme.FontSizeSmall);
+		}
+		Wui::EndScrollArea(ctx);
+
+		const WuiRect statusRect {viewport.X, viewport.Y + viewport.H, viewport.W, footerH};
+		Wui::LiteralLabel(ctx, statusRect, m_StatusFeedback(), theme.TextMuted, theme.FontSizeSmall);
 	}
 }
 

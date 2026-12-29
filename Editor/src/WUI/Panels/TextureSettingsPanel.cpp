@@ -9,8 +9,38 @@ using namespace TextureSettingsPanelDetail;
 
 namespace TextureSettingsPanelDetail
 {
+float TextureActionBarHeight(const Wui::WuiContext& ctx, const Wui::WuiTheme& theme, float width);
+
 namespace
 {
+	struct SourceActions
+	{
+		std::string Label = Wui::Tr("panel.texture.source", "Import source");
+		std::string Browse = Wui::Tr("panel.texture.source.browse", "Replace…");
+		std::string Reveal = Wui::Tr("panel.texture.source.reveal", "Show in Explorer");
+		float BrowseWidth = 0.0f;
+		float RevealWidth = 0.0f;
+		bool StackLabel = false;
+		bool StackButtons = false;
+
+		SourceActions(const Wui::WuiContext& ctx, const Wui::WuiTheme& theme, float width)
+		{
+			const auto buttonWidth = [&](const std::string& text)
+			{
+				return std::ceil(ctx.MeasureTextWidth(text, theme.FontSizeTitle)) + 2.0f * theme.Pad;
+			};
+			BrowseWidth = buttonWidth(Browse);
+			RevealWidth = buttonWidth(Reveal);
+			const float buttonsWidth = BrowseWidth + theme.PadSmall + RevealWidth;
+			StackButtons = buttonsWidth > width;
+			StackLabel = buttonsWidth + theme.PadSmall + ctx.MeasureTextWidth(Label, theme.FontSizeBody) > width;
+			if (StackButtons)
+				BrowseWidth = RevealWidth = width;
+			else if (StackLabel)
+				BrowseWidth += width - buttonsWidth;
+		}
+	};
+
 	std::string ThemeReadOnlyHint()
 	{
 		return Wui::Tr("panel.theme.asset_read_only", "This theme asset is read-only. Copy it to a writable project folder to edit it.");
@@ -115,9 +145,10 @@ std::string EllipsizeToWidth(const Wui::WuiContext& ctx, std::string_view text, 
 			std::string result(text);
 			while (!result.empty())
 			{
-				result.pop_back();
-				while (!result.empty() && (static_cast<unsigned char>(result.back()) & 0xC0u) == 0x80u)
-					result.pop_back();
+				size_t cut = result.size() - 1;
+				while (cut > 0 && (static_cast<unsigned char>(result[cut]) & 0xC0u) == 0x80u)
+					--cut;
+				result.resize(cut);
 				if (ctx.MeasureTextWidth(result + "…", fontSize) <= maxWidth)
 					return result + "…";
 			}
@@ -1109,13 +1140,14 @@ bool TextureSettingsPanel::UploadArtifactPreview(const std::vector<uint8_t>& byt
 		const Rhi::Format format = PreviewDisplayFormat(header.Format);
 		if (format == Rhi::Format::Undefined)
 		{
-			m_PreviewDetail = std::string("artifact format has no preview mapping: ")
-				+ TextureBlockFormatName(header.Format);
+			m_PreviewDetail = Wui::TrFormat("panel.texture.preview.unsupported_format",
+				"No preview available for {format}", { { "format", TextureBlockFormatName(header.Format) } });
 			return false;
 		}
 		if (IsBlockCompressed(header.Format) && !device->GetCapabilities().TextureCompressionBC)
 		{
-			m_PreviewDetail = "device does not support BC texture compression";
+			m_PreviewDetail = Wui::Tr("panel.texture.preview.unsupported_bc",
+				"The device does not support BC texture compression");
 			return false;
 		}
 		uint32_t mipLevels = std::max(1u, std::min(header.MipCount,
@@ -1130,7 +1162,7 @@ bool TextureSettingsPanel::UploadArtifactPreview(const std::vector<uint8_t>& byt
 		Rhi::Handle<Rhi::Texture> texture = device->CreateTexture(desc);
 		if (!texture)
 		{
-			m_PreviewDetail = "creating the preview texture failed";
+			m_PreviewDetail = Wui::Tr("panel.texture.preview.create_failed", "Could not create the preview texture");
 			return false;
 		}
 		for (uint32_t mip = 0; mip < mipLevels; ++mip)
@@ -1139,7 +1171,8 @@ bool TextureSettingsPanel::UploadArtifactPreview(const std::vector<uint8_t>& byt
 			const uint64_t begin = static_cast<uint64_t>(kTextureArtifactHeaderSize) + entry.Offset;
 			if (entry.Size == 0 || begin + entry.Size > bytes.size())
 			{
-				m_PreviewDetail = "artifact mip " + std::to_string(mip) + " is out of range";
+				m_PreviewDetail = Wui::TrFormat("panel.texture.preview.invalid_mip",
+					"Artifact mip level {level} is out of range", { { "level", std::to_string(mip) } });
 				Renderer::QueueRelease([texture]() {});
 				return false;
 			}
@@ -1285,7 +1318,7 @@ void TextureSettingsPanel::PumpPreviewBake(){
 						{
 							m_PreviewState = PreviewState::Failed;
 							if (m_PreviewDetail.empty())
-								m_PreviewDetail = "preview upload failed";
+								m_PreviewDetail = Wui::Tr("panel.texture.preview.upload_failed", "Preview upload failed");
 							WLD_CORE_WARN("[tex-preview] preview upload failed for '{0}': {1}",
 								m_SourceLogical, m_PreviewDetail);
 						}
@@ -1316,7 +1349,7 @@ void TextureSettingsPanel::PumpPreviewBake(){
 				m_PreviewDetail = m_LegacyAsset
 					? Wui::Tr("panel.texture.preview.no_bytes",
 						"no embedded source bytes (old-style settings file: re-import the image)")
-					: "no source image";
+					: Wui::Tr("panel.texture.status.no_source", "Source image not found");
 			}
 			else
 			{
@@ -1512,14 +1545,15 @@ void TextureSettingsPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& re
 		float y = rect.Y + theme.Pad;
 		DrawHeader(ctx, theme, host, rect, y);
 
-		const float actionsHeight = theme.ControlHeight + theme.Pad * 2.0f;
+		const float actionsHeight = TextureActionBarHeight(ctx, theme, rect.W);
 		const Wui::WuiRect actionsRect { rect.X, rect.Y + rect.H - actionsHeight, rect.W, actionsHeight };
 		const Wui::WuiRect bodyRect { rect.X, y, rect.W,
 			std::max(0.0f, actionsRect.Y - y - theme.PadSmall) };
 
 		if (bodyRect.W < 620.0f)
 		{
-			const float previewH = std::min(std::max(150.0f, std::floor(bodyRect.H * 0.5f)), bodyRect.H);
+			const float previewH = std::min(std::max(0.0f, bodyRect.H - FieldRowHeight(theme) - theme.PadSmall),
+				std::max(152.0f, std::floor(bodyRect.H * 0.5f)));
 			const Wui::WuiRect previewRect { bodyRect.X, bodyRect.Y, bodyRect.W, previewH };
 			const Wui::WuiRect columnRect { bodyRect.X, bodyRect.Y + previewH + theme.PadSmall, bodyRect.W,
 				std::max(0.0f, bodyRect.H - previewH - theme.PadSmall) };
@@ -1598,15 +1632,16 @@ void TextureSettingsPanel::DrawHeader(Wui::WuiContext& ctx, const Wui::WuiTheme&
 			node.Label = badgeText;
 			node.Value = badgeValue;
 			node.Tooltip = ArtifactSummary();
+			Wui::Tooltip(ctx, badgeRect, node.Tooltip);
 			node.Rect = badgeRect;
 			node.Enabled = true;
 			node.Interactive = false;
 			Wui::WuiAccessibility::Get().Register(node);
 		}
 
-		const std::string title = EllipsizeToWidth(ctx, m_AssetLogical,
-			std::max(0.0f, width - badgeW - theme.Pad), theme.FontSizeTitle);
-		Wui::Label(ctx, { x, y }, title, theme.Text, theme.FontSizeTitle);
+		const float titleWidth = std::max(0.0f, width - badgeW - theme.Pad);
+		const Wui::WuiRect titleRect { x, y, titleWidth, theme.FontSizeTitle };
+		Wui::LiteralLabel(ctx, titleRect, m_AssetLogical, theme.Text, theme.FontSizeTitle);
 		y += theme.FontSizeTitle + theme.PadSmall;
 
 		if (ctx.Persist<bool>(Wui::HashId("texture.theme.read_only"), false))
@@ -1620,9 +1655,8 @@ void TextureSettingsPanel::DrawHeader(Wui::WuiContext& ctx, const Wui::WuiTheme&
 		}
 		if (!m_LoadError.empty())
 		{
-			Wui::Label(ctx, { x, y },
-				EllipsizeToWidth(ctx, m_LoadError, width, theme.FontSizeSmall), theme.Danger,
-				theme.FontSizeSmall);
+			Wui::LiteralLabel(ctx, { x, y, width, theme.FontSizeSmall + theme.PadSmall },
+				m_LoadError, theme.Danger, theme.FontSizeSmall);
 			y += theme.FontSizeSmall + theme.PadSmall;
 		}
 	}
@@ -1632,15 +1666,28 @@ void TextureSettingsPanel::DrawPreviewArea(Wui::WuiContext& ctx, const Wui::WuiT
 		(void)host;
 		if (rect.W <= 8.0f || rect.H <= 8.0f)
 			return;
-		const float toolbarH = std::max(theme.ControlHeight, 24.0f);
+		const auto fitLabel = Wui::Tr("panel.texture.preview.fit", "Fit");
+		const auto oneToOneLabel = Wui::Tr("panel.texture.preview.one_to_one", "1:1");
+		const float rowHeight = theme.ControlHeight;
+		const float gap = theme.PadSmall;
+		const float buttonW = std::min((rect.W - gap) * 0.5f,
+			std::ceil(std::max(ctx.MeasureTextWidth(fitLabel, theme.FontSizeTitle),
+				ctx.MeasureTextWidth(oneToOneLabel, theme.FontSizeTitle))) + 2.0f * theme.Pad);
+		const float channelMin = 5.0f * (std::ceil(ctx.MeasureTextWidth("RGB", theme.FontSizeSmall)) + 2.0f * theme.Pad);
+		const float inlineSpace = rect.W - 2.0f * buttonW - 2.0f * gap;
+		const bool stacked = inlineSpace < channelMin;
+		const float toolbarH = stacked ? 2.0f * rowHeight + gap : rowHeight;
+		if (rect.H < toolbarH)
+			return;
 		const float statusH = (theme.FontSizeSmall + 3.0f) * 3.0f + theme.PadSmall;
 		const float imageH = std::max(0.0f, rect.H - toolbarH - statusH - theme.PadSmall * 2.0f);
 		const Wui::WuiRect toolbarRect { rect.X, rect.Y, rect.W, toolbarH };
 		const Wui::WuiRect imageRect { rect.X, rect.Y + toolbarH + theme.PadSmall, rect.W, imageH };
 		const Wui::WuiRect statusRect { rect.X, imageRect.Y + imageRect.H + theme.PadSmall, rect.W, statusH };
 
-		const float channelW = std::clamp(rect.W * 0.4f, 140.0f, 260.0f);
-		const Wui::WuiRect channelRect { toolbarRect.X, toolbarRect.Y, channelW, toolbarH };
+		const float channelW = stacked ? rect.W : std::min(inlineSpace,
+			std::max(channelMin, std::min(rect.W * 0.4f, 260.0f)));
+		const Wui::WuiRect channelRect { toolbarRect.X, toolbarRect.Y, channelW, rowHeight };
 		const std::vector<std::string> options { "RGB", "R", "G", "B", "A" };
 		int selected = static_cast<int>(m_Channel);
 		if (Wui::Segmented(ctx, Wui::HashId("texture.preview.channels"), channelRect, options, selected, theme)
@@ -1659,13 +1706,13 @@ void TextureSettingsPanel::DrawPreviewArea(Wui::WuiContext& ctx, const Wui::WuiT
 		const PreviewZoomRange zoomRange = PreviewZoomFor(imageRect, m_Shown.Valid ? m_Shown.Width : 0,
 			m_Shown.Valid ? m_Shown.Height : 0);
 		m_ZoomFactor = std::clamp(m_ZoomFactor, zoomRange.MinFactor, zoomRange.MaxFactor);
-		const float buttonW = std::clamp(toolbarRect.W * 0.08f, 38.0f, 56.0f);
+		const float buttonY = toolbarRect.Y + toolbarH - rowHeight;
 		const float oneToOneX = toolbarRect.X + toolbarRect.W - buttonW;
 		const float fitX = oneToOneX - buttonW - theme.PadSmall;
-		const Wui::WuiRect fitRect { fitX, toolbarRect.Y, buttonW, toolbarH };
-		const Wui::WuiRect oneToOneRect { oneToOneX, toolbarRect.Y, buttonW, toolbarH };
+		const Wui::WuiRect fitRect { fitX, buttonY, buttonW, rowHeight };
+		const Wui::WuiRect oneToOneRect { oneToOneX, buttonY, buttonW, rowHeight };
 		if (Wui::ButtonEx(ctx, Wui::HashId("texture.preview.fit"), fitRect,
-				Wui::Tr("panel.texture.preview.fit", "Fit"), theme, true, false,
+				fitLabel, theme, true, false,
 				Wui::Tr("panel.texture.preview.fit.tooltip",
 					"Fit the whole texture into the preview (double-clicking the image does the same).")))
 		{
@@ -1676,7 +1723,7 @@ void TextureSettingsPanel::DrawPreviewArea(Wui::WuiContext& ctx, const Wui::WuiT
 				m_Ctx->RecordOp("texture", "preview-zoom", m_AssetLogical, "fit");
 		}
 		if (Wui::ButtonEx(ctx, Wui::HashId("texture.preview.one_to_one"), oneToOneRect,
-				Wui::Tr("panel.texture.preview.one_to_one", "1:1"), theme, true, false,
+				oneToOneLabel, theme, true, false,
 				Wui::Tr("panel.texture.preview.one_to_one.tooltip",
 					"One texture pixel per screen pixel (clamped to this preview's zoom range).")))
 		{
@@ -1691,10 +1738,10 @@ void TextureSettingsPanel::DrawPreviewArea(Wui::WuiContext& ctx, const Wui::WuiT
 		char zoomBuffer[32] = {};
 		std::snprintf(zoomBuffer, sizeof(zoomBuffer), "%.2f×", zoom);
 		const float zoomRight = fitRect.X - theme.Pad;
-		const float zoomLeft = channelRect.X + channelRect.W + theme.Pad;
+		const float zoomLeft = stacked ? toolbarRect.X : channelRect.X + channelRect.W + theme.Pad;
 		const float zoomW = std::max(0.0f, std::min(std::max(56.0f, toolbarRect.W * 0.16f),
 			zoomRight - zoomLeft));
-		const Wui::WuiRect zoomRect { zoomRight - zoomW, toolbarRect.Y, zoomW, toolbarH };
+		const Wui::WuiRect zoomRect { zoomRight - zoomW, buttonY, zoomW, rowHeight };
 		if (zoomRect.W > 4.0f)
 			Wui::Label(ctx, { zoomRect.X + theme.PadSmall,
 					zoomRect.Y + (zoomRect.H - theme.FontSizeSmall) * 0.5f },
@@ -1720,9 +1767,11 @@ void TextureSettingsPanel::DrawPreviewArea(Wui::WuiContext& ctx, const Wui::WuiT
 			Wui::WuiAccessibility::Get().Register(node);
 		}
 
-		DrawPreviewImage(ctx, theme, imageRect);
+		if (imageRect.H > 0.0f)
+			DrawPreviewImage(ctx, theme, imageRect);
 		float statusY = statusRect.Y;
-		DrawPreviewStatus(ctx, theme, statusRect, statusY);
+		if (statusRect.Y + statusRect.H <= rect.Y + rect.H)
+			DrawPreviewStatus(ctx, theme, statusRect, statusY);
 	}
 
 
@@ -1846,14 +1895,14 @@ void TextureSettingsPanel::DrawPreviewImage(Wui::WuiContext& ctx, const Wui::Wui
 void TextureSettingsPanel::DrawPreviewStatus(Wui::WuiContext& ctx, const Wui::WuiTheme& theme, const Wui::WuiRect& rect, float& y){
 		const float x = rect.X;
 		const float width = std::max(0.0f, rect.W);
-		Wui::Label(ctx, { x, y }, EllipsizeToWidth(ctx, PreviewSummary(), width, theme.FontSizeSmall),
-			theme.Text, theme.FontSizeSmall);
+		Wui::LiteralLabel(ctx, { x, y, width, theme.FontSizeSmall + 3.0f },
+			PreviewSummary(), theme.Text, theme.FontSizeSmall);
 		y += theme.FontSizeSmall + 3.0f;
 		const Wui::WuiColor stateColor = m_PreviewState == PreviewState::Failed ? theme.Danger
 			: (m_PreviewState == PreviewState::Baked ? theme.Success : theme.Warning);
 		const std::string stateText = PreviewStateText();
-		Wui::Label(ctx, { x, y }, EllipsizeToWidth(ctx, stateText, width, theme.FontSizeSmall),
-			stateColor, theme.FontSizeSmall);
+		Wui::LiteralLabel(ctx, { x, y, width, theme.FontSizeSmall + 3.0f },
+			stateText, stateColor, theme.FontSizeSmall);
 		{
 			Wui::WuiAccessNode node;
 			node.Id = Wui::HashId("texture.preview.state");
@@ -1885,8 +1934,8 @@ void TextureSettingsPanel::DrawPreviewStatus(Wui::WuiContext& ctx, const Wui::Wu
 			hint = Wui::Tr("panel.texture.preview.keep_hint",
 				"Keeping the last usable preview; edit a setting to retry.");
 		if (!hint.empty())
-			Wui::Label(ctx, { x, y }, EllipsizeToWidth(ctx, hint, width, theme.FontSizeCaption),
-				theme.TextDisabled, theme.FontSizeCaption);
+			Wui::LiteralLabel(ctx, { x, y, width, theme.FontSizeCaption + 3.0f },
+				hint, theme.TextDisabled, theme.FontSizeCaption);
 	}
 
 
@@ -1896,15 +1945,32 @@ void TextureSettingsPanel::DrawPropertiesColumn(Wui::WuiContext& ctx, const Wui:
 			return;
 		const float rowH = FieldRowHeight(theme);
 		const float statusLine = theme.FontSizeSmall + 3.0f;
-		const float contentHeight = theme.Pad * 2.0f + rowH + theme.FontSizeCaption + theme.PadSmall
-			+ (m_SourceError.empty() ? 0.0f : theme.FontSizeCaption + 3.0f)
-			+ rowH * 11.0f + statusLine * 4.0f;
+		const bool showDirty = m_Dirty && !ctx.Persist<bool>(Wui::HashId("texture.theme.read_only"), false);
+		const int statusLines = 1 + int(showDirty) + int(m_DiskChanged) + int(!m_Status.empty());
+		const auto measureContent = [&](float width)
+		{
+			const SourceActions actions(ctx, theme, width);
+			const int extraRows = int(actions.StackLabel) + int(actions.StackButtons);
+			return theme.Pad * 2.0f + rowH + theme.FontSizeCaption + 2.0f * theme.PadSmall
+				+ extraRows * (theme.ControlHeight + theme.PadSmall)
+				+ (m_SourceError.empty() ? 0.0f : theme.FontSizeCaption + 3.0f)
+				+ rowH * 11.0f + statusLine * statusLines;
+		};
+		Wui::WuiRect fields = rect;
+		float contentHeight = measureContent(fields.W);
+		if (contentHeight > rect.H)
+		{
+			fields.W = std::max(0.0f, rect.W - theme.Pad - theme.PadSmall);
+			contentHeight = measureContent(fields.W);
+			Wui::ScrollBar(ctx, Wui::HashId("texture.fields.scrollbar"),
+				{ rect.X + rect.W - theme.Pad, rect.Y, theme.Pad, rect.H }, contentHeight, rect.H, m_Scroll, theme, false);
+		}
 		Wui::BeginScrollArea(ctx, rect, contentHeight, m_Scroll, theme,
 			Wui::HashId("texture.fields.scroll"));
-		float y = rect.Y + theme.Pad;
-		y = DrawSourceRow(ctx, theme, rect, y);
-		y = DrawFields(ctx, theme, rect, y);
-		y = DrawStatusLine(ctx, theme, rect, y);
+		float y = rect.Y + theme.Pad - m_Scroll;
+		y = DrawSourceRow(ctx, theme, fields, y);
+		y = DrawFields(ctx, theme, fields, y);
+		DrawStatusLine(ctx, theme, fields, y);
 		Wui::EndScrollArea(ctx);
 	}
 
@@ -1913,29 +1979,31 @@ float TextureSettingsPanel::DrawSourceRow(Wui::WuiContext& ctx, const Wui::WuiTh
 		const bool readOnly = ctx.Persist<bool>(Wui::HashId("texture.theme.read_only"), false);
 		const float x = rect.X;
 		const float width = rect.W;
-		const float buttonW = std::clamp(width * 0.5f, 96.0f, 150.0f);
-		const float browseW = std::clamp(width * 0.24f, 64.0f, 92.0f);
-		const float revealW = std::max(64.0f, buttonW - browseW * 0.35f);
-		const float rightButtonsW = browseW + theme.PadSmall + revealW;
-		const Wui::WuiRect labelRect { x, y, std::max(0.0f, width - rightButtonsW - theme.PadSmall),
+		const SourceActions actions(ctx, theme, width);
+		const float buttonsWidth = actions.BrowseWidth + theme.PadSmall + actions.RevealWidth;
+		const Wui::WuiRect labelRect { x, y, actions.StackLabel ? width : width - buttonsWidth - theme.PadSmall,
 			theme.ControlHeight };
 		Wui::Label(ctx, { labelRect.X, y + (theme.ControlHeight - theme.FontSizeBody) * 0.5f },
-			EllipsizeToWidth(ctx, Wui::Tr("panel.texture.source", "Import source"), labelRect.W,
-				theme.FontSizeBody),
+			EllipsizeToWidth(ctx, actions.Label, labelRect.W, theme.FontSizeBody),
 			theme.TextMuted, theme.FontSizeBody);
 		Wui::Tooltip(ctx, labelRect, readOnly ? ThemeReadOnlyHint() : Wui::Tr("panel.texture.source.tooltip",
 			"Optional: content-root relative path of the image this single-file asset was imported "
 			"from. The asset stores the source bytes itself, so an empty path (or a source image that "
 			"moved away) still works; type a path and press Apply to re-embed that image."));
-		const Wui::WuiRect browseRect { x + width - revealW - theme.PadSmall - browseW, y, browseW, theme.ControlHeight };
-		const Wui::WuiRect revealRect { x + width - revealW, y, revealW, theme.ControlHeight };
+		if (actions.StackLabel)
+			y += theme.ControlHeight + theme.PadSmall;
+		const Wui::WuiRect browseRect { actions.StackLabel ? x : x + width - buttonsWidth, y,
+			actions.BrowseWidth, theme.ControlHeight };
+		if (actions.StackButtons)
+			y += theme.ControlHeight + theme.PadSmall;
+		const Wui::WuiRect revealRect { x + width - actions.RevealWidth, y, actions.RevealWidth, theme.ControlHeight };
 		if (Wui::ButtonEx(ctx, Wui::HashId("texture.field.source.browse"), browseRect,
-				Wui::Tr("panel.texture.source.browse", "Replace…"), theme, !readOnly && !m_AssetLogical.empty(), false,
+				actions.Browse, theme, !readOnly && !m_AssetLogical.empty(), false,
 				readOnly ? ThemeReadOnlyHint() : Wui::Tr("panel.texture.source.browse.tooltip",
 					"Pick an external image (.png/.jpg/.tga/.bmp) to re-embed into this .wtex without copying raw images into Content.")))
 		{
 			const std::string picked = FileDialogs::OpenFile(
-				"Images (*.png;*.jpg;*.jpeg;*.tga;*.bmp)\0*.png;*.jpg;*.jpeg;*.tga;*.bmp\0All Files (*.*)\0*.*\0");
+				"PNG / JPEG / TGA / BMP\0*.png;*.jpg;*.jpeg;*.tga;*.bmp\0*.*\0*.*\0");
 			if (!picked.empty())
 			{
 				m_Settings.Source = picked;
@@ -1946,7 +2014,7 @@ float TextureSettingsPanel::DrawSourceRow(Wui::WuiContext& ctx, const Wui::WuiTh
 		}
 		const bool canReveal = !m_SourceLogical.empty();
 		if (Wui::ButtonEx(ctx, Wui::HashId("texture.field.source.reveal"), revealRect,
-				Wui::Tr("panel.texture.source.reveal", "Show in Explorer"), theme, canReveal, false,
+				actions.Reveal, theme, canReveal, false,
 				canReveal
 					? Wui::Tr("panel.texture.source.reveal.tooltip",
 						"Reveal this texture in Windows Explorer (/select): a single-file asset points at "
@@ -1961,7 +2029,7 @@ float TextureSettingsPanel::DrawSourceRow(Wui::WuiContext& ctx, const Wui::WuiTh
 		y += theme.ControlHeight + theme.PadSmall;
 
 		Wui::TextFieldA11y a11y;
-		a11y.Label = Wui::Tr("panel.texture.source", "Import source");
+		a11y.Label = actions.Label;
 		a11y.Placeholder = Wui::Tr("panel.texture.source.placeholder",
 			"(embedded bytes — optional import source)");
 		const auto sourceId = Wui::HashId("texture.field.source");
@@ -1997,16 +2065,20 @@ float TextureSettingsPanel::DrawSourceRow(Wui::WuiContext& ctx, const Wui::WuiTh
 			}
 		}
 
+		auto& formLanguage = ctx.Persist<uint32_t>(Wui::HashId("texture.source.form.language"), 0);
+		if (formLanguage != Wui::LocalizationGeneration())
+		{
+			formLanguage = Wui::LocalizationGeneration();
+			m_AssetFormNote.clear();
+		}
 		std::string form;
 		std::string formCode;
 		if (m_Container)
 		{
 			formCode = "container";
-			form = m_AssetFormNote.empty()
-				? Wui::TrFormat("panel.texture.form.container",
-					"Single-file asset: {bytes} bytes embedded; the import source is optional.",
-					{ { "bytes", std::to_string(m_Payload.size()) } })
-				: m_AssetFormNote;
+			form = m_AssetFormNote.empty() ? Wui::TrFormat("panel.texture.form.container",
+				"Single-file asset: {bytes} bytes embedded; the import source is optional.",
+				{ { "bytes", std::to_string(m_Payload.size()) } }) : m_AssetFormNote;
 			if (!m_ImportSourceLogical.empty())
 				form += "  " + Wui::TrFormat("panel.texture.source.import_on_disk",
 					"Import source on disk: {path}",
@@ -2015,11 +2087,13 @@ float TextureSettingsPanel::DrawSourceRow(Wui::WuiContext& ctx, const Wui::WuiTh
 		else if (m_LegacyAsset)
 		{
 			formCode = m_SourceLogical.empty() ? "legacy-broken" : "legacy";
-			form = readOnly ? ThemeReadOnlyHint() : m_AssetFormNote.empty()
-				? Wui::Tr("panel.texture.form.legacy",
+			form = readOnly ? ThemeReadOnlyHint() : !m_AssetFormNote.empty() ? m_AssetFormNote : m_SourceLogical.empty()
+				? Wui::Tr("panel.texture.form.legacy_broken",
+					"Old-style settings file: no embedded source bytes and no source image — re-import "
+					"the image to get a single-file asset.")
+				: Wui::Tr("panel.texture.form.legacy",
 					"Old-style settings file (no embedded bytes). Press Apply to re-import it as a "
-					"single-file asset.")
-				: m_AssetFormNote;
+					"single-file asset.");
 			if (!m_SourceLogical.empty())
 				form += "  " + Wui::TrFormat("panel.texture.source.resolved", "Resolved: {path}",
 					{ { "path", m_SourceLogical } });
@@ -2036,6 +2110,7 @@ float TextureSettingsPanel::DrawSourceRow(Wui::WuiContext& ctx, const Wui::WuiTh
 			formCode == "none" ? theme.Danger
 				: (formCode == "legacy" ? theme.Warning : theme.TextDisabled),
 			theme.FontSizeCaption);
+		Wui::Tooltip(ctx, { x, y, width, theme.FontSizeCaption }, form);
 		{
 			Wui::WuiAccessNode node;
 			node.Id = Wui::HashId("texture.source.form");

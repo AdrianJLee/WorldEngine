@@ -29,7 +29,6 @@ namespace World
 	{
 		std::map<std::string, size_t> s_LayoutLocations;
 		constexpr float kToolbarButtonHeight = 24.0f;
-		constexpr float kToolbarHeight = 34.0f;
 		constexpr float kStatusHeight = 28.0f;
 
 		double NowSeconds()
@@ -107,16 +106,6 @@ namespace World
 #endif
 		}
 
-		std::string TruncateUtf8(const std::string& text, std::size_t maxBytes)
-		{
-			if (text.size() <= maxBytes)
-				return text;
-			std::size_t cut = maxBytes;
-			while (cut > 0 && (static_cast<unsigned char>(text[cut]) & 0xC0) == 0x80)
-				--cut;
-			return text.substr(0, cut) + "…";
-		}
-
 		void RegisterReadonlyNode(Wui::WuiId id, const char* kind, const std::string& label,
 			const std::string& value, const Wui::WuiRect& rect)
 		{
@@ -130,25 +119,6 @@ namespace World
 			node.Rect = rect;
 			node.Interactive = false;
 			Wui::WuiAccessibility::Get().Register(node);
-		}
-
-		void DrawDisabledButton(Wui::WuiContext& ctx, Wui::WuiId id, const Wui::WuiRect& rect,
-			const std::string& label, const Wui::WuiTheme& theme)
-		{
-			Wui::WuiAccessNode node;
-			node.Id = id;
-			node.Window = Wui::WuiAccessibility::Get().CurrentWindow();
-			node.Panel = Wui::WuiAccessibility::Get().CurrentPanel();
-			node.Kind = "button";
-			node.Label = label;
-			node.Rect = rect;
-			node.Enabled = false;
-			node.Interactive = false;
-			Wui::WuiAccessibility::Get().Register(node);
-			Wui::PanelBackground(ctx, rect, theme.PanelHeader, 3.0f);
-			Wui::HighlightOutline(ctx, rect, theme.Border, 3.0f, 1.0f);
-			Wui::Label(ctx, { rect.X + 8.0f, rect.Y + (rect.H - 15.0f) * 0.5f }, label,
-				theme.TextMuted, 15.0f);
 		}
 	}
 
@@ -653,31 +623,37 @@ namespace World
 
 		Wui::PanelBackground(ctx, rect, { 0.09f, 0.095f, 0.105f, 1.0f });
 
-		float x = rect.X + 10.0f;
-		const float toolbarY = rect.Y + 6.0f;
-		const auto button = [&](const char* id, float width, const char* label, bool enabled) -> bool
+		const float left = rect.X + theme.Pad;
+		const float width = std::max(0.0f, rect.W - theme.Pad * 2.0f);
+		const float right = left + width;
+		float x = left;
+		float toolbarY = rect.Y + theme.PadSmall;
+		const auto button = [&](const char* id, const std::string& label, bool enabled) -> bool
 		{
-			const Wui::WuiRect bounds { x, toolbarY, width, kToolbarButtonHeight };
-			x += width + 8.0f;
-			if (enabled)
-				return Wui::Button(ctx, Wui::HashId(id), bounds, label, theme);
-			DrawDisabledButton(ctx, Wui::HashId(id), bounds, label, theme);
-			return false;
+			const float buttonW = std::min(width, ctx.MeasureTextWidth(label, theme.FontSizeTitle) + theme.Pad * 2.0f);
+			if (x > left && x + buttonW > right)
+			{
+				x = left;
+				toolbarY += kToolbarButtonHeight + theme.PadSmall;
+			}
+			const Wui::WuiRect bounds { x, toolbarY, buttonW, kToolbarButtonHeight };
+			x += buttonW + theme.PadSmall;
+			return Wui::ButtonEx(ctx, Wui::HashId(id), bounds, label, theme, enabled, false, {});
 		};
 		const bool verify = m_Layout && m_Layout->LastSaveState() == UiDocumentSession::SaveState::AwaitingVerification;
-		if (button("script.save", 74.0f, verify ? Wui::Tr("panel.script.verify", "Verify").c_str() : "Save", !readOnly))
+		if (button("script.save", verify ? Wui::Tr("panel.script.verify", "Verify") : Wui::Tr("panel.script.save", "Save"), !readOnly))
 			ApplySave(host);
-		if (button("script.revert", 80.0f, m_Layout ? "Refresh" : "Revert", !readOnly && m_DiskBacked))
+		if (button("script.revert", m_Layout ? Wui::Tr("panel.script.refresh", "Refresh") : Wui::Tr("panel.script.revert", "Revert"), !readOnly && m_DiskBacked))
 			ApplyReloadFromDisk(host);
-		if (button("script.format", 82.0f, "Format", !readOnly))
+		if (button("script.format", Wui::Tr("panel.script.format", "Format"), !readOnly))
 			ApplyFormat();
-		if (m_Layout && button("script.layout", 88.0f, Wui::Tr("panel.ui_designer.tab.design", "Designer").c_str(), true))
+		if (m_Layout && button("script.layout", Wui::Tr("panel.ui_designer.tab.design", "Designer"), true))
 		{
 			PublishLayoutSource();
 			UiDesignerPanel::RequestOpenPath(m_LogicalPath);
 			host.ActivatePanel("ui_designer");
 		}
-		if (button("script.close", 74.0f, "Close", true))
+		if (button("script.close", Wui::Tr("panel.script.close", "Close"), true))
 			host.CloseEditorPanel(m_PanelId);
 
 		std::string toolbarHint = m_LogicalPath;
@@ -685,15 +661,32 @@ namespace World
 			toolbarHint += Wui::Tr("panel.script.readonly_tag", "   [read-only]");
 		if (m_Layout ? m_Layout->Dirty() : m_Buffer.Dirty())
 			toolbarHint += "   *";
-		Wui::Label(ctx, { x + 4.0f, toolbarY + 4.0f }, TruncateUtf8(toolbarHint, 96),
-			readOnly ? theme.TextMuted : theme.Text, 12.0f);
+		if (right - x < 96.0f)
+		{
+			x = left;
+			toolbarY += kToolbarButtonHeight + theme.PadSmall;
+		}
+		Wui::LiteralLabel(ctx, { x, toolbarY, right - x, kToolbarButtonHeight }, toolbarHint,
+			readOnly ? theme.TextMuted : theme.Text, theme.FontSizeSmall);
+		const float editorTop = toolbarY + kToolbarButtonHeight + theme.PadSmall;
 
-		const Wui::WuiRect statusRect { rect.X + 8.0f, rect.Y + rect.H - kStatusHeight + 4.0f,
-			rect.W - 16.0f, kStatusHeight - 8.0f };
+		const std::string reload = Wui::Tr("panel.script.reload", "Reload");
+		const std::string keep = Wui::Tr("panel.script.keep", "Keep");
+		const float actionW = std::min(std::max(0.0f, (width - theme.PadSmall) * 0.5f),
+			std::max(ctx.MeasureTextWidth(reload, theme.FontSizeTitle), ctx.MeasureTextWidth(keep, theme.FontSizeTitle))
+			+ theme.Pad * 2.0f);
+		const float actionsW = m_ExternalConflict ? actionW * 2.0f + theme.PadSmall : 0.0f;
+		const bool stackActions = m_ExternalConflict && width < actionsW + 160.0f;
+		const float footerH = stackActions ? kStatusHeight * 2.0f : kStatusHeight;
+		const Wui::WuiRect statusRect { left, std::max(editorTop, rect.Y + rect.H - footerH + theme.PadSmall),
+			width, kStatusHeight - 8.0f };
 		const int line = m_Buffer.LineOfOffset(m_Buffer.Caret());
 		const int column = m_Buffer.ColumnOfOffset(m_Buffer.Caret());
-		std::string status = m_LogicalPath + "  Ln " + std::to_string(line + 1) + ", Col "
-			+ std::to_string(column + 1);
+		const std::string position = Wui::TrFormat("panel.script.position", "Ln {line}, Col {column}",
+			{ { "line", std::to_string(line + 1) }, { "column", std::to_string(column + 1) } });
+		// Keep the position token read by the editor automation channel independent of the display language.
+		const std::string positionToken = "Ln " + std::to_string(line + 1) + ", Col " + std::to_string(column + 1);
+		std::string status;
 		if (m_Layout ? m_Layout->Dirty() : m_Buffer.Dirty())
 			status += "  *";
 		if (readOnly)
@@ -701,23 +694,25 @@ namespace World
 		const int zoomPercent = static_cast<int>(std::lround(m_SessionZoom * 100.0f));
 		status += "  " + std::to_string(static_cast<int>(std::lround(m_FontSize * m_SessionZoom))) + "px";
 		if (zoomPercent != 100 || NowSeconds() < m_ZoomIndicatorUntil)
-			status += "  Font " + std::to_string(zoomPercent) + "%";
+			status += "  " + Wui::TrFormat("panel.script.zoom", "Font {zoom}%",
+				{ { "zoom", std::to_string(zoomPercent) } });
 		if (!m_Status.empty())
 			status += "   |   " + m_Status;
-		RegisterReadonlyNode(Wui::HashId("script.status"), "status", "script status", status, statusRect);
-		const float statusTextWidth = m_ExternalConflict ? statusRect.W - 136.0f : statusRect.W;
-		const std::size_t statusBudget = static_cast<std::size_t>(std::max(32.0f, statusTextWidth / 12.0f));
-		Wui::Label(ctx, { statusRect.X + 2.0f, statusRect.Y + 3.0f },
-			TruncateUtf8(status, statusBudget),
-			m_StatusIsError ? theme.Accent : theme.TextMuted, 12.0f);
+		const float statusW = std::max(0.0f, statusRect.W - (stackActions ? 0.0f : actionsW + theme.PadSmall));
+		const Wui::WuiRect statusTextRect { statusRect.X, statusRect.Y, statusW, statusRect.H };
+		RegisterReadonlyNode(Wui::HashId("script.status"), "status", "script status",
+			m_LogicalPath + "  " + positionToken + status, statusTextRect);
+		Wui::LiteralLabel(ctx, statusTextRect, position + status,
+			m_StatusIsError ? theme.Danger : theme.TextMuted, theme.FontSizeSmall);
 
 		if (m_ExternalConflict)
 		{
-			const Wui::WuiRect keepRect { statusRect.X + statusRect.W - 60.0f, statusRect.Y, 56.0f, statusRect.H };
-			const Wui::WuiRect reloadRect { keepRect.X - 66.0f, statusRect.Y, 62.0f, statusRect.H };
-			if (Wui::Button(ctx, Wui::HashId("script.reload_external"), reloadRect, "Reload", theme))
+			const float actionY = statusRect.Y + (stackActions ? kStatusHeight : 0.0f);
+			const Wui::WuiRect keepRect { right - actionW, actionY, actionW, statusRect.H };
+			const Wui::WuiRect reloadRect { right - actionsW, actionY, actionW, statusRect.H };
+			if (Wui::Button(ctx, Wui::HashId("script.reload_external"), reloadRect, reload, theme))
 				ApplyReloadFromDisk(host);
-			if (Wui::Button(ctx, Wui::HashId("script.keep_external"), keepRect, "Keep", theme))
+			if (Wui::Button(ctx, Wui::HashId("script.keep_external"), keepRect, keep, theme))
 			{
 				m_IgnoredFingerprint = m_ConflictFingerprint;
 				m_ExternalConflict = false;
@@ -726,8 +721,8 @@ namespace World
 			}
 		}
 
-		const Wui::WuiRect editorRect { rect.X + 8.0f, rect.Y + kToolbarHeight, rect.W - 16.0f,
-			std::max(0.0f, rect.H - kToolbarHeight - kStatusHeight) };
+		const Wui::WuiRect editorRect { left, editorTop, width,
+			std::max(0.0f, statusRect.Y - theme.PadSmall - editorTop) };
 		auto& accessibility = Wui::WuiAccessibility::Get();
 		Wui::WuiAccessNode editorNode;
 		editorNode.Id = Wui::HashId("script.editor");

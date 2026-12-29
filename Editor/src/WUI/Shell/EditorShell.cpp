@@ -1522,13 +1522,16 @@ std::string EditorShell::PanelTitle(const std::string& id) const{
 		{
 			if (id.rfind(kAtlasPanelPrefix, 0) == 0)
 				return std::string(Wui::Tr("panel.atlas_prefix", "Atlas: "))
-					+ std::filesystem::path(id.substr(std::strlen(kAtlasPanelPrefix))).filename().string();
+					+ std::filesystem::u8path(id.substr(std::strlen(kAtlasPanelPrefix))).filename().generic_u8string();
 			if (id.rfind(kAnimPanelPrefix, 0) == 0)
 				return std::string(Wui::Tr("panel.animation_prefix", "Animation: "))
-					+ std::filesystem::path(id.substr(std::strlen(kAnimPanelPrefix))).filename().string();
+					+ std::filesystem::u8path(id.substr(std::strlen(kAnimPanelPrefix))).filename().generic_u8string();
 			if (id.rfind(kTilemapPanelPrefix, 0) == 0)
 				return std::string(Wui::Tr("panel.tilemap_prefix", "Tilemap: "))
-					+ std::filesystem::path(id.substr(std::strlen(kTilemapPanelPrefix))).filename().string();
+					+ std::filesystem::u8path(id.substr(std::strlen(kTilemapPanelPrefix))).filename().generic_u8string();
+			if (id.rfind(kRuleTilePanelPrefix, 0) == 0)
+				return Wui::Tr("panel.ruletile_prefix", "Rule Tile: ")
+					+ std::filesystem::u8path(id.substr(std::strlen(kRuleTilePanelPrefix))).filename().generic_u8string();
 			return id;
 		}
 		std::string title = it->second->Title();

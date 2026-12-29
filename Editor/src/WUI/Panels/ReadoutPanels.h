@@ -53,7 +53,5 @@ namespace World
 	private:
 		std::shared_ptr<Wui::WuiBox> m_Root;
 		std::shared_ptr<Wui::WuiScrollArea> m_Scroll;
-		std::shared_ptr<Wui::WuiBox> m_Content;
-		size_t m_BuiltCount = 0;
 	};
 }

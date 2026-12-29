@@ -117,5 +117,17 @@
   "panel.foliage.status.winds_cleared": "已清空所有测试风源。",
   "panel.foliage.status.interact_radial": "已触发物理交互冲击波 (FoliageInteractionSystem)。",
   "panel.foliage.status.interact_vortex": "已触发物理交互旋涡 (FoliageInteractionSystem)。",
-  "panel.foliage.status.interact_cleared": "已清空所有交互测试风场。"
+  "panel.foliage.status.interact_cleared": "已清空所有交互测试风场。",
+  "panel.foliage.status.loaded": "已加载植被资产 {path} · 共 {count} 个实例",
+  "panel.foliage.status.saved": "已保存植被资产 {path} · 共 {count} 个实例",
+  "panel.foliage.status.load_error": "无法加载植被资产 {value}",
+  "panel.foliage.status.save_error": "无法保存植被资产 {value}",
+  "panel.foliage.status.add_type": "已添加植被种类 {value}",
+  "panel.foliage.status.remove_type": "已移除植被种类 {value}",
+  "panel.foliage.status.delete_type": "已删除植被种类 {value}",
+  "panel.foliage.status.pcg_clear": "已清除 {value} 个由 PCG 生成的植被实例",
+  "panel.foliage.status.reproject": "已将 {value} 个植被实例对齐到地形法线",
+  "panel.foliage.status.clear_type": "已清除场景中所有 {value} 实例",
+  "panel.foliage.status.missing_terrain": "场景中未找到地形。请添加地形组件后再对齐植被。",
+  "panel.foliage.mix_tip": "勾选后该种类参与多品类混合笔刷涂抹。"
 }

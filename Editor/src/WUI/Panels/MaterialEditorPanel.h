@@ -35,7 +35,7 @@ namespace World
 		~MaterialEditorPanel() override;
 
 		const char* Id() const override { return m_PanelId.c_str(); }
-		const char* Title() const override { return m_PanelTitle.c_str(); }
+		const char* Title() const override;
 		void OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host) override;
 		bool OnShortcut(uint32_t keyCode, bool ctrl, bool shift, bool alt) override;
 
@@ -83,7 +83,9 @@ namespace World
 
 // ----------------------------------------------------------------------------
 		std::string m_PanelId = "material:";
-		std::string m_PanelTitle = "Material";
+		std::string m_TitleStem;
+		mutable std::string m_PanelTitle;
+		mutable uint32_t m_TitleGeneration = 0;
 		Ref<Material> m_Material;
 
 // ----------------------------------------------------------------------------

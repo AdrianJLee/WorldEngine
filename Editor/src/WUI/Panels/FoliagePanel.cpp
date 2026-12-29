@@ -126,10 +126,10 @@ namespace World
 					t.MaterialAsset.Path = StringPool::Get().InternPath(ti == 1 ? "engine/textures/foliage/wild_flower.wtex" : (ti == 3 ? "engine/textures/terrain/rock_albedo.wtex" : "engine/textures/foliage/grass_tuft.wtex"));
 			}
 			m_CachedTypeIdx = -1;
-			m_StatusFeedback = "Loaded foliage asset: " + path + " (Instances: " + std::to_string(m_Foliage->GetTotalInstanceCount()) + ")";
+			m_StatusFeedback = Wui::TrFormat("panel.foliage.status.loaded", "Loaded {path} · {count} instances", { { "path", path }, { "count", std::to_string(m_Foliage->GetTotalInstanceCount()) } });
 			return true;
 		}
-		m_StatusFeedback = "Failed to load foliage asset: " + path;
+		m_StatusFeedback = Wui::TrFormat("panel.foliage.status.load_error", "Could not load foliage asset {value}", { { "value", path } });
 		return false;
 	}
 
@@ -141,10 +141,10 @@ namespace World
 		if (m_Foliage->SaveToFile(path))
 		{
 			m_LoadedPath = path;
-			m_StatusFeedback = "Saved foliage asset: " + path + " (Instances: " + std::to_string(m_Foliage->GetTotalInstanceCount()) + ")";
+			m_StatusFeedback = Wui::TrFormat("panel.foliage.status.saved", "Saved {path} · {count} instances", { { "path", path }, { "count", std::to_string(m_Foliage->GetTotalInstanceCount()) } });
 			return true;
 		}
-		m_StatusFeedback = "Failed to save foliage asset: " + path;
+		m_StatusFeedback = Wui::TrFormat("panel.foliage.status.save_error", "Could not save foliage asset {value}", { { "value", path } });
 		return false;
 	}
 
@@ -326,14 +326,14 @@ namespace World
 		const size_t handInstances = m_Foliage->GetHandPaintedInstanceCount();
 		const size_t pcgInstances = m_Foliage->GetPCGInstanceCount();
 		const size_t typeCount = m_Foliage->GetTypeCount();
-		const std::string fileStr = m_LoadedPath.empty() ? "default.wfoliage" : std::filesystem::path(m_LoadedPath).filename().string();
+		const std::string fileStr = m_LoadedPath.empty() ? "default.wfoliage" : std::filesystem::u8path(m_LoadedPath).filename().u8string();
 		const std::string headerStr = Wui::TrFormat("panel.foliage.header.info", "资产: {file} | 种类: {types} | 手绘: {hand} | PCG: {pcg} | 总计: {total}",
 			{ { "file", fileStr },
 			  { "types", std::to_string(typeCount) },
 			  { "hand", std::to_string(handInstances) },
 			  { "pcg", std::to_string(pcgInstances) },
 			  { "total", std::to_string(totalInstances) } });
-		Wui::Label(ctx, { startX, curY }, headerStr.c_str(), theme.TextMuted, theme.FontSizeSmall);
+		Wui::LiteralLabel(ctx, { startX, curY, contentW, 20 }, headerStr.c_str(), theme.TextMuted, theme.FontSizeSmall);
 		curY += 22.0f;
 
 		if (m_ReadOnly)
@@ -362,8 +362,7 @@ namespace World
 
 		if (!m_StatusFeedback.empty())
 		{
-			const std::string shownStatus = Wui::EllipsizeMiddleToWidth(ctx, m_StatusFeedback, contentW, theme.FontSizeSmall);
-			Wui::Label(ctx, { startX, curY + 2.0f }, shownStatus, theme.TextMuted, theme.FontSizeSmall);
+			Wui::LiteralLabel(ctx, { startX, curY, contentW, 20 }, m_StatusFeedback, theme.TextMuted, theme.FontSizeSmall);
 			curY += 22.0f;
 		}
 
@@ -414,7 +413,7 @@ namespace World
 
 			m_ActiveTypeIdx = static_cast<int>(m_Foliage->AddType(newType));
 			m_CachedTypeIdx = -1;
-			m_StatusFeedback = "Added foliage species: " + newType.Name;
+			m_StatusFeedback = Wui::TrFormat("panel.foliage.status.add_type", "Added species {value}", { { "value", newType.Name } });
 			host.MarkDocumentDirty();
 		}
 		Wui::Tooltip(ctx, { startX, curY, halfBtnW, btnH }, Wui::Tr("panel.foliage.palette.add_tip", "向生态列表中添加新植物种类，并在检视器中配置其网格与参数"));
@@ -430,7 +429,7 @@ namespace World
 			if (m_ActiveTypeIdx >= static_cast<int>(m_Foliage->GetTypeCount()))
 				m_ActiveTypeIdx = static_cast<int>(m_Foliage->GetTypeCount()) - 1;
 			m_CachedTypeIdx = -1;
-			m_StatusFeedback = "Removed foliage species: " + removedName;
+			m_StatusFeedback = Wui::TrFormat("panel.foliage.status.remove_type", "Removed species {value}", { { "value", removedName } });
 			host.MarkDocumentDirty();
 		}
 		Wui::Tooltip(ctx, { startX + halfBtnW + theme.PadSmall, curY, halfBtnW, btnH }, Wui::Tr("panel.foliage.palette.remove_tip", "移除选中的植物种类并清空其在场景中的所有实例"));
@@ -462,7 +461,7 @@ namespace World
 			if (m_Foliage)
 			{
 				const uint32_t cleared = m_Foliage->ClearPCGInstances();
-				m_StatusFeedback = "Cleared " + std::to_string(cleared) + " PCG-generated foliage instances.";
+				m_StatusFeedback = Wui::TrFormat("panel.foliage.status.pcg_clear", "Removed {value} PCG foliage instances", { { "value", std::to_string(cleared) } });
 				host.MarkDocumentDirty();
 			}
 		}
@@ -494,7 +493,7 @@ namespace World
 				type.PaintingActive = active;
 				host.MarkDocumentDirty();
 			}
-			Wui::Tooltip(ctx, chkRect, "勾选后该种类参与多品类混合笔刷涂抹");
+			Wui::Tooltip(ctx, chkRect, Wui::Tr("panel.foliage.mix_tip", "Include this species when painting with the mixed brush."));
 
 			const float badgeW = 72.0f;
 			const float nameBtnX = startX + 44.0f;
@@ -699,7 +698,7 @@ namespace World
 				if (Wui::Button(ctx, Wui::HashId(("foliage.insp.clear_inst." + std::to_string(i)).c_str()), { propFieldX, curY, halfFieldW, 24.0f }, Wui::Tr("panel.foliage.prop.clear_species", "清空此种类全部实例"), theme))
 				{
 					m_Foliage->EraseFoliage(glm::vec3(0.0f), 100000.0f, static_cast<int32_t>(i));
-					m_StatusFeedback = "Cleared species [" + type.Name + "] from the scene.";
+					m_StatusFeedback = Wui::TrFormat("panel.foliage.status.clear_type", "Removed all instances of {value} from the scene", { { "value", type.Name } });
 					host.MarkDocumentDirty();
 				}
 				if (Wui::Button(ctx, Wui::HashId(("foliage.insp.del_type." + std::to_string(i)).c_str()), { propFieldX + halfFieldW + theme.PadSmall, curY, halfFieldW, 24.0f }, Wui::Tr("panel.foliage.prop.delete_species", "删除此植物种类"), theme))
@@ -710,7 +709,7 @@ namespace World
 					if (m_ActiveTypeIdx >= static_cast<int>(m_Foliage->GetTypeCount()))
 						m_ActiveTypeIdx = static_cast<int>(m_Foliage->GetTypeCount()) - 1;
 					m_CachedTypeIdx = -1;
-					m_StatusFeedback = "Deleted foliage type: " + delName;
+					m_StatusFeedback = Wui::TrFormat("panel.foliage.status.delete_type", "Deleted species {value}", { { "value", delName } });
 					host.MarkDocumentDirty();
 					break;
 				}
@@ -752,7 +751,7 @@ namespace World
 		{
 			const std::string spName = (activePaintTypes[0] < typeCount) ? m_Foliage->GetType(activePaintTypes[0]).Name : "Unnamed";
 			const std::string descStr = Wui::TrFormat("panel.foliage.brush.single_mode", "散布模式: 单一种类 [{species}]", {{"species", spName}});
-			Wui::Label(ctx, { startX, curY + 2.0f }, descStr.c_str(), theme.Text, theme.FontSizeSmall);
+			Wui::LiteralLabel(ctx, { startX, curY, contentW, 20 }, descStr.c_str(), theme.Text, theme.FontSizeSmall);
 		}
 		else
 		{
@@ -788,12 +787,12 @@ namespace World
 			if (terrain && m_Foliage)
 			{
 				m_Foliage->RealignToTerrain(terrain.get(), terrainWorld);
-				m_StatusFeedback = "Terrain reprojection complete: " + std::to_string(m_Foliage->GetTotalInstanceCount()) + " foliage instances re-aligned to the terrain normal.";
+				m_StatusFeedback = Wui::TrFormat("panel.foliage.status.reproject", "Aligned {value} instances to terrain normals", { { "value", std::to_string(m_Foliage->GetTotalInstanceCount()) } });
 				host.MarkDocumentDirty();
 			}
 			else
 			{
-				m_StatusFeedback = "(TerrainComponent),.";
+				m_StatusFeedback = Wui::Tr("panel.foliage.status.missing_terrain", "No terrain found. Add a terrain component before realigning foliage.");
 			}
 		}
 		Wui::Tooltip(ctx, { startX, curY, halfW, 28.0f }, Wui::Tr("panel.foliage.batch.realign_tip", "在雕刻地形后，将全场景植被实例重新投影贴合到最新的地形表面高度与法线上").c_str());
@@ -804,7 +803,7 @@ namespace World
 			{
 				const std::string typeName = m_Foliage->GetType(m_ActiveTypeIdx).Name;
 				m_Foliage->EraseFoliage(glm::vec3(0.0f), 100000.0f, static_cast<int32_t>(m_ActiveTypeIdx));
-				m_StatusFeedback = "Cleared species [" + typeName + "] from the scene.";
+				m_StatusFeedback = Wui::TrFormat("panel.foliage.status.clear_type", "Removed all instances of {value} from the scene", { { "value", typeName } });
 				host.MarkDocumentDirty();
 			}
 		}
@@ -833,7 +832,7 @@ namespace World
 		const size_t localWindCount = FoliageRenderer::GetLocalWindCount();
 		char windInfo[128] = {};
 		std::snprintf(windInfo, sizeof(windInfo), "%s: %zu / %zu", Wui::Tr("panel.foliage.wind.active_count", "活跃局域风源").c_str(), localWindCount, kMaxLocalWinds);
-		Wui::Label(ctx, { startX, curY + 2.0f }, windInfo, localWindCount > 0 ? theme.Success : theme.TextMuted, theme.FontSizeSmall);
+		Wui::LiteralLabel(ctx, { startX, curY, contentW, 20 }, windInfo, localWindCount > 0 ? theme.Success : theme.TextMuted, theme.FontSizeSmall);
 		curY += 24.0f;
 
 		if (Wui::Button(ctx, Wui::HashId("foliage.btn.test_impulse"), { startX, curY, halfW, 28.0f }, Wui::Tr("panel.foliage.wind.radial", "触发径向冲击波"), theme))
@@ -998,7 +997,7 @@ namespace World
 			if (m_Foliage)
 			{
 				const uint32_t cleared = m_Foliage->ClearPCGInstances();
-				m_StatusFeedback = "Cleared " + std::to_string(cleared) + " PCG-generated foliage instances.";
+				m_StatusFeedback = Wui::TrFormat("panel.foliage.status.pcg_clear", "Removed {value} PCG foliage instances", { { "value", std::to_string(cleared) } });
 				host.MarkDocumentDirty();
 			}
 		}
@@ -1094,7 +1093,7 @@ namespace World
 			Wui::Tr("panel.foliage.stat.hand", "手绘实例").c_str(), handInst, pcgInst,
 			Wui::Tr("panel.foliage.stat.total", "总计").c_str(), totalInst,
 			Wui::Tr("panel.foliage.stat.chunks", "区块数").c_str(), chunkCount);
-		Wui::Label(ctx, { startX, curY }, statBuf, theme.TextMuted, theme.FontSizeSmall);
+		Wui::LiteralLabel(ctx, { startX, curY, contentW, 20 }, statBuf, theme.TextMuted, theme.FontSizeSmall);
 		curY += 24.0f;
 	}
 }

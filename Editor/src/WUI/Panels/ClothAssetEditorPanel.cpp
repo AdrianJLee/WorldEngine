@@ -85,6 +85,7 @@ namespace World
 	{
 		enum class Prompt { None, SaveAs, Reload, Close };
 		std::string Logical, PanelId, Title, Destination, Error, DragField;
+		uint32_t TitleGeneration = 0;
 		Draft Current, Saved;
 		// Quality-only actions have no asset revision. Undoing one must not
 		// reload the mesh, repair a cut or change the document's dirty state.
@@ -261,12 +262,22 @@ namespace World
 		auto& doc = *m_Document;
 		doc.Logical = logical;
 		doc.PanelId = "cloth:" + logical;
-		doc.Title = ClothText("title", "Cloth") + "  " + fs::u8path(logical).filename().u8string();
+		Title();
 	}
 
 	ClothAssetEditorPanel::~ClothAssetEditorPanel() = default;
 	const char* ClothAssetEditorPanel::Id() const { return m_Document->PanelId.c_str(); }
-	const char* ClothAssetEditorPanel::Title() const { return m_Document->Title.c_str(); }
+	const char* ClothAssetEditorPanel::Title() const
+	{
+		auto& doc = *m_Document;
+		const auto generation = Wui::LocalizationGeneration();
+		if (doc.Title.empty() || doc.TitleGeneration != generation)
+		{
+			doc.TitleGeneration = generation;
+			doc.Title = ClothText("title", "Cloth") + "  " + fs::u8path(doc.Logical).filename().u8string();
+		}
+		return doc.Title.c_str();
+	}
 	bool ClothAssetEditorPanel::HasUnsavedChanges() const { return m_Document->Dirty(); }
 
 	void ClothAssetEditorPanel::RequestClose(const std::function<void()>& resume)

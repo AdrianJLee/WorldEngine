@@ -62,7 +62,7 @@ namespace World
 		~ModelPreviewPanel() override;
 
 		const char* Id() const override { return m_PanelId.c_str(); }
-		const char* Title() const override { return m_PanelTitle.c_str(); }
+		const char* Title() const override;
 		void OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host) override;
 		bool OnShortcut(uint32_t keyCode, bool ctrl, bool shift, bool alt) override
 		{
@@ -99,7 +99,7 @@ namespace World
 			glm::vec4 Color { 1.0f };
 		};
 
-		void DrawTopToolbar(Wui::WuiContext& ctx, const Wui::WuiRect& bar, PanelHost& host,
+		float DrawTopToolbar(Wui::WuiContext& ctx, const Wui::WuiRect& bar, PanelHost& host,
 			const Wui::WuiTheme& theme);
 		void DrawViewportOverlay(Wui::WuiContext& ctx, const Wui::WuiRect& previewRect,
 			const Wui::WuiTheme& theme);
@@ -113,7 +113,7 @@ namespace World
 		static void PrefetchMaterialTextures(const Ref<Material>& material);
 
 		float DrawTransportBar(Wui::WuiContext& ctx, float x, float y, float width,
-			const Wui::WuiTheme& theme);
+			const Wui::WuiTheme& theme, bool measureOnly = false);
 
 		void DrawModuleTabs(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host,
 			const Wui::WuiTheme& theme);
@@ -166,7 +166,8 @@ namespace World
 
 		std::string m_PendingPreviewCapture;
 		std::string m_PanelId = "model:";
-		std::string m_PanelTitle = "Model";
+		mutable std::string m_PanelTitle;
+		mutable uint32_t m_TitleGeneration = 0;
 		Editor::AssetBindingHistory m_AssetHistory;
 		std::string m_LogicalPath;
 		std::string m_Status;

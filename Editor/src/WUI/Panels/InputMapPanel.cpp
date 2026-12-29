@@ -85,32 +85,30 @@ namespace World
 			return values;
 		}
 
-		const std::vector<std::string>& GamepadAxisLabels()
+		std::vector<std::string> GamepadAxisLabels()
 		{
-			static const std::vector<std::string> labels = {
-				Tr("panel.input_map.combo.none", "(无)"),
-				Tr("panel.input_map.axis.lx", "左摇杆X (LX)"),
-				Tr("panel.input_map.axis.ly", "左摇杆Y (LY)"),
-				Tr("panel.input_map.axis.rx", "右摇杆X (RX)"),
-				Tr("panel.input_map.axis.ry", "右摇杆Y (RY)"),
-				Tr("panel.input_map.axis.lt", "左扳机 (LT)"),
-				Tr("panel.input_map.axis.rt", "右扳机 (RT)")
+			return {
+				Tr("panel.input_map.combo.none", "(none)"),
+				Tr("panel.input_map.axis.lx", "Left stick X (LX)"),
+				Tr("panel.input_map.axis.ly", "Left stick Y (LY)"),
+				Tr("panel.input_map.axis.rx", "Right stick X (RX)"),
+				Tr("panel.input_map.axis.ry", "Right stick Y (RY)"),
+				Tr("panel.input_map.axis.lt", "Left trigger (LT)"),
+				Tr("panel.input_map.axis.rt", "Right trigger (RT)")
 			};
-			return labels;
 		}
 
-		const std::vector<std::string>& TriggerTypeLabels()
+		std::vector<std::string> TriggerTypeLabels()
 		{
-			static const std::vector<std::string> labels = {
-				Tr("panel.input_map.trigger.pressed", "按下 (Pressed)"),
-				Tr("panel.input_map.trigger.released", "释放 (Released)"),
-				Tr("panel.input_map.trigger.hold", "长按 (Hold)"),
-				Tr("panel.input_map.trigger.tap", "轻点 (Tap)"),
-				Tr("panel.input_map.trigger.double_tap", "双击 (DoubleTap)"),
-				Tr("panel.input_map.trigger.pulse", "连发 (Pulse)"),
-				Tr("panel.input_map.trigger.chord", "和弦组合 (Chord)")
+			return {
+				Tr("panel.input_map.trigger.pressed", "Pressed"),
+				Tr("panel.input_map.trigger.released", "Released"),
+				Tr("panel.input_map.trigger.hold", "Hold"),
+				Tr("panel.input_map.trigger.tap", "Tap"),
+				Tr("panel.input_map.trigger.double_tap", "Double tap"),
+				Tr("panel.input_map.trigger.pulse", "Pulse"),
+				Tr("panel.input_map.trigger.chord", "Chord")
 			};
-			return labels;
 		}
 
 		int TriggerTypeIndex(Gameplay::TriggerType type)
@@ -731,6 +729,7 @@ namespace World
 				{ delX, Tr("panel.input_map.col.remove", "REMOVE") } });
 
 		const std::vector<std::string> actionOptions = BuildActionOptions(m_Map);
+		const auto axisLabels = GamepadAxisLabels();
 		Wui::BeginScrollArea(ctx, bands.List, AxesListHeight(bands.List.W), m_ScrollAxes, theme,
 			Wui::HashId("input.scroll.axes"));
 		float y = bands.List.Y - m_ScrollAxes + kGap;
@@ -742,7 +741,8 @@ namespace World
 			const float rowH = stacked ? (kRowH * 4.0f + kGap * 3.0f) : kRowH;
 			RowSurface(ctx, theme, { bands.List.X, y - 2.0f, bands.List.W, rowH + 4.0f }, (index % 2) == 1);
 
-			Wui::Label(ctx, { left, RowCtrlY(y) + 4.0f }, axis.Name, theme.Text, 12.5f);
+			Wui::LiteralLabel(ctx, { left, RowCtrlY(y), stacked ? delX - left - kGap : nameW, kCtrlH },
+				axis.Name, theme.Text, theme.FontSizeSmall);
 
 			const float stackLabelW = 58.0f;
 			const float stackFieldX = left + stackLabelW;
@@ -812,7 +812,7 @@ namespace World
 			}
 			const int gamepadBefore = gamepad;
 			Wui::Combo(ctx, Wui::HashId((idBase + ".gamepad").c_str()),
-				{ padX, RowCtrlY(padY), actualPadW, kCtrlH }, captionGamepad, GamepadAxisLabels(), gamepad, theme);
+				{ padX, RowCtrlY(padY), actualPadW, kCtrlH }, captionGamepad, axisLabels, gamepad, theme);
 			if (gamepad != gamepadBefore)
 			{
 				axis.GamepadAxis = gamepad == 0 ? std::string()
@@ -898,6 +898,7 @@ namespace World
 		}
 
 		const std::vector<std::string> actionOptions = BuildActionOptions(m_Map);
+		const auto triggerLabels = TriggerTypeLabels();
 		Wui::BeginScrollArea(ctx, bands.List, ContextsListHeight(bands.List.W), m_ScrollContexts, theme,
 			Wui::HashId("input.scroll.contexts"));
 		float y = bands.List.Y - m_ScrollContexts + kGap;
@@ -925,7 +926,8 @@ namespace World
 			y += 6.0f;
 
 			const float headY = y;
-			Wui::Label(ctx, { left, RowCtrlY(headY) + 4.0f }, context.GetName(), theme.Text, 13.0f);
+			Wui::LiteralLabel(ctx, { left, RowCtrlY(headY), headStacked ? delX - left - kGap : mappingNameW, kCtrlH },
+				context.GetName(), theme.Text, theme.FontSizeSmall);
 			const float prioX = left + mappingNameW + kPad;
 			if (headStacked)
 			{
@@ -946,9 +948,11 @@ namespace World
 				context.SetPriority(static_cast<int32_t>(priority));
 				changed = true;
 			}
+			const float checkX = prioFieldX + 62.0f;
+			const float checkW = std::min(108.0f, std::max(0.0f, ((headStacked ? right : delX - kGap) - checkX - kGap) * 0.5f));
 			bool consume = context.ConsumesInput();
 			if (Wui::Checkbox(ctx, Wui::HashId((idBase + ".consume").c_str()),
-				{ prioFieldX + 62.0f, RowCtrlY(prioY), 110.0f, kCtrlH },
+				{ checkX, RowCtrlY(prioY), checkW, kCtrlH },
 				Tr("panel.input_map.consume", "consume"), consume, theme))
 			{
 				context.SetConsumeInput(consume);
@@ -956,7 +960,7 @@ namespace World
 			}
 			bool autoPush = context.IsAutoPush();
 			if (Wui::Checkbox(ctx, Wui::HashId((idBase + ".default").c_str()),
-				{ prioFieldX + 176.0f, RowCtrlY(prioY), 100.0f, kCtrlH },
+				{ checkX + checkW + kGap, RowCtrlY(prioY), checkW, kCtrlH },
 				Tr("panel.input_map.default", "default"), autoPush, theme))
 			{
 				context.SetAutoPush(autoPush);
@@ -981,7 +985,7 @@ namespace World
 				const std::string count = std::to_string(context.GetMappings().size()) + " "
 					+ Tr("panel.input_map.mapping.count", "mapping(s)");
 				const float chipW = ChipWidth(ctx, count);
-				const float defaultEndX = prioFieldX + 176.0f + 100.0f;
+				const float defaultEndX = checkX + checkW * 2.0f + kGap;
 				const float chipX = std::max(defaultEndX + kGap, delX - kGap - chipW);
 				if (chipX + chipW <= delX - kGap + 0.5f)
 					Chip(ctx, theme, chipX, RowCtrlY(headY) + kCtrlH * 0.5f, chipW, count,
@@ -1077,7 +1081,7 @@ namespace World
 					const float triggerTypeW = 125.0f;
 					Wui::Combo(ctx, Wui::HashId((triggerIdBase + ".type").c_str()),
 						{ triggerIndent, RowCtrlY(y), triggerTypeW, kCtrlH },
-						Tr("panel.input_map.trigger.type", "触发类型"), TriggerTypeLabels(),
+						Tr("panel.input_map.trigger.type", "Trigger type"), triggerLabels,
 						typeIndex, theme);
 					if (typeIndex != typeIndexBefore)
 					{
@@ -1164,7 +1168,7 @@ namespace World
 	void InputMapPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host)
 	{
 		const Wui::WuiTheme& theme = host.Theme();
-		m_PanelTitle = Tr("panel.input_map.title", "输入映射");
+		m_PanelTitle = Tr("panel.input_map.title", "Input Map");
 		uint64_t& lastInputSettingsGen = ctx.Persist<uint64_t>(
 			Wui::HashId("input_map.settings_generation"), ~0ULL);
 		const uint64_t currentInputSettingsGen = InputSettings::Generation();
@@ -1180,7 +1184,7 @@ namespace World
 		const Wui::WuiRect toolbar { rect.X, rect.Y, rect.W, kToolbarH };
 		Wui::PanelBackground(ctx, toolbar, theme.PanelHeader, 0.0f);
 		const std::string saveLabel = Tr("panel.input_map.save", "Save Input Map");
-		const float saveW = ButtonW(ctx, saveLabel);
+		const float saveW = std::min(ButtonW(ctx, saveLabel), std::max(0.0f, toolbar.W - kPad * 2.0f));
 		const float saveX = toolbar.X + toolbar.W - kPad - saveW;
 		if (Wui::ButtonEx(ctx, Wui::HashId("input.save"),
 			{ saveX, toolbar.Y + 5.0f, saveW, kToolbarH - 10.0f }, saveLabel, theme, !m_Path.empty(), true,
@@ -1207,10 +1211,8 @@ namespace World
 			const Wui::WuiColor dot = m_StatusError ? theme.Danger : theme.Success;
 			Wui::PanelBackground(ctx, { footer.X + kPad, footer.Y + kFooterH * 0.5f - 4.0f, 8.0f, 8.0f },
 				dot, 4.0f);
-			const float textBudget = std::max(60.0f, footer.W - kPad * 2.0f - 16.0f);
-			Wui::Label(ctx, { footer.X + kPad + 14.0f, footer.Y + 5.0f },
-				Wui::EllipsizeMiddleToWidth(ctx, m_Status, textBudget, theme.FontSizeSmall), theme.Text,
-				theme.FontSizeSmall);
+			Wui::LiteralLabel(ctx, { footer.X + kPad + 16.0f, footer.Y, footer.W - kPad * 2.0f - 16.0f, kFooterH },
+				m_Status, theme.Text, theme.FontSizeSmall);
 		}
 
 		const Wui::WuiRect body { rect.X, rect.Y + kToolbarH + 6.0f, rect.W,

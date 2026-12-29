@@ -21,7 +21,7 @@ namespace World
 		~PrefabPanel() override;
 
 		const char* Id() const override { return m_PanelId.c_str(); }
-		const char* Title() const override { return m_PanelTitle.c_str(); }
+		const char* Title() const override;
 		void OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host) override;
 
 		const std::string& LogicalPath() const { return m_LogicalPath; }
@@ -94,7 +94,8 @@ namespace World
 			const Wui::WuiTheme& theme);
 
 		std::string m_PanelId = "prefab:";
-		std::string m_PanelTitle = "Prefab";
+		mutable std::string m_PanelTitle;
+		mutable uint32_t m_TitleGeneration = 0;
 		std::string m_LogicalPath;
 		std::string m_Status;
 		bool m_StatusIsError = false;

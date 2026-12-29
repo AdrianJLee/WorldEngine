@@ -217,24 +217,20 @@ float MaterialEditorPanel::DrawShaderParamSection(Wui::WuiContext& ctx, PanelHos
 		Wui::HoverRow(ctx, headerRect, headerHovered, false, theme, 4.0f);
 		Wui::Label(ctx, { headerRect.X + 8.0f, y + 3.0f }, m_ShaderParamsOpen ? "v" : ">",
 			theme.TextMuted, 12.0f);
-		Wui::Label(ctx, { headerRect.X + 22.0f, y + 3.0f },
-			Wui::Tr("material.group.shader", "Shader Parameters"), theme.Text, 13.0f);
 		const std::string countText = std::to_string(decls.size()) + " "
 			+ Wui::Tr("panel.material.group.items", "items")
 			+ (overridden > 0
 				? std::string(" | ") + std::to_string(overridden) + " "
 					+ Wui::Tr("panel.material.group.overridden", "overridden")
 				: std::string(" | ") + Wui::Tr("material.group.shader.inherited", "none overridden"));
-		const float countWidth = ctx.MeasureTextWidth(countText, 11.0f);
-		Wui::Label(ctx, { headerRect.X + std::max(24.0f, headerRect.W - countWidth - 8.0f), y + 5.0f },
-			countText, overridden > 0 ? theme.Warning : theme.TextDisabled, 11.0f);
 		Wui::WuiRect toggleRect { headerRect.X, headerRect.Y, std::max(40.0f, headerRect.W), headerRect.H };
 		if (!shaderPath.empty())
 		{
-			const float buttonWidth = ctx.MeasureTextWidth(
-				Wui::Tr("material.group.shader.open", "Edit Shader"), 12.0f) + 16.0f;
-			const Wui::WuiRect buttonRect { headerRect.X + headerRect.W - buttonWidth, y + 1.0f,
-				buttonWidth, kShaderGroupHeaderHeight - 6.0f };
+			const float buttonWidth = std::min(std::max(0.0f, headerRect.W - 48.0f),
+				std::ceil(ctx.MeasureTextWidth(Wui::Tr("material.group.shader.open", "Edit Shader"),
+					theme.FontSizeTitle)) + 2.0f * theme.Pad);
+			const Wui::WuiRect buttonRect { headerRect.X + headerRect.W - buttonWidth, y - 2.0f,
+				buttonWidth, kShaderGroupHeaderHeight };
 			toggleRect.W = std::max(40.0f, buttonRect.X - headerRect.X - 4.0f);
 			if (Wui::Button(ctx, Wui::HashId("material.shader.open"), buttonRect,
 				Wui::Tr("material.group.shader.open", "Edit Shader"), theme))
@@ -243,6 +239,14 @@ float MaterialEditorPanel::DrawShaderParamSection(Wui::WuiContext& ctx, PanelHos
 				"Open this material's shader (.slang) in the material editor's code form: "
 				"preview | code | annotated parameters."));
 		}
+		const auto groupTitle = Wui::Tr("material.group.shader", "Shader Parameters");
+		const float titleBudget = std::max(0.0f, toggleRect.W - 28.0f);
+		Wui::LiteralLabel(ctx, { toggleRect.X + 22.0f, y, titleBudget, toggleRect.H }, groupTitle, theme.Text, 13.0f);
+		const float countWidth = ctx.MeasureTextWidth(countText, theme.FontSizeCaption);
+		if (ctx.MeasureTextWidth(groupTitle, 13.0f) + theme.Pad + countWidth <= titleBudget)
+			Wui::Label(ctx, { toggleRect.X + toggleRect.W - countWidth - 4.0f, y + 3.0f },
+				countText, overridden > 0 ? theme.Warning : theme.TextDisabled, theme.FontSizeCaption);
+		Wui::Tooltip(ctx, toggleRect, groupTitle + "  " + countText);
 		if (headerHovered)
 			ctx.SetCursor(Wui::WuiCursor::Hand);
 		if (PanelTargets::Existing(ctx, Wui::HashId("material.section.shader"), toggleRect, "section", theme, true,
@@ -1036,15 +1040,16 @@ float MaterialEditorPanel::DrawParameters(Wui::WuiContext& ctx, const Wui::WuiRe
 
 		if (!m_Orbiting && (m_RefsPath != m_Path || now - m_RefsTime > kRefsTtlSeconds))
 			RefreshReferences(now, false);
-		const float refsHeight = kRefsRowHeight
-			+ (m_RefsOpen ? static_cast<float>(std::min(m_Refs.size(), kRefsMaxShown)) * kRefsItemHeight + 2.0f : 0.0f);
-		float validationHeight = 0.0f;
-		const size_t shownIssues = std::min<size_t>(m_Validation.size(), 3);
-		if (!m_Validation.empty())
-			validationHeight = 20.0f + static_cast<float>(shownIssues) * 18.0f;
 		const float contentTop = searchHeight + theme.PadSmall;
+		const float footerBudget = std::max(0.0f, rect.H - contentTop - theme.ControlHeight - kRefsRowHeight);
+		const size_t shownIssues = std::min<size_t>({ m_Validation.size(), 3,
+			static_cast<size_t>(std::max(0.0f, footerBudget - 20.0f) / 18.0f) });
+		const float validationHeight = shownIssues ? 20.0f + static_cast<float>(shownIssues) * 18.0f : 0.0f;
+		const float expandedHeight = static_cast<float>(std::min(m_Refs.size(), kRefsMaxShown)) * kRefsItemHeight;
+		const float refsHeight = kRefsRowHeight + (m_RefsOpen
+			? std::min(expandedHeight, std::max(0.0f, footerBudget - validationHeight)) : 0.0f);
 		const Wui::WuiRect contentRect { rect.X, rect.Y + contentTop, rect.W,
-			std::max(40.0f, rect.H - contentTop - validationHeight - refsHeight) };
+			std::max(0.0f, rect.H - contentTop - validationHeight - refsHeight) };
 
 		const bool stacked = rect.W < kStackedThreshold;
 		const std::string needle = ToLowerAscii(m_Search);
@@ -1312,8 +1317,9 @@ float MaterialEditorPanel::DrawParameters(Wui::WuiContext& ctx, const Wui::WuiRe
 				Wui::HoverRow(ctx, headerRect, hovered, false, theme, 4.0f);
 				Wui::Label(ctx, { headerRect.X + 8.0f, headerRect.Y + 4.0f }, open ? "v" : ">",
 					theme.TextMuted, 12.0f);
-				Wui::Label(ctx, { headerRect.X + 22.0f, headerRect.Y + 4.0f }, GroupLabel(group),
-					theme.Text, 13.0f);
+				const float titleBudget = std::max(0.0f, headerRect.W - 32.0f);
+				Wui::LiteralLabel(ctx, { headerRect.X + 22.0f, headerRect.Y, titleBudget, headerRect.H },
+					GroupLabel(group), theme.Text, 13.0f);
 				const std::string countText = std::to_string(rowCount) + " "
 					+ Wui::Tr("panel.material.group.items", "items")
 					+ (modified > 0
@@ -1322,9 +1328,10 @@ float MaterialEditorPanel::DrawParameters(Wui::WuiContext& ctx, const Wui::WuiRe
 						: std::string(" | ") + Wui::Tr("panel.material.group.inherited",
 							"all inherited"));
 				const float countWidth = ctx.MeasureTextWidth(countText, 11.0f);
-				Wui::Label(ctx, { headerRect.X + std::max(24.0f, headerRect.W - countWidth - 8.0f),
-					headerRect.Y + 6.0f }, countText,
-					modified > 0 ? theme.Warning : theme.TextDisabled, 11.0f);
+				if (ctx.MeasureTextWidth(GroupLabel(group), 13.0f) + theme.Pad + countWidth <= titleBudget)
+					Wui::Label(ctx, { headerRect.X + headerRect.W - countWidth - theme.Pad,
+						headerRect.Y + 6.0f }, countText,
+						modified > 0 ? theme.Warning : theme.TextDisabled, 11.0f);
 				if (hovered)
 					ctx.SetCursor(Wui::WuiCursor::Hand);
 				if (PanelTargets::Existing(ctx, PanelTargets::Id(headerId), headerRect, "section", theme,
@@ -1333,7 +1340,7 @@ float MaterialEditorPanel::DrawParameters(Wui::WuiContext& ctx, const Wui::WuiRe
 				const bool needHeaderDoc = hovered || Wui::WuiAccessibility::Get().Enabled();
 				std::string sectionDoc;
 				if (needHeaderDoc)
-					sectionDoc = Wui::Tr("panel.material.section.tooltip",
+					sectionDoc = GroupLabel(group) + "  " + countText + "\n" + Wui::Tr("panel.material.section.tooltip",
 						"Click to expand or collapse this group.");
 				if (Wui::WuiAccessibility::Get().Enabled())
 				{
@@ -1417,7 +1424,7 @@ float MaterialEditorPanel::DrawParameters(Wui::WuiContext& ctx, const Wui::WuiRe
 			Wui::Label(ctx, { contentRect.X + 8.0f, contentRect.Y + 12.0f },
 				EllipsizeToWidth(ctx, message, contentRect.W - 16.0f, 13.0f), theme.TextMuted, 13.0f);
 		}
-		if (!m_Validation.empty())
+		if (shownIssues > 0)
 		{
 			const float blockY = rect.Y + rect.H - validationHeight - refsHeight;
 			const Wui::WuiRect blockRect { rect.X, blockY, rect.W, validationHeight };
@@ -1468,7 +1475,7 @@ float MaterialEditorPanel::DrawParameters(Wui::WuiContext& ctx, const Wui::WuiRe
 				if (hovered)
 				{
 					ctx.SetCursor(Wui::WuiCursor::Hand);
-					Wui::Tooltip(ctx, rowRect, itemDoc);
+					Wui::Tooltip(ctx, rowRect, entry.Text + "\n" + itemDoc);
 				}
 				if (PanelTargets::Existing(ctx, entryNode.Id, rowRect, "validation-item", theme, true,
 					PanelTargets::Id(m_Path + "/" + entry.Field + "/" + entry.Text)).Activated)

@@ -19,7 +19,7 @@ namespace World
 		~SpriteAnimationEditorPanel() override = default;
 
 		const char* Id() const override { return m_PanelId.c_str(); }
-		const char* Title() const override { return m_PanelTitle.c_str(); }
+		const char* Title() const override;
 
 		void OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host) override;
 		bool OnShortcut(uint32_t keyCode, bool ctrl, bool shift, bool alt) override
@@ -54,7 +54,9 @@ namespace World
 		Editor::AssetBindingHistory m_AssetHistory;
 		std::string m_LogicalPath;
 		std::string m_PanelId;
-		std::string m_PanelTitle;
+		mutable std::string m_PanelTitle;
+		mutable uint32_t m_TitleGeneration = 0;
+		float m_BodyScroll = 0;
 
 		std::shared_ptr<SpriteAnimation> m_Animation;
 		bool m_IsPlaying { false };
