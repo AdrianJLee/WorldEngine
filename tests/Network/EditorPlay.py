@@ -87,7 +87,8 @@ class Editor:
             env.update(extra_env)
         cmd = [str(args.editor), "--project", str(project), f"--ai-control={self.port}"]
         with (self.folder / "editor.log").open("wb") as log:
-            self.process = subprocess.Popen(cmd, cwd=ROOT, env=env, stdout=log,
+            # Relative editor caches and operation logs belong to this test run.
+            self.process = subprocess.Popen(cmd, cwd=self.folder, env=env, stdout=log,
                                             stderr=subprocess.STDOUT, creationflags=subprocess.CREATE_NO_WINDOW)
 
     def connect(self):

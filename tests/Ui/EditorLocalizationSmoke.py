@@ -246,6 +246,8 @@ def main():
     exe = stage(args.build.resolve(), out, args.config)
     project = project_copy(out)
     exercise(exe, project, out, "standard", 1920, 1080, 1, "zh-CN", True)
+    exercise(exe, project, out, "intermediate", 1440, 960, 1.25, "zh-CN", False)
+    exercise(exe, project, out, "docked", 1440, 960, 1.5, "zh-CN", False)
     exercise(exe, project, out, "scaled", 2560, 1400, 1.5, "zh-CN", False)
     exercise(exe, project, out, "compact", 1120, 900, 1.5, "zh-CN", False)
     exercise(exe, project, out, "english", 1280, 900, 1, "en", False)

@@ -11,6 +11,7 @@ import re
 import shutil
 import sys
 import tempfile
+import time
 
 sys.dont_write_bytecode = True
 from EditorPlay import Editor, ROOT, require, save_json, wait_for, widget_id
@@ -23,9 +24,9 @@ RULE = "network.rule."
 SERVICE = "network.service."
 EXTRA = {"uuid": 18446744073709551537, "weight": 1.123456789012345, "labels": ["测试", "a,b"]}
 RULE_DATA = {"id": 39, "name": "Pickup.Key", "kind": "event", "limit": 1100, "realtime": True}
-SERVICE_DATA = {"protocol": "udp", "host": "127.0.0.1", "port": 27778, "path": "/rooms",
-                "allowInsecure": True, "maxBytes": 65507, "maxDownloadBytes": 12345678,
-                "timeoutMs": 6000, "concurrency": 2, "reconnects": 3}
+SERVICE_DATA = {"protocol": "udp", "host": "127.0.0.1", "port": 27778, "path": "/",
+                "allowInsecure": True, "maxBytes": 65507, "maxDownloadBytes": 1048576,
+                "timeoutMs": 6000, "concurrency": 2, "reconnects": 0}
 
 
 def segment(editor, key, index):
@@ -83,7 +84,10 @@ def check_rule(editor, rule):
 def check_service(editor, data):
     value(editor, SERVICE + "name", "Lobby")
     for field, expected in data.items():
-        if field != "extension":
+        if field in ("path", "maxDownloadBytes", "reconnects") and data["protocol"] == "udp":
+            node = editor.node(SERVICE + field, lambda n: n["value"] == str(expected))
+            require(not node["interactive"] and not node["enabled"] and node["tooltip"], node)
+        elif field != "extension":
             value(editor, SERVICE + field, expected)
 
 
@@ -258,6 +262,12 @@ def author_protocol(editor):
     editor.node(RULE + "empty")
     editor.click(RULE + "new")
     value(editor, RULE + "name", "Message1")
+    value(editor, RULE + "id", 1)
+    editor.click(RULE + "delete")
+    editor.node(RULE + "empty")
+    require(not path.exists(), "Discarding a new rule unexpectedly wrote a file")
+    editor.click(RULE + "new")
+    value(editor, RULE + "id", 1)
     editor.number(RULE + "id", RULE_DATA["id"])
     text(editor, RULE + "name", RULE_DATA["name"])
     editor.click(RULE + "undo")
@@ -301,6 +311,8 @@ def author_protocol(editor):
     value(editor, RULE + "name", "OldRule")
     editor.click(RULE + "redo")
     value(editor, RULE + "name", RULE_DATA["name"])
+    editor.node(RULE + "retiring", lambda n: "1" in n["value"])
+    require(read(path)["retired"] == [], "Retirement leaked to disk before Save")
     save(editor, RULE)
     document["retired"] = [1]
     require(read(path) == document, read(path))
@@ -358,7 +370,8 @@ def author_services(editor):
     text(editor, SERVICE + "host", SERVICE_DATA["host"])
     text(editor, SERVICE + "path", "/../forbidden")
     blocked(editor, SERVICE)
-    text(editor, SERVICE + "path", SERVICE_DATA["path"])
+    text(editor, SERVICE + "path", "/rooms")
+    editor.number(SERVICE + "maxDownloadBytes", 12345678)
     editor.click(SERVICE + "protocol")
     editor.click(f"{widget_id(SERVICE + 'protocol')}.option.5")
     value(editor, SERVICE + "protocol", "udp")
@@ -366,8 +379,16 @@ def author_services(editor):
     editor.click(SERVICE + "allowInsecure")
     value(editor, SERVICE + "allowInsecure", True)
     editor.number(SERVICE + "maxBytes", 65508, final="65507")
-    for field in ("port", "maxDownloadBytes", "timeoutMs", "concurrency", "reconnects"):
+    for field in ("port", "timeoutMs", "concurrency"):
         editor.number(SERVICE + field, SERVICE_DATA[field])
+    check_service(editor, SERVICE_DATA)
+    editor.click(SERVICE + "protocol")
+    editor.click(f"{widget_id(SERVICE + 'protocol')}.option.0")
+    value(editor, SERVICE + "path", "/rooms")
+    value(editor, SERVICE + "maxDownloadBytes", 12345678)
+    value(editor, SERVICE + "maxBytes", 65536)
+    editor.click(SERVICE + "protocol")
+    editor.click(f"{widget_id(SERVICE + 'protocol')}.option.5")
     check_service(editor, SERVICE_DATA)
     editor.click(SERVICE + "reset")
     value(editor, SERVICE + "protocol", "https")
@@ -605,6 +626,140 @@ def run(args, project, output, reload):
         editor.close()
 
 
+def draft_recovery(args, project, output):
+    """Interrupt only our isolated editor, then use the normal recovery and close dialogs."""
+    layout = project / "local/network-drafts.json"
+    protocol, services = project / "network.protocol.json", project / "network.services.json"
+    original = protocol.read_bytes(), services.read_bytes()
+    expected = read(protocol)
+    expected["rules"][0].update(id=5, name="RecoveredEvent")
+    expected["retired"].append(RULE_DATA["id"])
+
+    def copies():
+        return list(layout.parent.glob(layout.name + ".workspaces/recovery/*/session-*/*.wedraft"))
+
+    def ready():
+        try:
+            files = copies()
+            body = b"".join(path.read_bytes() for path in files)
+            return len(files) == 2 and all(token in body for token in
+                                           (b"RecoveredEvent", b"pending_host", b"recover-lobby"))
+        except OSError:
+            return False
+
+    def modal_click(key):
+        node = editor.node(key)
+        x, y, w, h = node["hitRect"]
+        require(node["enabled"] and w > 0 and h > 0, node)
+        for event in ("move", "press", "release"):
+            editor.command("ui.mouse." + event, window=node["window"], x=round(x + w / 2),
+                           y=round(y + h / 2), button="left")
+            time.sleep(.09)
+
+    def absent(key):
+        node = editor.tree().get(widget_id(key))
+        return not node or not node["visible"]
+
+    def close_panel():
+        try:
+            editor.command("ui.close", panel="network")
+        except AssertionError as error:
+            if "waiting for confirmation" not in str(error):
+                raise
+        editor.node("draft.cancel")
+        editor.node("draft.item.1")
+        require(absent("draft.item.2"), "Expected exactly two unsaved network documents")
+
+    def transport(index):
+        editor.click(SERVICE + "protocol")
+        editor.click(f"{widget_id(SERVICE + 'protocol')}.option.{index}")
+        value(editor, SERVICE + "protocol", "udp" if index == 5 else "https")
+
+    env = {"WLD_WUI_LAYOUT_PATH": str(layout)}
+    editor = Editor(args, project, output, "draft-interrupt", extra_env=env)
+    try:
+        editor.connect()
+        editor.open_from_menu()
+        page(editor, 1)
+        editor.number(RULE + "id", 5)
+        text(editor, RULE + "name", "RecoveredEvent")
+        editor.node(RULE + "retiring", lambda n: "39" in n["value"])
+        page(editor, 2)
+        transport(0)
+        text(editor, SERVICE + "path", "/recover-lobby")
+        transport(5)
+        editor.number(SERVICE + "timeoutMs", 7222)
+        text(editor, SERVICE + "host", "pending_host")
+        blocked(editor, SERVICE)
+        close_panel()
+        editor.capture("two-drafts")
+        modal_click("draft.cancel")
+        wait_for("cancel close", lambda: absent("draft.cancel"))
+        value(editor, SERVICE + "host", "pending_host")
+        wait_for("both latest local recovery files", ready)
+        require((protocol.read_bytes(), services.read_bytes()) == original, "Cancel or autosave wrote a project file")
+    finally:
+        if editor.process.poll() is None:
+            editor.process.kill()
+            editor.process.wait(timeout=15)
+        editor.close()
+
+    external = read(services)
+    external["services"]["Lobby"]["timeoutMs"] = 12000
+    save_json(services, external)
+    replacement = services.read_bytes()
+    editor = Editor(args, project, output, "draft-restore", extra_env=env)
+    try:
+        editor.connect()
+        editor.node("draft.restore")
+        results = []
+        for index in (0, 1):
+            modal_click(f"draft.compare.{index}")
+            comparison = editor.node("draft.comparison", lambda n: n["label"] not in results)
+            require(comparison["value"].strip(), comparison)
+            results.append(comparison["label"])
+        editor.capture("compare")
+        modal_click("draft.restore")
+        wait_for("second network copy", lambda: absent("draft.item.1") and not absent("draft.restore"))
+        modal_click("draft.restore")
+        wait_for("both documents restored", lambda: absent("draft.restore"))
+        page(editor, 1)
+        check_rule(editor, dict(RULE_DATA, id=5, name="RecoveredEvent"))
+        editor.node(RULE + "retiring", lambda n: "39" in n["value"])
+        page(editor, 2)
+        value(editor, SERVICE + "host", "pending_host")
+        blocked(editor, SERVICE)
+        transport(0)
+        value(editor, SERVICE + "path", "/recover-lobby")
+        transport(5)
+        value(editor, SERVICE + "host", "pending_host")
+        text(editor, SERVICE + "host", SERVICE_DATA["host"])
+        check_service(editor, dict(SERVICE_DATA, timeoutMs=7222))
+        segment(editor, "network.page", 4)
+        editor.node("network.publish.submit", lambda n: not n["enabled"])
+        editor.capture("restored-publish-blocked")
+        require((protocol.read_bytes(), services.read_bytes()) == (original[0], replacement),
+                "Recovery changed project files or overwrote external edits")
+        close_panel()
+        modal_click("draft.save")
+        wait_for("one save and one conflict", lambda: absent("draft.item.1") and not absent("draft.cancel"))
+        require(read(protocol) == expected, "Recovery changed protocol extensions or retired the wrong ID")
+        require(services.read_bytes() == replacement, "Close overwrote a newer service file")
+        editor.capture("conflict")
+        modal_click("draft.discard")
+        modal_click("draft.discard")
+        wait_for("explicit discard", lambda: absent("draft.cancel") and not copies())
+        require(services.read_bytes() == replacement, "Discard rewrote external changes")
+        save_json(editor.folder / "saved-protocol.json", read(protocol))
+        save_json(editor.folder / "unchanged-services.json", read(services))
+        editor.quit()
+    finally:
+        if editor.process.poll() is None:
+            editor.process.kill()
+            editor.process.wait(timeout=15)
+        editor.close()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--editor", type=Path, required=True)
@@ -638,7 +793,9 @@ def main():
             return
         for name in ("network.protocol.json", "network.services.json"):
             require(read(project / name) == read(output / "author" / name), f"{name} changed on reload")
-    print("PASS: protocol and services, C++/Luau sources, @net, conflicts, retirement, undo/redo and independent reload")
+        draft_recovery(args, project, output)
+    print("PASS: protocol and services, C++/Luau sources, @net, conflicts, retirement, undo/redo, independent reload, "
+          "network draft recovery, cancel, partial save and external change protection")
 
 
 if __name__ == "__main__":

@@ -3,7 +3,10 @@
 python -B tests/Ui/UiThemeEditorSmoke.py --build build/x64-Debug --out build/theme-editor-smoke
 """
 import argparse
+import ctypes
+from ctypes import wintypes
 import hashlib
+import json
 import math
 from pathlib import Path
 import re
@@ -11,7 +14,8 @@ import shutil
 import uuid
 
 from AssetPreviewSmoke import crop, pixel_changes, ppm, write
-from ContentBrowserMenuSmoke import check, editor, project_copy, stage, wait, widget
+from ContentBrowserMenuSmoke import check, editor, project_copy, wait, widget
+from EditorLocalizationSmoke import stage
 from GameUiSmoke import ROOT
 
 
@@ -122,6 +126,39 @@ class Native:
             check(n and not n["interactive"] and not n["enabled"], ("read-only sample", key, controls))
         return crop(image, controls["normal"]["rect"], 0)
 
+    def resize_width(self, width):
+        """Change only the hidden child window's width, preserving desktop activation and position."""
+        user = ctypes.WinDLL("user32", use_last_error=True)
+        candidates = []
+
+        def private_window(handle):
+            owner = wintypes.DWORD()
+            user.GetWindowThreadProcessId(handle, ctypes.byref(owner))
+            name = ctypes.create_unicode_buffer(64)
+            return (owner.value == self.send.pid and not user.IsWindowVisible(handle)
+                    and user.GetClassNameW(handle, name, len(name)) and name.value.startswith("GLFW"))
+
+        @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        def collect(handle, _):
+            hwnd = wintypes.HWND(handle)
+            area = wintypes.RECT()
+            if private_window(hwnd) and user.GetClientRect(hwnd, ctypes.byref(area)) and area.right and area.bottom:
+                candidates.append((area.right * area.bottom, handle))
+            return True
+
+        check(user.EnumWindows(collect, 0) and candidates, ("Missing private Editor window", self.send.pid))
+        window = wintypes.HWND(max(candidates)[1])
+        client, outer = wintypes.RECT(), wintypes.RECT()
+        check(private_window(window) and user.GetClientRect(window, ctypes.byref(client))
+              and user.GetWindowRect(window, ctypes.byref(outer)), self.send.pid)
+        check(width != client.right, ("Width unchanged", width))
+        flags = 0x0002 | 0x0004 | 0x0010 | 0x0200 | 0x4000  # no move, z-order, activation or owner change, async
+        check(user.SetWindowPos(window, None, 0, 0, outer.right - outer.left + width - client.right,
+                               outer.bottom - outer.top, flags), ("SetWindowPos", ctypes.get_last_error()))
+        wait("resized private Editor client", lambda: json.loads(self.send("state.dump"))["window"]
+             == [width, client.bottom], 15)
+        check(private_window(window), "Resized window is no longer a private hidden host")
+
     def radius(self, expected):
         def read():
             tree = self.nodes()
@@ -220,9 +257,33 @@ def author(ui, assets, evidence):
     ui.close_dirty("cancel")
     ui.need("save", True)
     ui.radius(radius)
+    # Keep the same unsaved theme and page alive through a real narrow/wide resize.
+    page = assets / LAYOUT
+    page_bytes = page.read_bytes()
+    ui.select_page(LAYOUT)
+    initial_width = json.loads(ui.send("state.dump"))["window"][0]
+    widths = []
+    for name, width in (("wide", initial_width), ("narrow", 1280), ("restored", initial_width)):
+        if widths:
+            ui.resize_width(width)
+        ui.radius(radius)
+        ui.need("save", True)
+        image, tree = ui.capture("draft-page-" + name)
+        button = next(n for n in tree if n["panel"] == ui.panel and n["page"] == LAYOUT
+                      and n["path"] == "showcase_activate")
+        x, y, w, h = button["rect"]
+        check(image[0] == width and not button["interactive"] and not button["enabled"] and
+              0 <= x < x+w <= width and 0 <= y < y+h <= image[1], (width, image[:2], button))
+        check(page.read_bytes() == page_bytes and not ui.send("ui.authoring.snapshot", path=LAYOUT)["dirty"],
+              "Resizing the theme preview changed the underlying page")
+        widths.append(dict(size=image[:2], button=button["rect"], radius=radius, pid=ui.send.pid))
+    check(widths[0]["button"] == widths[2]["button"] and widths[1]["button"][2] < widths[0]["button"][2],
+          ("Preview did not resize with the window", widths))
+    evidence["draftPreview"] = widths
     check(path.read_bytes() == original, "editing, preview or cancel wrote to disk")
     ui.press("save")
     ui.need("save", False)
+    check(page.read_bytes() == page_bytes, "Saving a theme also saved the preview page")
     check(int(scalar(path, "Radius")) == radius and scalar(path, "Id") == original_id, "incorrect theme save")
     saved = path.read_bytes()
     ui.set_radius(radius, .33)
@@ -231,7 +292,7 @@ def author(ui, assets, evidence):
     evidence.update(radius=radius, themeId=original_id, changedPixels=delta, undoPixels=restored, savedHash=sha(path))
 
 
-def layouts(ui, assets):
+def layouts(ui, assets, evidence):
     originals = {name: (assets / name).read_bytes() for name in (LAYOUT, LUA)}
     ui.open(THEME)
     ui.select_page(LUA)
@@ -244,6 +305,7 @@ def layouts(ui, assets):
     ui.designer(LAYOUT)
     draft = ui.send("ui.authoring.snapshot", path=LAYOUT)
     check(draft["dirty"] and THEME in draft["layout"] and draft["canUndo"], draft)
+    check((assets / LAYOUT).read_bytes() == originals[LAYOUT], "Applying a theme wrote the page draft")
     ui.capture("applied-draft")
     ui.click(wait("designer Undo", lambda: ui.lookup(widget("ui_designer.undo"))))
 
@@ -256,6 +318,8 @@ def layouts(ui, assets):
         ui.designer(name)
         ui.capture(label)
     check(all((assets / name).read_bytes() == data for name, data in originals.items()), "preview or apply saved a page")
+    evidence["pageApplication"] = dict(path=LAYOUT, theme=THEME, draftDirty=draft["dirty"], oneStepUndo=True,
+                                       unchanged={name: hashlib.sha256(data).hexdigest() for name, data in originals.items()})
 
 
 def read_only(ui, logical):
@@ -410,13 +474,14 @@ def reload_editor(ui, assets, evidence):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build", required=True, type=Path)
+    parser.add_argument("--config", choices=("Debug", "Release"), default="Debug")
     parser.add_argument("--out", required=True, type=Path)
     args = parser.parse_args()
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=False)
-    exe = stage(args.build.resolve(), out, "Editor")
+    exe = stage(args.build.resolve(), out, args.config)
     project = project_copy(out)
-    game = project / "build/x64-Debug/bin/Debug/Game/Debug/Game.dll"
+    game = project / f"build/x64-{args.config}/bin/{args.config}/Game/{args.config}/Game.dll"
     game.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(exe.parent / "bin/Game.dll", game)
     assets = project / "assets"
@@ -429,7 +494,7 @@ def main():
             evidence["authorPid"] = send.pid
             ui = Native(send, out)
             author(ui, assets, evidence)
-            layouts(ui, assets)
+            layouts(ui, assets, evidence)
             package(ui, assets, evidence)
             custom_package(ui, assets, evidence)
         with editor(exe, project, out, "reload") as send:

@@ -38,7 +38,8 @@ def wait(description, probe, timeout=6):
 
 
 @contextmanager
-def editor(exe, project, out, label, width=1920, restore_layout=None, ui_scale=1, language=None, height=1080):
+def editor(exe, project, out, label, width=1920, restore_layout=None, ui_scale=1, language=None, height=1080,
+           interrupt_for_recovery=False, vs_dry_run=False, use_saved_restore_mode=False, trace_ui=False):
     # A full-width browser lets the same asset grid exercise both window edges.
     layout = out / (label + ".layout.json")
     layout.write_text(json.dumps({"version": 2, "root": {
@@ -56,6 +57,12 @@ def editor(exe, project, out, label, width=1920, restore_layout=None, ui_scale=1
                WLD_MCP_AUTO_LAUNCH="0", WLD_PROJECT_DIR=str(project))
     if language:
         env["WLD_LANG"] = language
+    if vs_dry_run:
+        env["WLD_VS_DRYRUN"] = "1"
+    if trace_ui:
+        env["WLD_TRACE_UI"] = "1"
+    if use_saved_restore_mode:
+        env.pop("WLD_RESTORE_WINDOWS", None)
     scene = project / "assets/scenes/ScriptingShowcase.wlevel"
     command = [str(exe), "--headless", "--project", str(project), "-scene", str(scene), f"--ai-control={port}"]
     log = out / (label + ".log")
@@ -105,6 +112,7 @@ def editor(exe, project, out, label, width=1920, restore_layout=None, ui_scale=1
             check(process.poll() is None, log)
             return f"control channel listening on 127.0.0.1:{port}" in log.read_text(encoding="utf-8", errors="replace")
 
+        completed = False
         try:
             wait("private control channel", ready, 150)
             if restore_layout is not None:
@@ -115,6 +123,7 @@ def editor(exe, project, out, label, width=1920, restore_layout=None, ui_scale=1
             send.pid = process.pid
             try:
                 yield send
+                completed = True
             except Exception as failure:
                 # Capture before quit or a subsequent reload can replace the host's operation log.
                 evidence = {"pid": process.pid, "error": repr(failure), "inputs": list(recent_inputs)}
@@ -138,14 +147,21 @@ def editor(exe, project, out, label, width=1920, restore_layout=None, ui_scale=1
                 raise
         finally:
             try:
-                if process.poll() is None and ready():
+                if completed and interrupt_for_recovery:
+                    check(process.poll() is None and project.resolve().is_relative_to(out.resolve())
+                          and exe.resolve().is_relative_to(out.resolve()), "expected a live disposable host")
+                    process.kill()
+                    process.wait(timeout=25)
+                    check(process.returncode != 0, "unexpected graceful exit")
+                elif completed and process.poll() is None and ready():
                     send("quit")
                     process.wait(timeout=25)
             finally:
                 if process.poll() is None:
                     process.kill()
                     process.wait()
-        check(process.returncode == 0, (process.returncode, log))
+        if not interrupt_for_recovery:
+            check(process.returncode == 0, (process.returncode, log))
 
 
 def native_mouse(send):

@@ -16,10 +16,12 @@
 | Project Settings | 项目级设置:渲染(后端、阴影、MSAA、渲染倍率等)、物理等,写回 `project.we.yaml` |
 | Editor Preferences | 编辑器自身偏好(语言、主题、缩放等) |
 | Stats / Memory / Operations | 性能、内存与操作记录 |
-| Scripts / Save / Levels / Input Map / Widget Gallery | 脚本、存档、关卡、输入映射与控件样例 |
+| Scripts / Save / Levels / Input Map | 脚本、存档、关卡与输入映射 |
 
 材质编辑器、模型面板、Prefab 面板、脚本编辑器是**动态面板**:双击对应资产时打开,默认附加到主窗口,
 也可以拖出来变成独立窗口。
+
+要了解切换资产时如何保留草稿、应用哪个版本以及怎样找回意外退出前的编辑，请看[保存、放置与恢复](saving-and-recovery.md)。
 
 ## 视口
 

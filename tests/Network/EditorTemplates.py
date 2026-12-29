@@ -132,11 +132,59 @@ def create(editor, parent, variant):
     require(editor.node(UI + "created.scene")["value"] == SCENE, created)
     editor.node(UI + "open")
     if variant == "luau-vault":
+        summary = editor.node(UI + "summary")
+        require(summary["interactive"] and summary["enabled"], summary)
+        if widget_id(UI + "file.1") not in editor.tree():
+            editor.click(UI + "summary")
+        first_file = editor.node(UI + "file.1")
+        require((project / first_file["value"]).is_file(), first_file)
         editor.capture("created")
     editor.click(UI + "close")
     wait_for("closed wizard", lambda: widget_id(UI + "close") not in editor.tree())
     require(not list(parent.glob("*.tmp-*")), "Wizard left staging directories")
     return project
+
+
+def review_build_entries(editor):
+    # Only the disposable host copied from project-empty is modified here.
+    root = editor.project
+    vs = root / ".vs/launch.vs.json"
+    legacy = root / "launch.vs.json"
+    script = root / "build.cmd"
+    vs.parent.mkdir(exist_ok=True)
+    custom = {"name": "Local Debug", "args": ["--project", "my local project"], "customId": 18446744073709551537}
+    save_json(vs, {"version": "0.2.1", "configurations": [custom]})
+    save_json(legacy, {"version": "0.2.1", "configurations": [dict(custom, name="Legacy Debug")]})
+    original_vs, original_root = vs.read_bytes(), legacy.read_bytes()
+    script.unlink()
+    key = "modal.build_entry."
+
+    def preview(action):
+        editor.click("menu.file")
+        editor.click("menu.file.cat.scripting")
+        editor.click("menu.file." + action)
+        editor.node(key + "review")
+        editor.node(key + "merged", lambda n: ".vs/launch.vs.json" in n["value"])
+        editor.node(key + "safe", lambda n: n["enabled"])
+        require(not script.exists() and vs.read_bytes() == original_vs and legacy.read_bytes() == original_root,
+                "Build preview changed the project")
+
+    preview("build_reload_cpp_module")
+    editor.node(key + "warnings", lambda n: "build.cmd" in n["value"])
+    editor.click(key + "cancel")
+    wait_for("cancelled build preview", lambda: widget_id(key + "cancel") not in editor.tree())
+    preview("generate_build_entry")
+    editor.click(key + "safe")
+    editor.node(key + "close")
+    require(script.read_bytes() == (EMPTY / "build.cmd").read_bytes(), "Missing or invalid script")
+    require(legacy.read_bytes() == original_root, "Root launch configuration was modified")
+    targets = json.loads(read(vs))["configurations"]
+    require(custom in targets and any(item.get("projectTarget", "").startswith("ProjectRun.exe") for item in targets),
+            targets)
+    require(any(backup.read_bytes() == original_vs for backup in vs.parent.glob(vs.name + ".bak-*")),
+            "Original Visual Studio launch file was not backed up")
+    editor.click(key + "close")
+    wait_for("closed build result", lambda: widget_id(key + "close") not in editor.tree())
 
 
 def author(editor, parent, args):
@@ -185,6 +233,8 @@ def author(editor, parent, args):
     require(field(read(plain / "project.we.yaml"), "start_scene") == "scenes/Main.wlevel", plain)
     require((plain / "assets/scenes/Main.wlevel").is_file() and not (plain / "assets" / SCENE).exists(), plain)
     editor.click(UI + "close")
+    wait_for("closed project wizard", lambda: widget_id(UI + "close") not in editor.tree())
+    review_build_entries(editor)
     return projects
 
 

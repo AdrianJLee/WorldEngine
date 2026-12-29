@@ -191,7 +191,18 @@ def record(editor, args, vault):
     player = json.loads(editor.command("scene.get", name="Cobalt player", component="NetworkIdentityComponent"))
     policy = player["component"]["fields"]
     require(policy["Enabled"] and policy["SyncTransform"] and policy["OwnerOnly"], player)
+    if not args.quick:
+        key_file = editor.project / "assets/levels/NetworkCoop/entities" / (vault.key + ".entity")
+        saved_file = key_file.read_bytes()
+        saved_scale = json.loads(editor.command("scene.get", name="Amber key"))["scale"]
+        draft = [saved_scale[0] * 2, *saved_scale[1:]]
+        editor.command("scene.set", name="Amber key", property="Scale", value=",".join(map(str, draft)))
+        require(json.loads(editor.command("state.dump"))["dirty"], "Key draft did not make the scene dirty")
     editor.open_from_menu()
+    if not args.quick:
+        editor.node("network.scene", lambda n: n["states"] == "dirty" and n["value"] == LEVEL)
+        editor.node("network.start", lambda n: LEVEL in n["tooltip"] and n["enabled"])
+        editor.node("network.save_scene", lambda n: n["interactive"] and n["enabled"])
     editor.node("network.record", lambda n: n["value"] == "false" and n["tooltip"])
     editor.node("network.recordPoses", lambda n: n["value"] == "false" and not n["interactive"] and n["tooltip"])
     editor.node("network.budget", lambda n: n["value"] == "0" and n["tooltip"])
@@ -209,6 +220,7 @@ def record(editor, args, vault):
     editor.click("network.record")
     editor.node("network.recordPoses", lambda n: n["value"] == "false" and not n["interactive"])
     editor.click("network.record")
+    editor.node("network.recordPoses", lambda n: n["value"] == "false" and n["interactive"])
     editor.click("network.recordPoses")
     editor.node("network.recordPoses", lambda n: n["value"] == "true")
     editor.capture("trace-setup")
@@ -294,6 +306,14 @@ def record(editor, args, vault):
     finally:
         children.close()
     paths = [directory / f"{authority}.jsonl", directory / "client-1.jsonl"]
+    if not args.quick:
+        poses = [pose for frame in read_frames(paths[0], authority) if (pose := pose_for(frame, vault.key))]
+        require(poses and all(same_values(p["s"], saved_scale) for p in poses),
+                "Network authority used the unsaved key transform")
+        current = json.loads(editor.command("scene.get", name="Amber key"))["scale"]
+        require(same_values(current, draft) and key_file.read_bytes() == saved_file, "Saved play replaced the draft or disk")
+        save_json(editor.folder / "unsaved-key.json", dict(draft=draft, disk=saved_scale, recorded=poses[0]["s"]))
+        editor.command("scene.set", name="Amber key", property="Scale", value=",".join(map(str, saved_scale)))
     if reconnect:
         paths.append(client_path)
     require(set(directory.iterdir()) == set(paths), "Missing recordings or leftover control files")
@@ -413,12 +433,18 @@ def inspect(editor, path, vault, source=0, reconnect=None, quick=False):
     uuid = vault.key
     role = path.stem.split("-")[0]
     frames = read_frames(path, role)
+    if source and not quick:
+        editor.node(TRACE + "filter", lambda n: n["value"] == uuid)
     if source:
         editor.click(TRACE + "source")
         editor.click(f"{widget_id(TRACE + 'source')}.option.{source}")
     else:
         editor.click(TRACE + "load")
     editor.node(TRACE + "file", lambda n: n["states"] == path.stem and n["value"].endswith(path.name))
+    editor.node(TRACE + "context", lambda n: path.parent.name in n["value"])
+    if source and not quick:
+        editor.node(TRACE + "filter", lambda n: n["value"] == uuid)
+        editor.node(TRACE + "context", lambda n: uuid in n["value"])
     end = frames[-1]["elapsedMs"]
     editor.node(TRACE + "time", lambda n: n["value"] == str(end))
     if role != "client":
@@ -492,6 +518,14 @@ def byte_totals(text):
 
 def filter_traffic(editor, value):
     search = editor.node(TRACE + "filter")
+    # The empty WUI field exposes localized placeholder text. Its context
+    # readout independently confirms whether any traffic filter is active.
+    if search["value"].isdecimal():
+        editor.click(TRACE + "filter")
+        editor.node(TRACE + "filter", lambda n: n["focused"])
+        editor.command("ui.key", id=search["id"], key="A", ctrl=1)
+        editor.command("ui.key", id=search["id"], key="Backspace")
+        editor.node(TRACE + "context", lambda n: "Object/filter All" in n["value"] or "对象/筛选 全部" in n["value"])
     editor.command("ui.type", id=search["id"], text=value)
     editor.node(TRACE + "filter", lambda n: n["value"] == value and n["focused"])
     editor.command("ui.key", id=search["id"], key="Enter")
@@ -571,6 +605,109 @@ def check_reload(editor, path, vault, language):
         path.write_bytes(original)
 
 
+def check_next_recording(editor, args, paths, vault):
+    """Use the same diagnostics panel and authority role across two real runs."""
+    old = paths[0]
+    previous = {path: path.read_bytes() for path in paths}
+    frames = read_frames(old, old.stem)
+    old_end = frames[-1]["elapsedMs"]
+    rows = [row for row in frames[1:-1] if row["state"] == "playing" and replicated(row, vault.key)]
+    require(rows, "Missing first-run key baseline")
+    interior = rows[len(rows) // 2]
+    editor.click(TRACE + "source")
+    editor.click(f"{widget_id(TRACE + 'source')}.option.0")
+    editor.node(TRACE + "file", lambda n: n["value"].endswith(f"{old.parent.name}/{old.name}"))
+    editor.node(TRACE + "time", lambda n: n["value"] == str(old_end))
+    seek(editor, interior, old_end)
+    filter_traffic(editor, vault.key)
+    check_bucket(editor, replicated(interior, vault.key))
+
+    def context(run, value):
+        target = (f"对象/筛选 {value or '全部'}" if args.language == "zh-CN" else f"Object/filter {value or 'All'}")
+        clock = "各进程独立计时（毫秒），非同步时钟" if args.language == "zh-CN" else "Process-relative ms, clocks are not synchronized"
+        return editor.node(TRACE + "context", lambda n: run in n["value"] and target in n["value"]
+                           and clock in n["value"])["value"]
+
+    before = context(old.parent.name, vault.key)
+    editor.capture("first-run-filtered")
+    segment(editor, "network.page", 0)
+    editor.node("network.record", lambda n: n["value"] == "true" and n["interactive"])
+    editor.node("network.recordPoses", lambda n: n["value"] == "false")
+    port = free_port()
+    editor.number("network.port", port)
+    children = Children()
+    try:
+        root = check_session(editor, args, children, {"port": port, "capacity": 8})
+        directory, = root.glob(f"{editor.process.pid}-*")
+        require(directory != old.parent, "Second recording reused the first session directory")
+
+        def past_first_run():
+            try:
+                peers = [json.loads((directory / f"{i}.json").read_text(encoding="utf-8-sig")) for i in (0, 1)]
+            except (OSError, json.JSONDecodeError):
+                return False
+            # Give both processes multiple real samples beyond the previous end.
+            return all(row["state"] == "playing" and row["elapsedMs"] > old_end + 500
+                       and replicated(row, vault.key) for row in peers)
+
+        wait_for("second recording beyond the first run's duration", past_first_run, 45 + old_end / 1000)
+        editor.click("network.stop")
+        editor.node("network.start")
+        children.check_exit()
+        require(widget_id("network.error") not in editor.tree(), "Second recording failed to stop")
+    finally:
+        children.close()
+
+    current = directory / old.name
+    client = directory / "client-1.jsonl"
+    require(set(directory.iterdir()) == {current, client}, "Unexpected files retained after second recording")
+    require(all(path.read_bytes() == data for path, data in previous.items()), "First recording was overwritten")
+    config = json.loads((editor.project / "local/network-play.json").read_text(encoding="utf-8-sig"))
+    require(config["recordTrace"] is True and config["lastTrace"] == directory.name, config)
+    for path in (current, client):
+        shutil.copyfile(path, editor.folder / f"second-{path.name}")
+    frames = read_frames(current, current.stem)
+    clients = read_frames(client, "client")
+    end = frames[-1]["elapsedMs"]
+    require(end > old_end and clients[-1]["elapsedMs"] > old_end, "Recordings have indistinguishable ranges")
+    require(all("poses" not in row for row in frames), "First-run pose opt-in leaked into the next run")
+
+    segment(editor, "network.page", 3)
+    editor.node(TRACE + "file", lambda n: n["value"].endswith(f"{directory.name}/{current.name}"))
+    after = context(directory.name, None)
+    require(old.parent.name not in after and vault.key not in after, after)
+    tree = editor.tree()
+    require(all(widget_id(TRACE + key) not in tree for key in ("time", "sample", "filter", "object", "position")),
+            "Previous run remained visible before loading the new recording")
+    editor.click(TRACE + "load")
+    editor.node(TRACE + "time", lambda n: n["value"] == str(end))
+    editor.node(TRACE + "index", lambda n: numbers(n["value"]) == [len(frames), len(frames)])
+    editor.node(TRACE + "filter", lambda n: not n["value"].isdecimal())
+    require(context(directory.name, None) == after, "Old filter returned when loading the new recording")
+    require(widget_id(TRACE + "detail") not in editor.tree(), "Old pose selector survived without pose data")
+    seek(editor, frames[-1], end)
+    editor.capture("second-run-unfiltered")
+    later = [row for row in frames[:-1] if row["state"] == "playing" and row["elapsedMs"] > old_end
+             and replicated(row, vault.key) and row["traffic"][0]["object"] != vault.key]
+    require(later, "No distinct unfiltered traffic beyond the first run's range")
+    row = later[len(later) // 2]
+    seek(editor, row, end)
+    check_bucket(editor, row["traffic"][0])
+    editor.capture("second-run-beyond-first")
+    filter_traffic(editor, vault.key)
+    check_bucket(editor, replicated(row, vault.key))
+    filtered = context(directory.name, vault.key)
+    editor.capture("second-run-filtered")
+    save_json(editor.folder / "run-isolation.json", {
+        "first": {"context": before, "selectedMs": interior["elapsedMs"], "endMs": old_end},
+        "second": {"context": after, "filteredContext": filtered, "selectedMs": row["elapsedMs"], "endMs": end,
+                   "clientEndMs": clients[-1]["elapsedMs"], "unfiltered": row["traffic"][0],
+                   "filtered": replicated(row, vault.key), "config": config},
+        "firstFilesUnchanged": [path.name for path in paths],
+    })
+    return current
+
+
 def check_unrecorded_fallback(editor, args, start_scene):
     # The attached Network Play workspace hides the main editor's File menu.
     editor.click("shell.attach.main")
@@ -580,6 +717,8 @@ def check_unrecorded_fallback(editor, args, start_scene):
     wait_for("untitled scene", lambda: not json.loads(editor.command("scene.list")))
     editor.click("shell.attach.network")
     editor.node("network.record", lambda n: n["value"] == "false")
+    editor.node("network.scene", lambda n: n["value"] == start_scene and n["states"] == "startup")
+    editor.node("network.save_scene", lambda n: n["interactive"] and n["enabled"])
     port = free_port()
     editor.number("network.port", port)
     children = Children()
@@ -613,6 +752,11 @@ def run(args, project, output, vault, start_scene):
     editor = open_editor(args, project, output, "reopen")
     try:
         editor.connect()
+        state = json.loads(editor.command("state.dump"))
+        require(Path(state["scene"]).name == Path(start_scene).name, state)
+        editor.command("scene.open", path=str(project / "assets" / LEVEL))
+        wait_for("reopened NetworkCoop key", lambda: any(
+            e["name"] == "Amber key" for e in json.loads(editor.command("scene.list"))))
         editor.open_from_menu()
         editor.node("network.record", lambda n: n["value"] == "true" and n["interactive"])
         editor.node("network.recordPoses", lambda n: n["value"] == "false" and n["interactive"])
@@ -620,13 +764,27 @@ def run(args, project, output, vault, start_scene):
         segment(editor, "network.page", 3)
         check_reload(editor, paths[0], vault, args.language)
         inspect(editor, paths[2], vault, source=2, reconnect=reconnect)
+        latest = check_next_recording(editor, args, paths, vault)
+        editor.quit()
+    finally:
+        editor.close()
+
+    # Reopen the real saved selection. Keep the separate no-recording fallback
+    # check with a fresh launcher PID so its control directory is unambiguous.
+    editor = open_editor(args, project, output, "fallback")
+    try:
+        editor.connect()
+        editor.open_from_menu()
+        editor.node("network.record", lambda n: n["value"] == "true")
+        segment(editor, "network.page", 3)
+        editor.node(TRACE + "file", lambda n: n["value"].endswith(f"{latest.parent.name}/{latest.name}"))
         segment(editor, "network.page", 0)
         editor.click("network.record")
         editor.node("network.record", lambda n: n["value"] == "false")
         check_unrecorded_fallback(editor, args, start_scene)
         editor.quit()
         config = json.loads((project / "local/network-play.json").read_text(encoding="utf-8-sig"))
-        require(config["recordTrace"] is False and config["lastTrace"] == paths[0].parent.name, config)
+        require(config["recordTrace"] is False and config["lastTrace"] == latest.parent.name, config)
     finally:
         editor.close()
 
@@ -688,7 +846,7 @@ def main():
     if args.quick:
         print("PASS: pose opt-in, pickup and door lift, UUID history, stepping, owner/client privacy and budget")
         return
-    print("PASS: saved level, per-process traces, same-seat reconnect, replay, seek, UUID filter, "
+    print("PASS: saved level, per-process traces, same-seat reconnect, replay, seek, UUID filter, two-run isolation, "
           "game protocol versions, legacy recordings and malformed files")
 
 

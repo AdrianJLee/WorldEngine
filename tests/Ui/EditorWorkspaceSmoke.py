@@ -6,6 +6,7 @@ import argparse
 from contextlib import contextmanager
 import ctypes
 from ctypes import wintypes
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -14,6 +15,8 @@ import subprocess
 import time
 
 from ContentBrowserMenuSmoke import check, wait, widget
+from EditorDraftAudioSmoke import pointer, value
+from EditorPanelInputSmoke import ui_node
 from EditorWindowLifecycleSmoke import state
 from GameUiSmoke import ROOT, project_copy, stage
 
@@ -223,6 +226,67 @@ def private_layout(send, store, known):
     return path
 
 
+def floating_draft(send, record):
+    panel = "physics_material_editor"
+    name = "materials/WorkspaceSurface.wphysmat"
+    path = Path(record["project"]) / "assets" / name
+    check(not path.exists(), path)
+    send("asset.create_physmat", path=name, friction=.5, restitution=.1)
+    baseline = path.read_bytes()
+    check(value(path, "Friction") == .5, "Unexpected material on disk")
+    send("asset.open", path=name)
+    send("ui.detach", panel=panel)
+    window = "float:" + panel
+
+    def control(key):
+        return ui_node(send, panel, "pmat." + key)
+
+    wait("native material window", lambda: state(send, panel) == "floating"
+         and control("slider.f")["window"] == window, 15)
+    # The native input router accepts a title override for panels without a
+    # built-in HWND hint. Only address this test's single detached document.
+    title, = [n["label"] for n in send("ui.tree") if n["window"] == window and n["kind"] == "tab" and n["visible"]]
+
+    def float_mouse(command, **params):
+        check(params["window"] == window and title, (window, title))
+        return send(command, title=title, **params)
+
+    check(float(control("slider.f")["value"]) == .5, "Wrong material loaded")
+    pointer(float_mouse, control("slider.f"), .82)
+    wait("modified floating material", lambda: "*" in control("btn.save")["label"])
+    edited = float(control("slider.f")["value"])
+    check(abs(edited - 1.64) < .02, edited)
+    send("ui.activate", panel="view")
+    viewport(send)
+    steps = record["floatingDraft"] = {}
+
+    def inspect(step):
+        slider, save = control("slider.f"), control("btn.save")
+        active = next((w for w in send("ui.windows") if w["window"] == window and w["visible"]), None)
+        layout = send("ui.layout.get")
+        check(active and state(send, panel) == "floating", (step, active))
+        check(slider["window"] == save["window"] == window and float(slider["value"]) == edited
+              and "*" in save["label"], (step, slider, save))
+        check(path.read_bytes() == baseline, ("Workspace wrote the draft", step))
+        steps[step] = dict(window=active, slider=slider, save=save, diskFriction=value(path, "Friction"),
+                           diskSha256=hashlib.sha256(baseline).hexdigest(),
+                           ratio=layout["root"]["children"][0]["ratio"],
+                           collapsed=layout.get("content_collapsed", False))
+        if step == "restored":
+            check(steps["custom"]["ratio"] == steps[step]["ratio"] != steps["scene"]["ratio"]
+                  and steps["wide"]["collapsed"] and not steps[step]["collapsed"], steps)
+            pointer(float_mouse, control("undo"))
+            wait("undo in restored floating draft", lambda: float(control("slider.f")["value"]) == .5
+                 and "*" not in control("btn.save")["label"])
+            send("ui.close", panel=panel)
+            wait("clean material closed", lambda: state(send, panel) == "hidden")
+            check(path.read_bytes() == baseline, "Closing after undo changed the material")
+            send("ui.activate", panel="view")
+
+    inspect("before")
+    return inspect
+
+
 def prepare(send, store, case, known, record):
     initial = dock(send("ui.layout.get"))
     check(not initial.get("content_collapsed") and abs(initial["root"]["children"][0]["ratio"] - .20) < .001,
@@ -245,8 +309,10 @@ def prepare(send, store, case, known, record):
     document(send, case)
     preset = store / "personal" / ("preset-" + PRESET + ".json")
     if case == "A":
+        inspect = floating_draft(send, record)
         record["customViewport"] = resize(send, 96)
         custom = dock(send("ui.layout.get"))
+        inspect("custom")
         check(not list(preset.parent.glob("*")) and not preset.exists(), preset)
         workspace(send, "save_as")
         enter(send, "workspace.name", PRESET)
@@ -254,15 +320,25 @@ def prepare(send, store, case, known, record):
         wait("saved private preset", preset.is_file)
         wait("save dialog dismissed", lambda: not find(send, "workspace.confirm"))
         check(read(preset) == custom and "script:" not in preset.read_text("utf-8"), read(preset))
+        check("physics_material_editor" not in preset.read_text("utf-8"), "Project float in personal preset")
+        inspect("saved")
     check(list(preset.parent.iterdir()) == [preset] and preset.resolve() == preset, preset)
     workspace(send, "scene")
     wait("built-in Scene restored", lambda: dock(send("ui.layout.get")) == initial)
     check(state(send, CASES[case][0]) == "attached", case)
+    if case == "A":
+        inspect("scene")
+        workspace(send, "wide")
+        wait("collapsed dock with dirty float", lambda: send("ui.layout.get").get("content_collapsed"))
+        inspect("wide")
     workspace(send, "load")
     node(send, "workspace.select", value=PRESET)
     click(send, "workspace.confirm")
     wait("personal layout applied", lambda: dock(send("ui.layout.get")) == read(preset))
     record["presetViewport"] = viewport(send)
+    if case == "A":
+        inspect("restored")
+        print("PASS: floating unsaved material, split ratio, bottom strip, preset restore and undo", flush=True)
     record["document"] = document(send, case)
     if case == "B":
         resize(send, -64)

@@ -5,11 +5,13 @@ python -B tests/Network/EditorPublish.py --editor build/x64-Debug/Editor/Debug/E
 
 import argparse
 import json
+import os
 from pathlib import Path
 import re
 import shutil
 import sys
 import tempfile
+import time
 
 sys.dont_write_bytecode = True
 from EditorPlay import Editor, ROOT, require, save_json, wait_for, widget_id
@@ -96,12 +98,59 @@ def inspect(package, role, server, runtime, generated):
     return [len(files), len(archive), len(scripts)]
 
 
+def check_stale(editor, package, case):
+    state = status(editor, "stale")
+    message = editor.node(PUBLISH + "error", lambda n: bool(n["value"]))
+    require(Path(editor.node(PUBLISH + "output")["value"]).samefile(package), "Stale result lost its origin")
+    counts = editor.tree().get(widget_id(PUBLISH + "counts"))
+    require(not counts or not counts["visible"], "Outdated counts still presented as verified")
+    save_json(editor.folder / f"stale-{case}.json", {"status": state, "message": message, "path": str(package)})
+
+
+def change_file(editor, package, case, path, *, remove=False):
+    # Exercise the complete file, including an interior byte of a large WPAK.
+    # Put back the original timestamp so a size/mtime-only check cannot pass.
+    before = path.stat()
+    expected = digest(path)
+    offset = before.st_size // 2
+    with path.open("rb") as stream:
+        stream.seek(offset)
+        original = stream.read(1)
+    require(original, path)
+    saved = path.read_bytes() if remove else None
+
+    def replace(value):
+        with path.open("r+b") as stream:
+            stream.seek(offset)
+            stream.write(value)
+        os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+
+    try:
+        if remove:
+            path.unlink()
+            require(not path.exists(), path)
+        else:
+            replace(bytes([original[0] ^ 1]))
+            after = path.stat()
+            require((before.st_size, before.st_mtime_ns) == (after.st_size, after.st_mtime_ns)
+                    and digest(path) != expected, f"Expected same-size same-time edit: {path}")
+        check_stale(editor, package, case)
+    finally:
+        if remove:
+            path.write_bytes(saved)
+            os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+        else:
+            replace(original)
+    require(digest(path) == expected, f"Failed to restore {path}")
+
+
 def author(editor, server, runtime):
     editor.connect()
     editor.open_from_menu()
     segment(editor, "network.page", 4)
     status(editor, "ready")
     project = editor.project
+    editor.node(PUBLISH + "startup", lambda n: n["value"] == PHYSICS)
     parent = project / "local/network-publish"
     # An unrelated build and an out-of-date protocol must each be refused.
     source = editor.node(PUBLISH + "source")
@@ -129,7 +178,10 @@ def author(editor, server, runtime):
     editor.capture("protocol-compiled")
     destinations = []
     hints = set()
-    for index, role in enumerate((*ROLES, "server")):
+    # Stale is sticky until the next publish. Use an independent output per cause.
+    cases = ("loose", "archive", "source", "removed", "manifest", "extra", "rules")
+    for index, case in enumerate(cases):
+        role = ROLES[min(index, len(ROLES) - 1)]
         if index < len(ROLES):
             segment(editor, PUBLISH + "role", index)
             hints.add(editor.node(PUBLISH + "contents")["value"])
@@ -152,12 +204,43 @@ def author(editor, server, runtime):
         destinations.append(package)
         require(set(parent.iterdir()) == set(destinations), "Unexpected output or staging files")
         expected = inspect(package, role, server, runtime, generated)
+        editor.node(PUBLISH + "executable", lambda n: n["value"] == ("WorldServer.exe" if role == "server" else "Runtime.exe"))
         counts = editor.node(PUBLISH + "counts")
         require([int(n) for n in re.findall(r"\d+", counts["value"])] == expected, (counts, expected))
         editor.node(PUBLISH + "copy", lambda n: n["interactive"] and n["enabled"])
         editor.capture(f"{index}-{role}")
         shutil.copyfile(package / "network.files.json", editor.folder / f"{index}-{role}.json")
+        if case == "loose":
+            # Negative control: an untouched package must survive the next scheduled check.
+            deadline = time.monotonic() + 2.5
+            while time.monotonic() < deadline:
+                require(editor.node(PUBLISH + "status")["states"] == "published", "Unmodified output became stale")
+                time.sleep(0.15)
+            change_file(editor, package, case, package / "assets/input.weinput")
+        elif case == "archive":
+            change_file(editor, package, case, package / "network.wpak")
+        elif case == "source":
+            change_file(editor, package, case, project / "assets/input.weinput")
+        elif case == "removed":
+            change_file(editor, package, case, package / "assets/input.weinput", remove=True)
+        elif case == "manifest":
+            change_file(editor, package, case, package / "network.files.json")
+        elif case == "extra":
+            extra = package / "assets/unlisted.weinput"
+            shutil.copyfile(project / "assets/input.weinput", extra)
+            try:
+                check_stale(editor, package, case)
+            finally:
+                extra.unlink()
     require(len(hints) == 3, "Role selection did not update the content description")
+    rule_file = project / "network.protocol.json"
+    previous = rule_file.read_bytes() if rule_file.exists() else None
+    save_json(rule_file, {"version": 1, "rules": [], "retired": [61000]})
+    check_stale(editor, destinations[-1], "rules")
+    if previous is None:
+        rule_file.unlink()
+    else:
+        rule_file.write_bytes(previous)
     require(not (project / "executed").exists(), "A project-provided Python module ran")
     editor.quit()
     return destinations, generated
@@ -203,7 +286,8 @@ def main():
         work.mkdir()
         run_server(package, work, "--ticks", "15")
         shutil.copyfile(work / "stdout", output / "server.log")
-    print("PASS: isolated protocol generation, refusal, three verified roles, repeat publish and clean server reload")
+    print("PASS: isolated protocol generation, refusal, three verified roles, repeat publish, "
+          "loose/archive/source/removal/manifest/addition/rules stale checks and clean server reload")
 
 
 if __name__ == "__main__":

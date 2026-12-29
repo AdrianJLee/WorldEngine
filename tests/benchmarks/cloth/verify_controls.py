@@ -1,6 +1,7 @@
 """Check the cloth inspector in a private hidden Editor using only its WUI command queue.
 
 Run with python -B tests/benchmarks/cloth/verify_controls.py --build build/cloth-Debug
+Add --studio to exercise the flag draft and its independent reload, then the multi-page cloth workspace.
 Add --quality for two independent launches that check project settings and isolated preview pages.
 """
 
@@ -11,6 +12,7 @@ import os
 import re
 import shutil
 import socket
+import struct
 import subprocess
 import sys
 import time
@@ -49,7 +51,7 @@ def select_option(send, tree, control, index):
     return item["label"]
 
 
-def studio(send, query, tree, level, out, backend, quality=False):
+def studio(send, query, tree, level, out, backend, quality=False, phase=None):
     """Drive only this hidden child, using its own WUI event queue."""
     def node(key):
         nodes = tree()
@@ -98,6 +100,8 @@ def studio(send, query, tree, level, out, backend, quality=False):
         wait(name, lambda: path.exists() and path.stat().st_size > 0)
 
     check(query("hello")["backend"] == backend, "Wrong renderer")
+    if phase in ("flag-edit", "flag-reload"):
+        return flag_round_trip(send, query, node, read, click, drag, capture, level, out, backend, phase)
     logical = "cloth/curtain.wcloth"
     src = level.parents[1] / logical
     original, scene = src.read_bytes(), level.read_bytes()
@@ -274,11 +278,12 @@ def studio(send, query, tree, level, out, backend, quality=False):
     send("ui.open", panel="content_browser")
 
     def browser_item(kind, field, text):
-        return next((n for n in tree().values() if n["panel"] == "content_browser" and
+        return next((n for n in query("ui.tree") if n["panel"] == "content_browser" and
                      n["kind"] == kind and n["visible"] and n[field] == text), None)
 
     directory = wait("cloth directory", lambda: browser_item("tree-item", "label", "cloth"))
-    send("ui.invoke", id=str(directory["id"]))
+    send("ui.invoke", window=directory["window"], panel=directory["panel"],
+         kind=directory["kind"], id=str(directory["id"]))
     tile = wait("curtain asset", lambda: browser_item("asset-slice", "value", logical))
     x, y, w, h = tile["rect"]
     for _ in range(2):
@@ -361,8 +366,15 @@ def studio(send, query, tree, level, out, backend, quality=False):
     drag("preview", (.5, .4), (.5, .4))
     check(int(read("pattern")["selected"]) == 1, "3D to UV selection")
     click("pick")
-    send("ui.close", panel=node("preview")["panel"])
-    wait("unsaved guard", lambda: node("prompt"))
+    guarded = node("preview")["panel"]
+    try:
+        send("ui.close", panel=guarded)
+    except RuntimeError as error:
+        # The shell reports a deferred close as an error while the panel owns its prompt.
+        if f"cannot ui.close panel '{guarded}' (unavailable or waiting for confirmation)" not in str(error):
+            raise
+    wait("unsaved guard", lambda: node("prompt") and node("prompt")["panel"] == guarded
+         and node("prompt.file") and node("prompt.file")["value"] == logical)
     click("cancel")
     check(src.read_bytes() == original and float(read()["weightMean"]) == gradient, "Cancel lost changes")
     click("fabric")
@@ -446,6 +458,118 @@ def studio(send, query, tree, level, out, backend, quality=False):
     write_json(out / "checks.json", dict(backend=backend, selected=selected, boundary=len(boundary),
                masked_paint=True, before=before, filled=filled,
                gradient=gradient, density=density, cut=cut, timeline=timeline, views=final))
+    send("quit")
+
+
+def flag_round_trip(send, query, node, read, click, drag, capture, level, out, backend, phase):
+    """Keep authored pins, preview-only cuts and scene instances separate across two launches."""
+    root = level.parents[1]
+    logical = "cloth/flag.wcloth"
+    source = root / logical
+    original = (TEMPLATE / "assets" / logical).read_bytes()
+    scene = (TEMPLATE / "assets/scenes/ClothShowcase.wlevel").read_bytes()
+    entities = query("scene.list")
+    report = out / "flag-edit.json"
+
+    def inspect(blob):
+        rows = blob.decode("utf-8").splitlines()
+        header = next(i for i, line in enumerate(rows) if line.startswith("Vertices:"))
+        count = int(rows[header].split()[1])
+        # The native writer may normalize decimal text. Compare the actual 32-bit fields.
+        vertices = [struct.unpack("<10fI", struct.pack("<10fI", *map(float, row.split()[:10]),
+                     int(row.split()[10]))) for row in rows[header+1:header+1+count]]
+        metadata = [row for row in rows[:header] if not row.startswith(("AssetId:", "Fabric:"))]
+        fabric = next(row.split()[1:] for row in rows if row.startswith("Fabric:"))
+        material = struct.pack("<" + "f" * len(fabric), *map(float, fabric))
+        identity = int(next(row.split()[1] for row in rows if row.startswith("AssetId:")), 0)
+        return identity, vertices, (metadata, material, rows[header+1+count:])
+
+    def intact():
+        check(source.read_bytes() == original and level.read_bytes() == scene,
+              "Flag test changed the source or wrote the scene")
+
+    def open_page(path):
+        send("asset.open", path=path)
+        wait(path, lambda: node("preview") and node("preview")["panel"] == "cloth:" + path
+             and read().get("live") == "1")
+
+    intact()
+    source_id, vertices, rest = inspect(original)
+    count = len(vertices)
+    if phase == "flag-edit":
+        open_page(logical)
+        click("split")
+        click("uvFit")
+        wait("flag UV surface", lambda: read("pattern").get("locked") == "0")
+        before = read()
+        check(before["channel"] == "0" and int(before["vertices"]) == count and
+              math.isclose(float(before["weightMean"]), sum(v[5] for v in vertices)/count, abs_tol=1e-6), before)
+        drag("pattern", (.27, .33), (.68, .65))
+        selected = int(read("pattern")["selected"])
+        check(0 < selected < count and int(read()["selected"]) == selected, "Flag selection not reflected in 3D")
+        click("fill")
+        edited = wait("flag pin edit", lambda: read() if read()["weightMean"] != before["weightMean"] else None)
+        check(not node("place")["enabled"] and not query("state.dump")["dirty"],
+              "An unsaved pin edit was placed or marked the level dirty")
+        click("layout3d")
+        drag("preview", (.07, .53), (.53, .49), "right")
+        cut = read()
+        check(int(cut["cuts"]) > 0 and int(cut["vertices"]) > count, ("Flag cut did not split triangles", cut))
+        capture("flag-slit")
+        click("saveAs")
+        path = wait("new flag path", lambda: node("path"))["value"]
+        copy = root / path
+        check(root.resolve() in copy.resolve().parents and not copy.exists(), path)
+        click("confirmSaveAs")
+        wait("new flag page", lambda: copy.is_file() and node("preview") and
+             node("preview")["panel"] == "cloth:" + path and read().get("live") == "1")
+        saved_id, saved, saved_rest = inspect(copy.read_bytes())
+        check(saved_id and saved_id != source_id and rest == saved_rest and len(saved) == count,
+              "Flag copy lost its identity, material, rest mesh or original topology")
+        changed = []
+        for i, (a, b) in enumerate(zip(vertices, saved)):
+            check(a[:5] == b[:5] and a[6:] == b[6:], ("Unexpected non-pin edit", i, a, b))
+            if a[5] != b[5]:
+                check(a[5] == 0 and b[5] == 1, ("Fill did not pin vertex", i, a, b))
+                changed.append(i)
+        check(len(changed) == selected and math.isclose(sum(v[5] for v in saved)/count,
+              float(edited["weightMean"]), abs_tol=1e-6), ("Saved pin map differs from the draft", changed))
+        check(query("scene.list") == entities and not query("state.dump")["dirty"],
+              "Saving the flag changed an existing level instance")
+        intact()
+        write_json(report, dict(backend=backend, path=path, source_id=source_id, saved_id=saved_id, changed=changed,
+                                before=before, edited=edited, cut=cut))
+    else:
+        evidence = json.loads(report.read_text(encoding="utf-8"))
+        path = evidence["path"]
+        copy = root / path
+        snapshot = copy.read_bytes()
+        open_page(path)
+        loaded = read()
+        check(loaded["cuts"] == loaded["torn"] == "0" and int(loaded["vertices"]) == count and
+              loaded["weightMean"] == evidence["edited"]["weightMean"], ("Dirty topology or lost pins", loaded))
+        capture("flag-reopened")
+        click("place")
+
+        def selected_instance():
+            current = query("scene.list")
+            if len(current) != len(entities) + 1:
+                return None
+            original_handles = {item["handle"] for item in entities}
+            extra = [item for item in current if item["handle"] not in original_handles]
+            return extra[0] if len(extra) == 1 and extra[0]["selected"] else None
+
+        placed = wait("one new flag instance", selected_instance)
+        component = query("scene.get", handle=str(placed["handle"]), component="ClothComponent")["component"]["fields"]
+        check(component["Fabric"] == path and query("state.dump")["dirty"], ("Incorrect flag instance", component))
+        send("scene.select", name="Linen curtain")
+        wait("select another instance", lambda: not selected_instance())
+        click("place")
+        again = wait("reselect the same flag without duplicating it", selected_instance)
+        check(again == placed and copy.read_bytes() == snapshot, "Second placement changed the flag or instance")
+        intact()
+        write_json(out / "flag-reload.json", dict(backend=backend, loaded=loaded, placed=placed, repeated=again,
+                   fields=component, original_entities=len(entities), final_entities=len(query("scene.list"))))
     send("quit")
 
 
@@ -632,7 +756,7 @@ def exercise(stream, level, size, out, asset_page=False, backend="opengl", phase
     wait("private ClothShowcase level and requested client size", loaded, 60)
     send("scene.select", name="Linen curtain")
     if asset_page:
-        return studio(send, query, tree, level, out, backend)
+        return studio(send, query, tree, level, out, backend, phase=phase)
     send("ui.open", panel="properties")
     send("cloth.preview", enabled="false")
     frame = query("cloth.stats")
@@ -791,7 +915,8 @@ def main():
     out.mkdir(parents=True)
     print("Evidence:", out, flush=True)
     project = private_project(args, build, out)
-    for phase in (("write", "reload") if args.quality else (None,)):
+    phases = ("write", "reload") if args.quality else ("flag-edit", "flag-reload", None) if args.studio else (None,)
+    for phase in phases:
         run_editor(args, build, project, out, phase)
     print("Cloth quality round trip passed" if args.quality else
           "Cloth studio round trip passed" if args.studio else "Cloth inspector round trip passed")
@@ -819,8 +944,20 @@ def run_editor(args, build, project, out, phase=None, *, timing_driver=None):
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith("WLD_")}
+    profile = out / "profile"
+    local, roaming, temp = profile / "AppData/Local", profile / "AppData/Roaming", profile / "Temp"
+    for folder in (local, roaming, temp):
+        folder.mkdir(parents=True, exist_ok=True)
+    layout = out / ("layout" + suffix + ".json")
+    if not timing_driver and args.studio:
+        write_json(layout, {"version": 2, "root": {"type": "tabs", "active": 0,
+                    "panels": ["content_browser", "view", "hierarchy", "properties"]}})
     env.update(WLD_WINDOW_HIDDEN="1", WLD_WINDOW_SIZE=args.size, WLD_HEADLESS="1",
-               WLD_WUI_LAYOUT_PATH=str(out / ("layout" + suffix + ".json")),
+               USERPROFILE=str(profile), HOME=str(profile), HOMEDRIVE=profile.drive,
+               HOMEPATH=str(profile)[len(profile.drive):], LOCALAPPDATA=str(local),
+               APPDATA=str(roaming), TMP=str(temp), TEMP=str(temp),
+               WLD_PROJECT_DIR=str(project), WLD_RESTORE_WINDOWS="none", WLD_MCP_AUTO_LAUNCH="0",
+               WLD_UI_SCALE="1", WLD_LANG="en", WLD_WUI_LAYOUT_PATH=str(layout),
                WLD_LOG_FILE=str(out / ("editor" + suffix + ".log")))
     if timing_driver:
         env.update(WLD_FRAME_TIMING_CSV=str(out / "frames.csv"),
@@ -848,7 +985,16 @@ def run_editor(args, build, project, out, phase=None, *, timing_driver=None):
                     if timing_driver:
                         timing_driver(stream, level)
                     else:
-                        exercise(stream, level, list(map(int, args.size.split("x"))), out, args.studio, args.backend, phase)
+                        try:
+                            exercise(stream, level, list(map(int, args.size.split("x"))), out, args.studio, args.backend, phase)
+                        except Exception:
+                            try:
+                                _, query, _ = control_channel(stream)
+                                write_json(out / ("failure" + suffix + ".json"),
+                                           {key: query(key) for key in ("ui.tree", "state.dump", "ui.windows")})
+                            except Exception as failure:
+                                print("Diagnostic capture failed:", failure, flush=True)
+                            raise
             check(proc.wait(timeout=30) == 0, "Editor exited with an error")
         finally:
             if proc.poll() is None:
