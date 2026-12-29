@@ -158,7 +158,15 @@ float PropertiesPanel::DrawSchemaFields(Wui::WuiContext& ctx, Wui::WuiId base, c
 			};
 			const Wui::WuiId rowNodeId = Wui::HashId(rowIdText.c_str());
 			const Wui::WuiId resetId = Wui::HashId((rowIdText + ".reset").c_str());
-			const bool resetEnabled = scriptPropertyRow && !m_ReadOnly && !field.Meta.ReadOnly;
+			const size_t fieldIndex = static_cast<size_t>(&field - schema.Fields.data());
+			const PropertyNode* scriptRow = (scriptPropertyRow && m_ScriptInspectingScriptRows && !m_PlainContainerRows)
+				? ScriptRowModel(schema, instance, fieldIndex, true) : nullptr;
+			const auto* declaration = scriptRow ? scriptRowDeclaration(field.Name) : nullptr;
+			// Native containers reuse the script row renderer. A seed for a new
+			// element (or a copy of its current value) is not an authored preset.
+			const bool hasPreset = declaration && !declaration->FieldsUnknown && declaration->Type == field.K &&
+				(field.K == Schema::Kind::Object || ComponentPropertyModel::ValueMatchesKind(declaration->Default, field.K));
+			const bool resetEnabled = hasPreset && !m_ReadOnly && !field.Meta.ReadOnly && !declaration->ReadOnly;
 			const std::string resetLabel = m_PlainContainerRows
 				? Wui::Tr("panel.properties.plain_row_reset", "Reset this item to its declared default")
 				: Wui::Tr("panel.properties.component_reset", "Reset this item to the script default");
@@ -166,19 +174,16 @@ float PropertiesPanel::DrawSchemaFields(Wui::WuiContext& ctx, Wui::WuiId base, c
 				? Wui::Tr("panel.properties.component_reset.tooltip", ScriptItemResetDoc())
 				: Wui::Tr("panel.properties.component_readonly_notice",
 					"Play/Simulate: script properties are read-only (pause or stop to edit)");
-			const size_t fieldIndex = static_cast<size_t>(&field - schema.Fields.data());
-			const PropertyNode* scriptRow = (scriptPropertyRow && m_ScriptInspectingScriptRows)
-				? ScriptRowModel(schema, instance, fieldIndex, m_ScriptInspectingScriptRows) : nullptr;
-			const bool resetModified = scriptRow
-				? ScriptRowModified(*scriptRow, scriptRowDeclaration(field.Name)) : true;
+			const bool resetModified = hasPreset && (field.K == Schema::Kind::Object
+				? ScriptRowModified(*scriptRow, declaration)
+				: !ComponentPropertyModel::IsUnset(*scriptRow) &&
+					!ComponentPropertyModel::ValuesEqual(scriptRow->Value, declaration->Default));
 			const auto applyItemReset = [&]()
 			{
-				if (!field.Set)
+				if (!resetEnabled || !resetModified || !field.Set)
 					return;
 				if (assetField) captureAsset();
-				const bool declared = scriptPropertyRow && ApplyScriptRowDeclaredReset(field.Name);
-				if (!declared)
-					field.Set(instance, Schema::Value {});
+				field.Set(instance, declaration->Default);
 				changed = true;
 				if (changedFields)
 					changedFields->push_back(typeName + "." + field.Name);
@@ -309,7 +314,7 @@ float PropertiesPanel::DrawSchemaFields(Wui::WuiContext& ctx, Wui::WuiId base, c
 				head.A11yLabel = labelText;
 				head.Open = open;
 				head.Enabled = reachable(row);
-				head.ShowReset = headResetDrawn && !headPlainRow;
+				head.ShowReset = headResetDrawn && !headPlainRow && hasPreset;
 				head.ResetEnabled = headResettable;
 				head.ResetModified = headPlainRow ? false : resetModified;
 				head.ResetId = resetId;
@@ -407,7 +412,7 @@ float PropertiesPanel::DrawSchemaFields(Wui::WuiContext& ctx, Wui::WuiId base, c
 								"Core field: read-only by design, it cannot be edited here"));
 					desc.Tooltip = docText.empty() ? reason : (docText + "\n" + reason);
 				}
-				desc.ShowReset = scriptPropertyRow;
+				desc.ShowReset = hasPreset;
 				desc.ResetEnabled = false;
 				desc.ResetModified = resetModified;
 				desc.ResetId = resetId;
@@ -437,7 +442,7 @@ float PropertiesPanel::DrawSchemaFields(Wui::WuiContext& ctx, Wui::WuiId base, c
 			const int vectorComponents = field.K == Schema::Kind::Vec2 ? 2
 				: (field.K == Schema::Kind::Vec3 ? 3 : 4);
 			const Wui::PropertyRowLayout measured = Wui::MeasurePropertyRow(
-				{ rect.X, rect.Y + y, rect.W, kRowHeight }, labelWidth, scriptPropertyRow);
+				{ rect.X, rect.Y + y, rect.W, kRowHeight }, labelWidth, hasPreset);
 			float rowHeight = kRowHeight;
 			if (vectorRow)
 				rowHeight = VecFieldHeight(VecFieldLayout(measured.Field.W), vectorComponents);
@@ -466,7 +471,7 @@ float PropertiesPanel::DrawSchemaFields(Wui::WuiContext& ctx, Wui::WuiId base, c
 				}
 				element.FieldHeight = vectorRow ? rowHeight : 0.0f;
 				element.ActionsOutside = true;
-				element.ShowReset = scriptPropertyRow;
+				element.ShowReset = hasPreset;
 				element.ResetEnabled = resetEnabled;
 				element.ResetModified = resetModified;
 				element.ResetId = resetId;
@@ -502,7 +507,7 @@ float PropertiesPanel::DrawSchemaFields(Wui::WuiContext& ctx, Wui::WuiId base, c
 					rowDesc.A11yValue = "unavailable";
 				}
 				rowDesc.FieldHeight = vectorRow ? rowHeight : 0.0f;
-				rowDesc.ShowReset = scriptPropertyRow;
+				rowDesc.ShowReset = hasPreset;
 				rowDesc.ResetEnabled = resetEnabled;
 				rowDesc.ResetModified = resetModified;
 				rowDesc.ResetId = resetId;

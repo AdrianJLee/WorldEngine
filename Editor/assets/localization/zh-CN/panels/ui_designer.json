@@ -338,7 +338,7 @@
   "panel.ui_designer.palette.other": "其它",
   "panel.ui_designer.palette.search": "搜索控件类型",
   "panel.ui_designer.path": "UI 布局路径",
-  "panel.ui_designer.prop.reset": "清除这条覆盖值(回到类型默认)",
+  "panel.ui_designer.prop.reset": "移除此项覆盖，恢复页面、主题或控件预设。",
   "panel.ui_designer.props.group.behavior": "行为",
   "panel.ui_designer.props.group.content": "内容",
   "panel.ui_designer.props.group.layout": "布局",

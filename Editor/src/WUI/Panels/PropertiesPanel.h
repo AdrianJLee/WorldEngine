@@ -191,7 +191,6 @@ namespace World
 		std::vector<std::string> m_PendingCollectionResetPath;
 		void ApplyScriptCollectionReset(Wui::WuiContext& ctx, PropertyNode& container, bool luau,
 			const std::vector<std::string>& path);
-		bool ApplyScriptRowDeclaredReset(const std::string& rowName);
 
 		struct InstanceBarInfo
 		{

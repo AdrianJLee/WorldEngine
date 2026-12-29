@@ -323,14 +323,10 @@ float MaterialEditorPanel::DrawShaderParamSection(Wui::WuiContext& ctx, PanelHos
 						m_StatusIsError = true;
 					}
 				}
-				const std::string resetDoc = isOverride
-					? (Wui::Tr("panel.material.shader.param.reset.tooltip",
-						"Revert to the shader default (drops this file's override): ") + decl.Default)
-					: Wui::Tr("panel.material.shader.param.reset.default.tooltip",
-						"Already the shader default - nothing to revert.");
-				if (Wui::ResetDefaultButton(ctx, Wui::HashId(
-					("material.shader.params." + decl.Name + ".reset").c_str()), resetRect, isOverride,
-					theme, label, resetDoc))
+				if (isOverride && !host.IsReadOnlyMode() && Wui::ResetDefaultButton(ctx, Wui::HashId(
+					("material.shader.params." + decl.Name + ".reset").c_str()), resetRect, true,
+					theme, label, Wui::Tr("panel.material.shader.param.reset.tooltip",
+						"Remove the local override to inherit the parent or shader preset.")))
 				{
 					const uint32_t revision = m_Material->GetRevision();
 					if (textureDecl)
@@ -851,7 +847,7 @@ void MaterialEditorPanel::DrawParameterRow(Wui::WuiContext& ctx, PanelHost& host
 			Wui::PanelBackground(ctx, controlRect, dim, 2.0f);
 		}
 
-		if (hasResetSlot)
+		if (hasResetSlot && row.Modified && !host.IsReadOnlyMode())
 		{
 			const Wui::WuiRect resetRect { x + width - kResetWidth, controlY, kResetWidth, controlHeight };
 			const std::string resetId = ResetIdFor(row.Key);
@@ -869,9 +865,7 @@ void MaterialEditorPanel::DrawParameterRow(Wui::WuiContext& ctx, PanelHost& host
 						"Revert to parent: drop this file's value so the field inherits again from") + " "
 						+ m_Material->ParentPath() + "."
 					: Wui::Tr("panel.material.revert.tooltip_engine",
-						"Revert to engine default: drop this file's value (this material has no parent)."))
-					+ " " + Wui::Tr("panel.material.reset.placeholder",
-						"Always occupies this slot: it stays dimmed while the field is already inherited.");
+						"Revert to engine default: drop this file's value (this material has no parent)."));
 			}
 			const Wui::WuiId resetWuiId = Wui::HashId(resetId.c_str());
 			if (Wui::ResetDefaultButton(ctx, resetWuiId, resetRect, row.Modified,

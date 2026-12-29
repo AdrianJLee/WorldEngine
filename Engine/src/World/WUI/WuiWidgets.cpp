@@ -477,7 +477,6 @@ bool StepperInt(WuiContext& ctx, WuiId id, const WuiRect& rect, int& value, int 
 	}
 
 
-	//
 bool ResetDefaultButton(WuiContext& ctx, WuiId id, const WuiRect& rect, bool modified, const WuiTheme& theme, const std::string& label, const std::string& tooltip){
 		if (rect.W <= 2.0f || rect.H <= 2.0f)
 			return false;
@@ -487,21 +486,21 @@ bool ResetDefaultButton(WuiContext& ctx, WuiId id, const WuiRect& rect, bool mod
 		const bool hovered = modified && hoveredAny;
 		const bool focused = modified && ctx.Focus() == id;
 		const bool pressed = hovered && ctx.Input().MouseDown[0];
-		const WuiColor fill = !modified ? theme.PanelBg
-			: (pressed ? theme.Selection : (hovered ? theme.ButtonHover : theme.ButtonBg));
-		const WuiColor outline = !modified ? theme.Border
-			: ((hovered || pressed) ? theme.Accent : theme.Border);
 		const WuiColor color = !modified ? theme.TextDisabled
-			: (pressed ? theme.Text : (hovered ? theme.Accent : theme.Text));
-		ctx.Commands().push_back({ WuiDrawKind::Rect, face, fill, 3.0f });
-		ctx.Commands().push_back({ WuiDrawKind::RectOutline, face, outline, 3.0f, 1.0f });
+			: (pressed ? theme.Text : (hovered || focused ? theme.Accent : theme.TextMuted));
+		if (hovered)
+			ctx.Commands().push_back({ WuiDrawKind::Rect, face, pressed ? theme.Selection : theme.ButtonHover,
+				theme.Radius });
+
+		// The 12 px return arrow is independent of the full pointer and keyboard target.
 		const float cx = face.X + face.W * 0.5f;
 		const float cy = face.Y + face.H * 0.5f;
-		const float radius = std::max(3.0f, std::min(6.5f, box * 0.30f));
-		const float stroke = std::max(1.0f, box * 0.08f);
+		const float scale = std::min(1.0f, box / 12.0f);
+		const float radius = 4.75f * scale;
+		const float stroke = 1.5f * scale;
 		constexpr float kPi = 3.14159265358979323846f;
-		const float startAngle = -0.55f * kPi;
-		const float sweep = 1.62f * kPi;
+		const float startAngle = 0.75f * kPi;
+		const float sweep = -1.5f * kPi;
 		constexpr int kSegments = 12;
 		glm::vec2 previous { cx + radius * std::cos(startAngle), cy + radius * std::sin(startAngle) };
 		for (int i = 1; i <= kSegments; ++i)
@@ -511,23 +510,18 @@ bool ResetDefaultButton(WuiContext& ctx, WuiId id, const WuiRect& rect, bool mod
 			PushLineQuad(ctx, previous, point, stroke, color);
 			previous = point;
 		}
-		const float tangentX = -std::sin(startAngle + sweep);
-		const float tangentY = std::cos(startAngle + sweep);
-		const float arrowLength = radius * 0.52f;
-		const float arrowHalf = radius * 0.25f;
-		const glm::vec2 arrowA { previous.x - tangentX * arrowLength + tangentY * arrowHalf,
-			previous.y - tangentY * arrowLength - tangentX * arrowHalf };
-		const glm::vec2 arrowB { previous.x - tangentX * arrowLength - tangentY * arrowHalf,
-			previous.y - tangentY * arrowLength + tangentX * arrowHalf };
-		PushLineQuad(ctx, previous, arrowA, stroke, color);
-		PushLineQuad(ctx, previous, arrowB, stroke, color);
+		const glm::vec2 tip = previous + glm::vec2 { -1.25f, 1.25f } * scale;
+		PushLineQuad(ctx, previous, tip, stroke, color);
+		PushLineQuad(ctx, tip, tip + glm::vec2 { 3.5f * scale, 0.0f }, stroke, color);
+		PushLineQuad(ctx, tip, tip - glm::vec2 { 0.0f, 3.5f * scale }, stroke, color);
 		RegisterAccessNode(id, "button", rect, label.empty() ? Tr("wui.prop.reset.name", "Reset") : label,
 			modified ? "modified" : "default", modified, modified, focused, tooltip);
 		if (modified)
 			ctx.RegisterFocusable(id, rect);
 		if (hovered)
 			ctx.SetCursor(WuiCursor::Hand);
-		DrawFocusRing(ctx, rect, id, theme);
+		if (focused)
+			DrawFocusRing(ctx, face, id, theme);
 		if (hoveredAny && !tooltip.empty())
 			Tooltip(ctx, rect, tooltip);
 		return ctx.ActivateButton(id, rect, modified);

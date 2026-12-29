@@ -5994,7 +5994,85 @@ int main()
 			CHECK(Near(defaultRow.ResetRect.X, modifiedRow.ResetRect.X));
 			CHECK(Near(defaultRow.ResetRect.W, modifiedRow.ResetRect.W));
 			const PropertyRowResult plainRow = PaintRow(false, true, nullptr);
-			CHECK(plainRow.FieldRect.W > modifiedRow.FieldRect.W);
+			const auto measured = MeasurePropertyRow(row, 0, true);
+			CHECK(Near(plainRow.FieldRect.X, modifiedRow.FieldRect.X));
+			CHECK(Near(plainRow.FieldRect.W, modifiedRow.FieldRect.W));
+			CHECK(Near(measured.Field.W, modifiedRow.FieldRect.W));
+			CHECK(Near(measured.Reset.X, modifiedRow.ResetRect.X));
+			CHECK(measured.Reset.X + measured.Reset.W < measured.Field.X);
+			CHECK(Near(measured.Field.X + measured.Field.W, row.X + row.W - 4.0f));
+
+			// A stacked inspector uses a 20 px label row. A narrow label may need
+			// a trailing reset, but neither its text nor a reserved action may overlap it.
+			for (bool inlineValue : { false, true })
+			{
+				const WuiRect compact { row.X, row.Y, 176.0f, 20.0f };
+				PropertyRowDesc desc;
+				desc.Label = "Horizontal movement speed";
+				desc.LabelWidth = inlineValue ? 80.0f : 40.0f;
+				desc.LabelIndent = 12.0f;
+				desc.InlineValue = inlineValue;
+				desc.InlineValueText = "128 units per second";
+				desc.TrailingReserve = CollectionActionColumnWidth();
+				desc.ShowReset = desc.ResetEnabled = true;
+				desc.ResetId = resetId;
+				WuiContext ctx;
+				accessibility.BeginFrame("main", idle.ViewportSize);
+				ctx.BeginFrame(idle);
+				const auto shown = PropertyRow(ctx, rowId, compact, desc, theme);
+				CHECK(Near(shown.ResetRect.Y, compact.Y) && Near(shown.ResetRect.H, compact.H));
+				CHECK(shown.ResetRect.X + shown.ResetRect.W <= compact.X + compact.W - desc.TrailingReserve);
+				if (inlineValue)
+				{
+					const auto stacked = MeasurePropertyRow(compact, compact.W, true, desc.TrailingReserve);
+					CHECK(Near(shown.ResetRect.X, stacked.Reset.X));
+					CHECK(Near(stacked.Reset.X + stacked.Reset.W, compact.X + compact.W - desc.TrailingReserve - 4.0f));
+				}
+				else
+					CHECK(shown.FieldRect.X + shown.FieldRect.W < shown.ResetRect.X);
+				bool labelDrawn = false;
+				for (const auto& command : ctx.Commands())
+				{
+					if (command.Kind != WuiDrawKind::Text)
+						continue;
+					const float end = command.Rect.X + ctx.MeasureTextWidth(command.Text, command.FontSize);
+					CHECK(end <= (inlineValue ? shown.ResetRect.X : shown.FieldRect.X));
+					labelDrawn = true;
+				}
+				CHECK(labelDrawn);
+				ctx.EndFrame();
+				accessibility.BeginFrame("main", idle.ViewportSize);
+				ctx.BeginFrame(idle);
+				desc.ResetModified = false;
+				const auto hidden = PropertyRow(ctx, rowId, compact, desc, theme);
+				CHECK(Near(hidden.FieldRect.X, shown.FieldRect.X) && Near(hidden.FieldRect.W, shown.FieldRect.W));
+				CHECK(!accessibility.Find(resetId));
+				ctx.EndFrame();
+			}
+
+			for (bool outside : { false, true })
+			{
+				CollectionRowDesc item;
+				item.Label = "Speed";
+				item.ShowReset = item.ResetEnabled = item.ShowRemove = item.ShowAdd = true;
+				item.ActionsOutside = outside;
+				item.ResetId = resetId;
+				item.RemoveId = HashId("test.vec-h6.row.remove");
+				item.AddId = HashId("test.vec-h6.row.add");
+				const auto expected = MeasurePropertyRow(row, 0, true, outside ? 0.0f : 2 * CollectionActionColumnWidth());
+				WuiInputState click = idle;
+				click.MousePos = { expected.Reset.X + 1, expected.Reset.Y + 1 };
+				click.MouseClicked[0] = click.MouseReleased[0] = true;
+				accessibility.BeginFrame("main", idle.ViewportSize);
+				WuiContext ctx;
+				ctx.BeginFrame(click);
+				const auto result = CollectionRow(ctx, rowId, row, item, theme);
+				CHECK(result.ResetClicked && !result.RemoveClicked && !result.AddClicked);
+				CHECK(Near(result.FieldRect.W, expected.Field.W) && Near(result.FieldRect.X, expected.Field.X));
+				CHECK(result.ResetRect.X + result.ResetRect.W < result.FieldRect.X);
+				CHECK(result.FieldRect.X + result.FieldRect.W < std::min(result.RemoveRect.X, result.AddRect.X));
+				ctx.EndFrame();
+			}
 
 			const WuiRect headerRow { 300.0f, 230.0f, 300.0f, 24.0f };
 			const WuiId headerId = HashId("test.vec-h6.header");
@@ -6020,6 +6098,20 @@ int main()
 				CHECK(accessibility.Find(headerResetId) == nullptr);
 				const WuiAccessNode* headerNode = accessibility.Find(headerId);
 				CHECK(headerNode != nullptr && headerNode->Kind == "button" && headerNode->Value == "closed");
+
+				// A click just inside the left edge belongs exclusively to the reset.
+				desc.ResetModified = true;
+				desc.ToggleWidth = headerRow.W;
+				WuiInputState click = idle;
+				click.MousePos = { header.ResetRect.X + 1, header.ResetRect.Y + 1 };
+				click.MouseClicked[0] = click.MouseReleased[0] = true;
+				accessibility.BeginFrame("main", idle.ViewportSize);
+				accessibility.SetPanel("test.vec-h6");
+				WuiContext clickCtx;
+				clickCtx.BeginFrame(click);
+				const auto clicked = PropertyGroupHeader(clickCtx, headerId, headerRow, desc, theme);
+				CHECK(clicked.ResetClicked && !clicked.Toggled);
+				clickCtx.EndFrame();
 			}
 
 			const WuiId openId = HashId("test.vec-h6.open");
@@ -6108,6 +6200,7 @@ int main()
 				desc.A11yKind = "label";
 				desc.A11yLabel = "Speed";
 				desc.A11yEnabled = false;
+				desc.Modified = true;
 				desc.ShowReset = true;
 				desc.ResetEnabled = resettable;
 				desc.ResetModified = true;
@@ -6159,11 +6252,25 @@ int main()
 			const size_t idleFill = CommandIndex(idlePaint.Commands, WuiDrawKind::Rect, face);
 			const size_t idleOutline = CommandIndex(idlePaint.Commands, WuiDrawKind::RectOutline, face);
 			const size_t idleGlyph = GlyphIndex(idlePaint.Commands, face);
-			CHECK(idleFill < idlePaint.Commands.size() && SameColor(idlePaint.Commands[idleFill].Color, theme.ButtonBg));
-			CHECK(idleOutline < idlePaint.Commands.size()
-				&& SameColor(idlePaint.Commands[idleOutline].Color, theme.Border));
+			CHECK(idleFill == idlePaint.Commands.size() && idleOutline == idlePaint.Commands.size());
 			CHECK(idleGlyph < idlePaint.Commands.size()
-				&& SameColor(idlePaint.Commands[idleGlyph].Color, theme.Text));
+				&& SameColor(idlePaint.Commands[idleGlyph].Color, theme.TextMuted));
+			const glm::vec2 center { resetRect.X + resetRect.W * 0.5f, resetRect.Y + resetRect.H * 0.5f };
+			glm::vec2 glyphMin = center, glyphMax = center;
+			for (const auto& command : idlePaint.Commands)
+			{
+				// No permanent plate, outline or second modified indicator.
+				CHECK(command.Kind != WuiDrawKind::Rect && command.Kind != WuiDrawKind::RectOutline);
+				if (command.Kind != WuiDrawKind::Quad)
+					continue;
+				for (const auto& vertex : command.Vertices)
+				{
+					glyphMin = glm::min(glyphMin, vertex);
+					glyphMax = glm::max(glyphMax, vertex);
+					CHECK(std::abs(vertex.x - center.x) <= 6.0f && std::abs(vertex.y - center.y) <= 6.0f);
+				}
+			}
+			CHECK(glyphMax.x - glyphMin.x >= 10.0f && glyphMax.y - glyphMin.y >= 10.0f);
 
 			WuiInputState rowHover = idle;
 			rowHover.MousePos = { row.X + 10.0f, row.Y + row.H * 0.5f };
@@ -6174,7 +6281,8 @@ int main()
 			const size_t bandGlyph = GlyphIndex(rowHoverPaint.Commands, face);
 			CHECK(band < rowHoverPaint.Commands.size()
 				&& SameColor(rowHoverPaint.Commands[band].Color, theme.HoverBg));
-			CHECK(band < bandFill && band < bandOutline && band < bandGlyph);
+			CHECK(bandFill == rowHoverPaint.Commands.size() && bandOutline == rowHoverPaint.Commands.size());
+			CHECK(band < bandGlyph && bandGlyph < rowHoverPaint.Commands.size());
 
 			WuiInputState buttonHover = idle;
 			buttonHover.MousePos = { resetRect.X + resetRect.W * 0.5f, resetRect.Y + resetRect.H * 0.5f };
@@ -6184,8 +6292,7 @@ int main()
 			const size_t hoverGlyph = GlyphIndex(hoverPaint.Commands, face);
 			CHECK(hoverFill < hoverPaint.Commands.size()
 				&& SameColor(hoverPaint.Commands[hoverFill].Color, theme.ButtonHover));
-			CHECK(hoverOutline < hoverPaint.Commands.size()
-				&& SameColor(hoverPaint.Commands[hoverOutline].Color, theme.Accent));
+			CHECK(hoverOutline == hoverPaint.Commands.size());
 			CHECK(hoverGlyph < hoverPaint.Commands.size()
 				&& SameColor(hoverPaint.Commands[hoverGlyph].Color, theme.Accent));
 			CHECK(CommandStreamHash(hoverPaint.Commands) != CommandStreamHash(idlePaint.Commands));
@@ -6197,10 +6304,14 @@ int main()
 			const size_t pressedOutline = CommandIndex(pressedPaint.Commands, WuiDrawKind::RectOutline, face);
 			CHECK(pressedFill < pressedPaint.Commands.size()
 				&& SameColor(pressedPaint.Commands[pressedFill].Color, theme.Selection));
-			CHECK(pressedOutline < pressedPaint.Commands.size()
-				&& SameColor(pressedPaint.Commands[pressedOutline].Color, theme.Accent));
+			CHECK(pressedOutline == pressedPaint.Commands.size());
 			CHECK(CommandStreamHash(pressedPaint.Commands) != CommandStreamHash(hoverPaint.Commands));
 			CHECK(!pressedPaint.Result.ResetClicked);
+			WuiInputState edgeClick = idle;
+			edgeClick.MousePos = { resetRect.X + 1, resetRect.Y + 1 };
+			edgeClick.MouseClicked[0] = edgeClick.MouseReleased[0] = true;
+			CHECK(PaintRow(edgeClick, true).Result.ResetClicked);
+			CHECK(!PaintRow(edgeClick, false).Result.ResetClicked);
 
 			{
 				accessibility.BeginFrame("main", idle.ViewportSize);
@@ -6254,8 +6365,7 @@ int main()
 				CHECK(ctx.Cursor() != WuiCursor::Hand);
 				const size_t disabledFill = CommandIndex(ctx.Commands(), WuiDrawKind::Rect, face);
 				const size_t disabledGlyph = GlyphIndex(ctx.Commands(), face);
-				CHECK(disabledFill < ctx.Commands().size()
-					&& SameColor(ctx.Commands()[disabledFill].Color, theme.PanelBg));
+				CHECK(disabledFill == ctx.Commands().size());
 				CHECK(disabledGlyph < ctx.Commands().size()
 					&& SameColor(ctx.Commands()[disabledGlyph].Color, theme.TextDisabled));
 				ctx.EndFrame();
@@ -6272,6 +6382,8 @@ int main()
 				ctx.BeginFrame(idle);
 				ctx.SetFocus(resetId);
 				ResetDefaultButton(ctx, resetId, resetRect, true, theme, resetLabel, resetTip);
+				const size_t focusedGlyph = GlyphIndex(ctx.Commands(), face);
+				CHECK(focusedGlyph < ctx.Commands().size() && SameColor(ctx.Commands()[focusedGlyph].Color, theme.Accent));
 				ctx.EndFrame();
 				CHECK(ctx.Focus() == resetId);
 				CHECK(!ctx.OverlayCommands().empty());

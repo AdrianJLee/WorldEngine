@@ -57,6 +57,24 @@ WuiRect OutsideActionRect(const WuiRect& row, int index){
 		}
 
 
+static WuiRect ResetBefore(const WuiRect& row, float right){
+			const float width = std::clamp(right - row.X, 0.0f, kPropertyActionWidth);
+			const float height = std::clamp(row.H, 0.0f, kPropertyActionWidth);
+			return { std::max(row.X, right - width), row.Y + (row.H - height) * 0.5f, width, height };
+		}
+
+
+static void DrawFieldPlaceholder(WuiContext& ctx, const WuiRect& field, const std::string& text,
+		bool enabled, const WuiTheme& theme){
+			if (text.empty())
+				return;
+			Wui::LabelWithTerm(ctx,
+				{ field.X + kPropertyPlaceholderPadX, field.Y + (field.H - kPropertyLabelSize) * 0.5f - 1.0f },
+				text, {}, enabled ? theme.TextMuted : theme.TextDisabled, kPropertyLabelSize, theme,
+				std::max(0.0f, field.W - kPropertyPlaceholderPadX));
+		}
+
+
 const char* RowExpandMarker(bool open){
 			return open ? "\u25BC " : "\u25B6 ";
 		}
@@ -75,15 +93,21 @@ void DrawRowLabel(WuiContext& ctx, const WuiRect& row, const std::string& label,
 			if (label.empty())
 				return;
 			const float size = kPropertyLabelSize;
-			const float indent = std::max(0.0f, labelIndent);
+			const float available = std::max(0.0f, labelWidth - kPropertyLabelTextX - kPropertyFieldGutter);
+			const float marker = expandable ? kPropertyExpandMarkerAdvance : 0.0f;
+			const float indent = std::clamp(labelIndent, 0.0f, std::max(0.0f, available - marker - 16.0f));
+			if (indent >= kPropertyIndentStep)
+				DrawRowIndentGuide(ctx, row, indent, theme);
 			const float y = row.Y + (row.H - size) * 0.5f - 2.0f;
 			float x = row.X + kPropertyLabelTextX + indent;
-			float budget = std::max(16.0f, labelWidth - kPropertyLabelTextX - indent - kPropertyFieldGutter);
+			float budget = available - indent;
 			if (expandable)
 			{
+				if (budget < marker)
+					return;
 				Wui::Label(ctx, { x, y }, RowExpandMarker(open), color, size);
-				x += kPropertyExpandMarkerAdvance;
-				budget = std::max(16.0f, budget - kPropertyExpandMarkerAdvance);
+				x += marker;
+				budget -= marker;
 			}
 			Wui::LabelWithTerm(ctx,
 				{ x, y }, label, term, color, size, theme, budget);
@@ -162,14 +186,34 @@ float PropertyRowHeight(){
 PropertyRowLayout MeasurePropertyRow(const WuiRect& row, float labelWidth, bool showReset,
 		float trailingReserve){
 		PropertyRowLayout layout;
-		layout.LabelWidth = RowLabelWidth(row, labelWidth);
-		const float resetReserve = showReset ? kPropertyActionWidth + kPropertyActionGap : 0.0f;
-		const float extraReserve = std::max(0.0f, trailingReserve);
-		layout.Field = { row.X + layout.LabelWidth, row.Y + (row.H - kPropertyFieldHeight) * 0.5f,
-			std::max(24.0f, row.W - layout.LabelWidth - kPropertyFieldGutter - resetReserve - extraReserve),
-			kPropertyFieldHeight };
+		const float contentWidth = std::max(0.0f, row.W - std::max(0.0f, trailingReserve));
+		float fieldEnd = std::max(0.0f, contentWidth - kPropertyFieldGutter);
+		const float fieldY = row.Y + (row.H - kPropertyFieldHeight) * 0.5f;
+		// Stacked inspectors request a full-width label and put the field on the next row.
+		if (labelWidth == row.W && labelWidth > 0.0f)
+		{
+			layout.LabelWidth = contentWidth;
+			layout.Field = { row.X + contentWidth, fieldY, 0.0f, kPropertyFieldHeight };
+			if (showReset)
+				layout.Reset = ResetBefore(row, row.X + fieldEnd);
+			return layout;
+		}
+		layout.LabelWidth = std::min(RowLabelWidth(row, labelWidth), std::max(0.0f, fieldEnd - kPropertyActionWidth));
 		if (showReset)
-			layout.Reset = InsideActionRect(row, 0);
+		{
+			// Keep the value column intact. Only a label too narrow for text and the
+			// target needs a trailing slot, before any other row actions.
+			constexpr float minLabel = kPropertyLabelTextX + 16.0f + kPropertyFieldGutter;
+			if (layout.LabelWidth >= minLabel + kPropertyActionWidth + kPropertyFieldGutter)
+				layout.Reset = ResetBefore(row, row.X + layout.LabelWidth - kPropertyFieldGutter);
+			else
+			{
+				layout.Reset = ResetBefore(row, row.X + fieldEnd);
+				fieldEnd = std::max(0.0f, layout.Reset.X - row.X - kPropertyFieldGutter);
+				layout.LabelWidth = std::min(layout.LabelWidth, std::max(0.0f, fieldEnd - kPropertyActionWidth));
+			}
+		}
+		layout.Field = { row.X + layout.LabelWidth, fieldY, fieldEnd - layout.LabelWidth, kPropertyFieldHeight };
 		return layout;
 	}
 
@@ -181,11 +225,11 @@ float CollectionActionColumnWidth(){
 
 PropertyRowResult PropertyRow(WuiContext& ctx, WuiId id, const WuiRect& row, const PropertyRowDesc& desc, const WuiTheme& theme){
 		PropertyRowResult result;
-		const PropertyRowLayout layout = MeasurePropertyRow(row, desc.LabelWidth, desc.ShowReset,
+		const PropertyRowLayout layout = MeasurePropertyRow(row, desc.InlineValue ? row.W : desc.LabelWidth, desc.ShowReset,
 			desc.TrailingReserve);
-		const float labelWidth = layout.LabelWidth;
 		result.FieldRect = layout.Field;
 		result.ResetRect = layout.Reset;
+		const bool drawReset = desc.ShowReset && desc.ResetModified;
 		if (desc.FieldHeight > 0.0f)
 		{
 			result.FieldRect.H = desc.FieldHeight;
@@ -193,35 +237,28 @@ PropertyRowResult PropertyRow(WuiContext& ctx, WuiId id, const WuiRect& row, con
 		}
 		const bool hovered = ctx.IsHovered(row);
 		RowHoverBackdrop(ctx, row, hovered, desc.Enabled, theme);
-		if (desc.Modified)
+		if (desc.Modified && !drawReset)
 			DrawModifiedDot(ctx, row, theme);
-		DrawRowIndentGuide(ctx, row, desc.LabelIndent, theme);
+		const float labelWidth = drawReset ? std::min(layout.LabelWidth, result.ResetRect.X - row.X)
+			: layout.LabelWidth;
 		if (desc.InlineValue)
 		{
 			const std::string text = desc.Label.empty() ? desc.InlineValueText
 				: (desc.InlineValueText.empty() ? desc.Label : desc.Label + ": " + desc.InlineValueText);
-			Wui::LabelWithTerm(ctx,
-				{ row.X + kPropertyLabelTextX, row.Y + (row.H - kPropertyLabelSize) * 0.5f - 2.0f }, text,
-				desc.Term, desc.Enabled ? theme.TextMuted : theme.TextDisabled, kPropertyLabelSize, theme,
-				std::max(16.0f, row.W - kPropertyLabelTextX - kPropertyFieldGutter));
+			DrawRowLabel(ctx, row, text, desc.Term, false, false,
+				desc.Enabled ? theme.TextMuted : theme.TextDisabled, labelWidth, theme, desc.LabelIndent);
 		}
 		else
 		{
 			DrawRowLabel(ctx, row, desc.Label, desc.Term, false, false,
 				desc.Enabled ? theme.Text : theme.TextDisabled, labelWidth, theme, desc.LabelIndent);
-		}
-		if (!desc.FieldPlaceholder.empty() && !desc.InlineValue)
-		{
-			Wui::Label(ctx,
-				{ result.FieldRect.X + kPropertyPlaceholderPadX,
-					result.FieldRect.Y + (result.FieldRect.H - kPropertyLabelSize) * 0.5f - 1.0f },
-				desc.FieldPlaceholder, desc.Enabled ? theme.TextMuted : theme.TextDisabled, kPropertyLabelSize);
+			DrawFieldPlaceholder(ctx, result.FieldRect, desc.FieldPlaceholder, desc.Enabled, theme);
 		}
 		RegisterRowNode(id, desc.A11yKind, row, desc.A11yLabel.empty() ? desc.Label : desc.A11yLabel,
 			desc.A11yValue, desc.A11yEnabled, desc.A11yEnabled, false, desc.Tooltip);
 		if (hovered && !desc.Tooltip.empty())
 			Tooltip(ctx, row, desc.Tooltip);
-		if (desc.ShowReset && desc.ResetModified)
+		if (drawReset)
 		{
 			result.ResetClicked = ResetDefaultButton(ctx, desc.ResetId, result.ResetRect, desc.ResetEnabled, theme,
 				desc.ResetLabel, desc.ResetTooltip);
@@ -232,43 +269,44 @@ PropertyRowResult PropertyRow(WuiContext& ctx, WuiId id, const WuiRect& row, con
 
 PropertyGroupHeaderResult PropertyGroupHeader(WuiContext& ctx, WuiId id, const WuiRect& row, const PropertyGroupHeaderDesc& desc, const WuiTheme& theme){
 		PropertyGroupHeaderResult result;
-		int actionIndex = 0;
+		const bool drawReset = desc.ShowReset && desc.ResetModified;
 		float actionReserve = 0.0f;
 		if (desc.ShowRemove)
 		{
-			result.RemoveRect = InsideActionRect(row, actionIndex++);
+			result.RemoveRect = InsideActionRect(row, 0);
 			actionReserve += kPropertyActionWidth + kPropertyActionGap;
 		}
 		if (desc.ShowReset)
 		{
-			result.ResetRect = InsideActionRect(row, actionIndex++);
-			actionReserve += kPropertyActionWidth + kPropertyActionGap;
+			result.ResetRect = ResetBefore(row, row.X + row.W - actionReserve - kPropertyFieldGutter);
+			if (drawReset)
+				actionReserve = row.X + row.W - result.ResetRect.X + kPropertyActionGap;
 		}
-		const float trailingWidth = desc.Trailing.empty() ? 0.0f
-			: ctx.MeasureTextWidth(desc.Trailing, theme.FontSizeSmall);
+		const float contentWidth = std::max(0.0f, row.W - actionReserve);
+		const std::string trailing = drawReset ? EllipsizeToWidth(ctx, desc.Trailing,
+			contentWidth - kPropertyLabelTextX - kPropertyExpandMarkerAdvance - kPropertyFieldGutter * 2.0f,
+			theme.FontSizeSmall) : desc.Trailing;
+		const float trailingWidth = trailing.empty() ? 0.0f : ctx.MeasureTextWidth(trailing, theme.FontSizeSmall);
+		const float labelBudget = std::max(0.0f, contentWidth - kPropertyFieldGutter
+			- (trailing.empty() ? 0.0f : trailingWidth + kPropertyActionGap));
 		const float labelWidth = desc.LabelWidth > 0.0f
-			? RowLabelWidth(row, desc.LabelWidth)
-			: std::max(0.0f, row.W - actionReserve - kPropertyFieldGutter
-				- (desc.Trailing.empty() ? 0.0f : trailingWidth + kPropertyActionGap));
+			? std::min(RowLabelWidth(row, desc.LabelWidth), labelBudget) : labelBudget;
 		const bool focused = id != 0 && ctx.Focus() == id;
 		const bool hovered = ctx.IsHovered(row);
 		const WuiColor fill = hovered && desc.Enabled ? theme.HoverBg : (desc.Open ? theme.ActiveBg : theme.PanelHeader);
 		ctx.Commands().push_back({ WuiDrawKind::Rect, row, fill, 2.0f });
-		if (desc.Modified)
+		if (desc.Modified && !drawReset)
 			DrawModifiedDot(ctx, row, theme);
-		DrawRowIndentGuide(ctx, row, desc.LabelIndent, theme);
 		DrawRowLabel(ctx, row, desc.Label, desc.Term, desc.Open, true,
 			desc.Enabled ? theme.Text : theme.TextDisabled, labelWidth, theme, desc.LabelIndent);
-		if (!desc.Trailing.empty())
+		if (!trailing.empty())
 		{
 			const float size = theme.FontSizeSmall;
-			const float width = ctx.MeasureTextWidth(desc.Trailing, size);
 			ctx.Commands().push_back({ WuiDrawKind::Text,
-				{ row.X + row.W - actionReserve - kPropertyActionGap - width, row.Y + (row.H - size) * 0.5f, 0, 0 },
-				theme.TextMuted, 0, 1.0f, desc.Trailing, size, false });
+				{ row.X + contentWidth - kPropertyActionGap - trailingWidth, row.Y + (row.H - size) * 0.5f, 0, 0 },
+				theme.TextMuted, 0, 1.0f, trailing, size, false });
 		}
-		const float toggleWidth = desc.ToggleWidth >= 0.0f ? desc.ToggleWidth
-			: std::max(0.0f, row.W - actionReserve);
+		const float toggleWidth = desc.ToggleWidth >= 0.0f ? std::min(desc.ToggleWidth, contentWidth) : contentWidth;
 		result.Toggled = ctx.RouteTarget(id, { row.X, row.Y, toggleWidth, row.H },
 			"button", WuiTargetIntent::Activate, desc.Enabled).Activated;
 		RegisterRowNode(id, "button", row, desc.A11yLabel.empty() ? desc.Label : desc.A11yLabel,
@@ -283,7 +321,7 @@ PropertyGroupHeaderResult PropertyGroupHeader(WuiContext& ctx, WuiId id, const W
 			if (!desc.Tooltip.empty())
 				Tooltip(ctx, row, desc.Tooltip);
 		}
-		if (desc.ShowReset && desc.ResetModified)
+		if (drawReset)
 			result.ResetClicked = ResetDefaultButton(ctx, desc.ResetId, result.ResetRect, desc.ResetEnabled, theme,
 				desc.ResetLabel, desc.ResetTooltip);
 		if (desc.ShowRemove)
@@ -299,29 +337,23 @@ CollectionRowResult CollectionRow(WuiContext& ctx, WuiId id, const WuiRect& row,
 		const WuiRect content { row.X + indent, row.Y, std::max(0.0f, row.W - indent), row.H };
 		int insideIndex = 0;
 		int outsideIndex = 0;
-		float actionReserve = 0.0f;
-		if (desc.ShowReset)
-		{
-			result.ResetRect = InsideActionRect(content, insideIndex++);
-			actionReserve += kPropertyActionWidth + kPropertyActionGap;
-		}
 		if (desc.ShowRemove)
 		{
 			result.RemoveRect = desc.ActionsOutside ? OutsideActionRect(content, outsideIndex++)
 				: InsideActionRect(content, insideIndex++);
-			if (!desc.ActionsOutside)
-				actionReserve += kPropertyActionWidth + kPropertyActionGap;
 		}
 		if (desc.ShowAdd)
 		{
 			result.AddRect = desc.ActionsOutside ? OutsideActionRect(content, outsideIndex++)
 				: InsideActionRect(content, insideIndex++);
-			if (!desc.ActionsOutside)
-				actionReserve += kPropertyActionWidth + kPropertyActionGap;
 		}
-		const float labelWidth = RowLabelWidth(content, desc.LabelWidth);
-		result.FieldRect = { content.X + labelWidth, content.Y + (content.H - kPropertyFieldHeight) * 0.5f,
-			std::max(24.0f, content.W - labelWidth - kPropertyFieldGutter - actionReserve), kPropertyFieldHeight };
+		const PropertyRowLayout layout = MeasurePropertyRow(content, desc.LabelWidth, desc.ShowReset,
+			insideIndex * CollectionActionColumnWidth());
+		const bool drawReset = desc.ShowReset && desc.ResetModified;
+		const float labelWidth = drawReset ? std::min(layout.LabelWidth, layout.Reset.X - content.X)
+			: layout.LabelWidth;
+		result.ResetRect = layout.Reset;
+		result.FieldRect = layout.Field;
 		if (desc.FieldHeight > 0.0f)
 		{
 			result.FieldRect.H = desc.FieldHeight;
@@ -329,23 +361,16 @@ CollectionRowResult CollectionRow(WuiContext& ctx, WuiId id, const WuiRect& row,
 		}
 		const bool hovered = ctx.IsHovered(content);
 		RowHoverBackdrop(ctx, content, hovered, desc.Enabled, theme);
-		if (desc.Modified)
+		if (desc.Modified && !drawReset)
 			DrawModifiedDot(ctx, content, theme);
-		DrawRowIndentGuide(ctx, content, desc.LabelIndent, theme);
 		DrawRowLabel(ctx, content, desc.Label, desc.Term, false, false,
 			desc.Enabled ? theme.Text : theme.TextDisabled, labelWidth, theme, desc.LabelIndent);
-		if (!desc.FieldPlaceholder.empty())
-		{
-			Wui::Label(ctx,
-				{ result.FieldRect.X + kPropertyPlaceholderPadX,
-					result.FieldRect.Y + (result.FieldRect.H - kPropertyLabelSize) * 0.5f - 1.0f },
-				desc.FieldPlaceholder, desc.Enabled ? theme.TextMuted : theme.TextDisabled, kPropertyLabelSize);
-		}
+		DrawFieldPlaceholder(ctx, result.FieldRect, desc.FieldPlaceholder, desc.Enabled, theme);
 		RegisterRowNode(id, desc.A11yKind, content, desc.A11yLabel.empty() ? desc.Label : desc.A11yLabel,
 			desc.A11yValue, desc.A11yEnabled, desc.A11yEnabled, false, desc.Tooltip);
 		if (hovered && !desc.Tooltip.empty())
 			Tooltip(ctx, content, desc.Tooltip);
-		if (desc.ShowReset && desc.ResetModified)
+		if (drawReset)
 			result.ResetClicked = ResetDefaultButton(ctx, desc.ResetId, result.ResetRect, desc.ResetEnabled, theme,
 				desc.ResetLabel, desc.ResetTooltip);
 		if (desc.ShowRemove)

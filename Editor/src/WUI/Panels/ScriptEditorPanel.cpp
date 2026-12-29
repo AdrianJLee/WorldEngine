@@ -1,6 +1,7 @@
 #include "wldpch.h"
 #include "WUI/Panels/ScriptEditorPanel.h"
 #include "WUI/Panels/UiDesignerPanel.h"
+#include "WUI/Common/AssetSearchIndex.h"
 #include "WUI/Common/GameplayDraft.h"
 
 #include "Core/EditorPreferences.h"
@@ -23,7 +24,9 @@
 #include <fstream>
 #include <map>
 #include <sstream>
+#include <unordered_set>
 #include <utility>
+#include <vector>
 
 namespace World
 {
@@ -32,6 +35,112 @@ namespace World
 		std::map<std::string, size_t> s_LayoutLocations;
 		constexpr float kToolbarButtonHeight = 24.0f;
 		constexpr float kStatusHeight = 28.0f;
+		constexpr float kTreeWidth = 248.0f;
+		constexpr float kTreeMinWidth = 192.0f;
+		constexpr float kCodeMinWidth = 360.0f;
+		const Wui::WuiId kTreeSearchId = Wui::HashId("script.tree.search");
+
+		struct ScriptFolder
+		{
+			std::map<std::string, ScriptFolder> Folders;
+			std::vector<std::string> Files;
+		};
+
+		struct ScriptRow
+		{
+			std::string Path, Name;
+			Wui::WuiId Id;
+			int Depth;
+			bool Folder, Expanded;
+		};
+
+		// Script tabs have independent text buffers and WUI bindings. Only the navigation
+		// preferences and the filtered index are shared within the active project.
+		struct ScriptNavigation
+		{
+			std::filesystem::path Root;
+			std::string Search, FocusOnOpen;
+			std::unordered_set<std::string> Closed, SearchClosed;
+			std::vector<size_t> Scripts;
+			std::vector<ScriptRow> Rows;
+			uint64_t Generation = ~0ull;
+			float Width = kTreeWidth;
+			float LastScroll = 0.0f;
+			bool Hidden = false;
+			bool Dirty = true;
+
+			auto& Collapsed() { return Search.empty() ? Closed : SearchClosed; }
+
+			void Reveal(const std::string& path)
+			{
+				for (auto pos = path.find('/'); pos != std::string::npos; pos = path.find('/', pos + 1))
+					if (Collapsed().erase(path.substr(0, pos))) Dirty = true;
+			}
+
+			void Append(ScriptFolder& folder, const std::string& prefix, int depth)
+			{
+				for (auto& [name, child] : folder.Folders)
+				{
+					const auto path = prefix + name;
+					const bool open = Collapsed().count(path) == 0;
+					Rows.push_back({ path, name, Wui::HashId(("script.tree.folder:" + path).c_str()), depth, true, open });
+					if (open) Append(child, path + "/", depth + 1);
+				}
+				std::sort(folder.Files.begin(), folder.Files.end());
+				for (const auto& name : folder.Files)
+				{
+					const auto path = prefix + name;
+					Rows.push_back({ path, name, Wui::HashId(("script.tree.file:" + path).c_str()), depth, false, false });
+				}
+			}
+
+			void Update(const Editor::AssetSearch::View& view)
+			{
+				if (!Dirty && Generation == view.Generation) return;
+				Rows.clear();
+				Dirty = false;
+				if (Generation != view.Generation)
+				{
+					Generation = view.Generation;
+					Scripts.clear();
+					if (!view.Data) return;
+					// The index distinguishes .ui.luau layout documents from UI behavior scripts.
+					for (size_t i = 0; i < view.Data->Files.size(); ++i)
+					{
+						const auto& file = view.Data->Files[i];
+						if (!file.Engine && file.Kind == EditorAssetKind::Script) Scripts.push_back(i);
+					}
+				}
+				auto query = Editor::AssetSearch::Lower(Search);
+				std::replace(query.begin(), query.end(), '\\', '/');
+				ScriptFolder root;
+				for (const size_t i : Scripts)
+				{
+					const auto& file = view.Data->Files[i];
+					if (!query.empty() && file.Search.find(query) == std::string::npos) continue;
+					auto* parent = &root;
+					size_t start = 0;
+					for (auto end = file.Path.find('/'); end != std::string::npos; end = file.Path.find('/', start))
+					{
+						parent = &parent->Folders[file.Path.substr(start, end - start)];
+						start = end + 1;
+					}
+					parent->Files.push_back(file.Path.substr(start));
+				}
+				Append(root, {}, 0);
+			}
+		};
+
+		ScriptNavigation& ProjectScripts()
+		{
+			static ScriptNavigation tree;
+			if (tree.Root != Paths::AssetRoot())
+			{
+				tree = {};
+				tree.Root = Paths::AssetRoot();
+			}
+			return tree;
+		}
 
 		double NowSeconds()
 		{
@@ -183,8 +292,9 @@ namespace World
 		: m_LogicalPath(NormalizeLogicalPath(logicalPath))
 	{
 		m_PanelId = "script:" + logicalPath;
-		const std::filesystem::path path(m_LogicalPath);
-		const std::string name = path.filename().empty() ? m_LogicalPath : path.filename().string();
+		m_IsScript = Editor::AssetSearch::Matches(m_LogicalPath, ".lua|.luau");
+		const auto path = std::filesystem::u8path(m_LogicalPath);
+		const std::string name = path.filename().empty() ? m_LogicalPath : path.filename().u8string();
 		m_PanelTitle = name;
 		LoadFromDisk();
 	}
@@ -653,7 +763,8 @@ namespace World
 
 	bool ScriptEditorPanel::OnShortcut(uint32_t keyCode, bool ctrl, bool shift, bool alt)
 	{
-		if (!ctrl || alt)
+		const auto& text = Wui::WuiTextFocus::Get();
+		if (!ctrl || alt || (text.Panel() == m_PanelId && text.Id() == kTreeSearchId))
 			return false;
 		if (keyCode == KeyCodes::S && !shift)
 		{
@@ -671,6 +782,195 @@ namespace World
 			return true;
 		}
 		return false;
+	}
+
+	float ScriptEditorPanel::RenderScriptTree(Wui::WuiContext& ctx, const Wui::WuiRect& rect,
+		PanelHost& host, bool& showTreeButton)
+	{
+		if (!m_IsScript) return 0.0f;
+		auto& tree = ProjectScripts();
+		const auto& theme = host.Theme();
+		const float pad = theme.Pad, gap = theme.PadSmall, rowH = theme.ControlHeight;
+		const float maxWidth = rect.W - 3.0f * pad - kCodeMinWidth;
+		const bool canFit = maxWidth >= kTreeMinWidth && rect.H >= 3.0f * rowH + 4.0f * gap;
+		showTreeButton = canFit && tree.Hidden;
+		const bool opened = tree.FocusOnOpen == m_LogicalPath;
+		if (opened || m_FocusAfterSwitch)
+		{
+			// The outgoing tab can own the keyboard until PresentFrame retires it.
+			// Retry once after that, without taking focus back from a new click.
+			const auto editor = Wui::HashId("script.editor");
+			if (opened || !ctx.KeyboardPanel()) ctx.SetFocus(editor);
+			m_FocusAfterSwitch = opened && ctx.Focus() != editor;
+			if (opened) tree.FocusOnOpen.clear();
+		}
+		if (tree.Hidden || !canFit)
+		{
+			if (ctx.Focus() == kTreeSearchId) ctx.SetFocus(0);
+			m_RevealScript = true;
+			return 0.0f;
+		}
+
+		// Resizing a narrow window must not change the preferred width.
+		float width = std::clamp(tree.Width, kTreeMinWidth, maxWidth);
+		const float left = rect.X + pad;
+		bool resetWidth = false;
+		if (Wui::Splitter(ctx, Wui::HashId("script.tree.split"), { left + width, rect.Y, pad, rect.H },
+			true, width, kTreeMinWidth, maxWidth, theme, false, &resetWidth))
+			tree.Width = width;
+		if (resetWidth) tree.Width = kTreeWidth;
+		const float right = left + width;
+		const float headerY = rect.Y + gap;
+		Wui::PanelBackground(ctx, { rect.X, rect.Y, width + pad, rect.H }, theme.ContentBg);
+		const auto hide = Wui::Tr("panel.script.tree.hide", "Hide");
+		const auto locate = Wui::Tr("panel.script.tree.locate", "Locate");
+		const float hideW = ctx.MeasureTextWidth(hide, theme.FontSizeTitle) + 2.0f * pad;
+		const float locateW = ctx.MeasureTextWidth(locate, theme.FontSizeTitle) + 2.0f * pad;
+		const float locateX = right - hideW - gap - locateW;
+		Wui::LiteralLabel(ctx, { left, headerY, locateX - left - gap, rowH },
+			Wui::Tr("panel.script.tree.title", "Scripts"), theme.Text, theme.FontSizeBody);
+		if (Wui::ButtonEx(ctx, Wui::HashId("script.tree.hide"), { right - hideW, headerY, hideW, rowH },
+			hide, theme, true, false, Wui::Tr("panel.script.tree.hide_tip", "Hide the script tree"), Wui::ButtonTone::Muted))
+			tree.Hidden = true;
+
+		const auto previous = tree.Search;
+		if (Wui::ButtonEx(ctx, Wui::HashId("script.tree.reveal"), { locateX, headerY, locateW, rowH },
+			locate, theme, true, false, Wui::Tr("panel.script.tree.locate_tip",
+				"Clear the filter and show the current script"), Wui::ButtonTone::Muted))
+		{
+			tree.Search.clear();
+			m_RevealScript = true;
+		}
+		const Wui::WuiRect search { left, headerY + rowH + gap, width, rowH };
+		Wui::SearchField(ctx, kTreeSearchId, search, tree.Search,
+			Wui::Tr("panel.script.tree.search", "Search paths"), theme);
+		if (ctx.Focus() == kTreeSearchId) ctx.SetTextInputActive(true, true);
+		if (tree.Search != previous)
+		{
+			tree.SearchClosed.clear();
+			tree.Dirty = true;
+			m_TreeScroll = 0.0f;
+			m_RevealScript = tree.Search.empty();
+		}
+
+		const auto view = Editor::AssetSearch::Current();
+		const auto* file = view.Data ? view.Data->Find(m_LogicalPath) : nullptr;
+		const auto& current = file ? file->Path : m_LogicalPath;
+		if (opened || !m_TreeFrame || ctx.Frame() != m_TreeFrame + 1)
+		{
+			if (m_DiskBacked && !file && view.Data && !view.Pending)
+				Editor::AssetSearch::Invalidate();
+			m_TreeScroll = tree.LastScroll;
+			m_RevealScript = true;
+		}
+		m_TreeFrame = ctx.Frame();
+		if (m_RevealScript && file) tree.Reveal(current);
+		tree.Update(view);
+
+		const float top = search.Y + search.H + gap;
+		const float height = rect.Y + rect.H - top - gap;
+		const float contentH = rowH * static_cast<float>(tree.Rows.size());
+		const float rail = contentH > height ? 12.0f : 0.0f;
+		const Wui::WuiRect list { left, top, width - rail, height };
+		if (tree.Rows.empty())
+		{
+			const auto message = view.Failed ? Wui::Tr("panel.script.tree.failed", "Cannot list scripts")
+				: !view.Data && view.Pending ? Wui::Tr("panel.script.tree.loading", "Finding scripts…")
+				: tree.Search.empty() ? Wui::Tr("panel.script.tree.empty", "No scripts in this project")
+				: Wui::Tr("panel.script.tree.no_match", "No matching scripts");
+			const Wui::WuiRect bounds { left, top, width, rowH };
+			Wui::LiteralLabel(ctx, bounds, message, view.Failed ? theme.Danger : theme.TextMuted, theme.FontSizeSmall);
+			RegisterReadonlyNode(Wui::HashId("script.tree.status"), "status", message, tree.Search, bounds);
+			return width + pad;
+		}
+
+		const auto scrollTo = [&](size_t index)
+		{
+			const float y = static_cast<float>(index) * rowH;
+			m_TreeScroll = std::clamp(m_TreeScroll, y + rowH - height, y);
+		};
+		if (m_RevealScript && file)
+		{
+			const auto entry = std::find_if(tree.Rows.begin(), tree.Rows.end(),
+				[&](const ScriptRow& row) { return !row.Folder && row.Path == current; });
+			if (entry != tree.Rows.end()) scrollTo(static_cast<size_t>(entry - tree.Rows.begin()));
+			m_RevealScript = false;
+		}
+		if (rail > 0.0f)
+			Wui::ScrollBar(ctx, Wui::HashId("script.tree.bar"), { right - rail, top, rail, height },
+				contentH, height, m_TreeScroll, theme, false);
+		Wui::BeginScrollArea(ctx, list, contentH, m_TreeScroll, theme, Wui::HashId("script.tree.scroll"));
+		struct PathHint { Wui::WuiId Row = 0; uint64_t Frame = 0; double Start = 0; };
+		auto& hint = ctx.Persist<PathHint>(Wui::HashId("script.tree.pathHint"), {});
+		const auto first = static_cast<size_t>(m_TreeScroll / rowH);
+		for (size_t i = first; i < tree.Rows.size(); ++i)
+		{
+			const float y = top + static_cast<float>(i) * rowH - m_TreeScroll;
+			if (y >= top + height) break;
+			const auto& row = tree.Rows[i];
+			const Wui::WuiRect bounds { left, y, list.W, rowH };
+			const bool selected = !row.Folder && row.Path == current;
+			const bool hovered = ctx.IsHovered(bounds);
+			const auto input = ctx.RouteActionTarget(row.Id, bounds, "tree-item");
+			ctx.RegisterFocusable(row.Id, bounds);
+			if (input.Held || selected || hovered)
+				Wui::PanelBackground(ctx, bounds, input.Held ? theme.ActiveBg : selected ? theme.Selection : theme.HoverBg,
+					theme.Radius);
+			const float indent = std::min(16.0f * row.Depth, list.W - 96.0f);
+			const float labelX = left + indent + 20.0f;
+			if (row.Folder)
+				Wui::TreeChevron(ctx, 0, { left + indent, y, 20.0f, rowH }, row.Expanded, theme);
+			Wui::LiteralLabel(ctx, { labelX, y, left + list.W - labelX - gap, rowH }, row.Name,
+				theme.Text, theme.FontSizeBody);
+			if (hovered)
+			{
+				ctx.SetCursor(Wui::WuiCursor::Hand);
+				// Do not cover neighbouring rows while moving through the tree.
+				const auto now = NowSeconds();
+				if (hint.Row != row.Id || hint.Frame + 1 != ctx.Frame()) hint.Start = now;
+				hint.Row = row.Id;
+				hint.Frame = ctx.Frame();
+				if (!input.Held && row.Depth > 0 && now - hint.Start >= 0.5) ctx.SetTooltip(row.Path);
+			}
+			Wui::DrawFocusRing(ctx, bounds, row.Id, theme);
+			auto& accessibility = Wui::WuiAccessibility::Get();
+			Wui::WuiAccessNode node;
+			node.Id = row.Id;
+			node.Window = accessibility.CurrentWindow();
+			node.Panel = accessibility.CurrentPanel();
+			node.Kind = "tree-item";
+			node.Label = row.Name;
+			node.Value = node.Tooltip = row.Path;
+			node.States = row.Folder ? (row.Expanded ? "expanded" : "collapsed") : (selected ? "selected" : "");
+			node.Rect = ctx.ClippedRect(bounds);
+			node.Localized = true;
+			node.Focused = ctx.Focus() == row.Id;
+			accessibility.Register(node);
+			if (!input.Activated) continue;
+			if (row.Folder)
+			{
+				if (row.Expanded) tree.Collapsed().insert(row.Path);
+				else tree.Collapsed().erase(row.Path);
+				tree.Dirty = true;
+			}
+			else
+			{
+				std::string path = row.Path;
+				if (Editor::AssetSearch::Normalize(path, false))
+				{
+					tree.FocusOnOpen = selected ? m_LogicalPath : path;
+					host.OpenScriptEditor(tree.FocusOnOpen);
+				}
+				else
+				{
+					Editor::AssetSearch::Invalidate();
+					SetStatus(Wui::Tr("panel.script.error.open_failed", "Cannot read script file: ") + row.Path, true);
+				}
+			}
+		}
+		Wui::EndScrollArea(ctx);
+		tree.LastScroll = m_TreeScroll;
+		return width + pad;
 	}
 
 	void ScriptEditorPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host)
@@ -738,10 +1038,11 @@ namespace World
 			}
 		}
 
-		Wui::PanelBackground(ctx, rect, { 0.09f, 0.095f, 0.105f, 1.0f });
-
-		const float left = rect.X + theme.Pad;
-		const float width = std::max(0.0f, rect.W - theme.Pad * 2.0f);
+		Wui::PanelBackground(ctx, rect, theme.PanelBg);
+		bool showTreeButton = false;
+		const float treeWidth = RenderScriptTree(ctx, rect, host, showTreeButton);
+		const float left = rect.X + theme.Pad + treeWidth;
+		const float width = std::max(0.0f, rect.W - theme.Pad * 2.0f - treeWidth);
 		const float right = left + width;
 		float x = left;
 		float toolbarY = rect.Y + theme.PadSmall;
@@ -757,6 +1058,8 @@ namespace World
 			x += buttonW + theme.PadSmall;
 			return Wui::ButtonEx(ctx, Wui::HashId(id), bounds, label, theme, enabled, false, {});
 		};
+		if (showTreeButton && button("script.tree.show", Wui::Tr("panel.script.tree.title", "Scripts"), true))
+			ProjectScripts().Hidden = false;
 		const bool verify = m_Layout && m_Layout->LastSaveState() == UiDocumentSession::SaveState::AwaitingVerification;
 		if (button("script.save", verify ? Wui::Tr("panel.script.verify", "Verify") : Wui::Tr("panel.script.save", "Save"), !readOnly && !m_RecoveryOnly))
 			ApplySave(host);

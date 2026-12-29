@@ -1451,12 +1451,6 @@ void PropertiesPanel::ApplyScriptCollectionReset(Wui::WuiContext& ctx, PropertyN
 	}
 
 
-bool PropertiesPanel::ApplyScriptRowDeclaredReset(const std::string& rowName){
-		(void)rowName;
-		return false;
-	}
-
-
 // ----------------------------------------------------------------------------
 
 void PropertiesPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host){

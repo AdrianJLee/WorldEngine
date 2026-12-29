@@ -220,22 +220,27 @@ namespace World
 				desc.Label = desc.A11yLabel = label;
 				desc.A11yValue = value;
 				desc.Enabled = desc.A11yEnabled = Editable;
-				desc.Modified = !scope.empty() && set;
+				const auto preset = Draft.PresetValue(scope, prop.Name);
+				const auto target = preset.value_or(fallback);
+				const auto targetText = target.empty() ? std::string() : "  " + target + prop.Unit;
+				const bool modified = Editable && Draft.DiffersFromPreset(scope, prop);
 				desc.ResetId = Id(key + ".reset");
 				desc.ShowReset = Editable;
-				desc.ResetEnabled = desc.ResetModified = Editable && set;
-				desc.ResetLabel = Wui::Tr("panel.theme.reset", "Restore inherited value") + "  " + label;
-				desc.ResetTooltip = desc.ResetLabel + "  " + fallback;
+				desc.ResetEnabled = desc.ResetModified = modified;
+				desc.ResetLabel = (preset ? Wui::Tr("panel.theme.restore_preset", "Restore theme preset")
+					: Wui::Tr("panel.theme.reset", "Restore inherited value")) + "  " + label;
+				desc.ResetTooltip = desc.ResetLabel + targetText;
 				desc.Tooltip = help.empty() ? key : help;
-				if (!fallback.empty()) desc.Tooltip += "\n" + Wui::Tr("panel.theme.default", "Default") + "  " + fallback + prop.Unit;
-				desc.LabelWidth = std::min(132.0f, (Body.W - 16) * 0.40f);
-				desc.FieldHeight = 24;
+				if (!target.empty()) desc.Tooltip += "\n" + (preset ? Wui::Tr("panel.theme.preset", "Theme preset")
+					: Wui::Tr("panel.theme.inherited", "Inherited")) + targetText;
 				const bool stacked = Body.W < 272;
+				desc.LabelWidth = stacked ? Body.W - 16 : std::min(132.0f, (Body.W - 16) * 0.40f);
+				desc.FieldHeight = 24;
 				auto row = Wui::PropertyRow(Ctx, Id(key + ".row"), Row(stacked ? 20 : 24), desc, Theme);
 				if (stacked) row.FieldRect = Row();
 				if (row.ResetClicked)
 				{
-					Draft.Edit(scope, { { prop.Name, std::nullopt } }, 0, Error);
+					Draft.RestorePreset(scope, prop, Error);
 					return;
 				}
 				auto rect = row.FieldRect;
@@ -306,7 +311,7 @@ namespace World
 					if (cancelled) { Draft.CancelGesture(id); return; }
 					changed = value != before;
 				}
-				if (changed) Draft.Edit(scope, { { prop.Name, value } }, id, Error);
+				if (changed) Draft.EditField(scope, prop, value, id, Error);
 			}
 
 			void General()
@@ -432,7 +437,7 @@ namespace World
 						const auto key = entry.first.Scalar();
 						if (!shown.count(key)) draw(Field(key, Kind::Text));
 					}
-				Note(Wui::Tr("panel.theme.inheritance", "Reset an override to inherit again. Local page and node styles take priority."), Theme.TextMuted);
+				Note(Wui::Tr("panel.theme.inheritance", "Reset restores the original preset or inheritance. Local page and node styles take priority."), Theme.TextMuted);
 			}
 		};
 

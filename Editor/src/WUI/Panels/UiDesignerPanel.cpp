@@ -2334,12 +2334,12 @@ namespace World
 					Wui::Tr("wui.prop." + ref.Name + ".doc", meta != nullptr ? meta->Doc : std::string()));
 				if (meta != nullptr && !meta->Unit.empty())
 					desc.Tooltip += (desc.Tooltip.empty() ? "" : "\n") + meta->Unit;
-				desc.ShowReset = true;
+				desc.ShowReset = meta != nullptr;
 				desc.ResetId = Wui::HashId((base + ".reset").c_str());
 				desc.ResetModified = overriddenAny;
 				desc.ResetEnabled = overriddenAny;
 				desc.ResetTooltip = Wui::Tr("panel.ui_designer.prop.reset",
-					"Clear this override (back to the type default)");
+					"Remove this override and inherit the page, theme or control preset");
 				bool previewMissing = false;
 				std::string previewText;
 				const LocalizationRef localization = ParseLocalizationRef(value);

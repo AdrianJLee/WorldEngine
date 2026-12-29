@@ -1015,8 +1015,7 @@ void EditorShell::CloseFloatWindow(const std::string& panel, bool recordChange, 
 
 float EditorShell::CurrentMenuBarHeight() const
 {
-		if (m_ActiveWindowTag.empty() || m_ActiveWindowTag == "ui_designer" ||
-			m_ActiveWindowTag.rfind(kScriptPanelPrefix, 0) == 0)
+		if (m_ActiveWindowTag.empty() || m_ActiveWindowTag == "ui_designer")
 			return 26.0f;
 		const auto found = m_PanelRegistry.find(m_ActiveWindowTag);
 		if (found != m_PanelRegistry.end() && found->second && found->second->HasPanelMenuBar())
@@ -1028,9 +1027,17 @@ float EditorShell::CurrentMenuBarHeight() const
 void EditorShell::DrawMenuBar(Wui::WuiContext& ctx){
 		const glm::vec2 viewport = ctx.ViewportSize();
 
-		if (!m_ActiveWindowTag.empty() && m_ActiveWindowTag != "ui_designer" &&
-			m_ActiveWindowTag.rfind(kScriptPanelPrefix, 0) != 0)
+		if (!m_ActiveWindowTag.empty() && m_ActiveWindowTag != "ui_designer")
 		{
+			// A document can be activated while the workbench menu is still open.
+			// Release only that popup so it cannot consume the document's input.
+			if (m_OpenMenu)
+			{
+				ctx.ClosePopup(m_OpenMenu);
+				m_OpenMenu = 0;
+				m_MenuScrollY = 0.0f;
+				m_ActiveMenuSubmenu.clear();
+			}
 			const auto found = m_PanelRegistry.find(m_ActiveWindowTag);
 			if (found != m_PanelRegistry.end() && found->second && found->second->HasPanelMenuBar())
 				found->second->DrawPanelMenuBar(ctx, { 0.0f, m_AttachBarHeight, viewport.x, 26.0f }, *this);

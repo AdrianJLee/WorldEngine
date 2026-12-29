@@ -3,6 +3,7 @@
 #include "World/UI/UiLuauDocument.h"
 #include "World/UI/UiScreen.h"
 #include "World/UI/UiThemePackages.h"
+#include "World/UI/UiThemePreset.h"
 #include "World/UI/UiThemeResolver.h"
 #include "World/Utils/Paths.h"
 #include "World/WUI/WuiLocalization.h"
@@ -91,6 +92,39 @@ namespace World
 			auto palette = UI::ResolveGameThemeDraft(probe, source, diagnostic);
 			Require(diagnostic.empty(), diagnostic);
 			return palette;
+		}
+
+		std::optional<std::string> ThemeField(const YAML::Node& root, const std::string& scope, const std::string& key)
+		{
+			const auto fields = scope.empty() ? root : scope == "Palette" ? root["Palette"] : root["Controls"][scope];
+			if (!fields || !fields.IsMap() || !fields[key] || !fields[key].IsScalar()) return std::nullopt;
+			return fields[key].Scalar();
+		}
+
+		std::string EncodeDraft(YAML::Node data, const YAML::Node& preset)
+		{
+			if (!data["EditorPreset"]) data["EditorPreset"] = YAML::Clone(preset);
+			return YAML::Dump(data) + "\n";
+		}
+
+		// A map's order, empty-map style and editor metadata can change during a
+		// YAML round trip without changing an authored field. Compare only the
+		// editable depth; preserve unrelated extension data verbatim on a no-op.
+		bool SameFields(const YAML::Node& a, const YAML::Node& b, unsigned depth = 0)
+		{
+			if (a.IsScalar() && b.IsScalar()) return a.Scalar() == b.Scalar();
+			if (depth >= 3 || !a.IsMap() || !b.IsMap()) return YAML::Dump(a) == YAML::Dump(b);
+			auto size = [depth](const YAML::Node& map) {
+				return map.size() - (depth == 0 && map["EditorPreset"] ? 1u : 0u);
+			};
+			if (size(a) != size(b)) return false;
+			for (const auto& field : a)
+			{
+				const auto& key = field.first.Scalar();
+				if (depth == 0 && key == "EditorPreset") continue;
+				if (!b[key] || !SameFields(field.second, b[key], depth + 1)) return false;
+			}
+			return true;
 		}
 
 		// The renderer caches atlases. Validate against the files again at publication,
@@ -209,11 +243,20 @@ namespace World
 
 	void UiThemeDocumentSession::Adopt(const std::string& source)
 	{
-		const auto palette = Resolve(source, m_Logical);
-		const auto data = YAML::Load(source);
+		auto data = YAML::Load(source);
+		// Undo may cross the first save of an older theme. Keep its original
+		// preset even when the undo record predates the embedded snapshot.
+		auto bytes = source;
+		if (source != m_Disk && !data["EditorPreset"]) bytes = EncodeDraft(data, m_Preset);
+		if (bytes != m_Disk && SameFields(data, m_Saved))
+		{
+			bytes = m_Disk;
+			data.reset(YAML::Load(bytes));
+		}
+		const auto palette = Resolve(bytes, m_Logical);
 		m_Data.reset(data);
 		m_Resolved = palette;
-		m_Text = source;
+		m_Text = std::move(bytes);
 		++m_Revision;
 	}
 
@@ -230,12 +273,19 @@ namespace World
 			const auto palette = Resolve(bytes, logical);
 			const auto data = YAML::Load(bytes);
 			const auto readOnly = packageSource || Locked(logical, file);
+			// Legacy documents have no creation record. Opening is read-only:
+			// pin their current values in memory until the first explicit save.
+			const auto preset = data["EditorPreset"] ? YAML::Clone(data["EditorPreset"])
+				: UI::Detail::CaptureThemePreset(data);
+			if (data["EditorPreset"]) Resolve(YAML::Dump(preset), logical);
 			m_Project = ProjectRoot();
 			m_File = file;
 			m_Logical = logical;
 			m_PackageSource = packageSource;
 			m_ReadOnly = readOnly;
 			m_Data.reset(data);
+			m_Preset.reset(preset);
+			m_Saved.reset(data);
 			m_Resolved = palette;
 			m_Text = m_Disk = bytes;
 			m_Undo.clear();
@@ -250,6 +300,64 @@ namespace World
 	bool UiThemeDocumentSession::Reload(std::string& error)
 	{
 		return Open(m_Logical, m_PackageSource, error);
+	}
+
+	std::optional<std::string> UiThemeDocumentSession::PresetValue(const std::string& scope, const std::string& key) const
+	{
+		return ThemeField(m_Preset, scope, key);
+	}
+
+	static bool DifferentFieldValue(const Wui::WuiComponentProperty& property,
+		const std::optional<std::string>& value, const std::optional<std::string>& preset)
+	{
+		// Explicit and inherited values may look identical today but respond
+		// differently to future palette changes.
+		if (!value || !preset || value == preset) return value != preset;
+		using Kind = Wui::WuiComponentProperty::Kind;
+		if (property.Type == Kind::Color)
+		{
+			Wui::WuiColor a, b;
+			if (Wui::ParseComponentColor(*value, a) && Wui::ParseComponentColor(*preset, b))
+				return Wui::FormatComponentColor(a) != Wui::FormatComponentColor(b);
+		}
+		if (property.Type == Kind::Int || property.Type == Kind::Float)
+		{
+			float a, b;
+			if (YAML::convert<float>::decode(YAML::Node(*value), a) &&
+				YAML::convert<float>::decode(YAML::Node(*preset), b)) return a != b;
+		}
+		if (property.Type == Kind::Bool)
+		{
+			bool a, b;
+			if (YAML::convert<bool>::decode(YAML::Node(*value), a) &&
+				YAML::convert<bool>::decode(YAML::Node(*preset), b)) return a != b;
+		}
+		return true;
+	}
+
+	bool UiThemeDocumentSession::DiffersFromPreset(const std::string& scope,
+		const Wui::WuiComponentProperty& property) const
+	{
+		return Loaded() && !UI::Detail::IsThemeArtField(property.Name) &&
+			DifferentFieldValue(property, ThemeField(m_Data, scope, property.Name), PresetValue(scope, property.Name));
+	}
+
+	bool UiThemeDocumentSession::EditField(const std::string& scope, const Wui::WuiComponentProperty& property,
+		const std::string& value, Wui::WuiId gesture, std::string& error)
+	{
+		// The picker omits opaque alpha and number fields shorten decimals.
+		// Preserve the disk spelling if the user returns to the same value.
+		const auto saved = ThemeField(m_Saved, scope, property.Name);
+		const auto& text = saved && !DifferentFieldValue(property, value, saved) ? *saved : value;
+		return Edit(scope, { { property.Name, text } }, gesture, error);
+	}
+
+	bool UiThemeDocumentSession::RestorePreset(const std::string& scope,
+		const Wui::WuiComponentProperty& property, std::string& error)
+	{
+		error.clear();
+		if (!DiffersFromPreset(scope, property)) return false;
+		return Edit(scope, { { property.Name, PresetValue(scope, property.Name) } }, 0, error);
 	}
 
 	void UiThemeDocumentSession::Discard()
@@ -285,9 +393,13 @@ namespace World
 				if (change.second) fields[change.first] = *change.second;
 				else if (fields.IsMap()) fields.remove(change.first);
 			}
-			if (!scope.empty() && scope != "Palette" && !fields.size()) next["Controls"].remove(scope);
-			const auto source = YAML::Dump(next) + "\n";
-			if (source == m_Text) return true;
+			if (!scope.empty() && scope != "Palette" && !fields.size())
+			{
+				const auto& saved = m_Saved;
+				if (!saved["Controls"][scope] || saved["Controls"][scope].size()) next["Controls"].remove(scope);
+			}
+			if (SameFields(next, m_Data)) return true;
+			const auto source = SameFields(next, m_Saved) ? m_Disk : EncodeDraft(next, m_Preset);
 			auto previous = m_Text;
 			Adopt(source);
 			if (!gesture || gesture != m_Gesture)
@@ -351,6 +463,7 @@ namespace World
 			Require(!Locked(m_Logical, m_File), locked);
 			Replace(m_File, stage, m_Disk, m_Text, m_Logical);
 			m_Disk = m_Text;
+			m_Saved.reset(m_Data);
 			EndGesture();
 			return true;
 		}

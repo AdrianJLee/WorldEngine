@@ -2,6 +2,7 @@
 #include "World/Core/Log.h"
 #include "World/UI/UiScreen.h"
 #include "World/UI/UiThemePackages.h"
+#include "World/UI/UiThemeResolver.h"
 #include "World/Utils/Paths.h"
 
 #include <yaml-cpp/yaml.h>
@@ -141,6 +142,90 @@ namespace
 		CHECK(UiDocumentsEquivalent(runtime.Document(), preview.Document()));
 		CHECK(runtime.GameTheme().ButtonBg.G == preview.GameTheme().ButtonBg.G);
 		CHECK(Read(project.Engine / "ui/themes/Orbit.wuitheme") == original);
+	}
+
+	void CheckPresets(const Project& project)
+	{
+		using Property = Wui::WuiComponentProperty;
+		std::string error;
+		const auto field = [](const char* name, Property::Kind kind) {
+			Property p;
+			p.Name = name;
+			p.Type = kind;
+			return p;
+		};
+		const auto button = field("Button", Property::Kind::Color);
+		const auto bevel = field("bevel", Property::Kind::Float);
+		const auto hover = field("bg.hover", Property::Kind::Color);
+		const auto radius = field("Radius", Property::Kind::Float);
+		const auto original = YAML::Load(NeutralUiThemeYaml("ui/soft"));
+		const auto color = original["Palette"]["Button"].Scalar();
+		const auto matches = [](const Wui::WuiColor& actual, const std::string& hex) {
+			Wui::WuiColor expected;
+			return Wui::ParseComponentColor(hex, expected) && actual.R == expected.R &&
+				actual.G == expected.G && actual.B == expected.B && actual.A == expected.A;
+		};
+		const auto path = "ui/Original.wuitheme";
+		const auto file = project.Assets / path;
+		CHECK(CopyUiThemeAsset("ui/soft", project.Assets, file, error));
+		Session draft;
+		CHECK(draft.Open(path, false, error));
+		const auto initial = draft.Source();
+		CHECK(draft.Root()["EditorPreset"]["Palette"]["Button"].Scalar() == color);
+		CHECK(!draft.DiffersFromPreset("Palette", button) && !draft.DiffersFromPreset("", radius));
+		CHECK(!draft.DiffersFromPreset("Button", bevel) && !draft.DiffersFromPreset("Button", hover));
+		CHECK(!draft.RestorePreset("Palette", button, error) && !draft.CanNavigate(false));
+		const auto replacement = original["Palette"]["Hover"].Scalar();
+		CHECK(replacement != color && draft.Edit("Palette", {{"Button", replacement}}, 0, error));
+		CHECK(draft.DiffersFromPreset("Palette", button));
+		CHECK(draft.RestorePreset("Palette", button, error));
+		CHECK(draft.Source() == initial && !draft.Dirty());
+		CHECK(matches(draft.Palette().ButtonBg, color));
+		CHECK(draft.Navigate(false, error) && draft.Dirty());
+		CHECK(matches(draft.Palette().ButtonBg, replacement));
+		CHECK(draft.Navigate(true, error) && !draft.Dirty());
+		CHECK(draft.EditField("Palette", button, replacement, 0, error));
+		CHECK(draft.EditField("Palette", button, color.substr(0, 7), 0, error));
+		CHECK(!draft.Dirty() && draft.Source() == initial);
+		CHECK(draft.Edit("Button", {{"bevel", "0.1800"}, {"bg.hover", color}}, 0, error));
+		CHECK(!draft.DiffersFromPreset("Button", bevel) && draft.DiffersFromPreset("Button", hover));
+		CHECK(draft.RestorePreset("Button", hover, error) && !draft.Root()["Controls"]["Button"]["bg.hover"]);
+		CHECK(draft.Edit("Palette", {{"Button", replacement}}, 0, error) && draft.Save(error));
+		Session reopened;
+		CHECK(reopened.Open(path, false, error) && !reopened.Dirty());
+		CHECK(reopened.DiffersFromPreset("Palette", button) && reopened.PresetValue("Palette", "Button") == color);
+		CHECK(reopened.Copy("ui/Fork.wuitheme", error));
+		Session copy;
+		CHECK(copy.Open("ui/Fork.wuitheme", false, error));
+		CHECK(!copy.DiffersFromPreset("Palette", button) && copy.PresetValue("Palette", "Button") == replacement);
+		CHECK(!copy.Root()["EditorPreset"]["EditorPreset"]);
+		CHECK(reopened.RestorePreset("Palette", button, error) && reopened.Dirty());
+		reopened.Discard();
+		CHECK(matches(reopened.Palette().ButtonBg, replacement));
+		CHECK(reopened.RestorePreset("Palette", button, error) && reopened.Save(error));
+		CHECK(draft.Reload(error) && !draft.DiffersFromPreset("Palette", button));
+		CHECK(matches(draft.Palette().ButtonBg, color));
+
+		// A pre-upgrade file has no provenance. Preserve the actual saved
+		// palette, including when undo crosses the first save with metadata.
+		auto legacy = YAML::Load(initial);
+		legacy.remove("EditorPreset");
+		legacy["Controls"] = YAML::Load("{}");
+		legacy["Palette"]["Button"] = replacement;
+		const auto bytes = "# Local theme\n" + YAML::Dump(legacy) + "\n";
+		Write(file, bytes);
+		CHECK(draft.Reload(error) && draft.Source() == bytes && Read(file) == bytes);
+		CHECK(!draft.DiffersFromPreset("Palette", button) && !draft.Dirty());
+		CHECK(draft.Edit("Palette", {{"Button", color}}, 0, error));
+		CHECK(draft.Navigate(false, error) && !draft.Dirty());
+		const auto before = draft.Revision();
+		CHECK(draft.Edit("Palette", {{"Button", replacement}}, 0, error));
+		CHECK(draft.CanNavigate(true) && draft.Revision() == before && draft.Navigate(true, error));
+		CHECK(draft.RestorePreset("Palette", button, error) && !draft.Dirty() && draft.Source() == bytes);
+		CHECK(draft.Navigate(false, error) && draft.Save(error));
+		CHECK(draft.Navigate(false, error) && draft.Save(error));
+		CHECK(reopened.Reload(error) && reopened.Root()["EditorPreset"]["Palette"]["Button"].Scalar() == replacement);
+		CHECK(!reopened.DiffersFromPreset("Palette", button));
 	}
 
 	void CheckConflicts(const Project& project)
@@ -286,6 +371,7 @@ int main()
 		World::Log::Init();
 		Project project;
 		EditAndPreview(project);
+		CheckPresets(project);
 		CheckConflicts(project);
 		CheckPage(project, Hud);
 		CheckPage(project, Luau);

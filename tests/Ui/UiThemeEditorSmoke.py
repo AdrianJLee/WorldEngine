@@ -238,8 +238,33 @@ def author(ui, assets, evidence):
     original = path.read_bytes()
     original_id = scalar(path, "Id")
     initial = int(scalar(path, "Radius"))
+    evidence["initialRadius"] = initial
     ui.open(THEME)
     ui.need("save", False)
+    # The legacy project file explicitly lists its swatches. Merely having a
+    # value in YAML must not count as an edit or enable the reset action.
+    field = ui.need("Palette.Button", True)
+    saved_color = field["value"]
+    check(not ui.find("Palette.Button.reset"), "unmodified palette has a reset")
+    ui.capture("palette-pristine")
+    ui.click(field)
+    area = wait("theme color editor", lambda: next((n for n in ui.nodes() if n["kind"] == "color-area"), None))
+    ui.click(area)
+    ui.need("save", True)
+    ui.send("ui.key", window="main", panel=ui.panel, id=field["id"], key="Escape")
+    wait("color popup closed", lambda: not any(n["kind"] == "color-area" for n in ui.nodes()))
+    changed_color = ui.need("Palette.Button")["value"]
+    reset = ui.need("Palette.Button.reset", True)
+    check(changed_color != saved_color and saved_color[:7].lower() in reset["tooltip"].lower(), reset)
+    check(reset["rect"][0] + reset["rect"][2] <= field["rect"][0], ("overlapping reset", reset, field))
+    ui.capture("palette-edited")
+    ui.click(reset)
+    ui.need("save", False)
+    check(ui.need("Palette.Button")["value"] == saved_color and not ui.find("Palette.Button.reset"),
+          "reset must restore the authored color")
+    check(ui.need("Palette.Button")["rect"] == field["rect"], "palette editor moved after reset")
+    check(path.read_bytes() == original, "reset wrote the theme before Save")
+    evidence["colors"] = [saved_color, changed_color, ui.need("Palette.Button")["value"]]
     ui.section(1, 4)
     ui.radius(initial)
     before = ui.sample("project-before")
@@ -453,6 +478,13 @@ def reload_editor(ui, assets, evidence):
     ui.need("save", False)
     ui.section(1, 4)
     ui.radius(evidence["radius"])
+    saved = ui.need(".Radius")["rect"]
+    ui.press(".Radius.reset")
+    ui.radius(evidence["initialRadius"])
+    check(not ui.find(".Radius.reset"), "original radius still has a reset")
+    ui.press("undo")
+    check(ui.radius(evidence["radius"])["rect"] == saved, "reset shifted the value column")
+    ui.need("save", False)
     ui.sample("project-reloaded")
     check(sha(assets / THEME) == evidence["savedHash"], "loading rewrote the project theme")
     ui.open(evidence["copy"])

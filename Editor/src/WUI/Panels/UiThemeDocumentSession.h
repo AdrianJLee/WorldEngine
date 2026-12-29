@@ -1,6 +1,7 @@
 #pragma once
 
 #include "WUI/UiDocumentSession.h"
+#include "World/WUI/WuiComponentRegistry.h"
 #include "World/WUI/WuiWidgets.h"
 #include <yaml-cpp/yaml.h>
 #include <deque>
@@ -28,6 +29,12 @@ namespace World
 		const std::string& Source() const { return m_Text; }
 		const YAML::Node& Root() const { return m_Data; }
 		const Wui::WuiTheme& Palette() const { return m_Resolved; }
+		// A missing preset value means this field originally inherited its value.
+		std::optional<std::string> PresetValue(const std::string& scope, const std::string& key) const;
+		bool DiffersFromPreset(const std::string& scope, const Wui::WuiComponentProperty& property) const;
+		bool EditField(const std::string& scope, const Wui::WuiComponentProperty& property,
+			const std::string& value, Wui::WuiId gesture, std::string& error);
+		bool RestorePreset(const std::string& scope, const Wui::WuiComponentProperty& property, std::string& error);
 		uint64_t Revision() const { return m_Revision; }
 		// Empty scope is the theme itself. Other scopes are Palette or a control type.
 		bool Edit(const std::string& scope, const std::vector<Change>& changes,
@@ -46,7 +53,7 @@ namespace World
 		void Adopt(const std::string& source);
 		std::string m_Logical, m_Disk, m_Text;
 		std::filesystem::path m_File, m_Project;
-		YAML::Node m_Data;
+		YAML::Node m_Data, m_Preset, m_Saved;
 		Wui::WuiTheme m_Resolved;
 		bool m_ReadOnly = true, m_PackageSource = false;
 		std::deque<std::string> m_Undo, m_Redo;

@@ -453,7 +453,7 @@ namespace World
 			desc.LabelWidth = std::min(108.0f, width * 0.40f);
 			desc.FieldHeight = 24;
 			desc.ShowReset = local;
-			desc.Modified = desc.ResetEnabled = local && node && node->FindProp(key);
+			desc.Modified = desc.ResetModified = desc.ResetEnabled = local && node && node->FindProp(key);
 			desc.ResetId = id(key + ".reset");
 			desc.ResetTooltip = Wui::Tr("panel.ui_designer.game.inherit", "Remove this override and inherit the theme or default");
 			auto result = Wui::PropertyRow(ctx, id(key + ".row"), row(), desc, theme);

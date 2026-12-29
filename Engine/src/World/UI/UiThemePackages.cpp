@@ -1,5 +1,6 @@
 #include "wldpch.h"
 #include "World/UI/UiThemePackages.h"
+#include "World/UI/UiThemePreset.h"
 #include "World/UI/UiDependencies.h"
 #include "World/UI/UiEntryResolver.h"
 #include "World/UI/UiThemeResolver.h"
@@ -608,6 +609,7 @@ namespace World::UI
 			Detail::ValidateUiTheme(theme);
 			theme["Id"] = id;
 			theme["Name"] = target.stem().u8string();
+			theme["EditorPreset"] = Detail::CaptureThemePreset(theme);
 			const auto encoded = YAML::Dump(theme) + "\n";
 			Stage draft(destination.parent_path());
 			const auto temporary = draft.Directory / "copy.wuitheme";

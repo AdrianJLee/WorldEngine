@@ -43,6 +43,7 @@ namespace World
 		static void RequestSourceLocation(const std::string& logicalPath, size_t byteOffset);
 
 	private:
+		float RenderScriptTree(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host, bool& showTreeButton);
 		void PollExternalChange();
 		void SyncLayoutSource();
 		void PublishLayoutSource();
@@ -65,6 +66,11 @@ namespace World
 		std::string m_PanelTitle;
 		std::string m_LogicalPath;
 		std::filesystem::path m_DiskPath;
+		bool m_IsScript = false;
+		bool m_RevealScript = true;
+		bool m_FocusAfterSwitch = false;
+		uint64_t m_TreeFrame = 0;
+		float m_TreeScroll = 0.0f;
 		bool m_DiskBacked = false;
 		bool m_RecoveryOnly = false;
 		bool m_HistoryReadOnly = true;

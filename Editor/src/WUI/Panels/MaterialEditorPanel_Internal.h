@@ -60,7 +60,7 @@ using namespace MaterialEditorPanelDetail;
 		constexpr float kGroupHeaderHeight = 26.0f;
 		constexpr float kRowHeight = 26.0f;
 		constexpr float kRowHeightStacked = 46.0f;
-		constexpr float kResetWidth = 24.0f;
+		constexpr float kResetWidth = 20.0f;
 		constexpr float kTwoColumnMinWidth = 560.0f;
 		constexpr float kLabelColumnMax = 150.0f;
 		constexpr float kStackedThreshold = 380.0f;
