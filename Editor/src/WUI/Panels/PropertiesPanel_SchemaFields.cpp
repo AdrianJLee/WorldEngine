@@ -1,4 +1,5 @@
 #include "PropertiesPanel_Internal.h"
+#include "World/WUI/WuiResetField.h"
 #include "WUI/Common/AssetReferenceField.h"
 #include "WUI/Common/AssetSearchIndex.h"
 #include "World/Physics/PhysicsMaterial.h"
@@ -184,6 +185,8 @@ float PropertiesPanel::DrawSchemaFields(Wui::WuiContext& ctx, Wui::WuiId base, c
 					return;
 				if (assetField) captureAsset();
 				field.Set(instance, declaration->Default);
+				Wui::DiscardResetDraft(ctx, fid);
+				Wui::DiscardResetDraft(ctx, rowNodeId); // Vector fields use the row ID.
 				changed = true;
 				if (changedFields)
 					changedFields->push_back(typeName + "." + field.Name);
@@ -452,7 +455,14 @@ float PropertiesPanel::DrawSchemaFields(Wui::WuiContext& ctx, Wui::WuiId base, c
 				&& std::holds_alternative<std::monostate>(value);
 			const std::string unavailableDoc = Wui::Tr("panel.properties.value_unavailable.tooltip",
 				"The stored value's type does not match the script declaration, so it is not editable here");
-			Wui::WuiRect ctrl;
+			// Measure with the row, then paint the suffix after the value. This
+			// also lets a reset win over a simultaneous focus-loss submission.
+			Wui::WuiRect ctrl, resetRect;
+			const bool entityRef = ScriptComponentRegistry::IsEntityReferenceField(field);
+			const auto finishReset = [&]() {
+				return hasPreset && Wui::ResetFieldEnd(ctx, resetId, resetRect, resetModified, resetEnabled,
+					theme, resetLabel, resetDoc, !valueUnavailable && !vectorRow && !entityRef && field.K != Schema::Kind::Bool);
+			};
 			if (collectionWritable)
 			{
 				Wui::CollectionRowDesc element;
@@ -472,19 +482,14 @@ float PropertiesPanel::DrawSchemaFields(Wui::WuiContext& ctx, Wui::WuiId base, c
 				element.FieldHeight = vectorRow ? rowHeight : 0.0f;
 				element.ActionsOutside = true;
 				element.ShowReset = hasPreset;
-				element.ResetEnabled = resetEnabled;
-				element.ResetModified = resetModified;
-				element.ResetId = resetId;
-				element.ResetLabel = resetLabel;
-				element.ResetTooltip = resetDoc;
+				element.ResetModified = false;
 				element.ShowRemove = true;
 				element.RemoveId = Wui::HashId((collectionRows->IdText + ".remove." + field.Name).c_str());
 				element.RemoveTooltip = Wui::Tr("panel.properties.collection_remove.tooltip",
 					"Remove this element from the collection (the scene stores the list)");
 				const Wui::CollectionRowResult elementRow =
 					Wui::CollectionRow(ctx, rowNodeId, row, element, theme);
-				if (elementRow.ResetClicked)
-					applyItemReset();
+				resetRect = elementRow.ResetRect;
 				if (elementRow.RemoveClicked)
 					pendingEraseName = field.Name;
 				ctrl = elementRow.FieldRect;
@@ -508,20 +513,16 @@ float PropertiesPanel::DrawSchemaFields(Wui::WuiContext& ctx, Wui::WuiId base, c
 				}
 				rowDesc.FieldHeight = vectorRow ? rowHeight : 0.0f;
 				rowDesc.ShowReset = hasPreset;
-				rowDesc.ResetEnabled = resetEnabled;
-				rowDesc.ResetModified = resetModified;
-				rowDesc.ResetId = resetId;
-				rowDesc.ResetLabel = resetLabel;
-				rowDesc.ResetTooltip = resetDoc;
+				rowDesc.ResetModified = false;
 				const Wui::PropertyRowResult rowResult = Wui::PropertyRow(ctx, rowNodeId, row, rowDesc, theme);
-				if (rowResult.ResetClicked)
-					applyItemReset();
+				resetRect = rowResult.ResetRect;
 				ctrl = rowResult.FieldRect;
 			}
 			bool fieldChanged = false;
 			float rowAdvance = rowHeight;
 			if (valueUnavailable)
 			{
+				if (finishReset()) applyItemReset();
 				y += rowAdvance;
 				continue;
 			}
@@ -587,7 +588,7 @@ float PropertiesPanel::DrawSchemaFields(Wui::WuiContext& ctx, Wui::WuiId base, c
 				case Schema::Kind::UInt32:
 				case Schema::Kind::UInt64:
 				{
-					if (ScriptComponentRegistry::IsEntityReferenceField(field))
+					if (entityRef)
 					{
 						uint64_t currentUuid = 0;
 						if (const auto* u64 = std::get_if<uint64_t>(&value)) currentUuid = *u64;
@@ -668,10 +669,10 @@ float PropertiesPanel::DrawSchemaFields(Wui::WuiContext& ctx, Wui::WuiId base, c
 							optionUuids.push_back(currentUuid);
 						}
 
-						constexpr float kLocateW = 24.0f;
-						constexpr float kClearW = 24.0f;
-						constexpr float kBtnGap = 4.0f;
-						const float comboW = std::max(40.0f, ctrl.W - kLocateW - kClearW - kBtnGap * 2.0f);
+						const float kBtnGap = std::min(4.0f, ctrl.W * 0.05f);
+						const float kLocateW = std::min(24.0f, ctrl.W * 0.25f);
+						const float kClearW = kLocateW;
+						const float comboW = ctrl.W - kLocateW - kClearW - kBtnGap * 2.0f;
 						const Wui::WuiRect comboRect { ctrl.X, ctrl.Y, comboW, ctrl.H };
 						const Wui::WuiRect locateRect { comboRect.X + comboRect.W + kBtnGap, ctrl.Y, kLocateW, ctrl.H };
 						const Wui::WuiRect clearRect { locateRect.X + locateRect.W + kBtnGap, ctrl.Y, kClearW, ctrl.H };
@@ -940,7 +941,9 @@ float PropertiesPanel::DrawSchemaFields(Wui::WuiContext& ctx, Wui::WuiId base, c
 						Wui::Tr("panel.properties.unsupported", "(unsupported)"), false);
 					break;
 			}
-			if (fieldChanged)
+			if (finishReset())
+				applyItemReset();
+			else if (fieldChanged)
 			{
 				if (sprite && field.Name == "SubTextureName") captureAsset();
 				field.Set(instance, value);

@@ -21,6 +21,7 @@
 #include "World/Renderer/MaterialSurfaceRuntime.h"
 #include "World/WUI/WuiAccessibility.h"
 #include "World/WUI/WuiLocalization.h"
+#include "World/WUI/WuiResetField.h"
 #include "World/WUI/WuiTextureRegistry.h"
 #include "World/Asset/AssetThumbnailCache.h"
 #include "World/WUI/Widgets/WuiChrome.h"
@@ -60,7 +61,6 @@ using namespace MaterialEditorPanelDetail;
 		constexpr float kGroupHeaderHeight = 26.0f;
 		constexpr float kRowHeight = 26.0f;
 		constexpr float kRowHeightStacked = 46.0f;
-		constexpr float kResetWidth = 20.0f;
 		constexpr float kTwoColumnMinWidth = 560.0f;
 		constexpr float kLabelColumnMax = 150.0f;
 		constexpr float kStackedThreshold = 380.0f;
@@ -96,6 +96,16 @@ float ShaderParamRowHeight(ParamType type, float rowHeight);
 		constexpr float kTextureControlLineHeight = 22.0f;
 		constexpr float kTextureLabelLineHeight = 18.0f;
 		constexpr float kTextureWarningGap = 2.0f;
+		inline float ShaderParamRowWidth(float columnWidth)
+		{
+			return std::max(0.0f, columnWidth - kGroupIndent - 6.0f);
+		}
+
+		inline float ShaderParamLabelWidth(float columnWidth)
+		{
+			return std::clamp(columnWidth * 0.30f, 84.0f, kLabelColumnMax);
+		}
+
 std::string ShaderParamRowTooltip(const MaterialParamDecl& decl, const std::string& meta);
 
 void RegisterShaderParamDocNode(const MaterialParamDecl& decl, const std::string& label, const Wui::WuiRect& rowRect);

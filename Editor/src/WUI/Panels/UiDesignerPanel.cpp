@@ -17,6 +17,7 @@
 #include "World/UI/UiTypes.h"
 #include "World/WUI/WuiAccessibility.h"
 #include "World/WUI/WuiLocalization.h"
+#include "World/WUI/WuiResetField.h"
 #include "World/WUI/Widgets/WuiChrome.h"
 
 #include <algorithm>
@@ -2334,10 +2335,10 @@ namespace World
 					Wui::Tr("wui.prop." + ref.Name + ".doc", meta != nullptr ? meta->Doc : std::string()));
 				if (meta != nullptr && !meta->Unit.empty())
 					desc.Tooltip += (desc.Tooltip.empty() ? "" : "\n") + meta->Unit;
-				desc.ShowReset = meta != nullptr;
 				desc.ResetId = Wui::HashId((base + ".reset").c_str());
-				desc.ResetModified = overriddenAny;
-				desc.ResetEnabled = overriddenAny;
+				desc.ShowReset = meta != nullptr;
+				desc.ResetModified = false; // Reserve the tail, then frame it after drawing the value.
+				desc.ResetEnabled = overriddenAny && !m_ReadOnly;
 				desc.ResetTooltip = Wui::Tr("panel.ui_designer.prop.reset",
 					"Remove this override and inherit the page, theme or control preset");
 				bool previewMissing = false;
@@ -2357,8 +2358,7 @@ namespace World
 				}
 				auto fieldRow = nextRow(rowHeight);
 				if (!batchEdit) DrawTimelineShortcut(ctx, fieldRow, host, ref.Name, value);
-				const Wui::PropertyRowResult rowResult = Wui::PropertyRow(ctx,
-					Wui::HashId((base + ".row").c_str()), fieldRow, desc, theme);
+				const auto rowResult = Wui::PropertyRow(ctx, Wui::HashId((base + ".row").c_str()), fieldRow, desc, theme);
 				Wui::WuiRect previewRow {};
 				if (!previewText.empty())
 				{
@@ -2378,15 +2378,24 @@ namespace World
 					previewNode.Visible = true;
 					Wui::WuiAccessibility::Get().Register(previewNode);
 				}
-				if (rowResult.ResetClicked && overriddenAny)
+				const Wui::WuiId fieldId = Wui::HashId((base + ".field").c_str());
+				const auto finishField = [&](bool framed)
 				{
+					if (!meta || !Wui::ResetFieldEnd(ctx, desc.ResetId, rowResult.ResetRect, overriddenAny,
+						desc.ResetEnabled, theme, Wui::Tr("wui.prop.reset.name", "Reset") + "  " + desc.Label,
+						desc.ResetTooltip, framed)) return;
 					m_FieldDrafts.erase(base);
+					Wui::DiscardResetDraft(ctx, fieldId);
+					if (meta->Type == Wui::WuiComponentProperty::Kind::Size2)
+					{
+						Wui::DiscardResetDraft(ctx, Wui::HashId((base + ".w").c_str()));
+						Wui::DiscardResetDraft(ctx, Wui::HashId((base + ".h").c_str()));
+					}
 					NoteNodeEdit(ref.Name, batchEdit);
 					for (UI::UiNode* target : editTargets)
 						ClearPropOverride(*target, ref.Name);
 					m_ScreenDirty = true;
-					continue;
-				}
+				};
 // ----------------------------------------------------------------------------
 				const auto effectiveValue = [&](const UI::UiNode& target) -> std::string
 				{
@@ -2408,7 +2417,6 @@ namespace World
 				};
 				const Wui::WuiComponentProperty::Kind kind = meta != nullptr
 					? meta->Type : Wui::WuiComponentProperty::Kind::Text;
-				const Wui::WuiId fieldId = Wui::HashId((base + ".field").c_str());
 				if (batchEdit && (mixed || m_FieldDrafts.count(base)))
 				{
 					using Kind = Wui::WuiComponentProperty::Kind;
@@ -2419,6 +2427,7 @@ namespace World
 						int selected = -1;
 						if (Wui::Combo(ctx, fieldId, rowResult.FieldRect, ref.Name, options, selected, theme, placeholder) &&
 							selected >= 0 && static_cast<size_t>(selected) < options.size()) apply(options[selected]);
+						finishField(true);
 						continue;
 					}
 					auto& draft = m_FieldDrafts[base];
@@ -2455,6 +2464,7 @@ namespace World
 					}
 					if (const auto pending = m_FieldDrafts.find(base); pending != m_FieldDrafts.end() && pending->second.Invalid)
 						Wui::HighlightOutline(ctx, rowResult.FieldRect, theme.Danger, theme.Radius, 1.0f);
+					finishField(true);
 					continue;
 				}
 				switch (kind)
@@ -2511,11 +2521,11 @@ namespace World
 						width = 0.0f;
 						height = 0.0f;
 					}
-					const float half = std::max(20.0f, (rowResult.FieldRect.W - 4.0f) * 0.5f);
+					const float half = std::max(0.0f, (rowResult.FieldRect.W - 4.0f) * 0.5f);
 					const Wui::WuiRect leftRect { rowResult.FieldRect.X, rowResult.FieldRect.Y,
 						half, rowResult.FieldRect.H };
 					const Wui::WuiRect rightRect { rowResult.FieldRect.X + half + 4.0f,
-						rowResult.FieldRect.Y, rowResult.FieldRect.W - half - 4.0f, rowResult.FieldRect.H };
+						rowResult.FieldRect.Y, half, rowResult.FieldRect.H };
 					const bool changedWidth = Wui::DragFloat(ctx,
 						Wui::HashId((base + ".w").c_str()), leftRect, width, 0.5f, 0.0f, 100000.0f, theme);
 					const bool changedHeight = Wui::DragFloat(ctx,
@@ -2555,6 +2565,7 @@ namespace World
 					break;
 				}
 				}
+				finishField(kind != Wui::WuiComponentProperty::Kind::Bool);
 			}
 		}
 

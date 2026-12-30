@@ -7,6 +7,7 @@
 #include "World/WUI/Widgets/WuiPlot.h"
 #include "World/WUI/WuiAccessibility.h"
 #include "World/WUI/WuiLocalization.h"
+#include "World/WUI/WuiResetField.h"
 
 #include <algorithm>
 #include <array>
@@ -935,7 +936,8 @@ namespace World
 		notice("network.warning", m_Session.SettingsWarning(), theme.Warning);
 		const float startY = y;
 		const auto setup = Tr("panel.network.setup", "Session settings");
-		Wui::SectionHeader(ctx, { x, y, leftW, height }, Wui::EllipsizeMiddleToWidth(ctx, setup, leftW - step, theme.FontSizeTitle),
+		const auto setupRow = Wui::SplitResetField({ x, y, leftW, height });
+		Wui::SectionHeader(ctx, { x, y, leftW, height }, Wui::EllipsizeMiddleToWidth(ctx, setup, setupRow.Field.W - gap, theme.FontSizeTitle),
 			theme.Text, theme, theme.FontSizeTitle);
 		const NetworkPlaySession::Options defaults;
 		const bool modified = settings.Port != defaults.Port || settings.Capacity != defaults.Capacity
@@ -943,8 +945,8 @@ namespace World
 			|| settings.Path != defaults.Path || settings.Emulation != defaults.Emulation
 			|| settings.AutoReady != defaults.AutoReady || settings.RecordTrace != defaults.RecordTrace
 			|| settings.RecordPoses != defaults.RecordPoses || settings.ReplicationBudget != defaults.ReplicationBudget;
-		const bool reset = idle && Wui::ResetDefaultButton(ctx, HashId("network.reset"),
-			{ x + leftW - height, y, height, height }, modified, theme,
+		const bool reset = idle && modified && Wui::ResetDefaultButton(ctx, HashId("network.reset"),
+			setupRow.Reset, true, theme,
 			Tr("panel.network.reset", "Reset settings"), Tr("panel.network.reset_tip", "Restore the default settings for the next session."));
 		y += step + gap;
 		const auto field = [&](const std::string& label, const std::string& tip, bool stacked = false)
@@ -998,6 +1000,7 @@ namespace World
 				value = static_cast<int>(wide);
 				changed = true;
 			}
+			if (reset) Wui::DiscardResetDraft(ctx, HashId(id));
 			Describe(HashId(id), name, tip);
 		};
 		number("network.port", Tr("panel.network.port", "Port"), {},

@@ -174,6 +174,34 @@ def exercise(send, project, out, alternate=False):
         child_value = round((chrome + changed) * .5, 3)
         send("material.set", path=child, source="draft", metallic=child_value)
         require_value(child, child_value)
+        # An override restores the parent's authored value, not the type's zero.
+        reset_key = "material.prop.metallic.reset"
+        field, reset = node(child, SLIDER), node(child, reset_key)
+        group = node(child, SECTION)["rect"]
+        x, y, w, h = field["hitRect"]
+        rx, ry, rw, rh = reset["hitRect"]
+        check(0 < rx - x - w <= 2 and abs(y + h/2 - ry - rh/2) <= 1, (field, reset))
+        mouse("press", point(reset))
+        require_value(child, child_value)
+        mouse("release", point(field))
+        require_value(child, child_value)
+        click(send, reset)
+        require_value(child, chrome)
+        check(not find(child, reset_key) and node(child, SLIDER)["rect"] == field["rect"],
+              "inherited field kept a reset target or shifted its slider")
+        click(send, node(child, "material.undo"))
+        require_value(child, child_value)
+        # Undo dismisses the document status line, moving the whole section up.
+        # It must move the field and reset together without changing their widths.
+        restored_field = node(child, SLIDER)["rect"]
+        restored_reset = node(child, reset_key)["rect"]
+        dy = node(child, SECTION)["rect"][1] - group[1]
+        def shifted(rect):
+            return [rect[0], rect[1] + dy, *rect[2:]]
+        check(restored_reset == shifted(reset["rect"]) and restored_field == shifted(field["rect"]),
+              ("undo displaced the reset", field, reset, restored_field, restored_reset))
+        observations.append({"reset": reset["rect"], "field": field["rect"], "undoReset": restored_reset,
+                             "undoField": restored_field, "inherited": chrome, "overridden": child_value})
         open_panel(GOLD)
         require_value(GOLD, gold)
         open_panel(child)

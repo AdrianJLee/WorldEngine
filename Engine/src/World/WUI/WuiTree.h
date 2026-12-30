@@ -145,6 +145,20 @@ namespace World::Wui
 	class WuiNumericSession
 	{
 	public:
+		// A field reset is scoped more tightly than a document discard. In
+		// particular an empty binding is literal here, never a wildcard.
+		static void DiscardField(WuiContext& ctx, WuiId field)
+		{
+			if (!field) return;
+			auto& numbers = ctx.m_Tree->Numbers;
+			const WuiTree::NumericKey first { ctx.BindingScope(), ctx.CurrentEditBinding(), field, 0 };
+			auto it = numbers.lower_bound(first);
+			while (it != numbers.end() && it->first.Scope == first.Scope &&
+				it->first.Edit == first.Edit && it->first.Field == field)
+				it = numbers.erase(it);
+			if (ctx.Focus() == field) ctx.SetFocus(0);
+		}
+
 		WuiNumericSession(WuiContext& ctx, WuiId field, const char* kind)
 			: m_Ctx(ctx), m_Key { ctx.BindingScope(), ctx.CurrentEditBinding(), field, HashId(kind) }
 		{

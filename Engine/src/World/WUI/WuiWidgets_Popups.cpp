@@ -1,4 +1,6 @@
 #include "WuiWidgets_Internal.h"
+#include "World/WUI/WuiResetField.h"
+#include "World/WUI/WuiComponentRegistry.h"
 #include "World/WUI/WuiTextLayout.h"
 #include "World/WUI/WuiLocalization.h"
 
@@ -14,6 +16,52 @@ void Tooltip(WuiContext& ctx, const WuiRect& hoverRect, const std::string& text)
 	}
 
 
+namespace
+{
+	struct ResetSwatches
+	{
+		uint64_t Frame = 0;
+		std::string Text;
+		WuiColor Current, Target;
+	};
+
+	// A window draws its tooltip after the panel's document binding has ended.
+	ResetSwatches& WindowSwatches(WuiContext& ctx)
+	{
+		const auto document = ctx.BindingScope();
+		ctx.SetBindingScope(0);
+		auto& preview = ctx.Persist<ResetSwatches>(HashId("world.wui.reset-swatches"), {});
+		ctx.SetBindingScope(document);
+		return preview;
+	}
+
+	void PaintSwatch(WuiContext& ctx, const WuiRect& box, const WuiColor& color, const WuiTheme& theme)
+	{
+		auto& commands = ctx.Commands();
+		commands.push_back({ WuiDrawKind::Rect, box, theme.ButtonBg, 2.0f });
+		if (color.A < 1.0f)
+		{
+			const float half = box.W * 0.5f;
+			commands.push_back({ WuiDrawKind::Rect, { box.X, box.Y, half, half }, theme.TextMuted });
+			commands.push_back({ WuiDrawKind::Rect, { box.X + half, box.Y + half, half, half }, theme.TextMuted });
+		}
+		commands.push_back({ WuiDrawKind::Rect, box, color, 2.0f });
+		commands.push_back({ WuiDrawKind::RectOutline, box, theme.BorderStrong, 2.0f, 1.0f });
+	}
+}
+
+void ResetValueTooltip(WuiContext& ctx, const WuiRect& suffix, const std::string& label,
+	const std::string& current, const std::string& target, bool colors)
+{
+	if (!ctx.IsHovered(suffix)) return;
+	std::string text = label + "\n" + Tr("wui.prop.reset.current", "Current") + "  " + current
+		+ "\n" + Tr("wui.prop.reset.target", "Restore to") + "  " + target;
+	WuiColor from, to;
+	if (colors && ParseComponentColor(current, from) && ParseComponentColor(target, to))
+		WindowSwatches(ctx) = { ctx.Frame(), text, from, to };
+	ctx.SetTooltip(std::move(text));
+}
+
 void DrawTooltip(WuiContext& ctx, const WuiTheme& theme){
 		WuiDeferredPopupScope::Flush(ctx);
 		const std::string& text = ctx.Tooltip();
@@ -24,13 +72,17 @@ void DrawTooltip(WuiContext& ctx, const WuiTheme& theme){
 		const float lineHeight = fontSize + 6.0f;
 		const float maxTextWidth = 380.0f;
 		const std::vector<std::string> lines = WrapTooltipText(ctx, text, fontSize, maxTextWidth);
+		const auto& preview = WindowSwatches(ctx);
+		const bool swatches = preview.Frame == ctx.Frame() && preview.Text == text && lines.size() >= 3;
+		const float sample = 12.0f;
+		const float inset = swatches ? sample + theme.PadSmall : 0.0f;
 		float textWidth = 0.0f;
 		for (const std::string& line : lines)
 			textWidth = std::max(textWidth, ctx.MeasureTextWidth(line, fontSize));
 		const float height = static_cast<float>(lines.size()) * lineHeight + padding * 2.0f;
 		const glm::vec2 viewport = ctx.ViewportSize();
 		glm::vec2 pos { ctx.Input().MousePos.x + 16.0f, ctx.Input().MousePos.y + 20.0f };
-		const float panelWidth = textWidth + padding * 2.0f;
+		const float panelWidth = textWidth + padding * 2.0f + inset;
 		if (pos.x + panelWidth > viewport.x - 4.0f)
 			pos.x = std::max(4.0f, ctx.Input().MousePos.x - panelWidth - 12.0f);
 		if (pos.y + height > viewport.y - 4.0f)
@@ -39,9 +91,14 @@ void DrawTooltip(WuiContext& ctx, const WuiTheme& theme){
 		ctx.PushOverlay();
 		DrawPanelSurface(ctx, panel, theme);
 		float y = panel.Y + padding;
-		for (const std::string& line : lines)
+		for (size_t i = 0; i < lines.size(); ++i)
 		{
-			ctx.Commands().push_back({ WuiDrawKind::Text, { panel.X + padding, y, 0, 0 },
+			const auto& line = lines[i];
+			const bool value = swatches && i >= lines.size() - 2;
+			if (value)
+				PaintSwatch(ctx, { panel.X + padding, y + (fontSize - sample) * 0.5f, sample, sample },
+					i == lines.size() - 2 ? preview.Current : preview.Target, theme);
+			ctx.Commands().push_back({ WuiDrawKind::Text, { panel.X + padding + (value ? inset : 0.0f), y, 0, 0 },
 				theme.Text, 0, 1.0f, line, fontSize, false });
 			y += lineHeight;
 		}

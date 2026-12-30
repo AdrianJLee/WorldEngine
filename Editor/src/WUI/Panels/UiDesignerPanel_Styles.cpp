@@ -9,6 +9,7 @@
 #include "World/UI/UiThemePackages.h"
 #include "World/WUI/WuiAccessibility.h"
 #include "World/WUI/WuiLocalization.h"
+#include "World/WUI/WuiResetField.h"
 #include "World/WUI/WuiWidgets.h"
 
 #include <algorithm>
@@ -444,7 +445,7 @@ namespace World
 			m_ScreenDirty = true;
 		};
 		auto property = [&](const std::string& key, const std::string& label, const std::string& value,
-			const std::string& hint, bool local = false)
+			const std::string& hint)
 		{
 			Wui::PropertyRowDesc desc;
 			desc.Label = desc.A11yLabel = label;
@@ -452,17 +453,26 @@ namespace World
 			desc.Tooltip = hint;
 			desc.LabelWidth = std::min(108.0f, width * 0.40f);
 			desc.FieldHeight = 24;
-			desc.ShowReset = local;
-			desc.Modified = desc.ResetModified = desc.ResetEnabled = local && node && node->FindProp(key);
-			desc.ResetId = id(key + ".reset");
-			desc.ResetTooltip = Wui::Tr("panel.ui_designer.game.inherit", "Remove this override and inherit the theme or default");
-			auto result = Wui::PropertyRow(ctx, id(key + ".row"), row(), desc, theme);
-			if (result.ResetClicked && node && local)
+			return Wui::PropertyRow(ctx, id(key + ".row"), row(), desc, theme).FieldRect;
+		};
+		auto editProperty = [&](const std::string& key, const std::string& label, const std::string& value,
+			const std::string& hint, bool local, bool framed, const auto& draw)
+		{
+			const auto box = property(key, label, value, hint);
+			if (!local || !node) return draw(box);
+			const auto layout = Wui::SplitResetField(box);
+			const bool modified = node->FindProp(key) != nullptr;
+			const bool changed = draw(layout.Field);
+			if (Wui::ResetFieldEnd(ctx, id(key + ".reset"), layout.Reset, modified, !m_ReadOnly, theme,
+				Wui::Tr("wui.prop.reset.name", "Reset") + "  " + label,
+				Wui::Tr("panel.ui_designer.game.inherit", "Remove this override and inherit the theme or default"), framed))
 			{
 				edit();
 				ClearLocal(*node, key);
+				Wui::DiscardResetDraft(ctx, id(key));
+				return false;
 			}
-			return result.FieldRect;
+			return changed;
 		};
 		auto button = [&](const char* key, const std::string& label, const std::string& hint, bool enabled = true)
 		{
@@ -471,33 +481,35 @@ namespace World
 		auto toggle = [&](const std::string& key, const std::string& label, const std::string& hint, bool& checked,
 			bool local = false)
 		{
-			const auto box = property(key, label, checked ? "true" : "false", hint, local);
-			return Wui::Checkbox(ctx, id(key), box, {}, checked, theme);
+			return editProperty(key, label, checked ? "true" : "false", hint, local, false,
+				[&](const auto& box) { return Wui::Checkbox(ctx, id(key), box, {}, checked, theme); });
 		};
 		auto number = [&](const std::string& key, const std::string& label, const std::string& hint,
 			float& value, const char* unit, float lo, float hi, int decimals, bool local = false)
 		{
-			auto box = property(key, label, Number(value) + unit, hint, local);
-			Wui::WuiNumberStyle style;
-			style.Unit = unit; style.Decimals = decimals; style.Steppers = true;
-			if (decimals == 0)
+			return editProperty(key, label, Number(value) + unit, hint, local, true, [&](const auto& box)
 			{
-				int64_t integer = static_cast<int64_t>(std::round(std::clamp(value, lo, hi)));
-				if (!Wui::NumberFieldInt(ctx, id(key), box, integer, static_cast<int64_t>(lo), static_cast<int64_t>(hi),
-					theme, style)) return false;
-				value = static_cast<float>(integer);
-			}
-			else if (!Wui::DragBarFloat(ctx, id(key), box, value, lo, hi, theme, style)) return false;
-			if (!std::isfinite(value)) return false;
-			value = std::clamp(value, lo, hi);
-			return true;
+				Wui::WuiNumberStyle style;
+				style.Unit = unit; style.Decimals = decimals; style.Steppers = true;
+				if (decimals == 0)
+				{
+					int64_t integer = static_cast<int64_t>(std::round(std::clamp(value, lo, hi)));
+					if (!Wui::NumberFieldInt(ctx, id(key), box, integer, static_cast<int64_t>(lo), static_cast<int64_t>(hi),
+						theme, style)) return false;
+					value = static_cast<float>(integer);
+				}
+				else if (!Wui::DragBarFloat(ctx, id(key), box, value, lo, hi, theme, style)) return false;
+				if (!std::isfinite(value)) return false;
+				value = std::clamp(value, lo, hi);
+				return true;
+			});
 		};
 		auto combo = [&](const std::string& key, const std::string& label, const std::vector<std::string>& values,
 			int& selected, const std::string& hint, bool local = false)
 		{
 			const std::string display = selected >= 0 && size_t(selected) < values.size() ? values[selected] : "";
-			const auto box = property(key, label, display, hint, local);
-			return Wui::Combo(ctx, id(key), box, label, values, selected, theme);
+			return editProperty(key, label, display, hint, local, true,
+				[&](const auto& box) { return Wui::Combo(ctx, id(key), box, label, values, selected, theme); });
 		};
 		auto textField = [&](const std::string& key, const std::string& label, std::string& value, const std::string& hint)
 		{
@@ -687,10 +699,10 @@ namespace World
 						const auto key = name + "." + suffix;
 						const auto value = Property(resolved, key, Property(resolved, name));
 						if (!value.empty()) Wui::ParseComponentColor(value, color);
-						const auto box = property(key, label, Wui::FormatComponentColor(color), key + "  " +
-							Wui::Tr("panel.ui_designer.game.inherit", "Remove this override and inherit the theme or default"), true);
 						glm::vec4 rgba { color.R, color.G, color.B, color.A };
-						if (Wui::ColorField(ctx, id(key), box, rgba, theme))
+						if (editProperty(key, label, Wui::FormatComponentColor(color), key + "  " +
+							Wui::Tr("panel.ui_designer.game.inherit", "Remove this override and inherit the theme or default"),
+							true, true, [&](const auto& box) { return Wui::ColorField(ctx, id(key), box, rgba, theme); }))
 						{
 							edit();
 							SetLocal(*node, key, Wui::FormatComponentColor({ rgba.r, rgba.g, rgba.b, rgba.a }));

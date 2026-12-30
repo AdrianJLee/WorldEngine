@@ -1,6 +1,7 @@
 #include "WUI/Panels/UiDesignerPanel.h"
 #include "World/UI/UiResponsive.h"
 #include "World/WUI/WuiLocalization.h"
+#include "World/WUI/WuiResetField.h"
 #include "World/WUI/WuiWidgets.h"
 
 #include <algorithm>
@@ -107,25 +108,31 @@ namespace World
 			}
 			m_ScreenDirty = true;
 		};
+		const auto restore = [&](const std::string& key, const std::string& label, const Wui::WuiRect& tail, bool modified)
+		{
+			const bool clicked = Wui::ResetFieldEnd(ctx, id(key + ".reset"), tail, modified, !m_ReadOnly, theme,
+				Wui::Tr("wui.prop.reset.name", "Reset") + "  " + label,
+				tr("reset", "Remove this override and inherit the base value"));
+			if (clicked) Wui::DiscardResetDraft(ctx, id(key));
+			return clicked;
+		};
 		const auto number = [&](const std::string& key, const std::string& label, const std::string& tip,
-			float& value, float low, float high, int digits, const std::string& unit, bool reset, bool& clear)
+			float& value, float low, float high, int digits, const std::string& unit, bool reset, bool& clear, bool canOverride = false)
 		{
 			Wui::PropertyRowDesc desc;
 			desc.Label = desc.A11yLabel = label;
 			desc.A11yValue = DisplayNumber(value) + unit;
 			desc.Tooltip = tip;
-			desc.ShowReset = desc.Modified = desc.ResetEnabled = reset;
-			desc.ResetId = id(key + ".reset");
-			desc.ResetTooltip = tr("reset", "Remove this override and inherit the base value");
 			desc.LabelWidth = std::min(132.0f, rect.W * 0.42f);
 			desc.FieldHeight = 24;
-			const auto field = Wui::PropertyRow(ctx, id(key + ".row"), row(), desc, theme);
-			clear = field.ResetClicked;
+			const auto outer = Wui::PropertyRow(ctx, id(key + ".row"), row(), desc, theme).FieldRect;
+			const auto field = canOverride ? Wui::SplitResetField(outer) : Wui::PropertyRowLayout { outer };
 			Wui::WuiNumberStyle style;
 			style.Unit = unit.c_str();
 			style.Decimals = digits;
 			style.Steppers = true;
-			const bool changed = Wui::DragBarFloat(ctx, id(key), field.FieldRect, value, low, high, theme, style);
+			const bool changed = Wui::DragBarFloat(ctx, id(key), field.Field, value, low, high, theme, style);
+			clear = canOverride && restore(key, label, field.Reset, reset);
 			if (ctx.Focus() == id(key)) ctx.SetTextInputActive(true);
 			if (!changed || !std::isfinite(value)) return false;
 			value = std::clamp(value, low, high);
@@ -133,7 +140,7 @@ namespace World
 			return true;
 		};
 		const auto combo = [&](const std::string& key, const std::string& label, const std::string& tip,
-			const std::vector<std::string>& values, std::string& value, bool reset, bool& clear)
+			const std::vector<std::string>& values, std::string& value, bool reset, bool& clear, bool canOverride = false)
 		{
 			std::vector<std::string> labels;
 			int selected = 0;
@@ -148,12 +155,11 @@ namespace World
 			desc.Tooltip = tip;
 			desc.LabelWidth = std::min(132.0f, rect.W * 0.42f);
 			desc.FieldHeight = 24;
-			desc.ShowReset = desc.Modified = desc.ResetEnabled = reset;
-			desc.ResetId = id(key + ".reset");
-			desc.ResetTooltip = tr("reset", "Remove this override and inherit the base value");
-			const auto field = Wui::PropertyRow(ctx, id(key + ".row"), row(), desc, theme);
-			clear = field.ResetClicked;
-			if (!Wui::Combo(ctx, id(key), field.FieldRect, label, labels, selected, theme)) return false;
+			const auto outer = Wui::PropertyRow(ctx, id(key + ".row"), row(), desc, theme).FieldRect;
+			const auto field = canOverride ? Wui::SplitResetField(outer) : Wui::PropertyRowLayout { outer };
+			const bool changed = Wui::Combo(ctx, id(key), field.Field, label, labels, selected, theme);
+			clear = canOverride && restore(key, label, field.Reset, reset);
+			if (!changed) return false;
 			if (selected < 0 || size_t(selected) >= values.size()) return false;
 			value = values[selected];
 			return true;
@@ -278,7 +284,7 @@ namespace World
 			const auto tooltip = label + " · " + scopeName(target) + "  " + DisplayNumber(low) + "–" + DisplayNumber(high) + unit +
 				"  " + tr("default", "Default") + " " + DisplayNumber(fallback) + unit;
 			bool reset = false;
-			const bool changed = number(prefix + field, label, tooltip, n, low, high, digits, unit, target && overridden(field), reset);
+			const bool changed = number(prefix + field, label, tooltip, n, low, high, digits, unit, target && overridden(field), reset, target);
 			if (changed || reset) apply(field, DisplayNumber(n), reset, target);
 		};
 		const auto choice = [&](const std::string& field, const std::string& label, std::vector<std::string> options)
@@ -287,7 +293,7 @@ namespace World
 			if (options.front() == "false") value = UI::IsUiPropertyTruthy(value) ? "true" : "false";
 			bool reset = false;
 			const bool changed = combo(prefix + field, label, label + " · " + scopeName(compact) + " · " +
-				tr("default", "Default") + " " + tr(options.front(), options.front()), options, value, overridden(field), reset);
+				tr("default", "Default") + " " + tr(options.front(), options.front()), options, value, overridden(field), reset, compact);
 			if (changed || reset) apply(field, value, reset, compact);
 			return value;
 		};
@@ -318,7 +324,7 @@ namespace World
 		const auto currentKind = kind;
 		if (combo(std::string(prefix) + "kind", tr("kind", "Arrangement"), tr("kind_tip",
 			"Preview child placement before applying. Automatic layouts own their children's positions."),
-			{ "Absolute", "Row", "Column", "Grid", "Flex", "Overlay" }, kind, overridden("kind"), clear) && !m_ReadOnly)
+			{ "Absolute", "Row", "Column", "Grid", "Flex", "Overlay" }, kind, overridden("kind"), clear, compact) && !m_ReadOnly)
 		{
 			preview = {};
 			if (kind != currentKind) preview.Kind = kind;

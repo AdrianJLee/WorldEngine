@@ -1,5 +1,6 @@
 #include "MaterialEditorPanel_Internal.h"
 #include "WUI/Common/PanelTargets.h"
+#include "World/WUI/WuiComponentRegistry.h"
 
 #include <optional>
 
@@ -78,6 +79,39 @@ namespace
 			return RowControl::DragBar;
 		return RowControlFor(key);
 	}
+
+	const std::string& InheritedParamValue(const Material& material, const MaterialParamDecl& decl)
+	{
+		// Match ResolvedParamValue after RevertParam. If no ancestor overrides
+		// this name, the shader declaration on the current material wins.
+		for (const Material* parent = material.ResolvedParent().get(); parent; parent = parent->ResolvedParent().get())
+			if (const auto* value = parent->FindParamOverride(decl.Name))
+				return *value;
+		return decl.Default;
+	}
+
+	std::string ShaderResetText(const MaterialParamDecl& decl, const std::string& value)
+	{
+		if (decl.Type == ParamType::Texture2D && value.empty())
+			return Wui::Tr("panel.properties.asset_none", "(none)");
+		if (decl.Type == ParamType::Color)
+		{
+			float rgba[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
+			if (ParseParamFloatComponents(value, decl.Type, rgba, 4))
+				return Wui::FormatComponentColor({ rgba[0], rgba[1], rgba[2], rgba[3] });
+		}
+		return decl.Unit.empty() ? value : value + " " + decl.Unit;
+	}
+
+	std::string MaterialResetText(const MaterialDesc& desc, MaterialField field)
+	{
+		if (field == MaterialField::BaseColor)
+		{
+			const auto& color = desc.BaseColor;
+			return Wui::FormatComponentColor({ color.r, color.g, color.b, color.a });
+		}
+		return MaterialIO::FormatFieldValue(desc, field);
+	}
 }
 
 
@@ -92,20 +126,23 @@ float MaterialEditorPanel::ShaderParamSectionHeight(const Wui::WuiTheme& theme, 
 			return 0.0f;
 		float height = kShaderGroupHeaderHeight;
 		if (m_ShaderParamsOpen)
+		{
+			const float inlineWidth = ShaderTextureInlineControlWidth(columnWidth, ShaderParamLabelWidth(columnWidth));
+			const float stackedWidth = ShaderTextureStackedControlWidth(columnWidth);
 			for (const MaterialParamDecl& decl : m_Material->Params())
 			{
 				if (decl.Type == ParamType::Texture2D)
 				{
-					const float labelWidthIn = std::min(kLabelColumnMax, std::max(84.0f, columnWidth * 0.30f));
 					const bool withError = !Editor::TextureInlineWarning(
 						m_Material->ResolvedParamValue(decl.Name)).empty();
-					height += TextureRowLayoutFor(theme,
-						ShaderTextureInlineControlWidth(columnWidth, labelWidthIn),
-						ShaderTextureStackedControlWidth(columnWidth), withError).Height;
+					height += TextureRowLayoutFor(theme, inlineWidth, stackedWidth, withError).Height;
 					continue;
 				}
 				height += ShaderParamRowHeight(decl.Type, kShaderRowHeight);
+				if (inlineWidth < kTexturePickerMinWidth)
+					height += kTextureLabelLineHeight;
 			}
+		}
 		if (warnings > 0)
 			height += 6.0f + static_cast<float>(warnings) * 16.0f;
 		return height + kGroupGap;
@@ -128,24 +165,7 @@ float MaterialEditorPanel::DrawShaderParamSection(Wui::WuiContext& ctx, PanelHos
 				++overridden;
 		const size_t warningCount = paramWarnings.size() + (shaderWarning.empty() ? 0u : 1u);
 
-		float blockHeight = kShaderGroupHeaderHeight;
-		if (m_ShaderParamsOpen)
-			for (const MaterialParamDecl& decl : decls)
-			{
-				if (decl.Type == ParamType::Texture2D)
-				{
-					const float labelWidthIn = std::min(kLabelColumnMax, std::max(84.0f, contentRect.W * 0.30f));
-					const bool withError = !Editor::TextureInlineWarning(
-						m_Material->ResolvedParamValue(decl.Name)).empty();
-					blockHeight += TextureRowLayoutFor(theme,
-						ShaderTextureInlineControlWidth(contentRect.W, labelWidthIn),
-						ShaderTextureStackedControlWidth(contentRect.W), withError).Height;
-					continue;
-				}
-				blockHeight += ShaderParamRowHeight(decl.Type, kShaderRowHeight);
-			}
-		if (warningCount > 0)
-			blockHeight += 6.0f + static_cast<float>(warningCount) * 16.0f;
+		const float blockHeight = ShaderParamSectionHeight(theme, contentRect.W) - kGroupGap;
 		const Wui::WuiRect blockRect { contentRect.X + 2.0f, y - 3.0f,
 			std::max(40.0f, contentRect.W - 12.0f), blockHeight + 4.0f };
 		const bool blockVisible = (blockRect.Y + blockRect.H > contentRect.Y)
@@ -258,33 +278,31 @@ float MaterialEditorPanel::DrawShaderParamSection(Wui::WuiContext& ctx, PanelHos
 		y += kShaderGroupHeaderHeight;
 		if (m_ShaderParamsOpen)
 		{
+			const float labelWidthIn = ShaderParamLabelWidth(contentRect.W);
+			const float rowX = contentRect.X + kGroupIndent;
+			const float rowWidth = ShaderParamRowWidth(contentRect.W);
+			const float inlineControlWidth = ShaderTextureInlineControlWidth(contentRect.W, labelWidthIn);
+			const float stackedControlWidth = ShaderTextureStackedControlWidth(contentRect.W);
+			const bool stackValues = inlineControlWidth < kTexturePickerMinWidth;
 			for (const MaterialParamDecl& decl : decls)
 			{
 				const MaterialParamSource source = m_Material->ParamSource(decl.Name);
 				const bool isOverride = m_Material->HasParamOverride(decl.Name);
 				const std::string resolved = m_Material->ResolvedParamValue(decl.Name);
-				const float labelWidthIn = std::min(kLabelColumnMax, std::max(84.0f, contentRect.W * 0.30f));
-				const float rowX = contentRect.X + kGroupIndent;
-				const float rowWidth = std::max(80.0f, contentRect.W - kGroupIndent - 6.0f);
-				const float reserved = kResetWidth + 6.0f;
 				const bool textureDecl = decl.Type == ParamType::Texture2D;
-				const float inlineControlWidth = std::max(60.0f, rowWidth - labelWidthIn - 8.0f - reserved);
-				const float stackedControlWidth = std::max(60.0f, rowWidth - reserved);
 				const TextureRowLayout layout = textureDecl
 					? TextureRowLayoutFor(theme, inlineControlWidth, stackedControlWidth,
 						!Editor::TextureInlineWarning(resolved).empty())
-					: TextureRowLayout { false, ShaderParamRowHeight(decl.Type, kShaderRowHeight) };
-				const float labelWidth = layout.StackLabel ? std::max(40.0f, rowWidth - reserved)
-					: labelWidthIn;
+					: TextureRowLayout { stackValues, ShaderParamRowHeight(decl.Type, kShaderRowHeight)
+						+ (stackValues ? kTextureLabelLineHeight : 0.0f) };
+				const float labelWidth = layout.StackLabel ? rowWidth : labelWidthIn;
 				const float controlX = layout.StackLabel ? rowX : rowX + labelWidth + 8.0f;
+				const float labelHeight = layout.StackLabel ? kTextureLabelLineHeight : 0.0f;
 				const float rowHeight = layout.Height;
 				const Wui::WuiRect rowRect { rowX, y, rowWidth, rowHeight };
-				const Wui::WuiRect controlRect { controlX,
-					y + (layout.StackLabel ? 18.0f : 0.0f),
-					layout.StackLabel ? stackedControlWidth : inlineControlWidth,
-					textureDecl ? 20.0f : std::max(22.0f, rowHeight - 4.0f) };
-				const Wui::WuiRect resetRect { rowX + rowWidth - kResetWidth - 2.0f, y + 1.0f,
-					kResetWidth, kResetWidth };
+				const auto field = Wui::SplitResetField({ controlX, y + labelHeight, rowWidth - (controlX - rowX),
+					textureDecl ? 20.0f : rowHeight - labelHeight - 4.0f });
+				const auto& controlRect = field.Field;
 				NoteFocusOwningRect(controlRect);
 				const std::string label = decl.Label.empty() ? decl.Name : decl.Label;
 				const Wui::WuiColor stateColor = isOverride ? theme.Accent
@@ -323,19 +341,6 @@ float MaterialEditorPanel::DrawShaderParamSection(Wui::WuiContext& ctx, PanelHos
 						m_StatusIsError = true;
 					}
 				}
-				if (isOverride && !host.IsReadOnlyMode() && Wui::ResetDefaultButton(ctx, Wui::HashId(
-					("material.shader.params." + decl.Name + ".reset").c_str()), resetRect, true,
-					theme, label, Wui::Tr("panel.material.shader.param.reset.tooltip",
-						"Remove the local override to inherit the parent or shader preset.")))
-				{
-					const uint32_t revision = m_Material->GetRevision();
-					if (textureDecl)
-						CommitTextureOverride(host, m_Material, MaterialField::Count, decl.Name, resolved, std::nullopt);
-					else
-						m_Material->RevertParam(decl.Name);
-					if (m_Material->GetRevision() != revision)
-						m_Material->MarkDirty(true);
-				}
 				std::string doc = Wui::Tr("panel.material.shader.param.type", "Type: ")
 					+ ParamTypeName(decl.Type);
 				if (decl.Type == ParamType::Float || decl.Type == ParamType::Int)
@@ -357,6 +362,29 @@ float MaterialEditorPanel::DrawShaderParamSection(Wui::WuiContext& ctx, PanelHos
 				}
 				const std::string rowDoc = ShaderParamRowTooltip(decl, doc);
 				Wui::Tooltip(ctx, rowRect, rowDoc);
+				const bool canRevert = isOverride && !host.IsReadOnlyMode();
+				const bool framed = decl.Type != ParamType::Bool && decl.Type != ParamType::Vec4;
+				if (canRevert)
+					NoteFocusOwningRect(field.Reset);
+				if (Wui::ResetFieldEnd(ctx, Wui::HashId(("material.shader.params." + decl.Name + ".reset").c_str()),
+					field.Reset, canRevert, canRevert, theme, label, Wui::Tr("panel.material.shader.param.reset.tooltip",
+						"Remove the local override to inherit the parent or shader preset."), framed))
+				{
+					const uint32_t revision = m_Material->GetRevision();
+					if (textureDecl)
+						CommitTextureOverride(host, m_Material, MaterialField::Count, decl.Name, resolved, std::nullopt);
+					else
+						m_Material->RevertParam(decl.Name);
+					Wui::DiscardResetDraft(ctx, Wui::HashId(("material.shader.params." + decl.Name).c_str()));
+					if (m_Material->GetRevision() != revision)
+						m_Material->MarkDirty(true);
+				}
+				else if (canRevert && ctx.IsHovered(field.Reset))
+				{
+					const auto& target = InheritedParamValue(*m_Material, decl);
+					Wui::ResetValueTooltip(ctx, field.Reset, label, ShaderResetText(decl, resolved),
+						ShaderResetText(decl, target), decl.Type == ParamType::Color);
+				}
 				RegisterShaderParamDocNode(decl, label, rowRect);
 				if (decl.Type == ParamType::Texture2D && !resolved.empty())
 				{
@@ -454,9 +482,10 @@ void MaterialEditorPanel::DrawParameterRow(Wui::WuiContext& ctx, PanelHost& host
 			|| row.Key == std::string("wrinkle_normal_tex");
 		const float controlHeight = stacked || textureRow ? 20.0f : 22.0f;
 		const float controlX = stacked ? x : x + labelWidth + 8.0f;
-		const float reserved = reserveResetSlot ? kResetWidth + 6.0f : 0.0f;
-		const float controlWidth = std::max(60.0f, width - (controlX - x) - reserved);
-		const Wui::WuiRect controlRect { controlX, controlY, controlWidth, controlHeight };
+		const Wui::WuiRect outer { controlX, controlY, std::max(0.0f, width - (controlX - x)), controlHeight };
+		const auto layout = reserveResetSlot ? Wui::SplitResetField(outer) : Wui::PropertyRowLayout { outer };
+		const auto& controlRect = layout.Field;
+		const float controlWidth = controlRect.W;
 		if (!row.ReadOnly)
 			NoteFocusOwningRect(controlRect);
 		const Wui::WuiRect rowRect { x, y, width, row.Height };
@@ -539,6 +568,18 @@ void MaterialEditorPanel::DrawParameterRow(Wui::WuiContext& ctx, PanelHost& host
 			return;
 		}
 
+		const bool canRevert = hasResetSlot && row.Modified && !host.IsReadOnlyMode();
+		const bool showResetValues = canRevert && ctx.IsHovered(layout.Reset);
+		std::string currentText, targetText;
+		const auto previewToggle = [&](bool& value)
+		{
+			Wui::Checkbox(ctx, controlId, controlRect, row.Label, value, theme);
+			if (showResetValues)
+			{
+				targetText = Wui::Tr("panel.properties.common.off", "Off");
+				currentText = value ? Wui::Tr("panel.properties.common.on", "On") : targetText;
+			}
+		};
 		if (row.Key == std::string("base"))
 		{
 			glm::vec4 color = desc.BaseColor;
@@ -788,6 +829,11 @@ void MaterialEditorPanel::DrawParameterRow(Wui::WuiContext& ctx, PanelHost& host
 				m_PreviewMesh = static_cast<PreviewMesh>(selected);
 				FramePreview();
 			}
+			if (showResetValues)
+			{
+				currentText = options[selected];
+				targetText = options[static_cast<size_t>(PreviewMesh::Sphere)];
+			}
 		}
 		else if (row.Key == std::string("preview.bg"))
 		{
@@ -796,6 +842,11 @@ void MaterialEditorPanel::DrawParameterRow(Wui::WuiContext& ctx, PanelHost& host
 			int selected = static_cast<int>(m_PreviewBackground);
 			if (Wui::Segmented(ctx, controlId, controlRect, options, selected, theme))
 				m_PreviewBackground = static_cast<PreviewBackground>(selected);
+			if (showResetValues)
+			{
+				currentText = options[selected];
+				targetText = options[static_cast<size_t>(PreviewBackground::Solid)];
+			}
 		}
 		else if (row.Key == std::string("preview.light"))
 		{
@@ -804,6 +855,11 @@ void MaterialEditorPanel::DrawParameterRow(Wui::WuiContext& ctx, PanelHost& host
 			int selected = static_cast<int>(m_PreviewLighting);
 			if (Wui::Segmented(ctx, controlId, controlRect, options, selected, theme))
 				m_PreviewLighting = static_cast<PreviewLighting>(selected);
+			if (showResetValues)
+			{
+				currentText = options[selected];
+				targetText = options[static_cast<size_t>(PreviewLighting::ThreePoint)];
+			}
 		}
 		else if (row.Key == std::string("preview.light.intensity"))
 		{
@@ -829,32 +885,27 @@ void MaterialEditorPanel::DrawParameterRow(Wui::WuiContext& ctx, PanelHost& host
 		}
 		else if (row.Key == std::string("preview.wireframe"))
 		{
-			Wui::Checkbox(ctx, controlId, controlRect, row.Label, m_ShowWireframe, theme);
+			previewToggle(m_ShowWireframe);
 		}
 		else if (row.Key == std::string("preview.normals"))
 		{
-			Wui::Checkbox(ctx, controlId, controlRect, row.Label, m_ShowNormals, theme);
+			previewToggle(m_ShowNormals);
 		}
 		else if (row.Key == std::string("preview.uvchecker"))
 		{
-			Wui::Checkbox(ctx, controlId, controlRect, row.Label, m_ShowUvChecker, theme);
+			previewToggle(m_ShowUvChecker);
 		}
 
-		if (inheritedField && !ctx.IsHovered(controlRect) && ctx.Focus() != controlId)
+		if (hasResetSlot)
 		{
-			Wui::WuiColor dim = theme.PanelBg;
-			dim.A = 0.22f;
-			Wui::PanelBackground(ctx, controlRect, dim, 2.0f);
-		}
-
-		if (hasResetSlot && row.Modified && !host.IsReadOnlyMode())
-		{
-			const Wui::WuiRect resetRect { x + width - kResetWidth, controlY, kResetWidth, controlHeight };
-			const std::string resetId = ResetIdFor(row.Key);
-			const bool needResetText = a11yOn || ctx.IsHovered(resetRect);
+			const auto& resetRect = layout.Reset;
+			if (canRevert)
+				NoteFocusOwningRect(resetRect);
+			const std::string resetId = canRevert ? ResetIdFor(row.Key) : std::string();
+			const bool needResetText = canRevert && (a11yOn || showResetValues);
 			std::string resetLabel;
 			std::string resetDoc;
-			if (needResetText)
+			if (needResetText && row.HasField)
 			{
 				const bool hasParentFile = m_Material->ResolvedParent() != nullptr;
 				resetLabel = hasParentFile
@@ -866,10 +917,39 @@ void MaterialEditorPanel::DrawParameterRow(Wui::WuiContext& ctx, PanelHost& host
 						+ m_Material->ParentPath() + "."
 					: Wui::Tr("panel.material.revert.tooltip_engine",
 						"Revert to engine default: drop this file's value (this material has no parent)."));
+				if (showResetValues)
+				{
+					const auto& inherited = hasParentFile ? m_Material->ResolvedParent()->GetDesc()
+						: MaterialIO::DefaultMaterialDesc();
+					currentText = MaterialResetText(desc, row.Field);
+					targetText = MaterialResetText(inherited, row.Field);
+				}
 			}
-			const Wui::WuiId resetWuiId = Wui::HashId(resetId.c_str());
-			if (Wui::ResetDefaultButton(ctx, resetWuiId, resetRect, row.Modified,
-				theme, resetLabel, resetDoc))
+			else if (needResetText)
+			{
+				// Preview options belong to this panel and never inherit from a material.
+				resetLabel = Wui::Tr("wui.prop.reset.name", "Reset") + "  " + row.Label;
+				resetDoc = rowDoc;
+				if (showResetValues && row.Key == "preview.light.intensity")
+				{
+					currentText = FormatParamFloatText(m_LightIntensity);
+					targetText = FormatParamFloatText(1.0f);
+				}
+				else if (showResetValues && row.Key == "preview.light.azimuth")
+				{
+					currentText = FormatParamFloatText(m_LightAzimuth) + " deg";
+					targetText = "35 deg";
+				}
+				else if (showResetValues && row.Key == "preview.light.elevation")
+				{
+					currentText = FormatParamFloatText(m_LightElevation) + " deg";
+					targetText = "45 deg";
+				}
+			}
+			const Wui::WuiId resetWuiId = canRevert ? Wui::HashId(resetId.c_str()) : 0;
+			const bool framed = control != RowControl::Checkbox && control != RowControl::Segmented;
+			if (Wui::ResetFieldEnd(ctx, resetWuiId, resetRect, canRevert, canRevert,
+				theme, resetLabel, resetDoc, framed))
 			{
 				if (textureRow)
 					CommitTextureOverride(host, m_Material, row.Field, {}, resolveTexSlot(row.Key), std::nullopt);
@@ -877,8 +957,12 @@ void MaterialEditorPanel::DrawParameterRow(Wui::WuiContext& ctx, PanelHost& host
 					m_Material->RevertField(row.Field);
 				else
 					SetFieldToDefault(row.Key);
+				Wui::DiscardResetDraft(ctx, controlId);
 			}
-			AnnotateNode(ctx, resetWuiId, resetLabel, resetDoc);
+			else if (showResetValues && !targetText.empty())
+				Wui::ResetValueTooltip(ctx, resetRect, row.Label, currentText, targetText, control == RowControl::Color);
+			if (canRevert)
+				AnnotateNode(ctx, resetWuiId, resetLabel, resetDoc);
 			// Keep the existing right-click reset on the label, leaving the asset field's menu exclusive.
 			Wui::WuiRect resetTarget = rowRect;
 			if (textureRow)
@@ -886,14 +970,20 @@ void MaterialEditorPanel::DrawParameterRow(Wui::WuiContext& ctx, PanelHost& host
 				if (stacked) resetTarget.H = controlY - y;
 				else resetTarget.W = controlX - x;
 			}
-			if (PanelTargets::Press(ctx, resetId, resetTarget, PanelTargets::Id(m_Path), 1,
-				!host.IsReadOnlyMode() && row.HasField && row.Modified).Pressed)
+			if (canRevert && row.HasField && PanelTargets::Press(ctx, resetId, resetTarget, PanelTargets::Id(m_Path), 1).Pressed)
 			{
 				if (textureRow)
 					CommitTextureOverride(host, m_Material, row.Field, {}, resolveTexSlot(row.Key), std::nullopt);
 				else
 					m_Material->RevertField(row.Field);
+				Wui::DiscardResetDraft(ctx, controlId);
 			}
+		}
+		if (inheritedField && !ctx.IsHovered(controlRect) && ctx.Focus() != controlId)
+		{
+			Wui::WuiColor dim = theme.PanelBg;
+			dim.A = 0.22f;
+			Wui::PanelBackground(ctx, outer, dim, 2.0f);
 		}
 		AnnotateNode(ctx, controlId, row.Label, rowDoc);
 		if (row.HasField)

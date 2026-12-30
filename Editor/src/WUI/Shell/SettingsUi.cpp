@@ -7,6 +7,7 @@
 
 #include "World/WUI/WuiAccessibility.h"
 #include "World/WUI/WuiLocalization.h"
+#include "World/WUI/WuiResetField.h"
 
 #include <algorithm>
 #include <cctype>
@@ -28,7 +29,6 @@ namespace World::Editor
 		constexpr float kRowHeight = 30.0f;
 		constexpr float kGroupHeaderHeight = 24.0f;
 		constexpr float kToolbarHeight = 32.0f;
-		constexpr float kResetWidth = 20.0f;
 
 		std::string SettingKey(const SettingDescriptor& descriptor)
 		{
@@ -133,21 +133,30 @@ namespace World::Editor
 			const bool isDefault = !descriptor.IsDefault || descriptor.IsDefault();
 			const std::string badge = ApplyBadgeText(descriptor.Apply);
 			const float badgeWidth = badge.empty() ? 0.0f : ctx.MeasureTextWidth(badge, 11.0f);
-			const float labelEnd = narrow ? width - badgeWidth - 8.0f : kLabelColumn - 8.0f;
-			const bool resettable = !isDefault && descriptor.Reset && CanResetScope(descriptor.Scope, host);
-			const float labelWidth = std::max(0.0f, labelEnd - (resettable ? kResetWidth + 4.0f : 0.0f));
-			const float controlWidth = narrow ? std::min(kControlWidth, std::max(80.0f, width - 60.0f)) : kControlWidth;
-			const Wui::WuiRect controlRect { narrow ? x : x + kLabelColumn, narrow ? y + 22.0f : y,
-				controlWidth, 22.0f };
+			const float badgeSpace = badge.empty() ? 0.0f : badgeWidth + theme.Pad;
+			const float labelWidth = std::max(0.0f, narrow ? width - badgeSpace : kLabelColumn - theme.Pad);
 			const float labelY = narrow ? y + 1.0f : y + 3.0f;
 			const bool enabled = !descriptor.IsEnabled || descriptor.IsEnabled();
+			const bool checkbox = enabled && !extensions && descriptor.Type == SettingType::Bool;
+			const bool resettable = descriptor.Reset && descriptor.IsDefault;
+			const float available = std::max(0.0f, width - (narrow ? 0.0f : kLabelColumn + badgeSpace));
+			const float unitSpace = descriptor.Unit.empty() ? 0.0f
+				: std::min(ctx.MeasureTextWidth(descriptor.Unit, 12.0f) + theme.PadSmall, available * 0.5f);
+			const float controlWidth = std::min(kControlWidth + (resettable ? Wui::ResetFieldWidth : 0.0f),
+				available - unitSpace);
+			Wui::WuiRect outer { narrow ? x : x + kLabelColumn, narrow ? y + 22.0f : y, controlWidth, 22.0f };
+			// The checkbox owns its caption, including on a narrow page.
+			if (checkbox)
+				outer = { x, labelY, narrow ? labelWidth : kLabelColumn + controlWidth, 20.0f };
+			const auto layout = resettable ? Wui::SplitResetField(outer) : Wui::PropertyRowLayout { outer };
+			const auto& controlRect = layout.Field;
 			if (!enabled && !descriptor.DisabledReason.empty())
 				tooltip += "\n" + (descriptor.Scope == SettingScope::World && host &&
 					(host->IsReadOnlyMode() || !host->GetActiveScene())
 					? Wui::Tr("settings.world.stop_first", "Stop Play or Simulate and open an editable level.")
 					: Wui::Tr(key + ".disabled", descriptor.DisabledReason));
 
-			Wui::Tooltip(ctx, { x, y, width, kRowHeight }, tooltip);
+			Wui::Tooltip(ctx, { x, y, width, outer.Y + outer.H - y }, tooltip);
 
 			if (!enabled && !extensions)
 			{
@@ -249,6 +258,8 @@ namespace World::Editor
 					options.Owner += document ? "/document" : "/" + current;
 					options.Enabled = enabled && !changed;
 					if (!document) asset.clear();
+					// The mode and document share one setting. Only the mode line owns the reset.
+					assetRect = outer;
 					assetRect.Y += kRowHeight;
 					assetLabel = Wui::Tr("settings.ui_entry.document", "UI document");
 					options.EmptyLabel = Wui::Tr("settings.ui_entry.choose", "Choose a UI document");
@@ -266,8 +277,7 @@ namespace World::Editor
 				case SettingType::Bool:
 				{
 					bool value = current == "true";
-					const Wui::WuiRect boxRect { x, labelY, labelWidth, 20.0f };
-					if (Wui::Checkbox(ctx, id, boxRect, label.Text, label.Term, value, theme))
+					if (Wui::Checkbox(ctx, id, controlRect, label.Text, label.Term, value, theme))
 					{
 						newValue = value ? "true" : "false";
 						changed = true;
@@ -346,19 +356,21 @@ namespace World::Editor
 			if (changed && !referenceWritten)
 				changed = write(newValue);
 
-			if (!descriptor.Unit.empty())
-				Wui::Label(ctx, { controlRect.X + controlRect.W + 6.0f,
-					(narrow ? controlRect.Y : y) + 4.0f }, descriptor.Unit, theme.TextMuted, 12.0f);
+			if (unitSpace > theme.PadSmall)
+				Wui::Label(ctx, { outer.X + outer.W + theme.PadSmall, outer.Y + 4.0f },
+					Wui::EllipsizeMiddleToWidth(ctx, descriptor.Unit, unitSpace - theme.PadSmall, 12.0f),
+					theme.TextMuted, 12.0f);
 
-			if (enabled && resettable && labelEnd >= kResetWidth)
+			if (enabled && resettable)
 			{
-				const Wui::WuiRect resetRect { x + labelEnd - kResetWidth, y + 1.0f, kResetWidth, 20.0f };
+				const bool modified = !isDefault && CanResetScope(descriptor.Scope, host);
 				const auto resetLabel = Wui::Tr("settings.reset_row", "Reset") + "  " + label.Text;
-				if (Wui::ResetDefaultButton(ctx, Wui::HashId((key + ".reset").c_str()), resetRect,
-					true, theme, resetLabel, resetLabel))
+				if (Wui::ResetFieldEnd(ctx, Wui::HashId((key + ".reset").c_str()), layout.Reset,
+					modified, enabled, theme, resetLabel, resetLabel, !checkbox))
 				{
 					std::string resetError;
 					changed = SettingsRegistry::Get().Reset(descriptor.Id, &resetError);
+					if (changed) Wui::DiscardResetDraft(ctx, id);
 					if (!changed)
 					{
 						if (error) *error = resetError;
@@ -403,9 +415,7 @@ namespace World::Editor
 				node.Value = live->Value;
 			else
 				node.Value = finalValue;
-			node.Rect = descriptor.Type == SettingType::Bool
-				? Wui::WuiRect { x, labelY, labelWidth, 20.0f }
-				: controlRect;
+			node.Rect = controlRect;
 			node.Tooltip = tooltip;
 			node.Enabled = true;
 			node.Interactive = true;

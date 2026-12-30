@@ -3,6 +3,7 @@
 #include <cctype>
 #include <fstream>
 #include "WuiWidgets_Internal.h"
+#include "World/WUI/WuiResetField.h"
 #include "World/WUI/WuiTree.h"
 #include "World/WUI/WuiLocalization.h"
 #include "World/WUI/Widgets/WuiChrome.h"
@@ -58,7 +59,7 @@ WuiRect OutsideActionRect(const WuiRect& row, int index){
 
 
 static WuiRect ResetBefore(const WuiRect& row, float right){
-			const float width = std::clamp(right - row.X, 0.0f, kPropertyActionWidth);
+			const float width = std::clamp(right - row.X, 0.0f, ResetFieldWidth);
 			const float height = std::clamp(row.H, 0.0f, kPropertyActionWidth);
 			return { std::max(row.X, right - width), row.Y + (row.H - height) * 0.5f, width, height };
 		}
@@ -187,7 +188,7 @@ PropertyRowLayout MeasurePropertyRow(const WuiRect& row, float labelWidth, bool 
 		float trailingReserve){
 		PropertyRowLayout layout;
 		const float contentWidth = std::max(0.0f, row.W - std::max(0.0f, trailingReserve));
-		float fieldEnd = std::max(0.0f, contentWidth - kPropertyFieldGutter);
+		const float fieldEnd = std::max(0.0f, contentWidth - kPropertyFieldGutter);
 		const float fieldY = row.Y + (row.H - kPropertyFieldHeight) * 0.5f;
 		// Stacked inspectors request a full-width label and put the field on the next row.
 		if (labelWidth == row.W && labelWidth > 0.0f)
@@ -198,22 +199,16 @@ PropertyRowLayout MeasurePropertyRow(const WuiRect& row, float labelWidth, bool 
 				layout.Reset = ResetBefore(row, row.X + fieldEnd);
 			return layout;
 		}
-		layout.LabelWidth = std::min(RowLabelWidth(row, labelWidth), std::max(0.0f, fieldEnd - kPropertyActionWidth));
+		// Keep the editing surface stable through the first change, reset and undo.
+		const float minWidth = kPropertyActionWidth + (showReset ? ResetFieldWidth + 1.0f : 0.0f);
+		layout.LabelWidth = std::min(RowLabelWidth(row, labelWidth), std::max(0.0f, fieldEnd - minWidth));
+		layout.Field = { row.X + layout.LabelWidth, fieldY, fieldEnd - layout.LabelWidth, kPropertyFieldHeight };
 		if (showReset)
 		{
-			// Keep the value column intact. Only a label too narrow for text and the
-			// target needs a trailing slot, before any other row actions.
-			constexpr float minLabel = kPropertyLabelTextX + 16.0f + kPropertyFieldGutter;
-			if (layout.LabelWidth >= minLabel + kPropertyActionWidth + kPropertyFieldGutter)
-				layout.Reset = ResetBefore(row, row.X + layout.LabelWidth - kPropertyFieldGutter);
-			else
-			{
-				layout.Reset = ResetBefore(row, row.X + fieldEnd);
-				fieldEnd = std::max(0.0f, layout.Reset.X - row.X - kPropertyFieldGutter);
-				layout.LabelWidth = std::min(layout.LabelWidth, std::max(0.0f, fieldEnd - kPropertyActionWidth));
-			}
+			const auto split = SplitResetField(layout.Field);
+			layout.Field = split.Field;
+			layout.Reset = split.Reset;
 		}
-		layout.Field = { row.X + layout.LabelWidth, fieldY, fieldEnd - layout.LabelWidth, kPropertyFieldHeight };
 		return layout;
 	}
 
@@ -234,6 +229,11 @@ PropertyRowResult PropertyRow(WuiContext& ctx, WuiId id, const WuiRect& row, con
 		{
 			result.FieldRect.H = desc.FieldHeight;
 			result.FieldRect.Y = row.Y + (row.H - desc.FieldHeight) * 0.5f;
+			if (desc.ShowReset && result.FieldRect.W > 0.0f)
+			{
+				result.ResetRect.H = std::min(desc.FieldHeight, 28.0f);
+				result.ResetRect.Y = row.Y + (row.H - result.ResetRect.H) * 0.5f;
+			}
 		}
 		const bool hovered = ctx.IsHovered(row);
 		RowHoverBackdrop(ctx, row, hovered, desc.Enabled, theme);
@@ -260,8 +260,8 @@ PropertyRowResult PropertyRow(WuiContext& ctx, WuiId id, const WuiRect& row, con
 			Tooltip(ctx, row, desc.Tooltip);
 		if (drawReset)
 		{
-			result.ResetClicked = ResetDefaultButton(ctx, desc.ResetId, result.ResetRect, desc.ResetEnabled, theme,
-				desc.ResetLabel, desc.ResetTooltip);
+			result.ResetClicked = ResetFieldEnd(ctx, desc.ResetId, result.ResetRect, drawReset, desc.ResetEnabled, theme,
+				desc.ResetLabel, desc.ResetTooltip, false);
 		}
 		return result;
 	}
@@ -279,11 +279,10 @@ PropertyGroupHeaderResult PropertyGroupHeader(WuiContext& ctx, WuiId id, const W
 		if (desc.ShowReset)
 		{
 			result.ResetRect = ResetBefore(row, row.X + row.W - actionReserve - kPropertyFieldGutter);
-			if (drawReset)
-				actionReserve = row.X + row.W - result.ResetRect.X + kPropertyActionGap;
+			actionReserve = row.X + row.W - result.ResetRect.X + kPropertyActionGap;
 		}
 		const float contentWidth = std::max(0.0f, row.W - actionReserve);
-		const std::string trailing = drawReset ? EllipsizeToWidth(ctx, desc.Trailing,
+		const std::string trailing = desc.ShowReset ? EllipsizeToWidth(ctx, desc.Trailing,
 			contentWidth - kPropertyLabelTextX - kPropertyExpandMarkerAdvance - kPropertyFieldGutter * 2.0f,
 			theme.FontSizeSmall) : desc.Trailing;
 		const float trailingWidth = trailing.empty() ? 0.0f : ctx.MeasureTextWidth(trailing, theme.FontSizeSmall);
@@ -322,8 +321,8 @@ PropertyGroupHeaderResult PropertyGroupHeader(WuiContext& ctx, WuiId id, const W
 				Tooltip(ctx, row, desc.Tooltip);
 		}
 		if (drawReset)
-			result.ResetClicked = ResetDefaultButton(ctx, desc.ResetId, result.ResetRect, desc.ResetEnabled, theme,
-				desc.ResetLabel, desc.ResetTooltip);
+			result.ResetClicked = ResetFieldEnd(ctx, desc.ResetId, result.ResetRect, drawReset, desc.ResetEnabled, theme,
+				desc.ResetLabel, desc.ResetTooltip, false);
 		if (desc.ShowRemove)
 			result.RemoveClicked = RowActionButton(ctx, desc.RemoveId, result.RemoveRect, "x", desc.RemoveLabel,
 				desc.RemoveTooltip, desc.RemoveEnabled, theme, true);
@@ -358,6 +357,11 @@ CollectionRowResult CollectionRow(WuiContext& ctx, WuiId id, const WuiRect& row,
 		{
 			result.FieldRect.H = desc.FieldHeight;
 			result.FieldRect.Y = content.Y + (content.H - desc.FieldHeight) * 0.5f;
+			if (desc.ShowReset && result.FieldRect.W > 0.0f)
+			{
+				result.ResetRect.H = std::min(desc.FieldHeight, 28.0f);
+				result.ResetRect.Y = content.Y + (content.H - result.ResetRect.H) * 0.5f;
+			}
 		}
 		const bool hovered = ctx.IsHovered(content);
 		RowHoverBackdrop(ctx, content, hovered, desc.Enabled, theme);
@@ -371,8 +375,8 @@ CollectionRowResult CollectionRow(WuiContext& ctx, WuiId id, const WuiRect& row,
 		if (hovered && !desc.Tooltip.empty())
 			Tooltip(ctx, content, desc.Tooltip);
 		if (drawReset)
-			result.ResetClicked = ResetDefaultButton(ctx, desc.ResetId, result.ResetRect, desc.ResetEnabled, theme,
-				desc.ResetLabel, desc.ResetTooltip);
+			result.ResetClicked = ResetFieldEnd(ctx, desc.ResetId, result.ResetRect, drawReset, desc.ResetEnabled, theme,
+				desc.ResetLabel, desc.ResetTooltip, false);
 		if (desc.ShowRemove)
 			result.RemoveClicked = RowActionButton(ctx, desc.RemoveId, result.RemoveRect, "-", std::string(),
 				desc.RemoveTooltip, desc.RemoveEnabled, theme, true);

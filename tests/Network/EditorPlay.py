@@ -346,7 +346,7 @@ def run(args, project, output, expected, reload):
             check_relay_error(editor)
             saved_options(editor, {"pathPolicy": "prefer", "emulation": "typical"})
             editor.click("network.reset")
-            editor.node("network.reset", lambda n: n["value"] == "default")
+            wait_for("default settings hide reset", lambda: widget_id("network.reset") not in editor.tree())
             choice(editor, "network.pathPolicy", 0)
             choice(editor, "network.emulation", 0)
             editor.click(mode + str(1 - selected))

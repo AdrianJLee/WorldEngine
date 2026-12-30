@@ -16,6 +16,7 @@ import uuid
 from AssetPreviewSmoke import crop, pixel_changes, ppm, write
 from ContentBrowserMenuSmoke import check, editor, project_copy, wait, widget
 from EditorLocalizationSmoke import stage
+from EditorSceneInputSmoke import private_keyboard
 from GameUiSmoke import ROOT
 
 
@@ -108,8 +109,9 @@ class Native:
                 return sorted(rows, key=lambda n: n["hitRect"][1]) if len(rows) == count else None
             self.click(wait("all section choices", choices)[index])
 
-    def capture(self, name):
-        self.send("ui.mouse.move", window="main", x=8, y=100, button="left")
+    def capture(self, name, hover=None):
+        x, y, w, h = hover["hitRect"] if hover else (8, 100, 0, 0)
+        self.send("ui.mouse.move", window="main", x=round(x + w/2), y=round(y + h/2), button="left")
         self.nodes()
         tree = self.nodes()
         path = self.out / "host" / (name + ".ppm")
@@ -233,6 +235,14 @@ class Native:
         wait("designer loaded " + logical, ready, 30)
 
 
+def check_reset_tail(field, reset):
+    for key in ("rect", "hitRect"):
+        x, y, w, h = field[key]
+        rx, ry, rw, rh = reset[key]
+        check(0 < rx - (x + w) <= 2 and abs(y + h/2 - ry - rh/2) < 1
+              and rw >= 20 and rh >= 20, ("detached or overlapping reset", key, field, reset))
+
+
 def author(ui, assets, evidence):
     path = assets / THEME
     original = path.read_bytes()
@@ -256,8 +266,11 @@ def author(ui, assets, evidence):
     changed_color = ui.need("Palette.Button")["value"]
     reset = ui.need("Palette.Button.reset", True)
     check(changed_color != saved_color and saved_color[:7].lower() in reset["tooltip"].lower(), reset)
-    check(reset["rect"][0] + reset["rect"][2] <= field["rect"][0], ("overlapping reset", reset, field))
+    check(changed_color[:7].lower() in reset["tooltip"].lower(), reset)
+    check(ui.need("Palette.Button")["rect"] == field["rect"], "editing shifted the color field")
+    check_reset_tail(field, reset)
     ui.capture("palette-edited")
+    ui.capture("palette-restore-hover", reset)
     ui.click(reset)
     ui.need("save", False)
     check(ui.need("Palette.Button")["value"] == saved_color and not ui.find("Palette.Button.reset"),
@@ -291,7 +304,7 @@ def author(ui, assets, evidence):
     for name, width in (("wide", initial_width), ("narrow", 1280), ("restored", initial_width)):
         if widths:
             ui.resize_width(width)
-        ui.radius(radius)
+        check_reset_tail(ui.radius(radius), ui.need(".Radius.reset", True))
         ui.need("save", True)
         image, tree = ui.capture("draft-page-" + name)
         button = next(n for n in tree if n["panel"] == ui.panel and n["page"] == LAYOUT
@@ -478,7 +491,17 @@ def reload_editor(ui, assets, evidence):
     ui.need("save", False)
     ui.section(1, 4)
     ui.radius(evidence["radius"])
-    saved = ui.need(".Radius")["rect"]
+    numeric = ui.need(".Radius")
+    saved = numeric["rect"]
+    # The reset action must clear this field's incomplete text, including
+    # suspended drafts. Otherwise the underlying radius changes behind "-".
+    x, y, w, h = numeric["hitRect"]
+    ui.click(numeric, (x + w - 32, y + h/2))
+    wait("edit radius", lambda: ui.need(".Radius")["kind"] == "text-field")
+    # ui.type also clicks the slider centre. Type into the already focused value box only.
+    private_keyboard(ui.send.pid)(0x0102, ord("-"), 1)  # WM_CHAR
+    wait("incomplete radius", lambda: ui.need(".Radius")["value"].startswith("-"))
+    ui.capture("radius-incomplete")
     ui.press(".Radius.reset")
     ui.radius(evidence["initialRadius"])
     check(not ui.find(".Radius.reset"), "original radius still has a reset")

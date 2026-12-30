@@ -7488,8 +7488,6 @@ float PropertiesPanel::DrawNetworkIdentityInspector(Wui::WuiContext& ctx, const 
 		desc.A11yEnabled = false;
 		desc.LabelWidth = Wui::PropertyRowLabelWidth(bounds);
 		desc.FieldHeight = theme.ControlHeight;
-		desc.ShowReset = writable;
-		desc.ResetEnabled = writable;
 		desc.ResetModified = value != initial;
 		desc.ResetId = Wui::HashId((path + ".reset").c_str());
 		desc.ResetLabel = Wui::Tr("panel.network.identity.reset", "Reset field") + "  " + label;
@@ -7506,7 +7504,8 @@ float PropertiesPanel::DrawNetworkIdentityInspector(Wui::WuiContext& ctx, const 
 		}
 		const auto old = value;
 		const auto result = Wui::PropertyRow(ctx, Wui::HashId((path + ".row").c_str()), bounds, desc, theme);
-		auto control = result.FieldRect;
+		const auto split = Wui::SplitResetField(result.FieldRect);
+		auto control = split.Field;
 		if (*unit)
 		{
 			const float width = ctx.MeasureTextWidth(unit, theme.FontSizeSmall) + theme.PadSmall;
@@ -7524,8 +7523,13 @@ float PropertiesPanel::DrawNetworkIdentityInspector(Wui::WuiContext& ctx, const 
 			if (Wui::DragInt(ctx, id, control, edited, minimum, maximum, theme))
 				value = static_cast<uint32_t>(edited);
 		}
-		if (result.ResetClicked)
+		const bool reset = Wui::ResetFieldEnd(ctx, desc.ResetId, split.Reset, desc.ResetModified,
+			writable, theme, desc.ResetLabel, desc.ResetTooltip, !std::is_same_v<T, bool> && !*unit);
+		if (reset)
+		{
+			Wui::DiscardResetDraft(ctx, id);
 			value = initial;
+		}
 		Wui::Tooltip(ctx, control, help);
 		auto& access = Wui::WuiAccessibility::Get();
 		if (access.Enabled())
@@ -7543,7 +7547,7 @@ float PropertiesPanel::DrawNetworkIdentityInspector(Wui::WuiContext& ctx, const 
 		if (old != value)
 		{
 			if constexpr (!std::is_same_v<T, bool>)
-				if (!result.ResetClicked) editedNumber = id;
+				if (!reset) editedNumber = id;
 			changedFields.emplace_back(std::string("NetworkIdentityComponent.") + name);
 		}
 	};

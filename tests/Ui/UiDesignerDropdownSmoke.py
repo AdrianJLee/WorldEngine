@@ -5,6 +5,7 @@ import shutil
 from pathlib import Path
 
 from AssetPreviewSmoke import crop, pixel_changes, ppm, write
+from EditorSceneInputSmoke import private_keyboard
 from ContentBrowserMenuSmoke import check, editor, project_copy, stage, wait, widget
 
 
@@ -45,7 +46,7 @@ def exercise(send, out, project, floating):
     def mouse(events, x, y):
         args = dict(window=window, x=round(x), y=round(y), button="left")
         if floating:
-            args["title"] = "UI 设计器"
+            args["title"] = "UI Designer"
         for event in events:
             send("ui.mouse." + event, **args)
         for _ in range(3):
@@ -105,6 +106,35 @@ def exercise(send, out, project, floating):
     for key in ("layout", "revision", "dirty", "canUndo", "canRedo"):
         check(before[key] == after[key], "preview changed " + key)
     check(not after["dirty"] and original == source.read_bytes(), "preview modified document")
+    # Explicit property overrides must remain distinct from the state selector
+    # and from the adjacent timeline shortcut, including in a detached pane.
+    key = "ui_designer.prop.showcase_activate.radius"
+    field, reset = find(selected, widget(key + ".field")), find(selected, widget(key + ".reset"))
+    check(field and reset and reset["interactive"], ("missing radius or reset", field, reset))
+    x, y, w, h = field["hitRect"]
+    rx, ry, rw, rh = reset["hitRect"]
+    check(0 < rx - x - w <= 2 and abs(y + h/2 - ry - rh/2) <= 1, (field, reset))
+    if not floating:
+        mouse(["press", "release"], x + w/2, y + h/2)
+        wait("radius editor", lambda: find(tree(), field["id"])["kind"] == "text-field")
+        private_keyboard(send.pid)(0x0102, ord("-"), 1)  # WM_CHAR into the isolated editor
+        wait("incomplete radius", lambda: find(tree(), field["id"])["value"] == "-")
+    mouse(["press"], rx + rw/2, ry + rh/2)
+    check(not send("ui.authoring.snapshot", path=DOC)["dirty"], "reset triggered on press")
+    mouse(["release"], rx + rw/2, ry + rh/2)
+    wait("override removed", lambda: not find(tree(), reset["id"]))
+    restored = send("ui.authoring.snapshot", path=DOC)
+    check(restored["dirty"] and restored["canUndo"] and restored["layout"] != before["layout"],
+          "reset did not change the document")
+    value = find(tree(), field["id"])
+    check(value["rect"] == field["rect"] and value["kind"] == field["kind"] and value["value"] != "-",
+          ("reset shifted radius or retained a draft", value))
+    send("ui.invoke", id=widget("ui_designer.undo"), panel=PANEL, window=window)
+    wait("undo restores override", lambda: find(tree(), reset["id"]))
+    undone = send("ui.authoring.snapshot", path=DOC)
+    check(not undone["dirty"] and undone["layout"] == before["layout"] and source.read_bytes() == original,
+          "reset or undo changed another property or wrote the source")
+    evidence["reset"] = {"field": field["rect"], "button": reset["rect"], "undo": True}
     write(out / "result.json", evidence)
     print("PASS", window, "six painted rows, hover, selection, unchanged history and file")
 
@@ -128,7 +158,7 @@ def main():
             write(layout, {"version": 2, "root": {"type": "tabs", "panels": [
                 "view", "content_browser", "properties", "hierarchy"], "active": 0},
                 "float_memory": [{"panel": PANEL, "rect": [60, 60, 1100, 880]}]})
-        with editor(exe, project, out, name, width=width, restore_layout=layout) as send:
+        with editor(exe, project, out, name, width=width, restore_layout=layout, language="en" if floating else "zh-CN") as send:
             exercise(send, out, project, floating)
 
 

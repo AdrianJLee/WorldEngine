@@ -10,6 +10,7 @@
 #include "World/Utils/Paths.h"
 #include "World/WUI/Widgets/WuiChrome.h"
 #include "World/WUI/WuiLocalization.h"
+#include "World/WUI/WuiResetField.h"
 
 #include <algorithm>
 #include <chrono>
@@ -225,11 +226,11 @@ namespace World
 				const auto targetText = target.empty() ? std::string() : "  " + target + prop.Unit;
 				const bool modified = Editable && Draft.DiffersFromPreset(scope, prop);
 				desc.ResetId = Id(key + ".reset");
-				desc.ShowReset = Editable;
-				desc.ResetEnabled = desc.ResetModified = modified;
 				desc.ResetLabel = (preset ? Wui::Tr("panel.theme.restore_preset", "Restore theme preset")
 					: Wui::Tr("panel.theme.reset", "Restore inherited value")) + "  " + label;
 				desc.ResetTooltip = desc.ResetLabel + targetText;
+				if (modified)
+					desc.ResetTooltip += "\n" + Wui::Tr("wui.prop.reset.current", "Current") + "  " + value + prop.Unit;
 				desc.Tooltip = help.empty() ? key : help;
 				if (!target.empty()) desc.Tooltip += "\n" + (preset ? Wui::Tr("panel.theme.preset", "Theme preset")
 					: Wui::Tr("panel.theme.inherited", "Inherited")) + targetText;
@@ -238,11 +239,6 @@ namespace World
 				desc.FieldHeight = 24;
 				auto row = Wui::PropertyRow(Ctx, Id(key + ".row"), Row(stacked ? 20 : 24), desc, Theme);
 				if (stacked) row.FieldRect = Row();
-				if (row.ResetClicked)
-				{
-					Draft.RestorePreset(scope, prop, Error);
-					return;
-				}
 				auto rect = row.FieldRect;
 				Color color;
 				if (type == Kind::Color && !Wui::ParseComponentColor(value, color)) type = Kind::Text;
@@ -257,6 +253,8 @@ namespace World
 					Literal(Ctx, rect, value + prop.Unit, Theme.Text, Theme.FontSizeSmall);
 					return;
 				}
+				const auto split = Wui::SplitResetField(rect);
+				rect = split.Field;
 				bool changed = false;
 				if (type == Kind::Color)
 				{
@@ -308,9 +306,21 @@ namespace World
 					bool cancelled = false;
 					Wui::TextField(Ctx, id, rect, value, Theme, &cancelled, &info);
 					if (Ctx.Focus() == id) Ctx.SetTextInputActive(true, true);
-					if (cancelled) { Draft.CancelGesture(id); return; }
-					changed = value != before;
+					if (cancelled) Draft.CancelGesture(id);
+					changed = !cancelled && value != before;
 				}
+				// Draw the suffix after the input, so a pending focus-loss commit
+				// cannot overwrite a simultaneous restore. Keep it on the value line.
+				if (Wui::ResetFieldEnd(Ctx, desc.ResetId, split.Reset, modified, modified, Theme,
+					desc.ResetLabel, desc.ResetTooltip, type != Kind::Bool))
+				{
+					if (Draft.RestorePreset(scope, prop, Error))
+						Wui::DiscardResetDraft(Ctx, id);
+					return;
+				}
+				if (modified && Ctx.IsHovered(split.Reset) && !target.empty())
+					Wui::ResetValueTooltip(Ctx, split.Reset, desc.ResetLabel, value + prop.Unit,
+						target + prop.Unit, type == Kind::Color);
 				if (changed) Draft.EditField(scope, prop, value, id, Error);
 			}
 

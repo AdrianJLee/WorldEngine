@@ -6,6 +6,7 @@
 #include "World/WUI/WuiOperationLog.h"
 #include "World/WUI/WuiUndoStack.h"
 #include "World/WUI/WuiWidgets.h"
+#include "World/WUI/WuiResetField.h"
 #include "World/WUI/WuiDock.h"
 #include "World/WUI/WuiJson.h"
 #include "World/WUI/WuiLayoutStore.h"
@@ -5996,11 +5997,28 @@ int main()
 			const PropertyRowResult plainRow = PaintRow(false, true, nullptr);
 			const auto measured = MeasurePropertyRow(row, 0, true);
 			CHECK(Near(plainRow.FieldRect.X, modifiedRow.FieldRect.X));
-			CHECK(Near(plainRow.FieldRect.W, modifiedRow.FieldRect.W));
+			CHECK(Near(plainRow.FieldRect.W, modifiedRow.FieldRect.W + ResetFieldWidth + 1.0f));
 			CHECK(Near(measured.Field.W, modifiedRow.FieldRect.W));
 			CHECK(Near(measured.Reset.X, modifiedRow.ResetRect.X));
-			CHECK(measured.Reset.X + measured.Reset.W < measured.Field.X);
-			CHECK(Near(measured.Field.X + measured.Field.W, row.X + row.W - 4.0f));
+			CHECK(measured.Field.X + measured.Field.W < measured.Reset.X);
+			CHECK(Near(measured.Reset.X + measured.Reset.W, row.X + row.W - 4.0f));
+			CHECK(Near(measured.Reset.W, ResetFieldWidth));
+
+			// Inclusive hit rectangles must not share a physical edge. Keep a
+			// usable field on very narrow docks and centre the target on tall rows.
+			for (float width : { 0.0f, 20.0f, 48.0f, 90.0f, 128.5f, row.W })
+			{
+				const WuiRect outer { row.X, row.Y, width, row.H * 2 };
+				const auto parts = SplitResetField(outer);
+				CHECK(parts.Field.W >= 0 && parts.Reset.W >= 0);
+				CHECK(Near(parts.Reset.X + parts.Reset.W, outer.X + outer.W));
+				CHECK(Near(parts.Reset.Y + parts.Reset.H * 0.5f, outer.Y + outer.H * 0.5f));
+				if (width > 0)
+				{
+					const glm::vec2 seam { parts.Reset.X, outer.Y + outer.H * 0.5f };
+					CHECK(!parts.Field.Contains(seam) && parts.Reset.Contains(seam));
+				}
+			}
 
 			// A stacked inspector uses a 20 px label row. A narrow label may need
 			// a trailing reset, but neither its text nor a reserved action may overlap it.
@@ -6069,8 +6087,8 @@ int main()
 				const auto result = CollectionRow(ctx, rowId, row, item, theme);
 				CHECK(result.ResetClicked && !result.RemoveClicked && !result.AddClicked);
 				CHECK(Near(result.FieldRect.W, expected.Field.W) && Near(result.FieldRect.X, expected.Field.X));
-				CHECK(result.ResetRect.X + result.ResetRect.W < result.FieldRect.X);
-				CHECK(result.FieldRect.X + result.FieldRect.W < std::min(result.RemoveRect.X, result.AddRect.X));
+				CHECK(result.FieldRect.X + result.FieldRect.W < result.ResetRect.X);
+				CHECK(result.ResetRect.X + result.ResetRect.W < std::min(result.RemoveRect.X, result.AddRect.X));
 				ctx.EndFrame();
 			}
 
@@ -6257,10 +6275,16 @@ int main()
 				&& SameColor(idlePaint.Commands[idleGlyph].Color, theme.TextMuted));
 			const glm::vec2 center { resetRect.X + resetRect.W * 0.5f, resetRect.Y + resetRect.H * 0.5f };
 			glm::vec2 glyphMin = center, glyphMax = center;
+			const WuiRect divider { resetRect.X, resetRect.Y + resetRect.H * 0.25f, 1.0f, resetRect.H * 0.5f };
+			const size_t separator = CommandIndex(idlePaint.Commands, WuiDrawKind::Rect, divider);
+			CHECK(separator < idleGlyph);
 			for (const auto& command : idlePaint.Commands)
 			{
-				// No permanent plate, outline or second modified indicator.
-				CHECK(command.Kind != WuiDrawKind::Rect && command.Kind != WuiDrawKind::RectOutline);
+				// The only idle rectangle is the subtle half-height separator.
+				CHECK(command.Kind != WuiDrawKind::RectOutline);
+				if (command.Kind == WuiDrawKind::Rect)
+					CHECK(separator < idlePaint.Commands.size() && &command == &idlePaint.Commands[separator]
+						&& command.Color.A < theme.TextMuted.A);
 				if (command.Kind != WuiDrawKind::Quad)
 					continue;
 				for (const auto& vertex : command.Vertices)
@@ -6271,6 +6295,50 @@ int main()
 				}
 			}
 			CHECK(glyphMax.x - glyphMin.x >= 10.0f && glyphMax.y - glyphMin.y >= 10.0f);
+
+			// A click on the boundary belongs to reset only, even if the field
+			// itself opens a popup on press. The inactive tail has no hidden action.
+			for (const bool modified : { false, true })
+			{
+				const auto split = SplitResetField(row);
+				WuiInputState click = idle;
+				click.MousePos = { split.Reset.X, split.Reset.Y + 8.0f };
+				click.MouseClicked[0] = click.MouseReleased[0] = true;
+				WuiContext ctx;
+				accessibility.BeginFrame("main", idle.ViewportSize);
+				ctx.BeginFrame(click);
+				const auto field = HashId("test.reset.combo");
+				int option = 0;
+				CHECK(!Combo(ctx, field, split.Field, "Mode", { "A", "B" }, option, theme));
+				CHECK(!ctx.IsPopupOpen(field));
+				CHECK(ResetFieldEnd(ctx, resetId, split.Reset, modified, true, theme, resetLabel, resetTip) == modified);
+				CHECK((accessibility.Find(resetId) != nullptr) == modified);
+				ctx.EndFrame();
+			}
+			{
+				WuiContext ctx;
+				WuiInputState hover = idle;
+				hover.MousePos = center;
+				ctx.BeginFrame(hover);
+				ctx.SetBindingScope(42);
+				ResetValueTooltip(ctx, resetRect, resetLabel, "#408073", "#20574CFF", true);
+				CHECK(ctx.BindingScope() == 42);
+				ctx.SetBindingScope(0);
+				CHECK(ctx.Tooltip().find("#408073") < ctx.Tooltip().find("#20574CFF"));
+				DrawTooltip(ctx, theme);
+				const auto samples = [&]() {
+					return std::count_if(ctx.OverlayCommands().begin(), ctx.OverlayCommands().end(),
+						[](const WuiDrawCommand& cmd) { return cmd.Kind == WuiDrawKind::RectOutline
+							&& Near(cmd.Rect.W, 12.0f) && Near(cmd.Rect.H, 12.0f); });
+				};
+				CHECK(samples() == 2);
+				ctx.EndFrame();
+				ctx.BeginFrame(hover);
+				ResetValueTooltip(ctx, resetRect, resetLabel, "20 px", "8 px");
+				DrawTooltip(ctx, theme);
+				CHECK(samples() == 0);
+				ctx.EndFrame();
+			}
 
 			WuiInputState rowHover = idle;
 			rowHover.MousePos = { row.X + 10.0f, row.Y + row.H * 0.5f };

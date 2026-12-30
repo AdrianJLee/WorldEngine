@@ -6,6 +6,7 @@
 #include "World/WUI/WuiScriptedInput.h"
 #include "World/WUI/WuiWidget.h"
 #include "World/WUI/WuiWidgets.h"
+#include "World/WUI/WuiResetField.h"
 #include "World/WUI/Widgets/WuiChrome.h"
 #include "World/WUI/Widgets/WuiModal.h"
 
@@ -1349,6 +1350,38 @@ namespace
 		CHECK(!detached.IsTextInputActive() && !WuiTextFocus::Get().Active());
 		draw(detached, 100, 1, commit);
 		CHECK(count == 7 && !detached.PendingNumericDrafts());
+
+		// A reset acts on the exact panel, document, selection, layout range
+		// and field. Zero is a real binding here, unlike document-wide discard.
+		for (uint64_t range : { 1u, 2u })
+		{
+			draw(detached, 100, 1, {}, range);
+			draw(detached, 100, 1, Pointer(a, true, true), range);
+			draw(detached, 100, 1, partial, range);
+		}
+		CHECK(detached.PendingNumericDrafts(100, 1, first) == 2);
+		auto reset = [&](uint64_t scope, uint64_t document, uint64_t object, uint64_t range, WuiId field) {
+			detached.BeginFrame({});
+			Panel(detached, scope, { 0, 0, 260, 40 }, [&] {
+				const auto saved = detached.SetEditBinding(document, object, range);
+				DiscardResetDraft(detached, field);
+				detached.SetEditBinding(saved);
+			});
+			End(detached);
+		};
+		reset(82, 100, 1, 2, first);
+		reset(81, 0, 0, 2, first);
+		reset(81, 100, 2, 2, first);
+		reset(81, 100, 1, 2, second);
+		CHECK(detached.PendingNumericDrafts() == 2);
+		reset(81, 100, 1, 2, first);
+		CHECK(detached.PendingNumericDrafts() == 1);
+		draw(detached, 100, 1, {}, 2);
+		CHECK(WuiAccessibility::Get().Find(first)->Kind == "drag-float");
+		draw(detached, 100, 1, {}, 1);
+		CHECK(WuiAccessibility::Get().Find(first)->Value == "-");
+		reset(81, 100, 1, 1, first);
+		CHECK(!detached.PendingNumericDrafts());
 	}
 
 	void TextAndNumericFocus()

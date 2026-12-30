@@ -1,4 +1,5 @@
 #include "WuiWidgets_Internal.h"
+#include "World/WUI/WuiResetField.h"
 #include "World/WUI/WuiTree.h"
 #include "World/WUI/WuiWidget.h"
 #include "World/WUI/WuiTextLayout.h"
@@ -477,6 +478,109 @@ bool StepperInt(WuiContext& ctx, WuiId id, const WuiRect& rect, int& value, int 
 	}
 
 
+namespace
+{
+	void DrawResetArrow(WuiContext& ctx, const WuiRect& face, const WuiColor& color)
+	{
+		// The artwork uses a 16-unit view box inside a 14-unit icon.
+		const float unit = std::min({ face.W, face.H, 14.0f }) / 16.0f;
+		const glm::vec2 center { face.X + face.W * 0.5f, face.Y + face.H * 0.5f };
+		const auto point = [&](float x, float y) { return center + glm::vec2 { x - 8.0f, y - 8.0f } * unit; };
+		const float stroke = std::clamp(1.0f / UiScale(), 1.45f * unit, 2.0f * unit);
+		const float half = stroke * 0.5f;
+		const auto quad = [&](glm::vec2 a, glm::vec2 b, glm::vec2 c, glm::vec2 d)
+		{
+			WuiDrawCommand command;
+			command.Kind = WuiDrawKind::Quad;
+			command.Color = color;
+			command.Vertices = { a, b, c, d };
+			ctx.Commands().push_back(std::move(command));
+		};
+		// A short bevel rounds each exposed end at this scale.
+		const auto cap = [&](glm::vec2 end, glm::vec2 direction)
+		{
+			const glm::vec2 normal = glm::vec2 { -direction.y, direction.x } * half;
+			const glm::vec2 tip = end + direction * half;
+			const glm::vec2 bevel = normal * 0.41421356f; // tan(22.5 degrees)
+			quad(end + normal, tip + bevel, tip - bevel, end - normal);
+		};
+		const glm::vec2 top = point(2.0f, 3.4f), bottom = point(2.0f, 12.6f);
+		PushLineQuad(ctx, top, bottom, stroke, color);
+		cap(top, { 0.0f, -1.0f });
+		cap(bottom, { 0.0f, 1.0f });
+
+		const glm::vec2 tip = point(4.5f, 6.5f);
+		for (float side : { -1.0f, 1.0f })
+		{
+			const glm::vec2 end = point(7.8f, 6.5f + side * 3.3f);
+			PushLineQuad(ctx, tip, end, stroke, color);
+			cap(end, glm::normalize(end - tip));
+		}
+		cap(tip, { -1.0f, 0.0f });
+		PushLineQuad(ctx, point(5.0f, 6.5f), point(10.2f, 6.5f), stroke, color);
+
+		// Share the inner and outer vertices of the return bend so adjacent
+		// segments cannot leave cracks at fractional UI scales.
+		const glm::vec2 bend = point(10.2f, 9.85f);
+		const float radius = 3.35f * unit;
+		glm::vec2 inner = bend - glm::vec2 { 0.0f, radius - half };
+		glm::vec2 outer = bend - glm::vec2 { 0.0f, radius + half };
+		constexpr int segments = 10;
+		constexpr float pi = 3.14159265358979323846f;
+		for (int i = 1; i <= segments; ++i)
+		{
+			const float angle = pi * static_cast<float>(i) / segments;
+			const glm::vec2 direction { std::sin(angle), -std::cos(angle) };
+			const glm::vec2 nextInner = bend + direction * (radius - half);
+			const glm::vec2 nextOuter = bend + direction * (radius + half);
+			quad(inner, nextInner, nextOuter, outer);
+			inner = nextInner;
+			outer = nextOuter;
+		}
+		const glm::vec2 tail = point(8.5f, 13.2f);
+		PushLineQuad(ctx, point(10.2f, 13.2f), tail, stroke, color);
+		cap(tail, { -1.0f, 0.0f });
+	}
+
+	void DrawResetFieldFrame(WuiContext& ctx, const WuiRect& suffix, const WuiTheme& theme)
+	{
+		const float radius = std::min({ 3.0f, suffix.W * 0.5f, suffix.H * 0.5f });
+		auto& commands = ctx.Commands();
+		commands.push_back({ WuiDrawKind::Rect, suffix, theme.ButtonBg, radius });
+		commands.push_back({ WuiDrawKind::RectOutline, suffix, theme.Border, radius, 1.0f });
+		// Continue the input's top and bottom edges through both adjoining
+		// corners. Only the background overlaps the input, never the target.
+		const float overlap = std::min(4.0f, suffix.W * 0.5f);
+		const float x = suffix.X - overlap;
+		const float width = overlap + radius;
+		commands.push_back({ WuiDrawKind::Rect, { x, suffix.Y, width, 1.0f }, theme.Border });
+		commands.push_back({ WuiDrawKind::Rect, { x, suffix.Y + 1.0f, width, suffix.H - 2.0f }, theme.ButtonBg });
+		commands.push_back({ WuiDrawKind::Rect, { x, suffix.Y + suffix.H - 1.0f, width, 1.0f }, theme.Border });
+	}
+}
+
+void DiscardResetDraft(WuiContext& ctx, WuiId field)
+{
+	WuiNumericSession<WuiNumericState>::DiscardField(ctx, field);
+}
+
+bool ResetFieldEnd(WuiContext& ctx, WuiId id, const WuiRect& suffix, bool modified, bool enabled,
+	const WuiTheme& theme, const std::string& label, const std::string& tooltip, bool framed)
+{
+	if (suffix.W <= 2.0f || suffix.H <= 2.0f)
+		return false;
+	if (framed)
+		DrawResetFieldFrame(ctx, suffix, theme);
+	if (!modified)
+		return false;
+
+	WuiColor divider = theme.TextMuted;
+	divider.A *= 0.28f;
+	ctx.Commands().push_back({ WuiDrawKind::Rect,
+		{ suffix.X, suffix.Y + suffix.H * 0.25f, 1.0f, suffix.H * 0.5f }, divider });
+	return ResetDefaultButton(ctx, id, suffix, enabled, theme, label, tooltip);
+}
+
 bool ResetDefaultButton(WuiContext& ctx, WuiId id, const WuiRect& rect, bool modified, const WuiTheme& theme, const std::string& label, const std::string& tooltip){
 		if (rect.W <= 2.0f || rect.H <= 2.0f)
 			return false;
@@ -492,28 +596,7 @@ bool ResetDefaultButton(WuiContext& ctx, WuiId id, const WuiRect& rect, bool mod
 			ctx.Commands().push_back({ WuiDrawKind::Rect, face, pressed ? theme.Selection : theme.ButtonHover,
 				theme.Radius });
 
-		// The 12 px return arrow is independent of the full pointer and keyboard target.
-		const float cx = face.X + face.W * 0.5f;
-		const float cy = face.Y + face.H * 0.5f;
-		const float scale = std::min(1.0f, box / 12.0f);
-		const float radius = 4.75f * scale;
-		const float stroke = 1.5f * scale;
-		constexpr float kPi = 3.14159265358979323846f;
-		const float startAngle = 0.75f * kPi;
-		const float sweep = -1.5f * kPi;
-		constexpr int kSegments = 12;
-		glm::vec2 previous { cx + radius * std::cos(startAngle), cy + radius * std::sin(startAngle) };
-		for (int i = 1; i <= kSegments; ++i)
-		{
-			const float angle = startAngle + sweep * (static_cast<float>(i) / static_cast<float>(kSegments));
-			const glm::vec2 point { cx + radius * std::cos(angle), cy + radius * std::sin(angle) };
-			PushLineQuad(ctx, previous, point, stroke, color);
-			previous = point;
-		}
-		const glm::vec2 tip = previous + glm::vec2 { -1.25f, 1.25f } * scale;
-		PushLineQuad(ctx, previous, tip, stroke, color);
-		PushLineQuad(ctx, tip, tip + glm::vec2 { 3.5f * scale, 0.0f }, stroke, color);
-		PushLineQuad(ctx, tip, tip - glm::vec2 { 0.0f, 3.5f * scale }, stroke, color);
+		DrawResetArrow(ctx, face, color);
 		RegisterAccessNode(id, "button", rect, label.empty() ? Tr("wui.prop.reset.name", "Reset") : label,
 			modified ? "modified" : "default", modified, modified, focused, tooltip);
 		if (modified)
@@ -727,9 +810,14 @@ bool ColorField(WuiContext& ctx, WuiId id, const WuiRect& rect, glm::vec4& rgba,
 			WuiColor { std::clamp(rgba.r, 0.0f, 1.0f), std::clamp(rgba.g, 0.0f, 1.0f),
 				std::clamp(rgba.b, 0.0f, 1.0f), std::clamp(rgba.a, 0.0f, 1.0f) }, theme.Radius });
 
-		ctx.Commands().push_back({ WuiDrawKind::Text,
-			{ swatch.X + swatch.W + theme.PadSmall, rect.Y + (rect.H - theme.FontSizeBody) * 0.5f, 0, 0 },
-			theme.Text, 0, 1.0f, canonical, theme.FontSizeBody, false });
+		const float textX = swatch.X + swatch.W + theme.PadSmall;
+		const float room = std::max(0.0f, rect.X + rect.W - textX - theme.PadSmall);
+		const auto shown = EllipsizeToWidth(ctx, canonical, room, theme.FontSizeBody);
+		if (!shown.empty())
+			ctx.Commands().push_back({ WuiDrawKind::Text,
+				{ textX, rect.Y + (rect.H - theme.FontSizeBody) * 0.5f, 0, 0 },
+				theme.Text, 0, 1.0f, shown, theme.FontSizeBody, false });
+		if (hovered && !open && shown != canonical) Tooltip(ctx, rect, canonical);
 		DrawFocusRing(ctx, rect, id, theme);
 
 		bool changed = false;

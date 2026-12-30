@@ -4,6 +4,7 @@
 #include "World/WUI/WuiAccessibility.h"
 #include "World/WUI/WuiLocalization.h"
 #include "World/WUI/WuiWidgets.h"
+#include "World/WUI/WuiResetField.h"
 
 #include <algorithm>
 #include <charconv>
@@ -187,8 +188,6 @@ namespace World::DeformableAuthoring
 				+ "  " + (writable ? live : locked);
 			desc.A11yEnabled = false;
 			desc.FieldHeight = theme.ControlHeight;
-			desc.ShowReset = writable;
-			desc.ResetEnabled = writable;
 			desc.ResetModified = value != initial;
 			desc.ResetId = Wui::HashId((path + ".reset").c_str());
 			desc.ResetLabel = Wui::Tr("panel.properties.deform.reset", "Reset") + " " + desc.Label;
@@ -208,9 +207,8 @@ namespace World::DeformableAuthoring
 			const bool stack = Wui::MeasurePropertyRow(row, 0.0f, true, 0.0f).Field.W < theme.ControlHeight * 3 + suffix;
 			if (stack) desc.LabelWidth = row.W;
 			const auto result = Wui::PropertyRow(ctx, 0, row, desc, theme);
-			if (desc.ResetModified)
-				annotate(desc.ResetId, result.ResetRect, desc.ResetLabel, desc.ResetTooltip, format(initial), true);
-			auto rect = stack ? nextRow() : result.FieldRect;
+			const auto split = Wui::SplitResetField(stack ? nextRow() : result.FieldRect);
+			auto rect = split.Field;
 			if (suffix > 0.0f && rect.W > suffix + theme.ControlHeight)
 			{
 				rect.W -= suffix;
@@ -240,11 +238,23 @@ namespace World::DeformableAuthoring
 				submitted = Wui::DragInt(ctx, id, rect, edited, static_cast<int64_t>(lo), static_cast<int64_t>(hi), theme);
 				if (submitted) value = static_cast<T>(edited);
 			}
-			if (result.ResetClicked) value = initial;
-			if (value != old && (submitted || result.ResetClicked))
+			const bool reset = Wui::ResetFieldEnd(ctx, desc.ResetId, split.Reset, desc.ResetModified,
+				writable, theme, desc.ResetLabel, desc.ResetTooltip, !std::is_same_v<T, bool> && suffix == 0.0f);
+			if (desc.ResetModified)
+			{
+				annotate(desc.ResetId, split.Reset, desc.ResetLabel, desc.ResetTooltip, format(initial), true);
+				if (ctx.IsHovered(split.Reset))
+					Wui::ResetValueTooltip(ctx, split.Reset, desc.ResetLabel, format(old), format(initial));
+			}
+			if (reset)
+			{
+				Wui::DiscardResetDraft(ctx, id);
+				value = initial;
+			}
+			if (value != old && (submitted || reset))
 			{
 				editedField = true;
-				if (numeric && !result.ResetClicked && ctx.Focus() == id)
+				if (numeric && !reset && ctx.Focus() == id)
 					dragged = id;
 			}
 			Wui::Tooltip(ctx, rect, desc.Tooltip);

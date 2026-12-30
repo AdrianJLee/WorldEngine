@@ -582,14 +582,12 @@ void MaterialEditorPanel::DrawShaderCode(Wui::WuiContext& ctx, const Wui::WuiRec
 
 
 float MaterialEditorPanel::ShaderTextureInlineControlWidth(float columnWidth, float labelWidthIn) const{
-		const float rowWidth = std::max(80.0f, columnWidth - kGroupIndent - 6.0f);
-		return std::max(60.0f, rowWidth - labelWidthIn - 8.0f - (kResetWidth + 6.0f));
+		return Wui::SplitResetField({ 0, 0, ShaderParamRowWidth(columnWidth) - labelWidthIn - 8.0f, 0 }).Field.W;
 	}
 
 
 float MaterialEditorPanel::ShaderTextureStackedControlWidth(float columnWidth) const{
-		const float rowWidth = std::max(80.0f, columnWidth - kGroupIndent - 6.0f);
-		return std::max(60.0f, rowWidth - (kResetWidth + 6.0f));
+		return Wui::SplitResetField({ 0, 0, ShaderParamRowWidth(columnWidth), 0 }).Field.W;
 	}
 
 
@@ -618,8 +616,13 @@ bool MaterialEditorPanel::DrawShaderParamControl(Wui::WuiContext& ctx, PanelHost
 				float value = decl.Min;
 				if (!ParseParamFloat(current, &value))
 					value = decl.Min;
-				Wui::DragBarFloat(ctx, id, controlRect, value, decl.Min, decl.Max, theme);
+				// Merely displaying an inherited value must not round it into a local override.
+				const float before = value;
+				if (!Wui::DragBarFloat(ctx, id, controlRect, value, decl.Min, decl.Max, theme) || value == before)
+					return false;
 				const float rounded = std::round(value * 1000.0f) / 1000.0f;
+				if (rounded == before)
+					return false;
 				const std::string text = FormatParamFloatText(rounded);
 				if (text != current)
 				{
@@ -635,21 +638,20 @@ bool MaterialEditorPanel::DrawShaderParamControl(Wui::WuiContext& ctx, PanelHost
 					value = static_cast<int>(decl.Min);
 				const int minValue = static_cast<int>(decl.Min);
 				const int maxValue = std::max(minValue, static_cast<int>(decl.Max));
-				if (maxValue - minValue <= 16)
-					Wui::StepperInt(ctx, id, controlRect, value, minValue, maxValue, theme);
+				const int before = value;
+				bool changed;
+				if (static_cast<int64_t>(maxValue) - minValue <= 16)
+					changed = Wui::StepperInt(ctx, id, controlRect, value, minValue, maxValue, theme);
 				else
 				{
 					int64_t wide = value;
-					Wui::NumberFieldInt(ctx, id, controlRect, wide, minValue, maxValue, theme);
+					changed = Wui::NumberFieldInt(ctx, id, controlRect, wide, minValue, maxValue, theme);
 					value = static_cast<int>(wide);
 				}
-				const std::string text = std::to_string(value);
-				if (text != current)
-				{
-					*outText = text;
-					return true;
-				}
-				return false;
+				if (!changed || value == before)
+					return false;
+				*outText = std::to_string(value);
+				return true;
 			}
 			case ParamType::Bool:
 			{
