@@ -1,5 +1,6 @@
 #include "MaterialEditorPanel_Internal.h"
 #include "WUI/Common/PanelTargets.h"
+#include "WUI/Shell/EditorShell.h"
 
 namespace World
 {
@@ -43,12 +44,13 @@ float MaterialEditorPanel::DrawShaderDocument(Wui::WuiContext& ctx, const Wui::W
 		const float previewMinHeight = kPreviewImageMinSide + 2.0f * pad + 2.0f * theme.ControlHeight;
 		if (body.W < kShaderThreeColumnMinWidth && body.H < previewMinHeight + kParamsMinHeight + 100.0f + 3.0f * pad + gap)
 		{
-			auto& page = ctx.Persist<int>(Wui::HashId("material.shader.narrow.page"), 0);
+			int& page = m_ShaderNarrowPage;
 			const float width = std::max(0.0f, body.W - 2.0f * pad);
 			const std::vector<std::string> tabs { Wui::Tr("panel.material.shader.tab.code", "Code"),
 				Wui::Tr("panel.material.tab.parameters", "Parameters"), Wui::Tr("panel.material.preview", "Preview") };
-			Wui::TabBar(ctx, Wui::HashId("material.shader.narrow.tabs"),
-				{ body.X + pad, body.Y + gap, width, theme.ControlHeight }, tabs, page, theme);
+			if (Wui::TabBar(ctx, Wui::HashId("material.shader.narrow.tabs"),
+				{ body.X + pad, body.Y + gap, width, theme.ControlHeight }, tabs, page, theme) && page != 2)
+				ClosePreviewTools(ctx);
 			const Wui::WuiRect view { body.X + pad, body.Y + theme.ControlHeight + 2.0f * gap, width,
 				std::max(0.0f, body.H - theme.ControlHeight - 2.0f * gap - pad) };
 			if (page == 0) DrawShaderCode(ctx, view, host);
@@ -58,8 +60,8 @@ float MaterialEditorPanel::DrawShaderDocument(Wui::WuiContext& ctx, const Wui::W
 		else if (body.W >= kShaderThreeColumnMinWidth)
 		{
 			const float usable = body.W - 2.0f * pad - 2.0f * gap;
-			float previewW = SessionPreviewColumnWidth() > 0.0f
-				? SessionPreviewColumnWidth() : body.W * 0.28f;
+			float previewW = m_ShaderPreviewWidth > 0.0f
+				? m_ShaderPreviewWidth : body.W * 0.28f;
 			previewW = std::clamp(previewW, kShaderPreviewMinWidth,
 				std::max(kShaderPreviewMinWidth, usable - kShaderCodeMinWidth - kShaderParamsMinWidth));
 			float codeW = m_ShaderCodeColumnWidth > 0.0f
@@ -90,7 +92,7 @@ float MaterialEditorPanel::DrawShaderDocument(Wui::WuiContext& ctx, const Wui::W
 				true, previewW, kShaderPreviewMinWidth, std::max(kShaderPreviewMinWidth,
 					usable - kShaderCodeMinWidth - kShaderParamsMinWidth), theme, false, &resetPreview);
 			if (resetPreview) previewW = defaultPreviewW;
-			if (movedPreview || resetPreview) SessionPreviewColumnWidth() = previewW;
+			if (movedPreview || resetPreview) m_ShaderPreviewWidth = previewW;
 			const bool movedCode = Wui::Splitter(ctx, codeSplitId, { codeAxis, rowY, 1.0f, rowH },
 				true, codeW, kShaderCodeMinWidth, std::max(kShaderCodeMinWidth,
 					usable - previewW - kShaderParamsMinWidth), theme, false, &resetCode);
@@ -618,9 +620,13 @@ bool MaterialEditorPanel::DrawShaderParamControl(Wui::WuiContext& ctx, PanelHost
 					value = decl.Min;
 				// Merely displaying an inherited value must not round it into a local override.
 				const float before = value;
-				if (!Wui::DragBarFloat(ctx, id, controlRect, value, decl.Min, decl.Max, theme) || value == before)
+				Wui::WuiNumberStyle style;
+				style.Unit = decl.Unit.c_str();
+				style.Decimals = 3;
+				style.ValueWidth = std::min(controlRect.W, (m_ShaderMode ? 56.f : 64.f) + ctx.MeasureTextWidth(decl.Unit, theme.FontSizeSmall));
+				if (!Wui::DragBarFloat(ctx, id, controlRect, value, decl.Min, decl.Max, theme, style) || value == before)
 					return false;
-				const float rounded = std::round(value * 1000.0f) / 1000.0f;
+				const float rounded = std::clamp(std::round(value * 1000.0f) / 1000.0f, decl.Min, decl.Max);
 				if (rounded == before)
 					return false;
 				const std::string text = FormatParamFloatText(rounded);
@@ -657,7 +663,9 @@ bool MaterialEditorPanel::DrawShaderParamControl(Wui::WuiContext& ctx, PanelHost
 			{
 				bool value = false;
 				ParseParamBool(current, &value);
-				if (Wui::Checkbox(ctx, id, controlRect, decl.Label.empty() ? decl.Name : decl.Label, value, theme))
+				if (m_ShaderMode
+					? Wui::Checkbox(ctx, id, controlRect, decl.Label.empty() ? decl.Name : decl.Label, value, theme)
+					: Wui::CheckboxMixed(ctx, id, controlRect, decl.Label, value, false, theme))
 				{
 					*outText = value ? "true" : "false";
 					return true;
@@ -670,7 +678,9 @@ bool MaterialEditorPanel::DrawShaderParamControl(Wui::WuiContext& ctx, PanelHost
 				float rgba[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
 				if (ParseParamFloatComponents(current, ParamType::Color, rgba, 4))
 					color = glm::vec4 { rgba[0], rgba[1], rgba[2], rgba[3] };
-				if (Wui::ColorField(ctx, id, controlRect, color, theme))
+				const bool changed = Wui::ColorField(ctx, id, controlRect, color, theme);
+				if (ctx.IsPopupOpen(id)) m_FieldPopup = id;
+				if (changed)
 				{
 					const glm::vec4 quantized = QuantizeMaterialValue(color);
 					*outText = FormatParamFloatText(quantized.x) + ", " + FormatParamFloatText(quantized.y)
@@ -975,6 +985,7 @@ float MaterialEditorPanel::DrawShaderParams(Wui::WuiContext& ctx, const Wui::Wui
 			{
 				if (m_ShaderPendingParamName != decl.Name || m_ShaderPendingParamValue != valueText)
 				{
+					m_ShaderPendingRevision = m_ShaderBuffer.Revision();
 					m_ShaderPendingParamName = decl.Name;
 					m_ShaderPendingParamValue = valueText;
 				}
@@ -1058,7 +1069,7 @@ float MaterialEditorPanel::DrawShaderParams(Wui::WuiContext& ctx, const Wui::Wui
 			// Texture choices were already validated and (for source images) imported on commit.
 			const std::string importNote = std::move(m_TextureChoiceNote);
 			m_TextureChoiceNote.clear();
-			const bool written = pendingDecl != nullptr
+			const bool written = m_ShaderPendingRevision == m_ShaderBuffer.Revision() && pendingDecl != nullptr
 				&& WriteShaderParamDefault(*pendingDecl, pendingValue);
 			if (written && !importNote.empty())
 				m_ShaderStatus = importNote;
@@ -1152,6 +1163,11 @@ float MaterialEditorPanel::DrawShaderParams(Wui::WuiContext& ctx, const Wui::Wui
 
 void MaterialEditorPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host){
 		m_HistoryReadOnly = host.IsReadOnlyMode();
+		if (IsLocalMaterial() && m_LocalTarget.Valid(host))
+			ctx.SetEditBinding(EditorShell::SceneEditKey(m_LocalTarget.Object.GetScene()),
+				m_LocalTarget.ObjectId, Wui::HashId(m_LocalTarget.Key().c_str()));
+		else if (!m_ShaderMode)
+			ctx.SetEditBinding(Wui::HashId(m_PanelId.c_str()), Wui::HashId(m_Path.c_str()));
 		PollReferencesScan();
 		if (std::getenv("WLD_TRACE_3D"))
 		{
@@ -1170,8 +1186,62 @@ void MaterialEditorPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 			true, Wui::HashId(m_Path.c_str()));
 		const Wui::WuiId focusAtFrameStart = blank.Pressed ? ctx.Focus() : 0;
 		m_FocusOwningRects.clear();
+		if (blank.Pressed && !focusAtFrameStart)
+		{
+			// Numeric previews have a different edit binding from this document.
+			// A routed background press must also release that nested focus.
+			for (const auto* side : { "base", "current", "linked" })
+			{
+				const auto priorBinding = ctx.SetEditBinding(Wui::WuiContext::TransientEditDocument,
+					PanelTargets::Id(m_PanelId + "/preview/" + side));
+				if (ctx.Focus()) ctx.SetFocus(0);
+				ctx.SetEditBinding(priorBinding);
+			}
+		}
+
+		// Persist follows the panel across mounts. Never reuse a popup anchor
+		// or a captured drag after a move, DPI change or external resize.
+		struct Placement { Wui::WuiRect Bounds; uint64_t Mount; float Scale; };
+		auto& prior = ctx.Persist<Placement>(Wui::HashId("material.workspace.placement"), {});
+		const float scale = Wui::UiScale();
+		if (prior.Mount && (prior.Mount != ctx.Mount() || prior.Scale != scale
+			|| prior.Bounds.X != rect.X || prior.Bounds.Y != rect.Y || prior.Bounds.W != rect.W || prior.Bounds.H != rect.H))
+		{
+			if (prior.Mount != ctx.Mount()) m_FieldPopup = 0; // The old mount retired its own fields.
+			CloseDocumentMenus(ctx, m_PanelId);
+			RetireMaterialControls(ctx, true);
+		}
+		prior = { rect, ctx.Mount(), scale };
+		// A resize, tab switch or shader reload can unmount the control that normally
+		// dismisses its own popup. Only dismiss a popup previously drawn by this panel.
+		struct FieldPopupFrame
+		{
+			Wui::WuiContext& Context;
+			Wui::WuiId Previous;
+			Wui::WuiId& Mounted;
+			~FieldPopupFrame()
+			{
+				if (Previous && Previous != Mounted && Context.IsPopupOpen(Previous))
+					Context.ClosePopup(Previous);
+			}
+		} fieldPopup { ctx, m_FieldPopup, m_FieldPopup };
+		m_FieldPopup = 0;
+
+		if (IsLocalMaterial())
+		{
+			DrawLocalMaterial(ctx, rect, host);
+			ResetFocusAfterPanelBlankClick(ctx, rect, focusAtFrameStart);
+			return;
+		}
 		if (m_ShaderMode)
 		{
+			if (!m_ShaderPendingParamName.empty() && (PanelTargets::PointerCancelled(ctx)
+				|| m_ShaderPendingRevision != m_ShaderBuffer.Revision()))
+			{
+				m_ShaderPendingParamName.clear();
+				m_ShaderPendingParamValue.clear();
+				ApplyShaderDefaultsToPreview();
+			}
 			DrawShaderDocument(ctx, rect, host);
 			ResetFocusAfterPanelBlankClick(ctx, rect, focusAtFrameStart);
 			return;
@@ -1181,6 +1251,8 @@ void MaterialEditorPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 			Wui::BeginModalInputBlock(ctx);
 		if (!m_Material)
 		{
+			CloseDocumentMenus(ctx, m_PanelId);
+			RetireMaterialControls(ctx, false);
 			const std::string message = m_LoadError.empty()
 				? Wui::Tr("panel.material.none_open",
 					"No material open: double-click a .wmat file in the Content Browser")
@@ -1202,89 +1274,215 @@ void MaterialEditorPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 			return;
 		}
 		RecordMaterialChange(ctx.Input().MouseDown[0]);
+		SyncAssetParents();
 		if (m_PendingMaterialSave)
 		{
 			m_PendingMaterialSave = false;
 			SaveCurrent(host);
 		}
 		const float headerHeight = DrawHeader(ctx, { rect.X, rect.Y, rect.W, kHeaderBaseHeight }, host);
-		const float pad = theme.Pad;
-		const float gap = theme.PadSmall;
-		const Wui::WuiRect body { rect.X, rect.Y + headerHeight, rect.W,
-			std::max(0.0f, rect.H - headerHeight) };
-		const bool wide = rect.W >= kTwoColumnMinWidth;
-		Wui::WuiRect previewZone;
-		Wui::WuiRect parameterRect {};
-		const float previewMinHeight = kPreviewImageMinSide + 2.0f * pad + 2.0f * theme.ControlHeight;
-		if (!wide && body.H < previewMinHeight + kParamsMinHeight + 2.0f * pad + gap)
-		{
-			auto& page = ctx.Persist<int>(Wui::HashId("material.narrow.page"), 0);
-			const float width = std::max(0.0f, body.W - 2.0f * pad);
-			const std::vector<std::string> tabs { Wui::Tr("panel.material.tab.parameters", "Parameters"),
-				Wui::Tr("panel.material.preview", "Preview") };
-			Wui::TabBar(ctx, Wui::HashId("material.narrow.tabs"),
-				{ body.X + pad, body.Y + gap, width, theme.ControlHeight }, tabs, page, theme);
-			const Wui::WuiRect view { body.X + pad, body.Y + theme.ControlHeight + 2.0f * gap, width,
-				std::max(0.0f, body.H - theme.ControlHeight - 2.0f * gap - pad) };
-			if (page == 0) parameterRect = view;
-			else DrawPreview(ctx, view, host);
-		}
-		else if (wide)
-		{
-			const float defaultPreviewColumn = std::clamp(body.W * kSplitterDefaultRatio,
-				kSplitterMinPreviewWidth, kSplitterDefaultMaxWidth);
-			const float maxPreviewColumn = std::max(kSplitterMinPreviewWidth,
-				body.W - kSplitterMinParamsWidth - 3.0f * pad);
-			float& rememberedPreviewColumn = SessionPreviewColumnWidth();
-			float previewColumn = rememberedPreviewColumn > 0.0f
-				? rememberedPreviewColumn : defaultPreviewColumn;
-			previewColumn = std::clamp(previewColumn, kSplitterMinPreviewWidth, maxPreviewColumn);
-			const float splitAxis = body.X + pad + previewColumn + pad * 0.5f;
-			const Wui::WuiRect splitterRect { splitAxis, body.Y + gap, 1.0f,
-				std::max(40.0f, body.H - gap - pad) };
-			const Wui::WuiRect splitterBand { splitAxis - 3.0f, splitterRect.Y, 6.0f, splitterRect.H };
-			NoteFocusOwningRect(splitterBand);
-			const Wui::WuiId splitterId = Wui::HashId("material.splitter");
-			bool splitterReset = false;
-			const bool splitterMoved = Wui::Splitter(ctx, splitterId, splitterRect, true, previewColumn,
-				kSplitterMinPreviewWidth, maxPreviewColumn, theme, false, &splitterReset);
-			if (splitterReset)
-				previewColumn = defaultPreviewColumn;
-			if (splitterMoved || splitterReset)
-				rememberedPreviewColumn = previewColumn;
-			const std::string splitterDoc = Wui::Tr("panel.material.splitter.tooltip",
-				"Drag to change how much room the preview takes; double-click to restore the "
-				"default 40% split. The preview keeps at least 220 and the parameters at least 260.");
-			Wui::Tooltip(ctx, splitterBand, splitterDoc);
-			AnnotateNode(ctx, splitterId, Wui::Tr("panel.material.splitter", "Preview / Parameters"),
-				splitterDoc);
-			previewZone = { body.X + pad, body.Y + gap, previewColumn,
-				std::max(0.0f, body.H - gap - pad) };
-			parameterRect = { body.X + pad + previewColumn + pad, body.Y + gap,
-				std::max(160.0f, body.W - previewColumn - 3.0f * pad),
-				std::max(80.0f, body.H - gap - pad) };
-			DrawPreview(ctx, previewZone, host);
-		}
-		else
-		{
-			const float width = std::max(80.0f, body.W - 2.0f * pad);
-			const float cardMax = std::max(kPreviewImageMinSide + 2.0f * gap,
-				body.H - gap - kParamsMinHeight - 2.0f * pad);
-			previewZone = { body.X + pad, body.Y + gap, width, cardMax };
-			const float previewUsed = DrawPreview(ctx, previewZone, host);
-			parameterRect = { body.X + pad, previewZone.Y + previewUsed + pad, width,
-				std::max(60.0f, body.H - gap - previewUsed - 2.0f * pad) };
-		}
-		if (parameterRect.W > 0.0f && parameterRect.H > 0.0f)
-			DrawParameters(ctx, parameterRect, host);
+		DrawMaterialBody(ctx, { rect.X, rect.Y + headerHeight, rect.W,
+			std::max(0.0f, rect.H - headerHeight) }, host);
 		if (panelModal)
 		{
 			Wui::EndModalInputBlock(ctx);
 			DrawSaveAsModal(ctx, host);
 			DrawTemplateModal(ctx, host);
+			DrawReloadModal(ctx, host);
 		}
 		RecordMaterialChange(ctx.Input().MouseDown[0]);
 		ResetFocusAfterPanelBlankClick(ctx, rect, focusAtFrameStart);
 	}
 
+
+void MaterialEditorPanel::RetireMaterialControls(Wui::WuiContext& ctx, bool cancelPointer)
+{
+	if (m_FieldPopup)
+	{
+		ctx.ClosePopup(m_FieldPopup);
+		m_FieldPopup = 0;
+	}
+	ClosePreviewTools(ctx);
+	CloseLevelMenu(ctx);
+	m_Orbiting = m_CurrentView.Orbiting = m_BaseView.Orbiting = false;
+	if (cancelPointer && m_ShaderMode && !m_ShaderPendingParamName.empty())
+	{
+		m_ShaderPendingParamName.clear();
+		m_ShaderPendingParamValue.clear();
+		ApplyShaderDefaultsToPreview();
+	}
+	if (cancelPointer && ctx.KeyboardPanel() == ctx.BindingScope())
+	{
+		ctx.ConsumePointerClick(0);
+		ctx.ConsumePointerClick(1);
+		ctx.Input().Wheel = 0.0f;
+	}
+}
+
+void MaterialEditorPanel::DrawMaterialBody(Wui::WuiContext& ctx, const Wui::WuiRect& body, PanelHost& host)
+{
+	// Validation and references describe the document, including while a
+	// different inspector page is mounted.
+	const auto now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+	if (m_ValidationPath != m_Path || m_ValidationRevision != m_Material->GetRevision()
+		|| m_FieldLocale != Wui::LocalizationGeneration() || (!m_Orbiting && now - m_ValidationTime > 1.0))
+		RefreshValidation(now);
+	if (!IsLocalMaterial() && !m_Orbiting && (m_RefsPath != m_Path || now - m_RefsTime > kRefsTtlSeconds))
+		RefreshReferences(now, false);
+	if (m_Validation.empty()) m_FieldIssuesOpen = false;
+	PumpPreviewSurfaces();
+
+	const auto& theme = host.Theme();
+	const float pad = theme.Pad, gap = theme.PadSmall, control = theme.ControlHeight;
+	const Wui::WuiRect row { body.X + pad, body.Y + gap, body.W - 2.0f * pad, body.H - gap - pad };
+	if (row.W <= 0.0f || row.H < control)
+	{
+		RetireMaterialControls(ctx, false);
+		return;
+	}
+
+	// The host has already removed the document header and converted to logical
+	// pixels. Reserve the scroll rail even when the current page does not need it.
+	const bool floating = ctx.WindowKey().rfind("float:", 0) == 0;
+	const float columnsWidth = row.W - pad;
+	const float scrollRail = pad;
+	const float tabRow = control + gap;
+	// A usable stack has a toolbar, a 192 px image at the default theme size,
+	// an inspector tab bar and six form rows. Neither page contents nor camera
+	// aspect participate in the layout decision.
+	const float minPreview = tabRow + 2.0f * pad + 8.0f * control;
+	const float minInspector = tabRow + 6.0f * (control + pad);
+	constexpr int columns = 0, stacked = 1, single = 2;
+	constexpr float recovery = 16.0f;
+	const int previous = m_MaterialLayout;
+	const bool fitsColumns = columnsWidth - scrollRail >= kMaterialSplitMinWidth + (previous > columns ? recovery : 0.0f);
+	const bool fitsStack = row.H >= minPreview + pad + minInspector + (previous == single ? recovery : 0.0f);
+	m_MaterialLayout = fitsColumns ? columns : fitsStack ? stacked : single;
+	if (previous >= 0 && previous != m_MaterialLayout)
+	{
+		RetireMaterialControls(ctx, true);
+		if (m_MaterialLayout == single)
+		{
+			m_PreviewInlineSettings = m_MaterialInspectorPage == 1;
+			if (m_PreviewInlineSettings || (m_LevelPreview && !floating)) m_MaterialNarrowPage = 1;
+		}
+		else if (previous == single)
+		{
+			m_MaterialInspectorPage = m_MaterialNarrowPage == 1 && m_PreviewInlineSettings ? 1 : 0;
+			m_PreviewInlineSettings = false;
+		}
+	}
+
+	const auto properties = Wui::Tr("panel.material.tab.properties", "Material properties");
+	const auto tabs = [&](const char* key, const Wui::WuiRect& bar, const std::string& other, int& page)
+	{
+		const auto id = Wui::HashId(key);
+		NoteFocusOwningRect(bar);
+		const bool changed = Wui::TabBar(ctx, id, bar, { properties, other }, page, theme);
+		// Keep TabBar's focus and selected value, including its child focus.
+		auto& access = Wui::WuiAccessibility::Get();
+		if (const auto* original = access.Find(id))
+		{
+			auto named = *original;
+			named.Label = properties + " / " + other;
+			access.Register(named);
+		}
+		return changed;
+	};
+
+	if (m_MaterialLayout == single)
+	{
+		// A floating preview may still be visible in the main viewport. Its
+		// stop command must remain reachable even on the properties page.
+		const auto* shell = floating && m_LevelPreview ? dynamic_cast<EditorShell*>(&host) : nullptr;
+		const float stopWidth = control + gap;
+		const bool keepScene = shell && shell->IsViewportRendered() && row.W >= 3.0f * stopWidth;
+		const Wui::WuiRect bar { row.X, row.Y, row.W - (keepScene ? stopWidth + gap : 0.0f), control };
+		if (tabs("material.narrow.tabs", bar, Wui::Tr("panel.material.preview", "Preview"), m_MaterialNarrowPage))
+		{
+			RetireMaterialControls(ctx, false);
+			if (m_MaterialNarrowPage == 0) m_PreviewInlineSettings = false;
+		}
+		const Wui::WuiRect view { row.X, row.Y + tabRow, row.W, row.H - tabRow };
+		if (m_MaterialNarrowPage == 1 && view.H >= control)
+		{
+			DrawPreview(ctx, view, host);
+			return;
+		}
+		CloseLevelMenu(ctx);
+		m_Orbiting = m_CurrentView.Orbiting = m_BaseView.Orbiting = false;
+		if (keepScene)
+			DrawScenePreviewToggle(ctx, { row.X + row.W - stopWidth, row.Y, stopWidth, control }, host);
+		if (view.H >= control)
+		{
+			const Wui::ClipScope clip(ctx, view);
+			DrawParameters(ctx, view, host);
+		}
+		return;
+	}
+
+	Wui::WuiRect preview, inspector;
+	if (m_MaterialLayout == columns)
+	{
+		// Both panes, the splitter hit target and its accessibility value use the same
+		// frame's width. Only explicit gestures change the preference for the next frame.
+		float& preferred = floating ? m_FloatingParamsWidth : m_DockedParamsWidth;
+		const float defaultWidth = floating ? kFloatingParamsWidth : kDockedParamsWidth;
+		const float maximum = std::min(kSplitterMaxParamsWidth, columnsWidth - kSplitterMinPreviewWidth);
+		const float paramsWidth = std::clamp(preferred > 0.0f ? preferred : defaultWidth, kSplitterMinParamsWidth, maximum);
+		const float previewWidth = columnsWidth - paramsWidth;
+		const float splitX = row.X + previewWidth + pad * 0.5f;
+		constexpr float hitWidth = 6.0f; // Wui::Splitter's centered hit band.
+		const Wui::WuiRect band { splitX - hitWidth * 0.5f, row.Y, hitWidth, row.H };
+		const auto splitterId = Wui::HashId("material.splitter");
+		NoteFocusOwningRect(band);
+		float nextWidth = paramsWidth;
+		bool reset = false;
+		const bool changed = Wui::Splitter(ctx, splitterId, band, true, nextWidth,
+			kSplitterMinParamsWidth, maximum, theme, true, &reset);
+		if (reset) preferred = 0.0f;
+		else if (changed) preferred = nextWidth;
+
+		const auto tip = Wui::Tr("panel.material.splitter.tooltip",
+			"Drag or use the left and right arrow keys to resize the parameters (320–480 px). "
+			"The preview keeps at least 280 px. Double-click to reset to 416 px when docked or "
+			"352 px when floating. Each window remembers its own width.");
+		Wui::Tooltip(ctx, band, tip);
+		Wui::DrawFocusRing(ctx, band, splitterId, theme);
+		AnnotateNode(ctx, splitterId, Wui::Tr("panel.material.splitter", "Preview / Parameters"), tip);
+		preview = { row.X, row.Y, previewWidth, row.H };
+		inspector = { row.X + previewWidth + pad, row.Y, paramsWidth, row.H };
+	}
+	else
+	{
+		const float previewHeight = std::clamp(std::floor((row.H - pad) * 0.5f), minPreview, row.H - pad - minInspector);
+		preview = { row.X, row.Y, row.W, previewHeight };
+		inspector = { row.X, row.Y + previewHeight + pad, row.W, row.H - previewHeight - pad };
+	}
+
+	// Preview tools can request the settings page. Resolve that request before
+	// painting the tab bar so both it and its visible content agree this frame.
+	const int pageBeforeTools = m_MaterialInspectorPage;
+	const bool editingBeforeTools = ctx.IsTextInputActive();
+	DrawPreview(ctx, preview, host);
+	if (!editingBeforeTools && ctx.IsTextInputActive()) m_MaterialNarrowPage = 1;
+	const Wui::WuiRect bar { inspector.X, inspector.Y, inspector.W, control };
+	const auto settings = Wui::Tr("panel.material.tab.preview_settings", "Preview settings");
+	if (tabs("material.inspector.tabs", bar, settings, m_MaterialInspectorPage) || pageBeforeTools != m_MaterialInspectorPage)
+	{
+		RetireMaterialControls(ctx, false);
+		m_MaterialNarrowPage = m_MaterialInspectorPage;
+	}
+	const Wui::WuiRect page { inspector.X, inspector.Y + tabRow, inspector.W, inspector.H - tabRow };
+	if (page.H < control) return;
+	const Wui::ClipScope clip(ctx, page);
+	if (m_MaterialInspectorPage == 1)
+		DrawPreviewSettings(ctx, page, host);
+	else
+	{
+		const bool editingBeforeFields = ctx.IsTextInputActive();
+		DrawParameters(ctx, page, host);
+		if (!editingBeforeFields && ctx.IsTextInputActive()) m_MaterialNarrowPage = 0;
+	}
+}
 }

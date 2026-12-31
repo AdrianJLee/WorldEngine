@@ -1,6 +1,7 @@
 #include "MaterialEditorPanel_Internal.h"
 #include "WUI/Common/PanelTargets.h"
 #include "WUI/Common/AssetReferenceField.h"
+#include "World/Asset/MaterialDependencies.h"
 
 namespace World
 {
@@ -11,125 +12,90 @@ using namespace MaterialEditorPanelDetail;
 	//
 void MaterialEditorPanel::PollReferencesScan(){
 		using namespace std::chrono_literals;
-		if (m_RefsFuture.valid() && m_RefsFuture.wait_for(0ms) == std::future_status::ready)
+		if (!m_RefsFuture.valid() || m_RefsFuture.wait_for(0ms) != std::future_status::ready) return;
+		m_RefsRunning = false;
+		try
 		{
-			AsyncRefScanResult res = m_RefsFuture.get();
-			m_RefsRunning = false;
-			if (res.Path == m_Path)
-			{
-				m_Refs = std::move(res.Refs);
-				m_RefsError = std::move(res.Error);
-				m_RefsScannedPath = res.Path;
-			}
+			auto result = m_RefsFuture.get();
+			if (!m_ReferenceJob || result.Path != DraftAssetKey(m_Path)) return;
+			m_Refs = std::move(result.Refs);
+			m_RefsError = std::move(result.Error);
+			m_RefsScannedPath = m_Path;
 		}
-	}
-
+		catch (const std::exception& error)
+		{
+			m_RefsError = Wui::Tr("panel.material.refs.error.scan", "Reference scan failed: ") + error.what();
+			m_RefsScannedPath.clear();
+		}
+		m_ValidationRevision = 0;
+}
 
 void MaterialEditorPanel::RefreshReferences(double now, bool force){
 		PollReferencesScan();
 		m_RefsTime = now;
-		if (m_Path.empty())
-		{
-			m_RefsPath.clear();
-			m_Refs.clear();
-			m_RefsError.clear();
-			return;
-		}
 		if (m_RefsPath != m_Path)
 		{
+			m_ReferenceJob.reset();
 			m_RefsPath = m_Path;
 			m_Refs.clear();
 			m_RefsError.clear();
+			m_RefsScannedPath.clear();
 		}
-		if (!force && !m_RefsOpen && m_RefsScannedPath == m_Path)
-			return;
-		if (m_RefsRunning)
-			return;
-		const std::filesystem::path root = ContentRootPath();
-		std::error_code rootError;
-		if (!std::filesystem::is_directory(root, rootError))
+		if (m_Path.empty() || m_RefsRunning || (!force && !m_RefsOpen && m_RefsScannedPath == m_Path)) return;
+		const auto root = ContentRootPath();
+		const auto target = DraftAssetKey(m_Path);
+		const auto scanError = Wui::Tr("panel.material.refs.error.scan", "Reference scan failed: ");
+		m_ReferenceJob = std::make_shared<int>(0);
+		std::weak_ptr<int> job = m_ReferenceJob;
+		m_RefsError.clear();
+		try
 		{
-			m_RefsError = Wui::Tr("panel.material.refs.error.root", "content root not found: ")
-				+ root.generic_string();
-			return;
-		}
-		const std::string targetPath = m_Path;
-		const std::string needle = ToLowerAscii(targetPath);
-		const std::string scanErrPrefix = Wui::Tr("panel.material.refs.error.scan", "reference scan failed: ");
-		m_RefsRunning = true;
-		m_RefsFuture = std::async(std::launch::async,
-			[root, targetPath, needle, scanErrPrefix]() -> AsyncRefScanResult
-			{
+			m_RefsFuture = std::async(std::launch::async, [root, target, job, scanError]() {
 				AsyncRefScanResult out;
-				out.Path = targetPath;
-				const auto containsIgnoreCasePath = [](const std::string& hay, const std::string& ned) -> bool
-				{
-					if (ned.empty() || hay.size() < ned.size()) return false;
-					auto it = std::search(hay.begin(), hay.end(), ned.begin(), ned.end(),
-						[](char a, char b)
-						{
-							const char ca = (a == '\\') ? '/' : static_cast<char>(std::tolower(static_cast<unsigned char>(a)));
-							const char cb = static_cast<char>(std::tolower(static_cast<unsigned char>(b)));
-							return ca == cb;
-						});
-					return it != hay.end();
+				out.Path = target;
+				namespace fs = std::filesystem;
+				const auto matches = [&](const std::string& value) {
+					return !value.empty() && ToLowerAscii((root / fs::u8path(MaterialLibrary::NormalizePath(value)))
+						.lexically_normal().generic_u8string()) == target;
 				};
-				std::error_code walkError;
-				for (const std::filesystem::directory_entry& entry : std::filesystem::recursive_directory_iterator(root,
-					std::filesystem::directory_options::skip_permission_denied, walkError))
+				std::error_code ec;
+				for (fs::recursive_directory_iterator it(root, ec), end; it != end && !ec; it.increment(ec))
 				{
-					std::error_code typeError;
-					if (!entry.is_regular_file(typeError))
-						continue;
-					const std::string extension = LowerExtension(entry.path().string());
-					const char* type = nullptr;
-					if (extension == ".wlevel") type = "level";
-					else if (extension == ".wprefab") type = "prefab";
-					else if (extension == ".wmodel") type = "model";
-					if (!type)
-						continue;
-					bool matched = false;
-					if (extension == ".wmodel")
+					if (job.expired()) return out;
+					const auto& file = it->path();
+					const auto ext = LowerExtension(file.u8string());
+					const char* type = ext == ".wlevel" ? "level" : ext == ".entity" ? "entity"
+						: ext == ".wprefab" ? "prefab" : ext == ".wmodel" ? "model"
+						: ext == ".wmat" ? "material" : nullptr;
+					if (!type || !it->is_regular_file(ec)) continue;
+					std::string reason;
+					bool hit = false;
+					const auto logical = file.lexically_relative(root).generic_u8string();
+					if (matches(logical)) continue;
+					std::vector<std::string> dependencies;
+					if (ReadMaterialDependencies(file, dependencies, reason))
 					{
-						Asset::WModelData meta;
-						std::string metaErr;
-						if (Asset::WModelIO::ReadMetadata(entry.path().string(), meta, &metaErr))
-						{
-							for (const std::string& slot : meta.MaterialSlots)
-							{
-								if (containsIgnoreCasePath(slot, needle)) { matched = true; break; }
-							}
-						}
+						hit = std::any_of(dependencies.begin(), dependencies.end(), [&](const std::string& dependency) {
+							return LowerExtension(dependency) == ".wmat" && matches(dependency);
+						});
+						reason.clear();
 					}
-					else
-					{
-						std::error_code sizeError;
-						const uintmax_t size = std::filesystem::file_size(entry.path(), sizeError);
-						if (sizeError || size == 0 || size > 16u * 1024u * 1024u)
-							continue;
-						std::ifstream file(entry.path(), std::ios::binary);
-						if (!file)
-							continue;
-						std::string text(static_cast<size_t>(size), '\0');
-						file.read(text.data(), static_cast<std::streamsize>(size));
-						text.resize(static_cast<size_t>(file.gcount()));
-						matched = containsIgnoreCasePath(text, needle);
-					}
-					if (!matched)
-						continue;
-					std::error_code relativeError;
-					const std::filesystem::path relative = std::filesystem::relative(entry.path(), root, relativeError);
-					if (relativeError)
-						continue;
-					out.Refs.push_back({ relative.generic_string(), type });
+					else if (reason.empty()) reason = "Invalid asset document";
+					if (!reason.empty() && out.Error.empty()) out.Error = scanError + logical + " · " + reason;
+					if (hit) out.Refs.push_back({ logical, type });
 				}
-				if (walkError)
-					out.Error = scanErrPrefix + walkError.message();
+				if (ec) out.Error = scanError + ec.message();
 				std::sort(out.Refs.begin(), out.Refs.end(),
-					[](const RefEntry& left, const RefEntry& right) { return left.Path < right.Path; });
+					[](const RefEntry& a, const RefEntry& b) { return a.Path < b.Path; });
 				return out;
 			});
-	}
+			m_RefsRunning = true;
+		}
+		catch (const std::exception& error)
+		{
+			m_RefsError = scanError + error.what();
+		}
+}
 
 
 float MaterialEditorPanel::DrawReferences(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host){
@@ -141,7 +107,13 @@ float MaterialEditorPanel::DrawReferences(Wui::WuiContext& ctx, const Wui::WuiRe
 			Wui::Tr("panel.material.refs.count", "Referenced by %zu asset(s)").c_str(), m_Refs.size());
 		std::string label;
 		std::string tooltip;
-		if (!m_RefsError.empty())
+		const bool pending = m_RefsRunning || (m_RefsScannedPath != m_Path && m_RefsError.empty());
+		if (pending)
+		{
+			label = Wui::Tr("panel.material.refs.scanning", "Scanning references…");
+			tooltip = Wui::Tr("panel.material.refs.scanning_tip", "Checking project assets. Results are incomplete.");
+		}
+		else if (!m_RefsError.empty())
 		{
 			label = Wui::Tr("panel.material.refs.error.label", "Reference scan failed");
 			tooltip = m_RefsError;
@@ -149,15 +121,14 @@ float MaterialEditorPanel::DrawReferences(Wui::WuiContext& ctx, const Wui::WuiRe
 		else if (m_Refs.empty())
 		{
 			label = Wui::Tr("panel.material.refs.none", "No references");
-			tooltip = Wui::Tr("panel.material.refs.none.tooltip",
-				"No scene / prefab / model under the content root mentions this material path yet.");
+			tooltip = Wui::Tr("panel.material.refs.no_users",
+				"No level, entity, prefab, model or child material references this asset.");
 		}
 		else
 		{
 			label = counted;
-			tooltip = Wui::Tr("panel.material.refs.tooltip",
-				"Click to list the scenes / prefabs / models that mention this material, then click an entry "
-				"to select it in the Content Browser. The scan is direct text matching, refreshed every 2s.");
+			tooltip = Wui::Tr("panel.material.refs.users",
+				"Show referencing project assets. Select one to locate it in the Content Browser.");
 		}
 		const std::string display = std::string(m_RefsOpen ? "v  " : ">  ") + label;
 		const Wui::WuiRect rowRect { rect.X, rect.Y, rect.W, kRefsRowHeight };
@@ -177,7 +148,7 @@ float MaterialEditorPanel::DrawReferences(Wui::WuiContext& ctx, const Wui::WuiRe
 			node.Panel = Wui::WuiAccessibility::Get().CurrentPanel();
 			node.Kind = "button";
 			node.Label = label;
-			node.Value = std::to_string(m_Refs.size());
+			node.Value = pending ? "pending" : !m_RefsError.empty() ? "error" : std::to_string(m_Refs.size());
 			node.Tooltip = tooltip;
 			node.Rect = rowRect;
 			node.Enabled = true;
@@ -195,6 +166,7 @@ float MaterialEditorPanel::DrawReferences(Wui::WuiContext& ctx, const Wui::WuiRe
 		if (ctx.RouteActionTarget(Wui::HashId("material.refs"), rowRect, "button", true, PanelTargets::Id(m_Path)).Activated)
 		{
 			m_RefsOpen = !m_RefsOpen;
+			if (m_RefsOpen) RefreshReferences(m_RefsTime, true);
 			ctx.RecordOp("material", m_RefsOpen ? "refs-open" : "refs-close", m_Path,
 				std::to_string(m_Refs.size()));
 		}
@@ -215,8 +187,11 @@ float MaterialEditorPanel::DrawReferences(Wui::WuiContext& ctx, const Wui::WuiRe
 			const bool itemHovered = ctx.IsHovered(itemRect);
 			if (itemHovered)
 				Wui::PanelBackground(ctx, itemRect, theme.HoverBg, 2.0f);
-			const std::string typeLabel = Wui::Tr(("panel.material.refs.type." + entry.Type).c_str(),
-				entry.Type == "prefab" ? "Prefab" : (entry.Type == "model" ? "Model" : "Scene"));
+			const std::string typeLabel = entry.Type == "material" ? Wui::Tr("panel.material.refs.type.material", "Material")
+				: entry.Type == "entity" ? Wui::Tr("panel.material.refs.type.entity", "Entity")
+				: entry.Type == "prefab" ? Wui::Tr("panel.material.refs.type.prefab", "Prefab")
+				: entry.Type == "model" ? Wui::Tr("panel.material.refs.type.model", "Model")
+				: Wui::Tr("panel.material.refs.type.level", "Level");
 			const float typeWidth = std::min(64.0f, ctx.MeasureTextWidth(typeLabel, 11.0f) + 8.0f);
 			Wui::Label(ctx, { itemRect.X + 4.0f, itemRect.Y + 3.0f },
 				EllipsizeToWidth(ctx, entry.Path, itemRect.W - typeWidth - 12.0f, 12.0f), theme.Text, 12.0f);
@@ -269,20 +244,21 @@ float MaterialEditorPanel::DrawReferences(Wui::WuiContext& ctx, const Wui::WuiRe
 
 
 void MaterialEditorPanel::AssignToSelection(PanelHost& host){
-		if (!m_Material)
-			return;
-		if (m_Path.empty())
+		if (!m_Material || !host.GetSelectedEntity().IsValid() || host.IsReadOnlyMode())
 		{
-			m_Status = Wui::Tr("panel.material.status.assign_nosave",
-				"Assign failed: this material has never been saved, so it has no asset path to reference");
+			m_Status = Wui::Tr("panel.material.assign.target", "Select an object with one mesh renderer.");
 			m_StatusIsError = true;
 			return;
 		}
+		auto& library = MaterialLibrary::Get();
 		std::string disk, detail;
-		MaterialDocument saved;
-		if (!MaterialIO::ReadFileText(m_Path, disk)
-			|| !MaterialIO::ParseDocument(disk, saved, &detail).Success
-			|| !MaterialLibrary::Get().Reload(m_Path, &detail))
+		if (m_Path.empty() || !MaterialIO::ReadFileText(m_Path, disk) || disk != m_MaterialDiskText)
+		{
+			m_Status = Wui::Tr("panel.material.external_change", "The file changed on disk. Save a copy or reload.");
+			m_StatusIsError = true;
+			return;
+		}
+		if (!library.Reload(m_Path, &detail))
 		{
 			m_Status = Wui::Tr("panel.material.status.reload_failed", "Reload failed: ") + m_Path + " " + detail;
 			m_StatusIsError = true;
@@ -291,49 +267,45 @@ void MaterialEditorPanel::AssignToSelection(PanelHost& host){
 		Entity target;
 		std::string previous;
 		std::string message;
+		const auto before = host.SceneDocumentRevision();
 		if (!host.AssignMaterialToSelection(m_Path, &target, &previous, &message))
 		{
 			m_Status = Wui::Tr("panel.material.status.assign_failed", "Assign failed: ")
-				+ (message.empty()
-					? Wui::Tr("panel.material.status.no_selection", "no selection") : message);
+				+ (message.empty() ? Wui::Tr("panel.material.status.no_selection", "no selection") : message);
 			m_StatusIsError = true;
 			return;
 		}
-		m_AssignUndoValid = target.IsValid();
-		m_AssignUndoEntity = target;
-		m_AssignUndoPath = previous;
-		m_AssignUndoTarget = message;
-		m_Status = Wui::Tr("panel.material.status.assigned", "Assign to Selection: ") + message;
+		const auto after = host.SceneDocumentRevision();
+		if (before != after)
+		{
+			m_AssignUndoValid = target.IsValid();
+			m_AssignUndoEntity = target;
+			m_AssignSceneRevision = after;
+		}
+		m_Status = message;
 		m_StatusIsError = false;
-	}
+}
 
+bool MaterialEditorPanel::CanUndoAssignment(PanelHost& host) const{
+		return !host.IsReadOnlyMode() && m_AssignUndoValid && m_AssignUndoEntity.IsValid()
+			&& m_AssignUndoEntity.GetScene() == host.GetActiveScene().get()
+			&& m_AssignSceneRevision == host.SceneDocumentRevision()
+			&& host.GetCommandHistory().CanUndo() && host.GetCommandHistory().GetUndoName() == "Assign material";
+}
 
 void MaterialEditorPanel::UndoAssign(PanelHost& host){
-		if (!m_AssignUndoValid)
+		if (!CanUndoAssignment(host) || !host.GetCommandHistory().Undo())
 		{
-			m_Status = Wui::Tr("panel.material.status.undo_none",
-				"Undo Assign: nothing to undo in this window");
+			m_Status = Wui::Tr("panel.material.status.undo_none", "Undo Assign: nothing to undo in this window");
 			m_StatusIsError = true;
 			return;
 		}
-		std::string message;
-		if (!host.SetEntityMaterialPath(m_AssignUndoEntity, m_AssignUndoPath, &message))
-		{
-			m_Status = Wui::Tr("panel.material.status.undo_failed", "Undo Assign failed: ")
-				+ (message.empty()
-					? Wui::Tr("panel.material.status.entity_gone", "the entity is gone") : message);
-			m_StatusIsError = true;
-			m_AssignUndoValid = false;
-			m_AssignUndoEntity = Entity {};
-			return;
-		}
-		m_Status = Wui::Tr("panel.material.status.undone", "Undo Assign: ") + message;
+		host.MarkDocumentDirty();
+		m_Status = Wui::Tr("panel.material.assignment_undone", "Material assignment undone.");
 		m_StatusIsError = false;
 		m_AssignUndoValid = false;
 		m_AssignUndoEntity = Entity {};
-		m_AssignUndoPath.clear();
-		m_AssignUndoTarget.clear();
-	}
+}
 
 
 std::string MaterialEditorPanel::SaveAsTarget() const{
@@ -363,7 +335,7 @@ std::string MaterialEditorPanel::SaveAsNameError() const{
 		if (name.back() == '.' || name.back() == ' ')
 			return Wui::Tr("panel.material.saveas.name.trailing", "Name cannot end with a dot or a space");
 		if (!m_Path.empty()
-			&& MaterialLibrary::NormalizePath(SaveAsTarget()) == MaterialLibrary::NormalizePath(m_Path))
+			&& DraftAssetKey(SaveAsTarget()) == DraftAssetKey(m_Path))
 			return Wui::Tr("panel.material.saveas.name.source",
 				"That is the source file - write the variant under another name (the source is never overwritten)");
 		return {};
@@ -374,16 +346,19 @@ void MaterialEditorPanel::OpenSaveAsModal(Wui::WuiContext& ctx, PanelHost& host)
 		if (!m_Material)
 			return;
 		m_SaveAsOpen = true;
+		m_SaveAsScroll = 0.0f;
+		m_SaveAsSource = DraftAssetKey(m_Path);
+		m_SaveAsSerial = m_EditSerial;
 		m_SaveAsOpenedFrame = static_cast<uint32_t>(ctx.Frame());
 		m_SaveAsFailure.clear();
 		m_SaveAsFailureFor.clear();
-		const std::filesystem::path source(m_Path);
-		std::string stem = source.stem().string();
+		const auto source = std::filesystem::u8path(m_Path);
+		std::string stem = source.stem().u8string();
 		if (stem.empty())
 			stem = "material";
-		m_SaveAsName = stem + "_variant";
-		std::string folder = source.parent_path().generic_string();
-		if (folder.empty())
+		m_SaveAsName = stem + (m_SaveAsCopy ? "_copy" : "_variant");
+		std::string folder = source.parent_path().generic_u8string();
+		if (folder.empty() || ToLowerAscii(folder).rfind("engine/", 0) == 0)
 			folder = "materials";
 		m_SaveAsFolders = Editor::AssetCatalog::Dirs();
 		auto found = std::find(m_SaveAsFolders.begin(), m_SaveAsFolders.end(), folder);
@@ -414,249 +389,141 @@ void MaterialEditorPanel::CloseSaveAsModal(Wui::WuiContext& ctx, PanelHost& host
 
 
 void MaterialEditorPanel::DrawSaveAsModal(Wui::WuiContext& ctx, PanelHost& host){
-		if (!m_SaveAsOpen || !m_Material)
-			return;
-		const Wui::WuiId modalId = Wui::HashId("material.saveas.modal");
-		const Wui::WuiTheme& theme = host.Theme();
-		Wui::ModalFrameDesc frameDesc;
-		frameDesc.Id = modalId;
-		frameDesc.Title = Wui::Tr("panel.material.saveas.title", "Save Material As...");
-		frameDesc.Size = { 560.0f, 350.0f };
+		if (!m_SaveAsOpen || !m_Material) return;
+		const auto modalId = Wui::HashId("material.saveas.modal");
+		const auto& theme = host.Theme();
+		const auto viewport = ctx.ViewportSize();
+		const float gap = theme.PadSmall;
+		const float margin = Wui::ModalFooterPadding;
+		const float lineH = theme.ControlHeight;
+		Wui::ModalFrameDesc desc;
+		desc.Id = modalId;
+		desc.Title = m_SaveAsCopy ? Wui::Tr("panel.material.copy", "Save a copy")
+			: Wui::Tr("panel.material.variant", "Create variant");
+		desc.Size = { std::clamp(viewport.x - 2.0f * gap, 1.0f, 560.0f),
+			std::clamp(viewport.y - 2.0f * gap, 1.0f, 296.0f) };
 		Wui::WuiRect frame;
-		bool escapePressed = false;
-		if (!Wui::BeginModalFrame(ctx, frameDesc, &frame, &escapePressed, theme))
+		bool escape = false;
+		if (!Wui::BeginModalFrame(ctx, desc, &frame, &escape, theme))
 		{
 			CloseSaveAsModal(ctx, host);
 			return;
 		}
-		const Wui::WuiId nameId = Wui::HashId("material.saveas.name");
-		const Wui::WuiId folderId = Wui::HashId("material.saveas.folder");
-		const bool folderPopupWasOpen = ctx.IsPopupOpen(folderId);
-		const bool justOpened = ctx.Frame() == m_SaveAsOpenedFrame;
-		const float labelX = frame.X + 16.0f;
-		const float fieldX = frame.X + 110.0f;
-		const float fieldW = frame.W - 126.0f - 72.0f;
-
-		Wui::Label(ctx, { labelX, frame.Y + 49.0f },
-			Wui::Tr("panel.material.saveas.name", "Name"), theme.TextMuted, 13.0f);
-		const Wui::WuiRect nameRect { fieldX, frame.Y + 44.0f, fieldW, 24.0f };
+		const auto nameId = Wui::HashId("material.saveas.name");
+		const auto folderId = Wui::HashId("material.saveas.folder");
+		const bool comboOpen = ctx.IsPopupOpen(folderId);
+		const float footerY = frame.Y + frame.H - margin - Wui::ModalFooterHeight;
+		const float bodyY = frame.Y + desc.TitleHeight + theme.Pad;
+		const Wui::WuiRect area { frame.X + margin, bodyY, std::max(0.0f, frame.W - 2.0f * margin),
+			std::max(0.0f, footerY - bodyY - theme.Pad) };
+		const float contentH = (lineH + theme.Pad) * 5.0f;
+		const float rail = contentH > area.H ? theme.Pad : 0.0f;
+		Wui::BeginScrollArea(ctx, area, contentH, m_SaveAsScroll, theme, Wui::HashId("material.saveas.scroll"));
+		const float labelW = std::min(104.0f, area.W * 0.32f);
+		const float fieldW = std::max(0.0f, area.W - labelW - rail - gap);
+		const float fieldX = area.X + labelW + gap;
+		float y = area.Y - m_SaveAsScroll;
+		const auto line = [&](const std::string& label) {
+			Wui::LiteralLabel(ctx, { area.X, y, labelW, lineH }, label, theme.TextMuted, theme.FontSizeCaption);
+			const Wui::WuiRect box { fieldX, y, fieldW, lineH };
+			y += lineH + theme.Pad;
+			return box;
+		};
+		Wui::TextFieldA11y nameInfo;
+		nameInfo.Label = Wui::Tr("panel.material.saveas.name", "Name");
+		nameInfo.Placeholder = desc.Title;
+		const auto nameRect = line(nameInfo.Label);
 		NoteFocusOwningRect(nameRect);
 		const bool nameFocused = ctx.Focus() == nameId;
-		Wui::TextFieldA11y nameA11y;
-		nameA11y.Label = Wui::Tr("panel.material.saveas.name", "Name");
-		nameA11y.Placeholder = Wui::Tr("panel.material.saveas.name.placeholder", "Variant name");
-		Wui::TextField(ctx, nameId, nameRect, m_SaveAsName, theme, nullptr, &nameA11y);
-		const bool nameSubmitted = nameFocused && ctx.IsKeyPressed(KeyCodes::Enter);
-		Wui::Label(ctx, { nameRect.X + nameRect.W + 8.0f, frame.Y + 50.0f }, ".wmat", theme.TextMuted, 13.0f);
-		const std::string nameError = SaveAsNameError();
-		if (!nameError.empty())
-			Wui::LiteralLabel(ctx, { fieldX, frame.Y + 68.0f, fieldW, 20.0f }, nameError, theme.Danger, theme.FontSizeSmall);
-
-		const std::string folderLabel = Wui::Tr("panel.material.saveas.folder", "Folder");
-		Wui::Label(ctx, { labelX, frame.Y + 99.0f }, folderLabel, theme.TextMuted, 13.0f);
-		const Wui::WuiRect folderRect { fieldX, frame.Y + 94.0f, fieldW, 24.0f };
-		Wui::SearchableCombo(ctx, folderId, folderRect, folderLabel, m_SaveAsFolders,
-			m_SaveAsFolderIndex, theme);
-		const std::string folderText = (m_SaveAsFolderIndex >= 0
-			&& m_SaveAsFolderIndex < static_cast<int>(m_SaveAsFolders.size()))
-			? m_SaveAsFolders[static_cast<size_t>(m_SaveAsFolderIndex)] : std::string();
+		if (nameFocused) ctx.SetTextInputActive(true);
+		Wui::TextField(ctx, nameId, nameRect, m_SaveAsName, theme, nullptr, &nameInfo);
+		const auto folderLabel = Wui::Tr("panel.material.saveas.folder", "Folder");
+		const auto folderRect = line(folderLabel);
+		Wui::SearchableCombo(ctx, folderId, folderRect, folderLabel, m_SaveAsFolders, m_SaveAsFolderIndex, theme);
+		const auto target = SaveAsTarget();
+		const auto pathLabel = Wui::Tr("panel.material.saveas.preview.label", "Will create");
+		const auto pathBox = line(pathLabel);
+		Wui::LiteralLabel(ctx, pathBox, Wui::EllipsizeMiddleToWidth(ctx, target, pathBox.W, theme.FontSizeCaption),
+			theme.Text, theme.FontSizeCaption);
+		Wui::Tooltip(ctx, pathBox, target);
+		RegisterReadOnlyNode(Wui::HashId("material.saveas.preview"), pathLabel, target, pathBox, target);
+		const std::string parent = m_SaveAsCopy ? std::string() : m_Path;
+		const std::string note = m_SaveAsCopy
+			? Wui::Tr("panel.material.saveas.no_parent", "Independent copy. No parent link.")
+			: Wui::Tr("panel.material.variant_tip", "Inherit from the saved asset and write only the differences.");
+		const auto parentLabel = Wui::Tr("panel.material.parent", "Inherits");
+		const auto parentBox = line(parentLabel);
+		Wui::LiteralLabel(ctx, parentBox, m_SaveAsCopy ? note : parent, theme.TextMuted, theme.FontSizeCaption);
+		Wui::Tooltip(ctx, parentBox, note + "\n" + parent);
+		RegisterReadOnlyNode(Wui::HashId("material.saveas.parent"), parentLabel, parent, parentBox, note);
+		if (m_SaveAsFailureFor != target) m_SaveAsFailure.clear();
+		std::string problem = SaveAsNameError();
+		std::error_code ec;
+		if (host.IsReadOnlyMode()) problem = Wui::Tr("panel.material.readonly", "Stop Play or Simulate before saving.");
+		else if (m_SaveAsSerial != m_EditSerial || m_SaveAsSource != DraftAssetKey(m_Path))
+			problem = Wui::Tr("panel.material.saveas.stale", "The source changed. Reopen this dialog.");
+		else if (problem.empty() && (HasRegisteredAsset(target)
+			|| std::filesystem::exists(ContentRootPath() / std::filesystem::u8path(target), ec) || ec))
+			problem = Wui::Tr("panel.material.saveas.conflict", "This name is already in use. Choose another name.");
+		const std::string warning = problem.empty() ? m_SaveAsFailure : problem;
+		const Wui::WuiRect warningBox { area.X, y, area.W - rail, lineH };
+		Wui::LiteralLabel(ctx, warningBox, warning, theme.Danger, theme.FontSizeCaption);
+		Wui::Tooltip(ctx, warningBox, warning);
+		RegisterReadOnlyNode(Wui::HashId("material.saveas.warning"), Wui::Tr("panel.material.saveas.warning.label", "Warning"),
+			warning, warningBox, warning);
+		Wui::EndScrollArea(ctx);
+		if (rail > 0.0f) Wui::ScrollBar(ctx, Wui::HashId("material.saveas.bar"),
+			{ area.X + area.W - rail, area.Y, rail, area.H }, contentH, area.H, m_SaveAsScroll, theme, false);
+		const auto result = Wui::ModalFooter(ctx, frame, desc.Title, Wui::Tr("panel.material.saveas.cancel", "Cancel"),
+			Wui::HashId("material.saveas.ok"), Wui::HashId("material.saveas.cancel"), problem.empty(), theme);
+		bool close = result == Wui::ModalResult::Cancel;
+		const bool submitted = !comboOpen && nameFocused && ctx.IsKeyPressed(KeyCodes::Enter);
+		if ((submitted || result == Wui::ModalResult::Confirm) && problem.empty() && ctx.Frame() != m_SaveAsOpenedFrame)
 		{
-			Wui::WuiAccessNode node;
-			node.Id = folderId;
-			node.Window = Wui::WuiAccessibility::Get().CurrentWindow();
-			node.Panel = Wui::WuiAccessibility::Get().CurrentPanel();
-			node.Kind = "search-combo";
-			node.Label = folderLabel;
-			node.Value = folderText;
-			node.Tooltip = Wui::Tr("panel.material.saveas.folder.tooltip",
-				"Folder under the content root (searchable); a missing folder is created on confirm.");
-			node.Rect = folderRect;
-			node.Enabled = true;
-			node.Interactive = true;
-			node.Visible = true;
-			Wui::WuiAccessibility::Get().Register(node);
-		}
-		const std::filesystem::path folderAbsolute = ContentRootPath() / std::filesystem::path(folderText);
-		if (!folderText.empty() && !std::filesystem::is_directory(folderAbsolute))
-			Wui::Label(ctx, { fieldX, frame.Y + 121.0f },
-				Wui::Tr("panel.material.saveas.folder.note",
-					"Folder does not exist yet - it will be created"), theme.Warning, 12.0f);
-
-		const std::string target = SaveAsTarget();
-		if (!m_SaveAsFailure.empty() && m_SaveAsFailureFor != target)
-		{
-			m_SaveAsFailure.clear();
-			m_SaveAsFailureFor.clear();
-		}
-		const std::string previewLabel = Wui::Tr("panel.material.saveas.preview.label", "Will create");
-		Wui::Label(ctx, { labelX, frame.Y + 152.0f }, previewLabel, theme.TextMuted, 12.0f);
-		Wui::LiteralLabel(ctx, { fieldX, frame.Y + 146.0f, fieldW, 20.0f }, target, theme.Text, 13.0f);
-		{
-			Wui::WuiAccessNode node;
-			node.Id = Wui::HashId("material.saveas.preview");
-			node.Window = Wui::WuiAccessibility::Get().CurrentWindow();
-			node.Panel = Wui::WuiAccessibility::Get().CurrentPanel();
-			node.Kind = "text";
-			node.Label = previewLabel;
-			node.Value = target;
-			node.Tooltip = Wui::Tr("panel.material.saveas.preview.tooltip",
-				"Logical path of the file that will be written (folder + name + .wmat).");
-			node.Rect = { fieldX, frame.Y + 146.0f, fieldW, 20.0f };
-			node.Enabled = true;
-			node.Interactive = false;
-			node.Visible = true;
-			Wui::WuiAccessibility::Get().Register(node);
-		}
-
-		std::error_code existsError;
-		const bool targetExists = nameError.empty() && std::filesystem::exists(
-			ContentRootPath() / std::filesystem::path(target), existsError);
-		std::string warningText;
-		if (!m_SaveAsFailure.empty())
-			warningText = m_SaveAsFailure;
-		else if (targetExists)
-			warningText = Wui::Tr("panel.material.saveas.exists", "Already exists - overwriting: ") + target;
-		if (!warningText.empty())
-			Wui::LiteralLabel(ctx, { fieldX, frame.Y + 172.0f, fieldW, 20.0f }, warningText, theme.Danger, theme.FontSizeSmall);
-		{
-			Wui::WuiAccessNode node;
-			node.Id = Wui::HashId("material.saveas.warning");
-			node.Window = Wui::WuiAccessibility::Get().CurrentWindow();
-			node.Panel = Wui::WuiAccessibility::Get().CurrentPanel();
-			node.Kind = "text";
-			node.Label = Wui::Tr("panel.material.saveas.warning.label", "Warning");
-			node.Value = warningText;
-			node.Tooltip = Wui::Tr("panel.material.saveas.warning.tooltip",
-				"Red line = the target exists and would be overwritten; empty = no conflict.");
-			node.Rect = { fieldX, frame.Y + 172.0f, fieldW, 18.0f };
-			node.Enabled = true;
-			node.Interactive = false;
-			node.Visible = true;
-			Wui::WuiAccessibility::Get().Register(node);
-		}
-		const std::string variantNote = m_Path.empty()
-			? Wui::Tr("panel.material.saveas.variant.unsaved",
-				"This material has never been saved, so the variant starts as a full standalone copy "
-				"(no Parent line).")
-			: Wui::Tr("panel.material.saveas.variant.note",
-				"Variant of") + " " + m_Path
-				+ Wui::Tr("panel.material.saveas.variant.note2",
-					": the file stores Parent: <this material> plus only the fields it overrides.");
-		Wui::LiteralLabel(ctx, { fieldX, frame.Y + 196.0f, fieldW, 20.0f }, variantNote, theme.TextMuted, theme.FontSizeSmall);
-		{
-			Wui::WuiAccessNode node;
-			node.Id = Wui::HashId("material.saveas.parent");
-			node.Window = Wui::WuiAccessibility::Get().CurrentWindow();
-			node.Panel = Wui::WuiAccessibility::Get().CurrentPanel();
-			node.Kind = "text";
-			node.Label = Wui::Tr("panel.material.saveas.variant.label", "Parent of the variant");
-			node.Value = m_Path;
-			node.Tooltip = variantNote;
-			node.Rect = { fieldX, frame.Y + 196.0f, fieldW, 20.0f };
-			node.Enabled = true;
-			node.Interactive = false;
-			node.Visible = true;
-			Wui::WuiAccessibility::Get().Register(node);
-		}
-
-		const bool canCreate = nameError.empty();
-		const float footerY = frame.Y + frame.H - Wui::ModalFooterPadding - Wui::ModalFooterHeight;
-		const Wui::WuiRect okRect { frame.X + frame.W - 16.0f - 150.0f, footerY, 150.0f,
-			Wui::ModalFooterHeight };
-		const Wui::WuiRect cancelRect { okRect.X - 8.0f - 96.0f, footerY, 96.0f, Wui::ModalFooterHeight };
-		const std::string okLabel = targetExists
-			? Wui::Tr("panel.material.saveas.overwrite", "Overwrite")
-			: Wui::Tr("panel.material.saveas.create", "Create Variant");
-		const std::string okTooltip = !canCreate
-			? (nameError + " - " + Wui::Tr("panel.material.saveas.ok.disabled",
-				"fix the name to enable this button"))
-			: (targetExists
-				? Wui::Tr("panel.material.saveas.overwrite.tooltip",
-					"The file exists: overwrite it with the current material as a variant")
-				: Wui::Tr("panel.material.saveas.create.tooltip",
-					"Open the new variant in its own tab and keep the original draft."));
-		const bool okClicked = ActionButton(ctx, Wui::HashId("material.saveas.ok"), okRect, okLabel,
-			okTooltip, canCreate, true, theme);
-		const bool cancelClicked = ActionButton(ctx, Wui::HashId("material.saveas.cancel"), cancelRect,
-			Wui::Tr("panel.material.saveas.cancel", "Cancel"),
-			Wui::Tr("panel.material.saveas.cancel.tooltip", "Close without writing anything (Esc)"),
-			true, false, theme);
-
-		bool closeRequested = false;
-		if ((okClicked || (nameSubmitted && !justOpened && !targetExists)) && canCreate)
-		{
-			const std::string base = MaterialBaseName(m_SaveAsName);
 			std::string error;
-			std::string savedPath;
-			if (m_Path.empty())
-			{
-				Ref<Material> variant = MaterialLibrary::Get().CreateDefault(base);
-				MaterialDesc desc = m_Material->GetDesc();
-				desc.Name = base;
-				variant->SetDesc(desc);
-				if (MaterialLibrary::Get().Save(variant, target, &error))
-					savedPath = variant->GetPath();
-			}
+			const auto base = MaterialBaseName(m_SaveAsName);
+			auto& library = MaterialLibrary::Get();
+			Ref<Material> candidate;
+			if (host.HasAssetDraft(target) || HasRegisteredAsset(target))
+				error = Wui::Tr("panel.material.saveas.conflict", "This name is already in use. Choose another name.");
+			else if (m_SaveAsCopy)
+				candidate = library.CreateCopy(*m_Material, base);
 			else
 			{
-				MaterialDocument document;
-				document.ParentPath = MaterialLibrary::NormalizePath(m_Path);
-				document.Values = m_Material->GetDesc();
-				document.Values.Name = base;
-				document.Overridden = m_Material->Overrides();
-				document.Overridden.Set(MaterialField::Name);
-				document.HasShader = m_Material->HasShaderOverride();
-				document.Params = m_Material->ParamOverrides();
-				const std::filesystem::path absolute = ContentRootPath() / std::filesystem::u8path(target);
-				std::string prior;
-				MaterialDocument previous;
-				if (!targetExists || (AssetDraftIO::Read(absolute, prior)
-					&& MaterialIO::ParseDocument(prior, previous, &error).Success))
-				{
-					document.Identity = targetExists ? previous.Identity : GenerateAssetId();
-					const std::string text = MaterialIO::SerializeDocument(document, &m_Material->Params());
-					MaterialDocument parsed;
-					if (MaterialIO::ParseDocument(text, parsed, &error).Success
-						&& AssetDraftIO::Write(absolute, text, error, targetExists ? &prior : nullptr, !targetExists)
-						&& MaterialLibrary::Get().Reload(target, &error))
-						savedPath = MaterialLibrary::NormalizePath(target);
-				}
+				std::string sourceBytes;
+				if (!MaterialIO::ReadFileText(m_Path, sourceBytes) || sourceBytes != m_MaterialDiskText)
+					error = Wui::Tr("panel.material.external_change", "The file changed on disk. Save a copy or reload.");
+				else
+					candidate = library.CreateVariant(*m_Material, m_SavedAsset, base, &error);
 			}
-			if (savedPath.empty())
+			if (!candidate || !library.SaveChecked(candidate, target, nullptr, &error))
 			{
-				m_SaveAsFailure = error.empty()
-					? Wui::Tr("panel.material.saveas.failed", "Save As failed") : error;
+				m_SaveAsFailure = error.empty() ? Wui::Tr("panel.material.saveas.failed", "Save As failed") : error;
 				m_SaveAsFailureFor = target;
 				host.Notify(m_SaveAsFailure);
-				WLD_CORE_WARN("Save As failed: {0}", m_SaveAsFailure);
+				m_SaveAsScroll = std::max(0.0f, contentH - area.H);
 			}
 			else
 			{
-				ctx.RecordOp("material", "saveas", savedPath, m_Path);
-				host.RefreshAssetCatalog(savedPath);
-				host.SelectContentAsset(savedPath, "material-saveas");
-				host.OpenMaterialEditor(savedPath);
-				m_Status = Wui::Tr("panel.material.status.saved_as", "Saved as ") + savedPath
-					+ Wui::Tr("panel.material.status.saved_as.note",
-						" (source .wmat unchanged; the variant stores Parent: <this material> and only "
-						"the fields this material overrides)");
+				ctx.RecordOp("material", m_SaveAsCopy ? "copy" : "saveas", target, m_Path);
+				m_Status = Wui::Tr("panel.material.status.saved_as", "Saved as ") + target;
 				m_StatusIsError = false;
-				closeRequested = true;
+				NotePendingFieldInput();
+				m_RefsScannedPath.clear();
+				host.RefreshAssetCatalog(target);
+				host.SelectContentAsset(target, "material-saveas");
+				host.OpenMaterialEditor(target);
+				close = true;
 			}
 		}
-		else if (cancelClicked)
-			closeRequested = true;
-		else if (escapePressed)
+		if (escape)
 		{
-			if (folderPopupWasOpen)
-				ctx.ClosePopup(folderId);
-			else
-				closeRequested = true;
+			if (comboOpen) ctx.ClosePopup(folderId);
+			else close = true;
 		}
 		Wui::EndModalFrame(ctx);
-		if (closeRequested && ctx.Modal() == modalId)
-			CloseSaveAsModal(ctx, host);
-	}
+		if (close) CloseSaveAsModal(ctx, host);
+}
 
 
 	//
@@ -789,10 +656,52 @@ void MaterialEditorPanel::OpenParentMaterial(Wui::WuiContext& ctx, PanelHost& ho
 	}
 
 
+void MaterialEditorPanel::DrawReloadModal(Wui::WuiContext& ctx, PanelHost& host){
+		if (!m_ReloadOpen) return;
+		const auto& theme = host.Theme();
+		Wui::ModalFrameDesc desc;
+		desc.Id = Wui::HashId("material.reload.modal");
+		desc.Title = Wui::Tr("panel.material.reload.confirm", "Discard edits and reload?");
+		desc.Size = { std::clamp(ctx.ViewportSize().x - 2.0f * theme.PadSmall, 1.0f, 480.0f),
+			std::clamp(ctx.ViewportSize().y - 2.0f * theme.PadSmall, 1.0f, 156.0f) };
+		Wui::WuiRect frame;
+		bool escape = false;
+		if (!Wui::BeginModalFrame(ctx, desc, &frame, &escape, theme))
+		{
+			m_ReloadOpen = false;
+			return;
+		}
+		const bool valid = m_SaveAsSource == DraftAssetKey(m_Path) && m_SaveAsSerial == m_EditSerial;
+		const auto warning = valid
+			? Wui::Tr("panel.material.reload.warning", "Unsaved changes and unfinished input will be discarded.")
+			: Wui::Tr("panel.material.saveas.stale", "The source changed. Reopen this dialog.");
+		const float pad = Wui::ModalFooterPadding;
+		const Wui::WuiRect line { frame.X + pad, frame.Y + desc.TitleHeight + theme.Pad,
+			std::max(0.0f, frame.W - 2.0f * pad), theme.ControlHeight };
+		Wui::LiteralLabel(ctx, line, warning, theme.Warning, theme.FontSizeCaption);
+		Wui::Tooltip(ctx, line, warning + "\n" + m_Path);
+		if (frame.H >= 144.0f)
+			Wui::LiteralLabel(ctx, { line.X, line.Y + line.H, line.W, line.H },
+				Wui::EllipsizeMiddleToWidth(ctx, m_Path, line.W, theme.FontSizeCaption), theme.TextMuted, theme.FontSizeCaption);
+		const auto action = Wui::ModalFooter(ctx, frame, Wui::Tr("panel.material.reload", "Reload"),
+			Wui::Tr("panel.material.saveas.cancel", "Cancel"), Wui::HashId("material.reload.ok"),
+			Wui::HashId("material.reload.cancel"), valid, theme);
+		Wui::EndModalFrame(ctx);
+		if (escape || action != Wui::ModalResult::None)
+		{
+			m_ReloadOpen = false;
+			ctx.ClearModal();
+			if (!escape && valid && action == Wui::ModalResult::Confirm) ReloadMaterialDraft();
+		}
+}
+
 void MaterialEditorPanel::OpenTemplateModal(Wui::WuiContext& ctx){
 		if (!m_Material)
 			return;
 		m_TemplateModalOpen = true;
+		m_TemplateScroll = 0.0f;
+		m_SaveAsSource = DraftAssetKey(m_Path);
+		m_SaveAsSerial = m_EditSerial;
 		m_SaveAsOpen = false;
 		m_TemplateOpenedFrame = static_cast<uint32_t>(ctx.Frame());
 		ctx.SetModal(Wui::HashId("material.template.modal"));
@@ -816,7 +725,8 @@ void MaterialEditorPanel::DrawTemplateModal(Wui::WuiContext& ctx, PanelHost& hos
 		Wui::ModalFrameDesc frameDesc;
 		frameDesc.Id = modalId;
 		frameDesc.Title = Wui::Tr("panel.material.template.modal.title", "Apply Material Template");
-		frameDesc.Size = { 560.0f, 250.0f };
+		frameDesc.Size = { std::clamp(ctx.ViewportSize().x - 2.0f * theme.PadSmall, 1.0f, 560.0f),
+			std::clamp(ctx.ViewportSize().y - 2.0f * theme.PadSmall, 1.0f, 248.0f) };
 		Wui::WuiRect frame;
 		bool escapePressed = false;
 		if (!Wui::BeginModalFrame(ctx, frameDesc, &frame, &escapePressed, theme))
@@ -826,15 +736,21 @@ void MaterialEditorPanel::DrawTemplateModal(Wui::WuiContext& ctx, PanelHost& hos
 		}
 
 		const auto& templates = MaterialLibrary::BuiltinTemplates();
-		const float labelX = frame.X + 16.0f;
-		const float fieldX = frame.X + 124.0f;
-		const float fieldW = frame.W - 140.0f;
+		const float labelX = frame.X + Wui::ModalFooterPadding;
+		const float top = frame.Y + frameDesc.TitleHeight + theme.Pad;
+		const float bottom = frame.Y + frame.H - Wui::ModalFooterPadding - Wui::ModalFooterHeight - theme.Pad;
+		const Wui::WuiRect area { labelX, top, std::max(0.0f, frame.W - 2 * Wui::ModalFooterPadding), std::max(0.0f, bottom - top) };
+		const float contentH = 112.0f;
+		const float rail = area.H < contentH ? theme.Pad : 0.0f;
+		Wui::BeginScrollArea(ctx, area, contentH, m_TemplateScroll, theme, Wui::HashId("material.template.scroll"));
+		const float fieldX = labelX + std::min(108.0f, area.W * 0.38f);
+		const float fieldW = std::max(0.0f, area.X + area.W - fieldX - rail);
 		const Wui::WuiId comboId = Wui::HashId("material.template.select");
 		const Wui::WuiId preserveId = Wui::HashId("material.template.preserve");
 		const bool comboPopupWasOpen = ctx.IsPopupOpen(comboId);
 		const bool justOpened = ctx.Frame() == m_TemplateOpenedFrame;
 
-		float cursorY = frame.Y + 46.0f;
+		float cursorY = top - m_TemplateScroll;
 		const std::string tplLabel = Wui::Tr("panel.material.template.modal.label", "Template");
 		Wui::Label(ctx, { labelX, cursorY + 5.0f }, tplLabel, theme.TextMuted, 13.0f);
 		std::vector<std::string> options;
@@ -850,7 +766,7 @@ void MaterialEditorPanel::DrawTemplateModal(Wui::WuiContext& ctx, PanelHost& hos
 			: Wui::Tr(templates[static_cast<size_t>(idx)].DocKey, templates[static_cast<size_t>(idx)].DocEn);
 
 		cursorY += 32.0f;
-		const float docW = frame.W - 32.0f;
+		const float docW = area.W - rail;
 		std::string line1 = doc;
 		std::string line2;
 		if (!doc.empty() && ctx.MeasureTextWidth(doc, 12.0f) > docW)
@@ -906,14 +822,19 @@ void MaterialEditorPanel::DrawTemplateModal(Wui::WuiContext& ctx, PanelHost& hos
 		Wui::Tooltip(ctx, preserveRect, Wui::Tr("panel.material.template.preserve.tooltip",
 			"Keep assigned texture maps and base color RGB; uncheck to reset to template defaults."));
 
+		Wui::EndScrollArea(ctx);
+		if (rail > 0.0f) Wui::ScrollBar(ctx, Wui::HashId("material.template.bar"),
+			{ area.X + area.W - rail, area.Y, rail, area.H }, contentH, area.H, m_TemplateScroll, theme, false);
+		const bool canApply = !templates.empty() && !host.IsReadOnlyMode() && m_SaveAsSource == DraftAssetKey(m_Path)
+			&& m_SaveAsSerial == m_EditSerial;
 		const Wui::ModalResult result = Wui::ModalFooter(ctx, frame,
 			Wui::Tr("panel.material.template.apply", "Apply Template"),
 			Wui::Tr("panel.material.template.cancel", "Cancel"),
 			Wui::HashId("material.template.ok"), Wui::HashId("material.template.cancel"),
-			!templates.empty(), theme);
+			canApply, theme);
 
 		bool closeRequested = false;
-		if (result == Wui::ModalResult::Confirm && !justOpened && !templates.empty())
+		if (result == Wui::ModalResult::Confirm && !justOpened && canApply)
 		{
 			const MaterialTemplateDesc& chosen = templates[static_cast<size_t>(idx)];
 			if (MaterialLibrary::ApplyTemplate(*m_Material, chosen.Id, m_TemplatePreserveAppearance))

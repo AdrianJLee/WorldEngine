@@ -36,6 +36,11 @@ namespace World
 		void Invalidate(PathId path);
 		void Invalidate(const std::string& logicalPath);
 
+		// Render-thread versioning. The fast check is global; only a path
+		// actually sampled by the draw can force a descriptor rewrite.
+		uint64_t InvalidationVersion() const { return m_InvalidationVersion; }
+		bool InvalidatedSince(const std::string& logicalPath, uint64_t version) const;
+
 		//
 		//
 		void RequestAsync(PathId path, bool srgb);
@@ -88,23 +93,27 @@ namespace World
 			return (static_cast<std::uint64_t>(path.Value) << 1) | (srgb ? 1ull : 0ull);
 		}
 
+		uint64_t m_InvalidationVersion = 1;
+		uint64_t m_ClearVersion = 1;
+		std::unordered_map<uint32_t, uint64_t> m_PathVersions;
 		std::unordered_map<std::uint64_t, Entry> m_Entries;
 		std::unordered_map<std::uint64_t, Rhi::Handle<Rhi::Texture>> m_ThumbEntries;
 		std::unordered_set<std::uint64_t> m_ThumbFailed;
 		std::unordered_map<std::string, Rhi::Handle<Rhi::Sampler>> m_Samplers;
 
-		void Publish(PathId path, bool srgb, AsyncResult result);
-		void PublishThumbnail(PathId path, uint32_t maxEdge, AsyncResult result);
+		void Publish(PathId path, bool srgb, uint64_t request, AsyncResult result);
+		void PublishThumbnail(PathId path, uint32_t maxEdge, uint64_t request, AsyncResult result);
 		Rhi::Handle<Rhi::Texture> Upload(PathId path, AsyncResult& result, Entry& out,
 			uint32_t maxEdge = 0);
 
 		mutable std::mutex m_AsyncMutex;
 		std::unordered_map<std::uint64_t, AsyncResult> m_AsyncResults;
 		std::vector<PathId> m_AsyncReady;
-		std::unordered_set<std::uint64_t> m_AsyncPending;
+		uint64_t m_NextRequest = 0;
+		std::unordered_map<std::uint64_t, uint64_t> m_AsyncPending;
 		std::unordered_map<std::uint64_t, AsyncResult> m_ThumbAsyncResults;
 		std::vector<std::uint64_t> m_ThumbAsyncReady;
-		std::unordered_set<std::uint64_t> m_ThumbAsyncPending;
+		std::unordered_map<std::uint64_t, uint64_t> m_ThumbAsyncPending;
 		JobCounter m_InFlight;
 		void* m_Device = nullptr;
 	};

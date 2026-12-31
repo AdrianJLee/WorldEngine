@@ -6,6 +6,7 @@
 #include "World/Renderer/EditorCamera.h"
 #include "World/Scene/Components.h"
 #include "World/Scene/Entity.h"
+#include "World/Scene/MaterialSlotOverrides.h"
 #include "World/Scene/Scene.h"
 #include "World/Scene/SceneSerializer.h"
 #include "World/Gameplay/Prefab/Prefab.h"
@@ -126,14 +127,38 @@ namespace World::Level
 			return index;
 		}
 
-		void ApplyInlinePropertyOverrides(Scene& scene,
+		std::filesystem::path PrefabSource(Scene& scene, const std::string& logical,
+			const std::filesystem::path& contentRoot)
+		{
+			namespace fs = std::filesystem;
+			const auto relative = fs::u8path(logical).lexically_normal();
+			if (relative.empty() || relative.has_root_path() || *relative.begin() == ".."
+				|| logical.find(':') != std::string::npos)
+				return {};
+			if (scene.GetContext().Vfs().Exists(relative.generic_u8string()))
+				return relative;
+			if (contentRoot.empty())
+				return {};
+			std::error_code ec;
+			const auto root = fs::weakly_canonical(contentRoot, ec);
+			if (ec || root.empty())
+				return {};
+			const auto file = fs::weakly_canonical(root / relative, ec);
+			const auto inside = file.lexically_relative(root);
+			if (ec || inside.empty() || inside.has_root_path() || *inside.begin() == ".." || !fs::is_regular_file(file, ec))
+				return {};
+			return file;
+		}
+
+		bool ApplyInlinePropertyOverrides(Scene& scene,
 			const Gameplay::PendingPrefabInstanceRecord& block,
-			const std::unordered_map<Gameplay::PrefabLocalId, uint64_t>& mapping)
+			const std::unordered_map<Gameplay::PrefabLocalId, uint64_t>& mapping,
+			const std::vector<entt::entity>& subtree, std::string* error)
 		{
 			const Schema::SchemaRegistry& schemas = scene.GetContext().Schemas();
 			entt::registry& registry = scene.GetRegistry();
 			std::unordered_map<uint64_t, entt::entity> handlesByUuid;
-			for (const entt::entity handle : registry.view<UUIDComponent>())
+			for (const entt::entity handle : subtree)
 				handlesByUuid.emplace(static_cast<uint64_t>(registry.get<UUIDComponent>(handle).ID), handle);
 
 			Schema::YamlSchemaReader reader;
@@ -155,8 +180,18 @@ namespace World::Level
 					if (!schema || !schema->Storage)
 						continue;
 
-					if (!entity.HasComponent(schema->Storage->ComponentId))
+					if (schema->Id.Name == "World::MaterialSlotOverridesComponent")
+					{
+						if (!MaterialSlotStorage::ApplyDiff(entity, yamlFields, error))
+							return false;
 						continue;
+					}
+					if (!entity.HasComponent(schema->Storage->ComponentId))
+					{
+						if (!schema->Storage->Add || schema->NotInPrefab)
+							continue;
+						schema->Storage->Add(&entity);
+					}
 					void* rawInstance = entity.GetComponent(schema->Storage->ComponentId);
 					if (!rawInstance)
 						continue;
@@ -168,10 +203,12 @@ namespace World::Level
 					}
 					catch (const std::exception& e)
 					{
-						WLD_CORE_WARN("ApplyInlinePropertyOverrides: failed to parse '{0}': {1}", compName, e.what());
+						if (error) *error = "Invalid prefab component '" + compName + "': " + e.what();
+						return false;
 					}
 				}
 			}
+			return true;
 		}
 	}
 
@@ -1013,7 +1050,7 @@ namespace World::Level
 		for (Gameplay::PrefabInstanceRecord& record : scene.PrefabInstances())
 		{
 			record.SparsePlacement = false;
-			if (!record.IsValid() || record.PrefabPath.empty() || contentRoot.empty())
+			if (!record.IsValid() || record.PrefabPath.empty())
 				continue;
 			if (!registry.valid(record.Root))
 				continue;
@@ -1022,10 +1059,8 @@ namespace World::Level
 			if (!cache.Loaded)
 			{
 				cache.Loaded = true;
-				const std::filesystem::path prefabPath =
-					contentRoot / std::filesystem::u8path(record.PrefabPath);
-				std::error_code ec;
-				if (!std::filesystem::is_regular_file(prefabPath, ec))
+				const auto prefabPath = PrefabSource(scene, record.PrefabPath, contentRoot);
+				if (prefabPath.empty())
 				{
 					cache.Failed = true;
 					WLD_CORE_WARN("LevelPackage: prefab '{0}' cannot be resolved under '{1}'; "
@@ -1036,7 +1071,7 @@ namespace World::Level
 				{
 					const Ref<Scene> staging = CreateRef<Scene>(scene.GetContext());
 					SceneSerializer serializer(staging);
-					if (!serializer.Deserialize(prefabPath.string()))
+					if (!serializer.Deserialize(prefabPath.generic_u8string()))
 					{
 						cache.Failed = true;
 					}
@@ -1077,6 +1112,38 @@ namespace World::Level
 					"writing every entity of the instance (dense)",
 					record.PrefabPath, order.size(), cache.Order.size());
 				continue;
+			}
+			// Use local identities before comparing shape. Sibling order can change
+			// during a reload without changing any parent/child relationship.
+			std::unordered_map<uint64_t, uint64_t> placedToLocal;
+			for (const auto& [local, placed] : record.EntityMapping)
+				placedToLocal.emplace(placed, local);
+			std::unordered_map<uint64_t, entt::entity> byLocalId;
+			for (const auto placed : order)
+			{
+				const auto* uuid = registry.try_get<UUIDComponent>(placed);
+				const auto mapped = uuid ? placedToLocal.find(static_cast<uint64_t>(uuid->ID)) : placedToLocal.end();
+				const auto local = mapped == placedToLocal.end()
+					? MaterialSlotStorage::TemplateId(Entity(&scene, placed)) : mapped->second;
+				if (local)
+					byLocalId.emplace(local, placed);
+			}
+			if (!byLocalId.empty())
+			{
+				std::vector<entt::entity> matched;
+				for (const auto handle : cache.Order)
+				{
+					const auto& uuid = cache.StagingScene->GetRegistry().get<UUIDComponent>(handle);
+					const auto it = byLocalId.find(static_cast<uint64_t>(uuid.ID));
+					if (it != byLocalId.end())
+						matched.push_back(it->second);
+				}
+				if (matched.size() != order.size() || matched.front() != record.Root)
+				{
+					WLD_CORE_WARN("LevelPackage: prefab '{0}' no longer has a unique entity mapping; writing dense", record.PrefabPath);
+					continue;
+				}
+				order = std::move(matched);
 			}
 			if (SubtreeShape(registry, order) != cache.Shape)
 			{
@@ -1132,6 +1199,15 @@ namespace World::Level
 				m_Impl->CaptureError = "Could not capture an entity: " + documentError;
 				return;
 			}
+			// Only the package omits the dense root copy. Command/undo snapshots
+			// must still contain complete entity values outside template staging.
+			if (const auto* prefab = scene.FindPrefabInstance(handle); prefab && prefab->SparsePlacement
+				&& entity.HasComponent<MaterialSlotOverridesComponent>())
+			{
+				auto root = YAML::Load(descriptor.DocumentYaml);
+				root["Entities"][0].remove("World::MaterialSlotOverridesComponent");
+				descriptor.DocumentYaml = YAML::Dump(root);
+			}
 			descriptor.RefreshDerivedFromDocument();
 			m_Impl->Entities.push_back(std::move(descriptor));
 		}
@@ -1142,7 +1218,7 @@ namespace World::Level
 		outState = InstantiateState {};
 		outState.TargetScene = CreateRef<Scene>(context);
 		outState.ContentRoot = ContentDir().parent_path().parent_path();
-		outState.PrefabsDone = outState.ContentRoot.empty() || m_Impl->Entities.empty();
+		outState.PrefabsDone = m_Impl->Entities.empty();
 		outState.Finalized = false;
 		return outState.TargetScene != nullptr;
 	}
@@ -1168,40 +1244,13 @@ namespace World::Level
 		while (!state.PrefabsDone && state.PrefabIndex < m_Impl->Entities.size())
 		{
 			const EntityDescriptor& descriptor = m_Impl->Entities[state.PrefabIndex++];
-			if (!descriptor.DocumentYaml.empty())
+			std::string error;
+			if (!Gameplay::StagePrefabDocument(scene, descriptor.DocumentYaml, state.ContentRoot, &error))
 			{
-				Gameplay::PendingPrefabInstanceRecord block;
-				if (SceneSerializer::ReadPrefabBlock(descriptor.DocumentYaml, &block) && !block.PrefabPath.empty())
-				{
-					const std::filesystem::path prefabPath =
-						state.ContentRoot / std::filesystem::u8path(block.PrefabPath);
-					std::error_code ec;
-					if (!std::filesystem::is_regular_file(prefabPath, ec))
-					{
-						WLD_CORE_WARN("LevelPackage '{0}': sparse instance references missing prefab '{1}'; "
-							"only the entities that have their own document will load",
-							m_Impl->Id, block.PrefabPath);
-					}
-					else if (block.Version == 2 || !block.EntityMapping.empty())
-					{
-						std::unordered_map<Gameplay::PrefabLocalId, uint64_t> mapping = block.EntityMapping;
-						const Gameplay::PrefabInstanceResult staged = Gameplay::InstantiateFromFileWithMapping(
-							prefabPath, scene, entt::null, mapping, block.StructuralOverrides.Tombstones);
-						if (staged.IsValid())
-							ApplyInlinePropertyOverrides(scene, block, mapping);
-						else
-							WLD_CORE_WARN("LevelPackage '{0}': failed to rebuild sparse V2 instance from '{1}'",
-								m_Impl->Id, block.PrefabPath);
-					}
-					else if (!block.EntityUuids.empty())
-					{
-						const Gameplay::PrefabInstanceResult staged = Gameplay::InstantiateFromFileWithIds(
-							prefabPath, scene, entt::null, block.EntityUuids);
-						if (!staged.IsValid())
-							WLD_CORE_WARN("LevelPackage '{0}': failed to rebuild sparse instance from '{1}'",
-								m_Impl->Id, block.PrefabPath);
-					}
-				}
+				WLD_CORE_ERROR("LevelPackage '{0}': {1}", m_Impl->Id, error);
+				state.TargetScene.reset();
+				state.Finalized = true;
+				return true;
 			}
 			if (state.PrefabIndex >= m_Impl->Entities.size())
 				state.PrefabsDone = true;
@@ -1231,6 +1280,13 @@ namespace World::Level
 				SceneSerializer::MergeEntityDocuments(scene, batchDocs, /*overwriteExisting*/ true, &mergeError);
 				if (!mergeError.empty())
 				{
+					if (mergeError == "Invalid component data: World::MaterialSlotOverridesComponent")
+					{
+						WLD_CORE_ERROR("LevelPackage '{0}': {1}", m_Impl->Name, mergeError);
+						state.TargetScene.reset();
+						state.Finalized = true;
+						return true;
+					}
 					WLD_CORE_WARN("LevelPackage '{0}': Failed to merge partial entity documents: {1}", m_Impl->Name, mergeError);
 				}
 			}
@@ -1267,6 +1323,56 @@ namespace World::Level
 			return nullptr;
 		StepInstantiate(state, 0u, 0.0);
 		return state.TargetScene;
+	}
+}
+
+namespace World::Gameplay
+{
+	bool StagePrefabDocument(Scene& destination, const std::string& documentYaml,
+		const std::filesystem::path& contentRoot, std::string* error)
+	{
+		if (error) error->clear();
+		if (documentYaml.find("Prefab") == std::string::npos)
+			return true;
+		PendingPrefabInstanceRecord block;
+		std::vector<entt::entity> subtree;
+		try
+		{
+			if (!SceneSerializer::ReadPrefabBlock(documentYaml, &block)
+				|| (block.EntityMapping.empty() && block.EntityUuids.empty()))
+				return true;
+			const auto path = Level::PrefabSource(destination, block.PrefabPath, contentRoot);
+			if (path.empty())
+				throw std::runtime_error("template not found in mounted content or the level content root");
+			auto mapping = block.EntityMapping;
+			std::unordered_set<uint64_t> placedIds;
+			for (const auto& [local, placed] : mapping)
+				if (!local || !placed || !placedIds.insert(placed).second)
+					throw std::runtime_error("invalid or duplicate template mapping");
+			if (!mapping.empty() && !placedIds.count(block.RootUuid))
+				throw std::runtime_error("root UUID missing from template mapping");
+			auto staged = !mapping.empty()
+				? InstantiateFromFileWithMapping(path, destination, entt::null, mapping, block.StructuralOverrides.Tombstones)
+				: InstantiateFromFileWithIds(path, destination, entt::null, block.EntityUuids);
+			if (!staged.IsValid())
+				throw std::runtime_error("could not instantiate template");
+			FlattenInstanceSubtree(destination.GetRegistry(), staged.Root, subtree);
+			if (static_cast<uint64_t>(staged.Root.GetComponent<UUIDComponent>().ID) != block.RootUuid)
+				throw std::runtime_error("template root no longer matches the instance root");
+			std::string detail;
+			if (!Level::ApplyInlinePropertyOverrides(destination, block, mapping, subtree, &detail))
+				throw std::runtime_error(detail);
+			return true;
+		}
+		catch (const std::exception& exception)
+		{
+			auto& registry = destination.GetRegistry();
+			for (auto it = subtree.rbegin(); it != subtree.rend(); ++it)
+				if (registry.valid(*it))
+					registry.destroy(*it);
+			if (error) *error = "Sparse prefab '" + block.PrefabPath + "': " + exception.what();
+			return false;
+		}
 	}
 }
 

@@ -2,11 +2,16 @@
 #include "World/Level/Cooking/LevelCooker.h"
 
 #include "World/Level/Core/ChunkIndex.h"
+#include "World/Gameplay/Prefab/PrefabTypes.h"
+#include "World/Scene/SceneSerializer.h"
 #include <yaml-cpp/yaml.h>
 #include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <fstream>
+#include <limits>
+#include <stdexcept>
+#include <unordered_set>
 #include <vector>
 
 namespace World::Level
@@ -112,6 +117,15 @@ namespace World::Level
 			}
 
 			std::vector<ChunkBucket> chunkBuckets;
+			// Sparse template children are owned by the root chunk. Reject
+			// ambiguities before writing any index or splitting across cells.
+			std::unordered_set<uint64_t> reservedIds;
+			for (size_t i = 0; i < package.GetEntityCount(); ++i)
+			{
+				const auto& entity = package.GetEntity(i);
+				if (entity.EntityUUID && !reservedIds.insert(entity.EntityUUID).second)
+					throw std::runtime_error("Repeated entity UUID: " + std::to_string(entity.EntityUUID));
+			}
 
 			for (size_t i = 0; i < package.GetEntityCount(); ++i)
 			{
@@ -123,6 +137,30 @@ namespace World::Level
 					entity.Name.find("[EditorOnly]") != std::string::npos)
 					continue;
 
+				Gameplay::PendingPrefabInstanceRecord placement;
+				if (SceneSerializer::ReadPrefabBlock(entity.DocumentYaml, &placement) &&
+					(!placement.EntityMapping.empty() || !placement.EntityUuids.empty()))
+				{
+					if (!placement.RootUuid || placement.RootUuid != entity.EntityUUID || placement.PrefabPath.empty())
+						throw std::runtime_error("Invalid sparse prefab placement: " + entity.Name);
+					bool foundRoot = false;
+					const auto reserve = [&](uint64_t uuid)
+					{
+						if (uuid == placement.RootUuid && !foundRoot) foundRoot = true;
+						else if (!uuid || !reservedIds.insert(uuid).second)
+							throw std::runtime_error("Conflicting prefab entity UUID: " + std::to_string(uuid));
+					};
+					if (!placement.EntityMapping.empty())
+					{
+						for (const auto& [local, uuid] : placement.EntityMapping)
+						{
+							if (!local) throw std::runtime_error("Empty prefab local ID: " + entity.Name);
+							reserve(uuid);
+						}
+					}
+					else for (const auto uuid : placement.EntityUuids) reserve(uuid);
+					if (!foundRoot) throw std::runtime_error("Prefab mapping has no root: " + entity.Name);
+				}
 				uint64_t chunkId = entity.ChunkID;
 				if (chunkId == 0)
 				{
@@ -242,6 +280,8 @@ namespace World::Level
 					{
 						const auto& ent = package.GetEntity(indices[r]);
 						documents[r].EntityUUID = ent.EntityUUID;
+						if (ent.DocumentYaml.size() > std::numeric_limits<uint32_t>::max())
+							throw std::runtime_error("Entity document too large: " + ent.Name);
 						documents[r].Size = static_cast<uint32_t>(ent.DocumentYaml.size());
 					}
 					size_t cursor = 0;
@@ -292,6 +332,7 @@ namespace World::Level
 				if (!blob.empty())
 					fout.write(blob.data(), static_cast<std::streamsize>(blob.size()));
 				fout.close();
+				if (!fout) throw std::runtime_error("Could not finish chunk file: " + chunkFilePath.u8string());
 
 				ChunkIndexEntry indexEntry;
 				indexEntry.ChunkID = chunkId;

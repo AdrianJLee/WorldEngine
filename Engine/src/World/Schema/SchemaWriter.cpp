@@ -229,6 +229,22 @@ namespace World::Schema
 
 	bool YamlSchemaReader::ReadFields(const TypeSchema& schema, void* instance, const YAML::Node& node)
 	{
+		if (schema.Id.Name == "World::MaterialSlotOverridesComponent")
+		{
+			// A malformed array must not be interpreted as an intentional removal.
+			if (!instance || !node.IsMap() || schema.Fields.size() != 1)
+				return false;
+			const auto& field = schema.Fields.front();
+			const auto records = node[field.Name];
+			if (!field.Set || !records || !records.IsSequence())
+				return false;
+			Value value;
+			bool valid = false;
+			return Guard([&] {
+				valid = ReadFieldValue(field, &value, records);
+				if (valid) field.Set(instance, value);
+			}) && valid;
+		}
 		for (const FieldSchema& field : schema.Fields)
 		{
 			if (field.Meta.Transient)
@@ -327,7 +343,7 @@ namespace World::Schema
 		if (!outValue || !node || node.IsNull())
 			return false;
 		if (field.Collection != CollectionKind::None)
-			return ReadElementValue(field, node, outValue);
+			return ReadContainerValue(field, node, outValue);
 		if (field.K == Kind::Object)
 		{
 			const TypeSchema* nested = field.GetNested ? field.GetNested() : nullptr;
@@ -386,7 +402,8 @@ namespace World::Schema
 				Value item;
 				if (!ReadElementValue(field, entry.second, &item))
 					return false;
-				fields.emplace(entry.first.as<std::string>(), std::move(item));
+				if (!fields.emplace(entry.first.as<std::string>(), std::move(item)).second)
+					return false;
 			}
 			*outValue = Value(std::move(fields));
 			return true;
@@ -397,6 +414,15 @@ namespace World::Schema
 	bool YamlSchemaReader::ReadStructValue(const TypeSchema& type, const YAML::Node& node, Value* outValue)
 	{
 		if (!outValue || !node.IsMap())
+			return false;
+		if (type.Id.Name == "World::MaterialSlotRecord")
+		{
+			for (const auto* name : {"Skinned", "MeshIndex", "Slot", "ModelPath", "SlotPath"})
+				if (!node[name] || !node[name].IsScalar()) return false;
+			for (const auto* name : {"Fields", "Params"})
+				if (node[name] && !node[name].IsMap()) return false;
+		}
+		if (type.Id.Name == "World::MaterialSlotParameter" && (!node["Value"] || !node["Value"].IsScalar()))
 			return false;
 		ValueMap fields;
 		for (const FieldSchema& child : type.Fields)

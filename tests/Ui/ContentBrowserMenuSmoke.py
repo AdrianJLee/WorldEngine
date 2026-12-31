@@ -39,7 +39,8 @@ def wait(description, probe, timeout=6):
 
 @contextmanager
 def editor(exe, project, out, label, width=1920, restore_layout=None, ui_scale=1, language=None, height=1080,
-           interrupt_for_recovery=False, vs_dry_run=False, use_saved_restore_mode=False, trace_ui=False):
+           interrupt_for_recovery=False, vs_dry_run=False, use_saved_restore_mode=False, trace_ui=False,
+           ui_theme=None):
     # A full-width browser lets the same asset grid exercise both window edges.
     layout = out / (label + ".layout.json")
     layout.write_text(json.dumps({"version": 2, "root": {
@@ -57,6 +58,8 @@ def editor(exe, project, out, label, width=1920, restore_layout=None, ui_scale=1
                WLD_MCP_AUTO_LAUNCH="0", WLD_PROJECT_DIR=str(project))
     if language:
         env["WLD_LANG"] = language
+    if ui_theme:
+        env["WLD_UI_THEME"] = ui_theme
     if vs_dry_run:
         env["WLD_VS_DRYRUN"] = "1"
     if trace_ui:

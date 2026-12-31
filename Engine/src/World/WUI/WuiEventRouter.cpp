@@ -109,6 +109,11 @@ namespace World::Wui
 			if (captured)
 			{
 				m_Edges.push_back({ captured, button, event.Kind, event.Position, m_Double[button] });
+				// A panel may coalesce several live widget updates into a single
+				// document edit. Losing capture must not look like a normal release
+				// to that panel. Keep the event out of the panel under the cursor.
+				if (cancel && m_HeldPanel[button])
+					m_PanelInput[m_HeldPanel[button]].Events.push_back(event);
 				const bool dragged = dragRelease && hit && hit->Intent == WuiTargetIntent::Activate;
 				if (!cancel && !dragged && captured == target)
 					m_Activations.push_back({ captured, hit->Id, button, hit->Scope, hit->Owner });

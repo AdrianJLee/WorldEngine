@@ -1,5 +1,6 @@
 #include "WuiWidgets_Internal.h"
 #include "World/WUI/WuiResetField.h"
+#include "World/WUI/Widgets/WuiColorChannels.h"
 #include "World/WUI/WuiTree.h"
 #include "World/WUI/WuiWidget.h"
 #include "World/WUI/WuiTextLayout.h"
@@ -790,8 +791,11 @@ bool ColorField(WuiContext& ctx, WuiId id, const WuiRect& rect, glm::vec4& rgba,
 		ctx.Commands().push_back({ WuiDrawKind::RectOutline, rect,
 			focused ? theme.Accent : theme.Border, 3.0f, focused ? 1.5f : 1.0f });
 
-		const WuiRect swatch { rect.X + kColorSwatchInset, rect.Y + kColorSwatchInset, kColorSwatchWidth,
-			std::max(0.0f, rect.H - kColorSwatchInset * 2.0f) };
+		const float swatchH = std::max(0.0f, rect.H - kColorSwatchInset * 2.0f);
+		const float swatchRoom = rect.W - kColorSwatchInset - 2.f * theme.PadSmall
+			- ctx.MeasureTextWidth(canonical, theme.FontSizeBody);
+		const WuiRect swatch { rect.X + kColorSwatchInset, rect.Y + kColorSwatchInset,
+			std::max(kColorSwatchWidth, std::min(swatchH, swatchRoom)), swatchH };
 		ctx.Commands().push_back({ WuiDrawKind::Rect, swatch, theme.ButtonBg, theme.Radius });
 		for (int cx = 0; kColorCheckerSize * static_cast<float>(cx) < swatch.W; ++cx)
 		{
@@ -838,9 +842,13 @@ bool ColorField(WuiContext& ctx, WuiId id, const WuiRect& rect, glm::vec4& rgba,
 			return false;
 		}
 
-		ctx.PushOverlay();
-		WuiRect panel { rect.X, rect.Y + rect.H + 2.0f, kColorPopupWidth, kColorPopupHeight };
+		// The picker may extend outside the scroll area that owns the field.
+		// Use window coordinates for both visual and input clipping.
+		WuiDeferredPopupScope popup(ctx);
 		const float viewportHeight = ctx.Input().ViewportSize.y;
+		const float height = std::clamp(viewportHeight - theme.Pad,
+			kColorPopupHeight - kColorSvHeight + 48.f, kColorPopupHeight);
+		WuiRect panel { rect.X, rect.Y + rect.H + 2.0f, kColorPopupWidth, height };
 		if (panel.Y + panel.H > viewportHeight)
 			panel.Y = rect.Y - panel.H - 2.0f;
 		panel.Y = std::max(4.0f, std::min(panel.Y, std::max(4.0f, viewportHeight - panel.H - 4.0f)));
@@ -869,7 +877,7 @@ bool ColorField(WuiContext& ctx, WuiId id, const WuiRect& rect, glm::vec4& rgba,
 		}
 		const glm::vec3 hueColor = HsvToColor({ state.H, 1.0f, 1.0f });
 		const WuiRect svRect { panel.X + theme.Pad, panel.Y + theme.Pad,
-			panel.W - theme.Pad * 2.0f, kColorSvHeight };
+			panel.W - theme.Pad * 2.0f, kColorSvHeight - (kColorPopupHeight - height) };
 		{
 			WuiDrawCommand gradient;
 			gradient.Kind = WuiDrawKind::Gradient;
@@ -1066,7 +1074,6 @@ bool ColorField(WuiContext& ctx, WuiId id, const WuiRect& rect, glm::vec4& rgba,
 			ctx.PushHoverBlocker(panel);
 			ctx.RegisterOverlayRect(panel);
 		}
-		ctx.PopOverlay();
 		return changed;
 	}
 
@@ -1404,6 +1411,16 @@ bool Vec3Field(WuiContext& ctx, WuiId id, const WuiRect& rect, glm::vec3& value,
 			kVec3AxisLabels, speed, minValue, maxValue, theme, layout);
 	}
 
+
+bool ColorChannels(WuiContext& ctx, WuiId id, const WuiRect& rect, glm::vec3& value,
+	float step, float upper, const WuiTheme& theme)
+{
+	// Keep the vector editing session (including uncommitted text) and the
+	// component IDs stable. Linear emission can exceed 1.0.
+	static const char* const channels[] = { "R", "G", "B" };
+	return VecFieldCore(ctx, id, rect, &value[0], 3, 3, "vec3-field", "vec3-axis",
+		channels, step, 0.f, upper, theme, 0);
+}
 
 bool Vec4Field(WuiContext& ctx, WuiId id, const WuiRect& rect, glm::vec4& value, float speed, float minValue, float maxValue, const WuiTheme& theme, int layout){
 		return VecFieldCore(ctx, id, rect, &value[0], 4, 2, "vec4-field", "vec4-axis",

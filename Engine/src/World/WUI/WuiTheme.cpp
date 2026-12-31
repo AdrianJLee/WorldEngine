@@ -38,7 +38,7 @@ namespace World::Wui
 			theme.TextMuted = { 0.353f, 0.392f, 0.447f, 1.0f };     // #5A6472
 			theme.TextDisabled = { 0.604f, 0.639f, 0.686f, 1.0f };  // #9AA3AF
 			theme.Accent = { 0.184f, 0.435f, 0.922f, 1.0f };        // #2F6FEB
-			theme.Success = { 0.106f, 0.620f, 0.259f, 1.0f };       // #1B9E42
+			theme.Success = { 0.078f, 0.490f, 0.216f, 1.0f };       // #147D37
 			theme.Warning = { 0.706f, 0.478f, 0.031f, 1.0f };       // #B47A08
 			theme.Danger = { 0.839f, 0.196f, 0.192f, 1.0f };        // #D63231
 			theme.Selection = { 0.184f, 0.435f, 0.922f, 0.18f };

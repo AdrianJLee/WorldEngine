@@ -20,6 +20,7 @@
 #include <filesystem>
 #include <glm/glm.hpp>
 #include <glm/gtc/quaternion.hpp>
+#include <map>
 #include <string>
 #include <unordered_map>
 
@@ -589,6 +590,61 @@ namespace World
 		if (lower == "plane" || lower == "2")  { *out = MeshRendererComponent::PrimitiveShape::Plane;  return true; }
 		return false;
 	}
+
+	// Schema transfer values only. The ECS component below owns no containers.
+	struct MaterialSlotParameter
+	{
+		std::string Type, Value, ShaderPath;
+		WE_SCHEMA_BODY(World, MaterialSlotParameter, Struct)
+			WE_FIELD(Type, String, Doc("Shader declaration type when this parameter was edited."));
+			WE_FIELD(Value, String, Doc("Explicit parameter value, including an empty texture path."));
+			WE_FIELD(ShaderPath, String, Doc("Original declaring shader, used to isolate incompatible parameters."));
+		WE_SCHEMA_END
+	};
+
+	struct MaterialSlotRecord
+	{
+		uint64_t ModelId = 0, SlotId = 0, MaterialId = 0, SlotLayout = 0;
+		std::string ModelPath, SlotPath, MaterialPath;
+		std::map<std::string, std::string> Fields;
+		std::map<std::string, MaterialSlotParameter> Params;
+		int32_t MeshIndex = 0, Slot = -1;
+		bool Skinned = false;
+
+		WE_SCHEMA_BODY(World, MaterialSlotRecord, Struct)
+			WE_FIELD(Skinned, Bool, Default(false));
+			WE_FIELD(MeshIndex, Int32, Default(0));
+			WE_FIELD(Slot, Int32, Default(-1), Doc("Original index, or -1 for an unslotted mesh."));
+			WE_FIELD(ModelPath, String);
+			WE_FIELD(ModelId, UInt64);
+			WE_FIELD(SlotPath, String);
+			WE_FIELD(SlotId, UInt64);
+			WE_FIELD(SlotLayout, UInt64, Doc("Ordered slot signature for an explicitly bound ambiguous slot."));
+			WE_FIELD(MaterialPath, String);
+			WE_FIELD(MaterialId, UInt64);
+			WE_FIELD(Fields, Map, Of(String), Doc("Explicit material fields keyed by material document field name."));
+			WE_FIELD(Params, Map, Of(MaterialSlotParameter), Doc("Typed shader parameter overrides."));
+		WE_SCHEMA_END
+	};
+
+	struct MaterialSlotHandle
+	{
+		Entity Owner;
+	};
+
+	struct MaterialSlotOverridesComponent
+	{
+		MaterialSlotHandle Records;
+		WE_SCHEMA_BODY(World, MaterialSlotOverridesComponent, Component)
+			WE_SCHEMA_META(Category("Rendering"),
+				Doc("Per-mesh material assignments and sparse local overrides. Unmatched slots are retained for rebinding."))
+			WE_FIELD(Records, Array, Of(MaterialSlotRecord), Id(0x4D534C4F54530001),
+				Doc("Material slots owned by this entity, independent of the shared material and other instances."));
+		WE_SCHEMA_END
+	};
+	static_assert(sizeof(MaterialSlotHandle) == 16 && offsetof(MaterialSlotHandle, Owner) == 0);
+	static_assert(sizeof(MaterialSlotOverridesComponent) == 16 && offsetof(MaterialSlotOverridesComponent, Records) == 0);
+	static_assert(std::is_trivially_copyable_v<MaterialSlotOverridesComponent>);
 
 	struct SkinnedMeshRendererComponent
 	{

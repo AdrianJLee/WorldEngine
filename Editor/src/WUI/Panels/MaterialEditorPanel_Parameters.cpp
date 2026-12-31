@@ -1,13 +1,17 @@
 #include "MaterialEditorPanel_Internal.h"
+#include "WUI/Common/AssetReferenceField.h"
 #include "WUI/Common/PanelTargets.h"
 #include "World/WUI/WuiComponentRegistry.h"
+#include "World/WUI/Widgets/WuiColorChannels.h"
 
 #include <optional>
+#include <set>
 
 namespace World
 {
-
 using namespace MaterialEditorPanelDetail;
+
+#include "MaterialEditorPanel_Validation.inl"
 
 namespace
 {
@@ -42,32 +46,10 @@ namespace
 				case MaterialField::WrinkleNormalTexture: material->SetWrinkleNormalTexture(*next); break;
 				default: return;
 			}
+			material->OverrideField(field);
 		}
-		// The document owns this change. It must not leak into the scene command history.
 		material->MarkDirty();
 		Editor::InvalidateTextureRefCatalog();
-	}
-
-	bool IsV4CharacterField(const std::string& key, MaterialField* outField = nullptr)
-	{
-		struct V4Entry { const char* Key; MaterialField Field; };
-		static const V4Entry kV4Entries[] = {
-			{ "sss_scatter_radius", MaterialField::SssScatterRadius },
-			{ "wrinkle_normal_tex", MaterialField::WrinkleNormalTexture },
-			{ "wrinkle_strength", MaterialField::WrinkleStrength },
-			{ "iris_refraction_depth", MaterialField::IrisRefractionDepth },
-			{ "iris_limbus_darkening", MaterialField::IrisLimbusDarkening },
-		};
-		for (const V4Entry& entry : kV4Entries)
-		{
-			if (key == entry.Key)
-			{
-				if (outField)
-					*outField = entry.Field;
-				return true;
-			}
-		}
-		return false;
 	}
 
 	RowControl RowControlForParam(const std::string& key)
@@ -78,16 +60,6 @@ namespace
 			|| key == "iris_refraction_depth" || key == "iris_limbus_darkening")
 			return RowControl::DragBar;
 		return RowControlFor(key);
-	}
-
-	const std::string& InheritedParamValue(const Material& material, const MaterialParamDecl& decl)
-	{
-		// Match ResolvedParamValue after RevertParam. If no ancestor overrides
-		// this name, the shader declaration on the current material wins.
-		for (const Material* parent = material.ResolvedParent().get(); parent; parent = parent->ResolvedParent().get())
-			if (const auto* value = parent->FindParamOverride(decl.Name))
-				return *value;
-		return decl.Default;
 	}
 
 	std::string ShaderResetText(const MaterialParamDecl& decl, const std::string& value)
@@ -110,640 +82,643 @@ namespace
 			const auto& color = desc.BaseColor;
 			return Wui::FormatComponentColor({ color.r, color.g, color.b, color.a });
 		}
-		return MaterialIO::FormatFieldValue(desc, field);
+		return FieldDisplayText(desc, field);
+	}
+
+	std::string FieldHelp(const std::string& label, const std::string& doc)
+	{
+		// Some localized descriptions already include the full title.
+		if (doc.empty()) return label;
+		if (label.empty() || doc == label || doc.compare(0, label.size() + 1, label + "\n") == 0) return doc;
+		return label + "\n" + doc;
+	}
+
+	constexpr float kFieldLine = 32.0f;
+	constexpr float kFieldHeight = 24.0f;
+	constexpr float kFieldNote = 20.0f;
+	constexpr float kFieldGap = 4.0f;
+	constexpr float kFieldInset = 16.0f;
+	constexpr float kSectionBar = 28.0f;
+	constexpr float kChildIndent = 12.0f;
+	// SplitResetField reserves at most half the box plus a 1 px separator.
+	// A square field deliberately suppresses the selector's regular drop arrow.
+	constexpr float kTextureButtonWidth = 2.f * (kFieldHeight + 1.f);
+
+	// Measure once against the unfiltered column. Typing a query must never move a slider.
+	float FieldLabelWidth(float width)
+	{
+		return std::clamp(std::round((width + 2.f * kFieldInset + 8.f) * .28f / 4.f) * 4.f, 92.f, 128.f);
+	}
+
+	// The keyboard step is 1% of the range. Keep binary round-off out of the
+	// hint without changing the precision of stored or edited parameter values.
+	std::string FieldStepText(float low, float high)
+	{
+		char text[32] {};
+		std::snprintf(text, sizeof(text), "%.6g", (static_cast<double>(high) - low) * .01);
+		return text;
+	}
+
+	std::string ShortFieldLabel(const std::string& key, const std::string& label)
+	{
+		if (key == "mr_tex") return Wui::Tr("panel.material.fields.short_mr", "Metal / Rough Map");
+		if (key == "occ_tex") return Wui::Tr("panel.material.fields.short_ao", "Occlusion Map");
+		if (key == "clearcoat") return Wui::Tr("panel.material.fields.short_coat", "Clear Coat");
+		if (key == "height_tex") return Wui::Tr("panel.material.fields.short_height", "Height Map");
+		if (key == "subsurface") return Wui::Tr("panel.material.fields.short_subsurface", "Subsurface");
+		if (key == "sheen") return Wui::Tr("panel.material.fields.short_sheen", "Sheen");
+		if (key == "alpha_cutoff") return Wui::Tr("panel.material.fields.short_cutoff", "Alpha Cutoff");
+		return label;
+	}
+
+	// The links are also used to keep prerequisites visible in filtered results,
+	// even after changing one of them makes its dependent field editable.
+	const char* ParentField(const std::string& key)
+	{
+		if (key == "albedo") return "base";
+		if (key == "emissive_tex") return "emissive";
+		if (key == "alpha_cutoff") return "blend";
+		if (key == "occ_strength") return "occ_tex";
+		if (key == "height_scale") return "height_tex";
+		if (key == "clearcoat_roughness") return "clearcoat";
+		if (key == "iris_refraction_depth" || key == "iris_limbus_darkening") return "shading_model";
+		if (key == "subsurface_color" || key == "sss_scatter_radius" || key == "wrinkle_normal_tex"
+			|| key == "wrinkle_strength") return "subsurface";
+		return nullptr;
+	}
+
+	bool RequiresLighting(const std::string& key, const std::string& group)
+	{
+		return (group == "detail" && key != "shading_model") || key == "metallic" || key == "roughness" ||
+			key == "mr_tex" || key == "occ_tex" || key == "occ_strength";
+	}
+
+	void FieldMarker(Wui::WuiContext& ctx, const Wui::WuiTheme& theme, float x, float y,
+		bool overridden, bool inherited, bool warning)
+	{
+		if (!overridden && !inherited && !warning) return;
+		const auto color = warning ? theme.Warning : overridden ? theme.Accent : theme.BorderStrong;
+		Wui::PanelBackground(ctx, { x - theme.Pad, y + theme.PadSmall, 2.f,
+			kFieldHeight - 2.f * theme.PadSmall }, color, 1.f);
+	}
+
+	std::string GroupTitle(const std::string& key)
+	{
+		if (const auto* group = FindGroup(key)) return GroupLabel(*group);
+		return Wui::Tr("material.group.shader", "Shader Parameters");
+	}
+
+	// Optional project keys take precedence. Asset-authored text stays intact when
+	// the project has no translation. Standard names share the built-in glossary.
+	std::string ParameterLabel(const MaterialParamDecl& decl)
+	{
+		const auto key = "material.param." + decl.Name + ".label";
+		const auto& text = decl.Label.empty() ? decl.Name : decl.Label;
+		if (!Wui::LocalizationSource(key).empty()) return Wui::Tr(key, text);
+		for (int i = 0; i < kRowSpecCount; ++i)
+			if (text == kRowSpecs[i].LabelEn) return RowSpecText(i).Label;
+		if (text == "UV Scale") return Wui::Tr("panel.material.fields.uv", "UV Scale");
+		if (text == "Pattern Amount") return Wui::Tr("panel.material.fields.pattern_amount", "Pattern Amount");
+		if (text == "Pattern Scale") return Wui::Tr("panel.material.fields.pattern_scale", "Pattern Scale");
+		if (text == "Albedo") return Wui::Tr("panel.material.fields.albedo", "Albedo");
+		if (text == "Normal") return Wui::Tr("panel.material.fields.normal", "Normal");
+		if (text == "Tint") return Wui::Tr("panel.material.fields.tint", "Tint");
+		if (text == "Sheen Tint") return Wui::Tr("panel.material.fields.sheen_tint", "Sheen Tint");
+		if (text == "Shading Mode (0/1/2)") return Wui::Tr("panel.material.fields.mode", "Shading Mode (0/1/2)");
+		if (text == "Use Normal Map") return Wui::Tr("panel.material.fields.use_normal", "Use Normal Map");
+		if (text == "Emissive Power") return Wui::Tr("panel.material.fields.power", "Emissive Power");
+		if (text == "Emissive Tint") return Wui::Tr("panel.material.fields.emissive_tint", "Emissive Tint");
+		if (text == "Opacity") return Wui::Tr("panel.material.fields.opacity", "Opacity");
+		if (text == "Ambient Occlusion") return Wui::Tr("panel.material.fields.ao", "Ambient Occlusion");
+		if (text == "Vec4 Demo") return Wui::Tr("panel.material.fields.vec4", "Vec4 Demo");
+		return Wui::LocalizeLiteral(text);
+	}
+
+	std::string InactiveCondition(const std::string& key, const std::string& group, const MaterialDesc& desc)
+	{
+		if (desc.ShadingModel == MaterialShadingModel::Unlit && RequiresLighting(key, group))
+			return Wui::Tr("panel.material.fields.lit", "Requires a lit shading model");
+		if (key == "alpha_cutoff" && desc.BlendMode != MaterialBlendMode::Masked)
+			return Wui::Tr("panel.material.fields.masked", "Set Blend Mode to Masked");
+		if (key == "occ_strength" && desc.OcclusionTexture.empty())
+			return Wui::Tr("panel.material.fields.needs_ao", "Assign an occlusion map first");
+		if (key == "height_scale" && desc.HeightTexture.empty())
+			return Wui::Tr("panel.material.fields.needs_height", "Assign a height map first");
+		if (key == "clearcoat_roughness" && desc.ClearCoat <= 0.0f && desc.ShadingModel != MaterialShadingModel::Eye)
+			return Wui::Tr("panel.material.fields.needs_coat", "Requires Clear Coat above zero or the Eye model");
+		if ((key == "iris_refraction_depth" || key == "iris_limbus_darkening") &&
+			desc.ShadingModel != MaterialShadingModel::Eye)
+			return Wui::Tr("panel.material.fields.needs_eye", "Select the Eye shading model");
+		if ((key == "subsurface_color" || key == "sss_scatter_radius" || key == "wrinkle_normal_tex" || key == "wrinkle_strength") &&
+			desc.ShadingModel != MaterialShadingModel::SubsurfaceSkin && desc.Subsurface <= 0.0f)
+			return Wui::Tr("panel.material.fields.needs_sss", "Select Skin or raise Subsurface above zero");
+		return {};
+	}
+
+	void DisabledValue(Wui::WuiContext& ctx, Wui::WuiId id, const Wui::WuiRect& rect,
+		const std::string& label, const std::string& value, const std::string& doc, const Wui::WuiTheme& theme)
+	{
+		Wui::LiteralLabel(ctx, rect, value.empty() ? Wui::Tr("panel.properties.asset_none", "(none)") : value,
+			theme.TextDisabled, theme.FontSizeBody);
+		if (!Wui::WuiAccessibility::Get().Enabled()) return;
+		auto& tree = Wui::WuiAccessibility::Get();
+		Wui::WuiAccessNode node;
+		node.Id = id;
+		node.Window = tree.CurrentWindow();
+		node.Panel = tree.CurrentPanel();
+		node.Kind = "text";
+		node.Label = label;
+		node.Value = value;
+		node.Tooltip = doc;
+		node.Rect = rect;
+		node.Enabled = node.Interactive = false;
+		node.Visible = true;
+		tree.Register(node);
+	}
+
+	bool IsParameter(const std::string& key) { return key.compare(0, 6, "param.") == 0; }
+
+	bool IsTextureRow(const Material& material, const std::string& key)
+	{
+		if (const auto* field = BindingFor(key)) return field->Texture != nullptr;
+		const auto* decl = IsParameter(key) ? FindParamDecl(material.Params(), key.substr(6)) : nullptr;
+		return decl && decl->Type == ParamType::Texture2D;
 	}
 }
 
-
-	//
-float MaterialEditorPanel::ShaderParamSectionHeight(const Wui::WuiTheme& theme, float columnWidth) const{
-		if (!m_Material)
-			return 0.0f;
-		const size_t rows = m_Material->Params().size();
-		const size_t warnings = m_Material->ParamWarnings().size()
-			+ (m_Material->ShaderWarning().empty() ? 0u : 1u);
-		if (rows == 0 && warnings == 0)
-			return 0.0f;
-		float height = kShaderGroupHeaderHeight;
-		if (m_ShaderParamsOpen)
+std::vector<MaterialEditorPanel::RowPlan> MaterialEditorPanel::MaterialFields(PanelHost& host) const
+{
+	const auto& material = *m_Material;
+	const auto& desc = material.GetDesc();
+	std::vector<RowPlan> rows;
+	rows.reserve(kRowSpecCount + material.Params().size() + 8);
+	const bool locked = host.IsReadOnlyMode();
+	const bool local = IsLocalMaterial();
+	const auto finish = [&](RowPlan row)
+	{
+		if (row.ControlId.empty()) row.ControlId = "material." + row.Key;
+		if (const auto* field = BindingFor(row.Key))
 		{
-			const float inlineWidth = ShaderTextureInlineControlWidth(columnWidth, ShaderParamLabelWidth(columnWidth));
-			const float stackedWidth = ShaderTextureStackedControlWidth(columnWidth);
-			for (const MaterialParamDecl& decl : m_Material->Params())
-			{
-				if (decl.Type == ParamType::Texture2D)
-				{
-					const bool withError = !Editor::TextureInlineWarning(
-						m_Material->ResolvedParamValue(decl.Name)).empty();
-					height += TextureRowLayoutFor(theme, inlineWidth, stackedWidth, withError).Height;
-					continue;
-				}
-				height += ShaderParamRowHeight(decl.Type, kShaderRowHeight);
-				if (inlineWidth < kTexturePickerMinWidth)
-					height += kTextureLabelLineHeight;
-			}
+			row.HasField = true;
+			row.Field = field->Field;
+			row.Override = row.Modified = material.HasOverride(row.Field);
+			row.HasReset = true;
+			row.InactiveReason = InactiveCondition(row.Key, row.Group, desc);
+			row.Value = field->Texture ? desc.*field->Texture : MaterialIO::FormatFieldValue(desc, row.Field);
+			if (local && row.Field == MaterialField::Name) row.ReadOnly = true;
 		}
-		if (warnings > 0)
-			height += 6.0f + static_cast<float>(warnings) * 16.0f;
-		return height + kGroupGap;
+		if (locked && row.HasReset) row.ReadOnly = true;
+		rows.push_back(std::move(row));
+	};
+	for (int i = 0; i < kRowSpecCount; ++i)
+	{
+		const RowSpec& spec = kRowSpecs[i];
+		const auto& text = RowSpecText(i);
+		RowPlan row;
+		row.SpecIndex = i;
+		row.Group = spec.Group;
+		row.Key = spec.Key;
+		row.Label = text.Label;
+		row.Doc = text.Doc;
+		row.ReadOnly = spec.ReadOnly;
+		if (row.Key == "albedo" || row.Key == "normal")
+			row.Doc += "\n" + (row.Key == "albedo"
+				? Wui::Tr("material.prop.albedo.space.doc", "Albedo textures use hardware sRGB decoding.")
+				: Wui::Tr("material.prop.normal.space.doc", "Normal maps use linear data without sRGB decoding."));
+		if (row.Key == "name") row.ControlId = "material.prop.name";
+		if (row.Key == "normal.space")
+			row.Value = Wui::Tr("material.value.linear", "Linear (UNORM, no sRGB decode)");
+		else if (row.Key == "albedo.space")
+			row.Value = Wui::Tr("material.value.srgb", "sRGB (hardware decode)");
+		else if (row.Key == "sampler")
+		{
+			char samplerText[128] {};
+			std::snprintf(samplerText, sizeof(samplerText),
+				Wui::Tr("panel.material.value.sampler.aniso", "%s, anisotropy %.0f").c_str(),
+				Wui::Tr("material.value.sampler", "Linear filter, repeat wrap").c_str(),
+				static_cast<double>(RenderSettings::Get().Anisotropy));
+			row.Value = samplerText;
+		}
+		else if (row.Key == "format")
+		{
+			row.Value = std::to_string(material.FormatVersion());
+			row.Doc = Wui::Tr("panel.material.fields.format", "Loaded file version. Version on next save")
+				+ " " + std::to_string(kMaterialFormatVersion);
+		}
+		else if (row.Key == "revision") row.Value = std::to_string(material.GetRevision());
+		else if (row.Key == "disk")
+		{
+			if (local) continue;
+			row.Value = material.IsDirty()
+				? Wui::Tr("material.value.dirty", "modified (unsaved edits in memory)")
+				: Wui::Tr("material.value.clean", "clean (matches the file on disk)");
+		}
+		else if (row.Key == "reset_all")
+		{
+			row.ControlId = "material.prop.reset_all";
+			row.Label = Wui::Tr("panel.material.fields.all_reset", "Revert all parameters");
+			row.Doc = Wui::Tr("panel.material.fields.all_scope",
+				"Revert appearance, textures, rendering options and public shader parameters in one undo step. Keep the name, shader, parent and incompatible values.");
+		}
+		finish(std::move(row));
+	}
+	const auto extra = [&](const char* key, const std::string& label, const std::string& doc)
+	{
+		RowPlan row;
+		row.Group = "detail";
+		row.Key = key;
+		row.Label = label;
+		row.Doc = doc;
+		finish(std::move(row));
+	};
+	extra("iris_refraction_depth",
+		Wui::Tr("material.prop.iris_refraction_depth", "Iris Refraction Depth"),
+		Wui::Tr("material.prop.iris_refraction_depth.doc",
+			"Optical cornea refraction parallax depth [0.0..0.5], driving iris recess depth. Default: 0.12."));
+	extra("iris_limbus_darkening",
+		Wui::Tr("material.prop.iris_limbus_darkening", "Iris Limbus Darkening"),
+		Wui::Tr("material.prop.iris_limbus_darkening.doc",
+			"Limbus ring outer iris edge darkening intensity [0.0..1.0]. Default: 0.45."));
+	extra("sss_scatter_radius",
+		Wui::Tr("material.prop.sss_scatter_radius", "SSSSS Scatter Radius"),
+		Wui::Tr("material.prop.sss_scatter_radius.doc",
+			"Screen-space separable subsurface scattering (SSSSS) diffusion radius multiplier [0.02..1.0]. Default: 0.35."));
+	extra("wrinkle_normal_tex",
+		Wui::Tr("material.prop.wrinkle_normal_tex", "Wrinkle Normal Map"),
+		Wui::Tr("material.prop.wrinkle_normal_tex.doc",
+			"Dynamic expression wrinkle normal map blended by active morph weights (linear .wtex or image). Default: none."));
+	extra("wrinkle_strength",
+		Wui::Tr("material.prop.wrinkle_strength", "Wrinkle Strength"),
+		Wui::Tr("material.prop.wrinkle_strength.doc",
+			"Dynamic wrinkle normal overlay blend strength multiplier [0.0..2.0]. Default: 0.0."));
+
+	RowPlan asset;
+	asset.Group = "advanced";
+	asset.Key = "asset_id";
+	asset.Label = Wui::Tr("panel.material.fields.asset_id", "Asset ID");
+	asset.ReadOnly = true;
+	asset.Value = material.Identity().IsValid() ? FormatAssetId(material.Identity())
+		: Wui::Tr("panel.material.fields.unassigned", "Unassigned");
+	asset.Doc = Wui::Tr("panel.material.fields.id_doc", "Persistent identity of the material asset");
+	finish(std::move(asset));
+
+	RowPlan shader;
+	shader.Group = "advanced";
+	shader.Key = "shader_path";
+	shader.ControlId = "material.shader.path";
+	shader.Label = Wui::Tr("material.shader.path.label", "Shader");
+	shader.Value = material.ShaderPath();
+	shader.HasReset = !local;
+	shader.Modified = shader.Override = !local && material.HasShaderOverride();
+	shader.ReadOnly = local || locked;
+	shader.Doc = local ? Wui::Tr("panel.material.fields.extract", "Extract a variant to change the shader")
+		: Wui::Tr("panel.material.fields.shader_doc",
+			"Select a surface .slang file or clear to use the built-in shader. Revert to follow the parent.");
+	if (local) shader.InactiveReason = shader.Doc;
+	finish(std::move(shader));
+
+	if (!material.ShaderPath().empty())
+	{
+		RowPlan pipeline;
+		pipeline.Group = "advanced";
+		pipeline.Key = "shader_version";
+		pipeline.Label = Wui::Tr("panel.material.fields.pipeline", "Active shader version");
+		pipeline.ReadOnly = true;
+		const auto version = MaterialSurfaceRuntime::PublishedVersion(material.SurfaceKey());
+		pipeline.Value = version ? std::to_string(version) : Wui::Tr("panel.material.fields.not_installed", "Not installed");
+		pipeline.Doc = material.ShaderPath() + "\n" + Wui::Tr("panel.material.fields.pipeline_doc",
+			"Version currently installed for rendering. A failed compile may leave the previous version active.");
+		finish(std::move(pipeline));
 	}
 
-
-float MaterialEditorPanel::DrawShaderParamSection(Wui::WuiContext& ctx, PanelHost& host, const Wui::WuiTheme& theme, const Wui::WuiRect& contentRect, float y){
-		if (!m_Material)
-			return y;
-		const std::vector<MaterialParamDecl>& decls = m_Material->Params();
-		const std::vector<std::string>& paramWarnings = m_Material->ParamWarnings();
-		const std::string shaderWarning = m_Material->ShaderWarning();
-		const std::string shaderPath = m_Material->ShaderPath();
-		if (decls.empty() && paramWarnings.empty() && shaderWarning.empty())
-			return y;
-
-		int overridden = 0;
-		for (const MaterialParamDecl& decl : decls)
-			if (m_Material->HasParamOverride(decl.Name))
-				++overridden;
-		const size_t warningCount = paramWarnings.size() + (shaderWarning.empty() ? 0u : 1u);
-
-		const float blockHeight = ShaderParamSectionHeight(theme, contentRect.W) - kGroupGap;
-		const Wui::WuiRect blockRect { contentRect.X + 2.0f, y - 3.0f,
-			std::max(40.0f, contentRect.W - 12.0f), blockHeight + 4.0f };
-		const bool blockVisible = (blockRect.Y + blockRect.H > contentRect.Y)
-			&& (blockRect.Y < contentRect.Y + contentRect.H);
-		if (!blockVisible)
-			return y + blockHeight + kGroupGap;
-		Wui::PanelBackground(ctx, blockRect, theme.ContentBg, 6.0f);
-		Wui::HighlightOutline(ctx, blockRect, theme.Border, 6.0f, 1.0f);
-		Wui::PanelBackground(ctx,
-			{ blockRect.X + 1.0f, blockRect.Y + 5.0f, 2.0f, std::max(6.0f, blockRect.H - 10.0f) },
-			overridden > 0 ? theme.Warning : theme.BorderStrong, 1.0f);
-		{
-			Wui::WuiAccessNode node;
-			node.Id = Wui::HashId("material.group.shader");
-			node.Window = Wui::WuiAccessibility::Get().CurrentWindow();
-			node.Panel = Wui::WuiAccessibility::Get().CurrentPanel();
-			node.Kind = "group";
-			node.Label = Wui::Tr("material.group.shader", "Shader Parameters");
-			node.Value = std::to_string(decls.size())
-				+ Wui::Tr("panel.material.a11y.items", " items, ")
-				+ std::to_string(overridden) + Wui::Tr("panel.material.a11y.modified", " modified");
-			node.Tooltip = Wui::Tr("material.group.shader.tooltip",
-				"Parameters declared by the shader this material references (Shader: <path>). "
-				"Each row shows whether the value is overridden here, inherited from the parent "
-				"material, or the shader default.");
-			node.Rect = blockRect;
-			node.Enabled = true;
-			node.Interactive = false;
-			node.Visible = true;
-			Wui::WuiAccessibility::Get().Register(node);
-		}
-
-		const Wui::WuiRect headerRect { blockRect.X + 4.0f, y, std::max(40.0f, blockRect.W - 8.0f),
-			kShaderGroupHeaderHeight - 4.0f };
-		const bool headerHovered = ctx.IsHovered(headerRect);
-		Wui::HoverRow(ctx, headerRect, headerHovered, false, theme, 4.0f);
-		Wui::Label(ctx, { headerRect.X + 8.0f, y + 3.0f }, m_ShaderParamsOpen ? "v" : ">",
-			theme.TextMuted, 12.0f);
-		const std::string countText = std::to_string(decls.size()) + " "
-			+ Wui::Tr("panel.material.group.items", "items")
-			+ (overridden > 0
-				? std::string(" | ") + std::to_string(overridden) + " "
-					+ Wui::Tr("panel.material.group.overridden", "overridden")
-				: std::string(" | ") + Wui::Tr("material.group.shader.inherited", "none overridden"));
-		Wui::WuiRect toggleRect { headerRect.X, headerRect.Y, std::max(40.0f, headerRect.W), headerRect.H };
-		if (!shaderPath.empty())
-		{
-			const float buttonWidth = std::min(std::max(0.0f, headerRect.W - 48.0f),
-				std::ceil(ctx.MeasureTextWidth(Wui::Tr("material.group.shader.open", "Edit Shader"),
-					theme.FontSizeTitle)) + 2.0f * theme.Pad);
-			const Wui::WuiRect buttonRect { headerRect.X + headerRect.W - buttonWidth, y - 2.0f,
-				buttonWidth, kShaderGroupHeaderHeight };
-			toggleRect.W = std::max(40.0f, buttonRect.X - headerRect.X - 4.0f);
-			if (Wui::Button(ctx, Wui::HashId("material.shader.open"), buttonRect,
-				Wui::Tr("material.group.shader.open", "Edit Shader"), theme))
-				host.OpenMaterialEditor(shaderPath);
-			Wui::Tooltip(ctx, buttonRect, Wui::Tr("material.group.shader.open.tooltip",
-				"Open this material's shader (.slang) in the material editor's code form: "
-				"preview | code | annotated parameters."));
-		}
-		const auto groupTitle = Wui::Tr("material.group.shader", "Shader Parameters");
-		const float titleBudget = std::max(0.0f, toggleRect.W - 28.0f);
-		Wui::LiteralLabel(ctx, { toggleRect.X + 22.0f, y, titleBudget, toggleRect.H }, groupTitle, theme.Text, 13.0f);
-		const float countWidth = ctx.MeasureTextWidth(countText, theme.FontSizeCaption);
-		if (ctx.MeasureTextWidth(groupTitle, 13.0f) + theme.Pad + countWidth <= titleBudget)
-			Wui::Label(ctx, { toggleRect.X + toggleRect.W - countWidth - 4.0f, y + 3.0f },
-				countText, overridden > 0 ? theme.Warning : theme.TextDisabled, theme.FontSizeCaption);
-		Wui::Tooltip(ctx, toggleRect, groupTitle + "  " + countText);
-		if (headerHovered)
-			ctx.SetCursor(Wui::WuiCursor::Hand);
-		if (PanelTargets::Existing(ctx, Wui::HashId("material.section.shader"), toggleRect, "section", theme, true,
-			PanelTargets::Id(m_Path)).Activated)
-			m_ShaderParamsOpen = !m_ShaderParamsOpen;
-		{
-			Wui::WuiAccessNode node;
-			node.Id = Wui::HashId("material.section.shader");
-			node.Window = Wui::WuiAccessibility::Get().CurrentWindow();
-			node.Panel = Wui::WuiAccessibility::Get().CurrentPanel();
-			node.Kind = "section";
-			node.Label = Wui::Tr("material.group.shader", "Shader Parameters");
-			node.Value = (m_ShaderParamsOpen ? std::string("expanded") : std::string("collapsed"))
-				+ ", " + std::to_string(decls.size())
-				+ Wui::Tr("panel.material.a11y.items", " items, ")
-				+ std::to_string(overridden) + Wui::Tr("panel.material.a11y.modified", " modified");
-			node.Tooltip = Wui::Tr("panel.material.section.tooltip",
-				"Click to expand or collapse this group.");
-			node.Rect = toggleRect;
-			node.Enabled = true;
-			node.Interactive = true;
-			node.Visible = true;
-			Wui::WuiAccessibility::Get().Register(node);
-		}
-		if (!shaderPath.empty())
-		{
-			Wui::WuiAccessNode node;
-			node.Id = Wui::HashId("material.shader.path");
-			node.Window = Wui::WuiAccessibility::Get().CurrentWindow();
-			node.Panel = Wui::WuiAccessibility::Get().CurrentPanel();
-			node.Kind = "text";
-			node.Label = Wui::Tr("material.shader.path.label", "Shader");
-			node.Value = shaderPath;
-			node.Tooltip = Wui::Tr("material.shader.path.tooltip", "Shader referenced by this material: ")
-				+ shaderPath;
-			node.Rect = { headerRect.X, headerRect.Y, std::max(40.0f, headerRect.W), headerRect.H };
-			node.Enabled = true;
-			node.Interactive = false;
-			node.Visible = true;
-			Wui::WuiAccessibility::Get().Register(node);
-		}
-		y += kShaderGroupHeaderHeight;
-		if (m_ShaderParamsOpen)
-		{
-			const float labelWidthIn = ShaderParamLabelWidth(contentRect.W);
-			const float rowX = contentRect.X + kGroupIndent;
-			const float rowWidth = ShaderParamRowWidth(contentRect.W);
-			const float inlineControlWidth = ShaderTextureInlineControlWidth(contentRect.W, labelWidthIn);
-			const float stackedControlWidth = ShaderTextureStackedControlWidth(contentRect.W);
-			const bool stackValues = inlineControlWidth < kTexturePickerMinWidth;
-			for (const MaterialParamDecl& decl : decls)
-			{
-				const MaterialParamSource source = m_Material->ParamSource(decl.Name);
-				const bool isOverride = m_Material->HasParamOverride(decl.Name);
-				const std::string resolved = m_Material->ResolvedParamValue(decl.Name);
-				const bool textureDecl = decl.Type == ParamType::Texture2D;
-				const TextureRowLayout layout = textureDecl
-					? TextureRowLayoutFor(theme, inlineControlWidth, stackedControlWidth,
-						!Editor::TextureInlineWarning(resolved).empty())
-					: TextureRowLayout { stackValues, ShaderParamRowHeight(decl.Type, kShaderRowHeight)
-						+ (stackValues ? kTextureLabelLineHeight : 0.0f) };
-				const float labelWidth = layout.StackLabel ? rowWidth : labelWidthIn;
-				const float controlX = layout.StackLabel ? rowX : rowX + labelWidth + 8.0f;
-				const float labelHeight = layout.StackLabel ? kTextureLabelLineHeight : 0.0f;
-				const float rowHeight = layout.Height;
-				const Wui::WuiRect rowRect { rowX, y, rowWidth, rowHeight };
-				const auto field = Wui::SplitResetField({ controlX, y + labelHeight, rowWidth - (controlX - rowX),
-					textureDecl ? 20.0f : rowHeight - labelHeight - 4.0f });
-				const auto& controlRect = field.Field;
-				NoteFocusOwningRect(controlRect);
-				const std::string label = decl.Label.empty() ? decl.Name : decl.Label;
-				const Wui::WuiColor stateColor = isOverride ? theme.Accent
-					: (source == MaterialParamSource::Parent ? theme.BorderStrong : theme.Border);
-				Wui::PanelBackground(ctx, { rowX - 6.0f, y + 3.0f, 2.0f, rowHeight - 6.0f },
-					stateColor, 1.0f);
-				Wui::Label(ctx, { rowX, layout.StackLabel ? y : y + 4.0f },
-					EllipsizeToWidth(ctx, label, labelWidth, 12.0f),
-					isOverride ? theme.Text : theme.TextMuted, 12.0f);
-				std::string edited = resolved;
-				if (DrawShaderParamControl(ctx, host, theme, decl, controlRect, resolved, &edited)
-					&& edited != resolved)
-				{
-					std::string normalized = edited;
-					std::string valueError;
-					if (NormalizeParamValue(decl.Type, normalized, &normalized, &valueError))
-					{
-						const uint32_t revision = m_Material->GetRevision();
-						if (textureDecl)
-							CommitTextureOverride(host, m_Material, MaterialField::Count, decl.Name, resolved, normalized);
-						else
-							m_Material->SetParamOverride(decl.Name, normalized);
-						if (m_Material->GetRevision() != revision)
-							m_Material->MarkDirty(true);
-						m_Status = m_TextureChoiceNote.empty()
-							? Wui::Tr("panel.material.status.param_override",
-								"Parameter override written (press Save to keep it): ") + decl.Name
-							: m_TextureChoiceNote;
-						m_TextureChoiceNote.clear();
-						m_StatusIsError = false;
-					}
-					else
-					{
-						m_Status = Wui::Tr("panel.material.status.param_override_invalid",
-							"Parameter value rejected: ") + (valueError.empty() ? edited : valueError);
-						m_StatusIsError = true;
-					}
-				}
-				std::string doc = Wui::Tr("panel.material.shader.param.type", "Type: ")
-					+ ParamTypeName(decl.Type);
-				if (decl.Type == ParamType::Float || decl.Type == ParamType::Int)
-					doc += "\n" + Wui::Tr("panel.material.shader.param.range", "Range: ")
-						+ FormatParamFloatText(decl.Min) + " .. " + FormatParamFloatText(decl.Max);
-				if (!decl.Unit.empty())
-					doc += "\n" + Wui::Tr("panel.material.shader.param.unit", "Unit: ") + decl.Unit;
-				doc += "\n" + (source == MaterialParamSource::Local
-					? Wui::Tr("panel.material.shader.param.source.local", "Overridden in this file: ")
-					: (source == MaterialParamSource::Parent
-						? Wui::Tr("panel.material.shader.param.source.parent", "From parent override: ")
-						: Wui::Tr("panel.material.shader.param.source.shader_default", "From shader default: ")))
-					+ resolved;
-				if (decl.Type == ParamType::Texture2D)
-				{
-					const std::string textureDoc = Editor::TextureRefDoc(resolved);
-					if (!textureDoc.empty())
-						doc += "\n" + textureDoc;
-				}
-				const std::string rowDoc = ShaderParamRowTooltip(decl, doc);
-				Wui::Tooltip(ctx, rowRect, rowDoc);
-				const bool canRevert = isOverride && !host.IsReadOnlyMode();
-				const bool framed = decl.Type != ParamType::Bool && decl.Type != ParamType::Vec4;
-				if (canRevert)
-					NoteFocusOwningRect(field.Reset);
-				if (Wui::ResetFieldEnd(ctx, Wui::HashId(("material.shader.params." + decl.Name + ".reset").c_str()),
-					field.Reset, canRevert, canRevert, theme, label, Wui::Tr("panel.material.shader.param.reset.tooltip",
-						"Remove the local override to inherit the parent or shader preset."), framed))
-				{
-					const uint32_t revision = m_Material->GetRevision();
-					if (textureDecl)
-						CommitTextureOverride(host, m_Material, MaterialField::Count, decl.Name, resolved, std::nullopt);
-					else
-						m_Material->RevertParam(decl.Name);
-					Wui::DiscardResetDraft(ctx, Wui::HashId(("material.shader.params." + decl.Name).c_str()));
-					if (m_Material->GetRevision() != revision)
-						m_Material->MarkDirty(true);
-				}
-				else if (canRevert && ctx.IsHovered(field.Reset))
-				{
-					const auto& target = InheritedParamValue(*m_Material, decl);
-					Wui::ResetValueTooltip(ctx, field.Reset, label, ShaderResetText(decl, resolved),
-						ShaderResetText(decl, target), decl.Type == ParamType::Color);
-				}
-				RegisterShaderParamDocNode(decl, label, rowRect);
-				if (decl.Type == ParamType::Texture2D && !resolved.empty())
-				{
-					Wui::WuiAccessNode node;
-					node.Id = Wui::HashId(("material.param." + decl.Name + ".path").c_str());
-					node.Window = Wui::WuiAccessibility::Get().CurrentWindow();
-					node.Panel = Wui::WuiAccessibility::Get().CurrentPanel();
-					node.Kind = "text";
-					node.Label = label + Wui::Tr("panel.material.texture.ref.path_label", " - path");
-					node.Value = resolved;
-					node.Tooltip = Editor::TextureRefDoc(resolved);
-					node.Rect = { rowX, y + rowHeight - 2.0f, std::max(20.0f, rowWidth), 2.0f };
-					node.Enabled = true;
-					node.Interactive = false;
-					node.Visible = true;
-					Wui::WuiAccessibility::Get().Register(node);
-				}
-				{
-					Wui::WuiAccessNode node;
-					node.Id = Wui::HashId(("material.param." + decl.Name + ".source").c_str());
-					node.Window = Wui::WuiAccessibility::Get().CurrentWindow();
-					node.Panel = Wui::WuiAccessibility::Get().CurrentPanel();
-					node.Kind = "text";
-					node.Label = label + Wui::Tr("panel.material.shader.param.source.label", " - source");
-					node.Value = isOverride ? "override"
-						: (source == MaterialParamSource::Parent ? "parent" : "shader-default");
-					node.Tooltip = rowDoc;
-					node.Rect = { rowX, y, 2.0f, rowHeight };
-					node.Enabled = true;
-					node.Interactive = false;
-					node.Visible = true;
-					Wui::WuiAccessibility::Get().Register(node);
-				}
-				y += rowHeight;
-			}
-		}
-		if (warningCount > 0)
-		{
-			std::string joined;
-			float warningY = y + 2.0f;
-			if (!shaderWarning.empty())
-			{
-				Wui::Label(ctx, { contentRect.X + kGroupIndent, warningY },
-					EllipsizeToWidth(ctx, Wui::Tr("panel.material.shader.warning", "Shader warning: ")
-						+ shaderWarning, std::max(40.0f, contentRect.W - kGroupIndent - 8.0f), 11.0f),
-					theme.Danger, 11.0f);
-				joined = shaderWarning;
-				warningY += 16.0f;
-			}
-			for (const std::string& warning : paramWarnings)
-			{
-				Wui::Label(ctx, { contentRect.X + kGroupIndent, warningY },
-					EllipsizeToWidth(ctx, warning, std::max(40.0f, contentRect.W - kGroupIndent - 8.0f), 11.0f),
-					theme.Warning, 11.0f);
-				if (!joined.empty())
-					joined += " | ";
-				joined += warning;
-				warningY += 16.0f;
-			}
-			Wui::WuiAccessNode node;
-			node.Id = Wui::HashId("material.shader.warning");
-			node.Window = Wui::WuiAccessibility::Get().CurrentWindow();
-			node.Panel = Wui::WuiAccessibility::Get().CurrentPanel();
-			node.Kind = "text";
-			node.Label = Wui::Tr("panel.material.shader.warning.label", "Shader parameter warnings");
-			node.Value = joined;
-			node.Tooltip = joined;
-			node.Rect = { contentRect.X + kGroupIndent, y, std::max(40.0f, contentRect.W - kGroupIndent - 8.0f),
-				warningCount * 16.0f + 4.0f };
-			node.Enabled = true;
-			node.Interactive = false;
-			node.Visible = true;
-			Wui::WuiAccessibility::Get().Register(node);
-			y = warningY;
-		}
-		y += kGroupGap;
-		return y;
+	for (const auto& decl : material.Params())
+	{
+		RowPlan row;
+		row.Group = "shader";
+		row.Key = PublicKey(decl.Name);
+		row.ControlId = "material.shader.params." + decl.Name;
+		row.Label = ParameterLabel(decl);
+		row.Value = material.ResolvedParamValue(decl.Name);
+		const auto docKey = "material.param." + decl.Name + ".doc";
+		row.Doc = Wui::LocalizationSource(docKey).empty() ? Wui::LocalizeLiteral(decl.Doc) : Wui::Tr(docKey, decl.Doc);
+		row.HasReset = true;
+		row.Override = row.Modified = material.ParamOwner(decl.Name) == &material;
+		finish(std::move(row));
 	}
+	for (const auto& param : material.ParamOverrides())
+	{
+		if (FindParamDecl(material.Params(), param.Name)) continue;
+		RowPlan stored;
+		stored.Group = "shader";
+		stored.Key = PublicKey(param.Name);
+		stored.ControlId = "material.shader.stored." + param.Name;
+		stored.Label = param.Name;
+		stored.ReadOnly = true;
+		stored.Value = param.Value;
+		stored.Doc = Wui::Tr("panel.material.fields.restore_decl",
+			"Value retained. Restore the original shader declaration to use it again.");
+		finish(std::move(stored));
+	}
+	return rows;
+}
 
+void MaterialEditorPanel::DrawPublicParameter(Wui::WuiContext& ctx, PanelHost& host,
+	const RowPlan& row, const Wui::WuiRect& area, bool stacked)
+{
+	const auto& theme = host.Theme();
+	const auto name = row.Key.substr(6);
+	const auto* decl = FindParamDecl(m_Material->Params(), name);
+	const auto id = PanelTargets::Id(row.ControlId);
+	const bool texture = decl && decl->Type == ParamType::Texture2D;
+	const auto* owner = decl ? m_Material->ParamOwner(name) : nullptr;
+	const auto labelWidth = stacked ? area.W : FieldLabelWidth(area.W);
+	const auto* retained = m_Material->FindParamOverride(name);
+	const bool incompatible = retained && !row.Override;
+	const bool toggle = decl && decl->Type == ParamType::Bool && !row.ReadOnly &&
+		!incompatible && !host.IsReadOnlyMode() && !HasPanelModal();
+	const auto offset = stacked || toggle ? 0.0f : labelWidth + 8.0f;
+	const float available = std::max(0.0f, area.W - offset);
+	const float width = toggle ? std::min(available, kFieldHeight + theme.Pad + Wui::ResetFieldWidth +
+		std::ceil(ctx.MeasureTextWidth(row.Label, theme.FontSizeTitle))) : available;
+	const auto field = Wui::SplitResetField({ area.X + offset, area.Y + (stacked ? kFieldNote : 0.0f),
+		width, decl && decl->Type == ParamType::Vec4 ? 2.0f * kFieldHeight : kFieldHeight });
+	std::string doc = FieldHelp(row.Label, row.Doc);
+	if (decl)
+	{
+		doc += "\n" + name + " · " + ParamTypeName(decl->Type) + " · " + decl->Group;
+		if (decl->Type == ParamType::Float || decl->Type == ParamType::Int)
+			doc += " [" + FormatParamFloatText(decl->Min) + ", " + FormatParamFloatText(decl->Max) + "] "
+				+ decl->Unit + "\n" + Wui::Tr("panel.material.fields.step", "Step") + " "
+				+ (decl->Type == ParamType::Int ? std::string("1") : FieldStepText(decl->Min, decl->Max));
+		doc += "\n" + Wui::Tr("panel.material.fields.default", "Default") + " " + ShaderResetText(*decl, decl->Default);
+		doc += "\n" + (row.Override ? (IsLocalMaterial()
+			? Wui::Tr("panel.material.fields.slot_override", "Overridden on this slot")
+			: Wui::Tr("panel.material.field.override.doc", "Overridden here:"))
+			: owner ? FieldSource(owner) : ShaderDefaultSource(*m_Material))
+			+ (row.Override && !IsLocalMaterial() ? " " : " = ") + ShaderResetText(*decl, row.Value);
+		if (texture) doc += "\n" + TextureState(row.Override, row.Value) + "\n" + Editor::TextureRefDoc(row.Value);
+	}
+	if (incompatible)
+		doc += "\n" + Wui::Tr("panel.material.fields.retained", "Stored value kept") + " " + *retained
+			+ "\n" + Wui::Tr("panel.material.fields.restore_decl", "Value retained. Restore the original shader declaration to use it again.");
+	Wui::Tooltip(ctx, area, doc);
+	const bool warning = incompatible || TextureFieldHasIssue(row.Key);
+	FieldMarker(ctx, theme, area.X, area.Y, row.Override, owner != nullptr, warning);
+	if (!toggle)
+		Wui::LiteralLabel(ctx, { area.X, area.Y, labelWidth, stacked ? kFieldNote : kFieldHeight },
+			EllipsizeToWidth(ctx, row.Label, labelWidth, theme.FontSizeBody),
+			warning ? theme.Warning : row.ReadOnly ? theme.TextMuted : theme.Text, theme.FontSizeBody);
+	if (!decl || row.ReadOnly || incompatible || host.IsReadOnlyMode() || HasPanelModal())
+		DisabledValue(ctx, id, field.Field, row.Label, row.Value, doc, theme);
+	else
+	{
+		NoteFocusOwningRect(field.Field);
+		std::string edited;
+		MaterialParamDecl display = *decl;
+		display.Label = row.Label;
+		display.Doc = row.Doc;
+		if (DrawShaderParamControl(ctx, host, theme, display, field.Field, row.Value, &edited))
+		{
+			std::string normalized, error;
+			if (NormalizeParamValue(decl->Type, edited, &normalized, &error))
+			{
+				if (texture)
+					CommitTextureOverride(host, m_Material, MaterialField::Count, name, row.Value, normalized);
+				else
+					m_Material->SetParamOverride(name, normalized);
+				if (!m_TextureChoiceNote.empty())
+				{
+					m_Status = std::move(m_TextureChoiceNote);
+					m_TextureChoiceNote.clear();
+					m_StatusIsError = false;
+				}
+			}
+			else
+			{
+				m_Status = Wui::Tr("panel.material.status.param_override_invalid", "Parameter value rejected: ") + error;
+				m_StatusIsError = true;
+			}
+		}
+		if (decl->Type == ParamType::Color && ctx.IsPopupOpen(id)) m_FieldPopup = id;
+		else if (ctx.IsPopupOpen(Editor::AssetFieldPopupId(id))) m_FieldPopup = Editor::AssetFieldPopupId(id);
+		if (!ctx.IsTextInputActive()) Wui::FocusTooltip(ctx, id, field.Field, doc);
+		// Vector controls publish their separate component IDs. Do not create a
+		// synthetic editable node when there is no single widget for this field.
+		if (Wui::WuiAccessibility::Get().Enabled() && Wui::WuiAccessibility::Get().Find(id))
+			AnnotateNode(ctx, id, row.Label, doc);
+		const bool reset = row.Override;
+		const auto* targetOwner = m_Material->ParamOwner(name, true);
+		const auto& target = targetOwner ? *targetOwner->FindParamOverride(name) : decl->Default;
+		const auto resetDoc = Wui::Tr("panel.material.fields.revert_to", "Revert to") + " "
+			+ ShaderResetText(*decl, target) + " — " + (targetOwner ? FieldSource(targetOwner) : ShaderDefaultSource(*m_Material));
+		if (reset) NoteFocusOwningRect(field.Reset);
+		if (Wui::ResetFieldEnd(ctx, PanelTargets::Id(row.ControlId + ".reset"), field.Reset, reset,
+			reset, theme, row.Label, resetDoc, decl->Type != ParamType::Bool && decl->Type != ParamType::Vec4))
+		{
+			if (texture) CommitTextureOverride(host, m_Material, MaterialField::Count, name, row.Value, std::nullopt);
+			else m_Material->RevertParam(name);
+			ctx.DiscardNumericDrafts(ctx.CurrentEditBinding()[0], PanelTargets::Id(m_PanelId), id);
+			Wui::DiscardResetDraft(ctx, id);
+		}
+		else if (reset && ctx.IsHovered(field.Reset))
+			Wui::ResetValueTooltip(ctx, field.Reset, row.Label + " · " +
+				(targetOwner ? FieldSource(targetOwner) : ShaderDefaultSource(*m_Material)),
+				ShaderResetText(*decl, row.Value), ShaderResetText(*decl, target), decl->Type == ParamType::Color);
+	}
+	if (Wui::WuiAccessibility::Get().Enabled())
+	{
+		const auto key = "material.param." + name;
+		if (decl) RegisterShaderParamDocNode(*decl, row.Label, area);
+		if (texture)
+			RegisterReadOnlyNode(PanelTargets::Id(key + ".path"), row.Label, row.Value, field.Field, doc);
+		RegisterReadOnlyNode(PanelTargets::Id(key + ".source"), row.Label,
+			incompatible ? "incompatible" : row.Override ? "override" : owner ? "parent" : "shader-default",
+			area, doc);
+		RegisterReadOnlyNode(PanelTargets::Id(key + ".value"), row.Label, row.Value, field.Field, doc, "material-value");
+	}
+}
 
-void MaterialEditorPanel::DrawParameterRow(Wui::WuiContext& ctx, PanelHost& host, const Wui::WuiTheme& theme, const RowPlan& row, float x, float y, float width, bool stacked, float labelWidthOverride, bool gridCell){
-		const MaterialDesc& desc = m_Material->GetDesc();
-		const Wui::WuiId controlId = Wui::HashId(row.ControlId.c_str());
-		const float labelWidth = labelWidthOverride > 0.0f ? labelWidthOverride
-			: (stacked ? width - 8.0f
-				: std::min(kLabelColumnMax, std::max(84.0f, width * 0.36f)));
-		const float labelY = stacked ? y + 1.0f : y + 4.0f;
-		const float controlY = stacked ? y + 20.0f : y;
-		const RowControl control = RowControlForParam(row.Key);
-		const bool hasResetSlot = row.HasReset && !row.ReadOnly && control != RowControl::Button;
-		const bool reserveResetSlot = hasResetSlot || (gridCell && row.ReadOnly);
-		const bool textureRow = row.Key == std::string("albedo") || row.Key == std::string("normal")
-			|| row.Key == std::string("mr_tex") || row.Key == std::string("occ_tex")
-			|| row.Key == std::string("emissive_tex") || row.Key == std::string("height_tex")
-			|| row.Key == std::string("wrinkle_normal_tex");
-		const float controlHeight = stacked || textureRow ? 20.0f : 22.0f;
-		const float controlX = stacked ? x : x + labelWidth + 8.0f;
-		const Wui::WuiRect outer { controlX, controlY, std::max(0.0f, width - (controlX - x)), controlHeight };
-		const auto layout = reserveResetSlot ? Wui::SplitResetField(outer) : Wui::PropertyRowLayout { outer };
+void MaterialEditorPanel::DrawParameterRow(Wui::WuiContext& ctx, PanelHost& host, const Wui::WuiTheme& theme,
+	const RowPlan& row, float x, float y, float width, bool stacked, float labelWidthOverride, bool gridCell)
+{
+		const auto& desc = m_Material->GetDesc();
+		const auto controlId = PanelTargets::Id(row.ControlId);
+		const auto* binding = BindingFor(row.Key);
+		const bool textureRow = binding && binding->Texture;
+		const bool shader = row.Key == "shader_path";
+		const bool locked = (host.IsReadOnlyMode() || HasPanelModal());
+		const bool disabled = row.ReadOnly || locked || !row.InactiveReason.empty();
+		const auto control = RowControlForParam(row.Key);
+		const float labelWidth = labelWidthOverride > 0.0f ? labelWidthOverride :
+			(stacked ? width : std::clamp(width * 0.36f, 84.0f, kLabelColumnMax));
+		const bool headerToggle = row.Key == "doublesided";
+		const bool unlabeled = headerToggle || row.TextureButton;
+		const float controlX = stacked || unlabeled ? x : x + labelWidth + 8.0f;
+		const float controlY = stacked ? y + kFieldNote : y;
+		const float controlHeight = kFieldHeight;
+		const float available = std::max(0.f, width - (controlX - x));
+		const float fieldWidth = row.Key == "blend" ? std::min(available, 144.f + Wui::ResetFieldWidth + 1.f)
+			: !headerToggle && control == RowControl::Checkbox && !disabled
+				? std::min(available, 2.f * Wui::ResetFieldWidth) : available;
+		const Wui::WuiRect outer { controlX, controlY, fieldWidth, controlHeight };
+		const auto layout = row.HasReset || (gridCell && row.ReadOnly) ? Wui::SplitResetField(outer)
+			: Wui::PropertyRowLayout { outer };
 		const auto& controlRect = layout.Field;
-		const float controlWidth = controlRect.W;
-		if (!row.ReadOnly)
-			NoteFocusOwningRect(controlRect);
 		const Wui::WuiRect rowRect { x, y, width, row.Height };
-		const FieldState fieldState = row.HasField ? StateOfField(row.Field) : FieldState::Override;
-		const bool inheritedField = row.HasField && fieldState != FieldState::Override;
-		const auto resolveTexSlot = [&](const std::string& k) -> const std::string&
-		{
-			if (k == "normal") return desc.NormalTexture;
-			if (k == "mr_tex") return desc.MetallicRoughnessTexture;
-			if (k == "occ_tex") return desc.OcclusionTexture;
-			if (k == "emissive_tex") return desc.EmissiveTexture;
-			if (k == "height_tex") return desc.HeightTexture;
-			if (k == "wrinkle_normal_tex") return desc.WrinkleNormalTexture;
-			return desc.AlbedoTexture;
-		};
 		const bool a11yOn = Wui::WuiAccessibility::Get().Enabled();
-		const bool needRowDoc = a11yOn || ctx.IsHovered(rowRect);
-		std::string stateDoc;
-		std::string rowDoc;
-		if (needRowDoc)
-		{
-			const std::string& baseDoc = (row.SpecIndex >= 0 && row.Doc.empty())
-				? RowSpecText(row.SpecIndex).Doc : row.Doc;
-			stateDoc = row.HasField ? FieldStateDoc(row, fieldState) : std::string();
-			rowDoc = control == RowControl::DragBar
-				? baseDoc + "\n" + Wui::Tr("panel.material.numeric.tooltip",
-					"Drag the bar to change the value, or click the value box to type it "
-					"(Enter commits, Esc cancels); Up/Down step by 1% of the range.")
-				: baseDoc;
-			if (!stateDoc.empty())
-				rowDoc += "\n" + stateDoc;
-			if (textureRow)
-			{
-				const std::string& referenced = resolveTexSlot(row.Key);
-				const std::string textureDoc = Editor::TextureRefDoc(referenced);
-				if (!textureDoc.empty())
-					rowDoc += "\n" + textureDoc;
-			}
-			Wui::Tooltip(ctx, rowRect, rowDoc);
-		}
-
+		const auto state = row.HasField ? StateOfField(row.Field) : FieldState::Override;
+		std::string rowDoc = row.TextureButton ? row.Doc : FieldHelp(row.Label, row.Doc);
+		if (row.TextureButton)
+			rowDoc = (row.Key == "albedo" ? Wui::Tr("panel.material.fields.add_albedo", "Choose an albedo texture")
+				: Wui::Tr("panel.material.fields.add_emissive", "Choose an emissive texture")) + "\n" + rowDoc;
 		if (row.HasField)
 		{
-			const Wui::WuiColor barColor = fieldState == FieldState::Override ? theme.Accent
-				: (fieldState == FieldState::Inherited ? theme.BorderStrong : theme.Border);
-			Wui::PanelBackground(ctx,
-				{ x - 6.0f, y + 3.0f, 2.0f, std::max(4.0f, row.Height - 6.0f) }, barColor, 1.0f);
+			rowDoc += "\n" + FieldStateDoc(row, state);
+			if (binding && binding->Scalar)
+				rowDoc += "\n[" + FormatParamFloatText(binding->Min) + ", " + FormatParamFloatText(binding->Max)
+					+ "] · " + Wui::Tr("panel.material.fields.step", "Step") + " "
+					+ FieldStepText(binding->Min, binding->Max)
+					+ "\n" + Wui::Tr("panel.material.numeric.tooltip",
+						"Drag the bar or click the value to type. Enter commits, Esc cancels.");
+			if (textureRow) rowDoc += "\n" + TextureState(row.Override, row.Value) + "\n" + Editor::TextureRefDoc(row.Value);
+			if (!unlabeled)
+				FieldMarker(ctx, theme, x, y, row.Override, state == FieldState::Inherited,
+					textureRow && TextureFieldHasIssue(row.Key));
+			if (a11yOn)
+			{
+				RegisterReadOnlyNode(PanelTargets::Id("material.prop." + row.Key + ".state"), row.Label,
+					FieldStateName(state), rowRect, rowDoc, "material-field-state");
+				if (textureRow) RegisterReadOnlyNode(PanelTargets::Id("material.texture." + row.Key + ".path"),
+					row.Label, row.Value, controlRect, rowDoc);
+			}
 		}
-
-		const auto applyEdit = [this](auto&& setter)
+		if (!row.InactiveReason.empty()) rowDoc += "\n" + row.InactiveReason;
+		if (locked && row.HasReset) rowDoc += "\n" + Wui::Tr("panel.material.fields.read_only", "Read-only");
+		Wui::Tooltip(ctx, rowRect, rowDoc);
+		if (row.Key == "reset_all")
 		{
+			const Wui::WuiRect button { x, y, width, kFieldHeight };
+			if (Wui::ButtonEx(ctx, controlId, button, row.Label, theme, !locked, false, row.Doc))
+				OpenFieldMenu(ctx, {}, "*", { x, y + kFieldHeight });
+			return;
+		}
+		if (!unlabeled)
+		{
+			const float indent = row.Nested ? kChildIndent : 0.f;
+			const auto text = ShortFieldLabel(row.Key, row.Label);
+			const float space = std::max(0.f, (stacked ? width : labelWidth) - indent);
+			const Wui::WuiRect labelRect { x + indent, y, space, stacked ? kFieldNote : controlHeight };
+			Wui::LiteralLabel(ctx, labelRect, EllipsizeToWidth(ctx, text, space, theme.FontSizeBody),
+				textureRow && TextureFieldHasIssue(row.Key) ? theme.Warning
+					: disabled || row.Nested ? theme.TextMuted : theme.Text, theme.FontSizeBody);
+			if (ctx.MeasureTextWidth(text, theme.FontSizeBody) > space)
+				Wui::Tooltip(ctx, labelRect, row.Label + "\n" + rowDoc);
+		}
+		if (!disabled) NoteFocusOwningRect(controlRect);
+		const auto applyEdit = [&](auto&& setter)
+		{
+			if (disabled) return;
 			const uint32_t revision = m_Material->GetRevision();
 			setter();
-			if (m_Material->GetRevision() != revision)
-				m_Material->MarkDirty(true);
+			if (m_Material->GetRevision() != revision) m_Material->MarkDirty(true);
 		};
-
-		if (row.ReadOnly)
-		{
-			Wui::Label(ctx, { x, labelY }, EllipsizeToWidth(ctx, row.Label, labelWidth, 12.0f),
-				theme.TextMuted, 12.0f);
-			Wui::Label(ctx, { controlX, controlY + 3.0f },
-				EllipsizeToWidth(ctx, row.Value, controlWidth, 12.0f), theme.Text, 12.0f);
-			RegisterReadOnlyNode(controlId, row.Label, row.Value,
-				{ controlX, controlY, controlWidth, controlHeight }, row.Doc);
-			return;
-		}
-		Wui::Label(ctx, { x, labelY }, EllipsizeToWidth(ctx, row.Label, labelWidth, 12.0f),
-			(textureRow && TextureFieldHasIssue(row.Key)) ? theme.Warning
-				: (inheritedField ? theme.TextMuted : theme.Text),
-			12.0f);
-
-		if (row.Key == std::string("reset_all"))
-		{
-			const Wui::WuiRect buttonRect { controlX, controlY, std::min(controlWidth, 220.0f), controlHeight };
-			if (Wui::Button(ctx, controlId, buttonRect, row.Label, theme))
-				ResetAllMaterialFields();
-			Wui::Tooltip(ctx, buttonRect, row.Doc);
-			AnnotateNode(ctx, controlId, row.Label, row.Doc);
-			return;
-		}
-
-		const bool canRevert = hasResetSlot && row.Modified && !host.IsReadOnlyMode();
+		const bool canRevert = row.HasReset && row.Modified && !locked && !row.ReadOnly;
 		const bool showResetValues = canRevert && ctx.IsHovered(layout.Reset);
 		std::string currentText, targetText;
-		const auto previewToggle = [&](bool& value)
+		if (disabled && headerToggle)
 		{
-			Wui::Checkbox(ctx, controlId, controlRect, row.Label, value, theme);
-			if (showResetValues)
+			Wui::ToolbarGlyph(ctx, { controlRect.X, controlRect.Y, 16.f, controlRect.H },
+				desc.DoubleSided ? "checked" : "unchecked", theme.TextDisabled);
+			Wui::LiteralLabel(ctx, { controlRect.X + 24.f, controlRect.Y, std::max(0.f, controlRect.W - 24.f), controlRect.H },
+				row.Label, theme.TextDisabled, theme.FontSizeTitle);
+			RegisterReadOnlyNode(controlId, row.Label, desc.DoubleSided ? "true" : "false", controlRect, rowDoc, "checkbox");
+		}
+		else if (disabled && row.TextureButton)
+		{
+			Wui::ToolbarGlyph(ctx, controlRect, "image-add", theme.TextDisabled);
+			RegisterReadOnlyNode(controlId, row.Label, row.Value, controlRect, rowDoc, "asset-reference");
+		}
+		else if (disabled)
+		{
+			if (row.HasReset || shader)
+				DisabledValue(ctx, controlId, controlRect, row.Label, row.Value, rowDoc, theme);
+			else
 			{
-				targetText = Wui::Tr("panel.properties.common.off", "Off");
-				currentText = value ? Wui::Tr("panel.properties.common.on", "On") : targetText;
+				Wui::LiteralLabel(ctx, controlRect, row.Value, theme.Text, theme.FontSizeBody);
+				RegisterReadOnlyNode(controlId, row.Label, row.Value, controlRect, rowDoc);
 			}
-		};
-		if (row.Key == std::string("base"))
+		}
+		else if (shader)
+		{
+			Editor::AssetFieldOptions options;
+			options.Extensions = ".slang";
+			options.Enabled = !IsLocalMaterial() && !locked;
+			options.AcceptPath = [](const std::string& path) { return !IsMaterialLibraryShaderPath(path); };
+			options.Owner = m_PanelId + "/" + m_Path + "/" + std::to_string(m_Material->GetRevision());
+			options.Tooltip = rowDoc;
+			options.EmptyLabel = Wui::Tr("panel.material.fields.builtin", "Built-in");
+			options.ValidateCommit = [&](const std::string& path)
+			{
+				if (IsLocalMaterial() || host.IsReadOnlyMode()) return false;
+				if (path.empty()) return true;
+				std::string source, error;
+				std::vector<MaterialParamDecl> declarations;
+				if (!IsMaterialLibraryShaderPath(path) && MaterialIO::ReadFileText(path, source)
+					&& ParseMaterialParams(source, &declarations, &error)) return true;
+				m_Status = Wui::Tr("panel.material.fields.shader_invalid", "Shader could not be loaded") + " " + path + " " + error;
+				m_StatusIsError = true;
+				return false;
+			};
+			std::string path = row.Value;
+			if (Editor::AssetReferenceField(ctx, controlId, controlRect, row.Label, path, options, host) &&
+				options.Enabled && !IsLocalMaterial() && path != row.Value)
+				m_Material->SetShaderPath(path);
+		}
+		else if (binding && binding->Scalar)
+		{
+			float value = desc.*binding->Scalar;
+			Wui::WuiNumberStyle style;
+			style.Decimals = 3;
+			style.ValueWidth = 64.0f;
+			if (row.Key == "sss_scatter_radius" || row.Key == "wrinkle_strength") style.Unit = "x";
+			if (Wui::DragBarFloat(ctx, controlId, controlRect, value, binding->Min, binding->Max, theme, style)
+				&& std::isfinite(value))
+				applyEdit([&] { (m_Material.get()->*binding->Set)(std::clamp(QuantizeMaterialValue(value), binding->Min, binding->Max)); });
+		}
+		else if (row.Key == "base")
 		{
 			glm::vec4 color = desc.BaseColor;
 			if (Wui::ColorField(ctx, controlId, controlRect, color, theme))
 				applyEdit([&] { m_Material->SetBaseColor(QuantizeMaterialValue(color)); });
 		}
-		else if (row.Key == std::string("metallic"))
+		else if (row.Key == "emissive" || row.Key == "subsurface_color")
 		{
-			float value = desc.Metallic;
-			Wui::DragBarFloat(ctx, controlId, controlRect, value, 0.0f, 1.0f, theme);
-			if (value != desc.Metallic)
-				applyEdit([&] { m_Material->SetMetallic(QuantizeMaterialValue(value)); });
-		}
-		else if (row.Key == std::string("roughness"))
-		{
-			float value = desc.Roughness;
-			Wui::DragBarFloat(ctx, controlId, controlRect, value, 0.02f, 1.0f, theme);
-			if (value != desc.Roughness)
-				applyEdit([&] { m_Material->SetRoughness(QuantizeMaterialValue(value)); });
-		}
-		else if (row.Key == std::string("emissive"))
-		{
-			glm::vec3 value = desc.Emissive;
-			if (Wui::Vec3Field(ctx, controlId, controlRect, value, 0.02f, 0.0f, 8.0f, theme, 0))
-				applyEdit([&] { m_Material->SetEmissive(QuantizeMaterialValue(value)); });
-		}
-		else if (row.Key == std::string("occ_strength"))
-		{
-			float value = desc.OcclusionStrength;
-			Wui::DragBarFloat(ctx, controlId, controlRect, value, 0.0f, 1.0f, theme);
-			if (value != desc.OcclusionStrength)
-				applyEdit([&] { m_Material->SetOcclusionStrength(QuantizeMaterialValue(value)); });
-		}
-		else if (row.Key == std::string("alpha_cutoff"))
-		{
-			float value = desc.AlphaCutoff;
-			Wui::DragBarFloat(ctx, controlId, controlRect, value, 0.0f, 1.0f, theme);
-			if (value != desc.AlphaCutoff)
-				applyEdit([&] { m_Material->SetAlphaCutoff(QuantizeMaterialValue(value)); });
-		}
-		else if (row.Key == std::string("height_scale"))
-		{
-			float value = desc.HeightScale;
-			Wui::DragBarFloat(ctx, controlId, controlRect, value, 0.0f, 0.25f, theme);
-			if (value != desc.HeightScale)
-				applyEdit([&] { m_Material->SetHeightScale(QuantizeMaterialValue(value)); });
-		}
-		else if (row.Key == std::string("subsurface"))
-		{
-			float value = desc.Subsurface;
-			Wui::DragBarFloat(ctx, controlId, controlRect, value, 0.0f, 1.0f, theme);
-			if (value != desc.Subsurface)
-				applyEdit([&] { m_Material->SetSubsurface(QuantizeMaterialValue(value)); });
-		}
-		else if (row.Key == std::string("subsurface_color"))
-		{
-			glm::vec3 value = desc.SubsurfaceColor;
-			if (Wui::Vec3Field(ctx, controlId, controlRect, value, 0.01f, 0.0f, 1.0f, theme, 0))
-				applyEdit([&] { m_Material->SetSubsurfaceColor(QuantizeMaterialValue(value)); });
-		}
-		else if (row.Key == std::string("anisotropy"))
-		{
-			float value = desc.Anisotropy;
-			Wui::DragBarFloat(ctx, controlId, controlRect, value, -0.95f, 0.95f, theme);
-			if (value != desc.Anisotropy)
-				applyEdit([&] { m_Material->SetAnisotropy(QuantizeMaterialValue(value)); });
-		}
-		else if (row.Key == std::string("sheen"))
-		{
-			float value = desc.Sheen;
-			Wui::DragBarFloat(ctx, controlId, controlRect, value, 0.0f, 1.0f, theme);
-			if (value != desc.Sheen)
-				applyEdit([&] { m_Material->SetSheen(QuantizeMaterialValue(value)); });
-		}
-		else if (row.Key == std::string("clearcoat"))
-		{
-			float value = desc.ClearCoat;
-			Wui::DragBarFloat(ctx, controlId, controlRect, value, 0.0f, 1.0f, theme);
-			if (value != desc.ClearCoat)
-				applyEdit([&] { m_Material->SetClearCoat(QuantizeMaterialValue(value)); });
-		}
-		else if (row.Key == std::string("clearcoat_roughness"))
-		{
-			float value = desc.ClearCoatRoughness;
-			Wui::DragBarFloat(ctx, controlId, controlRect, value, 0.04f, 1.0f, theme);
-			if (value != desc.ClearCoatRoughness)
-				applyEdit([&] { m_Material->SetClearCoatRoughness(QuantizeMaterialValue(value)); });
+			const bool emissive = row.Key == "emissive";
+			glm::vec3 value = emissive ? desc.Emissive : desc.SubsurfaceColor;
+			if (Wui::ColorChannels(ctx, controlId, controlRect, value, emissive ? 0.02f : 0.01f,
+				emissive ? 8.0f : 1.0f, theme))
+				applyEdit([&]
+				{
+					if (emissive) m_Material->SetEmissive(QuantizeMaterialValue(value));
+					else m_Material->SetSubsurfaceColor(QuantizeMaterialValue(value));
+				});
 		}
 		else if (row.Key == std::string("shading_model"))
 		{
-			std::vector<std::string> options {
-				Wui::Tr("material.shading.default", "Default Lit"),
-				Wui::Tr("material.shading.skin", "Subsurface Skin"),
-				Wui::Tr("material.shading.eye", "Realistic Eye"),
-				Wui::Tr("material.shading.hair", "Hair Strands"),
-				Wui::Tr("material.shading.unlit", "Unlit") };
+			const std::vector<std::string> options {
+				ShadingLabel(MaterialShadingModel::DefaultLit), ShadingLabel(MaterialShadingModel::SubsurfaceSkin),
+				ShadingLabel(MaterialShadingModel::Eye), ShadingLabel(MaterialShadingModel::Hair),
+				ShadingLabel(MaterialShadingModel::Unlit) };
 			int selected = static_cast<int>(desc.ShadingModel);
 			if (selected < 0 || selected > 4) selected = 0;
 			if (Wui::Combo(ctx, controlId, controlRect, row.Label, options, selected, theme))
 				applyEdit([&] { m_Material->SetShadingModel(static_cast<MaterialShadingModel>(selected)); });
 		}
-		else if (row.Key == std::string("sss_scatter_radius"))
-		{
-			float value = std::clamp(desc.SssScatterRadius, 0.02f, 1.0f);
-			Wui::WuiNumberStyle style;
-			style.Unit = "x";
-			style.Decimals = 2;
-			style.ValueWidth = 64.0f;
-			if (Wui::DragBarFloat(ctx, controlId, controlRect, value, 0.02f, 1.0f, theme, style))
-			{
-				value = std::clamp(QuantizeMaterialValue(value), 0.02f, 1.0f);
-				if (value != desc.SssScatterRadius)
-					applyEdit([&] { m_Material->SetSssScatterRadius(value); });
-			}
-		}
-		else if (row.Key == std::string("wrinkle_strength"))
-		{
-			float value = std::clamp(desc.WrinkleStrength, 0.0f, 2.0f);
-			Wui::WuiNumberStyle style;
-			style.Unit = "x";
-			style.Decimals = 2;
-			style.ValueWidth = 64.0f;
-			if (Wui::DragBarFloat(ctx, controlId, controlRect, value, 0.0f, 2.0f, theme, style))
-			{
-				value = std::clamp(QuantizeMaterialValue(value), 0.0f, 2.0f);
-				if (value != desc.WrinkleStrength)
-					applyEdit([&] { m_Material->SetWrinkleStrength(value); });
-			}
-		}
-		else if (row.Key == std::string("iris_refraction_depth"))
-		{
-			float value = std::clamp(desc.IrisRefractionDepth, 0.0f, 0.5f);
-			Wui::WuiNumberStyle style;
-			style.Unit = "x";
-			style.Decimals = 2;
-			style.ValueWidth = 64.0f;
-			if (Wui::DragBarFloat(ctx, controlId, controlRect, value, 0.0f, 0.5f, theme, style))
-			{
-				value = std::clamp(QuantizeMaterialValue(value), 0.0f, 0.5f);
-				if (value != desc.IrisRefractionDepth)
-					applyEdit([&] { m_Material->SetIrisRefractionDepth(value); });
-			}
-		}
-		else if (row.Key == std::string("iris_limbus_darkening"))
-		{
-			float value = std::clamp(desc.IrisLimbusDarkening, 0.0f, 1.0f);
-			Wui::WuiNumberStyle style;
-			style.Unit = "x";
-			style.Decimals = 2;
-			style.ValueWidth = 64.0f;
-			if (Wui::DragBarFloat(ctx, controlId, controlRect, value, 0.0f, 1.0f, theme, style))
-			{
-				value = std::clamp(QuantizeMaterialValue(value), 0.0f, 1.0f);
-				if (value != desc.IrisLimbusDarkening)
-					applyEdit([&] { m_Material->SetIrisLimbusDarkening(value); });
-			}
-		}
 		else if (row.Key == std::string("blend"))
 		{
-			std::vector<std::string> options {
-				Wui::Tr("material.blend.opaque", "Opaque"),
-				Wui::Tr("material.blend.transparent", "Transparent"),
-				Wui::Tr("material.blend.masked", "Masked (Alpha Cutoff)"),
-				Wui::Tr("material.blend.additive", "Additive") };
+			const std::vector<std::string> options {
+				BlendLabel(MaterialBlendMode::Opaque), BlendLabel(MaterialBlendMode::Transparent),
+				BlendLabel(MaterialBlendMode::Masked), BlendLabel(MaterialBlendMode::Additive) };
 			int selected = 0;
 			switch (desc.BlendMode)
 			{
@@ -763,19 +738,23 @@ void MaterialEditorPanel::DrawParameterRow(Wui::WuiContext& ctx, PanelHost& host
 					m_Material->SetBlendMode(mode);
 				});
 		}
-		else if (row.Key == std::string("doublesided"))
+		else if (headerToggle)
 		{
 			bool value = desc.DoubleSided;
-			if (Wui::Checkbox(ctx, controlId, controlRect, row.Label, value, theme))
+			if (ctx.IsHovered(controlRect))
+			{
+				ctx.SetCursor(Wui::WuiCursor::Hand);
+				Wui::HoverRow(ctx, controlRect, true, false, theme, theme.Radius);
+			}
+			if (Wui::CheckboxMixed(ctx, controlId, controlRect, row.Label, value, false, theme))
 				applyEdit([&] { m_Material->SetDoubleSided(value); });
 		}
 		else if (textureRow)
 		{
-			const std::string current = resolveTexSlot(row.Key);
 			std::string chosen;
-			if (DrawTextureReference(ctx, host, controlId, controlRect, row.Label, rowDoc, current, chosen))
+			if (DrawTextureReference(ctx, host, controlId, controlRect, row.Label, rowDoc, row.Value, chosen))
 			{
-				CommitTextureOverride(host, m_Material, row.Field, {}, current, chosen);
+				CommitTextureOverride(host, m_Material, row.Field, {}, row.Value, chosen);
 				if (!m_TextureChoiceNote.empty())
 				{
 					m_Status = std::move(m_TextureChoiceNote);
@@ -783,772 +762,713 @@ void MaterialEditorPanel::DrawParameterRow(Wui::WuiContext& ctx, PanelHost& host
 					m_StatusIsError = false;
 				}
 			}
-			const std::string& shown = resolveTexSlot(row.Key);
-			if (!shown.empty() && a11yOn)
-			{
-				Wui::WuiAccessNode node;
-				node.Id = Wui::HashId(("material.texture." + row.Key + ".path").c_str());
-				node.Window = Wui::WuiAccessibility::Get().CurrentWindow();
-				node.Panel = Wui::WuiAccessibility::Get().CurrentPanel();
-				node.Kind = "text";
-				node.Label = row.Label + Wui::Tr("panel.material.texture.ref.path_label", " - path");
-				node.Value = shown;
-				node.Tooltip = Editor::TextureRefDoc(shown);
-				node.Rect = { controlRect.X, controlRect.Y + controlRect.H, controlRect.W, 2.0f };
-				node.Enabled = true;
-				node.Interactive = false;
-				node.Visible = true;
-				Wui::WuiAccessibility::Get().Register(node);
-			}
+			if (row.TextureButton)
+				Wui::ToolbarGlyph(ctx, controlRect, "image-add", ctx.IsHovered(controlRect) ||
+					ctx.IsPopupOpen(Editor::AssetFieldPopupId(controlId)) ? theme.Accent : theme.Text);
 		}
-		else if (row.Key == std::string("name"))
+		else if (row.Key == "name" && !IsLocalMaterial())
 		{
-			if (m_SyncNameBuffer)
+			if (m_SyncNameBuffer || !m_FieldNamePending)
 			{
 				m_NameBuffer = desc.Name;
 				m_SyncNameBuffer = false;
 			}
-			Wui::TextFieldA11y a11y;
-			a11y.Label = row.Label;
-			a11y.Placeholder = row.Label;
-			if (Wui::TextField(ctx, controlId, controlRect, m_NameBuffer, theme, nullptr, &a11y))
+			Wui::TextFieldA11y a11y { row.Label, row.Label };
+			bool cancelled = false;
+			if (Wui::TextField(ctx, controlId, controlRect, m_NameBuffer, theme, &cancelled, &a11y))
 			{
 				MaterialDesc updated = desc;
 				updated.Name = m_NameBuffer;
-				m_Material->SetDesc(updated);
-				m_Material->MarkDirty(true);
+				applyEdit([&] { m_Material->SetDesc(updated); });
 			}
+			if (cancelled) m_NameBuffer = desc.Name;
+			m_FieldNamePending = m_NameBuffer != desc.Name;
 		}
-		else if (row.Key == std::string("preview.mesh"))
-		{
-			std::vector<std::string> options { Wui::Tr("material.mesh.sphere", "Sphere"),
-				Wui::Tr("material.mesh.cube", "Cube"), Wui::Tr("material.mesh.plane", "Plane") };
-			int selected = static_cast<int>(m_PreviewMesh);
-			if (Wui::Segmented(ctx, controlId, controlRect, options, selected, theme))
-			{
-				m_PreviewMesh = static_cast<PreviewMesh>(selected);
-				FramePreview();
-			}
-			if (showResetValues)
-			{
-				currentText = options[selected];
-				targetText = options[static_cast<size_t>(PreviewMesh::Sphere)];
-			}
-		}
-		else if (row.Key == std::string("preview.bg"))
-		{
-			std::vector<std::string> options { Wui::Tr("material.bg.solid", "Solid"),
-				Wui::Tr("material.bg.gradient", "Gradient") };
-			int selected = static_cast<int>(m_PreviewBackground);
-			if (Wui::Segmented(ctx, controlId, controlRect, options, selected, theme))
-				m_PreviewBackground = static_cast<PreviewBackground>(selected);
-			if (showResetValues)
-			{
-				currentText = options[selected];
-				targetText = options[static_cast<size_t>(PreviewBackground::Solid)];
-			}
-		}
-		else if (row.Key == std::string("preview.light"))
-		{
-			std::vector<std::string> options { Wui::Tr("material.light.three_point", "Three-Point"),
-				Wui::Tr("material.light.single", "Single"), Wui::Tr("material.light.none", "None") };
-			int selected = static_cast<int>(m_PreviewLighting);
-			if (Wui::Segmented(ctx, controlId, controlRect, options, selected, theme))
-				m_PreviewLighting = static_cast<PreviewLighting>(selected);
-			if (showResetValues)
-			{
-				currentText = options[selected];
-				targetText = options[static_cast<size_t>(PreviewLighting::ThreePoint)];
-			}
-		}
-		else if (row.Key == std::string("preview.light.intensity"))
-		{
-			Wui::WuiNumberStyle style;
-			style.Decimals = 2;
-			Wui::DragBarFloat(ctx, controlId, controlRect, m_LightIntensity, 0.0f, 4.0f, theme, style);
-		}
-		else if (row.Key == std::string("preview.light.azimuth"))
-		{
-			Wui::WuiNumberStyle style;
-			style.Decimals = 1;
-			style.Unit = "deg";
-			style.ValueWidth = 68.0f;
-			Wui::DragBarFloat(ctx, controlId, controlRect, m_LightAzimuth, -180.0f, 180.0f, theme, style);
-		}
-		else if (row.Key == std::string("preview.light.elevation"))
-		{
-			Wui::WuiNumberStyle style;
-			style.Decimals = 1;
-			style.Unit = "deg";
-			style.ValueWidth = 68.0f;
-			Wui::DragBarFloat(ctx, controlId, controlRect, m_LightElevation, -85.0f, 85.0f, theme, style);
-		}
-		else if (row.Key == std::string("preview.wireframe"))
-		{
-			previewToggle(m_ShowWireframe);
-		}
-		else if (row.Key == std::string("preview.normals"))
-		{
-			previewToggle(m_ShowNormals);
-		}
-		else if (row.Key == std::string("preview.uvchecker"))
-		{
-			previewToggle(m_ShowUvChecker);
-		}
-
-		if (hasResetSlot)
+		if (row.HasReset && !row.ReadOnly)
 		{
 			const auto& resetRect = layout.Reset;
-			if (canRevert)
-				NoteFocusOwningRect(resetRect);
-			const std::string resetId = canRevert ? ResetIdFor(row.Key) : std::string();
-			const bool needResetText = canRevert && (a11yOn || showResetValues);
-			std::string resetLabel;
-			std::string resetDoc;
-			if (needResetText && row.HasField)
+			const auto resetId = PanelTargets::Id(ResetIdFor(row.Key));
+			std::string resetLabel, resetDoc;
+			if (canRevert) NoteFocusOwningRect(resetRect);
+			if (canRevert && (row.HasField || shader))
 			{
-				const bool hasParentFile = m_Material->ResolvedParent() != nullptr;
-				resetLabel = hasParentFile
-					? Wui::Tr("panel.material.revert_row", "Revert to parent")
-					: Wui::Tr("panel.material.revert_row.engine", "Revert to engine default");
-				resetDoc = (hasParentFile
-					? Wui::Tr("panel.material.revert.tooltip_row",
-						"Revert to parent: drop this file's value so the field inherits again from") + " "
-						+ m_Material->ParentPath() + "."
-					: Wui::Tr("panel.material.revert.tooltip_engine",
-						"Revert to engine default: drop this file's value (this material has no parent)."));
-				if (showResetValues)
-				{
-					const auto& inherited = hasParentFile ? m_Material->ResolvedParent()->GetDesc()
-						: MaterialIO::DefaultMaterialDesc();
-					currentText = MaterialResetText(desc, row.Field);
-					targetText = MaterialResetText(inherited, row.Field);
-				}
+				const auto& parent = m_Material->ResolvedParent();
+				const auto& source = parent ? parent->GetDesc() : MaterialIO::DefaultMaterialDesc();
+				const Material* owner = parent.get();
+				if (shader)
+					while (owner && !owner->HasShaderOverride()) owner = owner->ResolvedParent().get();
+				else if (owner) owner = owner->FieldOwner(row.Field);
+				currentText = shader ? desc.ShaderPath : MaterialResetText(desc, row.Field);
+				targetText = shader ? source.ShaderPath : MaterialResetText(source, row.Field);
+				if (targetText.empty()) targetText = shader ? Wui::Tr("panel.material.fields.builtin", "Built-in")
+					: Wui::Tr("panel.properties.asset_none", "(none)");
+				resetLabel = Wui::Tr("panel.material.fields.revert_to", "Revert to") + " " + FieldSource(owner);
+				resetDoc = resetLabel + " · " + row.Label + " = " + targetText;
 			}
-			else if (needResetText)
+			// Disabled values render as text. A framed suffix next to that text
+			// would look like a separate empty button even with nothing to reset.
+			const bool framed = !disabled && !row.TextureButton &&
+				control != RowControl::Checkbox && control != RowControl::Segmented;
+			if (Wui::ResetFieldEnd(ctx, resetId, resetRect, canRevert, canRevert, theme, resetLabel, resetDoc, framed))
 			{
-				// Preview options belong to this panel and never inherit from a material.
-				resetLabel = Wui::Tr("wui.prop.reset.name", "Reset") + "  " + row.Label;
-				resetDoc = rowDoc;
-				if (showResetValues && row.Key == "preview.light.intensity")
-				{
-					currentText = FormatParamFloatText(m_LightIntensity);
-					targetText = FormatParamFloatText(1.0f);
-				}
-				else if (showResetValues && row.Key == "preview.light.azimuth")
-				{
-					currentText = FormatParamFloatText(m_LightAzimuth) + " deg";
-					targetText = "35 deg";
-				}
-				else if (showResetValues && row.Key == "preview.light.elevation")
-				{
-					currentText = FormatParamFloatText(m_LightElevation) + " deg";
-					targetText = "45 deg";
-				}
-			}
-			const Wui::WuiId resetWuiId = canRevert ? Wui::HashId(resetId.c_str()) : 0;
-			const bool framed = control != RowControl::Checkbox && control != RowControl::Segmented;
-			if (Wui::ResetFieldEnd(ctx, resetWuiId, resetRect, canRevert, canRevert,
-				theme, resetLabel, resetDoc, framed))
-			{
-				if (textureRow)
-					CommitTextureOverride(host, m_Material, row.Field, {}, resolveTexSlot(row.Key), std::nullopt);
-				else if (row.HasField)
-					m_Material->RevertField(row.Field);
-				else
-					SetFieldToDefault(row.Key);
+				if (shader) m_Material->RevertShader();
+				else if (textureRow) CommitTextureOverride(host, m_Material, row.Field, {}, row.Value, std::nullopt);
+				else SetFieldToDefault(row.Key);
+				if (row.Key == "name") { m_SyncNameBuffer = true; m_FieldNamePending = false; }
+				ctx.DiscardNumericDrafts(ctx.CurrentEditBinding()[0], PanelTargets::Id(m_PanelId), controlId);
 				Wui::DiscardResetDraft(ctx, controlId);
 			}
 			else if (showResetValues && !targetText.empty())
-				Wui::ResetValueTooltip(ctx, resetRect, row.Label, currentText, targetText, control == RowControl::Color);
-			if (canRevert)
-				AnnotateNode(ctx, resetWuiId, resetLabel, resetDoc);
-			// Keep the existing right-click reset on the label, leaving the asset field's menu exclusive.
-			Wui::WuiRect resetTarget = rowRect;
-			if (textureRow)
-			{
-				if (stacked) resetTarget.H = controlY - y;
-				else resetTarget.W = controlX - x;
-			}
-			if (canRevert && row.HasField && PanelTargets::Press(ctx, resetId, resetTarget, PanelTargets::Id(m_Path), 1).Pressed)
-			{
-				if (textureRow)
-					CommitTextureOverride(host, m_Material, row.Field, {}, resolveTexSlot(row.Key), std::nullopt);
-				else
-					m_Material->RevertField(row.Field);
-				Wui::DiscardResetDraft(ctx, controlId);
-			}
+				Wui::ResetValueTooltip(ctx, resetRect, row.Label + " · " + resetLabel, currentText, targetText,
+					control == RowControl::Color);
 		}
-		if (inheritedField && !ctx.IsHovered(controlRect) && ctx.Focus() != controlId)
+		if (!disabled)
 		{
-			Wui::WuiColor dim = theme.PanelBg;
-			dim.A = 0.22f;
-			Wui::PanelBackground(ctx, outer, dim, 2.0f);
+			if (ctx.IsPopupOpen(controlId)) m_FieldPopup = controlId;
+			else if (textureRow && ctx.IsPopupOpen(Editor::AssetFieldPopupId(controlId)))
+				m_FieldPopup = Editor::AssetFieldPopupId(controlId);
+			if (!ctx.IsTextInputActive()) Wui::FocusTooltip(ctx, controlId, controlRect, rowDoc);
 		}
-		AnnotateNode(ctx, controlId, row.Label, rowDoc);
-		if (row.HasField)
+		if (!disabled && a11yOn && Wui::WuiAccessibility::Get().Find(controlId))
+			AnnotateNode(ctx, controlId, row.Label, rowDoc);
+}
+
+void MaterialEditorPanel::OpenFieldMenu(Wui::WuiContext& ctx, const std::string& key,
+	const std::string& group, const glm::vec2& position)
+{
+	m_FieldMenuTarget = m_Material;
+	m_FieldMenuPanel = m_PanelId;
+	m_FieldMenuRevision = m_Material->GetRevision();
+	m_FieldMenuKey = key;
+	m_FieldMenuGroup = group;
+	m_FieldMenuPoint = position;
+	ctx.OpenPopup(PanelTargets::Id("material.fields.menu/" + m_PanelId));
+}
+
+void MaterialEditorPanel::RevertParameterGroup(Wui::WuiContext& ctx, const std::string& group,
+	const std::vector<RowPlan>& fields)
+{
+	if (m_HistoryReadOnly || !m_Material) return;
+	const uint32_t revision = m_Material->GetRevision();
+	if (group == "*") ResetAllMaterialFields();
+	for (const auto& row : fields)
+	{
+		if (group != "*" && row.Group != group) continue;
+		if (row.Key == "name" || row.Key == "shader_path" || !row.Modified || row.ReadOnly) continue;
+		if (group != "*")
 		{
-			RegisterReadOnlyNode(Wui::HashId(("material.prop." + row.Key + ".state").c_str()),
-				row.Label, FieldStateName(fieldState), rowRect, stateDoc, "material-field-state");
+			if (row.HasField) m_Material->RevertField(row.Field);
+			else if (IsParameter(row.Key)) m_Material->RevertParam(row.Key.substr(6));
+		}
+		ctx.DiscardNumericDrafts(ctx.CurrentEditBinding()[0], PanelTargets::Id(m_PanelId), PanelTargets::Id(row.ControlId));
+	}
+	if (revision == m_Material->GetRevision()) return;
+	// RecordMaterialChange (or the local scene command) consumes the whole frame as one edit.
+	Editor::InvalidateTextureRefCatalog();
+	m_Status = Wui::Tr("panel.material.fields.reverted", "Parameters reverted. Undo restores the previous values.");
+	m_StatusIsError = false;
+}
+
+void MaterialEditorPanel::DrawFieldMenu(Wui::WuiContext& ctx, PanelHost& host, const std::vector<RowPlan>& fields)
+{
+	const auto popup = PanelTargets::Id("material.fields.menu/" + m_PanelId);
+	if (!ctx.IsPopupOpen(popup)) return;
+	const auto found = std::find_if(fields.begin(), fields.end(),
+		[&](const RowPlan& row) { return row.Key == m_FieldMenuKey; });
+	if (m_FieldMenuPanel != m_PanelId || m_FieldMenuTarget.lock() != m_Material ||
+		m_FieldMenuRevision != m_Material->GetRevision() || HasPanelModal() ||
+		(!m_FieldMenuKey.empty() && found == fields.end()))
+	{
+		ctx.ClosePopup(popup);
+		return;
+	}
+	const auto& theme = host.Theme();
+	const bool writable = !host.IsReadOnlyMode();
+	const bool groupMenu = m_FieldMenuKey.empty();
+	Wui::WuiRect panel;
+	const float width = std::min(320.0f, std::max(96.0f, ctx.ViewportSize().x - 16.0f));
+	if (!Wui::BeginContextMenu(ctx, popup, m_FieldMenuPoint, width, groupMenu ? 3 : 4, &panel, theme)) return;
+	const auto item = [&](const char* key, const std::string& text, bool enabled, const std::string& help = {})
+	{
+		const auto rect = Wui::ContextMenuNextItem(ctx, kFieldHeight);
+		const auto id = PanelTargets::Id(std::string("material.fields.menu.") + key);
+		const bool activated = Wui::ContextMenuItem(ctx, id, rect, text, theme, enabled);
+		if (!help.empty()) Wui::Tooltip(ctx, rect, help);
+		if (activated) ctx.ClosePopup(popup);
+		return activated && enabled;
+	};
+	if (groupMenu)
+	{
+		std::string names;
+		size_t count = 0;
+		for (const auto& row : fields)
+		{
+			if (m_FieldMenuGroup != "*" && row.Group != m_FieldMenuGroup) continue;
+			if (!row.Modified || row.ReadOnly || row.Key == "name" || row.Key == "shader_path") continue;
+			if (count++) names += ", ";
+			names += row.Label;
+		}
+		const auto title = m_FieldMenuGroup == "*" ?
+			Wui::Tr("panel.material.fields.all_reset", "Revert all parameters") : GroupTitle(m_FieldMenuGroup);
+		const auto scope = Wui::Tr("panel.material.fields.scope", "Includes hidden overrides. Keeps the shader, name, parent and incompatible values.");
+		item("scope", title + " (" + std::to_string(count) + ")", false, names + "\n" + scope);
+		if (item("confirm", Wui::Tr("panel.material.fields.confirm", "Revert listed overrides") +
+			" (" + std::to_string(count) + ")", writable && count != 0, names + "\n" + scope))
+			RevertParameterGroup(ctx, m_FieldMenuGroup, fields);
+		item("cancel", Wui::Tr("panel.material.fields.cancel", "Cancel"), true);
+	}
+	else
+	{
+		const auto& row = *found;
+		const bool param = IsParameter(row.Key);
+		const bool shader = row.Key == "shader_path";
+		const std::string name = param ? row.Key.substr(6) : std::string();
+		const bool texture = IsTextureRow(*m_Material, row.Key);
+		const auto* retained = param ? m_Material->FindParamOverride(name) : nullptr;
+		const bool incompatible = retained && !row.Override;
+		const bool allow = writable && !row.ReadOnly && !incompatible && !(IsLocalMaterial() && (shader || row.Key == "name"));
+		const auto copyValue = incompatible ? *retained : row.Value;
+		if (item("copy", Wui::Tr("panel.material.fields.copy_value", "Copy value"), !!ctx.SetClipboard, copyValue))
+			ctx.SetClipboard(copyValue);
+		if (item("pin", Wui::Tr("panel.material.fields.pin", "Override with current value"),
+			allow && !row.Override && row.InactiveReason.empty()))
+		{
+			if (param) m_Material->SetParamOverride(name, row.Value);
+			else if (shader) m_Material->SetShaderPath(row.Value);
+			else if (row.HasField) m_Material->OverrideField(row.Field);
+		}
+		if (texture && item("clear", Wui::Tr("panel.material.fields.clear_texture", "Clear texture explicitly"),
+			allow && (!row.Override || !row.Value.empty())))
+			CommitTextureOverride(host, m_Material, row.Field, name, row.Value, std::string());
+		if (item("revert", Wui::Tr("panel.material.fields.remove", "Revert override"), allow && row.Override))
+		{
+			if (texture) CommitTextureOverride(host, m_Material, row.Field, name, row.Value, std::nullopt);
+			else if (param) m_Material->RevertParam(name);
+			else if (shader) m_Material->RevertShader();
+			else if (row.HasField) m_Material->RevertField(row.Field);
+			if (row.Key == "name") { m_SyncNameBuffer = true; m_FieldNamePending = false; }
+			ctx.DiscardNumericDrafts(ctx.CurrentEditBinding()[0], PanelTargets::Id(m_PanelId), PanelTargets::Id(row.ControlId));
 		}
 	}
+	Wui::EndContextMenu(ctx, popup, panel, theme);
+	if (ctx.IsPopupOpen(popup)) m_FieldPopup = popup;
+}
 
+void MaterialEditorPanel::DrawFieldIssues(Wui::WuiContext& ctx, const Wui::WuiRect& rect, const Wui::WuiTheme& theme)
+{
+	const float line = std::max(16.0f, std::ceil(theme.FontSizeCaption / 4.0f) * 4.0f + 4.0f);
+	const float textWidth = std::max(8.0f, rect.W - 24.0f);
+	std::vector<std::vector<std::string>> lines;
+	float height = 0.0f;
+	for (const auto& issue : m_Validation)
+	{
+		lines.push_back(Wui::WrapTextLines(issue.Text, theme.FontSizeCaption, textWidth, Wui::WuiFontFamily::Ui));
+		height += 8.0f + line * static_cast<float>(lines.back().size());
+	}
+	Wui::BeginScrollArea(ctx, rect, height, m_FieldIssueScroll, theme, Wui::HashId("material.validation.scroll"));
+	float y = rect.Y - m_FieldIssueScroll;
+	for (size_t index = 0; index < m_Validation.size(); ++index)
+	{
+		const auto& entry = m_Validation[index];
+		const Wui::WuiRect row { rect.X, y, std::max(4.0f, rect.W - 8.0f),
+			8.0f + line * static_cast<float>(lines[index].size()) };
+		y += row.H;
+		if (row.Y >= rect.Y + rect.H || y <= rect.Y) continue;
+		const auto visible = Wui::IntersectRect(row, rect);
+		Wui::HoverRow(ctx, visible, ctx.IsHovered(visible), false, theme, 4.0f);
+		float lineY = row.Y + 4.0f;
+		for (const auto& part : lines[index])
+		{
+			Wui::LiteralLabel(ctx, { row.X + 8.0f, lineY, textWidth, line }, part, theme.Warning, theme.FontSizeCaption);
+			lineY += line;
+		}
+		const auto id = PanelTargets::Id("material.validation." + std::to_string(index));
+		PanelTargets::Access(id, visible, "validation-item", entry.Text, true, entry.Severity);
+		Wui::Tooltip(ctx, visible, entry.Text + "\n" +
+			Wui::Tr("panel.material.validation.item.tooltip", "Click to jump to this parameter."));
+		if (PanelTargets::Existing(ctx, id, visible, "validation-item", theme, true,
+			PanelTargets::Id(m_PanelId + "/" + entry.Field + "/" + entry.Text)).Activated)
+		{
+			m_Search.clear();
+			m_FieldFilter = 0;
+			m_FieldIssuesOpen = false;
+			m_FieldJumpGroup.clear();
+			m_RevealField = entry.Field;
+			m_RevealFrames = 1;
+		}
+	}
+	Wui::EndScrollArea(ctx);
+}
 
-	//
-bool MaterialEditorPanel::RowSpansFullWidth(const RowPlan& row){
-		return row.Key == "albedo"
-			|| row.Key == "normal"
-			|| row.Key == "mr_tex"
-			|| row.Key == "occ_tex"
-			|| row.Key == "emissive_tex"
-			|| row.Key == "height_tex"
-			|| row.Key == "wrinkle_normal_tex"
-			|| row.Key == "emissive"
-			|| row.Key == "subsurface_color"
-			|| row.Key == "name"
-			|| row.Key == "reset_all";
+float MaterialEditorPanel::DrawParameters(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host)
+{
+	if (!m_Material || rect.W < 32.0f || rect.H < kFieldHeight) return rect.H;
+	if (m_DiscardFieldDrafts)
+	{
+		ctx.DiscardNumericDrafts(ctx.CurrentEditBinding()[0], PanelTargets::Id(m_PanelId));
+		m_DiscardFieldDrafts = false;
+	}
+	const auto& theme = host.Theme();
+
+	// Keep the toolbar geometry constant when history, validation or inherited values change.
+	const bool compact = rect.W < 440.f;
+	const float issueWidth = compact ? 48.f : 88.f;
+	const float filterWidth = std::clamp(std::floor(rect.W / 16.f) * 4.f, 72.f, 124.f);
+	const Wui::WuiRect issues { rect.X + rect.W - issueWidth, rect.Y, issueWidth, kFieldHeight };
+	const Wui::WuiRect filter { issues.X - theme.Pad - filterWidth, rect.Y, filterWidth, kFieldHeight };
+	const float searchWidth = std::max(8.f, filter.X - theme.Pad - rect.X);
+	const bool showClear = !m_Search.empty() && searchWidth >= 104.f;
+	const Wui::WuiRect search { rect.X, rect.Y, searchWidth - (showClear ? kFieldHeight + kFieldGap : 0.f), kFieldHeight };
+	const bool wasFiltering = !m_Search.empty() || m_FieldFilter != 0;
+	const auto resetFilterView = [&]
+	{
+		if (!wasFiltering) m_UnfilteredScrollY = m_ScrollY;
+		m_RevealField.clear();
+		m_FieldJumpGroup.clear();
+		m_RevealFrames = 0;
+		m_FieldIssuesOpen = false;
+		m_ScrollY = m_Search.empty() && m_FieldFilter == 0 ? m_UnfilteredScrollY : 0.0f;
+	};
+	const auto oldSearch = m_Search;
+	Wui::TextFieldA11y searchAccess;
+	searchAccess.Label = Wui::Tr("panel.material.search", "Search parameters");
+	searchAccess.Placeholder = Wui::Tr("panel.material.search.hint", "Search parameters...");
+	const auto searchId = Wui::HashId("material.search");
+	bool cancelSearch = false;
+	NoteFocusOwningRect(search);
+	Wui::TextField(ctx, searchId, search, m_Search, theme, &cancelSearch, &searchAccess);
+	if (cancelSearch) m_Search.clear();
+	if (showClear)
+	{
+		const auto clear = Wui::Tr("panel.material.fields.clear_search", "Clear search");
+		const Wui::WuiRect clearBox { search.X + search.W + kFieldGap, search.Y, kFieldHeight, kFieldHeight };
+		if (Wui::ToolbarCommand(ctx, Wui::HashId("material.search.clear"), clearBox, "clear", clear, clear + " (Esc)", theme))
+		{
+			m_Search.clear();
+			ctx.SetFocus(searchId);
+		}
+	}
+	if (oldSearch != m_Search) resetFilterView();
+	if (m_Search.empty() && ctx.Focus() != searchId)
+	{
+		Wui::ToolbarGlyph(ctx, { search.X, search.Y, kFieldHeight, kFieldHeight }, "search", theme.TextMuted);
+		Wui::LiteralLabel(ctx, { search.X + kFieldHeight, search.Y, search.W - kFieldHeight - kFieldGap, kFieldHeight },
+			searchAccess.Placeholder, theme.TextMuted, theme.FontSizeSmall);
+	}
+	const auto searchDoc = Wui::Tr("panel.material.fields.search_doc",
+		"Search names, groups, descriptions, values, paths and issues. Esc clears the search.");
+	Wui::Tooltip(ctx, search, searchDoc);
+	AnnotateNode(ctx, searchId, searchAccess.Label, searchDoc);
+	const std::vector<std::string> filters {
+		Wui::Tr("panel.material.fields.all", "All"),
+		Wui::Tr("panel.material.fields.overrides", "Overrides"),
+		Wui::Tr("panel.material.fields.follow", "Inherited"),
+		Wui::Tr("panel.material.fields.textures", "Textures"),
+		Wui::Tr("panel.material.fields.issues", "Issues")
+	};
+	const auto filterId = Wui::HashId("material.fields.filter");
+	if (Wui::Combo(ctx, filterId, filter,
+		Wui::Tr("panel.material.fields.filter", "Filter parameters"), filters, m_FieldFilter, theme))
+		resetFilterView();
+	if (ctx.IsPopupOpen(filterId)) m_FieldPopup = filterId;
+	const auto issueTitle = std::to_string(m_Validation.size()) + " " + Wui::Tr("panel.material.validation.issues", "issue(s)");
+	const auto issueHelp = Wui::Tr("panel.material.validation.tooltip", "Click an entry to jump to the parameter that causes it.");
+	const auto ok = Wui::Tr("panel.material.validation.ok", "No issues");
+	const auto back = Wui::Tr("panel.material.fields.back", "Back");
+	const bool hasIssues = !m_Validation.empty();
+	const auto caption = m_FieldIssuesOpen ? back : hasIssues ? issueTitle : ok;
+	const auto statusId = Wui::HashId("material.validation.toggle");
+	const auto help = hasIssues ? caption + "\n" + issueHelp : ok;
+	const bool hover = hasIssues && ctx.IsHovered(issues);
+	if (hover) ctx.SetCursor(Wui::WuiCursor::Hand);
+	Wui::HoverRow(ctx, issues, hover, m_FieldIssuesOpen, theme, theme.Radius);
+	const bool glyphOnly = compact && (!hasIssues || m_FieldIssuesOpen);
+	const auto ink = m_FieldIssuesOpen ? theme.Accent : hasIssues ? theme.Warning : theme.Success;
+	Wui::ToolbarGlyph(ctx, { issues.X, issues.Y, glyphOnly ? issues.W : kFieldHeight, issues.H },
+		m_FieldIssuesOpen ? "undo" : hasIssues ? "warning" : "checked", ink);
+	if (!glyphOnly)
+		Wui::LiteralLabel(ctx, { issues.X + kFieldHeight, issues.Y, issues.W - kFieldHeight, issues.H },
+			compact ? std::to_string(m_Validation.size()) : caption, hasIssues ? theme.Text : theme.TextMuted, theme.FontSizeSmall);
+	Wui::Tooltip(ctx, issues, help);
+	PanelTargets::Access(statusId, issues, "button", caption, hasIssues, std::to_string(m_Validation.size()));
+	AnnotateNode(ctx, statusId, caption, help);
+	if (PanelTargets::Existing(ctx, statusId, issues, "button", theme, hasIssues).Activated)
+		m_FieldIssuesOpen = !m_FieldIssuesOpen;
+	if (Wui::WuiAccessibility::Get().Enabled())
+	{
+		std::string report;
+		for (const auto& issue : m_Validation)
+			report += (report.empty() ? "" : "\n") + issue.Text;
+		RegisterReadOnlyNode(Wui::HashId("material.validation"), Wui::Tr("panel.material.validation", "Validation"),
+			report.empty() ? issueTitle : report, issues, issueHelp, "status");
 	}
 
-
-int MaterialEditorPanel::GridColumnCount(float width, const Wui::WuiTheme& theme){
-		int columns = 1;
-		for (int candidate = 2; candidate <= kGridMaxColumns; ++candidate)
-		{
-			const float needed = kGridCellMinWidth * static_cast<float>(candidate)
-				+ theme.PadSmall * static_cast<float>(candidate - 1);
-			if (width + 0.5f >= needed)
-				columns = candidate;
-		}
-		return columns;
+	const std::string shaderGroup = "shader";
+	std::vector<std::string> groups;
+	if (!m_Material->ShaderPath().empty() || !m_Material->ParamOverrides().empty()) groups.push_back(shaderGroup);
+	for (const auto& group : kGroups) groups.emplace_back(group.Key);
+	const auto isOpen = [&](const std::string& key) -> bool&
+	{
+		if (key == shaderGroup) return m_ShaderParamsOpen;
+		return m_SectionOpen[FindGroup(key)->Index];
+	};
+	const auto navigate = [&](const std::string& group)
+	{
+		resetFilterView();
+		m_Search.clear();
+		m_FieldFilter = 0;
+		isOpen(group) = true;
+		m_FieldJumpGroup = group;
+	};
+	const bool navigation = m_AssetNavigationOpen && !m_FieldIssuesOpen;
+	const float top = kFieldLine + (navigation && rect.H >= 88.0f ? kFieldLine : 0.0f);
+	const bool showRefs = !IsLocalMaterial() && rect.H >= top + kFieldLine + kRefsRowHeight;
+	const float refsHeight = !showRefs ? 0.0f : kRefsRowHeight + (m_RefsOpen && !m_FieldIssuesOpen
+		? std::min(static_cast<float>(std::min(m_Refs.size(), kRefsMaxShown)) * kRefsItemHeight,
+			std::max(0.0f, rect.H - top - kRefsRowHeight - kFieldLine)) : 0.0f);
+	const Wui::WuiRect content { rect.X, rect.Y + top, rect.W,
+		std::max(0.0f, rect.H - top - refsHeight) };
+	if (navigation && top > kFieldLine)
+	{
+		std::vector<std::string> names;
+		for (const auto& group : groups) names.emplace_back(GroupTitle(group));
+		const auto label = Wui::Tr("panel.material.fields.navigate", "Jump to group");
+		int index = -1;
+		const auto navId = Wui::HashId("material.fields.nav");
+		if (Wui::Combo(ctx, navId, { rect.X, rect.Y + kFieldLine, rect.W, kFieldHeight },
+			label, names, index, theme, label) && index >= 0 && static_cast<size_t>(index) < groups.size())
+			navigate(groups[index]);
+		if (ctx.IsPopupOpen(navId)) m_FieldPopup = navId;
 	}
-
-
-std::vector<std::vector<const MaterialEditorPanel::RowPlan*>> MaterialEditorPanel::BuildGridLines( const std::vector<const RowPlan*>& rows, int columns){
-		std::vector<std::vector<const RowPlan*>> lines;
-		std::vector<const RowPlan*> pending;
-		const auto flush = [&lines, &pending]()
-		{
-			if (!pending.empty())
-			{
-				lines.push_back(pending);
-				pending.clear();
-			}
-		};
-		for (const RowPlan* plan : rows)
-		{
-			if (columns <= 1 || RowSpansFullWidth(*plan))
-			{
-				flush();
-				lines.push_back({ plan });
-				continue;
-			}
-			pending.push_back(plan);
-			if (static_cast<int>(pending.size()) >= columns)
-				flush();
-		}
-		flush();
-		return lines;
-	}
-
-
-float MaterialEditorPanel::DrawParameters(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host){
-		const Wui::WuiTheme& theme = host.Theme();
-		if (!m_Material)
-		{
-			Wui::Label(ctx, { rect.X + 8.0f, rect.Y + 8.0f },
-				Wui::Tr("panel.material.none_open",
-					"No material open: double-click a .wmat file in the Content Browser"),
-				theme.TextMuted, 13.0f);
-			return rect.H;
-		}
-		const double now = std::chrono::duration<double>(
-			std::chrono::steady_clock::now().time_since_epoch()).count();
-		if (!m_Orbiting && (m_ValidationPath != m_Path || m_ValidationRevision != m_Material->GetRevision()
-			|| now - m_ValidationTime > 1.0))
-			RefreshValidation(now);
-
-		Wui::TextFieldA11y searchA11y;
-		searchA11y.Label = Wui::Tr("panel.material.search", "Search parameters");
-		searchA11y.Placeholder = Wui::Tr("panel.material.search.hint", "Search parameters...");
-		const float searchHeight = theme.ControlHeight;
-		const Wui::WuiRect searchRect { rect.X, rect.Y, rect.W, searchHeight };
-		NoteFocusOwningRect(searchRect);
-		if (Wui::TextField(ctx, Wui::HashId("material.search"), searchRect, m_Search, theme,
-			nullptr, &searchA11y))
-			m_ScrollY = 0.0f;
-		if (m_Search.empty())
-			Wui::Label(ctx, { searchRect.X + 8.0f, searchRect.Y + 5.0f }, searchA11y.Placeholder,
-				theme.TextDisabled, 12.0f);
-		const bool searchHovered = ctx.IsHovered(searchRect);
-		if (searchHovered || Wui::WuiAccessibility::Get().Enabled())
-		{
-			const std::string searchDoc = Wui::Tr("panel.material.search.tooltip",
-				"Filter parameters by name, group or description. Clear the field to show everything again.");
-			if (searchHovered)
-				Wui::Tooltip(ctx, searchRect, searchDoc);
-			AnnotateNode(ctx, Wui::HashId("material.search"), searchA11y.Label, searchDoc);
-		}
-
-		if (!m_Orbiting && (m_RefsPath != m_Path || now - m_RefsTime > kRefsTtlSeconds))
-			RefreshReferences(now, false);
-		const float contentTop = searchHeight + theme.PadSmall;
-		const float footerBudget = std::max(0.0f, rect.H - contentTop - theme.ControlHeight - kRefsRowHeight);
-		const size_t shownIssues = std::min<size_t>({ m_Validation.size(), 3,
-			static_cast<size_t>(std::max(0.0f, footerBudget - 20.0f) / 18.0f) });
-		const float validationHeight = shownIssues ? 20.0f + static_cast<float>(shownIssues) * 18.0f : 0.0f;
-		const float expandedHeight = static_cast<float>(std::min(m_Refs.size(), kRefsMaxShown)) * kRefsItemHeight;
-		const float refsHeight = kRefsRowHeight + (m_RefsOpen
-			? std::min(expandedHeight, std::max(0.0f, footerBudget - validationHeight)) : 0.0f);
-		const Wui::WuiRect contentRect { rect.X, rect.Y + contentTop, rect.W,
-			std::max(0.0f, rect.H - contentTop - validationHeight - refsHeight) };
-
-		const bool stacked = rect.W < kStackedThreshold;
-		const std::string needle = ToLowerAscii(m_Search);
-		const MaterialDesc& desc = m_Material->GetDesc();
-		std::vector<RowPlan> plans;
-		const auto appendV4Row = [&](const char* key, MaterialField field, const std::string& label,
-			const std::string& doc, const char* searchEn)
-		{
-			RowPlan extra;
-			extra.Group = "detail";
-			extra.Key = key;
-			extra.ControlId = std::string("material.") + key;
-			extra.Label = label;
-			extra.Doc = doc;
-			extra.ReadOnly = false;
-			extra.HasReset = true;
-			extra.HasField = true;
-			extra.Field = field;
-			extra.Override = m_Material->HasOverride(field);
-			extra.Modified = extra.Override;
-			if (!needle.empty())
-			{
-				const GroupDesc* group = FindGroup("detail");
-				const std::string haystack = ToLowerAscii(std::string(key) + " " + searchEn + " "
-					+ extra.Label + " " + extra.Doc + " "
-					+ (group ? group->Key : "") + " " + (group ? GroupLabel(*group) : std::string()));
-				if (haystack.find(needle) == std::string::npos)
-					return;
-			}
-			extra.Height = stacked ? kRowHeightStacked : kRowHeight;
-			plans.push_back(std::move(extra));
-		};
-		for (int index = 0; index < kRowSpecCount; ++index)
-		{
-			const RowSpec& spec = kRowSpecs[index];
-			if (std::string(spec.Group) == std::string("preview"))
-				continue;
-			RowPlan plan;
-			plan.Group = spec.Group;
-			plan.Key = spec.Key;
-			plan.SpecIndex = index;
-			plan.ControlId = std::string("material.") + spec.Key;
-			if (plan.Key == std::string("name"))
-				plan.ControlId = "material.prop.name";
-			else if (plan.Key == std::string("reset_all"))
-				plan.ControlId = "material.prop.reset_all";
-			const CachedRowSpecText& specText = RowSpecText(index);
-			plan.Label = specText.Label;
-			if (plan.Key == std::string("reset_all"))
-				plan.Label = m_Material->ParentPath().empty()
-					? Wui::Tr("material.prop.reset_all.engine", "Revert All to Engine Default")
-					: Wui::Tr("material.prop.reset_all.parent", "Revert All to Parent");
-			plan.ReadOnly = spec.ReadOnly != 0;
-			plan.HasReset = spec.HasReset != 0;
-			plan.Modified = plan.HasReset && !plan.ReadOnly && FieldModified(plan.Key);
-			MaterialField field;
-			if (FieldForKey(plan.Key, &field))
-			{
-				plan.HasField = true;
-				plan.Field = field;
-				plan.Override = m_Material->HasOverride(field);
-			}
-			if (plan.Key == std::string("normal.space"))
-				plan.Value = Wui::Tr("material.value.linear", "Linear (UNORM, no sRGB decode)");
-			else if (plan.Key == std::string("albedo.space"))
-				plan.Value = Wui::Tr("material.value.srgb", "sRGB (hardware decode)");
-			else if (plan.Key == std::string("sampler"))
-			{
-				char samplerText[128] = {};
-				std::snprintf(samplerText, sizeof(samplerText),
-					Wui::Tr("panel.material.value.sampler.aniso", "%s, anisotropy %.0f").c_str(),
-					Wui::Tr("material.value.sampler", "Linear filter, repeat wrap").c_str(),
-					static_cast<double>(RenderSettings::Get().Anisotropy));
-				plan.Value = samplerText;
-			}
-			else if (plan.Key == std::string("format"))
-				plan.Value = Wui::Tr("panel.material.value.format", "FormatVersion ")
-					+ (m_Material->Identity().IsValid() ? FormatAssetId(m_Material->Identity()) : std::string("(unassigned)"));
-			else if (plan.Key == std::string("revision"))
-				plan.Value = Wui::Tr("panel.material.value.revision", "Revision ")
-					+ std::to_string(m_Material->GetRevision());
-			else if (plan.Key == std::string("disk"))
-				plan.Value = m_Material->IsDirty()
-					? Wui::Tr("material.value.dirty", "modified (unsaved edits in memory)")
-					: Wui::Tr("material.value.clean", "clean (matches the file on disk)");
-			bool keepSpec = true;
-			if (needle.empty())
-			{
-				const std::string keyStr(spec.Key);
-				if (desc.ShadingModel == MaterialShadingModel::Unlit)
-				{
-					if (keyStr == "metallic" || keyStr == "roughness" || keyStr == "mr_tex"
-						|| keyStr == "occ_tex" || keyStr == "occ_strength")
-						keepSpec = false;
-					else if (std::string(spec.Group) == "detail" && keyStr != "shading_model")
-						keepSpec = false;
-				}
-				else
-				{
-					if (keyStr == "occ_strength" && desc.OcclusionTexture.empty())
-						keepSpec = false;
-					else if (keyStr == "height_scale" && desc.HeightTexture.empty())
-						keepSpec = false;
-					else if (keyStr == "clearcoat_roughness"
-						&& desc.ClearCoat <= 0.0f && desc.ShadingModel != MaterialShadingModel::Eye)
-						keepSpec = false;
-				}
-				if (keyStr == "alpha_cutoff" && desc.BlendMode != MaterialBlendMode::Masked)
-					keepSpec = false;
-			}
-			else
-			{
-				const std::string haystack = plan.Value.empty()
-					? specText.SearchBase
-					: (specText.SearchBase + " " + ToLowerAscii(plan.Value));
-				if (haystack.find(needle) == std::string::npos)
-					keepSpec = false;
-			}
-			if (keepSpec)
-			{
-				plan.Height = stacked ? (plan.ReadOnly ? 34.0f : kRowHeightStacked) : (plan.ReadOnly ? 20.0f : kRowHeight);
-				plans.push_back(std::move(plan));
-			}
-			if (std::string(spec.Key) == std::string("shading_model")
-				&& desc.ShadingModel == MaterialShadingModel::Eye)
-			{
-				appendV4Row("iris_refraction_depth", MaterialField::IrisRefractionDepth,
-					Wui::Tr("material.prop.iris_refraction_depth", "Iris Refraction Depth"),
-					Wui::Tr("material.prop.iris_refraction_depth.doc",
-						"Optical cornea refraction parallax depth [0.0..0.5], driving iris recess depth. Default: 0.12."),
-					"IrisRefractionDepth Cornea Parallax");
-				appendV4Row("iris_limbus_darkening", MaterialField::IrisLimbusDarkening,
-					Wui::Tr("material.prop.iris_limbus_darkening", "Iris Limbus Darkening"),
-					Wui::Tr("material.prop.iris_limbus_darkening.doc",
-						"Limbus ring outer iris edge darkening intensity [0.0..1.0]. Default: 0.45."),
-					"IrisLimbusDarkening Eye Limbus");
-			}
-			else if (std::string(spec.Key) == std::string("subsurface_color")
-				&& desc.ShadingModel != MaterialShadingModel::Unlit
-				&& (desc.ShadingModel == MaterialShadingModel::SubsurfaceSkin || desc.Subsurface > 0.0f))
-			{
-				appendV4Row("sss_scatter_radius", MaterialField::SssScatterRadius,
-					Wui::Tr("material.prop.sss_scatter_radius", "SSSSS Scatter Radius"),
-					Wui::Tr("material.prop.sss_scatter_radius.doc",
-						"Screen-space separable subsurface scattering (SSSSS) diffusion radius multiplier [0.02..1.0]. Default: 0.35."),
-					"SssScatterRadius SSSSS Subsurface Scatter");
-				appendV4Row("wrinkle_normal_tex", MaterialField::WrinkleNormalTexture,
-					Wui::Tr("material.prop.wrinkle_normal_tex", "Wrinkle Normal Map"),
-					Wui::Tr("material.prop.wrinkle_normal_tex.doc",
-						"Dynamic expression wrinkle normal map blended by active morph weights (linear .wtex or image). Default: none."),
-					"WrinkleNormalTexture Wrinkle Normal");
-				appendV4Row("wrinkle_strength", MaterialField::WrinkleStrength,
-					Wui::Tr("material.prop.wrinkle_strength", "Wrinkle Strength"),
-					Wui::Tr("material.prop.wrinkle_strength.doc",
-						"Dynamic wrinkle normal overlay blend strength multiplier [0.0..2.0]. Default: 0.0."),
-					"WrinkleStrength Wrinkle");
-			}
-		}
-
-		const float gridAreaWidth = std::max(80.0f, contentRect.W - kGroupIndent - 10.0f);
-		const int gridColumns = GridColumnCount(gridAreaWidth, theme);
-		const float gridGap = theme.PadSmall;
-		const float gridCellWidth = std::max(80.0f, (gridAreaWidth
-			- gridGap * static_cast<float>(gridColumns - 1)) / static_cast<float>(gridColumns));
-		const float gridLabelWidth = gridColumns >= 2
-			? std::clamp(gridCellWidth * 0.42f, 64.0f, 110.0f) : -1.0f;
-		const auto rowsOfGroup = [&plans](const std::string& key)
-		{
-			std::vector<const RowPlan*> rows;
-			for (const RowPlan& plan : plans)
-				if (plan.Group == key)
-					rows.push_back(&plan);
-			return rows;
-		};
-		const auto lineHeightOf = [](const std::vector<const RowPlan*>& line)
-		{
-			float height = 0.0f;
-			for (const RowPlan* plan : line)
-				height = std::max(height, plan->Height);
-			return height;
-		};
-
-		float contentHeight = 6.0f;
-		for (const GroupDesc& group : kGroups)
-		{
-			const std::vector<const RowPlan*> rows = rowsOfGroup(group.Key);
-			if (rows.empty())
-				continue;
-			contentHeight += kGroupHeaderHeight + kGroupGap;
-			if (!m_SectionOpen[group.Index] && needle.empty())
-				continue;
-			for (const std::vector<const RowPlan*>& line : BuildGridLines(rows, gridColumns))
-				contentHeight += lineHeightOf(line);
-		}
-		contentHeight += ShaderParamSectionHeight(theme, contentRect.W);
-		const float maxScroll = std::max(0.0f, contentHeight - contentRect.H);
-		m_ScrollY = std::clamp(m_ScrollY, 0.0f, maxScroll);
-
-		Wui::BeginScrollArea(ctx, contentRect, contentHeight, m_ScrollY, theme);
-		float y = contentRect.Y + 4.0f - m_ScrollY;
-		int drawnRows = 0;
-		if (!m_Material->Params().empty() || !m_Material->ShaderWarning().empty()
-			|| !m_Material->ParamWarnings().empty())
-			y = DrawShaderParamSection(ctx, host, theme, contentRect, y);
-		for (const GroupDesc& group : kGroups)
-		{
-			const std::vector<const RowPlan*> rows = rowsOfGroup(group.Key);
-			if (rows.empty())
-				continue;
-			const std::vector<std::vector<const RowPlan*>> lines = BuildGridLines(rows, gridColumns);
-			const bool open = m_SectionOpen[group.Index] || !needle.empty();
-			int modified = GroupOverrideCount(group.Key);
-			for (const RowPlan* plan : rows)
-			{
-				if (plan->HasField && IsV4CharacterField(plan->Key) && plan->Modified)
-					++modified;
-			}
-			const int rowCount = static_cast<int>(rows.size());
-			float blockHeight = kGroupHeaderHeight;
-			if (open)
-			{
-				for (const std::vector<const RowPlan*>& line : lines)
-					blockHeight += lineHeightOf(line);
-			}
-			const Wui::WuiRect blockRect { contentRect.X + 2.0f, y - 3.0f,
-				std::max(40.0f, contentRect.W - 12.0f), blockHeight + 4.0f };
-			const bool blockVisible = (blockRect.Y + blockRect.H > contentRect.Y)
-				&& (blockRect.Y < contentRect.Y + contentRect.H);
-			if (blockVisible)
-			{
-				Wui::PanelBackground(ctx, blockRect, theme.ContentBg, 6.0f);
-				Wui::HighlightOutline(ctx, blockRect, theme.Border, 6.0f, 1.0f);
-				Wui::PanelBackground(ctx,
-					{ blockRect.X + 1.0f, blockRect.Y + 5.0f, 2.0f, std::max(6.0f, blockRect.H - 10.0f) },
-					modified > 0 ? theme.Warning : theme.BorderStrong, 1.0f);
-				if (Wui::WuiAccessibility::Get().Enabled())
-				{
-					Wui::WuiAccessNode groupNode;
-					groupNode.Id = Wui::HashId((std::string("material.group.") + group.Key).c_str());
-					groupNode.Window = Wui::WuiAccessibility::Get().CurrentWindow();
-					groupNode.Panel = Wui::WuiAccessibility::Get().CurrentPanel();
-					groupNode.Kind = "group";
-					groupNode.Label = GroupLabel(group);
-					groupNode.Value = std::to_string(rowCount)
-						+ Wui::Tr("panel.material.a11y.items", " items, ")
-						+ std::to_string(modified) + Wui::Tr("panel.material.a11y.modified", " modified");
-					groupNode.Tooltip = Wui::Tr("panel.material.group.tooltip",
-						"Group container: its header and every parameter row of this group are drawn "
-						"inside this rectangle (rows are indented to show ownership).");
-					groupNode.Rect = blockRect;
-					groupNode.Enabled = true;
-					groupNode.Interactive = false;
-					groupNode.Visible = true;
-					Wui::WuiAccessibility::Get().Register(groupNode);
-				}
-			}
-			const std::string headerId = std::string("material.section.") + group.Key;
-			const Wui::WuiRect headerRect { blockRect.X + 4.0f, y, std::max(40.0f, blockRect.W - 8.0f),
-				kGroupHeaderHeight - 4.0f };
-			const bool headerVisible = (headerRect.Y + headerRect.H > contentRect.Y)
-				&& (headerRect.Y < contentRect.Y + contentRect.H);
-			if (headerVisible)
-			{
-				const bool hovered = ctx.IsHovered(headerRect);
-				Wui::HoverRow(ctx, headerRect, hovered, false, theme, 4.0f);
-				Wui::Label(ctx, { headerRect.X + 8.0f, headerRect.Y + 4.0f }, open ? "v" : ">",
-					theme.TextMuted, 12.0f);
-				const float titleBudget = std::max(0.0f, headerRect.W - 32.0f);
-				Wui::LiteralLabel(ctx, { headerRect.X + 22.0f, headerRect.Y, titleBudget, headerRect.H },
-					GroupLabel(group), theme.Text, 13.0f);
-				const std::string countText = std::to_string(rowCount) + " "
-					+ Wui::Tr("panel.material.group.items", "items")
-					+ (modified > 0
-						? std::string(" | ") + std::to_string(modified) + " "
-							+ Wui::Tr("panel.material.group.overridden", "overridden")
-						: std::string(" | ") + Wui::Tr("panel.material.group.inherited",
-							"all inherited"));
-				const float countWidth = ctx.MeasureTextWidth(countText, 11.0f);
-				if (ctx.MeasureTextWidth(GroupLabel(group), 13.0f) + theme.Pad + countWidth <= titleBudget)
-					Wui::Label(ctx, { headerRect.X + headerRect.W - countWidth - theme.Pad,
-						headerRect.Y + 6.0f }, countText,
-						modified > 0 ? theme.Warning : theme.TextDisabled, 11.0f);
-				if (hovered)
-					ctx.SetCursor(Wui::WuiCursor::Hand);
-				if (PanelTargets::Existing(ctx, PanelTargets::Id(headerId), headerRect, "section", theme,
-					true, PanelTargets::Id(m_Path)).Activated)
-					m_SectionOpen[group.Index] = !m_SectionOpen[group.Index];
-				const bool needHeaderDoc = hovered || Wui::WuiAccessibility::Get().Enabled();
-				std::string sectionDoc;
-				if (needHeaderDoc)
-					sectionDoc = GroupLabel(group) + "  " + countText + "\n" + Wui::Tr("panel.material.section.tooltip",
-						"Click to expand or collapse this group.");
-				if (Wui::WuiAccessibility::Get().Enabled())
-				{
-					Wui::WuiAccessNode node;
-					node.Id = Wui::HashId(headerId.c_str());
-					node.Window = Wui::WuiAccessibility::Get().CurrentWindow();
-					node.Panel = Wui::WuiAccessibility::Get().CurrentPanel();
-					node.Kind = "section";
-					node.Label = GroupLabel(group);
-					node.Value = (open ? std::string("expanded") : std::string("collapsed")) + ", "
-						+ std::to_string(rowCount)
-						+ Wui::Tr("panel.material.a11y.items", " items, ")
-						+ std::to_string(modified) + Wui::Tr("panel.material.a11y.modified", " modified");
-					node.Tooltip = sectionDoc;
-					node.Rect = headerRect;
-					node.Enabled = true;
-					node.Interactive = true;
-					node.Visible = true;
-					Wui::WuiAccessibility::Get().Register(node);
-				}
-				if (hovered)
-					Wui::Tooltip(ctx, headerRect, sectionDoc);
-			}
-			y += kGroupHeaderHeight;
-			if (!open)
-			{
-				y += kGroupGap;
-				continue;
-			}
-			for (const std::vector<const RowPlan*>& line : lines)
-			{
-				const float lineHeight = lineHeightOf(line);
-				for (const RowPlan* plan : line)
-				{
-					if (m_RevealField.empty() || plan->Key != m_RevealField)
-						continue;
-					if (y < contentRect.Y + 2.0f)
-						m_ScrollY = std::max(0.0f, m_ScrollY - (contentRect.Y + 2.0f - y));
-					else if (y + lineHeight > contentRect.Y + contentRect.H - 2.0f)
-						m_ScrollY = std::min(maxScroll,
-							m_ScrollY + (y + lineHeight - (contentRect.Y + contentRect.H - 2.0f)));
-					if (--m_RevealFrames <= 0)
-						m_RevealField.clear();
-				}
-				const bool visible = (y + lineHeight > contentRect.Y)
-					&& (y < contentRect.Y + contentRect.H);
-				if (!visible)
-				{
-					y += lineHeight;
-					continue;
-				}
-				for (size_t cell = 0; cell < line.size(); ++cell)
-				{
-					++drawnRows;
-					const float cellX = contentRect.X + kGroupIndent
-						+ static_cast<float>(cell) * (gridCellWidth + gridGap);
-					DrawParameterRow(ctx, host, theme, *line[cell], cellX, y, gridCellWidth,
-						gridColumns == 1 ? stacked : false, gridLabelWidth, gridColumns >= 2);
-				}
-				y += lineHeight;
-			}
-			y += kGroupGap;
-		}
-		Wui::EndScrollArea(ctx);
-		if (contentHeight > contentRect.H + 1.0f)
-		{
-			const float trackHeight = contentRect.H - 8.0f;
-			const float thumbHeight = std::max(24.0f, trackHeight * (contentRect.H / contentHeight));
-			const float offset = maxScroll > 0.0f ? (m_ScrollY / maxScroll) * (trackHeight - thumbHeight) : 0.0f;
-			const Wui::WuiRect track { contentRect.X + contentRect.W - 3.0f, contentRect.Y + 4.0f,
-				2.0f, trackHeight };
-			Wui::PanelBackground(ctx, track, theme.TrackBg, 1.0f);
-			Wui::PanelBackground(ctx, { track.X, track.Y + offset, 2.0f, thumbHeight },
-				theme.Selection, 1.0f);
-		}
-		if (drawnRows == 0 && plans.empty())
-		{
-			const std::string message = m_Search.empty()
-				? Wui::Tr("panel.material.empty", "No parameters in this material.")
-				: Wui::Tr("panel.material.empty.filtered", "No parameter matches the search");
-			Wui::Label(ctx, { contentRect.X + 8.0f, contentRect.Y + 12.0f },
-				EllipsizeToWidth(ctx, message, contentRect.W - 16.0f, 13.0f), theme.TextMuted, 13.0f);
-		}
-		if (shownIssues > 0)
-		{
-			const float blockY = rect.Y + rect.H - validationHeight - refsHeight;
-			const Wui::WuiRect blockRect { rect.X, blockY, rect.W, validationHeight };
-			Wui::PanelBackground(ctx, blockRect, theme.CardBg, 4.0f);
-			const std::string summary = std::to_string(m_Validation.size()) + " "
-				+ Wui::Tr("panel.material.validation.issues", "issue(s)");
-			Wui::Label(ctx, { blockRect.X + 6.0f, blockRect.Y + 3.0f }, summary, theme.Warning, 12.0f);
-			Wui::WuiAccessNode node;
-			node.Id = Wui::HashId("material.validation");
-			node.Window = Wui::WuiAccessibility::Get().CurrentWindow();
-			node.Panel = Wui::WuiAccessibility::Get().CurrentPanel();
-			node.Kind = "status";
-			node.Label = Wui::Tr("panel.material.validation", "Validation");
-			for (const ValidationEntry& entry : m_Validation)
-				node.Value += (node.Value.empty() ? "" : "; ") + entry.Text;
-			node.Tooltip = Wui::Tr("panel.material.validation.tooltip",
-				"Click an entry to jump to the parameter that causes it.");
-			node.Rect = blockRect;
-			node.Enabled = true;
-			node.Interactive = false;
-			node.Visible = true;
-			Wui::WuiAccessibility::Get().Register(node);
-			for (size_t index = 0; index < shownIssues; ++index)
-			{
-				const ValidationEntry& entry = m_Validation[index];
-				const Wui::WuiRect rowRect { blockRect.X + 4.0f,
-					blockRect.Y + 18.0f + static_cast<float>(index) * 18.0f, blockRect.W - 8.0f, 17.0f };
-				const bool hovered = ctx.IsHovered(rowRect);
-				Wui::HoverRow(ctx, rowRect, hovered, false, theme, 2.0f);
-				Wui::Label(ctx, { rowRect.X + 4.0f, rowRect.Y + 2.0f },
-					EllipsizeToWidth(ctx, entry.Text, rowRect.W - 8.0f, 11.0f), theme.Warning, 11.0f);
-				const std::string itemId = "material.validation." + std::to_string(index);
-				const std::string itemDoc = Wui::Tr("panel.material.validation.item.tooltip",
-					"Click to jump to this parameter.");
-				Wui::WuiAccessNode entryNode;
-				entryNode.Id = Wui::HashId(itemId.c_str());
-				entryNode.Window = Wui::WuiAccessibility::Get().CurrentWindow();
-				entryNode.Panel = Wui::WuiAccessibility::Get().CurrentPanel();
-				entryNode.Kind = "validation-item";
-				entryNode.Label = entry.Text;
-				entryNode.Value = entry.Severity;
-				entryNode.Tooltip = itemDoc;
-				entryNode.Rect = rowRect;
-				entryNode.Enabled = true;
-				entryNode.Interactive = true;
-				entryNode.Visible = true;
-				Wui::WuiAccessibility::Get().Register(entryNode);
-				if (hovered)
-				{
-					ctx.SetCursor(Wui::WuiCursor::Hand);
-					Wui::Tooltip(ctx, rowRect, entry.Text + "\n" + itemDoc);
-				}
-				if (PanelTargets::Existing(ctx, entryNode.Id, rowRect, "validation-item", theme, true,
-					PanelTargets::Id(m_Path + "/" + entry.Field + "/" + entry.Text)).Activated)
-				{
-					m_Search.clear();
-					for (int specIndex = 0; specIndex < kRowSpecCount; ++specIndex)
-					{
-						if (entry.Field != kRowSpecs[specIndex].Key)
-							continue;
-						const GroupDesc* target = FindGroup(kRowSpecs[specIndex].Group);
-						if (target)
-							m_SectionOpen[target->Index] = true;
-						if (std::string(kRowSpecs[specIndex].Group) == std::string("preview"))
-							m_PreviewTab = PreviewTabFor(kRowSpecs[specIndex].Key);
-					}
-					m_RevealField = entry.Field;
-					m_RevealFrames = 6;
-				}
-			}
-		}
+	if (showRefs)
 		DrawReferences(ctx, { rect.X, rect.Y + rect.H - refsHeight, rect.W, refsHeight }, host);
+	if (content.H <= 0.0f) return rect.H;
+	if (m_FieldIssuesOpen)
+	{
+		DrawFieldIssues(ctx, content, theme);
 		return rect.H;
 	}
+
+	auto fields = MaterialFields(host);
+	const auto needle = ToLowerAscii(m_Search);
+	const bool searching = !needle.empty() || m_FieldFilter != 0;
+	const float workWidth = std::max(24.0f, content.W - 2.0f * kFieldInset - 8.0f);
+	const float labelWidth = FieldLabelWidth(workWidth);
+	std::set<std::string> included;
+	std::map<std::string, const RowPlan*> textureButtons;
+	std::map<std::string, std::vector<const RowPlan*>> visible;
+	std::map<std::string, size_t> overrides;
+	const RowPlan* headerToggle = nullptr;
+	size_t matches = 0;
+	for (auto& row : fields)
+	{
+		if (row.Modified && !row.ReadOnly && row.Key != "name" && row.Key != "shader_path")
+			++overrides[row.Group];
+		if (m_RevealFrames && row.Key == m_RevealField) isOpen(row.Group) = true;
+		const bool param = IsParameter(row.Key);
+		const auto* decl = param ? FindParamDecl(m_Material->Params(), row.Key.substr(6)) : nullptr;
+		const bool issue = std::any_of(m_Validation.begin(), m_Validation.end(),
+			[&](const auto& item) { return item.Field == row.Key; });
+		if (m_FieldFilter == 1 && !row.Override) continue;
+		if (m_FieldFilter == 2 && (!row.HasReset || row.Override)) continue;
+		if (m_FieldFilter == 3 && !IsTextureRow(*m_Material, row.Key)) continue;
+		if (m_FieldFilter == 4 && !issue) continue;
+		// The ordinary view explains colour space on the corresponding texture.
+		// Keep the standalone information searchable and reachable from diagnostics.
+		if (!searching && row.Key != m_RevealField && (row.Key == "albedo.space" || row.Key == "normal.space"))
+			continue;
+		if (!row.InactiveReason.empty() && row.Key != "shader_path" && !searching && row.Key != m_RevealField)
+			continue;
+		if (!needle.empty())
+		{
+			std::string text = row.Key + " " + row.Label + " " + ShortFieldLabel(row.Key, row.Label) + " " + row.Doc + " " + row.Value + " "
+				+ row.InactiveReason + " " + row.Group + " " + GroupTitle(row.Group);
+			if (row.HasField) text += " " + std::string(MaterialIO::FieldKey(row.Field));
+			if (row.SpecIndex >= 0) text += " " + RowSpecText(row.SpecIndex).SearchBase;
+			if (decl)
+				text += " " + decl->Name + " " + decl->Label + " " + decl->Group + " "
+					+ decl->Doc + " " + decl->Unit + " " + ParamTypeName(decl->Type);
+			if (issue)
+				for (const auto& diagnosis : m_Validation)
+					if (diagnosis.Field == row.Key) text += " " + diagnosis.Text;
+			if (ToLowerAscii(text).find(needle) == std::string::npos) continue;
+		}
+		if (row.Key != "reset_all") ++matches;
+		included.insert(row.Key);
+		if (searching || row.Key == m_RevealField)
+		{
+			// Keep the prerequisite editable, but don't count it as another search match.
+			if (const char* parent = ParentField(row.Key); parent && row.Key != "albedo" && row.Key != "emissive_tex")
+				included.insert(parent);
+			if (m_Material->GetDesc().ShadingModel == MaterialShadingModel::Unlit &&
+				RequiresLighting(row.Key, row.Group))
+				included.insert("shading_model");
+		}
+		else if ((row.Key == "albedo" || row.Key == "emissive_tex") && row.Value.empty() && !issue)
+		{
+			row.TextureButton = true;
+			row.Height = kFieldHeight;
+			textureButtons.emplace(ParentField(row.Key), &row);
+		}
+	}
+	for (auto& row : fields)
+	{
+		if (row.TextureButton || !included.count(row.Key)) continue;
+		if (row.Key == "doublesided")
+		{
+			row.Height = kFieldHeight;
+			headerToggle = &row;
+			continue;
+		}
+		const auto* decl = IsParameter(row.Key) ? FindParamDecl(m_Material->Params(), row.Key.substr(6)) : nullptr;
+		const char* parent = ParentField(row.Key);
+		row.Nested = parent && included.count(parent) != 0;
+		const bool rgb = row.Key == "emissive" || row.Key == "subsurface_color" ||
+			(decl && decl->Type == ParamType::Vec3);
+		const float required = rgb ? 188.f : (row.Key == "base" ? 92.f : 120.f);
+		const float rowWidth = workWidth - (textureButtons.count(row.Key) ? kTextureButtonWidth + theme.Pad : 0.f);
+		const float available = rowWidth - labelWidth - theme.Pad - Wui::ResetFieldWidth - 1.f;
+		const auto label = ShortFieldLabel(row.Key, row.Label);
+		row.Stacked = row.Key != "reset_all" && !(decl && decl->Type == ParamType::Bool) && (available < required ||
+			ctx.MeasureTextWidth(label, theme.FontSizeBody) > labelWidth - (row.Nested ? kChildIndent : 0.f));
+		row.Height = kFieldLine + (row.Stacked ? kFieldNote : 0.0f);
+		if (!row.InactiveReason.empty()) row.Height += kFieldNote;
+		if (decl && decl->Type == ParamType::Vec4) row.Height += kFieldHeight;
+		if (decl && decl->Type == ParamType::Texture2D && !Editor::TextureInlineWarning(row.Value).empty())
+			row.Height += kFieldNote;
+		visible[row.Group].push_back(&row);
+	}
+	if (Wui::WuiAccessibility::Get().Enabled())
+		RegisterReadOnlyNode(Wui::HashId("material.fields.matches"), searchAccess.Label,
+			std::to_string(matches), search, searchDoc, "status");
+
+	// Compute scroll offsets from the very same rows, including conditional rows and
+	// shader diagnostics, before clipping. No stale previous-frame geometry is used.
+	struct Section
+	{
+		std::string Key;
+		bool Expanded;
+		float Top, Height;
+		const std::vector<const RowPlan*>* Rows;
+		const RowPlan* Toggle;
+	};
+	std::vector<Section> sections;
+	float total = kFieldGap;
+	float childHeight = 0.f;
+	for (const auto& group : groups)
+	{
+		const auto& rows = visible[group];
+		const auto* toggle = headerToggle && group == headerToggle->Group ? headerToggle : nullptr;
+		if (rows.empty() && !toggle) continue;
+		const bool expanded = !rows.empty() && (isOpen(group) || searching);
+		Section section { group, expanded, total, kSectionBar + (expanded ? theme.Pad : 0.f), &rows, toggle };
+		if (m_FieldJumpGroup == group) m_ScrollY = total - kFieldGap;
+		if (toggle && m_RevealFrames && m_RevealField == toggle->Key) m_ScrollY = total - kFieldGap;
+		if (expanded)
+		{
+			for (const auto* row : rows)
+			{
+				if (m_RevealFrames && row->Key == m_RevealField)
+					m_ScrollY = total + section.Height - kFieldGap;
+				section.Height += row->Height;
+				if (row->Nested) childHeight += row->Height;
+			}
+		}
+		total += section.Height + kFieldGap;
+		sections.push_back(std::move(section));
+	}
+	// At the bottom the natural maximum can shrink as the user turns off a
+	// dependent row. Keep only the vacated space needed to anchor the parent.
+	// It disappears as the user scrolls up and cannot be scrolled back into.
+	if (!searching)
+	{
+		const float lost = std::max(0.f, m_FieldChildExtent - childHeight);
+		const float tail = m_RevealFrames || !m_FieldJumpGroup.empty() || m_ScrollY <= 0.f ? 0.f
+			: std::clamp(m_ScrollY + content.H - total, 0.f, lost);
+		m_FieldChildExtent = childHeight + tail;
+		total += tail;
+	}
+	m_RevealFrames = 0;
+	m_FieldJumpGroup.clear();
+	const auto fieldContext = [&](const RowPlan& row, Wui::WuiRect target)
+	{
+		const auto context = PanelTargets::Press(ctx, row.ControlId + ".menu", target,
+			PanelTargets::Id(m_PanelId), 1);
+		const bool keyboard = ctx.Focus() == PanelTargets::Id(row.ControlId) && !ctx.IsTextInputActive() &&
+			(ctx.WasKeyPressed(KeyCodes::Menu) || (ctx.Input().Shift && ctx.WasKeyPressed(KeyCodes::F10)));
+		if (context.Pressed || keyboard)
+			OpenFieldMenu(ctx, row.Key, row.Group, keyboard ? glm::vec2(target.X, target.Y + kFieldHeight) : context.PressPosition);
+	};
+	// The popup consumes its own wheel input. Do not scroll its anchor away
+	// when the pointer is over the exposed portion of the inspector.
+	const bool popupOpen = ctx.HasOpenPopup();
+	if (popupOpen) ctx.PushHoverBlocker(content);
+	Wui::BeginScrollArea(ctx, content, total, m_ScrollY, theme, Wui::HashId("material.fields.scroll"));
+	if (popupOpen) ctx.PopHoverBlocker();
+	for (const auto& section : sections)
+	{
+		const auto& group = section.Key;
+		float y = content.Y + section.Top - m_ScrollY;
+		if (y >= content.Y + content.H || y + section.Height <= content.Y) continue;
+		const Wui::WuiRect block { content.X, y, content.W - theme.Pad, section.Height };
+		Wui::PanelBackground(ctx, block, theme.ContentBg, theme.Radius);
+		const auto title = GroupTitle(group);
+		const size_t count = section.Rows->size() + (section.Toggle ? 1 : 0);
+		const auto countText = std::to_string(count) + Wui::Tr("panel.material.a11y.items", " items, ")
+			+ std::to_string(overrides[group]) + Wui::Tr("panel.material.a11y.modified", " modified");
+		RegisterReadOnlyNode(PanelTargets::Id("material.group." + group), title, countText, block, title, "group");
+		if (y + kSectionBar > content.Y)
+		{
+			const Wui::WuiRect bar { block.X, y, block.W, kSectionBar };
+			Wui::PanelBackground(ctx, bar, theme.PanelHeader, theme.Radius);
+			Wui::WuiRect header = bar;
+			const auto actionBox = [&] {
+				header.W = std::max(0.f, header.W - kFieldLine);
+				return Wui::WuiRect { header.X + header.W + kFieldGap, y + (kSectionBar - kFieldHeight) * .5f,
+					kFieldHeight, kFieldHeight };
+			};
+			// Reserve the action slot so the fold target stays fixed on first edit.
+			if (group != "sampling" && group != "advanced")
+			{
+				const auto reset = actionBox();
+				const auto resetLabel = Wui::Tr("panel.material.fields.revert_group", "Revert group") + " · " + title;
+				const auto hint = resetLabel + "\n" + std::to_string(overrides[group])
+					+ Wui::Tr("panel.material.a11y.modified", " modified") + "\n"
+					+ Wui::Tr("panel.material.fields.scope", "Includes hidden overrides. Keeps the shader, name, parent and incompatible values.");
+				if (overrides[group] && Wui::ResetDefaultButton(ctx, PanelTargets::Id("material.fields.revert." + group),
+					reset, !host.IsReadOnlyMode(), theme, resetLabel, hint))
+					OpenFieldMenu(ctx, {}, group, { reset.X, reset.Y + reset.H });
+				if (ctx.IsPopupOpen(PanelTargets::Id("material.fields.menu/" + m_PanelId)) && ctx.Tooltip() == hint)
+					ctx.SetTooltip({});
+			}
+			if (group == shaderGroup && !m_Material->ShaderPath().empty() && !IsLocalMaterial())
+			{
+				const auto open = Wui::Tr("material.group.shader.open", "Edit Shader");
+				if (Wui::ToolbarCommand(ctx, Wui::HashId("material.shader.open"), actionBox(), "edit", open,
+					open + "\n" + m_Material->ShaderPath(), theme, !host.IsReadOnlyMode()))
+					host.OpenMaterialEditor(m_Material->ShaderPath());
+			}
+			if (section.Toggle)
+			{
+				// A separate target on the header keeps the switch accessible even when folded.
+				const auto& toggle = *section.Toggle;
+				const float textWidth = std::ceil(ctx.MeasureTextWidth(toggle.Label, theme.FontSizeTitle) / 4.f) * 4.f;
+				// Leave an extra gap between the per-field and whole-group reset actions.
+				header.W = std::max(0.f, header.W - theme.Pad);
+				const float w = std::min(std::max(0.f, header.W - kSectionBar - theme.Pad),
+					kFieldHeight + textWidth + theme.Pad + Wui::ResetFieldWidth + 1.f);
+				const Wui::WuiRect box { header.X + header.W - w, y + (kSectionBar - kFieldHeight) * .5f, w, kFieldHeight };
+				header.W = std::max(0.f, header.W - w - theme.Pad);
+				const auto previous = ctx.SetEditBinding(ctx.CurrentEditBinding()[0], PanelTargets::Id(m_PanelId), 0);
+				DrawParameterRow(ctx, host, theme, toggle, box.X, box.Y, box.W, false);
+				fieldContext(toggle, box);
+				ctx.SetEditBinding(previous);
+			}
+			const auto id = PanelTargets::Id("material.section." + group);
+			const bool hover = !searching && ctx.IsHovered(header);
+			if (hover) ctx.SetCursor(Wui::WuiCursor::Hand);
+			Wui::HoverRow(ctx, header, hover, false, theme, theme.Radius);
+			if (!section.Rows->empty())
+				Wui::ToolbarGlyph(ctx, { header.X, y, kSectionBar, header.H },
+					section.Expanded ? "down" : "right", hover ? theme.Text : theme.TextMuted);
+			const auto countLabel = std::to_string(count);
+			const float countWidth = ctx.MeasureTextWidth(countLabel, theme.FontSizeSmall);
+			const float titleWidth = std::max(0.f, std::min(std::ceil(ctx.MeasureTextWidth(title, theme.FontSizeTitle)),
+				header.W - kSectionBar - countWidth - 2.f * theme.Pad));
+			const float titleX = header.X + kSectionBar;
+			Wui::LiteralLabel(ctx, { titleX, y, titleWidth, header.H },
+				EllipsizeToWidth(ctx, title, titleWidth, theme.FontSizeTitle), theme.Text, theme.FontSizeTitle);
+			Wui::LiteralLabel(ctx, { titleX + titleWidth + theme.Pad, y, countWidth + kFieldGap, header.H },
+				countLabel, theme.TextMuted, theme.FontSizeSmall);
+			Wui::Tooltip(ctx, header, title + "\n" + countText);
+			PanelTargets::Access(id, header, "section", title, !searching,
+				std::string(section.Expanded ? "expanded, " : "collapsed, ") + countText);
+			if (PanelTargets::Existing(ctx, id, header, "section", theme, !searching, PanelTargets::Id(m_PanelId)).Activated)
+			{
+				m_FieldChildExtent = 0.f;
+				isOpen(group) = !isOpen(group);
+			}
+		}
+		if (!section.Expanded) continue;
+		y += kSectionBar + theme.Pad;
+		for (const auto* item : *section.Rows)
+		{
+			const auto& row = *item;
+			const float height = row.Height;
+			if (y >= content.Y + content.H) break;
+			if (y + height > content.Y)
+			{
+				const auto accessory = textureButtons.find(row.Key);
+				const bool hasTextureButton = accessory != textureButtons.end();
+				const Wui::WuiRect area { content.X + kFieldInset, y,
+					workWidth - (hasTextureButton ? kTextureButtonWidth + theme.Pad : 0.f), row.Height };
+				const auto id = PanelTargets::Id(row.ControlId);
+				const bool param = IsParameter(row.Key);
+				const auto* decl = param ? FindParamDecl(m_Material->Params(), row.Key.substr(6)) : nullptr;
+				// A shader declaration change must not submit text from its old type, units or range.
+				const uint64_t range = decl ? PanelTargets::Id(m_Material->ShaderPath() + "/" + FormatMaterialParamAnnotation(*decl)) : 0;
+				// Keep the scene/prefab document key so its save guard sees incomplete slot edits.
+				const auto previous = ctx.SetEditBinding(ctx.CurrentEditBinding()[0], PanelTargets::Id(m_PanelId), range);
+				const Wui::WuiRect highlight { area.X - kFieldInset, area.Y - kFieldGap,
+					workWidth + 2.f * kFieldInset, area.H };
+				if (ctx.IsHovered(highlight) || ctx.Focus() == id)
+					Wui::PanelBackground(ctx, highlight, theme.PanelBg, theme.Radius);
+				if (row.Key == m_RevealField) Wui::HighlightOutline(ctx, highlight, theme.Accent, theme.Radius, 1.f);
+				if (param) DrawPublicParameter(ctx, host, row, area, row.Stacked);
+				else DrawParameterRow(ctx, host, theme, row, area.X, area.Y, area.W, row.Stacked, labelWidth);
+				if (hasTextureButton)
+				{
+					// Keep the original asset field alive every frame, including while its popup
+					// owns input. Only its presentation and position differ from the bound row.
+					DrawParameterRow(ctx, host, theme, *accessory->second, area.X + area.W + theme.Pad,
+						area.Y + (row.Stacked ? kFieldNote : 0.f), kTextureButtonWidth, false);
+				}
+				if (!row.InactiveReason.empty())
+				{
+					const Wui::WuiRect note { area.X, y + row.Height - kFieldNote, area.W, kFieldNote };
+					Wui::LiteralLabel(ctx, note, row.InactiveReason, theme.Warning, theme.FontSizeCaption);
+					Wui::Tooltip(ctx, note, row.InactiveReason);
+					RegisterReadOnlyNode(PanelTargets::Id(row.ControlId + ".inactive"), row.Label, row.InactiveReason, note, row.Doc);
+				}
+				if (row.HasField || param || row.Key == "shader_path")
+				{
+					auto target = area;
+					if (IsTextureRow(*m_Material, row.Key) || row.Key == "shader_path")
+					{
+						// Leave the asset selector's own menu and drag/drop surface intact.
+						if (row.Stacked) target.H = kFieldNote;
+						else target.W = labelWidth;
+					}
+					fieldContext(row, target);
+				}
+				ctx.SetEditBinding(previous);
+			}
+			y += height;
+		}
+	}
+	if (sections.empty())
+	{
+		const auto message = Wui::Tr("panel.material.empty.filtered", "No parameter matches the search");
+		Wui::LiteralLabel(ctx, content, message, theme.TextMuted, theme.FontSizeBody);
+		RegisterReadOnlyNode(Wui::HashId("material.fields.empty"), searchAccess.Label, message, content, searchDoc);
+	}
+	Wui::EndScrollArea(ctx);
+	if (total > content.H && content.H >= kFieldHeight)
+	{
+		const float thumb = std::max(20.0f, content.H * content.H / total);
+		const float offset = (content.H - thumb) * m_ScrollY / (total - content.H);
+		Wui::PanelBackground(ctx, { content.X + content.W - 4.0f, content.Y + offset, 4.0f, thumb }, theme.Selection, 2.0f);
+	}
+	DrawFieldMenu(ctx, host, fields);
+	m_FieldNumberPending = ctx.PendingNumericDrafts(ctx.CurrentEditBinding()[0], PanelTargets::Id(m_PanelId)) != 0;
+	if (HasPendingFieldInput())
+	{
+		const auto pending = Wui::Tr("panel.material.fields.pending",
+			"Unfinished input was not saved. Press Enter to commit or Esc to discard it.");
+		Wui::Tooltip(ctx, search, pending);
+		RegisterReadOnlyNode(Wui::HashId("material.fields.pending"), searchAccess.Label, pending, search, pending);
+	}
+	return rect.H;
+}
 
 }

@@ -23,6 +23,7 @@
 #include "World/Animation/MotionMatching.h"
 #include "World/Asset/WModelIO.h"
 #include "World/Renderer/MaterialLibrary.h"
+#include "World/Renderer/MaterialSlotRuntime.h"
 #include "World/Renderer/Mesh.h"
 #include "World/Renderer/Texture/TextureLibrary.h"
 #include "World/Renderer/TextureAtlas.h"
@@ -548,6 +549,16 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 				writes.push_back(extra);
 			m_GlobalDescriptorSets[slot]->Update(writes);
 
+			// A masked surface reuses its published pixel stage for depth only.
+			// Its statically declared samplers must not reference either active
+			// depth attachment, even though the shadow path exits before lighting.
+			m_ShadowGlobalDescriptorSets[slot] = m_Device->CreateDescriptorSet(Renderer::GetGlobalDescriptorSetLayout());
+			auto shadowWrites = writes;
+			for (auto& write : shadowWrites)
+				if (write.Binding == 3 || write.Binding == 13)
+					write.Texture = TextureLibrary::Get().Get(std::string(), false);
+			m_ShadowGlobalDescriptorSets[slot]->Update(shadowWrites);
+
 			m_UnjitteredGlobalDescriptorSets[slot] = m_Device->CreateDescriptorSet(
 				Renderer::GetGlobalDescriptorSetLayout());
 			if (m_UnjitteredGlobalDescriptorSets[slot])
@@ -679,6 +690,7 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 			m_ClusterCullSets[slot] = nullptr;
 			m_GIBakeUploaded[slot] = false;
 			m_GlobalDescriptorSets[slot] = nullptr;
+			m_ShadowGlobalDescriptorSets[slot] = nullptr;
 			m_UnjitteredGlobalDescriptorSets[slot] = nullptr;
 			m_TimestampPools[slot] = nullptr;
 			m_TimestampBuffers[slot] = nullptr;
@@ -870,7 +882,9 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 				m_VelocityFramebuffer = m_Device->CreateFramebuffer(velFbDesc);
 			}
 		}
-		m_LightingPostProcess.Resize(m_Width, m_Height, m_ColorTexture);
+		// Composite into the exact attachment loaded by the overlay. At MSAA > 1
+		// the overlay resolves it to m_ColorTexture only after the 2D draws.
+		m_LightingPostProcess.Resize(m_Width, m_Height, m_Samples > 1 ? m_ColorMsaaTexture : m_ColorTexture);
 
 		if (m_FramebufferView)
 		{
@@ -985,6 +999,30 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 			const auto* cloth = scene.m_Registry.try_get<ClothComponent>(entity);
 			return cloth && cloth->Enabled;
 		};
+		// Keep the resolved identity even with a whole-renderer assignment. A
+		// slot reference or a sparse local edit can still override that base.
+		const auto resolveDrawMaterial = [&](FrameMeshDraw& draw, const Ref<Mesh>& mesh,
+			const AssetRef& model, int32_t meshIndex, uint32_t submesh, bool skinned,
+			Ref<Material> base)
+		{
+			static const std::vector<std::string> emptySlots;
+			const auto& slots = mesh ? mesh->GetMaterialSlots() : emptySlots;
+			const int32_t sourceSlot = mesh && submesh < mesh->GetSubmeshes().size()
+				? mesh->GetSubmeshes()[submesh].MaterialSlot : -1;
+			draw.SourceMeshIndex = mesh && meshIndex > 0 && static_cast<size_t>(meshIndex) < mesh->GetMeshes().size()
+				? meshIndex : 0;
+			draw.SourceSkinned = skinned;
+			draw.SourceMaterialSlot = sourceSlot >= 0 && static_cast<size_t>(sourceSlot) < slots.size() ? sourceSlot : -1;
+			if (!base && draw.SourceMaterialSlot >= 0 && !slots[sourceSlot].empty())
+			{
+				std::string error;
+				base = ResolveMaterialAsset(AssetRef::FromPath(slots[sourceSlot]), &error);
+				if (!base)
+					WarnOnce(slots[sourceSlot], "Material slot load failed '" + slots[sourceSlot] + "': " + error);
+			}
+			draw.SetMaterial(ResolveSlotMaterial(Entity(&scene, draw.Entity), skinned, draw.SourceMeshIndex,
+				draw.SourceMaterialSlot, StringPool::Get().PathOf(model.Path), slots, base));
+		};
 		const bool interpolatePhysics = scene.IsPhysicsInterpolationEnabled();
 		const float interpolationAlpha = scene.FixedStepAlpha();
 		if (interpolatePhysics)
@@ -1059,12 +1097,8 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 					draw.Model = renderMatrix;
 					draw.MeshAsset = mesh;
 					draw.SubmeshIndex = submeshIndex;
-					draw.MaterialAsset = material;
 					draw.Color = meshComponent.Color;
-					draw.Transparent = material
-						&& IsTranslucentBlendMode(material->GetDesc().BlendMode);
-					draw.AlphaMasked = material
-						&& material->GetDesc().BlendMode == MaterialBlendMode::Masked;
+					resolveDrawMaterial(draw, mesh, meshComponent.Mesh, meshComponent.MeshIndex, submeshIndex, false, material);
 					if (!assetPreview) draw.MorphWeights = AnimationSystem::GetMorphWeights(entity);
 					if (const auto* mc = scene.m_Registry.try_get<MorphTargetComponent>(entity))
 						draw.ApplyMorphToShadow = (mc->ApplyToShadow != 0);
@@ -1096,7 +1130,6 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 						&& static_cast<size_t>(meshComponent.MeshIndex) < mesh->GetMeshes().size())
 						meshIndex = static_cast<uint32_t>(meshComponent.MeshIndex);
 					const MeshRange& range = mesh->GetMeshes()[meshIndex];
-					const std::vector<std::string>& slots = mesh->GetMaterialSlots();
 					for (uint32_t offset = 0; offset < range.SubmeshCount; ++offset)
 					{
 						const uint32_t submeshIndex = range.FirstSubmesh + offset;
@@ -1104,20 +1137,7 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 							break;
 						if (simulatedStaticClothSubmesh >= 0 && submeshIndex == static_cast<uint32_t>(simulatedStaticClothSubmesh))
 							continue;
-						Ref<Material> material = overrideMaterial;
-						if (!material)
-						{
-							const int32_t slot = mesh->GetSubmeshes()[submeshIndex].MaterialSlot;
-							if (slot >= 0 && static_cast<size_t>(slot) < slots.size() && !slots[slot].empty())
-							{
-								std::string slotError;
-								const AssetRef slotAsset { StringPool::Get().InternPath(slots[slot]), AssetId() };
-								material = ResolveMaterialAsset(slotAsset, &slotError);
-								if (!material)
-									WarnOnce(slots[slot], "Material slot load failed '" + slots[slot] + "': " + slotError);
-							}
-						}
-						makeDraw(submeshIndex, material);
+						makeDraw(submeshIndex, overrideMaterial);
 					}
 				}
 				else if (simulatedStaticClothSubmesh != 0)
@@ -1193,12 +1213,8 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 					draw.Model = renderMatrix;
 					draw.MeshAsset = mesh;
 					draw.SubmeshIndex = submeshIndex;
-					draw.MaterialAsset = material;
+					resolveDrawMaterial(draw, mesh, skinned.Mesh, skinned.MeshIndex, submeshIndex, true, material);
 					draw.Color = glm::vec4(1.0f);
-					draw.Transparent = material
-						&& IsTranslucentBlendMode(material->GetDesc().BlendMode);
-					draw.AlphaMasked = material
-						&& material->GetDesc().BlendMode == MaterialBlendMode::Masked;
 					draw.Skinned = true;
 					draw.SkinningMode = skinned.SkinningMode;
 					draw.Palette = palette;
@@ -1232,7 +1248,6 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 						}
 					}
 					const MeshRange& range = mesh->GetMeshes()[meshIndex];
-					const std::vector<std::string>& slots = mesh->GetMaterialSlots();
 					for (uint32_t offset = 0; offset < range.SubmeshCount; ++offset)
 					{
 						const uint32_t submeshIndex = range.FirstSubmesh + offset;
@@ -1240,20 +1255,7 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 							break;
 						if (simulatedSkinnedClothSubmesh >= 0 && submeshIndex == static_cast<uint32_t>(simulatedSkinnedClothSubmesh))
 							continue;
-						Ref<Material> material = overrideMaterial;
-						if (!material)
-						{
-							const int32_t slot = mesh->GetSubmeshes()[submeshIndex].MaterialSlot;
-							if (slot >= 0 && static_cast<size_t>(slot) < slots.size() && !slots[slot].empty())
-							{
-								std::string slotError;
-								const AssetRef slotAsset { StringPool::Get().InternPath(slots[slot]), AssetId() };
-								material = ResolveMaterialAsset(slotAsset, &slotError);
-								if (!material)
-									WarnOnce(slots[slot], "Material slot load failed '" + slots[slot] + "': " + slotError);
-							}
-						}
-						makeSkinnedDraw(submeshIndex, material);
+						makeSkinnedDraw(submeshIndex, overrideMaterial);
 					}
 				}
 				else
@@ -1312,6 +1314,8 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 						std::string mErr;
 						draw.MaterialAsset = ResolveMaterialAsset(mr->Material, &mErr);
 					}
+					resolveDrawMaterial(draw, dynMesh, mr->Mesh, mr->MeshIndex, UINT32_MAX, false, draw.MaterialAsset);
+					draw.DeformedSource = true;
 				}
 				draw.WorldMin = dynMesh->GetBounds().Min;
 				draw.WorldMax = dynMesh->GetBounds().Max;
@@ -1479,57 +1483,6 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 					}
 				}
 
-				Ref<Material> clothMaterial = m_DefaultClothMaterial;
-				glm::vec4 clothColor = m_DefaultClothMaterial
-					? m_DefaultClothMaterial->GetDesc().BaseColor
-					: glm::vec4(0.56f, 0.14f, 0.14f, 1.0f);
-				if (clothState->SimulatedSubmesh >= 0)
-				{
-					if (const auto* sk = scene.m_Registry.try_get<SkinnedMeshRendererComponent>(entity))
-					{
-						if (sk->Material.HasPath() || sk->Material.Identity.IsValid())
-						{
-							std::string mErr;
-							if (Ref<Material> mat = ResolveMaterialAsset(sk->Material, &mErr))
-								clothMaterial = mat;
-						}
-						else if (sk->Mesh.HasPath() || sk->Mesh.Identity.IsValid())
-						{
-							std::string skErr;
-							if (Ref<Mesh> skMesh = ResolveMeshAsset(sk->Mesh, &skErr))
-							{
-								const auto& submeshes = skMesh->GetSubmeshes();
-								const auto& slots = skMesh->GetMaterialSlots();
-								const size_t smIdx = static_cast<size_t>(clothState->SimulatedSubmesh);
-								if (smIdx < submeshes.size())
-								{
-									const int32_t mSlot = submeshes[smIdx].MaterialSlot;
-									if (mSlot >= 0 && static_cast<size_t>(mSlot) < slots.size() && !slots[mSlot].empty())
-									{
-										std::string sErr;
-										const AssetRef slotAsset { StringPool::Get().InternPath(slots[mSlot]), AssetId() };
-										if (Ref<Material> mat = ResolveMaterialAsset(slotAsset, &sErr))
-											clothMaterial = mat;
-									}
-								}
-							}
-						}
-					}
-				}
-				else if (!scene.m_Registry.all_of<SkinnedMeshRendererComponent>(entity))
-				{
-					if (const auto* mr = scene.m_Registry.try_get<MeshRendererComponent>(entity))
-					{
-						clothColor = mr->Color;
-						if (mr->Material.HasPath() || mr->Material.Identity.IsValid())
-						{
-							std::string mErr;
-							if (Ref<Material> mat = ResolveMaterialAsset(mr->Material, &mErr))
-								clothMaterial = mat;
-						}
-					}
-				}
-
 				const glm::mat4* modelMatrix = nullptr;
 				if (scene.m_Registry.all_of<WorldTransformComponent>(entity))
 					modelMatrix = &scene.m_Registry.get<WorldTransformComponent>(entity).Matrix;
@@ -1541,11 +1494,34 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 				draw.Entity = entity;
 				draw.Model = renderMatrix;
 				draw.MeshAsset = dynClothMesh;
+				draw.DeformedSource = true;
 				draw.SubmeshIndex = UINT32_MAX;
-				draw.MaterialAsset = clothMaterial;
-				draw.Color = clothColor;
-				draw.Transparent = clothMaterial && IsTranslucentBlendMode(clothMaterial->GetDesc().BlendMode);
-				draw.AlphaMasked = clothMaterial && clothMaterial->GetDesc().BlendMode == MaterialBlendMode::Masked;
+				// The dynamic mesh has no slots or bones. Resolve against the original
+				// model, retaining the renderer kind even for a static draw.
+				const auto assignCloth = [&](const auto& source, bool skinned)
+				{
+					std::string error;
+					Ref<Material> base;
+					if (source.Material.HasPath() || source.Material.Identity.IsValid())
+						base = ResolveMaterialAsset(source.Material, &error);
+					Ref<Mesh> model;
+					if (source.Mesh.HasPath() || source.Mesh.Identity.IsValid())
+						model = ResolveMeshAsset(source.Mesh, &error);
+					resolveDrawMaterial(draw, model, source.Mesh, source.MeshIndex,
+						static_cast<uint32_t>(clothState->SimulatedSubmesh), skinned, base);
+				};
+				if (const auto* sk = scene.m_Registry.try_get<SkinnedMeshRendererComponent>(entity))
+				{
+					if (clothState->SimulatedSubmesh >= 0)
+						assignCloth(*sk, true);
+				}
+				else if (const auto* mr = scene.m_Registry.try_get<MeshRendererComponent>(entity))
+				{
+					draw.Color = mr->Color;
+					assignCloth(*mr, false);
+				}
+				if (!draw.MaterialAsset)
+					draw.SetMaterial(m_DefaultClothMaterial);
 				const MeshBounds& localBounds = dynClothMesh->GetBounds();
 				TransformAabb(*modelMatrix, localBounds.Min, localBounds.Max, draw.WorldMin, draw.WorldMax);
 				extract.Draws.push_back(std::move(draw));
@@ -1599,10 +1575,11 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 				draw.Model = renderMatrix;
 				draw.MeshAsset = mesh;
 				draw.SubmeshIndex = UINT32_MAX;
-				draw.MaterialAsset = material;
+				if (const auto* mr = scene.m_Registry.try_get<MeshRendererComponent>(entity))
+					resolveDrawMaterial(draw, mesh, mr->Mesh, mr->MeshIndex, UINT32_MAX, false, material);
+				else
+					draw.SetMaterial(material);
 				draw.Color = color;
-				draw.Transparent = material
-					&& IsTranslucentBlendMode(material->GetDesc().BlendMode);
 				const MeshBounds& localBounds = mesh->GetBounds();
 				TransformAabb(*modelMatrix, localBounds.Min, localBounds.Max, draw.WorldMin, draw.WorldMax);
 				extract.Draws.push_back(std::move(draw));
@@ -1657,10 +1634,11 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 				draw.Model = renderMatrix;
 				draw.MeshAsset = mesh;
 				draw.SubmeshIndex = UINT32_MAX;
-				draw.MaterialAsset = material;
+				if (const auto* mr = scene.m_Registry.try_get<MeshRendererComponent>(entity))
+					resolveDrawMaterial(draw, mesh, mr->Mesh, mr->MeshIndex, UINT32_MAX, false, material);
+				else
+					draw.SetMaterial(material);
 				draw.Color = color;
-				draw.Transparent = material
-					&& IsTranslucentBlendMode(material->GetDesc().BlendMode);
 				const MeshBounds& localBounds = mesh->GetBounds();
 				TransformAabb(*modelMatrix, localBounds.Min, localBounds.Max, draw.WorldMin, draw.WorldMax);
 				extract.Draws.push_back(std::move(draw));
@@ -2050,11 +2028,13 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 		const glm::mat4 unadaptedViewProj = camera.GetProjectionMatrix() * viewMat;
 		m_ActiveScene->EnsureWorldTransforms();
 		const bool assetPreview = ClothSystem::IsAssetPreview(*m_ActiveScene);
+		const bool previewView = IsSlotPreviewView(this, m_ActiveScene);
 		if (assetPreview)
 			ClothSystem::PrepareFrame(*m_ActiveScene, m_DeltaSeconds);
 		else
 		{
-			AnimGraphSystem::SetCameraContext(currCamPos, &unadaptedViewProj);
+			if (!previewView)
+				AnimGraphSystem::SetCameraContext(currCamPos, &unadaptedViewProj);
 			m_ActiveScene->EnsureAnimationAdvanced(Timestep(m_DeltaSeconds));
 		}
 		if (s_StageTimingEnabled)
@@ -2077,20 +2057,28 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 			stExtract = std::chrono::duration<double, std::milli>(t1 - stageT0).count();
 			stageT0 = t1;
 		}
-		FrameExtract& extract = m_ActiveScene->RenderExtract();
-		std::vector<FrameMeshDraw>& draws = extract.Draws;
+		const FrameExtract& extract = m_ActiveScene->RenderExtract();
+		// Cloth preparation, LOD substitution and fades all mutate draws. Keep
+		// the shared extract (including its interpolated matrix storage) intact.
+		FrameExtract view;
+		const auto& reg = static_cast<const Scene&>(*m_ActiveScene).GetRegistry();
+		auto lodView = reg.view<MeshLODComponent>();
+		const bool viewDraws = previewView || !lodView.empty() || m_ClothRenderer || !reg.view<ClothComponent>().empty();
+		if (viewDraws) view.Draws = extract.Draws;
+		if (previewView)
+			for (FrameMeshDraw& draw : view.Draws)
+				draw.ApplySlotPreview(this, m_ActiveScene);
 		if (!m_ClothRenderer && !m_ActiveScene->m_Registry.view<ClothComponent>().empty())
 			m_ClothRenderer = CreateRef<ClothRenderer>();
 		if (m_ClothRenderer)
-			m_ClothRenderer->Prepare(*m_ActiveScene, extract, m_Device, unjitteredVP, m_Height);
+			m_ClothRenderer->Prepare(*m_ActiveScene, view, m_Device, unjitteredVP, m_Height);
 
-		if (!assetPreview) MeshLODManager::Get().ResetStats();
+		if (!assetPreview && !previewView) MeshLODManager::Get().ResetStats();
 		const glm::vec3 cameraPos = glm::vec3(cameraTransform[3]);
 
-		const auto& reg = static_cast<const Scene&>(*m_ActiveScene).GetRegistry();
 		std::unordered_set<uint32_t> culledEntities;
 
-		auto lodView = reg.view<MeshLODComponent>();
+		std::unordered_map<entt::entity, MeshLODComponent> previewLods;
 		for (auto entity : lodView)
 		{
 			if (!m_ActiveScene->IsEntityInActiveDataLayers(entity))
@@ -2103,10 +2091,12 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 
 			const float dist = glm::distance(cameraPos, entityPos);
 			auto& mutReg = const_cast<entt::registry&>(reg);
-			auto& comp = mutReg.get<MeshLODComponent>(entity);
+			auto& comp = previewView
+				? previewLods.emplace(entity, reg.get<MeshLODComponent>(entity)).first->second
+				: mutReg.get<MeshLODComponent>(entity);
 			const uint8_t targetLOD = MeshLODManager::Get().EvaluateLOD(dist, comp, comp.CurrentLOD);
 			comp.CurrentLOD = targetLOD;
-			MeshLODManager::Get().RecordLODResult(targetLOD);
+			if (!previewView) MeshLODManager::Get().RecordLODResult(targetLOD);
 
 			if (targetLOD == MeshLODEvaluator::kCulled)
 			{
@@ -2171,14 +2161,41 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 			return &entry;
 		};
 
-		std::vector<FrameMeshDraw> crossFadeDraws;
-		for (auto& draw : draws)
+		// Never expand a single material slot into a whole LOD mesh. If the
+		// replacement cannot preserve the original range, keep the source.
+		const auto compatibleLod = [](const FrameMeshDraw& draw, const Ref<Mesh>& candidate)
 		{
-			if (draw.WorldSpaceCloth || LocalVolumeSurface::IsInstance(draw.MeshAsset) ||
+			if (!candidate || !draw.MeshAsset ||
+				candidate->GetVertexLayoutId() != draw.MeshAsset->GetVertexLayoutId() ||
+				candidate->HasSkin8() != draw.MeshAsset->HasSkin8())
+				return false;
+			if (draw.SubmeshIndex == UINT32_MAX) return true;
+			const auto& ranges = candidate->GetSubmeshes();
+			if (draw.SubmeshIndex >= ranges.size() || ranges.size() != draw.MeshAsset->GetSubmeshes().size())
+				return false;
+			const int32_t slot = ranges[draw.SubmeshIndex].MaterialSlot;
+			const auto& slots = candidate->GetMaterialSlots();
+			const auto& original = draw.MeshAsset->GetMaterialSlots();
+			if (draw.SourceMaterialSlot < 0)
+				return slot < 0 || static_cast<size_t>(slot) >= slots.size();
+			return slot >= 0 && static_cast<size_t>(slot) < slots.size() &&
+				static_cast<size_t>(draw.SourceMaterialSlot) < original.size() &&
+				slot == draw.SourceMaterialSlot && slots[slot] == original[draw.SourceMaterialSlot];
+		};
+		std::vector<FrameMeshDraw> crossFadeDraws;
+		for (auto& draw : view.Draws)
+		{
+			if (draw.WorldSpaceCloth || draw.DeformedSource || LocalVolumeSurface::IsInstance(draw.MeshAsset) ||
 				draw.Entity == entt::null || !reg.valid(draw.Entity))
 				continue;
 			if (const auto* lodComp = reg.try_get<MeshLODComponent>(draw.Entity))
 			{
+				if (previewView)
+				{
+					const auto lod = previewLods.find(draw.Entity);
+					if (lod == previewLods.end()) continue;
+					lodComp = &lod->second;
+				}
 				const uint8_t currentLOD = lodComp->CurrentLOD;
 				const Ref<Mesh> baseLod0Mesh = draw.MeshAsset;
 				const EntityLodRefCache* lodRefs = lodComp->CustomMeshOverride.HasPath()
@@ -2212,12 +2229,8 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 						}
 					}
 
-					if (lodMesh)
-					{
+					if (compatibleLod(draw, lodMesh))
 						draw.MeshAsset = lodMesh;
-						if (draw.SubmeshIndex != UINT32_MAX && (!lodMesh->HasSubmeshes() || draw.SubmeshIndex >= lodMesh->GetSubmeshes().size()))
-							draw.SubmeshIndex = UINT32_MAX;
-					}
 				}
 
 				if (lodComp->EnableCrossFade != 0 && currentLOD != MeshLODEvaluator::kCulled && currentLOD < lodComp->MaxLODLevel && lodRefs)
@@ -2235,13 +2248,11 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 						const float t = std::clamp((lodComp->CurrentDistance - (nextDist - band)) / (2.0f * band), 0.02f, 0.98f);
 						std::string nextErr;
 						if (Ref<Mesh> nextMesh = ResolveMeshNonBlocking(lodRefs->Levels[nextLevel], &nextErr);
-							nextMesh && nextMesh != draw.MeshAsset)
+							nextMesh != draw.MeshAsset && compatibleLod(draw, nextMesh))
 						{
 							draw.LodFadeByte = static_cast<uint8_t>(std::clamp<int>(static_cast<int>(std::round((1.0f - t) * 126.0f)) + 1, 1, 127));
 							FrameMeshDraw fadeDraw = draw;
 							fadeDraw.MeshAsset = nextMesh;
-							if (fadeDraw.SubmeshIndex != UINT32_MAX && (!nextMesh->HasSubmeshes() || fadeDraw.SubmeshIndex >= nextMesh->GetSubmeshes().size()))
-								fadeDraw.SubmeshIndex = UINT32_MAX;
 							fadeDraw.LodFadeByte = static_cast<uint8_t>(std::clamp<int>(static_cast<int>(std::round(t * 127.0f)) + 128, 128, 255));
 							crossFadeDraws.push_back(std::move(fadeDraw));
 						}
@@ -2256,11 +2267,12 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 			}
 		}
 		for (FrameMeshDraw& cfd : crossFadeDraws)
-			draws.push_back(std::move(cfd));
+			view.Draws.push_back(std::move(cfd));
+		const auto& draws = viewDraws ? view.Draws : extract.Draws;
 
 		const auto resolveShadowMesh = [&](const FrameMeshDraw& draw, uint32_t targetLod) -> Ref<Mesh>
 		{
-			if (draw.WorldSpaceCloth || !draw.MeshAsset || draw.MeshAsset->GetIndexCount() < 45000u ||
+			if (draw.WorldSpaceCloth || draw.DeformedSource || !draw.MeshAsset || draw.MeshAsset->GetIndexCount() < 45000u ||
 				draw.Entity == entt::null || LocalVolumeSurface::IsInstance(draw.MeshAsset))
 				return draw.MeshAsset;
 			const EntityLodRefCache* lodRefs = getEntityLodLevels(draw.Entity, draw.MeshAsset);
@@ -2280,9 +2292,7 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 				}
 				if (lodMesh
 					&& lodMesh->GetIndexCount() < draw.MeshAsset->GetIndexCount()
-					&& lodMesh->GetVertexLayoutId() == draw.MeshAsset->GetVertexLayoutId()
-					&& lodMesh->HasSkin8() == draw.MeshAsset->HasSkin8()
-					&& (draw.SubmeshIndex == UINT32_MAX || lodMesh->GetSubmeshes().size() == draw.MeshAsset->GetSubmeshes().size()))
+					&& compatibleLod(draw, lodMesh))
 				{
 					return lodMesh;
 				}
@@ -2382,7 +2392,8 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 			}
 			cullMilliseconds = std::chrono::duration<double, std::milli>(
 				std::chrono::steady_clock::now() - cullStart).count();
-			WLD_TRACE_COUNTER("Scene.CullUs", static_cast<int64_t>(cullMilliseconds * 1000.0));
+			if (!previewView)
+				WLD_TRACE_COUNTER("Scene.CullUs", static_cast<int64_t>(cullMilliseconds * 1000.0));
 		}
 		uint32_t shadowCasters = 0;
 
@@ -2515,10 +2526,10 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 				}
 			}
 
-			const bool forceBake = GIProbeSolver::ConsumeForceRebuild();
+			const bool forceBake = !previewView && GIProbeSolver::ConsumeForceRebuild();
 			if (!activeGiVols.empty())
 			{
-				if (!m_AsyncGIBakeRunning)
+				if (!previewView && !m_AsyncGIBakeRunning)
 				{
 					const auto proxies = GIProbeSolver::ExtractSceneProxies(*m_ActiveScene);
 					const uint64_t sceneHash = GIProbeSolver::ComputeSceneHash(proxies, activeGiVols, lightRig);
@@ -2546,7 +2557,7 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 					m_AsyncGIBakeManual = true;
 				}
 			}
-			else if (!m_LastGIBake.Volumes.empty() || forceBake)
+			else if (!previewView && (!m_LastGIBake.Volumes.empty() || forceBake))
 			{
 				m_LastGIBake = GIBakeResult {};
 				m_LastGISceneHash = 0;
@@ -2587,7 +2598,7 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 			shadowClears[1].DepthStencil.Depth = 1.0f;
 			m_CommandBuffers[slot]->BeginRenderPass(Renderer3D::GetShadowRenderPass(),
 				Renderer3D::GetShadowFramebuffer(), shadowClears);
-			m_CommandBuffers[slot]->BindDescriptorSet(m_GlobalDescriptorSets[slot], 0);
+			m_CommandBuffers[slot]->BindDescriptorSet(m_ShadowGlobalDescriptorSets[slot], 0);
 
 			Renderer3D::BeginShadowPass(m_CommandBuffers[slot]);
 
@@ -2611,7 +2622,7 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 					for (uint32_t index = 0; index < draws.size(); ++index)
 					{
 						const FrameMeshDraw& draw = draws[index];
-						if (culledEntities.find(static_cast<uint32_t>(draw.Entity)) != culledEntities.end())
+						if (draws[index].Transparent || culledEntities.find(static_cast<uint32_t>(draw.Entity)) != culledEntities.end())
 							continue;
 						if (AabbInFrustum(cascadeFrustum, draw.WorldMin, draw.WorldMax))
 							shadowDraws.push_back(index);
@@ -2622,7 +2633,7 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 					shadowDraws.reserve(draws.size());
 					for (uint32_t index = 0; index < draws.size(); ++index)
 					{
-						if (culledEntities.find(static_cast<uint32_t>(draws[index].Entity)) != culledEntities.end())
+						if (draws[index].Transparent || culledEntities.find(static_cast<uint32_t>(draws[index].Entity)) != culledEntities.end())
 							continue;
 						shadowDraws.push_back(index);
 					}
@@ -2646,7 +2657,8 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 						const uint32_t drawIndex = shadowDraws[si];
 						const FrameMeshDraw& draw = draws[drawIndex];
 						const bool dsShadow = draw.MaterialAsset && draw.MaterialAsset->GetDesc().DoubleSided;
-						if (draw.Skinned || draw.AlphaMasked || dsShadow || LocalVolumeSurface::IsInstance(draw.MeshAsset) ||
+						if (draw.Skinned || !draw.MeshAsset || draw.MeshAsset->GetVertexLayoutId() == Mesh::kVertexLayoutSkinned ||
+							draw.AlphaMasked || dsShadow || LocalVolumeSurface::IsInstance(draw.MeshAsset) ||
 							(draw.MorphWeights && !draw.MorphWeights->empty()))
 							continue;
 						shadowBuckets[{ shadowMeshes[si].get(), draw.SubmeshIndex }].push_back(drawIndex);
@@ -2672,7 +2684,8 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 					}
 					const bool dsShadow = draw.MaterialAsset && draw.MaterialAsset->GetDesc().DoubleSided;
 					const auto found = shadowBuckets.find({ shadowMesh.get(), draw.SubmeshIndex });
-					if (!draw.AlphaMasked && !dsShadow && !shMorphPtr && found != shadowBuckets.end() && found->second.size() >= 4)
+					if (!draw.AlphaMasked && !dsShadow && !LocalVolumeSurface::IsInstance(draw.MeshAsset) &&
+						(!draw.MorphWeights || draw.MorphWeights->empty()) && found != shadowBuckets.end() && found->second.size() >= 4)
 						continue;
 					if (shMorphPtr)
 						Renderer3D::SetNextDrawOptions(0, shMorphPtr, shMorphCount);
@@ -2710,7 +2723,7 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 				{
 					if (m_ActiveScene)
 					{
-						TerrainRenderer::SetContext(m_CommandBuffers[slot], m_GlobalDescriptorSets[slot]);
+						TerrainRenderer::SetContext(m_CommandBuffers[slot], m_ShadowGlobalDescriptorSets[slot]);
 						auto terrainView = m_ActiveScene->m_Registry.view<TransformComponent, TerrainComponent>();
 						for (auto entity : terrainView)
 						{
@@ -2754,7 +2767,7 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 			localClears[1].DepthStencil.Depth = 1.0f;
 			m_CommandBuffers[slot]->BeginRenderPass(Renderer3D::GetShadowRenderPass(),
 				Renderer3D::GetLocalShadowFramebuffer(), localClears);
-			m_CommandBuffers[slot]->BindDescriptorSet(m_GlobalDescriptorSets[slot], 0);
+			m_CommandBuffers[slot]->BindDescriptorSet(m_ShadowGlobalDescriptorSets[slot], 0);
 			if (lightRig.ShadowCaster)
 				Renderer3D::BeginShadowSubPass(m_CommandBuffers[slot]);
 			else
@@ -2786,7 +2799,7 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 						? draw.MorphWeights->data() : nullptr;
 					const uint32_t locMorphCount = locMorphPtr ? static_cast<uint32_t>(draw.MorphWeights->size()) : 0u;
 					const Ref<Mesh> localShadowMesh = resolveShadowMesh(draw, 3u);
-					if (draw.Skinned)
+					if (draw.Skinned || (localShadowMesh && localShadowMesh->GetVertexLayoutId() == Mesh::kVertexLayoutSkinned))
 					{
 						static const std::vector<glm::mat4> s_IdentityPalette(Renderer3D::MaxBonePalette, glm::mat4(1.0f));
 						const glm::mat4* palData = (draw.Palette && !draw.Palette->empty()) ? draw.Palette->data() : s_IdentityPalette.data();
@@ -2815,8 +2828,11 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 			stLocalShadow = std::chrono::duration<double, std::milli>(t1 - stageT0).count();
 			stageT0 = t1;
 		}
-		WLD_TRACE_COUNTER("Scene.ShadowCasters", static_cast<int64_t>(shadowCasters));
-		if (!assetPreview) Renderer3D::ReportLighting(lightRig, shadowPassMilliseconds);
+		if (!previewView)
+		{
+			WLD_TRACE_COUNTER("Scene.ShadowCasters", static_cast<int64_t>(shadowCasters));
+			if (!assetPreview) Renderer3D::ReportLighting(lightRig, shadowPassMilliseconds);
+		}
 
 		glm::vec4 clearColor(0.1f, 0.1f, 0.1f, 1.0f);
 		if (m_ActiveScene)
@@ -2882,7 +2898,7 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 		}
 
 		bool capturedProbeThisFrame = false;
-		if (m_Samples == 1 && m_HdrRenderPass && lightingSettings.IsEnabled())
+		if (!previewView && m_Samples == 1 && m_HdrRenderPass && lightingSettings.IsEnabled())
 		{
 			uint64_t probeHash = 14695981039346656037ull;
 			auto mixHash = [&](uint64_t v) { probeHash ^= v; probeHash *= 1099511628211ull; };
@@ -3141,7 +3157,9 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 		std::unordered_set<uint32_t> activeMeshletEntities;
 		std::unordered_set<uint32_t> meshletIndirectEntities;
 		std::vector<uint32_t> meshletIndirectOrder;
-		if (m_ActiveScene)
+		// Both the CPU evaluator and GPU readback publish into scene components.
+		// Use the regular per-submesh path for a temporary material view.
+		if (!previewView && m_ActiveScene)
 		{
 			if (m_LastTemporalScene != m_ActiveScene && !m_MeshletGpuCache.empty())
 			{
@@ -3222,7 +3240,7 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 					{
 						if (d.Entity != e)
 							continue;
-						if (d.Transparent)
+						if (d.Transparent || d.LodFadeByte || d.WorldSpaceCloth || d.DeformedSource || d.Skinned || d.AlphaMasked)
 						{
 							hasTransparent = true;
 							break;
@@ -3589,6 +3607,7 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 				};
 				constexpr size_t kMinBatchInstances = 4;
 				std::map<BatchKey, std::vector<uint32_t>> buckets;
+				std::vector<bool> batched(draws.size(), false);
 				if (RenderSettings::Get().Instancing)
 				{
 					for (const uint32_t drawIndex : visibleDraws)
@@ -3596,19 +3615,43 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 						const FrameMeshDraw& draw = draws[drawIndex];
 						if (meshletIndirectEntities.find(static_cast<uint32_t>(draw.Entity)) != meshletIndirectEntities.end())
 							continue;
-						if (draw.Transparent || draw.Skinned || draw.LodFadeByte != 0 || LocalVolumeSurface::IsInstance(draw.MeshAsset) ||
+						if (draw.Transparent || draw.Skinned || !draw.MeshAsset || draw.MeshAsset->GetVertexLayoutId() == Mesh::kVertexLayoutSkinned ||
+							draw.LodFadeByte != 0 || LocalVolumeSurface::IsInstance(draw.MeshAsset) ||
 							(draw.MorphWeights && !draw.MorphWeights->empty()))
 							continue;
 						buckets[{ draw.MeshAsset.get(), draw.SubmeshIndex, draw.MaterialAsset.get(),
 							draw.Color }].push_back(drawIndex);
 					}
 				}
-				const auto batchEligible = [&buckets, kMinBatchInstances](const FrameMeshDraw& draw)
+				std::vector<glm::mat4> batchTransforms;
+				std::vector<glm::vec4> batchColors;
+				std::vector<int32_t> batchEntityIds;
+				for (auto& [key, indices] : buckets)
 				{
-					const auto found = buckets.find({ draw.MeshAsset.get(), draw.SubmeshIndex,
-						draw.MaterialAsset.get(), draw.Color });
-					return found != buckets.end() && found->second.size() >= kMinBatchInstances;
-				};
+					if (indices.size() < kMinBatchInstances)
+						continue;
+					batchTransforms.clear();
+					batchColors.clear();
+					batchEntityIds.clear();
+					batchTransforms.reserve(indices.size());
+					batchColors.reserve(indices.size());
+					batchEntityIds.reserve(indices.size());
+					for (const uint32_t drawIndex : indices)
+					{
+						const FrameMeshDraw& draw = draws[drawIndex];
+						batchTransforms.push_back(*draw.Model);
+						batchColors.push_back(draw.MaterialAsset ? glm::vec4(1.0f) : draw.Color);
+						batchEntityIds.push_back(static_cast<int32_t>(static_cast<uint32_t>(draw.Entity)));
+					}
+					const Ref<Mesh>& batchMesh = draws[indices.front()].MeshAsset;
+					const Ref<Material>& batchMaterial = draws[indices.front()].MaterialAsset;
+					const uint32_t submitted = Renderer3D::SubmitInstanced(batchMesh, key.Submesh, batchMaterial,
+						batchTransforms.data(), batchColors.data(), batchEntityIds.data(),
+						static_cast<uint32_t>(indices.size()));
+					if (submitted == indices.size())
+						for (const uint32_t drawIndex : indices)
+							batched[drawIndex] = true;
+				}
 				std::vector<uint32_t> transparentOrder;
 				{
 					const glm::vec3 cameraPosition = glm::vec3(cameraTransform[3]);
@@ -3638,7 +3681,7 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 						const FrameMeshDraw& draw = draws[drawIndex];
 						if (meshletIndirectEntities.find(static_cast<uint32_t>(draw.Entity)) != meshletIndirectEntities.end())
 							continue;
-						if (!draw.Transparent && batchEligible(draw))
+						if (batched[drawIndex])
 							continue;
 						if (draw.Transparent != transparentPass)
 							continue;
@@ -3681,52 +3724,6 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 						}
 						if (mainMorphPtr)
 							Renderer3D::SetNextDrawOptions(0, mainMorphPtr, mainMorphCount);
-						if (draw.SubmeshIndex == UINT32_MAX)
-						{
-							if (draw.MaterialAsset)
-								Renderer3D::Submit(draw.MeshAsset, draw.MaterialAsset, *draw.Model, entityId);
-							else
-								Renderer3D::Submit(draw.MeshAsset, *draw.Model, draw.Color, entityId);
-						}
-						else if (draw.MaterialAsset)
-							Renderer3D::SubmitSubmesh(draw.MeshAsset, draw.SubmeshIndex, draw.MaterialAsset,
-								*draw.Model, entityId);
-						else
-							Renderer3D::SubmitSubmesh(draw.MeshAsset, draw.SubmeshIndex, draw.Color,
-								*draw.Model, entityId);
-					}
-				}
-				std::vector<glm::mat4> batchTransforms;
-				std::vector<glm::vec4> batchColors;
-				std::vector<int32_t> batchEntityIds;
-				for (auto& [key, indices] : buckets)
-				{
-					if (indices.size() < kMinBatchInstances)
-						continue;
-					batchTransforms.clear();
-					batchColors.clear();
-					batchEntityIds.clear();
-					batchTransforms.reserve(indices.size());
-					batchColors.reserve(indices.size());
-					batchEntityIds.reserve(indices.size());
-					for (const uint32_t drawIndex : indices)
-					{
-						const FrameMeshDraw& draw = draws[drawIndex];
-						batchTransforms.push_back(*draw.Model);
-						batchColors.push_back(draw.Color);
-						batchEntityIds.push_back(static_cast<int32_t>(static_cast<uint32_t>(draw.Entity)));
-					}
-					const Ref<Mesh>& batchMesh = draws[indices.front()].MeshAsset;
-					const Ref<Material>& batchMaterial = draws[indices.front()].MaterialAsset;
-					const uint32_t submitted = Renderer3D::SubmitInstanced(batchMesh, key.Submesh, batchMaterial,
-						batchTransforms.data(), batchColors.data(), batchEntityIds.data(),
-						static_cast<uint32_t>(indices.size()));
-					if (submitted != 0)
-						continue;
-					for (const uint32_t drawIndex : indices)
-					{
-						const FrameMeshDraw& draw = draws[drawIndex];
-						const int32_t entityId = static_cast<int32_t>(static_cast<uint32_t>(draw.Entity));
 						if (draw.SubmeshIndex == UINT32_MAX)
 						{
 							if (draw.MaterialAsset)
@@ -3885,7 +3882,7 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 				m_PrevEntityPalettes.swap(nextPalettes);
 			}
 
-			for (auto meshletIt = m_MeshletGpuCache.begin(); meshletIt != m_MeshletGpuCache.end(); )
+			for (auto meshletIt = m_MeshletGpuCache.begin(); !previewView && meshletIt != m_MeshletGpuCache.end(); )
 			{
 				if (activeMeshletEntities.find(meshletIt->first) == activeMeshletEntities.end())
 				{
@@ -4008,7 +4005,7 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 			ppInputs.Albedo = m_AlbedoTexture;
 			ppInputs.Depth = m_DepthTexture;
 			ppInputs.VelocityTexture = activeVelocityTex;
-			ppInputs.OutputLdrColor = m_ColorTexture;
+			ppInputs.OutputLdrColor = m_Samples > 1 ? m_ColorMsaaTexture : m_ColorTexture;
 			ppInputs.CsmShadowMap = Renderer3D::GetShadowMapTexture();
 			ppInputs.LocalShadowAtlas = Renderer3D::GetLocalShadowAtlasTexture();
 			ppInputs.DynamicLightsBuffer = m_DynamicLightBuffers[slot];
@@ -4181,6 +4178,8 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 		}
 		m_CommandBuffers[slot]->End();
 		Renderer::SubmitScene(m_CommandBuffers[slot], m_ColorTexture);
+		// Timing accumulation and the public statistics below describe the main view.
+		if (previewView) return;
 		if (s_StageTimingEnabled)
 		{
 			const auto t1 = stageNow();

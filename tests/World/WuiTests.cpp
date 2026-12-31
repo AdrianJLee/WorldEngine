@@ -17,6 +17,7 @@
 #include "World/WUI/WuiCodeEditor.h"
 #include "World/WUI/Widgets/WuiControls.h"
 #include "World/WUI/Widgets/WuiChrome.h"
+#include "World/WUI/Widgets/WuiToolbarCommand.h"
 #include <cmath>
 #include "World/WUI/Widgets/WuiPlot.h"
 #include "World/Core/KeyCodes.h"
@@ -498,6 +499,17 @@ namespace
 		CHECK(value == 12 && ctx.PendingNumericDrafts() == 1);
 		CHECK(!pointer(increment, true) && pointer(increment, false));
 		CHECK(value == -6 && !ctx.PendingNumericDrafts());
+		// View tools retain their own partial input but never enter Save All.
+		const auto edit = ctx.SetEditBinding(WuiContext::TransientEditDocument, id);
+		paint({});
+		CHECK(!pointer(center, true) && !pointer(center, false));
+		type.TextInput = { '-' };
+		CHECK(!paint(type) && !ctx.PendingNumericDrafts());
+		CHECK(ctx.PendingNumericDrafts(WuiContext::TransientEditDocument, id) == 1);
+		CHECK(ctx.DiscardNumericDrafts(WuiContext::TransientEditDocument, id) == 1);
+		ctx.SetEditBinding(edit);
+		paint({});
+
 
 		CHECK(!pointer(center, true) && !pointer(center, false));
 		WuiInputCollector collector;
@@ -1660,6 +1672,30 @@ int main()
 			const bool clicked3 = DropdownButton(ctx, btnId, btnRect, label, theme, false, 12.0f);
 			CHECK(clicked3);
 			ctx.EndFrame();
+
+			// An actual pointer press owns the button until release. A dragged
+			// release outside the button must not open a menu on the next frame.
+			WuiInputState idle;
+			idle.ViewportSize = { 1280, 720 };
+			idle.MousePos = inputClick.MousePos;
+			auto frame = [&](const WuiInputState& state) {
+				ctx.BeginFrame(state);
+				const bool active = DropdownButton(ctx, btnId, btnRect, label, theme);
+				ctx.EndFrame();
+				return active;
+			};
+			CHECK(!frame(idle));
+			auto press = idle;
+			press.MouseClicked[0] = press.MouseDown[0] = true;
+			auto release = idle;
+			release.MouseReleased[0] = true;
+			CHECK(!frame(press));
+			CHECK(frame(release));
+			CHECK(!frame(idle));
+			CHECK(!frame(press));
+			release.MousePos.x = btnRect.X + btnRect.W + 8.f;
+			CHECK(!frame(release));
+			CHECK(!frame(idle));
 		}
 
 		{
@@ -4271,7 +4307,12 @@ int main()
 				accessibility.BeginFrame("main", { 1280.0f, 720.0f });
 				accessibility.SetPanel("test.mat-ui3a");
 				ctx.BeginFrame(input);
+				// Only the launcher is in the scroll clip. The picker below it
+				// must still receive the same hue, alpha and SV drag gestures.
+				ctx.PushClipRect(fieldRect);
 				const bool changed = ColorField(ctx, colorId, fieldRect, color, theme);
+				CHECK(!ctx.ClipAllows({fieldRect.X, fieldRect.Y + fieldRect.H + 1.f, fieldRect.W, fieldRect.H}));
+				ctx.PopClipRect();
 				ctx.EndFrame();
 				return changed;
 			};
@@ -7077,6 +7118,42 @@ int main()
 				CHECK(panel.W == 240.0f);
 				ctx.EndFrame();
 			}
+		}
+
+		// Tab onto a material slider. The complete name stays next to the field
+		// while focus rests there and yields to the mouse as soon as it moves.
+		{
+			WuiContext ctx;
+			const auto theme = CurrentTheme();
+			const auto id = HashId("material.clearcoat_roughness");
+			const WuiRect slider { 128.f, 64.f, 184.f, 24.f };
+			float value = 0.08f;
+			const std::string title = "Clear Coat Roughness";
+			const auto paint = [&](const WuiInputState& input, bool expectHint)
+			{
+				ctx.BeginFrame(input);
+				CHECK(!DragBarFloat(ctx, id, slider, value, 0.04f, 1.f, theme));
+				FocusTooltip(ctx, id, slider, title);
+				DrawTooltip(ctx, theme);
+				const auto& overlay = ctx.OverlayCommands();
+				const auto text = std::find_if(overlay.begin(), overlay.end(), [&](const auto& command) {
+					return command.Kind == WuiDrawKind::Text && command.Text == title;
+				});
+				CHECK((text != overlay.end()) == expectHint);
+				if (text != overlay.end())
+					CHECK(text->Rect.X >= slider.X && text->Rect.X < slider.X + slider.W &&
+						text->Rect.Y >= slider.Y + slider.H);
+				ctx.EndFrame();
+			};
+			WuiInputState input;
+			input.MousePos = { 560.f, 400.f };
+			paint(input, false);
+			input.KeyPressed = { World::KeyCodes::Tab };
+			paint(input, true);
+			input.KeyPressed.clear();
+			paint(input, true);
+			input.MousePos.x -= 16.f;
+			paint(input, false);
 		}
 
 		// ---- Asset Dropdown Auto-Width + Filename-First Formatting ----

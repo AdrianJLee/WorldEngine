@@ -205,7 +205,6 @@ void Renderer3D::BeginShadowSubPass(const Rhi::Handle<Rhi::CommandBuffer>& comma
 void Renderer3D::BeginShadowPass(const Rhi::Handle<Rhi::CommandBuffer>& commandBuffer){
 		State& state = GetState();
 		state.CommandBuffer = commandBuffer;
-		state.ShadowObjectIndex = 0;
 		state.BeginUploads();
 		if (!commandBuffer)
 			return;
@@ -226,7 +225,7 @@ uint32_t Renderer3D::SubmitShadow(const Ref<Mesh>& mesh, const Ref<Material>& ma
 			state.NextDraw = {};
 			return UINT32_MAX;
 		}
-		if (state.ShadowObjectIndex >= kObjectsPerFrame)
+		if (state.ShadowObjectIndex >= kShadowUploads)
 		{
 			state.NextDraw = {};
 			return UINT32_MAX;
@@ -252,15 +251,19 @@ uint32_t Renderer3D::SubmitShadow(const Ref<Mesh>& mesh, const Ref<Material>& ma
 		MorphUniforms morphUniforms;
 		const bool hasMorph = BuildMorphUniformsForDraw(state, cached->second, morphUniforms);
 		state.NextDraw = {};
+		SurfaceDrawState surface;
+		if (desc && desc->BlendMode == MaterialBlendMode::Masked)
+			surface = PrepareSurfaceDraw(state, material, SurfacePipelineVariant::Shadow, slot);
 		WriteObjectUniformsEx(state, slot, index, uniforms,
 			state.ShadowUniformBuffers[slot][index], state.ShadowObjectSets[slot][index],
-			state.DefaultPaletteBuffer, state.SurfaceDefaultParamBuffer, &cached->second,
+			state.DefaultPaletteBuffer, surface.ParamBuffer, &cached->second,
 			hasMorph ? &morphUniforms : nullptr);
 
-		Rhi::Handle<Rhi::DescriptorSet> matSet = material ? MaterialSetFor(state, material, slot) : nullptr;
+		Rhi::Handle<Rhi::DescriptorSet> matSet = surface.Active ? surface.SurfaceSet
+			: material ? MaterialSetFor(state, material, slot) : nullptr;
 		const Rhi::Handle<Rhi::Pipeline>& shadowPipe = (desc && desc->DoubleSided && state.ShadowPipelineDoubleSided)
 			? state.ShadowPipelineDoubleSided : state.ShadowPipeline;
-		state.CommandBuffer->BindPipeline(shadowPipe);
+		state.CommandBuffer->BindPipeline(surface.Active ? surface.Pipeline : shadowPipe);
 		state.CommandBuffer->BindDescriptorSet(state.ShadowObjectSets[slot][index], 1);
 		if (matSet) state.CommandBuffer->BindDescriptorSet(matSet, 2);
 		else if (state.DefaultMaterialSets[slot]) state.CommandBuffer->BindDescriptorSet(state.DefaultMaterialSets[slot], 2);
@@ -286,7 +289,7 @@ uint32_t Renderer3D::SubmitShadowSubmesh(const Ref<Mesh>& mesh, uint32_t submesh
 			state.NextDraw = {};
 			return UINT32_MAX;
 		}
-		if (state.ShadowObjectIndex >= kObjectsPerFrame)
+		if (state.ShadowObjectIndex >= kShadowUploads)
 		{
 			state.NextDraw = {};
 			return UINT32_MAX;
@@ -318,15 +321,19 @@ uint32_t Renderer3D::SubmitShadowSubmesh(const Ref<Mesh>& mesh, uint32_t submesh
 		MorphUniforms morphUniforms;
 		const bool hasMorph = BuildMorphUniformsForDraw(state, cached->second, morphUniforms);
 		state.NextDraw = {};
+		SurfaceDrawState surface;
+		if (desc && desc->BlendMode == MaterialBlendMode::Masked)
+			surface = PrepareSurfaceDraw(state, material, SurfacePipelineVariant::Shadow, slot);
 		WriteObjectUniformsEx(state, slot, index, uniforms,
 			state.ShadowUniformBuffers[slot][index], state.ShadowObjectSets[slot][index],
-			state.DefaultPaletteBuffer, state.SurfaceDefaultParamBuffer, &cached->second,
+			state.DefaultPaletteBuffer, surface.ParamBuffer, &cached->second,
 			hasMorph ? &morphUniforms : nullptr);
 
-		Rhi::Handle<Rhi::DescriptorSet> matSet = material ? MaterialSetFor(state, material, slot) : nullptr;
+		Rhi::Handle<Rhi::DescriptorSet> matSet = surface.Active ? surface.SurfaceSet
+			: material ? MaterialSetFor(state, material, slot) : nullptr;
 		const Rhi::Handle<Rhi::Pipeline>& shadowPipe = (desc && desc->DoubleSided && state.ShadowPipelineDoubleSided)
 			? state.ShadowPipelineDoubleSided : state.ShadowPipeline;
-		state.CommandBuffer->BindPipeline(shadowPipe);
+		state.CommandBuffer->BindPipeline(surface.Active ? surface.Pipeline : shadowPipe);
 		state.CommandBuffer->BindDescriptorSet(state.ShadowObjectSets[slot][index], 1);
 		if (matSet) state.CommandBuffer->BindDescriptorSet(matSet, 2);
 		else if (state.DefaultMaterialSets[slot]) state.CommandBuffer->BindDescriptorSet(state.DefaultMaterialSets[slot], 2);
@@ -340,7 +347,6 @@ uint32_t Renderer3D::SubmitShadowSubmesh(const Ref<Mesh>& mesh, uint32_t submesh
 void Renderer3D::EndShadowPass(){
 		State& state = GetState();
 		state.CommandBuffer = nullptr;
-		state.ShadowObjectIndex = 0;
 		state.CurrentShadowCascade = 0;
 	}
 

@@ -13,6 +13,25 @@
 
 namespace World::Schema
 {
+	// The generated array accessor sees structured values. Never persist or copy
+	// the registry handle as a value, even for an intra-scene duplicate.
+	std::vector<MaterialSlotRecord> ReadSlotRecords(const MaterialSlotHandle& handle);
+	bool WriteSlotRecords(const MaterialSlotHandle& handle, const std::vector<MaterialSlotRecord>& records);
+
+	template <typename Pack>
+	Value PackSequence(const MaterialSlotHandle& handle, Pack&& pack)
+	{
+		return PackSequence(ReadSlotRecords(handle), std::forward<Pack>(pack));
+	}
+
+	template <typename Unpack>
+	bool UnpackSequence(const Value& value, MaterialSlotHandle* handle, Unpack&& unpack)
+	{
+		std::vector<MaterialSlotRecord> records;
+		return handle && UnpackSequence(value, &records, std::forward<Unpack>(unpack))
+			&& WriteSlotRecords(*handle, records);
+	}
+
 	inline bool IsTagComponent(uint32_t componentId)
 	{
 		return componentId == static_cast<uint32_t>(entt::type_id<World::UUIDComponent>().hash());

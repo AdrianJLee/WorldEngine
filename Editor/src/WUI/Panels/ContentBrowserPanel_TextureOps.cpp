@@ -1781,7 +1781,7 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 				}
 			}
 			if (ctx.IsKeyPressed(KeyCodes::Escape)) ctx.ClosePopup(typeFilterPopupId);
-			Wui::EndAutoPopup(ctx, typeFilterPopupId, theme, true, &typeBtnRect);
+			Wui::EndAutoPopup(ctx, typeFilterPopupId, theme);
 		}
 		constexpr float kLodPopupEstH = 74.0f;
 		const float lodBelowY = lodBtnRect.Y + lodBtnRect.H + 3.0f;
@@ -1803,7 +1803,7 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 				{ m_Model.LodFilter = opt.Mode; m_Model.ContentScroll = 0.0f; SaveState(); ctx.ClosePopup(lodFilterPopupId); }
 			}
 			if (ctx.IsKeyPressed(KeyCodes::Escape)) ctx.ClosePopup(lodFilterPopupId);
-			Wui::EndAutoPopup(ctx, lodFilterPopupId, theme, true, &lodBtnRect);
+			Wui::EndAutoPopup(ctx, lodFilterPopupId, theme);
 		}
 		const Wui::WuiRect content { rect.X + treeW + 6, y, std::max(0.0f, rect.W - treeW - 6), sidebar.H };
 		const bool searching = m_Model.Search[0] != 0;

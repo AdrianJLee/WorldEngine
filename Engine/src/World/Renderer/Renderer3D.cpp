@@ -63,18 +63,32 @@ void Renderer3D::BeginVelocityPass(const glm::mat4& currJitteredVP,
 	const uint32_t slot = Renderer::FrameSlot() % Renderer::FramesInFlight;
 	struct VelocityCamData { glm::mat4 CurrJitteredVP; glm::mat4 CurrUnjitteredVP; glm::mat4 PrevUnjitteredVP; };
 	const VelocityCamData camData { currJitteredVP, currUnjitteredVP, prevUnjitteredVP };
-	if (state.VelocityCameraBuffers[slot])
-		state.VelocityCameraBuffers[slot]->SetData(&camData, sizeof(camData));
+	state.BeginUploads();
+	auto& cameras = state.VelocityCameras[slot];
+	if (cameras.size() == state.VelocityView)
+	{
+		State::VelocityCamera next;
+		Rhi::BufferDesc desc;
+		desc.Size = sizeof(camData);
+		desc.Usage = Rhi::BufferUsageUniform;
+		desc.Memory = Rhi::MemoryHint::HostVisible;
+		desc.DebugName = "Renderer3D.VelocityCamUBO";
+		next.Buffer = Renderer::GetDevice()->CreateBuffer(desc);
+		next.Set = Renderer::GetDevice()->CreateDescriptorSet(state.VelocityCameraLayout);
+		if (!next.Buffer || !next.Set) return;
+		next.Set->Update({ { 0, 0, Rhi::DescriptorType::UniformBuffer, next.Buffer, 0, 0, nullptr, nullptr } });
+		cameras.push_back(std::move(next));
+	}
+	const auto& camera = cameras[state.VelocityView++];
+	camera.Buffer->SetData(&camData, sizeof(camData));
 	state.CommandBuffer = commandBuffer;
-	state.VelocityObjectIndex = 0;
 	// GL uses command clear values. An implicit (0,0) is valid stationary
 	// motion and would suppress camera reprojection outside moving objects.
 	commandBuffer->BeginRenderPass(state.VelocityPass, framebuffer,
 		{ state.VelocityPass->GetDesc().Attachments[0].Clear });
 	commandBuffer->SetViewport({ 0.0f, 0.0f, static_cast<float>(width), static_cast<float>(height), 0.0f, 1.0f });
 	commandBuffer->SetScissor({ 0, 0, width, height });
-	if (state.VelocityCameraSets[slot])
-		commandBuffer->BindDescriptorSet(state.VelocityCameraSets[slot], 0);
+	commandBuffer->BindDescriptorSet(camera.Set, 0);
 }
 
 void Renderer3D::SubmitVelocity(const Ref<Mesh>& mesh, uint32_t submeshIndex,
@@ -193,7 +207,6 @@ void Renderer3D::EndVelocityPass()
 	if (state.CommandBuffer)
 		state.CommandBuffer->EndRenderPass();
 	state.CommandBuffer = nullptr;
-	state.VelocityObjectIndex = 0;
 }
 
 uint32_t Renderer3D::SubmitSkinned(const Ref<Mesh>& mesh, uint32_t submeshIndex, const glm::vec4& baseColor, const glm::mat4& transform, const glm::mat4* palette, uint32_t paletteCount, int32_t entityId){
@@ -246,7 +259,7 @@ uint32_t Renderer3D::SubmitSkinnedInternal(const Ref<Mesh>& mesh, uint32_t subme
 		}
 
 		uint32_t& objectIndex = shadow ? state.ShadowObjectIndex : state.ObjectIndex;
-		if (objectIndex >= kObjectsPerFrame)
+		if (objectIndex >= (shadow ? kShadowUploads : kObjectsPerFrame))
 		{
 			state.Stats.DroppedObjects++;
 			state.NextDraw = {};

@@ -1,6 +1,7 @@
 #include "wldpch.h"
 #include "World/UI/UiDependencies.h"
 
+#include "World/Asset/MaterialDependencies.h"
 #include "World/Level/Authoring/LevelPackage.h"
 #include "World/Renderer/ShaderUtils.h"
 #include "World/Renderer/Texture/TextureCompiler.h"
@@ -124,9 +125,20 @@ namespace World::UI
 		{
 			const auto path = fs::u8path(logical);
 			const auto ext = Lower(path.extension().u8string());
+			if (MaterialDependencies::Supports(path))
+			{
+				std::vector<std::string> dependencies;
+				std::string error;
+				if (!ReadMaterialDependencies(Within(source, logical), dependencies, error))
+					throw std::runtime_error(logical + ": " + error);
+				gameplay.insert(dependencies.begin(), dependencies.end());
+				// Non-material components in entity documents (sprites, atlases,
+				// fonts, etc.) are still handled by the presentation classifier.
+				if (ext == ".wmodel" || ext == ".wmat" || ext == ".slang") continue;
+			}
 			// Native authoring formats and scripts use content-relative logical
 			// names. Do not scan texture, audio, mesh or executable payloads.
-			static const Names textTypes { ".wlevel", ".entity", ".wmat", ".wmodel", ".wprefab", ".wterrain",
+			static const Names textTypes { ".wlevel", ".entity", ".wprefab", ".wterrain",
 				".wvfx", ".wvfxmod", ".wseq", ".wtilemap", ".wruletile", ".wfoliage", ".wpcggraph",
 				".wui", ".wuitheme", ".watlas", ".lua", ".luau", ".json", ".yaml", ".gltf" };
 			if (!textTypes.count(ext)) continue;
@@ -147,6 +159,8 @@ namespace World::UI
 		}
 		for (const auto& path : visual)
 		{
+			// The network publisher copies Shared directly from the source
+			// inventory. Baked equivalents belong to the editor publication pass.
 			if (gameplay.count(path)) deployment.Shared.insert(path);
 			else if (!deployment.Resources.count(path))
 			{
@@ -159,6 +173,7 @@ namespace World::UI
 				}
 			}
 		}
+		for (const auto& shared : deployment.Shared) deployment.Excluded.erase(shared);
 	}
 
 	bool CollectUiDependencies(const fs::path& root, const Names& available, const std::string& projectEntry,

@@ -57,7 +57,7 @@ def private_desktop():
 
 
 @contextmanager
-def editor(exe, project, out, desktop, result):
+def editor(exe, project, out, desktop, result, *, vulkan_validation=False):
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
@@ -70,6 +70,8 @@ def editor(exe, project, out, desktop, result):
                WLD_PROJECT_DIR=str(project), WLD_WINDOW_SIZE="1920x1080", WLD_UI_SCALE=str(SCALE),
                WLD_WUI_LAYOUT_PATH=str(out / "layout.json"), WLD_RESTORE_WINDOWS="none",
                WLD_MCP_AUTO_LAUNCH="0", WLD_LANG="en", WLD_TRACE_IME="1")
+    if vulkan_validation:
+        env["WLD_VULKAN_VALIDATION"] = "1"
     block = ct.create_unicode_buffer("".join(f"{k}={v}\0" for k, v in sorted(env.items(), key=lambda p: p[0].upper())))
     scene = project / "assets/scenes/ScriptingShowcase.wlevel"
     command = subprocess.list2cmdline([str(exe), "--project", str(project), "-scene", str(scene),

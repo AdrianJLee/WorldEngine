@@ -6,6 +6,7 @@
 #include "World/Schema/SchemaRegistry.h"
 #include "World/Scene/Components.h"
 #include "World/Scene/Hierarchy.h"
+#include "World/Scene/MaterialSlotOverrides.h"
 
 #include <memory>
 #include <unordered_set>
@@ -49,6 +50,7 @@ namespace World::Gameplay
 			RestoreComponentIfPresent<SpriteComponent>(source, destination, from, to);
 			RestoreComponentIfPresent<CircleRendererComponent>(source, destination, from, to);
 			RestoreComponentIfPresent<MeshRendererComponent>(source, destination, from, to);
+			RestoreComponentIfPresent<SkinnedMeshRendererComponent>(source, destination, from, to);
 			RestoreComponentIfPresent<CameraComponent>(source, destination, from, to);
 			RestoreComponentIfPresent<RigidBody2DComponent>(source, destination, from, to);
 			RestoreComponentIfPresent<BoxCollider2DComponent>(source, destination, from, to);
@@ -101,6 +103,42 @@ namespace World::Gameplay
 
 		constexpr size_t kNoOrderIndex = static_cast<size_t>(-1);
 
+		bool MatchTemplateEntities(const PrefabInstanceRecord& record, Scene& scene, Scene& staging,
+			const std::vector<entt::entity>& sourceOrder, std::vector<entt::entity>& instanceOrder)
+		{
+			std::unordered_map<uint64_t, PrefabLocalId> placedIds;
+			for (const auto& [local, placed] : record.EntityMapping)
+				placedIds.emplace(placed, local);
+			std::unordered_map<PrefabLocalId, entt::entity> byId;
+			for (const auto handle : instanceOrder)
+			{
+				Entity instance(&scene, handle);
+				if (!instance.HasComponent<UUIDComponent>())
+					return false;
+				const auto found = placedIds.find(static_cast<uint64_t>(instance.GetComponent<UUIDComponent>().ID));
+				const auto local = found == placedIds.end() ? MaterialSlotStorage::TemplateId(instance) : found->second;
+				if (local && !byId.emplace(local, handle).second)
+					return false;
+			}
+			if (byId.empty())
+				return record.EntityMapping.empty(); // V1 dense instances only had a traversal order.
+			for (size_t i = 0; i < sourceOrder.size(); ++i)
+			{
+				const auto local = MaterialSlotStorage::TemplateId(Entity(&staging, sourceOrder[i]));
+				const auto found = byId.find(local);
+				if (found == byId.end() || (i == 0 && found->second != record.Root))
+					return false;
+				instanceOrder[i] = found->second;
+			}
+			return true;
+		}
+
+		void RestoreMaterialSlots(Entity source, Entity instance)
+		{
+			SetMaterialSlots(instance, GetMaterialSlots(source));
+			MaterialSlotStorage::CopyTemplate(instance, source);
+		}
+
 		size_t ParentOrderIndex(const entt::registry& registry, entt::entity entity,
 			const std::unordered_map<entt::entity, size_t>& order)
 		{
@@ -138,6 +176,7 @@ namespace World::Gameplay
 	void ClearOverrides(PrefabInstanceRecord& record)
 	{
 		record.Overrides.clear();
+		record.PropertyOverrides.clear();
 	}
 
 	bool CanRevert(const PrefabInstanceRecord& record, const Scene& scene)
@@ -150,6 +189,9 @@ namespace World::Gameplay
 		if (!record.IsValid())
 			return false;
 		ClearOverrides(record);
+		record.EntityMapping.clear();
+		record.StructuralOverrides = {};
+		record.SparsePlacement = false;
 		record.PrefabPath.clear();
 		WLD_CORE_INFO("Prefab::UnpackInstance: subtree at entity {0} is no longer a prefab instance",
 			static_cast<uint32_t>(record.Root));
@@ -189,8 +231,13 @@ namespace World::Gameplay
 			return false;
 		}
 
+		if (!MatchTemplateEntities(record, scene, *fresh, sourceOrder, instanceOrder))
+			return false;
 		for (size_t i = 0; i < sourceOrder.size(); ++i)
+		{
 			RestoreBuiltinComponents(sourceRegistry, instanceRegistry, sourceOrder[i], instanceOrder[i]);
+			RestoreMaterialSlots(Entity(fresh.get(), sourceOrder[i]), Entity(&scene, instanceOrder[i]));
+		}
 
 		ClearOverrides(record);
 		WLD_CORE_INFO("Prefab::RevertInstance: {0} entities restored from '{1}'",
@@ -231,6 +278,8 @@ namespace World::Gameplay
 			return fail("instance structure differs from prefab ("
 				+ std::to_string(instanceOrder.size()) + " vs " + std::to_string(sourceOrder.size())
 				+ " entities)");
+		if (!MatchTemplateEntities(record, scene, *fresh, sourceOrder, instanceOrder))
+			return fail("template entity identities no longer match the placed instance");
 
 		{
 			std::unordered_map<entt::entity, size_t> sourceIndex;
@@ -280,6 +329,10 @@ namespace World::Gameplay
 				std::string typeName;
 				std::string fieldName;
 				SplitOverrideField(entry, typeName, fieldName);
+				// Whole-array snapshots would pin every inherited field. Slot deltas
+				// below are computed against the original template per entity.
+				if (typeName == "MaterialSlotOverridesComponent" || typeName == "World::MaterialSlotOverridesComponent")
+					continue;
 				const Schema::TypeSchema* schema = typeName.empty()
 					? nullptr : FindOverrideComponentSchema(schemas, typeName);
 				const Schema::FieldSchema* field = (schema && !fieldName.empty())
@@ -307,8 +360,31 @@ namespace World::Gameplay
 			}
 		}
 
+		// Apply to the staging scene first so a malformed override cannot partially
+		// update the live instance. The staging table retains the unmodified baseline.
 		for (size_t i = 0; i < sourceOrder.size(); ++i)
+		{
+			const Entity current(&scene, instanceOrder[i]);
+			const Entity source(fresh.get(), sourceOrder[i]);
+			auto delta = MaterialSlotStorage::LocalChanges(current);
+			if (!MaterialSlotStorage::TemplateId(current))
+			{
+				const auto entry = record.PropertyOverrides.find(MaterialSlotStorage::TemplateId(source));
+				if (entry != record.PropertyOverrides.end())
+				{
+					const auto found = entry->second.find("World::MaterialSlotOverridesComponent");
+					if (found != entry->second.end())
+						delta = found->second;
+				}
+			}
+			if (!delta.empty() && !MaterialSlotStorage::ApplyDiff(source, delta, error))
+				return false;
+		}
+		for (size_t i = 0; i < sourceOrder.size(); ++i)
+		{
 			RestoreBuiltinComponents(sourceRegistry, instanceRegistry, sourceOrder[i], instanceOrder[i]);
+			RestoreMaterialSlots(Entity(fresh.get(), sourceOrder[i]), Entity(&scene, instanceOrder[i]));
+		}
 
 		const uint32_t transformComponentId =
 			static_cast<uint32_t>(entt::type_id<TransformComponent>().hash());

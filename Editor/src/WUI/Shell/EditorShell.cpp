@@ -14,6 +14,11 @@ using namespace EditorShellDetail;
 
 namespace EditorShellDetail
 {
+	// Local pages bind a live scene and a slot, never a restorable asset path.
+	static bool IsLocalMaterialPage(const std::string& id)
+	{
+		return id.rfind("material-local:", 0) == 0;
+	}
 
 double ShellNowSeconds(){
 			return std::chrono::duration<double>(
@@ -337,6 +342,7 @@ EditorShell::~EditorShell(){
 
 
 EditorShell::PanelForm EditorShell::FormOf(const std::string& panel) const{
+		if (IsLocalMaterialPage(panel) && m_PanelRegistry.count(panel)) return PanelForm::Independent;
 		if (DynamicPanel(panel)) return PanelForm::Independent;
 		for (const PanelSpec& spec : kPanelSpecs)
 			if (panel == spec.Id)
@@ -346,6 +352,7 @@ EditorShell::PanelForm EditorShell::FormOf(const std::string& panel) const{
 
 
 bool EditorShell::IsDeclaredPanel(const std::string& panel) const{
+		if (IsLocalMaterialPage(panel)) return m_PanelRegistry.count(panel) != 0;
 		if (m_LauncherMode && (panel == "plugins" || panel == "network"))
 			return false;
 		if (const auto* dynamic = DynamicPanel(panel))
@@ -416,6 +423,9 @@ Wui::DockLayout EditorShell::LayoutForSave() const{
 		Wui::DockLayout out = m_Layout;
 		StripIndependentPanelsFromTree(out);
 		RestoreDockedPanelsFromFloat(out);
+		const auto transient = [](const Wui::DockFloat& entry) { return IsLocalMaterialPage(entry.Panel); };
+		out.Floating.erase(std::remove_if(out.Floating.begin(), out.Floating.end(), transient), out.Floating.end());
+		out.FloatMemory.erase(std::remove_if(out.FloatMemory.begin(), out.FloatMemory.end(), transient), out.FloatMemory.end());
 		std::vector<Wui::DockFloat> ordered;
 		ordered.reserve(out.Floating.size());
 		auto append = [&](const std::string& id, const std::string& group, bool attached,
@@ -436,8 +446,13 @@ Wui::DockLayout EditorShell::LayoutForSave() const{
 		{
 			if (!host || host->IsHidden() || host->Empty()) continue;
 			const auto rect = host->ScreenRect();
-			for (const auto& id : host->Panels())
-				append(id, host->Panels().front(), false, id == host->ActivePanel(), &rect);
+			const auto& panels = host->Panels();
+			const auto first = std::find_if(panels.begin(), panels.end(),
+				[](const auto& id) { return !IsLocalMaterialPage(id); });
+			if (first == panels.end()) continue;
+			for (const auto& id : panels)
+				append(id, *first, false, id == host->ActivePanel()
+					|| (IsLocalMaterialPage(host->ActivePanel()) && id == *first), &rect);
 		}
 		// Unanswered restore prompts must survive an unrelated layout change.
 		for (const auto& entry : out.Floating)

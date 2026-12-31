@@ -1,4 +1,5 @@
 #include "World/Renderer/MaterialSurface.h"
+#include "World/Renderer/MaterialSurfaceRuntimeInternal.h"
 
 #include "World/Core/Log.h"
 #include "World/Renderer/ShaderUtils.h"
@@ -28,7 +29,7 @@ namespace World
 	{
 		namespace fs = std::filesystem;
 
-		constexpr uint32_t kSurfaceCacheVersion = 17;
+		constexpr uint32_t kSurfaceCacheVersion = 20;
 		constexpr const char* kSurfaceEntryPoint = "PSMain";
 		constexpr const char* kUserSourceFileName = "surface_user.slang";
 		constexpr const char* kReflectionFileName = "surface.reflection.json";
@@ -739,7 +740,7 @@ struct SurfaceVSOutput
     [[vk::location(0)]] float3 WorldNormal : NORMAL;
     [[vk::location(1)]] float3 WorldPosition : POSITION1;
     [[vk::location(2)]] float2 UV : TEXCOORD0;
-    [[vk::location(3)]] nointerpolation float EntityId : ENTITYID;
+    [[vk::location(3)]] nointerpolation int EntityId : ENTITYID;
     [[vk::location(4)]] float4 WorldTangent : TANGENT;
     [[vk::location(5)]] float4 VertexColor : COLOR0;
     [[vk::location(6)]] float2 UV1 : TEXCOORD1;
@@ -794,7 +795,7 @@ struct GpuLight
     float4 u_CascadeSplits;
     float4 u_ShadowParams;
     float4 u_Ambient;
-    uint4 u_LightCounts;
+    uint4 u_LightCounts; // z[28:29] = full/base/emission, z[30] = material preview
     GpuLight u_Lights[8];
     float4 u_CameraPositionAO;
     float4 u_SkyIrradianceSH[3];
@@ -1174,10 +1175,19 @@ float SampleDirectionalShadow(float3 worldPosition, float3 normal, float3 toLigh
 }
 
 SurfaceVSOutput BuildVSOutput(float4 worldPosition, float3 worldNormal, float4 worldTangent,
-    float2 uv, float2 uv1, float4 vertexColor, float entityId)
+    float2 uv, float2 uv1, float4 vertexColor, int entityId)
 {
     SurfaceVSOutput output;
-    output.Position = mul(u_ViewProjection, worldPosition);
+    if ((u_EntityId.z & (1 << 20)) != 0)
+    {
+        const int tile = u_EntityId.y;
+        if (tile >= 4)
+            output.Position = mul(u_LocalShadowVPs[(uint)clamp(tile - 4, 0, 15)], worldPosition);
+        else
+            output.Position = mul(u_ShadowViewProjections[(uint)clamp(tile, 0, 3)], worldPosition);
+    }
+    else
+        output.Position = mul(u_ViewProjection, worldPosition);
     output.WorldNormal = worldNormal;
     output.WorldPosition = worldPosition.xyz;
     output.UV = uv;
@@ -1200,7 +1210,7 @@ SurfaceVSOutput VSMain(SurfaceVSInput input, uint vertexId : SV_VertexID)
     float detSign = 1.0f;
     const float3 worldNormal = WeTransformNormal(u_Model, localNormal, detSign);
     const float4 worldTangent = WeTransformTangent(u_Model, localTangent, detSign);
-    return BuildVSOutput(worldPosition, worldNormal, worldTangent, input.UV, ext.TexCoord1AndPad.xy, ext.Color, (float)u_EntityId.x);
+    return BuildVSOutput(worldPosition, worldNormal, worldTangent, input.UV, ext.TexCoord1AndPad.xy, ext.Color, u_EntityId.x);
 }
 
 [shader("vertex")]
@@ -1212,7 +1222,8 @@ SurfaceVSOutput VSMainInstanced(SurfaceInstancedInput input, uint vertexId : SV_
     float detSign = 1.0f;
     const float3 worldNormal = WeTransformNormal(model, input.Normal, detSign);
     const float4 worldTangent = WeTransformTangent(model, ext.Tangent, detSign);
-    return BuildVSOutput(worldPosition, worldNormal, worldTangent, input.UV, ext.TexCoord1AndPad.xy, ext.Color * input.Color, input.EntityId.x);
+    return BuildVSOutput(worldPosition, worldNormal, worldTangent, input.UV, ext.TexCoord1AndPad.xy, ext.Color * input.Color,
+        (int)((uint)input.EntityId.x | ((uint)input.EntityId.y << 16u)));
 }
 
 [shader("vertex")]
@@ -1245,7 +1256,7 @@ SurfaceVSOutput VSMainSkinned(SurfaceSkinnedInput input, uint vertexId : SV_Vert
     float detSign = 1.0f;
     const float3 worldNormal = WeTransformNormal(u_Model, localNormal, detSign);
     const float4 worldTangent = WeTransformTangent(u_Model, localTangent, detSign);
-    return BuildVSOutput(worldPosition, worldNormal, worldTangent, input.UV, ext.TexCoord1AndPad.xy, ext.Color, (float)u_EntityId.x);
+    return BuildVSOutput(worldPosition, worldNormal, worldTangent, input.UV, ext.TexCoord1AndPad.xy, ext.Color, u_EntityId.x);
 }
 
 MaterialInputs BuildMaterialInputs(SurfaceVSOutput input)
@@ -1868,12 +1879,17 @@ float3 WeEvaluateAreaLight(GpuLightEx light, float3 worldPos, float3 N, float3 T
     return max((diffuse + specular * sheenBaseAtten + sheenArea + sssArea) * coatAtten + clearcoatArea, float3(0.0f, 0.0f, 0.0f));
 }
 
+float3 WeResolveSurfaceAlbedo(float3 baseColor, float2 uv)
+{
+    float3 albedo = max(baseColor, float3(0.0f, 0.0f, 0.0f));
+    if (u_Flags.x > 0.5f)
+        albedo *= u_AlbedoTexture.Sample(uv).rgb;
+    return albedo;
+}
+
 float3 EvaluateEngineLighting(MaterialInputs materialInputs, Surface surface, float3 shadingNormal, float2 fragScreenPos)
 {
-    float3 albedo = max(surface.BaseColor, float3(0.0f, 0.0f, 0.0f));
-    if (u_Flags.x > 0.5f)
-        albedo *= u_AlbedoTexture.Sample(materialInputs.UV).rgb;
-
+    const float3 albedo = WeResolveSurfaceAlbedo(surface.BaseColor, materialInputs.UV);
     const float3 worldPos = materialInputs.WorldPosition;
     const float3 N = dot(shadingNormal, shadingNormal) > 1e-10f
         ? normalize(shadingNormal) : float3(0.0f, 1.0f, 0.0f);
@@ -2152,32 +2168,79 @@ float3 ApplyEngineFog(float3 color, MaterialInputs materialInputs)
 )WESURFACE";
 
 		const char* kSurfaceTemplateSuffix = R"WESURFACE(
+float WeSurfaceBayerThreshold(float2 screenPos)
+{
+    const uint x = ((uint)floor(screenPos.x)) & 3u;
+    const uint y = ((uint)floor(screenPos.y)) & 3u;
+    const uint idx = (y << 2u) | x;
+    const float kBayer[16] = {
+         0.5f / 16.0f,  8.5f / 16.0f,  2.5f / 16.0f, 10.5f / 16.0f,
+        12.5f / 16.0f,  4.5f / 16.0f, 14.5f / 16.0f,  6.5f / 16.0f,
+         3.5f / 16.0f, 11.5f / 16.0f,  1.5f / 16.0f,  9.5f / 16.0f,
+        15.5f / 16.0f,  7.5f / 16.0f, 13.5f / 16.0f,  5.5f / 16.0f
+    };
+    return kBayer[idx];
+}
+
+void WeApplySurfaceAlphaTest(float opacity)
+{
+    if (((u_EntityId.z & 8) != 0 && opacity < u_MaterialEx0.w) ||
+        ((u_EntityId.z & (1 << 19)) != 0 && opacity <= 0.0f))
+        discard;
+}
+
+// Both shadow atlases use a single colour attachment and a depth attachment.
+// Evaluating the same surface keeps procedural and texture-driven masks in
+// sync with the visible silhouette, without exporting ID or G-buffer data.
+float4 PSShadow(SurfaceVSOutput input) : SV_Target0
+{
+    const Surface surface = Evaluate(BuildMaterialInputs(input));
+    const float opacity = saturate(surface.Opacity);
+    WeApplySurfaceAlphaTest(opacity);
+    return float4(input.Position.z, input.Position.z, input.Position.z, opacity);
+}
+
 SurfacePSOutput PSMain(SurfaceVSOutput input)
 {
     SurfacePSOutput output;
     const MaterialInputs materialInputs = BuildMaterialInputs(input);
     Surface surface = Evaluate(materialInputs);
-    if ((u_EntityId.z & 8) != 0 && saturate(surface.Opacity) < u_MaterialEx0.w)
-        discard;
-    const uint shadingModel = (uint)(((u_EntityId.z >> 4) & 3) | (((u_EntityId.z >> 16) & 1) << 2));
-    if (shadingModel == 4u)
+    float alpha = saturate(surface.Opacity);
+    WeApplySurfaceAlphaTest(alpha);
+    const int fade = (u_EntityId.z >> 8) & 255;
+    if (fade != 0)
     {
-        float3 unlitAlbedo = max(surface.BaseColor, float3(0.0f, 0.0f, 0.0f));
-        if (u_Flags.x > 0.5f)
-            unlitAlbedo *= u_AlbedoTexture.Sample(materialInputs.UV).rgb;
-        float3 unlitColor = unlitAlbedo + max(surface.Emissive, float3(0.0f, 0.0f, 0.0f));
-        unlitColor = ApplyEngineFog(unlitColor, materialInputs);
+        const float bayer = WeSurfaceBayerThreshold(input.Position.xy);
+        if (fade < 128 ? bayer > float(fade) / 127.0f
+                       : bayer <= (1.0f - float(fade - 128) / 127.0f))
+            discard;
+    }
+    // Keep authored coverage for clipping and for SrcAlpha blend pipelines.
+    // The preview composites onto its own opaque backdrop before WUI samples it.
+    if ((u_LightCounts.z & (1u << 30u)) != 0u && (u_EntityId.z & (1 << 19)) == 0)
+        alpha = 1.0f;
+
+    const uint shadingModel = (uint)(((u_EntityId.z >> 4) & 3) | (((u_EntityId.z >> 16) & 1) << 2));
+    const uint previewMode = (u_LightCounts.z >> 28u) & 3u;
+    if (shadingModel == 4u || previewMode == 1u || previewMode == 2u)
+    {
+        // Evaluate owns vertex colour, procedural masks and linear emission.
+        // Apply the engine's base texture exactly as the lit path does.
+        const float3 unlitAlbedo = WeResolveSurfaceAlbedo(surface.BaseColor, materialInputs.UV);
+        const float3 emission = max(surface.Emissive, float3(0.0f, 0.0f, 0.0f));
+        float3 unlitColor = previewMode == 1u ? unlitAlbedo
+            : (previewMode == 2u ? emission : ApplyEngineFog(unlitAlbedo + emission, materialInputs));
         if (u_SkyIrradianceSH[2].w > 1.5f)
         {
-            output.Color = float4(max(unlitColor, float3(0.0f, 0.0f, 0.0f)), saturate(surface.Opacity));
+            output.Color = float4(max(unlitColor, float3(0.0f, 0.0f, 0.0f)), alpha);
         }
         else
         {
             if (u_SkyIrradianceSH[2].w > 0.5f)
                 unlitColor = WeApplyAcesTonemap(unlitColor);
-            output.Color = float4(pow(saturate(unlitColor), 1.0f / 2.2f), saturate(surface.Opacity));
+            output.Color = float4(pow(saturate(unlitColor), 1.0f / 2.2f), alpha);
         }
-        output.EntityID = (int)round(input.EntityId);
+        output.EntityID = input.EntityId;
         output.GBuffer = float4(0.0f, 0.0f, 0.0f, -1.0f);
         output.Albedo = float4(sqrt(saturate(unlitAlbedo)), 0.0f);
         return output;
@@ -2187,15 +2250,15 @@ SurfacePSOutput PSMain(SurfaceVSOutput input)
     litColor = ApplyEngineFog(litColor, materialInputs);
     if (u_SkyIrradianceSH[2].w > 1.5f)
     {
-        output.Color = float4(max(litColor, float3(0.0f, 0.0f, 0.0f)), saturate(surface.Opacity));
+        output.Color = float4(max(litColor, float3(0.0f, 0.0f, 0.0f)), alpha);
     }
     else
     {
         if (u_SkyIrradianceSH[2].w > 0.5f)
             litColor = WeApplyAcesTonemap(litColor);
-        output.Color = float4(pow(saturate(litColor), 1.0f / 2.2f), saturate(surface.Opacity));
+        output.Color = float4(pow(saturate(litColor), 1.0f / 2.2f), alpha);
     }
-    output.EntityID = (int)round(input.EntityId);
+    output.EntityID = input.EntityId;
     output.GBuffer = float4(WeOctEncodeNormal(shadingNormal), clamp(surface.Roughness, 0.04f, 1.0f), saturate(surface.Metallic));
     const float albedoAlpha = (shadingModel == 1u)
         ? (0.5f + 0.5f * clamp(u_MaterialEx1.x, 0.02f, 1.0f))
@@ -2627,104 +2690,95 @@ SurfacePSOutput PSMain(SurfaceVSOutput input)
 			const fs::path cacheRoot = fs::path(WLD_INTERMEDIATE_DIR) / "SurfaceShaderCache";
 			const fs::path keyDir = cacheRoot / keyHex;
 			const fs::path spvPath = keyDir / "surface.spv";
+			const fs::path shadowPath = keyDir / "shadow.spv";
 			const fs::path reflectionPath = keyDir / kReflectionFileName;
-
-			std::error_code ec;
-			if (fs::is_regular_file(spvPath, ec) && fs::file_size(spvPath, ec) > 0
-				&& fs::is_regular_file(reflectionPath, ec) && fs::file_size(reflectionPath, ec) > 0)
+			const bool gl = backend == SurfaceShaderBackend::OpenGLSpirV;
+			const auto readStage = [gl](const fs::path& file, bool shadow, std::vector<uint8_t>& bytes)
 			{
-				std::vector<uint8_t> cached;
-				if (ReadAllBytes(spvPath, cached) && !cached.empty())
+				return ReadAllBytes(file, bytes) && MatchesSurfaceFragment(bytes, gl, shadow);
+			};
+			std::error_code ec;
+			const bool cached = fs::is_regular_file(reflectionPath, ec) && fs::file_size(reflectionPath, ec) > 0
+				&& readStage(spvPath, false, result.Artifact.Bytecode)
+				&& readStage(shadowPath, true, result.Artifact.ShadowBytecode);
+			if (!cached)
+			{
+				s_CacheMisses.fetch_add(1, std::memory_order_relaxed);
+				fs::create_directories(keyDir, ec);
+				if (ec)
 				{
-					result.Artifact.Bytecode = std::move(cached);
-					result.Artifact.CacheKey = keyHex;
-					result.Artifact.Backend = BackendName(backend);
-					result.Artifact.EntryPoint = kSurfaceEntryPoint;
-					result.Artifact.SourceHash = sourceHash;
-					if (!ResolveVertexStages(contractText, params, permutationKey, backend,
-						&result.Artifact.VertexStages, &result.Diagnostics, result.RawToolOutput))
+					SurfaceDiagnostic diagnostic;
+					diagnostic.Severity = "error";
+					diagnostic.Message = "cannot create surface cache dir: " + ec.message();
+					result.Diagnostics.push_back(std::move(diagnostic));
+					return finish();
+				}
+
+				const fs::path userPath = keyDir / kUserSourceFileName;
+				const fs::path wrapperPath = keyDir / "surface_wrapper.slang";
+				if (!WriteAllText(userPath, effectiveSource) || !WriteAllText(wrapperPath, wrapperSource))
+				{
+					SurfaceDiagnostic diagnostic;
+					diagnostic.Severity = "error";
+					diagnostic.Message = "cannot write generated surface source under " + keyDir.string();
+					result.Diagnostics.push_back(std::move(diagnostic));
+					return finish();
+				}
+
+				// Publish the two stages together. The shadow stage uses a subset
+				// of PSMain's resources, with the same generated declarations.
+				const std::string slangc = SlangcPath();
+				const auto compilePixel = [&](bool shadow, const fs::path& output, std::vector<uint8_t>& bytes)
+				{
+					const char* entry = shadow ? kSurfaceShadowEntryPoint : kSurfaceEntryPoint;
+					const fs::path logPath = keyDir / (shadow ? "shadow_compile.log" : "surface_compile.log");
+					const auto arguments = BuildSlangArguments(backend, "ps_6_0", entry, wrapperPath.string(),
+						output.string(), shadow ? std::string{} : reflectionPath.string(), includeRoots);
+					int exitCode = -1;
+					std::string toolOutput;
+					s_ToolInvocations.fetch_add(1, std::memory_order_relaxed);
+					const bool launched = !slangc.empty()
+						&& RunToolCapture(slangc, arguments, logPath.string(), exitCode, toolOutput);
+					result.RawToolOutput += toolOutput;
+					if (!toolOutput.empty() && toolOutput.back() != '\n') result.RawToolOutput += '\n';
+					const auto diagnostics = ParseDiagnostics(toolOutput);
+					result.Diagnostics.insert(result.Diagnostics.end(), diagnostics.begin(), diagnostics.end());
+					if (launched && exitCode == 0 && readStage(output, shadow, bytes) &&
+						(shadow || (fs::is_regular_file(reflectionPath, ec) && fs::file_size(reflectionPath, ec) > 0)))
+						return true;
+
+					if (!HasErrorDiagnostic(diagnostics))
 					{
-						result.Success = false;
-						return finish();
+						SurfaceDiagnostic diagnostic;
+						diagnostic.Severity = "error";
+						if (!launched)
+							diagnostic.Message = "cannot launch slangc: " + (slangc.empty()
+								? std::string("slangc.exe not found (set WLD_SLANG_DIR)") : slangc);
+						else if (exitCode != 0)
+							diagnostic.Message = "slangc failed with exit code " + std::to_string(exitCode) + " " + toolOutput;
+						else
+							diagnostic.Message = "missing reflection or incompatible SPIR-V output interface";
+						diagnostic.Message = std::string(entry) + ": " + diagnostic.Message;
+						result.RawToolOutput += diagnostic.Message + "\n";
+						result.Diagnostics.push_back(std::move(diagnostic));
 					}
-					s_CacheHits.fetch_add(1, std::memory_order_relaxed);
-					result.Success = true;
-					result.CacheHit = true;
-					StoreLastGood(permutationKey, backend, result.Artifact);
+					return false;
+				};
+
+				fs::remove(spvPath, ec);
+				fs::remove(shadowPath, ec);
+				fs::remove(reflectionPath, ec);
+				if (!compilePixel(false, spvPath, result.Artifact.Bytecode)
+					|| !compilePixel(true, shadowPath, result.Artifact.ShadowBytecode))
+				{
+					fs::remove(spvPath, ec);
+					fs::remove(shadowPath, ec);
+					fs::remove(reflectionPath, ec);
+					result.Artifact = {};
 					return finish();
 				}
 			}
 
-			s_CacheMisses.fetch_add(1, std::memory_order_relaxed);
-			fs::create_directories(keyDir, ec);
-			if (ec)
-			{
-				SurfaceDiagnostic diagnostic;
-				diagnostic.Severity = "error";
-				diagnostic.Message = "cannot create surface cache dir: " + ec.message();
-				result.Diagnostics.push_back(std::move(diagnostic));
-				return finish();
-			}
-
-			const fs::path userPath = keyDir / kUserSourceFileName;
-			const fs::path wrapperPath = keyDir / "surface_wrapper.slang";
-			const fs::path logPath = keyDir / "surface_compile.log";
-			if (!WriteAllText(userPath, effectiveSource) || !WriteAllText(wrapperPath, wrapperSource))
-			{
-				SurfaceDiagnostic diagnostic;
-				diagnostic.Severity = "error";
-				diagnostic.Message = "cannot write generated surface source under " + keyDir.string();
-				result.Diagnostics.push_back(std::move(diagnostic));
-				return finish();
-			}
-
-			fs::remove(spvPath, ec);
-			fs::remove(reflectionPath, ec);
-			const std::string slangc = SlangcPath();
-			const std::string arguments = BuildSlangArguments(backend, "ps_6_0",
-				kSurfaceEntryPoint, wrapperPath.string(), spvPath.string(), reflectionPath.string(),
-				includeRoots);
-			int exitCode = -1;
-			std::string toolOutput;
-			s_ToolInvocations.fetch_add(1, std::memory_order_relaxed);
-			const bool launched = !slangc.empty()
-				&& RunToolCapture(slangc, arguments, logPath.string(), exitCode, toolOutput);
-			result.RawToolOutput = toolOutput;
-			result.Diagnostics = ParseDiagnostics(toolOutput);
-
-			std::vector<uint8_t> bytecode;
-			const bool artifactReady = launched && exitCode == 0 &&
-				fs::is_regular_file(spvPath, ec) && fs::file_size(spvPath, ec) > 0 &&
-				ReadAllBytes(spvPath, bytecode) && !bytecode.empty();
-
-			if (!artifactReady)
-			{
-				if (!launched)
-				{
-					SurfaceDiagnostic diagnostic;
-					diagnostic.Severity = "error";
-					diagnostic.Message = slangc.empty()
-						? "cannot launch slangc: slangc.exe not found (set WLD_SLANG_DIR, or run "
-							"tools/agents/update-slang-tool.ps1)"
-						: "cannot launch slangc: " + slangc;
-					result.Diagnostics.push_back(std::move(diagnostic));
-					result.RawToolOutput += "\n" + result.Diagnostics.back().Message + "\n";
-				}
-				else if (!HasErrorDiagnostic(result.Diagnostics))
-				{
-					SurfaceDiagnostic diagnostic;
-					diagnostic.Severity = "error";
-					diagnostic.Message = toolOutput.empty()
-						? "slangc failed with exit code " + std::to_string(exitCode)
-						: toolOutput;
-					result.Diagnostics.push_back(std::move(diagnostic));
-				}
-				fs::remove(spvPath, ec);
-				return finish();
-			}
-
-			result.Success = true;
-			result.Artifact.Bytecode = std::move(bytecode);
 			result.Artifact.CacheKey = keyHex;
 			result.Artifact.Backend = BackendName(backend);
 			result.Artifact.EntryPoint = kSurfaceEntryPoint;
@@ -2735,6 +2789,9 @@ SurfacePSOutput PSMain(SurfaceVSOutput input)
 				result.Success = false;
 				return finish();
 			}
+			if (cached) s_CacheHits.fetch_add(1, std::memory_order_relaxed);
+			result.CacheHit = cached;
+			result.Success = true;
 			StoreLastGood(permutationKey, backend, result.Artifact);
 			return finish();
 		}

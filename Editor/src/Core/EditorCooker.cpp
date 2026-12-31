@@ -3,6 +3,7 @@
 
 #include "World/Asset/BuiltinImporters.h"
 #include "World/Asset/CookPipeline.h"
+#include "World/Asset/MaterialDependencies.h"
 #include "World/Level/Authoring/LevelCatalog.h"
 #include "World/Level/Authoring/LevelPackage.h"
 #include "World/Level/Cooking/LevelCooker.h"
@@ -27,6 +28,7 @@
 #include <array>
 #include <cctype>
 #include <chrono>
+#include <deque>
 #include <fstream>
 #include <iterator>
 #include <map>
@@ -44,7 +46,7 @@ namespace World::Editor
 
 	namespace
 	{
-		//   <…>.VSMain|VSMainInstanced|VSMainSkinned.spv | .gl.spv
+		//   <…>.VSMain|VSMainInstanced|VSMainSkinned|PSMain|PSShadow.spv | .gl.spv
 		//   <…>.PSMain.reflection.json | .gl.reflection.json
 		//  `MaterialLibrary::SurfaceArtifactLogicalPath` / `SurfaceReflectionLogicalPath`,
 		void StageEngineContent(const fs::path& cookedContentDir, const fs::path& textureCacheDir,
@@ -288,14 +290,17 @@ namespace World::Editor
 					std::string writeError;
 					const fs::path pixelOut = outputDir / World::MaterialLibrary::SurfaceArtifactLogicalPath(
 						shaderPath, "PSMain", gl);
-					if (!WriteFileBytes(pixelOut, compiled.Artifact.Bytecode, writeError))
+					const fs::path shadowOut = outputDir / World::MaterialLibrary::SurfaceArtifactLogicalPath(
+						shaderPath, World::kSurfaceShadowEntryPoint, gl);
+					if (!WriteFileBytes(pixelOut, compiled.Artifact.Bytecode, writeError)
+						|| !WriteFileBytes(shadowOut, compiled.Artifact.ShadowBytecode, writeError))
 					{
 						++result.Failed;
 						if (result.Error.empty())
 							result.Error = writeError;
 						continue;
 					}
-					++result.Artifacts;
+					result.Artifacts += 2;
 
 					for (const World::SurfaceVertexStage& stage : compiled.Artifact.VertexStages)
 					{
@@ -805,7 +810,7 @@ namespace World::Editor
 					std::error_code ec;
 					if (!Vfs::Normalize(name, normalized, ec) || normalized != name || name.find_first_of(":\r\n") != std::string::npos)
 						throw std::runtime_error("Invalid cached output path");
-					const auto relative = fs::path(name);
+					const auto relative = fs::u8path(name);
 					if (IsAuthoringScratch(relative) || !copied.insert(name).second) continue;
 					const auto input = base / relative;
 					if (fs::canonical(input) != input || Redirected(input) || fs::hard_link_count(input) != 1)
@@ -867,6 +872,63 @@ namespace World::Editor
 			WriteReleaseText(archive / "metadata" / fs::u8path(logical), metadata);
 		}
 
+		// Walk the release view after filtering so a missing artifact cannot be
+		// satisfied by a stale cache entry or a loose development file.
+		void CollectPublishedMaterials(const fs::path& archive, const std::set<std::string>& inventory,
+			bool stripTextures, std::set<std::string>& required)
+		{
+			std::deque<std::string> pending;
+			for (const auto& path : inventory)
+			{
+				const auto ext = LowercaseExtension(fs::u8path(path));
+				if (ext == ".wlevel" || ext == ".entity" || ext == ".wmodel" || ext == ".wprefab"
+					|| ext == ".wmat" || ext == ".slang") pending.push_back(path);
+			}
+			std::set<std::string> visited;
+			while (!pending.empty())
+			{
+				const auto path = std::move(pending.front());
+				pending.pop_front();
+				if (!visited.insert(path).second) continue;
+				const auto relative = fs::u8path(path);
+				const auto ext = LowercaseExtension(relative);
+				const auto file = archive / relative;
+				if (ext == ".wtex" || ext == ".wtexc" || TextureCompiler::IsTextureSourceExtension(ext))
+				{
+					auto baked = fs::path(relative).replace_extension(".wtexc").generic_u8string();
+					if (!fs::is_regular_file(archive / fs::u8path(baked))) baked = path + ".wtexc";
+					if (!fs::is_regular_file(archive / fs::u8path(baked)))
+						throw std::runtime_error("Material texture has no runtime artifact: " + path);
+					required.insert(baked);
+					if (stripTextures && ext != ".wtexc" && fs::is_regular_file(file))
+						throw std::runtime_error("Source texture survived stripping: " + path);
+					if (!stripTextures && fs::is_regular_file(file)) required.insert(path);
+					continue;
+				}
+				if (!fs::is_regular_file(file)) throw std::runtime_error("Missing packaged material dependency: " + path);
+				required.insert(path);
+				if (ext == ".slang" && !IsMaterialLibraryShader(relative))
+				{
+					for (const bool gl : {false, true})
+					{
+						for (const auto* entry : {"VSMain", "VSMainInstanced", "VSMainSkinned", "PSMain", kSurfaceShadowEntryPoint})
+							required.insert(MaterialLibrary::SurfaceArtifactLogicalPath(path, entry, gl));
+						required.insert(MaterialLibrary::SurfaceReflectionLogicalPath(path, gl));
+					}
+				}
+				std::vector<std::string> refs;
+				std::string error;
+				if (!ReadMaterialDependencies(file, refs, error)) throw std::runtime_error(path + ": " + error);
+				for (auto& ref : refs)
+				{
+					if (ext == ".wmodel" && path.rfind("engine/", 0) == 0 && ref.rfind("engine/", 0) != 0 &&
+						fs::is_regular_file(archive / "engine" / fs::u8path(ref))) ref = "engine/" + ref;
+					pending.push_back(std::move(ref));
+				}
+			}
+			WLD_CORE_INFO("[cook] verified staging for {0} material and scene inputs", visited.size());
+		}
+
 		// Build a fresh archive view without changing the incremental cache. Hard
 		// links keep large cooked assets on the same volume and avoid a second bake.
 		std::set<std::string> StageRuntimeArchive(const fs::path& source, const fs::path& cooked, const fs::path& archive,
@@ -875,7 +937,7 @@ namespace World::Editor
 			std::set<std::string> current, scripts;
 			for (const auto& result : results)
 			{
-				const auto relative = fs::path(result.Path);
+				const auto relative = fs::u8path(result.Path);
 				if (relative.empty() || relative.has_root_path() || *relative.begin() == "..")
 					throw std::runtime_error("Invalid asset path: " + result.Path);
 				const auto logical = relative.generic_u8string();
@@ -889,6 +951,22 @@ namespace World::Editor
 			if (!UI::CollectUiDependencies(source, current, projectEntry, deployment, diagnostic) ||
 				!UI::StageUiLayouts(source, cooked, archive, deployment, stripTextures, diagnostic))
 				throw std::runtime_error("UI publication: " + diagnostic);
+			// Only this publisher bakes textures. A shared source can have the
+			// same stem as a UI-only image that was excluded by the role filter.
+			std::set<std::string> sharedArtifacts;
+			for (const auto& path : deployment.Shared)
+			{
+				auto relative = fs::u8path(path);
+				const auto ext = LowercaseExtension(relative);
+				if (ext != ".wtex" && !TextureCompiler::IsTextureSourceExtension(ext)) continue;
+				sharedArtifacts.insert(relative.replace_extension(".wtexc").generic_u8string());
+				sharedArtifacts.insert(path + ".wtexc");
+			}
+			for (const auto& path : sharedArtifacts)
+			{
+				deployment.Excluded.erase(path);
+				deployment.Shared.insert(path);
+			}
 			const auto& themeResources = deployment.Resources;
 			for (const auto& entry : fs::recursive_directory_iterator(cooked))
 			{
@@ -956,25 +1034,47 @@ namespace World::Editor
 			for (const auto& path : scripts) index += path + "\n";
 			WriteReleaseText(archive / "scripts/runtime.index", index);
 			UI::StageUiResources(archive, false);
+			CollectPublishedMaterials(archive, current, stripTextures, required);
+			for (const auto& entry : fs::recursive_directory_iterator(archive))
+				if (entry.is_regular_file() && (entry.path().extension() == ".wchunk" ||
+					(entry.path().filename() == "index.yaml" && entry.path().parent_path().filename() == "cooked")))
+					required.insert(entry.path().lexically_relative(archive).generic_u8string());
 			WLD_CORE_INFO("[cook] staged {0} runtime scripts in scripts/runtime.index", scripts.size());
 			return required;
 		}
 
-		void VerifyPublishedUi(const fs::path& package, const fs::path& staging, const std::set<std::string>& required)
+		void VerifyPublishedDependencies(const fs::path& package, const fs::path& staging, const std::set<std::string>& required)
 		{
 			std::error_code ec;
 			const auto archive = Vfs::PackageProvider::Open(package, ec);
-			if (!archive) throw std::runtime_error("Cannot reopen UI release package: " + ec.message());
+			if (!archive) throw std::runtime_error("Cannot reopen release package: " + ec.message());
 			for (const auto& logical : required)
 			{
 				std::vector<uint8_t> bytes;
 				if (!archive->Open(logical, bytes, ec))
-					throw std::runtime_error("Cannot read UI dependency from release package: " + logical);
+					throw std::runtime_error("Cannot read or verify CRC of release dependency: " + logical);
 				const auto expected = ReleaseText(staging / fs::u8path(logical));
 				if (expected.size() != bytes.size() || !std::equal(bytes.begin(), bytes.end(),
 					reinterpret_cast<const uint8_t*>(expected.data())))
-					throw std::runtime_error("Changed UI dependency in release package: " + logical);
+					throw std::runtime_error("Changed dependency in release package: " + logical);
+				const auto ext = LowercaseExtension(fs::u8path(logical));
+				if (ext == ".wtexc")
+				{
+					TextureArtifactHeader header;
+					std::string error;
+					if (!ParseTextureArtifact(bytes, header, error))
+						throw std::runtime_error("Invalid packaged texture " + logical + ": " + error);
+				}
+				if (logical.rfind("shaders/surface/", 0) == 0)
+				{
+					if (ext == ".spv" && (bytes.size() < 20 || bytes.size() % 4 || bytes[0] != 3 ||
+						bytes[1] != 2 || bytes[2] != 35 || bytes[3] != 7))
+						throw std::runtime_error("Invalid surface SPIR-V: " + logical);
+					if (ext == ".json" && !Wui::JsonValue::Parse(expected, nullptr))
+						throw std::runtime_error("Invalid surface reflection: " + logical);
+				}
 			}
+			WLD_CORE_INFO("[cook] release package CRC and byte checks passed for {0} dependencies", required.size());
 		}
 
 		// Native readers enumerate scenes and entity files and open the input map
@@ -1458,12 +1558,12 @@ namespace World::Editor
 			fs::create_directories(outPakFile.parent_path());
 			std::error_code pakEc;
 			CookCheckScratch archive(cookedDir);
-			const auto publishedUi = StageRuntimeArchive(surfaceContentRoot, cookedContentDir, archive.Path(), results, manifest.UiEntry,
+			const auto publishedDependencies = StageRuntimeArchive(surfaceContentRoot, cookedContentDir, archive.Path(), results, manifest.UiEntry,
 				options.StripSourceTextures);
 			if (!World::Vfs::PackageProvider::BuildFromDirectory(archive.Path(), outPakFile, pakEc))
 				throw std::runtime_error("Package build failed: " +
 					(pakEc ? pakEc.message() : outPakFile.string()));
-			VerifyPublishedUi(outPakFile, archive.Path(), publishedUi);
+			VerifyPublishedDependencies(outPakFile, archive.Path(), publishedDependencies);
 
 			const fs::path srcRuntimeOutputDir = fs::u8path(WLD_COOK_RUNTIME_DIR);
 			const fs::path srcRuntimeExe = srcRuntimeOutputDir / "Runtime.exe";

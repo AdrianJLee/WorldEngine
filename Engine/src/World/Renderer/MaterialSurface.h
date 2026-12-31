@@ -18,6 +18,8 @@ namespace World
 		OpenGLSpirV = 1,
 	};
 
+	inline constexpr char kSurfaceShadowEntryPoint[] = "PSShadow";
+
 	struct WLD_API SurfaceDiagnostic
 	{
 		std::string Severity;   // "error" | "warning"
@@ -45,6 +47,9 @@ namespace World
 		std::string EntryPoint;
 		uint64_t SourceHash = 0;
 		std::vector<SurfaceVertexStage> VertexStages;
+		// Shares the author's Evaluate() and descriptor layout with PSMain,
+		// but the shadow pass has just one colour attachment plus depth.
+		std::vector<uint8_t> ShadowBytecode;
 
 		const SurfaceVertexStage* FindVertexStage(const char* entryPoint) const
 		{
@@ -60,6 +65,15 @@ namespace World
 
 		size_t ByteSize() const { return Bytecode.size(); }
 	};
+
+	static_assert(offsetof(SurfaceArtifact, Bytecode) == 0);
+	static_assert(offsetof(SurfaceArtifact, CacheKey) == sizeof(SurfaceArtifact::Bytecode));
+	static_assert(offsetof(SurfaceArtifact, Backend) == offsetof(SurfaceArtifact, CacheKey) + sizeof(std::string));
+	static_assert(offsetof(SurfaceArtifact, EntryPoint) == offsetof(SurfaceArtifact, Backend) + sizeof(std::string));
+	static_assert(offsetof(SurfaceArtifact, SourceHash) == offsetof(SurfaceArtifact, EntryPoint) + sizeof(std::string));
+	static_assert(offsetof(SurfaceArtifact, VertexStages) == offsetof(SurfaceArtifact, SourceHash) + sizeof(uint64_t));
+	static_assert(offsetof(SurfaceArtifact, ShadowBytecode) == offsetof(SurfaceArtifact, VertexStages) + sizeof(SurfaceArtifact::VertexStages));
+	static_assert(sizeof(SurfaceArtifact) == offsetof(SurfaceArtifact, ShadowBytecode) + sizeof(SurfaceArtifact::ShadowBytecode));
 
 	struct WLD_API SurfaceCompileResult
 	{

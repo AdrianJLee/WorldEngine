@@ -17,6 +17,9 @@ const TypeSchema& WeSchemaOf_SpriteAnimatorComponent();
 const TypeSchema& WeSchemaOf_TilemapComponent();
 const TypeSchema& WeSchemaOf_CircleRendererComponent();
 const TypeSchema& WeSchemaOf_MeshRendererComponent();
+const TypeSchema& WeSchemaOf_MaterialSlotParameter();
+const TypeSchema& WeSchemaOf_MaterialSlotRecord();
+const TypeSchema& WeSchemaOf_MaterialSlotOverridesComponent();
 const TypeSchema& WeSchemaOf_SkinnedMeshRendererComponent();
 const TypeSchema& WeSchemaOf_AnimationPlayerComponent();
 const TypeSchema& WeSchemaOf_HierarchyComponent();
@@ -1723,6 +1726,587 @@ struct GeneratedAccess<World::MeshRendererComponent>
             &StorageBindingOf(),
             "Rendering",
             "Draws a built-in primitive or an imported mesh; MeshIndex selects the mesh inside the model and an empty Material shades with Color.",
+            false,
+            false,
+        };
+        return schema;
+    }
+};
+
+template <>
+struct GeneratedAccess<World::MaterialSlotParameter>
+{
+    static Value Get_Type(const void* instance)
+    {
+        const World::MaterialSlotParameter* self = static_cast<const World::MaterialSlotParameter*>(instance);
+        return Value(self->Type);
+    }
+    static void Set_Type(void* instance, const Value& value)
+    {
+        World::MaterialSlotParameter* self = static_cast<World::MaterialSlotParameter*>(instance);
+        self->Type = std::get<std::string>(value);
+    }
+    static Value Get_Value(const void* instance)
+    {
+        const World::MaterialSlotParameter* self = static_cast<const World::MaterialSlotParameter*>(instance);
+        return Value(self->Value);
+    }
+    static void Set_Value(void* instance, const Value& value)
+    {
+        World::MaterialSlotParameter* self = static_cast<World::MaterialSlotParameter*>(instance);
+        self->Value = std::get<std::string>(value);
+    }
+    static Value Get_ShaderPath(const void* instance)
+    {
+        const World::MaterialSlotParameter* self = static_cast<const World::MaterialSlotParameter*>(instance);
+        return Value(self->ShaderPath);
+    }
+    static void Set_ShaderPath(void* instance, const Value& value)
+    {
+        World::MaterialSlotParameter* self = static_cast<World::MaterialSlotParameter*>(instance);
+        self->ShaderPath = std::get<std::string>(value);
+    }
+    static const FieldSchema& Field_Type()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0xCF5A64B5BF2A743Dull },
+            "Type",
+            Kind::String,
+            &Get_Type,
+            &Set_Type,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, false, false, "Shader declaration type when this parameter was edited.", false, "", {  }, "", std::nullopt },
+            Value(std::string()),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_Value()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x54029D83BC638D7Aull },
+            "Value",
+            Kind::String,
+            &Get_Value,
+            &Set_Value,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, false, false, "Explicit parameter value, including an empty texture path.", false, "", {  }, "", std::nullopt },
+            Value(std::string()),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_ShaderPath()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x182485248095856Full },
+            "ShaderPath",
+            Kind::String,
+            &Get_ShaderPath,
+            &Set_ShaderPath,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, false, false, "Original declaring shader, used to isolate incompatible parameters.", false, "", {  }, "", std::nullopt },
+            Value(std::string()),
+        };
+        return schema;
+    }
+    static const TypeSchema& WeSchema()
+    {
+        static const TypeSchema schema = {
+            TypeId{ "World::MaterialSlotParameter" },
+            "MaterialSlotParameter",
+            WE_SCHEMA_ABI_VERSION,
+            sizeof(World::MaterialSlotParameter),
+            TypeCategory::Struct,
+            {
+                Field_Type(),
+                Field_Value(),
+                Field_ShaderPath(),
+            },
+            nullptr,
+            "",
+            "",
+            false,
+            false,
+        };
+        return schema;
+    }
+};
+
+template <>
+struct GeneratedAccess<World::MaterialSlotRecord>
+{
+    static Value Get_Skinned(const void* instance)
+    {
+        const World::MaterialSlotRecord* self = static_cast<const World::MaterialSlotRecord*>(instance);
+        return Value(static_cast<bool>(self->Skinned));
+    }
+    static void Set_Skinned(void* instance, const Value& value)
+    {
+        World::MaterialSlotRecord* self = static_cast<World::MaterialSlotRecord*>(instance);
+        self->Skinned = static_cast<decltype(self->Skinned)>(std::get<bool>(value));
+    }
+    static Value Get_MeshIndex(const void* instance)
+    {
+        const World::MaterialSlotRecord* self = static_cast<const World::MaterialSlotRecord*>(instance);
+        return Value(self->MeshIndex);
+    }
+    static void Set_MeshIndex(void* instance, const Value& value)
+    {
+        World::MaterialSlotRecord* self = static_cast<World::MaterialSlotRecord*>(instance);
+        self->MeshIndex = std::get<int32_t>(value);
+    }
+    static Value Get_Slot(const void* instance)
+    {
+        const World::MaterialSlotRecord* self = static_cast<const World::MaterialSlotRecord*>(instance);
+        return Value(self->Slot);
+    }
+    static void Set_Slot(void* instance, const Value& value)
+    {
+        World::MaterialSlotRecord* self = static_cast<World::MaterialSlotRecord*>(instance);
+        self->Slot = std::get<int32_t>(value);
+    }
+    static Value Get_ModelPath(const void* instance)
+    {
+        const World::MaterialSlotRecord* self = static_cast<const World::MaterialSlotRecord*>(instance);
+        return Value(self->ModelPath);
+    }
+    static void Set_ModelPath(void* instance, const Value& value)
+    {
+        World::MaterialSlotRecord* self = static_cast<World::MaterialSlotRecord*>(instance);
+        self->ModelPath = std::get<std::string>(value);
+    }
+    static Value Get_ModelId(const void* instance)
+    {
+        const World::MaterialSlotRecord* self = static_cast<const World::MaterialSlotRecord*>(instance);
+        return Value(self->ModelId);
+    }
+    static void Set_ModelId(void* instance, const Value& value)
+    {
+        World::MaterialSlotRecord* self = static_cast<World::MaterialSlotRecord*>(instance);
+        self->ModelId = std::get<uint64_t>(value);
+    }
+    static Value Get_SlotPath(const void* instance)
+    {
+        const World::MaterialSlotRecord* self = static_cast<const World::MaterialSlotRecord*>(instance);
+        return Value(self->SlotPath);
+    }
+    static void Set_SlotPath(void* instance, const Value& value)
+    {
+        World::MaterialSlotRecord* self = static_cast<World::MaterialSlotRecord*>(instance);
+        self->SlotPath = std::get<std::string>(value);
+    }
+    static Value Get_SlotId(const void* instance)
+    {
+        const World::MaterialSlotRecord* self = static_cast<const World::MaterialSlotRecord*>(instance);
+        return Value(self->SlotId);
+    }
+    static void Set_SlotId(void* instance, const Value& value)
+    {
+        World::MaterialSlotRecord* self = static_cast<World::MaterialSlotRecord*>(instance);
+        self->SlotId = std::get<uint64_t>(value);
+    }
+    static Value Get_SlotLayout(const void* instance)
+    {
+        const World::MaterialSlotRecord* self = static_cast<const World::MaterialSlotRecord*>(instance);
+        return Value(self->SlotLayout);
+    }
+    static void Set_SlotLayout(void* instance, const Value& value)
+    {
+        World::MaterialSlotRecord* self = static_cast<World::MaterialSlotRecord*>(instance);
+        self->SlotLayout = std::get<uint64_t>(value);
+    }
+    static Value Get_MaterialPath(const void* instance)
+    {
+        const World::MaterialSlotRecord* self = static_cast<const World::MaterialSlotRecord*>(instance);
+        return Value(self->MaterialPath);
+    }
+    static void Set_MaterialPath(void* instance, const Value& value)
+    {
+        World::MaterialSlotRecord* self = static_cast<World::MaterialSlotRecord*>(instance);
+        self->MaterialPath = std::get<std::string>(value);
+    }
+    static Value Get_MaterialId(const void* instance)
+    {
+        const World::MaterialSlotRecord* self = static_cast<const World::MaterialSlotRecord*>(instance);
+        return Value(self->MaterialId);
+    }
+    static void Set_MaterialId(void* instance, const Value& value)
+    {
+        World::MaterialSlotRecord* self = static_cast<World::MaterialSlotRecord*>(instance);
+        self->MaterialId = std::get<uint64_t>(value);
+    }
+    static Value Get_Fields(const void* instance)
+    {
+        const World::MaterialSlotRecord* self = static_cast<const World::MaterialSlotRecord*>(instance);
+        return PackMap(self->Fields,
+            [](const std::string& item) { return Value(item); });
+    }
+    static void Set_Fields(void* instance, const Value& value)
+    {
+        World::MaterialSlotRecord* self = static_cast<World::MaterialSlotRecord*>(instance);
+        UnpackMap(value, &self->Fields,
+            [](const Value& item) -> std::string
+            {
+                const std::string* typed = std::get_if<std::string>(&item);
+                return typed ? *typed : std::string {};
+            });
+    }
+    static Value Get_Params(const void* instance)
+    {
+        const World::MaterialSlotRecord* self = static_cast<const World::MaterialSlotRecord*>(instance);
+        return PackMap(self->Params,
+            [](const World::MaterialSlotParameter& item) { return ReadStructValue(WeSchemaOf_MaterialSlotParameter(), &item); });
+    }
+    static void Set_Params(void* instance, const Value& value)
+    {
+        World::MaterialSlotRecord* self = static_cast<World::MaterialSlotRecord*>(instance);
+        UnpackMap(value, &self->Params,
+            [](const Value& item) -> World::MaterialSlotParameter
+            {
+                World::MaterialSlotParameter out {};
+                WriteStructValue(WeSchemaOf_MaterialSlotParameter(), &out, item);
+                return out;
+            });
+    }
+    static const TypeSchema* GetElementNested_Params()
+    {
+        return &WeSchemaOf_MaterialSlotParameter();
+    }
+    static const FieldSchema& Field_Skinned()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x6B924948DF815549ull },
+            "Skinned",
+            Kind::Bool,
+            &Get_Skinned,
+            &Set_Skinned,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, false, false, "", false, "", {  }, "", std::nullopt },
+            Value(false),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_MeshIndex()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0xAD3318E6006C0566ull },
+            "MeshIndex",
+            Kind::Int32,
+            &Get_MeshIndex,
+            &Set_MeshIndex,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, false, false, "", false, "", {  }, "", std::nullopt },
+            Value(0),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_Slot()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0xFDCFD68C802D5ED3ull },
+            "Slot",
+            Kind::Int32,
+            &Get_Slot,
+            &Set_Slot,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, false, false, "Original index, or -1 for an unslotted mesh.", false, "", {  }, "", std::nullopt },
+            Value(-1),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_ModelPath()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0xD960CB97044C19BBull },
+            "ModelPath",
+            Kind::String,
+            &Get_ModelPath,
+            &Set_ModelPath,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, false, false, "", false, "", {  }, "", std::nullopt },
+            Value(std::string()),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_ModelId()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x8EBEF2FD4033A8F1ull },
+            "ModelId",
+            Kind::UInt64,
+            &Get_ModelId,
+            &Set_ModelId,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, false, false, "", false, "", {  }, "", std::nullopt },
+            Value(static_cast<uint64_t>(0)),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_SlotPath()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x5E2937F44F767E34ull },
+            "SlotPath",
+            Kind::String,
+            &Get_SlotPath,
+            &Set_SlotPath,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, false, false, "", false, "", {  }, "", std::nullopt },
+            Value(std::string()),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_SlotId()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0xCE206A837F5AE43Eull },
+            "SlotId",
+            Kind::UInt64,
+            &Get_SlotId,
+            &Set_SlotId,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, false, false, "", false, "", {  }, "", std::nullopt },
+            Value(static_cast<uint64_t>(0)),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_SlotLayout()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x979F47CB22B0B279ull },
+            "SlotLayout",
+            Kind::UInt64,
+            &Get_SlotLayout,
+            &Set_SlotLayout,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, false, false, "Ordered slot signature for an explicitly bound ambiguous slot.", false, "", {  }, "", std::nullopt },
+            Value(static_cast<uint64_t>(0)),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_MaterialPath()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x1A8F57933785FC6Dull },
+            "MaterialPath",
+            Kind::String,
+            &Get_MaterialPath,
+            &Set_MaterialPath,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, false, false, "", false, "", {  }, "", std::nullopt },
+            Value(std::string()),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_MaterialId()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x86AED709103EC17Bull },
+            "MaterialId",
+            Kind::UInt64,
+            &Get_MaterialId,
+            &Set_MaterialId,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, false, false, "", false, "", {  }, "", std::nullopt },
+            Value(static_cast<uint64_t>(0)),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_Fields()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x530E02DE65EB0376ull },
+            "Fields",
+            Kind::Object,
+            &Get_Fields,
+            &Set_Fields,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, false, false, "Explicit material fields keyed by material document field name.", false, "", {  }, "", std::nullopt },
+            Value(),
+            CollectionKind::Map,
+            Kind::String,
+            Kind::String,
+            nullptr,
+            nullptr,
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_Params()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x923D50DAA49B6A2Dull },
+            "Params",
+            Kind::Object,
+            &Get_Params,
+            &Set_Params,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, false, false, "Typed shader parameter overrides.", false, "", {  }, "", std::nullopt },
+            Value(),
+            CollectionKind::Map,
+            Kind::Object,
+            Kind::String,
+            "World::MaterialSlotParameter",
+            &GetElementNested_Params,
+        };
+        return schema;
+    }
+    static const TypeSchema& WeSchema()
+    {
+        static const TypeSchema schema = {
+            TypeId{ "World::MaterialSlotRecord" },
+            "MaterialSlotRecord",
+            WE_SCHEMA_ABI_VERSION,
+            sizeof(World::MaterialSlotRecord),
+            TypeCategory::Struct,
+            {
+                Field_Skinned(),
+                Field_MeshIndex(),
+                Field_Slot(),
+                Field_ModelPath(),
+                Field_ModelId(),
+                Field_SlotPath(),
+                Field_SlotId(),
+                Field_SlotLayout(),
+                Field_MaterialPath(),
+                Field_MaterialId(),
+                Field_Fields(),
+                Field_Params(),
+            },
+            nullptr,
+            "",
+            "",
+            false,
+            false,
+        };
+        return schema;
+    }
+};
+
+template <>
+struct GeneratedAccess<World::MaterialSlotOverridesComponent>
+{
+    static Value Get_Records(const void* instance)
+    {
+        const World::MaterialSlotOverridesComponent* self = static_cast<const World::MaterialSlotOverridesComponent*>(instance);
+        return PackSequence(self->Records,
+            [](const World::MaterialSlotRecord& item) { return ReadStructValue(WeSchemaOf_MaterialSlotRecord(), &item); });
+    }
+    static void Set_Records(void* instance, const Value& value)
+    {
+        World::MaterialSlotOverridesComponent* self = static_cast<World::MaterialSlotOverridesComponent*>(instance);
+        UnpackSequence(value, &self->Records,
+            [](const Value& item) -> World::MaterialSlotRecord
+            {
+                World::MaterialSlotRecord out {};
+                WriteStructValue(WeSchemaOf_MaterialSlotRecord(), &out, item);
+                return out;
+            });
+    }
+    static const TypeSchema* GetElementNested_Records()
+    {
+        return &WeSchemaOf_MaterialSlotRecord();
+    }
+    static const FieldSchema& Field_Records()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x4D534C4F54530001ull },
+            "Records",
+            Kind::Object,
+            &Get_Records,
+            &Set_Records,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, false, false, "Material slots owned by this entity, independent of the shared material and other instances.", false, "", {  }, "", std::nullopt },
+            Value(),
+            CollectionKind::Array,
+            Kind::Object,
+            Kind::None,
+            "World::MaterialSlotRecord",
+            &GetElementNested_Records,
+        };
+        return schema;
+    }
+    static const StorageBinding& StorageBindingOf()
+    {
+        static const StorageBinding binding = MakeComponentStorage<World::MaterialSlotOverridesComponent>();
+        return binding;
+    }
+    static const TypeSchema& WeSchema()
+    {
+        static const TypeSchema schema = {
+            TypeId{ "World::MaterialSlotOverridesComponent" },
+            "MaterialSlotOverridesComponent",
+            WE_SCHEMA_ABI_VERSION,
+            sizeof(World::MaterialSlotOverridesComponent),
+            TypeCategory::Component,
+            {
+                Field_Records(),
+            },
+            &StorageBindingOf(),
+            "Rendering",
+            "Per-mesh material assignments and sparse local overrides. Unmatched slots are retained for rebinding.",
             false,
             false,
         };
@@ -29016,6 +29600,9 @@ const TypeSchema& WeSchemaOf_SpriteAnimatorComponent() { return GeneratedAccess<
 const TypeSchema& WeSchemaOf_TilemapComponent() { return GeneratedAccess<World::TilemapComponent>::WeSchema(); }
 const TypeSchema& WeSchemaOf_CircleRendererComponent() { return GeneratedAccess<World::CircleRendererComponent>::WeSchema(); }
 const TypeSchema& WeSchemaOf_MeshRendererComponent() { return GeneratedAccess<World::MeshRendererComponent>::WeSchema(); }
+const TypeSchema& WeSchemaOf_MaterialSlotParameter() { return GeneratedAccess<World::MaterialSlotParameter>::WeSchema(); }
+const TypeSchema& WeSchemaOf_MaterialSlotRecord() { return GeneratedAccess<World::MaterialSlotRecord>::WeSchema(); }
+const TypeSchema& WeSchemaOf_MaterialSlotOverridesComponent() { return GeneratedAccess<World::MaterialSlotOverridesComponent>::WeSchema(); }
 const TypeSchema& WeSchemaOf_SkinnedMeshRendererComponent() { return GeneratedAccess<World::SkinnedMeshRendererComponent>::WeSchema(); }
 const TypeSchema& WeSchemaOf_AnimationPlayerComponent() { return GeneratedAccess<World::AnimationPlayerComponent>::WeSchema(); }
 const TypeSchema& WeSchemaOf_HierarchyComponent() { return GeneratedAccess<World::HierarchyComponent>::WeSchema(); }
@@ -29163,6 +29750,9 @@ const EnumSchema& WeEnumSchemaOf_WeatherType() { return GeneratedEnum<World::Wea
 			WeSchemaOf_TilemapComponent(),
 			WeSchemaOf_CircleRendererComponent(),
 			WeSchemaOf_MeshRendererComponent(),
+			WeSchemaOf_MaterialSlotParameter(),
+			WeSchemaOf_MaterialSlotRecord(),
+			WeSchemaOf_MaterialSlotOverridesComponent(),
 			WeSchemaOf_SkinnedMeshRendererComponent(),
 			WeSchemaOf_AnimationPlayerComponent(),
 			WeSchemaOf_HierarchyComponent(),

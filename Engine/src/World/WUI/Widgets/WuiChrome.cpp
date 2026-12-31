@@ -1,6 +1,7 @@
 #include "wldpch.h"
 #include "World/WUI/Widgets/WuiChrome.h"
 #include "World/WUI/Widgets/WuiStarGlyph.h"
+#include "World/WUI/Widgets/WuiToolbarCommand.h"
 
 #include "World/WUI/WuiAccessibility.h"
 #include "World/WUI/WuiLocalization.h"
@@ -594,6 +595,9 @@ namespace World::Wui
 		const std::string& label, const WuiTheme& theme, bool open, float fontSize)
 	{
 		const std::string localizedLabel = LocalizeLiteral(label);
+		// Publish a real action target above the panel's drag/background target.
+		// Raw MouseClicked can already belong to that target in a presented window.
+		const auto gesture = ctx.RouteActionTarget(id, rect, "button", id != 0);
 		const bool focused = id != 0 && ctx.Focus() == id;
 		if (id != 0)
 		{
@@ -602,9 +606,7 @@ namespace World::Wui
 		}
 
 		const bool hovered = ctx.IsHovered(rect);
-		const bool pressed = hovered && ctx.Input().MouseDown[0];
-		const bool keyActivated = focused
-			&& (ctx.WasKeyPressed(KeyCodes::Enter) || ctx.WasKeyPressed(KeyCodes::Space));
+		const bool pressed = hovered && gesture.Held;
 
 		if (hovered)
 			ctx.SetCursor(WuiCursor::Hand);
@@ -628,7 +630,7 @@ namespace World::Wui
 			textCol, 0, 1.0f, shownText, fontSize, false });
 
 		const float arrowRight = rect.X + rect.W - kPadRight;
-		const float arrowCenterX = arrowRight - kArrowW * 0.5f;
+		const float arrowCenterX = maxTextW <= 0.f ? rect.X + rect.W * .5f : arrowRight - kArrowW * 0.5f;
 		const float arrowCenterY = rect.Y + rect.H * 0.5f;
 		const WuiColor arrowCol = (open || pressed) ? theme.Accent : (hovered ? theme.Text : theme.TextMuted);
 
@@ -649,7 +651,11 @@ namespace World::Wui
 		}
 
 		DrawFocusRing(ctx, rect, id, theme);
-		return (hovered && ctx.Input().MouseClicked[0]) || keyActivated;
+		// Snapshot-only hosts also support a complete click pulse without a
+		// separate down/up pair. Never synthesize one for ordered native input.
+		const bool pulse = ctx.Input().Events.empty() && gesture.Pressed
+			&& !ctx.Input().MouseDown[0] && !ctx.Input().MouseReleased[0];
+		return gesture.Activated || pulse;
 	}
 
 
@@ -877,8 +883,106 @@ namespace World::Wui
 			const auto box = [&](float x, float y, float w, float h, float radius = 1.5f) {
 				HighlightOutline(ctx, { center.x + x, center.y + y, w, h }, color, radius, 1.25f);
 			};
-			if (icon == "star" || icon == "unstar")
+			if (icon == "save")
+			{
+				path({ {-6,6}, {-6,-6}, {3,-6}, {6,-3}, {6,6}, {-6,6} });
+				path({ {-3,-6}, {-3,-2}, {2,-2}, {2,-6} });
+				path({ {-3,6}, {-3,1}, {3,1}, {3,6} });
+			}
+			else if (icon == "undo" || icon == "redo")
+			{
+				const float d = icon == "undo" ? 1.f : -1.f;
+				path({ {-2*d,-6}, {-6*d,-2}, {-2*d,2} });
+				path({ {-6*d,-2}, {2*d,-2}, {4*d,-1.5f}, {5.5f*d,0}, {6*d,2}, {5.5f*d,4}, {4*d,5.5f}, {2*d,6}, {-1*d,6} });
+			}
+			else if (icon == "more")
+			{
+				for (float x : {-5.f, 0.f, 5.f})
+					PanelBackground(ctx, {center.x + x - 1.25f, center.y - 1.25f, 2.5f, 2.5f}, color, 1.25f);
+			}
+			else if (icon == "down" || icon == "up")
+			{
+				const float d = icon == "down" ? 1.f : -1.f;
+				path({ {-4,-2*d}, {0,2*d}, {4,-2*d} });
+			}
+			else if (icon == "right")
+				path({ {-2,-4}, {2,0}, {-2,4} });
+			else if (icon == "search")
+			{
+				box(-6,-6,9,9,4.5f);
+				path({ {2,2}, {6,6} });
+			}
+			else if (icon == "warning")
+			{
+				path({ {0,-6}, {7,6}, {-7,6}, {0,-6} });
+				path({ {0,-2}, {0,1} });
+				path({ {0,3}, {0,4} });
+			}
+			else if (icon == "sun")
+			{
+				box(-3,-3,6,6,3);
+				for (const glm::vec2 d : { glm::vec2(1,0), glm::vec2(0,1), glm::vec2(.707f,.707f), glm::vec2(.707f,-.707f) })
+				{
+					path({ d * 5.f, d * 7.f });
+					path({ d * -5.f, d * -7.f });
+				}
+			}
+			else if (icon == "backdrop")
+			{
+				box(-7,-5.5f,14,11);
+				path({ {-7,3}, {-3,-1}, {0,2}, {3,-1}, {7,3} });
+				box(.5f,-3.5f,2,2,1);
+			}
+			else if (icon == "tune")
+			{
+				path({ {-7,-4}, {-4,-4} }); path({ {0,-4}, {7,-4} }); box(-4,-6,4,4,2);
+				path({ {-7,4}, {0,4} }); path({ {4,4}, {7,4} }); box(0,2,4,4,2);
+			}
+			else if (icon == "sphere")
+			{
+				box(-6,-6,12,12,6);
+				path({ {-6,0}, {-4,1.5f}, {0,2}, {4,1.5f}, {6,0} });
+				path({ {0,-6}, {-2,-3}, {-2,3}, {0,6} });
+			}
+			else if (icon == "plane")
+				path({ {-7,2}, {-1,-4}, {7,-2}, {1,4}, {-7,2} });
+			else if (icon == "compare")
+			{
+				box(-7,-5,14,10);
+				path({ {0,-7}, {0,7} });
+			}
+			else if (icon == "stop")
+				PanelBackground(ctx, { center.x - 5, center.y - 5, 10, 10 }, color, 1.5f);
+			else if (icon == "scene")
+			{
+				path({ {0,-7}, {6,-4}, {6,4}, {0,7}, {-6,4}, {-6,-4}, {0,-7} });
+				path({ {-6,-4}, {0,-1}, {6,-4} });
+				path({ {0,-1}, {0,7} });
+			}
+			else if (icon == "variant")
+			{
+				box(-6,-7,4,4,2); box(-6,3,4,4,2); box(2,-7,4,4,2);
+				path({ {-4,-3}, {-4,3} });
+				path({ {4,-3}, {4,-1}, {3,0}, {-4,0} });
+			}
+			else if (icon == "groups")
+			{
+				box(-7,-6,14,12);
+				path({ {-2,-6}, {-2,6} });
+			}
+			else if (icon == "reload")
+			{
+				path({ {-5,-1}, {-4,-4}, {-1,-6}, {3,-5}, {6,-2}, {6,2}, {3,5}, {-1,6}, {-5,4} });
+				path({ {-6,-6}, {-5,-1}, {0,-2} });
+			}
+			else if (icon == "star" || icon == "unstar")
 				StarGlyph(ctx, center, 7.0f, color, icon == "unstar", 1.25f);
+			else if (icon == "apply")
+			{
+				path({ {-2,-6}, {6,-6}, {6,6}, {-2,6} });
+				path({ {-7,0}, {2,0} });
+				path({ {-1,-3}, {2,0}, {-1,3} });
+			}
 			else if (icon == "open")
 			{
 				path({ {-1,-5}, {-6,-5}, {-6,6}, {5,6}, {5,1} });
@@ -924,6 +1028,14 @@ namespace World::Wui
 				path({ {-4,-4}, {4,4} });
 				path({ {-4,4}, {4,-4} });
 			}
+			else if (icon == "image-add")
+			{
+				path({ {0,-6}, {-7,-6}, {-7,6}, {6,6}, {6,0} });
+				path({ {-7,4}, {-3,0}, {0,3}, {2,1}, {6,5} });
+				box(-4,-4,2,2,1);
+				path({ {2,-4}, {8,-4} });
+				path({ {5,-7}, {5,-1} });
+			}
 			else if (icon == "add")
 			{
 				path({ {-6,0}, {6,0} });
@@ -933,6 +1045,36 @@ namespace World::Wui
 			else if (icon == "unchecked") box(-5,-5,10,10);
 			else box(-2,-2,4,4,2);
 		}
+	}
+
+	void ToolbarGlyph(WuiContext& ctx, const WuiRect& rect, const std::string& icon, const WuiColor& color)
+	{
+		if (rect.W < 16.f || rect.H < 16.f) return;
+		CommandGlyph(ctx, { rect.X + rect.W * .5f, rect.Y + rect.H * .5f }, icon, color);
+	}
+
+	bool ToolbarCommand(WuiContext& ctx, WuiId id, const WuiRect& rect,
+		const std::string& icon, const std::string& label, const std::string& hint,
+		const WuiTheme& theme, bool enabled, bool selected)
+	{
+		const auto gesture = ctx.RouteActionTarget(id, rect, "button", enabled);
+		const bool hover = ctx.IsHovered(rect);
+		const bool focused = enabled && ctx.Focus() == id;
+		const bool down = enabled && hover && gesture.Held;
+		const auto tip = hint.empty() ? label : hint;
+		if (enabled) ctx.RegisterFocusable(id, rect);
+		if (hover && enabled) ctx.SetCursor(WuiCursor::Hand);
+		if (hover) ctx.SetTooltip(tip);
+		if (focused) FocusTooltip(ctx, id, rect, tip);
+		if (enabled && (selected || hover || down))
+			PanelBackground(ctx, rect, down ? theme.ActiveBg : selected ? theme.Selection : theme.ButtonHover, theme.Radius);
+		if (selected && enabled)
+			HighlightOutline(ctx, rect, theme.Accent, theme.Radius, 1.f);
+		const auto ink = !enabled ? theme.TextDisabled : selected ? theme.Accent : hover ? theme.TextBright : theme.Text;
+		ToolbarGlyph(ctx, rect, icon, ink);
+		if (enabled) DrawFocusRing(ctx, rect, id, theme);
+		RegisterAccessNode(id, "button", rect, label, selected ? "on" : "off", enabled, enabled, focused, tip, true);
+		return gesture.Activated;
 	}
 
 	bool FavoriteButton(WuiContext& ctx, WuiId id, const WuiRect& rect, bool favorite,

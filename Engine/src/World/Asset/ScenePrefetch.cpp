@@ -5,6 +5,7 @@
 #include "World/Asset/AsyncLoader.h"
 #include "World/Asset/WModelIO.h"
 #include "World/Renderer/MaterialLibrary.h"
+#include "World/Renderer/Mesh.h"
 #include "World/Renderer/Texture/TextureLibrary.h"
 
 #include <algorithm>
@@ -12,6 +13,7 @@
 #include <unordered_set>
 #include "World/Core/WorldContext.h"
 #include "World/Scene/Components.h"
+#include "World/Scene/MaterialSlotOverrides.h"
 #include "World/Scene/Scene.h"
 
 namespace World
@@ -118,6 +120,22 @@ namespace World
 
 		std::unordered_set<PathId> seenMaterials;
 		std::unordered_set<std::string> requestedTextures;
+		const auto requestTex = [&](const std::string& texPath, bool srgb)
+		{
+			if (texPath.empty() || !requestedTextures.insert(texPath + (srgb ? ":1" : ":0")).second)
+				return;
+			TextureLibrary::Get().RequestAsync(texPath, srgb);
+		};
+		const auto requestProperties = [&](const MaterialDesc& desc)
+		{
+			requestTex(desc.AlbedoTexture, true);
+			requestTex(desc.NormalTexture, false);
+			requestTex(desc.MetallicRoughnessTexture, false);
+			requestTex(desc.OcclusionTexture, false);
+			requestTex(desc.EmissiveTexture, true);
+			requestTex(desc.HeightTexture, false);
+			requestTex(desc.WrinkleNormalTexture, false);
+		};
 		const auto prefetchMaterialTextures = [&](const AssetRef& matAsset)
 		{
 			if (!matAsset.HasPath() || !seenMaterials.insert(matAsset.Path).second)
@@ -126,23 +144,31 @@ namespace World
 			const Ref<Material> mat = MaterialLibrary::Get().Load(matAsset.Path);
 			if (!mat)
 				return;
-			const MaterialDesc& desc = mat->GetDesc();
-			const auto requestTex = [&](const std::string& texPath, bool srgb)
-			{
-				if (texPath.empty() || !requestedTextures.insert(texPath + (srgb ? ":1" : ":0")).second)
-					return;
-				TextureLibrary::Get().RequestAsync(texPath, srgb);
-			};
-			requestTex(desc.AlbedoTexture, true);
-			requestTex(desc.NormalTexture, false);
-			requestTex(desc.MetallicRoughnessTexture, false);
-			requestTex(desc.OcclusionTexture, false);
-			requestTex(desc.EmissiveTexture, true);
-			requestTex(desc.HeightTexture, false);
+			requestProperties(mat->GetDesc());
 			for (const MaterialParamDecl& decl : mat->Params())
 			{
 				if (IsTextureParamType(decl.Type))
 					requestTex(mat->ResolvedParamValue(decl.Name), true);
+			}
+		};
+
+		std::unordered_set<PathId> checkedSlots;
+		const auto prefetchRenderer = [&](const AssetRef& mesh, const AssetRef& material)
+		{
+			if (material.HasPath()) prefetchMaterialTextures(material);
+			if (!mesh.HasPath() || !checkedSlots.insert(mesh.Path).second) return;
+			const auto cached = Mesh::FindCachedWModel(mesh.Path);
+			Asset::WModelData metadata;
+			const auto model = StringPool::Get().PathOf(mesh.Path);
+			if (!cached && !Asset::WModelIO::ReadMetadata(model, metadata, nullptr)) return;
+			const auto& slots = cached ? cached->GetMaterialSlots() : metadata.MaterialSlots;
+			for (const auto& slot : slots)
+			{
+				if (slot.empty()) continue;
+				if (!cached && model.rfind("engine/", 0) == 0 && slot.rfind("engine/", 0) != 0 &&
+					context.Vfs().Exists("engine/" + slot))
+					prefetchMaterialTextures(AssetRef::FromPath("engine/" + slot));
+				else prefetchMaterialTextures(AssetRef::FromPath(slot));
 			}
 		};
 
@@ -153,7 +179,7 @@ namespace World
 			request(mr.Mesh);
 			requestMeshLods(entity, mr.Mesh, registry);
 			requestDenseShadowLod(entity, mr.Mesh, 1, registry);
-			prefetchMaterialTextures(mr.Material);
+			prefetchRenderer(mr.Mesh, mr.Material);
 			if (const auto* mc = registry.try_get<MeshletComponent>(entity); mc && mc->Enabled != 0 && mr.Mesh.HasPath())
 			{
 				SceneMeshletPrefetchTarget tgt;
@@ -170,7 +196,21 @@ namespace World
 			request(smr.Mesh);
 			requestMeshLods(entity, smr.Mesh, registry);
 			requestDenseShadowLod(entity, smr.Mesh, smr.CastShadow, registry);
-			prefetchMaterialTextures(smr.Material);
+			prefetchRenderer(smr.Mesh, smr.Material);
+		}
+		for (const auto entity : registry.view<MaterialSlotOverridesComponent>())
+		{
+			const auto& handle = registry.get<MaterialSlotOverridesComponent>(entity).Records;
+			for (const auto& slot : GetMaterialSlots(handle.Owner))
+			{
+				if (!slot.MaterialPath.empty()) prefetchMaterialTextures(AssetRef::FromPath(slot.MaterialPath));
+				requestProperties(slot.Patch.Values);
+				for (const auto& param : slot.Patch.Params)
+				{
+					const auto type = slot.ParamTypes.find(param.Name);
+					if (type != slot.ParamTypes.end() && IsTextureParamType(type->second)) requestTex(param.Value, true);
+				}
+			}
 		}
 		for (const entt::entity entity : registry.view<ClothComponent>())
 		{

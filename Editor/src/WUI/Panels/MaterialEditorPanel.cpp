@@ -7,6 +7,26 @@ using namespace MaterialEditorPanelDetail;
 
 namespace MaterialEditorPanelDetail
 {
+DocumentCommandRow MeasureDocumentCommands(const Wui::WuiRect& rect, const Wui::WuiTheme& theme)
+{
+	const float gap = theme.PadSmall, h = theme.ControlHeight;
+	const float x = rect.X + gap, y = rect.Y + gap;
+	const float width = std::max(0.0f, rect.W - 2.0f * gap);
+	// Both document types keep the same five hit targets. Compress their
+	// spacing and widths together only if the entire command row cannot fit.
+	const float scale = std::min(1.0f, width / (4.0f * (h + gap) + (h - gap) + theme.Pad + 2.0f * gap));
+	const float key = (h + gap) * scale;
+	DocumentCommandRow row {};
+	row.Save = { x, y, key, h };
+	row.Options = { x + key, y, (h - gap) * scale, h };
+	row.Undo = { row.Options.X + row.Options.W + theme.Pad * scale, y, key, h };
+	row.Redo = { row.Undo.X + key + gap * scale, y, key, h };
+	row.More = { row.Redo.X + key + gap * scale, y, key, h };
+	const float info = row.More.X + key + theme.Pad;
+	row.Info = { info, y, std::max(0.0f, x + width - info), h };
+	return row;
+}
+
 float ShaderParamRowHeight(ParamType type, float rowHeight){
 			return type == ParamType::Vec4 ? rowHeight * 2.0f : rowHeight;
 		}
@@ -33,12 +53,6 @@ void RegisterShaderParamDocNode(const MaterialParamDecl& decl, const std::string
 			node.Interactive = false;
 			node.Visible = true;
 			Wui::WuiAccessibility::Get().Register(node);
-		}
-
-
-float& SessionPreviewColumnWidth(){
-			static float width = 0.0f;
-			return width;
 		}
 
 
@@ -73,17 +87,6 @@ std::string MaterialBaseName(const std::string& raw){
 					name = name.substr(0, name.size() - kSuffixLength);
 			}
 			return name;
-		}
-
-
-int PreviewTabFor(const std::string& key){
-			if (key == std::string("preview.mesh"))
-				return 0;
-			if (key == std::string("preview.bg"))
-				return 1;
-			if (key.rfind("preview.light", 0) == 0)
-				return 2;
-			return 3;   // preview.wireframe / preview.normals / preview.uvchecker
 		}
 
 
@@ -522,17 +525,25 @@ LightUniforms BuildPreviewLightUniforms(int preset, float intensity, float azimu
 				point.push_back({ glm::vec3 { 1.0f }, intensity * 0.45f, { 0.5f, 1.3f, -2.1f }, 9.0f });
 				ambient.Intensity = 0.22f;
 			}
-			else if (preset == 1)
+			else
 			{
 				directional.push_back({ glm::vec3 { 1.0f }, intensity, -toLight, false });
 				ambient.Intensity = 0.12f;
 			}
-			else
-			{
-				ambient.Intensity = 0.0f;
-			}
 			const bool glDepthConvention = Renderer::GetBackendName() != "vulkan";
-			return Renderer3D::BuildLightRig(directional, point, &ambient, glDepthConvention).Uniforms;
+			auto uniforms = Renderer3D::BuildLightRig(directional, point, &ambient, glDepthConvention).Uniforms;
+			// Project point-light limits apply to levels. The dedicated studio
+			// UBO always has space for its fill and rim, even in a zero-light project.
+			for (size_t i = uniforms.LightCounts.y; i < point.size(); ++i)
+			{
+				const auto& src = point[i];
+				auto& dst = uniforms.Lights[uniforms.LightCounts.x + i];
+				dst.PositionType = glm::vec4(src.Position, 0.f);
+				dst.ColorIntensity = glm::vec4(src.Color, src.Intensity);
+				dst.DirectionRange = glm::vec4(src.Range, 0.f, 0.f, 0.f);
+			}
+			uniforms.LightCounts.y = static_cast<uint32_t>(point.size());
+			return uniforms;
 		}
 
 
@@ -588,9 +599,8 @@ MaterialEditorPanel::MaterialEditorPanel() : MaterialEditorPanel(std::string()){
 MaterialEditorPanel::MaterialEditorPanel(std::string materialPath){
 		Renderer::RegisterDeviceReleaseHook(this, [this]
 		{
-			ReleaseGpuResources();
-			m_PreviewTextureId = 0;
-			m_UiTextureGeneration = 0;
+			ReleaseAllPreviews(false);
+			ReleaseLevelPreview();
 		});
 		SetMaterialPathForPanel(materialPath);
 		m_ShaderCompileThread = std::thread([this] { ShaderCompileWorkerLoop(); });
@@ -622,6 +632,9 @@ void MaterialEditorPanel::SetMaterialPathForPanel(const std::string& path){
 		m_PanelTitle.clear();
 		m_Search.clear();
 		m_ScrollY = 0.0f;
+		m_UnfilteredScrollY = 0.0f;
+		m_FieldChildExtent = 0.0f;
+		m_FieldFilter = 0;
 		m_RevealField.clear();
 		m_RevealFrames = 0;
 		m_SyncNameBuffer = true;
@@ -630,6 +643,8 @@ void MaterialEditorPanel::SetMaterialPathForPanel(const std::string& path){
 
 
 MaterialEditorPanel::~MaterialEditorPanel(){
+		UnregisterAssetDraft();
+		m_ReferenceJob.reset();
 		if (m_RefsFuture.valid())
 			m_RefsFuture.wait();
 		{
@@ -640,7 +655,8 @@ MaterialEditorPanel::~MaterialEditorPanel(){
 		if (m_ShaderCompileThread.joinable())
 			m_ShaderCompileThread.join();
 		Renderer::UnregisterDeviceReleaseHook(this);
-		ReleaseGpuResources(/*defer*/ true);
+		ReleaseAllPreviews(true);
+		ReleaseLevelPreview();
 	}
 
 
@@ -653,7 +669,8 @@ void MaterialEditorPanel::OpenMaterial(const std::string& path){
 		}
 		m_ShaderMode = false;
 		std::string error;
-		Ref<Material> material = MaterialLibrary::Get().Load(path, &error);
+		auto& library = MaterialLibrary::Get();
+		Ref<Material> material = library.Reload(path, &error) ? library.Load(path, &error) : nullptr;
 		if (!material)
 		{
 			const std::string reason = error.empty()
@@ -661,17 +678,20 @@ void MaterialEditorPanel::OpenMaterial(const std::string& path){
 			m_Status = Wui::Tr("panel.material.status.load_failed", "Load failed: ") + reason;
 			m_StatusIsError = true;
 			if (!m_Material)
+			{
+				m_Path = MaterialLibrary::NormalizePath(path);
 				m_LoadError = reason;
+			}
 			return;
 		}
 		m_LoadError.clear();
 		m_Status = Wui::Tr("panel.material.status.opened", "Opened ") + path;
 		m_StatusIsError = false;
-		MaterialIO::ReadFileText(material->GetPath(), m_MaterialDiskText);
+		m_Path = material->GetPath();
+		m_MaterialDiskText = material->SourceText() ? *material->SourceText() : std::string();
 		m_Material = material->CloneForEditing();
 		m_Material->MarkDirty(false);
 		SetMaterialHistoryBaseline(true);
-		m_Path = material->GetPath();
 		SetMaterialPathForPanel(m_Path);
 		m_ValidationRevision = 0;
 		m_ValidationPath.clear();
@@ -699,6 +719,219 @@ void MaterialEditorPanel::OpenMaterial(const std::string& path){
 	}
 
 
+namespace
+{
+	// Main-thread only. Do not retain a closed panel or expose any editing
+	// material through the library or thumbnail cache.
+	struct MaterialDraftRegistration
+	{
+		std::weak_ptr<Material> Draft;
+		std::weak_ptr<std::function<void()>> ParentSaved;
+		uint64_t Generation;
+	};
+	std::map<std::string, MaterialDraftRegistration>& OpenAssetDrafts()
+	{
+		static std::map<std::string, MaterialDraftRegistration> entries;
+		return entries;
+	}
+}
+
+std::string MaterialEditorPanel::DraftAssetKey(const std::string& path){
+		return ToLowerAscii((ContentRootPath() / std::filesystem::u8path(
+			MaterialLibrary::NormalizePath(path))).lexically_normal().generic_u8string());
+}
+
+void MaterialEditorPanel::UnregisterAssetDraft(){
+		auto& drafts = OpenAssetDrafts();
+		const auto entry = drafts.find(m_RegisteredAsset);
+		if (entry != drafts.end() && (entry->second.Draft.expired() || entry->second.Draft.lock() == m_Material))
+			drafts.erase(entry);
+		m_RegisteredAsset.clear();
+		m_ParentSaved.reset();
+		m_ParentPreview.reset();
+		m_PreviewParentDraft = m_HasParentDraft = false;
+		m_ParentPreviewSerial = 0;
+		m_PublishedAsset.reset();
+}
+
+void MaterialEditorPanel::RegisterAssetDraft(){
+		UnregisterAssetDraft();
+		if (m_ShaderMode || IsLocalMaterial() || m_Path.empty() || !m_Material) return;
+		static uint64_t generation = 0;
+		m_RegisteredAsset = DraftAssetKey(m_Path);
+		m_ParentSaved = std::make_shared<std::function<void()>>([this]{
+			RecordMaterialChange(m_HistoryDrag);
+			SyncAssetParents();
+		});
+		OpenAssetDrafts()[m_RegisteredAsset] = { m_Material, m_ParentSaved, ++generation };
+		const auto published = MaterialLibrary::Get().Load(m_Path);
+		m_PublishedAsset = published;
+		m_PublishedRevision = published ? published->GetRevision() : 0;
+		const auto& parent = m_Material->ResolvedParent();
+		m_ParentRevision = parent ? parent->GetRevision() : 0;
+}
+
+void MaterialEditorPanel::NotifyAssetDescendants(){
+		// Hidden tabs must also serve up-to-date values to readback, recovery
+		// and Save All. Callbacks are owned by the corresponding panel only.
+		for (const auto& [key, entry] : OpenAssetDrafts())
+		{
+			const auto draft = entry.Draft.lock();
+			if (!draft || key == m_RegisteredAsset || key != DraftAssetKey(draft->GetPath())) continue;
+			for (auto ancestor = draft->ResolvedParent(); ancestor; ancestor = ancestor->ResolvedParent())
+			{
+				if (DraftAssetKey(ancestor->GetPath()) != m_RegisteredAsset) continue;
+				if (const auto refresh = entry.ParentSaved.lock()) (*refresh)();
+				break;
+			}
+		}
+}
+
+bool MaterialEditorPanel::HasRegisteredAsset(const std::string& path) const{
+		const auto& drafts = OpenAssetDrafts();
+		const auto found = drafts.find(DraftAssetKey(path));
+		return found != drafts.end() && !found->second.Draft.expired();
+}
+
+void MaterialEditorPanel::SyncAssetParents(){
+		if (!m_Material || m_ShaderMode || IsLocalMaterial()) return;
+		auto parent = m_Material->ResolvedParent();
+		const auto published = m_PublishedAsset.lock();
+		if (published && published->ParentPath() == m_Material->ParentPath() && published->ResolvedParent())
+			parent = published->ResolvedParent();
+		const uint32_t parentRevision = parent ? parent->GetRevision() : 0;
+		const uint32_t revision = published ? published->GetRevision() : 0;
+		const bool parentChanged = parent != m_Material->ResolvedParent() || m_ParentRevision != parentRevision;
+		if (parentChanged || m_PublishedRevision != revision)
+		{
+			// A rebase is not a user command. Keep history entries sparse, so
+			// undoing an edit tomorrow uses tomorrow's saved parent as well.
+			const bool dirty = m_Material->IsDirty();
+			if (m_Material->Rebase(parent))
+			{
+				if (m_SavedAsset && m_SavedAsset->Rebase(parent) && parentChanged)
+					InvalidatePreviewComparison();
+				m_HistoryHead = m_Material->ToDocument();
+				m_HistoryText = MaterialIO::SerializeDocument(m_HistoryHead, &m_Material->Params());
+				if (m_SavedAsset)
+					m_SavedMaterial = MaterialIO::SerializeDocument(m_SavedAsset->ToDocument(), &m_SavedAsset->Params());
+				m_Material->MarkDirty(dirty);
+				m_SeenMaterialRevision = m_Material->GetRevision();
+				m_ValidationRevision = 0;
+				m_PreviewDirty = true;
+				if (!m_Material->HasOverride(MaterialField::Name)) m_SyncNameBuffer = true;
+			}
+			m_PublishedRevision = revision;
+			m_ParentRevision = parentRevision;
+		}
+
+		std::vector<Ref<Material>> chain;
+		m_HasParentDraft = false;
+		uint64_t stamp = m_Material->GetRevision();
+		for (auto layer = parent; layer; layer = layer->ResolvedParent())
+		{
+			auto input = layer;
+			const auto& drafts = OpenAssetDrafts();
+			const auto match = drafts.find(DraftAssetKey(layer->GetPath()));
+			if (match != drafts.end())
+			{
+				const auto candidate = match->second.Draft.lock();
+				if (candidate && candidate->IsDirty() && candidate->Identity() == layer->Identity()
+					&& candidate->ParentPath() == layer->ParentPath())
+				{
+					m_HasParentDraft = true;
+					input = candidate;
+					stamp = stamp * 1099511628211ull + match->second.Generation;
+				}
+			}
+			stamp = stamp * 1099511628211ull + input->GetRevision();
+			chain.push_back(input);
+		}
+		if (!m_HasParentDraft) m_PreviewParentDraft = false;
+		if (!m_PreviewParentDraft)
+		{
+			if (m_ParentPreview) m_PreviewDirty = true;
+			m_ParentPreview.reset();
+			return;
+		}
+		if (m_ParentPreview && m_ParentPreviewSerial == stamp) return;
+		Ref<Material> preview;
+		for (auto layer = chain.rbegin(); layer != chain.rend(); ++layer)
+		{
+			auto next = (*layer)->CloneForEditing();
+			if (preview && !next->Rebase(preview)) { m_ParentPreview.reset(); return; }
+			preview = std::move(next);
+		}
+		auto next = m_Material->CloneForEditing();
+		m_ParentPreview = next->Rebase(preview) ? next : nullptr;
+		m_ParentPreviewSerial = stamp;
+		m_PreviewDirty = true;
+}
+
+void MaterialEditorPanel::DiscardAssetDocument(){
+		if (ReloadMaterialDraft() || !m_SavedAsset) return;
+		// Explicit discard during close may use the snapshot. A failed manual
+		// reload, in contrast, must leave the live draft and undo stack intact.
+		m_Material = m_SavedAsset->CloneForEditing();
+		SetMaterialHistoryBaseline(true);
+		ClearPendingFieldInput();
+		m_ValidationRevision = 0;
+		m_PreviewDirty = m_SyncNameBuffer = true;
+}
+
+void MaterialEditorPanel::NotePendingFieldInput(){
+		if (HasPendingFieldInput())
+			m_Status += " · " + Wui::Tr("panel.material.fields.pending",
+				"Unfinished input was not saved. Press Enter to commit or Esc to discard it.");
+}
+
+void MaterialEditorPanel::SaveAssetDocument(PanelHost& host){
+		if (!m_Material || IsLocalMaterial() || m_ShaderMode) return;
+		RecordMaterialChange(false);
+		SyncAssetParents();
+		if (host.IsReadOnlyMode())
+		{
+			m_StatusIsError = true;
+			m_Status = Wui::Tr("panel.material.readonly", "Stop Play or Simulate before saving.");
+			return;
+		}
+		const bool create = m_Path.empty();
+		std::string path = create ? m_NewPathBuffer : m_Path;
+		if (create)
+		{
+			m_NewPathAttempted = true;
+			const auto invalid = NewMaterialPathError(path);
+			if (!invalid.empty())
+			{
+				m_StatusIsError = true;
+				m_Status = invalid;
+				return;
+			}
+			if (LowerExtension(path) != ".wmat") path += ".wmat";
+		}
+		auto candidate = m_Material->CloneForEditing();
+		std::string error;
+		if (!MaterialLibrary::Get().SaveChecked(candidate, path, create ? nullptr : &m_MaterialDiskText, &error))
+		{
+			m_Status = Wui::Tr("panel.material.status.save_failed", "Save failed: ") + error;
+			m_StatusIsError = true;
+			return;
+		}
+		m_Path = candidate->GetPath();
+		m_Material = std::move(candidate);
+		m_MaterialDiskText = *m_Material->SourceText();
+		SetMaterialHistoryBaseline(false);
+		NotifyAssetDescendants();
+		if (create) SetMaterialPathForPanel(m_Path);
+		host.RefreshAssetCatalog(m_Path);
+		m_ValidationRevision = 0;
+		m_PreviewDirty = true;
+		m_Status = Wui::Tr("panel.material.status.saved", "Saved ") + m_Path;
+		if (!error.empty()) m_Status += " · " + error;
+		NotePendingFieldInput();
+		m_StatusIsError = false;
+}
+
 void MaterialEditorPanel::SetMaterialHistoryBaseline(bool clear){
 		if (clear)
 		{
@@ -706,7 +939,20 @@ void MaterialEditorPanel::SetMaterialHistoryBaseline(bool clear){
 			m_RedoMaterial.clear();
 		}
 		m_HistoryHead = m_Material->ToDocument();
-		m_SavedMaterial = m_HistoryText = MaterialIO::SerializeDocument(m_HistoryHead, &m_Material->Params());
+		m_HistoryText = MaterialIO::SerializeDocument(m_HistoryHead, &m_Material->Params());
+		// Replacing a clone alone is not a change of reference. A new saved
+		// appearance invalidates only the left view of this document.
+		if (m_SavedAsset)
+		{
+			const bool differentDocument = !m_SavedAsset->GetPath().empty() && m_SavedAsset->GetPath() != m_Material->GetPath();
+			if (differentDocument || m_HistoryText != m_SavedMaterial || m_SavedAsset->GetDesc() != m_Material->GetDesc()
+				|| m_SavedAsset->Identity() != m_Material->Identity())
+				InvalidatePreviewComparison(differentDocument);
+		}
+		m_SavedAsset = m_Material->CloneForEditing();
+		m_SavedAsset->MarkDirty(false);
+		RegisterAssetDraft();
+		m_SavedMaterial = m_HistoryText;
 		m_SeenMaterialRevision = m_Material->GetRevision();
 		m_HistoryDrag = false;
 		m_Material->MarkDirty(false);
@@ -715,7 +961,7 @@ void MaterialEditorPanel::SetMaterialHistoryBaseline(bool clear){
 
 
 void MaterialEditorPanel::RecordMaterialChange(bool mouseDown){
-		if (m_ShaderMode || !m_Material) return;
+		if (IsLocalMaterial() || m_ShaderMode || !m_Material) return;
 		if (m_SeenMaterialRevision != m_Material->GetRevision())
 		{
 			m_SeenMaterialRevision = m_Material->GetRevision();
@@ -743,6 +989,7 @@ void MaterialEditorPanel::RecordMaterialChange(bool mouseDown){
 
 
 bool MaterialEditorPanel::CanDocumentHistory(bool redo) const{
+		if (IsLocalMaterial()) return LocalHistory(redo, false);
 		if (m_HistoryReadOnly || HasPanelModal()) return false;
 		if (m_ShaderMode) return redo ? m_ShaderBuffer.CanRedo() : m_ShaderBuffer.CanUndo();
 		return m_Material && (redo ? !m_RedoMaterial.empty() : !m_UndoMaterial.empty());
@@ -750,6 +997,7 @@ bool MaterialEditorPanel::CanDocumentHistory(bool redo) const{
 
 
 bool MaterialEditorPanel::HandleDocumentHistory(bool redo){
+		if (IsLocalMaterial()) return LocalHistory(redo, true);
 		RecordMaterialChange(false);
 		if (!CanDocumentHistory(redo)) return true;
 		if (m_ShaderMode)
@@ -791,7 +1039,9 @@ bool MaterialEditorPanel::ReloadMaterialDraft(){
 			{
 				m_Material = loaded->CloneForEditing();
 				SetMaterialHistoryBaseline(true);
-				m_MaterialDiskText = std::move(disk);
+				NotifyAssetDescendants();
+				m_MaterialDiskText = loaded->SourceText() ? *loaded->SourceText() : std::move(disk);
+				ClearPendingFieldInput();
 				m_ValidationRevision = 0;
 				m_PreviewDirty = m_SyncNameBuffer = true;
 				m_Status = Wui::Tr("panel.material.status.reloaded", "Reloaded from disk ") + m_Path;
@@ -807,6 +1057,7 @@ bool MaterialEditorPanel::ReloadMaterialDraft(){
 
 
 void MaterialEditorPanel::CollectDrafts(PanelHost& host, std::vector<EditorDraft>& out){
+		if (IsLocalMaterial()) return;
 		RecordMaterialChange(m_HistoryDrag);
 		if (m_ShaderMode)
 		{
@@ -822,23 +1073,36 @@ void MaterialEditorPanel::CollectDrafts(PanelHost& host, std::vector<EditorDraft
 				[this]{ LoadShaderFromDisk(); },
 				[this]{ return AssetDraftIO::Pack({ m_ShaderDiskText, m_ShaderBuffer.Text() }); } });
 		}
-		else if (m_Material && m_Material->IsDirty())
+		else if (m_Material && (m_Material->IsDirty() || HasPendingFieldInput()))
 		{
-			out.push_back({ m_Path, m_Path, m_EditSerial,
+			// Keep unresolved controls in the close guard, but never serialize
+			// an uncommitted display string as an authored material value.
+			const bool pending = HasPendingFieldInput();
+			const auto label = pending ? m_Path + " · " + Wui::Tr("panel.material.fields.pending",
+				"Unfinished input was not saved. Press Enter to commit or Esc to discard it.") : m_Path;
+			out.push_back({ m_Path, label, m_EditSerial * 2 + (pending ? 1 : 0),
 				[this, &host](std::string& error){
-					SaveCurrent(host);
+					if (m_Material->IsDirty()) SaveCurrent(host);
+					if (HasPendingFieldInput())
+					{
+						error = m_StatusIsError ? m_Status : Wui::Tr("panel.material.fields.pending",
+							"Unfinished input was not saved. Press Enter to commit or Esc to discard it.");
+						return false;
+					}
 					if (!m_Material->IsDirty()) return true;
 					error = m_Status;
 					return false;
 				},
-				[this]{ ReloadMaterialDraft(); },
+				[this]{ DiscardAssetDocument(); },
 				[this]{ return AssetDraftIO::Pack({ m_MaterialDiskText,
 					MaterialIO::SerializeDocument(m_Material->ToDocument(), &m_Material->Params()) }); } });
+			if (!m_Material->IsDirty()) out.back().Snapshot = {};
 		}
 	}
 
 
 bool MaterialEditorPanel::RestoreDraft(PanelHost&, const std::string& key, const std::string& bytes, std::string& error){
+		if (IsLocalMaterial()) return false;
 		std::string baseline, draft;
 		if (key != (m_ShaderMode ? m_ShaderPath : m_Path)
 			|| !AssetDraftIO::Unpack(bytes, { &baseline, &draft }))
@@ -858,9 +1122,22 @@ bool MaterialEditorPanel::RestoreDraft(PanelHost&, const std::string& key, const
 			return true;
 		}
 		MaterialDocument document;
-		if (!m_Material || !MaterialIO::ParseDocument(draft, document, &error).Success
-			|| !m_Material->RestoreDocument(document, &error)) return false;
+		if (!MaterialIO::ParseDocument(draft, document, &error).Success) return false;
+		if (!m_Material)
+		{
+			// Recovery must remain available even when the current file was
+			// removed or corrupted. It can still be saved as an independent copy.
+			MaterialDocument previous;
+			auto recovered = MaterialLibrary::Get().CreateDefault();
+			if (!MaterialIO::ParseDocument(baseline, previous, &error).Success
+				|| !recovered->RestoreDocument(previous, &error)) return false;
+			m_Material = std::move(recovered);
+			SetMaterialHistoryBaseline(true);
+			m_LoadError.clear();
+		}
+		if (!m_Material->RestoreDocument(document, &error)) return false;
 		m_MaterialDiskText = std::move(baseline);
+		ClearPendingFieldInput();
 		RecordMaterialChange(false);
 		m_PreviewDirty = m_SyncNameBuffer = true;
 		return true;
@@ -888,285 +1165,230 @@ bool MaterialEditorPanel::FieldModified(const std::string& key) const{
 
 
 float MaterialEditorPanel::DrawHeader(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host){
-		const Wui::WuiTheme& theme = host.Theme();
+		const auto& theme = host.Theme();
 		const float gap = theme.PadSmall;
-		const float x = rect.X;
-		const float y = rect.Y + gap;
 		const float buttonH = theme.ControlHeight;
-		const float actionGap = theme.PadSmall;
-		const bool dirty = m_Material && m_Material->IsDirty();
+		const float x = rect.X + gap;
+		const float width = std::max(0.0f, rect.W - 2.0f * gap);
+		float y = rect.Y + gap;
+		const bool small = width < 480.0f;
 		const bool readOnly = host.IsReadOnlyMode();
-
-		struct HeaderAction
-		{
-			const char* Id = "";
-			std::string Label;
-			std::string Doc;
-			bool Enabled = true;
-			bool Primary = false;
-		};
-		const std::string assignBlockedDoc = Wui::Tr("panel.material.assign.blocked",
-			"Assign to Selection: unavailable while Play/Simulate runs (the scene is read-only).");
-		const std::string assignDoc = readOnly ? assignBlockedDoc
-			: Wui::Tr("panel.material.assign.tooltip",
-				"Assign to Selection: write this material into the MeshRenderer of the entity selected in "
-				"the Scene Hierarchy (the same field the Properties panel edits).");
-		const std::string undoDoc = !m_AssignUndoValid
-			? Wui::Tr("panel.material.assign.undo.none",
-				"Undo Assign: nothing to undo — this panel has not assigned a material yet.")
-			: (readOnly ? assignBlockedDoc
-				: Wui::Tr("panel.material.assign.undo.tooltip",
-					"Undo Assign: write the previous material path back into the entity this panel "
-					"assigned just now (one level: only that write)."));
-		std::vector<HeaderAction> headerActions {
-			{ "material.save", Wui::Tr("panel.material.save", "Save"),
-				Wui::Tr("panel.material.save.tooltip",
-					"Save: write the current values back to the .wmat on disk."), !readOnly, true },
-			{ "material.saveas", Wui::Tr("panel.material.saveas", "Save As…"),
-				Wui::Tr("panel.material.saveas.tooltip",
-					"Save As…: write a variant (default name <name>_variant) in a folder under the content "
-					"root, then keep editing the variant. The source file is never overwritten."), true, false },
-			{ "material.undo", Wui::Tr("menu.edit.undo", "Undo"),
-				Wui::Tr("menu.edit.undo", "Undo") + " (Ctrl+Z)", CanDocumentHistory(false), false },
-			{ "material.redo", Wui::Tr("menu.edit.redo", "Redo"),
-				Wui::Tr("menu.edit.redo", "Redo") + " (Ctrl+Y)", CanDocumentHistory(true), false },
-			{ "material.assign", dirty ? Wui::Tr("panel.material.apply_saved", "Use saved version")
-				: Wui::Tr("panel.material.assign", "Assign to Selection"), assignDoc,
-				!readOnly, false },
-			{ "material.assign.undo", Wui::Tr("panel.material.assign.undo", "Undo Assign"), undoDoc,
-				m_AssignUndoValid && !readOnly, false },
-			{ "material.extract", Wui::Tr("panel.material.extract", "Extract from Selection"),
-				(!readOnly && host.GetSelectedEntity().IsValid())
-					? Wui::Tr("panel.material.extract.tooltip",
-						"Extract from Selection: start a new material from the selected entity's current "
-						"render setup (its material, or its colour), then assign the result back to it.")
-					: (readOnly
-						? Wui::Tr("panel.material.extract.blocked_play",
-							"Extract from Selection: unavailable while Play/Simulate runs (the scene is read-only).")
-						: Wui::Tr("panel.material.extract.blocked_none",
-							"Extract from Selection: select an entity in the Scene Hierarchy first.")),
-				!readOnly && host.GetSelectedEntity().IsValid(), false },
-			{ "material.reveal", Wui::Tr("panel.material.reveal", "Reveal"),
-				Wui::Tr("panel.material.reveal.tooltip",
-					"Reveal: select the .wmat file in Windows Explorer (needs a saved file)."), true, false },
-			{ "material.template", Wui::Tr("panel.material.template", "Template…"),
-				Wui::Tr("panel.material.template.tooltip",
-					"Apply Template…: initialize this material's shading/blend/BSDF settings from a built-in preset."), true, false },
-			{ "material.revert", Wui::Tr("panel.material.revert", "Revert"),
-				Wui::Tr("panel.material.revert.tooltip",
-					"Revert: drop unsaved edits and read the .wmat from disk again."), true, false },
-		};
-		if (dirty)
-			headerActions.insert(headerActions.begin() + 2, HeaderAction { "material.save_apply",
-				Wui::Tr("panel.material.save_apply", "Save and apply"), assignDoc, !readOnly, false });
-		float actionX = x;
-		float actionY = y;
-		float actionsHeight = buttonH;
-		for (const HeaderAction& action : headerActions)
-		{
-			const float measured = std::ceil(ctx.MeasureTextWidth(action.Label, theme.FontSizeTitle)) + 2.0f * theme.Pad;
-			const float width = std::min(std::max(kActionMinWidth, measured), rect.W);
-			if (actionX > x && actionX + width > x + rect.W)
-			{
-				actionX = x;
-				actionY += buttonH + actionGap;
-			}
-			const Wui::WuiRect actionRect { actionX, actionY, width, buttonH };
-			const std::string actionId = action.Id;
-			if (ActionButton(ctx, Wui::HashId(action.Id), actionRect, action.Label, action.Doc,
-				action.Enabled, action.Primary, theme))
-			{
-				if (actionId == "material.save")
-					SaveCurrent(host);
-				else if (actionId == "material.saveas")
-					OpenSaveAsModal(ctx, host);
-				else if (actionId == "material.undo" || actionId == "material.redo")
-					HandleDocumentHistory(actionId == "material.redo");
-				else if (actionId == "material.save_apply")
-				{
-					SaveCurrent(host);
-					if (!m_StatusIsError && !m_Material->IsDirty()) AssignToSelection(host);
-				}
-				else if (actionId == "material.assign")
+		Entity selected = host.GetSelectedEntity();
+		const bool validTarget = selected.IsValid() && selected.GetScene() == host.GetActiveScene().get()
+			&& !selected.GetScene()->IsPendingDestroy(selected)
+			&& selected.HasComponent<UUIDComponent>()
+			&& (selected.HasComponent<MeshRendererComponent>() != selected.HasComponent<SkinnedMeshRendererComponent>());
+		const std::string path = m_Path.empty()
+			? Wui::Tr("panel.material.unsaved_new", "(unsaved new material)") : m_Path;
+		const bool hasParent = !m_Material->ParentPath().empty();
+		const bool missing = m_Material->IsParentMissing();
+		const auto parent = hasParent ? m_Material->ParentPath()
+			: Wui::Tr("panel.material.parent.engine", "Engine Default");
+		const std::string disabled = Wui::Tr("panel.material.readonly", "Stop Play or Simulate before saving.");
+		const auto assignTip = readOnly ? disabled : !validTarget
+			? Wui::Tr("panel.material.assign.target", "Select an object with one mesh renderer.")
+			: Wui::Tr("panel.material.assign.saved_tip", "Apply the saved asset to the selected object. Keep this draft open.");
+		const auto previewTip = Wui::Tr("panel.material.parent.preview_tip",
+			"Preview unsaved parent edits. Saving, copying and creating variants still use the saved parent.");
+		using Action = DocumentAction;
+		const Action copy { "material.copy", Wui::Tr("panel.material.copy", "Save a copy"),
+			Wui::Tr("panel.material.copy_tip", "Create an independent material with the current appearance and asset references."),
+			!readOnly, false, [&]{ m_SaveAsCopy = true; OpenSaveAsModal(ctx, host); }, "copy" };
+		const Action variant { "material.saveas", Wui::Tr("panel.material.variant", "Create variant"),
+			m_Path.empty() ? Wui::Tr("panel.material.variant.base", "Save the source or create an independent copy first.")
+				: Wui::Tr("panel.material.variant_tip", "Inherit from the saved asset and write only the differences."),
+			!readOnly && !m_Path.empty() && !missing, false, [&]{ m_SaveAsCopy = false; OpenSaveAsModal(ctx, host); }, "variant" };
+		const Action navigation { "material.navigation", Wui::Tr("panel.material.navigation", "Groups"),
+			Wui::Tr("panel.material.navigation_tip", "Show or hide parameter group navigation."),
+			true, m_AssetNavigationOpen, [&]{
+				m_AssetNavigationOpen = !m_AssetNavigationOpen;
+				m_MaterialInspectorPage = m_MaterialNarrowPage = 0;
+				m_PreviewInlineSettings = false;
+			}, "groups" };
+		const Action apply { "material.save_apply", Wui::Tr("panel.material.save_apply", "Save and apply"),
+			validTarget && !readOnly ? Wui::Tr("panel.material.save_apply_tip", "Save this asset, then assign it to the selected object.") : assignTip,
+			!readOnly && validTarget, false, [&]{
+				SaveCurrent(host);
+				if (m_StatusIsError || m_Material->IsDirty()) return;
+				const std::string saved = m_Status;
+				if (host.GetSelectedEntity() == selected && host.SceneDocumentRevision() == m_AssignPressedRevision
+					&& CheckAssignmentBinding(selected, true))
 					AssignToSelection(host);
-				else if (actionId == "material.assign.undo")
-					UndoAssign(host);
-				else if (actionId == "material.extract")
+				else
 				{
-					std::string message;
-					if (host.OpenNewMaterialWizard(true, &message))
-					{
-						m_Status = Wui::Tr("panel.material.status.extract_opened",
-							"Extract from Selection: the new-material wizard is open in the Content Browser "
-							"(it will assign the result back to the selected entity)");
-						m_StatusIsError = false;
-					}
-					else
-					{
-						m_Status = Wui::Tr("panel.material.status.extract_failed",
-							"Extract from Selection failed: ")
-							+ (message.empty()
-								? Wui::Tr("panel.material.status.no_selection", "no selection") : message);
-						m_StatusIsError = true;
-					}
+					m_StatusIsError = true;
+					m_Status = Wui::Tr("panel.material.assign.changed", "Selection changed. The asset was not applied.");
 				}
-				else if (actionId == "material.template")
-					OpenTemplateModal(ctx);
-				else if (actionId == "material.reveal")
-					RevealMaterialOnDisk();
-				else if (actionId == "material.revert")
-					ReloadMaterialDraft();
-			}
-			actionsHeight = (actionY - y) + buttonH;
-			actionX += actionRect.W + actionGap;
-		}
+				m_Status = saved + " · " + m_Status;
+			}, "save" };
+		const Action useSaved { "material.assign", Wui::Tr("panel.material.apply_saved", "Use saved version"),
+			assignTip, !readOnly && validTarget && !m_Path.empty(), false, [&]{ AssignToSelection(host); }, "apply" };
+		const Action openParent { "material.parent.open", Wui::Tr("panel.material.open_parent", "Open parent"),
+			parent, hasParent && !missing, false, [&]{ OpenParentMaterial(ctx, host); } };
+		const Action preview { "material.parent.preview", Wui::Tr("panel.material.parent.preview", "Parent draft"),
+			previewTip, m_HasParentDraft, m_PreviewParentDraft, [&]{
+				m_PreviewParentDraft = !m_PreviewParentDraft;
+				SyncAssetParents();
+			} };
+		const auto moreText = Wui::Tr("panel.material.more", "More");
+		const auto saveText = Wui::Tr("panel.material.save", "Save");
+		const auto saveOptions = Wui::Tr("panel.material.save.options", "Save options");
+		const auto undo = Wui::Tr("menu.edit.undo", "Undo");
+		const auto redo = Wui::Tr("menu.edit.redo", "Redo");
+		const auto scaled = [&](const std::string& text) {
+			return std::max(48.f, std::ceil(ctx.MeasureTextWidth(text, theme.FontSizeTitle) / 4.f) * 4.f + 2.f * theme.Pad);
+		};
+		const auto [save, split, back, forward, moreButton, info] = MeasureDocumentCommands(rect, theme);
+		const float keyW = save.W;
+		if (Wui::ToolbarCommand(ctx, Wui::HashId("material.save"), save, "save", saveText,
+			saveText + " (Ctrl+S)\n" + (readOnly ? disabled : path), theme, !readOnly)) SaveCurrent(host);
+		DocumentMenu(ctx, theme, m_PanelId, "material.save.menu", split, saveOptions, saveOptions, {copy, variant});
+		Wui::ToolbarSeparator(ctx, { split.X + split.W, y, back.X - split.X - split.W, buttonH }, theme);
+		if (Wui::ToolbarCommand(ctx, Wui::HashId("material.undo"), back, "undo", undo, undo + " (Ctrl+Z)",
+			theme, CanDocumentHistory(false))) HandleDocumentHistory(false);
+		if (Wui::ToolbarCommand(ctx, Wui::HashId("material.redo"), forward, "redo", redo, redo + " (Ctrl+Y)",
+			theme, CanDocumentHistory(true))) HandleDocumentHistory(true);
+		DocumentMenu(ctx, theme, m_PanelId, "material.actions", moreButton, moreText,
+				moreText + "\n" + Wui::Tr("panel.material.more_tip", "Additional material actions"), {
+				navigation,
+				{ "material.template", Wui::Tr("panel.material.template", "Template…"),
+					Wui::Tr("panel.material.template.tooltip", "Apply a material template to this draft."),
+					!readOnly, false, [&]{ OpenTemplateModal(ctx); }, "scene" },
+				{ "material.reveal", Wui::Tr("panel.material.reveal", "Reveal"),
+					Wui::Tr("panel.material.reveal.tooltip", "Select the saved material in Explorer."),
+					!m_Path.empty(), false, [&]{ RevealMaterialOnDisk(); }, "folder" },
+				{ "material.revert", Wui::Tr("panel.material.reload", "Reload"),
+				Wui::Tr("panel.material.revert.tooltip", "Discard unsaved edits and reload this file from disk."),
+				!m_Path.empty(), false, [&]{
+					if (m_Material->IsDirty() || HasPendingFieldInput())
+					{
+						m_ReloadOpen = true;
+						m_SaveAsSource = DraftAssetKey(m_Path);
+						m_SaveAsSerial = m_EditSerial;
+						ctx.SetModal(Wui::HashId("material.reload.modal"));
+					}
+					else ReloadMaterialDraft();
+				}, "reload" }
+			}, false, 3);
 
-		const std::string dirtyText = dirty ? Wui::Tr("panel.material.dirty", "* Unsaved changes")
+		const auto& name = m_Material->GetDesc().Name;
+		const bool dirty = m_Material->IsDirty();
+		const std::string state = dirty ? Wui::Tr("panel.material.dirty", "* Unsaved changes")
 			: Wui::Tr("panel.material.clean", "Saved");
-		const float dirtyWidth = std::min(rect.W, std::ceil(ctx.MeasureTextWidth(dirtyText, theme.FontSizeCaption)));
-		const float dirtyX = x + rect.W - dirtyWidth;
-		float dirtyY = actionY + (buttonH - theme.FontSizeCaption) * 0.5f;
-		if (actionX > dirtyX)
+		const std::string shared = Wui::Tr("panel.material.shared", "Shared asset") + " · " + path;
+		const float stateW = std::min(info.W, std::ceil(ctx.MeasureTextWidth(state, theme.FontSizeSmall)) + gap);
+		const Wui::WuiRect stateBox { info.X + info.W - stateW, y, stateW, buttonH };
+		const Wui::WuiRect nameBox { info.X, y, std::max(0.f, info.W - stateW - theme.Pad), buttonH };
+		if (nameBox.W > theme.Pad)
 		{
-			dirtyY = y + actionsHeight + gap;
-			actionsHeight += gap + theme.FontSizeCaption;
+			Wui::LiteralLabel(ctx, nameBox, name, theme.Text, theme.FontSizeBody);
+			Wui::Tooltip(ctx, nameBox, name + "\n" + shared);
 		}
-		const Wui::WuiRect dirtyRect { dirtyX, dirtyY, dirtyWidth, theme.FontSizeCaption };
-		Wui::Label(ctx, { dirtyRect.X, dirtyRect.Y },
-			EllipsizeToWidth(ctx, dirtyText, dirtyWidth, theme.FontSizeCaption),
-			dirty ? theme.Warning : theme.TextDisabled, theme.FontSizeCaption);
-		const std::string dirtyDoc = Wui::Tr("panel.material.dirty.tooltip",
-			"Unsaved changes are kept in memory until you press Save; the file on disk is unchanged.");
-		Wui::Tooltip(ctx, dirtyRect, dirtyDoc);
-		RegisterReadOnlyNode(Wui::HashId("material.dirty"),
-			Wui::Tr("panel.material.dirty.label", "Unsaved changes"), dirty ? "true" : "false",
-			dirtyRect, dirtyDoc);
+		if (stateW > theme.Pad)
+		{
+			Wui::LiteralLabel(ctx, stateBox, state, dirty ? theme.Warning : theme.TextMuted, theme.FontSizeSmall);
+			Wui::Tooltip(ctx, stateBox, state);
+		}
+		RegisterReadOnlyNode(Wui::HashId("material.name"), Wui::Tr("panel.material.name", "Material name"), name, nameBox, name);
+		RegisterReadOnlyNode(Wui::HashId("material.dirty"), Wui::Tr("panel.material.dirty.label", "Unsaved changes"),
+			dirty ? "true" : "false", stateBox, state);
+		y += buttonH + gap;
 
-		const std::string parentPath = m_Material->ParentPath();
-		const bool parentIsEngineDefault = parentPath.empty();
-		const bool parentMissing = m_Material->IsParentMissing();
-		const std::string parentText = parentIsEngineDefault
-			? Wui::Tr("panel.material.parent.engine", "Engine Default") : parentPath;
-		const float parentRowY = y + actionsHeight + gap;
-		const float parentRowH = theme.ControlHeight;
-		const std::string parentDoc = parentIsEngineDefault
-			? Wui::Tr("panel.material.parent.engine.tooltip",
-				"Inherits: Engine Default. Every field this file does not write comes from the "
-				"engine's built-in material.")
-			: (parentMissing
-				? Wui::Tr("panel.material.parent.missing.tooltip",
-					"Inherits: the declared parent could not be read — this material falls back to "
-					"the engine default and stays usable.")
-				: Wui::Tr("panel.material.parent.file.tooltip",
-					"Inherits: every field this file does not write comes from this parent material. "
-					"Open Parent Material keeps this draft in its own tab."));
-		const std::string openParentLabel = Wui::Tr("panel.material.parent.open",
-			"Open Parent Material");
-		const float openParentWidth = std::min(std::max(0.0f, rect.W - 60.0f),
-			std::ceil(ctx.MeasureTextWidth(openParentLabel, theme.FontSizeTitle)) + 2.0f * theme.Pad);
-		const Wui::WuiRect openParentRect { x + rect.W - openParentWidth - 4.0f, parentRowY,
-			openParentWidth, parentRowH };
-		const bool canOpenParent = !parentIsEngineDefault && !parentMissing
-			&& m_Material->ResolvedParent() != nullptr;
-		if (!parentIsEngineDefault)
+		// Keep source and target context separate from the document commands.
+		// Bind the target on open. A scene edit or selection change invalidates the menu.
+		const auto targetPopup = DocumentPopupId(m_PanelId, "material.target");
+		float endX = x + width;
+		if (ctx.IsPopupOpen(targetPopup) && (!validTarget || selected != m_AssignPressedTarget
+			|| host.SceneDocumentRevision() != m_AssignPressedRevision || !CheckAssignmentBinding(selected, true)))
 		{
-			if (ActionButton(ctx, Wui::HashId("material.parent.open"), openParentRect,
-				openParentLabel, parentDoc, canOpenParent, false, theme))
-				OpenParentMaterial(ctx, host);
+			ctx.ClosePopup(targetPopup);
+			m_Status = Wui::Tr("panel.material.assign.changed", "Selection changed. The asset was not applied.");
+			m_StatusIsError = true;
 		}
-		const float parentBudget = parentIsEngineDefault
-			? std::max(40.0f, rect.W - 8.0f)
-			: std::max(40.0f, openParentRect.X - x - 8.0f);
-		const std::string parentLine = Wui::Tr("material.parent.prefix", "Inherits:") + " "
-			+ parentText;
-		Wui::Label(ctx, { x, parentRowY + 5.0f },
-			EllipsizeToWidth(ctx, parentLine, parentBudget, 12.0f),
-			parentMissing ? theme.Danger : theme.TextMuted, 12.0f);
-		Wui::Tooltip(ctx, { x, parentRowY, parentBudget, parentRowH }, parentLine + "\n" + parentDoc);
-		RegisterReadOnlyNode(Wui::HashId("material.parent"),
-			Wui::Tr("panel.material.parent", "Inherits"), parentText,
-			{ x, parentRowY, parentBudget, parentRowH }, parentDoc);
-		float parentWarningHeight = 0.0f;
-		if (parentMissing)
+		if (validTarget)
 		{
-			const std::string warning = Wui::Tr("panel.material.parent.missing",
-				"Parent missing — using Engine Default:") + " " + parentPath + " — "
-				+ m_Material->ParentWarning();
-			const Wui::WuiRect warningRect { x, parentRowY + parentRowH + 2.0f,
-				std::max(40.0f, rect.W - 8.0f), kHeaderStatusHeight + 4.0f };
-			Wui::Label(ctx, { x, warningRect.Y }, EllipsizeToWidth(ctx, warning, warningRect.W, 11.0f),
-				theme.Danger, 11.0f);
-			RegisterReadOnlyNode(Wui::HashId("material.parent.warning"),
-				Wui::Tr("panel.material.parent.warning", "Parent missing"), warning, warningRect, warning);
-			Wui::Tooltip(ctx, warningRect, warning);
-			parentWarningHeight = warningRect.H + gap;
+			const std::string object = selected.HasComponent<TagComponent>()
+				? StringPool::Get().NameOf(selected.GetComponent<TagComponent>().Tag)
+				: std::to_string(static_cast<uint64_t>(selected.GetComponent<UUIDComponent>().ID));
+			const auto label = Wui::Tr("panel.material.apply_to", "Apply to") + " · " + object;
+			const float targetW = std::min(width * (small ? .40f : .34f),
+				Wui::DropdownButtonWidth(ctx, label, theme.FontSizeBody, 104.f));
+			const Wui::WuiRect box { endX - targetW, y, targetW, buttonH };
+			if (!ctx.IsPopupOpen(targetPopup))
+			{
+				m_AssignPressedTarget = selected;
+				m_AssignPressedRevision = host.SceneDocumentRevision();
+				CheckAssignmentBinding(selected, false);
+			}
+			DocumentMenu(ctx, theme, m_PanelId, "material.target", box, label, label, {
+				apply, useSaved,
+				{ "material.assign.undo", Wui::Tr("panel.material.assign.undo", "Undo Assign"),
+					Wui::Tr("panel.material.undo_assign_tip", "Undo this assignment while it is the latest scene command."),
+					CanUndoAssignment(host), false, [&]{ UndoAssign(host); }, "undo" },
+				{ "material.extract", Wui::Tr("panel.material.extract", "Extract from Selection"),
+					Wui::Tr("panel.material.extract_tip", "Create a material from the selected object."),
+					!readOnly && selected.IsValid(), false, [&]{
+						std::string detail;
+						m_StatusIsError = !host.OpenNewMaterialWizard(true, &detail);
+						m_Status = detail.empty() ? Wui::Tr("panel.material.extract", "Extract from Selection") : detail;
+					}, "variant" }
+			}, true, 2);
+			endX = box.X - theme.Pad;
 		}
-
-		const float lineY = parentRowY + parentRowH + gap + parentWarningHeight;
-		const MaterialDesc& desc = m_Material->GetDesc();
-		const std::string name = !desc.Name.empty() ? desc.Name : !m_TitleStem.empty()
-			? m_TitleStem : Wui::Tr("panel.material.untitled", "Material");
-		const float nameWidth = std::max(40.0f,
-			std::min(rect.W * 0.5f, ctx.MeasureTextWidth(name, 13.0f)));
-		Wui::Label(ctx, { x, lineY }, EllipsizeToWidth(ctx, name, nameWidth, 13.0f), theme.Text, 13.0f);
-		const std::string nameDoc = Wui::Tr("panel.material.name.tooltip",
-			"Material display name (the .wmat Name field). Asset identity is the file path; rename the file "
-			"in the Content Browser to change where it lives.");
-		Wui::Tooltip(ctx, { x, lineY, nameWidth, kHeaderTextHeight }, name + "\n" + nameDoc);
-		RegisterReadOnlyNode(Wui::HashId("material.name"),
-			Wui::Tr("panel.material.name", "Material name"), name,
-			{ x, lineY, nameWidth, kHeaderTextHeight }, nameDoc);
-		const float pathX = x + nameWidth + 10.0f;
-		if (pathX < x + rect.W - 60.0f)
+		const std::string lineage = (missing ? Wui::Tr("panel.material.parent.warning", "Parent missing")
+			: m_PreviewParentDraft ? Wui::Tr("panel.material.previewing_parent", "Previewing parent draft")
+			: Wui::Tr("panel.material.parent", "Inherits")) + " · " + parent;
+		float left = x;
+		if (hasParent)
 		{
-			const float pathWidth = rect.W - (pathX - x) - 6.0f;
-			const std::string pathText = m_Path.empty()
-				? Wui::Tr("panel.material.unsaved_new", "(unsaved new material)")
-				: m_Path;
-			Wui::Label(ctx, { pathX, lineY + 2.0f },
-				Wui::EllipsizeMiddleToWidth(ctx, pathText, pathWidth, 11.0f), theme.TextMuted, 11.0f);
-			const std::string pathDoc = Wui::Tr("panel.material.path.tooltip",
-				"Source asset path, relative to the project content root.");
-			Wui::Tooltip(ctx, { pathX, lineY, pathWidth, kHeaderTextHeight }, pathText + "\n" + pathDoc);
-			RegisterReadOnlyNode(Wui::HashId("material.path"),
-				Wui::Tr("panel.material.path", "Source path"), pathText,
-				{ pathX, lineY, pathWidth, kHeaderTextHeight }, pathDoc);
+			const float budget = std::max(0.f, endX - left - theme.Pad);
+			const auto stem = std::filesystem::u8path(parent).stem().u8string();
+			const float trialW = std::min(budget, keyW);
+			const float linkW = std::clamp(budget - trialW - gap, 0.f, std::min(192.f, scaled(openParent.Label + " · " + stem)));
+			const Wui::WuiRect link { left, y, linkW, buttonH };
+			const auto title = openParent.Label + " · " + stem;
+			if (ActionButton(ctx, Wui::HashId(openParent.Id), link,
+				EllipsizeToWidth(ctx, title, linkW - theme.Pad, theme.FontSizeTitle),
+				missing ? m_Material->ParentWarning() : lineage, openParent.Enabled, false, theme)) openParent.Run();
+			if (missing) RegisterReadOnlyNode(Wui::HashId("material.parent.warning"),
+				Wui::Tr("panel.material.parent.warning", "Parent missing"), lineage, link, m_Material->ParentWarning());
+			const Wui::WuiRect trial { left + linkW + gap, y, trialW, buttonH };
+			if (Wui::ToolbarCommand(ctx, Wui::HashId(preview.Id), trial, "preview", preview.Label,
+				preview.Label + "\n" + preview.Tip, theme, preview.Enabled, preview.Selected)) preview.Run();
+			left = trial.X + trial.W + theme.Pad;
 		}
-
-		const Wui::WuiRect titleRect { x, lineY, std::max(60.0f, rect.W - 2.0f), kHeaderTextHeight };
-		RegisterHeaderDrop(ctx, host, titleRect);
+		const Wui::WuiRect context { left, y, std::max(0.f, endX - left), buttonH };
+		const Wui::WuiRect full { x, y, width, buttonH };
+		const auto detail = shared + "\n" + lineage + (m_Status.empty() ? "" : "\n" + m_Status);
+		if (context.W > theme.Pad)
+		{
+			Wui::LiteralLabel(ctx, context, m_Status.empty() ? shared : m_Status,
+				m_StatusIsError ? theme.Danger : theme.TextMuted, theme.FontSizeSmall);
+			Wui::Tooltip(ctx, context, detail);
+		}
+		RegisterReadOnlyNode(Wui::HashId("material.path"), Wui::Tr("panel.material.path", "Source path"), path, full, detail);
+		RegisterReadOnlyNode(Wui::HashId("material.parent"), Wui::Tr("panel.material.parent", "Inherits"), parent, full, lineage);
+		RegisterReadOnlyNode(Wui::HashId("material.status"), Wui::Tr("panel.material.status", "Status"), m_Status, full, m_Status);
+		RegisterHeaderDrop(ctx, host, full);
 		TakeHeaderDrop(ctx, host);
-
-		float used = (lineY - rect.Y) + kHeaderTextHeight;
+		y += buttonH + gap;
 		if (m_Path.empty())
 		{
-			const Wui::WuiRect field { x, rect.Y + used + gap, rect.W - 8.0f, 22.0f };
+			const Wui::WuiRect field { x, y, width, buttonH };
 			NoteFocusOwningRect(field);
-			const std::string pathError = NewMaterialPathError(m_NewPathBuffer);
-			const std::string shownError = m_NewPathBuffer.empty()
-				? (m_NewPathAttempted ? pathError : std::string()) : pathError;
-			Wui::TextFieldEx(ctx, Wui::HashId("material.newpath"), field, m_NewPathBuffer, theme, shownError);
-			used += gap + 22.0f;
+			const auto id = Wui::HashId("material.newpath");
+			if (ctx.Focus() == id) ctx.SetTextInputActive(true);
+			Wui::TextFieldEx(ctx, id, field, m_NewPathBuffer, theme,
+				m_NewPathAttempted || !m_NewPathBuffer.empty() ? NewMaterialPathError(m_NewPathBuffer) : std::string());
+			y += buttonH + gap;
 		}
-		if (!m_Status.empty())
-		{
-			const Wui::WuiRect statusRect { x, rect.Y + used + gap,
-				std::max(20.0f, rect.W - 8.0f), kHeaderStatusHeight };
-			Wui::Label(ctx, { x, statusRect.Y }, EllipsizeToWidth(ctx, m_Status, rect.W - 8.0f, 11.0f),
-				m_StatusIsError ? theme.Danger : theme.TextMuted, 11.0f);
-			Wui::Tooltip(ctx, statusRect, m_Status);
-			RegisterReadOnlyNode(Wui::HashId("material.status"),
-				Wui::Tr("panel.material.status", "Status"), m_Status, statusRect,
-				Wui::Tr("panel.material.status.tooltip",
-					"Result of the most recent material action (open / save / reload / reveal)."));
-			used += gap + kHeaderStatusHeight;
-		}
-		return used;
+		return y - rect.Y;
 	}
 
 
 	//
 void MaterialEditorPanel::OpenShaderDocument(const std::string& path){
+		UnregisterAssetDraft();
 		std::string normalized = path;
 		std::replace(normalized.begin(), normalized.end(), '\\', '/');
 		if (normalized.empty())

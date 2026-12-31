@@ -7,6 +7,9 @@ struct World::SpriteAnimatorComponent
 struct World::TilemapComponent
 struct World::CircleRendererComponent
 struct World::MeshRendererComponent
+struct World::MaterialSlotParameter
+struct World::MaterialSlotRecord
+struct World::MaterialSlotOverridesComponent
 struct World::SkinnedMeshRendererComponent
 struct World::AnimationPlayerComponent
 struct World::HierarchyComponent

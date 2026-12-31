@@ -33,6 +33,15 @@ namespace World
 
 		Ref<Material> Load(const std::string& path, std::string* error = nullptr);
 		Ref<Material> Load(PathId path, std::string* error = nullptr);
+		// Uses a fresh resolver for the entire parent chain, including the leaf.
+		Ref<Material> LoadIndependent(const std::string& path, std::string* error = nullptr);
+		Ref<Material> CreateCopy(const Material& source, const std::string& name);
+		Ref<Material> CreateVariant(const Material& source, const Ref<Material>& savedParent,
+			const std::string& name, std::string* error = nullptr);
+		// nullptr means create exclusively. An update requires the exact bytes
+		// originally opened, the same asset identity and an unchanged parent chain.
+		bool SaveChecked(const Ref<Material>& material, const std::string& path,
+			const std::string* expectedBytes, std::string* error = nullptr);
 
 		Ref<Material> CreateDefault(const std::string& name = "New Material");
 
@@ -118,6 +127,7 @@ namespace World
 		};
 		Resolution Resolve(const std::string& key);
 		static void AdoptResolved(Material& target, const Material& source);
+		void RefreshDescendants(const std::string& path);
 
 		std::unordered_map<std::string, Ref<Material>> m_Cache;
 		std::unordered_map<std::string, std::string> m_Warnings;

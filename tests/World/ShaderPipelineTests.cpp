@@ -1,12 +1,20 @@
 #include "World/Core/Vfs/PackageProvider.h"
 #include "World/Core/Core.h"
 #include "World/Core/Log.h"
+#include "World/Core/WorldContext.h"
+#include "World/Renderer/FrameExtract.h"
+#include "World/Renderer/SceneRenderer.h"
+#include "World/Renderer/Texture/TextureLibrary.h"
+#include "World/Scene/Components.h"
+#include "World/Utils/Paths.h"
 #include "World/Renderer/MaterialLibrary.h"
 #include "World/Renderer/Renderer.h"
 #include "World/Renderer/Legacy/Gfx/RendererAPI.h"
 #include "World/Renderer/MaterialSurface.h"
 #include "World/Renderer/ShaderUtils.h"
 
+#include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstdlib>
 #include <cstdint>
@@ -113,12 +121,149 @@ namespace
 		return false;
 	}
 
+	// Use the same imported submeshes and material references as the model
+	// and cook suites. Extraction is CPU-only; no RHI initialization is needed.
+	void CheckSlotExtraction()
+	{
+		using namespace World;
+		const auto previousRoot = Paths::AssetRoot();
+		Paths::SetAssetRootOverride(WLD_TEST_ASSETPATH);
+		const std::string modelPath = "models/tests/D5Fixture.wmodel";
+		const auto model = Mesh::LoadWModel(modelPath);
+		CHECK(model && model->GetSubmeshes().size() == 2);
+		const auto& slots = model->GetMaterialSlots();
+		CHECK(slots.size() == 2 && !slots[0].empty() && !slots[1].empty());
+		const auto tex = MaterialLibrary::Get().Load(slots[0]);
+		const auto solid = MaterialLibrary::Get().Load(slots[1]);
+		CHECK(tex && solid && tex != solid);
+		CHECK(!tex->GetDesc().AlbedoTexture.empty());
+		auto& textures = TextureLibrary::Get();
+		const auto before = textures.InvalidationVersion();
+		textures.Invalidate(tex->GetDesc().AlbedoTexture);
+		CHECK(textures.InvalidatedSince(tex->GetDesc().AlbedoTexture, before));
+		CHECK(!textures.InvalidatedSince(solid->GetDesc().AlbedoTexture, before));
+		CHECK(!textures.InvalidatedSince(tex->GetDesc().AlbedoTexture, textures.InvalidationVersion()));
+
+		WorldContext context;
+		Scene scene(context);
+		SceneRenderer renderer, otherView;
+		std::array<Entity, 4> copies;
+		for (auto& entity : copies)
+		{
+			entity = Entity::CreateEntity(&scene, "Shared fixture");
+			entity.AddOrReplaceComponent<TransformComponent>();
+			entity.AddOrReplaceComponent<MeshRendererComponent>().Mesh = AssetRef::FromPath(modelPath);
+		}
+		const auto extract = [&]()
+		{
+			scene.RenderExtract().Clear();
+			renderer.ExtractScene(scene, 0.0f);
+		};
+		const auto findDraw = [&](Entity entity, int32_t slot) -> const FrameMeshDraw&
+		{
+			const auto& draws = scene.RenderExtract().Draws;
+			const auto match = std::find_if(draws.begin(), draws.end(), [&](const auto& draw)
+			{
+				return draw.Entity == static_cast<entt::entity>(entity) && draw.SourceMaterialSlot == slot;
+			});
+			CHECK(match != draws.end());
+			return *match;
+		};
+		extract();
+		CHECK(scene.RenderExtract().Draws.size() == 8);
+		for (auto entity : copies)
+		{
+			CHECK(findDraw(entity, 0).MaterialAsset == tex);
+			CHECK(findDraw(entity, 1).MaterialAsset == solid);
+		}
+
+		MaterialSlotOverride local;
+		local.ModelPath = modelPath;
+		BindMaterialSlot(local, 0, slots);
+		local.Patch.Overridden.Set(MaterialField::BlendMode);
+		local.Patch.Values.BlendMode = MaterialBlendMode::Masked;
+		local.Patch.Overridden.Set(MaterialField::Roughness);
+		local.Patch.Values.Roughness = solid->GetDesc().Roughness;
+		CHECK(SetMaterialSlots(copies.front(), { local }));
+		extract();
+		const FrameMeshDraw& target = findDraw(copies.front(), 0);
+		CHECK(target.MaterialAsset && target.MaterialAsset != tex);
+		CHECK(target.AlphaMasked && !target.Transparent && target.SourceMeshIndex == 0 && !target.SourceSkinned);
+		CHECK(target.MaterialAsset->GetDesc().Roughness == solid->GetDesc().Roughness);
+		CHECK(target.MaterialAsset->GetDesc().AlbedoTexture == tex->GetDesc().AlbedoTexture);
+		CHECK(findDraw(copies.front(), 1).MaterialAsset == solid);
+		for (size_t i = 1; i < copies.size(); ++i)
+		{
+			const auto& shared = findDraw(copies[i], 0);
+			CHECK(shared.MaterialAsset == tex && !shared.Transparent && !shared.AlphaMasked);
+			CHECK(findDraw(copies[i], 1).MaterialAsset == solid);
+			CHECK(shared.Entity != target.Entity);
+		}
+		const auto draft = CreateRef<Material>(*solid);
+		draft->SetBlendMode(MaterialBlendMode::Transparent);
+		{
+			SlotPreviewScope scope(&renderer, copies.front(), false, 0, 0, draft);
+			auto viewDraws = scene.RenderExtract().Draws;
+			size_t changed = 0;
+			for (auto& draw : viewDraws)
+			{
+				draw.ApplySlotPreview(&renderer, &scene);
+				if (draw.MaterialAsset != draft) continue;
+				CHECK(draw.Entity == target.Entity && draw.SourceMaterialSlot == 0);
+				CHECK(draw.Transparent && !draw.AlphaMasked);
+				++changed;
+			}
+			CHECK(changed == 1 && target.AlphaMasked && !target.Transparent);
+			auto untouched = target;
+			untouched.ApplySlotPreview(&otherView, &scene);
+			CHECK(untouched.MaterialAsset == target.MaterialAsset);
+			CHECK(!GetSlotPreview(&renderer, &scene, target.Entity, true, 0, 0));
+			CHECK(!GetSlotPreview(&renderer, &scene, target.Entity, false, 1, 0));
+		}
+		CHECK(!IsSlotPreviewView(&renderer, &scene));
+		const auto resolved = target.MaterialAsset;
+		extract();
+		CHECK(findDraw(copies.front(), 0).MaterialAsset == resolved);
+		CHECK(SetMaterialSlots(copies.front(), {}));
+		extract();
+		CHECK(findDraw(copies.front(), 0).MaterialAsset == tex);
+
+		// The real skin fixture has no material references. Its renderer
+		// assignment remains the base of a no-slot local override.
+		const std::string skinPath = "models/tests/D5SkinFixture.wmodel";
+		const auto skin = Mesh::LoadWModel(skinPath);
+		CHECK(skin && skin->GetVertexLayoutId() == Mesh::kVertexLayoutSkinned);
+		auto character = Entity::CreateEntity(&scene, "Skin fixture");
+		character.AddOrReplaceComponent<TransformComponent>();
+		auto& skinned = character.AddOrReplaceComponent<SkinnedMeshRendererComponent>();
+		skinned.Mesh = AssetRef::FromPath(skinPath);
+		skinned.Material = AssetRef::FromPath(slots[1]);
+		local.Skinned = true;
+		local.ModelPath = skinPath;
+		const int32_t skinSlot = !skin->GetSubmeshes().empty() && !skin->GetMaterialSlots().empty()
+			? skin->GetSubmeshes().front().MaterialSlot : -1;
+		BindMaterialSlot(local, skinSlot, skin->GetMaterialSlots());
+		local.Patch.Values.BlendMode = MaterialBlendMode::Additive;
+		CHECK(SetMaterialSlots(character, { local }));
+		extract();
+		const auto& skinnedDraw = findDraw(character, skinSlot);
+		CHECK(skinnedDraw.Skinned && skinnedDraw.SourceSkinned && skinnedDraw.Transparent && !skinnedDraw.AlphaMasked);
+		CHECK(skinnedDraw.MaterialAsset && skinnedDraw.MaterialAsset->GetDesc().BaseColor == solid->GetDesc().BaseColor);
+		CHECK(skinnedDraw.MaterialAsset->GetDesc().BlendMode == MaterialBlendMode::Additive);
+		Paths::SetAssetRootOverride(previousRoot);
+	}
+
 	// Check the actual packaged SPIR-V consumed by the driver. Follow each
 	// resource's variable -> pointer -> block -> array, so swapping two
 	// bindings cannot pass by preserving the same unordered list of strides.
-	enum class ClothStage { Deform, Velocity, VelocitySkinned, Surface };
+	enum class RendererStage
+	{
+		Deform, Velocity, VelocitySkinned, Surface,
+		MaskedPixel, ShadowPixel, ShadowStatic, ShadowSkinned, CustomPixel, CustomStatic, CustomSkinned,
+		CustomShadow, TexturedShadow
+	};
 
-	void CheckClothModule(const std::vector<uint8_t>& bytes, bool gl, ClothStage stage)
+	void CheckRendererModule(const std::vector<uint8_t>& bytes, bool gl, RendererStage stage)
 	{
 		uint32_t version = 0;
 		CHECK(SpirvLooksValid(bytes, &version));
@@ -129,7 +274,7 @@ namespace
 		std::map<uint32_t, U32Map> offsets;
 		std::vector<uint32_t> words(bytes.size() / 4);
 		std::memcpy(words.data(), bytes.data(), bytes.size());
-		bool workgroup = false, vertexId = false, vertexIndex = false, earlyDepth = false;
+		bool workgroup = false, vertexId = false, vertexIndex = false, earlyDepth = false, discard = false;
 		for (size_t at = 5; at < words.size();)
 		{
 			const auto* op = words.data() + at;
@@ -137,6 +282,11 @@ namespace
 			CHECK(count && count <= words.size() - at);
 			switch (op[0] & 0xffffu)
 			{
+				case 252:  // OpKill
+				case 4416: // OpTerminateInvocation
+				case 5380: // OpDemoteToHelperInvocation
+					discard = true;
+					break;
 				case 16: // OpExecutionMode LocalSize
 					if (count == 6 && op[2] == 17)
 						workgroup = op[3] == 64 && op[4] == 1 && op[5] == 1;
@@ -192,7 +342,26 @@ namespace
 			if (stride == 48) checkFields(elements.at(array), { 0, 16, 32 });
 			if (stride == 176) checkFields(elements.at(array), { 0, 64, 80, 96, 112 });
 		};
-		if (stage == ClothStage::Deform)
+		if (stage == RendererStage::MaskedPixel || stage == RendererStage::CustomPixel ||
+			stage == RendererStage::Surface)
+		{
+			// The preview selects a channel in LightCounts.z (byte 312). All
+			// colour paths must retain the scene layout and write the main MRT,
+			// including the generated ShowcaseMaterial and the cloth variant.
+			checkFields(blocks.at({ 0, 2 }), { 0, 256, 272, 288, 304, 320, 832, 848, 896, 928 });
+			uint32_t targets = 0;
+			for (const auto& [id, location] : locations)
+			{
+				if (storage.at(id) != 3u) continue; // Output
+				CHECK(location < 4u);
+				targets |= 1u << location;
+			}
+			CHECK(targets == 15u);
+			CHECK(blocks.count({ 2, 1 }) == 1); // engine albedo
+			if (stage != RendererStage::CustomPixel)
+				CHECK(blocks.count({ 2, 7 }) == 1); // built-in emissive map
+		}
+		if (stage == RendererStage::Deform)
 		{
 			CHECK(workgroup && blocks.size() == 6);
 			checkFields(blocks.at({ 0, 0 }), { 0 });
@@ -202,28 +371,61 @@ namespace
 			checkArray(0, 4, 16); // two float4s per current vertex
 			checkArray(0, 5, 80); // GpuVertexExt
 		}
-		else if (stage == ClothStage::Surface)
+		else if (stage == RendererStage::CustomShadow || stage == RendererStage::TexturedShadow)
 		{
-			CHECK(earlyDepth);
-			uint32_t targets = 0;
+			CHECK(discard && !earlyDepth);
+			// Only location zero exists in the directional and local shadow
+			// subpasses. Never bind the four-target colour stage here.
+			size_t outputs = 0;
 			for (const auto& [id, location] : locations)
 			{
-				if (storage.at(id) != 3u) continue; // Output
-				CHECK(location < 4u);
-				targets |= 1u << location;
+				if (storage.at(id) != 3u) continue;
+				CHECK(location == 0);
+				++outputs;
 			}
-			CHECK(targets == 15u);
+			CHECK(outputs == 1);
+			checkFields(blocks.at({ 1, 1 }), { 0, 64, 80, 96, 112, 128, 144, 160, 176, 192, 256 });
+			CHECK(blocks.count({ 1, 4 }) == 1); // annotated opacity or tint alpha
+			if (stage == RendererStage::TexturedShadow)
+				CHECK(blocks.count({ 2, World::ParamTextureBaseBinding() }) == 1);
+			CHECK(blocks.count({ 0, 3 }) == 0 && blocks.count({ 0, 13 }) == 0);
+		}
+		else if (stage == RendererStage::ShadowPixel || stage == RendererStage::MaskedPixel ||
+			stage == RendererStage::CustomPixel)
+		{
+			// An early depth commitment would make discarded holes opaque to
+			// picking and shadow receivers even when the colour looks right.
+			CHECK(discard && !earlyDepth);
+			checkFields(blocks.at({ 1, 1 }), { 0, 64, 80, 96, 112, 128, 144, 160, 176, 192, 256 });
+			if (stage == RendererStage::ShadowPixel)
+				CHECK(blocks.count({ 2, 1 }) == 1);
+			if (stage == RendererStage::CustomPixel)
+				CHECK(blocks.count({ 1, 4 }) == 1);
+		}
+		else if (stage == RendererStage::ShadowStatic || stage == RendererStage::ShadowSkinned ||
+			stage == RendererStage::CustomStatic || stage == RendererStage::CustomSkinned)
+		{
+			// One published surface VS must support both shadow atlas types.
 			checkFields(blocks.at({ 0, 2 }), { 0, 256, 272, 288, 304, 320, 832, 848, 896, 928 });
+			checkFields(blocks.at({ 0, 6 }), { 0, 1024 });
+			checkFields(blocks.at({ 1, 1 }), { 0, 64, 80, 96, 112, 128, 144, 160, 176, 192, 256 });
+			checkArray(1, 8, 80);
+			if (stage == RendererStage::ShadowSkinned || stage == RendererStage::CustomSkinned)
+				checkArray(1, 3, 176);
+		}
+		else if (stage == RendererStage::Surface)
+		{
+			CHECK(earlyDepth);
 			checkFields(blocks.at({ 0, 6 }), { 0, 1024 });
 			checkFields(blocks.at({ 1, 1 }), { 0, 64, 80, 96, 112, 128, 144, 160, 176, 192, 256 });
 			checkArray(0, 7, 16);  // light clusters
 			checkArray(0, 12, 80); // GpuLightEx
 			for (uint32_t binding : { 3u, 13u }) CHECK(blocks.count({ 0, binding }) == 1);
-			for (uint32_t binding : { 1u, 5u, 6u, 7u }) CHECK(blocks.count({ 2, binding }) == 1);
+			for (uint32_t binding : { 5u, 6u }) CHECK(blocks.count({ 2, binding }) == 1);
 		}
 		else
 		{
-			const bool skinned = stage == ClothStage::VelocitySkinned;
+			const bool skinned = stage == RendererStage::VelocitySkinned;
 			CHECK(vertexId == gl && vertexIndex == !gl);
 			CHECK(blocks.size() == (skinned ? 6u : 5u));
 			checkFields(blocks.at({ 0, 0 }), { 0, 64, 128 });
@@ -242,17 +444,17 @@ namespace
 		const fs::path engine = fs::path(WLD_WORLD_DIR) / "assets" / "shaders";
 		const auto source = root / "cloth-src", cooked = root / "cloth-cooked";
 		fs::create_directories(source / "PostProcess");
-		for (const char* file : { "ClothDeform.slang", "Renderer3D_Velocity.slang", "Renderer3D_Solid.slang",
+		for (const char* file : { "ClothDeform.slang", "Renderer3D_Velocity.slang", "Renderer3D_Solid.slang", "Renderer3D_Shadow.slang",
 			"PostProcess/LightingFroxelVolumetric.slang", "PostProcess/LightingBloom.slang" })
 			fs::copy_file(engine / file, source / file);
 		// A commented example must not turn a compute-only file into a graphics program.
 		std::ofstream(source / "ClothDeform.slang", std::ios::app) << "\n// void VSMain() {}\n/* void PSMain() {} */\n";
 		const auto vk = ShaderCompiler::BakeDirectory(source, cooked);
 		if (vk.Failed) throw std::runtime_error("cloth Vulkan cook failed: " + vk.Error);
-		CHECK(vk.Failed == 0 && vk.Shaders == 5 && vk.Artifacts == 15);
+		CHECK(vk.Failed == 0 && vk.Shaders == 6 && vk.Artifacts == 19);
 		const auto both = ShaderCompiler::BakeDistributionTargets(source, cooked);
 		if (both.Failed) throw std::runtime_error("cloth distribution cook failed: " + both.Error);
-		CHECK(both.Failed == 0 && both.Shaders == 5 && both.Artifacts == 30);
+		CHECK(both.Failed == 0 && both.Shaders == 6 && both.Artifacts == 38);
 		std::error_code ec;
 		const auto package = root / "cloth.wpak";
 		CHECK(World::Vfs::PackageProvider::BuildFromDirectory(cooked, package, ec));
@@ -268,10 +470,14 @@ namespace
 				CHECK(SpirvLooksValid(bytes, nullptr));
 				return bytes;
 			};
-			CheckClothModule(load("assets/shaders/ClothDeform.slang", "CSMain"), gl, ClothStage::Deform);
-			CheckClothModule(load("assets/shaders/Renderer3D_Solid.slang", "PSCloth"), gl, ClothStage::Surface);
-			CheckClothModule(load("assets/shaders/Renderer3D_Velocity.slang", "VSMain"), gl, ClothStage::Velocity);
-			CheckClothModule(load("assets/shaders/Renderer3D_Velocity.slang", "VSMainSkinned"), gl, ClothStage::VelocitySkinned);
+			CheckRendererModule(load("assets/shaders/ClothDeform.slang", "CSMain"), gl, RendererStage::Deform);
+			CheckRendererModule(load("assets/shaders/Renderer3D_Solid.slang", "PSMain"), gl, RendererStage::MaskedPixel);
+			CheckRendererModule(load("assets/shaders/Renderer3D_Shadow.slang", "PSMain"), gl, RendererStage::ShadowPixel);
+			CheckRendererModule(load("assets/shaders/Renderer3D_Shadow.slang", "VSMain"), gl, RendererStage::ShadowStatic);
+			CheckRendererModule(load("assets/shaders/Renderer3D_Shadow.slang", "VSMainSkinned"), gl, RendererStage::ShadowSkinned);
+			CheckRendererModule(load("assets/shaders/Renderer3D_Solid.slang", "PSCloth"), gl, RendererStage::Surface);
+			CheckRendererModule(load("assets/shaders/Renderer3D_Velocity.slang", "VSMain"), gl, RendererStage::Velocity);
+			CheckRendererModule(load("assets/shaders/Renderer3D_Velocity.slang", "VSMainSkinned"), gl, RendererStage::VelocitySkinned);
 			load("assets/shaders/PostProcess/LightingFroxelVolumetric.slang", "CSIntegrateSlices");
 			load("assets/shaders/PostProcess/LightingBloom.slang", "PSUpsample");
 		}
@@ -314,6 +520,10 @@ int main()
 				"shaders/Foo.VSMain.gl.spv");
 			CHECK(World::MaterialLibrary::SurfaceArtifactBasePath("shaders/Glass.slang") ==
 				"shaders/surface/shaders/Glass");
+			CHECK(World::MaterialLibrary::SurfaceArtifactLogicalPath("shaders/Glass.slang", World::kSurfaceShadowEntryPoint, true) ==
+				"shaders/surface/shaders/Glass.PSShadow.gl.spv");
+			CHECK(World::MaterialLibrary::SurfaceArtifactLogicalPath("shaders/Glass.slang", World::kSurfaceShadowEntryPoint, false) ==
+				"shaders/surface/shaders/Glass.PSShadow.spv");
 			CHECK(World::MaterialLibrary::SurfaceArtifactLogicalPath("shaders/Glass.slang", "PSMain", false) ==
 				"shaders/surface/shaders/Glass.PSMain.spv");
 			CHECK(World::MaterialLibrary::SurfaceArtifactLogicalPath("shaders/Glass.slang", "VSMainSkinned", true) ==
@@ -357,6 +567,7 @@ int main()
 			return 1;
 		}
 
+		CheckSlotExtraction();
 		TempDir temp;
 		CheckClothCook(temp.path);
 		const std::filesystem::path sourceDir = temp.path / "assets" / "shaders";
@@ -418,6 +629,9 @@ int main()
 			CHECK(MaterialSurfaceCompiler::ToolInvocationCount() == toolRunsAfterMinimal);
 			CHECK(MaterialSurfaceCompiler::CacheHitCount() == hitsAfterMinimal + 1);
 			CHECK(minimalSecond.Artifact.Bytecode == minimalFirst.Artifact.Bytecode);
+			CHECK(!minimalFirst.Artifact.ShadowBytecode.empty());
+			CHECK(minimalFirst.Artifact.ShadowBytecode != minimalFirst.Artifact.Bytecode);
+			CHECK(minimalSecond.Artifact.ShadowBytecode == minimalFirst.Artifact.ShadowBytecode);
 
 			const std::filesystem::path cachedSpv =
 				std::filesystem::path(WLD_INTERMEDIATE_DIR) / "SurfaceShaderCache" /
@@ -429,6 +643,17 @@ int main()
 			CHECK(minimalRecompiled.Success);
 			CHECK(!minimalRecompiled.CacheHit);
 			CHECK(minimalRecompiled.Artifact.Bytecode == minimalFirst.Artifact.Bytecode);
+			CHECK(minimalRecompiled.Artifact.ShadowBytecode == minimalFirst.Artifact.ShadowBytecode);
+			const auto cachedShadow = cachedSpv.parent_path() / "shadow.spv";
+			CHECK(std::filesystem::remove(cachedShadow, removeEc));
+			const auto missingShadow = MaterialSurfaceCompiler::CompileSurface(minimalSource, "m4s1-minimal");
+			CHECK(missingShadow.Success && !missingShadow.CacheHit);
+			CHECK(missingShadow.Artifact.ShadowBytecode == minimalFirst.Artifact.ShadowBytecode);
+			// A valid SPIR-V module with the wrong fragment outputs is not a hit.
+			std::filesystem::copy_file(cachedSpv, cachedShadow, std::filesystem::copy_options::overwrite_existing);
+			const auto wrongShadow = MaterialSurfaceCompiler::CompileSurface(minimalSource, "m4s1-minimal");
+			CHECK(wrongShadow.Success && !wrongShadow.CacheHit);
+			CHECK(wrongShadow.Artifact.ShadowBytecode == minimalFirst.Artifact.ShadowBytecode);
 
 			CHECK(minimalFirst.Artifact.VertexStages.size() == 3);
 			const auto sameVertexStages = [](const std::vector<World::SurfaceVertexStage>& left,
@@ -465,11 +690,11 @@ int main()
 					MaterialSurfaceCompiler::CompileSurface(minimalSource, vsCachePermutation);
 				CHECK(vsCacheFirst.Success);
 				const size_t toolsAfterFirstVsCache = MaterialSurfaceCompiler::ToolInvocationCount();
-				CHECK(toolsAfterFirstVsCache == toolsBeforeVsCache + 4);
+				CHECK(toolsAfterFirstVsCache == toolsBeforeVsCache + 5);
 				const World::SurfaceCompileResult vsCacheSecond =
 					MaterialSurfaceCompiler::CompileSurface(editedSource, vsCachePermutation);
 				CHECK(vsCacheSecond.Success);
-				CHECK(MaterialSurfaceCompiler::ToolInvocationCount() == toolsAfterFirstVsCache + 1);
+				CHECK(MaterialSurfaceCompiler::ToolInvocationCount() == toolsAfterFirstVsCache + 2);
 				CHECK(sameVertexStages(vsCacheSecond.Artifact.VertexStages, vsCacheFirst.Artifact.VertexStages));
 				CHECK(vsCacheSecond.Artifact.Bytecode != vsCacheFirst.Artifact.Bytecode);
 				std::printf("World.ShaderPipeline: M4-S3 vertex stages=%zu (compiler runs: first=%zu, edited=%zu)\n",
@@ -565,13 +790,14 @@ int main()
 				CHECK(openGlTarget.Artifact.VertexStages.size() == 3);
 				CHECK(openGlTarget.Artifact.CacheKey != minimalFirst.Artifact.CacheKey);
 				CHECK(openGlTarget.Artifact.Bytecode != minimalFirst.Artifact.Bytecode);
-				CHECK(MaterialSurfaceCompiler::ToolInvocationCount() == toolRunsBeforeOpenGL + 4);
+				CHECK(MaterialSurfaceCompiler::ToolInvocationCount() == toolRunsBeforeOpenGL + 5);
 				const World::SurfaceCompileResult openGlCached =
 					MaterialSurfaceCompiler::CompileSurface(minimalSource, openGlPermutation,
 						SurfaceShaderBackend::OpenGLSpirV);
 				CHECK(openGlCached.Success && openGlCached.CacheHit);
 				CHECK(openGlCached.Artifact.Bytecode == openGlTarget.Artifact.Bytecode);
-				CHECK(MaterialSurfaceCompiler::ToolInvocationCount() == toolRunsBeforeOpenGL + 4);
+				CHECK(openGlCached.Artifact.ShadowBytecode == openGlTarget.Artifact.ShadowBytecode);
+				CHECK(MaterialSurfaceCompiler::ToolInvocationCount() == toolRunsBeforeOpenGL + 5);
 			}
 
 			std::printf("World.ShaderPipeline: M4-S1 cache hits=%zu misses=%zu tool=%zu\n",
@@ -1084,6 +1310,17 @@ int main()
 			CHECK(showcaseOpenGl.Artifact.Backend == "opengl-spirv");
 			CHECK(showcaseOpenGl.Artifact.VertexStages.size() == 3);
 			CHECK(showcaseOpenGl.Artifact.Bytecode != showcaseVulkan.Artifact.Bytecode);
+			for (const bool gl : { false, true })
+			{
+				const auto& artifact = gl ? showcaseOpenGl.Artifact : showcaseVulkan.Artifact;
+				CheckRendererModule(artifact.Bytecode, gl, RendererStage::CustomPixel);
+				CheckRendererModule(artifact.ShadowBytecode, gl, RendererStage::CustomShadow);
+				const auto* solid = artifact.FindVertexStage("VSMain");
+				const auto* skin = artifact.FindVertexStage("VSMainSkinned");
+				CHECK(solid && skin);
+				CheckRendererModule(solid->Bytecode, gl, RendererStage::CustomStatic);
+				CheckRendererModule(skin->Bytecode, gl, RendererStage::CustomSkinned);
+			}
 			uint32_t showcaseGlVersion = 0;
 			std::memcpy(&showcaseGlVersion, showcaseOpenGl.Artifact.Bytecode.data() + 4,
 				sizeof(showcaseGlVersion));
@@ -1343,6 +1580,8 @@ Surface Evaluate(MaterialInputs input)
 						starterSrc, sParams, permKey, backend);
 					CHECK(comp.Success);
 					CHECK(!comp.Artifact.Bytecode.empty());
+					CheckRendererModule(comp.Artifact.ShadowBytecode, backend == SurfaceShaderBackend::OpenGLSpirV,
+						RendererStage::TexturedShadow);
 					if (backend == SurfaceShaderBackend::OpenGLSpirV)
 						CHECK(!SpirvHasSeparateSamplerType(comp.Artifact.Bytecode));
 				}

@@ -124,7 +124,8 @@ namespace World
 		const char* const kReservedParamNames[] = {
 			"Surface", "MaterialInputs", "SurfaceVSInput", "SurfaceVSOutput",
 			"SurfaceInstancedInput", "SurfaceSkinnedInput", "SurfacePSOutput", "GpuLight",
-			"VSMain", "VSMainInstanced", "VSMainSkinned", "PSMain", "Evaluate",
+			"VSMain", "VSMainInstanced", "VSMainSkinned", "PSMain", "PSShadow",
+			"WeApplySurfaceAlphaTest", "Evaluate",
 			"MakeDefaultSurface", "BuildVSOutput", "BuildMaterialInputs",
 			"ResolveShadingNormal", "EvaluateEngineLighting", "ApplyEngineFog",
 			"WeLinearizeColor", "WeDefaultNormal", "ComputeSkinPalette",
@@ -1709,15 +1710,15 @@ namespace World
 			if (actual[index].Name != expected[index].Name)
 				return false;
 			const MaterialParamDecl* decl = FindParamDecl(table, actual[index].Name);
-			if (!decl)
-				return actual[index].Value == expected[index].Value;
+			if (actual[index].Value == expected[index].Value) continue;
+			if (!decl) return false;
 			std::string actualValue;
 			std::string expectedValue;
 			std::string reason;
 			if (!NormalizeParamValue(decl->Type, actual[index].Value, &actualValue, &reason)
 				|| !NormalizeParamValue(decl->Type, expected[index].Value, &expectedValue, &reason))
 			{
-				return actual[index].Value == expected[index].Value;
+				return false;
 			}
 			if (actualValue != expectedValue)
 				return false;

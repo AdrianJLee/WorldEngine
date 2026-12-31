@@ -1,11 +1,15 @@
 #include "wldpch.h"
 #include "World/Level/Runtime/StreamableChunk.h"
+#include "World/Core/Log.h"
+#include "World/Gameplay/Prefab/Prefab.h"
 #include "World/Scene/Entity.h"
 #include "World/Scene/Components.h"
 #include "World/Scene/SceneSerializer.h"
 #include <fstream>
 #include <glm/gtc/quaternion.hpp>
 #include <vector>
+#include <unordered_set>
+#include <stdexcept>
 
 namespace World::Level
 {
@@ -19,6 +23,19 @@ namespace World::Level
 		std::vector<Entity> SpawnedEntities;
 		std::vector<std::string> DocumentYaml;
 		Scene* ActiveScene{ nullptr };
+
+		void Release()
+		{
+			for (auto& entity : SpawnedEntities)
+			{
+				if (!entity.IsValid()) continue;
+				ActiveScene->RemovePrefabInstance(entity);
+				Entity::DestroyEntity(ActiveScene, entity);
+			}
+			SpawnedEntities.clear();
+			ActiveScene = nullptr;
+			State = ChunkState::MemoryReady;
+		}
 	};
 
 	StreamableChunk::StreamableChunk()
@@ -28,17 +45,7 @@ namespace World::Level
 
 	StreamableChunk::~StreamableChunk()
 	{
-		if (m_Impl && m_Impl->ActiveScene && !m_Impl->SpawnedEntities.empty())
-		{
-			for (auto& ent : m_Impl->SpawnedEntities)
-			{
-				if (ent.IsValid())
-				{
-					Entity::DestroyEntity(m_Impl->ActiveScene, ent);
-				}
-			}
-			m_Impl->SpawnedEntities.clear();
-		}
+		if (m_Impl && m_Impl->ActiveScene) m_Impl->Release();
 	}
 
 	bool StreamableChunk::LoadFromFile(const std::filesystem::path& chunkPath, std::string* outError)
@@ -126,6 +133,12 @@ namespace World::Level
 		m_Impl->DocumentYaml.assign(m_Impl->RecordCount, std::string());
 		if (m_Impl->Header.DocumentSize > 0 && m_Impl->RecordCount > 0)
 		{
+			const auto& header = m_Impl->Header;
+			const auto tableSize = m_Impl->RecordCount * sizeof(ChunkDocumentEntry);
+			if (header.DocumentOffset > bytes.size() || header.DocumentSize > bytes.size() - header.DocumentOffset ||
+				tableSize > header.DocumentSize)
+				return fail("Invalid chunk document section");
+			const auto sectionEnd = header.DocumentOffset + header.DocumentSize;
 			std::vector<uint8_t> tableBytes;
 			if (!readRange(m_Impl->Header.DocumentOffset,
 					m_Impl->RecordCount * sizeof(ChunkDocumentEntry), "document table", &tableBytes))
@@ -137,8 +150,13 @@ namespace World::Level
 			for (size_t r = 0; r < documents.size(); ++r)
 			{
 				const ChunkDocumentEntry& entry = documents[r];
+				if (entry.EntityUUID != m_Impl->Records[r].EntityUUID)
+					return fail("Chunk entity and document IDs differ");
 				if (entry.Size == 0)
 					continue;
+				if (entry.Offset < header.DocumentOffset + tableSize || entry.Offset > sectionEnd ||
+					entry.Size > sectionEnd - entry.Offset)
+					return fail("Chunk entity document is outside its section");
 				std::vector<uint8_t> textBytes;
 				if (!readRange(entry.Offset, entry.Size, "entity document", &textBytes))
 					return false;
@@ -163,6 +181,7 @@ namespace World::Level
 
 	void StreamableChunk::OnActivateWithDelta(Scene& targetScene, const DeltaStateRegistry* deltaState)
 	{
+		if (m_Impl->ActiveScene || m_Impl->State != ChunkState::MemoryReady) return;
 		m_Impl->ActiveScene = &targetScene;
 		m_Impl->State = ChunkState::Registering;
 
@@ -184,9 +203,76 @@ namespace World::Level
 
 		if (hasDocuments)
 		{
-			SceneSerializer::AppendEntityDocuments(targetScene, m_Impl->DocumentYaml, &skip,
-				&m_Impl->SpawnedEntities, nullptr);
-			SceneSerializer::FinalizeEntityImport(targetScene);
+			auto& registry = targetScene.GetRegistry();
+			std::unordered_set<entt::entity> before;
+			std::unordered_set<uint64_t> existing;
+			std::vector<std::string> sparse;
+			bool snapshot = false;
+			const auto collectStaged = [&]()
+			{
+				if (!snapshot) return;
+				for (const auto handle : registry.view<UUIDComponent>())
+					if (!before.count(handle)) m_Impl->SpawnedEntities.emplace_back(&targetScene, handle);
+				snapshot = false;
+			};
+			try
+			{
+				// A template can gain new descendants after an instance was saved.
+				// Track all handles created by staging, including those absent from
+				// the old local-ID map. Never assume ownership of a resident root.
+				for (size_t i = 0; i < m_Impl->DocumentYaml.size(); ++i)
+				{
+					const auto& doc = m_Impl->DocumentYaml[i];
+					Gameplay::PendingPrefabInstanceRecord block;
+					if (skip[i] || !SceneSerializer::ReadPrefabBlock(doc, &block) ||
+						(block.EntityMapping.empty() && block.EntityUuids.empty())) continue;
+					if (!snapshot)
+					{
+						for (const auto handle : registry.view<UUIDComponent>())
+						{
+							before.insert(handle);
+							existing.insert(static_cast<uint64_t>(registry.get<UUIDComponent>(handle).ID));
+						}
+						snapshot = true;
+					}
+					skip[i] = 1;
+					if (existing.count(block.RootUuid)) continue;
+					if (block.RootUuid != m_Impl->Records[i].EntityUUID)
+						throw std::runtime_error("Sparse prefab root differs from chunk record");
+					for (const auto& pair : block.EntityMapping)
+						if (existing.count(pair.second)) throw std::runtime_error("Prefab child UUID already loaded");
+					for (const auto uuid : block.EntityUuids)
+						if (existing.count(uuid)) throw std::runtime_error("Prefab child UUID already loaded");
+					std::string error;
+					if (!Gameplay::StagePrefabDocument(targetScene, doc, {}, &error)) throw std::runtime_error(error);
+					sparse.push_back(doc);
+				}
+				collectStaged();
+				std::string error;
+				if (!sparse.empty() && SceneSerializer::MergeEntityDocuments(targetScene, sparse, true, &error) != sparse.size())
+					throw std::runtime_error("Failed to merge staged prefab: " + error);
+				SceneSerializer::AppendEntityDocuments(targetScene, m_Impl->DocumentYaml, &skip,
+					&m_Impl->SpawnedEntities, &error);
+				if (!error.empty()) throw std::runtime_error(error);
+				if (deltaState && !sparse.empty())
+				{
+					auto& owned = m_Impl->SpawnedEntities;
+					owned.erase(std::remove_if(owned.begin(), owned.end(), [&](Entity entity)
+					{
+						if (!deltaState->IsDestroyed(static_cast<uint64_t>(entity.GetComponent<UUIDComponent>().ID))) return false;
+						Entity::DestroyEntity(&targetScene, entity);
+						return true;
+					}), owned.end());
+				}
+				SceneSerializer::FinalizeEntityImport(targetScene);
+			}
+			catch (const std::exception& exception)
+			{
+				collectStaged();
+				m_Impl->Release();
+				WLD_CORE_ERROR("Chunk {0} could not activate: {1}", m_Impl->Header.ChunkID, exception.what());
+				return;
+			}
 		}
 		else
 		{
@@ -215,17 +301,9 @@ namespace World::Level
 
 	void StreamableChunk::OnDeactivate(Scene& targetScene)
 	{
+		if (m_Impl->ActiveScene != &targetScene) return;
 		m_Impl->State = ChunkState::Unregistering;
-		for (auto& ent : m_Impl->SpawnedEntities)
-		{
-			if (ent.IsValid())
-			{
-				Entity::DestroyEntity(&targetScene, ent);
-			}
-		}
-		m_Impl->SpawnedEntities.clear();
-		m_Impl->ActiveScene = nullptr;
-		m_Impl->State = ChunkState::MemoryReady;
+		m_Impl->Release();
 	}
 
 	const ChunkHeader& StreamableChunk::GetHeader() const { return m_Impl->Header; }

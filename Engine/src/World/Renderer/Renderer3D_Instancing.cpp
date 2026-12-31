@@ -33,8 +33,11 @@ bool UploadInstances(State& state, uint32_t slot, const glm::mat4* transforms, c
 				batch[index].Row2 = glm::row(transform, 2);
 				batch[index].Row3 = glm::row(transform, 3);
 				batch[index].Color = colors ? colors[index] : glm::vec4(1.0f);
-				batch[index].EntityId = glm::vec4(
-					static_cast<float>(entityIds ? entityIds[index] : -1), 0.0f, 0.0f, 0.0f);
+				// Carry all 32 bits, including the entity generation. Float32
+				// cannot exactly represent a packed generation and index.
+				const uint32_t id = static_cast<uint32_t>(entityIds ? entityIds[index] : -1);
+				batch[index].EntityId = glm::vec4(static_cast<float>(id & 0xffffu),
+					static_cast<float>(id >> 16u), 0.0f, 0.0f);
 			}
 			*outOffset = static_cast<uint64_t>(state.InstanceCursor) * sizeof(InstanceData);
 			state.InstanceBuffers[slot]->SetData(batch.data(), batch.size() * sizeof(InstanceData), *outOffset);
@@ -107,6 +110,7 @@ uint32_t Renderer3D::SubmitInstanced(const Ref<Mesh>& mesh, uint32_t submeshInde
 		uniforms.PrevModel = glm::mat4(1.0f);
 		uniforms.EntityId = { -1, 0, 0, 0 };
 		FillMaterialObjectUniforms(uniforms, desc, nullptr, cached->second, false);
+		if (!desc) uniforms.MetallicRoughness.y = 0.25f;
 		WriteObjectUniformsEx(state, slot, index, uniforms,
 			state.ObjectUniformBuffers[slot][index], state.ObjectSets[slot][index],
 			state.DefaultPaletteBuffer, surface.ParamBuffer, &cached->second, nullptr);
@@ -132,7 +136,7 @@ uint32_t Renderer3D::SubmitShadowInstanced(const Ref<Mesh>& mesh, uint32_t subme
 		const bool wholeMesh = submeshIndex == UINT32_MAX;
 		if (!wholeMesh && submeshIndex >= mesh->GetSubmeshes().size())
 			return 0;
-		if (state.ShadowObjectIndex >= kObjectsPerFrame)
+		if (state.ShadowObjectIndex >= kShadowUploads)
 			return 0;
 		EnsureMeshBuffersFor(state, mesh);
 		const auto cached = state.MeshCache.find(mesh.get());
@@ -230,14 +234,10 @@ void Renderer3D::EndScene(){
 
 void Renderer3D::InvalidateMaterialCache(){
 		State& state = GetState();
+		Renderer::QueueRelease([materials = std::move(state.MaterialCache),
+			surfaces = std::move(state.SurfaceCache)] {});
 		state.MaterialCache.clear();
 		state.SurfaceCache.clear();
-		state.PendingMaterialUpdates.clear();
-		state.PendingMaterialSlots.clear();
-		state.PendingMaterialNonBlocking.clear();
-		state.PendingSurfaceUpdates.clear();
-		state.PendingSurfaceSlots.clear();
-		state.PendingSurfaceNonBlocking.clear();
 		TextureLibrary::Get().Clear();
 	}
 

@@ -1,6 +1,8 @@
 #include "World/Core/Core.h"
 #include "World/Core/StringPool.h"
 #include "World/Core/WorldContext.h"
+#include "World/Core/Vfs/DirectoryProvider.h"
+#include "World/Asset/WModelIO.h"
 #include "World/Gameplay/Prefab/Prefab.h"
 #include "World/Level/Authoring/LevelPackage.h"
 #include "World/Utils/Paths.h"
@@ -8,6 +10,7 @@
 #include "World/Scene/Hierarchy.h"
 #include "World/Scene/Scene.h"
 #include "World/Scene/SceneSerializer.h"
+#include "World/Scene/MaterialSlotOverrides.h"
 
 #include <cstdio>
 #include <filesystem>
@@ -50,6 +53,124 @@ int main()
 		using namespace World::Gameplay;
 
 		WorldContext context;
+		{
+			namespace fs = std::filesystem;
+			const auto assets = fs::temp_directory_path() /
+				("worldengine-prefab-slots-" + std::to_string(static_cast<uint64_t>(UUID())));
+			const auto mounted = assets / "mounted";
+			const std::string logical = "prefabs/SlotPair.wprefab";
+			const auto file = assets / logical;
+			const auto entry = assets / "scenes" / "SlotPair.wlevel";
+			const fs::path example = "templates/project-example/assets/prefabs/ExampleCube.wprefab";
+			fs::create_directories(file.parent_path());
+			std::string error;
+			Asset::WModelData model;
+			CHECK(Asset::WModelIO::ReadFile("tests/fixtures/content/models/tests/D5Fixture.wmodel", model, &error));
+			CHECK(model.MaterialSlots.size() == 2);
+			Scene original(context);
+			auto root = InstantiateFromFile(example, original).Root;
+			CHECK(root);
+			auto child = InstantiateFromFile(example, original, root).Root;
+			CHECK(child);
+			const std::string modelPath = "models/tests/D5Fixture.wmodel";
+			child.GetComponent<MeshRendererComponent>().Mesh = AssetRef::FromPath(modelPath);
+			MaterialSlotOverride entire;
+			entire.Patch.Overridden.Set(MaterialField::Roughness);
+			entire.Patch.Values.Roughness = 0.34f;
+			entire.Patch.Overridden.Set(MaterialField::Metallic);
+			entire.Patch.Values.Metallic = 0.92f;
+			CHECK(SetMaterialSlots(root, {entire}));
+			CHECK(FindMaterialSlot(root, false, 0, -1, "", {}));
+			MaterialSlotOverride first = entire;
+			first.ModelPath = modelPath;
+			BindMaterialSlot(first, 0, model.MaterialSlots);
+			first.Patch.Overridden.Set(MaterialField::AlbedoTexture);
+			first.Patch.Values.AlbedoTexture = "models/tests/textures/D5Fixture_0.wtex";
+			CHECK(SetMaterialSlots(child, {first}));
+			CHECK(SaveFromScene(original, root, file, &error));
+			Scene placed(context);
+			auto instance = InstantiateFromFile(file, placed);
+			CHECK(instance.IsValid() && instance.EntityCount == 2);
+			auto placedRoot = instance.Root;
+			auto placedChild = Entity(&placed, Hierarchy::ChildrenOf(placed.GetRegistry(), placedRoot).at(0));
+			const auto rootId = static_cast<uint64_t>(placedRoot.GetComponent<UUIDComponent>().ID);
+			const auto childId = static_cast<uint64_t>(placedChild.GetComponent<UUIDComponent>().ID);
+			auto& record = placed.AddPrefabInstance(logical, placedRoot);
+			auto rootLayer = GetMaterialSlots(placedRoot).at(0);
+			rootLayer.Patch.Overridden.Clear(MaterialField::Metallic);
+			CHECK(SetMaterialSlots(placedRoot, {rootLayer}));
+			auto childLayer = GetMaterialSlots(placedChild).at(0);
+			childLayer.Patch.Values.AlbedoTexture.clear();
+			MaterialSlotOverride added;
+			added.ModelPath = modelPath;
+			BindMaterialSlot(added, 1, model.MaterialSlots);
+			added.MaterialPath = "materials/examples/ShowcaseMaterial.wmat";
+			added.Patch.Params.push_back({"uvScale", "2, 3"});
+			added.Patch.ParamBindings["uvScale"] = {"shaders/examples/ShowcaseMaterial.slang", ParamType::Vec2};
+			CHECK(SetMaterialSlots(placedChild, {childLayer, added}));
+			Level::LevelPackage saved;
+			saved.SetEntryPath(entry);
+			saved.CaptureFromScene(placed, "SlotPair", 64);
+			CHECK(saved.GetEntityCount() == 1 && record.SparsePlacement && record.EntityMapping.size() == 2);
+			const auto& document = saved.GetEntity(0).DocumentYaml;
+			CHECK(document.find("Roughness") == std::string::npos);
+			CHECK(document.find("RemovedFields") != std::string::npos && document.find("uvScale") != std::string::npos);
+			CHECK(saved.Save(entry, &error));
+
+			// Apply independent edits to the template. The instance must inherit
+			// both changed roughness values while keeping the clear and removals.
+			entire.Patch.Values.Roughness = 0.60f;
+			first.Patch.Values.Roughness = 0.60f;
+			CHECK(SetMaterialSlots(root, {entire}));
+			CHECK(SetMaterialSlots(child, {first}));
+			CHECK(SaveFromScene(original, root, file, &error));
+			const auto previousRoot = Paths::AssetRoot();
+			Paths::SetAssetRootOverride(assets);
+			CHECK(ApplyPrefabChanges(record, placed, &error));
+			CHECK(GetMaterialSlots(placedRoot).at(0).Patch.Values.Roughness == 0.60f);
+			CHECK(!GetMaterialSlots(placedRoot).at(0).Patch.Overridden.Has(MaterialField::Metallic));
+			CHECK(GetMaterialSlots(placedChild).size() == 2);
+			CHECK(RevertInstance(record, placed));
+			CHECK(GetMaterialSlots(placedRoot).at(0).Patch.Overridden.Has(MaterialField::Metallic));
+			CHECK(GetMaterialSlots(placedChild).size() == 1);
+			Paths::SetAssetRootOverride(previousRoot);
+
+			// Only the VFS mount can supply the prefab on this independent load.
+			fs::create_directories((mounted / logical).parent_path());
+			fs::rename(file, mounted / logical);
+			WorldContext reloadContext;
+			const auto mount = reloadContext.Vfs().Mount("slot-template", std::make_shared<Vfs::DirectoryProvider>(mounted), 10);
+			Level::LevelPackage reloaded;
+			CHECK(reloaded.Load(entry, &error));
+			auto restored = reloaded.Instantiate(reloadContext);
+			CHECK(restored && restored->PrefabInstances().size() == 1);
+			auto restoredRoot = restored->GetEntityByUUID(rootId);
+			auto restoredChild = restored->GetEntityByUUID(childId);
+			CHECK(restoredRoot && restoredChild);
+			const auto local = GetMaterialSlots(restoredRoot).at(0);
+			CHECK(local.Patch.Values.Roughness == 0.60f && !local.Patch.Overridden.Has(MaterialField::Metallic));
+			const auto* clear = FindMaterialSlot(restoredChild, false, 0, 0, modelPath, model.MaterialSlots);
+			CHECK(clear && clear->Patch.Values.Roughness == 0.60f && clear->Patch.Overridden.Has(MaterialField::AlbedoTexture));
+			CHECK(clear->Patch.Values.AlbedoTexture.empty());
+			const auto* extra = FindMaterialSlot(restoredChild, false, 0, 1, modelPath, model.MaterialSlots);
+			CHECK(extra && extra->MaterialPath == added.MaterialPath && extra->Patch.Params == added.Patch.Params);
+			CHECK(extra->Patch.ParamBindings == added.Patch.ParamBindings);
+			CHECK(SetMaterialSlots(restoredChild, {}));
+			reloaded.CaptureFromScene(*restored, "SlotPair", 64);
+			CHECK(reloaded.GetEntityCount() == 1 && reloaded.Save(entry, &error));
+			Level::LevelPackage deleted;
+			CHECK(deleted.Load(entry, &error));
+			auto afterDelete = deleted.Instantiate(reloadContext);
+			CHECK(afterDelete && afterDelete->GetEntityByUUID(childId));
+			CHECK(GetMaterialSlots(afterDelete->GetEntityByUUID(childId)).empty());
+			CHECK(UnpackInstance(afterDelete->PrefabInstances().at(0)));
+			CHECK(GetMaterialSlots(afterDelete->GetEntityByUUID(rootId)).at(0).Patch.Values.Roughness == 0.60f);
+			CHECK(reloadContext.Vfs().Unmount(mount));
+			Scene missing(reloadContext);
+			CHECK(!StagePrefabDocument(missing, document, assets, &error));
+			CHECK(error.find(logical) != std::string::npos && missing.GetRegistry().view<UUIDComponent>().empty());
+			fs::remove_all(assets);
+		}
 		{
 			namespace fs = std::filesystem;
 			const auto assets = fs::temp_directory_path() /

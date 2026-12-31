@@ -147,6 +147,12 @@ namespace World
 		void OpenOrFocusIndependentWindow(const std::string& panel);
 		void DockBackIndependentWindow(const std::string& panel) override;
 		void OpenMaterialEditor(const std::string& path) override;
+		void OpenLocalMaterial(Entity entity, bool skinned, int32_t slot) override;
+		bool ClaimMaterialPreview(const std::string& owner);
+		void ReleaseMaterialPreview(const std::string& owner);
+		void UpdateMaterialPreviews();
+		std::unique_ptr<SlotPreviewScope> BeginFloatingMaterialPreview();
+		EditorCamera3D MaterialCamera() const;
 		void OpenAtlasEditor(const std::string& logicalPath) override;
 		void OpenAnimationEditor(const std::string& logicalPath) override;
 		bool EnsurePanelInstance(const std::string& panel);
@@ -559,6 +565,8 @@ namespace World
 		std::string CppModuleHintText() const;
 
 		EditorLayer& m_Editor;
+		std::string m_MaterialPreviewOwner;
+		bool m_MaterialPreviewRequested = false;
 		struct PartitionDefaults
 		{
 			std::filesystem::path Manifest;

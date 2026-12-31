@@ -5,6 +5,7 @@
 #include "World/Renderer/GIProbeSolver.h"
 #include "World/Renderer/PostProcess/PostProcessPasses.h"
 #include "World/Renderer/Renderer.h"
+#include "World/Renderer/RenderSettings.h"
 #include "World/Renderer/ShaderUtils.h"
 #include "World/Scene/Scene.h"
 
@@ -1224,12 +1225,13 @@ namespace World
 		envDsl.DebugName = "LightingPostProcess.EnvPrefilterLayout";
 		m_EnvPrefilterLayout = m_Device->CreateDescriptorSetLayout(envDsl);
 
-		auto makeSingleColorPass = [&](Rhi::Format format, Rhi::LoadOp loadOp, const char* name)
+		auto makeSingleColorPass = [&](Rhi::Format format, Rhi::LoadOp loadOp, const char* name,
+			Rhi::SampleCount samples = Rhi::SampleCount::Count1)
 		{
 			Rhi::RenderPassDesc rp;
 			Rhi::RenderPassAttachment att;
 			att.Format = format;
-			att.Samples = Rhi::SampleCount::Count1;
+			att.Samples = samples;
 			att.Load = loadOp;
 			att.Store = Rhi::StoreOp::Store;
 			att.InitialLayout = (loadOp == Rhi::LoadOp::Load)
@@ -1248,7 +1250,8 @@ namespace World
 		m_HiZRenderPass = makeSingleColorPass(Rhi::Format::R32G32_SFLOAT, Rhi::LoadOp::DontCare, "LightingPostProcess.HiZPass");
 		m_HdrSinglePass = makeSingleColorPass(Rhi::Format::R16G16B16A16_SFLOAT, Rhi::LoadOp::DontCare, "LightingPostProcess.HdrSinglePass");
 		m_BloomUpsampleRenderPass = makeSingleColorPass(Rhi::Format::R16G16B16A16_SFLOAT, Rhi::LoadOp::Load, "LightingPostProcess.BloomUpPass");
-		m_CompositeRenderPass = makeSingleColorPass(Rhi::Format::R8G8B8A8_UNORM, Rhi::LoadOp::DontCare, "LightingPostProcess.CompositePass");
+		m_CompositeRenderPass = makeSingleColorPass(Rhi::Format::R8G8B8A8_UNORM, Rhi::LoadOp::DontCare,
+			"LightingPostProcess.CompositePass", static_cast<Rhi::SampleCount>(RenderSettings::Msaa()));
 
 		{
 			Rhi::DescriptorSetLayoutDesc depthResolveDsl;
@@ -1626,7 +1629,7 @@ namespace World
 			pipeDesc.Cull = Rhi::CullMode::None;
 			pipeDesc.DepthStencil.DepthTest = false;
 			pipeDesc.DepthStencil.DepthWrite = false;
-			pipeDesc.Samples = Rhi::SampleCount::Count1;
+			pipeDesc.Samples = pass->GetDesc().Attachments.front().Samples;
 
 			Rhi::BlendAttachmentState blend;
 			if (additiveBlend)

@@ -40,6 +40,11 @@ namespace World::Gameplay
 		std::unordered_map<PrefabLocalId, uint64_t>& inOutMapping,
 		const std::vector<PrefabLocalId>& tombstones = {});
 
+	// Load a sparse template and apply its local-ID overrides before merging the root
+	// entity document. Ordinary and dense documents need no staging and return true.
+	WLD_API bool StagePrefabDocument(Scene& destination, const std::string& documentYaml,
+		const std::filesystem::path& contentRoot, std::string* error = nullptr);
+
 	WLD_API void CollectTemplateLocalIds(const entt::registry& registry, entt::entity root,
 		std::vector<PrefabLocalId>& outIds);
 

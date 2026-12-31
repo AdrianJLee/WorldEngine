@@ -554,7 +554,10 @@ namespace World::Wui
 	{
 		const auto& entries = m_Tree->Numbers;
 		return static_cast<size_t>(std::count_if(entries.begin(), entries.end(), [&](const auto& pair)
-			{ return pair.second.Dirty && pair.first.Matches(document, object, field); }));
+			{
+				return pair.second.Dirty && (document || pair.first.Edit[0] != TransientEditDocument)
+					&& pair.first.Matches(document, object, field);
+			}));
 	}
 
 	size_t WuiContext::DiscardNumericDrafts(uint64_t document, uint64_t object, WuiId field)

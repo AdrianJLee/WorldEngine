@@ -12,6 +12,7 @@ struct VS_OUTPUT
 {
     float4 Position : SV_Position;
     [[vk::location(0)]] float2 v_TexCoord : TEXCOORD0;
+    [[vk::location(1)]] float v_VertexAlpha : COLOR0;
 };
 
 struct GpuLight
@@ -93,6 +94,13 @@ struct GpuMorphDelta
 
 [[vk::binding(1, 2)]] Sampler2D u_AlbedoTexture;
 
+float ShadowVertexAlpha(uint vertexId)
+{
+    if ((u_EntityId.z & 1) != 0 && vertexId < (uint)u_EntityId.w)
+        return saturate(u_VertexExt[vertexId].Color.a);
+    return 1.0f;
+}
+
 float4x4 ResolveShadowVP(int slotIndex)
 {
     if (slotIndex >= 4)
@@ -133,6 +141,7 @@ VS_OUTPUT VSMain(VS_INPUT input, uint vertexId : SV_VertexID)
     const float4 worldPosition = mul(u_Model, float4(localPos, 1.0f));
     output.Position = mul(ResolveShadowVP(u_EntityId.y), worldPosition);
     output.v_TexCoord = input.a_TexCoord;
+    output.v_VertexAlpha = ShadowVertexAlpha(vertexId);
     return output;
 }
 
@@ -147,13 +156,14 @@ struct VS_INSTANCED_INPUT
     [[vk::location(6)]] float4 i_Row3 : INSTANCE3;
 };
 
-VS_OUTPUT VSMainInstanced(VS_INSTANCED_INPUT input)
+VS_OUTPUT VSMainInstanced(VS_INSTANCED_INPUT input, uint vertexId : SV_VertexID)
 {
     VS_OUTPUT output;
     const float4x4 model = float4x4(input.i_Row0, input.i_Row1, input.i_Row2, input.i_Row3);
     const float4 worldPosition = mul(model, float4(input.a_Position, 1.0f));
     output.Position = mul(ResolveShadowVP(u_EntityId.y), worldPosition);
     output.v_TexCoord = input.a_TexCoord;
+    output.v_VertexAlpha = ShadowVertexAlpha(vertexId);
     return output;
 }
 
@@ -238,6 +248,7 @@ VS_OUTPUT VSMainSkinned(VS_SKINNED_INPUT input, uint vertexId : SV_VertexID)
 
     output.Position = mul(ResolveShadowVP(u_EntityId.y), mul(u_Model, float4(localPos, 1.0f)));
     output.v_TexCoord = input.a_TexCoord;
+    output.v_VertexAlpha = ShadowVertexAlpha(vertexId);
     return output;
 }
 
@@ -245,7 +256,7 @@ void PSMain(VS_OUTPUT input)
 {
     if ((u_EntityId.z & 8) != 0)
     {
-        float alpha = saturate(u_BaseColor.a);
+        float alpha = saturate(u_BaseColor.a) * saturate(input.v_VertexAlpha);
         if (u_Flags.x > 0.5f)
             alpha *= u_AlbedoTexture.Sample(input.v_TexCoord).a;
         if (alpha < u_MaterialEx0.w)

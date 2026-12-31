@@ -204,6 +204,7 @@ namespace World
 		std::unordered_map<uint32_t, MeshletGpuCacheEntry> m_MeshletGpuCache;
 		std::unordered_map<std::string, SharedClusteredMeshEntry> m_SharedClusteredMeshes;
 		Rhi::Handle<Rhi::DescriptorSet> m_GlobalDescriptorSets[kFramesInFlight];
+		Rhi::Handle<Rhi::DescriptorSet> m_ShadowGlobalDescriptorSets[kFramesInFlight];
 		Rhi::Handle<Rhi::DescriptorSet> m_UnjitteredGlobalDescriptorSets[kFramesInFlight];
 		GIBakeResult m_LastGIBake;
 		uint64_t m_LastGISceneHash = 0;

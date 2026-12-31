@@ -7,6 +7,7 @@
 #include <stdexcept>
 #include "World/Scene/Components.h"
 #include "World/Scene/Hierarchy.h"
+#include "World/Scene/MaterialSlotOverrides.h"
 #include "World/Scene/SceneSerializer.h"
 
 #include <memory>
@@ -20,7 +21,7 @@ namespace World::Gameplay
 		bool ReadPrefab(SceneSerializer& serializer, const std::filesystem::path& path)
 		{
 			if (path.empty()) return false;
-			try { return serializer.Deserialize(path.string()); }
+			try { return serializer.Deserialize(path.generic_u8string()); }
 			catch (const std::exception& exception)
 			{
 				WLD_CORE_ERROR("Invalid prefab '{0}': {1}", path.u8string(), exception.what());
@@ -90,6 +91,18 @@ namespace World::Gameplay
 			FlattenInstanceSubtree(source.GetRegistry(), static_cast<entt::entity>(root), sourceOrder);
 			FlattenInstanceSubtree(staging->GetRegistry(), static_cast<entt::entity>(staged.Root), stagingOrder);
 			if (sourceOrder.size() != stagingOrder.size()) throw std::runtime_error("Incomplete prefab subtree");
+			// Sibling iteration order may differ after cloning. Match the actual
+			// source UUID captured at the time each entity was copied.
+			std::unordered_map<uint64_t, entt::entity> stagedBySource;
+			for (auto handle : stagingOrder)
+				stagedBySource.emplace(MaterialSlotStorage::TemplateId(Entity(staging.get(), handle)), handle);
+			for (size_t i = 0; i < sourceOrder.size(); ++i)
+			{
+				const auto* uuid = source.GetRegistry().try_get<UUIDComponent>(sourceOrder[i]);
+				if (!uuid || !stagedBySource.count(static_cast<uint64_t>(uuid->ID)))
+					throw std::runtime_error("Incomplete prefab clone mapping");
+				stagingOrder[i] = stagedBySource.at(static_cast<uint64_t>(uuid->ID));
+			}
 
 			// Applying an instance must retain the template-local IDs used by placed instances.
 			std::vector<PrefabLocalId> ids;
@@ -160,6 +173,8 @@ namespace World::Gameplay
 				for (size_t i = 0; i < ids.size(); ++i)
 				{
 					const auto from = stagingOrder[i], to = handles.at(ids[i]);
+					if (!MaterialSlotStorage::Diff(Entity(staging.get(), from), Entity(check.get(), to)).empty())
+						throw std::runtime_error("Prefab material slots changed during reload: " + file.u8string());
 					const auto* lhs = sourceRegistry.try_get<TransformComponent>(from);
 					const auto* rhs = loadedRegistry.try_get<TransformComponent>(to);
 					if (parentId(sourceRegistry, from) != parentId(loadedRegistry, to)
@@ -188,6 +203,17 @@ namespace World::Gameplay
 			verify(path);
 			if (Level::LevelPackage::DiskVersion(path) != publishedVersion)
 				throw std::runtime_error("Prefab changed during reload: " + path.u8string());
+			if (retainTemplateIds)
+			{
+				for (size_t i = 0; i < ids.size(); ++i)
+					MaterialSlotStorage::RememberTemplate(Entity(&source, sourceOrder[i]), Entity(staging.get(), stagingOrder[i]), ids[i]);
+				if (auto* instance = source.FindPrefabInstance(root))
+				{
+					instance->PropertyOverrides.clear();
+					for (size_t i = 0; i < ids.size(); ++i)
+						instance->EntityMapping[ids[i]] = static_cast<uint64_t>(source.GetRegistry().get<UUIDComponent>(sourceOrder[i]).ID);
+				}
+			}
 			std::error_code ignored;
 			if (backedUp) fs::remove(backup, ignored);
 			if (error) error->clear();
@@ -307,22 +333,15 @@ namespace World::Gameplay
 		if (!result.IsValid())
 			return result;
 
-		std::vector<entt::entity> stagingSubtree;
-		FlattenInstanceSubtree(staging->GetRegistry(), prefabRoot, stagingSubtree);
-
 		std::vector<entt::entity> destinationSubtree;
 		FlattenInstanceSubtree(destination.GetRegistry(), static_cast<entt::entity>(result.Root), destinationSubtree);
 
-		const size_t count = std::min(stagingSubtree.size(), destinationSubtree.size());
 		std::unordered_set<PrefabLocalId> tombstoneSet(tombstones.begin(), tombstones.end());
 
 		std::vector<entt::entity> toRemove;
-		for (size_t i = 0; i < count; ++i)
+		for (const entt::entity destHandle : destinationSubtree)
 		{
-			const entt::entity stageHandle = stagingSubtree[i];
-			const entt::entity destHandle = destinationSubtree[i];
-			const auto* uuidComp = staging->GetRegistry().try_get<UUIDComponent>(stageHandle);
-			const PrefabLocalId localId = uuidComp ? static_cast<uint64_t>(uuidComp->ID) : 0;
+			const PrefabLocalId localId = MaterialSlotStorage::TemplateId(Entity(&destination, destHandle));
 
 			if (tombstoneSet.count(localId) > 0)
 			{
@@ -330,7 +349,7 @@ namespace World::Gameplay
 				continue;
 			}
 
-						const auto it = inOutMapping.find(localId);
+			const auto it = inOutMapping.find(localId);
 			if (it != inOutMapping.end())
 			{
 				destination.GetRegistry().emplace_or_replace<UUIDComponent>(destHandle, UUID(it->second));

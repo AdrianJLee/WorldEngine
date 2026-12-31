@@ -35,10 +35,14 @@ namespace World
 		{
 			switch (variant)
 			{
+				case SurfacePipelineVariant::Shadow:
 				case SurfacePipelineVariant::Solid: return "VSMain";
 				case SurfacePipelineVariant::Transparent: return "VSMain";
 				case SurfacePipelineVariant::Additive: return "VSMain";
 				case SurfacePipelineVariant::Instanced: return "VSMainInstanced";
+				case SurfacePipelineVariant::SkinnedShadow:
+				case SurfacePipelineVariant::SkinnedTransparent:
+				case SurfacePipelineVariant::SkinnedAdditive:
 				case SurfacePipelineVariant::Skinned: return "VSMainSkinned";
 				default: return nullptr;
 			}
@@ -52,6 +56,10 @@ namespace World
 				case SurfacePipelineVariant::Transparent: return "transparent";
 				case SurfacePipelineVariant::Additive: return "additive";
 				case SurfacePipelineVariant::Instanced: return "instanced";
+				case SurfacePipelineVariant::Shadow: return "shadow";
+				case SurfacePipelineVariant::SkinnedShadow: return "skinned-shadow";
+				case SurfacePipelineVariant::SkinnedTransparent: return "skinned-transparent";
+				case SurfacePipelineVariant::SkinnedAdditive: return "skinned-additive";
 				case SurfacePipelineVariant::Skinned: return "skinned";
 				default: return "unknown";
 			}
@@ -63,6 +71,9 @@ namespace World
 			switch (variant)
 			{
 				case SurfacePipelineVariant::Instanced: return environment.InstancedLayout;
+				case SurfacePipelineVariant::SkinnedShadow:
+				case SurfacePipelineVariant::SkinnedTransparent:
+				case SurfacePipelineVariant::SkinnedAdditive:
 				case SurfacePipelineVariant::Skinned: return environment.SkinnedLayout;
 				default: return environment.SolidLayout;
 			}
@@ -176,19 +187,22 @@ namespace World
 			if (!entryPoint)
 				return nullptr;
 			const SurfaceVertexStage* vertexStage = artifact.FindVertexStage(entryPoint);
-			if (!vertexStage || vertexStage->Bytecode.empty() || artifact.Bytecode.empty())
+			const bool shadow = variant == SurfacePipelineVariant::Shadow || variant == SurfacePipelineVariant::SkinnedShadow;
+			const auto& pixelCode = shadow ? artifact.ShadowBytecode : artifact.Bytecode;
+			if (!vertexStage || vertexStage->Bytecode.empty() || pixelCode.empty())
 				return nullptr;
 
 			Rhi::ShaderDesc shaderDesc;
-			shaderDesc.DebugName = std::string("SurfaceMaterial-") + entryPoint;
+			shaderDesc.DebugName = std::string("SurfaceMaterial-") + VariantName(variant)
+				+ (doubleSided ? ".DoubleSided" : "");
 			Rhi::ShaderStageSource vertex;
 			vertex.Stage = Rhi::ShaderStage::Vertex;
 			vertex.EntryPoint = vertexStage->EntryPoint;
 			vertex.SpirV = vertexStage->Bytecode;
 			Rhi::ShaderStageSource fragment;
 			fragment.Stage = Rhi::ShaderStage::Fragment;
-			fragment.EntryPoint = artifact.EntryPoint.empty() ? "PSMain" : artifact.EntryPoint;
-			fragment.SpirV = artifact.Bytecode;
+			fragment.EntryPoint = shadow ? kSurfaceShadowEntryPoint : "PSMain";
+			fragment.SpirV = pixelCode;
 			shaderDesc.Stages = { std::move(vertex), std::move(fragment) };
 			const Rhi::Handle<Rhi::Shader> shader = Renderer::GetDevice()->CreateShader(shaderDesc);
 			if (!shader)
@@ -197,7 +211,9 @@ namespace World
 			const MeshVertexLayout& layout = LayoutForVariant(environment, variant);
 			Rhi::PipelineDesc desc;
 			desc.Shader = shader;
-			desc.RenderPass = environment.RenderPass;
+			desc.RenderPass = shadow ? environment.ShadowPass : environment.RenderPass;
+			if (!desc.RenderPass) return nullptr;
+			desc.Blends.resize(shadow ? 1u : 4u);
 			desc.DescriptorSetLayouts = {
 				environment.GlobalLayout,
 				environment.ObjectLayout,
@@ -206,19 +222,21 @@ namespace World
 			desc.VertexBindings = layout.Bindings;
 			desc.VertexAttributes = layout.Attributes;
 			desc.Topology = Rhi::PrimitiveTopology::TriangleList;
-			desc.Cull = doubleSided ? Rhi::CullMode::None : Rhi::CullMode::Back;
+			desc.Cull = doubleSided ? Rhi::CullMode::None
+				: (shadow ? Rhi::CullMode::Front : Rhi::CullMode::Back);
 			desc.Front = environment.Front;
-			desc.Samples = environment.Samples;
+			desc.Samples = shadow ? Rhi::SampleCount::Count1 : environment.Samples;
 			desc.DepthStencil.DepthTest = true;
-			const bool isTranslucent = variant == SurfacePipelineVariant::Transparent
-				|| variant == SurfacePipelineVariant::Additive;
+			const bool additive = variant == SurfacePipelineVariant::Additive || variant == SurfacePipelineVariant::SkinnedAdditive;
+			const bool isTranslucent = additive || variant == SurfacePipelineVariant::Transparent
+				|| variant == SurfacePipelineVariant::SkinnedTransparent;
 			desc.DepthStencil.DepthWrite = !isTranslucent;
 			desc.DepthStencil.DepthCompare = Rhi::CompareOp::LessOrEqual;
 			if (isTranslucent)
 			{
 				Rhi::BlendAttachmentState blend;
 				blend.BlendEnable = true;
-				if (variant == SurfacePipelineVariant::Additive)
+				if (additive)
 				{
 					blend.SrcColor = Rhi::BlendFactor::SrcAlpha;
 					blend.DstColor = Rhi::BlendFactor::One;
@@ -246,6 +264,45 @@ namespace World
 			desc.DebugName = std::string("SurfaceMaterial.") + VariantName(variant) + (doubleSided ? ".DoubleSided" : "");
 			return Renderer::GetDevice()->CreatePipeline(desc);
 		}
+	}
+
+	bool MatchesSurfaceFragment(const std::vector<uint8_t>& bytes, bool gl, bool shadow)
+	{
+		if (!SpirvLooksValid(bytes)) return false;
+		const auto word = [&](size_t index)
+		{
+			uint32_t value;
+			std::memcpy(&value, bytes.data() + index * sizeof(value), sizeof(value));
+			return value;
+		};
+		if (gl && word(1) != 0x00010000u) return false;
+		const char* expected = gl ? "main" : (shadow ? kSurfaceShadowEntryPoint : "PSMain");
+		const size_t nameBytes = std::strlen(expected) + 1;
+		bool foundEntry = false;
+		uint32_t outputs = 0;
+		std::unordered_map<uint32_t, uint32_t> locations;
+		const size_t words = bytes.size() / sizeof(uint32_t);
+		for (size_t at = 5; at < words; )
+		{
+			const uint32_t instruction = word(at);
+			const size_t count = instruction >> 16u;
+			if (count == 0 || count > words - at) return false;
+			const uint32_t op = instruction & 0xffffu;
+			if (op == 15 && count >= 4 && word(at + 1) == 4 && (count - 3) * 4 >= nameBytes &&
+				std::memcmp(bytes.data() + (at + 3) * 4, expected, nameBytes) == 0)
+				foundEntry = true; // OpEntryPoint Fragment
+			if (op == 71 && count == 4 && word(at + 2) == 30)
+				locations[word(at + 1)] = word(at + 3); // OpDecorate Location
+			if (op == 59 && count >= 4 && word(at + 3) == 3)
+			{
+				// SPIR-V annotations precede module-scope variables.
+				const auto location = locations.find(word(at + 2));
+				if (location == locations.end() || location->second >= 4) return false;
+				outputs |= 1u << location->second;
+			}
+			at += count;
+		}
+		return foundEntry && outputs == (shadow ? 1u : 15u);
 	}
 
 	void RegisterSurfacePipelineEnvironment(const SurfacePipelineEnvironment& environment)
@@ -306,9 +363,15 @@ namespace World
 			result.Error = "surface key is empty";
 			return result;
 		}
-		if (artifact.Bytecode.empty())
+		const bool gl = artifact.Backend == "opengl-spirv";
+		if (!MatchesSurfaceFragment(artifact.Bytecode, gl, false))
 		{
-			result.Error = "surface artifact has no pixel bytecode";
+			result.Error = "invalid or missing PSMain module (expected four colour outputs)";
+			return result;
+		}
+		if (!MatchesSurfaceFragment(artifact.ShadowBytecode, gl, true))
+		{
+			result.Error = "invalid or missing PSShadow module (expected only colour location 0); recompile or re-cook the material";
 			return result;
 		}
 		const Rhi::Handle<Rhi::Device> device = Renderer::GetDevice();
@@ -342,6 +405,11 @@ namespace World
 				result.Error = "surface pixel stage cannot be ingested by GL: " + reason;
 				return result;
 			}
+			if (!SpirvModuleFitsGlSpirv(artifact.ShadowBytecode, &reason))
+			{
+				result.Error = "surface shadow stage cannot be ingested by GL: " + reason;
+				return result;
+			}
 			for (const SurfaceVertexStage& stage : artifact.VertexStages)
 			{
 				if (stage.Bytecode.empty())
@@ -360,7 +428,7 @@ namespace World
 			std::lock_guard<std::mutex> lock(s_Mutex);
 			environment = s_Environment;
 		}
-		if (!environment.Valid || !environment.RenderPass || !environment.ObjectLayout
+		if (!environment.Valid || !environment.RenderPass || !environment.ShadowPass || !environment.ObjectLayout
 			|| !environment.SurfaceMaterialLayout || !environment.GlobalLayout)
 		{
 			result.Error = "surface pipeline environment is not registered "
@@ -390,20 +458,18 @@ namespace World
 				const SurfacePipelineVariant variant = static_cast<SurfacePipelineVariant>(index);
 				const Rhi::Handle<Rhi::Pipeline> pipeline = CreateVariantPipeline(environment, artifact,
 					variant, /*doubleSided*/ false);
-				if (pipeline)
+				const auto doubleSided = pipeline
+					? CreateVariantPipeline(environment, artifact, variant, /*doubleSided*/ true) : nullptr;
+				if (!pipeline || !doubleSided)
 				{
-					next.Pipelines[index] = pipeline;
-					next.PipelinesDoubleSided[index] = CreateVariantPipeline(environment, artifact,
-						variant, /*doubleSided*/ true);
-					++result.Pipelines;
-				}
-				else if (variant == SurfacePipelineVariant::Solid)
-				{
-					result.Success = false;
 					result.Pipelines = 0;
-					result.Error = "failed to create the solid surface pipeline for key '" + key + "'";
+					result.Error = std::string("failed to create ") + (pipeline ? "double-sided " : "")
+						+ VariantName(variant) + " surface pipeline for key '" + key + "'";
 					return result;
 				}
+				next.Pipelines[index] = pipeline;
+				next.PipelinesDoubleSided[index] = doubleSided;
+				++result.Pipelines;
 			}
 		}
 		catch (const std::exception& error)
@@ -417,7 +483,9 @@ namespace World
 		{
 			std::lock_guard<std::mutex> lock(s_Mutex);
 			const auto existing = s_Entries.find(key);
-			next.Version = existing != s_Entries.end() ? existing->second.Version + 1 : 1;
+			// A key can be uninstalled and reinstalled between two draws.
+			// A new publication must never look like the previous layout.
+			next.Version = s_PublishCount + 1;
 			result.ReplacedExisting = existing != s_Entries.end();
 			if (existing != s_Entries.end())
 			{

@@ -609,6 +609,9 @@ float MaterialEditorPanel::DrawShaderDiagnostics(Wui::WuiContext& ctx, const Wui
 
 
 void MaterialEditorPanel::RefreshShaderParams(){
+		// Reloading or editing annotations replaces the target of a held drag.
+		m_ShaderPendingParamName.clear();
+		m_ShaderPendingParamValue.clear();
 		m_ShaderParams.clear();
 		m_ShaderParseError.clear();
 		m_ShaderErrorLine = 0;
@@ -976,11 +979,12 @@ void MaterialEditorPanel::ApplyShaderFormat(){
 bool MaterialEditorPanel::OnShortcut(uint32_t keyCode, bool ctrl, bool shift, bool alt){
 		if (!ctrl || alt || HasPanelModal()) return false;
 		const bool editingText = Wui::WuiTextFocus::Get().BlocksShortcuts();
-		if (!editingText && (keyCode == KeyCodes::Z || keyCode == KeyCodes::Y))
+		if (editingText) return false;
+		if (keyCode == KeyCodes::Z || keyCode == KeyCodes::Y)
 			return HandleDocumentHistory(shift || keyCode == KeyCodes::Y);
-		if (!m_ShaderMode)
+		if (IsLocalMaterial() || !m_ShaderMode)
 		{
-			if (editingText || keyCode != KeyCodes::S || shift || !m_Material) return false;
+			if (keyCode != KeyCodes::S || shift || (!m_Material && !IsLocalMaterial())) return false;
 			m_PendingMaterialSave = true;
 			return true;
 		}

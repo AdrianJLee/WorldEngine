@@ -1413,6 +1413,16 @@ void EditorShell::DrawProjectLauncherModal(Wui::WuiContext& ctx){
 			Wui::EndModalFrame(ctx);
 			return;
 		}
+		// Only a press that starts on the startup title owns the native move.
+		// In-project file dialogs, child modals and the resize border retain their input.
+		const Wui::WuiRect titleBar { frame.X, frame.Y, frame.W, std::max(20.0f, frameDesc.TitleHeight) };
+		if (m_LauncherMode && ctx.RouteDragTarget(Wui::HashId("launcher.title.drag"), titleBar, "titlebar").Pressed
+			&& ctx.Input().MouseDown[0]
+			&& Application::HasInstance())
+		{
+			ctx.ConsumePointerClick();
+			Application::Get().GetWindow().BeginSystemDrag();
+		}
 
 		const float pad = 16.0f;
 		const float rowHeight = 24.0f;

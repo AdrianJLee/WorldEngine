@@ -20,6 +20,16 @@ namespace World
 {
 	namespace
 	{
+		// Material workspaces need room for the document commands, page
+		// selector, tools, and one usable image or a scrollable settings page.
+		void FitMaterialClient(const std::string& panel, uint32_t& width, uint32_t& height)
+		{
+			if (panel.rfind("material:", 0) != 0 && panel.rfind("material-local:", 0) != 0) return;
+			const float scale = std::max(1.f, Wui::UiScale());
+			width = std::max(width, static_cast<uint32_t>(std::ceil(288.f * scale)));
+			height = std::max(height, static_cast<uint32_t>(std::ceil(304.f * scale)));
+		}
+
 		const auto kWindowMenu = Wui::HashId("float.window.menu");
 		const auto kWindowAttach = Wui::HashId("float.window.menu.dock");
 		const auto kWindowClose = Wui::HashId("float.window.menu.close");
@@ -141,6 +151,12 @@ namespace World
 		const glm::vec2 size { static_cast<float>(m_Window->GetWidth()), static_cast<float>(m_Window->GetHeight()) };
 		if (size.x < 8.0f || size.y < 8.0f)
 			return true;
+		// Also handle window manager resizes and a material tab being moved
+		// into an existing small host. Never resize a minimized window.
+		auto width = static_cast<uint32_t>(size.x), height = static_cast<uint32_t>(size.y);
+		FitMaterialClient(ActivePanel(), width, height);
+		if (!m_Window->IsMinimized() && !m_Window->IsMaximized() && (width > size.x || height > size.y))
+			m_Window->SetSize(width, height);
 		Window* mainWindow = Application::HasInstance() ? &Application::Get().GetWindow() : nullptr;
 		if (mainWindow && mainWindow != m_Window)
 			mainWindow->MakeCurrent();
@@ -193,6 +209,7 @@ namespace World
 	{
 		if (!m_Window)
 			return;
+		FitMaterialClient(ActivePanel(), width, height);
 		m_Window->SetSize(width, height);
 	}
 
@@ -745,6 +762,9 @@ namespace World
 			{
 				m_PressSeenInWindow = false;
 				m_Backend.LocalCancelHeldButtons();
+				m_Context.CloseAllPopups();
+				m_Context.SetFocus(0);
+				Wui::WuiTextFocus::Get().BeginContextFrame(&m_Context);
 				return false;
 			});
 		dispatcher.Dispatch<MouseButtonPressedEvent>([&](MouseButtonPressedEvent& ev)

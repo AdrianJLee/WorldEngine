@@ -31,6 +31,11 @@ using namespace Renderer3DDetail;
 		//
 		//
 		constexpr uint32_t kObjectsPerFrame = 2048;
+		// Shadow views share a frame fence. Each pass used to reset its
+		// cursor and overwrite the preceding pass before GPU submission.
+		constexpr uint32_t kShadowUploads = kObjectsPerFrame * 4u;
+		constexpr int32_t kTranslucentFlag = 1 << 19;
+		constexpr int32_t kShadowPassFlag = 1 << 20;
 
 		constexpr uint32_t kDefaultParamBlockBytes = 1024;
 
@@ -174,8 +179,13 @@ using namespace Renderer3DDetail;
 			Rhi::Handle<Rhi::Pipeline> SkinnedShadowPipelineDoubleSided;
 			Rhi::Handle<Rhi::RenderPass> VelocityPass;
 			Rhi::Handle<Rhi::DescriptorSetLayout> VelocityCameraLayout;
-			Rhi::Handle<Rhi::Buffer> VelocityCameraBuffers[Renderer::FramesInFlight];
-			Rhi::Handle<Rhi::DescriptorSet> VelocityCameraSets[Renderer::FramesInFlight];
+			struct VelocityCamera
+			{
+				Rhi::Handle<Rhi::Buffer> Buffer;
+				Rhi::Handle<Rhi::DescriptorSet> Set;
+			};
+			std::vector<VelocityCamera> VelocityCameras[Renderer::FramesInFlight];
+			size_t VelocityView = 0;
 			Rhi::Handle<Rhi::Pipeline> VelocityPipeline;
 			Rhi::Handle<Rhi::Pipeline> VelocityClothPipeline;
 			Rhi::Handle<Rhi::Pipeline> VelocitySkinnedPipeline;
@@ -185,10 +195,11 @@ using namespace Renderer3DDetail;
 			Rhi::Handle<Rhi::Buffer> DefaultVertexExtBuffer;
 			Rhi::Handle<Rhi::Buffer> DefaultMorphDeltaBuffer;
 			Rhi::Handle<Rhi::Buffer> DefaultMorphUniformBuffer;
-			Rhi::Handle<Rhi::Buffer> MorphUniformBuffers[Renderer::FramesInFlight][kObjectsPerFrame];
+			std::vector<Rhi::Handle<Rhi::Buffer>> MorphUniformBuffers[Renderer::FramesInFlight];
+			size_t MorphUpload = 0;
 			NextDrawOptionsState NextDraw;
-			Rhi::Handle<Rhi::Buffer> ShadowUniformBuffers[Renderer::FramesInFlight][kObjectsPerFrame];
-			Rhi::Handle<Rhi::DescriptorSet> ShadowObjectSets[Renderer::FramesInFlight][kObjectsPerFrame];
+			Rhi::Handle<Rhi::Buffer> ShadowUniformBuffers[Renderer::FramesInFlight][kShadowUploads];
+			Rhi::Handle<Rhi::DescriptorSet> ShadowObjectSets[Renderer::FramesInFlight][kShadowUploads];
 			uint32_t ShadowObjectIndex = 0;
 			Rhi::Handle<Rhi::Buffer> DefaultPaletteBuffer;
 			Rhi::Handle<Rhi::Buffer> PaletteBuffers[Renderer::FramesInFlight][kPaletteSlotCount];
@@ -212,7 +223,10 @@ using namespace Renderer3DDetail;
 				const auto frame = Renderer::FrameNumber();
 				if (frame == UploadFrame) return;
 				UploadFrame = frame;
+				RetireUnusedMaterials();
 				ObjectIndex = InstanceCursor = PaletteCursor = 0;
+				ShadowObjectIndex = VelocityObjectIndex = 0;
+				MorphUpload = VelocityView = 0;
 				FramePaletteCache.clear();
 			}
 			Rhi::Handle<Rhi::Buffer> DefaultLightBuffer;
@@ -228,8 +242,12 @@ using namespace Renderer3DDetail;
 			Rhi::Handle<Rhi::Texture> DefaultFlatNormalTexture;
 			Rhi::Handle<Rhi::DescriptorSet> DefaultMaterialSets[Renderer::FramesInFlight];
 			std::unordered_map<const Mesh*, MeshGpu> MeshCache;
+			void RetireUnusedMaterials();
 			struct MaterialGpu
 			{
+				std::weak_ptr<Material> Owner;
+				uint64_t TextureVersion[Renderer::FramesInFlight] = {};
+				uint64_t LastUse[Renderer::FramesInFlight] = {};
 				Rhi::Handle<Rhi::DescriptorSet> Sets[Renderer::FramesInFlight];
 				uint32_t Revision[Renderer::FramesInFlight] = {};
 				bool PendingTextures[Renderer::FramesInFlight] = {};
@@ -238,30 +256,16 @@ using namespace Renderer3DDetail;
 			Rhi::Handle<Rhi::DescriptorSetLayout> SurfaceMaterialLayout;
 			Rhi::Handle<Rhi::DescriptorSet> SurfaceDefaultSets[Renderer::FramesInFlight];
 			Rhi::Handle<Rhi::Buffer> SurfaceDefaultParamBuffer;
-			struct SurfaceMaterialGpu
+			struct SurfaceMaterialGpu : MaterialGpu
 			{
-				Ref<Material> Owner;
 				std::string Key;
-				uint32_t KeyRevision = 0;
 				size_t Version = 0;
 				MaterialParamLayout Layout;
-				bool HasLayout = false;
-				uint32_t ParamSize = 0;
 				Rhi::Handle<Rhi::Buffer> ParamBuffers[Renderer::FramesInFlight];
-				Rhi::Handle<Rhi::DescriptorSet> Sets[Renderer::FramesInFlight];
-				uint32_t WrittenMask[Renderer::FramesInFlight] = {};
 				uint32_t ParamRevision[Renderer::FramesInFlight] = {};
-				uint32_t DescRevision[Renderer::FramesInFlight] = {};
-				bool PendingTextures[Renderer::FramesInFlight] = {};
 			};
 			std::unordered_map<const Material*, SurfaceMaterialGpu> SurfaceCache;
-			std::vector<std::pair<const Material*, Ref<Material>>> PendingSurfaceUpdates;
-			std::vector<uint32_t> PendingSurfaceSlots;
-			std::vector<uint8_t> PendingSurfaceNonBlocking;
 			Rhi::Handle<Rhi::DescriptorSet> GlobalSet;
-			std::vector<std::pair<const Material*, Ref<Material>>> PendingMaterialUpdates;
-			std::vector<uint32_t> PendingMaterialSlots;
-			std::vector<uint8_t> PendingMaterialNonBlocking;
 			bool NonBlockingTextures = false;
 			uint32_t ObjectIndex = 0;
 			Renderer3D::Statistics Stats;
@@ -340,8 +344,6 @@ bool AcquireBonePaletteSlot(State& state, uint32_t slot, const glm::mat4* palett
 
 void BindObject(State& state, uint32_t slot, uint32_t index, const MeshGpu& mesh, const Rhi::Handle<Rhi::Pipeline>& pipeline, const Rhi::Handle<Rhi::DescriptorSet>& objectSet, const Rhi::Handle<Rhi::DescriptorSet>& materialSet, uint32_t indexCount, uint32_t firstIndex);
 
-uint32_t SurfaceNeededBindings(const MaterialParamLayout& layout, bool hasLayout);
-
 const char* SurfaceVariantLabel(SurfacePipelineVariant variant);
 
 void WarnSurfaceFallbackOnce(const std::string& key, SurfacePipelineVariant variant, const std::string& reason);
@@ -358,8 +360,6 @@ void PackSurfaceParamBytes(const Ref<Material>& material, const MaterialParamLay
 			Rhi::Handle<Rhi::DescriptorSet> SurfaceSet;      // set 2
 			Rhi::Handle<Rhi::Buffer> ParamBuffer;            // set 1 binding 4(register b4, space1)
 		};
-void QueueSurfaceUpdate(State& state, const Ref<Material>& material, uint32_t slot);
-
 SurfaceDrawState PrepareSurfaceDraw(State& state, const Ref<Material>& material, SurfacePipelineVariant variant, uint32_t slot);
 
 float NormalBc5Flag(const MaterialDesc* desc);
@@ -368,15 +368,11 @@ float WrinkleNormalBc5Flag(const MaterialDesc* desc);
 
 Rhi::Handle<Rhi::Sampler> TextureSamplerFor(const std::string& path, bool srgb, const Rhi::Handle<Rhi::Sampler>& shared);
 
-void FlushSurfaceUpdates(State& state);
-
 bool BuildMorphUniformsForDraw(const State& state, const MeshGpu& mesh, MorphUniforms& outMorph);
 
 void DrawSkinnedObject(State& state, const MeshGpu& mesh, const glm::mat4& transform, int32_t entityId, const glm::vec4* baseColor, const glm::mat4* palette, uint32_t paletteCount, uint32_t objectIndex, uint32_t paletteSlot, uint32_t indexCount, uint32_t firstIndex, const Rhi::Handle<Rhi::Pipeline>& pipeline, const Ref<Material>& material, uint32_t slot, bool shadow, bool uploadBones = true);
 
 Rhi::Handle<Rhi::DescriptorSet> MaterialSetFor(State& state, const Ref<Material>& material, uint32_t slot);
-
-void FlushMaterialUpdates(State& state);
 
 void TraceSubmit(uint32_t index, uint32_t slot, uint32_t indexCount, const glm::mat4& transform, const glm::vec4& color);
 

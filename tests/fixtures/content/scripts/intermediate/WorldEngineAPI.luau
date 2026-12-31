@@ -3867,6 +3867,10 @@ function ui.setPage(pageInstance, nodeKey, prop, value) end
 ---@field ImpulseActive number
 ---@field Speed number
 
+-- Component fields are exposed through Entity:GetComponent("MaterialSlotOverridesComponent"); there is no runtime global named MaterialSlotOverridesComponent.
+---@class MaterialSlotOverridesComponent
+---@field Records unknown no script mapping for schema kind 'Object'
+
 -- Component fields are exposed through Entity:GetComponent("MeshCollider3DComponent"); there is no runtime global named MeshCollider3DComponent.
 ---@class MeshCollider3DComponent
 ---@field Mode number
@@ -4616,6 +4620,8 @@ function ui.setPage(pageInstance, nodeKey, prop, value) end
 ---@field LightingSettings string Short alias for "LightingSettingsComponent".
 ---@field LocalWindComponent string Registered component type name "LocalWindComponent".
 ---@field LocalWind string Short alias for "LocalWindComponent".
+---@field MaterialSlotOverridesComponent string Registered component type name "MaterialSlotOverridesComponent".
+---@field MaterialSlotOverrides string Short alias for "MaterialSlotOverridesComponent".
 ---@field MeshCollider3DComponent string Registered component type name "MeshCollider3DComponent".
 ---@field MeshCollider3D string Short alias for "MeshCollider3DComponent".
 ---@field MeshLODComponent string Registered component type name "MeshLODComponent".

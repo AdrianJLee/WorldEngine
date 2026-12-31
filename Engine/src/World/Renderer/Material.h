@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <map>
 #include <string>
 #include <utility>
 
@@ -168,6 +169,16 @@ namespace World
 		bool operator!=(const MaterialFieldSet& other) const { return Bits != other.Bits; }
 	};
 
+	struct MaterialParamBinding
+	{
+		std::string ShaderPath;
+		ParamType Type = ParamType::Float;
+		bool operator==(const MaterialParamBinding& other) const
+		{
+			return ShaderPath == other.ShaderPath && Type == other.Type;
+		}
+	};
+
 	struct WLD_API MaterialDocument
 	{
 		uint32_t FormatVersion = kMaterialFormatVersion;
@@ -177,6 +188,7 @@ namespace World
 		bool HasShader = false;
 		std::vector<MaterialParamOverride> Params;
 		AssetId Identity;
+		std::map<std::string, MaterialParamBinding> ParamBindings;
 	};
 
 	struct WLD_API MaterialLoadResult;
@@ -189,12 +201,19 @@ namespace World
 		MaterialDesc& GetMutableDesc() { return m_Desc; }
 		const std::string& GetPath() const { return m_Path; }
 		uint32_t GetRevision() const { return m_Revision; }
+		uint32_t FormatVersion() const { return m_FormatVersion; }
+		const std::string* SourceText() const { return m_SourceText.get(); }
 		AssetId Identity() const { return m_Identity; }
 
 		// Independent editor state. The resolved parent stays a read-only reference.
 		Ref<Material> CloneForEditing() const;
 		MaterialDocument ToDocument() const;
 		bool RestoreDocument(const MaterialDocument& document, std::string* error);
+		// Re-resolve inherited values without authoring an edit or clearing dirty state.
+		bool Rebase(const Ref<Material>& parent, std::string* error = nullptr);
+		const Material* FieldOwner(MaterialField field) const;
+		const Material* ParamOwner(const std::string& name, bool skipLocal = false) const;
+		void OverrideField(MaterialField field);
 
 		void SetDesc(const MaterialDesc& desc);
 		void SetBaseColor(const glm::vec4& color) { if (m_Desc.BaseColor != color) { m_Desc.BaseColor = color; m_Overrides.Set(MaterialField::BaseColor); BumpRevision(); } }
@@ -284,6 +303,7 @@ namespace World
 		MaterialFieldSet m_Overrides;
 		bool m_HasShaderOverride = false;
 		std::vector<MaterialParamOverride> m_ParamOverrides;
+		std::map<std::string, MaterialParamBinding> m_ParamBindings;
 		std::vector<MaterialParamDecl> m_ParamDecls;
 		std::vector<std::string> m_ParamWarnings;
 		std::string m_ShaderWarning;
@@ -291,6 +311,10 @@ namespace World
 		Ref<Material> m_Parent;
 		std::string m_ParentWarning;
 		std::string m_SurfaceKeyOverride;
+		// The bytes last parsed for this layer only. Clones share the immutable
+		// baseline so checked publication can detect even same-timestamp changes.
+		Ref<const std::string> m_SourceText;
+		uint32_t m_FormatVersion = kMaterialFormatVersion;
 		uint32_t m_Revision = 1;
 		bool m_Dirty = false;
 		void RecomputeParamWarnings();
@@ -315,6 +339,7 @@ namespace World
 		WLD_API std::string FormatFieldValue(const MaterialDesc& desc, MaterialField field);
 
 		WLD_API MaterialLoadResult ParseDocument(const std::string& text, MaterialDocument& out, std::string* error);
+		WLD_API MaterialLoadResult ParsePatch(const std::string& text, MaterialDocument& out, std::string* error);
 
 		WLD_API MaterialDesc MergeDocument(const MaterialDocument& document, const MaterialDesc* parentDesc);
 

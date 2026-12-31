@@ -2,6 +2,7 @@
 #include "World/WUI/WuiResetField.h"
 #include "World/WUI/WuiComponentRegistry.h"
 #include "World/WUI/WuiTextLayout.h"
+#include "World/WUI/Widgets/WuiToolbarCommand.h"
 #include "World/WUI/WuiLocalization.h"
 
 namespace World::Wui
@@ -18,6 +19,24 @@ void Tooltip(WuiContext& ctx, const WuiRect& hoverRect, const std::string& text)
 
 namespace
 {
+	struct ToolbarHint
+	{
+		uint64_t Frame = 0, Scope = 0;
+		WuiId Id = 0;
+		glm::vec2 Mouse {};
+		WuiRect Anchor {};
+		std::string Text;
+	};
+
+	ToolbarHint& WindowToolbarHint(WuiContext& ctx)
+	{
+		const auto document = ctx.BindingScope();
+		ctx.SetBindingScope(0);
+		auto& hint = ctx.Persist<ToolbarHint>(HashId("world.wui.toolbar-hint"), {});
+		ctx.SetBindingScope(document);
+		return hint;
+	}
+
 	struct ResetSwatches
 	{
 		uint64_t Frame = 0;
@@ -62,9 +81,30 @@ void ResetValueTooltip(WuiContext& ctx, const WuiRect& suffix, const std::string
 	ctx.SetTooltip(std::move(text));
 }
 
+void FocusTooltip(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::string& text)
+{
+	if (!id || ctx.Focus() != id || text.empty() || !ctx.ClipAllows(rect)) return;
+	auto& hint = WindowToolbarHint(ctx);
+	const auto& input = ctx.Input();
+	if (ctx.HasOpenPopup() || input.MouseDown[0] || input.MouseClicked[0] || input.MouseClicked[1]
+		|| ctx.WasKeyPressed(KeyCodes::Escape) || ctx.WasKeyPressed(KeyCodes::Space) || ctx.WasKeyPressed(KeyCodes::Enter))
+		return;
+	if (ctx.WasKeyPressed(KeyCodes::Tab))
+		hint = { ctx.Frame(), ctx.BindingScope(), id, input.MousePos, rect, text };
+	else if (hint.Id == id && hint.Scope == ctx.BindingScope() && hint.Frame + 1 == ctx.Frame()
+		&& hint.Mouse.x == input.MousePos.x && hint.Mouse.y == input.MousePos.y)
+	{
+		hint.Frame = ctx.Frame();
+		hint.Anchor = rect;
+		hint.Text = text;
+	}
+}
+
 void DrawTooltip(WuiContext& ctx, const WuiTheme& theme){
 		WuiDeferredPopupScope::Flush(ctx);
-		const std::string& text = ctx.Tooltip();
+		const auto& hint = WindowToolbarHint(ctx);
+		const bool keyboard = hint.Frame == ctx.Frame() && !hint.Text.empty() && !ctx.HasOpenPopup();
+		const std::string& text = keyboard ? hint.Text : ctx.Tooltip();
 		if (text.empty())
 			return;
 		const float fontSize = theme.FontSizeSmall;
@@ -87,6 +127,13 @@ void DrawTooltip(WuiContext& ctx, const WuiTheme& theme){
 			pos.x = std::max(4.0f, ctx.Input().MousePos.x - panelWidth - 12.0f);
 		if (pos.y + height > viewport.y - 4.0f)
 			pos.y = std::max(4.0f, ctx.Input().MousePos.y - height - 12.0f);
+		if (keyboard)
+		{
+			pos.x = std::clamp(hint.Anchor.X, 4.f, std::max(4.f, viewport.x - panelWidth - 4.f));
+			pos.y = hint.Anchor.Y + hint.Anchor.H + theme.PadSmall;
+			if (pos.y + height > viewport.y - 4.f)
+				pos.y = std::max(4.f, hint.Anchor.Y - height - theme.PadSmall);
+		}
 		const WuiRect panel { pos.x, pos.y, panelWidth, height };
 		ctx.PushOverlay();
 		DrawPanelSurface(ctx, panel, theme);
@@ -389,8 +436,8 @@ bool CheckboxMixed(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::st
 		const bool focused = ctx.Focus() == id;
 		if (ctx.RouteTarget(id, rect, "checkbox", WuiTargetIntent::Activate).Activated)
 		{
+			value = mixed || !value;
 			mixed = false;
-			value = true;
 			changed = true;
 		}
 		ctx.RegisterFocusable(id, rect);

@@ -1,4 +1,5 @@
 #include "PropertiesPanel_Internal.h"
+#include "WUI/Common/MaterialSlotEdit.h"
 #include "WUI/Shell/EditorShell.h"
 #include "WUI/Panels/DeformableInspector.inl"
 #include "World/Core/Utf8.h"
@@ -1368,6 +1369,8 @@ void PropertiesPanel::DrawRemoveComponentConfirm(Wui::WuiContext& ctx, Entity en
 			if (entity.IsValid() && entity.HasComponent(componentId))
 			{
 				const bool network = componentId == entt::type_id<NetworkIdentityComponent>().hash();
+				const bool materialSlots = componentId == entt::type_id<MaterialSlotOverridesComponent>().hash();
+				auto previousSlots = materialSlots ? GetMaterialSlots(entity) : MaterialSlotList{};
 				NetworkIdentityComponent previous;
 				if (network)
 					previous = entity.GetComponent<NetworkIdentityComponent>();
@@ -1383,6 +1386,8 @@ void PropertiesPanel::DrawRemoveComponentConfirm(Wui::WuiContext& ctx, Entity en
 				{
 					if (network && !entity.HasComponent(componentId))
 						RecordNetworkChange(entity, &previous, nullptr);
+					if (materialSlots && !entity.HasComponent(componentId))
+						Editor::RecordSlotRemoval(m_Host, entity, std::move(previousSlots));
 					if (deformation && !entity.HasComponent(componentId))
 						m_Host.PushCommand(std::make_unique<DeformableAuthoring::Change>(
 							entity, m_Host.GetActiveScene(), deformation, nullptr));

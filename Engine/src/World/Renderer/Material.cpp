@@ -348,11 +348,13 @@ namespace World
 	MaterialDocument Material::ToDocument() const
 	{
 		MaterialDocument document;
+		document.FormatVersion = m_FormatVersion;
 		document.ParentPath = m_ParentPath;
 		document.Values = m_Desc;
 		document.Overridden = m_Overrides;
 		document.HasShader = m_HasShaderOverride;
 		document.Params = m_ParamOverrides;
+		document.ParamBindings = m_ParamBindings;
 		document.Identity = m_Identity;
 		return document;
 	}
@@ -367,8 +369,17 @@ namespace World
 				if (error) *error = "Material cannot inherit from itself";
 				return false;
 			}
-			parent = MaterialLibrary::Get().Load(document.ParentPath, error);
+			parent = m_Parent && document.ParentPath == m_ParentPath ? m_Parent
+				: MaterialLibrary::Get().Load(document.ParentPath, error);
 			if (!parent) return false;
+			for (const Material* ancestor = parent.get(); ancestor; ancestor = ancestor->m_Parent.get())
+			{
+				if (ancestor == this || (!m_Path.empty() && ancestor->GetPath() == m_Path))
+				{
+					if (error) *error = "Material parent cycle detected";
+					return false;
+				}
+			}
 		}
 		m_Desc = MaterialIO::MergeDocument(document, parent ? &parent->GetDesc() : nullptr);
 		m_Parent = std::move(parent);
@@ -377,11 +388,51 @@ namespace World
 		m_Overrides = document.Overridden;
 		m_HasShaderOverride = document.HasShader;
 		m_ParamOverrides = document.Params;
+		m_ParamBindings = document.ParamBindings;
 		m_Identity = document.Identity;
 		MaterialLibrary::Get().RefreshParams(*this);
 		BumpRevision();
 		MarkDirty();
 		return true;
+	}
+
+	bool Material::Rebase(const Ref<Material>& parent, std::string* error)
+	{
+		if ((parent ? parent->GetPath() : std::string()) != m_ParentPath)
+		{
+			if (error) *error = "Parent does not match the material document";
+			return false;
+		}
+		for (const Material* layer = parent.get(); layer; layer = layer->m_Parent.get())
+		{
+			if (layer == this || (!m_Path.empty() && layer->m_Path == m_Path))
+			{
+				if (error) *error = "Material parent cycle detected";
+				return false;
+			}
+		}
+		m_Desc = MaterialIO::MergeDocument(ToDocument(), parent ? &parent->m_Desc : nullptr);
+		m_Parent = parent;
+		m_ParentWarning.clear();
+		MaterialLibrary::Get().RefreshParams(*this);
+		BumpRevision();
+		return true;
+	}
+
+	const Material* Material::FieldOwner(MaterialField field) const
+	{
+		if (field >= MaterialField::Count) return nullptr;
+		for (const Material* layer = this; layer; layer = layer->m_Parent.get())
+			if (layer->HasOverride(field)) return layer;
+		return nullptr;
+	}
+
+	void Material::OverrideField(MaterialField field)
+	{
+		if (field >= MaterialField::Count || HasOverride(field)) return;
+		m_Overrides.Set(field);
+		BumpRevision();
+		MarkDirty();
 	}
 
 	void Material::SetDesc(const MaterialDesc& desc)
@@ -419,6 +470,17 @@ namespace World
 	void Material::RecomputeParamWarnings()
 	{
 		m_ParamWarnings = BuildParamWarnings(m_ParamDecls, m_ParamOverrides, m_Desc.ShaderPath);
+		for (const auto& item : m_ParamOverrides)
+		{
+			const auto* decl = FindParamDecl(m_ParamDecls, item.Name);
+			if (!decl) continue;
+			// Legacy assets gain a binding in memory on their first successful
+			// resolution. Hot reload never silently changes the stored type.
+			m_ParamBindings.try_emplace(item.Name, MaterialParamBinding { ShaderPath(), decl->Type });
+			if (IsParamValueCompatible(decl->Type, item.Value) && ParamOwner(item.Name) != this)
+				m_ParamWarnings.push_back("Parameter '" + item.Name
+					+ "' has a different shader, type or range. Its original value is retained but inactive.");
+		}
 	}
 
 	const std::string* Material::FindParamOverride(const std::string& name) const
@@ -434,13 +496,39 @@ namespace World
 		return FindParamOverride(name) != nullptr;
 	}
 
+	const Material* Material::ParamOwner(const std::string& name, bool skipLocal) const
+	{
+		const auto* decl = FindParamDecl(m_ParamDecls, name);
+		for (const Material* layer = skipLocal ? m_Parent.get() : this; layer; layer = layer->m_Parent.get())
+		{
+			// A new shader defines a new parameter namespace. A coincidental
+			// name match must not leak an override into an unrelated declaration.
+			if (layer->ShaderPath() != ShaderPath()) break;
+			const auto* value = layer->FindParamOverride(name);
+			if (!value) continue;
+			const auto* source = FindParamDecl(layer->m_ParamDecls, name);
+			const auto binding = layer->m_ParamBindings.find(name);
+			if (binding != layer->m_ParamBindings.end()
+				&& (binding->second.ShaderPath != ShaderPath() || !decl || binding->second.Type != decl->Type))
+				continue;
+			if (!decl || !source || source->Type != decl->Type || !IsParamValueCompatible(decl->Type, *value))
+				continue;
+			float scalar = 0.0f;
+			int integer = 0;
+			if (decl->Type == ParamType::Float
+				&& (!ParseParamFloat(*value, &scalar) || !InRange(scalar, decl->Min, decl->Max))) continue;
+			if (decl->Type == ParamType::Int
+				&& (!ParseParamInt(*value, &integer) || !InRange(static_cast<float>(integer), decl->Min, decl->Max))) continue;
+			return layer;
+		}
+		return nullptr;
+	}
+
 	MaterialParamSource Material::ParamSource(const std::string& name) const
 	{
-		if (FindParamOverride(name))
-			return MaterialParamSource::Local;
-		if (m_Parent && m_Parent->FindParamOverride(name))
-			return MaterialParamSource::Parent;
-		return MaterialParamSource::ShaderDefault;
+		const auto* owner = ParamOwner(name);
+		return owner == this ? MaterialParamSource::Local
+			: owner ? MaterialParamSource::Parent : MaterialParamSource::ShaderDefault;
 	}
 
 	std::string Material::ParamDefaultValue(const std::string& name) const
@@ -451,14 +539,8 @@ namespace World
 
 	std::string Material::ResolvedParamValue(const std::string& name) const
 	{
-		if (const std::string* local = FindParamOverride(name))
-			return *local;
-		for (const Material* current = m_Parent.get(); current != nullptr;
-			current = current->ResolvedParent().get())
-		{
-			if (const std::string* inherited = current->FindParamOverride(name))
-				return *inherited;
-		}
+		if (const auto* owner = ParamOwner(name))
+			return *owner->FindParamOverride(name);
 		return ParamDefaultValue(name);
 	}
 
@@ -517,8 +599,13 @@ namespace World
 		if (name.empty())
 			return;
 		std::string stored = value;
+		bool rebound = false;
 		if (const MaterialParamDecl* decl = FindParamDecl(m_ParamDecls, name))
 		{
+			const MaterialParamBinding binding { ShaderPath(), decl->Type };
+			const auto old = m_ParamBindings.find(name);
+			rebound = old == m_ParamBindings.end() || !(old->second == binding);
+			if (rebound) m_ParamBindings[name] = binding;
 			std::string normalized;
 			std::string reason;
 			if (NormalizeParamValue(decl->Type, value, &normalized, &reason))
@@ -528,7 +615,7 @@ namespace World
 		{
 			if (entry.Name != name)
 				continue;
-			if (entry.Value == stored)
+			if (entry.Value == stored && !rebound)
 				return;
 			entry.Value = stored;
 			RecomputeParamWarnings();
@@ -549,6 +636,7 @@ namespace World
 			if (entry->Name != name)
 				continue;
 			m_ParamOverrides.erase(entry);
+			m_ParamBindings.erase(name);
 			RecomputeParamWarnings();
 			BumpRevision();
 			MarkDirty(true);
@@ -651,7 +739,8 @@ namespace World
 			return std::string();
 		}
 
-		MaterialLoadResult ParseDocument(const std::string& text, MaterialDocument& out, std::string* error)
+		static MaterialLoadResult ParseLayer(const std::string& text, MaterialDocument& out,
+			std::string* error, bool patch)
 		{
 			MaterialLoadResult result;
 			out = MaterialDocument {};
@@ -698,17 +787,23 @@ namespace World
 			std::string warning;
 			try
 			{
+				if (patch && (root["Parent"] || root["Shader"] || root["AssetId"]))
+				{
+					result.Error = "Material patch cannot replace AssetId, Parent or Shader";
+					if (error) *error = result.Error;
+					return result;
+				}
 				if (root["Parent"])
 				{
 					out.ParentPath = NormalizePath(root["Parent"].as<std::string>());
 				}
-				if (!root["AssetId"])
+				if (!patch && !root["AssetId"])
 				{
 					result.Error = "Material is missing AssetId (stable asset identity); re-import or re-save it in the editor";
 					if (error) *error = result.Error;
 					return result;
 				}
-				if (!ParseAssetId(root["AssetId"].as<std::string>(), &out.Identity))
+				if (!patch && !ParseAssetId(root["AssetId"].as<std::string>(), &out.Identity))
 				{
 					result.Error = "AssetId is not a valid hexadecimal identity: " + root["AssetId"].as<std::string>();
 					if (error) *error = result.Error;
@@ -754,6 +849,31 @@ namespace World
 							return result;
 						}
 						out.Params.push_back(std::move(override));
+					}
+				}
+				if (const auto bindings = root["ParamBindings"])
+				{
+					if (!bindings.IsMap())
+					{
+						result.Error = "ParamBindings must be a mapping";
+						if (error) *error = result.Error;
+						return result;
+					}
+					for (const auto& item : bindings)
+					{
+						const auto key = item.first.as<std::string>();
+						MaterialParamBinding binding;
+						if (!item.second.IsMap() || !item.second["ShaderPath"] || !item.second["Type"]
+							|| !ParseParamTypeName(item.second["Type"].as<std::string>(), &binding.Type)
+							|| out.ParamBindings.count(key) || std::none_of(out.Params.begin(), out.Params.end(),
+								[&key](const auto& param) { return param.Name == key; }))
+						{
+							result.Error = "Invalid parameter binding: " + key;
+							if (error) *error = result.Error;
+							return result;
+						}
+						binding.ShaderPath = NormalizePath(item.second["ShaderPath"].as<std::string>());
+						out.ParamBindings.emplace(key, std::move(binding));
 					}
 				}
 				if (root["Name"])
@@ -955,6 +1075,16 @@ namespace World
 			return result;
 		}
 
+		MaterialLoadResult ParseDocument(const std::string& text, MaterialDocument& out, std::string* error)
+		{
+			return ParseLayer(text, out, error, false);
+		}
+
+		MaterialLoadResult ParsePatch(const std::string& text, MaterialDocument& out, std::string* error)
+		{
+			return ParseLayer(text, out, error, true);
+		}
+
 		MaterialDesc MergeDocument(const MaterialDocument& document, const MaterialDesc* parentDesc)
 		{
 			MaterialDesc merged = parentDesc ? *parentDesc : DefaultMaterialDesc();
@@ -1068,8 +1198,24 @@ namespace World
 			{
 				out << "Params:\n";
 				for (const MaterialParamOverride& entry : document.Params)
+				{
+					const auto binding = document.ParamBindings.find(entry.Name);
+					const auto* decl = paramDecls ? FindParamDecl(*paramDecls, entry.Name) : nullptr;
+					const bool changed = binding != document.ParamBindings.end() && decl
+						&& (binding->second.Type != decl->Type || binding->second.ShaderPath != document.Values.ShaderPath);
 					out << "  " << entry.Name << ": "
-						<< FormatParamValueText(entry.Name, entry.Value, paramDecls) << "\n";
+						<< (changed ? Quote(entry.Value) : FormatParamValueText(entry.Name, entry.Value, paramDecls)) << "\n";
+				}
+				bool header = false;
+				for (const auto& entry : document.Params)
+				{
+					const auto found = document.ParamBindings.find(entry.Name);
+					if (found == document.ParamBindings.end()) continue;
+					if (!header) out << "ParamBindings:\n";
+					header = true;
+					out << "  " << entry.Name << ": { ShaderPath: " << Quote(found->second.ShaderPath)
+						<< ", Type: " << ParamTypeName(found->second.Type) << " }\n";
+				}
 			}
 			return out.str();
 		}

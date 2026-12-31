@@ -830,20 +830,10 @@ namespace World
 		{
 			if (!Application::HasInstance())
 				return nullptr;
-			const std::vector<ProcessWindow> windows = CollectProcessWindows();
-			const ProcessWindow* best = nullptr;
-			for (const ProcessWindow& window : windows)
-			{
-				if (!window.Decorated)
-					continue;
-				if (!best || 1ll * window.Width * window.Height > 1ll * best->Width * best->Height)
-					best = &window;
-			}
-			if (!best)
-				for (const ProcessWindow& window : windows)
-					if (!best || 1ll * window.Width * window.Height > 1ll * best->Width * best->Height)
-						best = &window;
-			return best ? best->Handle : nullptr;
+			// Frameless and pooled auxiliary windows can have identical dimensions.
+			// Use the actual owner of the main WUI mount, never enumeration order.
+			const HWND main = static_cast<HWND>(Application::Get().GetWindow().GetPlatformWindowHandle());
+			return main && IsWindow(main) ? main : nullptr;
 		}
 
 		HWND ResolveInjectionWindow(const std::string& windowKey, const std::string& titleOverride,

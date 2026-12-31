@@ -16,6 +16,7 @@ namespace World::Editor
 	{
 		std::string Status, DiskLine, DraftLine;
 		bool Conflict = false;
+		std::string DiskSummary, DraftSummary;
 	};
 
 	inline DraftComparison CompareRecovery(const std::string& key, const std::string& snapshot)

@@ -226,7 +226,9 @@ namespace World::Wui
 		EditBinding SetEditBinding(EditBinding next)
 			{ m_EditBinding.swap(next); return next; }
 		EditBinding CurrentEditBinding() const { return m_EditBinding; }
-		// Zero selectors match all documents, objects or fields in this window.
+		// Session-only view fields may retain partial input, but do not block Save All.
+		static constexpr uint64_t TransientEditDocument = UINT64_MAX;
+		// A zero document counts persistable drafts. Explicit discard still covers all.
 		size_t PendingNumericDrafts(uint64_t document = 0, uint64_t object = 0, WuiId field = 0) const;
 		size_t DiscardNumericDrafts(uint64_t document = 0, uint64_t object = 0, WuiId field = 0);
 		uint64_t PresentedFrame() const;

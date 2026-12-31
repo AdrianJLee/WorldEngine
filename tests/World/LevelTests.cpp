@@ -1,5 +1,7 @@
 //
 #include "World/Core/WorldContext.h"
+#include "World/Asset/WModelIO.h"
+#include "World/Scene/MaterialSlotOverrides.h"
 #include "World/Gameplay/Framework/LevelService.h"
 #include "World/Level/Authoring/EntityDescriptor.h"
 #include "World/Level/Authoring/LevelCatalog.h"
@@ -82,6 +84,116 @@ int main()
 
 
 		const std::filesystem::path tempDir = std::filesystem::temp_directory_path() / "worldengine-level-tests";
+
+		{
+			// The real showcase has a five-slot skinned character, a three-slot
+			// weapon and a second weapon with the legacy whole-mesh assignment.
+			namespace fs = std::filesystem;
+			const auto root = tempDir / ("slots-" + std::to_string(static_cast<uint64_t>(UUID())));
+			const auto entry = LevelCatalog::EntryPathFor(root, "LocalSlots");
+			WorldContext context;
+			LevelPackage original;
+			std::string error;
+			CHECK(original.Load("templates/project-example/assets/scenes/ModelAnimationShowcase.wlevel", &error));
+			auto scene = original.Instantiate(context);
+			CHECK(scene);
+			constexpr uint64_t weaponId = 983000000000000005ull, characterId = 983000000000000004ull;
+			auto weapon = scene->GetEntityByUUID(weaponId);
+			auto character = scene->GetEntityByUUID(characterId);
+			auto legacy = scene->GetEntityByUUID(983000000000000022ull);
+			CHECK(weapon && character && legacy);
+			const auto weaponPath = StringPool::Get().PathOf(weapon.GetComponent<MeshRendererComponent>().Mesh.Path);
+			const auto characterPath = StringPool::Get().PathOf(character.GetComponent<SkinnedMeshRendererComponent>().Mesh.Path);
+			Asset::WModelData blade, mannequin;
+			CHECK(Asset::WModelIO::ReadFile("Engine/content/models/weapons/energy_blade.wmodel", blade, &error));
+			CHECK(Asset::WModelIO::ReadFile("Engine/content/models/characters/mannequin.wmodel", mannequin, &error));
+			CHECK(blade.MaterialSlots.size() == 3 && mannequin.MaterialSlots.size() == 5);
+			CHECK(blade.MaterialSlots[2].find("Plasma") != std::string::npos);
+			CHECK(mannequin.MaterialSlots[1].find("Armor") != std::string::npos);
+			MaterialSlotOverride plasma;
+			plasma.ModelPath = weaponPath;
+			BindMaterialSlot(plasma, 2, blade.MaterialSlots);
+			plasma.Patch.Overridden.Set(MaterialField::Roughness);
+			plasma.Patch.Values.Roughness = 0.34f;
+			plasma.Patch.Overridden.Set(MaterialField::NormalTexture);
+			plasma.Patch.Values.NormalTexture.clear();
+			CHECK(SetMaterialSlots(weapon, {plasma}));
+			CHECK(!SetMaterialSlots(weapon, {plasma, plasma}));
+			CHECK(!FindMaterialSlot(weapon, true, 0, 2, weaponPath, blade.MaterialSlots));
+			CHECK(!FindMaterialSlot(weapon, false, 1, 2, weaponPath, blade.MaterialSlots));
+			auto reordered = blade.MaterialSlots;
+			std::swap(reordered[0], reordered[2]);
+			CHECK(FindMaterialSlot(weapon, false, 0, 0, weaponPath, reordered));
+			CHECK(!FindMaterialSlot(weapon, false, 0, 2, weaponPath, reordered));
+			reordered[1] = reordered[0];
+			CHECK(!FindMaterialSlot(weapon, false, 0, 0, weaponPath, reordered));
+			auto rebound = plasma;
+			BindMaterialSlot(rebound, 1, reordered);
+			CHECK(SetMaterialSlots(weapon, {rebound}));
+			CHECK(FindMaterialSlot(weapon, false, 0, 1, weaponPath, reordered));
+			CHECK(!FindMaterialSlot(weapon, false, 0, 0, weaponPath, reordered));
+			reordered.pop_back();
+			CHECK(!FindMaterialSlot(weapon, false, 0, 1, weaponPath, reordered));
+			CHECK(SetMaterialSlots(weapon, {plasma}));
+
+			MaterialSlotOverride armor;
+			armor.ModelPath = characterPath;
+			armor.Skinned = true;
+			BindMaterialSlot(armor, 1, mannequin.MaterialSlots);
+			armor.MaterialPath = "materials/examples/ShowcaseMaterial.wmat";
+			std::string materialText;
+			MaterialDocument material;
+			CHECK(MaterialIO::ReadFileText((fs::current_path() / "templates/project-example/assets"
+				/ armor.MaterialPath).generic_u8string(), materialText));
+			CHECK(MaterialIO::ParseDocument(materialText, material, &error).Success);
+			armor.MaterialId = material.Identity;
+			armor.Patch.Params.push_back({"uvScale", "2, 3"});
+			armor.Patch.ParamBindings["uvScale"] = {material.Values.ShaderPath, ParamType::Vec2};
+			CHECK(SetMaterialSlots(character, {armor}));
+			CHECK(GetMaterialSlots(legacy).empty());
+			const auto* type = context.Schemas().Find("World::MaterialSlotOverridesComponent");
+			CHECK(type && type->Fields.size() == 1 && type->Fields[0].Collection == Schema::CollectionKind::Array);
+			auto& component = weapon.GetComponent<MaterialSlotOverridesComponent>();
+			auto value = Schema::ReadSchemaField(type->Fields[0], &component);
+			auto& fields = std::get<Schema::ValueMap>(std::get<Schema::ValueMap>(std::get<Schema::ValueList>(value).at(0)).at("Fields"));
+			fields.at("Roughness") = Schema::Value(std::string("0.6"));
+			CHECK(Schema::WriteSchemaField(type->Fields[0], &component, value));
+			CHECK(GetMaterialSlots(weapon).at(0).Patch.Values.Roughness == 0.60f);
+			CHECK(SetMaterialSlots(weapon, {plasma}));
+			CHECK(Schema::ReadSchemaField(type->Fields[0], &component) != value);
+			auto clone = CreateRef<Scene>(context);
+			Scene::CopyScene(scene, clone);
+			auto cloneWeapon = clone->GetEntityByUUID(weaponId);
+			CHECK(GetMaterialSlots(cloneWeapon).at(0).Patch.Values.Roughness == 0.34f);
+			clone->DuplicateEntity(cloneWeapon);
+			Entity duplicate;
+			for (auto handle : clone->GetRegistry().view<MaterialSlotOverridesComponent, MeshRendererComponent>())
+				if (handle != static_cast<entt::entity>(cloneWeapon))
+					duplicate = Entity(clone.get(), handle);
+			CHECK(duplicate);
+			clone->GetRegistry().destroy(cloneWeapon);
+			CHECK(GetMaterialSlots(duplicate).at(0).Patch.Values.Roughness == 0.34f);
+			CHECK(SetMaterialSlots(duplicate, {}));
+			CHECK(!duplicate.HasComponent<MaterialSlotOverridesComponent>());
+			CHECK(GetMaterialSlots(weapon).size() == 1);
+
+			LevelPackage saved;
+			saved.SetEntryPath(entry);
+			saved.CaptureFromScene(*scene, "LocalSlots", original.GetGridCellSize());
+			CHECK(saved.Save(entry, &error));
+			LevelPackage reopened;
+			CHECK(reopened.Load(entry, &error));
+			auto loaded = reopened.Instantiate(context);
+			CHECK(loaded);
+			const auto* local = FindMaterialSlot(loaded->GetEntityByUUID(weaponId), false, 0, 2, weaponPath, blade.MaterialSlots);
+			CHECK(local && local->Patch.Overridden == plasma.Patch.Overridden && local->Patch.Values.Roughness == 0.34f);
+			CHECK(local->Patch.Values.NormalTexture.empty() && !local->Resolved && !local->BaseRevision);
+			const auto* skin = FindMaterialSlot(loaded->GetEntityByUUID(characterId), true, 0, 1, characterPath, mannequin.MaterialSlots);
+			CHECK(skin && skin->MaterialId == material.Identity && skin->MaterialPath == armor.MaterialPath);
+			CHECK(skin->Patch.Params == armor.Patch.Params && skin->Patch.ParamBindings == armor.Patch.ParamBindings);
+			CHECK(GetMaterialSlots(loaded->GetEntityByUUID(983000000000000022ull)).empty());
+			fs::remove_all(root);
+		}
 
 		{
 			// Exercise the real manifest and all 23 template entity documents, in isolation.

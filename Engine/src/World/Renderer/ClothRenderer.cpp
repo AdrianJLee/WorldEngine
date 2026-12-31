@@ -2,6 +2,9 @@
 #include "World/Renderer/ClothRenderer.h"
 #include "World/Renderer/ClothDeformer.h"
 #include "World/Renderer/FrameExtract.h"
+#include "World/Renderer/MaterialSlotRuntime.h"
+#include "World/Scene/MaterialSlotOverrides.h"
+#include "World/Scene/Entity.h"
 #include "World/Renderer/RenderSettings.h"
 #include "World/Renderer/SceneRenderer.h"
 #include "World/Renderer/Renderer2D.h"
@@ -763,6 +766,22 @@ namespace World
 		const auto& registry = static_cast<const Scene&>(scene).GetRegistry();
 		const auto view = registry.view<TransformComponent, ClothComponent>();
 		std::unordered_map<entt::entity, int32_t> replacements;
+		// Indices stay valid while appending garments. A whole-model garment
+		// cannot identify one source slot if its submeshes use different slots.
+		std::unordered_map<entt::entity, size_t> sourceDraws;
+		for (size_t i = 0; i < extract.Draws.size(); ++i)
+		{
+			const auto& source = extract.Draws[i];
+			if (source.SourceMeshIndex < 0 || !registry.all_of<ClothComponent>(source.Entity)) continue;
+			const auto* frame = ClothSystem::GetFrame(scene, source.Entity);
+			if (!frame || !frame->ReplacesSource) continue;
+			const uint32_t index = source.SubmeshIndex == UINT32_MAX ? 0u : source.SubmeshIndex;
+			if (frame->TargetSubmesh >= 0 && index != static_cast<uint32_t>(frame->TargetSubmesh)) continue;
+			auto [it, inserted] = sourceDraws.emplace(source.Entity, i);
+			if (!inserted && it->second != SIZE_MAX &&
+				extract.Draws[it->second].SourceMaterialSlot != source.SourceMaterialSlot)
+				it->second = SIZE_MAX;
+		}
 		for (auto entity : view)
 		{
 			const auto& cloth = view.get<ClothComponent>(entity);
@@ -810,7 +829,32 @@ namespace World
 				if (!material) material = MakeFabric(preset);
 				draw.MaterialAsset = material;
 			}
-			if (!draw.MaterialAsset->GetDesc().DoubleSided)
+			bool authoredSidedness = false;
+			if (const auto found = sourceDraws.find(entity); found != sourceDraws.end() && found->second != SIZE_MAX)
+			{
+				const auto& source = extract.Draws[found->second];
+				draw.SourceSkinned = source.SourceSkinned;
+				draw.SourceMeshIndex = source.SourceMeshIndex;
+				draw.SourceMaterialSlot = source.SourceMaterialSlot;
+				const auto& model = draw.SourceSkinned
+					? registry.get<SkinnedMeshRendererComponent>(entity).Mesh
+					: registry.get<MeshRendererComponent>(entity).Mesh;
+				const auto& path = StringPool::Get().PathOf(model.Path);
+				const auto& slots = source.MeshAsset->GetMaterialSlots();
+				if (const auto* local = FindMaterialSlot(Entity(&scene, entity), draw.SourceSkinned,
+					draw.SourceMeshIndex, draw.SourceMaterialSlot, path, slots))
+				{
+					authoredSidedness = local->Patch.Overridden.Has(MaterialField::DoubleSided) || !local->MaterialPath.empty();
+					// The inherited draw already contains the local patch. An
+					// explicit cloth material instead supplies the fallback base.
+					if (source.MaterialAsset && !cloth.Material.HasPath() && !cloth.Material.Identity.IsValid())
+						draw.MaterialAsset = source.MaterialAsset;
+					else
+						draw.MaterialAsset = ResolveSlotMaterial(Entity(&scene, entity), draw.SourceSkinned,
+							draw.SourceMeshIndex, draw.SourceMaterialSlot, path, slots, draw.MaterialAsset);
+				}
+			}
+			if (!authoredSidedness && !draw.MaterialAsset->GetDesc().DoubleSided)
 			{
 				// Keep shader parameters and texture overrides. Never modify a shared
 				// project material just because one use of it is a thin surface.
@@ -838,6 +882,7 @@ namespace World
 					state.DebugMaterial->SetShadingModel(MaterialShadingModel::Unlit);
 				}
 				draw.MaterialAsset = state.DebugMaterial;
+				draw.SourceMeshIndex = -1;
 			}
 			const auto& desc = draw.MaterialAsset->GetDesc();
 			draw.Color = desc.BaseColor;

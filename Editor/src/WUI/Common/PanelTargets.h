@@ -5,6 +5,7 @@
 #include "World/WUI/WuiWidgets.h"
 
 #include <glm/geometric.hpp>
+#include <algorithm>
 #include <string>
 
 namespace World::PanelTargets
@@ -119,6 +120,16 @@ namespace World::PanelTargets
 	inline bool Tracking(const Input& input)
 	{
 		return !input.Cancelled && (input.Held || input.Released);
+	}
+
+	// For a panel that batches edits across frames after a routed control
+	// has handled the gesture. Cancellation is distinct from mouse-up.
+	inline bool PointerCancelled(const Wui::WuiContext& ctx, uint32_t button = 0)
+	{
+		const auto& events = ctx.Input().Events;
+		return std::any_of(events.begin(), events.end(), [button](const auto& event) {
+			return event.Kind == Wui::WuiEventKind::PointerCancel && event.Code == button;
+		});
 	}
 
 	struct CurveInput

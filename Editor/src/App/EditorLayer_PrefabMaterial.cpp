@@ -1,5 +1,6 @@
 #include "EditorLayer_Internal.h"
 #include "World/Core/StringPool.h"
+#include "World/Renderer/MaterialLibrary.h"
 #include "World/Scene/SceneSerializer.h"
 #include "WUI/Panels/PrefabPanel.h"
 
@@ -11,6 +12,52 @@ using namespace EditorLayerDetail;
 
 namespace
 {
+	class AssignMaterialCommand final : public IEditorCommand
+	{
+	public:
+		AssignMaterialCommand(Scene& scene, UUID id, bool skinned, AssetRef before, AssetRef after)
+			: m_Scene(scene), m_Id(id), m_Skinned(skinned), m_Before(before), m_After(after)
+		{
+			auto entity = scene.GetEntityByUUID(id);
+			if (auto* instance = scene.FindPrefabInstance(OwningPrefabInstanceRoot(scene, entity)))
+			{
+				const auto found = instance->Overrides.find(static_cast<uint32_t>(entity));
+				m_WasOverride = found != instance->Overrides.end()
+					&& std::find(found->second.begin(), found->second.end(), Field()) != found->second.end();
+			}
+		}
+		std::string_view GetName() const override { return "Assign material"; }
+		void Execute() override { Apply(m_After, true); }
+		void Undo() override { Apply(m_Before, m_WasOverride); }
+	private:
+		const char* Field() const { return m_Skinned ? "SkinnedMeshRendererComponent.Material" : "MeshRendererComponent.Material"; }
+		void Apply(AssetRef value, bool overridden)
+		{
+			auto entity = m_Scene.GetEntityByUUID(m_Id);
+			if (!entity.IsValid()) return;
+			if (m_Skinned && entity.HasComponent<SkinnedMeshRendererComponent>())
+				entity.GetComponent<SkinnedMeshRendererComponent>().Material = value;
+			else if (!m_Skinned && entity.HasComponent<MeshRendererComponent>())
+				entity.GetComponent<MeshRendererComponent>().Material = value;
+			else return;
+			if (auto* instance = m_Scene.FindPrefabInstance(OwningPrefabInstanceRoot(m_Scene, entity)))
+			{
+				if (overridden) Gameplay::MarkOverride(*instance, entity, Field());
+				else
+				{
+					const auto key = static_cast<uint32_t>(entity);
+					auto& fields = instance->Overrides[key];
+					fields.erase(std::remove(fields.begin(), fields.end(), Field()), fields.end());
+					if (fields.empty()) instance->Overrides.erase(key);
+				}
+			}
+		}
+		Scene& m_Scene;
+		UUID m_Id;
+		bool m_Skinned;
+		bool m_WasOverride = false;
+		AssetRef m_Before, m_After;
+	};
 	// Redo the exact placed version, even when its source asset has since changed.
 	class PlacePrefabCommand final : public IEditorCommand
 	{
@@ -421,16 +468,44 @@ bool EditorLayer::AssignMaterialToEntity(Entity entity, const std::string& logic
 		const entt::entity handle = static_cast<entt::entity>(entity);
 		auto& registry = m_ActiveScene->GetRegistry();
 		auto* mesh = registry.try_get<MeshRendererComponent>(handle);
-		if (!mesh)
+		auto* skin = registry.try_get<SkinnedMeshRendererComponent>(handle);
+		const auto* uuid = registry.try_get<UUIDComponent>(handle);
+		if ((!mesh && !skin) || !uuid || (mesh && skin))
 		{
-			if (message) *message = "MeshRenderer";
+			if (message) *message = mesh && skin
+				? Wui::Tr("material.assign.choose_renderer", "Choose the target renderer in Properties.")
+				: Wui::Tr("material.assign.no_renderer", "Select an object with a mesh renderer.");
 			return false;
 		}
 		const std::string normalized = MaterialLibrary::NormalizePath(logicalPath);
-		const std::string previous = StringPool::Get().PathOf(mesh->Material.Path);
-		const bool changed = previous != normalized;
+		auto& current = mesh ? mesh->Material : skin->Material;
+		const std::string previous = StringPool::Get().PathOf(current.Path);
+		AssetRef next {};
+		if (!logicalPath.empty())
+		{
+			if (normalized.empty())
+			{
+				if (message) *message = Wui::Tr("material.assign.invalid", "Invalid material path.");
+				return false;
+			}
+			auto saved = MaterialLibrary::Get().LoadIndependent(normalized, message);
+			if (!saved) return false;
+			next = AssetRef::FromPath(normalized);
+			next.Identity = saved->Identity();
+		}
+		const bool changed = previous != normalized || (current.Identity.IsValid() && current.Identity != next.Identity);
 		if (changed)
+		{
+			auto command = std::make_unique<AssignMaterialCommand>(*m_ActiveScene, uuid->ID, skin != nullptr, current, next);
+			command->Execute();
+			if (StringPool::Get().PathOf(current.Path) != normalized || current.Identity != next.Identity)
+			{
+				if (message) *message = Wui::Tr("material.local.failed", "Material slot changed. Check the binding.");
+				return false;
+			}
+			m_CommandHistory.Push(std::move(command));
 			MarkDocumentDirty();
+		}
 		const auto* tag = registry.try_get<TagComponent>(handle);
 		const std::string name = tag ? StringPool::Get().NameOf(tag->Tag) : std::string("(unnamed)");
 		WLD_CORE_INFO("[material-ui] assign '{0}' -> entity {1} ('{2}'){3}", normalized,

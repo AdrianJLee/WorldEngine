@@ -29,6 +29,8 @@ void FillMaterialObjectUniforms(ObjectUniforms& uniforms, const MaterialDesc* de
 	{
 		if (desc->BlendMode == MaterialBlendMode::Masked)
 			meshFlags |= 8;
+		if (IsTranslucentBlendMode(desc->BlendMode))
+			meshFlags |= kTranslucentFlag;
 		const uint32_t smBits = static_cast<uint32_t>(desc->ShadingModel);
 		meshFlags |= static_cast<int32_t>((smBits & 3u) << 4);
 		if ((smBits & 4u) != 0u)
@@ -82,6 +84,7 @@ void FillMaterialObjectUniforms(ObjectUniforms& uniforms, const MaterialDesc* de
 	else
 	{
 		uniforms.BaseColor = fallbackColor ? *fallbackColor : glm::vec4(1.0f);
+		if (uniforms.BaseColor.a < 0.999f) meshFlags |= kTranslucentFlag;
 		uniforms.MetallicRoughness = { 0.0f, 0.5f, 0.0f, 0.0f };
 		uniforms.Emissive = { 0.0f, 0.0f, 0.0f, 0.0f };
 		uniforms.Flags = { 0.0f, 0.0f, fallbackColor ? 1.0f : 0.0f, 0.0f };
@@ -111,16 +114,19 @@ void WriteObjectUniformsEx(State& state, uint32_t slot, uint32_t index, const Ob
 	if (!set)
 		set = Renderer::GetDevice()->CreateDescriptorSet(state.ObjectLayout);
 	ObjectUniforms copy = uniforms;
-	if (&buffer >= &state.ShadowUniformBuffers[0][0] && &buffer <= &state.ShadowUniformBuffers[Renderer::FramesInFlight - 1][kObjectsPerFrame - 1])
+	if (index < kShadowUploads && &buffer == &state.ShadowUniformBuffers[slot][index])
 	{
 		copy.EntityId.y = static_cast<int32_t>(state.CurrentShadowCascade);
+		copy.EntityId.z |= kShadowPassFlag;
 	}
 	buffer->SetData(&copy, sizeof(copy));
 
 	Rhi::Handle<Rhi::Buffer> morphUbo = state.DefaultMorphUniformBuffer;
-	if (morphUniforms && morphUniforms->MorphInfo.x > 0u && index < kObjectsPerFrame)
+	if (morphUniforms && morphUniforms->MorphInfo.x > 0u)
 	{
-		Rhi::Handle<Rhi::Buffer>& slotMorphBuf = state.MorphUniformBuffers[slot % Renderer::FramesInFlight][index];
+		auto& uploads = state.MorphUniformBuffers[slot];
+		if (state.MorphUpload == uploads.size()) uploads.emplace_back();
+		auto& slotMorphBuf = uploads[state.MorphUpload++];
 		if (!slotMorphBuf)
 		{
 			Rhi::BufferDesc md;
@@ -279,20 +285,6 @@ void BindObject(State& state, uint32_t slot, uint32_t index, const MeshGpu& mesh
 		}
 
 
-		//
-
-uint32_t SurfaceNeededBindings(const MaterialParamLayout& layout, bool hasLayout){
-			uint32_t mask = (1u << 1) | (1u << 2);
-			if (!hasLayout)
-				return mask;
-			for (const MaterialParamTextureSlot& slot : layout.Textures)
-			{
-				if (slot.Set == 2 && slot.Binding < 32)
-					mask |= (1u << slot.Binding);
-			}
-			return mask;
-		}
-
 }
 
 uint32_t Renderer3D::ReloadShaders(std::string* error){
@@ -448,8 +440,7 @@ void Renderer3D::Shutdown(){
 		state.VelocitySkinnedPipeline = nullptr;
 		state.VelocityPass = nullptr;
 		state.VelocityCameraLayout = nullptr;
-		for (auto& b : state.VelocityCameraBuffers) b = nullptr;
-		for (auto& ds : state.VelocityCameraSets) ds = nullptr;
+		for (auto& cameras : state.VelocityCameras) cameras.clear();
 		for (auto& slot : state.VelocityUniformBuffers)
 			for (auto& b : slot) b = nullptr;
 		for (auto& slot : state.VelocityObjectSets)
@@ -459,9 +450,7 @@ void Renderer3D::Shutdown(){
 		state.DefaultVertexExtBuffer = nullptr;
 		state.DefaultMorphDeltaBuffer = nullptr;
 		state.DefaultMorphUniformBuffer = nullptr;
-		for (auto& slot : state.MorphUniformBuffers)
-			for (Rhi::Handle<Rhi::Buffer>& buffer : slot)
-				buffer = nullptr;
+		for (auto& uploads : state.MorphUniformBuffers) uploads.clear();
 		state.NextDraw = {};
 		for (auto& slot : state.PaletteBuffers)
 			for (Rhi::Handle<Rhi::Buffer>& buffer : slot)
@@ -489,8 +478,8 @@ void Renderer3D::Shutdown(){
 			set = nullptr;
 		state.SurfaceDefaultParamBuffer = nullptr;
 		state.SurfaceMaterialLayout = nullptr;
-		state.PendingSurfaceUpdates.clear();
-		state.PendingSurfaceSlots.clear();
+
+
 		state.MaterialSampler = nullptr;
 		state.CommandBuffer = nullptr;
 		state.GlobalSet = nullptr;
@@ -510,8 +499,6 @@ void Renderer3D::EnsureMeshBuffers(const Ref<Mesh>& mesh){
 
 void Renderer3D::BeginScene(const glm::mat4&, const Rhi::Handle<Rhi::CommandBuffer>& commandBuffer){
 		State& state = GetState();
-		FlushMaterialUpdates(state);
-		FlushSurfaceUpdates(state);
 		state.CommandBuffer = commandBuffer;
 		state.BeginUploads();
 	}
@@ -519,8 +506,7 @@ void Renderer3D::BeginScene(const glm::mat4&, const Rhi::Handle<Rhi::CommandBuff
 
 void Renderer3D::BeginSubPass(const Rhi::Handle<Rhi::CommandBuffer>& commandBuffer){
 		State& state = GetState();
-		FlushMaterialUpdates(state);
-		FlushSurfaceUpdates(state);
+		state.BeginUploads();
 		state.CommandBuffer = commandBuffer;
 	}
 void Renderer3D::BindPipelineForCurrentPass(){

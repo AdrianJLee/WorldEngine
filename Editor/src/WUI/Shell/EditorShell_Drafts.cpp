@@ -1,12 +1,18 @@
 #include "EditorShell_Internal.h"
 #include "WUI/Common/EditorDraftComparison.h"
 #include "WUI/Panels/SettingsPanel.h"
+#include "WUI/Common/MaterialSlotEdit.h"
+#include "World/Command/CommandHistory.h"
+#include "World/Scene/SceneSerializer.h"
+#include <yaml-cpp/yaml.h>
 #include <algorithm>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <future>
 #include <set>
+#include <stdexcept>
+#include <unordered_map>
 #include <system_error>
 #include <iomanip>
 #include <sstream>
@@ -106,6 +112,8 @@ namespace
 		AssetCopy Info;
 		EditorDraft Actions;
 	};
+
+#include "EditorShell_SlotRecovery.inl"
 }
 
 struct EditorShell::DraftController
@@ -143,6 +151,9 @@ struct EditorShell::DraftController
 	std::set<std::string> Retired;
 	uint64_t Sequence = 0;
 	bool Enabled = false;
+	LevelSlotRecovery Slots;
+	fs::path QueuedSlotCopy;
+	std::string ComparedVersion;
 
 	static std::vector<DraftItem> Collect(EditorShell& shell, const std::vector<std::string>& panels = {})
 	{
@@ -198,6 +209,12 @@ struct EditorShell::DraftController
 			if (Recoverable.size() > before) Previous.emplace_back(std::move(lease));
 		}
 		std::sort(Recoverable.begin(), Recoverable.end(), [](const auto& a, const auto& b) { return a.Date > b.Date; });
+		// Old sessions may have captured the same level through several views.
+		// Keep one choice per document; leave older files untouched on disk.
+		std::set<std::string> levels;
+		Recoverable.erase(std::remove_if(Recoverable.begin(), Recoverable.end(), [&](const auto& item) {
+			return item.Panel == SlotPanel && !levels.emplace(AsciiLowerCopy(item.Key)).second;
+		}), Recoverable.end());
 		AutoOffer = !Recoverable.empty();
 	}
 
@@ -246,7 +263,44 @@ struct EditorShell::DraftController
 		if (!Enabled || Job.valid()) return;
 		std::set<std::string> live;
 		std::vector<std::pair<AssetCopy, std::string>> batch;
-		for (auto& item : Collect(shell))
+		auto drafts = Collect(shell);
+		// The level already participates in the unsaved-document guard. Only
+		// the recovery writer gets this extra item, never the panel-close list.
+		if (!finish)
+		{
+			auto keepLevelCopy = [&]() {
+				for (const auto& [id, item] : Written)
+					if (item.Panel == SlotPanel) live.insert(id);
+			};
+			auto& document = shell.m_Editor.GetDocument();
+			if (shell.IsReadOnlyMode() || shell.m_Editor.IsEditingPrefab() || shell.m_Editor.IsLoadingScene()
+				|| shell.GetActiveScene() != document.GetScene())
+				keepLevelCopy();
+			else try
+			{
+				auto snapshot = Slots.Snapshot(document);
+				if (!snapshot.empty())
+				{
+					DraftItem item;
+					item.Info.Panel = SlotPanel;
+					item.Info.Key = Slots.Key;
+					item.Info.Label = std::string(WorkbenchDraft::Text("Level materials · ", "关卡材质 · "))
+						+ document.GetPath().stem().u8string();
+					item.Info.Revision = ContentTag(snapshot);
+					item.Actions.Snapshot = [data = std::move(snapshot)]() mutable { return std::move(data); };
+					drafts.emplace_back(std::move(item));
+				}
+			}
+			catch (const std::exception& e)
+			{
+				keepLevelCopy();
+				WLD_CORE_WARN("[drafts] Level material snapshot failed: {}", e.what());
+				if (LastFailure != SlotPanel)
+					shell.PushNotice(Wui::Tr("notice.draft.failed", "Recovery copy failed. Save your work."));
+				LastFailure = SlotPanel;
+			}
+		}
+		for (auto& item : drafts)
 		{
 			auto& record = item.Info;
 			const auto identity = record.Identity();
@@ -274,6 +328,52 @@ struct EditorShell::DraftController
 				}
 				return saved;
 			});
+	}
+
+	bool RestoreLevel(EditorShell& shell, const AssetCopy& copy, const std::string& bytes, bool allowOpen)
+	{
+		using WorkbenchDraft::Text;
+		auto& document = shell.m_Editor.GetDocument();
+		try
+		{
+			if (shell.IsReadOnlyMode() || shell.m_Editor.IsEditingPrefab() || shell.m_Editor.IsLoadingScene())
+				Error = Text("Stop play or leave prefab editing first.", "请先停止运行或退出预制体编辑。");
+			else if (LevelKey(document) != copy.Key)
+			{
+				const auto path = RecoveryLevelPath(copy.Key);
+				if (!allowOpen || path.empty() || !fs::is_regular_file(path) || document.IsDirty()
+					|| shell.PendingFields(EditorShell::SceneEditKey(document.GetScene().get())))
+					Error = Text("Open the target level first. The copy was kept.", "请先打开目标关卡，副本已保留。");
+				else
+				{
+					LevelSlotRecovery::Decode(copy, bytes);
+					QueuedSlotCopy = copy.File;
+					shell.OpenScene(path);
+					Recovering = false;
+				}
+			}
+			else
+			{
+				Slots.Observe(document);
+				if (LevelSlotRecovery::Restore(shell, document, copy, bytes, ComparedVersion, Error))
+				{
+					Poll(shell, true);
+					Update(shell, false);
+					Poll(shell, true);
+					const auto saved = Written.find(copy.Identity());
+					if (saved != Written.end() && !Slots.Payload.empty() && saved->second.Revision == ContentTag(Slots.Payload))
+						return true;
+					Error = Text("Recovered in memory. The previous copy was kept.", "已恢复到内存，原副本仍保留。");
+				}
+				else if (Error.empty()) Error = Text("Invalid material data. The copy was kept.", "材质数据无效，副本已保留。");
+			}
+		}
+		catch (const std::exception& e)
+		{
+			WLD_CORE_WARN("[drafts] Recover level materials: {}", e.what());
+			Error = Text("Could not recover level materials. The copy was kept.", "无法恢复关卡材质，副本已保留。");
+		}
+		return false;
 	}
 
 	~DraftController()
@@ -323,6 +423,37 @@ void EditorShell::TickDrafts()
 		if (!m_DraftController->Enabled) PushNotice(Wui::Tr("notice.draft.unavailable", "Local recovery is unavailable. Check folder permissions."));
 	}
 	auto& state = *m_DraftController;
+	auto& document = m_Editor.GetDocument();
+	if (state.Enabled && !IsReadOnlyMode() && !m_Editor.IsEditingPrefab() && !m_Editor.IsLoadingScene()
+		&& document.GetScene() == GetActiveScene())
+	{
+		try { state.Slots.Observe(document); }
+		catch (const std::exception& e) { WLD_CORE_WARN("[drafts] Level baseline: {}", e.what()); }
+	}
+	if (!state.QueuedSlotCopy.empty() && m_PendingOpenDocument.empty() && !m_Editor.IsLoadingScene()
+		&& !m_Editor.ShowUnsavedModal() && !m_Editor.ShowErrorModal())
+	{
+		const auto pending = std::exchange(state.QueuedSlotCopy, fs::path{});
+		const auto item = std::find_if(state.Recoverable.begin(), state.Recoverable.end(),
+			[&](const auto& candidate) { return candidate.File == pending; });
+		AssetCopy checked;
+		std::string bytes;
+		if (item != state.Recoverable.end() && ReadCopy(pending, checked, &bytes)
+			&& checked.Identity() == item->Identity() && checked.Revision == item->Revision
+			&& state.RestoreLevel(*this, checked, bytes, false))
+		{
+			std::error_code ec;
+			fs::remove(pending, ec);
+			if (!ec) state.Recoverable.erase(item);
+			PushNotice(WorkbenchDraft::Text("Level materials recovered. Save to keep them.", "关卡材质已恢复，请保存关卡以保留修改。"));
+		}
+		else if (item != state.Recoverable.end())
+		{
+			state.Selected = static_cast<size_t>(item - state.Recoverable.begin());
+			state.Recovering = true;
+			if (state.Error.empty()) state.Error = WorkbenchDraft::Text("The recovery copy is unavailable.", "恢复副本不可用。");
+		}
+	}
 	const auto now = Clock::now();
 	if (now >= state.Next)
 	{
@@ -330,6 +461,7 @@ void EditorShell::TickDrafts()
 		state.Next = now + std::chrono::seconds(2);
 	}
 	if (state.AutoOffer && !m_StartupRestorePending && m_PendingFloatRestore.empty() && !m_Editor.ShowUnsavedModal()
+		&& !m_Editor.IsLoadingScene() && !m_Editor.ShowErrorModal() && m_PendingOpenDocument.empty()
 		&& m_Ctx && !m_Ctx->Modal() && state.Pending.empty()) ReviewRecovery();
 }
 
@@ -368,6 +500,7 @@ void EditorShell::ReviewRecovery()
 	auto& state = *m_DraftController;
 	if (!state.Pending.empty() || !state.PlacementAsset.empty()) return;
 	state.AutoOffer = false;
+	state.ComparedVersion.clear();
 	state.Error.clear();
 	state.Recovering = true;
 	state.Comparison = {};
@@ -523,7 +656,9 @@ void EditorShell::DrawDraftModal(Wui::WuiContext& ctx)
 			try
 			{
 				if (ReadCopy(entry.File, checked, &bytes) && checked.Identity() == entry.Identity() && checked.Revision == entry.Revision)
-					state.Comparison = Editor::CompareRecovery(entry.Key, bytes);
+					state.Comparison = entry.Panel == SlotPanel
+						? LevelSlotRecovery::Compare(entry, bytes, m_Editor.GetDocument().GetScene()->GetContext(), state.ComparedVersion)
+						: Editor::CompareRecovery(entry.Key, bytes);
 			}
 			catch (const std::exception& ex) { WLD_CORE_WARN("[drafts] Compare: {}", ex.what()); }
 			if (state.Comparison.Status.empty())
@@ -547,14 +682,14 @@ void EditorShell::DrawDraftModal(Wui::WuiContext& ctx)
 		const auto& cmp = state.Comparison;
 		const Wui::WuiRect status {x, box.Y + box.H + 4, w, 20};
 		Wui::LiteralLabel(ctx, status, cmp.Status, cmp.Conflict ? m_Theme.Warning : m_Theme.Text, m_Theme.FontSizeSmall);
-		auto line = [&](float offset, const std::string& prefix, const std::string& text) {
+		auto line = [&](float offset, const std::string& prefix, const std::string& text, const std::string& summary) {
 			if (text.empty()) return;
 			const Wui::WuiRect row {x, status.Y + offset, w, 20};
-			Wui::LiteralLabel(ctx, row, Wui::EllipsizeMiddleToWidth(ctx, prefix + text, w, m_Theme.FontSizeSmall), m_Theme.Text, m_Theme.FontSizeSmall);
+			Wui::LiteralLabel(ctx, row, Wui::EllipsizeMiddleToWidth(ctx, prefix + (summary.empty() ? text : summary), w, m_Theme.FontSizeSmall), m_Theme.Text, m_Theme.FontSizeSmall);
 			Wui::Tooltip(ctx, row, text);
 		};
-		line(20, tr("磁盘  ", "Disk  "), cmp.DiskLine);
-		line(40, tr("草稿  ", "Draft  "), cmp.DraftLine);
+		line(20, tr("磁盘  ", "Disk  "), cmp.DiskLine, cmp.DiskSummary);
+		line(40, tr("草稿  ", "Draft  "), cmp.DraftLine, cmp.DraftSummary);
 		Wui::WuiAccessNode node;
 		node.Id = Wui::HashId("draft.comparison");
 		node.Window = Wui::WuiAccessibility::Get().CurrentWindow();
@@ -605,33 +740,44 @@ void EditorShell::DrawDraftModal(Wui::WuiContext& ctx)
 			AssetCopy checked;
 			std::string data;
 			if (!ReadCopy(record.File, checked, &data) || checked.Identity() != record.Identity() ||
-				checked.Revision != record.Revision || !EnsurePanelInstance(record.Panel))
+				checked.Revision != record.Revision || (record.Panel != SlotPanel && !EnsurePanelInstance(record.Panel)))
 			{
 				state.Error = tr("无法读取此副本或找不到原编辑器。副本已保留。", "Unreadable copy or editor unavailable. The copy was kept.");
 				return;
 			}
-			if (HasAssetDraft(record.Key))
+			if (record.Panel == SlotPanel)
 			{
-				state.Error = tr("已有同名草稿。请先处理当前版本。", "This asset already has a draft. Resolve it first.");
-				return;
+				if (!state.RestoreLevel(*this, record, data, true))
+				{
+					if (!state.QueuedSlotCopy.empty()) ctx.ClearModal();
+					return;
+				}
 			}
-			auto* panel = FindEditorPanel(record.Panel);
-			if (!panel || !panel->RestoreDraft(*this, record.Key, data, state.Error))
+			else
 			{
-				if (state.Error.empty()) state.Error = tr("无法恢复。请检查原文件与版本。", "Could not recover. Check source and version.");
-				return;
-			}
-			// Keep the last durable copy until the new session takes responsibility.
-			state.Poll(*this, true);
-			state.Update(*this, false);
-			state.Poll(*this, true);
-			if (!state.Written.count(record.Identity()))
-			{
-				state.Error = tr("已载入草稿，原恢复副本仍保留。", "Draft loaded. Previous recovery file retained.");
+				if (HasAssetDraft(record.Key))
+				{
+					state.Error = tr("已有同名草稿。请先处理当前版本。", "This asset already has a draft. Resolve it first.");
+					return;
+				}
+				auto* panel = FindEditorPanel(record.Panel);
+				if (!panel || !panel->RestoreDraft(*this, record.Key, data, state.Error))
+				{
+					if (state.Error.empty()) state.Error = tr("无法恢复。请检查原文件与版本。", "Could not recover. Check source and version.");
+					return;
+				}
+				// Keep the last durable copy until the new session takes responsibility.
+				state.Poll(*this, true);
+				state.Update(*this, false);
+				state.Poll(*this, true);
+				if (!state.Written.count(record.Identity()))
+				{
+					state.Error = tr("已载入草稿，原恢复副本仍保留。", "Draft loaded. Previous recovery file retained.");
+					AiActivatePanel(record.Panel, nullptr);
+					return;
+				}
 				AiActivatePanel(record.Panel, nullptr);
-				return;
 			}
-			AiActivatePanel(record.Panel, nullptr);
 		}
 		std::error_code ec;
 		fs::remove(record.File, ec);

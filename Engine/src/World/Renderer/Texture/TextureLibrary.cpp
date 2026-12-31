@@ -281,6 +281,8 @@ namespace World
 
 	void TextureLibrary::Clear()
 	{
+		m_ClearVersion = ++m_InvalidationVersion;
+		m_PathVersions.clear();
 		m_Entries.clear();
 		m_ThumbEntries.clear();
 		m_ThumbFailed.clear();
@@ -301,10 +303,40 @@ namespace World
 			JobSystem::Wait(&m_InFlight);
 	}
 
+	bool TextureLibrary::InvalidatedSince(const std::string& logicalPath, uint64_t version) const
+	{
+		if (version < m_ClearVersion) return true;
+		if (logicalPath.empty() || version == m_InvalidationVersion) return false;
+		const auto found = m_PathVersions.find(StringPool::Get().InternPath(logicalPath).Value);
+		return found != m_PathVersions.end() && found->second > version;
+	}
+
 	void TextureLibrary::Invalidate(PathId path)
 	{
 		if (!path.IsValid())
 			return;
+
+		m_PathVersions[path.Value] = ++m_InvalidationVersion;
+		// A decode queued before reimport must not win a race against the
+		// next request for this same logical path.
+		{
+			std::lock_guard<std::mutex> lock(m_AsyncMutex);
+			for (bool srgb : { true, false })
+			{
+				const auto key = MakeKey(path, srgb);
+				m_AsyncPending.erase(key);
+				m_AsyncResults.erase(key);
+			}
+			m_AsyncReady.erase(std::remove(m_AsyncReady.begin(), m_AsyncReady.end(), path), m_AsyncReady.end());
+			for (auto it = m_ThumbAsyncPending.begin(); it != m_ThumbAsyncPending.end(); )
+			{
+				if (ThumbnailPathFromKey(it->first) != path) { ++it; continue; }
+				m_ThumbAsyncResults.erase(it->first);
+				it = m_ThumbAsyncPending.erase(it);
+			}
+			m_ThumbAsyncReady.erase(std::remove_if(m_ThumbAsyncReady.begin(), m_ThumbAsyncReady.end(),
+				[path](uint64_t key) { return ThumbnailPathFromKey(key) == path; }), m_ThumbAsyncReady.end());
+		}
 
 		std::vector<Rhi::Handle<Rhi::Texture>> oldHandles;
 		for (const bool srgb : { true, false })
@@ -590,11 +622,13 @@ namespace World
 		if (!path.IsValid())
 			return;
 		const std::uint64_t key = MakeKey(path, srgb);
+		uint64_t request;
 		{
 			std::lock_guard<std::mutex> lock(m_AsyncMutex);
 			if (m_AsyncPending.count(key) || m_AsyncResults.count(key))
 				return;
-			m_AsyncPending.insert(key);
+			request = ++m_NextRequest;
+			m_AsyncPending.emplace(key, request);
 		}
 
 		const std::string logical(StringPool::Get().PathOf(path));
@@ -603,19 +637,20 @@ namespace World
 		{
 			AsyncResult result = DecodeTextureNow(logical);
 			result.Srgb = srgb;
-			Publish(path, srgb, std::move(result));
+			Publish(path, srgb, request, std::move(result));
 			return;
 		}
 
 		struct DecodeJob
 		{
 			TextureLibrary* Self = nullptr;
+			uint64_t Request = 0;
 			PathId Path;
 			bool Srgb = false;
 			std::string LogicalPath;
 		};
 		JobDecl job;
-		job.Emplace(DecodeJob { this, path, srgb, logical });
+		job.Emplace(DecodeJob { this, request, path, srgb, logical });
 		job.Priority = JobPriority::Low;
 		job.Counter = &m_InFlight;
 		job.Entry = [](void* data)
@@ -623,7 +658,7 @@ namespace World
 			auto* payload = static_cast<DecodeJob*>(data);
 			AsyncResult result = DecodeTextureNow(payload->LogicalPath);
 			result.Srgb = payload->Srgb;
-			payload->Self->Publish(payload->Path, payload->Srgb, std::move(result));
+			payload->Self->Publish(payload->Path, payload->Srgb, payload->Request, std::move(result));
 		};
 		JobSystem::Kick(std::move(job));
 	}
@@ -635,11 +670,12 @@ namespace World
 		RequestAsync(StringPool::Get().InternPath(logicalPath), srgb);
 	}
 
-	void TextureLibrary::Publish(PathId path, bool srgb, AsyncResult result)
+	void TextureLibrary::Publish(PathId path, bool srgb, uint64_t request, AsyncResult result)
 	{
 		std::lock_guard<std::mutex> lock(m_AsyncMutex);
 		const std::uint64_t key = MakeKey(path, srgb);
-		if (!m_AsyncPending.count(key))
+		const auto pending = m_AsyncPending.find(key);
+		if (pending == m_AsyncPending.end() || pending->second != request)
 			return;
 		m_AsyncResults[key] = std::move(result);
 		m_AsyncReady.push_back(path);
@@ -655,11 +691,13 @@ namespace World
 			return;
 		const uint32_t cappedEdge = std::clamp(maxEdge, 16u, 512u);
 		const std::uint64_t thumbKey = MakeThumbnailKey(path, cappedEdge);
+		uint64_t request;
 		{
 			std::lock_guard<std::mutex> lock(m_AsyncMutex);
 			if (m_ThumbAsyncPending.count(thumbKey) || m_ThumbAsyncResults.count(thumbKey))
 				return;
-			m_ThumbAsyncPending.insert(thumbKey);
+			request = ++m_NextRequest;
+			m_ThumbAsyncPending.emplace(thumbKey, request);
 		}
 
 		const bool runAsync = JobSystem::IsRunning() && JobSystem::ParallelAllowed();
@@ -667,19 +705,20 @@ namespace World
 		{
 			AsyncResult result = DecodeTextureNow(normalized, cappedEdge);
 			result.Srgb = true;
-			PublishThumbnail(path, cappedEdge, std::move(result));
+			PublishThumbnail(path, cappedEdge, request, std::move(result));
 			return;
 		}
 
 		struct ThumbDecodeJob
 		{
 			TextureLibrary* Self = nullptr;
+			uint64_t Request = 0;
 			PathId Path;
 			uint32_t MaxEdge = 128;
 			std::string LogicalPath;
 		};
 		JobDecl job;
-		job.Emplace(ThumbDecodeJob { this, path, cappedEdge, normalized });
+		job.Emplace(ThumbDecodeJob { this, request, path, cappedEdge, normalized });
 		job.Priority = JobPriority::Low;
 		job.Counter = &m_InFlight;
 		job.Entry = [](void* data)
@@ -687,16 +726,17 @@ namespace World
 			auto* payload = static_cast<ThumbDecodeJob*>(data);
 			AsyncResult result = DecodeTextureNow(payload->LogicalPath, payload->MaxEdge);
 			result.Srgb = true;
-			payload->Self->PublishThumbnail(payload->Path, payload->MaxEdge, std::move(result));
+			payload->Self->PublishThumbnail(payload->Path, payload->MaxEdge, payload->Request, std::move(result));
 		};
 		JobSystem::Kick(std::move(job));
 	}
 
-	void TextureLibrary::PublishThumbnail(PathId path, uint32_t maxEdge, AsyncResult result)
+	void TextureLibrary::PublishThumbnail(PathId path, uint32_t maxEdge, uint64_t request, AsyncResult result)
 	{
 		std::lock_guard<std::mutex> lock(m_AsyncMutex);
 		const std::uint64_t thumbKey = MakeThumbnailKey(path, maxEdge);
-		if (!m_ThumbAsyncPending.count(thumbKey))
+		const auto pending = m_ThumbAsyncPending.find(thumbKey);
+		if (pending == m_ThumbAsyncPending.end() || pending->second != request)
 			return;
 		m_ThumbAsyncResults[thumbKey] = std::move(result);
 		m_ThumbAsyncReady.push_back(thumbKey);

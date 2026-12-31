@@ -25,6 +25,7 @@
 #include "World/WUI/WuiTextureRegistry.h"
 #include "World/Asset/AssetThumbnailCache.h"
 #include "World/WUI/Widgets/WuiChrome.h"
+#include "World/WUI/Widgets/WuiToolbarCommand.h"
 #include "World/WUI/Widgets/WuiModal.h"
 #include "World/WUI/WuiWidgets.h"
 #include "World/Utils/Paths.h"
@@ -57,31 +58,118 @@ namespace MaterialEditorPanelDetail {}
 using namespace MaterialEditorPanelDetail;
 	namespace MaterialEditorPanelDetail
 	{
+		struct DocumentAction
+		{
+			const char* Id;
+			std::string Label, Tip;
+			bool Enabled;
+			bool Selected;
+			std::function<void()> Run;
+			const char* Icon = "";
+		};
+
+		inline Wui::WuiId DocumentPopupId(const std::string& owner, const char* key)
+		{
+			return Wui::HashId((owner + "/" + key + "/popup").c_str());
+		}
+
+		inline void CloseDocumentMenus(Wui::WuiContext& ctx, const std::string& owner)
+		{
+			// An invalid slot can leave its panel mounted without painting the
+			// toolbar. Retire only that document's otherwise unreachable popups.
+			if (!ctx.HasOpenPopup()) return;
+			for (const char* key : { "material.save.menu", "material.actions", "material.target" })
+				ctx.ClosePopup(DocumentPopupId(owner, key));
+		}
+
+		// Commands live in an overlay so opening a menu never moves a parameter
+		// under the pointer. Finish the popup before a command opens its dialog.
+		inline void DocumentMenu(Wui::WuiContext& ctx, const Wui::WuiTheme& theme,
+			const std::string& owner, const char* key, const Wui::WuiRect& button,
+			const std::string& label, const std::string& tip, const std::vector<DocumentAction>& items,
+			bool alignRight = false, size_t separator = 0)
+		{
+			const auto id = Wui::HashId(key);
+			const auto popup = DocumentPopupId(owner, key);
+			const bool open = ctx.IsPopupOpen(popup);
+			const bool keyOpen = ctx.Focus() == id && !ctx.IsTextInputActive() && ctx.WasKeyPressed(KeyCodes::Down);
+			const bool split = std::strcmp(key, "material.save.menu") == 0;
+			const bool more = std::strcmp(key, "material.actions") == 0;
+			const bool activate = split || more
+				? Wui::ToolbarCommand(ctx, id, button, more ? "more" : open ? "up" : "down", label, tip, theme, true, open)
+				: Wui::DropdownButton(ctx, id, button, label, theme, open, theme.FontSizeBody);
+			if (activate || (keyOpen && !open))
+			{
+				ctx.SetFocus(id);
+				if (open) ctx.ClosePopup(popup);
+				else ctx.OpenPopup(popup);
+			}
+			if (!ctx.IsPopupOpen(popup))
+			{
+				Wui::Tooltip(ctx, button, tip);
+				return;
+			}
+			// Suppress the anchor's hint while the pointer remains over it
+			// after opening. Menu rows can still publish their own help below.
+			if (ctx.Tooltip() == tip) ctx.SetTooltip({});
+			float width = 168.0f;
+			for (const auto& item : items)
+				width = std::max(width, std::ceil(ctx.MeasureTextWidth(item.Label, theme.FontSizeBody) / 4.0f) * 4.0f + 56.0f);
+			Wui::WuiRect panel;
+			const glm::vec2 pos { alignRight ? button.X + button.W - width : button.X, button.Y + button.H + theme.PadSmall };
+			if (!Wui::BeginContextMenu(ctx, popup, pos, width, items.size(), &panel, theme)) return;
+			const DocumentAction* choice = nullptr;
+			for (size_t index = 0; index < items.size(); ++index)
+			{
+				if (separator && index == separator)
+					Wui::ContextMenuSeparator(ctx, Wui::ContextMenuNextItem(ctx, theme.Pad), theme);
+				const auto& item = items[index];
+				const auto box = Wui::ContextMenuNextItem(ctx, theme.ControlHeight);
+				const auto leaf = Wui::HashId(item.Id);
+				if (Wui::MenuCommand(ctx, leaf, box, item.Label, theme, item.Selected ? "checked" : item.Icon, {}, item.Enabled))
+					choice = &item;
+				Wui::Tooltip(ctx, box, item.Tip);
+			}
+			if (!open && (keyOpen || ctx.WasKeyPressed(KeyCodes::Enter) || ctx.WasKeyPressed(KeyCodes::Space)))
+			{
+				const auto first = std::find_if(items.begin(), items.end(), [](const auto& item) { return item.Enabled; });
+				if (first != items.end()) ctx.SetFocus(Wui::HashId(first->Id));
+			}
+			if (choice || ctx.WasKeyPressed(KeyCodes::Escape))
+			{
+				ctx.ClosePopup(popup);
+				ctx.SetFocus(id);
+			}
+			// A document-scoped popup has its own ID. Its anchor is below the
+			// overlay, so a second press there belongs to outside dismissal.
+			Wui::EndAutoPopup(ctx, popup, theme);
+			if (choice) choice->Run();
+		}
+
 		constexpr float kHeaderBaseHeight = 50.0f;
 		constexpr float kGroupHeaderHeight = 26.0f;
 		constexpr float kRowHeight = 26.0f;
 		constexpr float kRowHeightStacked = 46.0f;
-		constexpr float kTwoColumnMinWidth = 560.0f;
 		constexpr float kLabelColumnMax = 150.0f;
 		constexpr float kStackedThreshold = 380.0f;
 		constexpr float kPreviewTargetMaxSide = 2048.0f;
 		constexpr float kPreviewTargetMinSide = 128.0f;
+		// The studio is part of the rendered subject, independent of editor
+		// chrome. The render pass and the final composite use the same base.
+		constexpr Wui::WuiColor kStudioBackdrop { 0.12f, 0.13f, 0.15f, 1.0f };
 		constexpr float kPitchLimit = 1.55334f;
 		constexpr float kUvCheckerCells = 8.0f;
 		constexpr float kPi = 3.14159265358979323846f;
 		constexpr float kGroupIndent = 10.0f;
 		constexpr float kGroupGap = 6.0f;
-		constexpr float kPreviewTabHeight = 26.0f;
-		constexpr float kPreviewNoteHeight = 16.0f;
 		constexpr float kPreviewImageMinSide = 96.0f;
-		constexpr float kPreviewInlineMinWidth = 240.0f;
 		constexpr float kParamsMinHeight = 120.0f;
-		constexpr float kSplitterMinPreviewWidth = 220.0f;
-		constexpr float kSplitterMinParamsWidth = 260.0f;
-		constexpr float kSplitterDefaultRatio = 0.40f;
-		constexpr float kSplitterDefaultMaxWidth = 340.0f;
-		constexpr float kGridCellMinWidth = 300.0f;
-		constexpr int kGridMaxColumns = 3;
+		constexpr float kMaterialSplitMinWidth = 660.0f;
+		constexpr float kSplitterMinPreviewWidth = 280.0f;
+		constexpr float kSplitterMinParamsWidth = 320.0f;
+		constexpr float kSplitterMaxParamsWidth = 480.0f;
+		constexpr float kDockedParamsWidth = 416.0f;
+		constexpr float kFloatingParamsWidth = 352.0f;
 		constexpr float kShaderThreeColumnMinWidth = 900.0f;
 		constexpr float kShaderPreviewMinWidth = 200.0f;
 		constexpr float kShaderCodeMinWidth = 240.0f;
@@ -110,7 +198,6 @@ std::string ShaderParamRowTooltip(const MaterialParamDecl& decl, const std::stri
 
 void RegisterShaderParamDocNode(const MaterialParamDecl& decl, const std::string& label, const Wui::WuiRect& rowRect);
 
-float& SessionPreviewColumnWidth();
 
 		constexpr float kHeaderTextHeight = 13.0f;
 		constexpr float kHeaderStatusHeight = 11.0f;
@@ -126,7 +213,11 @@ std::string LowerExtension(const std::string& path);
 
 std::string MaterialBaseName(const std::string& raw);
 
-int PreviewTabFor(const std::string& key);
+struct DocumentCommandRow
+{
+	Wui::WuiRect Save, Options, Undo, Redo, More, Info;
+};
+DocumentCommandRow MeasureDocumentCommands(const Wui::WuiRect&, const Wui::WuiTheme&);
 
 
 		//
@@ -187,44 +278,6 @@ const std::string& GroupLabel(const GroupDesc& group);
 		};
 
 		const RowSpec kRowSpecs[] = {
-			{ "preview", "preview.mesh", "material.prop.preview.mesh", "Mesh",
-				"material.prop.preview.mesh.doc",
-				"Preview mesh: sphere / cube / plane. Preview only, never saved into the .wmat. Default: Sphere.",
-				0, 1 },
-			{ "preview", "preview.bg", "material.prop.preview.bg", "Background",
-				"material.prop.preview.bg.doc",
-				"Preview background: solid colour or gradient. Preview only. Default: Solid.",
-				0, 1 },
-			{ "preview", "preview.light", "material.prop.preview.light", "Lighting",
-				"material.prop.preview.light.doc",
-				"Lighting preset: three-point / single directional / none (unlit shows emissive only). "
-				"Preview only. Default: Three-Point.",
-				0, 1 },
-			{ "preview", "preview.light.intensity", "material.prop.preview.light.intensity",
-				"Light Intensity", "material.prop.preview.light.intensity.doc",
-				"Key light intensity multiplier, 0-4. Preview only. Default: 1.",
-				0, 1 },
-			{ "preview", "preview.light.azimuth", "material.prop.preview.light.azimuth",
-				"Light Azimuth", "material.prop.preview.light.azimuth.doc",
-				"Key light azimuth in degrees, -180 to 180. Preview only. Default: 35.",
-				0, 1 },
-			{ "preview", "preview.light.elevation", "material.prop.preview.light.elevation",
-				"Light Elevation", "material.prop.preview.light.elevation.doc",
-				"Key light elevation in degrees, -85 to 85. Preview only. Default: 45.",
-				0, 1 },
-			{ "preview", "preview.wireframe", "material.prop.preview.wireframe", "Wireframe",
-				"material.prop.preview.wireframe.doc",
-				"Draw a wireframe overlay (every triangle edge) on the preview mesh. Default: off.",
-				0, 1 },
-			{ "preview", "preview.normals", "material.prop.preview.normals", "Normals",
-				"material.prop.preview.normals.doc",
-				"Draw per-vertex normal ticks on the preview mesh to spot flipped normals. Default: off.",
-				0, 1 },
-			{ "preview", "preview.uvchecker", "material.prop.preview.uvchecker", "UV Checker",
-				"material.prop.preview.uvchecker.doc",
-				"Show an 8x8 checker in UV space instead of the material, to spot stretched or flipped UVs. "
-				"Default: off.",
-				0, 1 },
 			{ "base", "base", "material.prop.base", "Base Color", "material.prop.base.doc",
 				"Base colour in sRGB; albedo when no albedo texture is set. Default: white.", 0, 1 },
 			// Clean grouping ensures primary texture slots are visible without scrolling

@@ -1067,11 +1067,13 @@ void EditorLayer::OnUpdate(Timestep ts){
 		if (!skipHiddenViewportRender)
 		{
 		LayerTimingScope sceneRenderScope(LayerTimingState().SceneRender);
+		auto materialPreview = m_Shell.BeginFloatingMaterialPreview();
 		m_SceneRenderer->BeginScene(m_ActiveScene.get(), m_RendererOptions);
 		m_SceneRenderer->SetDeltaSeconds(m_LastDeltaSeconds);
 		const Entity outlineEntity = (m_SceneState != SceneState::Play) ? selectedEntity : Entity {};
 		m_SceneRenderer->SubmitScene(*renderCamera, renderCameraTransform, outlineEntity);
 		m_SceneRenderer->EndScene();
+		materialPreview.reset();
 		if (m_CameraPreviewEnabled && m_SceneState != SceneState::Play)
 			RenderCameraPreview();
 		m_HasRenderedScene = true;
@@ -1570,6 +1572,13 @@ void EditorLayer::ExportOperationLog(){
 
 void EditorLayer::OnEvent(Event& event){
 		WLD_TRACE_FUNCTION();
+		if (event.GetEventType() == EventType::WindowLostFocus)
+		{
+			auto& context = m_Shell.WuiContextRef();
+			context.CloseAllPopups();
+			context.SetFocus(0);
+			Wui::WuiTextFocus::Get().BeginContextFrame(&context);
+		}
 
 		const bool isNavigating = (m_Viewport3DDragging != Viewport3DDrag::None);
 		if (m_SceneState != SceneState::Play && (isNavigating || m_ViewportHovered))
@@ -2279,8 +2288,6 @@ std::string EditorLayer::DescribeAssetLoads() const{
 }
 
 bool EditorLayer::SaveScene(){
-		if (IsEditingPrefab())
-			return SavePrefab();
 		const auto key = EditorShell::SceneEditKey(m_Document.GetScene().get());
 		if (key && ConfirmPendingFields(key, true, {})) return false;
 		if (TrySave())

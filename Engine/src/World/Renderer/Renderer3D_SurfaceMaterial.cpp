@@ -18,6 +18,10 @@ const char* SurfaceVariantLabel(SurfacePipelineVariant variant){
 				case SurfacePipelineVariant::Additive: return "additive";
 				case SurfacePipelineVariant::Instanced: return "instanced";
 				case SurfacePipelineVariant::Skinned: return "skinned";
+				case SurfacePipelineVariant::SkinnedTransparent: return "skinned-transparent";
+				case SurfacePipelineVariant::SkinnedAdditive: return "skinned-additive";
+				case SurfacePipelineVariant::Shadow: return "shadow";
+				case SurfacePipelineVariant::SkinnedShadow: return "skinned-shadow";
 				default: return "unknown";
 			}
 		}
@@ -106,11 +110,101 @@ void PackSurfaceParamBytes(const Ref<Material>& material, const MaterialParamLay
 		}
 
 
-void QueueSurfaceUpdate(State& state, const Ref<Material>& material, uint32_t slot){
-			state.PendingSurfaceUpdates.emplace_back(material.get(), material);
-			state.PendingSurfaceSlots.push_back(slot);
-			state.PendingSurfaceNonBlocking.push_back(state.NonBlockingTextures ? 1u : 0u);
+void State::RetireUnusedMaterials()
+{
+	const auto collect = [](auto& cache)
+	{
+		for (auto it = cache.begin(); it != cache.end(); )
+		{
+			if (!it->second.Owner.expired()) { ++it; continue; }
+			Renderer::QueueRelease([old = std::move(it->second)] {});
+			it = cache.erase(it);
 		}
+	};
+	collect(MaterialCache);
+	collect(SurfaceCache);
+}
+
+static bool MaterialTextureChanged(const Material& material, const MaterialParamLayout* layout, uint64_t version)
+{
+	const auto& library = TextureLibrary::Get();
+	if (version == library.InvalidationVersion()) return false;
+	const auto& desc = material.GetDesc();
+	if (library.InvalidatedSince(desc.AlbedoTexture, version) ||
+		library.InvalidatedSince(desc.NormalTexture, version))
+		return true;
+	if (layout)
+	{
+		for (const auto& texture : layout->Textures)
+			if (library.InvalidatedSince(material.ResolvedParamValue(texture.Name), version))
+				return true;
+		return false;
+	}
+	return library.InvalidatedSince(desc.MetallicRoughnessTexture, version) ||
+		library.InvalidatedSince(desc.OcclusionTexture, version) ||
+		library.InvalidatedSince(desc.EmissiveTexture, version) ||
+		library.InvalidatedSince(desc.HeightTexture, version) ||
+		library.InvalidatedSince(desc.WrinkleNormalTexture, version);
+}
+
+// Write before the first bind. Vulkan descriptors already referenced by a
+// recorded draw must remain immutable when a second view edits the material.
+static Rhi::Handle<Rhi::DescriptorSet> PrepareMaterialSet(State& state, State::MaterialGpu& gpu,
+	const Material& material, uint32_t slot, const MaterialParamLayout* layout)
+{
+	auto& set = gpu.Sets[slot];
+	const auto frame = Renderer::FrameNumber();
+	const auto& desc = material.GetDesc();
+	const bool used = set && gpu.LastUse[slot] == frame;
+	const bool refresh = !set || gpu.Revision[slot] != material.GetRevision() ||
+		(gpu.PendingTextures[slot] && !used) || MaterialTextureChanged(material, layout, gpu.TextureVersion[slot]);
+	gpu.TextureVersion[slot] = TextureLibrary::Get().InvalidationVersion();
+	gpu.LastUse[slot] = frame;
+	if (!refresh) return set;
+	if (used)
+		Renderer::QueueRelease([previous = std::move(set)] {});
+	if (!set)
+		set = Renderer::GetDevice()->CreateDescriptorSet(layout ? state.SurfaceMaterialLayout : state.MaterialLayout);
+	if (!set) return nullptr;
+
+	bool anyPending = false;
+	std::vector<Rhi::DescriptorWrite> writes;
+	writes.reserve(layout ? 2 + layout->Textures.size() : 7);
+	const auto add = [&](uint32_t binding, const std::string& path, bool srgb)
+	{
+		Rhi::DescriptorWrite write;
+		write.Binding = binding;
+		write.Type = Rhi::DescriptorType::CombinedImageSampler;
+		bool pending = false;
+		write.Texture = state.NonBlockingTextures
+			? TextureLibrary::Get().GetOrRequestAsync(path, srgb, &pending)
+			: TextureLibrary::Get().Get(path, srgb);
+		if (!layout && binding == 9 && (path.empty() || pending) && state.DefaultFlatNormalTexture)
+			write.Texture = state.DefaultFlatNormalTexture;
+		anyPending |= pending;
+		write.Sampler = TextureSamplerFor(path, srgb, state.MaterialSampler);
+		writes.push_back(std::move(write));
+	};
+	add(1, desc.AlbedoTexture, true);
+	add(2, desc.NormalTexture, false);
+	if (layout)
+	{
+		for (const auto& texture : layout->Textures)
+			add(texture.Binding, material.ResolvedParamValue(texture.Name), true);
+	}
+	else
+	{
+		add(5, desc.MetallicRoughnessTexture, false);
+		add(6, desc.OcclusionTexture, false);
+		add(7, desc.EmissiveTexture, true);
+		add(8, desc.HeightTexture, false);
+		add(9, desc.WrinkleNormalTexture, false);
+	}
+	set->Update(writes);
+	gpu.Revision[slot] = material.GetRevision();
+	gpu.PendingTextures[slot] = anyPending;
+	return set;
+}
 
 
 SurfaceDrawState PrepareSurfaceDraw(State& state, const Ref<Material>& material, SurfacePipelineVariant variant, uint32_t slot){
@@ -138,71 +232,49 @@ SurfaceDrawState PrepareSurfaceDraw(State& state, const Ref<Material>& material,
 
 			State::SurfaceMaterialGpu& gpu = state.SurfaceCache[material.get()];
 			const uint32_t revision = material->GetRevision();
-			if (gpu.Owner != material)
+			if (gpu.Owner.lock() != material || gpu.Key != key || gpu.Version != version)
 			{
-				gpu = State::SurfaceMaterialGpu {};
-				gpu.Owner = material;
-			}
-			if (gpu.Key != key || gpu.Version != version)
-			{
+				// Equal sizes do not imply equal offsets, texture names or types.
+				// Never reuse an undersized UBO or mutate an in-flight layout.
 				MaterialParamLayout layout;
-				const bool hasLayout = FetchSurfaceParamLayout(key, &layout);
-				const uint32_t previousMask = SurfaceNeededBindings(gpu.Layout, gpu.HasLayout);
-				const uint32_t nextMask = SurfaceNeededBindings(layout, hasLayout);
-				const uint32_t nextSize = hasLayout ? layout.CbufferSize : 0;
-				const bool invalidate = previousMask != nextMask || gpu.ParamSize != nextSize;
+				if (!FetchSurfaceParamLayout(key, &layout)) return draw;
+				if (gpu.Version) Renderer::QueueRelease([old = std::move(gpu)] {});
+				gpu = {};
+				gpu.Owner = material;
 				gpu.Key = key;
-				gpu.KeyRevision = revision;
 				gpu.Version = version;
-				gpu.Layout = layout;
-				gpu.HasLayout = hasLayout;
-				gpu.ParamSize = nextSize;
-				if (invalidate)
-				{
-					for (uint32_t index = 0; index < Renderer::FramesInFlight; ++index)
-					{
-						gpu.WrittenMask[index] = 0;
-						gpu.ParamRevision[index] = 0;
-						gpu.DescRevision[index] = 0;
-					}
-				}
+				gpu.Layout = std::move(layout);
 			}
 
-			if (gpu.HasLayout && gpu.ParamSize > 0)
+			if (gpu.Layout.CbufferSize > 0)
 			{
-				Rhi::Handle<Rhi::Buffer>& buffer = gpu.ParamBuffers[slot];
-				if (!buffer)
+				auto& buffer = gpu.ParamBuffers[slot];
+				if (buffer && gpu.ParamRevision[slot] != revision && gpu.LastUse[slot] == Renderer::FrameNumber())
+					Renderer::QueueRelease([previous = std::move(buffer)] {});
+				const bool allocate = !buffer;
+				if (allocate)
 				{
 					Rhi::BufferDesc desc;
-					desc.Size = gpu.ParamSize;
+					desc.Size = gpu.Layout.CbufferSize;
 					desc.Usage = Rhi::BufferUsageUniform;
 					desc.Memory = Rhi::MemoryHint::HostVisible;
 					desc.DebugName = "Renderer3D.SurfaceParamUBO";
 					buffer = Renderer::GetDevice()->CreateBuffer(desc);
+					if (!buffer) return draw;
 				}
-				if (buffer && gpu.ParamRevision[slot] != revision)
+				if (allocate || gpu.ParamRevision[slot] != revision)
 				{
 					std::vector<uint8_t> bytes;
 					PackSurfaceParamBytes(material, gpu.Layout, &bytes);
-					if (bytes.size() == gpu.ParamSize)
-						buffer->SetData(bytes.data(), bytes.size());
+					if (bytes.size() != gpu.Layout.CbufferSize) return draw;
+					buffer->SetData(bytes.data(), bytes.size());
 					gpu.ParamRevision[slot] = revision;
 				}
 				draw.ParamBuffer = buffer;
 			}
 
-			Rhi::Handle<Rhi::DescriptorSet>& set = gpu.Sets[slot];
-			if (!set)
-				set = Renderer::GetDevice()->CreateDescriptorSet(state.SurfaceMaterialLayout);
-			const uint32_t needed = SurfaceNeededBindings(gpu.Layout, gpu.HasLayout);
-			const bool written = (gpu.WrittenMask[slot] & needed) == needed;
-			if (!written || gpu.DescRevision[slot] != revision || gpu.PendingTextures[slot])
-			{
-				gpu.PendingTextures[slot] = false;
-				QueueSurfaceUpdate(state, material, slot);
-				gpu.DescRevision[slot] = revision;
-			}
-			draw.SurfaceSet = written ? set : state.SurfaceDefaultSets[slot % Renderer::FramesInFlight];
+			draw.SurfaceSet = PrepareMaterialSet(state, gpu, *material, slot, &gpu.Layout);
+			if (!draw.SurfaceSet) return draw;
 			draw.Active = true;
 			draw.Pipeline = pipeline;
 			return draw;
@@ -241,67 +313,6 @@ float WrinkleNormalBc5Flag(const MaterialDesc* desc){
 Rhi::Handle<Rhi::Sampler> TextureSamplerFor(const std::string& path, bool srgb, const Rhi::Handle<Rhi::Sampler>& shared){
 			Rhi::Handle<Rhi::Sampler> sampler = TextureLibrary::Get().GetSampler(path, srgb);
 			return sampler ? sampler : shared;
-		}
-
-
-void FlushSurfaceUpdates(State& state){
-			for (size_t index = 0; index < state.PendingSurfaceUpdates.size(); ++index)
-			{
-				const Ref<Material>& material = state.PendingSurfaceUpdates[index].second;
-				const uint32_t slot = state.PendingSurfaceSlots[index] % Renderer::FramesInFlight;
-				const auto cached = state.SurfaceCache.find(material.get());
-				if (cached == state.SurfaceCache.end())
-					continue;
-				State::SurfaceMaterialGpu& gpu = cached->second;
-				Rhi::Handle<Rhi::DescriptorSet>& set = gpu.Sets[slot];
-				if (!set)
-					continue;
-
-				const bool nonBlocking = index < state.PendingSurfaceNonBlocking.size()
-					&& state.PendingSurfaceNonBlocking[index] != 0;
-				bool anyPending = false;
-				const auto fetchTex = [&](const std::string& p, bool srgb)
-				{
-					if (!nonBlocking)
-						return TextureLibrary::Get().Get(p, srgb);
-					bool pending = false;
-					Rhi::Handle<Rhi::Texture> tex = TextureLibrary::Get().GetOrRequestAsync(p, srgb, &pending);
-					anyPending |= pending;
-					return tex;
-				};
-				const MaterialDesc& desc = material->GetDesc();
-				std::vector<Rhi::DescriptorWrite> writes;
-				writes.reserve(2 + gpu.Layout.Textures.size());
-				Rhi::DescriptorWrite albedo;
-				albedo.Binding = 1;
-				albedo.Type = Rhi::DescriptorType::CombinedImageSampler;
-				albedo.Texture = fetchTex(desc.AlbedoTexture, /*srgb*/ true);
-				albedo.Sampler = TextureSamplerFor(desc.AlbedoTexture, /*srgb*/ true, state.MaterialSampler);
-				writes.push_back(albedo);
-				Rhi::DescriptorWrite normal;
-				normal.Binding = 2;
-				normal.Type = Rhi::DescriptorType::CombinedImageSampler;
-				normal.Texture = fetchTex(desc.NormalTexture, /*srgb*/ false);
-				normal.Sampler = TextureSamplerFor(desc.NormalTexture, /*srgb*/ false, state.MaterialSampler);
-				writes.push_back(normal);
-				for (const MaterialParamTextureSlot& texture : gpu.Layout.Textures)
-				{
-					const std::string& tp = material->ResolvedParamValue(texture.Name);
-					Rhi::DescriptorWrite write;
-					write.Binding = texture.Binding;
-					write.Type = Rhi::DescriptorType::CombinedImageSampler;
-					write.Texture = fetchTex(tp, /*srgb*/ true);
-					write.Sampler = TextureSamplerFor(tp, /*srgb*/ true, state.MaterialSampler);
-					writes.push_back(write);
-				}
-				set->Update(writes);
-				gpu.WrittenMask[slot] |= SurfaceNeededBindings(gpu.Layout, gpu.HasLayout);
-				gpu.DescRevision[slot] = material->GetRevision();
-				gpu.PendingTextures[slot] = anyPending;
-			}
-			state.PendingSurfaceUpdates.clear();
-			state.PendingSurfaceSlots.clear();
-			state.PendingSurfaceNonBlocking.clear();
 		}
 
 
@@ -375,16 +386,22 @@ void DrawSkinnedObject(State& state, const MeshGpu& mesh, const glm::mat4& trans
 			state.NextDraw = {};
 
 			SurfaceDrawState surface;
-			if (!shadow && material)
-				surface = PrepareSurfaceDraw(state, material, SurfacePipelineVariant::Skinned, slot);
+			if (desc && (!shadow || desc->BlendMode == MaterialBlendMode::Masked))
+			{
+				const auto variant = shadow ? SurfacePipelineVariant::SkinnedShadow
+					: desc->BlendMode == MaterialBlendMode::Additive ? SurfacePipelineVariant::SkinnedAdditive
+					: desc->BlendMode == MaterialBlendMode::Transparent ? SurfacePipelineVariant::SkinnedTransparent
+					: SurfacePipelineVariant::Skinned;
+				surface = PrepareSurfaceDraw(state, material, variant, slot);
+			}
 			WriteObjectUniformsEx(state, slot, objectIndex, uniforms, objectBuffer, objectSet, boneBuffer,
 				surface.ParamBuffer, &mesh, hasMorph ? &morphUniforms : nullptr);
 
 			Rhi::Handle<Rhi::DescriptorSet> materialSet;
 			if (material)
-				materialSet = (!shadow && surface.Active) ? surface.SurfaceSet : MaterialSetFor(state, material, slot);
+				materialSet = surface.Active ? surface.SurfaceSet : MaterialSetFor(state, material, slot);
 			const Rhi::Handle<Rhi::Pipeline>& effectivePipeline =
-				(!shadow && surface.Active) ? surface.Pipeline : pipeline;
+				surface.Active ? surface.Pipeline : pipeline;
 
 			state.CommandBuffer->BindPipeline(effectivePipeline);
 			state.CommandBuffer->BindDescriptorSet(objectSet, 1);
@@ -400,93 +417,18 @@ void DrawSkinnedObject(State& state, const MeshGpu& mesh, const glm::mat4& trans
 		}
 
 
-Rhi::Handle<Rhi::DescriptorSet> MaterialSetFor(State& state, const Ref<Material>& material, uint32_t slot){
-			const MaterialDesc& desc = material->GetDesc();
-			State::MaterialGpu& gpu = state.MaterialCache[material.get()];
-			if (gpu.Revision[slot] != material->GetRevision() || gpu.PendingTextures[slot] || !gpu.Sets[slot])
-			{
-				if (!gpu.Sets[slot])
-					gpu.Sets[slot] = Renderer::GetDevice()->CreateDescriptorSet(state.MaterialLayout);
-				gpu.Revision[slot] = material->GetRevision();
-				gpu.PendingTextures[slot] = false;
-				state.PendingMaterialUpdates.emplace_back(material.get(), material);
-				state.PendingMaterialSlots.push_back(slot);
-				state.PendingMaterialNonBlocking.push_back(state.NonBlockingTextures ? 1u : 0u);
-			}
-			return gpu.Sets[slot];
-		}
-
-
-void FlushMaterialUpdates(State& state){
-			for (size_t i = 0; i < state.PendingMaterialUpdates.size(); ++i)
-			{
-				const Ref<Material>& material = state.PendingMaterialUpdates[i].second;
-				const uint32_t slot = state.PendingMaterialSlots[i];
-				State::MaterialGpu& gpu = state.MaterialCache[material.get()];
-				if (!gpu.Sets[slot])
-					continue;
-				const bool nonBlocking = i < state.PendingMaterialNonBlocking.size()
-					&& state.PendingMaterialNonBlocking[i] != 0;
-				bool anyPending = false;
-				const MaterialDesc& desc = material->GetDesc();
-				const auto makeTexWrite = [&](uint32_t binding, const std::string& path, bool srgb)
-				{
-					Rhi::DescriptorWrite w;
-					w.Binding = binding;
-					w.Type = Rhi::DescriptorType::CombinedImageSampler;
-					if (nonBlocking)
-					{
-						bool pending = false;
-						w.Texture = TextureLibrary::Get().GetOrRequestAsync(path, srgb, &pending);
-						anyPending |= pending;
-					}
-					else
-					{
-						w.Texture = TextureLibrary::Get().Get(path, srgb);
-					}
-					w.Sampler = TextureSamplerFor(path, srgb, state.MaterialSampler);
-					return w;
-				};
-				Rhi::DescriptorWrite wrinkleWrite;
-				wrinkleWrite.Binding = 9;
-				wrinkleWrite.Type = Rhi::DescriptorType::CombinedImageSampler;
-				if (desc.WrinkleNormalTexture.empty())
-				{
-					wrinkleWrite.Texture = state.DefaultFlatNormalTexture
-						? state.DefaultFlatNormalTexture
-						: TextureLibrary::Get().Get(std::string(), false);
-					wrinkleWrite.Sampler = TextureSamplerFor(std::string(), false, state.MaterialSampler);
-				}
-				else if (nonBlocking)
-				{
-					bool wrinklePending = false;
-					wrinkleWrite.Texture = TextureLibrary::Get().GetOrRequestAsync(desc.WrinkleNormalTexture, false, &wrinklePending);
-					anyPending |= wrinklePending;
-					if (wrinklePending && state.DefaultFlatNormalTexture)
-						wrinkleWrite.Texture = state.DefaultFlatNormalTexture;
-					wrinkleWrite.Sampler = TextureSamplerFor(desc.WrinkleNormalTexture, false, state.MaterialSampler);
-				}
-				else
-				{
-					wrinkleWrite.Texture = TextureLibrary::Get().Get(desc.WrinkleNormalTexture, false);
-					wrinkleWrite.Sampler = TextureSamplerFor(desc.WrinkleNormalTexture, false, state.MaterialSampler);
-				}
-				gpu.Sets[slot]->Update({
-					makeTexWrite(1, desc.AlbedoTexture, true),
-					makeTexWrite(2, desc.NormalTexture, false),
-					makeTexWrite(5, desc.MetallicRoughnessTexture, false),
-					makeTexWrite(6, desc.OcclusionTexture, false),
-					makeTexWrite(7, desc.EmissiveTexture, true),
-					makeTexWrite(8, desc.HeightTexture, false),
-					wrinkleWrite,
-				});
-				gpu.Revision[slot] = material->GetRevision();
-				gpu.PendingTextures[slot] = anyPending;
-			}
-			state.PendingMaterialUpdates.clear();
-			state.PendingMaterialSlots.clear();
-			state.PendingMaterialNonBlocking.clear();
-		}
+Rhi::Handle<Rhi::DescriptorSet> MaterialSetFor(State& state, const Ref<Material>& material, uint32_t slot)
+{
+	auto [it, inserted] = state.MaterialCache.try_emplace(material.get());
+	auto& gpu = it->second;
+	if (!inserted && gpu.Owner.lock() != material)
+	{
+		Renderer::QueueRelease([old = std::move(gpu)] {});
+		gpu = {};
+	}
+	gpu.Owner = material;
+	return PrepareMaterialSet(state, gpu, *material, slot, nullptr);
+}
 
 
 void TraceSubmit(uint32_t index, uint32_t slot, uint32_t indexCount, const glm::mat4& transform, const glm::vec4& color){
@@ -1132,22 +1074,6 @@ void Renderer3D::Init(){
 			velCamDsl.DebugName = "Renderer3D.VelocityCamera";
 			state.VelocityCameraLayout = Renderer::GetDevice()->CreateDescriptorSetLayout(velCamDsl);
 
-			for (uint32_t f = 0; f < Renderer::FramesInFlight; ++f)
-			{
-				Rhi::BufferDesc cbDesc;
-				cbDesc.Size = sizeof(glm::mat4) * 3u;
-				cbDesc.Usage = Rhi::BufferUsageUniform;
-				cbDesc.Memory = Rhi::MemoryHint::HostVisible;
-				cbDesc.DebugName = "Renderer3D.VelocityCamUBO";
-				state.VelocityCameraBuffers[f] = Renderer::GetDevice()->CreateBuffer(cbDesc);
-				state.VelocityCameraSets[f] = Renderer::GetDevice()->CreateDescriptorSet(state.VelocityCameraLayout);
-				if (state.VelocityCameraSets[f] && state.VelocityCameraBuffers[f])
-				{
-					state.VelocityCameraSets[f]->Update({
-						{ 0, 0, Rhi::DescriptorType::UniformBuffer, state.VelocityCameraBuffers[f], 0, 0, nullptr, nullptr }
-					});
-				}
-			}
 		}
 
 		const Rhi::FrontFace frontFace = Renderer::GetBackendName() == "vulkan"
@@ -1258,6 +1184,7 @@ void Renderer3D::Init(){
 			SurfacePipelineEnvironment surfaceEnvironment;
 			surfaceEnvironment.Valid = true;
 			surfaceEnvironment.RenderPass = state.RenderPass;
+			surfaceEnvironment.ShadowPass = state.ShadowPass;
 			surfaceEnvironment.GlobalLayout = Renderer::GetGlobalDescriptorSetLayout();
 			surfaceEnvironment.ObjectLayout = state.ObjectLayout;
 			surfaceEnvironment.SurfaceMaterialLayout = state.SurfaceMaterialLayout;

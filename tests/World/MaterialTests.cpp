@@ -1489,7 +1489,8 @@ int main()
 				Ref<Material> badValue = library.Load(relative("mat_badvalue.wmat"), &badValueWarning);
 				CHECK(badValue != nullptr);
 				CHECK(badValueWarning.find("does not match") != std::string::npos);
-				CHECK(badValue->ResolvedParamValue("Roughness") == "0.5, 0.5");
+				CHECK(badValue->FindParamOverride("Roughness") && *badValue->FindParamOverride("Roughness") == "0.5, 0.5");
+				CHECK(badValue->ResolvedParamValue("Roughness") == badValue->ParamDefaultValue("Roughness"));
 				CHECK(library.Save(badValue, relative("mat_badvalue.wmat"), &error));
 				CHECK(readText("mat_badvalue.wmat").find("Roughness: \"0.5, 0.5\"") != std::string::npos);
 
@@ -1503,7 +1504,8 @@ int main()
 				CHECK(missing != nullptr);
 				CHECK(missingWarning.find("could not be read") != std::string::npos);
 				CHECK(missing->Params().empty());
-				CHECK(missing->ResolvedParamValue("Roughness") == "0.3");
+				CHECK(missing->FindParamOverride("Roughness") && *missing->FindParamOverride("Roughness") == "0.3");
+				CHECK(missing->ResolvedParamValue("Roughness").empty());
 
 				writeText("broken.slang", "//! param Float3 X = 1\n");
 				writeText("mat_broken_shader.wmat",
@@ -2365,6 +2367,148 @@ int main()
 
 			library.Shutdown();
 			std::filesystem::remove_all(tplDir, ec);
+		}
+
+		{
+			// Real template material and shader, copied before any write. Exercise
+			// the same cold reader and exclusive commit path used by the editor.
+			namespace fs = std::filesystem;
+			auto& library = MaterialLibrary::Get();
+			library.Shutdown();
+			const auto fixture = fs::current_path() / "templates/project-example/assets";
+			const auto directory = "material_document_" + FormatAssetId(GenerateAssetId());
+			const auto output = fs::path(WLD_TEST_ASSETPATH) / directory;
+			const std::string folder = directory + "/";
+			CHECK(fs::create_directories(output));
+			const auto sourcePath = folder + "quadrants.wmat";
+			const auto shaderPath = folder + "material_shader.slang";
+			const auto secondShader = folder + "ShowcaseMaterial.slang";
+			CHECK(fs::copy_file(fixture / "materials/quadrants.wmat", output / "quadrants.wmat"));
+			CHECK(fs::copy_file(fixture / "shaders/material_shader.slang", output / "material_shader.slang"));
+			CHECK(fs::copy_file(fixture / "shaders/examples/ShowcaseMaterial.slang", output / "ShowcaseMaterial.slang"));
+			std::string error;
+			auto root = library.Load(sourcePath, &error);
+			CHECK(root && root->FormatVersion() == 3u && root->SourceText());
+			const auto original = *root->SourceText();
+			const auto texture = root->GetDesc().AlbedoTexture;
+			CHECK(texture == "textures/quadrants.wtex");
+			auto rootDraft = root->CloneForEditing();
+			rootDraft->SetShaderPath(shaderPath);
+			rootDraft->SetParamOverride("roughness", "1");
+			rootDraft->SetParamOverride("albedo", texture);
+			CHECK(library.SaveChecked(rootDraft, sourcePath, &original, &error));
+			CHECK(root->FormatVersion() == kMaterialFormatVersion && root->Identity() == rootDraft->Identity());
+			CHECK(!error.empty() && root->SourceText() && *root->SourceText() != original);
+			const auto baseBytes = *root->SourceText();
+			CHECK(!library.SaveChecked(rootDraft, sourcePath, &original, &error));
+			CHECK(*library.LoadIndependent(sourcePath)->SourceText() == baseBytes);
+			const std::string variantPath = folder + "child.wmat";
+			auto child = library.CreateVariant(*rootDraft, root, "Child", &error);
+			CHECK(child && child->Overrides().Count() == 1 && child->HasOverride(MaterialField::Name));
+			CHECK(!child->HasShaderOverride() && child->ParamOverrides().empty());
+			CHECK(library.SaveChecked(child, variantPath, nullptr, &error));
+			auto liveChild = library.Load(variantPath);
+			CHECK(liveChild && liveChild != child && liveChild->ResolvedParent() == root);
+			CHECK(child->Identity() != root->Identity() && liveChild->Identity() == child->Identity());
+			const std::string grandPath = folder + "grandchild.wmat";
+			auto grand = library.CreateVariant(*liveChild, liveChild, "Grandchild", &error);
+			CHECK(grand && library.SaveChecked(grand, grandPath, nullptr, &error));
+			auto liveGrand = library.Load(grandPath);
+			CHECK(liveGrand && liveGrand->FieldOwner(MaterialField::Roughness) == root.get());
+			CHECK(liveGrand->ParamOwner("roughness") == root.get());
+			CHECK(liveGrand->ParamSource("roughness") == MaterialParamSource::Parent);
+			const auto grandBytes = *liveGrand->SourceText();
+			auto coldGrand = library.LoadIndependent(grandPath, &error);
+			CHECK(coldGrand && coldGrand != liveGrand && coldGrand->ResolvedParent() != liveChild);
+			CHECK(coldGrand->ResolvedParent()->ResolvedParent() != root);
+			CHECK(coldGrand->ResolvedParamValue("albedo") == texture);
+
+			auto edit = liveChild->CloneForEditing();
+			edit->SetAlbedoTexture("");
+			edit->SetParamOverride("albedo", "");
+			edit->OverrideField(MaterialField::Roughness); // intentional same-value pin
+			const auto pinnedValue = edit->GetDesc().Roughness;
+			const auto beforeEdit = *liveChild->SourceText();
+			CHECK(library.SaveChecked(edit, variantPath, &beforeEdit, &error));
+			auto pinned = library.LoadIndependent(variantPath);
+			CHECK(pinned && pinned->HasOverride(MaterialField::Roughness));
+			CHECK(pinned->HasOverride(MaterialField::AlbedoTexture) && pinned->GetDesc().AlbedoTexture.empty());
+			CHECK(pinned->HasParamOverride("albedo") && pinned->ResolvedParamValue("albedo").empty());
+			CHECK(liveGrand->GetDesc().AlbedoTexture.empty() && liveGrand->ResolvedParamValue("albedo").empty());
+			auto changed = root->CloneForEditing();
+			changed->SetRoughness(root->GetDesc().Roughness * 0.5f);
+			changed->SetMetallic(0.5f);
+			const auto trial = liveChild->CloneForEditing();
+			CHECK(trial->Rebase(changed));
+			CHECK(trial->GetDesc().Metallic == changed->GetDesc().Metallic);
+			CHECK(liveChild->GetDesc().Metallic != changed->GetDesc().Metallic && !liveChild->IsDirty());
+			CHECK(*library.LoadIndependent(sourcePath)->SourceText() == baseBytes);
+			CHECK(library.SaveChecked(changed, sourcePath, &baseBytes, &error));
+			CHECK(liveGrand->GetDesc().Metallic == changed->GetDesc().Metallic);
+			CHECK(liveGrand->GetDesc().Roughness == pinnedValue && liveChild->GetDesc().Roughness == pinnedValue);
+			CHECK(*library.LoadIndependent(grandPath)->SourceText() == grandBytes);
+			CHECK(!library.SaveChecked(coldGrand, grandPath, &grandBytes, &error)); // stale ancestor
+			CHECK(*library.LoadIndependent(grandPath)->SourceText() == grandBytes);
+
+			const auto copyPath = folder + "independent.wmat";
+			auto copy = library.CreateCopy(*liveGrand, "Independent");
+			CHECK(copy && library.SaveChecked(copy, copyPath, nullptr, &error));
+			auto reloaded = library.LoadIndependent(copyPath, &error);
+			CHECK(reloaded && reloaded->Identity() == copy->Identity() && reloaded->Identity() != liveGrand->Identity());
+			CHECK(reloaded->ParentPath().empty() && !reloaded->ResolvedParent());
+			CHECK(reloaded->GetDesc() == copy->GetDesc() && reloaded->ShaderPath() == shaderPath);
+			CHECK(reloaded->ResolvedParamValue("roughness") == liveGrand->ResolvedParamValue("roughness"));
+			CHECK(reloaded->HasParamOverride("albedo") && reloaded->ResolvedParamValue("albedo").empty());
+			CHECK(reloaded->ToDocument().ParamBindings == copy->ToDocument().ParamBindings);
+			CHECK(!library.SaveChecked(library.CreateCopy(*copy, "Collision"), copyPath, nullptr, &error));
+			CHECK(!library.SaveChecked(library.CreateCopy(*copy, "Alias"), folder + "../" + sourcePath, nullptr, &error));
+			CHECK(*library.LoadIndependent(copyPath)->SourceText() == *reloaded->SourceText());
+
+			const auto originalShader = reloaded->ShaderPath();
+			reloaded->SetShaderPath(secondShader); // both declare Float roughness
+			CHECK(!reloaded->ParamOwner("roughness") && reloaded->HasParamOverride("roughness"));
+			CHECK(reloaded->ResolvedParamValue("roughness") == reloaded->ParamDefaultValue("roughness"));
+			reloaded->SetShaderPath(originalShader);
+			CHECK(reloaded->ParamOwner("roughness") == reloaded.get());
+			auto wrongType = reloaded->ToDocument();
+			wrongType.ParamBindings.at("roughness").Type = ParamType::Int; // value 1 parses as either type
+			CHECK(reloaded->RestoreDocument(wrongType, &error));
+			CHECK(!reloaded->ParamOwner("roughness") && reloaded->FindParamOverride("roughness"));
+			CHECK(library.SaveChecked(reloaded, copyPath, copy->SourceText(), &error));
+			const auto typed = library.LoadIndependent(copyPath);
+			CHECK(typed && !typed->ParamOwner("roughness") && typed->FindParamOverride("roughness"));
+			CHECK(typed->ToDocument().ParamBindings.at("roughness").Type == ParamType::Int);
+			CHECK(typed->ResolvedParamValue("roughness") == typed->ParamDefaultValue("roughness"));
+			MaterialDocument patch;
+			CHECK(MaterialIO::ParsePatch("Roughness: 0.25\nAlbedoTexture: \"\"\n", patch, &error).Success);
+			CHECK(!patch.Identity.IsValid() && patch.Overridden.Count() == 2 && patch.Values.AlbedoTexture.empty());
+			CHECK(!MaterialIO::ParsePatch(baseBytes, patch, &error).Success);
+			CHECK(!MaterialIO::ParsePatch("Parent: " + sourcePath, patch, &error).Success);
+			CHECK(!MaterialIO::ParsePatch("Shader: " + shaderPath, patch, &error).Success);
+			// The showcase mixes comma-separated values and decimal spellings.
+			// Saving one scalar must not reject equivalent YAML vector values.
+			std::string showcase;
+			CHECK(MaterialIO::ReadFileText((fixture / "materials/examples/ShowcaseMaterial.wmat").generic_u8string(), showcase));
+			const std::string reference = "shaders/examples/ShowcaseMaterial.slang";
+			const auto offset = showcase.find(reference);
+			CHECK(offset != std::string::npos);
+			showcase.replace(offset, reference.size(), secondShader);
+			const auto showcasePath = folder + "ShowcaseMaterial.wmat";
+			CHECK(MaterialIO::WriteFileText(showcasePath, showcase, &error));
+			auto editable = library.LoadIndependent(showcasePath, &error);
+			CHECK(editable && editable->ParamOwner("emissiveTint"));
+			editable->SetParamOverride("patternAmount", "0.168");
+			CHECK(library.SaveChecked(editable, showcasePath, &showcase, &error));
+			const auto checked = library.LoadIndependent(showcasePath, &error);
+			CHECK(checked && checked->Identity() == editable->Identity());
+			CHECK(checked->ResolvedParamValue("patternAmount") == "0.168");
+			const std::vector<MaterialParamOverride> before {{"orphan", "kept"}, {"patternAmount", "0.168"}};
+			const std::vector<MaterialParamOverride> after {{"orphan", "kept"}, {"patternAmount", "0.5"}};
+			CHECK(!ParamOverridesEquivalent(before, after, checked->Params()));
+			library.Shutdown();
+			std::error_code ec;
+			fs::remove_all(output, ec);
+			CHECK(!ec);
 		}
 
 		std::printf("MaterialTests: all checks passed\n");

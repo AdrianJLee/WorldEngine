@@ -25,6 +25,12 @@ namespace World
 		void OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host) override;
 
 	private:
+		float DrawMaterialSlots(Wui::WuiContext&, const Wui::WuiRect&, Entity, bool skinned);
+		float DrawUnboundMaterials(Wui::WuiContext&, const Wui::WuiRect&, Entity);
+		Entity m_SlotSelection;
+		Ref<class Material> m_SlotBase[2];
+		int m_SlotIndex[2] {};
+		uint64_t m_SlotGesture[2] {};
 		struct SectionEntry
 		{
 			std::string Title;

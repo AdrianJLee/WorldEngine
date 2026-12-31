@@ -4,6 +4,7 @@
 #include "World/Core/AssetId.h"
 
 #include "World/Core/Application.h"
+#include "World/Core/EngineHostMode.h"
 #include "World/Core/Log.h"
 #include "World/Profiling/ProfilingMacros.h"
 #include "World/Renderer/MaterialSurface.h"
@@ -13,6 +14,7 @@
 #include "World/Utils/Paths.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -24,6 +26,21 @@ namespace World
 {
 	namespace
 	{
+		template<class Visitor>
+		void VisitMaterialTextures(const Material& material, Visitor&& visit)
+		{
+			const auto& d = material.GetDesc();
+			for (const auto* path : {&d.AlbedoTexture, &d.NormalTexture, &d.MetallicRoughnessTexture,
+				&d.OcclusionTexture, &d.EmissiveTexture, &d.HeightTexture, &d.WrinkleNormalTexture})
+				if (!path->empty()) visit(*path);
+			for (const auto& decl : material.Params())
+				if (IsTextureParamType(decl.Type))
+				{
+					const auto path = material.ResolvedParamValue(decl.Name);
+					if (!path.empty()) visit(path);
+				}
+		}
+
 		std::filesystem::path ResolveMaterialDiskPath(const std::string& path)
 		{
 			std::error_code ec;
@@ -354,7 +371,10 @@ namespace World
 		material->m_Overrides = document.Overridden;
 		material->m_HasShaderOverride = document.HasShader;
 		material->m_ParamOverrides = document.Params;
+		material->m_ParamBindings = document.ParamBindings;
 		material->m_Identity = document.Identity;
+		material->m_FormatVersion = document.FormatVersion;
+		material->m_SourceText = std::make_shared<const std::string>(std::move(text));
 		material->m_Parent = parent;
 		material->m_ParentWarning = parentError;
 		material->m_FileTime = FileWriteTime(key);
@@ -398,12 +418,19 @@ namespace World
 	void MaterialLibrary::AdoptResolved(Material& target, const Material& source)
 	{
 		const bool valuesChanged = !(target.m_Desc == source.m_Desc)
-			|| target.m_ParamOverrides != source.m_ParamOverrides;
+			|| target.m_ParamOverrides != source.m_ParamOverrides || target.m_ParamBindings != source.m_ParamBindings
+			|| target.m_Overrides != source.m_Overrides || target.m_HasShaderOverride != source.m_HasShaderOverride
+			|| target.m_ParentPath != source.m_ParentPath || target.m_Parent != source.m_Parent
+			|| target.m_Identity != source.m_Identity || target.m_FormatVersion != source.m_FormatVersion
+			|| target.m_ShaderWarning != source.m_ShaderWarning;
+		target.m_SourceText = source.m_SourceText;
+		target.m_FormatVersion = source.m_FormatVersion;
 		target.m_Desc = source.m_Desc;
 		target.m_ParentPath = source.m_ParentPath;
 		target.m_Overrides = source.m_Overrides;
 		target.m_HasShaderOverride = source.m_HasShaderOverride;
 		target.m_ParamOverrides = source.m_ParamOverrides;
+		target.m_ParamBindings = source.m_ParamBindings;
 		target.m_ParamDecls = source.m_ParamDecls;
 		target.m_ParamWarnings = source.m_ParamWarnings;
 		if (source.m_Identity.IsValid())
@@ -498,7 +525,22 @@ namespace World
 		SurfaceArtifact artifact;
 		artifact.Backend = report.Backend;
 		artifact.EntryPoint = "PSMain";
-		if (!ReadLogicalBytes(SurfaceArtifactLogicalPath(key, "PSMain", glTarget), &artifact.Bytecode))
+		const auto readModule = [&](const char* entry, std::vector<uint8_t>& bytes)
+		{
+			const std::string logical = SurfaceArtifactLogicalPath(key, entry, glTarget);
+			if (ReadLogicalBytes(logical, &bytes)) return true;
+			report.Error = "missing cooked surface module '" + logical + "' for '" + key
+				+ "' (" + report.Backend + "); re-run --cook to rebuild the package";
+			// Source-only editor projects do not have a cooked PSMain. Once
+			// present, every matching stage must come from the same package.
+			if (EngineEnvironment::IsPackaged() || !artifact.Bytecode.empty())
+			{
+				WLD_CORE_ERROR("[surface] {0}", report.Error);
+				m_CookedSurfaceAttempted.insert(key);
+			}
+			return false;
+		};
+		if (!readModule("PSMain", artifact.Bytecode) || !readModule(kSurfaceShadowEntryPoint, artifact.ShadowBytecode))
 			return report;
 
 		std::string reflectionJson;
@@ -516,8 +558,8 @@ namespace World
 		for (const char* entryPoint : { "VSMain", "VSMainInstanced", "VSMainSkinned" })
 		{
 			std::vector<uint8_t> bytecode;
-			if (!ReadLogicalBytes(SurfaceArtifactLogicalPath(key, entryPoint, glTarget), &bytecode))
-				continue;
+			if (!readModule(entryPoint, bytecode))
+				return report;
 			artifact.VertexStages.push_back(SurfaceVertexStage { entryPoint, std::move(bytecode) });
 		}
 
@@ -530,6 +572,8 @@ namespace World
 			report.Error = install.Error;
 			WLD_CORE_WARN("[surface] cooked pipeline install failed: key='{0}' backend={1}: {2}",
 				key, report.Backend, install.Error);
+			if (EngineEnvironment::IsPackaged() && Renderer::GetDevice())
+				m_CookedSurfaceAttempted.insert(key);
 			return report;
 		}
 
@@ -570,6 +614,7 @@ namespace World
 		desc.Name = name;
 		Ref<Material> material(new Material(desc, std::string()));
 		material->m_Overrides.Set(MaterialField::Name);
+		material->m_Identity = GenerateAssetId();
 		material->MarkDirty(true);
 		return material;
 	}
@@ -616,9 +661,301 @@ namespace World
 		material->m_Overrides = overrides;
 		material->m_Parent = parent;
 		material->m_ParentWarning = parent ? std::string() : warning;
+		material->m_Identity = GenerateAssetId();
+		RefreshParams(*material);
 		material->MarkDirty(true);
 		if (error) *error = warning;
 		return material;
+	}
+
+	Ref<Material> MaterialLibrary::LoadIndependent(const std::string& path, std::string* error)
+	{
+		MaterialLibrary isolated;
+		return isolated.Load(path, error);
+	}
+
+	Ref<Material> MaterialLibrary::CreateCopy(const Material& source, const std::string& name)
+	{
+		auto copy = CreateDefault(name);
+		copy->m_Desc = source.GetDesc();
+		if (!name.empty()) copy->m_Desc.Name = name;
+		copy->m_Overrides = MaterialFieldSet::Everything();
+		copy->m_HasShaderOverride = !source.ShaderPath().empty();
+		copy->m_ParamOverrides = source.ParamOverrides();
+		copy->m_ParamBindings = source.m_ParamBindings;
+		// Flatten the effective custom parameters too, including inherited
+		// textures and explicit empty values. Keep unknown local keys recoverable.
+		RefreshParams(*copy);
+		for (const auto& decl : source.Params())
+		{
+			const auto* owner = source.ParamOwner(decl.Name);
+			if (owner && owner != &source)
+				copy->SetParamOverride(decl.Name, source.ResolvedParamValue(decl.Name));
+		}
+		return copy;
+	}
+
+	Ref<Material> MaterialLibrary::CreateVariant(const Material& source, const Ref<Material>& savedParent,
+		const std::string& name, std::string* error)
+	{
+		if (!savedParent || savedParent->GetPath().empty() || !savedParent->m_SourceText || savedParent->IsDirty())
+		{
+			if (error) *error = "Save the source material before creating a variant";
+			return {};
+		}
+		auto child = CreateDefault(name);
+		child->m_ParentPath = savedParent->GetPath();
+		child->m_Parent = savedParent;
+		child->m_Desc = savedParent->GetDesc();
+		child->m_Overrides = {};
+		MaterialDesc desired = source.GetDesc();
+		if (!name.empty()) desired.Name = name;
+		child->SetDesc(desired);
+		if (!name.empty()) child->OverrideField(MaterialField::Name);
+		// A newly pinned inherited value is intentional even if numerically
+		// equal. The source's existing authored bits must not be cloned.
+		for (size_t i = 0; i < kMaterialFieldCount; ++i)
+		{
+			const auto field = static_cast<MaterialField>(i);
+			if (source.HasOverride(field) && !savedParent->HasOverride(field))
+				child->OverrideField(field);
+		}
+		RefreshParams(*child);
+		for (const auto& decl : source.Params())
+		{
+			const auto& key = decl.Name;
+			const auto desiredValue = source.ResolvedParamValue(key);
+			std::string desiredText, inheritedText;
+			const bool equal = NormalizeParamValue(decl.Type, desiredValue, &desiredText, nullptr)
+				&& NormalizeParamValue(decl.Type, child->ResolvedParamValue(key), &inheritedText, nullptr)
+				&& desiredText == inheritedText;
+			if (!equal || (source.HasParamOverride(key) && !savedParent->HasParamOverride(key)))
+				child->SetParamOverride(key, desiredValue);
+		}
+		for (const auto& item : source.ParamOverrides())
+		{
+			if (source.ParamOwner(item.Name) == &source) continue;
+			const auto* inherited = savedParent->FindParamOverride(item.Name);
+			const auto original = source.m_ParamBindings.find(item.Name);
+			const auto baseline = savedParent->m_ParamBindings.find(item.Name);
+			if (!inherited || item.Value != *inherited || (original != source.m_ParamBindings.end()
+				&& (baseline == savedParent->m_ParamBindings.end() || !(original->second == baseline->second))))
+			{
+				child->SetParamOverride(item.Name, item.Value);
+				if (original != source.m_ParamBindings.end()) child->m_ParamBindings[item.Name] = original->second;
+			}
+		}
+		child->RecomputeParamWarnings();
+		return child;
+	}
+
+	bool MaterialLibrary::SaveChecked(const Ref<Material>& material, const std::string& path,
+		const std::string* expectedBytes, std::string* error)
+	{
+		namespace fs = std::filesystem;
+		const auto fail = [error](const std::string& reason) {
+			if (error) *error = reason;
+			return false;
+		};
+		if (error) error->clear();
+		const std::string key = NormalizePath(path);
+		const auto logical = fs::u8path(key);
+		auto folded = key;
+		std::transform(folded.begin(), folded.end(), folded.begin(),
+			[](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+		if (!material || logical.empty() || logical.has_root_path() || logical != logical.lexically_normal()
+			|| folded.rfind("engine/", 0) == 0 || folded.find(':') != std::string::npos
+			|| folded.size() <= 5 || folded.compare(folded.size() - 5, 5, ".wmat") != 0)
+			return fail("A project-relative .wmat path is required");
+		if (expectedBytes && key != material->GetPath())
+			return fail("The save target does not match the open document");
+		if (!expectedBytes && !material->GetPath().empty())
+			return fail("Create a new copy or variant before saving to a new path");
+		std::error_code ec;
+		const auto root = fs::weakly_canonical(Paths::AssetRoot(), ec);
+		if (ec || root.empty()) return fail("Cannot resolve the project content root");
+		const auto target = root / logical;
+		const auto canonical = fs::weakly_canonical(target, ec);
+		const auto relative = canonical.lexically_relative(root);
+		if (ec || relative.empty() || *relative.begin() == ".." || canonical != target)
+			return fail("Material target escapes the content root or uses an alias: " + key);
+
+		const auto readBytes = [](const fs::path& file, std::string& value) {
+			std::ifstream stream(file, std::ios::binary);
+			if (!stream) return false;
+			value.assign(std::istreambuf_iterator<char>(stream), std::istreambuf_iterator<char>());
+			return !stream.bad();
+		};
+		const auto checkVersions = [&]() {
+			std::string disk;
+			if (expectedBytes)
+			{
+				if (!readBytes(target, disk) || *expectedBytes != disk)
+					return fail("Material changed on disk. Reload it or save a copy: " + key);
+				MaterialDocument old;
+				if (!MaterialIO::ParseDocument(disk, old, nullptr).Success || old.Identity != material->Identity())
+					return fail("Material identity changed: " + key);
+			}
+			else if (fs::exists(target, ec) || ec)
+				return fail("The destination exists or is inaccessible: " + key);
+			size_t depth = 0;
+			for (auto layer = material; layer; layer = layer->ResolvedParent())
+			{
+				if (layer->IsParentMissing() || depth++ > kMaxParentDepth)
+					return fail("Missing parent or maximum material depth exceeded: " + layer->ParentPath());
+				if (layer == material) continue;
+				const auto& parentKey = layer->GetPath();
+				if (parentKey == key || (expectedBytes && fs::equivalent(target, ResolveMaterialDiskPath(parentKey), ec)))
+					return fail("Material would replace an ancestor: " + parentKey);
+				if (!layer->m_SourceText || !MaterialIO::ReadFileText(parentKey, disk) || *layer->m_SourceText != disk)
+					return fail("Parent changed on disk. Reload before saving: " + parentKey);
+			}
+			return true;
+		};
+		if (!checkVersions()) return false;
+		MaterialDocument doc = material->ToDocument();
+		if (!doc.Identity.IsValid()) doc.Identity = GenerateAssetId();
+		const std::string encoded = MaterialIO::SerializeDocument(doc, &material->Params());
+		const auto verify = [&](const std::string& candidate, std::string& reason) {
+			auto loaded = LoadIndependent(candidate, &reason);
+			const auto mismatch = [&](std::string field) {
+				reason = "Material round-trip mismatch: " + field;
+				return Ref<Material>{};
+			};
+			if (!loaded) return Ref<Material>{};
+			if (!loaded->m_SourceText || *loaded->m_SourceText != encoded)
+				return mismatch("source bytes");
+			if (loaded->Identity() != doc.Identity || loaded->FormatVersion() != kMaterialFormatVersion
+				|| loaded->ParentPath() != doc.ParentPath || loaded->Overrides() != doc.Overridden
+				|| loaded->HasShaderOverride() != doc.HasShader)
+				return mismatch("identity or inheritance");
+			if (loaded->m_ParamBindings != doc.ParamBindings) return mismatch("parameter bindings");
+			if (!MaterialIO::EquivalentForSave(loaded->GetDesc(), material->GetDesc()))
+				return mismatch("surface properties");
+			if (!ParamOverridesEquivalent(loaded->ParamOverrides(), doc.Params, material->Params()))
+				return mismatch("parameter overrides");
+			if (loaded->Params().size() != material->Params().size()) return mismatch("shader declarations");
+			for (const auto& decl : material->Params())
+			{
+				const auto* actualDecl = FindParamDecl(loaded->Params(), decl.Name);
+				if (!actualDecl || actualDecl->Type != decl.Type) return mismatch(decl.Name);
+				// YAML sequences canonicalize components (e.g. 1.0 becomes 1).
+				// Verify the actual typed value, including inherited parameters.
+				const auto a = loaded->ResolvedParamValue(decl.Name);
+				const auto b = material->ResolvedParamValue(decl.Name);
+				if (a == b) continue;
+				std::string left, right;
+				if (!NormalizeParamValue(decl.Type, a, &left, nullptr)
+					|| !NormalizeParamValue(decl.Type, b, &right, nullptr) || left != right)
+					return mismatch(decl.Name);
+			}
+			auto expected = material->ResolvedParent();
+			auto actual = loaded->ResolvedParent();
+			while (expected && actual)
+			{
+				if (!actual->m_SourceText || !expected->m_SourceText || *actual->m_SourceText != *expected->m_SourceText)
+					return mismatch("parent " + expected->GetPath());
+				expected = expected->ResolvedParent();
+				actual = actual->ResolvedParent();
+			}
+			return expected || actual ? mismatch("parent chain") : loaded;
+		};
+		fs::create_directories(target.parent_path(), ec);
+		if (ec) return fail("Cannot create material folder: " + ec.message());
+		const std::string stageKey = key + ".draft-" + FormatAssetId(GenerateAssetId());
+		const auto stage = root / fs::u8path(stageKey);
+		struct Cleanup
+		{
+			fs::path Stage;
+			fs::path Backup;
+			~Cleanup()
+			{
+				std::error_code ignored;
+				if (!Stage.empty()) fs::remove(Stage, ignored);
+				if (!Backup.empty()) fs::remove(Backup, ignored);
+			}
+		} cleanup { stage, {} };
+		std::ofstream stream(stage, std::ios::binary | std::ios::trunc);
+		stream.write(encoded.data(), static_cast<std::streamsize>(encoded.size()));
+		stream.close();
+		std::string reason;
+		if (!stream || !verify(stageKey, reason))
+			return fail("Staged material validation failed: " + key + " " + reason);
+		if (expectedBytes)
+		{
+			// Keep the previous file until the independently read committed
+			// document matches. Retain a reusable backup on format migration.
+			auto backup = stage;
+			backup += ".previous";
+			fs::copy_file(target, backup, fs::copy_options::none, ec);
+			if (ec) return fail("Cannot protect the previous material: " + ec.message());
+			cleanup.Backup = backup;
+			std::string original;
+			if (!readBytes(backup, original) || original != *expectedBytes)
+				return fail("Material changed during save: " + key);
+		}
+		if (!checkVersions()) return false;
+		if (expectedBytes) fs::rename(stage, target, ec);
+		else fs::create_hard_link(stage, target, ec); // fails atomically if a writer won the name
+		if (ec) return fail("Cannot commit material " + key + ": " + ec.message());
+		auto loaded = verify(key, reason);
+		if (!loaded)
+		{
+			std::string actual;
+			const bool owned = readBytes(target, actual) && actual == encoded;
+			if (owned)
+			{
+				if (expectedBytes) fs::rename(cleanup.Backup, target, ec);
+				else fs::remove(target, ec);
+			}
+			if (!owned || ec)
+			{
+				reason += " Check " + target.u8string();
+				if (!cleanup.Backup.empty()) reason += " and " + cleanup.Backup.u8string();
+				cleanup.Backup.clear();
+			}
+			return fail("Committed material validation failed: " + key + " " + reason);
+		}
+		if (expectedBytes && material->FormatVersion() < kMaterialFormatVersion)
+		{
+			if (error) *error = "Previous material retained at " + cleanup.Backup.u8string();
+			cleanup.Backup.clear();
+		}
+		// The independent loader has its own ancestors. Reconnect to live
+		// references only after proving the saved chain matches byte for byte.
+		if (material->ResolvedParent())
+		{
+			auto liveParent = Load(material->ParentPath());
+			if (liveParent && liveParent->m_SourceText && *liveParent->m_SourceText == *material->m_Parent->m_SourceText)
+				loaded->m_Parent = liveParent;
+		}
+		const auto existing = m_Cache.find(key);
+		if (existing != m_Cache.end() && existing->second)
+			AdoptResolved(*existing->second, *loaded);
+		else
+			m_Cache[key] = loaded;
+		material->SetPath(key);
+		AdoptResolved(*material, *loaded);
+		m_Warnings.erase(key);
+		RefreshDescendants(key);
+		return true;
+	}
+
+	void MaterialLibrary::RefreshDescendants(const std::string& path)
+	{
+		std::vector<std::string> pending { path };
+		std::unordered_set<std::string> seen { path };
+		for (size_t index = 0; index < pending.size(); ++index)
+		{
+			const auto current = m_Cache.find(pending[index]);
+			if (current == m_Cache.end() || !current->second) continue;
+			for (const auto& [key, child] : m_Cache)
+			{
+				if (!child || child->IsDirty() || child->ParentPath() != current->first
+					|| !seen.insert(key).second) continue;
+				if (child->Rebase(current->second)) pending.push_back(key);
+			}
+		}
 	}
 
 	bool MaterialLibrary::Save(const Ref<Material>& material, const std::string& path, std::string* error)
@@ -678,6 +1015,8 @@ namespace World
 			m_Warnings.erase(previous);
 		}
 		material->SetPath(key);
+		material->m_FormatVersion = kMaterialFormatVersion;
+		material->m_SourceText = std::make_shared<const std::string>(text);
 		material->MarkDirty(false);
 		material->InvalidateTextures();
 		material->m_FileTime = FileWriteTime(key);
@@ -689,30 +1028,42 @@ namespace World
 		else
 			m_Cache[key] = material;
 		m_Warnings.erase(key);
+		RefreshDescendants(key);
 		return true;
 	}
 
 	bool MaterialLibrary::Reload(const std::string& path, std::string* error)
 	{
-		const std::string key = NormalizePath(path);
-		const auto cached = m_Cache.find(key);
-		const Ref<Material> existing = cached != m_Cache.end() ? cached->second : nullptr;
-		m_Cache.erase(key);
-		Resolution resolution = Resolve(key);
-		if (!resolution.Instance)
+		// Resolve first, with no access to published ancestors. A corrupt file
+		// or a newly introduced cycle must not mutate the last good live tree.
+		MaterialLibrary isolated;
+		auto resolved = isolated.Load(path, error);
+		if (!resolved) return false;
+		std::vector<Ref<Material>> layers;
+		for (auto layer = resolved; layer; layer = layer->ResolvedParent())
+			layers.push_back(layer);
+		Ref<Material> live;
+		for (auto it = layers.rbegin(); it != layers.rend(); ++it)
 		{
-			if (existing)
-				m_Cache[key] = existing;
-			if (error) *error = resolution.Error;
-			return false;
+			auto& fresh = *it;
+			const auto& key = fresh->GetPath();
+			if (live && live != fresh->ResolvedParent()) fresh->Rebase(live);
+			auto& old = m_Cache[key];
+			if (old && old->IsDirty() && fresh != resolved)
+			{
+				live = old;
+				continue;
+			}
+			const bool changed = !old || !old->m_SourceText || *old->m_SourceText != *fresh->m_SourceText
+				|| old->m_Parent != fresh->m_Parent;
+			if (old) AdoptResolved(*old, *fresh);
+			else old = fresh;
+			live = old;
+			const auto warning = isolated.GetLoadWarning(key);
+			if (warning.empty()) m_Warnings.erase(key);
+			else m_Warnings[key] = warning;
+			if (changed) RefreshDescendants(key);
 		}
-
-		if (existing)
-		{
-			AdoptResolved(*existing, *resolution.Instance);
-			m_Cache[key] = existing;
-		}
-		if (error) *error = resolution.Warning;
 		return true;
 	}
 
@@ -768,8 +1119,7 @@ namespace World
 			m_CachedWantedMaterials.push_back(key);
 			if (!material)
 				continue;
-			addTexture(material->GetDesc().AlbedoTexture);
-			addTexture(material->GetDesc().NormalTexture);
+			VisitMaterialTextures(*material, addTexture);
 		}
 		std::sort(m_CachedWantedMaterials.begin(), m_CachedWantedMaterials.end());
 		std::sort(m_CachedWantedTextures.begin(), m_CachedWantedTextures.end());
@@ -879,12 +1229,10 @@ namespace World
 			{
 				if (!material)
 					continue;
-				const MaterialDesc& desc = material->GetDesc();
-				const bool albedoChanged = !desc.AlbedoTexture.empty()
-					&& changed.count(MaterialLibrary::NormalizePath(desc.AlbedoTexture)) != 0;
-				const bool normalChanged = !desc.NormalTexture.empty()
-					&& changed.count(MaterialLibrary::NormalizePath(desc.NormalTexture)) != 0;
-				if (albedoChanged || normalChanged)
+				bool affected = false;
+				VisitMaterialTextures(*material, [&](const auto& path)
+					{ affected |= changed.count(MaterialLibrary::NormalizePath(path)) != 0; });
+				if (affected)
 					material->InvalidateTextures();
 			}
 			for (const std::string& normalized : changedTextures)
@@ -1088,12 +1436,9 @@ namespace World
 		{
 			if (!material)
 				continue;
-			const MaterialDesc& desc = material->GetDesc();
-			const bool albedoChanged = !desc.AlbedoTexture.empty()
-				&& NormalizePath(desc.AlbedoTexture) == normalized;
-			const bool normalChanged = !desc.NormalTexture.empty()
-				&& NormalizePath(desc.NormalTexture) == normalized;
-			if (albedoChanged || normalChanged)
+			bool affected = false;
+			VisitMaterialTextures(*material, [&](const auto& path) { affected |= NormalizePath(path) == normalized; });
+			if (affected)
 			{
 				material->InvalidateTextures();
 				++invalidated;

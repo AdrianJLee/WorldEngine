@@ -10,6 +10,10 @@
 
 namespace World
 {
+	// Check stage, entry and attachment locations before admitting cached
+	// or packaged modules to the driver. GL specializes the entry "main".
+	bool MatchesSurfaceFragment(const std::vector<uint8_t>& bytes, bool gl, bool shadow);
+
 	enum class SurfacePipelineVariant : uint8_t
 	{
 		Solid = 0,
@@ -17,7 +21,11 @@ namespace World
 		Instanced = 2,
 		Skinned = 3,
 		Additive = 4,
-		Count = 5,
+		SkinnedTransparent = 5,
+		SkinnedAdditive = 6,
+		Shadow = 7,
+		SkinnedShadow = 8,
+		Count = 9,
 	};
 
 	constexpr size_t kSurfacePipelineVariantCount = static_cast<size_t>(SurfacePipelineVariant::Count);
@@ -26,6 +34,7 @@ namespace World
 	{
 		bool Valid = false;
 		Rhi::Handle<Rhi::RenderPass> RenderPass;
+		Rhi::Handle<Rhi::RenderPass> ShadowPass;
 		Rhi::Handle<Rhi::DescriptorSetLayout> GlobalLayout;
 		Rhi::Handle<Rhi::DescriptorSetLayout> ObjectLayout;
 		Rhi::Handle<Rhi::DescriptorSetLayout> SurfaceMaterialLayout;

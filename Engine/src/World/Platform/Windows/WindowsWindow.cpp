@@ -631,6 +631,17 @@ namespace World
 		{
 			ReleaseCapture();
 			SendMessageW(hwnd, WM_SYSCOMMAND, SC_MOVE | HTCAPTION, 0);
+			// The system move loop can consume the release. GLFW would then
+			// see the next down as a second press and skip SetCapture.
+			const int primary = GetSystemMetrics(SM_SWAPBUTTON) ? VK_RBUTTON : VK_LBUTTON;
+			if (IsWindow(hwnd) && !(GetAsyncKeyState(primary) & 0x8000)
+				&& glfwGetMouseButton(m_Window, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS)
+			{
+				const DWORD pos = GetMessagePos();
+				POINT cursor { static_cast<short>(LOWORD(pos)), static_cast<short>(HIWORD(pos)) };
+				ScreenToClient(hwnd, &cursor);
+				SendMessageW(hwnd, WM_LBUTTONUP, 0, MAKELPARAM(cursor.x, cursor.y));
+			}
 		}
 	}
 

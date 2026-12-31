@@ -15,7 +15,7 @@ struct VS_OUTPUT
     [[vk::location(1)]] float3 v_WorldPosition : POSITION1;
     [[vk::location(2)]] float2 v_TexCoord : TEXCOORD0;
     [[vk::location(3)]] nointerpolation float4 v_BaseColor : BASECOLOR;
-    [[vk::location(4)]] nointerpolation float v_EntityId : ENTITYID;
+    [[vk::location(4)]] nointerpolation int v_EntityId : ENTITYID;
     [[vk::location(5)]] float4 v_Tangent : TANGENT;
     [[vk::location(6)]] float4 v_Color : COLOR0;
     [[vk::location(7)]] float2 v_TexCoord1 : TEXCOORD1;
@@ -79,7 +79,7 @@ struct GpuLightEx
     float4 u_CascadeSplits;
     float4 u_ShadowParams;
     float4 u_Ambient;
-    uint4 u_LightCounts;
+    uint4 u_LightCounts; // z[28:29] = full/base/emission, z[30] = material preview
     GpuLight u_Lights[8];
     float4 u_CameraPositionAO;
     float4 u_SkyIrradianceSH[3];
@@ -128,7 +128,7 @@ struct GpuGIProbeIrradiance
     float4 u_MetallicRoughness;
     float4 u_Emissive;           // rgb=emissive sRGB, w=Sheen
     float4 u_Flags;              // x=albedoTex, y=normalTex, z=doubleSided, w=isBC5Normal
-    int4   u_EntityId;           // z=meshFlags: b0=ext,b1=dqs,b2=skin8,b3=masked,b4..5+16=model,b6..7=wrinkle,b8..15=LOD,b17=cloth,b18=weave
+    int4   u_EntityId;           // z=meshFlags: b0=ext,b1=dqs,b2=skin8,b3=masked,b4..5+16=model,b6..7=wrinkle,b8..15=LOD,b17=cloth,b18=weave,b19=translucent,b20=shadow
     float4 u_MaterialEx0;        // x=ClearCoat, y=ClearCoatRoughness, z=HeightScale, w=AlphaCutoff
     float4 u_SubsurfaceColor;    // rgb=subsurfaceTint sRGB, a=OcclusionStrength
     float4 u_TexFlagsEx;         // x=hasMRTex, y=hasOccTex, z=hasEmissiveTex, w=hasHeightTex
@@ -269,7 +269,7 @@ VS_OUTPUT VSMain(VS_INPUT input, uint vertexId : SV_VertexID)
         ? ext.TexCoord1AndPad.zw : ext.TexCoord1AndPad.xy;
     output.v_Color = ext.Color;
     output.v_BaseColor = u_BaseColor;
-    output.v_EntityId = (float)u_EntityId.x;
+    output.v_EntityId = u_EntityId.x;
     return output;
 }
 
@@ -288,7 +288,7 @@ VS_OUTPUT VSMainInstanced(VS_INSTANCED_INPUT input, uint vertexId : SV_VertexID)
     output.v_TexCoord1 = ext.TexCoord1AndPad.xy;
     output.v_Color = ext.Color;
     output.v_BaseColor = input.i_Color * u_BaseColor;
-    output.v_EntityId = input.i_EntityId.x;
+    output.v_EntityId = (int)((uint)input.i_EntityId.x | ((uint)input.i_EntityId.y << 16u));
     return output;
 }
 
@@ -403,7 +403,7 @@ VS_OUTPUT VSMainSkinned(VS_SKINNED_INPUT input, uint vertexId : SV_VertexID)
     output.v_TexCoord1 = ext.TexCoord1AndPad.xy;
     output.v_Color = ext.Color;
     output.v_BaseColor = u_BaseColor;
-    output.v_EntityId = (float)u_EntityId.x;
+    output.v_EntityId = u_EntityId.x;
     return output;
 }
 
@@ -1440,6 +1440,14 @@ float4 FabricWeave(float2 uv, float2 duvdx, float2 duvdy)
     return float4(slope, dye, over) * relief;
 }
 
+float3 ResolveSurfaceEmission(float2 uv, float2 duvdx, float2 duvdy)
+{
+    float3 emission = pow(max(u_Emissive.rgb, float3(0.0f, 0.0f, 0.0f)), 2.2f);
+    if (u_TexFlagsEx.z > 0.5f)
+        emission *= u_EmissiveTexture.SampleGrad(uv, duvdx, duvdy).rgb;
+    return emission;
+}
+
 PS_OUTPUT ShadeSurface<let opaqueWeave : bool>(VS_OUTPUT input)
 {
     PS_OUTPUT output;
@@ -1557,17 +1565,39 @@ PS_OUTPUT ShadeSurface<let opaqueWeave : bool>(VS_OUTPUT input)
             albedo *= (1.0f - limbusStrength * 0.72f * limbusBand);
         }
     }
-    if (!opaqueWeave && (u_EntityId.z & 8) != 0 && alpha < u_MaterialEx0.w)
+    const bool translucent = (u_EntityId.z & (1 << 19)) != 0;
+    if (!opaqueWeave && (((u_EntityId.z & 8) != 0 && alpha < u_MaterialEx0.w) ||
+        (translucent && alpha <= 0.0f)))
         discard;
 
-    if (shadingModel == 4u)
+    // The preview already contains its backdrop. Opaque and surviving masked
+    // fragments cover it fully. Transparent and additive pipelines use SrcAlpha.
+    if ((u_LightCounts.z & (1u << 30u)) != 0u && !translucent)
+        alpha = 1.0f;
+
+    // Woven dye is part of the base colour, independent of the lighting model.
+    const bool woven = opaqueWeave || (u_EntityId.z & (1 << 18)) != 0;
+    float4 weave = float4(0.0f, 0.0f, 0.0f, 0.0f);
+    const float lip = woven ? input.v_TexCoord1.y : 0.0f;
+    const float fray = saturate(lip);
+    if (woven)
+    {
+        weave = FabricWeave(sampleUV, duvdx, duvdy);
+        // The clean cross-section is denser and slightly darker. Pulled-out
+        // fibres scatter more and expose the lighter interior of the yarn.
+        albedo *= 1.0f + weave.z - 0.11f * abs(lip) + 0.26f * fray;
+    }
+
+    const uint previewMode = (u_LightCounts.z >> 28u) & 3u;
+    if (shadingModel == 4u || previewMode == 1u || previewMode == 2u)
     {
         const float3 unlitAlbedo = max(albedo, float3(0.0f, 0.0f, 0.0f));
-        const float3 rawUnlitEmissive = max(u_Emissive.rgb, float3(0.0f, 0.0f, 0.0f));
-        float3 unlitEmissive = pow(rawUnlitEmissive, 2.2f);
-        if (u_TexFlagsEx.z > 0.5f)
-            unlitEmissive *= u_EmissiveTexture.SampleGrad(sampleUV, duvdx, duvdy).rgb;
-        float3 unlitColor = unlitAlbedo + unlitEmissive;
+        float3 unlitColor = unlitAlbedo;
+        if (previewMode != 1u)
+        {
+            const float3 emission = ResolveSurfaceEmission(sampleUV, duvdx, duvdy);
+            unlitColor = previewMode == 2u ? emission : unlitAlbedo + emission;
+        }
         if (u_SkyIrradianceSH[2].w > 1.5f)
         {
             output.Color = float4(max(unlitColor, float3(0.0f, 0.0f, 0.0f)), alpha);
@@ -1578,7 +1608,7 @@ PS_OUTPUT ShadeSurface<let opaqueWeave : bool>(VS_OUTPUT input)
                 unlitColor = ApplyAcesTonemap(unlitColor);
             output.Color = float4(pow(saturate(unlitColor), 1.0f / 2.2f), alpha);
         }
-        output.EntityID = (int)round(input.v_EntityId);
+        output.EntityID = input.v_EntityId;
         output.GBuffer = float4(0.0f, 0.0f, 0.0f, -1.0f);
         output.Albedo = float4(sqrt(saturate(unlitAlbedo)), 0.0f);
         return output;
@@ -1610,18 +1640,8 @@ PS_OUTPUT ShadeSurface<let opaqueWeave : bool>(VS_OUTPUT input)
         normal = geomTangent * tangentNormal.x + geomBitangent * tangentNormal.y + geomNormal * tangentNormal.z;
     }
 
-    const bool woven = opaqueWeave || (u_EntityId.z & (1 << 18)) != 0;
-    float4 weave = float4(0.0f, 0.0f, 0.0f, 0.0f);
-    const float lip = woven ? input.v_TexCoord1.y : 0.0f;
-    const float fray = saturate(lip);
     if (woven)
-    {
-        weave = FabricWeave(sampleUV, duvdx, duvdy);
         normal += geomTangent * weave.x + geomBitangent * weave.y;
-        // The clean cross-section is denser and slightly darker. Pulled-out
-        // fibres scatter more and expose the lighter interior of the yarn.
-        albedo *= 1.0f + weave.z - 0.11f * abs(lip) + 0.26f * fray;
-    }
     const float3 N = dot(normal, normal) > 1e-10f ? normalize(normal) : float3(0.0f, 1.0f, 0.0f);
     float3 T = geomTangent - N * dot(geomTangent, N);
     if (dot(T, T) < 1e-8f)
@@ -1977,11 +1997,7 @@ PS_OUTPUT ShadeSurface<let opaqueWeave : bool>(VS_OUTPUT input)
         litColor *= cascadeTints[clamp(cascadeIndex, 0, 3)];
     }
 
-    const float3 rawEmissive = max(u_Emissive.rgb, float3(0.0f, 0.0f, 0.0f));
-    float3 emissiveLinear = pow(rawEmissive, 2.2f);
-    if (u_TexFlagsEx.z > 0.5f)
-        emissiveLinear *= u_EmissiveTexture.SampleGrad(sampleUV, duvdx, duvdy).rgb;
-    litColor += emissiveLinear;
+    litColor += ResolveSurfaceEmission(sampleUV, duvdx, duvdy);
 
     if (u_SkyIrradianceSH[2].w > 1.5f)
     {
@@ -1994,7 +2010,7 @@ PS_OUTPUT ShadeSurface<let opaqueWeave : bool>(VS_OUTPUT input)
         output.Color = float4(pow(saturate(litColor), 1.0f / 2.2f), alpha);
     }
 
-    output.EntityID = (int)round(input.v_EntityId);
+    output.EntityID = input.v_EntityId;
     output.GBuffer = float4(OctEncodeNormal(N), roughness, metallic);
     const float albedoAlpha = (bsdf.ShadingModel == 1u)
         ? (0.5f + 0.5f * clamp(u_MaterialEx1.x, 0.02f, 1.0f))

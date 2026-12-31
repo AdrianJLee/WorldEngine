@@ -40,6 +40,7 @@ namespace
 		{ "World::TilemapComponent",             56 },
 		{ "World::CircleRendererComponent",      24 },
 		{ "World::MeshRendererComponent",        56 },
+		{ "World::MaterialSlotOverridesComponent", 16 },
 		{ "World::SkinnedMeshRendererComponent", 48 },
 		{ "World::AnimationPlayerComponent",     32 },
 		{ "World::HierarchyComponent",            8 },

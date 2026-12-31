@@ -2,6 +2,7 @@
 
 #include "World/Core/Core.h"
 #include "World/Renderer/Material.h"
+#include "World/Renderer/MaterialSlotRuntime.h"
 #include "World/Renderer/Mesh.h"
 #include "World/Renderer/Renderer3D.h"
 
@@ -28,10 +29,30 @@ namespace World
 		uint8_t LodFadeByte = 0;
 		bool ApplyMorphToShadow = true;
 		bool WorldSpaceCloth = false;
+		// Source identity survives a change of geometry (LOD, simulated garment).
+		// A replacement garment draws static vertices even for a skinned source.
+		bool SourceSkinned = false;
+		bool DeformedSource = false;
+		int32_t SourceMeshIndex = -1;
+		int32_t SourceMaterialSlot = -1;
 		const std::vector<glm::mat4>* Palette = nullptr;
 		const std::vector<float>* MorphWeights = nullptr;
 		glm::vec3 WorldMin { 0.0f };
 		glm::vec3 WorldMax { 0.0f };
+
+		void SetMaterial(const Ref<Material>& material)
+		{
+			MaterialAsset = material;
+			Transparent = material ? IsTranslucentBlendMode(material->GetDesc().BlendMode) : Color.a < 0.999f;
+			AlphaMasked = material && material->GetDesc().BlendMode == MaterialBlendMode::Masked;
+		}
+
+		void ApplySlotPreview(const SceneRenderer* view, const Scene* scene)
+		{
+			if (SourceMeshIndex < 0) return;
+			if (auto preview = GetSlotPreview(view, scene, Entity, SourceSkinned, SourceMeshIndex, SourceMaterialSlot))
+				SetMaterial(preview);
+		}
 	};
 
 	struct FrameExtract

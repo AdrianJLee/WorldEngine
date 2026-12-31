@@ -2202,10 +2202,9 @@ namespace World
 
 			const Wui::WuiRect finalPanel = Wui::EndAutoPopup(ctx, viewPopup, theme, false, nullptr);
 			const bool insideParent = finalPanel.W > 0.0f && ctx.HitTestRaw(finalPanel, ctx.Input().MousePos);
-			const bool insideButton = ctx.HitTestRaw(viewButton, ctx.Input().MousePos);
 			const bool comboOpen = ctx.IsPopupOpen(Wui::HashId("viewport.combo.proj")) ||
 			                       ctx.IsPopupOpen(Wui::HashId("viewport.combo.vp"));
-			if (!comboOpen && (ctx.Input().MouseClicked[0] || ctx.Input().MouseClicked[1]) && !insideParent && !insideButton)
+			if (!comboOpen && (ctx.Input().MouseClicked[0] || ctx.Input().MouseClicked[1]) && !insideParent)
 			{
 				ctx.ClosePopup(viewPopup);
 			}
@@ -2497,8 +2496,7 @@ namespace World
 			}
 			const bool insideParent = finalPanel.W > 0.0f && ctx.HitTestRaw(finalPanel, ctx.Input().MousePos);
 			const bool insideSub = !m_ActiveViewSubmenu.empty() && subPanel.W > 0.0f && ctx.HitTestRaw(subPanel, ctx.Input().MousePos);
-			const bool insideButton = ctx.HitTestRaw(showButton, ctx.Input().MousePos);
-			if ((ctx.Input().MouseClicked[0] || ctx.Input().MouseClicked[1]) && !insideParent && !insideSub && !insideButton)
+			if ((ctx.Input().MouseClicked[0] || ctx.Input().MouseClicked[1]) && !insideParent && !insideSub)
 			{
 				ctx.ClosePopup(showPopup);
 				m_ActiveViewSubmenu.clear();
@@ -2571,7 +2569,7 @@ namespace World
 					m_Host.OpenPcgEditor();
 				});
 
-			Wui::EndAutoPopup(ctx, modePopup, theme, true, &modeButton);
+			Wui::EndAutoPopup(ctx, modePopup, theme);
 			if (ctx.IsKeyPressed(KeyCodes::Escape))
 				ctx.ClosePopup(modePopup);
 		}
@@ -2617,7 +2615,7 @@ namespace World
 			gizmoItem("viewport.btn.gizmo_t", Wui::Tr("viewport.gizmo.rect", "2D (Rect) [T]"),
 				Wui::GizmoOperation::Rect, "2D (Rect Transform)");
 
-			Wui::EndAutoPopup(ctx, gizmoPopup, theme, true, &gizmoButton);
+			Wui::EndAutoPopup(ctx, gizmoPopup, theme);
 			if (ctx.IsKeyPressed(KeyCodes::Escape))
 				ctx.ClosePopup(gizmoPopup);
 		}
@@ -2670,7 +2668,7 @@ namespace World
 				canBone ? Wui::Tr("viewport.pose_rig.opt.bone.tip", "Rotate selected character skeleton bone in 3D.")
 				        : Wui::Tr("viewport.pose_rig.opt.bone.disabled", "Entity has no skinned skeleton nodes."));
 
-			Wui::EndAutoPopup(ctx, poseTargetPopup, theme, true, &poseRigTargetBtn);
+			Wui::EndAutoPopup(ctx, poseTargetPopup, theme);
 			if (ctx.IsKeyPressed(KeyCodes::Escape))
 				ctx.ClosePopup(poseTargetPopup);
 		}
@@ -2739,7 +2737,7 @@ namespace World
 				ctx.RegisterOverlayRect(nextPageRow);
 			}
 
-			Wui::EndAutoPopup(ctx, poseBonePopup, theme, true, &poseRigBoneBtn);
+			Wui::EndAutoPopup(ctx, poseBonePopup, theme);
 			if (ctx.IsKeyPressed(KeyCodes::Escape))
 				ctx.ClosePopup(poseBonePopup);
 		}
@@ -2797,7 +2795,7 @@ namespace World
 				is2D, Wui::Tr("viewport.2d.hint", "Lock mouse rotation (right-drag pans; the Orientation menu still changes the view)"),
 				[this, is2D] { m_Host.Set2DMode(!is2D); });
 
-			Wui::EndAutoPopup(ctx, snapPopup, theme, true, &snapBtnRect);
+			Wui::EndAutoPopup(ctx, snapPopup, theme);
 			if (ctx.IsKeyPressed(KeyCodes::Escape))
 				ctx.ClosePopup(snapPopup);
 		}
@@ -2861,7 +2859,7 @@ namespace World
 				}
 			}
 
-			Wui::EndAutoPopup(ctx, layersPopup, theme, true, &layersBtnRect);
+			Wui::EndAutoPopup(ctx, layersPopup, theme);
 			if (ctx.IsKeyPressed(KeyCodes::Escape))
 				ctx.ClosePopup(layersPopup);
 		}
@@ -2963,7 +2961,7 @@ namespace World
 				rowY += popupRowH;
 			}
 
-			Wui::EndAutoPopup(ctx, filterPopup, theme, true, &filterBtnRect);
+			Wui::EndAutoPopup(ctx, filterPopup, theme);
 			if (ctx.IsKeyPressed(KeyCodes::Escape))
 				ctx.ClosePopup(filterPopup);
 		}

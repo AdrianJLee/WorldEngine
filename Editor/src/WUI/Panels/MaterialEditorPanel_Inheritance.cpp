@@ -1,318 +1,165 @@
 #include "MaterialEditorPanel_Internal.h"
+#include "World/Renderer/ShaderUtils.h"
 
 namespace World
 {
 
 using namespace MaterialEditorPanelDetail;
 
+namespace
+{
+	constexpr float kPreviewFov = 35.0f;
+	// Shared with Renderer3D_Solid and the generated material surface shader.
+	constexpr uint32_t kPreviewDisplayShift = 28u;
+	constexpr uint32_t kPreviewPass = 1u << 30u;
+}
 
-bool MaterialEditorPanel::FieldForKey(const std::string& key, MaterialField* field){
-		struct Entry { const char* Key; MaterialField Field; };
-		static const Entry kEntries[] = {
-			{ "base", MaterialField::BaseColor },
-			{ "metallic", MaterialField::Metallic },
-			{ "roughness", MaterialField::Roughness },
-			{ "emissive", MaterialField::Emissive },
-			{ "albedo", MaterialField::AlbedoTexture },
-			{ "normal", MaterialField::NormalTexture },
-			{ "mr_tex", MaterialField::MetallicRoughnessTexture },
-			{ "occ_tex", MaterialField::OcclusionTexture },
-			{ "emissive_tex", MaterialField::EmissiveTexture },
-			{ "height_tex", MaterialField::HeightTexture },
-			{ "occ_strength", MaterialField::OcclusionStrength },
-			{ "alpha_cutoff", MaterialField::AlphaCutoff },
-			{ "height_scale", MaterialField::HeightScale },
-			{ "subsurface", MaterialField::Subsurface },
-			{ "subsurface_color", MaterialField::SubsurfaceColor },
-			{ "anisotropy", MaterialField::Anisotropy },
-			{ "sheen", MaterialField::Sheen },
-			{ "clearcoat", MaterialField::ClearCoat },
-			{ "clearcoat_roughness", MaterialField::ClearCoatRoughness },
-			{ "shading_model", MaterialField::ShadingModel },
-			{ "blend", MaterialField::BlendMode },
-			{ "doublesided", MaterialField::DoubleSided },
-		};
-		for (const Entry& entry : kEntries)
+
+void MaterialEditorPanel::ReleaseGpuResources(PreviewView& view, bool defer, bool keepId)
+	{
+		if (defer && view.Gpu.Device)
+			Renderer::QueueRelease([retired = std::move(view.Gpu)]() {});
+		view.Gpu = PreviewGpu {};
+		if (!keepId && view.TextureId)
 		{
-			if (key == entry.Key)
-			{
-				if (field)
-					*field = entry.Field;
-				return true;
-			}
+			auto& registry = Wui::WuiTextureRegistry::Get();
+			if (view.RegistryGeneration == registry.Generation())
+				registry.Update(view.TextureId, nullptr);
+			view.TextureId = 0;
 		}
+		view.RenderedMaterial.reset();
+		view.Dirty = true;
+		view.Orbiting = false;
+	}
+
+void MaterialEditorPanel::ReleaseAllPreviews(bool defer)
+	{
+		ReleaseGpuResources(m_CurrentView, defer);
+		ReleaseGpuResources(m_BaseView, defer);
+		// These are private snapshots. The renderer otherwise keeps a strong
+		// mesh reference even after the document and its views are gone.
+		Renderer3D::PurgeMeshGpu(m_PreviewModel.MeshAsset.get());
+		for (const auto* mesh : { m_CheckLightMesh.get(), m_CheckDarkMesh.get(), m_WireMesh.get(), m_NormalMesh.get() })
+			Renderer3D::PurgeMeshGpu(mesh);
+		for (auto& entry : m_PreviewSurfaces)
+			entry.second.Checked = false;
+		m_Orbiting = false;
+	}
+
+bool MaterialEditorPanel::EnsurePreviewGradient(PreviewGpu& gpu)
+{
+	if (gpu.GradientPipeline)
+		return true;
+	const auto device = Renderer::GetDevice();
+	if (!device || !gpu.Pass) return false;
+
+	// The studio must be behind every sample before alpha/additive blending.
+	// Preview_Line is a pass-through vertex-colour shader, independent of the
+	// studio light rig. Only attachment 0 is written, with no depth writes.
+	Rhi::ShaderStageSource vs, ps;
+	std::string error;
+	const char* path = "assets/shaders/Preview_Line.slang";
+	if (!ShaderCompiler::TryCompileStage(Rhi::ShaderStage::Vertex, path, "VSMain", "vs_6_0", vs, &error)
+		|| !ShaderCompiler::TryCompileStage(Rhi::ShaderStage::Fragment, path, "PSMain", "ps_6_0", ps, &error))
+	{
+		WLD_CORE_WARN("[material-ui] preview gradient shader unavailable: {0}", error);
 		return false;
 	}
+	Rhi::ShaderDesc shader;
+	shader.DebugName = "Material.Preview.GradientShader";
+	shader.Stages.push_back(std::move(vs));
+	shader.Stages.push_back(std::move(ps));
+	Rhi::PipelineDesc desc;
+	desc.Shader = device->CreateShader(shader);
+	if (!desc.Shader) return false;
+	desc.RenderPass = gpu.Pass;
+	desc.DescriptorSetLayouts = { Renderer::GetGlobalDescriptorSetLayout() };
+	desc.Samples = static_cast<Rhi::SampleCount>(gpu.Samples);
+	desc.Cull = Rhi::CullMode::None;
+	desc.DepthStencil.DepthTest = desc.DepthStencil.DepthWrite = false;
+	desc.Blends.resize(4);
+	for (size_t i = 1; i < desc.Blends.size(); ++i)
+		desc.Blends[i].ColorWriteMask = 0;
 
+	struct Vertex { glm::vec3 Position; glm::vec4 Color; };
+	desc.VertexBindings = { { 0, sizeof(Vertex), false } };
+	desc.VertexAttributes = {
+		{ 0, 0, Rhi::Format::R32G32B32_SFLOAT, offsetof(Vertex, Position) },
+		{ 1, 0, Rhi::Format::R32G32B32A32_SFLOAT, offsetof(Vertex, Color) }
+	};
+	desc.DebugName = "Material.Preview.Gradient";
+	auto pipeline = device->CreatePipeline(desc);
+	if (!pipeline) return false;
 
-MaterialEditorPanel::FieldState MaterialEditorPanel::StateOfField(MaterialField field) const{
-		if (!m_Material)
-			return FieldState::EngineDefault;
-		if (m_Material->HasOverride(field))
-			return FieldState::Override;
-		return m_Material->ResolvedParent() ? FieldState::Inherited : FieldState::EngineDefault;
-	}
+	// Both offscreen backends are sampled with the upper edge at v = 1.
+	const glm::vec3 studio { kStudioBackdrop.R, kStudioBackdrop.G, kStudioBackdrop.B };
+	const glm::vec4 top(studio * 1.5f, 1.0f), bottom(studio * 0.5f, 1.0f);
+	const Vertex vertices[] = {
+		{ { -1, -1, 0 }, bottom }, { { 1, -1, 0 }, bottom }, { { 1, 1, 0 }, top },
+		{ { -1, -1, 0 }, bottom }, { { 1, 1, 0 }, top }, { { -1, 1, 0 }, top }
+	};
+	Rhi::BufferDesc buffer;
+	buffer.DebugName = "Material.Preview.GradientVertices";
+	buffer.Size = sizeof(vertices);
+	buffer.Usage = Rhi::BufferUsageVertex;
+	buffer.InitialData = vertices;
+	auto vertexBuffer = device->CreateBuffer(buffer);
+	const glm::mat4 identity(1.0f);
+	buffer.DebugName = "Material.Preview.GradientCamera";
+	buffer.Size = sizeof(identity);
+	buffer.Usage = Rhi::BufferUsageUniform;
+	buffer.InitialData = &identity;
+	auto camera = device->CreateBuffer(buffer);
+	auto set = device->CreateDescriptorSet(Renderer::GetGlobalDescriptorSetLayout());
+	if (!vertexBuffer || !camera || !set) return false;
+	Rhi::DescriptorWrite write;
+	write.Binding = 0;
+	write.Type = Rhi::DescriptorType::UniformBuffer;
+	write.Buffer = camera;
+	set->Update({ write });
+	gpu.GradientSet = std::move(set);
+	gpu.GradientCamera = std::move(camera);
+	gpu.GradientVertices = std::move(vertexBuffer);
+	gpu.GradientPipeline = std::move(pipeline);
+	return true;
+}
 
-
-const char* MaterialEditorPanel::FieldStateName(FieldState state){
-		switch (state)
-		{
-			case FieldState::Override: return "override";
-			case FieldState::Inherited: return "inherited";
-			default: return "engine-default";
-		}
-	}
-
-
-std::string MaterialEditorPanel::FieldStateDoc(const RowPlan& row, FieldState state) const{
-		if (!m_Material)
-			return {};
-		const std::string value = MaterialIO::FormatFieldValue(m_Material->GetDesc(), row.Field);
-		if (state == FieldState::Override)
-		{
-			const std::string parent = m_Material->ResolvedParent()
-				? m_Material->ParentPath()
-				: Wui::Tr("panel.material.parent.engine", "Engine Default");
-			return Wui::Tr("panel.material.field.override.doc", "Overridden here:") + " " + value
-				+ "\n" + Wui::Tr("panel.material.field.override.revert",
-					"Press the revert button to inherit from:") + " " + parent;
-		}
-		if (state == FieldState::Inherited)
-			return Wui::Tr("panel.material.field.inherited.doc", "Inherited from:") + " "
-				+ m_Material->ParentPath() + " = " + value;
-		return Wui::Tr("panel.material.field.engine.doc", "Engine default:") + " " + value;
-	}
-
-
-int MaterialEditorPanel::GroupOverrideCount(const std::string& groupKey) const{
-		int count = 0;
-		for (int index = 0; index < kRowSpecCount; ++index)
-		{
-			const RowSpec& spec = kRowSpecs[index];
-			if (groupKey != spec.Group || !spec.HasReset || spec.ReadOnly)
-				continue;
-			if (groupKey == std::string("preview"))
-			{
-				if (PreviewOptionModified(spec.Key))
-					++count;
-				continue;
-			}
-			if (FieldModified(spec.Key))
-				++count;
-		}
-		return count;
-	}
-
-
-bool MaterialEditorPanel::PreviewOptionModified(const std::string& key) const{
-		if (key == "preview.mesh")
-			return m_PreviewMesh != PreviewMesh::Sphere;
-		if (key == "preview.bg")
-			return m_PreviewBackground != PreviewBackground::Solid;
-		if (key == "preview.light")
-			return m_PreviewLighting != PreviewLighting::ThreePoint;
-		if (key == "preview.light.intensity")
-			return m_LightIntensity != 1.0f;
-		if (key == "preview.light.azimuth")
-			return m_LightAzimuth != 35.0f;
-		if (key == "preview.light.elevation")
-			return m_LightElevation != 45.0f;
-		if (key == "preview.wireframe")
-			return m_ShowWireframe;
-		if (key == "preview.normals")
-			return m_ShowNormals;
-		if (key == "preview.uvchecker")
-			return m_ShowUvChecker;
-		return false;
-	}
-
-
-void MaterialEditorPanel::SetFieldToDefault(const std::string& key){
-		if (!m_Material)
-			return;
-		if (key == "preview.mesh")
-			m_PreviewMesh = PreviewMesh::Sphere;
-		else if (key == "preview.bg")
-			m_PreviewBackground = PreviewBackground::Solid;
-		else if (key == "preview.light")
-			m_PreviewLighting = PreviewLighting::ThreePoint;
-		else if (key == "preview.light.intensity")
-			m_LightIntensity = 1.0f;
-		else if (key == "preview.light.azimuth")
-			m_LightAzimuth = 35.0f;
-		else if (key == "preview.light.elevation")
-			m_LightElevation = 45.0f;
-		else if (key == "preview.wireframe")
-			m_ShowWireframe = false;
-		else if (key == "preview.normals")
-			m_ShowNormals = false;
-		else if (key == "preview.uvchecker")
-			m_ShowUvChecker = false;
-		else
-		{
-			MaterialField field;
-			if (!FieldForKey(key, &field))
-				return;
-			m_Material->RevertField(field);
-		}
-	}
-
-
-void MaterialEditorPanel::ResetAllMaterialFields(){
-		if (!m_Material)
-			return;
-		for (uint8_t index = 0; index < static_cast<uint8_t>(MaterialField::Count); ++index)
-			m_Material->RevertField(static_cast<MaterialField>(index));
-		m_Status = m_Material->ParentPath().empty()
-			? Wui::Tr("panel.material.status.revert_engine",
-				"Reverted every parameter to the engine default (not saved yet; press Save to write the .wmat)")
-			: Wui::Tr("panel.material.status.revert_parent",
-				"Reverted every parameter to its parent (not saved yet; press Save to write the .wmat)");
-		m_StatusIsError = false;
-	}
-
-
-void MaterialEditorPanel::RefreshValidation(double now){
-		m_Validation.clear();
-		if (!m_Material)
-			return;
-		const MaterialDesc& desc = m_Material->GetDesc();
-		const auto checkTexture = [&](const std::string& logical, const char* field,
-			const std::string& missingSource, const std::string& missingAsset,
-			const std::string& assetWithoutSource)
-		{
-			if (logical.empty())
-				return;
-			const Editor::TextureRefFacts info = Editor::TextureRefFactsFor(logical);
-			if (!info.InContentRoot)
-			{
-				m_Validation.push_back({ field, logical, "unreferenced" });
-				return;
-			}
-			if (info.IsAsset)
-			{
-				if (!info.AssetExists)
-				{
-					m_Validation.push_back({ field, missingAsset + ": " + logical, "missing" });
-					return;
-				}
-				if (!info.Embedded && (!info.Error.empty() || !info.SourceExists))
-				{
-					const std::string source = info.Source.empty()
-						? Wui::Tr("panel.material.texture.ref.source_none", "(no source image)")
-						: info.Source;
-					std::string detail = assetWithoutSource + ": " + logical + " → " + source;
-					if (info.Legacy)
-						detail += " — " + Wui::Tr("panel.material.texture.warn.legacy_hint",
-							"re-import the image in the editor to get a single-file asset");
-					m_Validation.push_back({ field, detail, "missing-source" });
-				}
-				return;
-			}
-			if (!info.SourceExists)
-				m_Validation.push_back({ field, missingSource + ": " + logical, "missing" });
-		};
-		checkTexture(desc.AlbedoTexture, "albedo",
-			Wui::Tr("panel.material.validation.missing_albedo", "Albedo texture not found"),
-			Wui::Tr("panel.material.validation.missing_albedo_asset",
-				"Albedo texture asset not found"),
-			Wui::Tr("panel.material.validation.missing_albedo_source",
-				"Albedo texture asset has no source image"));
-		checkTexture(desc.NormalTexture, "normal",
-			Wui::Tr("panel.material.validation.missing_normal", "Normal texture not found"),
-			Wui::Tr("panel.material.validation.missing_normal_asset",
-				"Normal texture asset not found"),
-			Wui::Tr("panel.material.validation.missing_normal_source",
-				"Normal texture asset has no source image"));
-
-		const auto checkRange = [&](const char* field, const char* label, float value, float minimum,
-			float maximum)
-		{
-			if (value >= minimum && value <= maximum)
-				return;
-			char buffer[128] = {};
-			std::snprintf(buffer, sizeof(buffer),
-				Wui::Tr("panel.material.validation.range", "%s out of range [%g, %g]: %g").c_str(), label,
-				static_cast<double>(minimum), static_cast<double>(maximum), static_cast<double>(value));
-			m_Validation.push_back({ field, buffer, "range" });
-		};
-		checkRange("base", "BaseColor R", desc.BaseColor.r, 0.0f, 1.0f);
-		checkRange("base", "BaseColor G", desc.BaseColor.g, 0.0f, 1.0f);
-		checkRange("base", "BaseColor B", desc.BaseColor.b, 0.0f, 1.0f);
-		checkRange("base", "BaseColor A", desc.BaseColor.a, 0.0f, 1.0f);
-		checkRange("metallic", "Metallic", desc.Metallic, 0.0f, 1.0f);
-		checkRange("roughness", "Roughness", desc.Roughness, 0.0f, 1.0f);
-		checkRange("emissive", "Emissive R", desc.Emissive.r, 0.0f, 8.0f);
-		checkRange("emissive", "Emissive G", desc.Emissive.g, 0.0f, 8.0f);
-		checkRange("emissive", "Emissive B", desc.Emissive.b, 0.0f, 8.0f);
-		m_ValidationRevision = m_Material->GetRevision();
-		m_ValidationPath = m_Path;
-		m_ValidationTime = now;
-	}
-
-
-void MaterialEditorPanel::ReleaseGpuResources(bool defer){
-		if (defer)
-		{
-			std::array<Rhi::Handle<Rhi::CommandBuffer>, Renderer::FramesInFlight> commands {};
-			for (uint32_t slot = 0; slot < Renderer::FramesInFlight; ++slot)
-				commands[slot] = m_PreviewCommands[slot];
-			Renderer::QueueRelease([pass = m_PreviewPass, framebuffer = m_PreviewFramebuffer,
-				color = m_PreviewColor, entityId = m_PreviewEntityId, gbuffer = m_PreviewGBuffer,
-				albedo = m_PreviewAlbedo, depth = m_PreviewDepth, colorMsaa = m_PreviewColorMsaa,
-				entityMsaa = m_PreviewEntityMsaa, gbufferMsaa = m_PreviewGBufferMsaa,
-				albedoMsaa = m_PreviewAlbedoMsaa, depthMsaa = m_PreviewDepthMsaa, commands, cameraBuffer = m_PreviewCameraBuffer,
-				lightBuffer = m_PreviewLightBuffer, cameraSet = m_PreviewCameraSet]() {});
-		}
-		m_PreviewPass = nullptr;
-		m_PreviewFramebuffer = nullptr;
-		m_PreviewColor = nullptr;
-		m_PreviewEntityId = nullptr;
-		m_PreviewGBuffer = nullptr;
-		m_PreviewAlbedo = nullptr;
-		m_PreviewDepth = nullptr;
-		m_PreviewColorMsaa = nullptr;
-		m_PreviewEntityMsaa = nullptr;
-		m_PreviewGBufferMsaa = nullptr;
-		m_PreviewAlbedoMsaa = nullptr;
-		m_PreviewDepthMsaa = nullptr;
-		for (Rhi::Handle<Rhi::CommandBuffer>& command : m_PreviewCommands)
-			command = nullptr;
-		m_PreviewCameraBuffer = nullptr;
-		m_PreviewLightBuffer = nullptr;
-		m_PreviewCameraSet = nullptr;
-		m_GpuDevice = nullptr;
-		m_GpuTargetW = 0;
-		m_GpuTargetH = 0;
-		m_PreviewDirty = true;
-		m_LightsCacheValid = false;
-	}
-
-
-void MaterialEditorPanel::EnsureGpuResources(){
-		Rhi::Handle<Rhi::Device> device = Renderer::GetDevice();
+void MaterialEditorPanel::EnsureGpuResources(PreviewView& view)
+	{
+		const auto device = Renderer::GetDevice();
 		if (!device)
 			return;
-		if (m_GpuDevice == device.get() && m_PreviewFramebuffer
-			&& m_GpuTargetW == m_PreviewTargetW && m_GpuTargetH == m_PreviewTargetH)
+		auto& gpu = view.Gpu;
+		const auto samples = static_cast<uint32_t>(RenderSettings::Msaa());
+		if (gpu.Device == device.get() && gpu.Framebuffer && gpu.Samples == samples
+			&& gpu.Width == view.TargetW && gpu.Height == view.TargetH)
 			return;
-		const uint64_t registryId = m_PreviewTextureId;
-		ReleaseGpuResources(/*defer*/ true);
-		m_PreviewTextureId = registryId;
-		m_GpuDevice = device.get();
-		m_GpuTargetW = m_PreviewTargetW;
-		m_GpuTargetH = m_PreviewTargetH;
-
+		// The immutable gradient resources don't depend on the target extent.
+		// A resize with the same samples keeps a compatible render pass.
+		PreviewGpu retained;
+		if (gpu.Device == device.get() && gpu.Samples == samples)
+		{
+			retained.GradientPipeline = gpu.GradientPipeline;
+			retained.GradientSet = gpu.GradientSet;
+			retained.GradientCamera = gpu.GradientCamera;
+			retained.GradientVertices = gpu.GradientVertices;
+		}
+		ReleaseGpuResources(view, true, true);
+		gpu = std::move(retained);
+		gpu.Device = device.get();
+		gpu.Width = view.TargetW;
+		gpu.Height = view.TargetH;
+		gpu.Samples = samples;
 		const Rhi::SampleCount previewSamples = static_cast<Rhi::SampleCount>(RenderSettings::Msaa());
 		const bool multisampled = previewSamples != Rhi::SampleCount::Count1;
 
 		Rhi::TextureDesc colorDesc;
 		colorDesc.Type = Rhi::TextureType::Texture2D;
 		colorDesc.Format = Rhi::Format::R16G16B16A16_SFLOAT;
-		colorDesc.Extent = { m_PreviewTargetW, m_PreviewTargetH, 1 };
-		colorDesc.Usage = Rhi::TextureUsageColorAttachment | Rhi::TextureUsageSampled;
+		colorDesc.Extent = { view.TargetW, view.TargetH, 1 };
+		colorDesc.Usage = Rhi::TextureUsageColorAttachment | Rhi::TextureUsageSampled | Rhi::TextureUsageTransferSrc;
 		colorDesc.DebugName = "Material.Preview.Color";
-		m_PreviewColor = device->CreateTexture(colorDesc);
+		gpu.Color = device->CreateTexture(colorDesc);
 
 		Rhi::TextureDesc depthDesc = colorDesc;
 		depthDesc.Format = Rhi::Format::D24_UNORM_S8_UINT;
@@ -324,24 +171,24 @@ void MaterialEditorPanel::EnsureGpuResources(){
 			msaaColorDesc.Samples = previewSamples;
 			msaaColorDesc.Usage = Rhi::TextureUsageColorAttachment;
 			msaaColorDesc.DebugName = "Material.Preview.ColorMSAA";
-			m_PreviewColorMsaa = device->CreateTexture(msaaColorDesc);
+			gpu.ColorMsaa = device->CreateTexture(msaaColorDesc);
 			Rhi::TextureDesc msaaEntityDesc = msaaColorDesc;
 			msaaEntityDesc.Format = Rhi::Format::R32_SINT;
 			msaaEntityDesc.DebugName = "Material.Preview.EntityIdMSAA";
-			m_PreviewEntityMsaa = device->CreateTexture(msaaEntityDesc);
+			gpu.EntityMsaa = device->CreateTexture(msaaEntityDesc);
 			Rhi::TextureDesc msaaGbufferDesc = msaaColorDesc;
 			msaaGbufferDesc.Format = Rhi::Format::R16G16B16A16_SFLOAT;
 			msaaGbufferDesc.DebugName = "Material.Preview.GBufferMSAA";
-			m_PreviewGBufferMsaa = device->CreateTexture(msaaGbufferDesc);
+			gpu.GBufferMsaa = device->CreateTexture(msaaGbufferDesc);
 			Rhi::TextureDesc msaaAlbedoDesc = msaaColorDesc;
 			msaaAlbedoDesc.Format = Rhi::Format::R8G8B8A8_UNORM;
 			msaaAlbedoDesc.DebugName = "Material.Preview.AlbedoMSAA";
-			m_PreviewAlbedoMsaa = device->CreateTexture(msaaAlbedoDesc);
+			gpu.AlbedoMsaa = device->CreateTexture(msaaAlbedoDesc);
 			Rhi::TextureDesc msaaDepthDesc = msaaColorDesc;
 			msaaDepthDesc.Format = Rhi::Format::D24_UNORM_S8_UINT;
 			msaaDepthDesc.Usage = Rhi::TextureUsageDepthStencilAttachment;
 			msaaDepthDesc.DebugName = "Material.Preview.DepthMSAA";
-			m_PreviewDepthMsaa = device->CreateTexture(msaaDepthDesc);
+			gpu.DepthMsaa = device->CreateTexture(msaaDepthDesc);
 		}
 		else
 		{
@@ -349,21 +196,21 @@ void MaterialEditorPanel::EnsureGpuResources(){
 			entityDesc.Format = Rhi::Format::R32_SINT;
 			entityDesc.Usage = Rhi::TextureUsageColorAttachment;
 			entityDesc.DebugName = "Material.Preview.EntityId";
-			m_PreviewEntityId = device->CreateTexture(entityDesc);
+			gpu.EntityId = device->CreateTexture(entityDesc);
 
 			Rhi::TextureDesc gbufferDesc = colorDesc;
 			gbufferDesc.Format = Rhi::Format::R16G16B16A16_SFLOAT;
 			gbufferDesc.Usage = Rhi::TextureUsageColorAttachment;
 			gbufferDesc.DebugName = "Material.Preview.GBuffer";
-			m_PreviewGBuffer = device->CreateTexture(gbufferDesc);
+			gpu.GBuffer = device->CreateTexture(gbufferDesc);
 
 			Rhi::TextureDesc albedoDesc = colorDesc;
 			albedoDesc.Format = Rhi::Format::R8G8B8A8_UNORM;
 			albedoDesc.Usage = Rhi::TextureUsageColorAttachment;
 			albedoDesc.DebugName = "Material.Preview.Albedo";
-			m_PreviewAlbedo = device->CreateTexture(albedoDesc);
+			gpu.Albedo = device->CreateTexture(albedoDesc);
 
-			m_PreviewDepth = device->CreateTexture(depthDesc);
+			gpu.Depth = device->CreateTexture(depthDesc);
 		}
 
 		Rhi::RenderPassDesc passDesc;
@@ -372,9 +219,8 @@ void MaterialEditorPanel::EnsureGpuResources(){
 		color.Samples = previewSamples;
 		color.Load = Rhi::LoadOp::Clear;
 		color.Store = Rhi::StoreOp::Store;
-		color.InitialLayout = Rhi::AttachmentLayout::Undefined;
-		color.FinalLayout = multisampled ? Rhi::AttachmentLayout::ColorAttachment
-			: Rhi::AttachmentLayout::ShaderReadOnly;
+		color.InitialLayout = multisampled ? Rhi::AttachmentLayout::Undefined : Rhi::AttachmentLayout::ColorAttachment;
+		color.FinalLayout = Rhi::AttachmentLayout::ColorAttachment;
 		color.Clear.Color = { 0.12f, 0.13f, 0.15f, 1.0f };
 		Rhi::RenderPassAttachment entityId;
 		entityId.Format = Rhi::Format::R32_SINT;
@@ -424,56 +270,68 @@ void MaterialEditorPanel::EnsureGpuResources(){
 			colorResolve.Samples = Rhi::SampleCount::Count1;
 			colorResolve.Load = Rhi::LoadOp::DontCare;
 			colorResolve.Store = Rhi::StoreOp::Store;
-			colorResolve.InitialLayout = Rhi::AttachmentLayout::Undefined;
-			colorResolve.FinalLayout = Rhi::AttachmentLayout::ShaderReadOnly;
+			colorResolve.InitialLayout = Rhi::AttachmentLayout::ColorAttachment;
+			colorResolve.FinalLayout = Rhi::AttachmentLayout::ColorAttachment;
 			passDesc.Attachments.push_back(colorResolve);    // 5
 			subpass.ResolveAttachments = { 5, UINT32_MAX, UINT32_MAX, UINT32_MAX };
 		}
 		passDesc.Subpasses = { subpass };
 		passDesc.DebugName = "Material.PreviewPass";
-		m_PreviewPass = device->CreateRenderPass(passDesc);
+		gpu.Pass = device->CreateRenderPass(passDesc);
+		if (!gpu.Pass) return;
 
 		Rhi::FramebufferDesc framebufferDesc;
-		framebufferDesc.RenderPass = m_PreviewPass;
-		framebufferDesc.Extent = { m_PreviewTargetW, m_PreviewTargetH };
+		framebufferDesc.RenderPass = gpu.Pass;
+		framebufferDesc.Extent = { view.TargetW, view.TargetH };
 		if (multisampled)
-			framebufferDesc.Attachments = { m_PreviewColorMsaa, m_PreviewEntityMsaa, m_PreviewGBufferMsaa,
-				m_PreviewAlbedoMsaa, m_PreviewDepthMsaa, m_PreviewColor };
+			framebufferDesc.Attachments = { gpu.ColorMsaa, gpu.EntityMsaa, gpu.GBufferMsaa,
+				gpu.AlbedoMsaa, gpu.DepthMsaa, gpu.Color };
 		else
-			framebufferDesc.Attachments = { m_PreviewColor, m_PreviewEntityId, m_PreviewGBuffer,
-				m_PreviewAlbedo, m_PreviewDepth };
+			framebufferDesc.Attachments = { gpu.Color, gpu.EntityId, gpu.GBuffer,
+				gpu.Albedo, gpu.Depth };
+		if (std::any_of(framebufferDesc.Attachments.begin(), framebufferDesc.Attachments.end(),
+			[](const auto& texture) { return !texture; }))
+			return;
 		framebufferDesc.DebugName = "Material.PreviewFramebuffer";
-		m_PreviewFramebuffer = device->CreateFramebuffer(framebufferDesc);
+		gpu.Framebuffer = device->CreateFramebuffer(framebufferDesc);
+		if (!gpu.Framebuffer) return;
 
-		for (uint32_t slot = 0; slot < Renderer::FramesInFlight; ++slot)
-			m_PreviewCommands[slot] = device->CreateCommandBuffer("Material.Preview#" + std::to_string(slot));
 
 		Rhi::BufferDesc cameraDesc;
 		cameraDesc.Size = sizeof(glm::mat4);
 		cameraDesc.Usage = Rhi::BufferUsageUniform;
 		cameraDesc.Memory = Rhi::MemoryHint::HostVisible;
 		cameraDesc.DebugName = "Material.Preview.Camera";
-		m_PreviewCameraBuffer = device->CreateBuffer(cameraDesc);
-
-		Rhi::BufferDesc lightDesc;
+		Rhi::BufferDesc lightDesc = cameraDesc;
 		lightDesc.Size = sizeof(LightUniforms);
-		lightDesc.Usage = Rhi::BufferUsageUniform;
-		lightDesc.Memory = Rhi::MemoryHint::HostVisible;
 		lightDesc.DebugName = "Material.Preview.Light";
-		m_PreviewLightBuffer = device->CreateBuffer(lightDesc);
-
-		m_PreviewCameraSet = device->CreateDescriptorSet(Renderer::GetGlobalDescriptorSetLayout());
-		if (m_PreviewCameraSet)
+		for (uint32_t slot = 0; slot < Renderer::FramesInFlight; ++slot)
 		{
-			std::vector<Rhi::DescriptorWrite> writes;
-			Rhi::DescriptorWrite camera;
-			camera.Binding = 0;
-			camera.Type = Rhi::DescriptorType::UniformBuffer;
-			camera.Buffer = m_PreviewCameraBuffer;
-			writes.push_back(camera);
-			for (Rhi::DescriptorWrite& lighting : Renderer3D::MakeGlobalLightingWrites(m_PreviewLightBuffer))
-				writes.push_back(std::move(lighting));
-			m_PreviewCameraSet->Update(writes);
+			auto& frame = gpu.Frames[slot];
+			frame.Commands = device->CreateCommandBuffer("Material.Preview#" + std::to_string(slot));
+			frame.Camera = device->CreateBuffer(cameraDesc);
+			// A model can alternate between selected and original slots in
+			// depth order. Never rewrite a previously bound buffer in-place.
+			const auto makeSet = [&](auto& lights, auto& set)
+			{
+				lights = device->CreateBuffer(lightDesc);
+				set = device->CreateDescriptorSet(Renderer::GetGlobalDescriptorSetLayout());
+				if (!lights || !set) return false;
+				auto writes = Renderer3D::MakeGlobalLightingWrites(lights);
+				Rhi::DescriptorWrite camera;
+				camera.Binding = 0;
+				camera.Type = Rhi::DescriptorType::UniformBuffer;
+				camera.Buffer = frame.Camera;
+				writes.push_back(camera);
+				set->Update(writes);
+				return true;
+			};
+			if (!frame.Commands || !frame.Camera || !makeSet(frame.Lights, frame.Set)
+				|| !makeSet(frame.LitLights, frame.LitSet))
+			{
+				ReleaseGpuResources(view, true);
+				return;
+			}
 		}
 	}
 
@@ -503,11 +361,14 @@ const Ref<Mesh>& MaterialEditorPanel::PreviewMeshFor(PreviewMesh kind){
 
 
 void MaterialEditorPanel::BuildDerivedMeshes(){
-		if (!m_ShowUvChecker && !m_ShowWireframe && !m_ShowNormals)
+		const bool checker = m_ShowUvChecker && m_PreviewDisplay == PreviewDisplay::Lit;
+		if (!checker && !m_ShowWireframe && !m_ShowNormals)
 			return;
 		const int index = std::clamp(static_cast<int>(m_PreviewMesh), 0, 2);
 		if (m_DerivedMeshFor != index)
 		{
+			for (const auto* mesh : { m_CheckLightMesh.get(), m_CheckDarkMesh.get(), m_WireMesh.get(), m_NormalMesh.get() })
+				Renderer3D::PurgeMeshGpu(mesh);
 			m_CheckLightMesh = nullptr;
 			m_CheckDarkMesh = nullptr;
 			m_WireMesh = nullptr;
@@ -518,7 +379,7 @@ void MaterialEditorPanel::BuildDerivedMeshes(){
 		if (!source)
 			return;
 		const float radius = std::max(0.2f, source->GetBounds().GetRadius());
-		if (m_ShowUvChecker && (!m_CheckLightMesh || !m_CheckDarkMesh))
+		if (checker && (!m_CheckLightMesh || !m_CheckDarkMesh))
 			BuildCheckerMeshes(*source, &m_CheckLightMesh, &m_CheckDarkMesh);
 		if (m_ShowWireframe && !m_WireMesh)
 			m_WireMesh = BuildWireMesh(*source, radius * 0.016f, radius * 0.0025f);
@@ -559,7 +420,7 @@ void MaterialEditorPanel::EnsureOverrideMaterials(){
 	}
 
 
-void MaterialEditorPanel::UpdatePreviewTargetSize(const Wui::WuiRect& view){
+void MaterialEditorPanel::UpdatePreviewTargetSize(PreviewView& state, const Wui::WuiRect& view){
 		const float uiScale = Wui::UiScale() > 0.0f ? Wui::UiScale() : 1.0f;
 		const float pixelW = std::max(1.0f, view.W * uiScale);
 		const float pixelH = std::max(1.0f, view.H * uiScale);
@@ -571,122 +432,157 @@ void MaterialEditorPanel::UpdatePreviewTargetSize(const Wui::WuiRect& view){
 			clampScale = kPreviewTargetMinSide / longSide;
 		const uint32_t targetW = static_cast<uint32_t>(std::max(1.0f, std::round(pixelW * clampScale)));
 		const uint32_t targetH = static_cast<uint32_t>(std::max(1.0f, std::round(pixelH * clampScale)));
-		m_PreviewUiScale = uiScale;
-		m_PreviewViewW = view.W;
-		m_PreviewViewH = view.H;
-		if (targetW == m_PreviewTargetW && targetH == m_PreviewTargetH)
+		if (targetW == state.TargetW && targetH == state.TargetH)
 			return;
-		m_PreviewTargetW = targetW;
-		m_PreviewTargetH = targetH;
+		const float oldAspect = static_cast<float>(state.TargetW) / state.TargetH;
+		state.TargetW = targetW;
+		state.TargetH = targetH;
+		if (std::abs(oldAspect - static_cast<float>(targetW) / targetH) > 0.001f)
+		{
+			const float zoom = state.Camera.FocusDistance > 0.0f
+				? state.Camera.Distance / state.Camera.FocusDistance : 1.0f;
+			FramePreview(state);
+			state.Camera.Distance = std::clamp(state.Camera.FocusDistance * zoom, state.Camera.Minimum, state.Camera.Maximum);
+		}
 		WLD_CORE_INFO("[material-ui] preview target {0}x{1} (view {2:.0f}x{3:.0f} design, uiScale={4:.2f})",
-			m_PreviewTargetW, m_PreviewTargetH, view.W, view.H, uiScale);
+			state.TargetW, state.TargetH, view.W, view.H, uiScale);
 	}
 
 
-uint64_t MaterialEditorPanel::RenderPreview(){
-		if (!m_Material)
+uint64_t MaterialEditorPanel::RenderPreview(PreviewView& state, const Ref<Material>& material, const PreviewLight& light)
+	{
+		const bool primary = &state == &m_CurrentView;
+		const bool projectModel = !m_PreviewModel.Path.empty();
+		if (!material || !Renderer::GetDevice() || (projectModel && !m_PreviewModel.MeshAsset))
 			return 0;
-		EnsureGpuResources();
-		Rhi::Handle<Rhi::CommandBuffer>& command =
-			m_PreviewCommands[Renderer::FrameSlot() % Renderer::FramesInFlight];
-		const Ref<Mesh>& mesh = PreviewMeshFor(m_PreviewMesh);
-		if (!m_PreviewFramebuffer || !m_PreviewCameraSet || !mesh || !command)
+		EnsureGpuResources(state);
+		auto& gpu = state.Gpu;
+		auto& frame = gpu.Frames[Renderer::FrameSlot() % Renderer::FramesInFlight];
+		const auto& command = frame.Commands;
+		if (!gpu.Framebuffer || !frame.Set || !command)
 			return 0;
 
-		const size_t pendingTex = TextureLibrary::Get().PendingCount();
-		if (m_PreviewAwaitingTextures && pendingTex != m_LastPendingTextureCount)
+		auto& registry = Wui::WuiTextureRegistry::Get();
+		if (state.RegistryGeneration != registry.Generation())
 		{
-			m_PreviewDirty = true;
-			if (pendingTex == 0)
-				m_PreviewAwaitingTextures = false;
+			state.TextureId = 0;
+			state.RegistryGeneration = registry.Generation();
 		}
-		m_LastPendingTextureCount = pendingTex;
-
-		static const bool hasCaptureEnv =
-			std::getenv("WLD_PREVIEW_TEX_CAPTURE") != nullptr
-			|| std::getenv("WLD_MATERIAL_SWITCH_TEXTURE") != nullptr;
-		const bool forceCapture = !m_PendingPreviewCapture.empty() || hasCaptureEnv;
-		const uint32_t matRev = m_Material->GetRevision();
-		const void* curDevice = Renderer::GetDevice().get();
-		const bool stateChanged = m_PreviewDirty
-			|| m_PreviewTextureId == 0
-			|| m_RenderedDevice != curDevice
-			|| m_RenderedTargetW != m_PreviewTargetW
-			|| m_RenderedTargetH != m_PreviewTargetH
-			|| m_RenderedMaterialPtr != m_Material.get()
-			|| m_RenderedMaterialRev != matRev
-			|| m_RenderedShaderInstalledVersion != m_ShaderInstalledVersion
-			|| m_RenderedYaw != m_OrbitYaw
-			|| m_RenderedPitch != m_OrbitPitch
-			|| m_RenderedDistance != m_CameraDistance
-			|| m_RenderedMesh != static_cast<int>(m_PreviewMesh)
-			|| m_RenderedBg != static_cast<int>(m_PreviewBackground)
-			|| m_RenderedLighting != static_cast<int>(m_PreviewLighting)
-			|| m_RenderedLightIntensity != m_LightIntensity
-			|| m_RenderedLightAzimuth != m_LightAzimuth
-			|| m_RenderedLightElevation != m_LightElevation
-			|| m_RenderedWire != m_ShowWireframe
-			|| m_RenderedNormals != m_ShowNormals
-			|| m_RenderedUvChecker != m_ShowUvChecker;
-
-		Wui::WuiTextureRegistry& registry = Wui::WuiTextureRegistry::Get();
-		if (!stateChanged && !forceCapture)
+		auto& textures = TextureLibrary::Get();
+		const bool invalidated = state.TextureVersion != textures.InvalidationVersion();
+		const bool capture = primary && (!m_PendingPreviewCapture.empty()
+			|| std::getenv("WLD_PREVIEW_TEX_CAPTURE") || std::getenv("WLD_MATERIAL_SWITCH_TEXTURE"));
+		const uint32_t revision = material->GetRevision();
+		const uint64_t version = MaterialSurfaceRuntime::PublishedVersion(material->SurfaceKey());
+		const auto& camera = state.Camera;
+		const bool diagnostic = m_PreviewDisplay != PreviewDisplay::Lit;
+		const bool checker = !projectModel && !diagnostic && m_ShowUvChecker;
+		const bool wire = !projectModel && m_ShowWireframe;
+		const bool normals = !projectModel && m_ShowNormals;
+		const bool materialChanged = state.Dirty || !state.TextureId
+			|| state.RenderedMaterial != material || state.RenderedRevision != revision
+			|| state.RenderedSurfaceVersion != version || state.RenderedChecker != checker;
+		const bool changed = materialChanged
+			|| state.RenderedCamera.Yaw != camera.Yaw || state.RenderedCamera.Pitch != camera.Pitch
+			|| state.RenderedCamera.Distance != camera.Distance
+			|| state.RenderedMesh != static_cast<int>(m_PreviewMesh)
+			|| state.RenderedBackground != m_PreviewBackground
+			|| state.RenderedDisplay != m_PreviewDisplay
+			|| state.RenderedLight.Preset != light.Preset || state.RenderedLight.Intensity != light.Intensity
+			|| state.RenderedLight.Azimuth != light.Azimuth || state.RenderedLight.Elevation != light.Elevation
+			|| state.RenderedWire != wire || state.RenderedNormals != normals;
+		if (!changed && !capture && !invalidated && !state.AwaitingTextures)
+			return state.TextureId;
+		// Layout probes can request the same view twice before the frame fence.
+		if (frame.Submitted == Renderer::FrameNumber())
+			return state.TextureId;
+		const bool nonBlockingPreview = m_PendingPreviewCapture.empty()
+			&& std::getenv("WLD_HEADLESS") == nullptr
+			&& std::getenv("WLD_CAPTURE_PREVIEW") == nullptr;
+		// Watch this view's inputs, not the global number of outstanding
+		// uploads. Another document can enqueue a new image on the same
+		// frame that one of our white placeholders becomes ready.
+		size_t pending = 0;
+		bool touched = false;
+		if (!checker && (materialChanged || invalidated || state.AwaitingTextures))
 		{
-			if (registry.Generation() != m_UiTextureGeneration)
+			const auto inspect = [&](const std::string& path, bool srgb)
 			{
-				m_UiTextureGeneration = registry.Generation();
-				registry.Update(m_PreviewTextureId, m_PreviewColor);
-			}
-			return m_PreviewTextureId;
+				if (path.empty()) return;
+				if (invalidated && textures.InvalidatedSince(path, state.TextureVersion))
+					touched = true;
+				if (!nonBlockingPreview) return;
+				bool waiting = false;
+				textures.GetOrRequestAsync(path, srgb, &waiting);
+				if (waiting) ++pending;
+			};
+			const auto inspectMaterial = [&](const Ref<Material>& mat, uint64_t surfaceVersion)
+			{
+				if (!mat) return;
+				const auto& desc = mat->GetDesc();
+				inspect(desc.AlbedoTexture, true);
+				inspect(desc.NormalTexture, false);
+				// Mirror PrepareMaterialSet's built-in vs. reflected texture bindings.
+				if (surfaceVersion)
+				{
+					for (const auto& parameter : mat->Params())
+						if (IsTextureParamType(parameter.Type))
+							inspect(mat->ResolvedParamValue(parameter.Name), true);
+				}
+				else
+				{
+					inspect(desc.MetallicRoughnessTexture, false);
+					inspect(desc.OcclusionTexture, false);
+					inspect(desc.EmissiveTexture, true);
+					inspect(desc.HeightTexture, false);
+					inspect(desc.WrinkleNormalTexture, false);
+				}
+			};
+			if (!projectModel || m_PreviewModel.Slot != -2)
+				inspectMaterial(material, version);
+			if (projectModel && m_PreviewModel.Slot != -1)
+				for (size_t i = 0; i < m_PreviewModel.Materials.size(); ++i)
+					if (static_cast<int>(i) != m_PreviewModel.Slot)
+						inspectMaterial(m_PreviewModel.Materials[i], m_PreviewModel.Versions[i]);
 		}
-
-		if (m_ShowUvChecker || m_ShowWireframe || m_ShowNormals)
+		state.TextureVersion = textures.InvalidationVersion();
+		if (!changed && !capture && !touched && pending == state.LastPending)
+			return state.TextureId;
+		if (checker || wire || normals)
 		{
 			EnsureOverrideMaterials();
 			BuildDerivedMeshes();
 		}
 
-		const float distance = m_CameraDistance;
+		const float distance = camera.Distance;
 		const glm::vec3 eye {
-			distance * std::cos(m_OrbitPitch) * std::sin(m_OrbitYaw),
-			distance * std::sin(m_OrbitPitch),
-			distance * std::cos(m_OrbitPitch) * std::cos(m_OrbitYaw) };
+			distance * std::cos(camera.Pitch) * std::sin(camera.Yaw),
+			distance * std::sin(camera.Pitch),
+			distance * std::cos(camera.Pitch) * std::cos(camera.Yaw) };
 		const glm::mat4 view = glm::lookAt(eye, glm::vec3(0.0f), glm::vec3(0.0f, 1.0f, 0.0f));
-		const float aspect = m_PreviewTargetH > 0
-			? static_cast<float>(m_PreviewTargetW) / static_cast<float>(m_PreviewTargetH)
-			: 1.0f;
-		const glm::mat4 projection = glm::perspective(glm::radians(35.0f), aspect,
-			std::max(0.01f, distance * 0.01f), distance * 8.0f + 10.0f);
-		const glm::mat4 viewProjection = AdaptViewProjectionForOffscreen(projection * view,
-			Renderer::GetBackendName() == "vulkan");
-		m_PreviewCameraBuffer->SetData(&viewProjection, sizeof(glm::mat4));
-
-		const std::string& backendName = Renderer::GetBackendName();
-		if (!m_LightsCacheValid
-			|| m_CachedLightPreset != static_cast<int>(m_PreviewLighting)
-			|| m_CachedLightIntensity != m_LightIntensity
-			|| m_CachedLightAzimuth != m_LightAzimuth
-			|| m_CachedLightElevation != m_LightElevation
-			|| m_CachedLightBackend != backendName)
+		const float aspect = static_cast<float>(state.TargetW) / state.TargetH;
+		const glm::mat4 projection = glm::perspective(glm::radians(kPreviewFov), aspect,
+			distance * 0.01f, distance + camera.Maximum);
+		const glm::mat4 viewProjection = AdaptViewProjectionForOffscreen(projection * view, ShaderBackendIsVulkan());
+		frame.Camera->SetData(&viewProjection, sizeof(viewProjection));
+		auto lights = BuildPreviewLightUniforms(static_cast<int>(light.Preset),
+			light.Intensity, light.Azimuth, light.Elevation);
+		lights.CameraPositionAO = glm::vec4(eye, lights.CameraPositionAO.w);
+		// MakeGlobalLightingWrites binds the default SSBO at 12. These lights
+		// are in this view's UBO at 2, so keep only the depth convention and
+		// discard the scene's dynamic count [16..24] and cascade debug bit.
+		lights.LightCounts.z = (lights.LightCounts.z & 1u) | kPreviewPass;
+		if (diagnostic)
 		{
-			m_CachedLights = BuildPreviewLightUniforms(static_cast<int>(m_PreviewLighting),
-				m_LightIntensity, m_LightAzimuth, m_LightElevation);
-			if (m_PreviewLightBuffer)
-				m_PreviewLightBuffer->SetData(&m_CachedLights, sizeof(m_CachedLights));
-			m_CachedLightPreset = static_cast<int>(m_PreviewLighting);
-			m_CachedLightIntensity = m_LightIntensity;
-			m_CachedLightAzimuth = m_LightAzimuth;
-			m_CachedLightElevation = m_LightElevation;
-			m_CachedLightBackend = backendName;
-			m_LightsCacheValid = true;
+			frame.LitLights->SetData(&lights, sizeof(lights));
+			lights.LightCounts.z |= static_cast<uint32_t>(m_PreviewDisplay) << kPreviewDisplayShift;
 		}
-
-		static std::vector<Rhi::ClearValue> clears(5);
+		frame.Lights->SetData(&lights, sizeof(lights));
+		std::vector<Rhi::ClearValue> clears(5);
 		const bool gradientBackground = m_PreviewBackground == PreviewBackground::Gradient;
-		if (gradientBackground)
-			clears[0].Color = { 0.0f, 0.0f, 0.0f, 0.0f };
-		else
-			clears[0].Color = { 0.12f, 0.13f, 0.15f, 1.0f };
+		if (gradientBackground && !EnsurePreviewGradient(gpu))
+			return 0;
+		clears[0].Color = { kStudioBackdrop.R, kStudioBackdrop.G, kStudioBackdrop.B, kStudioBackdrop.A };
 		const int minusOne = -1;
 		std::memcpy(&clears[1].Color, &minusOne, sizeof(int));
 		clears[2].Color = { 0.0f, 0.0f, 0.0f, -1.0f };
@@ -695,30 +591,53 @@ uint64_t MaterialEditorPanel::RenderPreview(){
 		clears[4].DepthStencil.Depth = 1.0f;
 
 		command->Begin();
-		command->BeginRenderPass(m_PreviewPass, m_PreviewFramebuffer, clears);
-		command->SetViewport({ 0, 0, static_cast<float>(m_PreviewTargetW),
-			static_cast<float>(m_PreviewTargetH) });
-		command->SetScissor({ 0, 0, m_PreviewTargetW, m_PreviewTargetH });
-		command->BindDescriptorSet(m_PreviewCameraSet, 0);
-		const bool nonBlockingPreview = m_PendingPreviewCapture.empty()
-			&& std::getenv("WLD_HEADLESS") == nullptr
-			&& std::getenv("WLD_CAPTURE_PREVIEW") == nullptr;
+		// WUI samples this same image between submissions. Make both directions
+		// explicit for the single-sample target and for the MSAA resolve image.
+		Rhi::ResourceBarrier output;
+		output.Texture = gpu.Color;
+		output.Before = state.RenderedMaterial ? Rhi::ResourceState::ShaderReadOnly : Rhi::ResourceState::Undefined;
+		output.After = Rhi::ResourceState::ColorAttachment;
+		command->PipelineBarrier({ output });
+		command->BeginRenderPass(gpu.Pass, gpu.Framebuffer, clears);
+		command->SetViewport({ 0, 0, static_cast<float>(state.TargetW),
+			static_cast<float>(state.TargetH) });
+		command->SetScissor({ 0, 0, state.TargetW, state.TargetH });
+		if (gradientBackground)
+		{
+			command->BindPipeline(gpu.GradientPipeline);
+			command->BindDescriptorSet(gpu.GradientSet, 0);
+			command->BindVertexBuffer(0, gpu.GradientVertices);
+			command->Draw(6);
+		}
 		Renderer3D::SetNonBlockingTextures(nonBlockingPreview);
 		Renderer3D::BeginScene(viewProjection, command);
+		const uint32_t span = projectModel ? static_cast<uint32_t>(m_PreviewModel.Parts.size()) : 5;
 		const uint32_t slotBase = Renderer3D::ReserveSlotBase(
-			static_cast<uint32_t>(Wui::HashId(m_PanelId.c_str()) ^ 0x9E37u), 5);
-		const glm::mat4 identity { 1.0f };
-		if (m_ShowUvChecker && m_CheckLightMesh)
-			Renderer3D::SubmitAtSlot(slotBase + 1, m_CheckLightMesh, m_OverrideLight, identity, -1);
-		if (m_ShowUvChecker && m_CheckDarkMesh)
-			Renderer3D::SubmitAtSlot(slotBase + 2, m_CheckDarkMesh, m_OverrideDark, identity, -1);
-		if (m_ShowWireframe && m_WireMesh)
-			Renderer3D::SubmitAtSlot(slotBase + 3, m_WireMesh, m_OverrideWire, identity, -1);
-		if (m_ShowNormals && m_NormalMesh)
-			Renderer3D::SubmitAtSlot(slotBase + 4, m_NormalMesh, m_OverrideNormal, identity, -1);
-		if (!m_ShowUvChecker)
-			Renderer3D::SubmitAtSlot(slotBase, mesh, m_Material, identity, -1);
-		if (const char* switchTo = std::getenv("WLD_MATERIAL_SWITCH_TEXTURE"))
+			static_cast<uint32_t>(Wui::HashId(m_PanelId.c_str()) ^ (primary ? 0x9E37u : 0x7F4Au)), span);
+		state.SubmitFailed = false;
+		if (projectModel)
+			state.SubmitFailed = !SubmitPreviewModel(material, slotBase, eye, frame);
+		else
+		{
+			const glm::mat4 identity { 1.0f };
+			const auto draw = [&](uint32_t offset, const Ref<Mesh>& mesh, const Ref<Material>& mat)
+			{
+				if (Renderer3D::SubmitAtSlot(slotBase + offset, mesh, mat, identity, -1) == UINT32_MAX)
+					state.SubmitFailed = true;
+			};
+			const bool litHelpers = diagnostic && (wire || normals);
+			command->BindDescriptorSet(litHelpers ? frame.LitSet : frame.Set, 0);
+			if (checker)
+			{
+				draw(1, m_CheckLightMesh, m_OverrideLight);
+				draw(2, m_CheckDarkMesh, m_OverrideDark);
+			}
+			if (wire) draw(3, m_WireMesh, m_OverrideWire);
+			if (normals) draw(4, m_NormalMesh, m_OverrideNormal);
+			if (litHelpers) command->BindDescriptorSet(frame.Set, 0);
+			if (!checker) draw(0, PreviewMeshFor(m_PreviewMesh), material);
+		}
+		if (const char* switchTo = std::getenv("WLD_MATERIAL_SWITCH_TEXTURE"); primary && switchTo)
 		{
 			const char* targetPanel = std::getenv("WLD_MATERIAL_SWITCH_PANEL");
 			const bool matchesPanel = targetPanel == nullptr || *targetPanel == 0 || m_PanelId == targetPanel;
@@ -735,72 +654,50 @@ uint64_t MaterialEditorPanel::RenderPreview(){
 		}
 		Renderer3D::EndScene();
 		command->EndRenderPass();
+		output.Before = Rhi::ResourceState::ColorAttachment;
+		output.After = Rhi::ResourceState::ShaderReadOnly;
+		command->PipelineBarrier({ output });
 		command->End();
 		const bool checkGlErrors = std::getenv("WLD_GL_ERRORS") != nullptr;
 		if (checkGlErrors)
 			Renderer::DrainGLErrors("preview-before-submit");
-		Renderer::SubmitScene(command, m_PreviewColor);
+		Renderer::SubmitScene(command, gpu.Color);
 		if (checkGlErrors)
 			Renderer::DrainGLErrors("preview-after-submit");
-		if (!m_PendingPreviewCapture.empty())
+		if (primary && !m_PendingPreviewCapture.empty())
 		{
-			if (Renderer::CaptureTexture(m_PendingPreviewCapture, m_PreviewColor,
-				m_PreviewTargetW, m_PreviewTargetH))
+			if (Renderer::CaptureTexture(m_PendingPreviewCapture, gpu.Color,
+				state.TargetW, state.TargetH))
 				WLD_CORE_INFO("[ai] preview capture written: {0}", m_PendingPreviewCapture);
 			m_PendingPreviewCapture.clear();
 		}
-		CapturePreviewTextureSequence();
-		if (m_PreviewTextureId == 0)
-		{
-			m_UiTextureGeneration = registry.Generation();
-			m_PreviewTextureId = registry.Register(m_PreviewColor);
-		}
+		frame.Submitted = Renderer::FrameNumber();
+		if (primary)
+			CapturePreviewTextureSequence(state);
+		if (state.TextureId == 0)
+			state.TextureId = registry.Register(gpu.Color);
 		else
-		{
-			m_UiTextureGeneration = registry.Generation();
-			registry.Update(m_PreviewTextureId, m_PreviewColor);
-		}
-		m_PreviewDirty = false;
-		m_RenderedDevice = curDevice;
-		m_RenderedTargetW = m_PreviewTargetW;
-		m_RenderedTargetH = m_PreviewTargetH;
-		m_RenderedMaterialPtr = m_Material.get();
-		m_RenderedMaterialRev = matRev;
-		m_RenderedShaderInstalledVersion = m_ShaderInstalledVersion;
-		m_RenderedYaw = m_OrbitYaw;
-		m_RenderedPitch = m_OrbitPitch;
-		m_RenderedDistance = m_CameraDistance;
-		m_RenderedMesh = static_cast<int>(m_PreviewMesh);
-		m_RenderedBg = static_cast<int>(m_PreviewBackground);
-		m_RenderedLighting = static_cast<int>(m_PreviewLighting);
-		m_RenderedLightIntensity = m_LightIntensity;
-		m_RenderedLightAzimuth = m_LightAzimuth;
-		m_RenderedLightElevation = m_LightElevation;
-		m_RenderedWire = m_ShowWireframe;
-		m_RenderedNormals = m_ShowNormals;
-		m_RenderedUvChecker = m_ShowUvChecker;
-		if (nonBlockingPreview && TextureLibrary::Get().PendingCount() > 0)
-			m_PreviewAwaitingTextures = true;
-		if (m_PreviewTextureId != 0 && !m_Path.empty()
-			&& (m_LastThumbnailPath != m_Path || m_LastThumbnailRev != matRev))
-		{
-			ThumbnailInfo info;
-			info.Path = m_Path;
-			info.Category = AssetCategory::Material;
-			info.TextureId = m_PreviewTextureId;
-			info.Width = static_cast<uint32_t>(m_PreviewTargetW);
-			info.Height = static_cast<uint32_t>(m_PreviewTargetH);
-			info.IsReady = true;
-			info.IsOffscreenRender = true;
-			AssetThumbnailCache::Get().RegisterThumbnail(m_Path, info);
-			m_LastThumbnailPath = m_Path;
-			m_LastThumbnailRev = matRev;
-		}
-		return m_PreviewTextureId;
+			registry.Update(state.TextureId, gpu.Color);
+		state.Dirty = state.SubmitFailed;
+		state.RenderedMaterial = material;
+		state.RenderedRevision = revision;
+		state.RenderedSurfaceVersion = version;
+		state.RenderedCamera = camera;
+		state.RenderedLight = light;
+		state.RenderedMesh = static_cast<int>(m_PreviewMesh);
+		state.RenderedBackground = m_PreviewBackground;
+		state.RenderedDisplay = m_PreviewDisplay;
+		state.RenderedWire = wire;
+		state.RenderedNormals = normals;
+		state.RenderedChecker = checker;
+		state.LastPending = pending;
+		state.AwaitingTextures = pending != 0;
+		// AssetThumbnailRenderer reads saved material data. Publishing this live
+		// texture would let a draft, local override or parent preview leak into it.
+		return state.TextureId;
 	}
 
-
-void MaterialEditorPanel::CapturePreviewTextureSequence(){
+void MaterialEditorPanel::CapturePreviewTextureSequence(const PreviewView& state){
 		const char* dir = std::getenv("WLD_PREVIEW_TEX_CAPTURE");
 		if (!dir || !*dir)
 			return;
@@ -820,70 +717,39 @@ void MaterialEditorPanel::CapturePreviewTextureSequence(){
 			stem += (std::isalnum(static_cast<unsigned char>(c)) || c == '-' || c == '_') ? c : '_';
 		const std::string path = std::string(dir) + "/preview-" + stem + "-"
 			+ std::to_string(m_PreviewCaptureWritten) + ".ppm";
-		Renderer::CaptureTexture(path, m_PreviewColor, m_PreviewTargetW, m_PreviewTargetH);
+		Renderer::CaptureTexture(path, state.Gpu.Color, state.TargetW, state.TargetH);
 		++m_PreviewCaptureWritten;
 	}
 
 
-void MaterialEditorPanel::SaveCurrent(PanelHost& host){
-		RecordMaterialChange(false);
-		if (!m_Material || host.IsReadOnlyMode())
-			return;
-		std::string path = m_Path.empty() ? m_NewPathBuffer : m_Path;
-		if (m_Path.empty() && !path.empty())
-		{
-			const std::string pathError = NewMaterialPathError(path);
-			if (!pathError.empty())
-			{
-				m_Status = Wui::Tr("panel.material.status.save_failed", "Save failed: ") + pathError;
-				m_StatusIsError = true;
-				return;
-			}
-		}
-		if (path.empty())
-		{
-			m_NewPathAttempted = true;
-			m_Status = Wui::Tr("panel.material.status.no_path",
-				"Save failed: no path (create new materials as .wmat in the Content Browser)");
-			m_StatusIsError = true;
-			return;
-		}
-		std::string error;
-		std::string disk;
-		if (!m_Path.empty() && (!MaterialIO::ReadFileText(m_Path, disk) || disk != m_MaterialDiskText))
-		{
-			m_Status = Wui::Tr("panel.material.external_change", "The file changed on disk. Save a copy or reload.");
-			m_StatusIsError = true;
-			return;
-		}
-		const auto published = m_Material->CloneForEditing();
-		if (!MaterialLibrary::Get().Save(published, path, &error))
-		{
-			m_Status = Wui::Tr("panel.material.status.save_failed", "Save failed: ") + error;
-			m_StatusIsError = true;
-			return;
-		}
-		m_Path = published->GetPath();
-		m_Material = published->CloneForEditing();
-		SetMaterialHistoryBaseline(false);
-		MaterialIO::ReadFileText(m_Path, m_MaterialDiskText);
-		SetMaterialPathForPanel(m_Path);
-		host.RefreshAssetCatalog(m_Path);
-		m_ValidationRevision = 0;
-		m_Status = Wui::Tr("panel.material.status.saved", "Saved ") + m_Path;
-		m_StatusIsError = false;
+void MaterialEditorPanel::SaveCurrent(PanelHost& host)
+	{
+		SaveAssetDocument(host);
 	}
 
-
-void MaterialEditorPanel::FramePreview(){
-		const Ref<Mesh>& mesh = PreviewMeshFor(m_PreviewMesh);
-		const float radius = mesh ? std::max(0.2f, mesh->GetBounds().GetRadius()) : 1.0f;
-		m_FocusDistance = radius * 3.0f;
-		m_CameraMinDistance = radius * 0.6f;
-		m_CameraMaxDistance = radius * 30.0f;
-		m_CameraDistance = std::clamp(m_FocusDistance, m_CameraMinDistance, m_CameraMaxDistance);
+void MaterialEditorPanel::FramePreview()
+	{
+		FramePreview(m_CurrentView);
+		FramePreview(m_BaseView);
 	}
 
+void MaterialEditorPanel::FramePreview(PreviewView& view)
+	{
+		const bool model = m_PreviewModel.MeshAsset != nullptr;
+		const auto& bounds = model ? m_PreviewModel.Bounds : PreviewMeshFor(m_PreviewMesh)->GetBounds();
+		const auto half = bounds.GetExtents();
+		// MeshBounds::GetRadius is the AABB half diagonal. For the sphere use
+		// its true radius, and fit the tangent ray with room around the silhouette.
+		const float radius = std::max(1.0e-5f, (!model && m_PreviewMesh == PreviewMesh::Sphere)
+			? std::max({ half.x, half.y, half.z }) : glm::length(half));
+		const float aspect = static_cast<float>(view.TargetW) / view.TargetH;
+		const float limit = std::atan(std::tan(glm::radians(kPreviewFov) * 0.5f) * std::min(aspect, 1.0f) * 0.84f);
+		auto& camera = view.Camera;
+		camera.FocusDistance = radius / std::sin(limit);
+		camera.Minimum = radius * 0.6f;
+		camera.Maximum = std::max(radius * 30.0f, camera.FocusDistance * 2.0f);
+		camera.Distance = camera.FocusDistance;
+	}
 
 void MaterialEditorPanel::RevealMaterialOnDisk(){
 		if (m_Path.empty())

@@ -2,6 +2,7 @@
 #include "World/Gameplay/Prefab/PrefabDiffSerializer.h"
 
 #include "World/Schema/SchemaWriter.h"
+#include "World/Scene/MaterialSlotOverrides.h"
 
 #include <yaml-cpp/yaml.h>
 #include <cstring>
@@ -29,6 +30,15 @@ namespace World::Gameplay
 			const bool hasInst = instanceEntity.HasComponent(schema->Storage->ComponentId);
 			const bool hasTmpl = templateEntity.HasComponent(schema->Storage->ComponentId);
 
+			if (schema->Id.Name == "World::MaterialSlotOverridesComponent")
+			{
+				const auto changes = MaterialSlotStorage::TemplateId(instanceEntity)
+					? MaterialSlotStorage::LocalChanges(instanceEntity)
+					: MaterialSlotStorage::Diff(instanceEntity, templateEntity);
+				if (!changes.empty())
+					outOverrides.emplace(schema->Id.Name, changes);
+				continue;
+			}
 			if (!hasInst && !hasTmpl)
 				continue;
 
@@ -40,10 +50,8 @@ namespace World::Gameplay
 				YAML::Emitter out;
 				out << YAML::BeginMap;
 				Schema::YamlSchemaWriter writer(out);
-				writer.BeginType(*schema, instPtr);
 				for (const Schema::FieldSchema& field : schema->Fields)
 					writer.WriteField(field, instPtr);
-				writer.EndType(*schema);
 				out << YAML::EndMap;
 				outOverrides[schema->Id.Name] = out.c_str();
 				continue;

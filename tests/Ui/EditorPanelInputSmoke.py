@@ -23,6 +23,13 @@ CHROME = "materials/pbr_chrome_rough.wmat"
 GOLD = "materials/pbr_gold_mirror.wmat"
 SECTION = "material.section.base"
 SLIDER = "material.metallic"
+SAVE_MENU = "material.save.menu"
+MORE_MENU = "material.actions"
+TARGET_MENU = "material.target"
+SAVE_ITEMS = ("material.copy", "material.saveas")
+MORE_ITEMS = ("material.revert", "material.template", "material.reveal", "material.navigation")
+TARGET_ITEMS = ("material.assign", "material.save_apply", "material.assign.undo", "material.extract")
+PARENT_ACTIONS = ("material.parent.open", "material.parent.preview")
 
 
 def exercise(send, project, out, alternate=False):
@@ -96,15 +103,23 @@ def exercise(send, project, out, alternate=False):
         open_panel(CHROME)
         require_value(CHROME, chrome)
 
-        # A right press reverts the row immediately. Its release must not
-        # reapply the revert after an independent edit of the backing object.
+        # A right press only presents a menu. A changed target must invalidate
+        # that menu before its release can act on the new document revision.
         slider = point(node(CHROME, SLIDER), .2)
         mouse("press", slider, "right")
-        wait("metallic reset on press", lambda: material(CHROME)["metallic"] == 0)
+        node(CHROME, "material.fields.menu.revert")
+        require_value(CHROME, chrome)
+        interim = round(chrome * .75, 3)
+        send("material.set", path=CHROME, source="draft", metallic=interim)
+        wait("stale row menu dismissed", lambda: find(CHROME, "material.fields.menu.revert") is None)
+        mouse("release", slider, "right")
+        require_value(CHROME, interim)
+        mouse("press", slider, "right")
+        mouse("release", slider, "right")
+        require_value(CHROME, interim)
+        click(send, node(CHROME, "material.fields.menu.revert"))
         require_value(CHROME, 0)
         send("material.set", path=CHROME, source="draft", metallic=chrome)
-        require_value(CHROME, chrome)
-        mouse("release", slider, "right")
         require_value(CHROME, chrome)
 
         # Drag the numeric bar and compare its accessibility readout with
@@ -124,20 +139,59 @@ def exercise(send, project, out, alternate=False):
         require_value(CHROME, chrome)
         click(send, node(CHROME, "material.redo"))
         require_value(CHROME, changed)
-        # An unreadable revision must not replace the isolated draft or the last good scene material.
         chrome_file = project / "assets" / CHROME
         good = chrome_file.read_bytes()
+        panel = "material:" + CHROME
+        selection = send("scene.list")
+        entities = json.loads(selection) if isinstance(selection, str) else selection
+        check(entities and not any(e["selected"] for e in entities), "Expected no selected actor")
+        hidden = (TARGET_MENU, *TARGET_ITEMS, *PARENT_ACTIONS, *SAVE_ITEMS, *MORE_ITEMS)
+        check(not visible_material_items(send, panel, hidden), "Unexpected commands on the root material toolbar")
+        draft = material(CHROME)
+        layout = material_toolbar(send, panel)
+        choices = material_menu(send, panel, SAVE_MENU)
+        check(material_toolbar(send, panel) == layout and material(CHROME) == draft
+              and chrome_file.read_bytes() == good, "Escape committed a command or moved a field")
+        observations.append({"toolbar": layout, "saveChoices": choices})
+
+        def save_as_action(key):
+            return wait(key, lambda: next((n for n in send("ui.tree") if n["visible"]
+                        and int(n["id"]) == widget("material.saveas." + key)), None))
+
+        material_menu(send, panel, SAVE_MENU, "material.copy")
+        destination = (project / "assets" / save_as_action("preview")["value"]).resolve()
+        check(destination.is_relative_to(project / "assets") and not destination.exists(), destination)
+        check(not save_as_action("parent")["value"], "Copy command opened the variant dialog")
+        click(send, save_as_action("cancel"))
+        wait("copy dialog closed", lambda: not any(n["visible"] and int(n["id"]) == widget("material.saveas.cancel")
+                                                   for n in send("ui.tree")))
+        check(not destination.exists() and chrome_file.read_bytes() == good and material(CHROME) == draft
+              and material(CHROME, "library")["metallic"] == chrome and material_toolbar(send, panel) == layout,
+              "Cancel created an asset, published the draft or moved the toolbar")
+
+        # An unreadable revision must not replace the isolated draft or the last good scene material.
+        def reload_action(key):
+            return wait(key, lambda: next((n for n in send("ui.tree") if n["visible"]
+                        and int(n["id"]) == widget("material.reload." + key)), None))
+        material_menu(send, panel, MORE_MENU, "material.revert")
+        click(send, reload_action("cancel"))
+        require_value(CHROME, changed)
+        check(material(CHROME) == draft and chrome_file.read_bytes() == good and material_toolbar(send, panel) == layout,
+              "Cancel reloaded the material or shifted the layout")
         try:
             chrome_file.write_bytes(b"FormatVersion: broken\n")
-            click(send, node(CHROME, "material.revert"))
+            material_menu(send, panel, MORE_MENU, "material.revert")
+            click(send, reload_action("ok"))
             require_value(CHROME, changed)
             check(material(CHROME)["dirty"], "Failed reload discarded the draft")
             check(material(CHROME, "library")["metallic"] == chrome, "Failed reload damaged the scene cache")
         finally:
             chrome_file.write_bytes(good)
-        click(send, node(CHROME, "material.revert"))
+        material_menu(send, panel, MORE_MENU, "material.revert")
+        click(send, reload_action("ok"))
         require_value(CHROME, chrome)
         check(not material(CHROME)["dirty"], "Revert did not reload the saved version")
+        check(material_toolbar(send, panel) == layout, "Dirty-to-clean transition displaced the controls")
 
         # Check that the preview keeps capture outside its image, then
         # releases it without activating the section under the pointer.
@@ -158,13 +212,12 @@ def exercise(send, project, out, alternate=False):
 
         # Create a real child from the edited template asset, then isolate its
         # preview edits from both the parent and the previously published child.
-        click(send, node(CHROME, "material.saveas"))
-        modal = lambda key: wait(key, lambda: next((n for n in send("ui.tree") if n["visible"]
-                                 and int(n["id"]) == widget("material.saveas." + key)), None))
-        child = modal("preview")["value"]
+        material_menu(send, panel, SAVE_MENU, "material.saveas")
+        child = save_as_action("preview")["value"]
         child_file = project / "assets" / child
         check(not child_file.exists(), "Expected an unused variant name in the example copy")
-        click(send, modal("ok"))
+        check(save_as_action("parent")["value"] == CHROME, "Variant command opened the copy dialog")
+        click(send, save_as_action("ok"))
         wait("material child on disk", child_file.is_file)
         before_child = child_file.read_bytes()
         check(CHROME.encode() in before_child and b"Parent:" in before_child, "Child lost its parent")
@@ -191,14 +244,10 @@ def exercise(send, project, out, alternate=False):
               "inherited field kept a reset target or shifted its slider")
         click(send, node(child, "material.undo"))
         require_value(child, child_value)
-        # Undo dismisses the document status line, moving the whole section up.
-        # It must move the field and reset together without changing their widths.
+        # The status strip reserves the same space before and after a history operation.
         restored_field = node(child, SLIDER)["rect"]
         restored_reset = node(child, reset_key)["rect"]
-        dy = node(child, SECTION)["rect"][1] - group[1]
-        def shifted(rect):
-            return [rect[0], rect[1] + dy, *rect[2:]]
-        check(restored_reset == shifted(reset["rect"]) and restored_field == shifted(field["rect"]),
+        check(node(child, SECTION)["rect"] == group and restored_reset == reset["rect"] and restored_field == field["rect"],
               ("undo displaced the reset", field, reset, restored_field, restored_reset))
         observations.append({"reset": reset["rect"], "field": field["rect"], "undoReset": restored_reset,
                              "undoField": restored_field, "inherited": chrome, "overridden": child_value})
@@ -261,6 +310,126 @@ def target(node):
     return {k: node[k] for k in ("window", "panel", "kind", "id")}
 
 
+def visible_material_items(send, panel, keys):
+    names = {widget(key): key for key in keys}
+    items = {}
+    for node in send("ui.tree"):
+        key = names.get(int(node["id"]))
+        if key and node["visible"] and node["panel"] == panel:
+            check(key not in items, ("duplicate material command", panel, key))
+            items[key] = node
+    return items
+
+
+def material_tab(send, panel, index, bar="material.inspector.tabs"):
+    tabs = ui_node(send, panel, bar)
+    key = f"{tabs['id']}.tab.{index}"
+    tab = ui_node(send, panel, key)
+    check(tab["kind"] == "tab" and tab["label"] and tab["window"] == tabs["window"]
+          and tab["enabled"] and tab["interactive"] and min(tab["hitRect"][2:]) > 0, (bar, tab))
+    click(send, tab)
+    return wait("selected " + key, lambda: (n if (n := lookup(send, panel, key)) and n["value"] == "true" else None))
+
+
+def material_toolbar(send, panel):
+    prefix = "material.local." if panel.startswith("material-local:") else "material."
+    actions = (prefix + "save", SAVE_MENU, prefix + "undo", prefix + "redo", MORE_MENU)
+    keys = (*actions, "material.search", SLIDER)
+    nodes = visible_material_items(send, panel, keys)
+    check(len(nodes) == len(keys), ("missing toolbar or field", panel, nodes.keys()))
+    for key in actions:
+        node = nodes[key]
+        check(node["kind"] == "button" and node["label"].strip() and node["tooltip"].strip(),
+              ("icon command has no accessible name or hint", key, node))
+    rects = {key: node["rect"] for key, node in nodes.items()}
+    x, y, w, h = rects[prefix + "save"]
+    for left, right in zip(actions, actions[1:]):
+        lx, ly, lw, lh = rects[left]
+        rx, ry, rw, rh = rects[right]
+        check(lx + lw <= rx and abs(ly + lh / 2 - ry - rh / 2) <= 1 and min(lw, rw, lh, rh) > 0,
+              ("toolbar controls overlap or wrap", left, right, rects))
+    mx, my, mw, mh = rects[SAVE_MENU]
+    check(0 <= mx - x - w <= 8 and abs(my + mh / 2 - y - h / 2) <= 1 and mw > 0,
+          ("save dropdown is not adjacent to Save", rects))
+    redo_x, _, redo_w, _ = rects[prefix + "redo"]
+    check(0 <= rects[MORE_MENU][0] - redo_x - redo_w <= 8, ("More must follow Redo", rects))
+    return rects
+
+
+def material_menu(send, panel, trigger, command=None):
+    """Open a material toolbar popup by pointer. Escape dismisses it if no command is requested."""
+    local = panel.startswith("material-local:")
+    expected = {SAVE_MENU: ("material.local.extract",) if local else SAVE_ITEMS,
+                MORE_MENU: ("material.local.shared", "material.navigation") if local else MORE_ITEMS,
+                TARGET_MENU: TARGET_ITEMS}[trigger]
+    check(not visible_material_items(send, panel, expected), ("commands visible before opening", panel, trigger))
+    anchor = ui_node(send, panel, trigger)
+    layout = material_toolbar(send, panel) if trigger == SAVE_MENU else None
+    click(send, anchor)
+
+    def opened():
+        items = visible_material_items(send, panel, expected)
+        return items if len(items) == len(expected) else None
+
+    items = wait(f"{panel} {trigger} commands {expected}", opened, 12)
+    for item in items.values():
+        check(item["kind"] == "menu-item" and item["window"] == anchor["window"], (anchor, item))
+    if layout is not None:
+        check(material_toolbar(send, panel) == layout, "The save menu pushed down the material fields")
+    rows = sorted((n["hitRect"] for n in items.values()), key=lambda rect: rect[1])
+    if trigger == MORE_MENU:
+        x, y, w, h = anchor["hitRect"]
+        check(abs(rows[0][0] - x) <= 8 and rows[0][1] >= y + h - 1,
+              ("More menu detached from its command", anchor, rows))
+    check(all(row[1] + row[3] <= following[1] + .01 for row, following in zip(rows, rows[1:])),
+          ("overlapping menu commands", trigger, rows))
+    if command is None:
+        send("ui.key", **target(items[expected[0]]), key="Escape")
+    else:
+        click(send, items[command])
+    wait("closed " + trigger, lambda: not visible_material_items(send, panel, expected))
+    return items
+
+
+def exercise_shader_drag_cancel(send, project, out):
+    path = "shaders/examples/ShowcaseMaterial.slang"
+    source = project / "assets" / path
+    original = source.read_bytes()
+    panel = "material:" + path
+    send("asset.open_material", path=path)
+    send("ui.attach", panel=panel)
+    get = lambda name: ui_node(send, panel, "material.shader." + name)
+    field = get("params.roughness")
+    check(field["window"] == "main" and get("dirty")["value"] == "clean", field)
+
+    def drag():
+        button(send, "press", at(field, .25))
+        button(send, "move", at(field, .51))
+        moved = wait("live annotation preview", lambda: n if
+                     (n := get("params.roughness"))["value"] != field["value"] else None)
+        check(get("dirty")["value"] == "clean", "Drag rewrote Slang before release")
+        return moved
+
+    first = drag()
+    # Send WM_KILLFOCUS only to this test's private GLFW window. The eventual
+    # mouse-up must not commit an edit whose capture was already lost.
+    private_keyboard(send.pid)(0x0008, 0, 0)
+    wait("cancelled Slang drag", lambda: get("params.roughness")["value"] == field["value"])
+    button(send, "release", at(field, .51))
+    check(get("dirty")["value"] == "clean" and source.read_bytes() == original,
+          "Losing capture committed the annotation")
+    second = drag()
+    button(send, "release", at(field, .51))
+    wait("released annotation committed", lambda: get("dirty")["value"] == "dirty")
+    check(get("params.roughness")["value"] == second["value"], "Normal release lost the live value")
+    click(send, get("revert"))
+    wait("original annotation restored", lambda: get("dirty")["value"] == "clean"
+         and get("params.roughness")["value"] == field["value"])
+    check(source.read_bytes() == original, "Changing a preview annotation wrote the source file")
+    (out / "shader-drag.json").write_text(json.dumps(
+        dict(original=field, cancelled=first, released=second), indent=2), encoding="utf-8")
+
+
 def exercise_shader(send, project, out):
     path = "shaders/lib/pattern.slang"
     panel = "material:" + path
@@ -271,6 +440,23 @@ def exercise_shader(send, project, out):
     get = lambda name: ui_node(send, panel, "material.shader." + name)
     send("asset.open_material", path=path)
     check(get("dirty")["value"] == "clean", path)
+    settings = ui_node(send, panel, "material.preview.settings")
+    code_rect = get("code")["rect"]
+    click(send, settings)
+    intensity = ui_node(send, panel, "material.preview.light.intensity")
+    check(not visible_material_items(send, panel, ("material.preview.source", "material.preview.compare",
+          "material.level.start", "material.inspector.tabs")) and get("code")["rect"] == code_rect,
+          "Slang preview exposed a material-only action or moved the code editor")
+    pos = at(intensity, .32)
+    button(send, "press", pos)
+    button(send, "release", pos)
+    light = wait("inline Slang preview light", lambda: (n if (n := ui_node(
+        send, panel, "material.preview.light.intensity"))["value"] != intensity["value"] else None))
+    click(send, ui_node(send, panel, "material.preview.settings"))
+    wait("inline Slang inspector closed", lambda: not lookup(send, panel, "material.preview.light.intensity"))
+    wait("Slang light reached the image", lambda: math.isclose(float(light["value"]), float(re.search(
+        r"intensity=([\d.]+)", ui_node(send, panel, "material.preview.camera")["value"])[1]), abs_tol=.006))
+    check(get("dirty")["value"] == "clean" and shader.read_bytes() == original, "Preview light edited Slang")
     send("ui.type", **target(get("code")), text=marker)
     wait("shader changed", lambda: get("dirty")["value"] == "dirty")
     # Simulate an external edit of the disposable project immediately before Ctrl+S.
@@ -933,6 +1119,8 @@ if __name__ == "__main__":
                         ensure_ascii=False, indent=2), encoding="utf-8")
         print("PASS: model collision geometry, skeleton and clip source preservation, graph sessions and reload")
         raise SystemExit(0)
+    with editor(exe, project, output, "shader-drag", width=1920, height=1200, language="en") as control:
+        exercise_shader_drag_cancel(control, project, output)
     with editor(exe, project, output, "panel-input") as control:
         exercise(control, project, output, args.alternate_navigation)
         try:

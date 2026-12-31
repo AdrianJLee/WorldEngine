@@ -229,6 +229,11 @@ namespace World
 
 		std::string_view GetUndoName() const;
 		std::string_view GetRedoName() const;
+		// A drag can extend its last committed command only while it is still on top.
+		IEditorCommand* LatestUndoCommand() const
+		{
+			return !m_ActiveCompound && m_RedoStack.empty() && !m_UndoStack.empty() ? m_UndoStack.back().get() : nullptr;
+		}
 
 		void BeginCompound(std::string_view name = "Compound");
 		void EndCompound();

@@ -4,6 +4,7 @@
 #include "World/Core/Log.h"
 #include "World/Scene/Components.h"
 #include "World/Scene/Hierarchy.h"
+#include "World/Scene/MaterialSlotOverrides.h"
 
 #include <algorithm>
 #include <unordered_map>
@@ -90,6 +91,7 @@ namespace World::Gameplay
 			remap[from] = to;
 			CopySchemaComponents(source, destination, from, to);
 			destinationRegistry.emplace_or_replace<UUIDComponent>(to, UUID());
+			MaterialSlotStorage::RememberTemplate(Entity(&destination, to), Entity(const_cast<Scene*>(&source), from));
 		}
 
 		for (const entt::entity from : subtree)

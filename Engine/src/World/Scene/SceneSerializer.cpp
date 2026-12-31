@@ -4,6 +4,7 @@
 
 #include "World/Scene/Entity.h"
 #include "World/Scene/Components.h"
+#include "World/Scene/MaterialSlotOverrides.h"
 #include "World/Scene/Hierarchy.h"
 #include "World/Script/Runtime/ScriptEngine.h"
 #include "World/Core/UUID.h"
@@ -40,6 +41,30 @@ namespace World
 
 		constexpr const char* kPrefabBlockKey = "Prefab";
 
+		void RestoreMaterialOverrideMarkers(Gameplay::PrefabInstanceRecord& record,
+			const std::unordered_map<UUID, entt::entity>& handles)
+		{
+			for (const auto& [local, overrides] : record.PropertyOverrides)
+			{
+				const auto mapped = record.EntityMapping.find(local);
+				if (mapped == record.EntityMapping.end()) continue;
+				const auto instance = handles.find(UUID(mapped->second));
+				if (instance == handles.end()) continue;
+				for (const auto& [name, fields] : overrides)
+				{
+					const auto type = name.rfind("World::", 0) == 0 ? name.substr(7) : name;
+					if (type == "MaterialSlotOverridesComponent")
+						Gameplay::MarkOverride(record, instance->second, type + ".Records");
+					else if (type == "MeshRendererComponent" || type == "SkinnedMeshRendererComponent")
+					{
+						const auto node = YAML::Load(fields);
+						if (node.IsMap() && node["Material"])
+							Gameplay::MarkOverride(record, instance->second, type + ".Material");
+					}
+				}
+			}
+		}
+
 		bool EmitPrefabInstanceRecord(YAML::Emitter& out, const entt::registry& registry,
 			const Gameplay::PrefabInstanceRecord& record, bool includeReconstructionMap = false)
 		{
@@ -54,6 +79,7 @@ namespace World
 			out << YAML::BeginMap;
 			out << YAML::Key << "Path" << YAML::Value << record.PrefabPath;
 			out << YAML::Key << "Root" << YAML::Value << rootUuid;
+			out << YAML::Key << "Sparse" << YAML::Value << includeReconstructionMap;
 
 			if (record.Version == 2 || !record.EntityMapping.empty() || !record.PropertyOverrides.empty()
 				|| !record.StructuralOverrides.Tombstones.empty())
@@ -377,7 +403,7 @@ namespace World
 			out << YAML::EndMap;
 		}
 
-		entt::entity ApplyEntityNode(Scene& scene, YAML::Node entity, const Schema::SchemaRegistry& schemas)
+		entt::entity ApplyEntityNode(Scene& scene, YAML::Node entity, const Schema::SchemaRegistry& schemas, std::string* error)
 		{
 			entt::registry& registry = scene.GetRegistry();
 			const entt::entity handle = registry.create();
@@ -402,13 +428,18 @@ namespace World
 				void* rawInstance = newEntity.GetComponent(schema->Storage->ComponentId);
 				if (!rawInstance)
 					continue;
-				reader.ReadFields(*schema, rawInstance, compNode);
+				if (!reader.ReadFields(*schema, rawInstance, compNode))
+				{
+					if (error) *error = "Invalid component data: " + schema->Id.Name;
+					registry.destroy(handle);
+					return entt::null;
+				}
 			}
 			return handle;
 		}
 
 		entt::entity ApplyEntityNodeIfNew(Scene& scene, YAML::Node node, const Schema::SchemaRegistry& schemas,
-			std::unordered_set<uint64_t>& existing)
+			std::unordered_set<uint64_t>& existing, std::string* error)
 		{
 			if (!node.IsMap())
 				return entt::null;
@@ -427,8 +458,8 @@ namespace World
 			if (uuid != 0 && existing.count(uuid) != 0)
 				return entt::null;
 
-			const entt::entity handle = ApplyEntityNode(scene, node, schemas);
-			if (uuid != 0)
+			const entt::entity handle = ApplyEntityNode(scene, node, schemas, error);
+			if (handle != entt::null && uuid != 0)
 				existing.insert(uuid);
 			return handle;
 		}
@@ -452,7 +483,7 @@ namespace World
 			size_t applied = 0;
 			for (YAML::Node node : entities)
 			{
-				const entt::entity handle = ApplyEntityNodeIfNew(scene, node, schemas, existing);
+				const entt::entity handle = ApplyEntityNodeIfNew(scene, node, schemas, existing, error);
 				if (handle == entt::null)
 					continue;
 				++applied;
@@ -654,7 +685,8 @@ namespace World
 		m_Scene->m_PrefabInstances.clear();
 
 		std::string yamlData;
-		if (std::filesystem::exists(filepath))
+		const bool mounted = std::filesystem::u8path(filepath).is_relative() && m_Scene->GetContext().Vfs().Exists(filepath);
+		if (!mounted && std::filesystem::exists(filepath))
 		{
 			std::ifstream stream(filepath);
 			if (!stream.is_open())
@@ -732,12 +764,23 @@ namespace World
 		auto entities = data["Entities"];
 		if (entities)
 		{
+			std::vector<entt::entity> imported;
 			for (auto entity : entities)
 			{
-				const entt::entity appliedHandle = ApplyEntityNode(*m_Scene, entity, schemas);
-				Entity newEntity(m_Scene.get(), appliedHandle);
+				const entt::entity appliedHandle = ApplyEntityNode(*m_Scene, entity, schemas, &m_LastError);
+				if (appliedHandle == entt::null)
+				{
+					for (const auto handle : imported)
+						m_Scene->m_Registry.destroy(handle);
+					return false;
+				}
+				imported.push_back(appliedHandle);
+			}
+			for (size_t index = 0; index < imported.size(); ++index)
+			{
+				Entity newEntity(m_Scene.get(), imported[index]);
 				if (newEntity.HasComponent<UUIDComponent>())
-					CapturePreservedEntityData(*m_Scene, entity,
+					CapturePreservedEntityData(*m_Scene, entities[index],
 						static_cast<uint64_t>(newEntity.GetComponent<UUIDComponent>().ID));
 			}
 		}
@@ -778,6 +821,15 @@ namespace World
 
 					Gameplay::PrefabInstanceRecord& record = m_Scene->AddPrefabInstance(
 						node["Path"] ? node["Path"].as<std::string>("") : std::string(), rootHandle->second);
+					Gameplay::PendingPrefabInstanceRecord metadata;
+					if (ParsePrefabBlockNode(node, rootUuid, &metadata))
+					{
+						record.Version = metadata.Version;
+						record.EntityMapping = std::move(metadata.EntityMapping);
+						record.PropertyOverrides = std::move(metadata.PropertyOverrides);
+						record.StructuralOverrides = std::move(metadata.StructuralOverrides);
+						RestoreMaterialOverrideMarkers(record, handlesByUuid);
+					}
 
 					const YAML::Node overrides = node["Overrides"];
 					if (!overrides || !overrides.IsSequence())
@@ -930,7 +982,7 @@ namespace World
 
 			for (YAML::Node node : entities)
 			{
-				const entt::entity handle = ApplyEntityNodeIfNew(scene, node, schemas, existing);
+				const entt::entity handle = ApplyEntityNodeIfNew(scene, node, schemas, existing, error);
 				if (handle == entt::null)
 					continue;
 				++applied;
@@ -974,6 +1026,7 @@ namespace World
 				record.EntityMapping = pending.EntityMapping;
 				record.PropertyOverrides = pending.PropertyOverrides;
 				record.StructuralOverrides = pending.StructuralOverrides;
+				RestoreMaterialOverrideMarkers(record, handlesByUuid);
 				for (const auto& [entityUuid, fields] : pending.Overrides)
 				{
 					const auto entityHandle = handlesByUuid.find(UUID(entityUuid));
@@ -1080,9 +1133,22 @@ namespace World
 				const auto target = uuid != 0 ? handlesByUuid.find(uuid) : handlesByUuid.end();
 				if (overwriteExisting && target != handlesByUuid.end() && registry.valid(target->second))
 				{
-					const entt::entity staged = ApplyEntityNode(scene, node, schemas);
+					const entt::entity staged = ApplyEntityNode(scene, node, schemas, error);
+					if (staged == entt::null)
+						return applied;
 					Entity stagedEntity(&scene, staged);
 					Entity targetEntity(&scene, target->second);
+					// The sparse root has already been materialized from the template
+					// and its field-level overrides. Its dense snapshot predates reimport.
+					const auto prefab = node[kPrefabBlockKey];
+					if (prefab && prefab.IsMap() && prefab["Sparse"].as<bool>(false)
+						&& prefab["Version"].as<unsigned>(1) >= 2 && MaterialSlotStorage::TemplateId(targetEntity))
+					{
+						if (stagedEntity.HasComponent<MeshRendererComponent>() && targetEntity.HasComponent<MeshRendererComponent>())
+							stagedEntity.GetComponent<MeshRendererComponent>().Material = targetEntity.GetComponent<MeshRendererComponent>().Material;
+						if (stagedEntity.HasComponent<SkinnedMeshRendererComponent>() && targetEntity.HasComponent<SkinnedMeshRendererComponent>())
+							stagedEntity.GetComponent<SkinnedMeshRendererComponent>().Material = targetEntity.GetComponent<SkinnedMeshRendererComponent>().Material;
+					}
 					for (const Schema::TypeSchema* schema : schemas.List(Schema::TypeCategory::Component))
 					{
 						if (!schema || !schema->Storage || !schema->Storage->Add)
@@ -1102,7 +1168,13 @@ namespace World
 					continue;
 				}
 
-				const entt::entity handle = ApplyEntityNodeIfNew(scene, node, schemas, existing);
+				std::string applyError;
+				const entt::entity handle = ApplyEntityNodeIfNew(scene, node, schemas, existing, &applyError);
+				if (!applyError.empty())
+				{
+					if (error) *error = applyError;
+					return applied;
+				}
 				if (handle == entt::null)
 					continue;
 				++applied;
@@ -1138,7 +1210,10 @@ namespace World
 		YAML::Node entity = entities[0];
 		if (!entity || !entity.IsMap())
 			return false;
-		return ParsePrefabBlockNode(entity[kPrefabBlockKey], 0, out);
+		const auto prefab = entity[kPrefabBlockKey];
+		if (prefab && prefab.IsMap() && prefab["Sparse"] && !prefab["Sparse"].as<bool>(false))
+			return false;
+		return ParsePrefabBlockNode(prefab, 0, out);
 	}
 	bool SceneSerializer::SerializeRuntime(const std::string&)
 	{

@@ -8,6 +8,7 @@
 #include "World/NavMesh/NavigationSettings.h"
 #include <filesystem>
 #include "World/Scene/Components.h"
+#include "World/Scene/MaterialSlotOverrides.h"
 #include "World/Scene/Systems/TransformSystem.h"
 #include "World/Scene/Systems/CameraSystem.h"
 #include "World/Scene/Systems/MovementSystem.h"
@@ -863,6 +864,7 @@ namespace World
 		const auto [slot, gen] = AllocateSceneSlot(this);
 		m_SceneSlot = slot;
 		m_SceneGeneration = gen;
+		MaterialSlotStorage::Install(*this);
 		RegisterLiveScene(this, m_Context, &m_Registry);
 	}
 
@@ -3240,6 +3242,7 @@ namespace World
 			const auto* tag = other->m_Registry.try_get<TagComponent>(entity);
 			entityMap[id] = Entity::CreateEntity(newScene.get(),
 				tag ? StringPool::Get().NameOf(tag->Tag) : std::string("Empty Entity"), id);
+			MaterialSlotStorage::CopyTemplate(Entity(newScene.get(), entityMap[id]), Entity(other.get(), entity));
 		}
 		for (const Schema::TypeSchema* schema : other->m_Context->Schemas().List(Schema::TypeCategory::Component))
 		{
@@ -3257,6 +3260,11 @@ namespace World
 				continue;
 			Gameplay::PrefabInstanceRecord& record =
 				newScene->AddPrefabInstance(source.PrefabPath, rootIt->second);
+			record.Version = source.Version;
+			record.SparsePlacement = source.SparsePlacement;
+			record.EntityMapping = source.EntityMapping;
+			record.PropertyOverrides = source.PropertyOverrides;
+			record.StructuralOverrides = source.StructuralOverrides;
 			for (const auto& [handle, fields] : source.Overrides)
 			{
 				const auto* identity = other->m_Registry.try_get<UUIDComponent>(static_cast<entt::entity>(handle));

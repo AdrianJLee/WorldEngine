@@ -7652,7 +7652,9 @@ float PropertiesPanel::DrawComponentInspector(Wui::WuiContext& ctx, const Wui::W
 			m_ContainerElementSchemas = rowScene ? &rowScene->GetContext().Schemas() : nullptr;
 		}
 
-		if (schema.Id.Name == "World::EditorOnlyComponent")
+		if (schema.Id.Name == "World::MaterialSlotOverridesComponent")
+			height = DrawUnboundMaterials(ctx, rect, entity);
+		else if (schema.Id.Name == "World::EditorOnlyComponent")
 			height = DrawEditorOnlyInspector(ctx, rect, instance, schema, visibleRect, &changedFields);
 		else if (schema.Id.Name == "World::NetworkIdentityComponent")
 			height = DrawNetworkIdentityInspector(ctx, rect, entity,
@@ -7927,6 +7929,9 @@ float PropertiesPanel::DrawComponentInspector(Wui::WuiContext& ctx, const Wui::W
 			m_AssetBefore = Schema::Value{};
 		}
 		RegisterPrefabOverrides(entity, changedFields);
+		if (schema.Id.Name == "World::MeshRendererComponent" || schema.Id.Name == "World::SkinnedMeshRendererComponent")
+			height += DrawMaterialSlots(ctx, { rect.X, rect.Y + height, rect.W, std::max(0.f, rect.H - height) },
+				entity, schema.Id.Name == "World::SkinnedMeshRendererComponent");
 		return height;
 	}
 

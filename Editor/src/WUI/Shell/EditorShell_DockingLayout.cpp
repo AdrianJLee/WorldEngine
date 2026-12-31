@@ -667,6 +667,7 @@ void EditorShell::OnRender(Wui::WuiContext& ctx){
 		Editor::FinishAssetFields(ctx);
 		Wui::DrawTooltip(ctx, m_Theme);
 		RenderIndependentWindows(ctx);
+		UpdateMaterialPreviews();
 		m_TextFocusLatched = Wui::WuiTextFocus::Get().Active();
 		m_ViewportRenderedLastFrame = m_ViewportRenderedThisFrame;
 		m_UiRenderedOnce = true;

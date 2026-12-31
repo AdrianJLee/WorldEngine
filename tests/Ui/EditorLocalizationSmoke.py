@@ -152,16 +152,21 @@ def short_panels(exe, project, out):
 
         panel = "material:materials/pbr_gold_mirror.wmat"
         send("ui.attach", panel=panel)
-        select("预览")
+        tabs = wait("short material tabs", lambda: find(send("ui.tree"), "material.narrow.tabs"))
+        preview_tab = f"{tabs['id']}.tab.1"
+        check(find(send("ui.tree"), preview_tab)["label"] == "预览", tabs)
+        click(send, preview_tab)
         preview = capture("short-material")
         image = find(preview, "material.preview")
         zone = find(preview, "material.preview.zone")
         check(image and zone and image["hitRect"][3] > 0, (image, zone))
-        x, y, w, h = zone["hitRect"]
-        # The image owns the zoom wheel. Scroll in the free area to its right.
-        send("ui.wheel", window="main", x=round(x + .8*w), y=round(y + h/2), delta=-12)
-        scrolled = capture("short-material-options")
-        check(any(n["panel"] == panel and n["label"] == "立方" for n in scrolled), "preview options unreachable")
+        click(send, "material.preview.mesh" if find(preview, "material.preview.mesh") else "material.preview.more")
+        options = capture("short-material-options")
+        cube = find(options, "material.preview.mesh.cube")
+        check(cube and cube["panel"] == panel and "立方" in cube["label"], ("Cube command unreachable", cube))
+        click_target(send, cube)
+        wait("localized cube selection", lambda: "mesh=1 " in find(send("ui.tree"), "material.preview.camera")["value"])
+        check(not find(send("ui.tree"), "material.preview.mesh.cube"), "Mesh menu remained open")
         send("ui.close", panel=panel)
 
         panel = "sound_event_editor"
@@ -205,6 +210,21 @@ def exercise(exe, project, out, label, width, height, scale, language, check_sav
             if text:
                 n = find(tree, key)
                 check(n and (text == n["label"] if cn else text != n["label"]), (key, n))
+            if kind == "material":
+                bar = find(tree, "material.inspector.tabs")
+                image = find(tree, "material.preview")
+                check(bar and image and find(tree, "material.splitter"), ("Missing split studio", width, scale))
+                parameters, settings = (find(tree, f"{bar['id']}.tab.{i}") for i in range(2))
+                check(parameters["value"] == "true" and settings["value"] == "false"
+                      and ("属性" in parameters["label"]) == cn and ("预览" in settings["label"]) == cn,
+                      (parameters, settings))
+                click_target(send, settings)
+                intensity = wait("translated preview settings", lambda:
+                                 find(send("ui.tree"), "material.preview.light.intensity"))
+                check(intensity["label"] and intensity["tooltip"] and float(intensity["value"]) == 1
+                      and find(send("ui.tree"), "material.preview")["rect"] == image["rect"], (scale, intensity))
+                click_target(send, parameters)
+                wait("properties after preview", lambda: find(send("ui.tree"), "material.search"))
             if panel == POP:
                 check(not n["enabled"] and not find(tree, "atlas.btn.auto_grid"), "protected theme asset")
             if panel == ATLAS:

@@ -135,6 +135,7 @@ namespace World
 		virtual void ResetViewportCamera() {}
 		virtual Wui::GizmoCamera GetGizmoCamera() const { return Wui::GizmoCamera {}; }
 		virtual void OpenMaterialEditor(const std::string& path) {}
+		virtual void OpenLocalMaterial(Entity, bool, int32_t) {}
 		virtual void OpenAtlasEditor(const std::string& logicalPath) { (void)logicalPath; }
 		virtual void OpenAnimationEditor(const std::string& logicalPath) { (void)logicalPath; }
 		virtual void OpenTilemapEditor(const std::string& logicalPath) { (void)logicalPath; }

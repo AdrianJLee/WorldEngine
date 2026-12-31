@@ -462,6 +462,27 @@ namespace
 		End(ctx);
 		render(Pointer(b, false, true));
 		CHECK(!r.MouseReleased[0]);
+
+		// A routed drag still notifies its document of cancellation, even
+		// when focus is lost with the cursor over a different panel.
+		auto dragFrame = [&](const WuiInputState& state) {
+			ctx.BeginFrame(state);
+			Panel(ctx, 1, left, [&] {
+				l = ctx.Input();
+				ctx.RouteDragTarget(first, left, "slider");
+			});
+			Panel(ctx, 2, right, [&] { r = ctx.Input(); });
+			End(ctx);
+		};
+		dragFrame({});
+		dragFrame(Pointer(a, true, false));
+		CHECK(l.MouseDown[0] && !l.MouseClicked[0]);
+		WuiInputState lost;
+		lost.MousePos = b;
+		lost.Events.push_back({ ctx.Mount(), b, {}, 1, 0, WuiEventKind::PointerCancel });
+		dragFrame(lost);
+		CHECK(l.Events.size() == 1 && l.Events.front().Kind == WuiEventKind::PointerCancel);
+		CHECK(!l.MouseDown[0] && !l.MouseReleased[0] && r.Events.empty() && !r.MouseReleased[0]);
 	}
 
 	void PanelDropdowns(bool searchable, bool flipUp)

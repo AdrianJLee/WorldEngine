@@ -1,6 +1,8 @@
 #pragma once
 
 #include "WUI/Common/EditorPanel.h"
+#include "WUI/Common/MaterialSlotEdit.h"
+#include "World/Renderer/EditorCamera3D.h"
 #include "WUI/Language/SlangCompletion.h"
 #include "WUI/Language/SlangHighlight.h"
 #include "World/Renderer/Material.h"
@@ -57,7 +59,8 @@ namespace World
 // ----------------------------------------------------------------------------
 		enum class PreviewMesh : uint8_t { Sphere = 0, Cube = 1, Plane = 2 };
 		enum class PreviewBackground : uint8_t { Solid = 0, Gradient = 1 };
-		enum class PreviewLighting : uint8_t { ThreePoint = 0, Single = 1, None = 2 };
+		enum class PreviewLighting : uint8_t { ThreePoint = 0, Single = 1 };
+		enum class PreviewDisplay : uint8_t { Lit, BaseColor, Emissive };
 
 		struct ValidationEntry
 		{
@@ -83,6 +86,10 @@ namespace World
 			MaterialField Field = MaterialField::Name;
 			bool Override = false;
 			int SpecIndex = -1;
+			std::string InactiveReason;
+			bool Stacked = false;
+			bool Nested = false;
+			bool TextureButton = false;
 		};
 
 // ----------------------------------------------------------------------------
@@ -198,6 +205,7 @@ namespace World
 		bool m_ShaderDiskChangedNotice = false;
 		std::map<std::string, bool> m_ShaderGroupOpen;
 		std::map<std::string, std::string> m_ShaderParamTextBuffers;
+		uint64_t m_ShaderPendingRevision = 0;
 		std::string m_ShaderPendingParamName;
 		std::string m_ShaderPendingParamValue;
 // ----------------------------------------------------------------------------
@@ -270,80 +278,6 @@ namespace World
 		bool m_ShowWireframe = false;
 		bool m_ShowNormals = false;
 		bool m_ShowUvChecker = false;
-		uint32_t m_PreviewTargetW = 256;
-		uint32_t m_PreviewTargetH = 256;
-		float m_PreviewUiScale = 1.0f;
-		float m_PreviewViewW = 0.0f;
-		float m_PreviewViewH = 0.0f;
-		Wui::WuiRect m_PreviewRect;
-		Wui::WuiRect m_PreviewZoneRect;
-		uint64_t m_PreviewTextureId = 0;
-		uint32_t m_UiTextureGeneration = 0;
-		int m_PreviewCaptureFrame = 0;
-		int m_PreviewCaptureWritten = 0;
-		std::string m_PendingPreviewCapture;
-		void* m_GpuDevice = nullptr;
-		uint32_t m_GpuTargetW = 0;
-		uint32_t m_GpuTargetH = 0;
-		bool m_Orbiting = false;
-		float m_OrbitYaw = 0.6f;
-		float m_OrbitPitch = 0.25f;
-		float m_CameraDistance = 3.0f;
-		float m_CameraMinDistance = 0.6f;
-		float m_CameraMaxDistance = 30.0f;
-		float m_FocusDistance = 3.0f;
-		glm::vec2 m_LastMouse { 0.0f };
-		Wui::WuiRect m_AxisRect;
-		int m_PreviewTab = 0;
-		bool m_PreviewDirty = true;
-		bool m_PreviewAwaitingTextures = false;
-		size_t m_LastPendingTextureCount = 0;
-		float m_RenderedYaw = 0.0f;
-		float m_RenderedPitch = 0.0f;
-		float m_RenderedDistance = 0.0f;
-		uint32_t m_RenderedMaterialRev = 0;
-		const Material* m_RenderedMaterialPtr = nullptr;
-		uint64_t m_RenderedShaderInstalledVersion = 0;
-		int m_RenderedMesh = -1;
-		int m_RenderedBg = -1;
-		int m_RenderedLighting = -1;
-		float m_RenderedLightIntensity = -1.0f;
-		float m_RenderedLightAzimuth = 0.0f;
-		float m_RenderedLightElevation = 0.0f;
-		bool m_RenderedWire = false;
-		bool m_RenderedNormals = false;
-		bool m_RenderedUvChecker = false;
-		uint32_t m_RenderedTargetW = 0;
-		uint32_t m_RenderedTargetH = 0;
-		const void* m_RenderedDevice = nullptr;
-		bool m_LightsCacheValid = false;
-		int m_CachedLightPreset = -1;
-		float m_CachedLightIntensity = -1.0f;
-		float m_CachedLightAzimuth = 0.0f;
-		float m_CachedLightElevation = 0.0f;
-		std::string m_CachedLightBackend;
-		LightUniforms m_CachedLights {};
-		std::string m_LastThumbnailPath;
-		uint32_t m_LastThumbnailRev = 0;
-
-// ----------------------------------------------------------------------------
-		Rhi::Handle<Rhi::RenderPass> m_PreviewPass;
-		Rhi::Handle<Rhi::Framebuffer> m_PreviewFramebuffer;
-		Rhi::Handle<Rhi::Texture> m_PreviewColor;
-		Rhi::Handle<Rhi::Texture> m_PreviewEntityId;
-		Rhi::Handle<Rhi::Texture> m_PreviewGBuffer;
-		Rhi::Handle<Rhi::Texture> m_PreviewAlbedo;
-		Rhi::Handle<Rhi::Texture> m_PreviewDepth;
-		Rhi::Handle<Rhi::Texture> m_PreviewColorMsaa;
-		Rhi::Handle<Rhi::Texture> m_PreviewEntityMsaa;
-		Rhi::Handle<Rhi::Texture> m_PreviewGBufferMsaa;
-		Rhi::Handle<Rhi::Texture> m_PreviewAlbedoMsaa;
-		Rhi::Handle<Rhi::Texture> m_PreviewDepthMsaa;
-		// VUID-vkBeginCommandBuffer-00049 / VUID-vkQueueSubmit-pCommandBuffers-00071,
-		Rhi::Handle<Rhi::CommandBuffer> m_PreviewCommands[Renderer::FramesInFlight];
-		Rhi::Handle<Rhi::Buffer> m_PreviewCameraBuffer;
-		Rhi::Handle<Rhi::DescriptorSet> m_PreviewCameraSet;
-		Rhi::Handle<Rhi::Buffer> m_PreviewLightBuffer;
 		Ref<Mesh> m_PreviewMeshes[3];
 		Ref<Mesh> m_CheckLightMesh;
 		Ref<Mesh> m_CheckDarkMesh;
@@ -355,11 +289,6 @@ namespace World
 		Ref<Material> m_OverrideWire;
 		Ref<Material> m_OverrideNormal;
 
-		void EnsureGpuResources();
-		void ReleaseGpuResources(bool defer = false);
-		void CapturePreviewTextureSequence();
-		void UpdatePreviewTargetSize(const Wui::WuiRect& view);
-		uint64_t RenderPreview();
 		const Ref<Mesh>& PreviewMeshFor(PreviewMesh kind);
 		void BuildDerivedMeshes();
 		void EnsureOverrideMaterials();
@@ -414,18 +343,11 @@ namespace World
 		float ShaderTextureStackedControlWidth(float columnWidth) const;
 		float DrawParameters(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host);
 // ----------------------------------------------------------------------------
-		float ShaderParamSectionHeight(const Wui::WuiTheme& theme, float columnWidth) const;
-		float DrawShaderParamSection(Wui::WuiContext& ctx, PanelHost& host, const Wui::WuiTheme& theme,
-			const Wui::WuiRect& contentRect, float y);
 		//
 		void DrawParameterRow(Wui::WuiContext& ctx, PanelHost& host, const Wui::WuiTheme& theme, const RowPlan& row,
 			float x, float y, float width, bool stacked, float labelWidthOverride = -1.0f,
 			bool gridCell = false);
 // ----------------------------------------------------------------------------
-		static bool RowSpansFullWidth(const RowPlan& row);
-		static int GridColumnCount(float width, const Wui::WuiTheme& theme);
-		static std::vector<std::vector<const RowPlan*>> BuildGridLines(
-			const std::vector<const RowPlan*>& rows, int columns);
 		float DrawPreview(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host);
 		void FramePreview();
 		void RevealMaterialOnDisk();
@@ -458,10 +380,9 @@ namespace World
 		void OpenTemplateModal(Wui::WuiContext& ctx);
 		void CloseTemplateModal(Wui::WuiContext& ctx);
 		void DrawTemplateModal(Wui::WuiContext& ctx, PanelHost& host);
-		bool HasPanelModal() const { return m_SaveAsOpen || m_TemplateModalOpen; }
+		bool HasPanelModal() const { return m_SaveAsOpen || m_TemplateModalOpen || m_ReloadOpen || m_ExtractOpen; }
 		static bool PayloadToLogical(const std::string& payload, std::string* logical);
 		bool FieldModified(const std::string& key) const;
-		bool PreviewOptionModified(const std::string& key) const;
 // ----------------------------------------------------------------------------
 		enum class FieldState : uint8_t { Override = 0, Inherited = 1, EngineDefault = 2 };
 		FieldState StateOfField(MaterialField field) const;
@@ -479,5 +400,9 @@ namespace World
 			Wui::WuiId focusAtFrameStart);
 		void NoteFocusOwningRect(const Wui::WuiRect& rect) { m_FocusOwningRects.push_back(rect); }
 		std::vector<Wui::WuiRect> m_FocusOwningRects;
+#include "MaterialEditorPanel_AssetState.inl"
+#include "MaterialEditorPanel_PreviewState.inl"
+#include "MaterialEditorPanel_FieldState.inl"
+#include "MaterialEditorPanel_LocalState.inl"
 	};
 }
