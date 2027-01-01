@@ -1,4 +1,5 @@
 #include "wldpch.h"
+#include "WUI/Common/EditorViewState.h"
 #include <glm/vec2.hpp>
 #include "WUI/Panels/PhysicsMaterialEditorPanel.h"
 #include "World/WUI/WuiLocalization.h"
@@ -199,7 +200,7 @@ namespace World
 		const Wui::WuiTheme& theme = host.Theme();
 		Wui::PanelBackground(ctx, rect, theme.PanelBg);
 
-		if (!s_PendingOpenPath.empty())
+		if ((ctx.PanelId().empty() || ctx.PanelId() == Id()) && !s_PendingOpenPath.empty())
 		{
 			std::string p = s_PendingOpenPath;
 			s_PendingOpenPath.clear();
@@ -401,7 +402,7 @@ namespace World
 			const std::string& asset = m_AvailableAssets[static_cast<size_t>(i)];
 			if (Wui::ButtonEx(ctx, Wui::HashId(("pmat.sw." + std::to_string(i)).c_str()), button,
 					std::filesystem::u8path(asset).stem().u8string(), theme, true, m_LoadedPath == asset, asset))
-				LoadAsset(asset);
+				host.OpenPhysicsMaterialEditor(asset);
 		}
 		curY += switchHeight + pad;
 		Wui::LiteralLabel(ctx, { x, curY, width, height }, m_StatusFeedback, theme.TextMuted, theme.FontSizeSmall);
@@ -409,5 +410,13 @@ namespace World
 		if (contentHeight > rect.H)
 			Wui::ScrollBar(ctx, Wui::HashId("pmat.scrollbar"), { rect.X + rect.W - pad, rect.Y, pad, rect.H },
 				contentHeight, rect.H, scroll, theme, false);
+	}
+}
+
+namespace World
+{
+	void PhysicsMaterialEditorPanel::BindDocumentView(EditorViewState& view)
+	{
+		view.Copy(m_OtherFriction, m_OtherRestitution, m_OtherSurfacePreset);
 	}
 }

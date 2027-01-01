@@ -149,6 +149,7 @@ namespace World
 		virtual void OpenPcgEditorForEntity(Entity entity, const std::string& logicalPath = "") { (void)entity; (void)logicalPath; }
 		virtual void OpenAssetPicker(std::string_view title, AssetCategory category, std::function<void(const std::string&)> onSelect) { (void)title; (void)category; (void)onSelect; }
 		virtual void OpenAsset(const std::string& path) { (void)path; }
+		virtual void OpenTextureSettings(const std::string& path, bool reset) { (void)reset; OpenAsset(path); }
 		virtual void OpenUiEntry(bool world) { (void)world; }
 		virtual bool PanelHasEditingFocus(const char* id) const { (void)id; return false; }
 		virtual bool RevealAssetInContentBrowser(const std::string& path) { (void)path; return false; }

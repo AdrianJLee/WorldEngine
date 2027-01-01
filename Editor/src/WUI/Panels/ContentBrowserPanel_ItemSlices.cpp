@@ -175,10 +175,60 @@ bool ModalActionButton(Wui::WuiContext& ctx, Wui::WuiId id, const Wui::WuiRect& 
 
 }
 
-ContentBrowserPanel::ContentBrowserPanel(PanelHost& host) : m_Host(host){
+std::string ContentBrowserPanel::ControlKey(const std::string& key) const
+{
+	// Keep the original panel's recorded actions and accessibility IDs valid.
+	return m_InstanceId == "content_browser" ? key : m_InstanceId + "." + key;
+}
+
+Wui::WuiId ContentBrowserPanel::ControlId(const char* key) const
+{
+	return m_InstanceId == "content_browser" ? Wui::HashId(key) : Wui::HashId(ControlKey(key).c_str());
+}
+
+std::function<void()> ContentBrowserPanel::BindCommand(std::function<void()> command) const
+{
+	// The router can still own a click when another command closes this tab.
+	return [alive = std::weak_ptr<AssetCreators>(m_AssetCreators), command = std::move(command)] {
+		if (!alive.expired()) command();
+	};
+}
+
+void ContentBrowserPanel::QueueCommand(Wui::WuiContext& ctx, std::function<void()> command) const
+{
+	ctx.QueueCommand(BindCommand([this, &ctx, mount = ctx.Mount(), command = std::move(command)] {
+		if (m_Ctx != &ctx || ctx.Mount() != mount) return;
+		// EndFrame runs outside the panel input scope, after the shell has
+		// restored its parent ID. Preserve the browser that initiated the open.
+		struct AssetOrigin
+		{
+			EditorShell* Shell;
+			~AssetOrigin() { if (Shell) Shell->SetWorkspaceAssetOrigin({}); }
+		} origin { dynamic_cast<EditorShell*>(&m_Host) };
+		if (origin.Shell) origin.Shell->SetWorkspaceAssetOrigin(Id());
+		command();
+	}));
+}
+
+ContentBrowserPanel::ContentBrowserPanel(PanelHost& host, std::string instanceId)
+	: m_Host(host), m_InstanceId(std::move(instanceId))
+{
 		const char* isolated = std::getenv("WLD_WUI_LAYOUT_PATH");
 		m_StatePath = Wui::WuiLayoutStore::PathsFor(WLD_LOCAL_DIR, Paths::ProjectDir(),
 			isolated && *isolated ? std::filesystem::u8path(isolated) : std::filesystem::path {}).Browser;
+		if (m_InstanceId != "content_browser")
+		{
+			// Never interpolate unchecked layout data into a path.
+			constexpr std::string_view prefix = "content_browser#";
+			if (m_InstanceId.compare(0, prefix.size(), prefix) == 0 && m_InstanceId.size() > prefix.size()
+				&& m_InstanceId.find_first_not_of("0123456789", prefix.size()) == std::string::npos)
+				m_StatePath.replace_filename("browser-" + m_InstanceId.substr(prefix.size()) + ".json");
+			else
+			{
+				WLD_CORE_WARN("Ignoring invalid content browser state ID: {0}", m_InstanceId);
+				m_StatePath.clear();
+			}
+		}
 		m_Model.ContentRoot = World::Paths::AssetRoot();
 		m_Model.SourceRoot = ProjectSourceRoot();
 		m_Model.PluginsRoot = ProjectPluginsRoot();

@@ -1,6 +1,7 @@
 #include "ContentBrowserPanel_Internal.h"
 #include "WUI/Panels/SpriteAssetSafety.h"
 #include "World/Asset/GltfImporter.h"
+#include "World/Core/WindowFileDrop.h"
 #include "World/Renderer/Texture/TextureData.h"
 #include "WUI/Common/PanelTargets.h"
 #include "WUI/Common/AssetFavoritesService.h"
@@ -230,7 +231,7 @@ void ContentBrowserPanel::RegisterTextureBadgeNode(const BrowserSlice& slice, co
 		const std::string& logical = !slice.ThumbnailPath.empty()
 			? slice.ThumbnailPath : slice.LogicalPath;
 		Wui::WuiAccessNode node;
-		node.Id = Wui::HashId(("browser.texture.badge." + logical).c_str());
+		node.Id = ControlId("browser.texture.badge." + logical);
 		node.Window = Wui::WuiAccessibility::Get().CurrentWindow();
 		node.Panel = Wui::WuiAccessibility::Get().CurrentPanel();
 		node.Kind = "badge";
@@ -254,7 +255,7 @@ void ContentBrowserPanel::RegisterTextureBadgeNode(const BrowserSlice& slice, co
 void ContentBrowserPanel::RegisterGeneratedBadgeNode(const BrowserSlice& slice, const Wui::WuiRect& rect){
 		const std::string& logical = slice.LogicalPath;
 		Wui::WuiAccessNode node;
-		node.Id = Wui::HashId(("browser.badge.generated." + logical).c_str());
+		node.Id = ControlId("browser.badge.generated." + logical);
 		node.Window = Wui::WuiAccessibility::Get().CurrentWindow();
 		node.Panel = Wui::WuiAccessibility::Get().CurrentPanel();
 		node.Kind = "badge";
@@ -274,7 +275,7 @@ void ContentBrowserPanel::RegisterGeneratedBadgeNode(const BrowserSlice& slice, 
 void ContentBrowserPanel::RegisterUnexpectedSourceBadgeNode(const BrowserSlice& slice, const Wui::WuiRect& rect){
 		const std::string& logical = slice.LogicalPath;
 		Wui::WuiAccessNode node;
-		node.Id = Wui::HashId(("browser.badge.unexpected_source." + logical).c_str());
+		node.Id = ControlId("browser.badge.unexpected_source." + logical);
 		node.Window = Wui::WuiAccessibility::Get().CurrentWindow();
 		node.Panel = Wui::WuiAccessibility::Get().CurrentPanel();
 		node.Kind = "badge";
@@ -305,9 +306,8 @@ void ContentBrowserPanel::OpenTextureSettingsLogical(const std::string& logical,
 		}
 		if (resetConfirm && RejectThemeWrite(m_Host, Editor::ResolveTextureDiskPath(TextureToolRoot(), logical)))
 			return;
-		Editor::TextureSettingsRequests::Get().Request(logical, resetConfirm
-			? Editor::TextureSettingsRequests::Kind::ResetDefaults
-			: Editor::TextureSettingsRequests::Kind::Open);
+		// Route before the browser's window and target group leave scope.
+		m_Host.OpenTextureSettings(logical, resetConfirm);
 		if (m_Ctx)
 			m_Ctx->RecordOp("browser", resetConfirm ? "texture-reset-ask" : "texture-settings", logical, "");
 	}
@@ -786,7 +786,7 @@ void ContentBrowserPanel::UpdateDirectoryRows()
 				continue;
 			const auto rel = node.Path.lexically_relative(m_Model.Root);
 			auto& item = rows.Items.emplace_back();
-			item.Id = Wui::HashId(("browser.tree." + rel.generic_u8string()).c_str());
+			item.Id = ControlId("browser.tree." + rel.generic_u8string());
 			item.Label = node.Path.filename().u8string();
 			item.Depth = node.Depth;
 			item.HasChildren = node.HasChildren;
@@ -802,15 +802,20 @@ void ContentBrowserPanel::UpdateDirectoryRows()
 
 void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host){
 		m_Ctx = &ctx;
+		// EndFrame commits queued clicks before presentation. The context can
+		// then be destroyed or rebound while this browser remains in the shell.
+		ctx.OnFramePresented([this, alive = std::weak_ptr<AssetCreators>(m_AssetCreators), owner = &ctx](bool) {
+			if (!alive.expired() && m_Ctx == owner) m_Ctx = nullptr;
+		});
 		PollAsyncTasks();
 		const Wui::WuiTheme& theme = host.Theme();
-		if (m_NewMaterialPendingOpen)
+		if (m_NewMaterialPendingOpen && !ctx.Modal())
 		{
 			m_NewMaterialPendingOpen = false;
 			OpenNewMaterialModal(ctx, m_NewMaterialPendingFromSelection);
 			m_NewMaterialPendingFromSelection = false;
 		}
-		if (m_NewShaderPendingOpen)
+		if (m_NewShaderPendingOpen && !ctx.Modal())
 		{
 			m_NewShaderPendingOpen = false;
 			OpenNewShaderModal(ctx);
@@ -818,17 +823,35 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 		}
 
 		{
-			const auto previewId = Wui::HashId("browser.import.preview");
+			const auto previewId = ControlId("browser.import.preview");
 			bool execute = false;
+			if (!m_DropImports.empty() && !ctx.Modal())
+				ctx.SetModal(previewId);
 			if (m_DropImports.empty() && !ctx.Modal())
 			{
-				auto dropped = Application::Get().GetWindow().ConsumeDroppedFiles();
-				AppendInjectedDroppedFiles(dropped);
+				std::vector<std::string> dropped;
+				// Consume only for this visible target. Another browser can render
+				// first in the same window, or in an entirely different workspace.
+				const bool assetRoot = m_Model.Scope == BrowserRootScope::Content || m_Model.Scope == BrowserRootScope::EngineContent;
+				if (assetRoot && !ctx.HasOpenPopup())
+				{
+					auto* shell = dynamic_cast<EditorShell*>(&host);
+					if (auto* window = shell && !shell->WorkspaceInputBlocked() ? shell->WorkspaceNativeWindow(ctx.WindowKey()) : nullptr)
+					{
+						const float scale = Wui::WindowUiScale(window->GetPlatformWindowHandle());
+						dropped = ConsumeFileDropsAt(*window, [&](int x, int y) {
+							return ctx.IsHoveredAt(rect, glm::vec2(x, y) / scale);
+						});
+					}
+				}
+				const bool targetedDrop = !dropped.empty();
+				if (m_InstanceId == "content_browser")
+					AppendInjectedDroppedFiles(dropped);
 				m_DropRoot = m_Model.Root;
 				std::set<std::string> reserved;
 				for (const auto& path : dropped)
 				{
-					const std::filesystem::path source(path);
+					const auto source = std::filesystem::u8path(path);
 					const auto ext = LowerExtension(source);
 					const bool model = ext == ".gltf" || ext == ".glb" || ext == ".obj" || ext == ".fbx";
 					if (!model && !IsTextureSourcePath(source))
@@ -837,9 +860,9 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 						continue;
 					}
 					auto folder = m_Model.Current;
-					if (!IsWithinOrEqual(folder, m_Model.Root) || (!model && !ctx.IsHovered(rect)))
+					if (folder == m_Model.Root || !IsWithinOrEqual(folder, m_Model.Root) ||
+						(!model && !targetedDrop && !ctx.IsHovered(rect)))
 						folder = m_Model.Root / (model ? "models" : "textures");
-					if (model && folder == m_Model.Root) folder /= "models";
 					if (RejectThemeWrite(host, folder)) continue;
 					const auto file = model ? std::filesystem::path(Asset::ModelImportFileName(source))
 						: std::filesystem::path(source.stem().string() + ".wtex");
@@ -871,7 +894,7 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 				if (!m_DropImports.empty())
 				{
 					m_ImportScroll = 0;
-					execute = m_DropImports.size() == 1 && !m_DropImports.front().Renamed;
+					execute = m_InstanceId == "content_browser" && m_DropImports.size() == 1 && !m_DropImports.front().Renamed;
 					if (!execute) ctx.SetModal(previewId);
 				}
 			}
@@ -886,14 +909,14 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 				if (Wui::BeginModalFrame(ctx, desc, &frame, &escape, theme))
 				{
 					const Wui::WuiRect list {frame.X + 16, frame.Y + 44, frame.W - 32, frame.H - 104};
-					Wui::BeginScrollArea(ctx, list, 52.f * m_DropImports.size(), m_ImportScroll, theme, Wui::HashId("browser.import.rows"));
+					Wui::BeginScrollArea(ctx, list, 52.f * m_DropImports.size(), m_ImportScroll, theme, ControlId("browser.import.rows"));
 					float y = list.Y - m_ImportScroll;
 					size_t detailIndex = 0;
 					for (const auto& item : m_DropImports)
 					{
 						const auto details = [&](const std::string& text, const Wui::WuiColor& color) {
 							const Wui::WuiRect line {list.X, y, list.W, 24};
-							SpriteFiles::Readout(ctx, "browser.import.detail." + std::to_string(detailIndex++), line, text, color, theme.FontSizeBody);
+							SpriteFiles::Readout(ctx, ControlKey("browser.import.detail." + std::to_string(detailIndex++)), line, text, color, theme.FontSizeBody);
 							Wui::Tooltip(ctx, line, text);
 							y += 24;
 						};
@@ -904,8 +927,8 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 					}
 					Wui::EndScrollArea(ctx);
 					const auto choice = Wui::ModalFooter(ctx, frame, SpriteFiles::Text("导入", "Import"),
-						SpriteFiles::Text("取消", "Cancel"), Wui::HashId("browser.import.confirm"),
-						Wui::HashId("browser.import.cancel"), m_Model.Root == m_DropRoot, theme);
+						SpriteFiles::Text("取消", "Cancel"), ControlId("browser.import.confirm"),
+						ControlId("browser.import.cancel"), m_Model.Root == m_DropRoot, theme);
 					if (choice != Wui::ModalResult::None || escape)
 					{
 						execute = choice == Wui::ModalResult::Confirm && !escape;
@@ -962,7 +985,7 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 			std::filesystem::path Root, Directory, File;
 			std::string Payload;
 		};
-		auto& origin = ctx.Persist<FileDragOrigin>(Wui::HashId("browser.file.drag.origin"), {});
+		auto& origin = ctx.Persist<FileDragOrigin>(ControlId("browser.file.drag.origin"), {});
 		const auto acceptFileDrop = [this, &ctx, origin]
 		{
 			std::string payload;
@@ -1063,7 +1086,7 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 				if (m_Model.Scope == BrowserRootScope::EngineContent)
 					logical = "engine/" + logical;
 				origin = { m_Model.Root, m_Model.Current, path, "file:" + logical };
-				ctx.BeginDrag(PanelTargets::Id("browser.drag." + logical), "file:" + logical);
+				ctx.BeginDrag(ControlId("browser.drag." + logical), "file:" + logical);
 			}
 			ctx.SetCursor(Wui::WuiCursor::Hand);
 		};
@@ -1081,7 +1104,7 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 				auto button = std::make_shared<Wui::WuiButton>();
 				button->Label = label;
 				button->CenterLabel = centerLabel;
-				button->OnClick = std::move(action);
+				button->OnClick = BindCommand(std::move(action));
 				m_Toolbar->Add(button, { width, width, 0, 24, 0 });
 				return button;
 			};
@@ -1092,11 +1115,12 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 			auto toolbarSpacer = std::make_shared<Wui::WuiSpacer>();
 			m_Toolbar->Add(toolbarSpacer, { 8, 1e30f, 0, 24, 1 });
 
-			m_MoreButton = addButton("…", [this] { m_ToolbarMenuOpen = true; if (m_Ctx) { m_Ctx->ClosePopup(Wui::HashId("browser.filter.type.popup")); m_Ctx->ClosePopup(Wui::HashId("browser.filter.lod.popup")); } }, 30, true);
+			m_MoreButton = addButton("…", [this] { m_ToolbarMenuOpen = true; if (m_Ctx) { m_Ctx->ClosePopup(ControlId("browser.filter.type.popup")); m_Ctx->ClosePopup(ControlId("browser.filter.lod.popup")); } }, 30, true);
+			m_MoreButton->SetId(ControlId("browser.more"));
 			m_MoreButton->CenterLabel = true;
 
 			m_SearchField = std::make_shared<Wui::WuiTextField>();
-			m_SearchField->SetId(Wui::HashId("browser.search"));
+			m_SearchField->SetId(ControlId("browser.search"));
 			m_SearchField->A11yLabel = Wui::Tr("panel.content_browser.search.a11y", "Search assets");
 			m_SearchField->A11yPlaceholder = Wui::Tr("panel.content_browser.search.hint", "Search assets…");
 			m_SearchField->Buffer = &m_Model.SearchEdit;
@@ -1105,11 +1129,13 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 					std::strncpy(m_Model.Search, m_Model.SearchEdit.c_str(), sizeof(m_Model.Search) - 1);
 					m_Model.Search[sizeof(m_Model.Search) - 1] = 0;
 					UpdateSearch();
+					SaveState();
 				};
 			m_Toolbar->Add(m_SearchField, { 140, 162, 0, 24, 0 });
 		}
 
-		if (!Wui::WuiTextFocus::Get().Active() && ctx.Input().Alt)
+		if (ctx.Input().Alt && !Wui::WuiTextFocus::Get().Active() && !ctx.Modal() && !ctx.HasOpenPopup()
+			&& ctx.KeyboardPanel() == ctx.BindingScope())
 		{
 			if (ctx.WasKeyPressed(KeyCodes::Left) && m_Model.HistoryIndex > 0)
 				GoBack();
@@ -1143,7 +1169,7 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 			{
 				auto button = std::make_shared<Wui::WuiButton>();
 				button->Label = label;
-				button->OnClick = [this, destination] { Navigate(destination); };
+				button->OnClick = BindCommand([this, destination] { Navigate(destination); });
 				m_Breadcrumbs->Add(button, { static_cast<float>(label.size() * 8 + 20), static_cast<float>(label.size() * 8 + 20), 0, 24, 0 });
 				m_CrumbButtons.push_back(button);
 				m_CrumbDests.push_back(destination);
@@ -1211,10 +1237,10 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 				? Wui::Tr("panel.content_browser.filter.lod_hide", "LOD: Hide")
 				: Wui::Tr("panel.content_browser.filter.lod_only", "LOD: Only"));
 		const bool hasActiveFilters = m_Model.TypeFilterMask != 0u || m_Model.LodFilter != BrowserLodFilter::All;
-		const Wui::WuiId typeFilterBtnId = Wui::HashId("browser.filter.type");
-		const Wui::WuiId typeFilterPopupId = Wui::HashId("browser.filter.type.popup");
-		const Wui::WuiId lodFilterBtnId = Wui::HashId("browser.filter.lod");
-		const Wui::WuiId lodFilterPopupId = Wui::HashId("browser.filter.lod.popup");
+		const Wui::WuiId typeFilterBtnId = ControlId("browser.filter.type");
+		const Wui::WuiId typeFilterPopupId = ControlId("browser.filter.type.popup");
+		const Wui::WuiId lodFilterBtnId = ControlId("browser.filter.lod");
+		const Wui::WuiId lodFilterPopupId = ControlId("browser.filter.lod.popup");
 		const Wui::WuiRect moreOrSearchRef = m_MoreButton ? m_MoreButton->Rect() : m_SearchField->Rect();
 		float toolRight = moreOrSearchRef.X - 16.0f;
 		const float maxFilterSpace = std::max(0.0f, toolRight - (rect.X + 76.0f));
@@ -1275,7 +1301,7 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 				const float clampedW = std::min(width, std::max(28.0f, budgetRight - x));
 				const Wui::WuiRect crumb { x, rect.Y + 6.0f, clampedW, 24.0f };
 				const std::string shownCrumb = EllipsizeToWidth(ctx, label, std::max(8.0f, clampedW - 14.0f), 13.0f);
-				const Wui::WuiId crumbId = Wui::HashId(("browser.crumb." + std::to_string(i)).c_str());
+				const Wui::WuiId crumbId = ControlId("browser.crumb." + std::to_string(i));
 				if (Wui::Button(ctx, crumbId, crumb, shownCrumb.empty() ? label : shownCrumb, theme) && !last)
 					Navigate(m_CrumbDests[i]);
 				dropFolder(crumb, m_CrumbDests[i], 2.0f);
@@ -1313,16 +1339,16 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 				if (Wui::DropdownButton(ctx, typeFilterBtnId, typeBtnRect, typeBtnLabel, theme, ctx.IsPopupOpen(typeFilterPopupId), 12.0f))
 				{
 					if (ctx.IsPopupOpen(typeFilterPopupId)) ctx.ClosePopup(typeFilterPopupId);
-					else { ctx.ClosePopup(lodFilterPopupId); ctx.ClosePopup(Wui::HashId("browser.toolbar.menu")); ctx.OpenPopup(typeFilterPopupId); openedTypeFilterThisFrame = true; }
+					else { ctx.ClosePopup(lodFilterPopupId); ctx.ClosePopup(ControlId("browser.toolbar.menu")); ctx.OpenPopup(typeFilterPopupId); openedTypeFilterThisFrame = true; }
 				}
 				Wui::Tooltip(ctx, lodBtnRect, Wui::Tr("panel.content_browser.filter.lod.tooltip",
 					"Filter LOD assets (*_LOD1, *_LOD2, ...): show all, hide LODs, or show only LODs"));
 				if (Wui::DropdownButton(ctx, lodFilterBtnId, lodBtnRect, lodBtnLabel, theme, ctx.IsPopupOpen(lodFilterPopupId), 12.0f))
 				{
 					if (ctx.IsPopupOpen(lodFilterPopupId)) ctx.ClosePopup(lodFilterPopupId);
-					else { ctx.ClosePopup(typeFilterPopupId); ctx.ClosePopup(Wui::HashId("browser.toolbar.menu")); ctx.OpenPopup(lodFilterPopupId); openedLodFilterThisFrame = true; }
+					else { ctx.ClosePopup(typeFilterPopupId); ctx.ClosePopup(ControlId("browser.toolbar.menu")); ctx.OpenPopup(lodFilterPopupId); openedLodFilterThisFrame = true; }
 				}
-				if (clearFilterRect.W > 0.0f && Wui::ActionButton(ctx, Wui::HashId("browser.filter.clear"), clearFilterRect, "×", theme, true,
+				if (clearFilterRect.W > 0.0f && Wui::ActionButton(ctx, ControlId("browser.filter.clear"), clearFilterRect, "×", theme, true,
 					Wui::Tr("panel.content_browser.filter.clear.tooltip", "Clear type and LOD filters")))
 				{
 					m_Model.TypeFilterMask = 0u; m_Model.LodFilter = BrowserLodFilter::All; m_Model.ContentScroll = 0.0f; SaveState();
@@ -1338,12 +1364,13 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 			if (m_MoreButton)
 			{
 				Wui::WuiAccessNode node;
-				node.Id = Wui::HashId("browser.more");
+				node.Id = ControlId("browser.more");
+				node.Focused = ctx.Focus() == node.Id;
 				node.Window = Wui::WuiAccessibility::Get().CurrentWindow();
 				node.Panel = Wui::WuiAccessibility::Get().CurrentPanel();
 				node.Kind = "button";
 				node.Label = "…";
-				node.Value = ctx.IsPopupOpen(Wui::HashId("browser.toolbar.menu")) ? "open" : "closed";
+				node.Value = ctx.IsPopupOpen(ControlId("browser.toolbar.menu")) ? "open" : "closed";
 				node.Tooltip = Wui::Tr("panel.content_browser.more.tooltip",
 					"More actions: New / Refresh / View / Back-Forward (Alt+←/→/↑)");
 				node.Rect = m_MoreButton->Rect();
@@ -1356,11 +1383,12 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 			else
 			{
 				const Wui::WuiRect clearRect { searchRect.X + searchRect.W - 20.0f, searchRect.Y + 2.0f, 18.0f, 20.0f };
-				if (Wui::Button(ctx, Wui::HashId("browser.search.clearfield"), clearRect, "x", theme))
+				if (Wui::Button(ctx, ControlId("browser.search.clearfield"), clearRect, "x", theme))
 				{
 					m_Model.SearchEdit.clear();
 					m_Model.Search[0] = 0;
 					UpdateSearch();
+					SaveState();
 				}
 				Wui::Tooltip(ctx, clearRect, Wui::Tr("panel.content_browser.search.clear.tooltip", "Clear search"));
 			}
@@ -1412,10 +1440,10 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 			{
 				const bool active = m_Model.Scope == scope;
 				const bool hovered = enabled && ctx.IsHovered(row);
-				const auto id = Wui::HashId(idText);
+				const auto id = ControlId(idText);
 				const auto input = ctx.RouteActionTarget(id, row, "list-item", enabled, std::filesystem::hash_value(root));
 				if (input.Activated)
-					ctx.QueueCommand([this, scope, acceptFileDrop] { acceptFileDrop(); SwitchRoot(scope); });
+					QueueCommand(ctx, [this, scope, acceptFileDrop] { acceptFileDrop(); SwitchRoot(scope); });
 				Wui::PanelBackground(ctx, row, hovered && input.Held ? theme.ActiveBg :
 					active ? theme.Selection : (hovered ? theme.HoverBg : theme.PanelHeader), theme.Radius);
 				if (active)
@@ -1472,8 +1500,15 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 		bool treeRenameDrawn = false;
 		if (treeListRect.H > 0.0f)
 		{
-			const auto treeId = Wui::HashId("browser.tree");
+			const auto treeId = ControlId("browser.tree");
+			const float previousScroll = m_Model.TreeScroll;
 			Wui::TreeViewResult tree = Wui::TreeView(ctx, treeListRect, treeItems, 22.0f, m_Model.TreeScroll, theme, treeId);
+			// The first asynchronous scan has no rows yet. Preserve the saved
+			// offset until TreeView can clamp it against the actual directory.
+			if (treeItems.empty() && m_AsyncTreeRunning)
+				m_Model.TreeScroll = previousScroll;
+			else if (m_Model.TreeScroll != previousScroll)
+				SaveState();
 			if (tree.KeyMoveTo >= 0 && tree.KeyMoveTo < static_cast<int>(visibleNodes.size()))
 			{
 				Navigate(visibleNode(tree.KeyMoveTo).Path);
@@ -1532,7 +1567,7 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 					ctx.SetFocus(treeId);
 				dragSource(input, node.Path);
 				if (input.Activated && (!fileDrag || input.Released))
-					ctx.QueueCommand([this, path = node.Path, root = m_Model.Root] {
+					QueueCommand(ctx, [this, path = node.Path, root = m_Model.Root] {
 						if (m_Model.Root == root) Navigate(path);
 					});
 				const auto context = PanelTargets::ContextPress(ctx, item.Id, visible, binding, !renaming);
@@ -1544,7 +1579,7 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 					ctx.CloseAllPopups();
 					m_TreeMenuPath = node.Path;
 					m_TreeMenuPos = keyboardMenu ? glm::vec2(visible.X, visible.Y + visible.H) : context.PressPosition;
-					ctx.OpenPopup(Wui::HashId("browser.tree.context"));
+					ctx.OpenPopup(ControlId("browser.tree.context"));
 				}
 				if (SupportsFavorites() && !renaming && node.Path != m_Model.Root && visible.H >= 16.0f)
 				{
@@ -1553,7 +1588,7 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 					RenderFavoriteMark(ctx, { treeListRect.X + treeListRect.W, visible.Y, kFavoriteMarkSize, visible.H },
 						key, "tree", theme);
 				}
-				if (m_TreeMenuPath == node.Path && ctx.IsPopupOpen(Wui::HashId("browser.tree.context")))
+				if (m_TreeMenuPath == node.Path && ctx.IsPopupOpen(ControlId("browser.tree.context")))
 					Wui::HighlightOutline(ctx, visible, theme.Accent, theme.Radius, 1.0f);
 				if (!treeRenameDrawn && renaming)
 				{
@@ -1567,7 +1602,7 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 			}
 		}
 
-		const Wui::WuiId toolbarPopup = Wui::HashId("browser.toolbar.menu");
+		const Wui::WuiId toolbarPopup = ControlId("browser.toolbar.menu");
 		if (m_ToolbarMenuOpen)
 		{
 			m_ToolbarMenuOpen = false;
@@ -1604,7 +1639,7 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 			{
 				const Wui::WuiRect row { tbPanel.X + 4.0f,
 					tbPanel.Y + 4.0f + itemH * static_cast<float>(index), tbPanel.W - 8.0f, itemH };
-				const Wui::WuiId itemId = Wui::HashId(("browser.toolbar.menu." + std::to_string(index)).c_str());
+				const Wui::WuiId itemId = ControlId("browser.toolbar.menu." + std::to_string(index));
 				if (Wui::MenuCommand(ctx, itemId, row, label, theme, index == 3 ? "locate" : "", {}, enabled) && enabled)
 				{
 					action();
@@ -1617,7 +1652,7 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 			if (toolbarSourcesScope)
 			{
 				const std::string newCppLabel = Wui::Tr("panel.content_browser.toolbar.new_cpp", "New C++ …");
-				if (Wui::MenuCommand(ctx, Wui::HashId("browser.toolbar.menu.newcpp"), newRow, newCppLabel, theme, "add"))
+				if (Wui::MenuCommand(ctx, ControlId("browser.toolbar.menu.newcpp"), newRow, newCppLabel, theme, "add"))
 				{
 					m_Host.RequestNewCppScript();
 					ctx.ClosePopup(toolbarPopup);
@@ -1626,13 +1661,13 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 			else if (toolbarPluginsScope || toolbarThemeLocked)
 			{
 				const std::string newLockedLabel = Wui::Tr("panel.content_browser.toolbar.new_locked", "New…");
-				const Wui::WuiId newLockedId = Wui::HashId("browser.toolbar.menu.newlocked");
+				const Wui::WuiId newLockedId = ControlId("browser.toolbar.menu.newlocked");
 				if (!Wui::MenuCommand(ctx, newLockedId, newRow, newLockedLabel, theme, "add", {}, false))
 					RegisterDisabledMenuItem(ctx, newLockedId, newRow, newLockedLabel,
 						toolbarThemeLocked ? ThemeAssetLockReason() : readOnlyLockedReason);
 			}
 			else
-				RenderNewAssetRow(ctx, Wui::HashId("browser.toolbar.menu.0"), newRow, theme);
+				RenderNewAssetRow(ctx, ControlId("browser.toolbar.menu.0"), newRow, theme);
 			item(1, Wui::Tr("panel.content_browser.refresh", "Refresh"), true, [this]
 				{
 					InvalidateContents();
@@ -1661,7 +1696,7 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 			SetNewMenuOwner(0);
 		}
 
-		const Wui::WuiId treePopup = Wui::HashId("browser.tree.context");
+		const Wui::WuiId treePopup = ControlId("browser.tree.context");
 		if (ctx.IsPopupOpen(treePopup) && !m_TreeMenuPath.empty())
 		{
 			const bool treeRoot = m_TreeMenuPath == m_Model.Root;
@@ -1681,7 +1716,7 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 				std::function<void()> Action;
 			};
 			const std::vector<TreeMenuItemLoc> items = {
-				{ Wui::Tr("panel.content_browser.item.new_folder", "New Folder"), Wui::HashId("browser.tree.menu.newfolder"), !treeReadOnlyScope,
+				{ Wui::Tr("panel.content_browser.item.new_folder", "New Folder"), ControlId("browser.tree.menu.newfolder"), !treeReadOnlyScope,
 					[this, &ctx]
 					{
 						const std::filesystem::path parent = m_TreeMenuPath;
@@ -1690,14 +1725,14 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 						if (!created.empty())
 							m_TreeRenameTarget = created;
 					} },
-				{ Wui::Tr("panel.content_browser.item.rename", "Rename"), Wui::HashId("browser.tree.menu.rename"), !treeRoot && !treeReadOnlyScope && !treeContainsLocked,
+				{ Wui::Tr("panel.content_browser.item.rename", "Rename"), ControlId("browser.tree.menu.rename"), !treeRoot && !treeReadOnlyScope && !treeContainsLocked,
 					[this, &ctx]
 					{
 						StartRename(ctx, m_TreeMenuPath);
 						if (m_Model.RenameActive && m_Model.RenameTarget == m_TreeMenuPath)
 							m_TreeRenameTarget = m_TreeMenuPath;
 					} },
-				{ Wui::Tr("panel.content_browser.item.delete", "Delete"), Wui::HashId("browser.tree.menu.delete"), !treeRoot && !treeReadOnlyScope && !treeContainsLocked,
+				{ Wui::Tr("panel.content_browser.item.delete", "Delete"), ControlId("browser.tree.menu.delete"), !treeRoot && !treeReadOnlyScope && !treeContainsLocked,
 					[this]
 					{
 						m_Model.Selected.clear();
@@ -1705,9 +1740,9 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 						m_Model.LastSelected = m_TreeMenuPath;
 						m_Model.ShowDeleteModal = true;
 					} },
-				{ Wui::Tr("panel.content_browser.menu.reveal", "Open in Explorer"), Wui::HashId("browser.tree.menu.openinexplorer"), true,
+				{ Wui::Tr("panel.content_browser.menu.reveal", "Open in Explorer"), ControlId("browser.tree.menu.openinexplorer"), true,
 					[this] { OpenFolderInExplorer(m_TreeMenuPath); } },
-				{ Wui::Tr("panel.content_browser.refresh", "Refresh"), Wui::HashId("browser.tree.menu.refresh"), true,
+				{ Wui::Tr("panel.content_browser.refresh", "Refresh"), ControlId("browser.tree.menu.refresh"), true,
 					[this]
 					{
 						InvalidateContents();
@@ -1720,21 +1755,21 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 			if (!treeRoot && SupportsFavorites() && LogicalPathFor(m_TreeMenuPath, &logical))
 			{
 				const bool starred = Editor::AssetFavoritesService::Get().Contains(logical);
-				commands.push_back({ Wui::HashId("browser.tree.menu.favorite"),
+				commands.push_back({ ControlId("browser.tree.menu.favorite"),
 					starred ? Wui::Tr("panel.content_browser.favorites.remove", "Remove from favorites")
 						: Wui::Tr("panel.content_browser.favorites.add", "Add to favorites"),
 					starred ? "unstar" : "star", {}, true, false,
 					[this, logical] { FavoriteResult(Editor::AssetFavoritesService::Get().Toggle(logical, true)); } });
-				commands.push_back({ Wui::HashId("browser.tree.menu.copy-path"),
+				commands.push_back({ ControlId("browser.tree.menu.copy-path"),
 					Wui::Tr("panel.content_browser.favorites.copy", "Copy logical path"), "copy", {},
 					static_cast<bool>(ctx.SetClipboard), false, [&ctx, logical] { ctx.SetClipboard(logical); } });
 			}
 			for (const auto& item : items)
 			{
-				const bool danger = item.Id == Wui::HashId("browser.tree.menu.delete");
-				const auto* icon = danger ? "remove" : item.Id == Wui::HashId("browser.tree.menu.rename") ? "rename"
-					: item.Id == Wui::HashId("browser.tree.menu.newfolder") ? "folder"
-					: item.Id == Wui::HashId("browser.tree.menu.openinexplorer") ? "locate" : "";
+				const bool danger = item.Id == ControlId("browser.tree.menu.delete");
+				const auto* icon = danger ? "remove" : item.Id == ControlId("browser.tree.menu.rename") ? "rename"
+					: item.Id == ControlId("browser.tree.menu.newfolder") ? "folder"
+					: item.Id == ControlId("browser.tree.menu.openinexplorer") ? "locate" : "";
 				const bool blocked = danger && !treeDeleteError.empty();
 				commands.push_back({ item.Id, item.Label, icon, {}, item.Enabled && !blocked, danger, item.Action,
 					blocked ? treeDeleteError : !item.Enabled && (treeReadOnlyScope || treeContainsLocked) ? treeLockedReason : std::string() });
@@ -1757,7 +1792,7 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 		Wui::WuiRect typePopupPanel {};
 		if (!openedTypeFilterThisFrame && Wui::BeginAutoPopup(ctx, typeFilterPopupId, { typeBtnRect.X, typeOriginY }, kTypePopupW, &typePopupPanel, theme, 4.0f, kTypePopupEstH))
 		{
-			if (Wui::ContextMenuToggleItem(ctx, Wui::HashId("browser.filter.type.all"), Wui::AutoPopupNextRow(ctx, 22.0f),
+			if (Wui::ContextMenuToggleItem(ctx, ControlId("browser.filter.type.all"), Wui::AutoPopupNextRow(ctx, 22.0f),
 				Wui::Tr("panel.content_browser.filter.all_types", "All Types"), m_Model.TypeFilterMask == 0u, theme))
 			{ m_Model.TypeFilterMask = 0u; m_Model.ContentScroll = 0.0f; SaveState(); }
 			Wui::AutoPopupSeparator(ctx, theme);
@@ -1768,14 +1803,14 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 				const float halfW = std::floor((pairRow.W - 4.0f) * 0.5f);
 				const Wui::WuiRect leftCell { pairRow.X, pairRow.Y, halfW, pairRow.H };
 				const auto& leftOpt = kTypeOptions[idx];
-				if (Wui::ContextMenuToggleItem(ctx, Wui::HashId((std::string("browser.filter.type.") + leftOpt.Id).c_str()),
+				if (Wui::ContextMenuToggleItem(ctx, ControlId(std::string("browser.filter.type.") + leftOpt.Id),
 					leftCell, Wui::Tr(leftOpt.Key, leftOpt.Fallback), (m_Model.TypeFilterMask & leftOpt.Bit) != 0u, theme))
 				{ m_Model.TypeFilterMask ^= leftOpt.Bit; m_Model.ContentScroll = 0.0f; SaveState(); }
 				if (idx + 1 < kOptCount)
 				{
 					const Wui::WuiRect rightCell { pairRow.X + halfW + 4.0f, pairRow.Y, pairRow.W - halfW - 4.0f, pairRow.H };
 					const auto& rightOpt = kTypeOptions[idx + 1];
-					if (Wui::ContextMenuToggleItem(ctx, Wui::HashId((std::string("browser.filter.type.") + rightOpt.Id).c_str()),
+					if (Wui::ContextMenuToggleItem(ctx, ControlId(std::string("browser.filter.type.") + rightOpt.Id),
 						rightCell, Wui::Tr(rightOpt.Key, rightOpt.Fallback), (m_Model.TypeFilterMask & rightOpt.Bit) != 0u, theme))
 					{ m_Model.TypeFilterMask ^= rightOpt.Bit; m_Model.ContentScroll = 0.0f; SaveState(); }
 				}
@@ -1798,7 +1833,7 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 			};
 			for (const auto& opt : kLodOpts)
 			{
-				if (Wui::ContextMenuToggleItem(ctx, Wui::HashId(opt.Id), Wui::AutoPopupNextRow(ctx, 22.0f),
+				if (Wui::ContextMenuToggleItem(ctx, ControlId(opt.Id), Wui::AutoPopupNextRow(ctx, 22.0f),
 					Wui::Tr(opt.Key, opt.Fallback), m_Model.LodFilter == opt.Mode, theme))
 				{ m_Model.LodFilter = opt.Mode; m_Model.ContentScroll = 0.0f; SaveState(); ctx.ClosePopup(lodFilterPopupId); }
 			}
@@ -1814,8 +1849,8 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 
 		dropFolder(content, m_Model.Current, 0.0f);
 
-		int& sortColumn = ctx.Persist<int>(Wui::HashId("browser.list.sort"), -1);
-		bool& sortAscending = ctx.Persist<bool>(Wui::HashId("browser.list.sort.asc"), true);
+		int& sortColumn = m_SortColumn;
+		bool& sortAscending = m_SortAscending;
 		const bool needRebuildSlices = m_Model.SlicesDirty
 			|| m_Model.CachedSlicesRevision != m_Model.ListingRevision
 			|| m_Model.CachedSearching != searching
@@ -1983,7 +2018,7 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 					: relative.generic_string();
 			}
 			Wui::WuiAccessNode node;
-			node.Id = Wui::HashId("browser.selection");
+			node.Id = ControlId("browser.selection");
 			node.Window = Wui::WuiAccessibility::Get().CurrentWindow();
 			node.Panel = Wui::WuiAccessibility::Get().CurrentPanel();
 			node.Kind = "text";
@@ -2000,7 +2035,7 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 
 		// Declare the background first. A visible slice is the frontmost
 		// context target even if the pointer moves again before this paint.
-		const auto blankContext = PanelTargets::Press(ctx, "browser.blank", content,
+		const auto blankContext = PanelTargets::Press(ctx, ControlKey("browser.blank"), content,
 			std::filesystem::hash_value(m_Model.Current));
 		std::optional<std::filesystem::path> pendingOpen;
 		auto interact = [&](const std::filesystem::path& path, const Wui::WuiRect& itemRect, bool isDir)
@@ -2033,7 +2068,7 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 				dropFolder(Wui::IntersectRect(itemRect, body), path, 2.0f);
 			}
 			const auto rel = path.lexically_relative(m_Model.Root).generic_u8string();
-			const auto id = PanelTargets::Id("browser.slice." + (rel.empty() || rel.rfind("..", 0) == 0
+			const auto id = ControlId("browser.slice." + (rel.empty() || rel.rfind("..", 0) == 0
 				? path.filename().generic_string() : rel));
 			const auto binding = std::filesystem::hash_value(path);
 			const bool renaming = m_Model.RenameActive && m_Model.RenameTarget == path && !treeRenameDrawn;
@@ -2052,7 +2087,7 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 			{
 				// Several releases can arrive together. Apply selections in
 				// event order, independent of the grid's current sort order.
-				ctx.QueueCommand([this, path, directory = m_Model.Current, ctrl = ctx.Input().Ctrl, shift = ctx.Input().Shift]
+				QueueCommand(ctx, [this, path, directory = m_Model.Current, ctrl = ctx.Input().Ctrl, shift = ctx.Input().Shift]
 				{
 					if (m_Model.Current != directory || std::none_of(m_Model.CachedSlices.begin(), m_Model.CachedSlices.end(),
 						[&path](const BrowserSlice& slice) { return slice.Path == path; }))
@@ -2100,11 +2135,12 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 				m_Model.ContextMenuPath = path;
 				m_Model.ContextMenuPos = keyboardMenu ? glm::vec2(itemRect.X, itemRect.Y + itemRect.H) : context.PressPosition;
 				ctx.CloseAllPopups();
-				ctx.OpenPopup(Wui::HashId("browser.context"));
+				ctx.OpenPopup(ControlId("browser.context"));
 			}
 			return selected || hovered;
 		};
 
+		const float previousContentScroll = m_Model.ContentScroll;
 		if (slices.empty())
 		{
 			const Wui::WuiRect emptyRect { content.X + 12.0f, content.Y + 12.0f,
@@ -2115,7 +2151,7 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 					Wui::Tr("panel.content_browser.filter.empty_title", "No matching assets"),
 					Wui::Tr("panel.content_browser.filter.empty_hint", "No assets in this folder match the active type or LOD filter. Adjust filters or clear them."),
 					Wui::Tr("panel.content_browser.filter.empty_action", "Clear Filters"),
-					Wui::HashId("browser.filter.empty_clear"), theme))
+					ControlId("browser.filter.empty_clear"), theme))
 				{ m_Model.TypeFilterMask = 0u; m_Model.LodFilter = BrowserLodFilter::All; m_Model.ContentScroll = 0.0f; SaveState(); }
 			}
 			else if (searching)
@@ -2125,7 +2161,7 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 					Wui::Tr("panel.content_browser.search.empty_hint",
 						"Nothing matches in this folder or its subfolders. Try another keyword, or clear the search."),
 					Wui::Tr("panel.content_browser.search.empty_action", "Clear Search"),
-					Wui::HashId("browser.search.clear"), theme);
+					ControlId("browser.search.clear"), theme);
 				if (clearRequested)
 				{
 					m_Model.Search[0] = 0;
@@ -2133,6 +2169,7 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 					m_Model.SearchResults.clear();
 					m_Model.ListingDirty = true;
 					m_Model.ListingStamp = {};
+					SaveState();
 				}
 			}
 			else
@@ -2142,7 +2179,7 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 					Wui::Tr("panel.content_browser.empty.hint",
 						"Create a folder here, or drop a .gltf / .glb / .obj / .fbx model into the window to import it."),
 					Wui::Tr("panel.content_browser.empty.action", "New Folder"),
-					Wui::HashId("browser.empty.newfolder"), theme);
+					ControlId("browser.empty.newfolder"), theme);
 				if (createRequested)
 					CreateFolder(ctx);
 			}
@@ -2151,6 +2188,7 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 			RenderListSlices(ctx, content, theme, slices, sortColumn, sortAscending, interact, treeRenameDrawn);
 		else
 			RenderGridSlices(ctx, content, theme, slices, interact, treeRenameDrawn);
+		if (m_Model.ContentScroll != previousContentScroll) SaveState();
 
 		if (pendingOpen.has_value())
 			OpenItem(*pendingOpen);
@@ -2182,7 +2220,7 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 			m_Model.PendingDropDest.clear();
 		}
 
-		const Wui::WuiId popup = Wui::HashId("browser.context");
+		const Wui::WuiId popup = ControlId("browser.context");
 		if (ctx.IsPopupOpen(popup) && !m_Model.ContextMenuPath.empty())
 		{
 			struct BrowserItem
@@ -2523,7 +2561,7 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 					: id == "texture-settings" || id == "edit-prefab" ? "edit" : id;
 				const std::string shortcut = id == "rename" ? "F2" : id == "delete" ? "Del" : id == "preview" ? "Space"
 					: id == "open" || id == "open-vs" || id == "open-prefab" ? "Enter" : "";
-				commands.push_back({ Wui::HashId(("browser.item." + id).c_str()), item.Label, icon, shortcut,
+				commands.push_back({ ControlId("browser.item." + id), item.Label, icon, shortcut,
 					item.Enabled && (id != "rename" || single), danger, item.Action, item.Reason });
 			}
 			RenderBrowserMenu(ctx, popup, m_Model.ContextMenuPos, commands, theme, "browser");
@@ -2539,9 +2577,9 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 		{
 			SetNewMenuOwner(0);
 			m_Model.BlankMenuPos = blankContext.PressPosition;
-			ctx.OpenPopup(Wui::HashId("browser.blankcontext"));
+			ctx.OpenPopup(ControlId("browser.blankcontext"));
 		}
-		const Wui::WuiId blankPopup = Wui::HashId("browser.blankcontext");
+		const Wui::WuiId blankPopup = ControlId("browser.blankcontext");
 		Wui::WuiRect menuPanel {};
 		const bool blankSourcesScope = m_Model.Scope == BrowserRootScope::ProjectSources;
 		const bool blankPluginsScope = m_Model.Scope == BrowserRootScope::ProjectPlugins;
@@ -2553,20 +2591,20 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 			if (blankSourcesScope)
 			{
 				const std::string newCppLabel = Wui::Tr("panel.content_browser.toolbar.new_cpp", "New C++ …");
-				if (Wui::MenuCommand(ctx, Wui::HashId("browser.blank.new.cpp"), newRow, newCppLabel, theme, "add"))
+				if (Wui::MenuCommand(ctx, ControlId("browser.blank.new.cpp"), newRow, newCppLabel, theme, "add"))
 					m_Host.RequestNewCppScript();
 			}
 			else if (blankPluginsScope || blankThemeLocked)
 			{
 				const std::string newLockedLabel = Wui::Tr("panel.content_browser.toolbar.new_locked", "New…");
-				const Wui::WuiId newLockedId = Wui::HashId("browser.blank.new.locked");
+				const Wui::WuiId newLockedId = ControlId("browser.blank.new.locked");
 				if (!Wui::MenuCommand(ctx, newLockedId, newRow, newLockedLabel, theme, "add", {}, false))
 					RegisterDisabledMenuItem(ctx, newLockedId, newRow, newLockedLabel,
 						blankThemeLocked ? ThemeAssetLockReason() : Wui::Tr("panel.content_browser.src.locked_reason",
 							"C++ sources are built by CMake — rename or delete them in Visual Studio or File Explorer."));
 			}
 			else
-				RenderNewAssetRow(ctx, Wui::HashId("browser.blank.new"), newRow, theme);
+				RenderNewAssetRow(ctx, ControlId("browser.blank.new"), newRow, theme);
 			struct BlankItem { std::string Key; std::string Label; std::function<void()> Action; };
 			const std::vector<BlankItem> items = {
 				{ "ImportTexture", Wui::Tr("panel.content_browser.menu.import_texture", "Import Texture…"),
@@ -2579,7 +2617,7 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 				const Wui::WuiRect item { menuPanel.X + 4, menuPanel.Y + 4 + (i + 1) * 24, menuPanel.W - 8, 22 };
 				const bool disabled = ((blankSourcesScope || blankPluginsScope) && items[i].Key == "Paste")
 					|| (blankThemeLocked && items[i].Key != "Refresh");
-				const auto id = Wui::HashId(("browser.blank." + items[i].Key).c_str());
+				const auto id = ControlId("browser.blank." + items[i].Key);
 				if (Wui::MenuCommand(ctx, id, item,
 						items[i].Label, theme, items[i].Key == "Paste" ? "paste" : items[i].Key == "ImportTexture" ? "add" : "", {}, !disabled))
 				{
@@ -2602,7 +2640,7 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 			SetNewMenuOwner(0);
 		}
 
-		const Wui::WuiId deleteModal = Wui::HashId("browser.delete");
+		const Wui::WuiId deleteModal = ControlId("browser.delete");
 		if (m_Model.ShowDeleteModal && ctx.Modal() == 0)
 		{
 			m_DeletePreview = m_Model.Selected;
@@ -2632,7 +2670,7 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 				{ { "count", std::to_string(m_DeletePreview.size()) } });
 			Label(ctx, { panel.X + 16, panel.Y + 44 }, delMsg, theme.Text, 14.0f);
 			const Wui::WuiRect list {panel.X + 16, panel.Y + 68, panel.W - 32, std::max(0.f, panel.H - 128)};
-			Wui::BeginScrollArea(ctx, list, 24.f * m_DeletePreview.size(), m_DeleteScroll, theme, Wui::HashId("browser.delete.list"));
+			Wui::BeginScrollArea(ctx, list, 24.f * m_DeletePreview.size(), m_DeleteScroll, theme, ControlId("browser.delete.list"));
 			float lineY = list.Y - m_DeleteScroll;
 			for (const auto& path : m_DeletePreview)
 			{
@@ -2640,7 +2678,7 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 				const auto text = path.lexically_relative(m_Model.Root).generic_u8string()
 					+ (std::filesystem::is_directory(path, ec) ? SpriteFiles::Text("（包含所有子项）", " (including all contents)") : "");
 				const Wui::WuiRect line {list.X, lineY, list.W, 24};
-				SpriteFiles::Readout(ctx, "browser.delete.path." + path.generic_u8string(), line, text, theme.Text, theme.FontSizeBody);
+				SpriteFiles::Readout(ctx, ControlKey("browser.delete.path." + path.generic_u8string()), line, text, theme.Text, theme.FontSizeBody);
 				Wui::Tooltip(ctx, line, path.generic_u8string());
 				lineY += 24;
 			}
@@ -2648,7 +2686,7 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 			const bool unchanged = !m_DeletePreview.empty() && m_DeletePreview == m_Model.Selected;
 			const Wui::ModalResult result = Wui::ModalFooter(ctx, panel,
 				Wui::Tr("panel.content_browser.delete_modal.yes", "Yes"), Wui::Tr("panel.content_browser.delete_modal.no", "No"),
-				Wui::HashId("browser.delete.yes"), Wui::HashId("browser.delete.no"), unchanged, theme);
+				ControlId("browser.delete.yes"), ControlId("browser.delete.no"), unchanged, theme);
 			if (result == Wui::ModalResult::Confirm && unchanged)
 			{
 				if (std::any_of(m_Model.Selected.begin(), m_Model.Selected.end(), Editor::ContainsProtectedThemeAssets))
@@ -2697,6 +2735,8 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 		{
 			const int request = m_PendingNewShortcut;
 			m_PendingNewShortcut = 0;
+			if (ctx.Modal() || ctx.HasOpenPopup() || Wui::WuiTextFocus::Get().BlocksKey(KeyCodes::N))
+				return;
 			if (Editor::IsProtectedThemeAsset(m_Model.Current))
 				m_Host.Notify(ThemeAssetLockReason());
 			else if (m_Model.Scope == BrowserRootScope::ProjectSources)

@@ -8,6 +8,9 @@ namespace World
 	// external programs are run when inspecting an unfamiliar asset.
 	class AssetInfoPanel final : public EditorPanel
 	{
+		friend class EditorDocumentSession;
+		void BindDocumentView(class EditorViewState& view);
+
 	public:
 		explicit AssetInfoPanel(std::string logical);
 		const char* Id() const override { return m_Id.c_str(); }

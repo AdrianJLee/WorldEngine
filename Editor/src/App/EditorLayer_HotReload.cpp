@@ -1221,11 +1221,12 @@ void EditorLayer::SetSceneState(SceneState state){
 			WLD_CORE_INFO("[play] authoring tool restored (mode={0})", static_cast<int>(m_EditorToolMode));
 		}
 		FoliageData::SetMutationLocked(false);
-		if (wasPlaying && Application::HasInstance())
+		if (wasPlaying)
 		{
-			auto& window = Application::Get().GetWindow();
-			window.SetCursorLocked(false);
-			window.SetCursorVisible(true);
+			ReleasePlayCapture();
+			m_GameViewport.clear();
+			m_PlayInputViewport.clear();
+			Input::SetWorkspaceResolver(nullptr, nullptr);
 		}
 		UpdateSceneContext(m_Document.GetScene());
 		m_RuntimeScene.reset();
@@ -1242,25 +1243,13 @@ void EditorLayer::SetSceneState(SceneState state){
 			m_EditorToolMode = EditorToolMode::Select;
 			WLD_CORE_INFO("[play] authoring tool suspended (was mode={0}); runtime uses Select",
 				static_cast<int>(m_ToolModeBeforePlay));
-			if (Application::HasInstance())
+			FoliageData::SetMutationLocked(true);
+			Input::SetWorkspaceResolver(this, [](void* owner) -> Window*
 			{
-				auto& window = Application::Get().GetWindow();
-				window.Focus();
-				// Engine Play mode cursor strategy: capture and hide cursor upon entering Play mode,
-				if (state == SceneState::Play)
-				{
-					window.SetCursorVisible(false);
-					window.SetCursorLocked(true);
-				}
-				else if (state == SceneState::Simulate)
-				{
-					window.SetCursorLocked(false);
-					window.SetCursorVisible(true);
-				}
-				FoliageData::SetMutationLocked(true);
-				m_PlayPointerEscHeld = false;
-				m_PendingViewportFocus = true;
-			}
+				auto& editor = *static_cast<EditorLayer*>(owner);
+				auto* target = editor.FindViewportState(editor.m_PlayInputViewport);
+				return target ? editor.m_Shell.WorkspaceNativeWindow(target->m_ViewportWindow) : nullptr;
+			});
 			Gameplay::GameAppDesc desc;
 			desc.ProjectId = "worldengine-editor-play";
 			desc.FixedStepHz = 60;
@@ -1274,6 +1263,7 @@ void EditorLayer::SetSceneState(SceneState state){
 			m_PlayHost.Init(desc);
 			m_PlayHost.SetRenderer(m_SceneRenderer);
 			m_UiHost.InitializeForLevels(desc.ContentRoot);
+			TransferPlayInput(m_BoundViewport);
 			m_UiHost.SetWorldPositionResolver(m_PlayHost.GetWorldPositionResolver());
 			m_PlayHost.SetUiHost(m_UiHost, manifest.UiEntry);
 			m_PlayHost.SetScene(m_RuntimeScene, /*startRuntime=*/true);
@@ -1288,6 +1278,12 @@ void EditorLayer::SetSceneState(SceneState state){
 				m_RuntimeScene->OnRuntimeStop();
 			UpdateSceneContext(m_Document.GetScene());
 			m_RuntimeScene.reset();
+			ReleasePlayCapture();
+			m_GameViewport.clear();
+			m_PlayInputViewport.clear();
+			Input::SetWorkspaceResolver(nullptr, nullptr);
+			FoliageData::SetMutationLocked(false);
+			m_EditorToolMode = m_ToolModeBeforePlay;
 			m_SceneState = SceneState::Edit;
 		}
 		catch (...)
@@ -1297,19 +1293,21 @@ void EditorLayer::SetSceneState(SceneState state){
 				m_RuntimeScene->OnRuntimeStop();
 			UpdateSceneContext(m_Document.GetScene());
 			m_RuntimeScene.reset();
+			ReleasePlayCapture();
+			m_GameViewport.clear();
+			m_PlayInputViewport.clear();
+			Input::SetWorkspaceResolver(nullptr, nullptr);
+			FoliageData::SetMutationLocked(false);
+			m_EditorToolMode = m_ToolModeBeforePlay;
 			m_SceneState = SceneState::Edit;
 		}
 	}
 
 void EditorLayer::UpdateSceneContext(Ref<Scene> scene){
-		m_HasRenderedScene = false;
-		m_HasValidSceneImage = false;
-		m_ActiveScene = scene;
-		if (m_ActiveScene && m_ViewportSize.x > 0.0f && m_ViewportSize.y > 0.0f)
-		{
-			const glm::vec2 physical = PhysicalViewportSize(m_ViewportSize);
-			m_ActiveScene->OnViewportResize((uint32_t)physical.x, (uint32_t)physical.y);
-		}
+		m_ActiveScene = std::move(scene);
+		ResetViewportScene();
+		const auto* view = FindViewportState(m_GameViewport.empty() ? m_BoundViewport : m_GameViewport);
+		if (view) ResizeSceneForViewport(*view);
 	}
 
 

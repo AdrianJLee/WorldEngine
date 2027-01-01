@@ -33,7 +33,9 @@ namespace World::Gameplay
 		if (!Application::HasInstance())
 			return;
 
-		const bool focused = Application::Get().GetWindow().IsForegroundApp();
+		const auto* target = Input::InputWindow();
+		const bool focused = target && target->IsForegroundApp();
+		const bool acceptPointer = focused && Input::AcceptsPointer() && !m_PointerCaptured;
 		const UiHost* ui = UiHost::GetActive();
 		const auto readKey = [focused, ui](int key) {
 			return focused && !Wui::WuiTextFocus::Get().Active() &&
@@ -81,7 +83,7 @@ namespace World::Gameplay
 
 		const auto pos = Input::GetMousePosition();
 		outState.MousePosition = glm::vec2(pos.first, pos.second);
-		if (focused && !m_PointerCaptured)
+		if (acceptPointer)
 		{
 			const auto scroll = Input::GetScrollDelta();
 			outState.ScrollDelta = glm::vec2(scroll.first, scroll.second);
@@ -103,12 +105,13 @@ namespace World::Gameplay
 			deltaX = fallback.first;
 			deltaY = fallback.second;
 		}
-		if (focused && (deltaX != 0.0f || deltaY != 0.0f))
+		if (acceptPointer && (deltaX != 0.0f || deltaY != 0.0f))
 		{
 			outState.MouseDelta = glm::vec2(deltaX, deltaY);
 		}
 #endif
 
+		if (!Input::AcceptsKeyboard()) return;
 		for (uint32_t slot = 0; slot < 4; ++slot)
 		{
 			GamepadState gpState;

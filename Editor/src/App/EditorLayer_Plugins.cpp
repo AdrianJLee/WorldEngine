@@ -266,6 +266,7 @@ void EditorLayer::ProcessPluginReloadRequests(){
 
 
 void EditorLayer::OnAttach(){
+		m_WorkspaceViewports.try_emplace(m_BoundViewport);
 		WLD_TRACE_FUNCTION();
 		World::Agent::WeAgentCore::Get().SetProjectRoot(Paths::ProjectDir().string());
 		EnsureAiCommandsRegistered();
@@ -664,15 +665,12 @@ void EditorLayer::OnDetach(){
 		m_RuntimeScene.reset();
 		m_Document = EditorDocument(Application::Get().GetContext());
 		ScriptComponentRegistry::UnregisterAll(Application::Get().GetContext());
-		if (m_SceneRenderer)
+		ReleaseRetiredViewports();
+		for (auto& [id, unused] : m_WorkspaceViewports)
 		{
-			m_SceneRenderer->Shutdown();
-			m_SceneRenderer.reset();
-		}
-		if (m_PreviewRenderer)
-		{
-			m_PreviewRenderer->Shutdown();
-			m_PreviewRenderer.reset();
+			auto& state = *FindViewportState(id);
+			CancelViewportNavigation(state);
+			ReleaseViewportResources(state);
 		}
 		m_Shell.ReleaseIndependentWindows();
 		MaterialLibrary::Shutdown();
@@ -683,7 +681,7 @@ void EditorLayer::OnDetach(){
 void EditorLayer::OnUpdate(Timestep ts){
 		WLD_TRACE_FUNCTION();
 		m_NetworkPlay.Tick();
-		if (Application::HasInstance() && Application::Get().IsMinimized())
+		if (Application::HasInstance() && !Application::Get().ShouldUpdateLayers())
 			return;
 		LayerTimingScope updateScope(LayerTimingState().Update);
 		if (m_WuiAwaitingPresent)
@@ -696,6 +694,12 @@ void EditorLayer::OnUpdate(Timestep ts){
 		Wui::WuiScriptedInput::Get().BeginFrame();
 		m_GameUiRouted = false;
 		m_LastDeltaSeconds = ts.GetSeconds();
+		if (Renderer::IsDeviceLost())
+		{
+			WLD_CORE_ERROR("[renderer] device lost, rebuilding the workspace with OpenGL");
+			m_RendererChangeName = "opengl";
+			m_RendererChangePending = true;
+		}
 		ProcessPendingRendererChange();
 		Audio::AudioSystem::Get().Update(ts.GetSeconds(), m_ActiveScene.get());
 		if (m_PendingAutoOpenRecent)
@@ -706,119 +710,7 @@ void EditorLayer::OnUpdate(Timestep ts){
 			if (!root.empty())
 				RelaunchWithProject(root);
 		}
-		if (m_FlySpeedFeedbackTimer > 0.0f)
-			m_FlySpeedFeedbackTimer -= ts.GetSeconds();
-
-		if (m_PendingViewportFocus)
-		{
-			m_PendingViewportFocus = false;
-			m_WuiContext.SetFocus(Wui::HashId("viewport"));
-			Wui::WuiTextFocus::Get().Clear();
-			WLD_CORE_INFO("[play] viewport focused for runtime input");
-		}
-
-		if (m_SceneState == SceneState::Play)
-		{
-			const bool escapeHeld = Input::IsKeyPressed(KeyCodes::Escape);
-			if (escapeHeld && !m_PlayPointerEscHeld && !Wui::WuiTextFocus::Get().BlocksKey(KeyCodes::Escape) &&
-				!m_UiHost.BlocksGameplayKey(KeyCodes::Escape))
-			{
-				auto& window = Application::Get().GetWindow();
-				if (window.IsCursorLocked())
-				{
-					window.SetCursorLocked(false);
-					window.SetCursorVisible(true);
-					WLD_CORE_INFO("[play] pointer released for UI (Esc)");
-				}
-				else
-				{
-					window.SetCursorVisible(false);
-					window.SetCursorLocked(true);
-					WLD_CORE_INFO("[play] pointer captured for gameplay (Esc)");
-				}
-				m_PendingViewportFocus = true;
-			}
-			m_PlayPointerEscHeld = escapeHeld;
-		}
-
-		if (m_SceneState != SceneState::Play && m_ViewportFocused && m_ViewportHovered && m_Viewport3DDragging == Viewport3DDrag::Pan && m_EditorCamera3D.Is2DMode())
-		{
-			float speed = 12.0f * m_FlySpeedScale;
-			if (Input::IsKeyPressed(KeyCodes::LeftShift) || Input::IsKeyPressed(KeyCodes::RightShift))
-				speed *= 2.5f;
-
-			float right = 0.0f;
-			float up = 0.0f;
-			if (Input::IsKeyPressed(KeyCodes::D)) right += 1.0f;
-			if (Input::IsKeyPressed(KeyCodes::A)) right -= 1.0f;
-			if (Input::IsKeyPressed(KeyCodes::W)) up += 1.0f;
-			if (Input::IsKeyPressed(KeyCodes::S)) up -= 1.0f;
-
-			if (right != 0.0f || up != 0.0f)
-			{
-				const float moveDist = speed * ts.GetSeconds();
-				m_EditorCamera3D.Pan(right * moveDist, up * moveDist);
-			}
-		}
-
-		if (m_SceneState == SceneState::Edit
-			&& Application::Get().GetWindow().IsCursorLocked()
-			&& !Input::IsMouseButtonPressed(1))
-		{
-			auto& win = Application::Get().GetWindow();
-			win.SetCursorLocked(false);
-			win.SetCursorPosition(m_FlyAnchorMousePos.x, m_FlyAnchorMousePos.y);
-			m_Viewport3DLastMouse = m_FlyAnchorMousePos;
-			Wui::WuiRhiBackend::FeedMouseMove(m_FlyAnchorMousePos.x, m_FlyAnchorMousePos.y);
-			Wui::WuiRhiBackend::ResetMouseState();
-			m_Viewport3DDragging = Viewport3DDrag::None;
-		}
-
-		if (m_SceneState != SceneState::Play && m_Viewport3DDragging == Viewport3DDrag::Orbit)
-		{
-			float speed = 12.0f * m_FlySpeedScale;
-			if (Input::IsKeyPressed(KeyCodes::LeftShift) || Input::IsKeyPressed(KeyCodes::RightShift))
-				speed *= 2.5f;
-
-			float forward = 0.0f;
-			float right = 0.0f;
-			float up = 0.0f;
-
-			if (Input::IsKeyPressed(KeyCodes::W)) forward += 1.0f;
-			if (Input::IsKeyPressed(KeyCodes::S)) forward -= 1.0f;
-			if (Input::IsKeyPressed(KeyCodes::D)) right += 1.0f;
-			if (Input::IsKeyPressed(KeyCodes::A)) right -= 1.0f;
-			if (Input::IsKeyPressed(KeyCodes::E)) up += 1.0f;
-			if (Input::IsKeyPressed(KeyCodes::Q)) up -= 1.0f;
-
-			if (forward != 0.0f || right != 0.0f || up != 0.0f)
-			{
-				const float moveDist = speed * ts.GetSeconds();
-				m_EditorCamera3D.Fly(forward * moveDist, right * moveDist, up * moveDist);
-			}
-		}
-
-
-		m_HasRenderedScene = false;
-		if (m_PendingViewportSize.x > 0 && m_PendingViewportSize.y > 0)
-		{
-			m_ViewportResizeDelay -= ts.GetSeconds();
-			if (m_ViewportResizeDelay <= 0.0f)
-			{
-				const glm::vec2 size = m_PendingViewportSize;
-				m_PendingViewportSize = { 0, 0 };
-				if (m_ViewportSize != size)
-				{
-					m_ViewportSize = size;
-					const glm::vec2 physical = PhysicalViewportSize(size);
-					if (m_SceneRenderer)
-						m_SceneRenderer->GetTargetFramebuffer()->Resize((uint32_t)physical.x, (uint32_t)physical.y);
-					m_HasValidSceneImage = false;
-					if (m_ActiveScene)
-						m_ActiveScene->OnViewportResize((uint32_t)physical.x, (uint32_t)physical.y);
-				}
-			}
-		}
+		PrepareWorkspaceViewports(ts);
 		const bool assetHotReloadEnabled =
 			m_ActiveScene != nullptr && m_SceneRenderer != nullptr && AssetHotReloadEnabled();
 		{
@@ -879,13 +771,6 @@ void EditorLayer::OnUpdate(Timestep ts){
 		}
 		//WLD_CORE_TRACE("Delta Time: {0} ({1} FPS)", ts.GetSeconds(), ts.GetFPS());
 
-		{
-			if (m_ViewportFocused && !m_Viewport3D)
-			{
-				m_EditorCamera.OnUpdate(ts);
-			}
-		}
-
 		Renderer2D::ResetStats();
 
 
@@ -904,23 +789,9 @@ void EditorLayer::OnUpdate(Timestep ts){
 				case SceneState::Play:
 				case SceneState::Simulate:
 				{
+					UpdatePlayInput();
 					if (m_UiHost.Enabled())
 					{
-						const uint32_t windowWidth = Application::Get().GetWindow().GetWidth();
-						const uint32_t windowHeight = Application::Get().GetWindow().GetHeight();
-						const bool pointerCaptured = m_SceneState == SceneState::Play
-							&& Application::Get().GetWindow().IsCursorLocked();
-						m_GameUiInput = m_UiInputSampler.Sample(
-							glm::vec2(static_cast<float>(windowWidth), static_cast<float>(windowHeight)),
-							m_UiHost.WindowKey(), true, pointerCaptured || IsFlyNavigating());
-						if (m_UiInputSampler.LostFocus())
-							m_UiHost.CancelInput();
-						const bool editing = m_UiHost.InputRouter().IsEditing();
-						const bool shellEditing = !editing && (Wui::WuiTextFocus::Get().BlocksShortcuts() ||
-							m_Shell.WuiContextRef().IsTextInputActive());
-						if (shellEditing || (!editing && !m_ViewportFocused && !m_ViewportHovered &&
-							!m_GameUiInput.WantKeyboard))
-							UiPlatformInputSampler::SuppressKeyboard(m_GameUiInput);
 						const Scene* source = m_ActiveScene.get();
 						m_UiHost.SetBindingRuntime({ source, Gameplay::GameApp::TryGet() },
 							source ? source->CurrentWorldTick() : 0);
@@ -928,7 +799,7 @@ void EditorLayer::OnUpdate(Timestep ts){
 						m_PlayHost.SetPointerCaptured(m_UiHost.RouteInput(m_GameUiInput));
 						m_UnclaimedUiInput = m_GameUiInput;
 						m_UiHost.FilterUnderlyingInput(m_UnclaimedUiInput);
-						m_GameUiOwnsKeyboard = !shellEditing && m_UiHost.InputRouter().LastFrame().KeyboardConsumed;
+						m_GameUiOwnsKeyboard = m_PlayInputEnabled && m_UiHost.InputRouter().LastFrame().KeyboardConsumed;
 						m_GameUiRouted = true;
 						if (Gameplay::GameApp* app = Gameplay::GameApp::TryGet())
 						{
@@ -949,12 +820,13 @@ void EditorLayer::OnUpdate(Timestep ts){
 					}
 					if (const auto gameScene = m_PlayHost.GetScene())
 					{
-						// WUI bounds are design units. Camera picking uses physical client pixels.
-						const bool interactive = m_SceneState == SceneState::Play && m_ViewportHovered &&
-							!m_PlayHost.IsPointerCaptured() && !Wui::WuiTextFocus::Get().Active() &&
-							!m_Shell.WuiContextRef().IsTextInputActive();
-						Gameplay::InputSystem::SetViewport(*gameScene, PhysicalViewportSize(m_ViewportBounds[0]),
-							PhysicalViewportSize(m_ViewportBounds[1] - m_ViewportBounds[0]), interactive);
+						const auto* state = FindViewportState(m_GameViewport);
+						if (state)
+						{
+							const bool interactive = IsPlaying() && m_PlayPointerEnabled && !m_PlayHost.IsPointerCaptured();
+							Gameplay::InputSystem::SetViewport(*gameScene, state->m_ViewportBounds[0] * state->m_ViewportScale,
+								(state->m_ViewportBounds[1] - state->m_ViewportBounds[0]) * state->m_ViewportScale, interactive);
+						}
 					}
 					m_PlayHost.Tick(ts, /*render=*/false);
 					// Pump() may have committed a level change during Tick. Keep the
@@ -981,104 +853,7 @@ void EditorLayer::OnUpdate(Timestep ts){
 
 		}
 
-		Entity selectedEntity = m_SelectedEntity;
-		if (!selectedEntity.IsValid() || selectedEntity.GetScene() != m_ActiveScene.get() ||
-			m_ActiveScene->IsPendingDestroy(selectedEntity))
-		{
-			if (selectedEntity.IsValid() && std::getenv("WLD_TRACE_UI"))
-			{
-				static int traced = 0;
-				if (traced < 12)
-				{
-					++traced;
-					WLD_CORE_INFO("[ui] selection cleared: valid={0} entityScene={1} activeScene={2} pendingDestroy={3}",
-						1,
-						static_cast<const void*>(selectedEntity.GetScene()),
-						static_cast<const void*>(m_ActiveScene.get()),
-						m_ActiveScene->IsPendingDestroy(selectedEntity) ? 1 : 0);
-				}
-			}
-			m_SelectedEntity = {};
-			selectedEntity = {};
-		}
-		else if (!selectedEntity.HasComponent<TransformComponent>())
-			selectedEntity = {}; // Keep Inspector selection, but omit the renderer's outline.
-
-		const ViewportSceneCamera viewportCamera = ResolveViewportSceneCamera();
-		if (viewportCamera.CameraPtr == nullptr)
-			return;
-		const Camera* renderCamera = viewportCamera.CameraPtr;
-		const glm::mat4 renderCameraTransform = viewportCamera.Transform;
-
-		m_RendererOptions.ShowGrid = (m_SceneState != SceneState::Play) && m_ShowReferenceGrid;
-		m_RendererOptions.ShowSelectionOutline = (m_SceneState != SceneState::Play);
-		m_RendererOptions.ShowDebugColliders = (m_SceneState != SceneState::Play);
-		m_RendererOptions.ShowDebugLights = (m_SceneState != SceneState::Play);
-		const bool anyNavRequested = (m_SceneState != SceneState::Play) && (
-			ViewportPanel::IsNavMeshVisible() ||
-			NavMeshPanel::ShowPolygons ||
-			NavMeshPanel::ShowPaths ||
-			NavMeshPanel::ShowObstacles ||
-			NavMeshPanel::ShowOffMeshLinks ||
-			NavMeshPanel::ShowAreaCosts);
-		m_RendererOptions.ShowNavMesh = anyNavRequested;
-		m_RendererOptions.ShowNavPolygons = NavMeshPanel::ShowPolygons;
-		m_RendererOptions.ShowNavPaths = NavMeshPanel::ShowPaths;
-		m_RendererOptions.ShowNavObstacles = NavMeshPanel::ShowObstacles;
-		m_RendererOptions.ShowNavOffMeshLinks = NavMeshPanel::ShowOffMeshLinks;
-		m_RendererOptions.ShowNavAreaCosts = NavMeshPanel::ShowAreaCosts;
-		m_RendererOptions.FillNavPolygons = NavMeshPanel::FillPolygons;
-		const Editor::EditorPreferencesData& prefs = Editor::EditorPreferences::Get().Data();
-		m_RendererOptions.ShowEditorWireframes = (m_SceneState != SceneState::Play);
-		m_RendererOptions.ShowColliderOutlines = prefs.ViewportColliderOutlinesEnabled;
-		m_RendererOptions.ShowAllColliders = prefs.ViewportColliderOutlinesAll;
-		m_RendererOptions.ShowAllLights = prefs.ViewportLightRangesAll;
-		m_RendererOptions.ShowAllAudio = ViewportPanel::IsAllAudioGizmosVisible() || (std::getenv("WLD_AUDIO_DEBUG") != nullptr);
-		m_RendererOptions.ShowLocalWindAll = (m_Shell.GetEditorToolMode() == EditorToolMode::Foliage);
-		m_RendererOptions.ShowWorldPartition = ViewportPanel::IsWorldPartitionVisible();
-		m_RendererOptions.ShowOctreeBounds = ViewportPanel::IsOctreeBoundsVisible();
-		m_RendererOptions.ShowMeshletClusters = ViewportPanel::IsMeshletClustersVisible();
-		m_RendererOptions.ShowPhysicsDebug = (std::getenv("WLD_PHYSICS_DEBUG") != nullptr)
-			|| (m_ActiveScene && m_ActiveScene->GetWorldSettings().PhysicsDebug);
-		const Level::LevelPartitionSettings partSettings = m_Shell.GetLevelPartitionSettings();
-		m_RendererOptions.PartitionGridCellSize = partSettings.GridCellSize;
-		m_RendererOptions.PartitionGridPlane = static_cast<uint8_t>(partSettings.GridPlane);
-		m_RendererOptions.OverlayUiScale = Wui::UiScale();
-		const Wui::WuiTheme& uiTheme = Wui::CurrentTheme();
-		m_RendererOptions.OverlayPalette.Warning = { uiTheme.Warning.R, uiTheme.Warning.G, uiTheme.Warning.B, uiTheme.Warning.A };
-		m_RendererOptions.OverlayPalette.Accent  = { uiTheme.Accent.R,  uiTheme.Accent.G,  uiTheme.Accent.B,  uiTheme.Accent.A };
-		m_RendererOptions.OverlayPalette.Success = { uiTheme.Success.R, uiTheme.Success.G, uiTheme.Success.B, uiTheme.Success.A };
-		m_RendererOptions.OverlayPalette.Info    = { uiTheme.Info.R,    uiTheme.Info.G,    uiTheme.Info.B,    uiTheme.Info.A };
-		m_RendererOptions.OverlayPalette.Border  = { uiTheme.Border.R,  uiTheme.Border.G,  uiTheme.Border.B,  uiTheme.Border.A };
-
-		static const bool hasAutomatedSceneCaptureOrPick =
-			std::getenv("WLD_HEADLESS") != nullptr
-			|| std::getenv("WLD_CAPTURE_PATH") != nullptr
-			|| std::getenv("WLD_CAPTURE_PREVIEW") != nullptr
-			|| std::getenv("WLD_PICK_AT") != nullptr
-			|| std::getenv("WLD_PICK_SELFTEST") != nullptr
-			|| std::getenv("WLD_SCREEN_CAPTURE_DIR") != nullptr;
-		const bool skipHiddenViewportRender =
-			m_SceneState == SceneState::Edit
-			&& m_HasValidSceneImage
-			&& m_Shell.HasUiRenderedOnce()
-			&& !m_Shell.IsViewportRendered()
-			&& !hasAutomatedSceneCaptureOrPick;
-		if (!skipHiddenViewportRender)
-		{
-		LayerTimingScope sceneRenderScope(LayerTimingState().SceneRender);
-		auto materialPreview = m_Shell.BeginFloatingMaterialPreview();
-		m_SceneRenderer->BeginScene(m_ActiveScene.get(), m_RendererOptions);
-		m_SceneRenderer->SetDeltaSeconds(m_LastDeltaSeconds);
-		const Entity outlineEntity = (m_SceneState != SceneState::Play) ? selectedEntity : Entity {};
-		m_SceneRenderer->SubmitScene(*renderCamera, renderCameraTransform, outlineEntity);
-		m_SceneRenderer->EndScene();
-		materialPreview.reset();
-		if (m_CameraPreviewEnabled && m_SceneState != SceneState::Play)
-			RenderCameraPreview();
-		m_HasRenderedScene = true;
-		m_HasValidSceneImage = true;
-		}
+		RenderWorkspaceViewports();
 		CaptureFrameIfRequested();
 		RunPickCheck();
 		if (const char* selectEnv = std::getenv("WLD_SELECT_HANDLE"))
@@ -1112,6 +887,117 @@ void EditorLayer::OnUpdate(Timestep ts){
 		}
 	}
 
+
+void EditorLayer::RenderWorkspaceViewports()
+{
+		static const bool hasAutomatedSceneCaptureOrPick =
+			std::getenv("WLD_HEADLESS") != nullptr
+			|| std::getenv("WLD_CAPTURE_PATH") != nullptr
+			|| std::getenv("WLD_CAPTURE_PREVIEW") != nullptr
+			|| std::getenv("WLD_PICK_AT") != nullptr
+			|| std::getenv("WLD_PICK_SELFTEST") != nullptr
+			|| std::getenv("WLD_SCREEN_CAPTURE_DIR") != nullptr;
+		// The first visible camera owns extraction and scene-wide diagnostics.
+		// Keep this order stable when a different panel merely receives focus.
+		Ref<SceneRenderer> source;
+		const auto draw = [&](const std::string& id)
+		{
+			auto* state = FindViewportState(id);
+			if (!state || !state->m_SceneRenderer) return;
+			if (!state->m_ViewportVisible && (id != m_CommandViewport ||
+				(m_Shell.HasUiRenderedOnce() && !hasAutomatedSceneCaptureOrPick))) return;
+			BindViewportState(id);
+			if (RenderBoundViewport(source.get()) && !source) source = m_SceneRenderer;
+		};
+		if (!m_GameViewport.empty()) draw(m_GameViewport);
+		for (const auto& [id, unused] : m_WorkspaceViewports)
+			if (id != m_GameViewport) draw(id);
+		BindViewportState(m_CommandViewport);
+}
+
+bool EditorLayer::RenderBoundViewport(const SceneRenderer* source)
+{
+		Entity selectedEntity = m_SelectedEntity;
+		if (!selectedEntity.IsValid() || selectedEntity.GetScene() != m_ActiveScene.get() ||
+			m_ActiveScene->IsPendingDestroy(selectedEntity))
+		{
+			if (selectedEntity.IsValid() && std::getenv("WLD_TRACE_UI"))
+			{
+				static int traced = 0;
+				if (traced < 12)
+				{
+					++traced;
+					WLD_CORE_INFO("[ui] selection cleared: valid={0} entityScene={1} activeScene={2} pendingDestroy={3}",
+						1,
+						static_cast<const void*>(selectedEntity.GetScene()),
+						static_cast<const void*>(m_ActiveScene.get()),
+						m_ActiveScene->IsPendingDestroy(selectedEntity) ? 1 : 0);
+				}
+			}
+			m_SelectedEntity = {};
+			selectedEntity = {};
+		}
+		else if (!selectedEntity.HasComponent<TransformComponent>())
+			selectedEntity = {}; // Keep Inspector selection, but omit the renderer's outline.
+
+		const ViewportSceneCamera viewportCamera = ResolveViewportSceneCamera();
+		if (viewportCamera.CameraPtr == nullptr)
+			return false;
+		const Camera* renderCamera = viewportCamera.CameraPtr;
+		const glm::mat4 renderCameraTransform = viewportCamera.Transform;
+
+		const bool gameView = IsPlaying() && IsCurrentGameViewport();
+		auto* panel = dynamic_cast<ViewportPanel*>(m_Shell.FindEditorPanel(m_BoundViewport));
+		m_RendererOptions.ShowGrid = (!gameView) && m_ShowReferenceGrid;
+		m_RendererOptions.ShowSelectionOutline = (!gameView);
+		m_RendererOptions.ShowDebugColliders = (!gameView);
+		m_RendererOptions.ShowDebugLights = (!gameView);
+		m_RendererOptions.ShowNavMesh = !gameView && (!panel || panel->IsNavMeshVisible());
+		m_RendererOptions.ShowNavPolygons = NavMeshPanel::ShowPolygons;
+		m_RendererOptions.ShowNavPaths = NavMeshPanel::ShowPaths;
+		m_RendererOptions.ShowNavObstacles = NavMeshPanel::ShowObstacles;
+		m_RendererOptions.ShowNavOffMeshLinks = NavMeshPanel::ShowOffMeshLinks;
+		m_RendererOptions.ShowNavAreaCosts = NavMeshPanel::ShowAreaCosts;
+		m_RendererOptions.FillNavPolygons = NavMeshPanel::FillPolygons;
+		const Editor::EditorPreferencesData& prefs = Editor::EditorPreferences::Get().Data();
+		m_RendererOptions.ShowEditorWireframes = (!gameView);
+		m_RendererOptions.ShowColliderOutlines = prefs.ViewportColliderOutlinesEnabled;
+		m_RendererOptions.ShowAllColliders = prefs.ViewportColliderOutlinesAll;
+		m_RendererOptions.ShowAllLights = prefs.ViewportLightRangesAll;
+		m_RendererOptions.ShowAllAudio = (panel && panel->IsAllAudioGizmosVisible()) || (std::getenv("WLD_AUDIO_DEBUG") != nullptr);
+		m_RendererOptions.ShowLocalWindAll = (m_Shell.GetEditorToolMode() == EditorToolMode::Foliage);
+		m_RendererOptions.ShowWorldPartition = (panel && panel->IsWorldPartitionVisible());
+		m_RendererOptions.ShowOctreeBounds = (panel && panel->IsOctreeBoundsVisible());
+		m_RendererOptions.ShowMeshletClusters = (panel && panel->IsMeshletClustersVisible());
+		m_RendererOptions.ShowPhysicsDebug = (std::getenv("WLD_PHYSICS_DEBUG") != nullptr)
+			|| (m_ActiveScene && m_ActiveScene->GetWorldSettings().PhysicsDebug);
+		const Level::LevelPartitionSettings partSettings = m_Shell.GetLevelPartitionSettings();
+		m_RendererOptions.PartitionGridCellSize = partSettings.GridCellSize;
+		m_RendererOptions.PartitionGridPlane = static_cast<uint8_t>(partSettings.GridPlane);
+		m_RendererOptions.OverlayUiScale = m_ViewportScale;
+		if (panel) panel->ApplyDisplayOptions(*m_SceneRenderer, m_RendererOptions, gameView);
+		const Wui::WuiTheme& uiTheme = Wui::CurrentTheme();
+		m_RendererOptions.OverlayPalette.Warning = { uiTheme.Warning.R, uiTheme.Warning.G, uiTheme.Warning.B, uiTheme.Warning.A };
+		m_RendererOptions.OverlayPalette.Accent  = { uiTheme.Accent.R,  uiTheme.Accent.G,  uiTheme.Accent.B,  uiTheme.Accent.A };
+		m_RendererOptions.OverlayPalette.Success = { uiTheme.Success.R, uiTheme.Success.G, uiTheme.Success.B, uiTheme.Success.A };
+		m_RendererOptions.OverlayPalette.Info    = { uiTheme.Info.R,    uiTheme.Info.G,    uiTheme.Info.B,    uiTheme.Info.A };
+		m_RendererOptions.OverlayPalette.Border  = { uiTheme.Border.R,  uiTheme.Border.G,  uiTheme.Border.B,  uiTheme.Border.A };
+
+		LayerTimingScope sceneRenderScope(LayerTimingState().SceneRender);
+		auto materialPreview = m_Shell.BeginFloatingMaterialPreview();
+		if (source) m_SceneRenderer->BeginSecondaryScene(m_ActiveScene.get(), m_RendererOptions, *source);
+		else m_SceneRenderer->BeginScene(m_ActiveScene.get(), m_RendererOptions);
+		m_SceneRenderer->SetDeltaSeconds(m_LastDeltaSeconds);
+		const Entity outlineEntity = (!gameView) ? selectedEntity : Entity {};
+		m_SceneRenderer->SubmitScene(*renderCamera, renderCameraTransform, outlineEntity);
+		m_SceneRenderer->EndScene();
+		materialPreview.reset();
+		if (m_CameraPreviewEnabled && !gameView)
+			RenderCameraPreview();
+		m_HasRenderedScene = true;
+		m_HasValidSceneImage = true;
+		return true;
+}
 
 void EditorLayer::CaptureFrameIfRequested(){
 		static const auto startTime = std::chrono::steady_clock::now();
@@ -1341,7 +1227,7 @@ void EditorLayer::OnUiFrame(){
 
 		static Wui::WuiRhiBackend wuiBackend;
 
-		if (Application::HasInstance() && Application::Get().IsMinimized())
+		if (Application::HasInstance() && !Application::Get().ShouldUpdateLayers())
 			return;
 
 		Application::Get().GetWindow().MakeCurrent();
@@ -1354,42 +1240,29 @@ void EditorLayer::OnUiFrame(){
 		World::TextureLibrary::Get().PumpCompletions(6);
 
 		Wui::WuiInputState input;
-		if (wuiBackend.BeginFrame(input))
+		m_GameUiDrawn = false;
+		for (auto& [id, unused] : m_WorkspaceViewports)
+			FindViewportState(id)->m_ViewportVisible = false;
+		const bool drawMain = !Application::Get().IsMinimized() && !Application::Get().IsMainWindowDormant() &&
+			Application::Get().GetWindow().CanPresent();
+		Wui::ScopedWindowDpi dpi(Application::Get().GetWindow().GetPlatformWindowHandle());
+		if (!drawMain)
 		{
-			const bool cursorLocked = Application::HasInstance() && Application::Get().GetWindow().IsCursorLocked();
-			const bool isNavigating = IsFlyNavigating();
-			if (cursorLocked || isNavigating)
-			{
-				input.MousePos = { -10000.0f, -10000.0f };
-				input.Wheel = 0.0f;
-				for (int button = 0; button < 3; ++button)
-				{
-					input.MouseDown[button] = false;
-					input.MouseClicked[button] = false;
-					input.MouseReleased[button] = false;
-					input.MouseDoubleClicked[button] = false;
-				}
-			}
-			Wui::WuiScriptedInput::Get().Apply(m_UiHost.WindowKey(), input);
-			if (m_GameUiRouted && m_GameUiOwnsKeyboard)
+			Wui::WuiTextFocus::Get().ReleaseContext(&m_WuiContext);
+			Wui::WuiAccessibility::Get().ClearWindow(m_WuiContext.WindowKey());
+			Wui::WuiScriptedInput::Get().ClearWindow(m_WuiContext.WindowKey());
+		}
+		const bool mainFrame = drawMain && wuiBackend.BeginFrame(input);
+		if (mainFrame)
+		{
+			if (Application::Get().GetWindow().IsCursorLocked())
+				UiPlatformInputSampler::SuppressPointer(input);
+			Wui::WuiScriptedInput::Get().Apply(m_WuiContext.WindowKey(), input);
+			if (m_GameUiRouted && m_GameUiOwnsKeyboard && m_UiHost.WindowKey() == m_WuiContext.WindowKey())
 				UiPlatformInputSampler::SuppressKeyboard(input);
 			m_WuiContext.BeginFrame(input);
 			if (Wui::WuiTextureRegistry::Get().Generation() != m_UiTextureGeneration)
 				RegisterUiTextures();
-			if (m_SceneRenderer && m_SceneRenderer->GetColorTexture())
-			{
-				if (!m_SceneTextureId)
-					m_SceneTextureId = Wui::WuiTextureRegistry::Get().Register(m_SceneRenderer->GetColorTexture());
-				else
-					Wui::WuiTextureRegistry::Get().Update(m_SceneTextureId, m_SceneRenderer->GetColorTexture());
-			}
-			if (m_CameraPreviewEnabled && m_PreviewRenderer && m_PreviewRenderer->GetColorTexture())
-			{
-				if (!m_PreviewTextureId)
-					m_PreviewTextureId = Wui::WuiTextureRegistry::Get().Register(m_PreviewRenderer->GetColorTexture());
-				else
-					Wui::WuiTextureRegistry::Get().Update(m_PreviewTextureId, m_PreviewRenderer->GetColorTexture());
-			}
 			{
 				static const char* openAt = std::getenv("WLD_OPEN_MATERIAL_AT");
 				static const char* openPath = std::getenv("WLD_OPEN_MATERIAL_PATH");
@@ -1405,7 +1278,6 @@ void EditorLayer::OnUiFrame(){
 			}
 			const double beginEnd = timingEnabled ? LayerTimingNowMs() : 0.0;
 			m_Shell.OnRender(m_WuiContext);
-			DrawPlayModeGameUi(m_WuiContext, input);
 			m_WuiContext.EndFrame();
 			const double shellEnd = timingEnabled ? LayerTimingNowMs() : 0.0;
 			m_WuiPresentationCount = Renderer::PresentedUiCount();
@@ -1422,12 +1294,21 @@ void EditorLayer::OnUiFrame(){
 				timing.WuiRender += LayerTimingNowMs() - shellEnd;
 			}
 		}
-		else if (m_UiHost.Enabled())
+		else
 		{
-			m_UiHost.CancelInput();
-			m_UiHost.ClearSurface();
+			// Preserve the shell's per-frame lifecycle without polling or
+			// acquiring a presentation target for the dormant host.
+			UiPlatformInputSampler::SuppressPointer(input);
+			input.ViewportSize = {};
+			m_WuiContext.BeginFrame(input);
+			if (Wui::WuiTextureRegistry::Get().Generation() != m_UiTextureGeneration)
+				RegisterUiTextures();
+			m_Shell.RenderAuxiliaryWorkspaces(m_WuiContext);
+			m_WuiContext.EndFrame();
+			m_WuiContext.PresentFrame(false);
 		}
-		wuiBackend.EndFrame(m_WuiContext.Cursor());
+		if (!m_GameUiDrawn && (IsPlaying() || IsSimulating())) ReleasePlayCapture();
+		if (drawMain) wuiBackend.EndFrame(m_WuiContext.Cursor());
 		LayerTimingFlush();
 
 		// WeMcp can keep an empty editor alive for an entire desktop session.
@@ -1453,28 +1334,28 @@ EditorLayer::ViewportSceneCamera EditorLayer::ResolveViewportSceneCamera(){
 		result.CameraPtr = &m_ViewportCamera3D;
 		result.Transform = glm::inverse(m_EditorCamera3D.GetViewMatrix());
 
-		if (m_SceneState == SceneState::Play && !m_ScenePaused && m_ActiveScene)
+		if (m_SceneState == SceneState::Play && IsCurrentGameViewport() && !m_ScenePaused && m_ActiveScene)
 		{
 			Entity cameraEntity = m_ActiveScene->GetPrimaryCameraEntity();
 			if (!cameraEntity.IsValid() || m_ActiveScene->IsPendingDestroy(cameraEntity) ||
 				!cameraEntity.HasComponent<CameraComponent>() || !cameraEntity.HasComponent<TransformComponent>())
 				return {};
 			result.CameraPtr = &m_ActiveScene->GetCameraView(static_cast<entt::entity>(cameraEntity));
-			result.Transform = cameraEntity.GetComponent<TransformComponent>().GetLocalMatrix();
+			result.Transform = EntityWorldMatrix(cameraEntity);
 		}
 		return result;
 	}
 
 
-void EditorLayer::DrawPlayModeGameUi(Wui::WuiContext& ctx, const Wui::WuiInputState& input){
+void EditorLayer::DrawPlayModeGameUi(Wui::WuiContext& ctx, const Wui::WuiInputState&){
 		if (m_SceneState != SceneState::Play && m_SceneState != SceneState::Simulate)
 			return;
 
-		const Wui::WuiRect panelRect = m_Shell.ViewportRect();
 		const glm::vec2 origin { m_ViewportBounds[0].x, m_ViewportBounds[0].y };
 		const glm::vec2 size { m_ViewportBounds[1].x - m_ViewportBounds[0].x,
 			m_ViewportBounds[1].y - m_ViewportBounds[0].y };
-		if (!m_Shell.IsViewportRendered() || panelRect.W <= 0 || panelRect.H <= 0 || size.x <= 0 || size.y <= 0)
+		const Wui::WuiRect panelRect { origin.x, origin.y, size.x, size.y };
+		if (!IsCurrentGameViewport() || size.x <= 0 || size.y <= 0)
 		{
 			m_UiHost.CancelInput();
 			m_UiHost.ClearSurface();
@@ -1492,8 +1373,7 @@ void EditorLayer::DrawPlayModeGameUi(Wui::WuiContext& ctx, const Wui::WuiInputSt
 			// Immediate script UI is below the document. Its custom controls can
 			// read raw input directly, so masking only Wui::IsClicked is insufficient.
 			const auto saved = ctx.Input();
-			if (m_GameUiRouted)
-				ctx.Input() = m_UnclaimedUiInput;
+			ctx.Input() = m_GameUiRouted ? m_UnclaimedUiInput : m_GameUiInput;
 			ctx.ClearPointerClickConsumed(0);
 			ctx.SetScriptUiOrigin(origin);
 			ScriptEngine::DrawScriptUi(*m_ActiveScene, ctx);
@@ -1539,7 +1419,7 @@ void EditorLayer::DrawPlayModeGameUi(Wui::WuiContext& ctx, const Wui::WuiInputSt
 				UI::UiBindingContext { bindingScene, Gameplay::GameApp::TryGet() },
 				bindingScene != nullptr ? bindingScene->CurrentWorldTick() : 0);
 		}
-		m_UiHost.DrawFrame(ctx, m_GameUiRouted ? m_GameUiInput : input);
+		m_UiHost.DrawFrame(ctx, m_GameUiInput);
 	}
 
 
@@ -1574,152 +1454,19 @@ void EditorLayer::OnEvent(Event& event){
 		WLD_TRACE_FUNCTION();
 		if (event.GetEventType() == EventType::WindowLostFocus)
 		{
-			auto& context = m_Shell.WuiContextRef();
+			auto& context = m_WuiContext;
 			context.CloseAllPopups();
 			context.SetFocus(0);
-			Wui::WuiTextFocus::Get().BeginContextFrame(&context);
+			Wui::WuiTextFocus::Get().ReleaseContext(&context);
+			if (m_PlayCaptureWindow == "main") ReleasePlayCapture();
+			for (auto& [id, unused] : m_WorkspaceViewports)
+			{
+				auto& state = *FindViewportState(id);
+				if (state.m_ViewportWindow == "main") CancelViewportNavigation(state);
+			}
 		}
 
-		const bool isNavigating = (m_Viewport3DDragging != Viewport3DDrag::None);
-		if (m_SceneState != SceneState::Play && (isNavigating || m_ViewportHovered))
-		{
-			EventDispatcher cameraDispatcher(event);
-			cameraDispatcher.Dispatch<MouseButtonPressedEvent>([this](MouseButtonPressedEvent& e)
-			{
-				if (m_Viewport3DDragging == Viewport3DDrag::Orbit)
-				{
-					return true;
-				}
-				const bool spacePressed = Input::IsKeyPressed(KeyCodes::Space);
-				const bool altPressed = Input::IsKeyPressed(KeyCodes::LeftAlt) || Input::IsKeyPressed(KeyCodes::RightAlt);
-				if (e.GetMouseButton() == 0 && spacePressed)
-				{
-					m_Viewport3DDragging = Viewport3DDrag::Pan;
-					return true;
-				}
-				if (m_EditorCamera3D.Is2DMode())
-				{
-					m_Viewport3DDragging = (e.GetMouseButton() == 1 || e.GetMouseButton() == 2)
-						? Viewport3DDrag::Pan : Viewport3DDrag::None;
-				}
-				else
-				{
-					if (altPressed && e.GetMouseButton() == 0)
-					{
-						// Industry standard shortcut: Alt + Left Mouse Button for Orbit rotation
-						m_Viewport3DDragging = Viewport3DDrag::Orbit;
-					}
-					else if (altPressed && e.GetMouseButton() == 2)
-					{
-						m_Viewport3DDragging = Viewport3DDrag::Pan;
-					}
-					else
-					{
-						m_Viewport3DDragging = e.GetMouseButton() == 1
-							? Viewport3DDrag::Orbit
-							: (e.GetMouseButton() == 2 ? Viewport3DDrag::Pan : Viewport3DDrag::None);
-					}
-				}
-				if (m_Viewport3DDragging != Viewport3DDrag::None)
-				{
-					m_ViewportFocused = true;
-				}
-				if (m_Viewport3DDragging == Viewport3DDrag::Orbit)
-				{
-					auto& win = Application::Get().GetWindow();
-					if (!win.IsCursorLocked())
-					{
-						m_FlyAnchorMousePos = { Input::GetMouseX(), Input::GetMouseY() };
-						win.SetCursorLocked(true);
-						m_Viewport3DLastMouse = m_FlyAnchorMousePos;
-						Wui::WuiRhiBackend::ResetMouseState();
-					}
-					return true;
-				}
-				return false;
-			});
-			cameraDispatcher.Dispatch<MouseButtonReleasedEvent>([this](MouseButtonReleasedEvent& e)
-			{
-				if (e.GetMouseButton() == 1 || (e.GetMouseButton() == 0 && m_Viewport3DDragging == Viewport3DDrag::Orbit))
-				{
-					auto& win = Application::Get().GetWindow();
-					if (win.IsCursorLocked())
-					{
-						win.SetCursorLocked(false);
-						win.SetCursorPosition(m_FlyAnchorMousePos.x, m_FlyAnchorMousePos.y);
-						m_Viewport3DLastMouse = m_FlyAnchorMousePos;
-						Wui::WuiRhiBackend::FeedMouseMove(m_FlyAnchorMousePos.x, m_FlyAnchorMousePos.y);
-						Wui::WuiRhiBackend::ResetMouseState();
-					}
-					m_Viewport3DDragging = Viewport3DDrag::None;
-					return true;
-				}
-				if (m_Viewport3DDragging == Viewport3DDrag::Orbit)
-				{
-					return true;
-				}
-				if (m_Viewport3DDragging != Viewport3DDrag::None)
-				{
-					m_Viewport3DDragging = Viewport3DDrag::None;
-					return true;
-				}
-				return false;
-			});
-			cameraDispatcher.Dispatch<MouseMovedEvent>([this](MouseMovedEvent& e)
-			{
-				const float dx = e.GetX() - m_Viewport3DLastMouse.x;
-				const float dy = e.GetY() - m_Viewport3DLastMouse.y;
-				m_Viewport3DLastMouse = { e.GetX(), e.GetY() };
-				if (m_Viewport3DDragging == Viewport3DDrag::Orbit)
-				{
-					constexpr float kSensitivity = 0.18f;
-					const bool altPressed = Input::IsKeyPressed(KeyCodes::LeftAlt) || Input::IsKeyPressed(KeyCodes::RightAlt);
-					if (altPressed)
-					{
-						const float deltaYaw = dx * kSensitivity;
-						const float deltaPitch = dy * kSensitivity;
-						m_EditorCamera3D.Orbit(deltaYaw, deltaPitch);
-					}
-					else
-					{
-						const float deltaYaw = dx * kSensitivity;
-						const float deltaPitch = dy * kSensitivity;
-						m_EditorCamera3D.RotateInPlace(deltaYaw, deltaPitch);
-					}
-					return true;
-				}
-				else if (m_Viewport3DDragging == Viewport3DDrag::Pan)
-				{
-					const float uiScale = Wui::UiScale() > 0.0f ? Wui::UiScale() : 1.0f;
-					const float viewportHeight = m_ViewportSize.y > 1.0f
-						? m_ViewportSize.y
-						: static_cast<float>(Application::Get().GetWindow().GetHeight()) / uiScale;
-					const float viewportHeightWorld = m_EditorCamera3D.IsOrthographic()
-						? m_EditorCamera3D.GetOrthographicSize()
-						: (2.0f * m_EditorCamera3D.GetDistance() * std::tan(glm::radians(m_EditorCamera3D.GetFOV()) * 0.5f));
-					const float unitsPerDesignUnit = kPanUnitsPerViewportHeight
-						* viewportHeightWorld / std::max(viewportHeight, 1.0f);
-					const float panDx = -dx / uiScale * unitsPerDesignUnit;
-					const float panDy = -dy / uiScale * unitsPerDesignUnit;
-					m_EditorCamera3D.Pan(panDx, panDy);
-					return true;
-				}
-				return false;
-			});
-			cameraDispatcher.Dispatch<MouseScrolledEvent>([this](MouseScrolledEvent& e)
-			{
-				if (m_Viewport3DDragging == Viewport3DDrag::Orbit)
-				{
-					const float delta = e.GetYOffset();
-					m_FlySpeedScale = std::clamp(m_FlySpeedScale * (1.0f + delta * 0.15f), 0.1f, 10.0f);
-					m_FlySpeedFeedbackTimer = 2.5f;
-					return true;
-				}
-				m_EditorCamera3D.Dolly(-e.GetYOffset() * 0.6f);
-				return false;
-			});
-		}
-
+		// Camera navigation is driven by the owning WUI panel, including floats.
 		EventDispatcher dispatcher(event);
 
 		dispatcher.Dispatch<WindowCloseEvent>(WLD_BIND_EVENT_FN(EditorLayer::OnWindowClose));
@@ -1740,7 +1487,7 @@ bool EditorLayer::OnWindowClose(WindowCloseEvent& e){
 			e.m_Handled = true;
 			return true;
 		}
-		CloseAction();
+		if (!m_Shell.CloseInitialWorkspace()) CloseAction();
 		e.m_Handled = true;
 		return true;
 	}

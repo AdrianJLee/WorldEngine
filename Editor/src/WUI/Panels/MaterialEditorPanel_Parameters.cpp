@@ -517,7 +517,7 @@ void MaterialEditorPanel::DrawPublicParameter(Wui::WuiContext& ctx, PanelHost& h
 		{
 			if (texture) CommitTextureOverride(host, m_Material, MaterialField::Count, name, row.Value, std::nullopt);
 			else m_Material->RevertParam(name);
-			ctx.DiscardNumericDrafts(ctx.CurrentEditBinding()[0], PanelTargets::Id(m_PanelId), id);
+			ctx.DiscardNumericDrafts(ctx.CurrentEditBinding()[0], PanelTargets::Id(ViewId()), id);
 			Wui::DiscardResetDraft(ctx, id);
 		}
 		else if (reset && ctx.IsHovered(field.Reset))
@@ -654,7 +654,7 @@ void MaterialEditorPanel::DrawParameterRow(Wui::WuiContext& ctx, PanelHost& host
 			options.Extensions = ".slang";
 			options.Enabled = !IsLocalMaterial() && !locked;
 			options.AcceptPath = [](const std::string& path) { return !IsMaterialLibraryShaderPath(path); };
-			options.Owner = m_PanelId + "/" + m_Path + "/" + std::to_string(m_Material->GetRevision());
+			options.Owner = ViewId() + "/" + m_Path + "/" + std::to_string(m_Material->GetRevision());
 			options.Tooltip = rowDoc;
 			options.EmptyLabel = Wui::Tr("panel.material.fields.builtin", "Built-in");
 			options.ValidateCommit = [&](const std::string& path)
@@ -768,21 +768,34 @@ void MaterialEditorPanel::DrawParameterRow(Wui::WuiContext& ctx, PanelHost& host
 		}
 		else if (row.Key == "name" && !IsLocalMaterial())
 		{
-			if (m_SyncNameBuffer || !m_FieldNamePending)
+			if (!m_FieldNamePending && (m_SyncNameBuffer || m_NameBaseline != desc.Name || m_NameBuffer != desc.Name))
 			{
-				m_NameBuffer = desc.Name;
+				m_NameBaseline = m_NameBuffer = desc.Name;
 				m_SyncNameBuffer = false;
 			}
 			Wui::TextFieldA11y a11y { row.Label, row.Label };
 			bool cancelled = false;
 			if (Wui::TextField(ctx, controlId, controlRect, m_NameBuffer, theme, &cancelled, &a11y))
 			{
-				MaterialDesc updated = desc;
-				updated.Name = m_NameBuffer;
-				applyEdit([&] { m_Material->SetDesc(updated); });
+				if (m_NameBaseline != desc.Name && m_NameBuffer != desc.Name)
+				{
+					// Recheck on the next explicit submit. A second concurrent
+					// change requires another decision, even after a comparison.
+					m_NameBaseline = desc.Name;
+					m_Status = Wui::Tr("panel.material.fields.name_conflict",
+						"Name changed elsewhere. Enter again to replace it, or Esc to keep the current name.") + "  " + desc.Name;
+					m_StatusIsError = true;
+					ctx.SetFocus(controlId);
+				}
+				else
+				{
+					MaterialDesc updated = desc;
+					updated.Name = m_NameBuffer;
+					applyEdit([&] { m_Material->SetDesc(updated); });
+				}
 			}
-			if (cancelled) m_NameBuffer = desc.Name;
-			m_FieldNamePending = m_NameBuffer != desc.Name;
+			if (cancelled) m_NameBuffer = m_Material->GetDesc().Name;
+			m_FieldNamePending = m_NameBuffer != m_Material->GetDesc().Name;
 		}
 		if (row.HasReset && !row.ReadOnly)
 		{
@@ -815,7 +828,7 @@ void MaterialEditorPanel::DrawParameterRow(Wui::WuiContext& ctx, PanelHost& host
 				else if (textureRow) CommitTextureOverride(host, m_Material, row.Field, {}, row.Value, std::nullopt);
 				else SetFieldToDefault(row.Key);
 				if (row.Key == "name") { m_SyncNameBuffer = true; m_FieldNamePending = false; }
-				ctx.DiscardNumericDrafts(ctx.CurrentEditBinding()[0], PanelTargets::Id(m_PanelId), controlId);
+				ctx.DiscardNumericDrafts(ctx.CurrentEditBinding()[0], PanelTargets::Id(ViewId()), controlId);
 				Wui::DiscardResetDraft(ctx, controlId);
 			}
 			else if (showResetValues && !targetText.empty())
@@ -837,12 +850,12 @@ void MaterialEditorPanel::OpenFieldMenu(Wui::WuiContext& ctx, const std::string&
 	const std::string& group, const glm::vec2& position)
 {
 	m_FieldMenuTarget = m_Material;
-	m_FieldMenuPanel = m_PanelId;
+	m_FieldMenuPanel = ViewId();
 	m_FieldMenuRevision = m_Material->GetRevision();
 	m_FieldMenuKey = key;
 	m_FieldMenuGroup = group;
 	m_FieldMenuPoint = position;
-	ctx.OpenPopup(PanelTargets::Id("material.fields.menu/" + m_PanelId));
+	ctx.OpenPopup(PanelTargets::Id("material.fields.menu/" + ViewId()));
 }
 
 void MaterialEditorPanel::RevertParameterGroup(Wui::WuiContext& ctx, const std::string& group,
@@ -860,7 +873,7 @@ void MaterialEditorPanel::RevertParameterGroup(Wui::WuiContext& ctx, const std::
 			if (row.HasField) m_Material->RevertField(row.Field);
 			else if (IsParameter(row.Key)) m_Material->RevertParam(row.Key.substr(6));
 		}
-		ctx.DiscardNumericDrafts(ctx.CurrentEditBinding()[0], PanelTargets::Id(m_PanelId), PanelTargets::Id(row.ControlId));
+		ctx.DiscardNumericDrafts(ctx.CurrentEditBinding()[0], PanelTargets::Id(ViewId()), PanelTargets::Id(row.ControlId));
 	}
 	if (revision == m_Material->GetRevision()) return;
 	// RecordMaterialChange (or the local scene command) consumes the whole frame as one edit.
@@ -871,11 +884,11 @@ void MaterialEditorPanel::RevertParameterGroup(Wui::WuiContext& ctx, const std::
 
 void MaterialEditorPanel::DrawFieldMenu(Wui::WuiContext& ctx, PanelHost& host, const std::vector<RowPlan>& fields)
 {
-	const auto popup = PanelTargets::Id("material.fields.menu/" + m_PanelId);
+	const auto popup = PanelTargets::Id("material.fields.menu/" + ViewId());
 	if (!ctx.IsPopupOpen(popup)) return;
 	const auto found = std::find_if(fields.begin(), fields.end(),
 		[&](const RowPlan& row) { return row.Key == m_FieldMenuKey; });
-	if (m_FieldMenuPanel != m_PanelId || m_FieldMenuTarget.lock() != m_Material ||
+	if (m_FieldMenuPanel != ViewId() || m_FieldMenuTarget.lock() != m_Material ||
 		m_FieldMenuRevision != m_Material->GetRevision() || HasPanelModal() ||
 		(!m_FieldMenuKey.empty() && found == fields.end()))
 	{
@@ -947,7 +960,7 @@ void MaterialEditorPanel::DrawFieldMenu(Wui::WuiContext& ctx, PanelHost& host, c
 			else if (shader) m_Material->RevertShader();
 			else if (row.HasField) m_Material->RevertField(row.Field);
 			if (row.Key == "name") { m_SyncNameBuffer = true; m_FieldNamePending = false; }
-			ctx.DiscardNumericDrafts(ctx.CurrentEditBinding()[0], PanelTargets::Id(m_PanelId), PanelTargets::Id(row.ControlId));
+			ctx.DiscardNumericDrafts(ctx.CurrentEditBinding()[0], PanelTargets::Id(ViewId()), PanelTargets::Id(row.ControlId));
 		}
 	}
 	Wui::EndContextMenu(ctx, popup, panel, theme);
@@ -987,7 +1000,7 @@ void MaterialEditorPanel::DrawFieldIssues(Wui::WuiContext& ctx, const Wui::WuiRe
 		Wui::Tooltip(ctx, visible, entry.Text + "\n" +
 			Wui::Tr("panel.material.validation.item.tooltip", "Click to jump to this parameter."));
 		if (PanelTargets::Existing(ctx, id, visible, "validation-item", theme, true,
-			PanelTargets::Id(m_PanelId + "/" + entry.Field + "/" + entry.Text)).Activated)
+			PanelTargets::Id(ViewId() + "/" + entry.Field + "/" + entry.Text)).Activated)
 		{
 			m_Search.clear();
 			m_FieldFilter = 0;
@@ -1005,7 +1018,7 @@ float MaterialEditorPanel::DrawParameters(Wui::WuiContext& ctx, const Wui::WuiRe
 	if (!m_Material || rect.W < 32.0f || rect.H < kFieldHeight) return rect.H;
 	if (m_DiscardFieldDrafts)
 	{
-		ctx.DiscardNumericDrafts(ctx.CurrentEditBinding()[0], PanelTargets::Id(m_PanelId));
+		ctx.DiscardNumericDrafts(ctx.CurrentEditBinding()[0], PanelTargets::Id(ViewId()));
 		m_DiscardFieldDrafts = false;
 	}
 	const auto& theme = host.Theme();
@@ -1293,7 +1306,7 @@ float MaterialEditorPanel::DrawParameters(Wui::WuiContext& ctx, const Wui::WuiRe
 	const auto fieldContext = [&](const RowPlan& row, Wui::WuiRect target)
 	{
 		const auto context = PanelTargets::Press(ctx, row.ControlId + ".menu", target,
-			PanelTargets::Id(m_PanelId), 1);
+			PanelTargets::Id(ViewId()), 1);
 		const bool keyboard = ctx.Focus() == PanelTargets::Id(row.ControlId) && !ctx.IsTextInputActive() &&
 			(ctx.WasKeyPressed(KeyCodes::Menu) || (ctx.Input().Shift && ctx.WasKeyPressed(KeyCodes::F10)));
 		if (context.Pressed || keyboard)
@@ -1338,7 +1351,7 @@ float MaterialEditorPanel::DrawParameters(Wui::WuiContext& ctx, const Wui::WuiRe
 				if (overrides[group] && Wui::ResetDefaultButton(ctx, PanelTargets::Id("material.fields.revert." + group),
 					reset, !host.IsReadOnlyMode(), theme, resetLabel, hint))
 					OpenFieldMenu(ctx, {}, group, { reset.X, reset.Y + reset.H });
-				if (ctx.IsPopupOpen(PanelTargets::Id("material.fields.menu/" + m_PanelId)) && ctx.Tooltip() == hint)
+				if (ctx.IsPopupOpen(PanelTargets::Id("material.fields.menu/" + ViewId())) && ctx.Tooltip() == hint)
 					ctx.SetTooltip({});
 			}
 			if (group == shaderGroup && !m_Material->ShaderPath().empty() && !IsLocalMaterial())
@@ -1359,7 +1372,7 @@ float MaterialEditorPanel::DrawParameters(Wui::WuiContext& ctx, const Wui::WuiRe
 					kFieldHeight + textWidth + theme.Pad + Wui::ResetFieldWidth + 1.f);
 				const Wui::WuiRect box { header.X + header.W - w, y + (kSectionBar - kFieldHeight) * .5f, w, kFieldHeight };
 				header.W = std::max(0.f, header.W - w - theme.Pad);
-				const auto previous = ctx.SetEditBinding(ctx.CurrentEditBinding()[0], PanelTargets::Id(m_PanelId), 0);
+				const auto previous = ctx.SetEditBinding(ctx.CurrentEditBinding()[0], PanelTargets::Id(ViewId()), 0);
 				DrawParameterRow(ctx, host, theme, toggle, box.X, box.Y, box.W, false);
 				fieldContext(toggle, box);
 				ctx.SetEditBinding(previous);
@@ -1383,7 +1396,7 @@ float MaterialEditorPanel::DrawParameters(Wui::WuiContext& ctx, const Wui::WuiRe
 			Wui::Tooltip(ctx, header, title + "\n" + countText);
 			PanelTargets::Access(id, header, "section", title, !searching,
 				std::string(section.Expanded ? "expanded, " : "collapsed, ") + countText);
-			if (PanelTargets::Existing(ctx, id, header, "section", theme, !searching, PanelTargets::Id(m_PanelId)).Activated)
+			if (PanelTargets::Existing(ctx, id, header, "section", theme, !searching, PanelTargets::Id(ViewId())).Activated)
 			{
 				m_FieldChildExtent = 0.f;
 				isOpen(group) = !isOpen(group);
@@ -1408,7 +1421,7 @@ float MaterialEditorPanel::DrawParameters(Wui::WuiContext& ctx, const Wui::WuiRe
 				// A shader declaration change must not submit text from its old type, units or range.
 				const uint64_t range = decl ? PanelTargets::Id(m_Material->ShaderPath() + "/" + FormatMaterialParamAnnotation(*decl)) : 0;
 				// Keep the scene/prefab document key so its save guard sees incomplete slot edits.
-				const auto previous = ctx.SetEditBinding(ctx.CurrentEditBinding()[0], PanelTargets::Id(m_PanelId), range);
+				const auto previous = ctx.SetEditBinding(ctx.CurrentEditBinding()[0], PanelTargets::Id(ViewId()), range);
 				const Wui::WuiRect highlight { area.X - kFieldInset, area.Y - kFieldGap,
 					workWidth + 2.f * kFieldInset, area.H };
 				if (ctx.IsHovered(highlight) || ctx.Focus() == id)
@@ -1460,7 +1473,7 @@ float MaterialEditorPanel::DrawParameters(Wui::WuiContext& ctx, const Wui::WuiRe
 		Wui::PanelBackground(ctx, { content.X + content.W - 4.0f, content.Y + offset, 4.0f, thumb }, theme.Selection, 2.0f);
 	}
 	DrawFieldMenu(ctx, host, fields);
-	m_FieldNumberPending = ctx.PendingNumericDrafts(ctx.CurrentEditBinding()[0], PanelTargets::Id(m_PanelId)) != 0;
+	m_FieldNumberPending = ctx.PendingNumericDrafts(ctx.CurrentEditBinding()[0], PanelTargets::Id(ViewId())) != 0;
 	if (HasPendingFieldInput())
 	{
 		const auto pending = Wui::Tr("panel.material.fields.pending",

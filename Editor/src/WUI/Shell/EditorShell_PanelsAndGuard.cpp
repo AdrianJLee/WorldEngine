@@ -66,7 +66,15 @@ void EditorShell::ClosePluginPanelsNotInRegistry(){
 					== staleHosts.end())
 					staleHosts.push_back(panelId);
 		for (const std::string& panelId : staleHosts)
-			HideFloatPanel(panelId, m_Ctx);
+		{
+			if (!WorkspaceNativeWindow("main") && IndependentWindowCount() == 1)
+				if (auto* window = FindFloatHost(panelId); window && window->Panels().size() == 1)
+				{
+					auto id = NextWorkspaceId("view");
+					if (EnsureWorkspaceTool(id)) window->AddPanel(id);
+				}
+			RemoveWorkspacePage(panelId);
+		}
 		m_AttachedPanels.erase(std::remove_if(m_AttachedPanels.begin(), m_AttachedPanels.end(),
 			[&isGone](const std::string& panelId) { return isGone(panelId); }), m_AttachedPanels.end());
 		if (isGone(m_ActiveWindowTag))
@@ -175,6 +183,7 @@ void EditorShell::OpenScriptEditor(const std::string& logicalPath){
 			return;
 		if (std::find(m_PendingScriptOpen.begin(), m_PendingScriptOpen.end(), normalized) == m_PendingScriptOpen.end())
 		{
+			m_ScriptOrigins[normalized] = m_DrawingPanel.empty() ? m_AssetOrigin : m_DrawingPanel;
 			m_PendingScriptOpen.push_back(std::move(normalized));
 			WLD_CORE_INFO("[script-editor] open request deferred to frame boundary");
 		}
@@ -347,8 +356,7 @@ bool EditorShell::InterceptClothClose(const std::string& panel, bool wholeWindow
 			m_ThemePendingClose = panel;
 			m_ThemeCloseResume = resume;
 			m_ThemeCloseError.clear();
-			// The confirmation lives in the main host, even for a detached tab.
-			if (Application::HasInstance()) Application::Get().GetWindow().Focus();
+			if (auto* target = WorkspaceNativeWindow(DialogWindow())) target->Focus();
 		}
 		return true;
 	}
@@ -408,12 +416,9 @@ void EditorShell::UpdateClothDocuments()
 void EditorShell::CloseEditorPanel(const std::string& panel){
 		if (!m_Ctx || panel.empty())
 			return;
-		const auto attached = std::find(m_AttachedPanels.begin(), m_AttachedPanels.end(), panel);
-		FloatWindowHost* host = FindFloatHost(panel);
-		const bool visibleWindow = host && !host->IsHidden();
-		if (attached == m_AttachedPanels.end() && !visibleWindow)
-			return;
-		TogglePanel(*m_Ctx, panel);
+		const auto id = !m_DrawingPanel.empty() && DocumentOf(m_DrawingPanel) == panel ? m_DrawingPanel : panel;
+		auto key = WorkspaceOf(id);
+		if (!key.empty()) m_WorkspaceActions.push_back([this, key, id] { RequestWorkspaceClose(key, id); });
 	}
 
 
@@ -501,11 +506,11 @@ void EditorShell::DrawPrefabUnsavedModal(Wui::WuiContext& ctx){
 		const Wui::WuiRect discardRect { buttonX, buttonY, buttonWidth, Wui::ModalFooterHeight };
 		const Wui::WuiRect cancelRect { buttonX + buttonWidth + buttonGap, buttonY, buttonWidth,
 			Wui::ModalFooterHeight };
-		const auto registerMainButton = [](Wui::WuiId id, const Wui::WuiRect& rect, const std::string& label)
+		const auto registerButton = [&ctx](Wui::WuiId id, const Wui::WuiRect& rect, const std::string& label)
 		{
 			Wui::WuiAccessNode node;
 			node.Id = id;
-			node.Window = "main";
+			node.Window = ctx.WindowKey();
 			node.Panel = "shell";
 			node.Kind = "button";
 			node.Label = label;
@@ -515,8 +520,8 @@ void EditorShell::DrawPrefabUnsavedModal(Wui::WuiContext& ctx){
 			node.Interactive = true;
 			Wui::WuiAccessibility::Get().Register(node);
 		};
-		registerMainButton(discardId, discardRect, discardLabel);
-		registerMainButton(cancelId, cancelRect, cancelLabel);
+		registerButton(discardId, discardRect, discardLabel);
+		registerButton(cancelId, cancelRect, cancelLabel);
 		const bool discardClicked = Wui::Button(ctx, discardId, discardRect, discardLabel, m_Theme);
 		const bool cancelClicked = Wui::Button(ctx, cancelId, cancelRect, cancelLabel, m_Theme);
 		if (discardClicked)
@@ -871,7 +876,8 @@ std::string EditorShell::EditingPanelId() const{
 
 
 bool EditorShell::UsesSceneHistory(const std::string& panel){
-		return panel == "view" || panel == "hierarchy" || panel == "properties" ||
+		return panel.rfind("view#", 0) == 0 || panel.rfind("hierarchy#", 0) == 0 || panel.rfind("properties#", 0) == 0 ||
+			panel == "view" || panel == "hierarchy" || panel == "properties" ||
 			panel == "levels" || panel == "data_layers" ||
 			panel == "terrain_editor" || panel == "foliage_editor" || panel == "pcg_editor" ||
 			panel == "navmesh" || panel == "physicspainter";
@@ -1950,6 +1956,12 @@ void EditorShell::DrawMenuBar(Wui::WuiContext& ctx){
 		}
 
 		std::vector<MenuEntry> workspaces;
+		windowEntries.push_back({ Wui::Tr("workspace.new_window", "New workspace window"), false,
+			[this] { WorkspaceCommand("new-window", {}, {}); }, false, "", Wui::HashId("workspace.new_window") });
+		windowEntries.push_back({ Wui::Tr("workspace.new_log", "Open log view"), false,
+			[this] { WorkspaceCommand("tool", "workspace_log", "main"); }, false, "", Wui::HashId("workspace.new_log") });
+		windowEntries.push_back({ Wui::Tr("workspace.restore", "Restore display positions"), false,
+			[this] { RestoreDisplayPositions(); }, false, "", Wui::HashId("workspace.restore") });
 		workspaces.push_back({ Wui::Tr("panel.workspace.scene", "Scene"), false,
 			[this] { SelectWorkspace(Wui::WorkspacePreset::Scene); }, false,
 			Wui::Tr("panel.workspace.scene_tip", "Hierarchy, viewport and properties above the Content Browser."),
@@ -2335,8 +2347,11 @@ void EditorShell::DrawThemeCloseModal(Wui::WuiContext& ctx)
 	ctx.ClearModal();
 	if (!escape && action != 2)
 	{
-		CloseEditorPanel(panel);
+		// The original window close/exit owns the transaction. Closing an
+		// individual tab here would remove it before the user can cancel
+		// another document's save prompt.
 		if (resume) resume();
+		else CloseEditorPanel(panel);
 	}
 }
 

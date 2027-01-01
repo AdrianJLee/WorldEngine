@@ -230,5 +230,14 @@
   "viewport.camera_preview": "相机：{name}",
   "viewport.external.changed": "场景文件已在外部修改",
   "viewport.external.detail": "磁盘上的场景文件已更改，编辑器尚未重新加载。",
-  "viewport.external.reopen": "重新打开"
+  "viewport.external.reopen": "重新打开",
+  "viewport.play_input.release": "释放输入",
+  "viewport.play_input.idle": "输入已暂停",
+  "viewport.play_input.take": "接管输入",
+  "viewport.selection.linked": "联动选择",
+  "viewport.selection.unlinked": "独立选择",
+  "viewport.play_input.release_hint": "暂停接收游戏输入。按 Esc 切换鼠标捕获。",
+  "viewport.play_input.take_hint": "将游戏相机、游戏界面和输入切换到此视口。",
+  "viewport.selection.unlink_hint": "解除选择联动，在此视口中独立选择实体。",
+  "viewport.selection.link_hint": "重新加入联动，使用其他视口当前选中的实体。"
 }

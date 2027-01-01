@@ -21,6 +21,9 @@ namespace World
 
 	class PCGEditorPanel final : public EditorPanel
 	{
+		friend class EditorDocumentSession;
+		void BindDocumentView(class EditorViewState& view);
+
 	public:
 		PCGEditorPanel();
 		~PCGEditorPanel() override = default;

@@ -6,6 +6,8 @@
 
 #include <chrono>
 #include <cstdio>
+#include <fstream>
+#include <iterator>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -23,6 +25,90 @@ namespace
 #define CHECK(expression) Check(static_cast<bool>(expression), #expression, __LINE__)
 
 	int g_MeasureOwner = 0;
+
+	void CheckSharedScriptViews()
+	{
+		// Read the real project script without writing the template. The test's
+		// working directory is the checkout root (see tests/CMakeLists.txt).
+		std::ifstream input("templates/project-example/assets/scripts/lib/showcase_input.luau", std::ios::binary);
+		CHECK(input.good());
+		const std::string saved { std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>() };
+		const std::string name = "inventory";
+		const auto start = saved.find(name);
+		CHECK(start != std::string::npos);
+		WuiTextBuffer text;
+		text.SetText(saved);
+		auto other = text.CreateViewCursor();
+		text.SetCaret(start + name.size());
+		text.SetCaret(start, true); // reversed selection
+		text.SwapViewCursor(other);
+		const std::string prefix = u8"-- 第二视图\n";
+		text.InsertAtCaret(prefix);
+		text.SwapViewCursor(other);
+		CHECK(text.Caret() == start + prefix.size() && text.Anchor() == text.Caret() + name.size());
+		std::string selected;
+		CHECK(text.Copy(selected) && selected == name);
+		text.InsertAtCaret(u8"背包");
+		text.SwapViewCursor(other);
+		CHECK(!text.HasSelection() && text.Caret() == prefix.size());
+		CHECK(text.Undo() && text.Text() == prefix + saved);
+		text.SwapViewCursor(other);
+		CHECK(text.Copy(selected) && selected == name);
+		CHECK(text.Undo() && !text.Dirty() && text.Text() == saved);
+		CHECK(text.Caret() == start && text.Anchor() == start + name.size());
+		CHECK(text.Redo() && text.Redo());
+		CHECK(text.Text().substr(start + prefix.size(), std::string(u8"背包").size()) == u8"背包");
+		other.reset();
+		text.MarkSaved();
+		CHECK(!text.Dirty() && text.Undo() && text.Dirty() && text.Redo() && !text.Dirty());
+
+		text.SetText(saved);
+		other = text.CreateViewCursor();
+		text.InsertAtCaret("--");
+		text.SwapViewCursor(other);
+		CHECK(text.Caret() == 2);
+		text.InsertAtCaret(" ");
+		text.SwapViewCursor(other);
+		CHECK(text.Undo() && text.Text() == "--" + saved); // no coalescing across views
+		CHECK(text.Undo() && text.Text() == saved);
+		text.InsertAtCaret("--");
+		text.MarkSaved();
+		text.InsertAtCaret(" ");
+		CHECK(text.Undo() && !text.Dirty() && text.Text() == "--" + saved);
+
+		text.SetText(saved);
+		const auto flag = saved.find("false");
+		const auto comment = saved.find("sample");
+		CHECK(comment < flag && flag < start);
+		text.SwapViewCursor(other);
+		text.SetCaret(start);
+		text.SetCaret(start + name.size(), true);
+		text.SwapViewCursor(other);
+		CHECK(text.ReplaceRange(flag, flag + 5, "true"));
+		auto conflict = saved;
+		conflict.replace(flag, 5, "nil");
+		const auto revision = text.Revision();
+		const auto local = text.Text();
+		CHECK(!text.RebaseExternal(saved, conflict));
+		CHECK(text.Revision() == revision && text.Text() == local && text.Caret() == flag + 4);
+		text.SwapViewCursor(other);
+		CHECK(text.Copy(selected) && selected == name);
+		text.SwapViewCursor(other);
+		auto disk = saved;
+		disk.replace(disk.find("menu"), 4, "pause");
+		disk.replace(comment, 6, u8"示例脚本");
+		CHECK(text.RebaseExternal(saved, disk));
+		auto merged = disk;
+		merged.replace(merged.find("false"), 5, "true");
+		CHECK(text.Dirty() && text.Text() == merged);
+		text.SwapViewCursor(other);
+		CHECK(text.Copy(selected) && selected == name);
+		CHECK(text.Undo() && !text.Dirty() && text.Text() == disk);
+		CHECK(text.Copy(selected) && selected == name);
+		CHECK(text.Redo() && text.Dirty() && text.Text() == merged);
+		text.SwapViewCursor(other);
+		CHECK(text.Caret() == merged.find("true") + 4);
+	}
 
 	void InstallFakeMeasure()
 	{
@@ -94,6 +180,7 @@ int main()
 {
 	try
 	{
+		CheckSharedScriptViews();
 		{
 			WuiTextBuffer buffer;
 			buffer.SetText(u8"aé世b");

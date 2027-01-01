@@ -582,8 +582,13 @@ namespace World::Rhi::Vulkan
 
 	void VulkanCommandQueue::Submit(const SubmitInfo& info)
 	{
+		TrySubmit(info);
+	}
+
+	bool VulkanCommandQueue::TrySubmit(const SubmitInfo& info)
+	{
 		if (m_Device.IsDeviceLost())
-			return;
+			return false;
 		std::vector<VkCommandBuffer> commandBuffers;
 		for (const Handle<CommandBuffer>& commandBuffer : info.CommandBuffers)
 			if (const auto vulkan = std::dynamic_pointer_cast<VulkanCommandBuffer>(commandBuffer))
@@ -627,14 +632,16 @@ namespace World::Rhi::Vulkan
 				const bool firstLoss = !m_Device.IsDeviceLost();
 				m_Device.NotifyDeviceLost(names.empty() ? "queue-submit" : names.c_str());
 				if (firstLoss)
-WLD_CORE_ERROR("[RHI-VK] vkQueueSubmit device lost, commandBuffers=[{0}]", names);
+					WLD_CORE_ERROR("[RHI-VK] vkQueueSubmit device lost, commandBuffers=[{0}]", names);
 			}
 			else
 			{
 				WLD_CORE_ERROR("[RHI-VK] vkQueueSubmit failed result={0} (commandBuffers=[{1}])",
 					static_cast<int>(result), names);
 			}
+			return false;
 		}
+		return true;
 	}
 
 	void VulkanCommandQueue::WaitIdle()

@@ -550,6 +550,14 @@ namespace World::Wui
 		if (id) m_KeyboardPanel = m_ActivePanel;
 	}
 
+	size_t WuiContext::PendingScopeDrafts(uint64_t scope) const
+	{
+		if (!scope) return 0;
+		return static_cast<size_t>(std::count_if(m_Tree->Numbers.begin(), m_Tree->Numbers.end(),
+			[scope](const auto& entry) { return entry.first.Scope == scope && entry.second.Dirty &&
+				entry.first.Edit[0] != TransientEditDocument; }));
+	}
+
 	size_t WuiContext::PendingNumericDrafts(uint64_t document, uint64_t object, WuiId field) const
 	{
 		const auto& entries = m_Tree->Numbers;
@@ -822,6 +830,10 @@ namespace World::Wui
 
 	void WuiContext::CopyPointerEvents(uint64_t generation, WuiInputState& out) const
 	{
+		const auto size = ViewportSize();
+		if (std::any_of(m_HoverBlockers.begin(), m_HoverBlockers.end(), [&](const auto& r) {
+			return r.X == 0 && r.Y == 0 && r.W == size.x && r.H == size.y;
+		})) generation = 0;
 		const auto& nodes = m_Tree->Candidate.Nodes;
 		const auto found = std::find_if(nodes.begin(), nodes.end(), [&](const auto& node) {
 			return node.Generation == generation && node.Owner == m_ActivePanel && node.Scope == m_BindingScope && node.Edit == m_EditBinding
@@ -1453,6 +1465,8 @@ namespace World::Wui
 
 	void WuiContext::OpenPopup(WuiId id)
 	{
+		if (auto it = m_PopupOwners.find(id); it != m_PopupOwners.end() && m_ActivePanel &&
+			it->second && it->second != m_ActivePanel) it->second = m_ActivePanel;
 		const bool wasOpen = std::find(m_OpenPopups.begin(), m_OpenPopups.end(), id) != m_OpenPopups.end();
 		if (!wasOpen)
 		{
@@ -1474,6 +1488,8 @@ namespace World::Wui
 
 	void WuiContext::ClosePopup(WuiId id)
 	{
+		if (const auto it = m_PopupOwners.find(id); m_ActivePanel && it != m_PopupOwners.end()
+			&& it->second && it->second != m_ActivePanel) return;
 		auto it = std::find(m_OpenPopups.begin(), m_OpenPopups.end(), id);
 		if (it != m_OpenPopups.end())
 		{
@@ -1486,6 +1502,8 @@ namespace World::Wui
 
 	bool WuiContext::IsPopupOpen(WuiId id) const
 	{
+		if (const auto it = m_PopupOwners.find(id); m_ActivePanel && it != m_PopupOwners.end()
+			&& it->second && it->second != m_ActivePanel) return false;
 		return std::find(m_OpenPopups.begin(), m_OpenPopups.end(), id) != m_OpenPopups.end();
 	}
 

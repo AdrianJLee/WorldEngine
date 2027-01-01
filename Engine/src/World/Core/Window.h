@@ -34,6 +34,7 @@ namespace World
 
 		virtual ~Window() {}
 
+		// Pump the platform thread once, even when no surface is drawable.
 		virtual void OnUpdate() = 0;
 
 		virtual uint32_t GetWidth() const = 0;
@@ -100,6 +101,8 @@ namespace World
 		virtual const std::string& GetWindowKey() const { static const std::string def = "main"; return def; }
 
 		virtual std::vector<std::string> ConsumeDroppedFiles() { return std::vector<std::string>(); }
+		// Logical visibility includes offscreen automation surfaces.
+		virtual bool CanPresent() const { return !IsMinimized() && GetWidth() && GetHeight(); }
 
 		// Creates a window
 		static Window* Create(const WindowProps& props = WindowProps());

@@ -51,6 +51,30 @@ namespace
 		std::string Digest;
 	};
 
+	bool MergeTextureFields(const TextureImportSettings& base, const TextureImportSettings& disk,
+		TextureImportSettings& local, bool history = false)
+	{
+		using T = TextureImportSettings;
+		const auto merge = [&](auto... fields) {
+			const auto equal = [&](const T& a, const T& b) { return ((a.*fields == b.*fields) && ...); };
+			if (equal(base, disk) || equal(local, disk)) return true;
+			if (!equal(base, local)) return history;
+			((local.*fields = disk.*fields), ...);
+			return true;
+		};
+		// Usage changes all three defaults. Keep their explicit flags together
+		// with the authored values, even when the effective value is unchanged.
+		if (base.Usage != disk.Usage || base.Usage != local.Usage)
+		{
+			if (!merge(&T::Usage, &T::Srgb, &T::SrgbExplicit, &T::Mipmaps, &T::MipmapsExplicit, &T::Compression))
+				return false;
+		}
+		else if (!merge(&T::Srgb, &T::SrgbExplicit) || !merge(&T::Mipmaps, &T::MipmapsExplicit)
+			|| !merge(&T::Compression)) return false;
+		return merge(&T::MipFilter) && merge(&T::MaxSize) && merge(&T::Wrap) && merge(&T::Filter)
+			&& merge(&T::Anisotropy) && merge(&T::PremultiplyAlpha) && merge(&T::FlipY);
+	}
+
 	bool WriteTexture(const std::filesystem::path& target, TextureAssetFile& asset, const std::string* baseline,
 		PreparedTexture& prepared, std::string& error)
 	{
@@ -190,7 +214,7 @@ void TextureSettingsPanel::DrawActions(Wui::WuiContext& ctx, const Wui::WuiTheme
 		{
 			m_ResetConfirmOpen = true;
 			ctx.SetModal(Wui::HashId("texture.reset.modal"));
-			host.SetPanelModalOwner(Id());
+			host.SetPanelModalOwner(ctx.PanelId());
 			ctx.RecordOp("texture", "reset-ask", m_AssetLogical,
 				m_Container ? "confirm reset container settings" : "confirm delete .wtex");
 		}
@@ -217,6 +241,9 @@ void TextureSettingsPanel::SaveAndBake(bool force, PanelHost& host){
 			return;
 		}
 
+		// An explicit Apply in this view can commit its own edit. A save from
+		// the shell must never use the text of an unfinished control.
+		if (m_Ctx && !CommitSourceInput()) return;
 		const std::string trimmedSource = TrimAscii(m_SourceBuffer);
 		std::string sourceTextError;
 		if (!Editor::ValidateTextureSourceText(m_ContentRoot, trimmedSource, sourceTextError))
@@ -276,7 +303,17 @@ void TextureSettingsPanel::SaveAndBake(bool force, PanelHost& host){
 		container.Settings = m_Settings;
 		container.Payload = payload;
 		std::string baseline;
-		if (!CheckTextureBaseline(&baseline)) return;
+		TextureImportSettings disk;
+		if (!CheckTextureBaseline(&baseline, &disk)) return;
+		const bool rebase = disk.Serialize() != m_Baseline.Serialize();
+		if (rebase && !MergeTextureFields(m_Baseline, disk, container.Settings))
+		{
+			m_DiskChanged = true;
+			m_Status = Wui::Tr("panel.texture.status.disk_conflict",
+				"The same setting changed on disk. Undo your change and apply again, or discard the draft to reload.");
+			m_StatusIsError = true;
+			return;
+		}
 		PreparedTexture prepared;
 		if (!WriteTexture(destination, container, m_AssetFileExists ? &baseline : nullptr, prepared, writeError))
 		{
@@ -290,7 +327,15 @@ void TextureSettingsPanel::SaveAndBake(bool force, PanelHost& host){
 		host.RefreshAssetCatalog(m_AssetLogical);
 		m_BaselineDigest = std::move(prepared.Digest);
 		m_Payload = std::move(payload);
-		m_Settings.Identity = container.Settings.Identity;
+		if (rebase)
+		{
+			for (auto& entry : m_Undo) MergeTextureFields(m_Baseline, disk, entry, true);
+			for (auto& entry : m_Redo) MergeTextureFields(m_Baseline, disk, entry, true);
+			++m_EditRevision;
+			TouchPreviewRevision();
+			m_PreviewSourceStampValid = false;
+		}
+		m_Settings = std::move(container.Settings);
 		m_Settings.Source.clear();
 		m_SourceBuffer.clear();
 		m_Container = true;

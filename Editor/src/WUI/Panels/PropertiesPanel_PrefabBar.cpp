@@ -199,7 +199,7 @@ void PropertiesPanel::OpenPrefabActionConfirm(Wui::WuiContext& ctx, PrefabAction
 		m_PrefabActionRoot = root;
 		m_PrefabActionSource = source;
 		ctx.SetModal(Wui::HashId("prop.prefab.action.modal"));
-		m_Host.SetPanelModalOwner(Id());
+		m_Host.SetPanelModalOwner(ctx.PanelId().empty() ? Id() : ctx.PanelId());
 		ctx.RecordOp("properties", action == PrefabAction::Apply
 			? "prefab-apply-ask" : "prefab-unpack-ask", source, std::string());
 	}
@@ -215,6 +215,13 @@ void PropertiesPanel::ClosePrefabActionConfirm(Wui::WuiContext& ctx){
 
 
 void PropertiesPanel::DrawPrefabActionConfirm(Wui::WuiContext& ctx){
+		const auto current = ResolveInstanceBar(m_Host, m_Target);
+		if (!current.InInstance || !current.Root.IsValid() || current.Root != m_PrefabActionRoot
+			|| current.Source != m_PrefabActionSource || m_ReadOnly)
+		{
+			ClosePrefabActionConfirm(ctx);
+			return;
+		}
 		const Wui::WuiTheme& theme = m_Host.Theme();
 		const bool apply = m_PrefabActionPending == PrefabAction::Apply;
 		Wui::ModalFrameDesc frameDesc;

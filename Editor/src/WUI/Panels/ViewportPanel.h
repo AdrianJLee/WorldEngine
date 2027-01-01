@@ -13,6 +13,8 @@
 #include <cstdint>
 #include <cstdio>
 #include <memory>
+#include <optional>
+#include <utility>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -120,31 +122,45 @@ namespace World
 	class ViewportPanel final : public EditorPanel
 	{
 	public:
-		explicit ViewportPanel(ViewportHost& host) : m_Host(host) {}
-		const char* Id() const override { return "view"; }
+		explicit ViewportPanel(ViewportHost& host, std::string id = "view") : m_Host(host), m_Id(std::move(id)) {}
+		const char* Id() const override { return m_Id.c_str(); }
 		const char* Title() const override { return "View"; }
 		void OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host) override;
 		bool OnShortcut(uint32_t keyCode, bool ctrl, bool shift, bool alt) override;
 
-		static void SetNavMeshVisible(bool visible);
-		static bool IsNavMeshVisible();
+		void ApplyDisplayOptions(SceneRenderer& renderer, SceneRendererOptions& options, bool gameView) const;
+		void SetNavMeshVisible(bool visible);
+		bool IsNavMeshVisible();
 
-		static void SetOctreeBoundsVisible(bool visible);
-		static bool IsOctreeBoundsVisible();
-		static void SetLODHudVisible(bool visible);
-		static bool IsLODHudVisible();
+		void SetOctreeBoundsVisible(bool visible);
+		bool IsOctreeBoundsVisible();
+		void SetLODHudVisible(bool visible);
+		bool IsLODHudVisible();
 
-		static void SetMeshletClustersVisible(bool visible);
-		static bool IsMeshletClustersVisible();
+		void SetMeshletClustersVisible(bool visible);
+		bool IsMeshletClustersVisible();
 
-		static void SetWorldPartitionVisible(bool visible);
-		static bool IsWorldPartitionVisible();
+		void SetWorldPartitionVisible(bool visible);
+		bool IsWorldPartitionVisible();
 
-		static void SetAllAudioGizmosVisible(bool visible);
-		static bool IsAllAudioGizmosVisible();
+		void SetAllAudioGizmosVisible(bool visible);
+		bool IsAllAudioGizmosVisible();
 
 	private:
 		ViewportHost& m_Host;
+		std::string m_Id;
+		std::optional<bool> m_AllLights, m_AllColliders, m_ColliderOutlines, m_LodColors, m_Cascades;
+		std::optional<bool> m_NavFill, m_NavObstacles, m_NavAreaCosts, m_NavLinks, m_NavPaths;
+		int m_LightingDebug = -1;
+		bool m_ShowWorldPartition = true;
+		bool m_ShowAllAudioGizmos = false;
+		bool m_ShowNavMesh = true;
+		bool m_ShowOctreeBounds = false;
+		bool m_ShowLODHud = true;
+		bool m_ShowMeshletClusters = false;
+		bool m_AudioGizmoActive = false;
+		float m_AudioGizmoBeforeMin = 1.0f;
+		float m_AudioGizmoBeforeMax = 25.0f;
 		ClothAuthoring::Stroke m_ClothStroke;
 		std::shared_ptr<Wui::WuiBox> m_Root;
 		std::shared_ptr<Wui::WuiImage> m_SceneImage;
@@ -155,9 +171,7 @@ namespace World
 		Entity m_GizmoOwner;
 		bool m_GizmoAwaitRelease = false;
 		std::shared_ptr<ViewportColliderGeometry> m_ColliderBefore;
-		bool m_ShowReferenceGrid = true;
 		std::string m_ActiveViewSubmenu;
-		bool& m_ShowSpatialGrid = m_ShowReferenceGrid;
 
 		bool m_TerrainStrokeActive = false;
 		const Scene* m_StrokeScene = nullptr;

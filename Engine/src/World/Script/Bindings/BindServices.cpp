@@ -208,14 +208,14 @@ namespace World
 		bool GameplayActionsBlocked()
 		{
 			const UiHost* host = UiHost::GetActive();
-			return Wui::WuiTextFocus::Get().BlocksShortcuts() ||
+			return !Input::AcceptsKeyboard() || Wui::WuiTextFocus::Get().BlocksShortcuts() ||
 				(host && (host->InputRouter().IsEditing() || host->Navigator().ModalCount() != 0));
 		}
 
 		bool GameplayKeyBlocked(int keyCode)
 		{
 			const UiHost* host = UiHost::GetActive();
-			return keyCode < 0 || Wui::WuiTextFocus::Get().BlocksKey(static_cast<uint32_t>(keyCode)) ||
+			return keyCode < 0 || !Input::AcceptsKeyboard() || Wui::WuiTextFocus::Get().BlocksKey(static_cast<uint32_t>(keyCode)) ||
 				(host && host->BlocksGameplayKey(static_cast<uint32_t>(keyCode)));
 		}
 
@@ -318,7 +318,7 @@ namespace World
 			const int button = static_cast<int>(number);
 			const uint16_t mask = static_cast<uint16_t>(1U << static_cast<uint32_t>(button));
 			Scene* scene = ScriptEngine::GetActiveScene();
-			if (!scene)
+			if (!scene || !Input::AcceptsPointer())
 				return ScriptValue::Boolean(false);
 			const Scene::InputSnapshot& snap = scene->GetInputSnapshot();
 			switch (mode)
@@ -367,9 +367,9 @@ namespace World
 			NormalizeArgs(args, count);
 			(void)args; (void)count;
 			float scale = 1.0f;
-			if (Application::HasInstance())
+			if (auto* window = Input::InputWindow())
 			{
-				if (void* nativeWin = Application::Get().GetWindow().GetNativeWindow())
+				if (void* nativeWin = window->GetNativeWindow())
 				{
 					float sx = 0.0f, sy = 0.0f;
 					glfwGetWindowContentScale(static_cast<GLFWwindow*>(nativeWin), &sx, &sy);
@@ -385,9 +385,9 @@ namespace World
 			NormalizeArgs(args, count);
 			(void)args; (void)count;
 			glm::vec2 size { 1280.0f, 720.0f };
-			if (Application::HasInstance())
+			if (auto* window = Input::InputWindow())
 			{
-				if (void* nativeWin = Application::Get().GetWindow().GetNativeWindow())
+				if (void* nativeWin = window->GetNativeWindow())
 				{
 					int w = 0, h = 0;
 					glfwGetWindowSize(static_cast<GLFWwindow*>(nativeWin), &w, &h);
@@ -398,8 +398,8 @@ namespace World
 						return LuaTypeDetail::NewUserdataOf(ScriptEngine::GetBindingContext(), "vec2", size);
 					}
 				}
-				size.x = static_cast<float>(Application::Get().GetWindow().GetWidth());
-				size.y = static_cast<float>(Application::Get().GetWindow().GetHeight());
+				size.x = static_cast<float>(window->GetWidth());
+				size.y = static_cast<float>(window->GetHeight());
 			}
 			return LuaTypeDetail::NewUserdataOf(ScriptEngine::GetBindingContext(), "vec2", size);
 		}
@@ -443,9 +443,9 @@ namespace World
 			bool visible = true;
 			if (!args[0].AsBool(&visible))
 				return ScriptValue::Boolean(false);
-			if (!Application::HasInstance())
-				return ScriptValue::Boolean(false);
-			Application::Get().GetWindow().SetCursorVisible(visible);
+			auto* target = Input::InputWindow();
+			if (!target || !Input::AcceptsKeyboard()) return ScriptValue::Boolean(false);
+			target->SetCursorVisible(visible);
 			return ScriptValue::Boolean(true);
 		}
 
@@ -453,8 +453,8 @@ namespace World
 		{
 			NormalizeArgs(args, count);
 			CheckArgumentCount("Input", GameplayServiceBindings(nullptr)[0].Methods[15], count, 0);
-			return ScriptValue::Boolean(Application::HasInstance()
-				&& Application::Get().GetWindow().IsCursorVisible());
+			const auto* target = Input::InputWindow();
+			return ScriptValue::Boolean(target && target->IsCursorVisible());
 		}
 
 		ScriptValue InputSetCursorLockedImpl(const ScriptValue* args, std::size_t count)
@@ -464,9 +464,9 @@ namespace World
 			bool locked = true;
 			if (!args[0].AsBool(&locked))
 				return ScriptValue::Boolean(false);
-			if (!Application::HasInstance())
-				return ScriptValue::Boolean(false);
-			auto& window = Application::Get().GetWindow();
+			auto* target = Input::InputWindow();
+			if (!target || !Input::AcceptsKeyboard()) return ScriptValue::Boolean(false);
+			auto& window = *target;
 			window.SetCursorLocked(locked);
 			window.SetCursorVisible(!locked);
 			return ScriptValue::Boolean(true);
@@ -476,8 +476,8 @@ namespace World
 		{
 			NormalizeArgs(args, count);
 			CheckArgumentCount("Input", GameplayServiceBindings(nullptr)[0].Methods[17], count, 0);
-			return ScriptValue::Boolean(Application::HasInstance()
-				&& Application::Get().GetWindow().IsCursorLocked());
+			const auto* target = Input::InputWindow();
+			return ScriptValue::Boolean(target && target->IsCursorLocked());
 		}
 
 		const Gameplay::InputMappingContext* FindContextByName(const Gameplay::InputMap& map, const std::string& name)
@@ -1165,7 +1165,7 @@ namespace World
 			glm::vec2 position { 0.0f };
 			if (Scene* scene = ScriptEngine::GetActiveScene())
 				position = scene->GetInputSnapshot().MousePosition;
-			const float scale = Wui::UiScale() > 0.001f ? Wui::UiScale() : 1.0f;
+			const float scale = Input::InputScale() > 0.001f ? Input::InputScale() : 1.0f;
 			position.x /= scale;
 			position.y /= scale;
 			return LuaTypeDetail::NewUserdataOf(ScriptEngine::GetBindingContext(), "vec2", position);
@@ -1175,9 +1175,9 @@ namespace World
 		{
 			NormalizeArgs(args, count);
 			glm::vec2 size { 1280.0f, 720.0f };
-			if (Application::HasInstance())
+			if (auto* window = Input::InputWindow())
 			{
-				if (void* nativeWin = Application::Get().GetWindow().GetNativeWindow())
+				if (void* nativeWin = window->GetNativeWindow())
 				{
 					int w = 0, h = 0;
 					glfwGetWindowSize(static_cast<GLFWwindow*>(nativeWin), &w, &h);
@@ -1189,11 +1189,11 @@ namespace World
 				}
 				else
 				{
-					size.x = static_cast<float>(Application::Get().GetWindow().GetWidth());
-					size.y = static_cast<float>(Application::Get().GetWindow().GetHeight());
+					size.x = static_cast<float>(window->GetWidth());
+					size.y = static_cast<float>(window->GetHeight());
 				}
 			}
-			const float scale = Wui::UiScale() > 0.001f ? Wui::UiScale() : 1.0f;
+			const float scale = Input::InputScale() > 0.001f ? Input::InputScale() : 1.0f;
 			size.x /= scale;
 			size.y /= scale;
 			return LuaTypeDetail::NewUserdataOf(ScriptEngine::GetBindingContext(), "vec2", size);
@@ -1202,7 +1202,7 @@ namespace World
 		ScriptValue InputUiScaleImpl(const ScriptValue* args, std::size_t count)
 		{
 			NormalizeArgs(args, count);
-			return ScriptValue::Number(static_cast<double>(Wui::UiScale() > 0.001f ? Wui::UiScale() : 1.0f));
+			return ScriptValue::Number(static_cast<double>(Input::InputScale() > 0.001f ? Input::InputScale() : 1.0f));
 		}
 
 		ScriptValue AppQuitImpl(const ScriptValue* args, std::size_t count)

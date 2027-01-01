@@ -32,6 +32,9 @@ namespace World
 {
 	class ModelPreviewPanel final : public EditorPanel
 	{
+		friend class EditorDocumentSession;
+		void BindDocumentView(class EditorViewState& view);
+
 	public:
 		enum class Tab : int
 		{
@@ -195,6 +198,14 @@ namespace World
 
 		std::string m_PendingPreviewCapture;
 		std::string m_PanelId = "model:";
+		std::string m_ViewId;
+		uint64_t m_ViewRevision = 0;
+		struct NameEdit { std::string Baseline, Text; };
+		// Node indices are compacted after deleting a socket. Keep an editor-only
+		// key with each surviving node and never reuse the key of a removed one.
+		std::vector<uint64_t> m_NodeKeys;
+		uint64_t m_LastNodeKey = 0, m_NodeLayout = 0, m_ViewNodeLayout = 0;
+		std::unordered_map<std::string, std::unordered_map<uint64_t, NameEdit>> m_NodeNames;
 		mutable std::string m_PanelTitle;
 		mutable uint32_t m_TitleGeneration = 0;
 		Editor::AssetBindingHistory m_AssetHistory;
@@ -339,7 +350,6 @@ namespace World
 		void PollAsyncLODTasks(PanelHost& host);
 
 		int m_SelectedNode = -1;
-		std::string m_SelectedNodeNameBuffer;
 		int32_t m_SelectedNodeParent = -1;
 		glm::vec3 m_SelectedNodeTranslation { 0.0f };
 		glm::vec3 m_SelectedNodeRotationEuler { 0.0f };

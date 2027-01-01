@@ -1,6 +1,7 @@
 #include "wldpch.h"
 #include "World/Gameplay/Framework/InputSystem.h"
 #include "World/Core/Application.h"
+#include "World/Core/Input.h"
 
 #include <unordered_map>
 #include <utility>
@@ -61,6 +62,12 @@ namespace World::Gameplay
 	void InputSystem::SetViewport(Scene& scene, glm::vec2 origin, glm::vec2 extent, bool acceptsPointer)
 	{
 		auto& s = Ensure(scene);
+		// A transfer between two client areas is not physical mouse motion.
+		if (!s.HasViewport || s.ViewOrigin != origin || s.AcceptsPointer != acceptsPointer)
+		{
+			s.HasPreviousMouse = false;
+			s.PreviousMouseButtons = 0;
+		}
 		s.ViewOrigin = origin;
 		s.ViewExtent = extent;
 		s.HasViewport = true;
@@ -78,10 +85,9 @@ namespace World::Gameplay
 			extent = state->ViewExtent;
 			active &= state->AcceptsPointer;
 		}
-		else if (Application::HasInstance())
+		else if (auto* window = Input::InputWindow())
 		{
-			const auto& window = Application::Get().GetWindow();
-			extent = {float(window.GetWidth()),float(window.GetHeight())};
+			extent = {float(window->GetWidth()),float(window->GetHeight())};
 		}
 		else if (scene.GetViewportWidth() && scene.GetViewportHeight())
 			extent = {float(scene.GetViewportWidth()),float(scene.GetViewportHeight())};
@@ -89,8 +95,8 @@ namespace World::Gameplay
 			extent = {1280.f,720.f};
 		if (Application::HasInstance())
 		{
-			const auto& window = Application::Get().GetWindow();
-			active &= window.IsFocused() && window.IsForegroundApp() && !window.IsMinimized();
+			auto* window = Input::InputWindow();
+			active &= Input::AcceptsPointer() && window && window->IsFocused() && window->IsForegroundApp() && !window->IsMinimized();
 		}
 		return active && position.x >= 0.f && position.y >= 0.f && position.x < extent.x && position.y < extent.y;
 	}
@@ -100,8 +106,9 @@ namespace World::Gameplay
 	{
 		SceneInputState& state = Ensure(scene);
 		const Gameplay::InputSnapshot& source = service.GetSnapshot();
-		const bool windowAcceptsMouse = !Application::HasInstance()
-			|| Application::Get().GetWindow().IsForegroundApp();
+		auto* window = Input::InputWindow();
+		const bool windowAcceptsMouse = Input::AcceptsPointer() && (!Application::HasInstance()
+			|| (window && window->IsForegroundApp()));
 
 		const bool firstSample = !scene.GetInputSnapshot().Valid;
 
@@ -150,7 +157,7 @@ namespace World::Gameplay
 		scene.SetInputSnapshot(std::move(snapshot));
 
 		state.PreviousMouse = mousePosition;
-		state.HasPreviousMouse = true;
+		state.HasPreviousMouse = windowAcceptsMouse;
 		state.PreviousMouseButtons = currentMouseButtons;
 		state.Pressed = source.Pressed;
 		state.Released = source.Released;

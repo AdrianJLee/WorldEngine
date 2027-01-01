@@ -142,6 +142,9 @@ namespace World
 
 	class AnimGraphPanel final : public EditorPanel, private AnimGraphEditSession
 	{
+		friend class EditorDocumentSession;
+		void BindDocumentView(class EditorViewState& view);
+
 	public:
 		AnimGraphPanel();
 		~AnimGraphPanel() override;
@@ -270,6 +273,8 @@ namespace World
 
 		// Embedded 3D AnimGraph Preview
 		bool m_ShowPreview3D = true;
+		uint64_t m_ViewRevision = 0;
+		std::string m_ViewId;
 		bool m_PreviewPlaying = true;
 		float m_PreviewSpeed = 1.0f;
 		bool m_Orbiting = false;

@@ -88,25 +88,29 @@ namespace World
 			Wui::HighlightOutline(ctx, hRect, borderCol, r, 1.5f);
 		}
 
-		if (!allowManipulation)
-			return hovered >= 0;
-
-		static bool s_Dragging = false;
-		static int s_ActiveIndex = -1;
-		static glm::vec2 s_StartMouse {};
-		static glm::vec2 s_StartVertex {};
-
-		if (!s_Dragging && ctx.Input().MouseClicked[0] && ctx.IsHovered(viewport) && hovered >= 0)
+		struct DragState
 		{
-			s_Dragging = true;
-			s_ActiveIndex = hovered;
-			s_StartMouse = mouse;
-			s_StartVertex = pts[static_cast<size_t>(hovered)];
+			bool dragging = false;
+			int activeIndex = -1;
+			glm::vec2 startMouse {};
+			glm::vec2 startVertex {};
+		};
+		auto& drag = ctx.Persist<DragState>(Wui::HashId("gizmo.drag.light"), {});
+
+		if (!allowManipulation || !ctx.Input().MouseDown[0] || ctx.Input().MouseClicked[0])
+			drag.dragging = false;
+		if (!allowManipulation) return hovered >= 0;
+		if (!drag.dragging && ctx.Input().MouseClicked[0] && ctx.IsHovered(viewport) && hovered >= 0)
+		{
+			drag.dragging = true;
+			drag.activeIndex = hovered;
+			drag.startMouse = mouse;
+			drag.startVertex = pts[static_cast<size_t>(hovered)];
 		}
 
-		if (s_Dragging && ctx.Input().MouseDown[0])
+		if (drag.dragging && ctx.Input().MouseDown[0])
 		{
-			const glm::vec2 mouseDelta = mouse - s_StartMouse;
+			const glm::vec2 mouseDelta = mouse - drag.startMouse;
 			const float height = std::max(1.0f, viewport.H);
 			float wpp = 0.01f;
 			if (camera.IsOrthographic)
@@ -121,20 +125,20 @@ namespace World
 			const float sy = (std::abs(transform.Scale.y) > 1e-4f) ? transform.Scale.y : 1.0f;
 			const glm::vec2 localDelta { unrotated.x / sx, unrotated.y / sy };
 
-			if (static_cast<size_t>(s_ActiveIndex) < pts.size())
+			if (static_cast<size_t>(drag.activeIndex) < pts.size())
 			{
-				pts[static_cast<size_t>(s_ActiveIndex)] = s_StartVertex + localDelta;
+				pts[static_cast<size_t>(drag.activeIndex)] = drag.startVertex + localDelta;
 				light.SetPoints(pts);
 			}
 		}
 
-		if (s_Dragging && !ctx.Input().MouseDown[0])
+		if (drag.dragging && !ctx.Input().MouseDown[0])
 		{
-			s_Dragging = false;
-			s_ActiveIndex = -1;
+			drag.dragging = false;
+			drag.activeIndex = -1;
 		}
 
-		return s_Dragging || (hovered >= 0);
+		return drag.dragging || (hovered >= 0);
 	}
 
 	bool ManipulateFreeformLight2D(const Wui::GizmoCamera& camera,
@@ -222,25 +226,29 @@ namespace World
 			Wui::HighlightOutline(ctx, hRect, borderCol, r, 1.5f);
 		}
 
-		static bool s_PolyDragging = false;
-		if (!allowManipulation || !ctx.Input().MouseDown[0] || ctx.Input().MouseClicked[0])
-			s_PolyDragging = false;
-		if (!allowManipulation) return hovered >= 0;
-		static int s_PolyActiveIndex = -1;
-		static glm::vec2 s_PolyStartMouse {};
-		static glm::vec2 s_PolyStartVertex {};
-
-		if (!s_PolyDragging && ctx.Input().MouseClicked[0] && ctx.IsHovered(viewport) && hovered >= 0)
+		struct DragState
 		{
-			s_PolyDragging = true;
-			s_PolyActiveIndex = hovered;
-			s_PolyStartMouse = mouse;
-			s_PolyStartVertex = pts[static_cast<size_t>(hovered)];
+			bool polyDragging = false;
+			int polyActiveIndex = -1;
+			glm::vec2 polyStartMouse {};
+			glm::vec2 polyStartVertex {};
+		};
+		auto& drag = ctx.Persist<DragState>(Wui::HashId("gizmo.drag.polygon"), {});
+		if (!allowManipulation || !ctx.Input().MouseDown[0] || ctx.Input().MouseClicked[0])
+			drag.polyDragging = false;
+		if (!allowManipulation) return hovered >= 0;
+
+		if (!drag.polyDragging && ctx.Input().MouseClicked[0] && ctx.IsHovered(viewport) && hovered >= 0)
+		{
+			drag.polyDragging = true;
+			drag.polyActiveIndex = hovered;
+			drag.polyStartMouse = mouse;
+			drag.polyStartVertex = pts[static_cast<size_t>(hovered)];
 		}
 
-		if (s_PolyDragging && ctx.Input().MouseDown[0])
+		if (drag.polyDragging && ctx.Input().MouseDown[0])
 		{
-			const glm::vec2 mouseDelta = mouse - s_PolyStartMouse;
+			const glm::vec2 mouseDelta = mouse - drag.polyStartMouse;
 			const float height = std::max(1.0f, viewport.H);
 			float wpp = 0.01f;
 			if (camera.IsOrthographic)
@@ -255,20 +263,20 @@ namespace World
 			const float sy = (std::abs(transform.Scale.y) > 1e-4f) ? transform.Scale.y : 1.0f;
 			const glm::vec2 localDelta { unrotated.x / sx, unrotated.y / sy };
 
-			if (static_cast<size_t>(s_PolyActiveIndex) < pts.size())
+			if (static_cast<size_t>(drag.polyActiveIndex) < pts.size())
 			{
-				pts[static_cast<size_t>(s_PolyActiveIndex)] = s_PolyStartVertex + localDelta;
+				pts[static_cast<size_t>(drag.polyActiveIndex)] = drag.polyStartVertex + localDelta;
 				poly.SetPoints(pts);
 			}
 		}
 
-		if (s_PolyDragging && !ctx.Input().MouseDown[0])
+		if (drag.polyDragging && !ctx.Input().MouseDown[0])
 		{
-			s_PolyDragging = false;
-			s_PolyActiveIndex = -1;
+			drag.polyDragging = false;
+			drag.polyActiveIndex = -1;
 		}
 
-		return s_PolyDragging || (hovered >= 0);
+		return drag.polyDragging || (hovered >= 0);
 	}
 
 	bool ManipulatePolygonCollider2D(const Wui::GizmoCamera& camera,
@@ -357,25 +365,29 @@ namespace World
 			Wui::HighlightOutline(ctx, hRect, borderCol, r, 1.5f);
 		}
 
-		static bool s_ChainDragging = false;
-		if (!allowManipulation || !ctx.Input().MouseDown[0] || ctx.Input().MouseClicked[0])
-			s_ChainDragging = false;
-		if (!allowManipulation) return hovered >= 0;
-		static int s_ChainActiveIndex = -1;
-		static glm::vec2 s_ChainStartMouse {};
-		static glm::vec2 s_ChainStartVertex {};
-
-		if (!s_ChainDragging && ctx.Input().MouseClicked[0] && ctx.IsHovered(viewport) && hovered >= 0)
+		struct DragState
 		{
-			s_ChainDragging = true;
-			s_ChainActiveIndex = hovered;
-			s_ChainStartMouse = mouse;
-			s_ChainStartVertex = pts[static_cast<size_t>(hovered)];
+			bool chainDragging = false;
+			int chainActiveIndex = -1;
+			glm::vec2 chainStartMouse {};
+			glm::vec2 chainStartVertex {};
+		};
+		auto& drag = ctx.Persist<DragState>(Wui::HashId("gizmo.drag.chain"), {});
+		if (!allowManipulation || !ctx.Input().MouseDown[0] || ctx.Input().MouseClicked[0])
+			drag.chainDragging = false;
+		if (!allowManipulation) return hovered >= 0;
+
+		if (!drag.chainDragging && ctx.Input().MouseClicked[0] && ctx.IsHovered(viewport) && hovered >= 0)
+		{
+			drag.chainDragging = true;
+			drag.chainActiveIndex = hovered;
+			drag.chainStartMouse = mouse;
+			drag.chainStartVertex = pts[static_cast<size_t>(hovered)];
 		}
 
-		if (s_ChainDragging && ctx.Input().MouseDown[0])
+		if (drag.chainDragging && ctx.Input().MouseDown[0])
 		{
-			const glm::vec2 mouseDelta = mouse - s_ChainStartMouse;
+			const glm::vec2 mouseDelta = mouse - drag.chainStartMouse;
 			const float height = std::max(1.0f, viewport.H);
 			float wpp = 0.01f;
 			if (camera.IsOrthographic)
@@ -390,20 +402,20 @@ namespace World
 			const float sy = (std::abs(transform.Scale.y) > 1e-4f) ? transform.Scale.y : 1.0f;
 			const glm::vec2 localDelta { unrotated.x / sx, unrotated.y / sy };
 
-			if (static_cast<size_t>(s_ChainActiveIndex) < pts.size())
+			if (static_cast<size_t>(drag.chainActiveIndex) < pts.size())
 			{
-				pts[static_cast<size_t>(s_ChainActiveIndex)] = s_ChainStartVertex + localDelta;
+				pts[static_cast<size_t>(drag.chainActiveIndex)] = drag.chainStartVertex + localDelta;
 				chain.SetPoints(pts);
 			}
 		}
 
-		if (s_ChainDragging && !ctx.Input().MouseDown[0])
+		if (drag.chainDragging && !ctx.Input().MouseDown[0])
 		{
-			s_ChainDragging = false;
-			s_ChainActiveIndex = -1;
+			drag.chainDragging = false;
+			drag.chainActiveIndex = -1;
 		}
 
-		return s_ChainDragging || (hovered >= 0);
+		return drag.chainDragging || (hovered >= 0);
 	}
 
 	bool ManipulateChainCollider2D(const Wui::GizmoCamera& camera,

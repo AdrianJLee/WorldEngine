@@ -1,3 +1,4 @@
+#include "WUI/Common/EditorViewState.h"
 #include "World/WUI/WuiLocalization.h"
 #include "wldpch.h"
 #include "PCGEditorPanel.h"
@@ -1206,5 +1207,14 @@ void PCGEditorPanel::RenderTelemetryTab(Wui::WuiContext& ctx, float startX, floa
 		std::snprintf(layerBuf, sizeof(layerBuf), "%s: %zu", Wui::Tr("panel.pcg.telemetry.layers", "规则图层数量").c_str(), graph.Layers.size());
 		Wui::Label(ctx, { startX, curY }, layerBuf, theme.TextMuted, theme.FontSizeSmall);
 		curY += 22.0f;
+	}
+}
+
+namespace World
+{
+	void PCGEditorPanel::BindDocumentView(EditorViewState& view)
+	{
+		view.Copy(m_ActiveTab, m_ActiveTabIdx, m_TabScrollY, m_ExpandedLayerIdx,
+			m_ScriptTemplatePath, m_RoadWidth, m_RoadCutDepth, m_RoadSlopeTransition, m_ClearFoliageOnRoad);
 	}
 }

@@ -613,7 +613,7 @@ uint64_t MaterialEditorPanel::RenderPreview(PreviewView& state, const Ref<Materi
 		Renderer3D::BeginScene(viewProjection, command);
 		const uint32_t span = projectModel ? static_cast<uint32_t>(m_PreviewModel.Parts.size()) : 5;
 		const uint32_t slotBase = Renderer3D::ReserveSlotBase(
-			static_cast<uint32_t>(Wui::HashId(m_PanelId.c_str()) ^ (primary ? 0x9E37u : 0x7F4Au)), span);
+			static_cast<uint32_t>(Wui::HashId(ViewId().c_str()) ^ (primary ? 0x9E37u : 0x7F4Au)), span);
 		state.SubmitFailed = false;
 		if (projectModel)
 			state.SubmitFailed = !SubmitPreviewModel(material, slotBase, eye, frame);
@@ -640,7 +640,7 @@ uint64_t MaterialEditorPanel::RenderPreview(PreviewView& state, const Ref<Materi
 		if (const char* switchTo = std::getenv("WLD_MATERIAL_SWITCH_TEXTURE"); primary && switchTo)
 		{
 			const char* targetPanel = std::getenv("WLD_MATERIAL_SWITCH_PANEL");
-			const bool matchesPanel = targetPanel == nullptr || *targetPanel == 0 || m_PanelId == targetPanel;
+			const bool matchesPanel = targetPanel == nullptr || *targetPanel == 0 || ViewId() == targetPanel;
 			if (matchesPanel)
 			{
 				static int switchCountdown = 30;
@@ -648,7 +648,7 @@ uint64_t MaterialEditorPanel::RenderPreview(PreviewView& state, const Ref<Materi
 				{
 					m_Material->SetAlbedoTexture(switchTo);
 					WLD_CORE_INFO("[material-ui] diag switch albedo -> '{0}' panel='{1}' rev={2}",
-						switchTo, m_PanelId, m_Material->GetRevision());
+						switchTo, ViewId(), m_Material->GetRevision());
 				}
 			}
 		}
@@ -713,7 +713,7 @@ void MaterialEditorPanel::CapturePreviewTextureSequence(const PreviewView& state
 			|| (m_PreviewCaptureFrame - start) % step != 0)
 			return;
 		std::string stem;
-		for (char c : m_PanelId)
+		for (char c : ViewId())
 			stem += (std::isalnum(static_cast<unsigned char>(c)) || c == '-' || c == '_') ? c : '_';
 		const std::string path = std::string(dir) + "/preview-" + stem + "-"
 			+ std::to_string(m_PreviewCaptureWritten) + ".ppm";

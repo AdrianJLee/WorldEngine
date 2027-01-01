@@ -2392,6 +2392,27 @@ int main()
 			const auto original = *root->SourceText();
 			const auto texture = root->GetDesc().AlbedoTexture;
 			CHECK(texture == "textures/quadrants.wtex");
+			{
+				const auto movedPath = folder + "renamed.wmat";
+				fs::rename(output / "quadrants.wmat", output / "renamed.wmat");
+				auto beforeMove = root->CloneForEditing();
+				beforeMove->SetRoughness(0.374f);
+				auto moved = MaterialLibrary::CloneAfterMove(*beforeMove, movedPath);
+				CHECK(moved && moved != beforeMove && moved->GetPath() == movedPath);
+				CHECK(moved->Identity() == root->Identity() && moved->SourceText() == root->SourceText());
+				CHECK(moved->GetDesc().Roughness == beforeMove->GetDesc().Roughness);
+				CHECK(root->GetPath() == sourcePath && beforeMove->GetPath() == sourcePath);
+				CHECK(!MaterialLibrary::CloneAfterMove(*beforeMove, "../other.wmat"));
+				CHECK(!MaterialLibrary::CloneAfterMove(*beforeMove, "engine/example.wmat"));
+				CHECK(!MaterialLibrary::CloneAfterMove(*beforeMove, shaderPath));
+				CHECK(!library.SaveChecked(moved, sourcePath, &original, &error));
+				CHECK(!fs::exists(output / "quadrants.wmat"));
+				CHECK(library.SaveChecked(moved, movedPath, &original, &error));
+				const auto reopened = library.LoadIndependent(movedPath, &error);
+				CHECK(reopened && reopened->Identity() == moved->Identity());
+				CHECK(std::abs(reopened->GetDesc().Roughness - 0.374f) < 0.00001f);
+				CHECK(fs::copy_file(fixture / "materials/quadrants.wmat", output / "quadrants.wmat"));
+			}
 			auto rootDraft = root->CloneForEditing();
 			rootDraft->SetShaderPath(shaderPath);
 			rootDraft->SetParamOverride("roughness", "1");

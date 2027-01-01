@@ -1,4 +1,5 @@
 #include "wldpch.h"
+#include "WUI/Common/EditorViewState.h"
 #include "WUI/Panels/SpriteAssetSafety.h"
 #include "WUI/Panels/MaterialEditorPanel_DraftIO.h"
 #include "WUI/Common/AssetSearchIndex.h"
@@ -261,7 +262,7 @@ namespace World
 		std::shared_ptr<TextureAtlas> validated;
 		Editor::AssetFieldOptions options;
 		options.Extensions = ".watlas";
-		options.Owner = m_PanelId + "/atlas";
+		options.Owner = ctx.PanelId() + "/atlas";
 		options.Tooltip = Wui::Tr("panel.ruletile.atlas.tip", "The atlas must contain the default tile and every rule output.");
 		options.ValidateCommit = [this, &validated](const std::string& path)
 		{
@@ -688,5 +689,13 @@ namespace World
 		}
 
 
+	}
+}
+
+namespace World
+{
+	void RuleTileEditorPanel::BindDocumentView(EditorViewState& view)
+	{
+		view.Copy(m_BodyScroll, m_SelectedTileId, m_SelectedRuleIndex, m_RulesScroll, m_PaletteScroll, m_Sandbox);
 	}
 }

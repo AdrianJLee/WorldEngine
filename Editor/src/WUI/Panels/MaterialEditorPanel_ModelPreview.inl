@@ -521,12 +521,14 @@ void MaterialEditorPanel::DrawPreviewSource(Wui::WuiContext& ctx, const Wui::Wui
 	const float sourceWidth = std::max(0.f, row.W - buttonW - theme.PadSmall);
 	const Wui::WuiRect source { row.X, row.Y, sourceWidth, row.H };
 	const Wui::WuiRect button { row.X + row.W - buttonW, row.Y, buttonW, row.H };
-	if (Wui::SearchableCombo(ctx, Wui::HashId("material.preview.source"), source,
+	const auto sourceId = Wui::HashId("material.preview.source");
+	if (Wui::SearchableCombo(ctx, sourceId, source,
 		Wui::Tr("panel.material.preview.source", "Preview model"), m_ModelChoices, index, theme, display)
 		&& index >= 0 && static_cast<size_t>(index) < m_ModelChoices.size())
 		SetPreviewModel(index == 0 ? std::string() : m_ModelChoices[static_cast<size_t>(index)]);
-	Wui::Tooltip(ctx, source, model.Path.empty() ? Wui::Tr("panel.material.preview.source_hint",
-		"Choose a primitive or search project models. This does not change any asset.") : model.Path);
+	if (!ctx.IsPopupOpen(sourceId))
+		Wui::Tooltip(ctx, source, model.Path.empty() ? Wui::Tr("panel.material.preview.source_hint",
+			"Choose a primitive or search project models. This does not change any asset.") : model.Path);
 	const bool available = IsLocalMaterial() ? static_cast<bool>(LocalBaseMaterial()) : static_cast<bool>(SavedMaterial());
 	if (Wui::ToolbarCommand(ctx, Wui::HashId("material.preview.compare"), button, "compare", compare,
 		compare + "\n" + (available ? Wui::Tr("panel.material.preview.compare_hint",
@@ -562,14 +564,17 @@ void MaterialEditorPanel::DrawPreviewSlots(Wui::WuiContext& ctx, const Wui::WuiR
 		indices.push_back(static_cast<int>(i));
 	}
 	const auto hint = Wui::Tr("panel.material.preview.rebind", "Model changed. Choose a slot again.");
-	if (Wui::Combo(ctx, Wui::HashId("material.preview.slot"), row,
+	const auto slotId = Wui::HashId("material.preview.slot");
+	if (Wui::Combo(ctx, slotId, row,
 		Wui::Tr("panel.material.preview.slot", "Material slot"), options, selected, theme,
 		selected < 0 ? hint : std::string()) && selected >= 0 && static_cast<size_t>(selected) < indices.size())
 	{
 		model.Slot = indices[static_cast<size_t>(selected)];
 		m_PreviewDirty = true;
 	}
-	Wui::Tooltip(ctx, row, model.Slot == -2 ? hint : model.Slot < 0 ? all : slots[static_cast<size_t>(model.Slot)]);
+	if (!ctx.IsPopupOpen(slotId))
+		Wui::Tooltip(ctx, row, model.Slot == -1 ? all : model.Slot >= 0 && static_cast<size_t>(model.Slot) < slots.size()
+			? slots[static_cast<size_t>(model.Slot)] : hint);
 	const auto* data = model.MeshAsset->GetSkinSourceData();
 	if (!data || data->Skins.empty() || data->Animations.empty()) return;
 	std::vector<std::string> clips { Wui::Tr("panel.material.preview.bind", "Bind pose") };

@@ -13,6 +13,7 @@
 #include <filesystem>
 #include <future>
 #include <glm/glm.hpp>
+#include <memory>
 #include <mutex>
 #include <map>
 #include <string>
@@ -121,6 +122,11 @@ namespace World
 		std::string m_SourceLogical;
 		TextureImportSettings m_Settings;
 		std::string m_SourceBuffer;
+		struct SourceInput
+		{
+			std::string Text, Baseline, Error;
+			bool Pending = false;
+		} m_SourceInput;
 		std::string m_SourceError;
 		bool m_Loaded = false;
 		bool m_Dirty = false;
@@ -153,6 +159,9 @@ namespace World
 
 	class TextureSettingsPanel final : public EditorPanel, private EditorTextureEditSession
 	{
+		friend class EditorDocumentSession;
+		void BindDocumentView(class EditorViewState& view);
+
 	private:
 		std::string m_PanelTitle { "纹理设置" };
 	public:
@@ -183,11 +192,17 @@ namespace World
 			Failed,
 		};
 
+		struct PreviewRegistration
+		{
+			uint64_t Id = 0;
+			uint32_t Generation = ~0u;
+			~PreviewRegistration();
+		};
+
 		struct PreviewSlot
 		{
 			Rhi::Handle<Rhi::Texture> Texture;
-			uint64_t Id = 0;
-			uint32_t RegistryGeneration = ~0u;
+			std::shared_ptr<PreviewRegistration> Registration;
 			uint32_t HostEpoch = ~0u;
 			std::string SourceLogical;
 			uint32_t Width = 0;
@@ -221,7 +236,7 @@ namespace World
 		std::filesystem::path m_ContentRoot;
 		std::map<std::string, EditorTextureEditSession> m_Inactive;
 		void MoveHistory(bool redo);
-		bool CheckTextureBaseline(std::string* verifiedBytes = nullptr);
+		bool CheckTextureBaseline(std::string* verifiedBytes = nullptr, TextureImportSettings* mergeBase = nullptr);
 		bool PreviewEmbedded() const;
 		std::filesystem::path PreviewInputPath() const;
 		void SetTextureBaseline(bool clearHistory);
@@ -335,6 +350,7 @@ namespace World
 		void SelectShownPreview();
 		void TouchPreviewRevision();
 		void MarkSettingsDirty(const char* field);
+		bool CommitSourceInput();
 		void SaveAndBake(bool force, PanelHost& host);
 		void ExportTexture(PanelHost& host);
 		void ResetAssetToDefaults();

@@ -7,6 +7,11 @@ namespace World
 {
 	class UiThemeEditorPanel final : public EditorPanel
 	{
+		friend class EditorDocumentSession;
+		void BindDocumentView(class EditorViewState& view);
+		std::string DocumentAssetPath() const;
+		bool RelocateDocument(const std::string& path);
+
 	public:
 		explicit UiThemeEditorPanel(const std::string& logicalPath);
 		~UiThemeEditorPanel() override;

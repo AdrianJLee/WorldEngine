@@ -10,136 +10,120 @@ namespace World
 
 	namespace
 	{
-		Wui::WuiRect PhysicalRect(const RECT& rect)
+		// The source already converted its local pointer to desktop pixels.
+		// Never apply a second (possibly different) window's scale to that point.
+		bool ContainsClientPoint(HWND handle, POINT screen)
 		{
-			return { static_cast<float>(rect.left), static_cast<float>(rect.top),
-				static_cast<float>(rect.right - rect.left), static_cast<float>(rect.bottom - rect.top) };
+			RECT rect {};
+			return handle && !IsIconic(handle) && ScreenToClient(handle, &screen) &&
+				GetClientRect(handle, &rect) && PtInRect(&rect, screen);
 		}
 
-		BOOL CALLBACK CollectWorkAreas(HMONITOR monitor, HDC, LPRECT, LPARAM data)
+		std::vector<WorkspaceDisplays::Target> DisplayTargets(const std::vector<std::unique_ptr<FloatWindowHost>>& hosts)
 		{
-			MONITORINFO info {};
-			info.cbSize = sizeof(info);
-			if (!GetMonitorInfoW(monitor, &info)) return FALSE;
-			const auto work = PhysicalRect(info.rcWork);
-			if (work.W > 0 && work.H > 0)
-				reinterpret_cast<std::vector<Wui::WuiRect>*>(data)->push_back(work);
-			return TRUE;
+			std::vector<WorkspaceDisplays::Target> targets;
+			if (Application::HasInstance() && !Application::Get().IsMainWindowDormant())
+			{
+				auto& main = Application::Get().GetWindow();
+				const auto hwnd = static_cast<HWND>(main.GetPlatformWindowHandle());
+				// The explicit offscreen capture size is independent of the desktop.
+				const bool overrideSize = hwnd && !IsWindowVisible(hwnd) && std::getenv("WLD_WINDOW_SIZE");
+				targets.push_back({ "main", overrideSize ? nullptr : &main, 0 });
+			}
+			for (const auto& host : hosts)
+			{
+				if (!host || host->Empty()) continue;
+				auto* window = host->IsHidden() ? nullptr : host->NativeWindow();
+				targets.push_back({ host->Key(), window, host->Generation() });
+			}
+			return targets;
 		}
 	}
 
 	std::string EditorShell::PanelWindowAtScreen(float x, float y) const
 	{
-		if (!Application::HasInstance()) return {};
-		const auto main = static_cast<HWND>(Application::Get().GetWindow().GetPlatformWindowHandle());
-		const POINT point{ static_cast<LONG>(std::floor(x)), static_cast<LONG>(std::floor(y)) };
-		if (main && !IsWindowVisible(main))
+		if (!Application::HasInstance() || !std::isfinite(x) || !std::isfinite(y) ||
+			std::abs(x) > 1.0e6f || std::abs(y) > 1.0e6f) return {};
+		auto& app = Application::Get();
+		const auto main = app.IsMainWindowDormant() ? nullptr :
+			static_cast<HWND>(app.GetWindow().GetPlatformWindowHandle());
+		const POINT point { static_cast<LONG>(std::floor(x)), static_cast<LONG>(std::floor(y)) };
+		const auto visible = [](const auto& host) {
+			return host && !host->IsHidden() && !host->Empty() && host->NativeWindow() &&
+				IsWindowVisible(static_cast<HWND>(host->NativeWindow()->GetPlatformWindowHandle()));
+		};
+		// Only a fully offscreen automation session bypasses native occlusion.
+		// A parked initial window may coexist with several visible workspaces.
+		if ((!main || !IsWindowVisible(main)) && std::none_of(m_FloatHosts.begin(), m_FloatHosts.end(), visible))
 		{
-			// A hidden host receives directed pointer events without participating
-			// in desktop hit testing. Use its own client areas, not another app.
-			const auto contains = [point](HWND handle) {
-				POINT client = point;
-				RECT rect{};
-				return handle && !IsIconic(handle) && ScreenToClient(handle, &client) &&
-					GetClientRect(handle, &rect) && PtInRect(&rect, client);
-			};
 			std::string front;
 			for (const auto& host : m_FloatHosts)
 			{
 				if (!host || host->IsHidden() || host->Empty() || !host->NativeWindow() ||
-					!contains(static_cast<HWND>(host->NativeWindow()->GetPlatformWindowHandle()))) continue;
-				if (!front.empty()) return {}; // No native z-order for overlapping hidden windows.
-				front = host->NativeWindow()->GetWindowKey();
+					!ContainsClientPoint(static_cast<HWND>(host->NativeWindow()->GetPlatformWindowHandle()), point))
+					continue;
+				if (!front.empty()) return {}; // hidden floats do not have a usable native z-order
+				front = host->Key();
 			}
 			if (!front.empty()) return front;
-			return contains(main) ? "main" : "";
+			return ContainsClientPoint(main, point) ? "main" : "";
 		}
-		// During capture the mouse events still belong to the source window.
-		// Resolve the actual window under the release point, including occlusion.
 		const HWND hit = WindowFromPoint(point);
 		const HWND top = hit ? GetAncestor(hit, GA_ROOT) : nullptr;
-		if (!top) return {};
+		if (!ContainsClientPoint(top, point)) return {};
 		if (main == top) return "main";
 		for (const auto& host : m_FloatHosts)
-			if (host && !host->IsHidden() && !host->Empty() && host->NativeWindow() &&
-				host->NativeWindow()->GetPlatformWindowHandle() == top)
-				return host->NativeWindow()->GetWindowKey();
+			if (visible(host) && host->NativeWindow()->GetPlatformWindowHandle() == top)
+				return host->Key();
 		return {};
 	}
 
 	Wui::WuiRect EditorShell::VisibleWindowRect(Wui::WuiRect rect)
 	{
-		const float scale = Wui::UiScale();
-		rect = WindowPlacement::Sanitize(rect, scale);
-		const RECT bounds { static_cast<LONG>(rect.X), static_cast<LONG>(rect.Y),
-			static_cast<LONG>(rect.X + rect.W), static_cast<LONG>(rect.Y + rect.H) };
-		MONITORINFO monitor {};
-		monitor.cbSize = sizeof(monitor);
-		if (!GetMonitorInfoW(MonitorFromRect(&bounds, MONITOR_DEFAULTTONEAREST), &monitor) &&
-			!SystemParametersInfoW(SPI_GETWORKAREA, 0, &monitor.rcWork, 0)) return rect;
-		return WindowPlacement::Fit(rect, PhysicalRect(monitor.rcWork), scale);
+		return WorkspaceDisplays::FitToDesktop(rect, Wui::WindowUiScale(nullptr));
+	}
+
+	void EditorShell::CaptureDisplayPositions()
+	{
+		if (m_LauncherMode || m_StartupRestorePending || m_RestoringSession) return;
+		m_WorkspaceDisplays.Sync(DisplayTargets(m_FloatHosts), WorkspaceDisplays::Mode::Capture);
+		for (const auto& host : m_FloatHosts)
+		{
+			if (!host || host->IsHidden() || host->Empty() || !host->NativeWindow() ||
+				host->NativeWindow()->IsMinimized()) continue;
+			const auto* record = m_WorkspaceDisplays.Find(host->Key());
+			if (!record) continue;
+			for (const auto& panel : host->Panels())
+			{
+				m_LastFloatRects[panel] = record->Current.Normal;
+				if (auto* entry = m_Layout.FindFloat(panel))
+				{
+					entry->Rect = record->Current.Normal;
+					m_Layout.RememberFloat(*entry);
+				}
+			}
+		}
+	}
+
+	void EditorShell::RestoreDisplayPositions()
+	{
+		if (m_LauncherMode || m_StartupRestorePending || m_RestoringSession) return;
+		if (m_WorkspaceDisplays.Sync(DisplayTargets(m_FloatHosts), WorkspaceDisplays::Mode::Restore))
+			SaveLayout();
+		else
+			PushNotice(Wui::Tr("panel.workspace.displays_unchanged",
+				"No windows need moving on the connected displays."));
 	}
 
 	void EditorShell::RecoverWindowPositions()
 	{
-		// GLFW handles WM_DPICHANGED. Check the resulting physical bounds after
-		// display/work-area changes, and again after a drag or minimize ends.
 		const double now = ShellNowSeconds();
-		if (now < m_NextPlacementCheck) return;
-		m_NextPlacementCheck = now + 0.5;
+		if (m_LauncherMode || m_StartupRestorePending || m_RestoringSession || now < m_NextPlacementCheck) return;
 		if (!m_DragPanel.empty() || !m_AttachTagDrag.empty() || GetCapture() ||
 			(GetAsyncKeyState(VK_LBUTTON) & 0x8000)) return;
-
-		std::vector<Wui::WuiRect> areas;
-		if (!EnumDisplayMonitors(nullptr, nullptr, CollectWorkAreas, reinterpret_cast<LPARAM>(&areas)) ||
-			areas.empty()) return;
-		std::sort(areas.begin(), areas.end(), [](const auto& a, const auto& b) {
-			return std::tie(a.X, a.Y, a.W, a.H) < std::tie(b.X, b.Y, b.W, b.H);
-		});
-		const auto same = [](const auto& a, const auto& b) {
-			return a.X == b.X && a.Y == b.Y && a.W == b.W && a.H == b.H;
-		};
-		const bool changed = !m_MonitorWorkAreas.empty() && !std::equal(areas.begin(), areas.end(),
-			m_MonitorWorkAreas.begin(), m_MonitorWorkAreas.end(), same);
-		m_MonitorWorkAreas = std::move(areas);
-
-		const auto recover = [&](Window& window, bool main) {
-			const auto hwnd = static_cast<HWND>(window.GetPlatformWindowHandle());
-			if (!hwnd || window.IsMinimized() || window.IsMaximized() || window.IsFullscreen() ||
-				(main && !IsWindowVisible(hwnd))) return false;
-			RECT bounds {};
-			if (!GetWindowRect(hwnd, &bounds)) return false;
-			const auto rect = PhysicalRect(bounds);
-			if (rect.W <= 0 || rect.H <= 0) return false;
-			const auto gripScale = std::max(Wui::UiScale(), GetDpiForWindow(hwnd) / 96.0f);
-			if (!changed && std::any_of(m_MonitorWorkAreas.begin(), m_MonitorWorkAreas.end(),
-				[&](const auto& work) { return WindowPlacement::CanGrab(rect, work, gripScale); })) return false;
-			const auto next = VisibleWindowRect(rect);
-			if (same(rect, next)) return false;
-			return SetWindowPos(hwnd, nullptr, static_cast<int>(next.X), static_cast<int>(next.Y),
-				static_cast<int>(next.W), static_cast<int>(next.H),
-				SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER) != FALSE;
-		};
-
-		if (Application::HasInstance()) recover(Application::Get().GetWindow(), true);
-		bool moved = false;
-		for (const auto& host : m_FloatHosts)
-		{
-			if (!host || host->IsHidden() || host->Empty() || !host->NativeWindow() ||
-				!recover(*host->NativeWindow(), false)) continue;
-			const auto rect = host->ScreenRect();
-			for (const auto& panel : host->Panels())
-			{
-				m_LastFloatRects[panel] = rect;
-				if (auto* entry = m_Layout.FindFloat(panel))
-				{
-					entry->Rect = rect;
-					m_Layout.RememberFloat(*entry);
-				}
-			}
-			moved = true;
-		}
-		if (moved) SaveLayout();
+		m_NextPlacementCheck = now + 0.5;
+		if (m_WorkspaceDisplays.Sync(DisplayTargets(m_FloatHosts), WorkspaceDisplays::Mode::Recover))
+			SaveLayout();
 	}
 
 	void EditorShell::MovePanelState(const std::string& panel, Wui::WuiContext& target)
@@ -178,7 +162,23 @@ namespace World
 		m_PendingPanelCloses.clear();
 		m_LastDockAnchors.clear();
 		if (m_Ctx) EndPanelDrag(*m_Ctx);
+		// A personal preset cannot take a mounted view away from another
+		// window or close a project-specific document by replacing the root.
+		std::vector<std::string> original, requested;
+		m_Layout.AllPanels(&original);
+		layout.AllPanels(&requested);
+		for (const auto& id : requested)
+			if (FindFloatHost(id) || std::find(m_AttachedPanels.begin(), m_AttachedPanels.end(), id) != m_AttachedPanels.end())
+				layout.RemoveTab(id);
+		for (const auto& id : original)
+			if ((IsIndependentPanel(id) || id.find('#') != std::string::npos) && !layout.Contains(id))
+			{
+				if (layout.FirstPanel().empty()) layout.Root.Panels.push_back(id);
+				else layout.AddTab(id, layout.Contains("view") ? "view" : layout.FirstPanel(), Wui::DropZone::Center);
+			}
+		if (layout.FirstPanel().empty()) return;
 		m_Layout.ApplyWorkspace(layout);
+		EnsureWorkspaceGroups();
 		m_ActiveWindowTag.clear();
 		m_LastEditingPanel = m_Layout.IsActive("view") ? "view" : "";
 		if (m_Ctx) m_Ctx->RecordOp("dock", "workspace", m_Layout.FirstPanel(), "");

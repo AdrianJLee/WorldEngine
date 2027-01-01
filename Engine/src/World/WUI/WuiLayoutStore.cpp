@@ -192,6 +192,15 @@ namespace World::Wui
 		for (const auto& id : panels)
 			if (id.find(':') != std::string::npos || id.rfind("plugin.panel.", 0) == 0)
 				return Fail(error, "Personal workspaces cannot reference project documents");
+		// A personal preset owns neither project view IDs nor browser targets.
+		for (const auto& id : panels)
+			if (id.find('#') != std::string::npos) portable.RemoveTab(id);
+		if (portable.FirstPanel().empty()) return Fail(error, "No portable panels to save.");
+		auto clearGroupIds = [](auto&& self, DockNode& node) -> void {
+			node.GroupId.clear();
+			for (auto& child : node.Children) self(self, child);
+		};
+		clearGroupIds(clearGroupIds, portable.Root);
 		const auto text = portable.Serialize();
 		DockLayout check;
 		return DockLayout::Deserialize(text, &check, error) && SaveJson(path, text, error, !update);

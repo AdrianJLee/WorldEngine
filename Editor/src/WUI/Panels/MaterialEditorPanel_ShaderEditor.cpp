@@ -1176,7 +1176,7 @@ void MaterialEditorPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 			{
 				tracedPanel++;
 				WLD_CORE_INFO("[material-ui] panel OnRender panel='{0}' rect=({1},{2},{3},{4}) material={5}",
-					m_PanelId, rect.X, rect.Y, rect.W, rect.H, static_cast<int>(m_Material ? 1 : 0));
+					ViewId(), rect.X, rect.Y, rect.W, rect.H, static_cast<int>(m_Material ? 1 : 0));
 			}
 		}
 		const Wui::WuiTheme& theme = host.Theme();
@@ -1193,7 +1193,7 @@ void MaterialEditorPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 			for (const auto* side : { "base", "current", "linked" })
 			{
 				const auto priorBinding = ctx.SetEditBinding(Wui::WuiContext::TransientEditDocument,
-					PanelTargets::Id(m_PanelId + "/preview/" + side));
+					PanelTargets::Id(ViewId() + "/preview/" + side));
 				if (ctx.Focus()) ctx.SetFocus(0);
 				ctx.SetEditBinding(priorBinding);
 			}
@@ -1208,7 +1208,7 @@ void MaterialEditorPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 			|| prior.Bounds.X != rect.X || prior.Bounds.Y != rect.Y || prior.Bounds.W != rect.W || prior.Bounds.H != rect.H))
 		{
 			if (prior.Mount != ctx.Mount()) m_FieldPopup = 0; // The old mount retired its own fields.
-			CloseDocumentMenus(ctx, m_PanelId);
+			CloseDocumentMenus(ctx, ViewId());
 			RetireMaterialControls(ctx, true);
 		}
 		prior = { rect, ctx.Mount(), scale };
@@ -1251,7 +1251,7 @@ void MaterialEditorPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 			Wui::BeginModalInputBlock(ctx);
 		if (!m_Material)
 		{
-			CloseDocumentMenus(ctx, m_PanelId);
+			CloseDocumentMenus(ctx, ViewId());
 			RetireMaterialControls(ctx, false);
 			const std::string message = m_LoadError.empty()
 				? Wui::Tr("panel.material.none_open",

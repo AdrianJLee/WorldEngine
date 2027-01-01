@@ -1,4 +1,5 @@
 #include "wldpch.h"
+#include "WUI/Common/EditorViewState.h"
 #include "WUI/Panels/SpriteAssetSafety.h"
 #include "WUI/Panels/MaterialEditorPanel_DraftIO.h"
 #include "WUI/Panels/SpriteAtlasEditorPanel.h"
@@ -626,6 +627,13 @@ namespace World
 
 	void SpriteAtlasEditorPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host)
 	{
+		if (m_Atlas && m_ViewRevision != m_Revision)
+		{
+			m_ViewRevision = m_Revision;
+			if (m_SelectedIndex >= static_cast<int>(m_Atlas->GetSubTextureCount()))
+				m_SelectedIndex = static_cast<int>(m_Atlas->GetSubTextureCount()) - 1;
+			SyncFromSelected();
+		}
 		const Wui::WuiTheme& theme = host.Theme();
 		Wui::PanelBackground(ctx, rect, theme.PanelBg);
 
@@ -940,7 +948,7 @@ namespace World
 		label(layout.Source.Label, textureLabel);
 		Editor::AssetFieldOptions textureOptions;
 		textureOptions.Extensions = ".wtex";
-		textureOptions.Owner = m_PanelId + "/source";
+		textureOptions.Owner = ctx.PanelId() + "/source";
 		textureOptions.Enabled = m_Atlas != nullptr && !readOnly;
 		const auto setTexture = [this](const std::string& expected, const std::string& replacement)
 		{
@@ -1290,3 +1298,14 @@ namespace World
 	}
 }
 
+namespace World
+{
+	void SpriteAtlasEditorPanel::BindDocumentView(EditorViewState& view)
+	{
+		view.Copy(m_SelectedIndex, m_GridCellW, m_GridCellH, m_AlphaThreshold, m_EditName,
+			m_EditRectX, m_EditRectY, m_EditRectW, m_EditRectH, m_EditPivotX, m_EditPivotY, m_EditBorderL,
+			m_EditBorderR, m_EditBorderT, m_EditBorderB, m_ListScrollY, m_PageScrollY);
+		view.Init(m_PendingUse, PendingUse::None);
+		view.Fresh(m_ViewRevision);
+	}
+}

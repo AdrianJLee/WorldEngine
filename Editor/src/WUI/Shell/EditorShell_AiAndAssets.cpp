@@ -11,17 +11,70 @@
 #include "WUI/Panels/ScriptEditorPanel.h"
 #include "WUI/Panels/BehaviorTreeEditorPanel.h"
 #include "WUI/Common/EditorAssetTypes.h"
+#include "WUI/Common/EditorDocumentSession.h"
 #include "WUI/Common/AssetOpenService.h"
 #include "WUI/Common/AssetFavoritesService.h"
 #include "WUI/Panels/AssetInfoPanel.h"
 #include "WUI/Panels/UiThemeEditorPanel.h"
 #include "World/Animation/PoseSpaceDeformer.h"
 #include "World/Gameplay/Framework/InputSettings.h"
+#include "World/WUI/WuiJson.h"
 
 namespace World
 {
 
 using namespace EditorShellDetail;
+
+namespace
+{
+	std::string JsonString(const std::string& value)
+	{
+		return Wui::JsonValue::MakeString(value).Dump();
+	}
+
+	void WritePageIds(std::ostream& out, const std::vector<std::string>& pages)
+	{
+		out << '[';
+		for (size_t i = 0; i < pages.size(); ++i)
+			out << (i ? "," : "") << JsonString(pages[i]);
+		out << ']';
+	}
+
+	void WriteGroups(std::ostream& out, const Wui::DockLayout& layout)
+	{
+		out << ",\"groups\":[";
+		bool first = true;
+		auto visit = [&](auto&& self, const Wui::DockNode& node) -> void {
+			if (!node.IsTabs())
+			{
+				for (const auto& child : node.Children) self(self, child);
+				return;
+			}
+			if (node.Panels.empty()) return;
+			if (!first) out << ',';
+			first = false;
+			out << "{\"id\":" << JsonString(node.GroupId) << ",\"active\":"
+				<< JsonString(node.Active < node.Panels.size() ? node.Panels[node.Active] : "")
+				<< ",\"pages\":";
+			WritePageIds(out, node.Panels);
+			out << '}';
+		};
+		visit(visit, layout.Root);
+		out << ']';
+	}
+
+	bool ActiveHost(const std::unique_ptr<FloatWindowHost>& host)
+	{
+		return host && !host->IsHidden() && !host->Empty();
+	}
+
+	const FloatWindowHost* ActiveHostAt(const std::vector<std::unique_ptr<FloatWindowHost>>& hosts, size_t index)
+	{
+		for (const auto& host : hosts)
+			if (ActiveHost(host) && index-- == 0) return host.get();
+		return nullptr;
+	}
+}
 
 bool EditorShell::ReadUiScriptDraft(const std::filesystem::path& path, std::string& source, std::string& error) const
 {
@@ -35,20 +88,69 @@ bool EditorShell::ReadUiScriptDraft(const std::filesystem::path& path, std::stri
 
 void EditorShell::OnUiAssetMoved(const std::filesystem::path& from, const std::filesystem::path& to)
 {
+	namespace fs = std::filesystem;
 	auto& favorites = Editor::AssetFavoritesService::Get();
 	favorites.Relocate(from, to);
 	if (!favorites.Error().empty()) PushNotice(favorites.Error());
+	const auto root = fs::absolute(World::Paths::AssetRoot()).lexically_normal();
+	const auto movedPath = [&](const std::string& logical) -> std::string {
+		if (logical.empty() || logical.find(':') != std::string::npos) return {};
+		const auto relative = fs::u8path(logical).lexically_normal();
+		if (relative.empty() || relative.has_root_path() || *relative.begin() == "..") return {};
+		const auto file = (root / relative).lexically_normal();
+		auto part = file.begin();
+		// Compare complete components, including for case-only renames. A move
+		// of "ui" must never rewrite an open file in "ui_backup".
+		for (const auto& component : from)
+		{
+			if (part == file.end() || _wcsicmp(part->c_str(), component.c_str()) != 0) return {};
+			++part;
+		}
+		auto destination = to;
+		for (; part != file.end(); ++part) destination /= *part;
+		const auto result = destination.lexically_relative(root);
+		if (result.empty() || result.has_root_path() || *result.begin() == "..") return {};
+		return result.generic_u8string();
+	};
 	// Rekey existing views in place. Closing/reopening would discard the code
 	// buffer, caret and window grouping, and leave a stale entry at the old path.
 	std::vector<std::pair<std::string, std::string>> renamed;
+	bool changed = false;
 	for (const auto& [key, panel] : m_PanelRegistry)
 	{
+		if (!panel || m_ViewSources.count(key)) continue;
+		if (key.rfind("assetpage:ui_designer:", 0) == 0)
+		{
+			const auto logical = EditorDocumentAssetPath(*panel);
+			const auto id = "assetpage:ui_designer:" + logical;
+			if (!logical.empty() && id != key) renamed.emplace_back(key, id);
+			continue;
+		}
 		auto* script = dynamic_cast<ScriptEditorPanel*>(panel.get());
-		if (!script) continue;
-		script->SyncLayoutPath();
-		if (key != script->Id()) renamed.emplace_back(key, script->Id());
+		if (script)
+		{
+			script->SyncLayoutPath();
+			if (key != script->Id()) { renamed.emplace_back(key, script->Id()); continue; }
+		}
+		const auto previous = EditorDocumentAssetPath(*panel);
+		const auto moved = movedPath(previous);
+		if (moved.empty() || moved == previous) continue;
+		const bool filePage = key.rfind("assetpage:", 0) == 0;
+		std::string next = key;
+		if (filePage) next = key.substr(0, key.find(':', sizeof("assetpage:") - 1) + 1) + moved;
+		else if (DynamicPanel(key) && key.size() >= previous.size() &&
+			key.compare(key.size() - previous.size(), previous.size(), previous) == 0)
+			next = key.substr(0, key.size() - previous.size()) + moved;
+		if ((next != key && m_PanelRegistry.count(next)) ||
+			!(script ? script->RelocateSource(moved) : RelocateEditorDocumentAsset(*panel, previous, moved)))
+		{
+			PushNotice(Wui::Tr("workspace.move.reopen", "File moved. Check the open document before saving.") + " · " + moved);
+			continue;
+		}
+		changed = true;
+		if (!filePage && DynamicPanel(key)) next = panel->Id();
+		if (key != next) renamed.emplace_back(key, next);
 	}
-	const auto root = World::Paths::AssetRoot();
 	if (auto scene = m_Editor.GetActiveScene())
 		UiAssetOperations::RemapEntry(root, from, to, scene->GetWorldSettings().UiEntry);
 	if (auto settings = m_PanelRegistry.find("settings"); settings != m_PanelRegistry.end())
@@ -57,33 +159,48 @@ void EditorShell::OnUiAssetMoved(const std::filesystem::path& from, const std::f
 	if (!UiAssetOperations::LastMoveWarning().empty()) PushNotice(UiAssetOperations::LastMoveWarning());
 	for (auto& logical : m_PendingScriptOpen)
 	{
-		if (!UiDocumentSession::IsLuau(logical)) continue;
-		const auto tail = (root / std::filesystem::u8path(logical)).lexically_normal().lexically_relative(from);
-		if (tail.empty() || *tail.begin() == "..") continue;
-		const auto moved = tail == "." ? to : to / tail;
-		logical = moved.lexically_relative(root).generic_u8string();
+		const auto moved = movedPath(logical);
+		if (moved.empty() || moved == logical) continue;
+		auto origin = m_ScriptOrigins.extract(logical);
+		logical = moved;
+		if (!origin.empty()) { origin.key() = logical; m_ScriptOrigins.insert(std::move(origin)); }
 	}
 	for (const auto& [oldId, newId] : renamed)
-	{
-		// An existing layout session at the target is rejected before the
-		// filesystem move. A cached missing-file tab can still occupy the ID.
-		if (m_PanelRegistry.count(newId))
-		{
-			PushNotice("Cannot attach the renamed script: an existing tab occupies " + newId);
-			continue;
-		}
+		if (!RekeyFilePage(oldId, newId))
+			PushNotice(Wui::Tr("asset.open.failed", "Cannot open asset") + " · " + newId);
+	if (changed || !renamed.empty()) SaveLayout();
+}
+
+bool EditorShell::RekeyFilePage(const std::string& oldId, const std::string& newId)
+{
+		if (!m_PanelRegistry.count(oldId) || newId.empty() || m_PanelRegistry.count(newId)) return false;
 		auto* window = FindFloatHost(oldId);
-		// Changing the owner key remounts the entire window, including its inactive tabs.
-		if (window && m_Ctx)
-			for (const auto& id : window->Panels()) MovePanelState(id, *m_Ctx);
 		auto entry = m_PanelRegistry.extract(oldId);
 		entry.key() = newId;
 		m_PanelRegistry.insert(std::move(entry));
 		auto update = [&](std::string& id) { if (id == oldId) id = newId; };
 		for (auto* list : { &m_Panels, &m_AttachedPanels, &m_PendingPanelCloses })
 			for (auto& id : *list) update(id);
+		auto updateTree = [&](auto&& self, Wui::DockNode& node) -> void {
+			for (auto& id : node.Panels) update(id);
+			for (auto& child : node.Children) self(self, child);
+		};
+		updateTree(updateTree, m_Layout.Root);
+		for (auto& view : m_ViewSources) update(view.second);
+		if (auto usage = m_ViewUsage.extract(oldId); !usage.empty())
+		{
+			usage.key() = newId;
+			m_ViewUsage.insert(std::move(usage));
+		}
+		if (auto anchor = m_LastDockAnchors.extract(oldId); !anchor.empty())
+		{
+			anchor.key() = newId;
+			m_LastDockAnchors.insert(std::move(anchor));
+		}
+		for (auto& anchor : m_LastDockAnchors) update(anchor.second);
 		for (auto& item : m_PendingFloatRestore)
 		{
+			updateTree(updateTree, item.Layout.Root);
 			for (auto& id : item.Panels) update(id);
 			update(item.Active);
 		}
@@ -102,20 +219,18 @@ void EditorShell::OnUiAssetMoved(const std::filesystem::path& from, const std::f
 			update(*id);
 		update(m_MenuEditingPanel);
 		update(m_LastEditingPanel);
-		if (window)
-		{
-			window->RenamePanel(oldId, newId);
-			if (!window->IsHidden() && m_Ctx)
-				for (const auto& id : window->Panels()) MovePanelState(id, window->Context());
-		}
-	}
-	if (!renamed.empty()) SaveLayout();
+		for (auto* id : { &m_DrawingPanel, &m_AssetOrigin, &m_WorkspaceMenuPanel, &m_DragView, &m_ClosePage })
+			update(*id);
+		for (auto& origin : m_ScriptOrigins) update(origin.second);
+		if (window) window->RenamePanel(oldId, newId);
+		return true;
 }
 
 
 bool EditorShell::EnsurePanelInstance(const std::string& panel)
 {
-	if (!IsDeclaredPanel(panel)) return false;
+	if (panel.rfind("assetpage:", 0) == 0) return EnsureFilePage(panel);
+	if (!IsDeclaredPanel(panel) && !EnsureWorkspaceTool(panel)) return false;
 	if (!m_PanelRegistry.count(panel))
 	{
 		const auto* spec = DynamicPanel(panel);
@@ -129,23 +244,10 @@ bool EditorShell::EnsurePanelInstance(const std::string& panel)
 bool EditorShell::AiClosePanel(const std::string& panel)
 {
 	if (!m_Ctx || !IsDeclaredPanel(panel)) return false;
-	// A repeated close must neither create an instance nor activate a background tab.
-	if (std::strcmp(PanelStateLabel(panel), "hidden") == 0) return true;
-	if (IsIndependentPanel(panel))
-	{
-		// Use the regular close path so dirty documents still get their prompts.
-		TogglePanel(*m_Ctx, panel);
-	}
-	else
-	{
-		if (InterceptDrafts({panel}, [this, panel] { AiClosePanel(panel); })) return false;
-		if (m_Layout.IsFloating(panel)) HideFloatPanel(panel, m_Ctx);
-		const auto before = m_Layout.Serialize();
-		if (m_Layout.RemoveTab(panel)) RecordDockChange(*m_Ctx, "close", panel, before);
-	}
-	if (std::strcmp(PanelStateLabel(panel), "hidden") != 0) return false;
-	SaveLayout();
-	return true;
+	const auto key = WorkspaceOf(panel);
+	if (key.empty()) return true;
+	RequestWorkspaceClose(key, panel);
+	return WorkspaceOf(panel).empty();
 }
 
 bool EditorShell::AiTogglePanel(const std::string& panel)
@@ -167,8 +269,8 @@ bool EditorShell::AiDetachPanel(const std::string& panel, std::string* message){
 		};
 		if (!EnsurePanelInstance(panel))
 			return fail("unavailable panel '" + panel + "'");
-		if (!IsIndependentPanel(panel))
-			return fail("panel '" + panel + "' is a docked panel; ui.detach/ui.attach only apply to independent windows");
+		if (!IsIndependentPanel(panel) || m_Layout.Contains(panel))
+			return MoveWorkspacePage(panel, {}, Wui::DropZone::Center);
 
 		const char* const state = PanelStateLabel(panel);
 		if (std::strcmp(state, "floating") == 0)
@@ -218,14 +320,36 @@ bool EditorShell::AiActivatePanel(const std::string& panel, std::string* message
 		};
 		if (!EnsurePanelInstance(panel))
 			return fail("unavailable panel '" + panel + "'");
+		if (WorkspaceOf(panel) != "" && ActivateWorkspacePanel(panel))
+		{
+			if (message) *message = "activated " + panel;
+			return true;
+		}
+		// Explicit activation names a view, even if the canonical tab closed
+		// while a different view of the same document stayed on screen.
+		for (const auto& [view, original] : m_ViewSources)
+			if (original == panel && !WorkspaceOf(view).empty())
+			{
+				if (!m_DrawingPanel.empty())
+				{
+					m_WorkspaceActions.push_back([this, panel, target = view] {
+						if (!ActivateWorkspacePanel(panel) && !WorkspaceOf(target).empty() && DocumentOf(target) == panel)
+							MoveWorkspacePage(panel, target, Wui::DropZone::Center);
+					});
+					return true;
+				}
+				return MoveWorkspacePage(panel, view, Wui::DropZone::Center);
+			}
 		if (IsIndependentPanel(panel))
 		{
 			OpenPanelAttached(panel);
-			if (std::strcmp(PanelStateLabel(panel), "hidden") == 0)
+			if (std::strcmp(PanelStateLabel(panel), "hidden") == 0 && m_WorkspaceActions.empty())
 				return fail("cannot show panel '" + panel + "'");
 			if (message) *message = "activated " + panel + " (" + PanelStateLabel(panel) + ")";
 			return true;
 		}
+		if (auto* window = FindFloatHost(panel); window && !window->IsHidden()) return ActivateWorkspacePanel(panel);
+		if (Application::Get().IsMainWindowDormant()) return RouteWorkspaceOpen(panel);
 		if (m_Layout.Activate(panel))
 		{
 			m_LastEditingPanel = panel;
@@ -256,8 +380,8 @@ bool EditorShell::AiAttachPanel(const std::string& panel, std::string* message){
 		};
 		if (!EnsurePanelInstance(panel))
 			return fail("unavailable panel '" + panel + "'");
-		if (!IsIndependentPanel(panel))
-			return fail("panel '" + panel + "' is a docked panel; ui.detach/ui.attach only apply to independent windows");
+		if (!WorkspaceNativeWindow("main")) return fail("initial workspace has closed");
+		if (!IsIndependentPanel(panel)) return MoveWorkspacePage(panel, "main", Wui::DropZone::Center);
 
 		if (std::strcmp(PanelStateLabel(panel), "attached") == 0)
 		{
@@ -328,24 +452,6 @@ bool EditorShell::AiResizeWindow(const std::string& panel, float width, float he
 
 
 std::string EditorShell::AiDescribeState() const{
-		auto escape = [](const std::string& text)
-		{
-			std::string out;
-			out.reserve(text.size() + 8);
-			for (char c : text)
-			{
-				switch (c)
-				{
-					case '"': out += "\\\""; break;
-					case '\\': out += "\\\\"; break;
-					case '\n': out += "\\n"; break;
-					case '\r': out += "\\r"; break;
-					case '\t': out += "\\t"; break;
-					default: out += c; break;
-				}
-			}
-			return out;
-		};
 		std::ostringstream out;
 		out << "{";
 		out << "\"docked\":[";
@@ -357,7 +463,7 @@ std::string EditorShell::AiDescribeState() const{
 			if (!first)
 				out << ",";
 			first = false;
-			out << "\"" << escape(id) << "\"";
+			out << JsonString(id);
 		}
 		out << "],\"floating\":[";
 		first = true;
@@ -366,21 +472,25 @@ std::string EditorShell::AiDescribeState() const{
 			if (!first)
 				out << ",";
 			first = false;
-			out << "{\"panel\":\"" << escape(entry.Panel) << "\",\"rect\":[" << entry.Rect.X << "," << entry.Rect.Y
+			out << "{\"panel\":" << JsonString(entry.Panel) << ",\"rect\":[" << entry.Rect.X << "," << entry.Rect.Y
 				<< "," << entry.Rect.W << "," << entry.Rect.H << "]}";
 		}
 		out << "],\"independentWindows\":[";
 		first = true;
 		for (const std::unique_ptr<FloatWindowHost>& host : m_FloatHosts)
 		{
-			if (host->IsHidden())
+			if (!ActiveHost(host))
 				continue;
 			if (!first)
 				out << ",";
 			first = false;
 			const Wui::WuiRect rect = host->ScreenRect();
-			out << "{\"panel\":\"" << escape(host->Panel()) << "\",\"rect\":[" << rect.X << "," << rect.Y
-				<< "," << rect.W << "," << rect.H << "],\"tabCount\":" << host->Panels().size() << "}";
+			out << "{\"panel\":" << JsonString(host->Panel()) << ",\"rect\":[" << rect.X << "," << rect.Y
+				<< "," << rect.W << "," << rect.H << "],\"tabCount\":" << host->Panels().size()
+				<< ",\"window\":" << JsonString(host->Key()) << ",\"generation\":" << host->Generation()
+				<< ",\"active\":" << JsonString(host->ActivePanel());
+			WriteGroups(out, host->Layout());
+			out << '}';
 		}
 		out << "],\"materials\":[";
 		first = true;
@@ -393,12 +503,12 @@ std::string EditorShell::AiDescribeState() const{
 			if (!first)
 				out << ",";
 			first = false;
-			out << "{\"panel\":\"" << escape(entry.first) << "\",\"path\":\"" << escape(material->GetMaterialPath()) << "\"";
+			out << "{\"panel\":" << JsonString(entry.first) << ",\"path\":" << JsonString(material->GetMaterialPath());
 			if (asset)
 			{
 				const MaterialDesc& desc = asset->GetDesc();
-				out << ",\"albedo\":\"" << escape(desc.AlbedoTexture) << "\""
-					<< ",\"normal\":\"" << escape(desc.NormalTexture) << "\""
+				out << ",\"albedo\":" << JsonString(desc.AlbedoTexture)
+					<< ",\"normal\":" << JsonString(desc.NormalTexture)
 					<< ",\"revision\":" << asset->GetRevision()
 					<< ",\"baseColor\":[" << desc.BaseColor.r << "," << desc.BaseColor.g << ","
 					<< desc.BaseColor.b << "," << desc.BaseColor.a << "]"
@@ -422,57 +532,51 @@ std::string EditorShell::AiDescribeState() const{
 			if (!first)
 				out << ",";
 			first = false;
-			out << "{\"panel\":\"" << escape(id) << "\",\"state\":\"" << PanelStateLabel(id) << "\"}";
+			out << "{\"panel\":" << JsonString(id) << ",\"state\":\"" << PanelStateLabel(id) << "\"}";
 		}
-		out << "]}";
+		out << "],\"windows\":" << AiWindowRectsJson() << '}';
 		return out.str();
 	}
 
 
 std::string EditorShell::AiWindowRectsJson() const{
-		auto escape = [](const std::string& text)
-		{
-			std::string out;
-			out.reserve(text.size() + 8);
-			for (char c : text)
-			{
-				switch (c)
-				{
-					case '"': out += "\\\""; break;
-					case '\\': out += "\\\\"; break;
-					case '\n': out += "\\n"; break;
-					case '\r': out += "\\r"; break;
-					case '\t': out += "\\t"; break;
-					default: out += c; break;
-				}
-			}
-			return out;
-		};
 		std::ostringstream out;
 		out << "[";
 		bool first = true;
-		if (Application::HasInstance())
+		if (Application::HasInstance() && !Application::Get().IsMainWindowDormant())
 		{
 			int x = 0, y = 0;
 			Application::Get().GetWindow().GetPosition(&x, &y);
+			std::vector<Wui::PanelId> docked;
+			m_Layout.AllPanels(&docked);
+			auto active = m_ActiveWindowTag;
+			if (active.empty() && m_Layout.IsActive(m_LastEditingPanel)) active = m_LastEditingPanel;
+			if (active.empty())
+				for (const auto& id : docked) if (m_Layout.IsActive(id)) { active = id; break; }
 			out << "{\"window\":\"main\",\"x\":" << x << ",\"y\":" << y
 				<< ",\"w\":" << Application::Get().GetWindow().GetWidth()
 				<< ",\"h\":" << Application::Get().GetWindow().GetHeight()
-				<< ",\"visible\":true,\"state\":\"main\",\"tabs\":1}";
+				<< ",\"visible\":true,\"state\":\"main\",\"generation\":1,\"active\":" << JsonString(active)
+				<< ",\"tabs\":" << docked.size() + m_AttachedPanels.size() << ",\"attached\":";
+			WritePageIds(out, m_AttachedPanels);
+			WriteGroups(out, m_Layout);
+			out << '}';
 			first = false;
 		}
 		for (const std::unique_ptr<FloatWindowHost>& host : m_FloatHosts)
 		{
+			if (!ActiveHost(host)) continue;
 			if (!first)
 				out << ",";
 			first = false;
 			const Wui::WuiRect rect = host->ScreenRect();
-			out << "{\"window\":\"float:" << escape(host->Panel())
-				<< "\",\"x\":" << rect.X << ",\"y\":" << rect.Y
+			out << "{\"window\":" << JsonString(host->Key()) << ",\"generation\":" << host->Generation()
+				<< ",\"active\":" << JsonString(host->ActivePanel()) << ",\"x\":" << rect.X << ",\"y\":" << rect.Y
 				<< ",\"w\":" << rect.W << ",\"h\":" << rect.H
-				<< ",\"visible\":" << (host->IsHidden() ? "false" : "true")
-				<< ",\"state\":\"" << PanelStateLabel(host->Panel())
-				<< "\",\"tabs\":" << host->Panels().size() << "}";
+				<< ",\"visible\":true,\"state\":\"" << PanelStateLabel(host->Panel())
+				<< "\",\"tabs\":" << host->Panels().size();
+			WriteGroups(out, host->Layout());
+			out << '}';
 		}
 		out << "]";
 		return out.str();
@@ -480,47 +584,43 @@ std::string EditorShell::AiWindowRectsJson() const{
 
 
 std::string EditorShell::IndependentWindowPanel(size_t index) const{
-		if (index >= m_FloatHosts.size() || m_FloatHosts[index]->IsHidden())
-			return std::string();
-		return m_FloatHosts[index]->Panel();
+		const auto* host = ActiveHostAt(m_FloatHosts, index);
+		return host ? host->Panel() : std::string{};
 	}
 
 
 size_t EditorShell::IndependentWindowCount() const{
-		size_t count = 0;
-		for (const std::unique_ptr<FloatWindowHost>& host : m_FloatHosts)
-			if (!host->IsHidden())
-				++count;
-		return count;
+		return static_cast<size_t>(std::count_if(m_FloatHosts.begin(), m_FloatHosts.end(), ActiveHost));
 	}
 
 
 std::string EditorShell::IndependentWindowLabel(size_t index) const{
-		if (index >= m_FloatHosts.size())
-			return std::string();
+		const auto* host = ActiveHostAt(m_FloatHosts, index);
+		if (!host) return {};
 		std::string label;
-		for (size_t i = 0; i < m_FloatHosts[index]->Panels().size(); ++i)
+		for (size_t i = 0; i < host->Panels().size(); ++i)
 		{
 			if (i != 0)
 				label += " | ";
-			label += PanelTitle(m_FloatHosts[index]->Panels()[i]);
+			label += PanelTitle(host->Panels()[i]);
 		}
 		return label;
 	}
 
 
 FloatWindowHost* EditorShell::FindFloatHost(const std::string& panel){
-		for (const std::unique_ptr<FloatWindowHost>& host : m_FloatHosts)
-			if (host->Contains(panel))
-				return host.get();
-		return nullptr;
+		return const_cast<FloatWindowHost*>(static_cast<const EditorShell&>(*this).FindFloatHost(panel));
 	}
 
 const FloatWindowHost* EditorShell::FindFloatHost(const std::string& panel) const{
+		const FloatWindowHost* hidden = nullptr;
 		for (const std::unique_ptr<FloatWindowHost>& host : m_FloatHosts)
-			if (host->Contains(panel))
-				return host.get();
-		return nullptr;
+		{
+			if (!host || !host->Contains(panel)) continue;
+			if (!host->IsHidden()) return host.get();
+			hidden = host.get();
+		}
+		return hidden;
 	}
 
 
@@ -791,7 +891,7 @@ void EditorShell::OpenAsset(const std::string& rawPath)
 {
 	Editor::AssetOpenTarget target;
 	std::string error;
-	if (!Editor::AssetOpenService::Resolve(rawPath, target, error))
+	if (!ResolveEditorDocumentTarget(rawPath, target, error))
 	{
 		Notify(error);
 		return;
@@ -799,7 +899,7 @@ void EditorShell::OpenAsset(const std::string& rawPath)
 	const auto& logical = target.Logical;
 	const auto& path = target.File;
 	const auto activate = [&](const std::string& id) {
-		if (AiActivatePanel(id, &error)) return true;
+		if (EnsurePanelInstance(id) && (RouteWorkspaceOpen(id) || AiActivatePanel(id, &error))) return true;
 		Notify(Wui::Tr("asset.open.failed", "Cannot open asset") + " · " + logical + " · " + error);
 		return false;
 	};
@@ -819,7 +919,7 @@ void EditorShell::OpenAsset(const std::string& rawPath)
 					+ (session ? session->Diagnostic() : error));
 				return;
 			}
-			if (activate("ui_designer")) UiDesignerPanel::RequestOpenPath(logical);
+			RouteFileAsset("ui_designer", logical);
 			return;
 		}
 		case Kind::UiTheme:
@@ -858,9 +958,7 @@ void EditorShell::OpenAsset(const std::string& rawPath)
 		case Kind::ModelSource:
 		case Kind::TextureSource:
 		{
-			const auto found = m_PanelRegistry.find("content_browser");
-			if (found != m_PanelRegistry.end())
-				if (auto* browser = dynamic_cast<ContentBrowserPanel*>(found->second.get()))
+			if (auto* browser = ContentBrowserPanelInstance())
 				{
 					browser->OpenSourceAsset(path);
 					return;
@@ -903,8 +1001,7 @@ void EditorShell::OpenAsset(const std::string& rawPath)
 			return;
 		}
 		case Kind::TextureAsset:
-			Editor::TextureSettingsRequests::Get().Request(logical, Editor::TextureSettingsRequests::Kind::Open);
-			activate("texture_settings");
+			RouteFileAsset("texture_settings", logical);
 			return;
 		default:
 		{
@@ -925,13 +1022,8 @@ void EditorShell::OpenAsset(const std::string& rawPath)
 
 void EditorShell::OpenPhysicsMaterialEditor(const std::string& logicalPath)
 {
-	std::string path = logicalPath;
-	std::replace(path.begin(), path.end(), '\\', '/');
-	if (!path.empty())
-	{
-		PhysicsMaterialEditorPanel::RequestOpenAsset(path);
-	}
-	OpenOrFocusIndependentWindow("physics_material_editor");
+	if (!logicalPath.empty()) RouteFileAsset("physics_material_editor", logicalPath);
+	else OpenOrFocusIndependentWindow("physics_material_editor");
 }
 
 void EditorShell::OpenSequencer(const std::string& logicalPath)
@@ -949,6 +1041,11 @@ void EditorShell::OpenSequencer(const std::string& logicalPath)
 		SequencerPanel::RequestOpenAsset(path);
 	}
 
+	if (RouteWorkspaceOpen("sequencer_panel"))
+	{
+		SyncSequencerSceneControl(m_Editor.GetDocument().GetScene().get(), !IsReadOnlyMode());
+		return;
+	}
 	if (m_Layout.Contains("sequencer_panel"))
 	{
 		std::function<bool(Wui::DockNode&)> activateTab = [&](Wui::DockNode& node) -> bool
@@ -1030,24 +1127,14 @@ void EditorShell::OpenSequencer(const std::string& logicalPath)
 
 void EditorShell::OpenParticleEditor(const std::string& logicalPath)
 {
-	std::string path = logicalPath;
-	std::replace(path.begin(), path.end(), '\\', '/');
-	if (!path.empty())
-	{
-		ParticleEditorPanel::RequestOpenAsset(path);
-	}
-	OpenOrFocusIndependentWindow("particle_editor");
+	if (!logicalPath.empty()) RouteFileAsset("particle_editor", logicalPath);
+	else OpenOrFocusIndependentWindow("particle_editor");
 }
 
 void EditorShell::OpenSoundEventEditor(const std::string& logicalPath)
 {
-	std::string path = logicalPath;
-	std::replace(path.begin(), path.end(), '\\', '/');
-	if (!path.empty())
-	{
-		SoundEventEditorPanel::RequestOpenEvent(path);
-	}
-	OpenOrFocusIndependentWindow("sound_event_editor");
+	if (!logicalPath.empty()) RouteFileAsset("sound_event_editor", logicalPath);
+	else OpenOrFocusIndependentWindow("sound_event_editor");
 }
 
 
@@ -1127,13 +1214,13 @@ void EditorShell::RequestImportDestination(const std::string& sourcePath){
 		m_ImportStatus.clear();
 		m_ImportTreeRoot = World::Paths::AssetRoot();
 		m_ImportDestDir = m_ImportTreeRoot;
-		const std::string panel = "content_browser";
-		if (!m_Layout.Contains(panel))
-			DockPanelBackToTree(panel);
-		const auto found = m_PanelRegistry.find(panel);
-		if (found != m_PanelRegistry.end())
-			if (auto* browser = dynamic_cast<ContentBrowserPanel*>(found->second.get()))
-				m_ImportDestDir = browser->CurrentDirectory();
+		if (auto* browser = ContentBrowserPanelInstance())
+		{
+			const std::string panel = browser->Id();
+			if (WorkspaceOf(panel).empty() && !RouteWorkspaceOpen(panel))
+				DockPanelBackToTree(panel);
+			m_ImportDestDir = browser->CurrentDirectory();
+		}
 		ScanImportTree();
 		m_ImportTreeOpen.clear();
 		for (std::filesystem::path dir = m_ImportDestDir; dir != m_ImportTreeRoot && dir.has_relative_path();)

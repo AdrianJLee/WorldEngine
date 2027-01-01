@@ -2,6 +2,7 @@
 #include "WUI/Common/MaterialSlotEdit.h"
 #include "WUI/Shell/EditorShell.h"
 #include "WUI/Panels/DeformableInspector.inl"
+#include "World/Core/StringPool.h"
 #include "World/Core/Utf8.h"
 #include "World/Script/Runtime/ScriptComponentRegistry.h"
 
@@ -44,7 +45,7 @@ void RegisterNode(Wui::WuiId id, const char* kind, const Wui::WuiRect& rect, con
 			node.Tooltip = tooltip;
 			node.Rect = rect;
 			node.Enabled = enabled;
-			node.Interactive = enabled;
+			node.Interactive = enabled && node.Kind != "text" && node.Kind != "group";
 			node.Focused = focused;
 			Wui::WuiAccessibility::Get().Register(node);
 		}
@@ -1214,9 +1215,10 @@ bool MatchesComponentFilter(const Schema::TypeSchema& schema, const std::string&
 
 }
 
-PropertiesPanel::PropertiesPanel(PanelHost& host, const NetworkPlaySession* network) : m_Host(host), m_Network(network), m_StatePath(std::string(WLD_LOCAL_DIR) + "wui-properties.json"){
-		LoadState();
-	}
+PropertiesPanel::PropertiesPanel(PanelHost& host, const NetworkPlaySession* network)
+	: m_Host(host), m_Network(network)
+{
+}
 
 
 void PropertiesPanel::LoadState(){
@@ -1306,7 +1308,7 @@ void PropertiesPanel::OpenAddComponentPicker(Wui::WuiContext& ctx){
 		m_AddOpen = true;
 		const Wui::WuiId modalId = Wui::HashId("prop.add.modal");
 		ctx.SetModal(modalId);
-		m_Host.SetPanelModalOwner(Id());
+		m_Host.SetPanelModalOwner(ctx.PanelId().empty() ? Id() : ctx.PanelId());
 		ctx.SetFocus(Wui::HashId("prop.add.search"));
 		ctx.RecordOp("properties", "open-add-picker", "prop.add", "focus=search");
 	}
@@ -1324,7 +1326,7 @@ void PropertiesPanel::OpenRemoveComponentConfirm(Wui::WuiContext& ctx, uint32_t 
 		m_RemovePendingId = componentId;
 		m_RemovePendingName = displayName;
 		ctx.SetModal(Wui::HashId("prop.remove.modal"));
-		m_Host.SetPanelModalOwner(Id());
+		m_Host.SetPanelModalOwner(ctx.PanelId().empty() ? Id() : ctx.PanelId());
 		ctx.RecordOp("properties", "remove-component-ask", displayName, std::to_string(componentId));
 	}
 
@@ -1458,14 +1460,107 @@ void PropertiesPanel::ApplyScriptCollectionReset(Wui::WuiContext& ctx, PropertyN
 
 // ----------------------------------------------------------------------------
 
-void PropertiesPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host){
+void PropertiesPanel::ResetTargetState(Wui::WuiContext& ctx)
+{
+	// A confirmation belongs to the entity for which it was opened. In
+	// particular, changing the selection must never retarget a removal.
+	if (m_AddOpen) CloseAddComponentPicker(ctx);
+	if (m_RemovePendingId) CloseRemoveComponentConfirm(ctx);
+	if (m_PrefabActionPending != PrefabAction::None) ClosePrefabActionConfirm(ctx);
+	m_NetworkDrag.reset();
+	m_ScrollThumbDragging = false;
+	m_PendingCollectionReset = nullptr;
+	m_RevealSection.clear();
+	m_RevealFrames = 0;
+	m_SlotSelection = {};
+	m_LuaReloadMessage.clear();
+	ctx.ErasePersist(Wui::HashId("prop.scroll.state"));
+}
+
+void PropertiesPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& bounds, PanelHost& host){
 		const Wui::WuiTheme& theme = host.Theme();
-		m_ReadOnly = host.IsReadOnlyMode();
-		Entity entity = host.GetSelectedEntity();
-		if (entity != m_NetworkDragEntity || m_ReadOnly)
-			m_NetworkDrag.reset();
-		if (!entity.IsValid() || entity.GetScene() != host.GetActiveScene().get())
+		if (m_StatePath.empty())
 		{
+			const std::string suffix = ctx.PanelId().empty() || ctx.PanelId() == Id() ? std::string()
+				: "-" + std::to_string(Wui::HashId(ctx.PanelId().c_str()));
+			m_StatePath = std::string(WLD_LOCAL_DIR) + "wui-properties" + suffix + ".json";
+			LoadState();
+		}
+		m_ReadOnly = host.IsReadOnlyMode();
+		const auto active = host.GetActiveScene();
+		const bool pinned = m_PinnedUuid != 0;
+		Entity entity = pinned ? m_PinnedEntity : host.GetSelectedEntity();
+		if (!active || !entity.IsValid() || entity.GetScene() != active.get() || active->IsPendingDestroy(entity))
+			entity = {};
+		uint64_t uuid = entity.IsValid() && entity.HasComponent<UUIDComponent>()
+			? static_cast<uint64_t>(entity.GetComponent<UUIDComponent>().ID) : 0;
+		if (pinned && uuid != m_PinnedUuid)
+		{
+			entity = {};
+			uuid = 0;
+		}
+		if (entity != m_Target || uuid != m_TargetUuid || (m_ReadOnly && (m_AddOpen || m_RemovePendingId ||
+			m_PrefabActionPending != PrefabAction::None)))
+			ResetTargetState(ctx);
+		m_Target = entity;
+		m_TargetUuid = uuid;
+		if (m_ReadOnly) m_NetworkDrag.reset();
+		if (entity.IsValid())
+		{
+			const uint64_t handle = 1ull + static_cast<uint32_t>(entity);
+			ctx.SetEditBinding(EditorShell::SceneEditKey(entity.GetScene()), uuid ? uuid : handle, handle);
+		}
+
+		Wui::WuiRect rect = bounds;
+		if (pinned || entity.IsValid())
+		{
+			std::string name;
+			if (entity.IsValid())
+			{
+				if (entity.HasComponent<TagComponent>())
+					name = StringPool::Get().NameOf(entity.GetComponent<TagComponent>().Tag);
+				if (name.empty()) name = "#" + std::to_string(static_cast<uint32_t>(entity));
+				if (pinned) m_PinnedName = name;
+			}
+			else name = m_PinnedName;
+			const float width = std::max(0.f, bounds.W - 16.f);
+			const float buttonWidth = std::min(width, 80.f);
+			const Wui::WuiRect button { bounds.X + 8.f + width - buttonWidth, bounds.Y + 4.f, buttonWidth, 24.f };
+			const Wui::WuiRect label { bounds.X + 8.f, button.Y, std::max(0.f, width - buttonWidth - 8.f), button.H };
+			const auto title = pinned ? Wui::Tr("panel.workspace_tools.pinned", "Pinned entity")
+				: Wui::Tr("panel.workspace_tools.selected", "Selected entity");
+			if (label.W > 0.f)
+			{
+				Wui::LiteralLabel(ctx, label, name, pinned ? theme.Accent : theme.Text, theme.FontSizeBody);
+				RegisterNode(Wui::HashId("properties.target"), "text", label, title, name, entity.IsValid(),
+					title + " · " + std::to_string(pinned ? m_PinnedUuid : uuid));
+			}
+			const auto action = pinned ? Wui::Tr("panel.workspace_tools.unpin", "Unpin")
+				: Wui::Tr("panel.workspace_tools.pin", "Pin");
+			const auto hint = pinned ? Wui::Tr("panel.workspace_tools.unpin.tip", "Follow the current selection again.")
+				: uuid ? Wui::Tr("panel.workspace_tools.pin.tip", "Keep inspecting this entity when the selection changes.")
+				: Wui::Tr("panel.workspace_tools.pin.unavailable", "This entity has no stable ID.");
+			if (Wui::ButtonEx(ctx, Wui::HashId("properties.pin"), button, action, theme, pinned || uuid,
+				pinned, hint))
+			{
+				m_PinnedEntity = pinned ? Entity{} : entity;
+				m_PinnedUuid = pinned ? 0 : uuid;
+				m_PinnedName = pinned ? std::string() : name;
+				ctx.RecordOp("properties", pinned ? "unpin" : "pin", ctx.PanelId(), name);
+			}
+			rect.Y += 32.f;
+			rect.H = std::max(0.f, rect.H - 32.f);
+		}
+		if (!entity.IsValid())
+		{
+			if (pinned)
+			{
+				Wui::EmptyState(ctx, rect, {},
+					Wui::Tr("panel.workspace_tools.missing", "Pinned entity unavailable"),
+					Wui::Tr("panel.workspace_tools.missing.tip", "The scene changed or the entity was removed. Unpin to follow the selection."),
+					{}, 0, theme);
+				return;
+			}
 			Wui::EmptyState(ctx, rect,
 				Wui::Tr("panel.properties.no_entity_glyph", "\u2022"),
 				Wui::Tr("panel.properties.no_entity_selected", "No entity selected"),
@@ -1475,24 +1570,14 @@ void PropertiesPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, P
 			return;
 		}
 		Scene* scene = entity.GetScene();
-		ctx.SetEditBinding(EditorShell::SceneEditKey(scene), entity.HasComponent<UUIDComponent>()
-			? static_cast<uint64_t>(entity.GetComponent<UUIDComponent>().ID)
-			: 1ull + static_cast<uint32_t>(static_cast<entt::entity>(entity)));
 		Schema::SchemaRegistry& schemas = scene->GetContext().Schemas();
 		if (m_ReadOnly)
 		{
-			if (std::getenv("WLD_TRACE_UI"))
+			if (std::getenv("WLD_TRACE_UI") && entity != m_LastReadOnlyTrace)
 			{
-				static uint32_t lastHandle = ~0u;
-				static const void* lastScene = nullptr;
-				const uint32_t handle = static_cast<uint32_t>(static_cast<entt::entity>(entity));
-				if (handle != lastHandle || static_cast<const void*>(scene) != lastScene)
-				{
-					lastHandle = handle;
-					lastScene = static_cast<const void*>(scene);
-					WLD_CORE_INFO("[ui] properties resolved entity (read-only): handle={0} scene={1}",
-						handle, static_cast<const void*>(scene));
-				}
+				m_LastReadOnlyTrace = entity;
+				WLD_CORE_INFO("[ui] properties resolved entity (read-only): handle={0} scene={1}",
+					static_cast<uint32_t>(entity), static_cast<const void*>(scene));
 			}
 			Label(ctx, { rect.X + 8, rect.Y + 8 },
 				Wui::Tr("panel.properties.readonly_notice",
@@ -1509,12 +1594,13 @@ void PropertiesPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, P
 				std::max(0.0f, rect.W - 12.0f), 0.0f };
 			const InstanceBarLayout layout = LayoutInstanceBar(ctx, barRect, instanceInfo);
 			DrawInstanceBar(ctx, host, { barRect.X, barRect.Y, barRect.W, layout.Height }, instanceInfo, layout);
+			if (!entity.IsValid() || entity.GetScene() != host.GetActiveScene().get()) return;
 			instanceBarOffset = layout.Height + 8.0f;
 		}
 		const float contentTop = kContentTop + instanceBarOffset;
 
 		const Wui::WuiRect addButton { rect.X + 8,
-			rect.Y + (m_ReadOnly ? 30.0f : 8.0f) + instanceBarOffset, 140, 24 };
+			rect.Y + (m_ReadOnly ? 30.0f : 8.0f) + instanceBarOffset, std::clamp(rect.W - 16.f, 0.f, 140.f), 24 };
 		if (!m_ReadOnly && Button(ctx, Wui::HashId("prop.add"), addButton,
 			Wui::Tr("panel.properties.add_component", "Add Component"), theme))
 			OpenAddComponentPicker(ctx);
@@ -1524,15 +1610,16 @@ void PropertiesPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, P
 			DrawRemoveComponentConfirm(ctx, entity);
 		if (m_PrefabActionPending != PrefabAction::None)
 			DrawPrefabActionConfirm(ctx);
+		if (!entity.IsValid() || entity.GetScene() != host.GetActiveScene().get()) return;
 
-		auto& revealDeformation = ctx.Persist<Entity>(Wui::HashId("properties.deform.reveal"), {});
+		auto& revealDeformation = DeformationRevealForWindow(ctx);
 		if (revealDeformation == entity && entity.HasComponent<DeformableComponent>())
 		{
 			m_RevealSection = "DeformableComponent";
 			m_RevealFrames = kPickerRevealFrames;
 			ctx.Persist<bool>(Wui::HashId("prop.open.DeformableComponent"), true) = true;
+			revealDeformation = {};
 		}
-		revealDeformation = {};
 
 		std::vector<const Schema::TypeSchema*> componentSchemas;
 		for (const Schema::TypeSchema* schema : schemas.List(Schema::TypeCategory::Component))
@@ -1752,8 +1839,10 @@ void PropertiesPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, P
 		}
 
 // ----------------------------------------------------------------------------
-		if (!m_ReadOnly && !Wui::WuiTextFocus::Get().Active() && ctx.Input().Ctrl && ctx.Input().Shift
-			&& ctx.IsHovered(rect) && ctx.WasKeyTriggered(KeyCodes::A))
+		if (!m_ReadOnly && !ctx.IsTextInputActive() && !Wui::WuiTextFocus::Get().BlocksShortcuts()
+			&& ctx.Input().Ctrl && ctx.Input().Shift
+			&& !ctx.Modal() && !ctx.HasOpenPopup() && ctx.KeyboardPanel() == ctx.BindingScope()
+			&& ctx.WasKeyTriggered(KeyCodes::A))
 			OpenAddComponentPicker(ctx);
 	}
 

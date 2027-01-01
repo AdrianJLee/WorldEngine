@@ -17,6 +17,7 @@ namespace World
 		using Change = std::pair<std::string, std::optional<std::string>>;
 		bool Open(const std::string& logical, bool packageSource, std::string& error, bool discard = false);
 		bool Reload(std::string& error);
+		bool Relocate(const std::string& logical, std::string& error);
 		bool Save(std::string& error);
 		bool Copy(const std::string& target, std::string& error) const;
 		bool CheckSource(std::string& error) const;

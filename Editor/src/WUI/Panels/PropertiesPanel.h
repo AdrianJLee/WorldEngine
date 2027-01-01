@@ -15,6 +15,19 @@
 
 namespace World
 {
+	namespace PropertiesPanelDetail
+	{
+		// Hierarchy and Properties have different binding scopes, even when docked together.
+		inline Entity& DeformationRevealForWindow(Wui::WuiContext& ctx)
+		{
+			const auto scope = ctx.BindingScope();
+			ctx.SetBindingScope(0);
+			auto& request = ctx.Persist<Entity>(Wui::HashId("properties.deform.reveal"), {});
+			ctx.SetBindingScope(scope);
+			return request;
+		}
+	}
+
 	class NetworkPlaySession;
 	class PropertiesPanel final : public EditorPanel
 	{
@@ -25,6 +38,17 @@ namespace World
 		void OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host) override;
 
 	private:
+		// Entity includes the generation of both the scene and the registry handle.
+		// The UUID is an additional check, never a fallback for a destroyed pin.
+		Entity m_PinnedEntity;
+		uint64_t m_PinnedUuid = 0;
+		std::string m_PinnedName;
+		Entity m_Target;
+		uint64_t m_TargetUuid = 0;
+		Entity m_LastReadOnlyTrace;
+		void ResetTargetState(Wui::WuiContext& ctx);
+		bool IsEditingTargetCollider() const;
+		void ToggleTargetCollider(bool editing);
 		float DrawMaterialSlots(Wui::WuiContext&, const Wui::WuiRect&, Entity, bool skinned);
 		float DrawUnboundMaterials(Wui::WuiContext&, const Wui::WuiRect&, Entity);
 		Entity m_SlotSelection;
@@ -56,7 +80,7 @@ namespace World
 			void* WriteInstance = nullptr;
 			const Schema::FieldSchema* WriteField = nullptr;
 		};
-		// Captured only when an asset is explicitly committed, before setters run.
+		// Captured only on a pinned field or asset commit, before setters run.
 		// The enclosing component inspector finishes the edit after dependent fields.
 		Schema::Value m_AssetBefore;
 		float DrawSchemaFields(Wui::WuiContext& ctx, Wui::WuiId base, const Wui::WuiRect& rect, void* instance,
@@ -71,6 +95,7 @@ namespace World
 		void RecordNetworkChange(Entity entity, const NetworkIdentityComponent* before,
 			const NetworkIdentityComponent* after, bool dragging = false);
 		std::weak_ptr<NetworkIdentityComponent> m_NetworkDrag;
+		const IEditorCommand* m_NetworkCommand = nullptr;
 		Entity m_NetworkDragEntity;
 		float DrawTransformInspector(Wui::WuiContext& ctx, const Wui::WuiRect& rect, TransformComponent& transform,
 			const Schema::TypeSchema& schema, const Wui::WuiRect& visibleRect,

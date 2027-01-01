@@ -57,22 +57,60 @@ namespace
 }
 
 
-void ContentBrowserPanel::RegisterDefaultAssetTypes(){
-		if (m_AssetTypesRegistered)
-			return;
-		m_AssetTypesRegistered = true;
+// The registry is shared with plugins and keeps copies of its descriptors.
+// Each panel owns the closures that touch its model. A copied descriptor can
+// never keep a panel alive or call its closures after it has been closed.
+struct ContentBrowserPanel::AssetFactory
+{
+	using Owners = std::map<const ContentBrowserPanel*, std::weak_ptr<AssetCreators>>;
+	std::string Type;
+	std::shared_ptr<Owners> Browsers = std::make_shared<Owners>();
 
+	bool Create(const ContentBrowserPanel* source, const std::filesystem::path& dir, std::string* error) const
+	{
+		const auto owner = Browsers->find(source);
+		if (owner != Browsers->end())
+			if (const auto actions = owner->second.lock())
+				if (const auto action = actions->find(Type); action != actions->end())
+					return action->second(dir, error);
+		if (error) *error = "No live content browser for asset type " + Type;
+		return false;
+	}
+
+	bool operator()(const std::filesystem::path& dir, std::string* error) const
+	{
+		// Legacy callers have no instance argument. Reject ambiguous writes.
+		if (Browsers->size() == 1)
+			return Create(Browsers->begin()->first, dir, error);
+		if (error) *error = "Choose a content browser to create " + Type;
+		return false;
+	}
+};
+
+void ContentBrowserPanel::RegisterDefaultAssetTypes(){
 		AssetTypeRegistry& registry = AssetTypeRegistry::Get();
-		auto add = [&registry](const char* id, const char* label, const char* extension, int order,
+		auto add = [this, &registry](const char* id, const char* label, const char* extension, int order,
 			bool isFolder, std::function<bool(const std::filesystem::path&, std::string*)> create)
 		{
+			if (const auto* existing = registry.Find(id))
+			{
+				if (const auto* factory = existing->Create.target<AssetFactory>())
+				{
+					m_AssetCreators->emplace(id, std::move(create));
+					factory->Browsers->emplace(this, m_AssetCreators);
+				}
+				return; // Never replace another provider's registration.
+			}
+			m_AssetCreators->emplace(id, std::move(create));
+			AssetFactory factory { id };
+			factory.Browsers->emplace(this, m_AssetCreators);
 			AssetTypeDesc desc;
 			desc.Id = id;
 			desc.Label = label;
 			desc.Extension = extension;
 			desc.SortOrder = order;
 			desc.IsFolder = isFolder;
-			desc.Create = std::move(create);
+			desc.Create = std::move(factory);
 			registry.Register(std::move(desc));
 		};
 
@@ -436,7 +474,7 @@ void ContentBrowserPanel::RegisterDefaultAssetTypes(){
 					{
 						const auto draft = UiDocumentSession::Find(target);
 						if (draft && draft->LastSaveState() == UiDocumentSession::SaveState::AwaitingVerification)
-							UiDesignerPanel::RequestOpenPath(target.generic_u8string());
+							m_Host.OpenAsset(target.generic_u8string());
 						return false;
 					}
 					NotifyAssetWritten(target);
@@ -747,16 +785,15 @@ void ContentBrowserPanel::RegisterDefaultAssetTypes(){
 
 
 void ContentBrowserPanel::UnregisterDefaultAssetTypes(){
-		if (!m_AssetTypesRegistered)
-			return;
-		m_AssetTypesRegistered = false;
 		AssetTypeRegistry& registry = AssetTypeRegistry::Get();
-		for (const auto& desc : registry.Sorted())
-			if (desc.Id.rfind("ui_package_", 0) == 0 && desc.Extension == ".wuipackage")
-				registry.Unregister(desc.Id);
-		for (const char* id : { "folder", "material", "shader", "scene", "ui", "ui_menu", "ui_luau", "ui_luau_menu", "ui_theme",
-			"script", "sound_event", "behaviortree", "sprite_atlas", "sprite_animation", "tilemap", "vfx" })
-			registry.Unregister(id);
+		for (const auto& entry : *m_AssetCreators)
+		{
+			const auto* desc = registry.Find(entry.first);
+			const auto* factory = desc ? desc->Create.target<AssetFactory>() : nullptr;
+			if (factory && factory->Browsers->erase(this) && factory->Browsers->empty())
+				registry.Unregister(entry.first);
+		}
+		m_AssetCreators.reset();
 	}
 
 
@@ -781,7 +818,10 @@ bool ContentBrowserPanel::CreateAssetFromRegistry(const std::string& typeId, std
 			return false;
 		}
 		std::string localError;
-		if (!desc->Create(m_Model.Current, &localError))
+		const auto* factory = desc->Create.target<AssetFactory>();
+		const bool created = factory ? factory->Create(this, m_Model.Current, &localError)
+			: desc->Create(m_Model.Current, &localError);
+		if (!created)
 		{
 			if (error) *error = localError.empty() ? ("could not create " + typeId) : localError;
 			return false;
@@ -908,7 +948,7 @@ bool ContentBrowserPanel::RenderNewAssetRow(Wui::WuiContext& ctx, Wui::WuiId row
 		const bool forward = ctx.Focus() == rowId && ctx.WasKeyPressed(KeyCodes::Right);
 		const bool click = Wui::MenuCommand(ctx, rowId, row, label, theme, "add") || forward;
 		if (m_WaitForMenuMotion && m_ClosedMenuAt != ctx.Input().MousePos) m_WaitForMenuMotion = false;
-		const int owner = rowId == Wui::HashId("browser.blank.new") ? 2 : 1;
+		const int owner = rowId == ControlId("browser.blank.new") ? 2 : 1;
 		if (click)
 		{
 			SetNewMenuOwner(!forward && m_NewMenuOwner == owner && m_NewRootPinned ? 0 : owner);
@@ -949,7 +989,7 @@ bool ContentBrowserPanel::RenderNewAssetRow(Wui::WuiContext& ctx, Wui::WuiId row
 		SetNewMenuOwner(0);
 		ctx.CloseAllPopups();
 		const auto ticket = ++m_NewInvocation;
-		ctx.QueueCommand([this, ticket, typeId = std::move(typeId), directory, scope] {
+		QueueCommand(ctx, [this, ticket, typeId = std::move(typeId), directory, scope] {
 			// A single open popup permits one invocation, even if the input
 			// queue contains another pair of edges at the now-dismissed row.
 			if (ticket != m_NewInvocation) return;
@@ -1000,13 +1040,13 @@ bool ContentBrowserPanel::RenderNewAssetRow(Wui::WuiContext& ctx, Wui::WuiId row
 		// Empty space between the staggered columns is outside the menu.
 		if (!overChild)
 			ctx.ClosePopupsOnOutsideClick({ popup }, parent);
-		const Wui::WuiId rootId = Wui::HashId(owner == 1 ? "browser.toolbar.menu.0" : "browser.blank.new");
+		const Wui::WuiId rootId = ControlId(owner == 1 ? "browser.toolbar.menu.0" : "browser.blank.new");
 		if (ctx.WasKeyPressed(KeyCodes::Escape) ||
 			(m_NewMenuOwner == owner && ctx.WasKeyPressed(KeyCodes::Left)))
 		{
 			if (m_NewMenuOwner == owner && !m_ActiveNewAssetCategory.empty())
 			{
-				ctx.SetFocus(Wui::HashId((std::string(idPrefix) + "cat." + m_ActiveNewAssetCategory).c_str()));
+				ctx.SetFocus(ControlId(std::string(idPrefix) + "cat." + m_ActiveNewAssetCategory));
 				m_ActiveNewAssetCategory.clear();
 				m_NewAssetScrolledCategory.clear();
 				m_NewAssetSubmenuRect = {};
@@ -1025,16 +1065,16 @@ bool ContentBrowserPanel::RenderNewAssetRow(Wui::WuiContext& ctx, Wui::WuiId row
 				ctx.ClosePopup(popup);
 		}
 		else if (m_NewMenuOwner == owner && m_NewRootPinned && ctx.Focus() == rootId)
-			ctx.SetFocus(Wui::HashId((std::string(idPrefix) + "folder").c_str()));
+			ctx.SetFocus(ControlId(std::string(idPrefix) + "folder"));
 		if (m_NewMenuOwner == owner && (!canCreate || !ctx.IsPopupOpen(popup)))
 			SetNewMenuOwner(0);
 	}
 
-	static bool NewAssetBackRow(Wui::WuiContext& ctx, const char* idPrefix,
+	static bool NewAssetBackRow(Wui::WuiContext& ctx, Wui::WuiId id,
 		const Wui::WuiRect& panel, const Wui::WuiTheme& theme)
 	{
 		const Wui::WuiRect row { panel.X + 4.0f, panel.Y + 4.0f, panel.W - 8.0f, 22.0f };
-		return Wui::MenuItem(ctx, Wui::HashId((std::string(idPrefix) + "back").c_str()), row,
+		return Wui::MenuItem(ctx, id, row,
 			"◀  " + Wui::Tr("panel.content_browser.menu.back", "Back"), true, theme);
 	}
 
@@ -1066,7 +1106,7 @@ bool ContentBrowserPanel::RenderNewAssetRow(Wui::WuiContext& ctx, Wui::WuiId row
 		float hintHeight = Wui::MeasureWrappedTextHeight(example, hintWidth, theme.FontSizeSmall, 4);
 		for (const auto* desc : items)
 		{
-			ids.push_back(Wui::HashId((prefix + "sub." + desc->Id).c_str()));
+			ids.push_back(ControlId(prefix + "sub." + desc->Id));
 			choices.push_back(Creation::Describe(desc->Id, desc->Label));
 			if (!writable && !choices.back().Title.empty())
 				choices.back().Example = Wui::Tr("panel.ui_designer.new.read_only", "Stop Play or Simulate to create or install assets.");
@@ -1105,9 +1145,9 @@ bool ContentBrowserPanel::RenderNewAssetRow(Wui::WuiContext& ctx, Wui::WuiId row
 
 		Wui::MenuSurface(ctx, subPanel, theme);
 		ctx.RegisterOverlayRect(subPanel);
-		if (backH > 0.0f && NewAssetBackRow(ctx, idPrefix, subPanel, theme))
+		if (backH > 0.0f && NewAssetBackRow(ctx, ControlId(std::string(idPrefix) + "back"), subPanel, theme))
 		{
-			ctx.SetFocus(Wui::HashId((prefix + "cat." + m_ActiveNewAssetCategory).c_str()));
+			ctx.SetFocus(ControlId(prefix + "cat." + m_ActiveNewAssetCategory));
 			m_ActiveNewAssetCategory.clear();
 			m_NewAssetScrolledCategory.clear();
 			m_NewCategoryPinned = false;
@@ -1123,7 +1163,7 @@ bool ContentBrowserPanel::RenderNewAssetRow(Wui::WuiContext& ctx, Wui::WuiId row
 			const size_t index = std::find(ids.begin(), ids.end(), ctx.Focus()) - ids.begin();
 			Creation::Reveal(offsets[index], offsets[index + 1] - offsets[index], listHeight, m_NewAssetSubmenuScrollY);
 		}
-		auto& hint = ctx.Persist<Creation::Hint>(Wui::HashId((prefix + "sub.hint").c_str()), {});
+		auto& hint = ctx.Persist<Creation::Hint>(ControlId(prefix + "sub.hint"), {});
 		hint.Update(ctx);
 		const Wui::WuiRect list { subPanel.X + 4, subPanel.Y + 4 + backH, subW - 8, listHeight };
 		Wui::BeginScrollArea(ctx, list, offsets.back(), m_NewAssetSubmenuScrollY, theme);
@@ -1164,7 +1204,7 @@ bool ContentBrowserPanel::RenderNewAssetRow(Wui::WuiContext& ctx, Wui::WuiId row
 		}
 		Wui::EndScrollArea(ctx);
 		if (scrollable)
-			Wui::ScrollBar(ctx, Wui::HashId((prefix + "sub.scroll").c_str()),
+			Wui::ScrollBar(ctx, ControlId(prefix + "sub.scroll"),
 				{list.X + list.W - 8, list.Y, 8, list.H}, offsets.back(), listHeight, m_NewAssetSubmenuScrollY, theme, false);
 		if (footer > 0)
 		{
@@ -1294,9 +1334,9 @@ bool ContentBrowserPanel::RenderNewAssetRow(Wui::WuiContext& ctx, Wui::WuiId row
 
 		Wui::MenuSurface(ctx, panel, theme);
 		ctx.RegisterOverlayRect(panel);
-		if (compact && NewAssetBackRow(ctx, idPrefix, panel, theme))
+		if (compact && NewAssetBackRow(ctx, ControlId(std::string(idPrefix) + "back"), panel, theme))
 		{
-			ctx.SetFocus(Wui::HashId(m_NewMenuOwner == 1 ? "browser.toolbar.menu.0" : "browser.blank.new"));
+			ctx.SetFocus(ControlId(m_NewMenuOwner == 1 ? "browser.toolbar.menu.0" : "browser.blank.new"));
 			SetNewMenuOwner(0);
 			return true;
 		}
@@ -1309,9 +1349,9 @@ bool ContentBrowserPanel::RenderNewAssetRow(Wui::WuiContext& ctx, Wui::WuiId row
 		}
 
 		const std::string prefix(idPrefix);
-		std::vector<Wui::WuiId> navIds { Wui::HashId((prefix + "folder").c_str()) };
-		for (const auto& cat : categories) navIds.push_back(Wui::HashId((prefix + "cat." + cat.Id).c_str()));
-		for (const auto* desc : uncategorized) navIds.push_back(Wui::HashId((prefix + "uncat." + desc->Id).c_str()));
+		std::vector<Wui::WuiId> navIds { ControlId(prefix + "folder") };
+		for (const auto& cat : categories) navIds.push_back(ControlId(prefix + "cat." + cat.Id));
+		for (const auto* desc : uncategorized) navIds.push_back(ControlId(prefix + "uncat." + desc->Id));
 		if (Creation::Navigate(ctx, navIds))
 		{
 			const size_t index = std::find(navIds.begin(), navIds.end(), ctx.Focus()) - navIds.begin();
@@ -1408,7 +1448,7 @@ bool ContentBrowserPanel::RenderNewAssetRow(Wui::WuiContext& ctx, Wui::WuiId row
 						m_WaitForMenuMotion = false;
 						m_NewAssetSwitchAfter = {};
 						if (!cat.TypeIds.empty())
-							focusLeaf = Wui::HashId((prefix + "sub." + cat.TypeIds.front()).c_str());
+							focusLeaf = ControlId(prefix + "sub." + cat.TypeIds.front());
 					}
 				}
 
@@ -1455,7 +1495,7 @@ bool ContentBrowserPanel::RenderNewAssetRow(Wui::WuiContext& ctx, Wui::WuiId row
 
 		menuClipScope.reset();
 		if (maxScroll > 0)
-			Wui::ScrollBar(ctx, Wui::HashId((prefix + "categories.scroll").c_str()),
+			Wui::ScrollBar(ctx, ControlId(prefix + "categories.scroll"),
 				{panel.X + panel.W - 12, menuClip.Y, 8, menuClip.H}, totalDesiredH - 8 - backH,
 				menuClip.H, m_NewAssetScrollY, theme, false);
 
@@ -1475,7 +1515,7 @@ bool ContentBrowserPanel::RenderNewAssetRow(Wui::WuiContext& ctx, Wui::WuiId row
 		{
 			ctx.SetFocus(focusLeaf);
 			if (compact)
-				ctx.Persist<Creation::Hint>(Wui::HashId((prefix + "sub.hint").c_str()), {}).Update(ctx);
+				ctx.Persist<Creation::Hint>(ControlId(prefix + "sub.hint"), {}).Update(ctx);
 		}
 		return overSubmenu || panel.Contains(ctx.Input().MousePos);
 	}
@@ -1488,7 +1528,7 @@ void ContentBrowserPanel::NotifyAssetFailure(const std::string& error){
 
 bool ContentBrowserPanel::OnShortcut(uint32_t keyCode, bool ctrl, bool shift, bool alt){
 		(void)alt;
-		if (!ctrl || keyCode != KeyCodes::N)
+		if (!ctrl || keyCode != KeyCodes::N || Wui::WuiTextFocus::Get().BlocksKey(keyCode))
 			return false;
 		m_PendingNewShortcut = shift ? 2 : 1;
 		return true;
@@ -1511,7 +1551,7 @@ void ContentBrowserPanel::ApplyRename(const std::filesystem::path& target, const
 			{
 				m_Host.Notify(error);
 				WLD_CORE_WARN("[browser] rename failed: {0}", error);
-				if (m_Ctx) m_Ctx->SetFocus(Wui::HashId("browser.rename"));
+				if (m_Ctx) m_Ctx->SetFocus(ControlId("browser.rename"));
 				return;
 			}
 			if (m_Model.Selected.erase(target)) m_Model.Selected.insert(newPath);
@@ -1540,13 +1580,23 @@ void ContentBrowserPanel::StartRename(Wui::WuiContext& ctx, const std::filesyste
 		m_Model.RenameEdit = UiAssetOperations::Stem(path).u8string();
 		std::strncpy(m_Model.RenameBuffer, m_Model.RenameEdit.c_str(), sizeof(m_Model.RenameBuffer) - 1);
 		m_Model.RenameActive = true;
-		ctx.SetFocus(Wui::HashId("browser.rename"));
+		// A queued New Folder command runs after the owner panel left its
+		// input scope. Give the edit to that panel when the row is painted.
+		m_Model.RenameNeedsFocus = ctx.PanelId() != m_InstanceId;
+		if (m_Model.RenameNeedsFocus) return;
+		ctx.SetFocus(ControlId("browser.rename"));
 		ctx.SetTextInputActive(true);
 	}
 
 
 void ContentBrowserPanel::RenderRenameField(Wui::WuiContext& ctx, const std::filesystem::path& path, const Wui::WuiRect& rect, const Wui::WuiTheme& theme){
-		const Wui::WuiId renameId = Wui::HashId("browser.rename");
+		const Wui::WuiId renameId = ControlId("browser.rename");
+		if (m_Model.RenameNeedsFocus)
+		{
+			m_Model.RenameNeedsFocus = false;
+			ctx.SetFocus(renameId);
+			if (ctx.Focus() == renameId) ctx.SetTextInputActive(true);
+		}
 		const bool cancelRequested = ctx.Focus() == renameId && ctx.IsKeyPressed(KeyCodes::Escape);
 		std::string error = CheckedRenameError(path, m_Model.RenameEdit);
 		const bool submitted = Wui::TextFieldEx(ctx, renameId, rect, m_Model.RenameEdit, theme, error);

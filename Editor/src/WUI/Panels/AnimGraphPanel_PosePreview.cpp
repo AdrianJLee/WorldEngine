@@ -440,7 +440,8 @@ namespace World
 			? static_cast<uint32_t>(std::max<size_t>(1, m_PreviewMesh->GetSubmeshes().size()) + 1)
 			: 2u;
 		const uint32_t slotBase = Renderer3D::ReserveSlotBase(
-			static_cast<uint32_t>(Wui::HashId("animgraph.preview3d") ^ 0x7A21u), submeshReserve);
+			static_cast<uint32_t>(Wui::HashId(("animgraph.preview3d/" + m_LoadedPath + "/" + m_ViewId).c_str())
+				^ 0x7A21u), submeshReserve);
 
 		uint32_t drawIndex = 0;
 		if (m_PreviewFloorMesh && m_PreviewFloorMaterial)

@@ -17,6 +17,7 @@
 #include <functional>
 #include <future>
 #include <map>
+#include <memory>
 #include <optional>
 #include <set>
 #include <string>
@@ -59,6 +60,7 @@ namespace World
 		std::string RenameEdit;
 		std::string RenameExtension;
 		bool RenameActive = false;
+		bool RenameNeedsFocus = false;
 		std::string SearchEdit;
 		std::filesystem::path ContextMenuPath;
 		glm::vec2 ContextMenuPos {};
@@ -138,9 +140,9 @@ namespace World
 	{
 	public:
 		using RootScope = BrowserRootScope;
-		explicit ContentBrowserPanel(PanelHost& host);
+		explicit ContentBrowserPanel(PanelHost& host, std::string instanceId = "content_browser");
 		~ContentBrowserPanel();
-		const char* Id() const override { return "content_browser"; }
+		const char* Id() const override { return m_InstanceId.c_str(); }
 		const char* Title() const override { return "Content Browser"; }
 		void OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host) override;
 		bool OnShortcut(uint32_t keyCode, bool ctrl, bool shift, bool alt) override;
@@ -162,6 +164,11 @@ namespace World
 		bool OpenNewShaderWizard(std::string* message = nullptr);
 
 	private:
+		std::string ControlKey(const std::string& key) const;
+		Wui::WuiId ControlId(const char* key) const;
+		Wui::WuiId ControlId(const std::string& key) const { return ControlId(key.c_str()); }
+		std::function<void()> BindCommand(std::function<void()> command) const;
+		void QueueCommand(Wui::WuiContext& ctx, std::function<void()> command) const;
 		void UpdateSearch();
 		void OpenItem(const std::filesystem::path& path);
 		void PasteInto(const std::filesystem::path& destination);
@@ -313,7 +320,10 @@ namespace World
 			bool treeRenameDrawn);
 
 		PanelHost& m_Host;
+		const std::string m_InstanceId;
 		ContentBrowserModel m_Model;
+		int m_SortColumn = -1;
+		bool m_SortAscending = true;
 		struct DirectoryRows
 		{
 			std::vector<Wui::TreeViewItem> Items;
@@ -467,7 +477,9 @@ namespace World
 		std::string m_NewAssetScrolledCategory;
 		int m_PendingNewShortcut = 0;
 		bool m_PendingLuaWizard = false;
-		bool m_AssetTypesRegistered = false;
+		struct AssetFactory;
+		using AssetCreators = std::map<std::string, decltype(AssetTypeDesc::Create)>;
+		std::shared_ptr<AssetCreators> m_AssetCreators = std::make_shared<AssetCreators>();
 		std::vector<std::shared_ptr<Wui::WuiButton>> m_CrumbButtons;
 		std::vector<std::filesystem::path> m_CrumbDests;
 		std::vector<std::string> m_CrumbLabels;

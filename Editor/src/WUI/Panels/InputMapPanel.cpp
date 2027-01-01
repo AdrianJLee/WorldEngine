@@ -1,4 +1,5 @@
 #include "wldpch.h"
+#include "WUI/Common/EditorViewState.h"
 #include "WUI/Panels/InputMapPanel.h"
 
 #include "World/Asset/ProjectManifest.h"
@@ -1338,5 +1339,14 @@ namespace World
 				}
 			}
 		}
+	}
+}
+
+namespace World
+{
+	void InputMapPanel::BindDocumentView(EditorViewState& view)
+	{
+		view.Copy(m_NewActionType, m_ScrollActions, m_ScrollAxes, m_ScrollContexts);
+		view.Fresh(m_RebindingAction, m_AppendKeyAction, m_NewActionName, m_NewAxisName, m_NewContextName);
 	}
 }

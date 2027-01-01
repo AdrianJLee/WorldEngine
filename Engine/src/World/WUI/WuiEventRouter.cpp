@@ -250,6 +250,19 @@ namespace World::Wui
 	WuiInputState WuiEventRouter::PanelInput(const WuiContext& ctx, const WuiInputState& source, uint64_t scope) const
 	{
 		WuiInputState result;
+		// Dispatch ran before the shell installed its modal barrier. Do not
+		// rehydrate a covered panel's keyboard, text or captured pointer edges
+		// from that snapshot. The shell removes the barrier around the owner.
+		const auto viewport = ctx.ViewportSize();
+		if (std::any_of(ctx.m_HoverBlockers.begin(), ctx.m_HoverBlockers.end(),
+			[&](const auto& rect) { return rect.X == 0 && rect.Y == 0 && rect.W == viewport.x && rect.H == viewport.y; }))
+		{
+			result.MousePos = { -1.0f, -1.0f };
+			result.ViewportSize = source.ViewportSize;
+			result.SourceMount = source.SourceMount;
+			result.FPS = source.FPS;
+			return result;
+		}
 		const auto found = m_PanelInput.find(scope);
 		const bool blocked = std::any_of(ctx.m_HoverBlockers.begin(), ctx.m_HoverBlockers.end(),
 			[&](const auto& rect) { return rect.Contains(source.MousePos); });

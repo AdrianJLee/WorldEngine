@@ -150,15 +150,6 @@ namespace World
 
 	namespace
 	{
-		static bool s_ShowWorldPartition = true;
-		static bool s_ShowAllAudioGizmos = false;
-		static bool s_ShowNavMesh = true;
-		static bool s_ShowOctreeBounds = false;
-		static bool s_ShowLODHud = true;
-		static bool s_ShowMeshletClusters = false;
-		static bool s_AudioGizmoActive = false;
-		static float s_AudioGizmoBeforeMin = 1.0f;
-		static float s_AudioGizmoBeforeMax = 25.0f;
 		class EditColliderGeometry final : public IEditorCommand
 		{
 		public:
@@ -1288,6 +1279,13 @@ namespace World
 			}
 		}
 
+		auto& workspace = m_Host.WorkspaceViewportControls();
+		const auto popupId = [&](const char* name) {
+			return workspace.Id == "view" ? Wui::HashId(name) : Wui::HashId((workspace.Id + "/" + name).c_str());
+		};
+		const auto& pointer = ctx.Input();
+		workspace.Activate = ctx.IsHovered(rect) &&
+			(pointer.MouseClicked[0] || pointer.MouseClicked[1] || pointer.MouseClicked[2]);
 		const bool play = m_Host.IsPlaying();
 		const bool simulate = m_Host.IsSimulating();
 		const bool paused = m_Host.IsPaused();
@@ -1324,7 +1322,9 @@ namespace World
 		Wui::PanelBackground(ctx, rect, theme.WindowBg);
 		Wui::LayoutWidgetTree(m_Root, rect);
 		Wui::WuiPaintContext paint(ctx);
-		m_Root->Paint(paint);
+		// The first layout provides the size used to allocate the view's
+		// render target. Until it is registered, keep the panel background.
+		if (m_SceneImage->TextureId) m_Root->Paint(paint);
 
 		const Wui::WuiRect sceneRect = m_SceneImage->Rect();
 		RegisterReadonlyNode(Wui::HashId("viewport.surface"), "viewport",
@@ -1343,7 +1343,24 @@ namespace World
 		const bool isWideViewport = (sceneRect.W >= 880.0f);
 		const bool isNarrowViewport = (sceneRect.W < 650.0f);
 
-		const float pillW = 3 * 28.0f + 2 * 4.0f + 20.0f; // 112px
+		const std::string controlLabel = play
+			? (workspace.InputTarget ? (workspace.InputEnabled
+				? Wui::Tr("viewport.play_input.release", "Release input")
+				: Wui::Tr("viewport.play_input.idle", "Input paused"))
+				: Wui::Tr("viewport.play_input.take", "Take input"))
+			: (workspace.SelectionLinked ? Wui::Tr("viewport.selection.linked", "Linked")
+				: Wui::Tr("viewport.selection.unlinked", "Local"));
+		const std::string controlHint = play
+			? (workspace.InputTarget
+				? Wui::Tr("viewport.play_input.release_hint", "Release game input. Esc toggles pointer capture.")
+				: Wui::Tr("viewport.play_input.take_hint", "Move the game camera, HUD and input to this viewport."))
+			: (workspace.SelectionLinked
+				? Wui::Tr("viewport.selection.unlink_hint", "Keep this selection independent from other viewports.")
+				: Wui::Tr("viewport.selection.link_hint", "Rejoin the shared selection and use its current entity."));
+		const float toolWidth = 112.0f;
+		const float controlWidth = 4.0f * std::ceil((ctx.MeasureTextWidth(controlLabel, 15.0f) + 20.0f) / 4.0f);
+		const bool wrapControl = sceneRect.W < toolWidth + controlWidth + 2.0f * kChromePad;
+		const float pillW = toolWidth + (wrapControl ? 0.0f : controlWidth);
 		const float pillY = isWideViewport
 			? (sceneRect.Y + kChromePad)
 			: (sceneRect.Y + kChromePad + kIslandH + 5.0f);
@@ -1355,9 +1372,22 @@ namespace World
 		const bool pillHovered = ctx.IsHovered(pillRect);
 		Wui::Toolbar(ctx, pillRect, theme, kPillH * 0.5f,
 			pillHovered ? 0.95f : (play || simulate ? 0.85f : 0.65f));
-		Wui::LayoutWidgetTree(m_ToolPill, pillRect);
+		Wui::LayoutWidgetTree(m_ToolPill, { pillX, pillY, toolWidth, kPillH });
 		m_ToolPill->Paint(paint);
 		ctx.RegisterOverlayRect(pillRect);
+		const Wui::WuiRect controlRect {
+			wrapControl ? pillX : pillX + toolWidth - 4.0f,
+			wrapControl ? pillY + kPillH + 4.0f : pillY + (kPillH - 28.0f) * 0.5f,
+			std::min(controlWidth, std::max(0.0f, sceneRect.W - 2.0f * kChromePad)), 28.0f };
+		if (Wui::ActionButton(ctx, Wui::HashId(play ? "viewport.play_input" : "viewport.selection.link"),
+			controlRect, controlLabel, theme, true, controlHint))
+		{
+			workspace.ToggleInput = play;
+			workspace.ToggleLink = !play;
+		}
+		ctx.RegisterOverlayRect(controlRect);
+		workspace.Toolbar = pillRect;
+		workspace.InputButton = controlRect;
 
 		const float pillLeftBound = isWideViewport ? (pillRect.X - 10.0f) : (sceneRect.X + sceneRect.W);
 		const float pillRightBound = isWideViewport ? (pillRect.X + pillRect.W + 10.0f) : (sceneRect.X);
@@ -1451,18 +1481,18 @@ namespace World
 			const std::string viewHint = Wui::Tr("viewport.view.hint",
 				"Camera view settings: projection (perspective/orthographic), orientation, rotation lock, and view reset.");
 			Wui::Tooltip(ctx, viewButton, viewHint);
-			if (Wui::DropdownButton(ctx, Wui::HashId("viewport.view"), viewButton, viewLabel, theme, ctx.IsPopupOpen(Wui::HashId("viewport.view.popup")), 12.0f))
+			if (Wui::DropdownButton(ctx, Wui::HashId("viewport.view"), viewButton, viewLabel, theme, ctx.IsPopupOpen(popupId("viewport.view.popup")), 12.0f))
 			{
-				if (ctx.IsPopupOpen(Wui::HashId("viewport.view.popup")))
+				if (ctx.IsPopupOpen(popupId("viewport.view.popup")))
 				{
-					ctx.ClosePopup(Wui::HashId("viewport.view.popup"));
+					ctx.ClosePopup(popupId("viewport.view.popup"));
 				}
 				else
 				{
-					ctx.ClosePopup(Wui::HashId("viewport.show.popup"));
-					ctx.ClosePopup(Wui::HashId("viewport.mode.popup"));
-					ctx.ClosePopup(Wui::HashId("viewport.gizmo.popup"));
-					ctx.OpenPopup(Wui::HashId("viewport.view.popup"));
+					ctx.ClosePopup(popupId("viewport.show.popup"));
+					ctx.ClosePopup(popupId("viewport.mode.popup"));
+					ctx.ClosePopup(popupId("viewport.gizmo.popup"));
+					ctx.OpenPopup(popupId("viewport.view.popup"));
 				}
 			}
 			RegisterReadonlyNode(Wui::HashId("viewport.camera.mode"), "text", cameraText,
@@ -1479,19 +1509,19 @@ namespace World
 				const std::string showHint = Wui::Tr("viewport.show.hint",
 					": ,,,,CSM ,3D .");
 				Wui::Tooltip(ctx, showButton, showHint);
-				if (Wui::DropdownButton(ctx, Wui::HashId("viewport.show"), showButton, showLabel, theme, ctx.IsPopupOpen(Wui::HashId("viewport.show.popup")), 12.0f))
+				if (Wui::DropdownButton(ctx, Wui::HashId("viewport.show"), showButton, showLabel, theme, ctx.IsPopupOpen(popupId("viewport.show.popup")), 12.0f))
 				{
-					if (ctx.IsPopupOpen(Wui::HashId("viewport.show.popup")))
+					if (ctx.IsPopupOpen(popupId("viewport.show.popup")))
 					{
-						ctx.ClosePopup(Wui::HashId("viewport.show.popup"));
+						ctx.ClosePopup(popupId("viewport.show.popup"));
 						m_ActiveViewSubmenu.clear();
 					}
 					else
 					{
-						ctx.ClosePopup(Wui::HashId("viewport.view.popup"));
-						ctx.ClosePopup(Wui::HashId("viewport.mode.popup"));
-						ctx.ClosePopup(Wui::HashId("viewport.gizmo.popup"));
-						ctx.OpenPopup(Wui::HashId("viewport.show.popup"));
+						ctx.ClosePopup(popupId("viewport.view.popup"));
+						ctx.ClosePopup(popupId("viewport.mode.popup"));
+						ctx.ClosePopup(popupId("viewport.gizmo.popup"));
+						ctx.OpenPopup(popupId("viewport.show.popup"));
 					}
 				}
 				ctx.RegisterOverlayRect(showButton);
@@ -1508,18 +1538,18 @@ namespace World
 				modeButton = { leftCursor, leftBtnY, modeBtnW, kBtnH };
 				Wui::Tooltip(ctx, modeButton, Wui::Tr("viewport.mode.hint",
 					"Viewport mode (Select & Transform [Shift+1] / Terrain Sculpt [Shift+2] / Foliage Scatter [Shift+3])"));
-				if (Wui::DropdownButton(ctx, Wui::HashId("viewport.mode.dropdown_btn"), modeButton, modeLabel, theme, ctx.IsPopupOpen(Wui::HashId("viewport.mode.popup")) || currentToolMode != EditorToolMode::Select, 12.0f))
+				if (Wui::DropdownButton(ctx, Wui::HashId("viewport.mode.dropdown_btn"), modeButton, modeLabel, theme, ctx.IsPopupOpen(popupId("viewport.mode.popup")) || currentToolMode != EditorToolMode::Select, 12.0f))
 				{
-					if (ctx.IsPopupOpen(Wui::HashId("viewport.mode.popup")))
+					if (ctx.IsPopupOpen(popupId("viewport.mode.popup")))
 					{
-						ctx.ClosePopup(Wui::HashId("viewport.mode.popup"));
+						ctx.ClosePopup(popupId("viewport.mode.popup"));
 					}
 					else
 					{
-						ctx.ClosePopup(Wui::HashId("viewport.view.popup"));
-						ctx.ClosePopup(Wui::HashId("viewport.show.popup"));
-						ctx.ClosePopup(Wui::HashId("viewport.gizmo.popup"));
-						ctx.OpenPopup(Wui::HashId("viewport.mode.popup"));
+						ctx.ClosePopup(popupId("viewport.view.popup"));
+						ctx.ClosePopup(popupId("viewport.show.popup"));
+						ctx.ClosePopup(popupId("viewport.gizmo.popup"));
+						ctx.OpenPopup(popupId("viewport.mode.popup"));
 					}
 				}
 				ctx.RegisterOverlayRect(modeButton);
@@ -1536,18 +1566,18 @@ namespace World
 				gizmoButton = { leftCursor, leftBtnY, gizmoBtnW, kBtnH };
 				Wui::Tooltip(ctx, gizmoButton, Wui::Tr("viewport.gizmo.hint",
 					"Transform tools (Select [Q] / Move [W] / Rotate [E] / Scale [R] / 2D Rect [T])"));
-				if (Wui::DropdownButton(ctx, Wui::HashId("viewport.gizmo.dropdown_btn"), gizmoButton, gizmoLabel, theme, ctx.IsPopupOpen(Wui::HashId("viewport.gizmo.popup")) || activeGizmo != Wui::GizmoOperation::None, 12.0f))
+				if (Wui::DropdownButton(ctx, Wui::HashId("viewport.gizmo.dropdown_btn"), gizmoButton, gizmoLabel, theme, ctx.IsPopupOpen(popupId("viewport.gizmo.popup")) || activeGizmo != Wui::GizmoOperation::None, 12.0f))
 				{
-					if (ctx.IsPopupOpen(Wui::HashId("viewport.gizmo.popup")))
+					if (ctx.IsPopupOpen(popupId("viewport.gizmo.popup")))
 					{
-						ctx.ClosePopup(Wui::HashId("viewport.gizmo.popup"));
+						ctx.ClosePopup(popupId("viewport.gizmo.popup"));
 					}
 					else
 					{
-						ctx.ClosePopup(Wui::HashId("viewport.view.popup"));
-						ctx.ClosePopup(Wui::HashId("viewport.show.popup"));
-						ctx.ClosePopup(Wui::HashId("viewport.mode.popup"));
-						ctx.OpenPopup(Wui::HashId("viewport.gizmo.popup"));
+						ctx.ClosePopup(popupId("viewport.view.popup"));
+						ctx.ClosePopup(popupId("viewport.show.popup"));
+						ctx.ClosePopup(popupId("viewport.mode.popup"));
+						ctx.OpenPopup(popupId("viewport.gizmo.popup"));
 					}
 				}
 				ctx.RegisterOverlayRect(gizmoButton);
@@ -1617,7 +1647,7 @@ namespace World
 
 		const float maxRightSpace = isWideViewport
 			? std::max(0.0f, (sceneRect.X + sceneRect.W - kChromePad) - (pillRightBound + 6.0f))
-			: std::max(0.0f, sceneRect.W - kChromePad * 2.0f);
+			: std::max(0.0f, sceneRect.W - kChromePad * 2.0f - (isNarrowViewport ? pillW + 8.0f : 0.0f));
 
 		// Pre-evaluate right island elements that fit
 		float rightSimW = 4.0f + filterBtnW; // filterBtn always fits first
@@ -1638,7 +1668,7 @@ namespace World
 		const float rightIslandX = sceneRect.X + sceneRect.W - kChromePad - rightIslandW;
 
 		const float rightIslandY = isNarrowViewport
-			? (sceneRect.Y + kChromePad + kIslandH + 5.0f)
+			? (maxRightSpace < rightIslandW ? controlRect.Y + controlRect.H + 8.0f : pillY)
 			: (sceneRect.Y + kChromePad);
 		Wui::WuiRect rightIslandRect { rightIslandX, rightIslandY, rightIslandW, kIslandH };
 		if (!play)
@@ -1661,15 +1691,15 @@ namespace World
 			if (selectableLayersCount < kTotalFilterLayers || lockedLayersCount > 0)
 				filterTheme.Border = theme.Warning;
 
-			if (Wui::DropdownButton(ctx, Wui::HashId("viewport.filter_dropdown"), filterBtnRect, filterBtnLabel, filterTheme, ctx.IsPopupOpen(Wui::HashId("viewport.filter.popup")), 12.0f))
+			if (Wui::DropdownButton(ctx, Wui::HashId("viewport.filter_dropdown"), filterBtnRect, filterBtnLabel, filterTheme, ctx.IsPopupOpen(popupId("viewport.filter.popup")), 12.0f))
 			{
-				if (ctx.IsPopupOpen(Wui::HashId("viewport.filter.popup")))
-					ctx.ClosePopup(Wui::HashId("viewport.filter.popup"));
+				if (ctx.IsPopupOpen(popupId("viewport.filter.popup")))
+					ctx.ClosePopup(popupId("viewport.filter.popup"));
 				else
 				{
-					ctx.ClosePopup(Wui::HashId("viewport.layers.popup"));
-					ctx.ClosePopup(Wui::HashId("viewport.snap.popup"));
-					ctx.OpenPopup(Wui::HashId("viewport.filter.popup"));
+					ctx.ClosePopup(popupId("viewport.layers.popup"));
+					ctx.ClosePopup(popupId("viewport.snap.popup"));
+					ctx.OpenPopup(popupId("viewport.filter.popup"));
 				}
 			}
 			ctx.RegisterOverlayRect(filterBtnRect);
@@ -1686,15 +1716,15 @@ namespace World
 
 			layersBtnRect = { rightCursor, rightBtnY, layersBtnW, kBtnH };
 			Wui::Tooltip(ctx, layersBtnRect, Wui::Tr("viewport.layers.hint", "Manage level data-layer streaming and visibility."));
-			if (Wui::DropdownButton(ctx, Wui::HashId("viewport.layers_dropdown"), layersBtnRect, layersLabel, theme, ctx.IsPopupOpen(Wui::HashId("viewport.layers.popup")), 12.0f))
+			if (Wui::DropdownButton(ctx, Wui::HashId("viewport.layers_dropdown"), layersBtnRect, layersLabel, theme, ctx.IsPopupOpen(popupId("viewport.layers.popup")), 12.0f))
 			{
-				if (ctx.IsPopupOpen(Wui::HashId("viewport.layers.popup")))
-					ctx.ClosePopup(Wui::HashId("viewport.layers.popup"));
+				if (ctx.IsPopupOpen(popupId("viewport.layers.popup")))
+					ctx.ClosePopup(popupId("viewport.layers.popup"));
 				else
 				{
-					ctx.ClosePopup(Wui::HashId("viewport.filter.popup"));
-					ctx.ClosePopup(Wui::HashId("viewport.snap.popup"));
-					ctx.OpenPopup(Wui::HashId("viewport.layers.popup"));
+					ctx.ClosePopup(popupId("viewport.filter.popup"));
+					ctx.ClosePopup(popupId("viewport.snap.popup"));
+					ctx.OpenPopup(popupId("viewport.layers.popup"));
 				}
 			}
 			ctx.RegisterOverlayRect(layersBtnRect);
@@ -1713,18 +1743,18 @@ namespace World
 			Wui::Tooltip(ctx, snapBtnRect, Wui::Tr("viewport.snap.hint",
 				": ,,2D,CSM."));
 			const bool isSnapActive = m_Host.IsPixelSnapEnabled() || IsWorldPartitionVisible() ||
-				m_Host.Is2DMode() || World::Renderer3D::IsCascadeDebugVisualization() ||
+				m_Host.Is2DMode() || m_Cascades.value_or(World::Renderer3D::IsCascadeDebugVisualization()) ||
 				IsMeshletClustersVisible() ||
-				ctx.IsPopupOpen(Wui::HashId("viewport.snap.popup"));
+				ctx.IsPopupOpen(popupId("viewport.snap.popup"));
 			if (Wui::DropdownButton(ctx, Wui::HashId("viewport.snap.dropdown_btn"), snapBtnRect, snapLabel, theme, isSnapActive, 12.0f))
 			{
-				if (ctx.IsPopupOpen(Wui::HashId("viewport.snap.popup")))
-					ctx.ClosePopup(Wui::HashId("viewport.snap.popup"));
+				if (ctx.IsPopupOpen(popupId("viewport.snap.popup")))
+					ctx.ClosePopup(popupId("viewport.snap.popup"));
 				else
 				{
-					ctx.ClosePopup(Wui::HashId("viewport.filter.popup"));
-					ctx.ClosePopup(Wui::HashId("viewport.layers.popup"));
-					ctx.OpenPopup(Wui::HashId("viewport.snap.popup"));
+					ctx.ClosePopup(popupId("viewport.filter.popup"));
+					ctx.ClosePopup(popupId("viewport.layers.popup"));
+					ctx.OpenPopup(popupId("viewport.snap.popup"));
 				}
 			}
 			ctx.RegisterOverlayRect(snapBtnRect);
@@ -1930,8 +1960,8 @@ namespace World
 				m_PoseRigMode = !m_PoseRigMode;
 				if (!m_PoseRigMode)
 				{
-					ctx.ClosePopup(Wui::HashId("viewport.pose_rig.target_popup"));
-					ctx.ClosePopup(Wui::HashId("viewport.pose_rig.bone_popup"));
+					ctx.ClosePopup(popupId("viewport.pose_rig.target_popup"));
+					ctx.ClosePopup(popupId("viewport.pose_rig.bone_popup"));
 					if (rigHandle != entt::null && !hasPoseOffsets && m_PoseOverrideEntities.erase(rigHandleRaw) > 0u)
 					{
 						AnimationSystem::SetEditorPoseOverride(rigHandle, false);
@@ -1949,18 +1979,18 @@ namespace World
 			Wui::Tooltip(ctx, poseRigTargetBtn, Wui::Tr("viewport.pose_rig.target.tip",
 				"Select Pose Rig manipulation target: FABRIK End-Effector Target, AimIK Look-At Target, or Character Skeleton Bone."));
 			if (Wui::DropdownButton(ctx, Wui::HashId("viewport.pose_rig.target_btn"), poseRigTargetBtn, rigTargetLbl, theme,
-				ctx.IsPopupOpen(Wui::HashId("viewport.pose_rig.target_popup")), 12.0f))
+				ctx.IsPopupOpen(popupId("viewport.pose_rig.target_popup")), 12.0f))
 			{
-				const Wui::WuiId tpId = Wui::HashId("viewport.pose_rig.target_popup");
+				const Wui::WuiId tpId = popupId("viewport.pose_rig.target_popup");
 				if (ctx.IsPopupOpen(tpId))
 					ctx.ClosePopup(tpId);
 				else
 				{
-					ctx.ClosePopup(Wui::HashId("viewport.view.popup"));
-					ctx.ClosePopup(Wui::HashId("viewport.show.popup"));
-					ctx.ClosePopup(Wui::HashId("viewport.mode.popup"));
-					ctx.ClosePopup(Wui::HashId("viewport.gizmo.popup"));
-					ctx.ClosePopup(Wui::HashId("viewport.pose_rig.bone_popup"));
+					ctx.ClosePopup(popupId("viewport.view.popup"));
+					ctx.ClosePopup(popupId("viewport.show.popup"));
+					ctx.ClosePopup(popupId("viewport.mode.popup"));
+					ctx.ClosePopup(popupId("viewport.gizmo.popup"));
+					ctx.ClosePopup(popupId("viewport.pose_rig.bone_popup"));
 					ctx.OpenPopup(tpId);
 				}
 			}
@@ -1998,14 +2028,14 @@ namespace World
 				Wui::Tooltip(ctx, poseRigBoneBtn, Wui::Tr("viewport.pose_rig.bone_btn.tip",
 					"Pick active skeleton bone (or click a joint sphere directly in the 3D viewport)."));
 				if (Wui::DropdownButton(ctx, Wui::HashId("viewport.pose_rig.bone_btn"), poseRigBoneBtn, boneDropLbl, theme,
-					ctx.IsPopupOpen(Wui::HashId("viewport.pose_rig.bone_popup")), 12.0f))
+					ctx.IsPopupOpen(popupId("viewport.pose_rig.bone_popup")), 12.0f))
 				{
-					const Wui::WuiId bpId = Wui::HashId("viewport.pose_rig.bone_popup");
+					const Wui::WuiId bpId = popupId("viewport.pose_rig.bone_popup");
 					if (ctx.IsPopupOpen(bpId))
 						ctx.ClosePopup(bpId);
 					else
 					{
-						ctx.ClosePopup(Wui::HashId("viewport.pose_rig.target_popup"));
+						ctx.ClosePopup(popupId("viewport.pose_rig.target_popup"));
 						ctx.OpenPopup(bpId);
 					}
 				}
@@ -2102,7 +2132,7 @@ namespace World
 		}
 
 		// View Popup: Camera projection, viewpoints, rotation lock, and view reset
-		const Wui::WuiId viewPopup = Wui::HashId("viewport.view.popup");
+		const Wui::WuiId viewPopup = popupId("viewport.view.popup");
 		Wui::WuiRect parentPanelView {};
 		if (Wui::BeginAutoPopup(ctx, viewPopup, { viewButton.X, leftIslandRect.Y + leftIslandRect.H + 3.0f }, 240.0f, &parentPanelView, theme, 4.0f, 150.0f))
 		{
@@ -2215,7 +2245,7 @@ namespace World
 		}
 
 		// Show Popup: Overlays, grid, and debug primitives
-		const Wui::WuiId showPopup = Wui::HashId("viewport.show.popup");
+		const Wui::WuiId showPopup = popupId("viewport.show.popup");
 		Wui::WuiRect parentPanelShow {};
 		if (Wui::BeginAutoPopup(ctx, showPopup,
 			{ showButton.W > 0.0f ? showButton.X : (viewButton.X + viewButton.W + 3.0f), leftIslandRect.Y + leftIslandRect.H + 3.0f },
@@ -2275,15 +2305,14 @@ namespace World
 			quickItem("viewport.show.quick.grid", Wui::Tr("viewport.view.reference_grid", "(Ground Grid)"),
 				m_Host.IsReferenceGridEnabled(), [this] { m_Host.SetReferenceGridEnabled(!m_Host.IsReferenceGridEnabled()); });
 			quickItem("viewport.show.quick.navmesh", Wui::Tr("viewport.view.navmesh", "3D (NavMesh) [P]"),
-				s_ShowNavMesh, [] { SetNavMeshVisible(!s_ShowNavMesh); });
+				m_ShowNavMesh, [this] { SetNavMeshVisible(!m_ShowNavMesh); });
 			quickItem("viewport.show.quick.octree", Wui::Tr("viewport.view.octree_bounds", "(Octree)"),
-				s_ShowOctreeBounds, [] { s_ShowOctreeBounds = !s_ShowOctreeBounds; });
+				m_ShowOctreeBounds, [this] { m_ShowOctreeBounds = !m_ShowOctreeBounds; });
 			quickItem("viewport.show.quick.lod_color", Wui::Tr("viewport.view.lod_coloration", "LOD (LOD Color)"),
-				MeshLODManager::Get().IsLODColorationEnabled(), [] {
-					MeshLODManager::Get().SetLODColorationEnabled(!MeshLODManager::Get().IsLODColorationEnabled());
-				});
+				m_LodColors.value_or(MeshLODManager::Get().IsLODColorationEnabled()),
+				[this] { m_LodColors = !m_LodColors.value_or(MeshLODManager::Get().IsLODColorationEnabled()); });
 			quickItem("viewport.show.quick.meshlet_clusters", Wui::Tr("viewport.view.meshlet_clusters", "Meshlet (Meshlet Clusters)"),
-				IsMeshletClustersVisible(), [] { SetMeshletClustersVisible(!IsMeshletClustersVisible()); });
+				IsMeshletClustersVisible(), [this] { SetMeshletClustersVisible(!IsMeshletClustersVisible()); });
 
 			const Wui::WuiRect finalPanel = Wui::EndAutoPopup(ctx, showPopup, theme, false, nullptr);
 
@@ -2311,7 +2340,7 @@ namespace World
 						[this] { m_Host.SetReferenceGridEnabled(!m_Host.IsReferenceGridEnabled()); });
 					addSub("viewport.view.world_partition", Wui::Tr("viewport.view.world_partition", "World Partition Streaming Grid"),
 						IsWorldPartitionVisible(), Wui::Tr("viewport.partition.hint", "Toggle the world partition and streaming chunk helper grid."),
-						[] { SetWorldPartitionVisible(!IsWorldPartitionVisible()); });
+						[this] { SetWorldPartitionVisible(!IsWorldPartitionVisible()); });
 					addSub("viewport.view.pixel_snap", Wui::Tr("viewport.snap.pixel_snap", "2D Pixel Grid Snapping"),
 						m_Host.IsPixelSnapEnabled(), Wui::Tr("viewport.snap.hint", "1/PPU ,."),
 						[this] { m_Host.SetPixelSnapEnabled(!m_Host.IsPixelSnapEnabled()); });
@@ -2322,53 +2351,44 @@ namespace World
 						m_Host.IsCameraPreviewEnabled(), Wui::Tr("viewport.view.camera_preview.tooltip", "PiP ."),
 						[this] { m_Host.ToggleCameraPreview(); });
 
-					const bool rangesAll = Editor::EditorPreferences::Get().Data().ViewportLightRangesAll;
+					const bool rangesAll = m_AllLights.value_or(Editor::EditorPreferences::Get().Data().ViewportLightRangesAll);
 					addSub("viewport.view.light_ranges", Wui::Tr("viewport.view.light_ranges", "Light ranges: All"),
 						rangesAll, Wui::Tr("viewport.overlays.light_ranges.tooltip", ": = Range ; = Direction . = ."),
-						[] {
-							Editor::EditorPreferences& prefs = Editor::EditorPreferences::Get();
-							prefs.SetViewportLightRangesAll(!prefs.Data().ViewportLightRangesAll);
-						});
+						[this, rangesAll] { m_AllLights = !rangesAll; });
 
-					const bool collidersEnabled = Editor::EditorPreferences::Get().Data().ViewportColliderOutlinesEnabled;
+					const bool collidersEnabled = m_ColliderOutlines.value_or(Editor::EditorPreferences::Get().Data().ViewportColliderOutlinesEnabled);
 					addSub("viewport.view.collider_outlines_enabled", Wui::Tr("viewport.view.collider_outlines_enabled", "(Show Colliders)"),
 						collidersEnabled, Wui::Tr("viewport.overlays.collider_outlines_enabled.tooltip", "Draw physics collider wireframes in the viewport. When off, even selected entities hide them."),
-						[] {
-							Editor::EditorPreferences& prefs = Editor::EditorPreferences::Get();
-							prefs.SetViewportColliderOutlinesEnabled(!prefs.Data().ViewportColliderOutlinesEnabled);
-						});
+						[this, collidersEnabled] { m_ColliderOutlines = !collidersEnabled; });
 
-					const bool collidersAll = Editor::EditorPreferences::Get().Data().ViewportColliderOutlinesAll;
+					const bool collidersAll = m_AllColliders.value_or(Editor::EditorPreferences::Get().Data().ViewportColliderOutlinesAll);
 					addSub("viewport.view.collider_outlines", Wui::Tr("viewport.view.collider_outlines", ": (All Colliders)"),
 						collidersAll, Wui::Tr("viewport.overlays.collider_outlines.tooltip", "Draw collider shapes in edit mode (2D rect/circle, 3D box/sphere/capsule). Off = selected only."),
-						[] {
-							Editor::EditorPreferences& prefs = Editor::EditorPreferences::Get();
-							prefs.SetViewportColliderOutlinesAll(!prefs.Data().ViewportColliderOutlinesAll);
-						});
+						[this, collidersAll] { m_AllColliders = !collidersAll; });
 
 					addSub("viewport.view.audio_gizmos", Wui::Tr("viewport.view.audio_gizmos", "Audio attenuation spheres: All"),
-						s_ShowAllAudioGizmos, Wui::Tr("viewport.overlays.audio_gizmos.tooltip", "Draw 3D audio attenuation spheres and acoustic reverb volumes. Off = selected only."),
-						[] { s_ShowAllAudioGizmos = !s_ShowAllAudioGizmos; });
+						m_ShowAllAudioGizmos, Wui::Tr("viewport.overlays.audio_gizmos.tooltip", "Draw 3D audio attenuation spheres and acoustic reverb volumes. Off = selected only."),
+						[this] { m_ShowAllAudioGizmos = !m_ShowAllAudioGizmos; });
 
-					const bool csmOn = World::Renderer3D::IsCascadeDebugVisualization();
+					const bool csmOn = m_Cascades.value_or(World::Renderer3D::IsCascadeDebugVisualization());
 					addSub("viewport.view.csm_debug", Wui::Tr("viewport.csm.short", "CSM"),
 						csmOn, Wui::Tr("viewport.csm.hint", "CSM 4"),
-						[csmOn] { World::Renderer3D::SetCascadeDebugVisualization(!csmOn); });
+						[this, csmOn] { m_Cascades = !csmOn; });
 				}
 				else if (m_ActiveViewSubmenu == "lod")
 				{
 					addSub("viewport.view.octree_bounds", Wui::Tr("viewport.view.octree_bounds", "(Octree Bounds)"),
-						s_ShowOctreeBounds, "SceneOctree AABB",
-						[] { s_ShowOctreeBounds = !s_ShowOctreeBounds; });
+						m_ShowOctreeBounds, "SceneOctree AABB",
+						[this] { m_ShowOctreeBounds = !m_ShowOctreeBounds; });
 					addSub("viewport.view.lod_coloration", Wui::Tr("viewport.view.lod_coloration", "LOD (LOD Coloration)"),
-						MeshLODManager::Get().IsLODColorationEnabled(), "LOD ///",
-						[] { MeshLODManager::Get().SetLODColorationEnabled(!MeshLODManager::Get().IsLODColorationEnabled()); });
+						m_LodColors.value_or(MeshLODManager::Get().IsLODColorationEnabled()), "LOD ///",
+						[this] { m_LodColors = !m_LodColors.value_or(MeshLODManager::Get().IsLODColorationEnabled()); });
 					addSub("viewport.view.meshlet_clusters", Wui::Tr("viewport.view.meshlet_clusters", "Meshlet (Meshlet Clusters)"),
 						IsMeshletClustersVisible(), "≤64 /126 , GPU-Driven Meshlet",
-						[] { SetMeshletClustersVisible(!IsMeshletClustersVisible()); });
+						[this] { SetMeshletClustersVisible(!IsMeshletClustersVisible()); });
 					addSub("viewport.view.lod_hud", Wui::Tr("viewport.view.lod_hud", "LOD & (LOD & Octree HUD)"),
-						s_ShowLODHud, ", Octree / LOD",
-						[] { s_ShowLODHud = !s_ShowLODHud; });
+						m_ShowLODHud, ", Octree / LOD",
+						[this] { m_ShowLODHud = !m_ShowLODHud; });
 				}
 				else if (m_ActiveViewSubmenu == "lighting_debug")
 				{
@@ -2383,6 +2403,7 @@ namespace World
 							break;
 						}
 					}
+					if (m_LightingDebug >= 0) curDebugView = static_cast<uint8_t>(m_LightingDebug);
 					static constexpr const char* kDebugIds[13] = {
 						"viewport.view.light_dbg.0", "viewport.view.light_dbg.1", "viewport.view.light_dbg.2",
 						"viewport.view.light_dbg.3", "viewport.view.light_dbg.4", "viewport.view.light_dbg.5",
@@ -2399,52 +2420,30 @@ namespace World
 					for (uint8_t dIdx = 0; dIdx < 13; ++dIdx)
 					{
 						addSub(kDebugIds[dIdx], kDebugNames[dIdx], curDebugView == dIdx,
-							"Switch active LightingSettingsComponent::DebugView buffer visualization.",
-							[this, dIdx] {
-								if (Ref<Scene> sc = m_Host.GetActiveScene())
-								{
-									sc->DeferStructuralChange([dIdx](Scene& s)
-									{
-										auto& reg = s.GetRegistry();
-										bool applied = false;
-										for (const entt::entity le : reg.view<LightingSettingsComponent>())
-										{
-											reg.get<LightingSettingsComponent>(le).DebugView = dIdx;
-											applied = true;
-										}
-										if (!applied)
-										{
-											Entity created = Entity::CreateEntity(&s, "Lighting & Post-Process Volume");
-											created.AddComponent<TransformComponent>();
-											auto& ls = created.AddComponent<LightingSettingsComponent>();
-											ls.DebugView = dIdx;
-										}
-									});
-									m_Host.MarkDocumentDirty();
-								}
-							});
+							"Inspect this lighting buffer in this viewport.",
+							[this, dIdx] { m_LightingDebug = dIdx; });
 					}
 				}
 				else if (m_ActiveViewSubmenu == "navmesh")
 				{
 					addSub("viewport.view.navmesh", Wui::Tr("viewport.view.navmesh", "3D (NavMesh) [P]"),
-						s_ShowNavMesh, Wui::Tr("viewport.overlays.navmesh.tooltip", "Toggle the 3D NavMesh overlay (shortcut P)"),
-						[] { SetNavMeshVisible(!s_ShowNavMesh); });
+						m_ShowNavMesh, Wui::Tr("viewport.overlays.navmesh.tooltip", "Toggle the 3D NavMesh overlay (shortcut P)"),
+						[this] { SetNavMeshVisible(!m_ShowNavMesh); });
 					addSub("viewport.view.navmesh_fill", Wui::Tr("viewport.view.navmesh_fill", "Translucent filled overlay"),
-						NavMeshPanel::FillPolygons, "Renders translucent surface fills over walkable surfaces with macro and adaptive grids",
-						[] { NavMeshPanel::FillPolygons = !NavMeshPanel::FillPolygons; });
+						m_NavFill.value_or(NavMeshPanel::FillPolygons), "Renders translucent surface fills over walkable surfaces with macro and adaptive grids",
+						[this] { m_NavFill = !m_NavFill.value_or(NavMeshPanel::FillPolygons); });
 					addSub("viewport.view.navmesh_obstacles", Wui::Tr("viewport.view.navmesh_obstacles", "Dynamic obstacle boxes"),
-						NavMeshPanel::ShowObstacles, "Draw orange 3D bounding boxes for dynamic obstacles",
-						[] { NavMeshPanel::ShowObstacles = !NavMeshPanel::ShowObstacles; });
+						m_NavObstacles.value_or(NavMeshPanel::ShowObstacles), "Draw orange 3D bounding boxes for dynamic obstacles",
+						[this] { m_NavObstacles = !m_NavObstacles.value_or(NavMeshPanel::ShowObstacles); });
 					addSub("viewport.view.navmesh_area_costs", Wui::Tr("viewport.view.navmesh_area_costs", "Area cost colors"),
-						NavMeshPanel::ShowAreaCosts, "Color by area: normal (green), road (bright green), mud (blue-violet), blocked (red)",
-						[] { NavMeshPanel::ShowAreaCosts = !NavMeshPanel::ShowAreaCosts; });
+						m_NavAreaCosts.value_or(NavMeshPanel::ShowAreaCosts), "Color by area: normal (green), road (bright green), mud (blue-violet), blocked (red)",
+						[this] { m_NavAreaCosts = !m_NavAreaCosts.value_or(NavMeshPanel::ShowAreaCosts); });
 					addSub("viewport.view.navmesh_links", Wui::Tr("viewport.view.navmesh_links", "Off-mesh link arcs"),
-						NavMeshPanel::ShowOffMeshLinks, "Draw magenta parabolic jump arcs with arrow indicators",
-						[] { NavMeshPanel::ShowOffMeshLinks = !NavMeshPanel::ShowOffMeshLinks; });
+						m_NavLinks.value_or(NavMeshPanel::ShowOffMeshLinks), "Draw magenta parabolic jump arcs with arrow indicators",
+						[this] { m_NavLinks = !m_NavLinks.value_or(NavMeshPanel::ShowOffMeshLinks); });
 					addSub("viewport.view.navmesh_paths", Wui::Tr("viewport.view.navmesh_paths", "Navigation path polylines"),
-						NavMeshPanel::ShowPaths, "Draw golden smooth path corridors and waypoint rings",
-						[] { NavMeshPanel::ShowPaths = !NavMeshPanel::ShowPaths; });
+						m_NavPaths.value_or(NavMeshPanel::ShowPaths), "Draw golden smooth path corridors and waypoint rings",
+						[this] { m_NavPaths = !m_NavPaths.value_or(NavMeshPanel::ShowPaths); });
 				}
 
 				if (!subSpecs.empty())
@@ -2509,7 +2508,7 @@ namespace World
 		}
 
 		// Mode Popup: Workflow modes
-		const Wui::WuiId modePopup = Wui::HashId("viewport.mode.popup");
+		const Wui::WuiId modePopup = popupId("viewport.mode.popup");
 		Wui::WuiRect modePanel {};
 		if (Wui::BeginAutoPopup(ctx, modePopup,
 			{ modeButton.W > 0.0f ? modeButton.X : (leftIslandRect.X + 100.0f), leftIslandRect.Y + leftIslandRect.H + 3.0f },
@@ -2575,7 +2574,7 @@ namespace World
 		}
 
 		// Gizmo Popup: Transform gizmos (Q/W/E/R/T)
-		const Wui::WuiId gizmoPopup = Wui::HashId("viewport.gizmo.popup");
+		const Wui::WuiId gizmoPopup = popupId("viewport.gizmo.popup");
 		Wui::WuiRect gizmoPanel {};
 		if (Wui::BeginAutoPopup(ctx, gizmoPopup,
 			{ gizmoButton.W > 0.0f ? gizmoButton.X : (leftIslandRect.X + 180.0f), leftIslandRect.Y + leftIslandRect.H + 3.0f },
@@ -2621,7 +2620,7 @@ namespace World
 		}
 
 		// Pose Rig Target Popup
-		const Wui::WuiId poseTargetPopup = Wui::HashId("viewport.pose_rig.target_popup");
+		const Wui::WuiId poseTargetPopup = popupId("viewport.pose_rig.target_popup");
 		Wui::WuiRect poseTargetPanel {};
 		if (showPoseRigBar && Wui::BeginAutoPopup(ctx, poseTargetPopup,
 			{ poseRigTargetBtn.W > 0.0f ? poseRigTargetBtn.X : poseRigIslandRect.X, poseRigIslandRect.Y + poseRigIslandRect.H + 3.0f },
@@ -2674,7 +2673,7 @@ namespace World
 		}
 
 		// Pose Rig Skeleton Bone Picker Popup
-		const Wui::WuiId poseBonePopup = Wui::HashId("viewport.pose_rig.bone_popup");
+		const Wui::WuiId poseBonePopup = popupId("viewport.pose_rig.bone_popup");
 		Wui::WuiRect poseBonePanel {};
 		if (showPoseRigBar && rigModelInfo.Model && !rigModelInfo.SelectableBones.empty()
 			&& Wui::BeginAutoPopup(ctx, poseBonePopup,
@@ -2743,7 +2742,7 @@ namespace World
 		}
 
 		// Snap Popup: Snapping, grids, and reference alignment
-		const Wui::WuiId snapPopup = Wui::HashId("viewport.snap.popup");
+		const Wui::WuiId snapPopup = popupId("viewport.snap.popup");
 		Wui::WuiRect snapPanel {};
 		if (Wui::BeginAutoPopup(ctx, snapPopup,
 			{ snapBtnRect.W > 0.0f ? std::min(snapBtnRect.X, sceneRect.X + sceneRect.W - 250.0f - kChromePad) : (sceneRect.X + sceneRect.W - 250.0f - kChromePad), rightIslandRect.Y + rightIslandRect.H + 3.0f },
@@ -2775,20 +2774,20 @@ namespace World
 
 			snapItem("viewport.partition_grid", Wui::Tr("viewport.snap.partition", "World Partition Streaming Grid"),
 				IsWorldPartitionVisible(), Wui::Tr("viewport.partition.hint", "Toggle the world partition and streaming chunk helper grid."),
-				[] { SetWorldPartitionVisible(!IsWorldPartitionVisible()); });
+				[this] { SetWorldPartitionVisible(!IsWorldPartitionVisible()); });
 
 			snapItem("viewport.btn.toggle_snap", Wui::Tr("viewport.snap.pixel_snap", "2D Pixel Grid Snapping"),
 				m_Host.IsPixelSnapEnabled(), Wui::Tr("viewport.snap.hint", "2D pixel-grid snapping (snaps coordinates to 1/PPU steps to avoid subpixel seams)"),
 				[this] { m_Host.SetPixelSnapEnabled(!m_Host.IsPixelSnapEnabled()); });
 
-			const bool csmOn = World::Renderer3D::IsCascadeDebugVisualization();
+			const bool csmOn = m_Cascades.value_or(World::Renderer3D::IsCascadeDebugVisualization());
 			snapItem("viewport.csm_debug", Wui::Tr("viewport.snap.csm_debug", "CSM"),
 				csmOn, Wui::Tr("viewport.csm.hint", "CSM 4: (C0),(C1),(C2),(C3)."),
-				[csmOn] { World::Renderer3D::SetCascadeDebugVisualization(!csmOn); });
+				[this, csmOn] { m_Cascades = !csmOn; });
 
 			snapItem("viewport.meshlet_clusters", Wui::Tr("viewport.snap.meshlet_clusters", "Meshlet (Meshlets)"),
 				IsMeshletClustersVisible(), Wui::Tr("viewport.meshlet.hint", "Split into micro-clusters of <=64 vertices/126 triangles and inspect per-cluster true-color shading."),
-				[] { SetMeshletClustersVisible(!IsMeshletClustersVisible()); });
+				[this] { SetMeshletClustersVisible(!IsMeshletClustersVisible()); });
 
 			const bool is2D = m_Host.Is2DMode();
 			snapItem("viewport.btn.toggle_2d", Wui::Tr("viewport.snap.lock_rotation", "Lock Mouse Rotation"),
@@ -2800,7 +2799,7 @@ namespace World
 				ctx.ClosePopup(snapPopup);
 		}
 
-		const Wui::WuiId layersPopup = Wui::HashId("viewport.layers.popup");
+		const Wui::WuiId layersPopup = popupId("viewport.layers.popup");
 		Wui::WuiRect layersPanel {};
 		if (Wui::BeginAutoPopup(ctx, layersPopup,
 			{ layersBtnRect.W > 0.0f ? std::min(layersBtnRect.X, sceneRect.X + sceneRect.W - 220.0f - kChromePad) : (sceneRect.X + sceneRect.W - 220.0f - kChromePad), rightIslandRect.Y + rightIslandRect.H + 3.0f },
@@ -2864,7 +2863,7 @@ namespace World
 				ctx.ClosePopup(layersPopup);
 		}
 
-		const Wui::WuiId filterPopup = Wui::HashId("viewport.filter.popup");
+		const Wui::WuiId filterPopup = popupId("viewport.filter.popup");
 		Wui::WuiRect filterPanel {};
 		if (Wui::BeginAutoPopup(ctx, filterPopup,
 			{ filterBtnRect.W > 0.0f ? std::min(filterBtnRect.X, sceneRect.X + sceneRect.W - 336.0f - kChromePad) : (sceneRect.X + sceneRect.W - 336.0f - kChromePad), rightIslandRect.Y + rightIslandRect.H + 3.0f },
@@ -2987,7 +2986,7 @@ namespace World
 		ctx.PopOverlay();
 
 		const bool hovered = ctx.IsHovered(rect);
-		if (ctx.IsClicked(rect))
+		if (ctx.IsClicked(rect) || ctx.IsClicked(rect, 1) || ctx.IsClicked(rect, 2))
 			ctx.SetFocus(Wui::HashId("viewport"));
 		const bool focused = ctx.Focus() == Wui::HashId("viewport");
 		glm::vec2 bounds[2] = { { sceneRect.X, sceneRect.Y },
@@ -3009,7 +3008,7 @@ namespace World
 			auto owner = m_GizmoOwner;
 			m_GizmoOwner = {};
 			const auto scene = m_Host.GetActiveScene();
-			if (!scene || !owner.IsValid() || owner.GetScene() != scene.get() || scene->IsActive()
+			if (!scene || !owner.IsValid() || owner.GetScene() != scene.get() || scene->IsPendingDestroy(owner) || scene->IsActive()
 				|| !owner.HasComponent<UUIDComponent>() || !owner.HasComponent<TransformComponent>()) return;
 			if (collider)
 			{
@@ -3063,7 +3062,8 @@ namespace World
 				finishGizmo();
 				m_GizmoAwaitRelease = ctx.Input().MouseDown[0];
 			}
-			const bool allowManipulation = !m_Host.IsReadOnlyMode() && !isLocked && !m_GizmoAwaitRelease;
+			const bool allowManipulation = !m_Host.IsReadOnlyMode() && !isLocked && !m_GizmoAwaitRelease &&
+				!ctx.IsTextInputActive() && !Wui::WuiTextFocus::Get().BlocksShortcuts() && (m_GizmoActive || hovered);
 
 			if (poseRigManipActive && selected.GetScene() != nullptr)
 			{
@@ -3284,21 +3284,21 @@ namespace World
 					if (audioUsing)
 					{
 						nowUsing = true;
-						if (!s_AudioGizmoActive)
+						if (!m_AudioGizmoActive)
 						{
-							s_AudioGizmoActive = true;
-							s_AudioGizmoBeforeMin = beforeMin;
-							s_AudioGizmoBeforeMax = beforeMax;
+							m_AudioGizmoActive = true;
+							m_AudioGizmoBeforeMin = beforeMin;
+							m_AudioGizmoBeforeMax = beforeMax;
 						}
 						if (audioSrc.MinDistance != beforeMin || audioSrc.MaxDistance != beforeMax)
 						{
 							m_Host.MarkDocumentDirty();
 						}
 					}
-					else if (s_AudioGizmoActive)
+					else if (m_AudioGizmoActive)
 					{
-						s_AudioGizmoActive = false;
-						if (audioSrc.MinDistance != s_AudioGizmoBeforeMin || audioSrc.MaxDistance != s_AudioGizmoBeforeMax)
+						m_AudioGizmoActive = false;
+						if (audioSrc.MinDistance != m_AudioGizmoBeforeMin || audioSrc.MaxDistance != m_AudioGizmoBeforeMax)
 						{
 							m_Host.MarkDocumentDirty();
 						}
@@ -3320,7 +3320,7 @@ namespace World
 			}
 		}
 		const bool isPainterMode = (m_Host.GetEditorToolMode() == EditorToolMode::PhysicsPainter);
-		if (!clothTool && !play && ctx.IsClicked(sceneRect) && !m_GizmoActive && !gizmoEngaged && !overPreview && !overBanner && m_Host.GetEditorToolMode() == EditorToolMode::Select)
+		if (!clothTool && !play && !ctx.Input().Alt && !ctx.IsKeyPressed(KeyCodes::Space) && ctx.IsClicked(sceneRect) && !m_GizmoActive && !gizmoEngaged && !overPreview && !overBanner && m_Host.GetEditorToolMode() == EditorToolMode::Select)
 		{
 			bool poseJointPicked = false;
 			if (showPoseRigBar && m_PoseRigMode && activePoseTarget == PoseRigTargetMode::BoneNode
@@ -3545,51 +3545,43 @@ namespace World
 
 // ----------------------------------------------------------------------------
 		const bool isLandscapeMode = (m_Host.GetEditorToolMode() == EditorToolMode::Landscape);
-		const bool textFocusActive = Wui::WuiTextFocus::Get().Active();
-		if (!play && !textFocusActive && isLandscapeMode && (focused || hovered))
+		const bool textFocusActive = ctx.IsTextInputActive() || Wui::WuiTextFocus::Get().BlocksShortcuts();
+		const bool keyboardOwner = ctx.KeyboardPanel() == ctx.BindingScope() && !textFocusActive &&
+			!ctx.HasOpenPopup() && !ctx.Modal();
+		if (keyboardOwner && !m_Host.IsReadOnlyMode() && !m_GizmoActive && !m_GizmoAwaitRelease &&
+			ctx.WasKeyPressed(KeyCodes::Delete))
+		{
+			const auto scene = m_Host.GetActiveScene();
+			Entity target = m_Host.GetSelectedEntity();
+			if (scene && target.IsValid() && target.GetScene() == scene.get() && !scene->IsPendingDestroy(target) &&
+				!m_Host.GetSelectionFilter().IsLayerLocked(SelectionFilter::ClassifyEntityLayer(target, *scene)))
+			{
+				m_Host.GetCommandHistory().PushAndExecute(std::make_unique<EntityDestroyCommand>(target, "Destroy Entity"));
+				m_Host.SetSelectedEntity({});
+				m_Host.MarkDocumentDirty();
+				workspace.Activate = true;
+				return;
+			}
+		}
+		if (!play && !textFocusActive && isLandscapeMode && focused)
 		{
 			TerrainPanel* tp = m_Host.GetTerrainPanel();
 			if (tp)
 			{
-				const bool shift = Input::IsKeyPressed(KeyCodes::LeftShift) || Input::IsKeyPressed(KeyCodes::RightShift);
-				if (ctx.WasKeyTriggered(KeyCodes::LeftBracket))
+				const bool shift = ctx.Input().Shift;
+				if (ctx.WasKeyRepeated(KeyCodes::LeftBracket))
 				{
 					if (shift)
 						tp->SetBrushStrength(tp->GetBrushStrength() - 0.05f);
 					else
 						tp->SetBrushRadius(tp->GetBrushRadius() - 1.0f);
 				}
-				if (ctx.WasKeyTriggered(KeyCodes::RightBracket))
+				if (ctx.WasKeyRepeated(KeyCodes::RightBracket))
 				{
 					if (shift)
 						tp->SetBrushStrength(tp->GetBrushStrength() + 0.05f);
 					else
 						tp->SetBrushRadius(tp->GetBrushRadius() + 1.0f);
-				}
-			}
-		}
-
-		if (!textFocusActive)
-		{
-			const bool shift = Input::IsKeyPressed(KeyCodes::LeftShift) || Input::IsKeyPressed(KeyCodes::RightShift);
-			if (shift)
-			{
-				if (ctx.WasKeyPressed(KeyCodes::D1))
-					m_Host.SetEditorToolMode(EditorToolMode::Select);
-				else if (ctx.WasKeyPressed(KeyCodes::D2))
-				{
-					m_Host.SetEditorToolMode(EditorToolMode::Landscape);
-					m_Host.ActivatePanel("terrain_editor");
-				}
-				else if (ctx.WasKeyPressed(KeyCodes::D3))
-				{
-					m_Host.SetEditorToolMode(EditorToolMode::Foliage);
-					m_Host.ActivatePanel("foliage_editor");
-				}
-				else if (ctx.WasKeyPressed(KeyCodes::D4))
-				{
-					m_Host.SetEditorToolMode(EditorToolMode::PhysicsPainter);
-					m_Host.ActivatePanel("physicspainter");
 				}
 			}
 		}
@@ -3720,7 +3712,7 @@ namespace World
 					if (hasHit)
 					{
 						const float R = terrainPanel ? terrainPanel->GetBrushRadius() : 15.0f;
-						const bool shiftPressed = Input::IsKeyPressed(KeyCodes::LeftShift) || Input::IsKeyPressed(KeyCodes::RightShift);
+						const bool shiftPressed = ctx.Input().Shift;
 
 						constexpr int kSegments = 32;
 						glm::vec3 outerWorld[kSegments];
@@ -3967,15 +3959,15 @@ namespace World
 			if (foliagePanel && foliageData && layer.IsValid() && FoliageRenderer::GetOrCreateFoliageData(
 				layer.GetComponent<FoliageComponent>().FoliageAsset).get() == foliageData)
 			{
-				const bool shift = Input::IsKeyPressed(KeyCodes::LeftShift) || Input::IsKeyPressed(KeyCodes::RightShift);
-				if ((focused || hovered) && ctx.WasKeyTriggered(KeyCodes::LeftBracket))
+				const bool shift = ctx.Input().Shift;
+				if ((focused || hovered) && ctx.WasKeyRepeated(KeyCodes::LeftBracket))
 				{
 					if (shift)
 						foliagePanel->SetBrushDensity(std::clamp(foliagePanel->GetBrushDensity() - 0.2f, 0.1f, 10.0f));
 					else
 						foliagePanel->SetBrushRadius(foliagePanel->GetBrushRadius() - 1.0f);
 				}
-				else if ((focused || hovered) && ctx.WasKeyTriggered(KeyCodes::RightBracket))
+				else if ((focused || hovered) && ctx.WasKeyRepeated(KeyCodes::RightBracket))
 				{
 					if (shift)
 						foliagePanel->SetBrushDensity(std::clamp(foliagePanel->GetBrushDensity() + 0.2f, 0.1f, 10.0f));
@@ -4181,11 +4173,11 @@ namespace World
 		}
 		if (!play && !textFocusActive && !m_Host.IsReadOnlyMode() && isPainterMode && PhysicsPainterPanel::IsActive())
 		{
-			if ((focused || hovered) && ctx.WasKeyTriggered(KeyCodes::LeftBracket))
+			if ((focused || hovered) && ctx.WasKeyRepeated(KeyCodes::LeftBracket))
 			{
 				PhysicsPainterPanel::SetBrushRadius(std::clamp(PhysicsPainterPanel::GetBrushRadius() - 0.5f, 0.5f, 50.0f));
 			}
-			else if ((focused || hovered) && ctx.WasKeyTriggered(KeyCodes::RightBracket))
+			else if ((focused || hovered) && ctx.WasKeyRepeated(KeyCodes::RightBracket))
 			{
 				PhysicsPainterPanel::SetBrushRadius(std::clamp(PhysicsPainterPanel::GetBrushRadius() + 0.5f, 0.5f, 50.0f));
 			}
@@ -5297,7 +5289,7 @@ namespace World
 				std::strncat(hudLine1, flyInfo, sizeof(hudLine1) - std::strlen(hudLine1) - 1);
 			}
 		}
-		else if (m_ShowReferenceGrid)
+		else if (m_Host.IsReferenceGridEnabled())
 		{
 			const char* axisTag = "Free (XZ)";
 			switch (currentVp)
@@ -5376,12 +5368,7 @@ namespace World
 		// ---- Camera Picture-in-Picture Preview ----
 		//
 // ---- 3D NavMesh & AI Navigation Visualization ----
-		const bool anyNavRequested = !play && (s_ShowNavMesh ||
-			NavMeshPanel::ShowPolygons ||
-			NavMeshPanel::ShowPaths ||
-			NavMeshPanel::ShowObstacles ||
-			NavMeshPanel::ShowOffMeshLinks ||
-			NavMeshPanel::ShowAreaCosts);
+		const bool anyNavRequested = !play && m_ShowNavMesh;
 		const Ref<Scene> navScene = m_Host.GetActiveScene();
 		if (anyNavRequested && navScene && m_Host.HasRenderedScene())
 		{
@@ -5441,7 +5428,7 @@ namespace World
 		const float hudMargin = compactHud ? 8.0f : 12.0f;
 		const float axisAvoid = (sceneRect.W >= 420.0f) ? (compactHud ? 48.0f : 56.0f) : 0.0f;
 		const Ref<Scene> hudScene = m_Host.GetActiveScene();
-		const bool showLodHudCard = !play && s_ShowLODHud && hudScene && m_Host.HasRenderedScene();
+		const bool showLodHudCard = !play && m_ShowLODHud && hudScene && m_Host.HasRenderedScene();
 		const bool lodAtBottomLeft = showLodHudCard && !previewVisible && sceneRect.W >= 340.0f;
 		float lodHudW = 0.0f;
 		std::string lodLine1;
@@ -5587,72 +5574,97 @@ namespace World
 		(void)theme;
 	}
 
+	void ViewportPanel::ApplyDisplayOptions(SceneRenderer& renderer, SceneRendererOptions& options, bool gameView) const
+	{
+		options.ShowAllLights = m_AllLights.value_or(options.ShowAllLights);
+		options.ShowAllColliders = m_AllColliders.value_or(options.ShowAllColliders);
+		options.ShowColliderOutlines = m_ColliderOutlines.value_or(options.ShowColliderOutlines);
+		options.FillNavPolygons = m_NavFill.value_or(options.FillNavPolygons);
+		options.ShowNavObstacles = m_NavObstacles.value_or(options.ShowNavObstacles);
+		options.ShowNavAreaCosts = m_NavAreaCosts.value_or(options.ShowNavAreaCosts);
+		options.ShowNavOffMeshLinks = m_NavLinks.value_or(options.ShowNavOffMeshLinks);
+		options.ShowNavPaths = m_NavPaths.value_or(options.ShowNavPaths);
+		renderer.SetEditorDisplay(gameView ? -1 : m_LightingDebug,
+			!gameView && m_LodColors.value_or(MeshLODManager::Get().IsLODColorationEnabled()),
+			!gameView && m_Cascades.value_or(Renderer3D::IsCascadeDebugVisualization()));
+	}
+
 	void ViewportPanel::SetNavMeshVisible(bool visible)
 	{
-		s_ShowNavMesh = visible;
+		m_ShowNavMesh = visible;
 	}
 
 	bool ViewportPanel::IsNavMeshVisible()
 	{
-		return s_ShowNavMesh;
+		return m_ShowNavMesh;
 	}
 
 	void ViewportPanel::SetOctreeBoundsVisible(bool visible)
 	{
-		s_ShowOctreeBounds = visible;
+		m_ShowOctreeBounds = visible;
 	}
 
 	bool ViewportPanel::IsOctreeBoundsVisible()
 	{
-		return s_ShowOctreeBounds;
+		return m_ShowOctreeBounds;
 	}
 
 	void ViewportPanel::SetLODHudVisible(bool visible)
 	{
-		s_ShowLODHud = visible;
+		m_ShowLODHud = visible;
 	}
 
 	bool ViewportPanel::IsLODHudVisible()
 	{
-		return s_ShowLODHud;
+		return m_ShowLODHud;
 	}
 
 	void ViewportPanel::SetMeshletClustersVisible(bool visible)
 	{
-		s_ShowMeshletClusters = visible;
-#if defined(_WIN32)
-		_putenv_s("WLD_MESHLET_CLUSTERS_DEBUG", visible ? "1" : "0");
-#endif
+		m_ShowMeshletClusters = visible;
 	}
 
 	bool ViewportPanel::IsMeshletClustersVisible()
 	{
 		const char* env = std::getenv("WLD_MESHLET_CLUSTERS_DEBUG");
-		return s_ShowMeshletClusters || (env != nullptr && std::strcmp(env, "0") != 0);
+		return m_ShowMeshletClusters || (env != nullptr && std::strcmp(env, "0") != 0);
 	}
 
 	void ViewportPanel::SetWorldPartitionVisible(bool visible)
 	{
-		s_ShowWorldPartition = visible;
+		m_ShowWorldPartition = visible;
 	}
 
 	bool ViewportPanel::IsWorldPartitionVisible()
 	{
-		return s_ShowWorldPartition;
+		return m_ShowWorldPartition;
 	}
 
 	void ViewportPanel::SetAllAudioGizmosVisible(bool visible)
 	{
-		s_ShowAllAudioGizmos = visible;
+		m_ShowAllAudioGizmos = visible;
 	}
 
 	bool ViewportPanel::IsAllAudioGizmosVisible()
 	{
-		return s_ShowAllAudioGizmos;
+		return m_ShowAllAudioGizmos;
 	}
 
 	bool ViewportPanel::OnShortcut(uint32_t keyCode, bool ctrl, bool shift, bool alt)
 	{
+		if (Wui::WuiTextFocus::Get().BlocksKey(keyCode) || m_Host.IsPlaying()) return false;
+		if (!ctrl && !shift && !alt)
+		{
+			if (keyCode == KeyCodes::KP7) { m_Host.SetViewportViewpoint(ViewportViewpoint::Top); return true; }
+			if (keyCode == KeyCodes::KP1) { m_Host.SetViewportViewpoint(ViewportViewpoint::Front); return true; }
+			if (keyCode == KeyCodes::KP3) { m_Host.SetViewportViewpoint(ViewportViewpoint::Right); return true; }
+			if (keyCode == KeyCodes::KP5)
+			{
+				m_Host.SetViewportProjection(m_Host.GetViewportProjection() == ViewportProjection::Orthographic
+					? ViewportProjection::Perspective : ViewportProjection::Orthographic);
+				return true;
+			}
+		}
 		if (!ctrl && !shift && !alt && keyCode == KeyCodes::K)
 		{
 			Entity selected = m_Host.GetSelectedEntity();
@@ -5701,7 +5713,7 @@ namespace World
 
 		if (!ctrl && !shift && !alt && keyCode == KeyCodes::P)
 		{
-			SetNavMeshVisible(!s_ShowNavMesh);
+			SetNavMeshVisible(!m_ShowNavMesh);
 			return true;
 		}
 		if (shift && !ctrl && !alt)

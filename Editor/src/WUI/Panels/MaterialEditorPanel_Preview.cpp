@@ -263,7 +263,7 @@ float MaterialEditorPanel::DrawPreview(Wui::WuiContext& ctx, const Wui::WuiRect&
 		ctx.RegisterFocusable(id, area);
 		NoteFocusOwningRect(area);
 		const auto orbit = ctx.RouteDragTarget(id, area, "image", !HasPanelModal(),
-			PanelTargets::Id(m_PanelId) ^ m_ModelRequest);
+			PanelTargets::Id(ViewId()) ^ m_ModelRequest);
 		const bool draggingOther = isBase ? m_CurrentView.Orbiting : m_BaseView.Orbiting;
 		const bool editingText = ctx.IsTextInputActive() || Wui::WuiTextFocus::Get().BlocksShortcuts();
 		const bool wheel = !editingText && (state.Orbiting || (hovered && !draggingOther && !input.MouseDown[0]))

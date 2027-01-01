@@ -1,3 +1,4 @@
+#include "WUI/Common/EditorViewState.h"
 #include "WUI/Panels/AnimGraphPanel.h"
 #include "MaterialEditorPanel_DraftIO.h"
 #include "WUI/Common/PanelTargets.h"
@@ -10,6 +11,7 @@
 #include "World/Utils/Paths.h"
 #include "World/WUI/WuiAccessibility.h"
 #include "World/WUI/WuiLocalization.h"
+#include "World/WUI/WuiTextureRegistry.h"
 #include "World/WUI/Widgets/WuiChrome.h"
 
 #if defined(__has_include)
@@ -1518,8 +1520,20 @@ namespace World
 			if (!Wui::HitTest(m_ConditionFieldRect, blank.PressPosition))
 				CommitPendingCondition();
 		}
-		ConsumeOpenRequest();
+		if (ctx.PanelId().empty() || ctx.PanelId() == Id()) ConsumeOpenRequest();
 		RefreshLiveBinding(host);
+		if (m_ViewRevision != m_EditRevision)
+		{
+			m_ViewRevision = m_EditRevision;
+			m_TrianglesDirty = true;
+			m_SimGraphReady = false;
+			if (!m_SelectedState.empty() && !m_Graph.FindState(m_SelectedState))
+			{
+				m_SelectedState = m_InitialStateHint;
+				m_SelectedSample = m_SelectedTransition = -1;
+				m_NameBufferKey.clear();
+			}
+		}
 		UpdateSimulation(dt);
 		const float outer = kGap;
 		Wui::WuiRect toolbar { rect.X + outer, rect.Y + outer, rect.W - outer * 2.0f, kToolbarH };
@@ -1752,7 +1766,7 @@ namespace World
 		if (submitted || openPressed)
 		{
 			if (!m_OpenPathBuffer.empty())
-				LoadAsset(m_OpenPathBuffer);
+				host.OpenAnimGraph(m_OpenPathBuffer);
 			m_OpenRowVisible = false;
 			ctx.SetFocus(0);
 		}
@@ -4462,4 +4476,48 @@ namespace World
 	}
 }
 
-
+namespace World
+{
+	void AnimGraphPanel::BindDocumentView(EditorViewState& view)
+	{
+		view.Init(m_ViewId, view.Id);
+		view.Copy(m_OpenRowVisible, m_OpenPathBuffer, m_SelectedState, m_SelectedSample, m_SelectedLayer,
+			m_SelectedTransition, m_StateScroll, m_LayerScroll, m_CenterScroll, m_LayerCardScroll,
+			m_CenterTab, m_ParamScroll, m_Simulate, m_StateGraphPositions, m_StateGraphPan,
+			m_StateGraphZoom, m_LayerMaskAdvancedOpen, m_LayerMaskScroll, m_MaskCollapsed,
+			m_MaskSelectedBone, m_BlendShowGrid, m_BlendCrosshairGuides, m_ShowPreview3D, m_PreviewPlaying,
+			m_PreviewSpeed, m_OrbitYaw, m_OrbitPitch, m_CameraDistance, m_MinDistance, m_MaxDistance, m_Focus);
+		view.Init(m_HoverSample, -1);
+		view.Init(m_DragSample, -1);
+		view.Init(m_DragPending, -1);
+		view.Init(m_TrianglesDirty, true);
+		view.Fresh(m_CanvasRect, m_DragStartPos, m_DragGrabOffset, m_DragChanged, m_DeleteArmState,
+			m_DeleteArmAge, m_EditTransactionKey, m_NameBuffer, m_NameBufferKey, m_ConditionBuffer,
+			m_ConditionKey, m_NameFieldWasFocused, m_ConditionFocusKey, m_NameFieldRect,
+			m_ConditionFieldRect, m_NewStateMenuOpen, m_NewStateMenuPos, m_Triangles, m_ParamValues,
+			m_ParamsInitialized, m_ParameterEditorOpen, m_ParameterNameBuffer, m_ParameterError,
+			m_SimGraphReady, m_SimGraph, m_SyncGroupBuffer, m_SyncGroupKey, m_TransitionEditKey,
+			m_TransitionExprBuffer, m_TransitionValueBuffer, m_TransitionParamIndex, m_TransitionOpIndex,
+			m_TransitionAdvancedOpen, m_TransitionError, m_StateGraphDragPending, m_StateGraphDragNode,
+			m_StateGraphDragStart, m_StateGraphDragOffset, m_CanvasWheel, m_StateGraphPanning, m_StateGraphPanStart,
+			m_StateGraphPanOrigin, m_StateGraphFitRequested, m_RevealTransitionRow, m_NewParameterRowVisible,
+			m_NewParameterBuffer, m_LayerMaskTextKey, m_LayerMaskTextBuffer, m_ClipEditBuffer,
+			m_ClipEditBufferKey, m_Narrow, m_Orbiting, m_LastMouse);
+		view.Copy(m_DragMinX, m_DragMaxX, m_DragMinY, m_DragMaxY, m_ParameterTypeIndex, m_ParameterDefaultBuffer,
+			m_ParameterMinBuffer, m_ParameterMaxBuffer, m_ParameterUnitBuffer, m_MontageClipBuffer,
+			m_MontageBlendIn, m_MontageBlendOut, m_MontageAdditive);
+		view.Fresh(m_PreviewTargetW, m_PreviewTargetH, m_GpuDevice, m_PreviewTextureId,
+			m_PreviewTextureHandle, m_UiTextureGeneration, m_PreviewPass, m_PreviewFramebuffer,
+			m_PreviewColor, m_PreviewEntityId, m_PreviewGBuffer, m_PreviewAlbedo, m_PreviewDepth,
+			m_PreviewColorMsaa, m_PreviewEntityMsaa, m_PreviewGBufferMsaa, m_PreviewAlbedoMsaa,
+			m_PreviewDepthMsaa, m_PreviewCommands, m_PreviewCameraBuffer, m_PreviewLightBuffer,
+			m_PreviewCameraSet, m_ViewRevision);
+		view.ReleasePreview = [this](bool) {
+			auto& registry = Wui::WuiTextureRegistry::Get();
+			if (m_PreviewTextureId && registry.Generation() == m_UiTextureGeneration)
+				registry.Update(m_PreviewTextureId, nullptr);
+			m_PreviewTextureId = 0;
+			ReleasePreviewGpuResources();
+		};
+	}
+}

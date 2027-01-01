@@ -1,6 +1,7 @@
 #include "World/WUI/WuiLayoutStore.h"
 #include "World/WUI/WuiJson.h"
 #include "../../Editor/src/WUI/Shell/WindowPlacement.h"
+#include "../../Editor/src/WUI/Shell/WorkspaceDisplays.h"
 
 #include <algorithm>
 #include <chrono>
@@ -80,6 +81,115 @@ namespace
 		CHECK(Bounds(animation, "sequencer_panel").H > browser.H);
 	}
 
+	void CheckDisplayRecovery(const fs::path& file, const DockFloat& script, WuiRect left, WuiRect primary)
+	{
+		using namespace World::EditorShellDetail::WindowPlacement;
+		// Reuse the reloaded project document, group and physical desktop from
+		// CheckWorkspaceFiles. The simulated panels have the same model but
+		// distinct device interfaces. No native monitor is changed by this test.
+		const std::string key = "float:" + script.Panel;
+		const Display external { "DISPLAY#Model#External", left, 144 };
+		const Display laptop { "DISPLAY#Model#Internal", primary, 96 };
+		const Desktop both { external, laptop }, single { laptop };
+		const Position original { external, script.Rect, false };
+		const Position osFallback { laptop, Fit(script.Rect, primary, 1.0f), false };
+		const Observation mounted { true, true }, changed { false, true };
+		Memory record;
+		CHECK(Resolve(record, original, both, mounted, 1.0f) == original);
+		const auto temporary = Resolve(record, osFallback, single, changed, 1.0f);
+		CHECK(temporary.Screen == laptop && CanGrab(temporary.Normal, primary, 1.0f));
+		CHECK(temporary.Normal.W * external.Dpi == script.Rect.W * laptop.Dpi);
+		CHECK(temporary.Normal.H * external.Dpi == script.Rect.H * laptop.Dpi);
+		const float relativeX = (script.Rect.X - left.X) / (left.W - script.Rect.W);
+		const float relativeY = (script.Rect.Y - left.Y) / (left.H - script.Rect.H);
+		CHECK(std::abs(temporary.Normal.X - primary.X - relativeX * (primary.W - temporary.Normal.W)) <= 0.5f);
+		CHECK(std::abs(temporary.Normal.Y - primary.Y - relativeY * (primary.H - temporary.Normal.H)) <= 0.5f);
+		record.Current = temporary;
+		CHECK(record.Home == original && !record.User);
+
+		// A real second read of the display payload after a single-screen exit.
+		World::WorkspaceDisplays session;
+		session.Remember(key, record);
+		Memory main;
+		const Position maximized { laptop, osFallback.Normal, true };
+		CHECK(Resolve(main, maximized, both, mounted, 1.0f) == maximized);
+		session.Remember("main", main);
+		std::string error;
+		CHECK(WuiLayoutStore::SaveJson(file, session.Serialize(), &error));
+		World::WorkspaceDisplays reboot;
+		CHECK(reboot.Deserialize(Read(file)));
+		CHECK(reboot.Find(key) && *reboot.Find(key) == record);
+		CHECK(reboot.Find("main") && *reboot.Find("main") == main);
+		CHECK(!reboot.Find("float:closed"));
+		auto primaryRecord = *reboot.Find("main");
+		CHECK(Resolve(primaryRecord, maximized, single, changed, 1.0f) == maximized);
+		CHECK(Resolve(primaryRecord, osFallback, single, {}, 1.0f) == osFallback);
+		primaryRecord.Current = osFallback;
+		CHECK(primaryRecord.User && primaryRecord.Home.Maximized);
+		CHECK(Resolve(primaryRecord, osFallback, both, changed, 1.0f) == osFallback);
+		CHECK(Resolve(primaryRecord, osFallback, both, { false, false, false, true }, 1.0f) == maximized);
+		auto live = *reboot.Find(key);
+		CHECK(Resolve(live, osFallback, single, mounted, 1.0f) == temporary);
+		CHECK(Resolve(live, temporary, both, changed, 1.0f) == original);
+
+		// A resize and move made during the outage survive reattachment AND
+		// another restart. Only the explicit restore command returns this window.
+		const Position adjusted { laptop, Fit({ primary.X, primary.Y, script.Rect.W, script.Rect.H }, primary, 1), false };
+		live = record;
+		CHECK(Resolve(live, adjusted, single, {}, 1.0f) == adjusted);
+		live.Current = adjusted;
+		CHECK(live.User && *live.User == adjusted && live.Home == original);
+		reboot.Remember(key, live);
+		CHECK(WuiLayoutStore::SaveJson(file, reboot.Serialize(), &error));
+		World::WorkspaceDisplays second;
+		CHECK(second.Deserialize(Read(file)) && second.Find(key));
+		auto resumed = *second.Find(key);
+		CHECK(Resolve(resumed, original, both, mounted, 1.0f) == adjusted);
+		CHECK(Resolve(resumed, adjusted, both, changed, 1.0f) == adjusted);
+		const Observation restore { false, false, false, true };
+		CHECK(Resolve(resumed, adjusted, single, restore, 1.0f) == adjusted && resumed.User);
+		CHECK(Resolve(resumed, adjusted, both, restore, 1.0f) == original && !resumed.User);
+		// An interactive move ending during the same sample as reconnection
+		// must not be mistaken for Win32's emergency repositioning.
+		live = record;
+		const Observation dragEnd { false, true, true };
+		CHECK(Resolve(live, adjusted, both, dragEnd, 1.0f) == adjusted && live.User);
+
+		// Relocate the same physical panel above primary, rotate it and change
+		// to 200%. Restoring its original geometry must give exact device pixels.
+		const Display rotated { external.Id, { 0, -left.W, left.H, left.W }, 192 };
+		live = record;
+		const auto portrait = Resolve(live, temporary, { laptop, rotated }, changed, 1.0f);
+		CHECK(portrait.Screen == rotated && portrait.Normal.W == rotated.Work.W);
+		CHECK(portrait.Normal.H * external.Dpi == original.Normal.H * rotated.Dpi);
+		CHECK(CanGrab(portrait.Normal, rotated.Work, 2.0f));
+		live.Current = portrait;
+		CHECK(Resolve(live, portrait, both, changed, 1.0f) == original);
+		const Display newPrimary { external.Id, { 0, 0, left.W, left.H }, external.Dpi };
+		const auto switched = Project(original, newPrimary, 1.0f);
+		CHECK(switched.Normal.X == script.Rect.X - left.X && switched.Normal.Y == script.Rect.Y - left.Y);
+		CHECK(Project(maximized, rotated, 1.0f).Maximized);
+		// Ambiguous identity or a failed device query must not move a reachable
+		// window to a look-alike. A bad payload must not replace good memory.
+		live = record;
+		CHECK(Resolve(live, temporary, { laptop, external, rotated }, changed, 1.0f) == temporary);
+		CHECK(Resolve(live, temporary, { laptop, { "", left, 144 } }, changed, 1.0f) == temporary);
+		const auto before = second.Serialize();
+		CHECK(!second.Deserialize("{") && !second.Deserialize(R"({"version":2,"windows":[]})"));
+		CHECK(!second.Deserialize(std::string(1024, '[') + std::string(1024, ']')));
+		auto damaged = JsonValue::Parse(before, &error);
+		CHECK(damaged && damaged->Find("windows") && damaged->Find("windows")->Array.size() == 2);
+		auto& rows = damaged->Object.back().second.Array;
+		rows.push_back(rows.front());
+		CHECK(!second.Deserialize(damaged->Dump()));
+		rows.pop_back();
+		auto& dpi = rows.front().Object[2].second.Array[1];
+		dpi = JsonValue::MakeNumber(0);
+		CHECK(!second.Deserialize(damaged->Dump()));
+		rows.front().Object.clear();
+		CHECK(!second.Deserialize(damaged->Dump()) && second.Serialize() == before);
+	}
+
 	void CheckWorkspaceFiles()
 	{
 		Scratch scratch;
@@ -148,6 +258,7 @@ namespace
 		CHECK(equal(saved, same) && equal(restored.FloatMemory.front().Rect, same));
 		const WuiRect left { -1920, -256, 1920, 1040 };
 		const WuiRect primary { 48, 32, 1872, 1048 };
+		CheckDisplayRecovery(projectA / "displays.json", restored.Floating[0], left, primary);
 		CHECK(placement::CanGrab(saved, left, 1.5f));
 		CHECK(!placement::CanGrab(saved, primary, 1.5f));
 		CHECK(equal(placement::Fit(saved, left, 1.5f), saved));

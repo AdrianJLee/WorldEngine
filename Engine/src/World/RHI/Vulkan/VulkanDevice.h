@@ -61,8 +61,8 @@ namespace World::Rhi::Vulkan
 			const char* label = nullptr);
 
 		bool IsDeviceLost() const { return m_DeviceLost; }
-		void NotifyDeviceLost(const char* source);
-		bool SkipNativeDestroy() const { return m_DeviceLost; }
+		void NotifyDeviceLost(const char* source, bool simulated = false);
+		bool SkipNativeDestroy() const { return m_DeviceLost && !m_SimulatedLoss; }
 		void LogDeviceFault(const char* where);
 
 	private:
@@ -83,6 +83,7 @@ namespace World::Rhi::Vulkan
 		VkPipelineLayout m_LastPipelineLayout = VK_NULL_HANDLE;
 		VkDebugUtilsMessengerEXT m_DebugMessenger = VK_NULL_HANDLE;
 		bool m_DeviceLost = false;
+		bool m_SimulatedLoss = false;
 		bool m_DeviceFaultSupported = false;
 		std::unique_ptr<VulkanUploadRing> m_UploadRing;
 		struct OneShotSlot

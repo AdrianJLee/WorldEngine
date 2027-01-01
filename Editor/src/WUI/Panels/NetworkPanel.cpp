@@ -181,17 +181,17 @@ namespace World
 			{
 				const float labelW = std::min(row.W * 0.35f, ctx.MeasureTextWidth(label, body));
 				const float offset = labelW + theme.Pad;
-				const WuiRect combo { row.X + offset, row.Y, row.W - offset, row.H };
+				const auto combo = Wui::SelectorRect({ row.X + offset, row.Y, row.W - offset, row.H }, Wui::SelectorUse::Reference);
 				FitText(ctx, { row.X, row.Y, labelW, row.H }, label, theme.TextMuted, body);
 				const auto id = HashId("network.trace.object");
+				const auto tip = Tr("panel.network.trace.object_tip",
+					"Search public UUIDs in this sample. The selection stays pinned when you step or replay.");
+				Wui::Tooltip(ctx, combo, tip);
 				if (Wui::SearchableCombo(ctx, id, combo, label, choices, selected, theme)
 					&& selected >= 0 && static_cast<size_t>(selected) < poses.size())
 					tracked = poses[selected].Object;
 				if (ctx.IsPopupOpen(id)) playing = false;
-				const auto tip = Tr("panel.network.trace.object_tip",
-					"Search public UUIDs in this sample. The selection stays pinned when you step or replay.");
 				Describe(id, label, tip);
-				Wui::Tooltip(ctx, combo, tip);
 				row.Y += step;
 			}
 			if (selected < 0 || static_cast<size_t>(selected) >= poses.size())
@@ -329,7 +329,7 @@ namespace World
 		const auto load = trace.Frames.empty() ? Tr("panel.network.trace.load", "Load")
 			: Tr("panel.network.trace.reload", "Reload");
 		const float loadW = std::min(width * 0.4f, std::max(height * 3, ctx.MeasureTextWidth(load, body) + pad * 3));
-		const WuiRect combo { x, y, width - loadW - pad, height };
+		const auto combo = Wui::SelectorRect({ x, y, width - loadW - pad, height }, Wui::SelectorUse::Toolbar);
 		const auto sourceLabel = Tr("panel.network.trace.source", "Recorded process");
 		const auto path = "local/network-play/" + trace.Run + "/" + trace.Sources[source] + ".jsonl";
 		if (trace.Loading)
@@ -341,7 +341,7 @@ namespace World
 		Describe(HashId("network.trace.source"), sourceLabel, path);
 		Wui::Tooltip(ctx, combo, path);
 		const bool requested = Wui::ButtonEx(ctx, HashId("network.trace.load"),
-			{ x + width - loadW, y, loadW, height }, load, theme, true, trace.Frames.empty(),
+			{ combo.X + combo.W + pad, y, loadW, height }, load, theme, true, trace.Frames.empty(),
 			Tr("panel.network.trace.load_tip", "Read this process's latest recording from disk. Start at its last sample."));
 		y += step;
 		if (requested || selected)
@@ -1017,7 +1017,7 @@ namespace World
 			const std::string& help, auto& setting)
 		{
 			const auto& tip = idle ? help : lockedTip;
-			const auto bounds = field(label, tip, stackChoices);
+			const auto bounds = Wui::SelectorRect(field(label, tip, stackChoices), Wui::SelectorUse::Property);
 			int index = static_cast<int>(setting);
 			if (!idle)
 			{

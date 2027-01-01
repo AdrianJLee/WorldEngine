@@ -87,14 +87,28 @@ def main():
     project = project_copy(out)
     evidence = []
     try:
+        legacy = out / "windows.layout.json"
         with editor(exe, project, out, "windows") as send:
+            initial = legacy.read_bytes()
             exercise(send, evidence)
-        with editor(exe, project, out, "restart", restore_layout=out / "windows.layout.json") as send:
+        # The shared fixture copies the read-only v2 input to the new label.
+        # Transfer the actual saved session alongside it for the new process.
+        check(legacy.read_bytes() == initial, "Editor overwrote the v2 fixture")
+        session = (out / "windows.layout.json.v3").read_bytes()
+        saved = json.loads(session)
+        check(saved["version"] == 3 and not saved["main_closed"], saved)
+        check([p["panel"] for p in saved["main"]["floating"] if p.get("attached")] == list(PANELS[1:]), saved)
+        window, = saved["windows"]
+        check(window["active"] == PANELS[0] and window["layout"]["root"]["panels"] == [PANELS[0]], window)
+        (out / "restart.layout.json.v3").write_bytes(session)
+        with editor(exe, project, out, "restart", restore_layout=legacy) as send:
+            check("memory" not in layout(send)["docked"], "Inactive tab reopened after restart")
             for panel in PANELS:
                 expected = "floating" if panel == PANELS[0] else "attached"
                 check(state(send, panel) == expected, (panel, layout(send)))
                 send("ui.activate", panel=panel)
                 inspect(send, panel, expected, evidence)
+        check((out / "restart.layout.json").read_bytes() == initial, "Restart overwrote the v2 fixture")
     finally:
         (out / "windows.json").write_text(json.dumps(evidence, ensure_ascii=False, indent=2), encoding="utf-8")
     print("PASS: dynamic windows, multiple assets, idempotent close, detach, attach and independent restart")

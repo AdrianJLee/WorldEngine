@@ -1,6 +1,9 @@
 #include "wldpch.h"
+#include <glad/glad.h>
 #include "World/Platform/Windows/WindowsWindow.h"
+#include "World/Core/Application.h"
 #include "World/Core/EngineHostMode.h"
+#include "World/Core/WindowFileDrop.h"
 
 #include "World/Events/KeyEvent.h"
 #include "World/Events/MouseEvent.h"
@@ -8,6 +11,7 @@
 
 #include "World/Renderer/Legacy/OpenGL/OpenGLContext.h"
 #include "World/Renderer/Renderer.h"
+#include "World/Renderer/HostPresentation.h"
 
 #ifdef WLD_PLATFORM_WINDOWS
 #include "World/Platform/Windows/WindowsRawInput.h"
@@ -51,16 +55,27 @@ namespace World
 
 	Window* Window::Create(const WindowProps& props)
 	{
-		return new WindowsWindow(props);
+		auto window = std::make_unique<WindowsWindow>(props);
+		return window->GetNativeWindow() ? window.release() : nullptr;
 	}
 
 	Window* Window::CreateAuxiliary(const WindowProps& props, Window* share)
 	{
 		GLFWwindow* shareWindow = share ? static_cast<GLFWwindow*>(share->GetNativeWindow()) : nullptr;
-		return new WindowsWindow(props, shareWindow, true);
+		auto window = std::make_unique<WindowsWindow>(props, shareWindow, true);
+		return window->GetNativeWindow() ? window.release() : nullptr;
 	}
 
 	static std::vector<WindowsWindow*> s_ActiveWindows;
+
+	Window* HostPresentation::FindWindowOwner(void* nativeWindow)
+	{
+		if (nativeWindow)
+			for (WindowsWindow* window : s_ActiveWindows)
+				if (window->GetNativeWindow() == nativeWindow)
+					return window;
+		return nullptr;
+	}
 
 	WindowsWindow::WindowsWindow(const WindowProps& props)
 	{
@@ -94,6 +109,7 @@ namespace World
 		WLD_TRACE_FUNCTION();
 
 		m_Data.Title = props.Title;
+		m_Data.Auxiliary = m_Auxiliary;
 		m_Data.Width = props.Widdth;
 		m_Data.Height = props.Height;
 		m_WindowedWidth = props.Widdth;
@@ -134,9 +150,10 @@ namespace World
 				hidden = (startupInfo.dwFlags & STARTF_USESHOWWINDOW) != 0
 					&& startupInfo.wShowWindow == SW_HIDE;
 			}
-			if (hidden)
-				glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
 			m_ForceHidden = hidden;
+			m_PresentationEnabled = m_Auxiliary || !Application::HasInstance() ||
+				!Application::Get().IsMainWindowDormant();
+			glfwWindowHint(GLFW_VISIBLE, (!hidden && m_PresentationEnabled) ? GLFW_TRUE : GLFW_FALSE);
 			if (props.Frameless)
 				glfwWindowHint(GLFW_DECORATED, GLFW_FALSE);
 			GLFWwindow* shareWindow = (m_Auxiliary && m_HasGLContext) ? m_ShareWindow : nullptr;
@@ -149,10 +166,16 @@ namespace World
 				glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
 			}
 			m_Window = glfwCreateWindow((int)props.Widdth, (int)props.Height, m_Data.Title.c_str(), nullptr, shareWindow);
+			glfwWindowHint(GLFW_VISIBLE, GLFW_TRUE);
 			if (props.Frameless)
 				glfwWindowHint(GLFW_DECORATED, GLFW_TRUE);
 			if (m_Auxiliary && !m_HasGLContext)
 				glfwWindowHint(GLFW_CLIENT_API, GLFW_OPENGL_API);
+		}
+		if (!m_Window)
+		{
+			WLD_CORE_ERROR("Could not create window '{0}'", m_Data.Title);
+			return;
 		}
 		if (const HWND hwnd = glfwGetWin32Window(m_Window))
 		{
@@ -191,6 +214,8 @@ namespace World
 				WindowData& data = *(WindowData*)glfwGetWindowUserPointer(window);
 				data.Width = width;
 				data.Height = height;
+				if (data.Auxiliary && width > 0 && height > 0 && Application::HasInstance())
+					Application::Get().m_WindowEventPending = true;
 
 				WindowResizeEvent event(width, height);
 				if (data.EventCallback) data.EventCallback(event);
@@ -210,6 +235,8 @@ namespace World
 					glfwGetWindowSize(window, &w, &h);
 					data.Width = w;
 					data.Height = h;
+					if (data.Auxiliary && Application::HasInstance())
+						Application::Get().m_WindowEventPending = true;
 					WindowResizeEvent event(w, h);
 					if (data.EventCallback) data.EventCallback(event);
 				}
@@ -218,6 +245,8 @@ namespace World
 		glfwSetWindowCloseCallback(m_Window, [](GLFWwindow* window)
 			{
 				WindowData& data = *(WindowData*)glfwGetWindowUserPointer(window);
+				if (data.Auxiliary && Application::HasInstance())
+					Application::Get().m_WindowEventPending = true;
 				WindowCloseEvent event;
 				if (data.EventCallback) data.EventCallback(event);
 			});
@@ -314,6 +343,7 @@ namespace World
 	void WindowsWindow::Shutdown()
 	{
 		WLD_TRACE_FUNCTION();
+		if (!m_Window) return;
 
 		// Releasing capture, disconnecting the IME and draining the queue can
 		// all re-enter GLFW. The owner may already have reset its window.
@@ -329,17 +359,20 @@ namespace World
 			m_CursorLocked = false;
 		}
 
+		// A retired share root must not disable IME for the new windows,
+		// consume WM_QUIT, or run another window's callbacks during teardown.
+		const bool finalRoot = !m_Auxiliary && s_ActiveWindows.empty();
 		const bool skipIme = std::getenv("WLD_SKIP_IME_SHUTDOWN") != nullptr;
 		if (!skipIme && !m_Auxiliary)
 		{
 			if (const HWND hwnd = glfwGetWin32Window(m_Window))
 			{
 				Platform::WindowsIme::SetImeEnabled(hwnd, false);
-				ImmDisableIME(GetCurrentThreadId());
+				if (finalRoot) ImmDisableIME(GetCurrentThreadId());
 			}
 		}
 		MSG message {};
-		if (!m_Auxiliary)
+		if (finalRoot)
 			while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE))
 			{
 				TranslateMessage(&message);
@@ -417,23 +450,6 @@ namespace World
 					::ReleaseCapture();
 			}
 		}
-
-		if (m_Context && Renderer::GetBackendName() != "vulkan")
-		{
-			if (!IsMinimized())
-			{
-				MakeCurrent();
-				{
-					WLD_TRACE_SCOPE("Window.SwapBuffers");
-					m_Context->SwapBuffers();
-					Renderer::MainWindowSwapped();
-				}
-			}
-			else
-			{
-				std::this_thread::sleep_for(std::chrono::milliseconds(16));
-			}
-		}
 	}
 
 	void WindowsWindow::SetVsync(bool enabled)
@@ -445,10 +461,11 @@ namespace World
 			return;
 		}
 
-		if (enabled)
-			glfwSwapInterval(1);
-		else
-			glfwSwapInterval(0);
+		const auto previous = glfwGetCurrentContext();
+		MakeCurrent();
+		glfwSwapInterval(enabled ? 1 : 0);
+		if (previous != m_Window)
+			glfwMakeContextCurrent(previous);
 
 		m_Data.VSync = enabled;
 	}
@@ -460,14 +477,41 @@ namespace World
 
 	void WindowsWindow::MakeCurrent()
 	{
-		if (m_HasGLContext && glfwGetCurrentContext() != m_Window)
-			glfwMakeContextCurrent(m_Window);
+		if (!m_HasGLContext || !m_Window)
+			return;
+		const auto current = glfwGetCurrentContext();
+		if (current == m_Window)
+			return;
+		// Contexts share textures, but have independent command streams.
+		// Order writes and subsequent samples on the GPU in both directions.
+		GLsync ready = nullptr;
+		if (current && Renderer::GetAPI() == RendererAPI::API::OpenGL)
+		{
+			const auto* previous = static_cast<WindowsWindow*>(HostPresentation::FindWindowOwner(current));
+			if (previous && (m_ShareWindow ? m_ShareWindow : m_Window) ==
+				(previous->m_ShareWindow ? previous->m_ShareWindow : current))
+			{
+				ready = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+				if (ready) glFlush();
+				else glFinish();
+			}
+		}
+		glfwMakeContextCurrent(m_Window);
+		if (ready)
+		{
+			glWaitSync(ready, 0, GL_TIMEOUT_IGNORED);
+			glDeleteSync(ready);
+		}
 	}
 
 	void WindowsWindow::SwapBuffers()
 	{
-		if (m_HasGLContext)
-			glfwSwapBuffers(m_Window);
+		if (!m_Context || !CanPresent() || Renderer::GetAPI() != RendererAPI::API::OpenGL)
+			return;
+		WLD_TRACE_SCOPE("Window.SwapBuffers");
+		MakeCurrent();
+		m_Context->SwapBuffers();
+		Renderer::WindowSwapped(m_Window);
 	}
 
 	void WindowsWindow::SetPosition(int x, int y)
@@ -607,6 +651,7 @@ namespace World
 	{
 		if (!m_Window)
 			return;
+		m_PresentationEnabled = visible;
 		if (m_ForceHidden && visible)
 			return;
 		if (visible)
@@ -619,6 +664,7 @@ namespace World
 	{
 		if (!m_Window)
 			return;
+		m_PresentationEnabled = visible;
 		if (m_ForceHidden && visible)
 			return;
 		if (const HWND hwnd = glfwGetWin32Window(m_Window))
@@ -804,6 +850,14 @@ namespace World
 		return (m_Window && glfwGetWindowAttrib(m_Window, GLFW_ICONIFIED)) || m_Data.Width == 0 || m_Data.Height == 0;
 	}
 
+	bool WindowsWindow::CanPresent() const
+	{
+		// An automation host is hidden by the OS from creation. It still
+		// renders until the workspace explicitly parks this particular window.
+		return m_Window && m_PresentationEnabled && !IsMinimized() &&
+			(m_ForceHidden || glfwGetWindowAttrib(m_Window, GLFW_VISIBLE));
+	}
+
 	void WindowsWindow::MaximizeOrRestore()
 	{
 		if (!m_Window)
@@ -855,8 +909,26 @@ namespace World
 
 	std::vector<std::string> WindowsWindow::ConsumeDroppedFiles()
 	{
+		return TakeFileDrops({});
+	}
+
+	std::vector<std::string> ConsumeFileDropsAt(Window& window, const std::function<bool(int, int)>& accepts)
+	{
+		if (auto* native = dynamic_cast<WindowsWindow*>(&window); native && accepts)
+			return native->TakeFileDrops(accepts);
+		return {};
+	}
+
+	std::vector<std::string> WindowsWindow::TakeFileDrops(const std::function<bool(int, int)>& accepts)
+	{
 		std::vector<std::string> files;
-		files.swap(m_DroppedFiles);
+		for (auto it = m_DroppedFiles.begin(); it != m_DroppedFiles.end(); )
+		{
+			if (accepts && !accepts(it->Point.x, it->Point.y)) { ++it; continue; }
+			if (files.empty()) files.swap(it->Paths);
+			else files.insert(files.end(), std::make_move_iterator(it->Paths.begin()), std::make_move_iterator(it->Paths.end()));
+			it = m_DroppedFiles.erase(it);
+		}
 		return files;
 	}
 
@@ -865,6 +937,12 @@ namespace World
 		HDROP drop = reinterpret_cast<HDROP>(wParam);
 		if (!drop)
 			return 0;
+		FileDrop batch;
+		if (!DragQueryPoint(drop, &batch.Point))
+		{
+			DragFinish(drop);
+			return 0;
+		}
 		const UINT count = DragQueryFileW(drop, 0xFFFFFFFF, nullptr, 0);
 		for (UINT index = 0; index < count; ++index)
 		{
@@ -876,9 +954,10 @@ namespace World
 			if (copied == 0)
 				continue;
 			wide.resize(copied);
-			m_DroppedFiles.push_back(WideToUtf8(wide));
+			batch.Paths.push_back(WideToUtf8(wide));
 		}
 		DragFinish(drop);
+		if (!batch.Paths.empty()) m_DroppedFiles.push_back(std::move(batch));
 		return 0;
 	}
 
@@ -985,7 +1064,8 @@ namespace World
 		RECT rect {};
 		GetWindowRect(hwnd, &rect);
 
-		if (x >= rect.right - 102 && y < rect.top + 24)
+		const float scale = EngineEnvironment::IsEditor() ? Wui::WindowUiScale(hwnd) : 1.f;
+		if (x >= rect.right - 102.f * scale && y < rect.top + 24.f * scale)
 			return HTCLIENT;
 
 		const int border = ResizeBorderPixels();

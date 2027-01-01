@@ -13,6 +13,9 @@ namespace World
 {
 	class RuleTileEditorPanel final : public EditorPanel
 	{
+		friend class EditorDocumentSession;
+		void BindDocumentView(class EditorViewState& view);
+
 	public:
 		explicit RuleTileEditorPanel(std::string logicalPath);
 		~RuleTileEditorPanel() override = default;

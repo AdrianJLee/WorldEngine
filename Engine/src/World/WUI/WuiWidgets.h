@@ -356,12 +356,38 @@ namespace World::Wui
 		const WuiTheme& theme, bool enabled = true, bool primary = false,
 		const std::string& tooltip = std::string(), ButtonTone tone = ButtonTone::Default);
 
+	// Design-space widths belong to the layout, never to the selected string.
+	// A popup (or an inline search editor) measures its content independently.
+	// Fill is reserved for an explicitly sized form column or table cell.
+	enum class SelectorUse { Compact, Toolbar, PreviewModel, Reference, Property, Fill };
+	constexpr float SelectorWidth(SelectorUse use, float available)
+	{
+		const float ideal = use == SelectorUse::Compact ? 112.f :
+			use == SelectorUse::Toolbar ? 160.f :
+			use == SelectorUse::PreviewModel ? 176.f :
+			use == SelectorUse::Reference ? 240.f :
+			use == SelectorUse::Fill ? available : 320.f;
+		return available <= 0.f ? 0.f : (available < ideal ? available : ideal);
+	}
+	inline WuiRect SelectorRect(WuiRect bounds, SelectorUse use)
+	{
+		bounds.W = SelectorWidth(use, bounds.W);
+		return bounds;
+	}
+	// The original entry points use Property. Layouts with adjacent actions
+	// should size the group first, using SelectorRect for the trigger.
 	WLD_API bool Combo(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::string& label,
 		const std::vector<std::string>& options, int& selected, const WuiTheme& theme,
 		const std::string& displayText = std::string(), bool showAssetIcons = false);
 	WLD_API bool SearchableCombo(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::string& label,
 		const std::vector<std::string>& options, int& selected, const WuiTheme& theme,
 		const std::string& displayText = std::string(), bool showAssetIcons = false);
+	WLD_API bool Combo(WuiContext& ctx, WuiId id, const WuiRect& bounds, const std::string& label,
+		const std::vector<std::string>& options, int& selected, const WuiTheme& theme,
+		const std::string& displayText, bool showAssetIcons, SelectorUse use);
+	WLD_API bool SearchableCombo(WuiContext& ctx, WuiId id, const WuiRect& bounds, const std::string& label,
+		const std::vector<std::string>& options, int& selected, const WuiTheme& theme,
+		const std::string& displayText, bool showAssetIcons, SelectorUse use);
 	WLD_API bool TreeNode(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::string& label, bool leaf, const WuiTheme& theme);
 
 	// Menu and popup widgets

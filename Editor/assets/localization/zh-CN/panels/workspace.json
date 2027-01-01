@@ -34,5 +34,6 @@
   "panel.workspace.cancel": "取消",
   "panel.workspace.open_failed": "无法打开此个人工作区。",
   "panel.workspace.preset_failed": "保存失败，请检查名称是否有效、是否重名及写入权限。",
-  "panel.workspace.saved": "已保存个人工作区。"
+  "panel.workspace.saved": "已保存个人工作区。",
+  "panel.workspace.displays_unchanged": "当前显示器上没有需要移动的窗口。"
 }

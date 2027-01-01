@@ -12,6 +12,9 @@ namespace World
 {
 	class SequencerPanel final : public EditorPanel
 	{
+		friend class EditorDocumentSession;
+		void BindDocumentView(class EditorViewState& view);
+
 	public:
 		SequencerPanel();
 		~SequencerPanel() override;

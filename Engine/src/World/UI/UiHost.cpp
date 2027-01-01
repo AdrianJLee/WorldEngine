@@ -3,6 +3,7 @@
 
 #include "World/Core/Log.h"
 #include "World/Core/Application.h"
+#include "World/Core/Input.h"
 #include "World/Core/KeyCodes.h"
 #include "World/Core/Window.h"
 #include "World/Gameplay/Runtime/GameApp.h"
@@ -356,7 +357,12 @@ namespace World
 
 	void UiHost::SetSimulationWindow(std::string key)
 	{
-		if (!m_Simulation || key.empty() || key == m_WindowKey) return;
+		if (m_Simulation) SetWindowKey(std::move(key));
+	}
+
+	void UiHost::SetWindowKey(std::string key)
+	{
+		if (key.empty() || key == m_WindowKey) return;
 		CancelInput();
 		Wui::WuiAccessibility::Get().ClearPanel(m_WindowKey, m_PanelId);
 		m_WindowKey = std::move(key);
@@ -1359,9 +1365,9 @@ namespace World
 
 	float UiHost::PlatformContentScale()
 	{
-		if (!Application::HasInstance())
-			return 1.0f;
-		void* nativeWindow = Application::Get().GetWindow().GetNativeWindow();
+		const auto* target = Input::InputWindow();
+		if (!target) return 1.0f;
+		void* nativeWindow = target->GetNativeWindow();
 		if (nativeWindow == nullptr)
 			return 1.0f;
 		float xScale = 0.0f;

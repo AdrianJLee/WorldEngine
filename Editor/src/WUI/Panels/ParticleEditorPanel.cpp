@@ -1,4 +1,5 @@
 #include "wldpch.h"
+#include "WUI/Common/EditorViewState.h"
 #include "WUI/Common/PanelTargets.h"
 #include "WUI/Common/AssetReferenceField.h"
 #include "WUI/Panels/ParticleEditorPanel.h"
@@ -1229,6 +1230,7 @@ void ParticleEditorPanel::NewAsset()
 					}
 				}
 				doc.Record(std::move(source), dragging, false);
+				++m_AssetBindingRevision;
 			}
 			m_Dirty = doc.Dirty();
 			m_UndoPushed = m_Changed = false;
@@ -1410,7 +1412,7 @@ void ParticleEditorPanel::NewAsset()
 		if (!ctx.Modal())
 		{
 			ctx.SetModal(id);
-			host.SetPanelModalOwner(Id());
+			host.SetPanelModalOwner(ctx.PanelId());
 		}
 		const auto& theme = host.Theme();
 		Wui::ModalFrameDesc desc;
@@ -1574,7 +1576,7 @@ void ParticleEditorPanel::NewAsset()
 			host.RefreshAssetCatalog(m_LoadedPath);
 			m_CatalogRefresh = false;
 		}
-		if (!s_PendingOpenPath.empty())
+		if ((ctx.PanelId().empty() || ctx.PanelId() == Id()) && !s_PendingOpenPath.empty())
 		{
 			std::string p = s_PendingOpenPath;
 			s_PendingOpenPath.clear();
@@ -1582,6 +1584,12 @@ void ParticleEditorPanel::NewAsset()
 		}
 
 
+		if (m_ViewRevision != m_AssetBindingRevision)
+		{
+			m_ViewRevision = m_AssetBindingRevision;
+			if (m_SelectedEmitterIndex >= m_Asset.Emitters.size()) m_SelectedEmitterIndex = 0;
+			SyncSimulationFromAsset();
+		}
 		if (m_IsPlaying)
 		{
 			StepSimulation(0.0166f);
@@ -1694,6 +1702,7 @@ void ParticleEditorPanel::NewAsset()
 		RenderContextMenu(ctx, theme);
 		RenderCustomModuleMenu(ctx, theme);
 		Capture(ctx.Input().MouseDown[0]);
+		m_ViewRevision = m_AssetBindingRevision;
 		DrawSaveDialog(ctx, host);
 	}
 
@@ -2854,6 +2863,11 @@ void ParticleEditorPanel::NewAsset()
 			if (color)
 			{
 				Wui::WuiTextureRegistry& registry = Wui::WuiTextureRegistry::Get();
+				if (m_UiTextureGeneration != registry.Generation())
+				{
+					m_UiTextureGeneration = registry.Generation();
+					m_PreviewTextureId = 0;
+				}
 				if (m_PreviewTextureId == 0)
 				{
 					m_PreviewTextureId = registry.Register(color);
@@ -6413,3 +6427,44 @@ Wui::Label(ctx, { hx, hy + 3.0f }, localizedModName, mod.Enabled ? theme.Text : 
 	}
 
 } // namespace World
+
+namespace World
+{
+	void ParticleEditorPanel::BindDocumentView(EditorViewState& view)
+	{
+		view.Text(m_CustomModuleCodeBuffer);
+		view.Copy(m_ViewMode, m_SelectedEmitterIndex, m_CodeScrollY, m_SlangScrollY, m_SelectedCodeLine,
+			m_ModuleSourceExpanded, m_CustomModuleListScrollY, m_CustomModuleEditorScrollY, m_CustomModuleParamsScrollY,
+			m_OutlinerWidth, m_TimelineHeight, m_InspectorWidth, m_FilterText, m_OutlinerScrollY, m_CameraDistance,
+			m_OrbitYaw, m_OrbitPitch, m_CameraFocus, m_TargetCameraFocus, m_DisplayMode, m_HeatmapMode, m_BoundsMode,
+			m_ShowSpawnGizmo, m_IsPlaying, m_PlaybackSpeed, m_TimelineCurvesExpanded, m_ActiveCurveTarget,
+			m_SelectedKeyframeIndex, m_InlineCurveModIdx, m_InlineCurveParamIdx, m_InlineCurveKfIdx, m_InspectorScrollY,
+			m_CardSpawningExpanded, m_CardShapeExpanded, m_CardForcesExpanded, m_CardSizeRotationExpanded,
+			m_CardColorAlphaExpanded, m_CardRenderersExpanded, m_StageExpanded, m_CardCollisionExpanded,
+			m_CurvingModuleIndex);
+		view.Init(m_RenamingEmitterIndex, -1);
+		view.Init(m_HoveredGizmoHandle, -1);
+		view.Init(m_ActiveGizmoHandle, -1);
+		view.Init(m_HoveredKeyframeIndex, -1);
+		view.Init(m_AddModuleStageTarget, -1);
+		view.Fresh(m_PendingPreviewCapture, m_AddModuleMenuOpen, m_CustomModuleMenuOpen,
+			m_CustomModuleMenuPos, m_TemplateMenuOpen, m_NewEmitterMenuOpen, m_IsOrbiting, m_IsPanning,
+			m_LastMousePos, m_IsDraggingGizmo, m_GizmoDragInitialParam, m_GizmoDragStartPos,
+			m_IsScrubbing, m_IsDraggingKeyframe, m_IsDraggingInlineKf, m_IsDraggingInlineInHandle,
+			m_IsDraggingInlineOutHandle, m_IsDraggingInHandle, m_IsDraggingOutHandle, m_DragStartMouse,
+			m_DragKeyframeStartTime, m_DragKeyframeStartVal, m_HoveredInHandle, m_HoveredOutHandle,
+			m_ContextMenuOpen, m_ContextMenuPos, m_ContextMenuTargetEmitter, m_ContextMenuTargetCard,
+			m_AddModulePopupOpen, m_SaveKey, m_SaveFolder, m_SaveName, m_SaveError);
+		view.Fresh(m_PreviewRenderer, m_PreviewGpuDevice, m_PreviewScene, m_PreviewEntity, m_PreviewTextureId,
+			m_UiTextureGeneration, m_CurrentRenderedTexture, m_PreviewParticles, m_PreviewAssets,
+			m_LivePools, m_SimTime, m_ViewRevision);
+		view.Init(m_PreviewPath, "__vfx_editor_preview_" + std::to_string(static_cast<uint64_t>(UUID())) + ".wvfx");
+		view.ReleasePreview = [this](bool) {
+			auto& registry = Wui::WuiTextureRegistry::Get();
+			if (m_PreviewTextureId && registry.Generation() == m_UiTextureGeneration)
+				registry.Update(m_PreviewTextureId, nullptr);
+			m_PreviewTextureId = 0;
+			ReleasePreviewResources();
+		};
+	}
+}

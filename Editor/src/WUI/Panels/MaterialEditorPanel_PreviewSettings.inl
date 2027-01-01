@@ -185,7 +185,7 @@ void MaterialEditorPanel::DrawPreviewSettings(Wui::WuiContext& ctx, const Wui::W
 	// WUI retains raw numeric text, selection and caret by edit binding. Keep
 	// even the linked working copy separate from both independent cameras.
 	constexpr auto document = Wui::WuiContext::TransientEditDocument;
-	const auto scope = [&](const char* name) { return PanelTargets::Id(m_PanelId + "/preview/" + name); };
+	const auto scope = [&](const char* name) { return PanelTargets::Id(ViewId() + "/preview/" + name); };
 	if (std::exchange(m_ResetReferenceInput, false)) ctx.DiscardNumericDrafts(document, scope("base"));
 	if (std::exchange(m_ResetLinkedInput, false)) ctx.DiscardNumericDrafts(document, scope("linked"));
 	if (std::exchange(m_ResetSubjectInput, false))

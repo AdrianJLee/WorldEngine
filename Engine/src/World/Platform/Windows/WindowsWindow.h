@@ -61,6 +61,7 @@ namespace World
 		void MaximizeOrRestore() override;
 		bool IsMaximized() const override;
 		bool IsMinimized() const override;
+		bool CanPresent() const override;
 
 		std::string GetClipboardText() const override;
 		void SetClipboardText(const std::string& text) override;
@@ -82,19 +83,21 @@ namespace World
 		static void SyncAllImeStates();
 
 		std::vector<std::string> ConsumeDroppedFiles() override;
+		std::vector<std::string> TakeFileDrops(const std::function<bool(int, int)>& accepts);
 
 	private:
 		virtual void Init(const WindowProps& props);
 		virtual void Shutdown();
 	private:
 		std::string m_WindowKey = "main";
-		GLFWwindow* m_Window;
+		GLFWwindow* m_Window = nullptr;
 		bool m_CursorLocked = false;
 		bool m_CursorVisible = true;
 		class GraphicsContext* m_Context = nullptr;
 		bool m_Auxiliary = false;
 		bool m_HasGLContext = true;
 		bool m_ForceHidden = false;
+		bool m_PresentationEnabled = true;
 		bool m_Resizable = true;
 		bool m_Fullscreen = false;
 		int m_WindowedX = 0;
@@ -104,7 +107,12 @@ namespace World
 		bool m_HasWindowedBounds = false;
 		GLFWwindow* m_ShareWindow = nullptr;
 		WNDPROC m_PrevWndProc = nullptr;
-		std::vector<std::string> m_DroppedFiles;
+		struct FileDrop
+		{
+			POINT Point {};
+			std::vector<std::string> Paths;
+		};
+		std::vector<FileDrop> m_DroppedFiles;
 		bool m_Frameless = false;
 		glm::vec4 m_DragDropZone { 0.0f, 0.0f, 0.0f, 0.0f };
 		HWND m_DropHint = nullptr;
@@ -121,7 +129,8 @@ namespace World
 		{
 			std::string Title;
 			unsigned int Width, Height;
-			bool VSync;
+			bool VSync = false;
+			bool Auxiliary = false;
 			std::optional<glm::vec2> ButtonPosition;
 
 			EventCallbackFn EventCallback;

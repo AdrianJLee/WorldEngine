@@ -84,6 +84,8 @@ namespace World::Rhi::Vulkan
 	public:
 		VulkanCommandQueue(VulkanDevice& device);
 		void Submit(const SubmitInfo& info) override;
+		// Only a successful submission owns its fence and semaphore signals.
+		bool TrySubmit(const SubmitInfo& info);
 		void WaitIdle() override;
 		void ExecuteImmediate(const std::function<void(CommandBuffer&)>& record) override;
 	private:

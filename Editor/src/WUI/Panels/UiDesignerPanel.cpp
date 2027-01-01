@@ -1,4 +1,5 @@
 #include "wldpch.h"
+#include "WUI/Common/EditorViewState.h"
 #include "World/UI/UiNodeRemap.h"
 #include "World/Core/Utf8.h"
 #include "WUI/Panels/UiDesignerPanel.h"
@@ -893,6 +894,25 @@ namespace World
 		return path;
 	}
 
+	bool UiDesignerPanel::OpenDocumentPath(const std::string& logicalPath)
+	{
+		const auto target = ResolveInputPath(logicalPath);
+		if (target.empty()) return false;
+		if (m_Session && m_Session == UiDocumentSession::Find(target)) return true;
+		return LoadFrom(target);
+	}
+
+	std::string UiDesignerPanel::DocumentAssetPath() const
+	{
+		const auto& file = m_Session ? m_Session->File() : m_Path;
+		if (file.empty()) return {};
+		const auto relative = file.lexically_relative(Paths::AssetRoot());
+		if (!relative.empty() && *relative.begin() != "..") return relative.generic_u8string();
+		const auto engine = file.lexically_relative(Paths::EngineContentRoot());
+		if (!engine.empty() && *engine.begin() != "..") return "engine/" + engine.generic_u8string();
+		return file.generic_u8string();
+	}
+
 	bool UiDesignerPanel::LoadFrom(const std::filesystem::path& path)
 	{
 		CommitNodeEdit();
@@ -1036,7 +1056,7 @@ namespace World
 		if (!(rect.W > 1.0f) || !(rect.H > 1.0f))
 			return;
 
-		ConsumeOpenRequest();
+		if (ctx.PanelId().empty() || ctx.PanelId() == Id()) ConsumeOpenRequest();
 		if (m_Session && !m_PendingEditValid && m_Drag == CanvasDrag::None)
 		{
 			if (ctx.Frame() >= m_LastDiskCheck + 60 && !m_TextFocusLatched)
@@ -1058,7 +1078,7 @@ namespace World
 		if (!m_ChoosingTemplate && !m_ReadOnly && !m_ReviewConflicts &&
 			!ctx.IsPopupOpen(Wui::HashId("ui_designer.document.menu")) &&
 			!ctx.IsPopupOpen(Wui::HashId("ui_designer.props.state.field")) &&
-			!ctx.IsPopupOpen(Wui::HashId("ui_designer.jump")) && host.PanelHasEditingFocus(Id()) &&
+			!ctx.IsPopupOpen(Wui::HashId("ui_designer.jump")) && host.PanelHasEditingFocus(ctx.PanelId().c_str()) &&
 			!(m_SimulationTab && m_Simulation && m_Simulation->Keyboard)) HandleShortcuts(ctx);
 
 		const Wui::WuiTheme& theme = host.Theme();
@@ -1234,7 +1254,7 @@ namespace World
 			{
 				std::filesystem::path logical;
 				if (UI::UiDocumentLogicalPath(ContentRoot(), std::filesystem::path(selected), logical, &m_Status))
-					LoadFrom(ContentRoot() / logical);
+					host.OpenAsset(logical.generic_u8string());
 			}
 		}
 
@@ -1272,7 +1292,7 @@ namespace World
 				std::filesystem::path logical;
 				if (UI::UiDocumentLogicalPath(ContentRoot(), path, logical, &m_Status) &&
 					UiAssetOperations::Copy(m_Path, path, &m_Status))
-					LoadFrom(path);
+					host.OpenAsset(logical.generic_u8string());
 			}
 		}
 
@@ -2431,6 +2451,14 @@ namespace World
 						continue;
 					}
 					auto& draft = m_FieldDrafts[base];
+					const auto readCurrent = [&] {
+						std::vector<std::pair<std::string, std::string>> result;
+						for (const auto* target : editTargets)
+							result.emplace_back(target->NodeKey.empty() ? target->Id : target->NodeKey, effectiveValue(*target));
+						std::sort(result.begin(), result.end());
+						return result;
+					};
+					if (draft.Baseline.empty()) draft.Baseline = readCurrent();
 					const auto previous = draft.Text;
 					const bool hadFocus = ctx.Focus() == fieldId;
 					Wui::TextFieldA11y info { ref.Name, placeholder };
@@ -2441,7 +2469,7 @@ namespace World
 					if (draft.Text.empty() && !focused)
 						Wui::Label(ctx, {rowResult.FieldRect.X + 4, rowResult.FieldRect.Y + 4}, placeholder, theme.TextMuted, theme.FontSizeSmall);
 					if (cancel || (draft.Text.empty() && !focused && !submit)) m_FieldDrafts.erase(base);
-					else if (submit || (hadFocus && !focused))
+					else if (submit || (hadFocus && !focused && !draft.NeedsConfirmation))
 					{
 						auto text = draft.Text;
 						bool valid = true;
@@ -2459,7 +2487,16 @@ namespace World
 							float w = 0, h = 0;
 							valid = Wui::ParseComponentSize(text, w, h) && std::isfinite(w) && std::isfinite(h) && w >= 0 && h >= 0;
 						}
-						if (valid) { apply(text); m_FieldDrafts.erase(base); }
+						if (valid && draft.Baseline != readCurrent())
+						{
+							draft.Baseline = readCurrent();
+							draft.NeedsConfirmation = true;
+							draft.Invalid = true;
+							m_Status = Wui::Tr("panel.ui_designer.props.concurrent",
+								"Selection values changed elsewhere. Enter again to replace them, or Esc to cancel.");
+							ctx.SetFocus(fieldId);
+						}
+						else if (valid) { apply(text); m_FieldDrafts.erase(base); }
 						else { draft.Invalid = true; m_Status = Wui::Tr("panel.ui_designer.props.bad_value", "Check the field type and limits."); }
 					}
 					if (const auto pending = m_FieldDrafts.find(base); pending != m_FieldDrafts.end() && pending->second.Invalid)
@@ -4323,14 +4360,14 @@ namespace World
 			if (Wui::ActionButton(ctx, id, row, label, theme, true,
 				Wui::Tr("panel.ui_designer.recent.tip", "Open this UI layout")))
 			{
-				LoadFrom(entry.Path);
+				host.OpenAsset(entry.RelativePath);
 			}
 			rowY += rowHeight + rowGap;
 		}
 		Wui::EndScrollArea(ctx);
 	}
 
-	bool UiDesignerPanel::CreateNewDocument(bool menu, bool luau)
+	bool UiDesignerPanel::CreateNewDocument(PanelHost& host, bool menu, bool luau)
 	{
 		std::error_code ec;
 		if (ContentRoot().empty())
@@ -4350,12 +4387,14 @@ namespace World
 		{
 			const auto pending = UiDocumentSession::Find(path);
 			if (pending && pending->LastSaveState() == UiDocumentSession::SaveState::AwaitingVerification)
-				LoadFrom(path);
+				host.OpenAsset(path.lexically_relative(ContentRoot()).generic_u8string());
 			m_Status = Wui::Tr("panel.ui_designer.save_failed", "Save failed: ") + error;
 			return false;
 		}
 		m_RecentScanned = false;
-		return LoadFrom(path);
+		m_ChoosingTemplate = false;
+		host.OpenAsset(path.lexically_relative(ContentRoot()).generic_u8string());
+		return true;
 	}
 
 	bool UiDesignerPanel::AddNode(const std::string& type)
@@ -4604,5 +4643,39 @@ namespace World
 			Wui::PanelBackground(ctx, rect, fill, 0.0f);
 			Wui::HighlightOutline(ctx, rect, border, 0.0f, 1.0f);
 		}
+	}
+}
+
+namespace World
+{
+	void UiDesignerPanel::BindDocumentView(EditorViewState& view)
+	{
+		// UiDocumentSession owns the authoritative source, revisions, history and
+		// merge base. This view's working projection is rebuilt by SyncSession and
+		// changes during a gesture are committed with EditDelta against its own base.
+		view.Fresh(m_Document, m_Screen, m_Viewport, m_HasDocument, m_ScreenDirty,
+			m_CanvasError, m_SessionRevision, m_Status, m_Components, m_Timeline);
+		view.Copy(m_SelectedId, m_SelectedIds, m_PaletteSearch, m_PaletteScroll, m_Collapsed,
+			m_OutlineScroll, m_ShowDocumentInfo, m_ShowRuntime, m_DocumentMenuScroll, m_PropState,
+			m_ReorderCompact, m_CanvasZoom, m_CanvasPan, m_LeftWidth, m_RightWidth, m_PropertyScroll,
+			m_ShowNodeSection, m_ShowAnchorSection, m_EditCompact, m_PreviewTextScale,
+			m_ShowWorldSection, m_ShowBindSection, m_ShowOnSection, m_ShowLayoutSection, m_RecentScroll);
+		view.Fresh(m_OutlineDragActive, m_OutlineDragId, m_OutlineDragStart, m_BufferNodeId,
+			m_OutlineIds, m_OutlineRenameActive, m_OutlineRenameNodeId, m_OutlineRenameBuffer,
+			m_OutlineRenameFocusPending, m_IdRowNodeId, m_IdRowBuffer, m_OutlineRenameHadFocus,
+			m_OutlineRenameFocusTries, m_Choices, m_ConflictScroll, m_ReviewConflicts,
+			m_ConfirmUpgrade, m_RequestUpgrade, m_ConversionPath, m_ChoosingTemplate);
+		view.Fresh(m_GamePreviewState, m_GameMotion, m_Simulation, m_SimulationTab,
+			m_LastPreviewTime, m_DeviceBox, m_PreviewPixels, m_GameDiagnostics, m_GameSampleText,
+			m_GameSampleId, m_GameSampleActive, m_ArtJob, m_ArtMessage);
+		view.Copy(m_DeviceDpi, m_ShowSafeArea, m_ShowClickAreas, m_ShowOverflow, m_PreviewReducedMotion,
+			m_GameDeviceOpen, m_GameThemeOpen, m_GameMotionOpen, m_GameSkinOpen, m_GameSliceOpen,
+			m_GameLayoutOpen, m_GameSampleValue, m_ShowImages);
+		view.Fresh(m_TextFocusLatched, m_PendingEditValid, m_PendingEditNodeId, m_PendingEditName,
+			m_PendingEditBefore, m_PendingEditBatch, m_PendingEditBeforeDoc, m_FrameNodeBefore, m_RowBufferGen,
+			m_Drag, m_DragHandle, m_HoverHandle, m_DragNodeId, m_DragStartDesign, m_DragStartOffset,
+			m_DragStartSize, m_CanvasPanning, m_CanvasPanStart, m_CanvasPanMouse, m_DragBefore,
+			m_DragBeforeValid, m_ActualPropertyContentHeight, m_ResponsiveOwner, m_Dirty,
+			m_PendingSave, m_PendingNumbers, m_FieldDrafts, m_SaveWarningRevision);
 	}
 }

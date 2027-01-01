@@ -19,6 +19,8 @@
 #include "World/WUI/WuiCommand.h"
 #include "World/WUI/WuiGizmo.h"
 #include "WUI/Shell/EditorShell.h"
+#include "WUI/Common/EditorViewportState.h"
+#include <map>
 #include "WUI/UiDocumentSession.h"
 #include "App/NetworkPlaySession.h"
 #include "AiControl/AiControlServer.h"
@@ -51,7 +53,7 @@ namespace World
 		std::filesystem::path m_PreviousWorkingDirectory;
 	};
 
-	class EditorLayer : public Layer
+	class EditorLayer : public Layer, private EditorViewportState
 	{
 	public:
 		explicit EditorLayer(bool projectExplicit = false, bool launcherMode = false);
@@ -155,6 +157,17 @@ namespace World
 		bool IsPlaying() const { return m_SceneState == SceneState::Play; }
 		bool IsSimulating() const { return m_SceneState == SceneState::Simulate; }
 		bool IsPaused() const { return m_ScenePaused; }
+		void BeginWorkspaceViewport(const std::string& id, Wui::WuiContext& ctx);
+		void EndWorkspaceViewport();
+		void ForgetWorkspaceViewport(const std::string& id);
+		bool IsPlayInputViewport(const std::string& id) const;
+		bool IsCurrentGameViewport() const;
+		bool IsWorkspaceGameView(const std::string& id) const
+		{ return (IsPlaying() || IsSimulating()) && !id.empty() && m_GameViewport == id; }
+		bool GameOwnsWorkspaceKeyboard(const std::string& key) const
+		{ return m_GameUiRouted && m_GameUiOwnsKeyboard && m_UiHost.WindowKey() == key; }
+		void TransferPlayInput(const std::string& id);
+		void StopWorkspacePlay();
 		void TogglePlay();
 		void ToggleSimulate();
 		void TogglePause();
@@ -180,6 +193,7 @@ namespace World
 
 // ----------------------------------------------------------------------------
 		bool& ShowUnsavedModal() { return m_ShowUnsavedModal; }
+		bool ConfirmUiDocumentClose(const UiDocumentSession::Ptr& draft, std::function<void()> resume);
 		const UiDocumentSession* PendingUiDraft() const { return m_PendingUiDraft.get(); }
 		bool ReviewingFields() const { return m_FieldDecision != FieldDecision::None; }
 		bool SavingAppliedFields() const { return m_FieldDecision == FieldDecision::Save; }
@@ -305,6 +319,19 @@ namespace World
 			Edit = 0, Play = 1, Simulate = 2
 		};
 	private:
+		EditorViewportState* FindViewportState(const std::string& id);
+		void BindViewportState(const std::string& id);
+		void PrepareWorkspaceViewports(Timestep ts);
+		void RenderWorkspaceViewports();
+		bool RenderBoundViewport(const SceneRenderer* source);
+		void ReleaseViewportResources(EditorViewportState& state);
+		void ReleaseRetiredViewports();
+		void ResizeSceneForViewport(const EditorViewportState& state);
+		void NavigateViewport(Wui::WuiContext& ctx);
+		void CancelViewportNavigation(EditorViewportState& state);
+		void ReleasePlayCapture();
+		void UpdatePlayInput();
+		void ResetViewportScene();
 		Entity GetEntityAtMousePosition(glm::vec2 viewportLocal);
 		glm::vec2 PhysicalViewportSize(glm::vec2 designSize) const;
 		Entity GetPreviewCameraEntity() const;
@@ -358,11 +385,20 @@ namespace World
 		void RunHierarchyClickCheck();
 		void RunPickCheck();
 	private:
-		Ref<SceneRenderer> m_SceneRenderer;
-		Ref<SceneRenderer> m_PreviewRenderer;
-		uint64_t m_PreviewTextureId = 0;
-		uint32_t m_PreviewTextureGeneration = 0;
-		bool m_CameraPreviewEnabled = true;
+		// The bound view occupies the inherited state. Its map slot stays empty
+		// while bound so the single-view API and all command clients see one state.
+		std::map<std::string, EditorViewportState> m_WorkspaceViewports;
+		std::vector<EditorViewportState> m_RetiredViewports;
+		std::string m_BoundViewport = "view";
+		std::string m_CommandViewport = "view";
+		std::string m_GameViewport;
+		std::string m_PlayInputViewport;
+		std::string m_PlayCaptureWindow;
+		Wui::WuiContext* m_DrawingViewportContext = nullptr;
+		Entity m_LinkedSelection;
+		bool m_PlayInputEnabled = false;
+		bool m_PlayPointerEnabled = false;
+		bool m_GameUiDrawn = false;
 		std::unique_ptr<Gameplay::SaveService> m_SaveService;
 		SceneRendererOptions m_RendererOptions;
 		bool m_GameModuleLoaded = false;
@@ -389,43 +425,13 @@ namespace World
 		Gameplay::GameHost m_PlayHost;
 		EditorDocument m_Document;
 
-		EditorCamera m_EditorCamera;
-		EditorCamera3D m_EditorCamera3D;
-		Camera m_ViewportCamera3D;
-		bool m_Viewport3D = false;
-		enum class Viewport3DDrag { None, Orbit, Pan };
-		Viewport3DDrag m_Viewport3DDragging = Viewport3DDrag::None;
-		float m_FlySpeedScale = 1.0f;
-		float m_FlySpeedFeedbackTimer = 0.0f;
-		glm::vec2 m_Viewport3DLastMouse { 0.0f, 0.0f };
-		glm::vec2 m_FlyAnchorMousePos { 0.0f, 0.0f };
-		double m_SavedCursorX = 0.0;
-		double m_SavedCursorY = 0.0;
-		bool m_CursorIsLocked = false;
-		bool m_Viewport2DDragging = false;
-		glm::vec2 m_Viewport2DLastMouse { 0.0f, 0.0f };
-		bool m_ShowReferenceGrid = true;
-
-		Entity m_SelectedEntity;
-
-		glm::vec2 m_ViewportSize = { 0,0 };
-		glm::vec2 m_ViewportBounds[2] = { {0,0}, {0,0} };
-
-		bool m_ViewportFocused = false, m_ViewportHovered = false;
 		bool m_PendingViewportFocus = false;
 		bool m_PlayPointerEscHeld = false;
-		bool m_HasRenderedScene = false;
-		bool m_HasValidSceneImage = false;
 		double m_AssetHotReloadAccum = 0.0;
 		float m_LastDeltaSeconds = 0.0f;
 
-		// Gizmo operation type
-		Wui::GizmoOperation m_CurrentGizmoOperation = Wui::GizmoOperation::None;
 		EditorToolMode m_EditorToolMode = EditorToolMode::Select;
 		EditorToolMode m_ToolModeBeforePlay = EditorToolMode::Select;
-		bool m_PixelSnapEnabled = false;
-		float m_PixelSnapPpu = 16.0f;
-		bool m_IsEditingCollider = false;
 
 
 		Rhi::Handle<Rhi::Texture> m_IconPlay, m_IconStop;
@@ -510,7 +516,6 @@ namespace World
 		TransformComponent m_GizmoDragBefore;
 
 		CommandHistory m_CommandHistory;
-		SelectionFilter m_SelectionFilter;
 		Wui::WuiCommandRegistry m_Commands;
 		NetworkPlaySession m_NetworkPlay;
 		EditorShell m_Shell;
@@ -593,12 +598,9 @@ namespace World
 		bool m_WuiAwaitingPresent = false;
 		bool m_RendererChangePending = false;
 		std::string m_RendererChangeName;
-		uint64_t m_SceneTextureId = 0;
 		uint64_t m_IconIds[8] = {};
 		uint32_t m_TextureEpoch = 0;
 		uint32_t m_UiTextureGeneration = 0;
-		glm::vec2 m_PendingViewportSize { 0, 0 };
-		float m_ViewportResizeDelay = 0.0f;
 		int m_DevClickFramesAfterPlay = -1;
 		int m_DevClickPlayFrames = 0;
 		int m_DevClickVerifyCountdown = -1;

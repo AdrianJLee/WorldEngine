@@ -15,6 +15,9 @@ namespace World
 	class EditorDocument;
 	class PrefabPanel final : public EditorPanel
 	{
+		friend class EditorDocumentSession;
+		void BindDocumentView(class EditorViewState& view);
+
 	public:
 		explicit PrefabPanel(std::string logicalPath);
 		~PrefabPanel() override;

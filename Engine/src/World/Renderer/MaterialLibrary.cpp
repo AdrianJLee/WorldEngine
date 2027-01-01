@@ -674,6 +674,28 @@ namespace World
 		return isolated.Load(path, error);
 	}
 
+	static bool IsProjectMaterialPath(const std::string& key)
+	{
+		if (key.size() <= 5 || key.find(':') != std::string::npos || key.find('\0') != std::string::npos)
+			return false;
+		const auto logical = std::filesystem::u8path(key);
+		if (logical.has_root_path() || *logical.begin() == ".." || logical != logical.lexically_normal())
+			return false;
+		auto folded = key;
+		std::transform(folded.begin(), folded.end(), folded.begin(),
+			[](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+		return folded.rfind("engine/", 0) != 0 && folded.compare(folded.size() - 5, 5, ".wmat") == 0;
+	}
+
+	Ref<Material> MaterialLibrary::CloneAfterMove(const Material& source, const std::string& path)
+	{
+		const auto key = NormalizePath(path);
+		if (source.GetPath().empty() || !IsProjectMaterialPath(key)) return {};
+		auto copy = source.CloneForEditing();
+		copy->SetPath(key);
+		return copy;
+	}
+
 	Ref<Material> MaterialLibrary::CreateCopy(const Material& source, const std::string& name)
 	{
 		auto copy = CreateDefault(name);
@@ -759,14 +781,9 @@ namespace World
 		};
 		if (error) error->clear();
 		const std::string key = NormalizePath(path);
-		const auto logical = fs::u8path(key);
-		auto folded = key;
-		std::transform(folded.begin(), folded.end(), folded.begin(),
-			[](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
-		if (!material || logical.empty() || logical.has_root_path() || logical != logical.lexically_normal()
-			|| folded.rfind("engine/", 0) == 0 || folded.find(':') != std::string::npos
-			|| folded.size() <= 5 || folded.compare(folded.size() - 5, 5, ".wmat") != 0)
+		if (!material || !IsProjectMaterialPath(key))
 			return fail("A project-relative .wmat path is required");
+		const auto logical = fs::u8path(key);
 		if (expectedBytes && key != material->GetPath())
 			return fail("The save target does not match the open document");
 		if (!expectedBytes && !material->GetPath().empty())

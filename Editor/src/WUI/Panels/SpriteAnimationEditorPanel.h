@@ -14,6 +14,9 @@ namespace World
 {
 	class SpriteAnimationEditorPanel final : public EditorPanel
 	{
+		friend class EditorDocumentSession;
+		void BindDocumentView(class EditorViewState& view);
+
 	public:
 		explicit SpriteAnimationEditorPanel(std::string logicalPath);
 		~SpriteAnimationEditorPanel() override = default;
@@ -71,6 +74,7 @@ namespace World
 		uint32_t m_ActiveSampledFrame { 0 };
 		bool m_Dirty { false };
 		uint64_t m_Revision = 0;
+		uint64_t m_ViewRevision = 0;
 		void MarkEdited() { ++m_Revision; m_Dirty = true; }
 		void ResetAfterLoad();
 		bool m_ChooseVersion = false;

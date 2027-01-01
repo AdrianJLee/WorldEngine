@@ -89,13 +89,16 @@ namespace World::Wui
 			return WuiThemeMode::Dark;
 		}
 
-		float ScaleFromEnvironment()
+		float ScaleFromEnvironment(float& personal)
 		{
 			if (const char* text = EnvString("WLD_UI_SCALE"))
 			{
 				const float parsed = static_cast<float>(std::atof(text));
 				if (parsed >= 0.5f && parsed <= 2.0f)
+				{
+					personal = parsed;
 					return parsed;
+				}
 				WLD_CORE_WARN("WLD_UI_SCALE ignored (expected 0.5..2.0, got '{0}')", text);
 			}
 			float dpi = 96.0f;
@@ -104,8 +107,24 @@ namespace World::Wui
 			if (systemDpi > 0)
 				dpi = static_cast<float>(systemDpi);
 #endif
-			const float recommended = 1.30f * (dpi / 96.0f);
+			personal = 1.30f;
+			const float recommended = personal * (dpi / 96.0f);
 			return std::clamp(recommended, 1.0f, 1.8f);
+		}
+
+		// Keep nested event dispatch local to this thread and this DLL.
+		// A zero factor selects the original scale used by non-editor hosts.
+		thread_local float s_WindowDpi = 0.0f;
+
+		float DpiFactor(void* handle)
+		{
+#if defined(_WIN32)
+			if (handle)
+				if (const UINT dpi = GetDpiForWindow(static_cast<HWND>(handle))) return dpi / 96.0f;
+#else
+			(void)handle;
+#endif
+			return 1.0f;
 		}
 
 		struct ThemeState
@@ -114,6 +133,7 @@ namespace World::Wui
 			WuiTheme Theme {};
 			uint32_t Generation = 0;
 			float FontScale = 1.0f;
+			float PersonalScale = 1.0f;
 		};
 
 		ThemeState& State()
@@ -123,7 +143,7 @@ namespace World::Wui
 				out.Mode = ModeFromEnvironment();
 				out.Theme = ResolveTheme(out.Mode);
 				out.Generation = 1;
-				out.FontScale = ScaleFromEnvironment();
+				out.FontScale = ScaleFromEnvironment(out.PersonalScale);
 				return out;
 			}();
 			return state;
@@ -178,12 +198,29 @@ namespace World::Wui
 
 	float UiScale()
 	{
-		return State().FontScale;
+		const auto& state = State();
+		return s_WindowDpi > 0 ? state.PersonalScale * s_WindowDpi : state.FontScale;
+	}
+
+	float WindowUiScale(void* platformWindowHandle)
+	{
+		return State().PersonalScale * DpiFactor(platformWindowHandle);
+	}
+
+	ScopedWindowDpi::ScopedWindowDpi(void* platformWindowHandle) : m_Previous(s_WindowDpi)
+	{
+		static_assert(sizeof(ScopedWindowDpi) == sizeof(float) && offsetof(ScopedWindowDpi, m_Previous) == 0);
+		s_WindowDpi = platformWindowHandle ? DpiFactor(platformWindowHandle) : 0.0f;
+	}
+
+	ScopedWindowDpi::~ScopedWindowDpi()
+	{
+		s_WindowDpi = m_Previous;
 	}
 
 	void SetUiScale(float scale)
 	{
 		ThemeState& state = State();
-		state.FontScale = std::clamp(scale, 0.5f, 2.0f);
+		state.FontScale = state.PersonalScale = std::clamp(scale, 0.5f, 2.0f);
 	}
 }

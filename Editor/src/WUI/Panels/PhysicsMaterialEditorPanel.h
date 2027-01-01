@@ -10,6 +10,9 @@ namespace World
 {
 	class PhysicsMaterialEditorPanel final : public EditorPanel
 	{
+		friend class EditorDocumentSession;
+		void BindDocumentView(class EditorViewState& view);
+
 	public:
 		const char* Id() const override { return "physics_material_editor"; }
 		const char* Title() const override { return m_PanelTitle.c_str(); }

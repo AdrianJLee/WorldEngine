@@ -1395,8 +1395,9 @@ namespace World
 
 		const auto selectLabel = service ? Tr("panel.network.rule.endpoint", "Endpoint") : Tr("panel.network.rule.rule", "Rule");
 		const float itemWidth = std::min(pad * 10, (w - gap * 2) / 3);
-		const float itemStart = x + w - 3 * itemWidth - 2 * gap;
-		const WuiRect selector { x, y, stack ? w : itemStart - x - pad, h };
+		const float itemTools = 3 * itemWidth + 2 * gap;
+		const auto selector = Wui::SelectorRect({ x, y, stack ? w : w - itemTools - pad, h }, Wui::SelectorUse::Toolbar);
+		const float itemStart = stack ? x : selector.X + selector.W + pad;
 		int selection = doc.Data.Selected;
 		if (hasRow)
 		{
@@ -1406,9 +1407,9 @@ namespace World
 				const std::string prefix = "#" + std::to_string(options.size() + 1) + "   ";
 				options.push_back(prefix + (service ? Protocols[row.Type] : std::to_string(row.Id)) + "   " + row.Name);
 			}
-			Wui::SearchableCombo(ctx, id("select"), selector, selectLabel, options, selection, theme);
 			const auto tip = Tr("panel.network.rule.select_tip", "Find an entry by name, protocol or ID.");
 			Wui::Tooltip(ctx, selector, tip);
+			Wui::SearchableCombo(ctx, id("select"), selector, selectLabel, options, selection, theme);
 			Describe(id("select"), selectLabel, tip);
 		}
 		else
@@ -1492,16 +1493,17 @@ namespace World
 				return true;
 			};
 			const auto field = [&](const char* key, const std::string& name, const std::string& help,
-				const std::string& value, bool wide = false)
+				const std::string& value, bool wide = false, bool selectorField = false)
 			{
 				const float left = x + cell * (columnW + pad * 2);
 				const float totalW = wide ? width : columnW;
 				const float titleW = std::min(pad * 16, totalW * 0.40f);
-				const WuiRect bounds { left + titleW + pad, y, std::max(gap, totalW - titleW - pad), h };
+				WuiRect bounds { left + titleW + pad, y, std::max(gap, totalW - titleW - pad), h };
+				if (selectorField) bounds = Wui::SelectorRect(bounds, Wui::SelectorUse::Property);
 				const bool active = applicable(key);
 				const auto tip = !active ? (zh ? "当前协议不使用此项。 " : "Unused for this protocol. ") + help : editable ? help : lockTip;
 				label({ left, y, titleW, h }, name, active ? theme.Text : theme.TextMuted, body);
-				Wui::Tooltip(ctx, { left, y, totalW, h }, tip);
+				Wui::Tooltip(ctx, { left, y, bounds.X + bounds.W - left, h }, tip);
 				if (!editable || !active)
 				{
 					label(bounds, value, theme.TextMuted, body);
@@ -1623,7 +1625,7 @@ namespace World
 						paths.push_back(path);
 					}
 					const std::string shown = !current && !next.Binding.empty() ? next.Binding + "  (?)" : labels[current];
-					const auto box = field("bind", title, tip, shown);
+					const auto box = field("bind", title, tip, shown, false, true);
 					if (editable)
 					{
 						if (Wui::SearchableCombo(ctx, id("bind"), box, title, labels, current, theme, shown))
@@ -1656,7 +1658,7 @@ namespace World
 			{
 				const auto transport = Tr("panel.network.rule.transport", "Protocol");
 				const auto help = Tr("panel.network.rule.transport_tip", "Defaults to HTTPS. HTTP, WS, TCP and UDP require explicit unencrypted access.");
-				const auto bounds = field("protocol", transport, help, Protocols[next.Type]);
+				const auto bounds = field("protocol", transport, help, Protocols[next.Type], false, true);
 				if (editable)
 				{
 					if (Wui::Combo(ctx, id("protocol"), bounds, transport, Protocols, next.Type, theme))

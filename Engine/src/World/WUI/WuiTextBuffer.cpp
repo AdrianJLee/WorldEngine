@@ -7,6 +7,24 @@ namespace World::Wui
 {
 	namespace
 	{
+		// Keep the common prefix/suffix on UTF-8 code point boundaries.
+		std::pair<size_t, size_t> UnchangedEnds(std::string_view before, std::string_view after)
+		{
+			const auto continuation = [](std::string_view s, size_t i) {
+				return i < s.size() && (static_cast<unsigned char>(s[i]) & 0xC0u) == 0x80u;
+			};
+			size_t prefix = 0, suffix = 0;
+			while (prefix < std::min(before.size(), after.size()) && before[prefix] == after[prefix])
+				++prefix;
+			while (prefix && (continuation(before, prefix) || continuation(after, prefix))) --prefix;
+			while (suffix < std::min(before.size(), after.size()) - prefix &&
+				before[before.size() - suffix - 1] == after[after.size() - suffix - 1])
+				++suffix;
+			while (suffix && (continuation(before, before.size() - suffix) ||
+				continuation(after, after.size() - suffix))) --suffix;
+			return {prefix, suffix};
+		}
+
 		size_t CodepointLength(unsigned char lead)
 		{
 			if (lead >= 0xF0)
@@ -72,9 +90,67 @@ namespace World::Wui
 		return offset + length;
 	}
 
+	struct WuiTextBuffer::ViewCursor
+	{
+		size_t Caret, Anchor;
+		int Column;
+		uint64_t Id;
+	};
+
+	WuiTextBuffer::Cursor WuiTextBuffer::CreateViewCursor()
+	{
+		auto cursor = std::make_shared<ViewCursor>(ViewCursor {m_Caret, m_Anchor, m_DesiredColumn, ++m_NextViewId});
+		auto& parked = m_Views.Parked;
+		parked.erase(std::remove_if(parked.begin(), parked.end(), [](const auto& p) { return p.expired(); }), parked.end());
+		parked.emplace_back(cursor);
+		return cursor;
+	}
+
+	void WuiTextBuffer::SwapViewCursor(const Cursor& cursor) noexcept
+	{
+		if (!cursor) return;
+		std::swap(m_Caret, cursor->Caret);
+		std::swap(m_Anchor, cursor->Anchor);
+		std::swap(m_DesiredColumn, cursor->Column);
+		std::swap(m_Views.Active, cursor->Id);
+	}
+
+	void WuiTextBuffer::MapCursors(size_t offset, size_t erased, size_t inserted, const Edit* history, bool redo)
+	{
+		const auto map = [&](size_t pos, bool upper) {
+			if (pos < offset || (pos == offset && (erased || upper))) return pos;
+			if (pos < offset + erased) return offset + (upper ? inserted : 0);
+			return pos - erased + inserted;
+		};
+		const auto update = [&](size_t& caret, size_t& anchor, int& column, uint64_t id) {
+			if (history && history->ViewId == id)
+			{
+				caret = ClampOffset(redo ? history->CaretAfter : history->CaretBefore);
+				anchor = ClampOffset(redo ? history->AnchorAfter : history->AnchorBefore);
+			}
+			else
+			{
+				const auto before = caret;
+				caret = ClampOffset(map(before, before > anchor));
+				anchor = ClampOffset(map(anchor, anchor > before));
+			}
+			column = -1;
+		};
+		if (history) update(m_Caret, m_Anchor, m_DesiredColumn, m_Views.Active);
+		for (const auto& weak : m_Views.Parked)
+			if (auto cursor = weak.lock())
+				update(cursor->Caret, cursor->Anchor, cursor->Column, cursor->Id);
+	}
+
 	void WuiTextBuffer::SetText(std::string text)
 	{
-		m_Text = std::move(text);
+		if (m_Views.Parked.empty()) m_Text = std::move(text);
+		else
+		{
+			const auto [prefix, suffix] = UnchangedEnds(m_Text, text);
+			m_Text.swap(text);
+			MapCursors(prefix, text.size() - prefix - suffix, m_Text.size() - prefix - suffix);
+		}
 		m_Caret = 0;
 		m_Anchor = 0;
 		m_DesiredColumn = -1;
@@ -92,25 +168,129 @@ namespace World::Wui
 	{
 		if (text == m_Text)
 			return false;
-		const auto isContinuation = [](char c) { return (static_cast<unsigned char>(c) & 0xC0u) == 0x80u; };
-		size_t prefix = 0;
-		const size_t maxPrefix = std::min(m_Text.size(), text.size());
-		while (prefix < maxPrefix && m_Text[prefix] == text[prefix])
-			++prefix;
-		while (prefix > 0 && (prefix >= m_Text.size() || prefix >= text.size()
-			|| isContinuation(m_Text[prefix]) || isContinuation(text[prefix])))
-			--prefix;
-		size_t suffix = 0;
-		while (suffix < m_Text.size() - prefix && suffix < text.size() - prefix
-			&& m_Text[m_Text.size() - 1 - suffix] == text[text.size() - 1 - suffix])
-			++suffix;
-		while (suffix > 0 && (isContinuation(text[text.size() - suffix])
-			|| isContinuation(m_Text[m_Text.size() - suffix])))
-			--suffix;
+		const auto [prefix, suffix] = UnchangedEnds(m_Text, text);
 		std::string erased = m_Text.substr(prefix, m_Text.size() - prefix - suffix);
 		std::string inserted = text.substr(prefix, text.size() - prefix - suffix);
 		CommitEdit(EditKind::Replace, prefix, std::move(erased), std::move(inserted),
 			std::min(m_Caret, text.size()), std::min(m_Anchor, text.size()));
+		return true;
+	}
+
+	bool WuiTextBuffer::RebaseExternal(std::string_view saved, std::string_view disk)
+	{
+		if (saved == disk) return true;
+		// Require a continuous path back to the saved text. A trimmed history
+		// or an undo past the save point must go through explicit comparison.
+		auto undo = m_Undo;
+		auto redo = m_Redo;
+		size_t first = undo.size();
+		auto state = m_CurrentState;
+		std::string reconstructed = m_Text;
+		while (state != m_SavedState)
+		{
+			if (!first) return false;
+			const auto& edit = undo[--first];
+			if (edit.StateAfter != state || edit.Offset > reconstructed.size() ||
+				reconstructed.compare(edit.Offset, edit.Inserted.size(), edit.Inserted) != 0)
+				return false;
+			reconstructed.replace(edit.Offset, edit.Inserted.size(), edit.Erased);
+			state = edit.StateBefore;
+		}
+		if (std::string_view(reconstructed) != saved) return false;
+
+		// Preserve unchanged lines between separate disk edits. If line
+		// alignment changed, treat the changed region as one conservative hunk.
+		struct Hunk { size_t Offset, Erased; std::string Inserted; };
+		std::vector<Hunk> hunks;
+		const auto [start, tail] = UnchangedEnds(saved, disk);
+		const auto oldText = saved.substr(start, saved.size() - start - tail);
+		const auto newText = disk.substr(start, disk.size() - start - tail);
+		size_t a = 0, b = 0;
+		while (true)
+		{
+			const auto left = oldText.find('\n', a), right = newText.find('\n', b);
+			if ((left == std::string_view::npos) != (right == std::string_view::npos) ||
+				hunks.size() >= static_cast<size_t>(kUndoStepLimit))
+			{
+				hunks = {{start, oldText.size(), std::string(newText)}};
+				break;
+			}
+			const auto before = oldText.substr(a, left - a), after = newText.substr(b, right - b);
+			if (before != after)
+			{
+				const auto [prefix, suffix] = UnchangedEnds(before, after);
+				hunks.push_back({start + a + prefix, before.size() - prefix - suffix,
+					std::string(after.substr(prefix, after.size() - prefix - suffix))});
+			}
+			if (left == std::string_view::npos) break;
+			a = left + 1;
+			b = right + 1;
+		}
+
+		// Project each disk hunk through the local operations, adjusting the
+		// operations in the opposite direction. Nothing live is modified here.
+		for (auto h = hunks.rbegin(); h != hunks.rend(); ++h)
+		{
+			size_t at = h->Offset;
+			const size_t erased = h->Erased, inserted = h->Inserted.size();
+			const auto shift = [&](size_t pos) {
+				if (pos < at) return pos;
+				return pos < at + erased ? at : pos - erased + inserted;
+			};
+			const auto project = [&](Edit& edit) {
+				edit.CaretBefore = shift(edit.CaretBefore);
+				edit.AnchorBefore = shift(edit.AnchorBefore);
+				if (edit.Offset == at && (edit.Erased.empty() || !erased)) return false;
+				if (edit.Offset + edit.Erased.size() <= at)
+					at = at - edit.Erased.size() + edit.Inserted.size();
+				else if (at + erased <= edit.Offset)
+					edit.Offset = edit.Offset - erased + inserted;
+				else return false;
+				edit.CaretAfter = shift(edit.CaretAfter);
+				edit.AnchorAfter = shift(edit.AnchorAfter);
+				return true;
+			};
+			for (size_t i = first; i < undo.size(); ++i)
+				if (!project(undo[i])) return false;
+			if (at > m_Text.size() || erased > m_Text.size() - at ||
+				std::string_view(m_Text).substr(at, erased) != saved.substr(h->Offset, erased)) return false;
+			h->Offset = at;
+			for (auto it = redo.rbegin(); it != redo.rend(); ++it)
+				if (!project(*it)) return false;
+		}
+
+		Edit external;
+		external.ViewId = UINT64_MAX; // No view initiated this operation.
+		external.Offset = start;
+		external.Erased = std::string(oldText);
+		external.Inserted = std::string(newText);
+		external.StateBefore = m_SavedState;
+		external.StateAfter = ++m_NextState;
+		if (first < undo.size()) undo[first].StateBefore = external.StateAfter;
+		else
+		{
+			m_CurrentState = external.StateAfter;
+			if (!redo.empty()) redo.back().StateBefore = external.StateAfter;
+		}
+		m_SavedState = external.StateAfter;
+		if (first)
+		{
+			// Keep the old save point reachable without treating the external
+			// edit as a local change on the new side of the baseline.
+			undo.insert(undo.begin() + first, external);
+			m_UndoBytes += external.Erased.size() + external.Inserted.size();
+		}
+		for (auto h = hunks.rbegin(); h != hunks.rend(); ++h)
+		{
+			m_Text.replace(h->Offset, h->Erased, h->Inserted);
+			MapCursors(h->Offset, h->Erased, h->Inserted.size(), &external);
+		}
+		m_Undo = std::move(undo);
+		m_Redo = std::move(redo);
+		BreakUndoGroup();
+		TrimHistory();
+		RebuildLines();
+		++m_Revision;
 		return true;
 	}
 
@@ -542,8 +722,10 @@ namespace World::Wui
 		entry.CaretAfter = caretAfter;
 		entry.AnchorAfter = anchorAfter;
 		entry.StateBefore = m_CurrentState;
+		entry.ViewId = m_Views.Active;
 
 		m_Text.replace(offset, entry.Erased.size(), entry.Inserted);
+		MapCursors(offset, entry.Erased.size(), entry.Inserted.size());
 		RebuildLines();
 		m_Caret = ClampOffset(caretAfter);
 		m_Anchor = ClampOffset(anchorAfter);
@@ -558,7 +740,8 @@ namespace World::Wui
 	{
 		const EditKind editKind = entry.Kind;
 		bool merged = false;
-		if (m_UndoOpen && !m_Undo.empty() && m_Undo.back().Kind == entry.Kind)
+		if (m_UndoOpen && !m_Undo.empty() && m_Undo.back().Kind == entry.Kind &&
+			m_Undo.back().ViewId == entry.ViewId)
 		{
 			Edit& last = m_Undo.back();
 			switch (entry.Kind)
@@ -622,8 +805,7 @@ namespace World::Wui
 		m_UndoBytes -= entry.Erased.size() + entry.Inserted.size();
 		m_Text.replace(entry.Offset, entry.Inserted.size(), entry.Erased);
 		RebuildLines();
-		m_Caret = ClampOffset(entry.CaretBefore);
-		m_Anchor = ClampOffset(entry.AnchorBefore);
+		MapCursors(entry.Offset, entry.Inserted.size(), entry.Erased.size(), &entry, false);
 		m_CurrentState = entry.StateBefore;
 		m_DesiredColumn = -1;
 		m_UndoOpen = false;
@@ -640,8 +822,7 @@ namespace World::Wui
 		m_Redo.pop_back();
 		m_Text.replace(entry.Offset, entry.Erased.size(), entry.Inserted);
 		RebuildLines();
-		m_Caret = ClampOffset(entry.CaretAfter);
-		m_Anchor = ClampOffset(entry.AnchorAfter);
+		MapCursors(entry.Offset, entry.Erased.size(), entry.Inserted.size(), &entry, true);
 		m_CurrentState = entry.StateAfter;
 		m_DesiredColumn = -1;
 		m_UndoOpen = false;

@@ -243,10 +243,12 @@ float MaterialEditorPanel::DrawStudioTools(Wui::WuiContext& ctx, const Wui::WuiR
 	const bool secondRow = minSource + sceneWidth + 3.f * pitch > row.W + gap;
 	const float toolSpace = row.W - (secondRow ? 0.f : minSource + sceneWidth);
 	const int slots = std::max(1, static_cast<int>((toolSpace + gap) / pitch));
+	// Budget the geometry slot even for project models, so that changing
+	// the source cannot make the common tools slide across the viewport.
 	const int count = 4 + int(primitive) + int(inlinePage);
 	const bool fold = slots < count;
 	const int direct = fold ? slots - 1 : count;
-	const float buttonWidth = (direct + int(fold)) * pitch - gap;
+	const float buttonWidth = std::min(slots, 5 + int(inlinePage)) * pitch - gap;
 	const unsigned mask = unsigned(direct) | (unsigned(primitive) << 5) | (unsigned(secondRow) << 6)
 		| (unsigned(scene) << 7) | (unsigned(many) << 8) | (unsigned(inlinePage) << 9);
 	if (m_PreviewToolMask != mask)
@@ -254,12 +256,13 @@ float MaterialEditorPanel::DrawStudioTools(Wui::WuiContext& ctx, const Wui::WuiR
 		if (m_PreviewToolMask) ClosePreviewTools(ctx);
 		m_PreviewToolMask = mask;
 	}
-	const float sourceW = row.W - sceneWidth - (secondRow ? 0.f : buttonWidth + gap);
+	const float sourceRoom = row.W - sceneWidth - (secondRow ? 0.f : buttonWidth + gap);
+	const float sourceW = Wui::SelectorWidth(Wui::SelectorUse::PreviewModel, sourceRoom - pitch) + std::min(pitch, std::max(0.f, sourceRoom));
 	if (!m_ShaderMode)
 	{
 		DrawPreviewSource(ctx, { row.X, row.Y, std::max(1.f, sourceW), h }, theme);
 		if (scene)
-			DrawScenePreviewToggle(ctx, { row.X + row.W - sceneWidth + gap, row.Y, sceneWidth - gap, h }, host);
+			DrawScenePreviewToggle(ctx, { row.X + sourceW + (secondRow ? 0.f : (direct + int(fold)) * pitch) + gap, row.Y, sceneWidth - gap, h }, host);
 		else CloseLevelMenu(ctx);
 	}
 	float x = row.X + (m_ShaderMode || secondRow ? 0.f : sourceW + gap);
@@ -276,7 +279,7 @@ float MaterialEditorPanel::DrawStudioTools(Wui::WuiContext& ctx, const Wui::WuiR
 		bool enabled, bool marked, const StudioMenu& items)
 	{
 		if (index++ < direct)
-			StudioDropdown(ctx, theme, m_PanelId, next(), id, glyph, label, value, enabled, marked, items, m_ActivePreviewPopup, m_StudioKeyNavigation, m_StudioPointer);
+			StudioDropdown(ctx, theme, ViewId(), next(), id, glyph, label, value, enabled, marked, items, m_ActivePreviewPopup, m_StudioKeyNavigation, m_StudioPointer);
 		else overflow.insert(overflow.end(), items.begin(), items.end());
 	};
 	const auto tool = [&](const char* id, const char* glyph, const std::string& label, const std::string& hint,
@@ -298,12 +301,12 @@ float MaterialEditorPanel::DrawStudioTools(Wui::WuiContext& ctx, const Wui::WuiR
 		tool("material.preview.settings", "tune", tuneLabel, tuneLabel, m_PreviewInlineSettings, [&]{
 			m_PreviewInlineSettings = !m_PreviewInlineSettings;
 		});
+	tool("material.preview.frame", "locate", frameLabel, frameTip, false, frame);
 	if (primitive)
 		dropdown("material.preview.mesh", m_PreviewMesh == PreviewMesh::Sphere ? "sphere" : m_PreviewMesh == PreviewMesh::Cube ? "scene" : "plane",
 			meshLabel, shapes[int(m_PreviewMesh)].Label, true, false, shapes);
-	tool("material.preview.frame", "locate", frameLabel, frameTip, false, frame);
 	if (fold)
-		StudioDropdown(ctx, theme, m_PanelId, next(), "material.preview.more", "more",
+		StudioDropdown(ctx, theme, ViewId(), next(), "material.preview.more", "more",
 			Wui::Tr("panel.material.studio.more", "More preview tools"), {}, true, false, overflow, m_ActivePreviewPopup, m_StudioKeyNavigation, m_StudioPointer);
 	return secondRow ? pitch * 2.f : pitch;
 }

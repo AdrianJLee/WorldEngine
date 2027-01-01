@@ -91,7 +91,7 @@ namespace World
 		if (!valid || SyncLocalBinding(host))
 		{
 			if (valid) ClearPendingFieldInput();
-			CloseDocumentMenus(ctx, m_PanelId);
+			CloseDocumentMenus(ctx, ViewId());
 			RetireMaterialControls(ctx, true);
 			m_LocalGesture = 0;
 			if (m_ExtractOpen)
@@ -145,7 +145,7 @@ namespace World
 		if ((ToolbarCommand(ctx,HashId("material.local.save"),saveBox,"save",saveLabel,
 			saveLabel + " (Ctrl+S)\n" + host.GetOpenDocumentPath(), theme,writable) || save) && writable && !block)
 			host.SaveOpenScene();
-		DocumentMenu(ctx, theme, m_PanelId, "material.save.menu", arrow, saveOptions, saveOptions, {
+		DocumentMenu(ctx, theme, ViewId(), "material.save.menu", arrow, saveOptions, saveOptions, {
 			{ "material.local.extract", extractLabel, extractLabel + "\n" + label, writable, false, extract,
 				m_Path.empty() ? "copy" : "variant" }
 		});
@@ -160,7 +160,7 @@ namespace World
 				theme.TextMuted, theme.FontSizeSmall);
 			Tooltip(ctx, info, saveLabel + "\n" + host.GetOpenDocumentPath());
 		}
-		DocumentMenu(ctx, theme, m_PanelId, "material.actions", extra, more,
+		DocumentMenu(ctx, theme, ViewId(), "material.actions", extra, more,
 			more, {
 				{ "material.local.shared", Tr("material.local.shared","Open shared"), m_Path,
 					m_LocalBase && !m_Path.empty(), false, [&]{ host.OpenMaterialEditor(m_Path); }, "open" },

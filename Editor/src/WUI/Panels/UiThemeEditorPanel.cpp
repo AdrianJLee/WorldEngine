@@ -1,3 +1,4 @@
+#include "WUI/Common/EditorViewState.h"
 #include "WUI/Panels/UiThemeEditorPanel.h"
 #include "WUI/Panels/UiThemeDocumentSession.h"
 #include "WUI/Common/AssetReferenceField.h"
@@ -857,6 +858,19 @@ namespace World
 		: m_State(std::make_unique<State>(logicalPath)) {}
 	UiThemeEditorPanel::~UiThemeEditorPanel() = default;
 	const char* UiThemeEditorPanel::Id() const { return m_State->Panel.c_str(); }
+	std::string UiThemeEditorPanel::DocumentAssetPath() const { return m_State->Logical; }
+	bool UiThemeEditorPanel::RelocateDocument(const std::string& path)
+	{
+		auto& state = *m_State;
+		if (!state.Package && state.Draft.Loaded() && !state.Draft.Relocate(path, state.Error)) return false;
+		state.Logical = path;
+		state.Panel = "ui_theme:" + path;
+		state.Title = fs::u8path(path).filename().u8string();
+		state.Built = false;
+		state.Status.clear();
+		if (state.Package || !state.Draft.Loaded()) state.Load(false);
+		return true;
+	}
 	const char* UiThemeEditorPanel::Title() const { return m_State->Title.c_str(); }
 	bool UiThemeEditorPanel::HasUnsavedChanges() const { return m_State->Draft.Dirty(); }
 
@@ -1007,5 +1021,16 @@ namespace World
 		const Rect footer { rect.X + 8, bottom - 24, width, 20 };
 		Literal(ctx, footer, message, warning ? t.Warning : t.TextMuted, t.FontSizeSmall);
 		Readout(ctx, s.Id("status"), footer, Wui::Tr("panel.theme.status", "Theme status"), message);
+	}
+}
+
+namespace World
+{
+	void UiThemeEditorPanel::BindDocumentView(EditorViewState& view)
+	{
+		auto& s = *m_State;
+		view.Copy(s.Tab, s.CompactView, s.Scroll, s.Height, s.Type, s.CopyPath, s.PagePath, s.Page);
+		view.Fresh(s.DiscardRevision, s.PageError, s.PaintError, s.Screen, s.Motion,
+			s.PreviewRevision, s.PageRevision, s.Language, s.Built, s.LastPaint);
 	}
 }

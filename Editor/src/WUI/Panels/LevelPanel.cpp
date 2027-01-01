@@ -562,12 +562,15 @@ namespace World
 		}
 
 		{
-			const Wui::WuiRect comboRect { rect.X + 8.0f, y, rect.W - 16.0f, 22.0f };
+			const auto comboRect = Wui::SelectorRect({ rect.X + 8.0f, y, rect.W - 16.0f, 24.0f },
+				Wui::SelectorUse::Reference);
 			const std::string comboDisplayText = m_CachedOpenLevelIndex >= 0
 				? ("Current: " + m_Levels[static_cast<size_t>(m_CachedOpenLevelIndex)].Id)
 				: "Select Level to open...";
 			int selectedIdx = m_CachedOpenLevelIndex;
-			if (Wui::Combo(ctx, Wui::HashId("level.quick.combo"), comboRect, "", m_ComboItems, selectedIdx, theme, comboDisplayText))
+			const auto quickLabel = LevelText("快速切换关卡", "Quick switch level");
+			Wui::Tooltip(ctx, comboRect, quickLabel);
+			if (Wui::Combo(ctx, Wui::HashId("level.quick.combo"), comboRect, quickLabel, m_ComboItems, selectedIdx, theme, comboDisplayText))
 			{
 				if (selectedIdx >= 0 && selectedIdx < static_cast<int>(m_Levels.size()))
 				{
@@ -575,8 +578,7 @@ namespace World
 					pendingId = m_Levels[selectedIdx].Id;
 				}
 			}
-			Wui::Tooltip(ctx, comboRect, "(Quick switch level dropdown)");
-			y += 26.0f;
+			y += 28.0f;
 		}
 
 		{
@@ -590,11 +592,17 @@ namespace World
 
 		if (!m_Recovery.empty())
 		{
-			const Wui::WuiRect selector {rect.X + 8, y, std::max(0.f, rect.W - 100), 24};
-			Wui::Combo(ctx, Wui::HashId("level.delete.versions"), selector, "", m_RecoveryLabels, m_RecoveryIndex, theme);
+			const float available = std::max(0.f, rect.W - 16.f);
+			const float restoreW = std::min(80.f, available);
+			const bool stacked = available < restoreW + 4.f + 72.f;
+			const auto selector = Wui::SelectorRect({rect.X + 8, y, stacked ? available : available - restoreW - 4.f, 24},
+				Wui::SelectorUse::Reference);
+			Wui::Combo(ctx, Wui::HashId("level.delete.versions"), selector, LevelText("已删除的版本", "Deleted version"),
+				m_RecoveryLabels, m_RecoveryIndex, theme);
 			const auto& item = m_Recovery.at(static_cast<size_t>(m_RecoveryIndex));
 			const auto from = item.EntryPath.parent_path().parent_path();
-			const Wui::WuiRect restore {selector.X + selector.W + 4, y, 80, 24};
+			if (stacked) y += 28;
+			const Wui::WuiRect restore {stacked ? selector.X : selector.X + selector.W + 4, y, restoreW, 24};
 			if (Wui::ButtonEx(ctx, Wui::HashId("level.delete.restore"), restore, LevelText("恢复", "Restore"), theme,
 				!host.IsReadOnlyMode(), false, from.generic_u8string()))
 			{

@@ -941,5 +941,6 @@
   "panel.ui_designer.new.script.purpose": "编写行为逻辑和事件处理函数",
   "panel.ui_designer.new.script.example": "在这里处理按钮点击。在 .ui.luau 或 .wui 中定义界面布局。",
   "panel.ui_designer.new.project_pack.tip": "在内容浏览器中双击项目的 .wuipackage 清单，查看详情并安装。",
-  "panel.ui_designer.new.read_only": "请先停止运行或模拟，再创建或安装资产。"
+  "panel.ui_designer.new.read_only": "请先停止运行或模拟，再创建或安装资产。",
+  "panel.ui_designer.props.concurrent": "所选属性已在其他位置修改。再次按 Enter 覆盖，按 Esc 保留当前值。"
 }

@@ -14,6 +14,21 @@ namespace World
 	class ViewportHost : public PanelHost
 	{
 	public:
+		// Filled immediately before OnRender and consumed before binding another panel.
+		struct ViewportControls
+		{
+			std::string Id = "view";
+			bool SelectionLinked = true;
+			bool GameView = false;
+			bool InputTarget = false;
+			bool InputEnabled = false;
+			bool ToggleLink = false;
+			bool ToggleInput = false;
+			bool Activate = false;
+			Wui::WuiRect Toolbar {}, InputButton {};
+		};
+		ViewportControls& WorkspaceViewportControls() { return m_ViewportControls; }
+
 		virtual bool HasRenderedScene() const = 0;
 		virtual Ref<SceneRenderer>& GetSceneRenderer() = 0;
 		virtual void SetViewportState(bool focused, bool hovered, glm::vec2 size, glm::vec2 bounds[2]) = 0;
@@ -51,5 +66,7 @@ namespace World
 		virtual float GetFlySpeedScale() const = 0;
 		virtual float GetFlySpeedTimer() const = 0;
 		virtual bool IsFlyNavigating() const = 0;
+	private:
+		ViewportControls m_ViewportControls;
 	};
 }

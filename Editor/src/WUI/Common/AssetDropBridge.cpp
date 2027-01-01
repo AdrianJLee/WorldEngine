@@ -28,7 +28,8 @@ namespace World::Editor
 		target.Frame = m_Frame;
 		for (Target& existing : m_Targets)
 		{
-			if (existing.Owner == target.Owner && existing.Sink == target.Sink && existing.Key == target.Key)
+			if (existing.Window == window && existing.Owner == target.Owner && existing.Sink == target.Sink
+				&& existing.Key == target.Key && existing.PayloadPrefix == target.PayloadPrefix)
 			{
 				existing = std::move(target);
 				return;
@@ -71,6 +72,7 @@ namespace World::Editor
 			const bool valid = std::any_of(m_Targets.begin(), m_Targets.end(), [&](const Target& target) {
 				return target.Frame == m_Frame && target.Window == it->Window &&
 					target.Owner == owner && target.Sink == sink && target.Key == it->Key &&
+					(target.PayloadPrefix.empty() || it->Payload.rfind(target.PayloadPrefix, 0) == 0) &&
 					target.Contains(it->X, it->Y);
 			});
 			if (valid && out) *out = std::move(*it);

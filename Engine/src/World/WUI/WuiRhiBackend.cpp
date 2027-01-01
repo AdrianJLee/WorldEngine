@@ -2044,7 +2044,7 @@ namespace World::Wui
 				int windowWidth = 0, windowHeight = 0;
 				glfwGetCursorPos(window, &mouseX, &mouseY);
 				glfwGetWindowSize(window, &windowWidth, &windowHeight);
-				if (!(mouseX >= windowWidth - 102 && mouseY < 24))
+				if (!(mouseX >= windowWidth - 102.f * m_FrameScale && mouseY < 24.f * m_FrameScale))
 				{
 					const bool left = mouseX < border;
 					const bool right = mouseX >= windowWidth - border;

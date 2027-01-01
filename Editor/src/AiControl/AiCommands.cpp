@@ -736,156 +736,6 @@ namespace World
 			return state;
 		}
 
-		std::wstring Utf8ToWide(const std::string& text)
-		{
-			if (text.empty())
-				return {};
-			const int length = MultiByteToWideChar(CP_UTF8, 0, text.c_str(),
-				static_cast<int>(text.size()), nullptr, 0);
-			if (length <= 0)
-				return {};
-			std::wstring wide(static_cast<size_t>(length), L'\0');
-			MultiByteToWideChar(CP_UTF8, 0, text.c_str(), static_cast<int>(text.size()),
-				wide.data(), length);
-			return wide;
-		}
-
-		std::wstring ToLowerWide(std::wstring text)
-		{
-			std::transform(text.begin(), text.end(), text.begin(),
-				[](wchar_t c) { return static_cast<wchar_t>(towlower(c)); });
-			return text;
-		}
-
-		std::string WideToUtf8(const std::wstring& text)
-		{
-			if (text.empty())
-				return {};
-			const int length = WideCharToMultiByte(CP_UTF8, 0, text.c_str(),
-				static_cast<int>(text.size()), nullptr, 0, nullptr, nullptr);
-			if (length <= 0)
-				return {};
-			std::string utf8(static_cast<size_t>(length), '\0');
-			WideCharToMultiByte(CP_UTF8, 0, text.c_str(), static_cast<int>(text.size()),
-				utf8.data(), length, nullptr, nullptr);
-			return utf8;
-		}
-
-		std::string TitleHintForPanel(const std::string& panel)
-		{
-			std::string hint = panel;
-			const size_t colon = hint.find(':');
-			if (colon != std::string::npos)
-				hint = hint.substr(colon + 1);
-			const size_t slash = hint.find_last_of("/\\");
-			if (slash != std::string::npos)
-				hint = hint.substr(slash + 1);
-			const size_t dot = hint.find_last_of('.');
-			if (dot != std::string::npos && dot > 0)
-				hint = hint.substr(0, dot);
-			return hint;
-		}
-
-		struct ProcessWindow
-		{
-			HWND Handle = nullptr;
-			std::wstring Title;
-			int Width = 0;
-			int Height = 0;
-			bool Decorated = false;
-		};
-
-		BOOL CALLBACK CollectProcessWindow(HWND hwnd, LPARAM context)
-		{
-			auto* windows = reinterpret_cast<std::vector<ProcessWindow>*>(context);
-			DWORD pid = 0;
-			GetWindowThreadProcessId(hwnd, &pid);
-			if (pid != GetCurrentProcessId())
-				return TRUE;
-			wchar_t className[64] = {};
-			if (GetClassNameW(hwnd, className, 64) <= 0 || wcsncmp(className, L"GLFW", 4) != 0)
-				return TRUE;
-			RECT client {};
-			if (!GetClientRect(hwnd, &client))
-				return TRUE;
-			const int width = client.right - client.left;
-			const int height = client.bottom - client.top;
-			if (width < 8 || height < 8)
-				return TRUE;
-			wchar_t title[512] = {};
-			GetWindowTextW(hwnd, title, 512);
-			const LONG style = GetWindowLongW(hwnd, GWL_STYLE);
-			windows->push_back(ProcessWindow { hwnd, title, width, height, (style & WS_CAPTION) != 0 });
-			return TRUE;
-		}
-
-		std::vector<ProcessWindow> CollectProcessWindows()
-		{
-			std::vector<ProcessWindow> windows;
-			EnumWindows(&CollectProcessWindow, reinterpret_cast<LPARAM>(&windows));
-			return windows;
-		}
-
-		HWND MainWindowHandle()
-		{
-			if (!Application::HasInstance())
-				return nullptr;
-			// Frameless and pooled auxiliary windows can have identical dimensions.
-			// Use the actual owner of the main WUI mount, never enumeration order.
-			const HWND main = static_cast<HWND>(Application::Get().GetWindow().GetPlatformWindowHandle());
-			return main && IsWindow(main) ? main : nullptr;
-		}
-
-		HWND ResolveInjectionWindow(const std::string& windowKey, const std::string& titleOverride,
-			std::string* error)
-		{
-			if (windowKey.empty() || windowKey == "main")
-			{
-				if (HWND main = MainWindowHandle())
-					return main;
-				if (error) *error = "main window is not available";
-				return nullptr;
-			}
-			if (windowKey.rfind("float:", 0) != 0)
-			{
-				if (error) *error = "unknown window '" + windowKey + "' (expected main or float:<panel>)";
-				return nullptr;
-			}
-			const HWND main = MainWindowHandle();
-			std::vector<ProcessWindow> candidates;
-			for (const ProcessWindow& window : CollectProcessWindows())
-				if (window.Handle != main)
-					candidates.push_back(window);
-			if (candidates.empty())
-			{
-				if (error)
-					*error = "no independent window is open for '" + windowKey
-						+ "' ";
-				return nullptr;
-			}
-			const std::wstring hint = ToLowerWide(Utf8ToWide(
-				titleOverride.empty() ? TitleHintForPanel(windowKey.substr(6)) : titleOverride));
-			std::vector<const ProcessWindow*> matched;
-			if (!hint.empty())
-				for (const ProcessWindow& candidate : candidates)
-					if (ToLowerWide(candidate.Title).find(hint) != std::wstring::npos)
-						matched.push_back(&candidate);
-			if (matched.size() == 1)
-				return matched.front()->Handle;
-			if (hint.empty() && candidates.size() == 1)
-				return candidates.front().Handle;
-			if (error)
-			{
-				*error = matched.empty()
-					? ("no independent window matches '" + windowKey + "'; open windows:")
-					: ("cannot tell which independent window '" + windowKey
-						+ "' is: pass title=<>; open windows:");
-				for (const ProcessWindow& candidate : candidates)
-					*error += " [" + WideToUtf8(candidate.Title) + "]";
-			}
-			return nullptr;
-		}
-
 		bool ParseMouseButton(const std::string& text, int fallback, int* out, std::string* error)
 		{
 			if (text.empty())
@@ -900,13 +750,6 @@ namespace World
 			return false;
 		}
 
-		glm::vec2 ToPhysicalPixels(const glm::vec2& designUnits)
-		{
-			const float scale = Wui::UiScale() > 0.0f ? Wui::UiScale() : 1.0f;
-			return designUnits * scale;
-		}
-
-		//
 		bool PostMouseMessage(HWND hwnd, UINT message, WPARAM wparam, const glm::vec2& physical,
 			std::string* error = nullptr)
 		{
@@ -1099,6 +942,7 @@ namespace World
 		addCmd("ui.type", "Type text into an editable UI widget.", CommandEffect::Exec, CommandScope::EditorOnly, "{\"type\":\"object\",\"properties\":{\"kind\":{\"type\":\"string\"},\"panel\":{\"type\":\"string\"},\"window\":{\"type\":\"string\"},\"text\":{\"type\":\"string\"}}}");
 		addCmd("ui.key", "Inject a virtual key event into UI.", CommandEffect::Exec, CommandScope::EditorOnly, "{\"type\":\"object\",\"properties\":{\"kind\":{\"type\":\"string\"},\"panel\":{\"type\":\"string\"},\"window\":{\"type\":\"string\"},\"key\":{\"type\":\"string\"}}}");
 		addCmd("ui.tree", "Dump the accessibility tree hierarchy for a window.", CommandEffect::Read, CommandScope::EditorOnly, "{\"type\":\"object\",\"properties\":{\"window\":{\"type\":\"string\"}}}");
+		addCmd("ui.workspace", "Manage workspace views, docking and window lifecycle.", CommandEffect::Write, CommandScope::EditorOnly);
 		addCmd("ui.windows", "List all active windows and accessibility roots.", CommandEffect::Read, CommandScope::EditorOnly);
 		addCmd("ui.resize", "Resize window or viewport.", CommandEffect::Write, CommandScope::EditorOnly, "{\"type\":\"object\",\"properties\":{\"width\":{\"type\":\"number\"},\"height\":{\"type\":\"number\"}}}");
 		addCmd("ui.toggle", "Toggle an expandable panel or section.", CommandEffect::Write, CommandScope::EditorOnly);
@@ -1271,6 +1115,12 @@ namespace World
 			if (!node)
 			{
 				message = "no matching ui node (id/label); call ui.tree first";
+				return nullptr;
+			}
+			auto* native = m_Shell.WorkspaceNativeWindow(node->Window);
+			if (!native || !native->CanPresent() || !m_Shell.MatchesWindowGeneration(node->Window, arg("generation")))
+			{
+				message = "Window unavailable or replaced. Refresh ui.windows and ui.tree";
 				return nullptr;
 			}
 			if (!node->Visible || !node->Interactive || !node->Enabled)
@@ -1553,6 +1403,17 @@ namespace World
 			result = Wui::WuiAccessibility::Get().Serialize();
 			return true;
 		}
+		if (cmd == "ui.workspace")
+		{
+			const auto operation = arg("op");
+			if (!m_Shell.MatchesWindowGeneration(arg("panel"), arg("generation")) ||
+				!m_Shell.MatchesWindowGeneration(arg("target"), arg("targetGeneration")))
+			{ error = "Workspace generation changed. Refresh ui.windows"; return false; }
+			if (operation == "exit" || !m_Shell.WorkspaceCommand(operation, arg("panel"), arg("target"), &result))
+			{ error = "Invalid workspace command, unavailable target or active modal"; return false; }
+			if (result.empty()) result = operation;
+			return true;
+		}
 		if (cmd == "ui.windows")
 		{
 			result = m_Shell.AiWindowRectsJson();
@@ -1615,6 +1476,9 @@ namespace World
 				windowKey = node->Window;
 			}
 			const float delta = args.count("delta") ? std::strtof(arg("delta").c_str(), nullptr) : 1.0f;
+			auto* wheelWindow = m_Shell.WorkspaceNativeWindow(windowKey);
+			if (!wheelWindow || !wheelWindow->CanPresent() || !m_Shell.MatchesWindowGeneration(windowKey, arg("generation")))
+			{ error = "Unknown or unavailable workspace"; return false; }
 			Wui::WuiScriptedInput::Get().QueueWheel(windowKey, position, delta);
 			result = "queued wheel " + std::to_string(delta) + " at ("
 				+ std::to_string(static_cast<int>(position.x)) + "," + std::to_string(static_cast<int>(position.y))
@@ -1632,7 +1496,11 @@ namespace World
 			const std::string windowKey = args.count("window") ? arg("window")
 				: (mouse.Window.empty() ? std::string("main") : mouse.Window);
 			std::string resolveError;
-			HWND hwnd = ResolveInjectionWindow(windowKey, arg("title"), &resolveError);
+			if (!m_Shell.MatchesWindowGeneration(windowKey, arg("generation")))
+			{ error = "Stale workspace generation"; return false; }
+			auto* workspace = m_Shell.WorkspaceNativeWindow(windowKey);
+			HWND hwnd = workspace ? static_cast<HWND>(workspace->GetPlatformWindowHandle()) : nullptr;
+			if (!hwnd) resolveError = "Unknown or closed workspace: " + windowKey;
 			if (!hwnd)
 			{
 				error = resolveError;
@@ -1660,7 +1528,7 @@ namespace World
 				error = "ui.mouse." + action + " needs x/y (design units, window client coords)";
 				return false;
 			}
-			const glm::vec2 physical = ToPhysicalPixels(position);
+			const glm::vec2 physical = position * Wui::WindowUiScale(hwnd);
 			const std::string where = "(" + std::to_string(static_cast<int>(position.x)) + ","
 				+ std::to_string(static_cast<int>(position.y)) + ") design ≈ ("
 				+ std::to_string(static_cast<int>(physical.x)) + ","

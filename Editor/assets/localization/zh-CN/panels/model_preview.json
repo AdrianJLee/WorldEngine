@@ -497,5 +497,7 @@
   "panel.model.overlay.lod_stats": "{lod} · {tris} 个三角形 · {verts} 个顶点",
   "panel.model.compact.preview": "预览",
   "panel.model.compact.details": "详情",
-  "panel.model.compact.playback": "播放控制"
+  "panel.model.compact.playback": "播放控制",
+  "panel.model.skeleton.name_changed": "节点名称已在其他位置修改。再次按 Enter 覆盖，按 Esc 保留当前值。",
+  "panel.model.skeleton.name_pending": "删除插槽前，请先提交或取消节点名称编辑。"
 }

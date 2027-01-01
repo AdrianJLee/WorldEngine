@@ -29,10 +29,12 @@ namespace World
 		std::vector<std::string> m_RowPrefabTips;
 		std::unordered_set<uint32_t> m_Collapsed;
 		uint64_t m_LastTreeSignature = 0;
-		const Scene* m_LastTreeScene = nullptr;
+		std::weak_ptr<Scene> m_LastTreeScene;
 		std::string m_LastOrderKey;
 		std::string m_Search;
 		Entity m_Context;
+		Entity m_DragOwner;
+		std::string m_DragPayload;
 		Entity m_PendingDropHandle;
 		uint32_t m_PendingDropSource = static_cast<uint32_t>(static_cast<entt::entity>(entt::null));
 		uint32_t m_PendingDropZone = 1;

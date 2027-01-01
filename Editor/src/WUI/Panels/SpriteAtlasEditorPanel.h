@@ -13,6 +13,9 @@ namespace World
 {
 	class SpriteAtlasEditorPanel final : public EditorPanel
 	{
+		friend class EditorDocumentSession;
+		void BindDocumentView(class EditorViewState& view);
+
 	public:
 		explicit SpriteAtlasEditorPanel(std::string logicalPath);
 		~SpriteAtlasEditorPanel() override = default;
@@ -66,6 +69,7 @@ namespace World
 		int m_SelectedIndex { -1 };
 		bool m_Dirty { false };
 		uint64_t m_Revision = 0;
+		uint64_t m_ViewRevision = 0;
 		void MarkEdited() { ++m_Revision; m_Dirty = true; }
 		void ResetAfterLoad();
 		enum class PendingUse { None, Place, Animation };

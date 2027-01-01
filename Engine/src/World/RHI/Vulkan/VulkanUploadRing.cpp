@@ -121,24 +121,28 @@ namespace World::Rhi::Vulkan
 
 	bool VulkanUploadRing::TryRecycle(Segment& segment)
 	{
-		if (segment.Dirty)
+		if (m_Device.IsDeviceLost() || segment.Dirty)
 			return false;
 		if (!segment.Submitted)
 			return true;
 
 		VkFence guard = segment.GuardFence ? segment.GuardFence : segment.OwnFence;
-		if (guard == VK_NULL_HANDLE)
-			return true;
-		if (vkGetFenceStatus(m_Device.GetNativeDevice(), guard) != VK_SUCCESS)
+		if (!guard) return false;
+		const auto status = vkGetFenceStatus(m_Device.GetNativeDevice(), guard);
+		if (status == VK_ERROR_DEVICE_LOST) m_Device.NotifyDeviceLost("upload-ring fence status");
+		if (status != VK_SUCCESS)
 			return false;
 
-		if (segment.OwnFence)
-			vkResetFences(m_Device.GetNativeDevice(), 1, &segment.OwnFence);
-		if (segment.Cmd)
-			vkResetCommandBuffer(segment.Cmd, 0);
-		segment.Submitted = false;
-		segment.GuardFence = segment.OwnFence;
-		segment.Offset = 0;
+		// A mip chain can span several segments in one submission. Retire
+		// all borrowers before the submitting segment reuses its own fence.
+		// Reset only when a new submission is about to use the fence.
+		for (auto& borrowed : m_Segments)
+			if (borrowed.Submitted && borrowed.GuardFence == guard)
+			{
+				borrowed.Submitted = false;
+				borrowed.GuardFence = borrowed.OwnFence;
+				borrowed.Offset = 0;
+			}
 		return true;
 	}
 
@@ -155,6 +159,7 @@ namespace World::Rhi::Vulkan
 			}
 		}
 
+		if (m_Device.IsDeviceLost()) return m_Segments[m_Current];
 		if (m_Segments.size() < m_MaxSegments)
 		{
 			Segment fresh;
@@ -179,20 +184,14 @@ namespace World::Rhi::Vulkan
 			}
 		Segment& stalled = m_Segments[stallIndex];
 		VkFence guard = stalled.GuardFence ? stalled.GuardFence : stalled.OwnFence;
-		if (guard)
-			vkWaitForFences(m_Device.GetNativeDevice(), 1, &guard, VK_TRUE, UINT64_MAX);
+		if (!stalled.Submitted || !guard) return stalled;
+		const auto status = vkWaitForFences(m_Device.GetNativeDevice(), 1, &guard, VK_TRUE, UINT64_MAX);
+		if (status == VK_ERROR_DEVICE_LOST) m_Device.NotifyDeviceLost("upload-ring stall");
+		if (status != VK_SUCCESS || !TryRecycle(stalled)) return stalled;
 		if (std::getenv("WLD_UPLOAD_RING_TRACE"))
 			WLD_CORE_INFO("[upload-ring] stall on segment {0} cmd={1} fence={2} guard={3}",
 				stallIndex, reinterpret_cast<uint64_t>(stalled.Cmd),
 				reinterpret_cast<uint64_t>(stalled.OwnFence), reinterpret_cast<uint64_t>(guard));
-		if (stalled.OwnFence)
-			vkResetFences(m_Device.GetNativeDevice(), 1, &stalled.OwnFence);
-		if (stalled.Cmd)
-			vkResetCommandBuffer(stalled.Cmd, 0);
-		stalled.Submitted = false;
-		stalled.Dirty = false;
-		stalled.GuardFence = stalled.OwnFence;
-		stalled.Offset = 0;
 		m_Current = stallIndex;
 		m_StallCount++;
 		WLD_CORE_WARN("[upload-ring] all {0} segments in flight; stalled on oldest (bytes={1})",
@@ -203,12 +202,13 @@ namespace World::Rhi::Vulkan
 	VulkanUploadAllocation VulkanUploadRing::Allocate(uint64_t size, uint64_t alignment)
 	{
 		VulkanUploadAllocation allocation;
-		if (size == 0 || m_Segments.empty())
+		if (size == 0 || m_Segments.empty() || m_Device.IsDeviceLost())
 			return allocation;
 
 		Segment* segment = &m_Segments[m_Current];
 		if (segment->Submitted || AlignUp(segment->Offset, alignment) + size > segment->Capacity)
 			segment = &Advance(size);
+		if (m_Device.IsDeviceLost() || segment->Submitted) return allocation;
 
 		const uint64_t offset = AlignUp(segment->Offset, alignment);
 		if (offset + size > segment->Capacity)
@@ -230,14 +230,14 @@ namespace World::Rhi::Vulkan
 
 	bool VulkanUploadRing::Submit(const std::function<void(VkCommandBuffer)>& record)
 	{
-		if (!record || !m_Pool || m_Segments.empty())
+		if (!record || !m_Pool || m_Segments.empty() || m_Device.IsDeviceLost())
 			return false;
 
 		if (m_Segments[m_Current].Submitted)
 			Advance(0);
 
 		Segment& segment = m_Segments[m_Current];
-		if (!segment.Cmd)
+		if (!segment.Cmd || segment.Submitted || m_Device.IsDeviceLost())
 			return false;
 
 		VkCommandBufferBeginInfo beginInfo{};
@@ -265,7 +265,7 @@ namespace World::Rhi::Vulkan
 		{
 			WLD_CORE_ERROR("[RHI-VK] vkQueueSubmit failed in upload-ring result={0}", static_cast<int>(submitResult));
 			if (submitResult == VK_ERROR_DEVICE_LOST)
-				m_Device.LogDeviceFault("upload-ring");
+				m_Device.NotifyDeviceLost("upload-ring");
 			return false;
 		}
 		m_SubmitCount++;
@@ -289,14 +289,15 @@ namespace World::Rhi::Vulkan
 
 	void VulkanUploadRing::WaitAll()
 	{
-		if (!m_Device.GetNativeDevice())
+		if (!m_Device.GetNativeDevice() || m_Device.IsDeviceLost())
 			return;
 		for (Segment& segment : m_Segments)
 		{
-			if (segment.Submitted && segment.OwnFence)
+			if (segment.Submitted && segment.GuardFence)
 			{
-				vkWaitForFences(m_Device.GetNativeDevice(), 1, &segment.OwnFence, VK_TRUE, UINT64_MAX);
-				vkResetFences(m_Device.GetNativeDevice(), 1, &segment.OwnFence);
+				const auto status = vkWaitForFences(m_Device.GetNativeDevice(), 1, &segment.GuardFence, VK_TRUE, UINT64_MAX);
+				if (status == VK_ERROR_DEVICE_LOST) m_Device.NotifyDeviceLost("upload-ring drain");
+				if (status != VK_SUCCESS) return;
 				segment.Submitted = false;
 			}
 			segment.Dirty = false;

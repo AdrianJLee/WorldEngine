@@ -571,6 +571,7 @@ namespace World::Wui
 			for (const PanelId& panel : node.Panels)
 				panels.Array.push_back(JsonValue::MakeString(panel));
 			object.Object.push_back({ "panels", std::move(panels) });
+			if (!node.GroupId.empty()) object.Object.push_back({ "group_id", JsonValue::MakeString(node.GroupId) });
 			object.Object.push_back({ "active", JsonValue::MakeNumber(static_cast<double>(node.Active)) });
 			*out = std::move(object);
 			return true;
@@ -658,6 +659,7 @@ namespace World::Wui
 		if (type == "tabs")
 		{
 			out->Type = DockNode::Type::Tabs;
+			if (const auto* group = value.Find("group_id")) out->GroupId = group->AsString();
 			const JsonValue* panels = value.Find("panels");
 			if (!panels || panels->type != JsonValue::Type::Array)
 			{

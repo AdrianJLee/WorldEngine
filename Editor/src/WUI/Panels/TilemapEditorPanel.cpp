@@ -1,4 +1,5 @@
 #include "wldpch.h"
+#include "WUI/Common/EditorViewState.h"
 #include "WUI/Panels/SpriteAssetSafety.h"
 #include "WUI/Panels/MaterialEditorPanel_DraftIO.h"
 #include "WUI/Common/AssetSearchIndex.h"
@@ -632,7 +633,7 @@ namespace World
 		const Wui::WuiRect atlasFieldRect { fieldX, lY, fieldW, 24 };
 		Editor::AssetFieldOptions atlasOptions;
 		atlasOptions.Extensions = ".watlas";
-		atlasOptions.Owner = m_PanelId + "/atlas";
+		atlasOptions.Owner = ctx.PanelId() + "/atlas";
 		atlasOptions.AllowClear = m_ActiveRuleTilePath.empty();
 		atlasOptions.Tooltip = Wui::Tr("panel.tilemap.atlas.tip", "The atlas must provide all painted tiles and rule outputs. Clear external rules before unlinking it.");
 		std::shared_ptr<TextureAtlas> validatedAtlas;
@@ -749,7 +750,7 @@ namespace World
 		std::shared_ptr<RuleTile> validatedRule;
 		Editor::AssetFieldOptions ruleOptions;
 		ruleOptions.Extensions = ".wruletile";
-		ruleOptions.Owner = m_PanelId + "/rules/" + m_EditAtlasPath;
+		ruleOptions.Owner = ctx.PanelId() + "/rules/" + m_EditAtlasPath;
 		ruleOptions.EmptyLabel = Wui::Tr("panel.tilemap.rule.local", "Local 3x3 rules");
 		ruleOptions.Tooltip = Wui::Tr("panel.tilemap.rule.tip", "Use a rule tile for this atlas, or clear it to edit local 3x3 rules.");
 		ruleOptions.ValidateCommit = [this, &validatedRule](const std::string& path)
@@ -1396,5 +1397,17 @@ namespace World
 			stats, theme.TextMuted, theme.FontSizeCaption);
 		Wui::LiteralLabel(ctx, { rightCol.X + 8, rightCol.Y + rightCol.H - 24, rightCol.W - 16, 20 },
 			m_StatusFeedback.empty() ? hint : m_StatusFeedback, theme.TextMuted, theme.FontSizeCaption);
+	}
+}
+
+namespace World
+{
+	void TilemapEditorPanel::BindDocumentView(EditorViewState& view)
+	{
+		view.Copy(m_BodyScroll, m_SelectedTileId, m_ActiveTool, m_PaintSolid, m_ShowCollisionOverlay,
+			m_AutoTileMode, m_ActiveRuleTile, m_RuleSlotTiles, m_ActiveRuleTilePath, m_Zoom, m_PanX,
+			m_PanY, m_PaletteScrollY);
+		view.Fresh(m_IsPanning, m_PanStartMouse, m_PanStartPanX, m_PanStartPanY, m_HasRectStart,
+			m_RectStartX, m_RectStartY, m_ChooseVersion);
 	}
 }

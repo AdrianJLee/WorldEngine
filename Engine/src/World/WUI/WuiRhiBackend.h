@@ -38,6 +38,14 @@ namespace World::Wui
 			s_Input.PeekFrame(out, viewport, 0.0f);
 		}
 
+		// Peek the same events the floating shell will consume in BeginFrame.
+		void PeekWindowInput(WuiInputState& out, glm::vec2 viewport, bool focused)
+		{
+			if (!focused)
+				m_LocalInput.Reset();
+			m_LocalInput.PeekFrame(out, viewport, 0.0f);
+		}
+
 		void UseLocalInput(glm::vec2 viewport);
 		void SetViewportSize(glm::vec2 viewport)
 		{

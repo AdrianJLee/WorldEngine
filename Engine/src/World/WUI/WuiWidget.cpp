@@ -379,7 +379,8 @@ namespace World::Wui
 		std::vector<std::string> empty;
 		const std::vector<std::string>& options = Options ? *Options : empty;
 		int selected = Selected ? *Selected : -1;
-		Combo(context.Context(), Id(), m_Rect, Label, options, selected, Theme ? *Theme : WuiDefaultTheme());
+		Combo(context.Context(), Id(), m_Rect, Label, options, selected, Theme ? *Theme : WuiDefaultTheme(),
+			{}, false, SelectorUse::Fill);
 		if (Selected)
 			*Selected = selected;
 	}
@@ -523,6 +524,34 @@ namespace World::Wui
 		return { constraints.MinW, std::max(constraints.MinH, FontSize + 6.0f) };
 	}
 
+	namespace
+	{
+		struct ListRowEvents
+		{
+			uint64_t Frame = 0, Mount = 0;
+			std::vector<std::pair<WuiId, WuiTargetInput>> Gestures;
+		};
+
+		ListRowEvents& RowEvents(WuiContext& ctx)
+		{
+			auto& events = ctx.Persist<ListRowEvents>(HashId("wui.list-row.pointer-events"), {});
+			if (events.Frame != ctx.Frame() || events.Mount != ctx.Mount())
+			{
+				events.Frame = ctx.Frame();
+				events.Mount = ctx.Mount();
+				events.Gestures.clear();
+			}
+			return events;
+		}
+	}
+
+	WuiTargetInput WuiListRow::PointerInput(WuiContext& ctx) const
+	{
+		for (const auto& entry : RowEvents(ctx).Gestures)
+			if (entry.first == Id()) return entry.second;
+		return {};
+	}
+
 	void WuiListRow::Paint(WuiPaintContext& context)
 	{
 		EnsureInstanceId();
@@ -556,8 +585,11 @@ namespace World::Wui
 			WuiAccessibility::Get().Register(node);
 		}
 		PaintFocusRing(context);
-		if (ctx.RouteTarget(Id(), m_Rect, "list-row", WuiTargetIntent::Activate, !Disabled,
-			HashId(AccessValue.c_str())).Activated && OnClick)
+		const auto input = ctx.RouteTarget(Id(), m_Rect, "list-row", WuiTargetIntent::Activate, !Disabled,
+			HashId(AccessValue.c_str()));
+		if (input.Pressed || input.Held || input.Released || input.Cancelled)
+			RowEvents(ctx).Gestures.emplace_back(Id(), input);
+		if (input.Activated && OnClick)
 			ctx.QueueCommand(OnClick);
 	}
 

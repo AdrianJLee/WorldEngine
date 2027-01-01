@@ -5,6 +5,7 @@
 #include "World/Gameplay/Runtime/GameApp.h"
 
 #include "World/Core/Log.h"
+#include "World/Core/EngineHostMode.h"
 #include "World/Core/Input.h"
 #include "World/Core/Timestep.h"
 #include "World/Asset/ProjectMount.h"
@@ -18,6 +19,7 @@
 #include "World/Events/MouseEvent.h"
 #include "World/Script/Runtime/ScriptEngine.h"
 #include "World/Script/Runtime/ScriptingSettings.h"
+#include "World/WUI/WuiContext.h"
 #include "World/WUI/WuiRhiBackend.h"
 
 #include <GLFW/glfw3.h>
@@ -28,6 +30,9 @@
 #include <fstream>
 #include <iomanip>
 #include <locale>
+#include <stdexcept>
+#include <thread>
+#include <utility>
 
 
 namespace World
@@ -97,6 +102,11 @@ namespace World
 				WLD_CORE_WARN("WLD_WINDOW_SIZE ignored (expected \"WxH\", got '{0}')", sizeEnv);
 		}
 		m_Window = std::unique_ptr<Window>(Window::Create(WindowProps(name, windowWidth, windowHeight)));
+		if (!m_Window)
+		{
+			s_Instance = nullptr;
+			throw std::runtime_error("Could not create the application window");
+		}
 		m_Title = name;
 
 		m_Window->SetEventCallback(WLD_BIND_EVENT_FN(Application::OnEvent));
@@ -130,21 +140,58 @@ namespace World
 			return;
 		int x = 0, y = 0;
 		m_Window->GetPosition(&x, &y);
-		const uint32_t width = m_Window->GetWidth();
-		const uint32_t height = m_Window->GetHeight();
+		uint32_t width = m_Window->GetWidth();
+		uint32_t height = m_Window->GetHeight();
 		const bool frameless = m_Window->IsFrameless();
 		const bool vsync = m_Window->IsVsync();
+		const auto key = m_Window->GetWindowKey();
+		const bool minimized = m_Window->IsMinimized();
+#ifdef WLD_PLATFORM_WINDOWS
+		WINDOWPLACEMENT placement {};
+		placement.length = sizeof(placement);
+		const bool restorePlacement = (minimized || m_Window->IsMaximized()) &&
+			GetWindowPlacement(static_cast<HWND>(m_Window->GetPlatformWindowHandle()), &placement);
+		if (restorePlacement)
+		{
+			const RECT& normal = placement.rcNormalPosition;
+			x = normal.left;
+			y = normal.top;
+			width = static_cast<uint32_t>(std::max<LONG>(1, normal.right - normal.left));
+			height = static_cast<uint32_t>(std::max<LONG>(1, normal.bottom - normal.top));
+		}
+#endif
 
-		m_Window.reset();
-		m_Window = std::unique_ptr<Window>(Window::Create(
-			WindowProps(m_Title, width, height, frameless)));
+		auto replacement = std::unique_ptr<Window>(Window::Create(
+			WindowProps(m_Title, std::max(1u, width), std::max(1u, height), frameless)));
+		if (!replacement)
+		{
+			WLD_CORE_ERROR("Window recreation failed, retaining the original share root");
+			m_Window->MakeCurrent();
+			return;
+		}
+		// A backend switch recreates the auxiliary hosts later in this
+		// same layer update. Keep their original GL share root alive until
+		// the layer has finished replacing all visible and parked windows.
+		m_Window->SetEventCallback({});
+		m_Window->SetCursorLocked(false);
+		m_Window->SetVisible(false);
+		m_RetiringRoot = std::move(m_Window);
+		m_Window = std::move(replacement);
+		m_Window->SetWindowKey(key);
 		m_Window->SetEventCallback(WLD_BIND_EVENT_FN(Application::OnEvent));
 		m_Window->SetVsync(vsync);
 		if (frameless)
 			m_Window->SetFrameless(true);
 		m_Window->SetPosition(x, y);
+#ifdef WLD_PLATFORM_WINDOWS
+		if (restorePlacement && !m_MainWindowDormant && m_Window->CanPresent() &&
+			IsWindowVisible(static_cast<HWND>(m_Window->GetPlatformWindowHandle())))
+			SetWindowPlacement(static_cast<HWND>(m_Window->GetPlatformWindowHandle()), &placement);
+#endif
+		m_Minimized = m_Window->IsMinimized();
 		m_Window->MakeCurrent();
-		Renderer::OnWindowResize(width, height);
+		if (!m_Minimized)
+			Renderer::OnWindowResize(m_Window->GetWidth(), m_Window->GetHeight());
 		WLD_CORE_INFO("Main window recreated for backend '{0}'", Renderer::GetBackendName());
 	}
 
@@ -153,9 +200,12 @@ namespace World
 		if (m_Shutdown) return;
 		m_Shutdown = true;
 		m_Running = false;
+		m_Window->MakeCurrent();
 		Renderer::WaitForGpu();
 		// OnDetach releases scene instances and joins layer-owned work first.
 		m_LayerStack.DetachAll();
+		m_RetiringRoot.reset();
+		m_Window->MakeCurrent();
 		// Run the allocator resets while their Lua state and graphics context
 		// are still alive.
 		if (m_EngineAllocator) m_EngineAllocator->Reset();
@@ -221,8 +271,13 @@ namespace World
 
 			m_LastFrameTime = time;
 
-			if (!IsMinimized())
+			// A restore or close request must reach the shell even when all
+			// work windows were suspended at the previous event pump.
+			m_ServingWindowEvent = std::exchange(m_WindowEventPending, false);
+			const bool presentMain = !m_MainWindowDormant && !m_Minimized && m_Window->CanPresent();
+			if (ShouldUpdateLayers())
 			{
+				m_Window->MakeCurrent();
 				static const bool frameTrace = [] {
 					const char* env = std::getenv("WLD_FRAME_TRACE");
 					return env && env[0] != '\0' && env[0] != '0';
@@ -246,6 +301,13 @@ namespace World
 					if (sample) sample->Update = glfwGetTime();
 					for (Layer* layer : m_LayerStack)
 					{
+						// The editor recovers through its backend change path.
+						// A standalone game cannot recreate its renderer in place.
+						if (Renderer::IsDeviceLost() && !EngineEnvironment::IsEditor())
+						{
+							Close();
+							break;
+						}
 						tracePhase(("OnUpdate " + std::string(layer->GetName())).c_str());
 						layer->OnUpdate(timestep);
 					}
@@ -256,6 +318,7 @@ namespace World
 					if (sample) sample->Ui = glfwGetTime();
 					for (Layer* layer : m_LayerStack)
 					{
+						if (Renderer::IsDeviceLost()) break;
 						tracePhase(("OnUiFrame " + std::string(layer->GetName())).c_str());
 						layer->OnUiFrame();
 					}
@@ -272,6 +335,8 @@ namespace World
 				{
 					WLD_TRACE_SCOPE("Renderer.EndFrame");
 					Renderer::EndFrame();
+					if (Renderer::IsDeviceLost() && !EngineEnvironment::IsEditor())
+						Close();
 				}
 			}
 			else
@@ -288,8 +353,15 @@ namespace World
 				}
 			}
 
+			m_RetiringRoot.reset();
 			if (sample) sample->Window = glfwGetTime();
+			m_ServingWindowEvent = false;
 			m_Window->OnUpdate();
+			// The event pump can hide or minimize a window synchronously.
+			// Do not swap a stale back buffer on the frame of a restore.
+			if (presentMain && !m_MainWindowDormant && !m_Minimized &&
+				Renderer::GetAPI() == RendererAPI::API::OpenGL)
+				m_Window->SwapBuffers();
 			// This delimits the main window pump (including a non-minimized
 			// OpenGL swap). Vulkan may return from presentation on a later frame.
 			if (sample) sample->WindowReturnUs = std::chrono::duration_cast<std::chrono::microseconds>(
@@ -299,7 +371,17 @@ namespace World
 			FrameArena::ResetAll();
 
 			Profiling::Telemetry::EndFrame();
-			FrameScheduling::EndFrame(IsMinimized());
+			const bool suspended = !ShouldUpdateLayers();
+			FrameScheduling::EndFrame(suspended);
+			if (suspended && m_Running)
+			{
+#ifdef WLD_PLATFORM_WINDOWS
+				// Wake for any work window without pumping events a second time.
+				MsgWaitForMultipleObjectsEx(0, nullptr, 16, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+#else
+				std::this_thread::sleep_for(std::chrono::milliseconds(16));
+#endif
+			}
 
 			if (s_JobStatsEnabled)
 			{
@@ -324,6 +406,7 @@ namespace World
 		// while RecreateWindow is between the old and new native handles.
 		if (m_Shutdown || !m_Window)
 			return;
+		Wui::ScopedWindowDpi dpi(EngineEnvironment::IsEditor() ? m_Window->GetPlatformWindowHandle() : nullptr);
 		WLD_TRACE_FUNCTION();
 		EventDispatcher dispatcher(e);
 
@@ -381,9 +464,12 @@ namespace World
 				break;
 		}
 
-		if (e.GetEventType() == WindowCloseEvent::GetStaticType() && !e.m_Handled)
+		if (e.GetEventType() == WindowCloseEvent::GetStaticType())
 		{
-			dispatcher.Dispatch<WindowCloseEvent>(WLD_BIND_EVENT_FN(Application::OnWindowClose));
+			if (!e.m_Handled)
+				dispatcher.Dispatch<WindowCloseEvent>(WLD_BIND_EVENT_FN(Application::OnWindowClose));
+			else
+				m_WindowEventPending = true;
 		}
 
 		//WLD_CORE_TRACE("{0}", e.ToString());

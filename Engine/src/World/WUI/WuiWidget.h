@@ -273,6 +273,9 @@ namespace World::Wui
 		std::string AccessValue;
 		std::string AccessTooltip;
 
+		// Read the pointer gesture already routed during Paint in this frame.
+		// Drag sources must not register a second target over the list row.
+		WuiTargetInput PointerInput(WuiContext& ctx) const;
 		WuiMeasure Measure(const WuiConstraints& constraints) override;
 		void Paint(WuiPaintContext& context) override;
 	};

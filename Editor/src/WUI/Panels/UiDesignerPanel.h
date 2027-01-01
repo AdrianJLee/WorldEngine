@@ -28,6 +28,10 @@ namespace World
 	//
 	class UiDesignerPanel final : public EditorPanel
 	{
+		friend class EditorDocumentSession;
+		void BindDocumentView(class EditorViewState& view);
+		std::string DocumentAssetPath() const;
+
 	public:
 		const char* Id() const override { return "ui_designer"; }
 		const char* Title() const override { return m_PanelTitle.c_str(); }
@@ -46,6 +50,7 @@ namespace World
 			return true;
 		}
 		static void RequestOpenPath(const std::string& logicalPath);
+		bool OpenDocumentPath(const std::string& logicalPath);
 		size_t PendingPropertyFields() const { return m_FieldDrafts.size(); }
 		void DiscardPropertyFields() { m_FieldDrafts.clear(); m_SaveWarningRevision = 0; }
 		static bool CreateThemeAsset(const std::string& source, const std::filesystem::path& target, std::string* error);
@@ -123,7 +128,7 @@ namespace World
 
 		void ScanRecentDocuments();
 		void RenderDocumentBrowser(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host);
-		bool CreateNewDocument(bool menu, bool luau);
+		bool CreateNewDocument(PanelHost& host, bool menu, bool luau);
 		bool AddNode(const std::string& type);
 		void DeleteSelectedNode();
 		void DuplicateSelectedNode();
@@ -307,7 +312,13 @@ namespace World
 		bool m_Dirty = false;
 		bool m_PendingSave = false;
 		bool m_PendingNumbers = false;
-		struct FieldDraft { std::string Text; bool Invalid = false; };
+		struct FieldDraft
+		{
+			std::string Text;
+			std::vector<std::pair<std::string, std::string>> Baseline;
+			bool Invalid = false;
+			bool NeedsConfirmation = false;
+		};
 		std::unordered_map<std::string, FieldDraft> m_FieldDrafts;
 		uint64_t m_SaveWarningRevision = 0;
 		std::string LayoutIdentity() const;

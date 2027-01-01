@@ -1,3 +1,4 @@
+#include "WUI/Common/EditorViewState.h"
 #include "TextureSettingsPanel_Internal.h"
 #include "MaterialEditorPanel_DraftIO.h"
 #include "World/Core/KeyCodes.h"
@@ -798,7 +799,10 @@ bool TextureSettingsPanel::RestoreDraft(PanelHost&, const std::string& key, cons
 		m_LoadedSourceText = original.Source;
 		m_HistoryHead = m_Baseline = std::move(original);
 		m_Settings = std::move(draft);
-		m_SourceBuffer = std::move(source);
+		m_SourceBuffer = m_Settings.Source;
+		m_SourceInput = {};
+		if (source != m_SourceBuffer)
+			m_SourceInput = { std::move(source), m_SourceBuffer, {}, true };
 		m_Loaded = true;
 		MarkSettingsDirty("restore");
 		m_Dirty = true;
@@ -836,14 +840,22 @@ void TextureSettingsPanel::SetTextureBaseline(bool clearHistory){
 	}
 
 
-bool TextureSettingsPanel::CheckTextureBaseline(std::string* verifiedBytes){
+bool TextureSettingsPanel::CheckTextureBaseline(std::string* verifiedBytes, TextureImportSettings* mergeBase){
 		std::string bytes;
 		const auto disk = Editor::ReadTextureDocument(m_ContentRoot, m_AssetLogical, &bytes);
-		if (!m_Loaded || !disk.Valid || disk.Exists != m_AssetFileExists
-			|| (disk.Exists && ((!m_BaselineDigest.empty() && Crypto::Sha256Hex(Crypto::Sha256(
-					reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size())) != m_BaselineDigest)
-				|| disk.Settings.Serialize() != m_Baseline.Serialize()
-				|| disk.Settings.Source != m_Baseline.Source || disk.Payload != m_Payload)))
+		const bool sameDocument = m_Loaded && disk.Valid && disk.Exists == m_AssetFileExists
+			&& (!disk.Exists || (disk.Payload == m_Payload && disk.Settings.Source == m_Baseline.Source));
+		const bool settingsChanged = disk.Exists && disk.Settings.Serialize() != m_Baseline.Serialize();
+		const bool bytesChanged = disk.Exists && !m_BaselineDigest.empty() && Crypto::Sha256Hex(Crypto::Sha256(
+			reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size())) != m_BaselineDigest;
+		// Only an Apply may rebase. A Reset or a change to the actual image,
+		// identity, source, or unrecognised header bytes requires explicit review.
+		const bool canMerge = mergeBase && sameDocument && settingsChanged && disk.Container && m_Container
+			&& disk.Settings.Identity.IsValid() && disk.Settings.Identity == m_Baseline.Identity
+			&& m_Settings.Identity == m_Baseline.Identity && m_Settings.Source == m_Baseline.Source
+			&& bytes.compare(0, bytes.size() - disk.Payload.size(), disk.Settings.Serialize() +
+				kTextureAssetPayloadMarker + "\n") == 0;
+		if (!sameDocument || ((settingsChanged || bytesChanged) && !canMerge))
 		{
 			m_DiskChanged = true;
 			m_Status = disk.Error.empty() ? Wui::Tr("panel.texture.status.disk_changed",
@@ -851,6 +863,7 @@ bool TextureSettingsPanel::CheckTextureBaseline(std::string* verifiedBytes){
 			m_StatusIsError = true;
 			return false;
 		}
+		if (mergeBase) *mergeBase = canMerge ? disk.Settings : m_Baseline;
 		if (verifiedBytes) *verifiedBytes = std::move(bytes);
 		return true;
 	}
@@ -1183,6 +1196,16 @@ void TextureSettingsPanel::RefreshPreviewSource(){
 	}
 
 
+TextureSettingsPanel::PreviewRegistration::~PreviewRegistration(){
+		if (!Id) return;
+		auto& registry = Wui::WuiTextureRegistry::Get();
+		if (registry.Generation() != Generation) return;
+		auto texture = registry.Resolve(Id);
+		registry.Update(Id, nullptr);
+		if (texture) Renderer::QueueRelease([texture]() {});
+	}
+
+
 void TextureSettingsPanel::PublishPreviewSlot(PreviewSlot& target, const PreviewSlot& incoming){
 		if (!incoming.Texture)
 		{
@@ -1192,57 +1215,49 @@ void TextureSettingsPanel::PublishPreviewSlot(PreviewSlot& target, const Preview
 		Wui::WuiTextureRegistry& registry = Wui::WuiTextureRegistry::Get();
 		const uint32_t generation = registry.Generation();
 		PreviewSlot next = incoming;
-		next.RegistryGeneration = generation;
 		next.HostEpoch = m_HostTextureEpoch;
-		if (target.Texture && target.Texture.get() == next.Texture.get())
+		const bool registered = target.Registration && target.Registration->Generation == generation;
+		if (registered && target.Texture.get() == next.Texture.get())
 		{
-			next.Id = target.Id;
-			target = next;
-			return;
+			next.Registration = target.Registration;
 		}
-		if (target.Id != 0 && target.RegistryGeneration == generation)
+		else if (registered && target.Registration.use_count() == 1)
 		{
-			registry.Update(target.Id, next.Texture);
-			next.Id = target.Id;
+			// Reuse an ID only when no other window has queued a draw with it.
+			next.Registration = target.Registration;
+			registry.Update(next.Registration->Id, next.Texture);
+			Renderer::QueueRelease([previous = target.Texture]() {});
 		}
 		else
 		{
-			next.Id = registry.Register(next.Texture);
+			next.Registration = std::make_shared<PreviewRegistration>();
+			next.Registration->Generation = generation;
+			next.Registration->Id = registry.Register(next.Texture);
 		}
-		if (target.Texture)
-		{
-			auto previous = target.Texture;
-			Renderer::QueueRelease([previous]() {});
-		}
-		target = next;
+		target = std::move(next);
 	}
 
 
 void TextureSettingsPanel::ReleasePreviewSlot(PreviewSlot& slot){
-		if (slot.Id != 0)
-		{
-			Wui::WuiTextureRegistry& registry = Wui::WuiTextureRegistry::Get();
-			if (registry.Generation() == slot.RegistryGeneration)
-				registry.Update(slot.Id, nullptr);
-		}
-		if (slot.Texture)
-		{
-			auto texture = slot.Texture;
-			Renderer::QueueRelease([texture]() {});
-		}
 		slot = PreviewSlot {};
 	}
 
 
 void TextureSettingsPanel::InvalidatePreviewTextures(){
+		// A pending frame keeps its own registration even if this view is closed.
+		m_Shown = {};
 		ReleasePreviewSlot(m_Draft);
 		ReleasePreviewSlot(m_ArtifactPreview);
-		ReleasePreviewSlot(m_Shown);
 		m_DraftDirty = true;
 	}
 
 
 void TextureSettingsPanel::EnsureDraftPreview(){
+		if ((m_Draft.Valid && (m_Draft.Revision != m_PreviewRevision ||
+			m_Draft.SourceLogical != m_SourceLogical || m_Draft.Channel != static_cast<int>(m_Channel) ||
+			!m_Draft.Registration || m_Draft.Registration->Generation != Wui::WuiTextureRegistry::Get().Generation() ||
+			m_Draft.HostEpoch != m_HostTextureEpoch)) || (!m_Draft.Valid && m_PreviewSourceValid))
+			m_DraftDirty = true;
 		if (!m_DraftDirty)
 			return;
 		m_DraftDirty = false;
@@ -1568,6 +1583,7 @@ void TextureSettingsPanel::SelectShownPreview(){
 			&& m_ArtifactPreview.SourceLogical == m_SourceLogical
 			&& m_Channel == PreviewChannel::Rgb;
 		m_Shown = artifactCurrent ? m_ArtifactPreview : m_Draft;
+		m_Shown.Texture.reset(); // Draw commands need only the registration and metadata.
 	}
 
 
@@ -1735,7 +1751,7 @@ void TextureSettingsPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& re
 			{
 				m_ResetConfirmOpen = true;
 				ctx.SetModal(Wui::HashId("texture.reset.modal"));
-				host.SetPanelModalOwner(Id());
+				host.SetPanelModalOwner(ctx.PanelId());
 				ctx.RecordOp("texture", "reset-ask", m_AssetLogical, "confirm delete .wtex");
 			}
 		}
@@ -1993,7 +2009,8 @@ void TextureSettingsPanel::DrawPreviewImage(Wui::WuiContext& ctx, const Wui::Wui
 		Wui::DrawPanelSurface(ctx, rect, theme);
 		if (rect.W <= 8.0f || rect.H <= 8.0f)
 			return;
-		if (!m_Shown.Valid || m_Shown.Width == 0 || m_Shown.Height == 0 || m_Shown.Id == 0)
+		if (!m_Shown.Valid || m_Shown.Width == 0 || m_Shown.Height == 0 ||
+			!m_Shown.Registration || !m_Shown.Registration->Id)
 		{
 			Wui::Label(ctx, { rect.X + theme.Pad, rect.Y + theme.Pad },
 				Wui::Tr("panel.texture.preview.unavailable", "Preview unavailable"), theme.TextMuted,
@@ -2075,7 +2092,10 @@ void TextureSettingsPanel::DrawPreviewImage(Wui::WuiContext& ctx, const Wui::Wui
 		const float drawH = visibleH * textureH * zoom;
 		const Wui::WuiRect target { rect.X + (rect.W - drawW) * 0.5f, rect.Y + (rect.H - drawH) * 0.5f,
 			drawW, drawH };
-		Wui::Image(ctx, target, m_Shown.Id, { u0, textureV0, visibleW, textureV1 - textureV0 }, theme);
+		Wui::Image(ctx, target, m_Shown.Registration->Id, { u0, textureV0, visibleW, textureV1 - textureV0 }, theme);
+		// Apply, Undo or a sibling view can replace the slot before this
+		// window's backend resolves its image command. No panel pointer escapes.
+		ctx.OnFramePresented([registration = std::move(m_Shown.Registration)](bool) {});
 		if (hovered)
 			ctx.SetCursor(Wui::WuiCursor::Hand);
 		Wui::Tooltip(ctx, rect, Wui::Tr("panel.texture.preview.image.tooltip",
@@ -2189,6 +2209,33 @@ void TextureSettingsPanel::DrawPropertiesColumn(Wui::WuiContext& ctx, const Wui:
 	}
 
 
+bool TextureSettingsPanel::CommitSourceInput(){
+		auto& input = m_SourceInput;
+		if (!input.Pending) return true;
+		const auto trimmed = TrimAscii(input.Text);
+		if (input.Baseline != m_SourceBuffer && trimmed != m_SourceBuffer)
+		{
+			input.Baseline = m_SourceBuffer;
+			input.Error = Wui::Tr("panel.texture.source.concurrent",
+				"Source changed elsewhere. Enter again to replace it, or Esc to keep it.") + "  " + m_SourceBuffer;
+			return false;
+		}
+		if (!Editor::ValidateTextureSourceText(m_ContentRoot, trimmed, input.Error))
+		{
+			if (m_Ctx) m_Ctx->RecordOp("texture", "source-rejected", m_AssetLogical, input.Error);
+			return false;
+		}
+		m_SourceError.clear();
+		m_SourceBuffer = trimmed;
+		input = {};
+		if (m_Settings.Source != trimmed)
+		{
+			m_Settings.Source = trimmed;
+			MarkSettingsDirty("source");
+		}
+		return true;
+	}
+
 float TextureSettingsPanel::DrawSourceRow(Wui::WuiContext& ctx, const Wui::WuiTheme& theme, const Wui::WuiRect& rect, float y){
 		const bool readOnly = ctx.Persist<bool>(Wui::HashId("texture.theme.read_only"), false);
 		const float x = rect.X;
@@ -2222,6 +2269,7 @@ float TextureSettingsPanel::DrawSourceRow(Wui::WuiContext& ctx, const Wui::WuiTh
 			{
 				m_Settings.Source = picked;
 				m_SourceBuffer = picked;
+				m_SourceInput = {};
 				m_SourceError.clear();
 				MarkSettingsDirty("source");
 			}
@@ -2251,39 +2299,23 @@ float TextureSettingsPanel::DrawSourceRow(Wui::WuiContext& ctx, const Wui::WuiTh
 		if (readOnly)
 			ReadOnlyTextureValue(ctx, sourceId, sourceRect, theme, a11y.Label,
 				m_SourceBuffer.empty() ? a11y.Placeholder : m_SourceBuffer);
-		const auto previousSource = m_SourceBuffer;
-		const bool committed = !readOnly && Wui::TextFieldEx(ctx, sourceId,
-			sourceRect, m_SourceBuffer, theme, m_SourceError, &a11y);
-		if (previousSource != m_SourceBuffer)
+		auto& input = m_SourceInput;
+		if (!input.Pending) input.Text = input.Baseline = m_SourceBuffer;
+		const bool cancel = ctx.Focus() == sourceId && ctx.WasKeyTriggered(KeyCodes::Escape);
+		const auto previous = input.Text;
+		const auto& error = input.Pending ? input.Error : m_SourceError;
+		const bool committed = !readOnly && Wui::TextFieldEx(ctx, sourceId, sourceRect, input.Text, theme, error, &a11y);
+		if (cancel) input = {};
+		else if (input.Text != previous)
 		{
-			++m_EditRevision;
-			m_Dirty = m_Settings.Serialize() != m_Baseline.Serialize() || m_SourceBuffer != m_Baseline.Source;
+			input.Error.clear();
+			input.Pending = input.Text != m_SourceBuffer;
 		}
 		y += theme.ControlHeight;
-		if (!m_SourceError.empty())
+		if (!error.empty())
 			y += theme.FontSizeCaption + 3.0f;
 		y += theme.PadSmall;
-		if (committed)
-		{
-			const std::string trimmed = TrimAscii(m_SourceBuffer);
-			std::string error;
-			if (!Editor::ValidateTextureSourceText(m_ContentRoot, trimmed, error))
-			{
-				m_SourceError = error;
-				if (m_Ctx)
-					m_Ctx->RecordOp("texture", "source-rejected", m_AssetLogical, error);
-			}
-			else
-			{
-				m_SourceError.clear();
-				if (m_Settings.Source != trimmed)
-				{
-					m_Settings.Source = trimmed;
-					m_SourceBuffer = trimmed;
-					MarkSettingsDirty("source");
-				}
-			}
-		}
+		if (committed && !CommitSourceInput()) ctx.SetFocus(sourceId);
 
 		auto& formLanguage = ctx.Persist<uint32_t>(Wui::HashId("texture.source.form.language"), 0);
 		if (formLanguage != Wui::LocalizationGeneration())
@@ -2649,4 +2681,21 @@ float TextureSettingsPanel::DrawFields(Wui::WuiContext& ctx, const Wui::WuiTheme
 		return y;
 	}
 
+}
+
+namespace World
+{
+	void TextureSettingsPanel::BindDocumentView(EditorViewState& view)
+	{
+		// The decoded pixels, baked artifact, source and worker are document-owned.
+		// Only the channel-masked upload must be unique for simultaneous views.
+		view.Copy(m_Channel, m_ZoomFactor, m_ZoomAbsolute, m_CenterU, m_CenterV, m_Scroll);
+		view.Fresh(m_SourceInput, m_PanActive, m_PanLast, m_Draft, m_Shown, m_LastRenderFrame, m_RenderedOnce,
+			m_ResetConfirmOpen, m_PendingResetConfirm, m_Ctx);
+		view.Init(m_DraftDirty, true);
+		view.ReleasePreview = [this](bool) {
+			m_Shown = {};
+			ReleasePreviewSlot(m_Draft);
+		};
+	}
 }

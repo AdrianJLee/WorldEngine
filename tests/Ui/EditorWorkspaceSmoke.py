@@ -170,6 +170,50 @@ def dock(layout):
     return {key: layout[key] for key in ("version", "root", "content_collapsed") if key in layout}
 
 
+def preset_dock(layout):
+    # Personal presets describe the shape of a dock. Applying a preset can
+    # replace groups, while reopening a project must preserve their identities.
+    def shape(node):
+        result = dict(node)
+        if node["type"] == "split":
+            result["children"] = [shape(child) for child in node["children"]]
+        else:
+            result.pop("group_id", None)
+        return result
+
+    return dict(dock(layout), root=shape(layout["root"]))
+
+
+def snapshot(path):
+    data = read(path)
+    check(data["version"] == 3 and not data["main_closed"] and data["main"]["version"] == 2, data)
+    return data
+
+
+def check_groups(send, data):
+    # ui.windows reports live group owners, page order and active pages. Check
+    # the saved tree independently, including uniqueness across native windows.
+    owners = set()
+
+    def groups(node):
+        if node["type"] == "split":
+            for child in node["children"]:
+                yield from groups(child)
+            return
+        group, pages = node["group_id"], node["panels"]
+        check(group and group not in owners and 0 <= node["active"] < len(pages), node)
+        owners.add(group)
+        yield dict(id=group, pages=pages, active=pages[node["active"]])
+
+    expected = {"main": list(groups(data["main"]["root"]))}
+    for window in data["windows"]:
+        check(window["key"] not in expected, window)
+        expected[window["key"]] = list(groups(window["layout"]["root"]))
+    live = [w for w in send("ui.windows") if w["visible"]]
+    check(len(live) == len(expected) and {w["window"]: w["groups"] for w in live} == expected, (live, expected))
+    return expected
+
+
 def viewport(send):
     return node(send, "viewport.surface", kind="viewport", panel="view")["rect"]
 
@@ -218,11 +262,13 @@ def browser(send, case, edit):
 
 def private_layout(send, store, known):
     # Verify a real save by this Editor before ever enabling the personal preset path.
-    files = set((store / "projects").glob("*/layout.json")) - known
+    files = set((store / "projects").glob("*/layout.json.v3")) - known
     check(len(files) == 1, ("No unique private project layout", files))
     path = files.pop()
     check(path.resolve() == path and (store / "personal").resolve() == store / "personal", path)
-    check(dock(read(path)) == dock(send("ui.layout.get")), path)
+    data = snapshot(path)
+    check(dock(data["main"]) == dock(send("ui.layout.get")), path)
+    check_groups(send, data)
     return path
 
 
@@ -243,13 +289,14 @@ def floating_draft(send, record):
 
     wait("native material window", lambda: state(send, panel) == "floating"
          and control("slider.f")["window"] == window, 15)
-    # The native input router accepts a title override for panels without a
-    # built-in HWND hint. Only address this test's single detached document.
+    # Pin input to this window generation throughout the preset changes.
     title, = [n["label"] for n in send("ui.tree") if n["window"] == window and n["kind"] == "tab" and n["visible"]]
+    original, = [w for w in send("ui.windows") if w["window"] == window and w["visible"]]
+    check(title and original["active"] == panel and original["groups"][0]["id"], original)
 
     def float_mouse(command, **params):
-        check(params["window"] == window and title, (window, title))
-        return send(command, title=title, **params)
+        check(params["window"] == window, params)
+        return send(command, generation=original["generation"], **params)
 
     check(float(control("slider.f")["value"]) == .5, "Wrong material loaded")
     pointer(float_mouse, control("slider.f"), .82)
@@ -265,6 +312,7 @@ def floating_draft(send, record):
         active = next((w for w in send("ui.windows") if w["window"] == window and w["visible"]), None)
         layout = send("ui.layout.get")
         check(active and state(send, panel) == "floating", (step, active))
+        check(active["groups"] == original["groups"] and active["generation"] == original["generation"], (step, active))
         check(slider["window"] == save["window"] == window and float(slider["value"]) == edited
               and "*" in save["label"], (step, slider, save))
         check(path.read_bytes() == baseline, ("Workspace wrote the draft", step))
@@ -319,12 +367,14 @@ def prepare(send, store, case, known, record):
         click(send, "workspace.confirm")
         wait("saved private preset", preset.is_file)
         wait("save dialog dismissed", lambda: not find(send, "workspace.confirm"))
-        check(read(preset) == custom and "script:" not in preset.read_text("utf-8"), read(preset))
+        saved = read(preset)
+        check(saved == dock(saved) and preset_dock(saved) == preset_dock(custom), saved)
+        check("script:" not in preset.read_text("utf-8"), saved)
         check("physics_material_editor" not in preset.read_text("utf-8"), "Project float in personal preset")
         inspect("saved")
     check(list(preset.parent.iterdir()) == [preset] and preset.resolve() == preset, preset)
     workspace(send, "scene")
-    wait("built-in Scene restored", lambda: dock(send("ui.layout.get")) == initial)
+    wait("built-in Scene restored", lambda: preset_dock(send("ui.layout.get")) == preset_dock(initial))
     check(state(send, CASES[case][0]) == "attached", case)
     if case == "A":
         inspect("scene")
@@ -334,7 +384,7 @@ def prepare(send, store, case, known, record):
     workspace(send, "load")
     node(send, "workspace.select", value=PRESET)
     click(send, "workspace.confirm")
-    wait("personal layout applied", lambda: dock(send("ui.layout.get")) == read(preset))
+    wait("personal layout applied", lambda: preset_dock(send("ui.layout.get")) == preset_dock(read(preset)))
     record["presetViewport"] = viewport(send)
     if case == "A":
         inspect("restored")
@@ -342,15 +392,18 @@ def prepare(send, store, case, known, record):
     record["document"] = document(send, case)
     if case == "B":
         resize(send, -64)
-    record.update(viewport=viewport(send), layout=dock(send("ui.layout.get")), browser=browser(send, case, True))
+    record.update(viewport=viewport(send), layout=dock(send("ui.layout.get")), browser=browser(send, case, True),
+                  groups=check_groups(send, snapshot(path)))
     return path
 
 
 def check_disk(path, case, record):
-    layout = read(path)
+    data = snapshot(path)
+    layout = data["main"]
     panel, folder, query, _ = CASES[case]
     check(dock(layout) == record["layout"], layout)
-    check([w["panel"] for w in layout["floating"] if w.get("attached")] == [panel], layout)
+    check(not data["windows"] and len(layout["floating"]) == 1, data)
+    check([w["panel"] for w in layout["floating"] if w.get("attached") and w["group"] == "main"] == [panel], layout)
     bucket = read(path.with_name("browser.json"))["roots"]["content"]
     check((bucket["current"], bucket["search"]) == (folder, query), bucket)
 
@@ -377,16 +430,17 @@ def monitor_work_areas(user):
     return areas
 
 
-def move_private_float(user, pid, rect, point):
+def client_bounds(user, hwnd):
+    client, origin = wintypes.RECT(), wintypes.POINT()
+    if user.GetClientRect(hwnd, ctypes.byref(client)) and user.ClientToScreen(hwnd, ctypes.byref(origin)):
+        return [origin.x, origin.y, client.right, client.bottom]
+    return None
+
+
+def private_float(user, pid, rect):
     # Locate the exact client rectangle from ui.windows in this private process.
     # No foreground activation, display reconfiguration or global input injection.
     matches = []
-
-    def bounds(hwnd):
-        client, origin = wintypes.RECT(), wintypes.POINT()
-        if user.GetClientRect(hwnd, ctypes.byref(client)) and user.ClientToScreen(hwnd, ctypes.byref(origin)):
-            return [origin.x, origin.y, client.right, client.bottom]
-        return None
 
     @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
     def collect(handle, _):
@@ -394,15 +448,18 @@ def move_private_float(user, pid, rect, point):
         owner, name = wintypes.DWORD(), ctypes.create_unicode_buffer(64)
         user.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
         if (owner.value == pid and user.GetClassNameW(hwnd, name, len(name))
-                and name.value.startswith("GLFW") and bounds(hwnd) == rect):
+                and name.value.startswith("GLFW") and client_bounds(user, hwnd) == rect):
             matches.append(hwnd)
         return True
 
     check(user.EnumWindows(collect, 0) and len(matches) == 1, ("Ambiguous private float", pid, rect, len(matches)))
-    hwnd = matches[0]
+    return matches[0]
+
+
+def move_private_float(user, hwnd, point):
     # SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER
     check(user.SetWindowPos(hwnd, None, *point, 0, 0, 0x0215), ("SetWindowPos", ctypes.get_last_error()))
-    moved = bounds(hwnd)
+    moved = client_bounds(user, hwnd)
     check(moved and moved[:2] == point, ("Native position did not change", point, moved))
     return moved
 
@@ -416,15 +473,42 @@ def off_desktop(exe, project, out, path, evidence):
     try:
         areas = monitor_work_areas(user)
         panel = CASES["A"][0]
-        window = "float:" + panel
-        off_left = min(work[0] for work in areas) - 1600
-        off_top = min(work[1] for work in areas) - 1200
         off_right = max(work[2] for work in areas) + 800
         off_bottom = max(work[3] for work in areas) + 600
-        layout = read(path)
-        item = next(w for w in layout["floating"] if w["panel"] == panel)
-        item.update(rect=[off_left, off_top, 800, 560], group=panel, group_active=True, attached=False)
-        path.write_text(json.dumps(layout), encoding="utf-8")
+
+        # Obtain a real detached tree, group ID and display record from the
+        # Editor. Only the topology and coordinates are changed while offline.
+        detached = evidence["detach"] = {}
+        with editor(exe, project, out, "detach", detached) as send:
+            check(state(send, panel) == "attached", panel)
+            send("ui.detach", panel=panel)
+            wait("detached script", lambda: state(send, panel) == "floating", 15)
+            detached["groups"] = check_groups(send, snapshot(path))
+        data = snapshot(path)
+        item, = data["windows"]
+        window = item["key"]
+        check(item["active"] == panel and item["layout"]["root"]["panels"] == [panel]
+              and not data["main"].get("floating"), item)
+        check(dock(data["main"]) == evidence["A"]["layout"], data)
+
+        def display(data):
+            displays = json.loads(data["displays"])
+            check(displays["version"] == 1, displays)
+            memory, = [w for w in displays["windows"] if w["key"] == window]
+            return displays, memory
+
+        displays, memory = display(data)
+        # Position format: device path, DPI, work xywh, normal xywh, maximized.
+        monitor, dpi, _, _, width, height, *rest = memory["current"]
+        check(rest[:4] == item["rect"] and not rest[4], memory)
+        left = min(work[0] for work in areas) - width
+        top = min(work[1] for work in areas) - height
+        w, h = min(width, 800), min(height, 560)
+        item["rect"] = [left + (width - w) // 2, top + (height - h) // 2, w, h]
+        home = ["offline:" + monitor, dpi, left, top, width, height, *item["rect"], False]
+        memory.update(screens=len(areas) + 1, home=home, current=home, user=None)
+        data["displays"] = json.dumps(displays)
+        path.write_text(json.dumps(data), encoding="utf-8")
 
         def visible():
             active = next((w for w in send("ui.windows") if w["window"] == window and w["visible"]), None)
@@ -442,31 +526,55 @@ def off_desktop(exe, project, out, path, evidence):
                          and n["visible"] and n["interactive"] and n["enabled"]), None)
 
         def stored():
-            return next(w["rect"] for w in read(path)["floating"] if w["panel"] == panel)
+            saved = snapshot(path)
+            actual, = saved["windows"]
+            _, position = display(saved)
+            check(actual["key"] == window and actual["layout"] == item["layout"]
+                  and dock(saved["main"]) == dock(data["main"]), saved)
+            check(position["home"] == home and position["screens"] == len(areas) + 1
+                  and position["user"] is None, position)
+            check(position["current"][6:10] == actual["rect"], (position, actual))
+            return actual["rect"]
 
-        record = evidence["off-desktop"] = {"workAreas": areas, "requested": item["rect"]}
-        with editor(exe, project, out, "off-desktop", record) as send:
-            restored = record["startup"] = wait("recover stale saved monitor", visible, 15)
-            check(state(send, panel) == "floating" and stored() == restored, record)
+        def recovered():
+            rect = visible()
+            return rect if rect and stored() == rect else None
+
+        def inspect(record, rect):
             record["control"] = wait("restored script editor", text_panel)
+            record["groups"] = check_groups(send, snapshot(path))
+            check(record["groups"] == detached["groups"] and state(send, panel) == "floating", record)
+            hwnd = private_float(user, record["pid"], rect)
+            record["dpi"] = user.GetDpiForWindow(hwnd)
+            _, record["display"] = display(snapshot(path))
+            current = record["display"]["current"]
+            check(current[0] != home[0] and current[1] == record["dpi"] and current[6:10] == rect, record)
+            return hwnd
+
+        record = evidence["off-desktop"] = {"workAreas": areas, "requested": item["rect"], "uiScale": 1.0}
+        with editor(exe, project, out, "off-desktop", record) as send:
+            restored = record["startup"] = wait("recover stale saved monitor", recovered, 15)
+            hwnd = inspect(record, restored)
             # Deliberately displace a live HWND on an unchanged desktop. This tests
             # lost-window recovery, not an actual hardware disconnect.
-            record["displaced"] = move_private_float(user, record["pid"], restored, [off_right, off_bottom])
+            record["displaced"] = move_private_float(user, hwnd, [off_right, off_bottom])
             repaired = record["live"] = wait("recover live window inside a work area", visible, 12)
             check(repaired != record["displaced"] and repaired[2:] == restored[2:], record)
             wait("corrected float persisted", lambda: stored() == repaired)
             check(state(send, panel) == "floating" and text_panel(), record)
         record = evidence["off-desktop-reload"] = {"uiScale": 1.5}
         with editor(exe, project, out, "off-desktop-reload", record, ui_scale=1.5) as send:
-            record["reloaded"] = wait("reopen repaired window at another UI scale", visible, 15)
-            record["control"] = wait("reloaded script editor", text_panel)
-            check(record["reloaded"] == repaired and state(send, panel) == "floating", record)
-            # The editor has equal left and right margins. Its logical client
-            # width multiplied by the requested scale must match the native HWND.
-            for case, scale in (("off-desktop", 1.0), ("off-desktop-reload", 1.5)):
-                x, _, width, _ = evidence[case]["control"]["rect"]
-                check(abs((2 * x + width) * scale - repaired[2]) < 1, (case, width, repaired))
-        check(stored() == repaired and dock(read(path)) == dock(layout), "Recovery changed dock layout")
+            record["reloaded"] = wait("reopen repaired window at another UI scale", recovered, 15)
+            check(record["reloaded"] == repaired, record)
+            inspect(record, repaired)
+            # Equal editor margins let us compare logical width with the HWND
+            # using the actual per-window DPI and the independent UI scale.
+            for case, rect in (("off-desktop", restored), ("off-desktop-reload", repaired)):
+                sample = evidence[case]
+                x, _, width, _ = sample["control"]["rect"]
+                scale = sample["uiScale"] * sample["dpi"] / 96
+                check(abs((2 * x + width) * scale - rect[2]) < 1, (case, width, rect))
+        check(stored() == repaired, "Recovery changed dock layout or position")
     finally:
         user.SetThreadDpiAwarenessContext(ctypes.c_void_p(previous))
 
@@ -505,12 +613,15 @@ def main():
                 else:
                     original = evidence[key]
                     check(dock(send("ui.layout.get")) == original["layout"], case)
+                    record["groups"] = check_groups(send, snapshot(paths[key]))
+                    check(record["groups"] == original["groups"], record)
                     wait("document restored before activation", lambda: state(send, CASES[key][0]) == "attached")
                     record["document"] = document(send, key)
                     record.update(viewport=viewport(send), browser=browser(send, key, False))
                     check(all(abs(x - y) <= 2 for x, y in zip(original["viewport"], record["viewport"])), record)
             check_disk(paths[key], key, evidence[key])
-            check(set((store / "projects").glob("*/layout.json")) == set(paths.values()), paths)
+            check(set((store / "projects").glob("*/layout.json.v3")) == set(paths.values()), paths)
+            check(not list((store / "projects").glob("*/layout.json")), "Unexpected legacy project layout write")
             check(all(p.read_bytes() == data for p, data in protected.items()), "Unexpected change outside active project")
             if case == "A":
                 preset = store / "personal" / ("preset-" + PRESET + ".json")
@@ -520,7 +631,8 @@ def main():
                     check(p.read_bytes() == data, ("Other project changed", p))
             for p in (paths[key], paths[key].with_name("browser.json")):
                 previous[p] = p.read_bytes()
-        check(evidence["A"]["layout"] != evidence["B"]["layout"], "Projects have identical layouts")
+        check(preset_dock(evidence["A"]["layout"]) != preset_dock(evidence["B"]["layout"]),
+              "Projects have identical layouts")
         off_desktop(exe, projects["A"], out, paths["A"], evidence)
         check(paths["B"].read_bytes() == previous[paths["B"]], "Recovery changed the other project")
         check(all(p.read_bytes() == data for p, data in protected.items()), "Recovery changed a protected asset")

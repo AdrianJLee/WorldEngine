@@ -683,5 +683,7 @@
   "panel.material.status.template_applied": "已套用模板：",
   "panel.material.shader.zoom": "字号 {percent}%",
   "panel.material.tab.parameters": "参数",
-  "panel.material.shader.tab.code": "代码"
+  "panel.material.shader.tab.code": "代码",
+  "panel.material.fields.name_conflict": "名称已在其他位置修改。再次按 Enter 覆盖，按 Esc 保留当前值。",
+  "panel.material.status.disk_conflict": "材质在磁盘上已有更改。请重新加载，或另存副本以保留你的修改。"
 }

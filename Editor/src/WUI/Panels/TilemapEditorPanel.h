@@ -27,6 +27,9 @@ namespace World
 
 	class TilemapEditorPanel final : public EditorPanel
 	{
+		friend class EditorDocumentSession;
+		void BindDocumentView(class EditorViewState& view);
+
 	public:
 		explicit TilemapEditorPanel(std::string logicalPath);
 		~TilemapEditorPanel() override = default;

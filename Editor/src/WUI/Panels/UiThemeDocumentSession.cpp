@@ -297,6 +297,27 @@ namespace World
 		catch (const std::exception& ex) { error = ex.what(); return false; }
 	}
 
+	bool UiThemeDocumentSession::Relocate(const std::string& logical, std::string& error)
+	{
+		error.clear();
+		try
+		{
+			const auto file = Resource(logical, true);
+			Require(Loaded() && !m_PackageSource && ProjectRoot() == m_Project &&
+				Lower(file.extension().u8string()) == ".wuitheme" && Read(file) == m_Disk,
+				Wui::Tr("panel.theme.conflict", "The theme changed on disk. Copy your draft or reload the file."));
+			const auto palette = Resolve(m_Text, logical);
+			m_ReadOnly = Locked(logical, file);
+			m_File = file;
+			m_Logical = logical;
+			m_Resolved = palette;
+			EndGesture();
+			++m_Revision;
+			return true;
+		}
+		catch (const std::exception& ex) { error = ex.what(); return false; }
+	}
+
 	bool UiThemeDocumentSession::Reload(std::string& error)
 	{
 		return Open(m_Logical, m_PackageSource, error);

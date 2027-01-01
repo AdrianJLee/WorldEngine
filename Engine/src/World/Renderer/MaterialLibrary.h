@@ -35,6 +35,10 @@ namespace World
 		Ref<Material> Load(PathId path, std::string* error = nullptr);
 		// Uses a fresh resolver for the entire parent chain, including the leaf.
 		Ref<Material> LoadIndependent(const std::string& path, std::string* error = nullptr);
+		// Rebind a private draft or its save baseline after a project file move.
+		// Published instances keep their original cache keys. SaveChecked still
+		// verifies the target identity, bytes and parent chain on commit.
+		static Ref<Material> CloneAfterMove(const Material& source, const std::string& path);
 		Ref<Material> CreateCopy(const Material& source, const std::string& name);
 		Ref<Material> CreateVariant(const Material& source, const Ref<Material>& savedParent,
 			const std::string& name, std::string* error = nullptr);

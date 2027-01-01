@@ -150,5 +150,7 @@
   "panel.texture.preview.create_failed": "无法创建预览纹理。",
   "panel.texture.preview.invalid_mip": "烘焙产物的 Mip 层级 {level} 超出范围。",
   "panel.texture.preview.upload_failed": "无法上传预览纹理。",
-  "panel.texture.status.empty_file": "文件为空"
+  "panel.texture.status.empty_file": "文件为空",
+  "panel.texture.source.concurrent": "源路径已在其他位置修改。再次按 Enter 覆盖，按 Esc 保留当前值。",
+  "panel.texture.status.disk_conflict": "同一设置在磁盘上也已更改。请撤销该设置后重新应用，或放弃草稿重新加载。"
 }

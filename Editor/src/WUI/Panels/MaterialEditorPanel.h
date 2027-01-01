@@ -31,6 +31,9 @@ namespace World
 	//
 	class MaterialEditorPanel final : public EditorPanel
 	{
+		friend class EditorDocumentSession;
+		void BindDocumentView(class EditorViewState& view);
+
 	public:
 		MaterialEditorPanel();
 		explicit MaterialEditorPanel(std::string materialPath);
@@ -94,6 +97,8 @@ namespace World
 
 // ----------------------------------------------------------------------------
 		std::string m_PanelId = "material:";
+		std::string m_ViewId;
+		const std::string& ViewId() const { return m_ViewId.empty() ? m_PanelId : m_ViewId; }
 		std::string m_TitleStem;
 		mutable std::string m_PanelTitle;
 		mutable uint32_t m_TitleGeneration = 0;
@@ -108,6 +113,7 @@ namespace World
 		uint64_t m_EditSerial = 0;
 		uint32_t m_SeenMaterialRevision = 0;
 		bool m_HistoryDrag = false;
+		uint64_t m_HistoryDragSerial = 0;
 		bool m_HistoryReadOnly = false;
 		bool m_PendingMaterialSave = false;
 		bool m_ShaderDiagnosticExpanded = false;
@@ -233,6 +239,7 @@ namespace World
 		std::string m_RevealField;
 		int m_RevealFrames = 0;
 		std::string m_NameBuffer;
+		std::string m_NameBaseline;
 		bool m_SyncNameBuffer = false;
 
 // ----------------------------------------------------------------------------

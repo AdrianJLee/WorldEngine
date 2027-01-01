@@ -99,6 +99,7 @@ namespace World
 		const std::string& LastBehaviorError() const { return m_LastBehaviorError; }
 		bool IsSimulation() const { return m_Simulation; }
 		void SetSimulationWindow(std::string key);
+		void SetWindowKey(std::string key);
 		bool SimulationBack(std::string* error = nullptr);
 		// Returns true for a recognized command, even if navigation failed. Errors
 		// never turn a local action into a gameplay request.

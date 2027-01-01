@@ -1,4 +1,5 @@
 #include "wldpch.h"
+#include "WUI/Common/EditorViewState.h"
 #include "WUI/Panels/ScriptEditorPanel.h"
 #include "WUI/Panels/UiDesignerPanel.h"
 #include "WUI/Common/AssetSearchIndex.h"
@@ -131,9 +132,10 @@ namespace World
 			}
 		};
 
-		ScriptNavigation& ProjectScripts()
+		ScriptNavigation& ProjectScripts(Wui::WuiContext& ctx, bool independent)
 		{
-			static ScriptNavigation tree;
+			static ScriptNavigation project;
+			auto& tree = independent ? ctx.Persist<ScriptNavigation>(Wui::HashId("script.tree.view"), {}) : project;
 			if (tree.Root != Paths::AssetRoot())
 			{
 				tree = {};
@@ -319,6 +321,25 @@ namespace World
 		const auto relative = std::filesystem::relative(current, World::Paths::AssetRoot(), ec);
 		const auto logical = !ec && !relative.empty() && *relative.begin() != ".." ?
 			relative.generic_u8string() : current.generic_u8string();
+		AdoptSourcePath(current, logical);
+	}
+
+	bool ScriptEditorPanel::RelocateSource(const std::string& logical)
+	{
+		// UI source files are moved atomically by their UiDocumentSession.
+		if (m_Layout || !m_DiskBacked || !m_IsScript || logical.empty()) return false;
+		std::filesystem::path current;
+		if (!ResolveScriptDiskPath(logical, current, nullptr)) return false;
+		AdoptSourcePath(current, logical);
+		m_DiskUnreadable = false;
+		m_NextDiskCheck = 0.0;
+		if (!m_ExternalConflict && !m_StatusIsSyntax)
+			SetStatus(ScriptMessage("Moved to ", "已移动到 ") + logical, false);
+		return true;
+	}
+
+	void ScriptEditorPanel::AdoptSourcePath(const std::filesystem::path& current, const std::string& logical)
+	{
 		if (auto location = s_LayoutLocations.extract(m_LogicalPath); !location.empty())
 		{
 			location.key() = logical;
@@ -328,6 +349,8 @@ namespace World
 		m_LogicalPath = logical;
 		m_PanelId = "script:" + logical;
 		m_PanelTitle = current.filename().u8string();
+		m_RevealScript = true;
+		m_SyntaxCheckedRevision = ~0ull;
 	}
 
 	void ScriptEditorPanel::SyncLayoutSource()
@@ -487,8 +510,16 @@ namespace World
 				"File changed on disk: reloaded automatically"), false);
 			return;
 		}
-		if (!m_ExternalConflict || m_DiskComparison.Text() != diskText)
-			SetConflict(std::move(diskText));
+		if (m_ExternalConflict && m_DiskComparison.Text() == diskText) return;
+		if (m_Buffer.RebaseExternal(m_DiskBaseline, diskText))
+		{
+			m_DiskBaseline = std::move(diskText);
+			m_DiskComparison.SetText({});
+			m_ExternalConflict = m_Comparing = false;
+			SetStatus(ScriptMessage("Merged independent changes from disk.", "已合并磁盘上的非重叠改动。"), false);
+			return;
+		}
+		SetConflict(std::move(diskText));
 	}
 
 	void ScriptEditorPanel::SetConflict(std::string disk)
@@ -504,7 +535,8 @@ namespace World
 	bool ScriptEditorPanel::CheckDiskVersion(bool overwriteCompared)
 	{
 		const GameplayDraft::Baseline expected { true,
-			overwriteCompared && m_Comparing ? m_DiskComparison.Text() : m_DiskBaseline };
+			overwriteCompared && m_Comparing && m_ComparedRevision == m_DiskComparison.Revision()
+				? m_DiskComparison.Text() : m_DiskBaseline };
 		GameplayDraft::Baseline observed;
 		std::string error;
 		if (expected.Matches(m_DiskPath, error, &observed)) return true;
@@ -619,8 +651,7 @@ namespace World
 			SetStatus(ok ? Wui::Tr("panel.script.status.saved", "Saved ") + m_LogicalPath : error, !ok);
 			if (m_Layout->HasConflicts())
 			{
-				UiDesignerPanel::RequestOpenPath(m_LogicalPath);
-				host.ActivatePanel("ui_designer");
+				host.OpenAsset(m_LogicalPath);
 			}
 			return;
 		}
@@ -630,6 +661,12 @@ namespace World
 			return;
 		}
 
+		if (!overwriteCompared)
+		{
+			m_NextDiskCheck = 0;
+			PollExternalChange();
+			if (!m_Buffer.Dirty()) return;
+		}
 		if (!CheckDiskVersion(overwriteCompared)) return;
 		const std::string& text = m_Buffer.Text();
 		const std::filesystem::path tempPath = m_DiskPath.parent_path()
@@ -725,7 +762,8 @@ namespace World
 			SetStatus(error, true);
 			return;
 		}
-		if (m_Buffer.Dirty() && text != (m_Comparing ? m_DiskComparison.Text() : m_DiskBaseline))
+		if (m_Buffer.Dirty() && text != (m_Comparing && m_ComparedRevision == m_DiskComparison.Revision()
+			? m_DiskComparison.Text() : m_DiskBaseline))
 		{
 			SetConflict(std::move(text));
 			return;
@@ -764,7 +802,7 @@ namespace World
 	bool ScriptEditorPanel::OnShortcut(uint32_t keyCode, bool ctrl, bool shift, bool alt)
 	{
 		const auto& text = Wui::WuiTextFocus::Get();
-		if (!ctrl || alt || (text.Panel() == m_PanelId && text.Id() == kTreeSearchId))
+		if (!ctrl || alt || (text.Panel() == ViewId() && text.Id() == kTreeSearchId))
 			return false;
 		if (keyCode == KeyCodes::S && !shift)
 		{
@@ -788,7 +826,7 @@ namespace World
 		PanelHost& host, bool& showTreeButton)
 	{
 		if (!m_IsScript) return 0.0f;
-		auto& tree = ProjectScripts();
+		auto& tree = ProjectScripts(ctx, !m_ViewId.empty());
 		const auto& theme = host.Theme();
 		const float pad = theme.Pad, gap = theme.PadSmall, rowH = theme.ControlHeight;
 		const float maxWidth = rect.W - 3.0f * pad - kCodeMinWidth;
@@ -860,7 +898,7 @@ namespace World
 		{
 			if (m_DiskBacked && !file && view.Data && !view.Pending)
 				Editor::AssetSearch::Invalidate();
-			m_TreeScroll = tree.LastScroll;
+			if (m_ViewId.empty()) m_TreeScroll = tree.LastScroll;
 			m_RevealScript = true;
 		}
 		m_TreeFrame = ctx.Frame();
@@ -1007,6 +1045,9 @@ namespace World
 		}
 		PollExternalChange();
 
+		if (!m_ExternalConflict || m_DiskUnreadable || m_ComparedRevision != m_DiskComparison.Revision())
+			m_Comparing = false;
+
 		if (!readOnly && m_Buffer.Revision() != m_SyntaxCheckedRevision)
 		{
 			m_SyntaxCheckedRevision = m_Buffer.Revision();
@@ -1059,7 +1100,7 @@ namespace World
 			return Wui::ButtonEx(ctx, Wui::HashId(id), bounds, label, theme, enabled, false, {});
 		};
 		if (showTreeButton && button("script.tree.show", Wui::Tr("panel.script.tree.title", "Scripts"), true))
-			ProjectScripts().Hidden = false;
+			ProjectScripts(ctx, !m_ViewId.empty()).Hidden = false;
 		const bool verify = m_Layout && m_Layout->LastSaveState() == UiDocumentSession::SaveState::AwaitingVerification;
 		if (button("script.save", verify ? Wui::Tr("panel.script.verify", "Verify") : Wui::Tr("panel.script.save", "Save"), !readOnly && !m_RecoveryOnly))
 			ApplySave(host);
@@ -1070,17 +1111,19 @@ namespace World
 		if (m_Layout && button("script.layout", Wui::Tr("panel.ui_designer.tab.design", "Designer"), true))
 		{
 			PublishLayoutSource();
-			UiDesignerPanel::RequestOpenPath(m_LogicalPath);
-			host.ActivatePanel("ui_designer");
+			host.OpenAsset(m_LogicalPath);
 		}
 		if (button("script.close", Wui::Tr("panel.script.close", "Close"), true))
-			host.CloseEditorPanel(m_PanelId);
+			host.CloseEditorPanel(ViewId());
 
 		if (m_ExternalConflict || m_DiskUnreadable)
 		{
 			if (button("script.compare", m_Comparing ? ScriptMessage("Hide comparison", "收起比较") :
 				ScriptMessage("Compare", "比较"), !m_DiskUnreadable))
+			{
 				m_Comparing = !m_Comparing;
+				m_ComparedRevision = m_DiskComparison.Revision();
+			}
 			if (button("script.copy", ScriptMessage("Save copy…", "另存副本…"), !readOnly)) SaveCopy();
 			if (m_Comparing && button("script.reload_external", ScriptMessage("Use disk", "载入磁盘版本"), !readOnly))
 				ApplyReloadFromDisk(host);
@@ -1278,5 +1321,19 @@ namespace World
 			m_SessionZoom = result.UiZoom;
 		if (result.ZoomChanged)
 			m_ZoomIndicatorUntil = NowSeconds() + 2.0;
+	}
+}
+
+namespace World
+{
+	void ScriptEditorPanel::BindDocumentView(EditorViewState& view)
+	{
+		view.Init(m_ViewId, view.Id);
+		view.Text(m_Buffer);
+		view.Text(m_DiskComparison);
+		view.Copy(m_TreeScroll, m_FontSize, m_PreferenceFontSize, m_SessionZoom);
+		view.Fresh(m_FocusAfterSwitch, m_TreeFrame, m_Comparing, m_ComparedRevision,
+			m_ZoomIndicatorUntil, m_PendingFormat, m_PendingSave, m_PendingReload);
+		view.Init(m_RevealScript, true);
 	}
 }

@@ -912,8 +912,27 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 		}
 	}
 
+	void SceneRenderer::BeginSecondaryScene(Scene* scene, const SceneRendererOptions& options, const SceneRenderer& source)
+	{
+		ApplyRenderScale();
+		m_SecondaryView = true;
+		m_ActiveScene = scene;
+		m_Options = options;
+		m_AssetRegistry = source.m_AssetRegistry;
+		// Read one published result per revision. Never consume another view's
+		// manual rebuild request, advance asset time, or replace the scene sink.
+		if (m_GIBakeRevision != source.m_GIBakeRevision || m_LastGISceneHash != source.m_LastGISceneHash)
+		{
+			m_LastGIBake = source.m_LastGIBake;
+			m_LastGISceneHash = source.m_LastGISceneHash;
+			m_GIBakeRevision = source.m_GIBakeRevision;
+			for (auto& uploaded : m_GIBakeUploaded) uploaded = false;
+		}
+	}
+
 	void SceneRenderer::BeginScene(Scene* scene, const SceneRendererOptions& options)
 	{
+		m_SecondaryView = false;
 		ApplyRenderScale();
 		m_ActiveScene = scene;
 		m_Options = options;
@@ -1986,7 +2005,15 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 		double stAnim = 0.0, stExtract = 0.0, stLod = 0.0, stShadow = 0.0, stLocalShadow = 0.0;
 		double stProbe = 0.0, stMeshlet = 0.0, stMain = 0.0, stVel = 0.0, stPp = 0.0, stOverlay = 0.0;
 		const bool isVulkanBackend = (Renderer::GetBackendName() == "vulkan");
-		const LightingSettingsComponent lightingSettings = LightingPostProcessMath::ResolveActiveSettings(m_ActiveScene);
+		LightingSettingsComponent lightingSettings = LightingPostProcessMath::ResolveActiveSettings(m_ActiveScene);
+		if (m_EditorDisplay && m_LightingDebug >= 0)
+			lightingSettings.DebugView = static_cast<uint8_t>(m_LightingDebug);
+		struct CascadeScope
+		{
+			bool Previous = Renderer3D::IsCascadeDebugVisualization();
+			~CascadeScope() { Renderer3D::SetCascadeDebugVisualization(Previous); }
+		} cascadeScope;
+		if (m_EditorDisplay) Renderer3D::SetCascadeDebugVisualization(m_CascadeDebug);
 		const glm::mat4 viewMat = glm::inverse(cameraTransform);
 		const glm::mat4 unjitteredAdaptedProj = AdaptViewProjectionForOffscreen(camera.GetProjectionMatrix(), isVulkanBackend);
 		const glm::mat4 unjitteredVP = unjitteredAdaptedProj * viewMat;
@@ -2028,10 +2055,11 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 		const glm::mat4 unadaptedViewProj = camera.GetProjectionMatrix() * viewMat;
 		m_ActiveScene->EnsureWorldTransforms();
 		const bool assetPreview = ClothSystem::IsAssetPreview(*m_ActiveScene);
-		const bool previewView = IsSlotPreviewView(this, m_ActiveScene);
-		if (assetPreview)
+		const bool slotPreview = IsSlotPreviewView(this, m_ActiveScene);
+		const bool previewView = slotPreview || m_SecondaryView;
+		if (assetPreview && !m_SecondaryView)
 			ClothSystem::PrepareFrame(*m_ActiveScene, m_DeltaSeconds);
-		else
+		else if (!m_SecondaryView)
 		{
 			if (!previewView)
 				AnimGraphSystem::SetCameraContext(currCamPos, &unadaptedViewProj);
@@ -2049,8 +2077,11 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 		if (m_UnjitteredCameraBuffers[slot])
 			m_UnjitteredCameraBuffers[slot]->SetData(&unjitteredVP, sizeof(glm::mat4));
 
-		m_ActiveScene->EnsureRenderExtract(m_DeltaSeconds);
-		LocalVolumeSurface::MarkSubmitted(m_ActiveScene->m_Registry);
+		if (!m_SecondaryView)
+		{
+			m_ActiveScene->EnsureRenderExtract(m_DeltaSeconds);
+			LocalVolumeSurface::MarkSubmitted(m_ActiveScene->m_Registry);
+		}
 		if (s_StageTimingEnabled)
 		{
 			const auto t1 = stageNow();
@@ -2065,7 +2096,7 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 		auto lodView = reg.view<MeshLODComponent>();
 		const bool viewDraws = previewView || !lodView.empty() || m_ClothRenderer || !reg.view<ClothComponent>().empty();
 		if (viewDraws) view.Draws = extract.Draws;
-		if (previewView)
+		if (slotPreview)
 			for (FrameMeshDraw& draw : view.Draws)
 				draw.ApplySlotPreview(this, m_ActiveScene);
 		if (!m_ClothRenderer && !m_ActiveScene->m_Registry.view<ClothComponent>().empty())
@@ -2079,6 +2110,9 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 		std::unordered_set<uint32_t> culledEntities;
 
 		std::unordered_map<entt::entity, MeshLODComponent> previewLods;
+		if (m_LastTemporalScene != m_ActiveScene)
+			m_ViewLodHistory.clear();
+		std::unordered_map<entt::entity, uint8_t> nextLods;
 		for (auto entity : lodView)
 		{
 			if (!m_ActiveScene->IsEntityInActiveDataLayers(entity))
@@ -2094,7 +2128,11 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 			auto& comp = previewView
 				? previewLods.emplace(entity, reg.get<MeshLODComponent>(entity)).first->second
 				: mutReg.get<MeshLODComponent>(entity);
-			const uint8_t targetLOD = MeshLODManager::Get().EvaluateLOD(dist, comp, comp.CurrentLOD);
+			const auto previous = m_ViewLodHistory.find(entity);
+			const uint8_t lastLOD = m_SecondaryView && previous != m_ViewLodHistory.end()
+				? previous->second : comp.CurrentLOD;
+			const uint8_t targetLOD = MeshLODManager::Get().EvaluateLOD(dist, comp, lastLOD);
+			if (m_SecondaryView) nextLods.emplace(entity, targetLOD);
 			comp.CurrentLOD = targetLOD;
 			if (!previewView) MeshLODManager::Get().RecordLODResult(targetLOD);
 
@@ -2103,6 +2141,8 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 				culledEntities.insert(static_cast<uint32_t>(entity));
 			}
 		}
+
+		if (m_SecondaryView) m_ViewLodHistory.swap(nextLods);
 
 		if (m_LastTemporalScene != m_ActiveScene)
 			m_EntityLodCache.clear();
@@ -2260,7 +2300,7 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 				}
 				(void)baseLod0Mesh;
 
-				if (MeshLODManager::Get().IsLODColorationEnabled())
+				if (m_EditorDisplay ? m_LodColors : MeshLODManager::Get().IsLODColorationEnabled())
 				{
 					draw.Color = MeshLODManager::Get().GetLODColor(currentLOD);
 				}
@@ -2497,7 +2537,7 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 			}
 
 			// Poll completion of background async GI probe bake without blocking the render thread
-			if (m_AsyncGIBakeRunning && m_AsyncGIBakeFuture.valid())
+			if (!previewView && m_AsyncGIBakeRunning && m_AsyncGIBakeFuture.valid())
 			{
 				if (m_AsyncGIBakeFuture.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready)
 				{
@@ -2506,6 +2546,7 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 					m_AsyncGIBakeRunning = false;
 					for (uint32_t s = 0; s < kFramesInFlight; ++s)
 						m_GIBakeUploaded[s] = false;
+					++m_GIBakeRevision;
 					GIProbeSolver::PublishLiveBakeResult(m_LastGIBake);
 					GIProbeSolver::ReportBakeCompleted(
 						m_LastGIBake.TotalProbeCount,
@@ -2561,6 +2602,7 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 			{
 				m_LastGIBake = GIBakeResult {};
 				m_LastGISceneHash = 0;
+				++m_GIBakeRevision;
 				GIProbeSolver::PublishLiveBakeResult(m_LastGIBake);
 				GIProbeSolver::ReportBakeCompleted(0u, 64u, 1.0f, 0.0f, forceBake);
 				for (uint32_t s = 0; s < kFramesInFlight; ++s)
@@ -5687,14 +5729,14 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 			WLD_CORE_ERROR("[pick] failed to create readback buffer");
 			return false;
 		}
-		static Rhi::Handle<Rhi::CommandQueue> s_PickQueue;
-		if (!s_PickQueue)
-			s_PickQueue = m_Device->CreateQueue("Pick");
-		if (!s_PickQueue)
+		// A queue wrapper refers to its device, which can change while
+		// workspace windows survive a backend restart.
+		auto pickQueue = m_Device->CreateQueue("Pick");
+		if (!pickQueue)
 			return false;
 		m_Device->WaitIdle();
 
-		s_PickQueue->ExecuteImmediate([&](Rhi::CommandBuffer& cmd)
+		pickQueue->ExecuteImmediate([&](Rhi::CommandBuffer& cmd)
 		{
 			Rhi::ResourceBarrier toCopy;
 			toCopy.Texture = m_EntityTexture;

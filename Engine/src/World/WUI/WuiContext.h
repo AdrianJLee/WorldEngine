@@ -161,6 +161,21 @@ namespace World::Wui
 
 	WLD_API float UiScale();
 	WLD_API void SetUiScale(float scale);
+	// Native platform handle (HWND on Windows). Pass null to query the
+	// personal multiplier without applying the current monitor's DPI.
+	WLD_API float WindowUiScale(void* platformWindowHandle);
+
+	class WLD_API ScopedWindowDpi
+	{
+	public:
+		// Null selects legacy, unscoped scaling (e.g. the runtime host).
+		explicit ScopedWindowDpi(void* platformWindowHandle);
+		~ScopedWindowDpi();
+		ScopedWindowDpi(const ScopedWindowDpi&) = delete;
+		ScopedWindowDpi& operator=(const ScopedWindowDpi&) = delete;
+	private:
+		float m_Previous;
+	};
 
 	class WLD_API WuiTextFocus
 	{
@@ -176,6 +191,13 @@ namespace World::Wui
 		static WuiTextFocus& Get();
 
 		void BeginContextFrame(const void* context);
+		// A dormant window cannot deliver the key-up events which normally
+		// retire its shortcut guard. Retire only this context's held keys.
+		void ReleaseContext(const void* context)
+		{
+			BeginContextFrame(context);
+			TrackKeys(context, {}, false);
+		}
 		void Set(const void* context, WuiId id, std::string window, std::string panel, bool releaseOnTab = false);
 		void Clear();
 
@@ -229,6 +251,7 @@ namespace World::Wui
 		// Session-only view fields may retain partial input, but do not block Save All.
 		static constexpr uint64_t TransientEditDocument = UINT64_MAX;
 		// A zero document counts persistable drafts. Explicit discard still covers all.
+		size_t PendingScopeDrafts(uint64_t scope) const;
 		size_t PendingNumericDrafts(uint64_t document = 0, uint64_t object = 0, WuiId field = 0) const;
 		size_t DiscardNumericDrafts(uint64_t document = 0, uint64_t object = 0, WuiId field = 0);
 		uint64_t PresentedFrame() const;
@@ -377,6 +400,7 @@ namespace World::Wui
 		}
 		bool WasKeyTriggered(uint32_t keyCode) const { return WasKeyPressed(keyCode) || WasKeyRepeated(keyCode); }
 		bool IsHovered(const WuiRect& rect) const { return HitTest(rect, m_Input.MousePos); }
+		bool IsHoveredAt(const WuiRect& rect, glm::vec2 point) const { return HitTest(rect, point); }
 		bool IsClicked(const WuiRect& rect, int button = 0) const
 		{
 			if (button < 0 || button >= 3 || IsPointerClickConsumed(button) || IsRoutedPointer(button))

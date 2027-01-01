@@ -1,9 +1,11 @@
 #include "wldpch.h"
 #include "World/Core/StringPool.h"
 #include "WUI/Panels/HierarchyPanel.h"
+#include "WUI/Panels/PropertiesPanel.h"
 #include "WUI/Panels/ClothAuthoring.h"
 #include "WUI/Panels/DeformableInspector.inl"
 #include "WUI/Common/EditorAssetCatalog.h"
+#include "WUI/Common/EntityDrop.h"
 #include "WUI/Common/PanelTargets.h"
 
 #include "World/Core/KeyCodes.h"
@@ -146,22 +148,47 @@ namespace World
 	{
 		const Wui::WuiTheme& theme = host.Theme();
 		Ref<Scene> scene = host.GetActiveScene();
-		if (!scene)
+		const auto menuId = [&](const char* key) {
+			return ctx.PanelId().empty() || ctx.PanelId() == Id() ? Wui::HashId(key)
+				: Wui::HashId((ctx.PanelId() + "/" + key).c_str());
+		};
+		const auto popup = menuId("hierarchy.context");
+		const auto blankPopup = menuId("hierarchy.blankcontext");
+		if (m_LastTreeScene.lock() != scene || (!scene && m_Root))
 		{
-			Label(ctx, { rect.X + 8, rect.Y + 8 }, "(no scene)", theme.TextMuted, 14.0f);
-			return;
-		}
-
-		const entt::registry& registry = static_cast<const Scene*>(scene.get())->GetRegistry();
-		if (m_LastTreeScene != scene.get())
-		{
+			if (m_CreateOpen) CloseCreatePrefabModal(ctx, host);
+			if (m_PrefabConfirm != PrefabConfirmAction::None) ClosePrefabConfirm(ctx, host);
+			if (ctx.IsPopupOpen(popup)) ctx.ClosePopup(popup);
+			if (ctx.IsPopupOpen(blankPopup)) ctx.ClosePopup(blankPopup);
+			m_Context = {};
+			if (!m_DragPayload.empty())
+			{
+				std::string payload;
+				if (ctx.IsDragActive(&payload) && payload == m_DragPayload) ctx.EndDrag();
+				m_DragPayload.clear();
+				m_DragOwner = {};
+			}
+			m_Root.reset();
+			m_Scroll.reset();
+			m_Rows.clear();
+			m_RowEntities.clear();
+			m_LastOrderKey.clear();
+			m_LastTreeScene = scene;
 			m_Collapsed.clear();
 			m_PrefabDropTarget.clear();
 			m_PendingDropSource = kNoDrop;
 			m_PendingDropHandle = {};
 		}
+		if (!scene)
+		{
+			Label(ctx, { rect.X + 8, rect.Y + 8 }, Wui::Tr("panel.workspace_tools.no_scene", "No scene open"),
+				theme.TextMuted, theme.FontSizeBody);
+			return;
+		}
+
+		const entt::registry& registry = static_cast<const Scene*>(scene.get())->GetRegistry();
 		Wui::TextFieldA11y search;
-		search.Label = search.Placeholder = Wui::GetLanguage().rfind("zh", 0) == 0 ? "搜索层级" : "Search hierarchy";
+		search.Label = search.Placeholder = Wui::Tr("panel.workspace_tools.search_tree", "Search hierarchy");
 		const auto searchId = Wui::HashId("hierarchy.search");
 		Wui::TextField(ctx, searchId, { rect.X + 4, rect.Y + 4, std::max(0.0f, rect.W - 8), 24 },
 			m_Search, theme, nullptr, &search);
@@ -197,7 +224,7 @@ namespace World
 			mixSig(locked(Entity(scene.get(), handle)));
 		}
 
-		const bool treeUnchanged = m_Root && m_LastTreeScene == scene.get()
+		const bool treeUnchanged = m_Root
 			&& m_LastTreeSignature == treeSig && m_Rows.size() == m_RowEntities.size();
 
 		if (!treeUnchanged)
@@ -309,7 +336,6 @@ namespace World
 			m_Root->Add(m_Scroll, { 0, 1e30f, 0, 1e30f, 1 });
 		}
 
-		m_LastTreeScene = scene.get();
 		m_LastTreeSignature = treeSig;
 
 		bool rowsMatch = m_RowEntities.size() == entities.size();
@@ -351,6 +377,7 @@ namespace World
 					row->AccessTooltip = "[Locked] " + row->AccessTooltip;
 				row->OnClick = [&host, entity]
 				{
+					if (!entity.IsValid() || entity.GetScene() != host.GetActiveScene().get()) return;
 					if (std::getenv("WLD_TRACE_UI"))
 					{
 						const void* rowScene = entity.IsValid()
@@ -414,30 +441,36 @@ namespace World
 				Wui::Tooltip(ctx, rowRect, tip);
 		}
 
-		const bool hoveredPanel = ctx.IsHovered(rect);
-		if (!ctx.HasOpenPopup() && !ctx.Modal() && !Wui::WuiTextFocus::Get().Active() && hoveredPanel && ctx.WasKeyPressed(KeyCodes::Delete))
+		const bool keyboardOwner = ctx.KeyboardPanel() == ctx.BindingScope()
+			&& !ctx.IsTextInputActive() && !Wui::WuiTextFocus::Get().BlocksShortcuts();
+		if (keyboardOwner && !host.IsReadOnlyMode() && !ctx.HasOpenPopup() && !ctx.Modal()
+			&& ctx.WasKeyPressed(KeyCodes::Delete))
 		{
 			Entity selected = host.GetSelectedEntity();
-			if (selected.IsValid() && selected.GetScene() == scene.get())
+			if (selected.IsValid() && selected.GetScene() == scene.get() && !locked(selected)
+				&& std::find(m_RowEntities.begin(), m_RowEntities.end(), selected) != m_RowEntities.end())
 			{
 				host.GetCommandHistory().PushAndExecute(
 					std::make_unique<EntityDestroyCommand>(selected, "Destroy Entity"));
 				host.SetSelectedEntity({});
 				host.MarkDocumentDirty();
+				return;
 			}
 		}
 
 		if (m_RowEntities.empty())
 		{
-			const Wui::WuiRect emptyRect { rect.X + 8.0f, rect.Y + 8.0f,
-				std::max(0.0f, rect.W - 16.0f), std::max(0.0f, rect.H - 16.0f) };
+			const Wui::WuiRect emptyRect { rect.X + 8.0f, rect.Y + 32.0f,
+				std::max(0.0f, rect.W - 16.0f), std::max(0.0f, rect.H - 40.0f) };
 			const bool createRequested = Wui::EmptyState(ctx, emptyRect, std::string(),
-				Wui::Tr("panel.hierarchy.empty.title", "No entities in this scene"),
-				Wui::Tr("panel.hierarchy.empty.hint",
+				searching ? Wui::Tr("panel.workspace_tools.no_match", "No matching entities")
+					: Wui::Tr("panel.hierarchy.empty.title", "No entities in this scene"),
+				searching ? Wui::Tr("panel.workspace_tools.no_match.tip", "Change or clear the search text.")
+					: Wui::Tr("panel.hierarchy.empty.hint",
 					"Drag a model in from the Content Browser, or create an entity here."),
-				Wui::Tr("panel.hierarchy.empty.action", "Create Empty Entity"),
+				searching || host.IsReadOnlyMode() ? std::string() : Wui::Tr("panel.hierarchy.empty.action", "Create Empty Entity"),
 				Wui::HashId("hierarchy.empty.create"), theme);
-			if (createRequested)
+			if (createRequested && !searching && !host.IsReadOnlyMode())
 			{
 				Entity created;
 				if (scene->DeferStructuralChange([&created](Scene& s)
@@ -451,8 +484,68 @@ namespace World
 		}
 
 		std::string dragPayload;
-		const bool dragging = ctx.IsDragActive(&dragPayload);
+		bool dragging = ctx.IsDragActive(&dragPayload);
+		const Editor::EntityDrop::Surface surface(ctx, host, *scene);
+		const auto canDrag = [&](Entity item) {
+			return !host.IsReadOnlyMode() && item.IsValid() && item.GetScene() == scene.get()
+				&& !scene->IsPendingDestroy(item) && registry.all_of<UUIDComponent>(item)
+				&& static_cast<uint64_t>(registry.get<UUIDComponent>(item).ID) && !locked(item);
+		};
+		// Only the row which captured the press may deliver the release. A
+		// replacement entity, moved view or stale source generation cancels it.
+		for (size_t i = 0; i < m_Rows.size(); ++i)
+		{
+			const auto item = m_RowEntities[i];
+			if (ctx.Focus() != m_Rows[i]->Id() && item != m_DragOwner) continue;
+			const auto input = m_Rows[i]->PointerInput(ctx);
+			if (input.Pressed && input.Held && !input.Cancelled && canDrag(item))
+			{
+				m_DragOwner = item;
+				m_DragPayload = Editor::EntityDrop::Payload(ctx, item, input.Generation);
+				ctx.BeginDrag(m_Rows[i]->Id(), m_DragPayload);
+			}
+			if (item != m_DragOwner) continue;
+			if (input.Held) ctx.SetCursor(Wui::WuiCursor::Hand);
+			if (input.Released && dragging && dragPayload == m_DragPayload && surface.Ready())
+			{
+				if (!input.Cancelled && !ctx.WasKeyPressed(KeyCodes::Escape) && canDrag(item)
+					&& Editor::EntityDrop::Payload(ctx, item, input.Generation) == dragPayload)
+					surface.Deliver(input.ReleasePosition, dragPayload);
+				ctx.EndDrag();
+				dragging = false;
+			}
+		}
+		if (!m_DragPayload.empty() && (!ctx.Input().MouseDown[0] || ctx.WasKeyPressed(KeyCodes::Escape)
+			|| !canDrag(m_DragOwner) || PanelTargets::PointerCancelled(ctx)))
+		{
+			if (dragging && dragPayload == m_DragPayload && (surface.Ready() || ctx.WasKeyPressed(KeyCodes::Escape)
+				|| !canDrag(m_DragOwner)))
+			{
+				ctx.EndDrag();
+				dragging = false;
+			}
+			m_DragOwner = {};
+			m_DragPayload.clear();
+		}
+		const auto sourceEntity = dragging ? Editor::EntityDrop::Resolve(*scene, dragPayload) : Entity{};
+		const auto dropZone = [](const Wui::WuiRect& row, float y) {
+			const float local = (y - row.Y) / std::max(1.f, row.H);
+			return local < 0.25f ? 0u : local > 0.75f ? 2u : 1u;
+		};
+		const auto isPrefab = [](const std::string& payload) {
+			return payload.rfind("file:", 0) == 0 && payload.size() > 13
+				&& _stricmp(payload.c_str() + payload.size() - 8, ".wprefab") == 0;
+		};
+		const auto acceptPrefab = [&](const Wui::WuiRect& region, const std::string& key, uint64_t parent) {
+			Editor::AssetDropBridge::Drop drop;
+			if (!surface.Take(region, "hierarchy.prefab", key, "file:", drop) || !isPrefab(drop.Payload)) return;
+			std::string message;
+			if (!host.RequestPrefabPlacement(drop.Payload.substr(5), parent, &message) && !message.empty())
+				host.Notify(message);
+		};
 		Entity hoveredRow;
+		bool receivedEntity = false;
+		float blankTop = m_Scroll->Rect().Y;
 		if (dragging && dragPayload.rfind("entity:", 0) == 0)
 		{
 			m_PendingDropHandle = Entity();
@@ -461,42 +554,54 @@ namespace World
 		for (size_t i = 0; i < m_Rows.size(); ++i)
 		{
 			const Wui::WuiRect rowRect = m_Rows[i]->Rect();
+			const auto visible = Wui::IntersectRect(rowRect, m_Scroll->Rect());
+			if (visible.W <= 0 || visible.H <= 0) continue;
+			blankTop = std::max(blankTop, visible.Y + visible.H);
 			const bool hovered = ctx.IsHovered(rowRect) && ctx.IsHovered(m_Scroll->Rect());
 			if (hovered) hoveredRow = m_RowEntities[i];
-			if (ctx.Input().MouseDown[0] && hovered && ctx.Focus() == m_Rows[i]->Id())
+			const auto target = m_RowEntities[i];
+			if (!canDrag(target)) continue;
+			if (surface.Ready())
 			{
-				const uint32_t handle = static_cast<uint32_t>(static_cast<entt::entity>(m_RowEntities[i]));
-				ctx.BeginDrag(Wui::HashId(("hierarchy.drag." + std::to_string(handle)).c_str()),
-					"entity:" + std::to_string(handle));
-				ctx.SetCursor(Wui::WuiCursor::Hand);
-			}
-			if (dragging && hovered && !host.IsReadOnlyMode() && dragPayload.rfind("entity:", 0) == 0)
-			{
-				const uint32_t source = static_cast<uint32_t>(std::stoul(dragPayload.substr(7)));
-				const uint32_t target = static_cast<uint32_t>(static_cast<entt::entity>(m_RowEntities[i]));
-				if (source != target)
+				const auto key = Editor::EntityDrop::Address(target);
+				acceptPrefab(visible, key, static_cast<uint64_t>(registry.get<UUIDComponent>(target).ID));
+				Editor::AssetDropBridge::Drop drop;
+				if (surface.Take(visible, "hierarchy.move", key, "entity:", drop))
 				{
-					ctx.DropTarget(rowRect, "entity:");
-					m_PendingDropHandle = m_RowEntities[i];
-					m_PendingDropSource = source;
-					const float local = (ctx.Input().MousePos.y - rowRect.Y) / std::max(1.0f, rowRect.H);
-					m_PendingDropZone = local < 0.25f ? 0 : (local > 0.75f ? 2 : 1);
-					if (m_PendingDropZone == 1)
+					const auto source = Editor::EntityDrop::Resolve(*scene, drop.Payload);
+					if (source != target && canDrag(source))
 					{
-						Wui::HighlightOutline(ctx, rowRect, theme.Accent, 2.0f, 2.0f);
-					}
-					else
-					{
-						const float lineY = m_PendingDropZone == 0 ? rowRect.Y : rowRect.Y + rowRect.H - 2.0f;
-						Wui::PanelBackground(ctx, { rowRect.X, lineY, rowRect.W, 2.0f }, theme.Accent, 0.0f);
+						m_PendingDropHandle = target;
+						m_PendingDropSource = static_cast<uint32_t>(source);
+						m_PendingDropZone = dropZone(rowRect, drop.Y);
+						receivedEntity = true;
 					}
 				}
 			}
-			if (dragging && hovered && !host.IsReadOnlyMode() && !locked(m_RowEntities[i]) &&
-				dragPayload.rfind("file:", 0) == 0 && dragPayload.size() > 13 &&
-				_stricmp(dragPayload.c_str() + dragPayload.size() - 8, ".wprefab") == 0)
-				Wui::HighlightOutline(ctx, rowRect, theme.Accent, 2.0f, 2.0f);
+			if (dragging && hovered && canDrag(sourceEntity) && sourceEntity != target)
+			{
+				const auto zone = dropZone(rowRect, ctx.Input().MousePos.y);
+				if (!surface.Ready())
+				{
+					ctx.DropTarget(visible, "entity:");
+					m_PendingDropHandle = target;
+					m_PendingDropSource = static_cast<uint32_t>(sourceEntity);
+					m_PendingDropZone = zone;
+				}
+				if (zone == 1)
+					Wui::HighlightOutline(ctx, visible, theme.Accent, 2.0f, 2.0f);
+				else
+				{
+					const float lineY = zone == 0 ? visible.Y : visible.Y + visible.H - 2.0f;
+					Wui::PanelBackground(ctx, { visible.X, lineY, visible.W, 2.0f }, theme.Accent, 0.0f);
+				}
+			}
+			if (dragging && hovered && isPrefab(dragPayload))
+				Wui::HighlightOutline(ctx, visible, theme.Accent, 2.0f, 2.0f);
 		}
+		const auto list = m_Scroll->Rect();
+		if (blankTop < list.Y + list.H)
+			acceptPrefab({ list.X, blankTop, list.W, list.Y + list.H - blankTop }, "root", 0);
 		// The drag context is shared by the entire window. Never consume another
 		// panel's release or place a prefab just because the pointer passed over us.
 		std::string acceptedPayload;
@@ -504,8 +609,7 @@ namespace World
 		// Capture belongs to the source panel. Only EndFrame sees the window-wide
 		// release, so register a candidate on every hovered frame, including the last.
 		if (dragging) m_PrefabDropTarget.clear();
-		if (dragging && dropHere && dragPayload.rfind("file:", 0) == 0 &&
-			dragPayload.size() > 13 && _stricmp(dragPayload.c_str() + dragPayload.size() - 8, ".wprefab") == 0)
+		if (dragging && dropHere && isPrefab(dragPayload))
 		{
 			const bool hasParent = hoveredRow.IsValid();
 			const bool allowed = !hasParent || (!locked(hoveredRow) && registry.all_of<UUIDComponent>(hoveredRow));
@@ -529,9 +633,12 @@ namespace World
 				host.Notify(message);
 			m_PrefabDropTarget.clear();
 		}
-		if (!host.IsReadOnlyMode() && m_PendingDropSource != kNoDrop && ctx.AcceptDrop(&acceptedPayload, "entity:")
-			&& acceptedPayload == "entity:" + std::to_string(m_PendingDropSource)
-			&& m_PendingDropHandle.IsValid())
+		if (!surface.Ready() && m_PendingDropSource != kNoDrop && ctx.AcceptDrop(&acceptedPayload, "entity:"))
+		{
+			const auto source = Editor::EntityDrop::Resolve(*scene, acceptedPayload);
+			receivedEntity = canDrag(source) && static_cast<uint32_t>(source) == m_PendingDropSource;
+		}
+		if (receivedEntity && canDrag(m_PendingDropHandle))
 		{
 			const entt::entity child = static_cast<entt::entity>(m_PendingDropSource);
 			const entt::entity target = m_PendingDropHandle;
@@ -599,8 +706,6 @@ namespace World
 				m_Collapsed.count(handle) ? "collapsed" : "expanded", true, {}, true);
 		}
 
-		const auto popup = Wui::HashId("hierarchy.context");
-		const auto blankPopup = Wui::HashId("hierarchy.blankcontext");
 		struct MenuNavigation
 		{
 			float RootScroll = 0, ChildScroll = 0;
@@ -631,7 +736,7 @@ namespace World
 		// Declare the background first. The topmost visible entity owns a
 		// secondary press even when the mouse has moved before this frame.
 		const auto blank = PanelTargets::Press(ctx, "hierarchy.blank", m_Scroll->Rect());
-		const bool menuKey = !ctx.HasOpenPopup() && !ctx.Modal() && !Wui::WuiTextFocus::Get().Active()
+		const bool menuKey = keyboardOwner && !ctx.HasOpenPopup() && !ctx.Modal()
 			&& (ctx.WasKeyPressed(KeyCodes::Menu) || (ctx.Input().Shift && ctx.WasKeyPressed(KeyCodes::F10)));
 		bool itemRightClicked = false;
 		for (size_t i = 0; i < m_Rows.size(); ++i)
@@ -1855,6 +1960,8 @@ namespace World
 			}
 		};
 
+		if (ctx.IsPopupOpen(popup) && (!m_Context.IsValid() || m_Context.GetScene() != scene.get()))
+			ctx.ClosePopup(popup);
 		if (ctx.IsPopupOpen(popup) && m_Context.IsValid())
 		{
 			const entt::entity contextHandle = static_cast<entt::entity>(m_Context);
@@ -1862,6 +1969,8 @@ namespace World
 
 			std::vector<HierarchyMenuEntry> contextEntries;
 			contextEntries.push_back({ HierarchyMenuEntry::Kind::Action, Wui::HashId("hierarchy.duplicate"), "Duplicate", "", [&] {
+				if (!m_Context.IsValid() || m_Context.GetScene() != scene.get()) return;
+				host.SetSelectedEntity(m_Context);
 				host.DuplicateSelectedEntity();
 				host.MarkDocumentDirty();
 			} });
@@ -1888,7 +1997,7 @@ namespace World
 					Wui::Tr("panel.properties.deform.add", "Add local deformation"), "", [&] {
 						if (!DeformableAuthoring::Attach(host, m_Context)) return;
 						host.SetSelectedEntity(m_Context);
-						ctx.Persist<Entity>(Wui::HashId("properties.deform.reveal"), {}) = m_Context;
+						PropertiesPanelDetail::DeformationRevealForWindow(ctx) = m_Context;
 						ctx.RecordOp("hierarchy", "add-component", "DeformableComponent", "World::DeformableComponent");
 					}, canAttach, hint });
 			}
@@ -2042,7 +2151,7 @@ namespace World
 		m_PrefabConfirmModal = Wui::HashId(action == PrefabConfirmAction::Apply
 			? "hierarchy.prefab.apply.modal" : "hierarchy.prefab.unpack.modal");
 		ctx.SetModal(m_PrefabConfirmModal);
-		host.SetPanelModalOwner(Id());
+		host.SetPanelModalOwner(ctx.PanelId().empty() ? Id() : ctx.PanelId());
 		ctx.RecordOp("hierarchy", action == PrefabConfirmAction::Apply
 			? "prefab-apply-ask" : "prefab-unpack-ask", source, std::string());
 	}
@@ -2059,6 +2168,12 @@ namespace World
 
 	void HierarchyPanel::DrawPrefabConfirm(Wui::WuiContext& ctx, PanelHost& host)
 	{
+		if (!m_PrefabConfirmRoot.IsValid() || m_PrefabConfirmRoot.GetScene() != host.GetActiveScene().get()
+			|| host.IsReadOnlyMode())
+		{
+			ClosePrefabConfirm(ctx, host);
+			return;
+		}
 		const Wui::WuiTheme& theme = host.Theme();
 		const bool apply = m_PrefabConfirm == PrefabConfirmAction::Apply;
 		Wui::ModalFrameDesc frameDesc;
@@ -2154,7 +2269,7 @@ namespace World
 		m_CreateFolderIndex = found == m_CreateFolders.end()
 			? 0 : static_cast<int>(found - m_CreateFolders.begin());
 		ctx.SetModal(Wui::HashId("prefab.create.modal"));
-		host.SetPanelModalOwner(Id());
+		host.SetPanelModalOwner(ctx.PanelId().empty() ? Id() : ctx.PanelId());
 		ctx.SetFocus(Wui::HashId("prefab.create.name"));
 		ctx.RecordOp("hierarchy", "create-prefab-ask", name, defaultFolder);
 	}
@@ -2224,7 +2339,7 @@ namespace World
 	void HierarchyPanel::DrawCreatePrefabModal(Wui::WuiContext& ctx, PanelHost& host)
 	{
 		const Wui::WuiId modalId = Wui::HashId("prefab.create.modal");
-		if (!m_CreateRoot.IsValid())
+		if (!m_CreateRoot.IsValid() || m_CreateRoot.GetScene() != host.GetActiveScene().get() || host.IsReadOnlyMode())
 		{
 			CloseCreatePrefabModal(ctx, host);
 			return;
@@ -2273,7 +2388,7 @@ namespace World
 		Wui::Label(ctx, { labelX, frame.Y + 97.0f }, folderLabel, theme.TextMuted, 13.0f);
 		const Wui::WuiRect folderRect { fieldX, frame.Y + 92.0f, fieldW, 24.0f };
 		Wui::SearchableCombo(ctx, folderId, folderRect, folderLabel, m_CreateFolders,
-			m_CreateFolderIndex, theme);
+			m_CreateFolderIndex, theme, {}, false, Wui::SelectorUse::Fill);
 		const std::string folderText =
 			(m_CreateFolderIndex >= 0 && m_CreateFolderIndex < static_cast<int>(m_CreateFolders.size()))
 				? m_CreateFolders[static_cast<size_t>(m_CreateFolderIndex)] : std::string();

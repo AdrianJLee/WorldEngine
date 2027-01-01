@@ -308,6 +308,16 @@ std::string TruncateForPanel(const std::string& text, size_t limit = 72);
 		{
 			std::string Buffer;
 			bool Editing = false;
+			Wui::WuiContext::EditBinding Binding {};
+
+			bool Bind(const Wui::WuiContext& ctx)
+			{
+				if (Binding == ctx.CurrentEditBinding()) return false;
+				Binding = ctx.CurrentEditBinding();
+				Buffer.clear();
+				Editing = false;
+				return true;
+			}
 		};
 
 		constexpr float kPickerWidth = 320.0f;

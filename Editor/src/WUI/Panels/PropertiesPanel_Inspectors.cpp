@@ -39,6 +39,7 @@
 #include "World/Level/Spline3D.h"
 #include <chrono>
 #include <future>
+#include <mutex>
 #include <filesystem>
 #include <fstream>
 #include <optional>
@@ -129,12 +130,13 @@ namespace
 
 	// A picker can trigger a component reallocation or a script reload. History
 	// owns values and resolves the destination again, never a component pointer.
-	class InspectorAssetChange final : public IEditorCommand
+	class InspectorChange final : public IEditorCommand
 	{
 	public:
 		using Apply = std::function<void(Entity, bool)>;
-		InspectorAssetChange(const Ref<Scene>& scene, uint64_t uuid, Apply change)
-			: m_Scene(scene), m_Uuid(uuid), m_Change(std::move(change)) {}
+		InspectorChange(const Ref<Scene>& scene, Entity owner, Apply change, std::string name, bool exact)
+			: m_Scene(scene), m_Uuid(owner.GetComponent<UUIDComponent>().ID),
+			  m_Exact(exact ? owner : Entity{}), m_Change(std::move(change)), m_Name(std::move(name)) {}
 		void Execute() override { Restore(true); }
 		void Undo() override { Restore(false); }
 		std::string_view GetName() const override { return m_Name; }
@@ -145,24 +147,26 @@ namespace
 			auto scene = m_Scene.lock();
 			if (!scene || scene->IsActive()) return;
 			Entity owner = scene->GetEntityByUUID(m_Uuid);
-			if (owner.IsValid()) m_Change(owner, forward);
+			if (owner.IsValid() && (m_Exact == Entity{} || m_Exact == owner)) m_Change(owner, forward);
 		}
 		std::weak_ptr<Scene> m_Scene;
 		uint64_t m_Uuid;
+		Entity m_Exact;
 		Apply m_Change;
-		std::string m_Name = Wui::Tr("panel.properties.asset.edit", "Change asset reference");
+		std::string m_Name;
 	};
 
-	void RememberAssetEdit(PanelHost& host, Entity owner, InspectorAssetChange::Apply change)
+	void RememberInspectorEdit(PanelHost& host, Entity owner, InspectorChange::Apply change,
+		std::string name = {}, bool exact = true)
 	{
 		const auto scene = host.GetActiveScene();
 		if (!scene || !owner.IsValid() || owner.GetScene() != scene.get() || !owner.HasComponent<UUIDComponent>()) return;
-		host.PushCommand(std::make_unique<InspectorAssetChange>(scene,
-			static_cast<uint64_t>(owner.GetComponent<UUIDComponent>().ID), std::move(change)));
+		if (name.empty()) name = Wui::Tr("panel.properties.asset.edit", "Change asset reference");
+		host.PushCommand(std::make_unique<InspectorChange>(scene, owner, std::move(change), std::move(name), exact));
 	}
 
-	void RememberSchemaAssetEdit(PanelHost& host, Entity owner, const Schema::TypeSchema& schema,
-		const void* component, const Schema::ValueMap& before)
+	void RememberSchemaEdit(PanelHost& host, Wui::WuiContext& ctx, Entity owner, const Schema::TypeSchema& schema,
+		const void* component, const Schema::ValueMap& before, bool pinned)
 	{
 		// Include the sprite name and imported physics coefficients in the same
 		// operation, without rolling back unrelated edits made after this one.
@@ -180,21 +184,41 @@ namespace
 			if (const auto id = after.find(key); id != after.end()) next.emplace(*id);
 		}
 		if (previous.empty()) return;
-		RememberAssetEdit(host, owner, [type = schema.Id.Name, previous = std::move(previous),
-			next = std::move(next)](Entity entity, bool forward) {
+		struct SchemaEdit
+		{
+			InspectorDrag Drag;
+			std::weak_ptr<Schema::ValueMap> End;
+			const IEditorCommand* Command = nullptr;
+		};
+		auto& edit = ctx.Persist<SchemaEdit>(Wui::HashId(("properties.edit." + schema.Id.Name).c_str()), {});
+		const auto latest = host.GetCommandHistory().LatestUndoCommand();
+		const bool continued = edit.Drag.Update(ctx, ctx.Focus());
+		if (pinned && continued && latest && latest == edit.Command)
+		{
+			if (auto end = edit.End.lock(); end && *end == previous)
+			{
+				*end = std::move(next);
+				return;
+			}
+		}
+		auto end = std::make_shared<Schema::ValueMap>(std::move(next));
+		RememberInspectorEdit(host, owner, [type = schema.Id.Name, previous = std::move(previous),
+			end](Entity entity, bool forward) {
 			const auto* current = entity.GetScene()->GetContext().Schemas().Find(type);
 			if (!current || !current->Storage) return;
 			void* target = entity.GetComponent(current->Storage->ComponentId);
 			if (!target) return;
-			const auto& expected = forward ? previous : next;
+			const auto& expected = forward ? previous : *end;
 			const auto live = std::get<Schema::ValueMap>(Schema::ReadStructValue(*current, target));
 			for (const auto& [name, value] : expected)
 			{
 				const auto field = live.find(name);
 				if (field == live.end() || field->second != value) return;
 			}
-			Schema::WriteStructValue(*current, target, Schema::Value(forward ? next : previous));
-		});
+			Schema::WriteStructValue(*current, target, Schema::Value(forward ? *end : previous));
+		}, pinned ? Wui::Tr("panel.workspace_tools.edit_property", "Edit entity property") : std::string(), pinned);
+		edit.Command = host.GetCommandHistory().LatestUndoCommand();
+		edit.End = end;
 	}
 
 	template <typename Component, typename T>
@@ -204,7 +228,7 @@ namespace
 		const T previous = component.*member;
 		component.*member = value;
 		if (changes) changes->push_back(field);
-		RememberAssetEdit(host, owner, [member, previous, value](Entity target, bool forward) {
+		RememberInspectorEdit(host, owner, [member, previous, value](Entity target, bool forward) {
 			if (target.HasComponent<Component>())
 				target.GetComponent<Component>().*member = forward ? value : previous;
 		});
@@ -238,14 +262,10 @@ namespace
 		uint32_t MaxVerts = 32;
 		std::string Profile = "Default";
 	};
-	static CachedBakedCollision s_BakedCache;
 }
 
 
 using namespace PropertiesPanelDetail;
-
-static std::string s_LODGenNotification;
-static uint32_t s_LODGenEntityId = 0;
 
 	static float DrawTerrainInspector(PanelHost& host, Wui::WuiContext& ctx, const Wui::WuiRect& rect,
 		Entity entity, void* instance, const Schema::TypeSchema&, const Wui::WuiRect&,
@@ -817,10 +837,15 @@ static uint32_t s_LODGenEntityId = 0;
 		float Distances[7] = { 15.0f, 30.0f, 50.0f, 75.0f, 105.0f, 140.0f, 180.0f };
 		float CullDist = 240.0f;
 	};
-	static std::future<AsyncInspectLODResult> s_AsyncInspectLODFuture;
-	static bool s_AsyncInspectLODRunning = false;
-	static std::chrono::time_point<std::chrono::high_resolution_clock> s_AsyncInspectLODStartTime;
-	static uint32_t s_AsyncInspectEntityId = 0;
+	struct InspectLODJob
+	{
+		std::future<AsyncInspectLODResult> Future;
+		std::chrono::high_resolution_clock::time_point StartTime;
+		bool Running = false;
+		Entity Target, NotificationTarget;
+		Wui::WuiContext::EditBinding Binding {};
+		std::string SourcePath, Notification;
+	};
 
 	static float DrawMeshLODComponentInspector(PanelHost& host, Wui::WuiContext& ctx, const Wui::WuiRect& rect,
 		Entity entity, void* instance, const Schema::TypeSchema&, const Wui::WuiRect&,
@@ -831,15 +856,23 @@ static uint32_t s_LODGenEntityId = 0;
 		if (!lod)
 			return 0.0f;
 
-		if (s_AsyncInspectLODRunning)
+		auto& state = ctx.Persist(Wui::HashId("properties.lod.job"), std::shared_ptr<InspectLODJob>{});
+		if (!state) state = std::make_shared<InspectLODJob>();
+		auto& job = *state;
+		if (job.Running)
 		{
-			if (s_AsyncInspectLODFuture.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready)
+			if (job.Future.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready)
 			{
-				s_AsyncInspectLODRunning = false;
-				auto res = s_AsyncInspectLODFuture.get();
+				job.Running = false;
+				auto res = job.Future.get();
 				if (res.Success)
 				{
-					if (entity.IsValid() && static_cast<uint32_t>(entity) == s_AsyncInspectEntityId)
+					const bool sameTarget = entity.IsValid() && entity == job.Target && !host.IsReadOnlyMode()
+						&& entity.GetScene() == host.GetActiveScene().get() && ctx.CurrentEditBinding() == job.Binding
+						&& entity.HasComponent<MeshRendererComponent>()
+						&& entity.GetComponent<MeshRendererComponent>().Mesh.HasPath()
+						&& StringPool::Get().PathOf(entity.GetComponent<MeshRendererComponent>().Mesh.Path) == job.SourcePath;
+					if (sameTarget)
 					{
 						lod->LOD1Distance = res.Distances[0];
 						lod->LOD2Distance = res.Distances[1];
@@ -866,16 +899,18 @@ static uint32_t s_LODGenEntityId = 0;
 					{
 						host.RefreshAssetCatalog(gen.RelativePath);
 					}
-					s_LODGenNotification = Wui::TrFormat("panel.properties.lod.generated", "Generated LOD levels: {count}",
-						{ { "count", std::to_string(res.Generated.size()) } });
-					s_LODGenEntityId = s_AsyncInspectEntityId;
-					host.Notify(s_LODGenNotification);
+					job.Notification = sameTarget
+						? Wui::TrFormat("panel.properties.lod.generated", "Generated LOD levels: {count}",
+							{ { "count", std::to_string(res.Generated.size()) } })
+						: Wui::Tr("panel.workspace_tools.lod_changed", "LOD files generated. The target changed, so its settings were left untouched.");
+					job.NotificationTarget = job.Target;
+					host.Notify(job.Notification);
 				}
 				else
 				{
-					s_LODGenNotification = Wui::Tr("panel.properties.lod.failed", "Generation failed: ") + res.Error;
-					s_LODGenEntityId = s_AsyncInspectEntityId;
-					host.Notify(s_LODGenNotification);
+					job.Notification = Wui::Tr("panel.properties.lod.failed", "Generation failed: ") + res.Error;
+					job.NotificationTarget = job.Target;
+					host.Notify(job.Notification);
 				}
 			}
 		}
@@ -935,24 +970,24 @@ static uint32_t s_LODGenEntityId = 0;
 
 		// =========================================================================
 		// =========================================================================
-		if (s_AsyncInspectLODRunning)
+		if (job.Running)
 		{
 			const Wui::WuiRect runningRect { startX, curY, contentW, 26.0f };
 			Wui::PanelBackground(ctx, runningRect, Wui::WuiColor{ 0.12f, 0.22f, 0.35f, 0.90f }, 3.0f);
 			Wui::HighlightOutline(ctx, runningRect, theme.Accent, 3.0f, 1.0f);
 			const auto now = std::chrono::high_resolution_clock::now();
-			const double elapsed = std::chrono::duration<double>(now - s_AsyncInspectLODStartTime).count();
+			const double elapsed = std::chrono::duration<double>(now - job.StartTime).count();
 			Wui::LiteralLabel(ctx, { startX + 8.0f, curY, contentW - 16.0f, runningRect.H },
 				Wui::TrFormat("panel.properties.lod.elapsed", "Generating LODs ({seconds} s)",
 					{ { "seconds", FormatFloatText(static_cast<float>(elapsed), 1) } }), theme.Accent, theme.FontSizeSmall);
 			curY += 32.0f;
 		}
-		else if (s_LODGenEntityId == static_cast<uint32_t>(entity) && !s_LODGenNotification.empty())
+		else if (job.NotificationTarget == entity && !job.Notification.empty())
 		{
 			const Wui::WuiRect noteRect { startX, curY, contentW, 24.0f };
 			Wui::PanelBackground(ctx, noteRect, Wui::WuiColor{ 0.10f, 0.35f, 0.15f, 0.90f }, 3.0f);
 			Wui::HighlightOutline(ctx, noteRect, Wui::WuiColor{ 0.25f, 0.85f, 0.35f, 1.0f }, 3.0f, 1.0f);
-			Wui::LiteralLabel(ctx, { noteRect.X + 8.0f, noteRect.Y, contentW - 16.0f, noteRect.H }, s_LODGenNotification, Wui::WuiColor{ 0.40f, 0.98f, 0.50f, 1.0f }, theme.FontSizeSmall);
+			Wui::LiteralLabel(ctx, { noteRect.X + 8.0f, noteRect.Y, contentW - 16.0f, noteRect.H }, job.Notification, Wui::WuiColor{ 0.40f, 0.98f, 0.50f, 1.0f }, theme.FontSizeSmall);
 			curY += 28.0f;
 		}
 
@@ -961,16 +996,16 @@ static uint32_t s_LODGenEntityId = 0;
 		autoGenTheme.ButtonBg = theme.ActiveBg;
 		autoGenTheme.Border = theme.Accent;
 		if (Wui::Button(ctx, Wui::HashId("inspect.lod.autogen_bind"), autoGenRect,
-			s_AsyncInspectLODRunning ? Wui::Tr("panel.properties.lod.generating", "Generating in background...")
+			job.Running ? Wui::Tr("panel.properties.lod.generating", "Generating in background...")
 				: Wui::Tr("panel.properties.lod.generate", "Generate and configure LODs"), autoGenTheme))
 		{
-			if (!s_AsyncInspectLODRunning)
+			if (!job.Running && !host.IsReadOnlyMode())
 			{
 				if (!entity.HasComponent<MeshRendererComponent>())
 				{
-					s_LODGenNotification = Wui::Tr("panel.properties.lod.missing_renderer", "Add a MeshRendererComponent first.");
-					s_LODGenEntityId = static_cast<uint32_t>(entity);
-					host.Notify(s_LODGenNotification);
+					job.Notification = Wui::Tr("panel.properties.lod.missing_renderer", "Add a MeshRendererComponent first.");
+					job.NotificationTarget = entity;
+					host.Notify(job.Notification);
 				}
 				else
 				{
@@ -981,9 +1016,9 @@ static uint32_t s_LODGenEntityId = 0;
 
 					if (sourceMeshPath.empty())
 					{
-						s_LODGenNotification = Wui::Tr("panel.properties.lod.missing_model", "Assign a .wmodel asset first.");
-						s_LODGenEntityId = static_cast<uint32_t>(entity);
-						host.Notify(s_LODGenNotification);
+						job.Notification = Wui::Tr("panel.properties.lod.missing_model", "Assign a .wmodel asset first.");
+						job.NotificationTarget = entity;
+						host.Notify(job.Notification);
 					}
 					else
 					{
@@ -1024,11 +1059,16 @@ static uint32_t s_LODGenEntityId = 0;
 							{ 7, 0.025f, d[6] }
 						};
 
-						s_AsyncInspectEntityId = static_cast<uint32_t>(entity);
-						s_AsyncInspectLODStartTime = std::chrono::high_resolution_clock::now();
-						s_AsyncInspectLODRunning = true;
+						job.Target = entity;
+						job.Binding = ctx.CurrentEditBinding();
+						job.SourcePath = sourceMeshPath;
+						job.StartTime = std::chrono::high_resolution_clock::now();
+						job.Running = true;
 
-						s_AsyncInspectLODFuture = std::async(std::launch::async, [sourceMeshPath, configs, d, cullD]() -> AsyncInspectLODResult {
+						job.Future = std::async(std::launch::async, [sourceMeshPath, configs, d, cullD]() -> AsyncInspectLODResult {
+							// Two views may inspect the same asset and therefore write the same files.
+							static std::mutex outputMutex;
+							std::lock_guard<std::mutex> guard(outputMutex);
 							AsyncInspectLODResult res;
 							std::string genErr;
 							if (MeshLODGenerator::GenerateAndSaveLODFiles(sourceMeshPath, configs, res.Generated, &genErr))
@@ -1368,10 +1408,11 @@ static uint32_t s_LODGenEntityId = 0;
 
 		if (!targetModelPath.empty())
 		{
-			if (s_BakedCache.Path != targetModelPath)
+			auto& baked = ctx.Persist<CachedBakedCollision>(Wui::HashId("properties.collision.baked"), {});
+			if (baked.Path != targetModelPath)
 			{
-				s_BakedCache.Path = targetModelPath;
-				s_BakedCache.HasBaked = false;
+				baked.Path = targetModelPath;
+				baked.HasBaked = false;
 
 				Asset::WModelData mdata;
 				std::string loadErr;
@@ -1381,23 +1422,23 @@ static uint32_t s_LODGenEntityId = 0;
 					{
 						if (mdata.Collision.CollisionType != 0 && !mdata.Collision.ConvexHulls.empty())
 						{
-							s_BakedCache.HasBaked = true;
-							s_BakedCache.HullCount = static_cast<uint32_t>(mdata.Collision.ConvexHulls.size());
-							s_BakedCache.Concavity = mdata.Collision.ConcavityThreshold;
-							s_BakedCache.MaxVerts = mdata.Collision.MaxVerticesPerHull;
-							s_BakedCache.Profile = mdata.Collision.DefaultCollisionProfile;
+							baked.HasBaked = true;
+							baked.HullCount = static_cast<uint32_t>(mdata.Collision.ConvexHulls.size());
+							baked.Concavity = mdata.Collision.ConcavityThreshold;
+							baked.MaxVerts = mdata.Collision.MaxVerticesPerHull;
+							baked.Profile = mdata.Collision.DefaultCollisionProfile;
 						}
 					}
 				}
 			}
 
-			if (s_BakedCache.HasBaked)
+			if (baked.HasBaked)
 			{
 				const Wui::WuiRect badgeRect { startX, curY, contentW, 24.0f };
 				Wui::PanelBackground(ctx, badgeRect, Wui::WuiColor{ 0.08f, 0.28f, 0.12f, 0.90f }, 3.0f);
 				Wui::HighlightOutline(ctx, badgeRect, theme.Success, 3.0f, 1.0f);
 			const auto badgeText = Wui::TrFormat("panel.properties.convex.baked", "Pre-baked: {count} hulls | {profile}",
-				{ { "count", std::to_string(s_BakedCache.HullCount) }, { "profile", s_BakedCache.Profile } });
+				{ { "count", std::to_string(baked.HullCount) }, { "profile", baked.Profile } });
 			Wui::LiteralLabel(ctx, { startX + 8.0f, curY, contentW - 16.0f, badgeRect.H },
 				badgeText, theme.Success, theme.FontSizeSmall);
 				curY += 28.0f;
@@ -1414,18 +1455,18 @@ static uint32_t s_LODGenEntityId = 0;
 						{
 							if (mdata.Collision.CollisionType != 0 && !mdata.Collision.ConvexHulls.empty())
 							{
-								s_BakedCache.HasBaked = true;
-								s_BakedCache.HullCount = static_cast<uint32_t>(mdata.Collision.ConvexHulls.size());
-								s_BakedCache.Concavity = mdata.Collision.ConcavityThreshold;
-								s_BakedCache.MaxVerts = mdata.Collision.MaxVerticesPerHull;
-								s_BakedCache.Profile = mdata.Collision.DefaultCollisionProfile;
+								baked.HasBaked = true;
+								baked.HullCount = static_cast<uint32_t>(mdata.Collision.ConvexHulls.size());
+								baked.Concavity = mdata.Collision.ConcavityThreshold;
+								baked.MaxVerts = mdata.Collision.MaxVerticesPerHull;
+								baked.Profile = mdata.Collision.DefaultCollisionProfile;
 							}
 						}
 					}
 
-					comp->HullCount = s_BakedCache.HullCount;
-					comp->ConcavityThreshold = s_BakedCache.Concavity;
-					comp->MaxVerticesPerHull = s_BakedCache.MaxVerts;
+					comp->HullCount = baked.HullCount;
+					comp->ConcavityThreshold = baked.Concavity;
+					comp->MaxVerticesPerHull = baked.MaxVerts;
 					if (changedFields)
 					{
 						changedFields->push_back("HullCount");
@@ -5562,6 +5603,7 @@ static uint32_t s_LODGenEntityId = 0;
 			const Wui::PropertyRowResult rowRes = Wui::PropertyRow(ctx, rowNodeId, rowRect, desc, theme);
 
 			auto& state = ctx.Persist<SchemaTextState>(Wui::HashId("inspector.name.state") ^ ctrlId, {});
+			state.Bind(ctx);
 			if (!state.Editing)
 				state.Buffer = current;
 			bool cancelled = false;
@@ -7388,8 +7430,8 @@ namespace
 	{
 	public:
 		NetworkIdentityCommand(const Ref<Scene>& scene, uint64_t uuid, const NetworkIdentityComponent* before,
-			std::shared_ptr<NetworkIdentityComponent> after)
-			: m_Scene(scene), m_Uuid(uuid), m_After(std::move(after))
+			std::shared_ptr<NetworkIdentityComponent> after, Entity exact)
+			: m_Scene(scene), m_Uuid(uuid), m_Exact(exact), m_After(std::move(after))
 		{
 			if (before)
 				m_Before = *before;
@@ -7410,7 +7452,7 @@ namespace
 			if (!scene || scene->IsActive())
 				return;
 			Entity entity = scene->GetEntityByUUID(m_Uuid);
-			if (!entity.IsValid())
+			if (!entity.IsValid() || (m_Exact != Entity{} && m_Exact != entity))
 				return;
 			if (value && entity.HasComponent<NetworkIdentityComponent>())
 				entity.GetComponent<NetworkIdentityComponent>() = *value;
@@ -7423,6 +7465,7 @@ namespace
 
 		std::weak_ptr<Scene> m_Scene;
 		uint64_t m_Uuid;
+		Entity m_Exact;
 		std::optional<NetworkIdentityComponent> m_Before;
 		std::shared_ptr<NetworkIdentityComponent> m_After;
 		std::string m_Name;
@@ -7436,7 +7479,8 @@ void PropertiesPanel::RecordNetworkChange(Entity entity, const NetworkIdentityCo
 		return;
 	// One history entry per mouse drag. The command owns its final value, so
 	// discarding history or removing the entity never invalidates a raw pointer.
-	if (dragging && after && entity == m_NetworkDragEntity)
+	if (dragging && after && entity == m_NetworkDragEntity && m_NetworkCommand
+		&& m_Host.GetCommandHistory().LatestUndoCommand() == m_NetworkCommand)
 		if (auto end = m_NetworkDrag.lock())
 		{
 			*end = *after;
@@ -7450,7 +7494,9 @@ void PropertiesPanel::RecordNetworkChange(Entity entity, const NetworkIdentityCo
 		m_NetworkDragEntity = entity;
 	}
 	m_Host.PushCommand(std::make_unique<NetworkIdentityCommand>(m_Host.GetActiveScene(),
-		static_cast<uint64_t>(entity.GetComponent<UUIDComponent>().ID), before, std::move(end)));
+		static_cast<uint64_t>(entity.GetComponent<UUIDComponent>().ID), before, std::move(end),
+		m_PinnedUuid ? entity : Entity{}));
+	m_NetworkCommand = m_Host.GetCommandHistory().LatestUndoCommand();
 }
 
 float PropertiesPanel::DrawNetworkIdentityInspector(Wui::WuiContext& ctx, const Wui::WuiRect& rect,
@@ -7925,7 +7971,7 @@ float PropertiesPanel::DrawComponentInspector(Wui::WuiContext& ctx, const Wui::W
 
 		if (const auto* before = std::get_if<Schema::ValueMap>(&m_AssetBefore))
 		{
-			RememberSchemaAssetEdit(m_Host, entity, schema, instance, *before);
+			RememberSchemaEdit(m_Host, ctx, entity, schema, instance, *before, m_PinnedUuid != 0);
 			m_AssetBefore = Schema::Value{};
 		}
 		RegisterPrefabOverrides(entity, changedFields);
@@ -7963,13 +8009,25 @@ float PropertiesPanel::DrawTransformInspector(Wui::WuiContext& ctx, const Wui::W
 		{
 			InspectorDrag Drag;
 			Entity Owner;
+			uint64_t Pin = 0;
 			TransformComponent Before, After;
 		};
 		auto& edit = ctx.Persist<TransformEdit>(Wui::HashId("properties.transform.edit"), {});
 		const auto commit = [&]() {
-			if (edit.Owner.IsValid() && edit.Owner.GetScene() == m_Host.GetActiveScene().get()
-				&& (edit.Before.Location != edit.After.Location || edit.Before.Rotation != edit.After.Rotation
-					|| edit.Before.Scale != edit.After.Scale))
+			if (!edit.Owner.IsValid() || edit.Owner.GetScene() != m_Host.GetActiveScene().get()
+				|| (edit.Before.Location == edit.After.Location && edit.Before.Rotation == edit.After.Rotation
+					&& edit.Before.Scale == edit.After.Scale)) return;
+			if (edit.Pin)
+			{
+				if (!edit.Owner.HasComponent<UUIDComponent>() ||
+					static_cast<uint64_t>(edit.Owner.GetComponent<UUIDComponent>().ID) != edit.Pin) return;
+				RememberInspectorEdit(m_Host, edit.Owner,
+					[command = EntityTransformCommand(edit.Owner, edit.Before, edit.After)](Entity, bool forward) mutable {
+						if (forward) command.Execute();
+						else command.Undo();
+					}, "Inspect Transform");
+			}
+			else
 				m_Host.PushCommand(std::make_unique<EntityTransformCommand>(
 					edit.Owner, edit.Before, edit.After, "Inspect Transform"));
 		};
@@ -8013,7 +8071,8 @@ float PropertiesPanel::DrawTransformInspector(Wui::WuiContext& ctx, const Wui::W
 		{
 			if (!continued)
 			{
-				edit.Owner = m_Host.GetSelectedEntity();
+				edit.Owner = m_Target;
+				edit.Pin = m_PinnedUuid;
 				edit.Before = before;
 			}
 			transform.SetTransform(transform.Location, glm::radians(rotationDegrees), transform.Scale);
@@ -8144,6 +8203,8 @@ float PropertiesPanel::DrawCameraInspector(Wui::WuiContext& ctx, const Wui::WuiR
 		if (!primaryField || !fixedField || !cameraInstance || !cameraSchema)
 			return 0;
 		auto* camera = static_cast<CameraSettings*>(cameraInstance);
+		const auto& component = *static_cast<CameraComponent*>(instance);
+		const CameraComponent beforeEdit = component;
 
 		const std::string& typeName = schema.DisplayName;
 		const std::string& cameraType = cameraSchema->DisplayName;
@@ -8161,6 +8222,13 @@ float PropertiesPanel::DrawCameraInspector(Wui::WuiContext& ctx, const Wui::WuiR
 		{
 			if (changedFields)
 				changedFields->push_back(field);
+		};
+
+		const auto cameraNumber = [&](const std::string& path, const Wui::WuiRect& row,
+			const Wui::LocalizedLabel& label, float& value) {
+			if (writable) return DrawFloatRow(ctx, path, row, label, value, 1.f, -1.f, theme, reachable(row));
+			DrawReadOnlyRow(ctx, path, row, label, FormatFloatText(value), theme);
+			return false;
 		};
 
 		const Wui::WuiRect primaryRow { rect.X, rect.Y + y, rect.W, kRowHeight };
@@ -8245,7 +8313,8 @@ float PropertiesPanel::DrawCameraInspector(Wui::WuiContext& ctx, const Wui::WuiR
 			}
 			Wui::LabelWithTerm(ctx, { projectionRow.X + 4, projectionRow.Y + 3 }, projectionLabel.Text,
 				projectionLabel.Term, theme.TextMuted, 13.0f, theme, 136.0f);
-			const Wui::WuiRect comboRect { projectionRow.X + 140.0f, projectionRow.Y + 1, projectionRow.W - 144.0f, 20 };
+			const auto comboRect = Wui::SelectorRect({ projectionRow.X + 140.f, projectionRow.Y + 1,
+				projectionRow.W - 144.f, 20 }, Wui::SelectorUse::Property);
 			if (Wui::Combo(ctx, Wui::HashId(projectionId.c_str()), comboRect, "", names, selected, theme))
 			{
 				projectionField->Set(cameraInstance, Schema::Value(enumSchema->Values[selected].second));
@@ -8269,20 +8338,18 @@ float PropertiesPanel::DrawCameraInspector(Wui::WuiContext& ctx, const Wui::WuiR
 		{
 			float fov = camera->m_PerspectiveFOV;
 			const Wui::WuiRect fovRow { rect.X, rect.Y + y, rect.W, kRowHeight };
-			const bool fovChanged = DrawFloatRow(ctx, PropPath(cameraType, "Perspective.FOV"),
-				fovRow, Wui::TrLabel("panel.properties.camera.fov", "FOV"), fov, 1.0f, -1.0f, theme, reachable(fovRow));
+			const bool fovChanged = cameraNumber(PropPath(cameraType, "Perspective.FOV"),
+				fovRow, Wui::TrLabel("panel.properties.camera.fov", "FOV"), fov);
 			y += kRowHeight;
 			float nearClip = camera->m_PerspectiveNearClip;
 			const Wui::WuiRect nearRow { rect.X, rect.Y + y, rect.W, kRowHeight };
-			const bool nearChanged = DrawFloatRow(ctx, PropPath(cameraType, "Perspective.NearClip"),
-				nearRow, Wui::TrLabel("panel.properties.camera.near_clip", "NearClip"), nearClip, 1.0f, -1.0f, theme,
-				reachable(nearRow));
+			const bool nearChanged = cameraNumber(PropPath(cameraType, "Perspective.NearClip"),
+				nearRow, Wui::TrLabel("panel.properties.camera.near_clip", "NearClip"), nearClip);
 			y += kRowHeight;
 			float farClip = camera->m_PerspectiveFarClip;
 			const Wui::WuiRect farRow { rect.X, rect.Y + y, rect.W, kRowHeight };
-			const bool farChanged = DrawFloatRow(ctx, PropPath(cameraType, "Perspective.FarClip"),
-				farRow, Wui::TrLabel("panel.properties.camera.far_clip", "FarClip"), farClip, 1.0f, -1.0f, theme,
-				reachable(farRow));
+			const bool farChanged = cameraNumber(PropPath(cameraType, "Perspective.FarClip"),
+				farRow, Wui::TrLabel("panel.properties.camera.far_clip", "FarClip"), farClip);
 			y += kRowHeight;
 			if (fovChanged)
 			{
@@ -8307,20 +8374,18 @@ float PropertiesPanel::DrawCameraInspector(Wui::WuiContext& ctx, const Wui::WuiR
 		{
 			float zoom = camera->m_OrthographicZoom;
 			const Wui::WuiRect zoomRow { rect.X, rect.Y + y, rect.W, kRowHeight };
-			const bool zoomChanged = DrawFloatRow(ctx, PropPath(cameraType, "Orthographic.Zoom"),
-				zoomRow, Wui::TrLabel("panel.properties.camera.zoom", "Zoom"), zoom, 1.0f, -1.0f, theme, reachable(zoomRow));
+			const bool zoomChanged = cameraNumber(PropPath(cameraType, "Orthographic.Zoom"),
+				zoomRow, Wui::TrLabel("panel.properties.camera.zoom", "Zoom"), zoom);
 			y += kRowHeight;
 			float nearClip = camera->m_OrthographicNearClip;
 			const Wui::WuiRect nearRow { rect.X, rect.Y + y, rect.W, kRowHeight };
-			const bool nearChanged = DrawFloatRow(ctx, PropPath(cameraType, "Orthographic.NearClip"),
-				nearRow, Wui::TrLabel("panel.properties.camera.near_clip", "NearClip"), nearClip, 1.0f, -1.0f, theme,
-				reachable(nearRow));
+			const bool nearChanged = cameraNumber(PropPath(cameraType, "Orthographic.NearClip"),
+				nearRow, Wui::TrLabel("panel.properties.camera.near_clip", "NearClip"), nearClip);
 			y += kRowHeight;
 			float farClip = camera->m_OrthographicFarClip;
 			const Wui::WuiRect farRow { rect.X, rect.Y + y, rect.W, kRowHeight };
-			const bool farChanged = DrawFloatRow(ctx, PropPath(cameraType, "Orthographic.FarClip"),
-				farRow, Wui::TrLabel("panel.properties.camera.far_clip", "FarClip"), farClip, 1.0f, -1.0f, theme,
-				reachable(farRow));
+			const bool farChanged = cameraNumber(PropPath(cameraType, "Orthographic.FarClip"),
+				farRow, Wui::TrLabel("panel.properties.camera.far_clip", "FarClip"), farClip);
 			y += kRowHeight;
 			if (zoomChanged)
 			{
@@ -8342,8 +8407,36 @@ float PropertiesPanel::DrawCameraInspector(Wui::WuiContext& ctx, const Wui::WuiR
 			}
 		}
 
-		if (changed)
+		struct CameraEdit
+		{
+			InspectorDrag Drag;
+			std::weak_ptr<CameraComponent> End;
+			const IEditorCommand* Command = nullptr;
+		};
+		auto& edit = ctx.Persist<CameraEdit>(Wui::HashId("properties.camera.edit"), {});
+		const bool continued = edit.Drag.Update(ctx, changed ? ctx.Focus() : edit.Drag.Field);
+		if (changed && writable)
+		{
+			auto latest = m_Host.GetCommandHistory().LatestUndoCommand();
+			auto after = continued && latest && latest == edit.Command ? edit.End.lock() : nullptr;
+			if (after)
+				*after = component;
+			else
+			{
+				after = std::make_shared<CameraComponent>(component);
+				RememberInspectorEdit(m_Host, m_Target, [beforeEdit, after](Entity owner, bool forward) {
+					if (!owner.HasComponent<CameraComponent>()) return;
+					auto& live = owner.GetComponent<CameraComponent>();
+					const float aspect = live.Camera.m_AspectRatio;
+					live = forward ? *after : beforeEdit;
+					live.Camera.m_AspectRatio = aspect; // Transient, owned by the viewport.
+				}, Wui::Tr("panel.workspace_tools.edit_camera", "Edit camera properties"), m_PinnedUuid != 0);
+				edit.End = after;
+				edit.Command = m_Host.GetCommandHistory().LatestUndoCommand();
+			}
 			m_Host.MarkDocumentDirty();
+		}
+		if (!edit.Drag.Field) edit.End.reset();
 		return y + 2.0f;
 	}
 
@@ -8604,6 +8697,20 @@ float PropertiesPanel::DrawSpriteInspector(Wui::WuiContext& ctx, const Wui::WuiR
 	return (y + 10.0f) - rect.Y;
 }
 
+bool PropertiesPanel::IsEditingTargetCollider() const
+{
+	return m_Host.IsEditingCollider() && m_Host.GetSelectedEntity() == m_Target;
+}
+
+void PropertiesPanel::ToggleTargetCollider(bool editing)
+{
+	if (m_ReadOnly || !m_Target.IsValid() || m_Target.GetScene() != m_Host.GetActiveScene().get()) return;
+	// Viewport collider editing is selection based. Only the explicit edit
+	// action may transfer that selection from another view to our pinned entity.
+	if (editing && m_Host.GetSelectedEntity() != m_Target) m_Host.SetSelectedEntity(m_Target);
+	if (m_Host.GetSelectedEntity() == m_Target) m_Host.SetEditingCollider(editing);
+}
+
 float PropertiesPanel::DrawCapsuleCollider2DInspector(Wui::WuiContext& ctx, const Wui::WuiRect& rect, void* instance,
 	const Schema::TypeSchema& schema, const Wui::WuiRect& visibleRect,
 	std::vector<std::string>* changedFields)
@@ -8637,13 +8744,13 @@ float PropertiesPanel::DrawCapsuleCollider2DInspector(Wui::WuiContext& ctx, cons
 	}
 	y = directionGrid.Bottom();
 
-	const bool editingCollider = m_Host.IsEditingCollider();
+	const bool editingCollider = IsEditingTargetCollider();
 	const Wui::WuiRect btnEditCol { rect.X + 12.0f, y, std::min(220.0f, rect.W - 24.0f), 24.0f };
 	std::string editColText = editingCollider ? Wui::Tr("panel.properties.collider2d.done_editing", "Done Editing") : Wui::Tr("panel.properties.collider2d.edit_collider", "Edit Collider");
 	Wui::Tooltip(ctx, btnEditCol, Wui::Tr("panel.properties.collider2d.capsule.tip", "Edit the capsule collider in the viewport"));
 	if (Wui::Button(ctx, Wui::HashId("prop.cap2d.edit"), btnEditCol, editColText, theme))
 	{
-		m_Host.SetEditingCollider(!editingCollider);
+		ToggleTargetCollider(!editingCollider);
 	}
 	y += 28.0f;
 
@@ -8658,13 +8765,13 @@ float PropertiesPanel::DrawBoxCollider2DInspector(Wui::WuiContext& ctx, const Wu
 	float y = rect.Y + height + 6.0f;
 	const Wui::WuiTheme& theme = m_Host.Theme();
 
-	const bool editingCollider = m_Host.IsEditingCollider();
+	const bool editingCollider = IsEditingTargetCollider();
 	const Wui::WuiRect btnEditCol { rect.X + 12.0f, y, std::min(220.0f, rect.W - 24.0f), 24.0f };
 	std::string editColText = editingCollider ? Wui::Tr("panel.properties.collider2d.done_editing", "Done Editing") : Wui::Tr("panel.properties.collider2d.edit_collider", "Edit Collider");
 	Wui::Tooltip(ctx, btnEditCol, Wui::Tr("panel.properties.collider2d.box.tip", "Edit the box collider in the viewport"));
 	if (Wui::Button(ctx, Wui::HashId("prop.box2d.edit"), btnEditCol, editColText, theme))
 	{
-		m_Host.SetEditingCollider(!editingCollider);
+		ToggleTargetCollider(!editingCollider);
 	}
 	y += 28.0f;
 
@@ -8679,13 +8786,13 @@ float PropertiesPanel::DrawCircleCollider2DInspector(Wui::WuiContext& ctx, const
 	float y = rect.Y + height + 6.0f;
 	const Wui::WuiTheme& theme = m_Host.Theme();
 
-	const bool editingCollider = m_Host.IsEditingCollider();
+	const bool editingCollider = IsEditingTargetCollider();
 	const Wui::WuiRect btnEditCol { rect.X + 12.0f, y, std::min(220.0f, rect.W - 24.0f), 24.0f };
 	std::string editColText = editingCollider ? Wui::Tr("panel.properties.collider2d.done_editing", "Done Editing") : Wui::Tr("panel.properties.collider2d.edit_collider", "Edit Collider");
 	Wui::Tooltip(ctx, btnEditCol, Wui::Tr("panel.properties.collider2d.circle.tip", "Edit the circle collider in the viewport"));
 	if (Wui::Button(ctx, Wui::HashId("prop.circle2d.edit"), btnEditCol, editColText, theme))
 	{
-		m_Host.SetEditingCollider(!editingCollider);
+		ToggleTargetCollider(!editingCollider);
 	}
 	y += 28.0f;
 
@@ -9063,13 +9170,13 @@ float PropertiesPanel::DrawPolygonCollider2DInspector(Wui::WuiContext& ctx, cons
 	}
 	y = shapeGrid.Bottom();
 
-	const bool editingCollider = m_Host.IsEditingCollider();
+	const bool editingCollider = IsEditingTargetCollider();
 	const Wui::WuiRect btnEditCol { rect.X + 12.0f, y, std::min(220.0f, rect.W - 24.0f), 24.0f };
 	std::string editColText = editingCollider ? Wui::Tr("panel.properties.collider2d.done_editing", "Done Editing") : Wui::Tr("panel.properties.collider2d.edit_polygon", "Edit Polygon");
 	Wui::Tooltip(ctx, btnEditCol, Wui::Tr("panel.properties.collider2d.polygon.tip", "Edit the polygon collider in the viewport"));
 	if (Wui::Button(ctx, Wui::HashId("prop.poly2d.edit"), btnEditCol, editColText, theme))
 	{
-		m_Host.SetEditingCollider(!editingCollider);
+		ToggleTargetCollider(!editingCollider);
 	}
 	y += 28.0f;
 
@@ -9122,13 +9229,13 @@ float PropertiesPanel::DrawChainCollider2DInspector(Wui::WuiContext& ctx, const 
 	}
 	y = chainGrid.Bottom();
 
-	const bool editingCollider = m_Host.IsEditingCollider();
+	const bool editingCollider = IsEditingTargetCollider();
 	const Wui::WuiRect btnEditCol { rect.X + 12.0f, y, std::min(220.0f, rect.W - 24.0f), 24.0f };
 	std::string editColText = editingCollider ? Wui::Tr("panel.properties.collider2d.done_editing", "Done Editing") : Wui::Tr("panel.properties.collider2d.edit_chain", "Edit Chain");
 	Wui::Tooltip(ctx, btnEditCol, Wui::Tr("panel.properties.collider2d.chain.tip", "Edit the chain collider in the viewport"));
 	if (Wui::Button(ctx, Wui::HashId("prop.chain2d.edit"), btnEditCol, editColText, theme))
 	{
-		m_Host.SetEditingCollider(!editingCollider);
+		ToggleTargetCollider(!editingCollider);
 	}
 	y += 28.0f;
 
@@ -10228,8 +10335,7 @@ float PropertiesPanel::DrawBehaviorTreeInspector(Wui::WuiContext& ctx, const Wui
 		if (Wui::ButtonEx(ctx, Wui::HashId(id), { x, curY, editWidth, theme.ControlHeight },
 			Wui::EllipsizeMiddleToWidth(ctx, name, editWidth - theme.Pad, theme.FontSizeBody), theme, true, false, tip))
 		{
-			if (!path.empty()) BehaviorTreeEditorPanel::RequestOpenPath(path);
-			m_Host.ActivatePanel("behaviortree");
+			m_Host.OpenBehaviorTreeEditor(path);
 		}
 	};
 	editButton(startX, "inspect.bt.btn_open_bb", Wui::Tr("panel.behaviortree.inspect.btn_edit_bb", "[Edit Blackboard]"),
@@ -10247,8 +10353,7 @@ float PropertiesPanel::DrawBehaviorTreeInspector(Wui::WuiContext& ctx, const Wui
 	const std::string openEditorText = Wui::Tr("panel.behaviortree.inspect.btn_open_editor", "Open in BT Editor");
 	if (Wui::Button(ctx, Wui::HashId("inspect.bt.btn_open_editor"), openBtnRect, openEditorText, openTheme))
 	{
-		if (!currentPath.empty()) BehaviorTreeEditorPanel::RequestOpenPath(currentPath);
-		m_Host.ActivatePanel("behaviortree");
+		m_Host.OpenBehaviorTreeEditor(currentPath);
 	}
 	Wui::Tooltip(ctx, openBtnRect, Wui::Tr("panel.behaviortree.inspect.tip_open_editor", "Open the Behavior Tree workspace to author the tree outline, properties, and blackboard variables"));
 	curY += 34.0f;

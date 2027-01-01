@@ -5,9 +5,21 @@
 
 namespace World
 {
+	class Window;
+
 	class WLD_API Input
 	{
 	public:
+		// Editor supplies a resolver rather than retaining a native window
+		// across close, reparent or renderer recreation. Runtime leaves it null.
+		using WindowResolver = Window* (*)(void*);
+		static void SetWorkspaceResolver(void* owner, WindowResolver resolver);
+		static void SetWorkspaceInput(bool keyboard, bool pointer, float wheel, float scale);
+		static Window* InputWindow();
+		static bool ReadWindowPointer(const Window& window, int button, float& x, float& y);
+		static bool AcceptsKeyboard();
+		static bool AcceptsPointer();
+		static float InputScale();
 		static bool IsKeyPressed(int keycode);
 		static bool IsKeyJustPressed(int keycode);
 		static bool IsKeyJustReleased(int keycode);

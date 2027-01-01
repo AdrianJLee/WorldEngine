@@ -304,7 +304,7 @@ if(MSVC)
     target_compile_options(WorldWuiTests PRIVATE /utf-8)
 endif()
 
-foreach(_case WuiEventRouting WuiWorkspace)
+foreach(_case WuiEventRouting WuiWorkspace WorkspaceStore)
     set(_target World${_case}Tests)
     add_executable(${_target} World/${_case}Tests.cpp)
     target_link_libraries(${_target} PRIVATE World)
@@ -315,6 +315,9 @@ foreach(_case WuiEventRouting WuiWorkspace)
     set_tests_properties(World.${_case} PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 90)
     list(APPEND _we_wui_test_targets ${_target})
 endforeach()
+
+target_sources(WorldWorkspaceStoreTests PRIVATE "${CMAKE_SOURCE_DIR}/Editor/src/WUI/Shell/WorkspaceStore.cpp")
+target_include_directories(WorldWorkspaceStoreTests PRIVATE "${CMAKE_SOURCE_DIR}/Editor/src")
 
 add_test(NAME World.Wui COMMAND WorldWuiTests)
 set_tests_properties(World.Wui PROPERTIES

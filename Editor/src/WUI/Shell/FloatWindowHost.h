@@ -3,6 +3,7 @@
 #include "World/Core/Window.h"
 #include "World/Renderer/Renderer.h"
 #include "World/WUI/WuiContext.h"
+#include "World/WUI/WuiDock.h"
 #include "World/WUI/WuiRhiBackend.h"
 #include "World/WUI/WuiWidgets.h"
 
@@ -24,6 +25,12 @@ namespace World
 			std::function<void(const std::string& panel)> DockToMain;
 			std::function<void(const std::string& panel)> CloseWindow;
 			std::function<bool(const std::string& panel)> CanAttach;
+			std::function<void(Wui::WuiContext&, const Wui::WuiRect&, Wui::DockLayout&)> SplitContent;
+			std::function<void(Wui::WuiContext&)> Overlay;
+			std::function<void(const std::string& panel)> TabMenu;
+			std::function<bool()> BlockInput;
+			std::function<bool(const std::string& windowKey)> SuppressKeyboard;
+			std::function<void(const std::string& key, const std::string& panel, const Wui::WuiRect& rect)> TabRect;
 		};
 
 		FloatWindowHost(std::string panel, std::string title, const Wui::WuiRect& screenRect, Callbacks callbacks);
@@ -33,6 +40,13 @@ namespace World
 		FloatWindowHost& operator=(const FloatWindowHost&) = delete;
 
 		Wui::WuiContext& Context() { return m_Context; }
+		std::string Key() const { return m_Key; }
+		void SetKey(const std::string& key);
+		uint64_t Generation() const { return m_Generation; }
+		Wui::DockLayout& Layout() { return m_Layout; }
+		const Wui::DockLayout& Layout() const { return m_Layout; }
+		void SetLayout(Wui::DockLayout layout);
+		bool DockPanel(const std::string& panel, const std::string& target, Wui::DropZone zone);
 		const std::string& Panel() const { return ActivePanel(); }
 		const std::string& ActivePanel() const;
 		const std::vector<std::string>& Panels() const { return m_Panels; }
@@ -55,16 +69,27 @@ namespace World
 		bool IsHidden() const { return m_Hidden; }
 		void SetHidden(bool hidden);
 		void ShowWithoutActivation();
+		void ReleasePresentation();
 		void RecreateWindow();
 		bool IsFocused() const;
 
 		bool Render();
+		void PeekWindowInput(Wui::WuiInputState& out, glm::vec2 viewport, bool focused)
+		{
+			Wui::ScopedWindowDpi dpi(m_Window ? m_Window->GetPlatformWindowHandle() : nullptr);
+			m_Backend.PeekWindowInput(out, viewport, focused);
+		}
 		Wui::WuiRect ScreenRect() const;
 		void SetScreenPosition(float x, float y);
 		Window* NativeWindow() const { return m_Window; }
 		void Focus();
 
 	private:
+		void MountWindow(const Wui::WuiRect& bounds);
+		void ResetInteraction();
+		void SyncPanels(std::string preferred);
+		void UpdateTitle();
+		void ForgetPanel(const std::string& panel);
 		void OnEvent(Event& e);
 		void RenderTabBar(Wui::WuiContext& ctx, const Wui::WuiRect& area);
 		void RenderWindowMenu(Wui::WuiContext& ctx);
@@ -77,8 +102,11 @@ namespace World
 		glm::vec2 m_MenuPosition {};
 		std::string TitleOf(const std::string& panel) const;
 
-		std::string m_Panel;
+		std::string m_Key;
+		uint64_t m_Generation = 1;
+		uint64_t m_RetryWindowAt = 0;
 		std::string m_Title;
+		Wui::DockLayout m_Layout;
 		std::vector<std::string> m_Panels;
 		size_t m_Active = 0;
 		std::string m_CloseRequest;
@@ -88,12 +116,11 @@ namespace World
 		bool m_TabPressArmed = false;
 		glm::vec2 m_TabPressPos { 0, 0 };
 		glm::vec2 m_TabDragGrab { 0, 0 };
-		glm::vec2 m_TabPressGlobal { 0, 0 };
-		bool m_TabPressGlobalValid = false;
 		bool m_TabDropHighlight = false;
 		bool m_PressSeenInWindow = false;
 		bool m_TabDragActive = false;
 		bool m_Hidden = false;
+		bool m_Suspended = false;
 		bool m_CornerResizing = false;
 		glm::vec2 m_CornerResizeStartMouse { 0, 0 };
 		glm::vec2 m_CornerResizeStartSize { 0, 0 };

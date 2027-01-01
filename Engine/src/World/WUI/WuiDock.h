@@ -34,6 +34,7 @@ namespace World::Wui
 		std::vector<DockNode> Children; // Split
 		std::vector<PanelId> Panels;    // Tabs
 		size_t Active = 0;
+		std::string GroupId; // Stable while this group survives reordering, docking and split collapse.
 
 		bool IsTabs() const { return Type == Type::Tabs; }
 	};

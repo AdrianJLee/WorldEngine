@@ -104,6 +104,14 @@ namespace
 		CHECK(draft.Edit("Palette", {{"Button", "#315E80FF"}}, 1, error));
 		draft.EndGesture();
 		CHECK(draft.Dirty() && std::abs(draft.Palette().ButtonBg.R - 49.0f / 255) < 0.0001f);
+		const auto moved = "ui/StudioRenamed.wuitheme";
+		const auto dirtySource = draft.Source();
+		fs::rename(project.Assets / Theme, project.Assets / moved);
+		CHECK(!draft.Relocate(EngineTheme, error));
+		CHECK(draft.Relocate(moved, error) && draft.Logical() == moved && draft.Dirty());
+		CHECK(draft.Source() == dirtySource && draft.CheckSource(error) && !fs::exists(project.Assets / Theme));
+		fs::rename(project.Assets / moved, project.Assets / Theme);
+		CHECK(draft.Relocate(Theme, error));
 		CHECK(draft.Navigate(false, error) && !draft.Dirty() && draft.Source() == initial);
 		CHECK(!draft.CanNavigate(false) && draft.Navigate(true, error));
 		const auto colored = draft.Source();

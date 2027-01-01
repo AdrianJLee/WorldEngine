@@ -127,7 +127,7 @@ namespace World
 				if (state.Hint.Active(ctx, ids[i], box)) example = choices[i].Example;
 				if (Creation::Draw(ctx, ids[i], box, choices[i], theme, false, !host.IsReadOnlyMode()))
 				{
-					CreateNewDocument(Creation::Layouts[i].Menu, Creation::Layouts[i].Luau);
+					CreateNewDocument(host, Creation::Layouts[i].Menu, Creation::Layouts[i].Luau);
 					break;
 				}
 			}
@@ -397,7 +397,12 @@ namespace World
 			std::string error;
 			auto created = UI::RekeyUiDocument(copy, &error) ? UiDocumentSession::Create(path, copy, &error) : nullptr;
 			if (!created) m_Status = error;
-			else { m_RecentScanned = false; LoadFrom(path); }
+			else
+			{
+				m_RecentScanned = false;
+				m_ConversionPath.clear();
+				host.OpenAsset(path.lexically_relative(ContentRoot()).generic_u8string());
+			}
 			break;
 		}
 		case Action::Upgrade:

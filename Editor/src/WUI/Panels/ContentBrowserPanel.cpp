@@ -414,7 +414,7 @@ void ContentBrowserPanel::RenderListSlices(Wui::WuiContext& ctx, const Wui::WuiR
 			Wui::Tr("panel.content_browser.column.type", "Type"),
 			Wui::Tr("panel.content_browser.column.size", "Size") };
 		const std::vector<float> columnWidths { nameW, typeW, sizeW };
-		Wui::TableHeader(ctx, Wui::HashId("browser.list.header"),
+		Wui::TableHeader(ctx, ControlId("browser.list.header"),
 			{ area.X, area.Y, area.W, kTableHeaderHeight }, columns, columnWidths, sortColumn, sortAscending, theme);
 
 		const Wui::WuiRect body { area.X, area.Y + kTableHeaderHeight, area.W,

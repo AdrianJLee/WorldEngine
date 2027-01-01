@@ -344,13 +344,13 @@ namespace
         picker.Cursor=std::clamp(picker.Cursor,0,std::max(0,int(picker.Items.size())-1));
     }
     void Access(WuiContext& ctx,WuiId id,const char* kind,const WuiRect& box,const std::string& label,
-                const std::string& value,bool enabled=true,bool interactive=true)
+                const std::string& value,bool enabled=true,bool interactive=true,const std::string& tooltip={})
     {
         auto& tree=WuiAccessibility::Get();
         if (!tree.Enabled()) return;
         WuiAccessNode node;
         node.Id=id; node.Window=ctx.WindowKey(); node.Panel=ctx.PanelId(); node.Kind=kind; node.Rect=box;
-        node.Label=label; node.Value=value; node.Enabled=enabled; node.Interactive=enabled&&interactive;
+        node.Label=label; node.Value=value; node.Tooltip=tooltip; node.Enabled=enabled; node.Interactive=enabled&&interactive;
         node.Localized=true;
         node.Focused=ctx.Focus()==id; node.Visible=ctx.ClipAllows(box);
         tree.Register(node);
@@ -524,9 +524,11 @@ void FinishAssetFields(Wui::WuiContext& ctx)
     }),sessions.end());
 }
 
-bool AssetReferenceField(WuiContext& ctx, WuiId id, const WuiRect& rect,
+bool AssetReferenceField(WuiContext& ctx, WuiId id, const WuiRect& bounds,
     const std::string& label, std::string& value, const AssetFieldOptions& opt, PanelHost& host)
 {
+    // One rectangle for rendering, keyboard focus, both drop paths and the picker anchor.
+    const auto rect=SelectorRect(bounds,SelectorUse::Reference);
     if (!id || rect.W<=0 || rect.H<=0 || !ctx.ClipAllows(rect)) return false;
     const auto& theme=host.Theme();
     const auto index=AssetSearch::Current();
@@ -579,7 +581,10 @@ bool AssetReferenceField(WuiContext& ctx, WuiId id, const WuiRect& rect,
     // A field opens the picker for an editable reference. Its identity must
     // survive the first background scan finishing between down and up. File
     // commands and list rows still validate the specific indexed version.
-    const auto identity=HashId((owner+"|"+current.Key()).c_str());
+    const auto currentKey=current.Key();
+    const auto identity=HashId((owner+"|"+currentKey).c_str());
+    const auto help=value.empty()||currentKey==opt.Tooltip?opt.Tooltip:
+        currentKey+(opt.Tooltip.empty()?"":"\n"+opt.Tooltip);
     const bool hover=ctx.IsHovered(rect);
     const bool focused=ctx.Focus()==id;
     const auto press=ctx.RouteActionTarget(id,rect,"asset-reference",opt.Enabled,identity);
@@ -589,7 +594,7 @@ bool AssetReferenceField(WuiContext& ctx, WuiId id, const WuiRect& rect,
     HighlightOutline(ctx,rect,missing?theme.Warning:owns()||focused?theme.Accent:theme.Border,theme.Radius,1);
     if(hover&&opt.Enabled)ctx.SetCursor(WuiCursor::Hand);
     float offset=8;
-    if(!value.empty()&&!current.Local&&rect.W>72&&!missing)
+    if(!value.empty()&&!current.Local&&rect.W>72&&rect.H>=12&&!missing)
     {
         float side=std::min(24.f,rect.H-4.f);
         Thumbnail(ctx,{rect.X+4,rect.Y+(rect.H-side)*.5f,side,side},current,index,theme);
@@ -597,16 +602,16 @@ bool AssetReferenceField(WuiContext& ctx, WuiId id, const WuiRect& rect,
     }
     Text(ctx,{rect.X+offset,rect.Y,rect.W-offset-20,rect.H},(missing?TrAsset("missing","Missing")+" · ":"")+display,
         !opt.Enabled?theme.TextDisabled:missing?theme.Warning:value.empty()?theme.TextMuted:theme.Text,theme.FontSizeBody);
-    if(rect.W>24)
+    if(rect.W>24&&rect.H>=8)
     {
         const float x=rect.X+rect.W-12,y=rect.Y+rect.H*.5f;
         LineSegment(ctx,{x-4,y-2},{x,y+2},theme.TextMuted,1.4f);
         LineSegment(ctx,{x,y+2},{x+4,y-2},theme.TextMuted,1.4f);
     }
-    Access(ctx,id,"asset-reference",rect,label,value,opt.Enabled);
+    Access(ctx,id,"asset-reference",rect,label,value,opt.Enabled,true,help);
     if(!opt.Enabled)
     {
-        if(hover&&!opt.Tooltip.empty())Tooltip(ctx,rect,opt.Tooltip);
+        if(hover&&!help.empty())Tooltip(ctx,rect,help);
         return false;
     }
     const bool menuKey=ctx.Input().Shift&&ctx.WasKeyPressed(KeyCodes::F10);
@@ -715,8 +720,7 @@ bool AssetReferenceField(WuiContext& ctx, WuiId id, const WuiRect& rect,
     {
         if(hover&&!p.Id)
         {
-            if(!opt.Tooltip.empty())Tooltip(ctx,rect,opt.Tooltip);
-            const std::string token=std::to_string(id)+current.Key();
+            const std::string token=std::to_string(id)+currentKey;
             if(p.Hover!=token||p.Frame+1<ctx.Frame()){p.Hover=token;p.Since=Clock::now();}
             p.Frame=ctx.Frame();
             if(!value.empty()&&Clock::now()-p.Since>std::chrono::milliseconds(420))
@@ -724,6 +728,7 @@ bool AssetReferenceField(WuiContext& ctx, WuiId id, const WuiRect& rect,
                 WuiWidgetsDetail::WuiDeferredPopupScope layer(ctx);
                 StaticPreview(ctx,rect,current,index,theme);
             }
+            if(!help.empty())Tooltip(ctx,rect,help);
         }
         return false;
     }
@@ -799,7 +804,7 @@ bool AssetReferenceField(WuiContext& ctx, WuiId id, const WuiRect& rect,
     ReferenceMenu actions;
     if(menu)actions.Build(ctx,p,p.TargetView,opt,favorites,none,theme);
     const float height=menu?actions.Height:path?144.f:preview?404.f:348.f;
-    const auto area=PopupArea(ctx,rect,menu?actions.Width:std::max(rect.W,preview?508.f:408.f),height);
+    const auto area=PopupArea(ctx,rect,menu?actions.Width:preview?508.f:408.f,height);
     const auto back=[&] {
         if(p.FromField||mode==Page::List)close();
         else {p.Switch(Page::List);ctx.SetFocus(searchId);}
@@ -1126,7 +1131,7 @@ bool AssetReferenceField(WuiContext& ctx, WuiId id, const WuiRect& rect,
             const WuiId itemId=id^HashId(("choice:"+key).c_str());
             const WuiRect star{box.X+box.W-26,box.Y+2,24,24};
             const bool pointed=ctx.IsHovered(box) && (item.Local||!ctx.IsHovered(star));
-            const bool active=current.Key()==key;
+            const bool active=currentKey==key;
             if(pointed)
             {
                 ctx.SetCursor(WuiCursor::Hand);

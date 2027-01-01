@@ -460,6 +460,191 @@ namespace
 		access.Clear();
 	}
 
+	void CheckSelectorLayoutAndInput()
+	{
+		CHECK(SelectorWidth(SelectorUse::Compact, 960) == 112);
+		CHECK(SelectorWidth(SelectorUse::Toolbar, 960) == 160);
+		CHECK(SelectorWidth(SelectorUse::PreviewModel, 960) == 176);
+		CHECK(SelectorWidth(SelectorUse::Reference, 960) == 240);
+		CHECK(SelectorWidth(SelectorUse::Property, 960) == 320);
+		CHECK(SelectorWidth(SelectorUse::Fill, 960) == 960);
+		CHECK(SelectorWidth(SelectorUse::Toolbar, 52) == 52);
+		CHECK(SelectorWidth(SelectorUse::Reference, -1) == 0);
+
+		// Both real assets share a filename. Truncation must retain the full
+		// reference for lookup, keyboard filtering, hover and reverse readback.
+		const auto root = std::filesystem::path(__FILE__).parent_path().parent_path().parent_path();
+		const std::vector<std::string> options {
+			"templates/project-example/assets/textures/Icon.wtex", "tests/fixtures/content/textures/Icon.wtex" };
+		for (const auto& path : options) CHECK(std::filesystem::is_regular_file(root / path));
+		const WuiTheme theme;
+		auto& access = WuiAccessibility::Get();
+		access.SetEnabled(true);
+		for (const bool search : {false, true})
+		{
+			WuiContext ctx;
+			const WuiId id = HashId(search ? "test.selector.search" : "test.selector.combo");
+			int selected = 0;
+			WuiRect area {16, 16, 760, 24};
+			const auto frame = [&](WuiInputState input) {
+				access.BeginFrame("main", input.ViewportSize);
+				access.SetPanel("test");
+				ctx.BeginFrame(input);
+				const bool changed = search ? SearchableCombo(ctx, id, area, "Texture", options, selected, theme)
+					: Combo(ctx, id, area, "Texture", options, selected, theme);
+				ctx.EndFrame();
+				return changed;
+			};
+			WuiInputState hover;
+			hover.MousePos = {area.X + 16, area.Y + 12};
+			CHECK(!frame(hover));
+			CHECK(access.Find(id) && Near(access.Find(id)->Rect.W, 320) && access.Find(id)->Value == options[0]);
+			CHECK(!ctx.Commands().empty() && Near(ctx.Commands().front().Rect.W, 320));
+			CHECK(ctx.Tooltip() == options[0]);
+			WuiInputState outside = hover;
+			outside.MousePos.x = area.X + 400;
+			outside.MouseClicked[0] = true;
+			CHECK(!frame(outside) && !ctx.IsPopupOpen(id) && ctx.Tooltip().empty());
+			WuiInputState click = hover;
+			click.MouseClicked[0] = true;
+			CHECK(!frame(click) && ctx.IsPopupOpen(id));
+			CHECK(ctx.Tooltip().empty());
+			CHECK(!frame(hover) && ctx.IsPopupOpen(id) && ctx.Tooltip().empty());
+			CHECK(access.FindByLabel(options[0], "combo-option") && access.FindByLabel(options[1], "combo-option"));
+			WuiInputState down;
+			down.KeyPressed = down.KeyDown = {World::KeyCodes::Down};
+			CHECK(!frame(down) && selected == 0);
+			CHECK(!search || ctx.IsTextInputActive());
+			WuiInputState enter;
+			enter.KeyPressed = enter.KeyDown = {World::KeyCodes::Enter};
+			CHECK(frame(enter) && selected == 1 && !ctx.IsPopupOpen(id));
+			CHECK(!frame(hover) && access.Find(id) && access.Find(id)->Value == options[1]);
+			selected = 0;
+			CHECK(!frame(hover) && access.Find(id) && access.Find(id)->Value == options[0]);
+			CHECK(Near(access.Find(id)->Rect.W, 320) && ctx.Tooltip() == options[0]);
+
+			area = {16, 16, 90, 24};
+			CHECK(!frame(hover));
+			CHECK(std::any_of(ctx.Commands().begin(), ctx.Commands().end(), [](const WuiDrawCommand& cmd) {
+				return cmd.Kind == WuiDrawKind::Text && !cmd.Text.empty() && cmd.Text.front() == 'I' && cmd.Text.back() == 'x';
+			}));
+			CHECK(access.Find(id) && access.Find(id)->Value == options.front());
+			area = {136, 104, 40, 24};
+			WuiInputState narrow;
+			narrow.ViewportSize = {180, 136};
+			narrow.MousePos = {area.X + 20, area.Y + 12};
+			CHECK(!frame(narrow));
+			CHECK(access.Find(id) && Near(access.Find(id)->Rect.W, area.W));
+			narrow.MouseClicked[0] = true;
+			CHECK(!frame(narrow) && ctx.IsPopupOpen(id));
+			const auto* first = access.FindByLabel(options.front(), "combo-option");
+			CHECK(first && first->Rect.X >= 4 && first->Rect.X + first->Rect.W <= narrow.ViewportSize.x - 4);
+			CHECK(first->Rect.Y >= 4 && first->Rect.Y + first->Rect.H <= area.Y);
+			if (search)
+			{
+				WuiInputState type;
+				type.ViewportSize = narrow.ViewportSize;
+				type.TextInput = {'f', 'i', 'x', 't', 'u', 'r', 'e', 's'};
+				CHECK(!frame(type) && ctx.IsTextInputActive());
+				CHECK(!access.FindByLabel(options.front(), "combo-option"));
+				CHECK(access.FindByLabel(options.back(), "combo-option"));
+			}
+			WuiInputState cancel;
+			cancel.ViewportSize = narrow.ViewportSize;
+			cancel.KeyPressed = cancel.KeyDown = {World::KeyCodes::Escape};
+			CHECK(!frame(cancel) && !ctx.IsPopupOpen(id) && selected == 0);
+			CHECK(ctx.Focus() == id);
+			area.W = 0;
+			CHECK(!frame(cancel) && !access.Find(id) && ctx.Focus() == 0);
+		}
+		{
+			const auto level = root / "templates/project-example/assets/scenes/SmartObjectBehaviorDemo.wlevel";
+			CHECK(std::filesystem::is_regular_file(level));
+			const std::vector<std::string> levels { level.stem().u8string() };
+			const WuiId id = HashId("test.selector.compact");
+			WuiContext ctx;
+			int index = 0;
+			WuiInputState hover;
+			hover.MousePos = {32, 32};
+			access.BeginFrame("main", hover.ViewportSize);
+			ctx.BeginFrame(hover);
+			CHECK(!Combo(ctx, id, {16, 20, 600, 24}, "Level", levels, index, theme, {}, false, SelectorUse::Compact));
+			ctx.EndFrame();
+			const auto* text = FindTextCommand(ctx.Commands(), 22.f, 24.5f);
+			CHECK(text && text->Text.find("…") != std::string::npos);
+			CHECK(text->Text.front() == levels.front().front() && text->Text.back() == levels.front().back());
+			CHECK(ctx.Tooltip() == levels.front() && access.Find(id) && access.Find(id)->Value == levels.front());
+			CHECK(Near(access.Find(id)->Rect.W, 112));
+		}
+		{
+			WuiContext ctx;
+			const WuiId id = HashId("test.selector.form");
+			int selected = 0;
+			WuiInputState click;
+			click.MousePos = {520, 32};
+			click.MouseClicked[0] = true;
+			access.BeginFrame("main", click.ViewportSize);
+			ctx.BeginFrame(click);
+			CHECK(!SearchableCombo(ctx, id, {16, 20, 600, 24}, "Texture", options, selected, theme,
+				{}, false, SelectorUse::Fill));
+			ctx.EndFrame();
+			CHECK(ctx.IsPopupOpen(id) && access.Find(id) && Near(access.Find(id)->Rect.W, 600));
+			const auto* item = access.FindByLabel(options.front(), "combo-option");
+			CHECK(item && item->Rect.W <= 560 && item->Rect.W > 0);
+		}
+		access.SetEnabled(false);
+		access.Clear();
+	}
+
+	void CheckTooltipClientBounds()
+	{
+		const WuiTheme theme;
+		// The 435 x 630 floating material preview at 150% UI scale, and
+		// the two same-name models used by the native selector exercise.
+		const glm::vec2 narrow = glm::vec2{435, 630} / 1.5f;
+		const std::string asset = "models/Armor/Workshop_articulated_material_preview_reference_edition_42.wmodel";
+		const std::string mixed = u8"模型/护甲/材质预览_长文件名_窄窗口_测试版本_工作台_材质槽_外壳_手套_42.wmodel";
+		const auto paint = [&](const std::string& value, glm::vec2 viewport, glm::vec2 pointer,
+			bool expectAll = true)
+		{
+			WuiContext ctx;
+			WuiInputState input;
+			input.ViewportSize = viewport;
+			input.MousePos = pointer;
+			ctx.BeginFrame(input);
+			Tooltip(ctx, {0, 0, viewport.x, viewport.y}, value);
+			DrawTooltip(ctx, theme);
+			ctx.EndFrame();
+			const auto& overlay = ctx.OverlayCommands();
+			CHECK(!overlay.empty() && overlay.front().Kind == WuiDrawKind::Rect);
+			const auto panel = overlay.front().Rect;
+			CHECK(panel.X >= 4 && panel.Y >= 4 && panel.X + panel.W <= viewport.x - 4 + .001f);
+			CHECK(panel.Y + panel.H <= viewport.y - 4 + .001f && panel.W <= 380.f + 16.f + .001f);
+			std::string joined;
+			size_t count = 0;
+			float bottom = panel.Y + 8.f;
+			for (const auto& command : overlay)
+			{
+				if (command.Kind != WuiDrawKind::Text) continue;
+				CHECK(!command.Text.empty() && World::Utf8::IsValid(command.Text));
+				const float width = ctx.MeasureTextWidth(command.Text, command.FontSize);
+				CHECK(command.Rect.X >= panel.X + 8.f && command.Rect.X + width <= panel.X + panel.W - 8.f + .001f);
+				CHECK(command.Rect.Y >= bottom && command.Rect.Y + command.FontSize <= panel.Y + panel.H - 8.f + .001f);
+				bottom = command.Rect.Y + command.FontSize;
+				joined += command.Text;
+				++count;
+			}
+			if (expectAll) CHECK(joined == value);
+			else CHECK(joined.find("…") != std::string::npos && joined.find(".wmodel") != std::string::npos);
+			return count;
+		};
+		CHECK(paint(asset, narrow, {34, 136}) >= 3);
+		CHECK(paint(mixed, narrow, narrow - glm::vec2{1, 1}) >= 2);
+		CHECK(paint(asset, {2100, 1160}, {2099, 1159}) >= 2);
+		CHECK(paint("Preview", narrow, {34, 136}) == 1);
+		CHECK(paint(asset, {290, 64}, {289, 63}, false) == 2);
+	}
+
 	void CheckStepperDraftAndKeyOwnership()
 	{
 		WuiContext ctx;
@@ -543,6 +728,8 @@ int main()
 	try
 	{
 		CheckStepperDraftAndKeyOwnership();
+		CheckSelectorLayoutAndInput();
+		CheckTooltipClientBounds();
 		{
 			const WuiFlexResult result = SolveFlex(
 				{ WuiDirection::Row, WuiAlign::Start, WuiAlign::Start, 0 },

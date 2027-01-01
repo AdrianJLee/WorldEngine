@@ -14,6 +14,9 @@ namespace World
 	//
 	class InputMapPanel final : public EditorPanel
 	{
+		friend class EditorDocumentSession;
+		void BindDocumentView(class EditorViewState& view);
+
 	public:
 		const char* Id() const override { return "input"; }
 		const char* Title() const override { return m_PanelTitle.c_str(); }

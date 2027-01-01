@@ -209,9 +209,9 @@ void ContentBrowserPanel::OpenNewMaterialModal(Wui::WuiContext& ctx, bool fromSe
 		}
 		m_NewMaterialFolderIndex = found == m_NewMaterialFolders.end()
 			? 0 : static_cast<int>(found - m_NewMaterialFolders.begin());
-		ctx.SetModal(Wui::HashId("material.new.modal"));
+		ctx.SetModal(ControlId("material.new.modal"));
 		m_Host.SetPanelModalOwner(Id());
-		ctx.SetFocus(Wui::HashId("material.new.name"));
+		ctx.SetFocus(ControlId("material.new.name"));
 		ctx.RecordOp("browser", fromSelection ? "new-material-extract-ask" : "new-material-ask",
 			m_NewMaterialName, defaultFolder);
 	}
@@ -227,11 +227,11 @@ void ContentBrowserPanel::CloseNewMaterialModal(Wui::WuiContext& ctx){
 		m_NewMaterialSeed = MaterialDesc {};
 		m_NewMaterialAssignEntity = Entity {};
 		m_NewMaterialPendingDir.clear();
-		if (ctx.Modal() == Wui::HashId("material.new.modal"))
+		if (ctx.Modal() == ControlId("material.new.modal"))
 			ctx.ClearModal();
-		ctx.ClosePopup(Wui::HashId("material.new.folder"));
-		ctx.ClosePopup(Wui::HashId("material.new.template"));
-		ctx.ClosePopup(Wui::HashId("material.new.parent"));
+		ctx.ClosePopup(ControlId("material.new.folder"));
+		ctx.ClosePopup(ControlId("material.new.template"));
+		ctx.ClosePopup(ControlId("material.new.parent"));
 		m_Host.SetPanelModalOwner(std::string());
 	}
 
@@ -239,7 +239,7 @@ void ContentBrowserPanel::CloseNewMaterialModal(Wui::WuiContext& ctx){
 void ContentBrowserPanel::DrawNewMaterialModal(Wui::WuiContext& ctx){
 		if (!m_NewMaterialOpen)
 			return;
-		const Wui::WuiId modalId = Wui::HashId("material.new.modal");
+		const Wui::WuiId modalId = ControlId("material.new.modal");
 		const Wui::WuiTheme& theme = m_Host.Theme();
 		Wui::ModalFrameDesc frameDesc;
 		frameDesc.Id = modalId;
@@ -257,10 +257,10 @@ void ContentBrowserPanel::DrawNewMaterialModal(Wui::WuiContext& ctx){
 		const float labelX = frame.X + 16.0f;
 		const float fieldX = frame.X + 130.0f;
 		const float fieldW = frame.W - 146.0f - 68.0f;
-		const Wui::WuiId templateId = Wui::HashId("material.new.template");
-		const Wui::WuiId parentId = Wui::HashId("material.new.parent");
-		const Wui::WuiId nameId = Wui::HashId("material.new.name");
-		const Wui::WuiId folderId = Wui::HashId("material.new.folder");
+		const Wui::WuiId templateId = ControlId("material.new.template");
+		const Wui::WuiId parentId = ControlId("material.new.parent");
+		const Wui::WuiId nameId = ControlId("material.new.name");
+		const Wui::WuiId folderId = ControlId("material.new.folder");
 		const bool templatePopupWasOpen = ctx.IsPopupOpen(templateId);
 		const bool parentPopupWasOpen = ctx.IsPopupOpen(parentId);
 		const bool folderPopupWasOpen = ctx.IsPopupOpen(folderId);
@@ -276,7 +276,9 @@ void ContentBrowserPanel::DrawNewMaterialModal(Wui::WuiContext& ctx){
 		for (const MaterialTemplateDesc& entry : builtinTemplates)
 			templateOptions.push_back(Wui::Tr(entry.LabelKey, entry.LabelEn));
 		const Wui::WuiRect templateRect { fieldX, cursorY, fieldW, 24.0f };
-		Wui::Combo(ctx, templateId, templateRect, templateLabel, templateOptions, m_NewMaterialTemplate, theme);
+		// Keep the form column aligned with the name field and its accessibility bounds.
+		Wui::Combo(ctx, templateId, templateRect, templateLabel, templateOptions, m_NewMaterialTemplate, theme,
+			{}, false, Wui::SelectorUse::Fill);
 		const int templateIndex = builtinTemplates.empty()
 			? 0 : std::clamp(m_NewMaterialTemplate, 0, static_cast<int>(builtinTemplates.size()) - 1);
 		const std::string templateDoc = builtinTemplates.empty()
@@ -291,7 +293,7 @@ void ContentBrowserPanel::DrawNewMaterialModal(Wui::WuiContext& ctx){
 			Wui::Label(ctx, { labelX, cursorY + 15.0f }, docLines.second, theme.TextMuted, 12.0f);
 		{
 			Wui::WuiAccessNode node;
-			node.Id = Wui::HashId("material.new.template.doc");
+			node.Id = ControlId("material.new.template.doc");
 			node.Window = Wui::WuiAccessibility::Get().CurrentWindow();
 			node.Panel = Wui::WuiAccessibility::Get().CurrentPanel();
 			node.Kind = "text";
@@ -327,7 +329,7 @@ void ContentBrowserPanel::DrawNewMaterialModal(Wui::WuiContext& ctx){
 		Wui::Label(ctx, { labelX, cursorY + 5.0f }, folderLabel, theme.TextMuted, 13.0f);
 		const Wui::WuiRect folderRect { fieldX, cursorY, fieldW, 24.0f };
 		Wui::SearchableCombo(ctx, folderId, folderRect, folderLabel, m_NewMaterialFolders,
-			m_NewMaterialFolderIndex, theme);
+			m_NewMaterialFolderIndex, theme, {}, false, Wui::SelectorUse::Fill);
 		const std::string folderText = (m_NewMaterialFolderIndex >= 0
 			&& m_NewMaterialFolderIndex < static_cast<int>(m_NewMaterialFolders.size()))
 			? m_NewMaterialFolders[static_cast<size_t>(m_NewMaterialFolderIndex)] : std::string();
@@ -380,7 +382,7 @@ void ContentBrowserPanel::DrawNewMaterialModal(Wui::WuiContext& ctx){
 		Wui::Label(ctx, { fieldX, cursorY + 1.0f }, target, theme.Text, 13.0f);
 		{
 			Wui::WuiAccessNode node;
-			node.Id = Wui::HashId("material.new.preview");
+			node.Id = ControlId("material.new.preview");
 			node.Window = Wui::WuiAccessibility::Get().CurrentWindow();
 			node.Panel = Wui::WuiAccessibility::Get().CurrentPanel();
 			node.Kind = "text";
@@ -410,7 +412,7 @@ void ContentBrowserPanel::DrawNewMaterialModal(Wui::WuiContext& ctx){
 			Wui::LiteralLabel(ctx, { fieldX, cursorY - 4, fieldW, 20 }, warningText, theme.Danger, theme.FontSizeSmall);
 		{
 			Wui::WuiAccessNode node;
-			node.Id = Wui::HashId("material.new.warning");
+			node.Id = ControlId("material.new.warning");
 			node.Window = Wui::WuiAccessibility::Get().CurrentWindow();
 			node.Panel = Wui::WuiAccessibility::Get().CurrentPanel();
 			node.Kind = "text";
@@ -446,7 +448,7 @@ void ContentBrowserPanel::DrawNewMaterialModal(Wui::WuiContext& ctx){
 			EllipsizeToWidth(ctx, parentDoc, parentHint.W, 12.0f), theme.TextMuted, 12.0f);
 		{
 			Wui::WuiAccessNode node;
-			node.Id = Wui::HashId("material.new.parent.doc");
+			node.Id = ControlId("material.new.parent.doc");
 			node.Window = Wui::WuiAccessibility::Get().CurrentWindow();
 			node.Panel = Wui::WuiAccessibility::Get().CurrentPanel();
 			node.Kind = "text";
@@ -479,15 +481,15 @@ void ContentBrowserPanel::DrawNewMaterialModal(Wui::WuiContext& ctx){
 						"Write the .wmat, assign it back to the selected entity and open it in the material editor")
 					: Wui::Tr("panel.content_browser.new_material.create.tooltip",
 						"Write the .wmat and open it in the material editor")));
-		const bool okClicked = ModalActionButton(ctx, Wui::HashId("material.new.ok"), okRect, okLabel,
+		const bool okClicked = ModalActionButton(ctx, ControlId("material.new.ok"), okRect, okLabel,
 			okTooltip, canCreate, !targetExists, theme);
-		const bool cancelClicked = ModalActionButton(ctx, Wui::HashId("material.new.cancel"), cancelRect,
+		const bool cancelClicked = ModalActionButton(ctx, ControlId("material.new.cancel"), cancelRect,
 			Wui::Tr("panel.content_browser.new_material.cancel", "Cancel"),
 			Wui::Tr("panel.content_browser.new_material.cancel.tooltip",
 				"Close without writing anything (Esc)"),
 			true, false, theme);
 		bool closeRequested = false;
-		const bool rename = targetExists && ModalActionButton(ctx, Wui::HashId("material.new.keep_both"),
+		const bool rename = targetExists && ModalActionButton(ctx, ControlId("material.new.keep_both"),
 			{ cancelRect.X - 128.0f, footerY, 120.0f, Wui::ModalFooterHeight },
 			Wui::GetLanguage().rfind("zh", 0) == 0 ? "保留两份" : "Keep both",
 			Wui::GetLanguage().rfind("zh", 0) == 0 ? "填入未占用的名称，不写入文件" : "Suggest an unused name without writing a file",
@@ -495,7 +497,7 @@ void ContentBrowserPanel::DrawNewMaterialModal(Wui::WuiContext& ctx){
 		if ((rename || (targetExists && nameSubmitted && !justOpened)) && canCreate)
 		{
 			m_NewMaterialName = MakeUniqueFileName(destination.parent_path(), destination.filename().string()).stem().string();
-			ctx.SetFocus(Wui::HashId("material.new.name"));
+			ctx.SetFocus(ControlId("material.new.name"));
 		}
 		else if ((okClicked || (nameSubmitted && !justOpened && !targetExists)) && canCreate)
 		{
@@ -796,9 +798,9 @@ void ContentBrowserPanel::OpenNewShaderModal(Wui::WuiContext& ctx){
 		}
 		m_NewShaderFolderIndex = found == m_NewShaderFolders.end()
 			? 0 : static_cast<int>(found - m_NewShaderFolders.begin());
-		ctx.SetModal(Wui::HashId("shader.new.modal"));
+		ctx.SetModal(ControlId("shader.new.modal"));
 		m_Host.SetPanelModalOwner(Id());
-		ctx.SetFocus(Wui::HashId("shader.new.name"));
+		ctx.SetFocus(ControlId("shader.new.name"));
 		ctx.RecordOp("browser", "new-shader-ask", m_NewShaderName, defaultFolder);
 	}
 
@@ -808,10 +810,10 @@ void ContentBrowserPanel::CloseNewShaderModal(Wui::WuiContext& ctx){
 		m_NewShaderFolders.clear();
 		m_NewShaderFailure.clear();
 		m_NewShaderFailureFor.clear();
-		if (ctx.Modal() == Wui::HashId("shader.new.modal"))
+		if (ctx.Modal() == ControlId("shader.new.modal"))
 			ctx.ClearModal();
-		ctx.ClosePopup(Wui::HashId("shader.new.folder"));
-		ctx.ClosePopup(Wui::HashId("shader.new.template"));
+		ctx.ClosePopup(ControlId("shader.new.folder"));
+		ctx.ClosePopup(ControlId("shader.new.template"));
 		m_Host.SetPanelModalOwner(std::string());
 	}
 
@@ -819,7 +821,7 @@ void ContentBrowserPanel::CloseNewShaderModal(Wui::WuiContext& ctx){
 void ContentBrowserPanel::DrawNewShaderModal(Wui::WuiContext& ctx){
 		if (!m_NewShaderOpen)
 			return;
-		const Wui::WuiId modalId = Wui::HashId("shader.new.modal");
+		const Wui::WuiId modalId = ControlId("shader.new.modal");
 		const Wui::WuiTheme& theme = m_Host.Theme();
 		Wui::ModalFrameDesc frameDesc;
 		frameDesc.Id = modalId;
@@ -835,9 +837,9 @@ void ContentBrowserPanel::DrawNewShaderModal(Wui::WuiContext& ctx){
 		const float labelX = frame.X + 16.0f;
 		const float fieldX = frame.X + 130.0f;
 		const float fieldW = frame.W - 146.0f - 68.0f;
-		const Wui::WuiId templateId = Wui::HashId("shader.new.template");
-		const Wui::WuiId nameId = Wui::HashId("shader.new.name");
-		const Wui::WuiId folderId = Wui::HashId("shader.new.folder");
+		const Wui::WuiId templateId = ControlId("shader.new.template");
+		const Wui::WuiId nameId = ControlId("shader.new.name");
+		const Wui::WuiId folderId = ControlId("shader.new.folder");
 		const bool templatePopupWasOpen = ctx.IsPopupOpen(templateId);
 		const bool folderPopupWasOpen = ctx.IsPopupOpen(folderId);
 		const bool justOpened = ctx.Frame() == m_NewShaderOpenedFrame;
@@ -850,7 +852,8 @@ void ContentBrowserPanel::DrawNewShaderModal(Wui::WuiContext& ctx){
 			templateOptions.push_back(Wui::Tr(entry.LabelKey, entry.LabelEn));
 		const Wui::WuiRect templateRect { fieldX, cursorY, fieldW, 24.0f };
 		const int templateBefore = m_NewShaderTemplate;
-		Wui::Combo(ctx, templateId, templateRect, templateLabel, templateOptions, m_NewShaderTemplate, theme);
+		Wui::Combo(ctx, templateId, templateRect, templateLabel, templateOptions, m_NewShaderTemplate, theme,
+			{}, false, Wui::SelectorUse::Fill);
 		const int templateIndex = std::clamp(m_NewShaderTemplate, 0, kNewShaderTemplateCount - 1);
 		if (templateIndex != templateBefore && templateIndex == kNewShaderLibraryTemplate)
 		{
@@ -878,7 +881,7 @@ void ContentBrowserPanel::DrawNewShaderModal(Wui::WuiContext& ctx){
 			Wui::Label(ctx, { labelX, cursorY + 15.0f }, docLines.second, theme.TextMuted, 12.0f);
 		{
 			Wui::WuiAccessNode node;
-			node.Id = Wui::HashId("shader.new.template.doc");
+			node.Id = ControlId("shader.new.template.doc");
 			node.Window = Wui::WuiAccessibility::Get().CurrentWindow();
 			node.Panel = Wui::WuiAccessibility::Get().CurrentPanel();
 			node.Kind = "text";
@@ -913,7 +916,7 @@ void ContentBrowserPanel::DrawNewShaderModal(Wui::WuiContext& ctx){
 		Wui::Label(ctx, { labelX, cursorY + 5.0f }, folderLabel, theme.TextMuted, 13.0f);
 		const Wui::WuiRect folderRect { fieldX, cursorY, fieldW, 24.0f };
 		Wui::SearchableCombo(ctx, folderId, folderRect, folderLabel, m_NewShaderFolders,
-			m_NewShaderFolderIndex, theme);
+			m_NewShaderFolderIndex, theme, {}, false, Wui::SelectorUse::Fill);
 		const std::string folderText = (m_NewShaderFolderIndex >= 0
 			&& m_NewShaderFolderIndex < static_cast<int>(m_NewShaderFolders.size()))
 			? m_NewShaderFolders[static_cast<size_t>(m_NewShaderFolderIndex)] : std::string();
@@ -956,7 +959,7 @@ void ContentBrowserPanel::DrawNewShaderModal(Wui::WuiContext& ctx){
 		Wui::Label(ctx, { fieldX, cursorY + 1.0f }, target, theme.Text, 13.0f);
 		{
 			Wui::WuiAccessNode node;
-			node.Id = Wui::HashId("shader.new.preview");
+			node.Id = ControlId("shader.new.preview");
 			node.Window = Wui::WuiAccessibility::Get().CurrentWindow();
 			node.Panel = Wui::WuiAccessibility::Get().CurrentPanel();
 			node.Kind = "text";
@@ -986,7 +989,7 @@ void ContentBrowserPanel::DrawNewShaderModal(Wui::WuiContext& ctx){
 			Wui::LiteralLabel(ctx, { fieldX, cursorY - 4, fieldW, 20 }, warningText, theme.Danger, theme.FontSizeSmall);
 		{
 			Wui::WuiAccessNode node;
-			node.Id = Wui::HashId("shader.new.warning");
+			node.Id = ControlId("shader.new.warning");
 			node.Window = Wui::WuiAccessibility::Get().CurrentWindow();
 			node.Panel = Wui::WuiAccessibility::Get().CurrentPanel();
 			node.Kind = "text";
@@ -1013,17 +1016,17 @@ void ContentBrowserPanel::DrawNewShaderModal(Wui::WuiContext& ctx){
 			: canCreate ? Wui::Tr("panel.content_browser.new_shader.ok.tooltip",
 				"Write the starting code to the path shown above and open it in the material editor.")
 			: locked ? warningText : nameError;
-		const bool okClicked = ModalActionButton(ctx, Wui::HashId("shader.new.ok"), okRect,
+		const bool okClicked = ModalActionButton(ctx, ControlId("shader.new.ok"), okRect,
 			targetExists ? Wui::Tr("panel.content_browser.new_material.overwrite", "Overwrite")
 				: Wui::Tr("panel.content_browser.new_shader.ok", "Create"),
 			okTooltip, canCreate, !targetExists, theme);
-		const bool cancelClicked = ModalActionButton(ctx, Wui::HashId("shader.new.cancel"), cancelRect,
+		const bool cancelClicked = ModalActionButton(ctx, ControlId("shader.new.cancel"), cancelRect,
 			Wui::Tr("panel.content_browser.new_shader.cancel", "Cancel"),
 			Wui::Tr("panel.content_browser.new_shader.cancel.tooltip",
 				"Close without writing anything (Esc)"),
 			true, false, theme);
 		bool closeRequested = false;
-		const bool rename = targetExists && ModalActionButton(ctx, Wui::HashId("shader.new.keep_both"),
+		const bool rename = targetExists && ModalActionButton(ctx, ControlId("shader.new.keep_both"),
 			{ cancelRect.X - 128.0f, footerY, 120.0f, Wui::ModalFooterHeight },
 			Wui::GetLanguage().rfind("zh", 0) == 0 ? "保留两份" : "Keep both",
 			Wui::GetLanguage().rfind("zh", 0) == 0 ? "填入未占用的名称，不写入文件" : "Suggest an unused name without writing a file",
@@ -1031,7 +1034,7 @@ void ContentBrowserPanel::DrawNewShaderModal(Wui::WuiContext& ctx){
 		if ((rename || (targetExists && nameSubmitted && !justOpened)) && canCreate)
 		{
 			m_NewShaderName = MakeUniqueFileName(absolute.parent_path(), absolute.filename().string()).stem().string();
-			ctx.SetFocus(Wui::HashId("shader.new.name"));
+			ctx.SetFocus(ControlId("shader.new.name"));
 		}
 		else if ((okClicked || (nameSubmitted && !justOpened && !targetExists)) && canCreate)
 		{
@@ -1077,7 +1080,7 @@ void ContentBrowserPanel::RegisterSliceNode(const BrowserSlice& slice, const Wui
 			return;
 		const std::string& logical = slice.LogicalPath;
 		Wui::WuiAccessNode node;
-		node.Id = Wui::HashId(("browser.slice." + logical).c_str());
+		node.Id = ControlId("browser.slice." + logical);
 		node.Window = Wui::WuiAccessibility::Get().CurrentWindow();
 		node.Panel = Wui::WuiAccessibility::Get().CurrentPanel();
 		node.Kind = "asset-slice";

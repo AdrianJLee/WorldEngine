@@ -4,6 +4,8 @@
 #include <windows.h>
 #include "World/Core/Input.h"
 #include "World/Core/Application.h"
+#include "World/Platform/Windows/WindowsRawInput.h"
+#include "World/WUI/WuiContext.h"
 
 #include <GLFW/glfw3.h>
 #include <array>
@@ -13,6 +15,10 @@ namespace World
 {
 	namespace
 	{
+		void* s_WorkspaceOwner = nullptr;
+		Input::WindowResolver s_Resolver = nullptr;
+		bool s_Keyboard = true, s_Pointer = true;
+		float s_WorkspaceWheel = 0.0f, s_WorkspaceScale = 1.0f;
 		float s_ScrollX = 0.0f;
 		float s_ScrollY = 0.0f;
 		float s_MouseDeltaX = 0.0f;
@@ -30,9 +36,9 @@ namespace World
 			if (it != s_SimulatedKeys.end() && it->second)
 				return true;
 
-			if (Application::HasInstance())
+			if (auto* target = Input::InputWindow())
 			{
-				const auto& host = Application::Get().GetWindow();
+				const auto& host = *target;
 				// GLFW's cached focus bit can lag activation or remain set for a
 				// hidden main window. Only the foreground app owns physical input.
 				if (!host.IsForegroundApp()) return false;
@@ -41,7 +47,7 @@ namespace World
 					&& glfwGetKey(window, keycode) == GLFW_PRESS)
 					return true;
 
-				if (Application::Get().GetWindow().IsFocused())
+				if (host.IsFocused())
 				{
 					int vk = -1;
 					if (keycode >= 65 && keycode <= 90) vk = keycode;
@@ -58,9 +64,65 @@ namespace World
 		}
 	}
 
+	void Input::SetWorkspaceResolver(void* owner, WindowResolver resolver)
+	{
+		s_WorkspaceOwner = owner;
+		s_Resolver = resolver;
+		s_Keyboard = s_Pointer = !resolver;
+		s_WorkspaceWheel = 0.0f;
+		s_CurrentKeyStates.clear();
+		s_PreviousKeyStates.clear();
+		s_CurrentMouseStates.fill(false);
+		s_PreviousMouseStates.fill(false);
+		s_MouseDeltaX = s_MouseDeltaY = 0.0f;
+		Platform::WindowsRawInput::ResetAccumulated();
+	}
+
+	void Input::SetWorkspaceInput(bool keyboard, bool pointer, float wheel, float scale)
+	{
+		if (s_Pointer != pointer)
+		{
+			s_CurrentMouseStates.fill(false);
+			s_PreviousMouseStates.fill(false);
+			s_MouseDeltaX = s_MouseDeltaY = 0.0f;
+			Platform::WindowsRawInput::ResetAccumulated();
+		}
+		if (s_Keyboard != keyboard)
+		{
+			s_CurrentKeyStates.clear();
+			s_PreviousKeyStates.clear();
+		}
+		s_Keyboard = keyboard;
+		s_Pointer = pointer;
+		s_WorkspaceWheel = pointer ? wheel : 0.0f;
+		s_WorkspaceScale = scale > 0.0f ? scale : 1.0f;
+	}
+
+	Window* Input::InputWindow()
+	{
+		if (s_Resolver) return s_Resolver(s_WorkspaceOwner);
+		return Application::HasInstance() ? &Application::Get().GetWindow() : nullptr;
+	}
+
+	bool Input::ReadWindowPointer(const Window& window, int button, float& x, float& y)
+	{
+		auto* native = static_cast<GLFWwindow*>(window.GetNativeWindow());
+		if (!native || !window.IsFocused() || button < 0 || button > GLFW_MOUSE_BUTTON_LAST)
+			return false;
+		double px, py;
+		glfwGetCursorPos(native, &px, &py);
+		x = static_cast<float>(px);
+		y = static_cast<float>(py);
+		return glfwGetMouseButton(native, button) == GLFW_PRESS;
+	}
+
+	bool Input::AcceptsKeyboard() { return !s_Resolver || s_Keyboard; }
+	bool Input::AcceptsPointer() { return !s_Resolver || s_Pointer; }
+	float Input::InputScale() { return s_Resolver ? s_WorkspaceScale : Wui::UiScale(); }
+
 	bool Input::IsKeyPressed(int keycode)
 	{
-		const bool pressed = QueryRawPhysicalKey(keycode);
+		const bool pressed = AcceptsKeyboard() && QueryRawPhysicalKey(keycode);
 		s_CurrentKeyStates[keycode] = pressed;
 		return pressed;
 	}
@@ -107,13 +169,13 @@ namespace World
 			if (kv.second)
 				nextPreviousKeys[kv.first] = true;
 		}
-		if (Application::HasInstance())
+		if (auto* target = InputWindow())
 		{
-			if (auto* window = static_cast<GLFWwindow*>(Application::Get().GetWindow().GetNativeWindow()))
+			if (auto* window = static_cast<GLFWwindow*>(target->GetNativeWindow()))
 			{
 				for (int key = GLFW_KEY_SPACE; key <= GLFW_KEY_LAST; ++key)
 				{
-					if (s_CurrentKeyStates.find(key) == s_CurrentKeyStates.end()
+					if (AcceptsKeyboard() && s_CurrentKeyStates.find(key) == s_CurrentKeyStates.end()
 						&& glfwGetKey(window, key) == GLFW_PRESS)
 					{
 						nextPreviousKeys[key] = true;
@@ -121,7 +183,7 @@ namespace World
 				}
 				for (int button = 0; button <= GLFW_MOUSE_BUTTON_LAST; ++button)
 				{
-					s_PreviousMouseStates[button] = (glfwGetMouseButton(window, button) == GLFW_PRESS)
+					s_PreviousMouseStates[button] = (AcceptsPointer() && glfwGetMouseButton(window, button) == GLFW_PRESS)
 						|| s_CurrentMouseStates[button];
 				}
 			}
@@ -148,7 +210,8 @@ namespace World
 	{
 		if (button < 0 || button > GLFW_MOUSE_BUTTON_LAST || !Application::HasInstance())
 			return false;
-		auto window = static_cast<GLFWwindow*>(Application::Get().GetWindow().GetNativeWindow());
+		auto* target = InputWindow();
+		auto window = target && AcceptsPointer() ? static_cast<GLFWwindow*>(target->GetNativeWindow()) : nullptr;
 		const bool pressed = window && glfwGetMouseButton(window, button) == GLFW_PRESS;
 		s_CurrentMouseStates[button] = pressed;
 		return pressed;
@@ -175,7 +238,8 @@ namespace World
 		// synchronous desktop query for another application's cursor.
 		// Replay and WUI scripted positions are applied independently.
 		if (!Application::HasInstance()) return {-1.f,-1.f};
-		auto window = static_cast<GLFWwindow*>(Application::Get().GetWindow().GetNativeWindow());
+		auto* target = InputWindow();
+		auto window = target && AcceptsPointer() ? static_cast<GLFWwindow*>(target->GetNativeWindow()) : nullptr;
 		if (!window || glfwGetWindowAttrib(window, GLFW_VISIBLE) == GLFW_FALSE)
 			return {-1.f,-1.f};
 		double xpos, ypos;
@@ -202,7 +266,7 @@ namespace World
 
 	std::pair<float, float> Input::GetScrollDelta()
 	{
-		return { s_ScrollX, s_ScrollY };
+		return s_Resolver ? std::make_pair(0.0f, s_WorkspaceWheel) : std::make_pair(s_ScrollX, s_ScrollY);
 	}
 
 	void Input::ResetScrollDelta()
@@ -219,7 +283,9 @@ namespace World
 
 	std::pair<float, float> Input::ConsumeMouseDelta()
 	{
-		const std::pair<float, float> delta { s_MouseDeltaX, s_MouseDeltaY };
+		const auto* target = InputWindow();
+		const bool useMainDelta = !s_Resolver || (s_Pointer && target && target == &Application::Get().GetWindow());
+		const std::pair<float, float> delta { useMainDelta ? s_MouseDeltaX : 0.0f, useMainDelta ? s_MouseDeltaY : 0.0f };
 		s_MouseDeltaX = 0.0f;
 		s_MouseDeltaY = 0.0f;
 		return delta;

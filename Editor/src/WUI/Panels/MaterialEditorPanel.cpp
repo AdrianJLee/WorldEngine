@@ -1,3 +1,4 @@
+#include "WUI/Common/EditorViewState.h"
 #include "MaterialEditorPanel_Internal.h"
 
 namespace World
@@ -885,6 +886,59 @@ void MaterialEditorPanel::NotePendingFieldInput(){
 				"Unfinished input was not saved. Press Enter to commit or Esc to discard it.");
 }
 
+namespace
+{
+	// Compare authored overrides, not resolved parent values or formatted floats.
+	// A changed parent/shader is a dependency change and needs explicit review.
+	bool MergeMaterialFields(const MaterialDocument& before, const MaterialDocument& disk,
+		MaterialDocument& local, bool history = false)
+	{
+		if (!before.Identity.IsValid() || before.Identity != disk.Identity || before.Identity != local.Identity ||
+			before.FormatVersion != disk.FormatVersion || before.ParentPath != disk.ParentPath ||
+			before.HasShader != disk.HasShader || (before.HasShader && before.Values.ShaderPath != disk.Values.ShaderPath))
+			return false;
+		MaterialDocument patch;
+		patch.Values = disk.Values;
+		for (size_t i = 0; i < kMaterialFieldCount; ++i)
+		{
+			const auto field = static_cast<MaterialField>(i);
+			const auto equal = [field](const MaterialDocument& a, const MaterialDocument& b) {
+				if (a.Overridden.Has(field) != b.Overridden.Has(field)) return false;
+				if (!a.Overridden.Has(field)) return true;
+				MaterialDocument one;
+				one.Values = a.Values;
+				one.Overridden.Set(field);
+				return MaterialIO::MergeDocument(one, &b.Values) == b.Values;
+			};
+			if (equal(before, disk)) continue;
+			if (!equal(before, local))
+			{
+				if (history || equal(local, disk)) continue;
+				return false;
+			}
+			if (disk.Overridden.Has(field))
+			{
+				patch.Overridden.Set(field);
+				local.Overridden.Set(field);
+			}
+			else local.Overridden.Clear(field);
+		}
+		local.Values = MaterialIO::MergeDocument(patch, &local.Values);
+		if (before.Params != disk.Params || before.ParamBindings != disk.ParamBindings)
+		{
+			// Parameter values and their shader/type bindings form one unit.
+			if (before.Params == local.Params && before.ParamBindings == local.ParamBindings &&
+				before.HasShader == local.HasShader && (!before.HasShader || before.Values.ShaderPath == local.Values.ShaderPath))
+			{
+				local.Params = disk.Params;
+				local.ParamBindings = disk.ParamBindings;
+			}
+			else if (!history && (local.Params != disk.Params || local.ParamBindings != disk.ParamBindings)) return false;
+		}
+		return true;
+	}
+}
+
 void MaterialEditorPanel::SaveAssetDocument(PanelHost& host){
 		if (!m_Material || IsLocalMaterial() || m_ShaderMode) return;
 		RecordMaterialChange(false);
@@ -911,11 +965,34 @@ void MaterialEditorPanel::SaveAssetDocument(PanelHost& host){
 		}
 		auto candidate = m_Material->CloneForEditing();
 		std::string error;
-		if (!MaterialLibrary::Get().SaveChecked(candidate, path, create ? nullptr : &m_MaterialDiskText, &error))
+		std::string observed;
+		MaterialDocument baseline, incoming;
+		const auto* expected = create ? nullptr : &m_MaterialDiskText;
+		if (!create && MaterialIO::ReadFileText(path, observed) && observed != m_MaterialDiskText)
+		{
+			auto combined = candidate->ToDocument();
+			const auto base = MaterialIO::ParseDocument(m_MaterialDiskText, baseline, &error);
+			const auto changed = MaterialIO::ParseDocument(observed, incoming, &error);
+			if (!base.Success || !changed.Success || !base.Error.empty() || !changed.Error.empty() ||
+				!MergeMaterialFields(baseline, incoming, combined) || !candidate->RestoreDocument(combined, &error))
+			{
+				m_Status = Wui::Tr("panel.material.status.disk_conflict",
+					"Material changed on disk. Reload it or save a copy to keep your edits.") + "  " + path;
+				m_StatusIsError = true;
+				return;
+			}
+			expected = &observed;
+		}
+		if (!MaterialLibrary::Get().SaveChecked(candidate, path, expected, &error))
 		{
 			m_Status = Wui::Tr("panel.material.status.save_failed", "Save failed: ") + error;
 			m_StatusIsError = true;
 			return;
+		}
+		if (expected == &observed)
+		{
+			for (auto& doc : m_UndoMaterial) MergeMaterialFields(baseline, incoming, doc, true);
+			for (auto& doc : m_RedoMaterial) MergeMaterialFields(baseline, incoming, doc, true);
 		}
 		m_Path = candidate->GetPath();
 		m_Material = std::move(candidate);
@@ -971,7 +1048,7 @@ void MaterialEditorPanel::RecordMaterialChange(bool mouseDown){
 			auto text = MaterialIO::SerializeDocument(doc, &m_Material->Params());
 			if (text != m_HistoryText)
 			{
-				if (!m_HistoryDrag)
+				if (!m_HistoryDrag || m_HistoryDragSerial != m_EditSerial)
 				{
 					m_UndoMaterial.push_back(std::move(m_HistoryHead));
 					if (m_UndoMaterial.size() > 64) m_UndoMaterial.erase(m_UndoMaterial.begin());
@@ -981,6 +1058,7 @@ void MaterialEditorPanel::RecordMaterialChange(bool mouseDown){
 				m_HistoryText = std::move(text);
 				m_HistoryDrag = mouseDown;
 				++m_EditSerial;
+				m_HistoryDragSerial = m_EditSerial;
 			}
 			m_Material->MarkDirty(m_HistoryText != m_SavedMaterial);
 		}
@@ -1073,22 +1151,13 @@ void MaterialEditorPanel::CollectDrafts(PanelHost& host, std::vector<EditorDraft
 				[this]{ LoadShaderFromDisk(); },
 				[this]{ return AssetDraftIO::Pack({ m_ShaderDiskText, m_ShaderBuffer.Text() }); } });
 		}
-		else if (m_Material && (m_Material->IsDirty() || HasPendingFieldInput()))
+		else if (m_Material && m_Material->IsDirty())
 		{
-			// Keep unresolved controls in the close guard, but never serialize
-			// an uncommitted display string as an authored material value.
-			const bool pending = HasPendingFieldInput();
-			const auto label = pending ? m_Path + " · " + Wui::Tr("panel.material.fields.pending",
-				"Unfinished input was not saved. Press Enter to commit or Esc to discard it.") : m_Path;
-			out.push_back({ m_Path, label, m_EditSerial * 2 + (pending ? 1 : 0),
+			// The shell guards pending fields in the closing views separately.
+			// A document save must not commit, discard or block on another view's input.
+			out.push_back({ m_Path, m_Path, m_EditSerial,
 				[this, &host](std::string& error){
 					if (m_Material->IsDirty()) SaveCurrent(host);
-					if (HasPendingFieldInput())
-					{
-						error = m_StatusIsError ? m_Status : Wui::Tr("panel.material.fields.pending",
-							"Unfinished input was not saved. Press Enter to commit or Esc to discard it.");
-						return false;
-					}
 					if (!m_Material->IsDirty()) return true;
 					error = m_Status;
 					return false;
@@ -1096,7 +1165,6 @@ void MaterialEditorPanel::CollectDrafts(PanelHost& host, std::vector<EditorDraft
 				[this]{ DiscardAssetDocument(); },
 				[this]{ return AssetDraftIO::Pack({ m_MaterialDiskText,
 					MaterialIO::SerializeDocument(m_Material->ToDocument(), &m_Material->Params()) }); } });
-			if (!m_Material->IsDirty()) out.back().Snapshot = {};
 		}
 	}
 
@@ -1242,13 +1310,13 @@ float MaterialEditorPanel::DrawHeader(Wui::WuiContext& ctx, const Wui::WuiRect& 
 		const float keyW = save.W;
 		if (Wui::ToolbarCommand(ctx, Wui::HashId("material.save"), save, "save", saveText,
 			saveText + " (Ctrl+S)\n" + (readOnly ? disabled : path), theme, !readOnly)) SaveCurrent(host);
-		DocumentMenu(ctx, theme, m_PanelId, "material.save.menu", split, saveOptions, saveOptions, {copy, variant});
+		DocumentMenu(ctx, theme, ViewId(), "material.save.menu", split, saveOptions, saveOptions, {copy, variant});
 		Wui::ToolbarSeparator(ctx, { split.X + split.W, y, back.X - split.X - split.W, buttonH }, theme);
 		if (Wui::ToolbarCommand(ctx, Wui::HashId("material.undo"), back, "undo", undo, undo + " (Ctrl+Z)",
 			theme, CanDocumentHistory(false))) HandleDocumentHistory(false);
 		if (Wui::ToolbarCommand(ctx, Wui::HashId("material.redo"), forward, "redo", redo, redo + " (Ctrl+Y)",
 			theme, CanDocumentHistory(true))) HandleDocumentHistory(true);
-		DocumentMenu(ctx, theme, m_PanelId, "material.actions", moreButton, moreText,
+		DocumentMenu(ctx, theme, ViewId(), "material.actions", moreButton, moreText,
 				moreText + "\n" + Wui::Tr("panel.material.more_tip", "Additional material actions"), {
 				navigation,
 				{ "material.template", Wui::Tr("panel.material.template", "Template…"),
@@ -1296,7 +1364,7 @@ float MaterialEditorPanel::DrawHeader(Wui::WuiContext& ctx, const Wui::WuiRect& 
 
 		// Keep source and target context separate from the document commands.
 		// Bind the target on open. A scene edit or selection change invalidates the menu.
-		const auto targetPopup = DocumentPopupId(m_PanelId, "material.target");
+		const auto targetPopup = DocumentPopupId(ViewId(), "material.target");
 		float endX = x + width;
 		if (ctx.IsPopupOpen(targetPopup) && (!validTarget || selected != m_AssignPressedTarget
 			|| host.SceneDocumentRevision() != m_AssignPressedRevision || !CheckAssignmentBinding(selected, true)))
@@ -1320,7 +1388,7 @@ float MaterialEditorPanel::DrawHeader(Wui::WuiContext& ctx, const Wui::WuiRect& 
 				m_AssignPressedRevision = host.SceneDocumentRevision();
 				CheckAssignmentBinding(selected, false);
 			}
-			DocumentMenu(ctx, theme, m_PanelId, "material.target", box, label, label, {
+			DocumentMenu(ctx, theme, ViewId(), "material.target", box, label, label, {
 				apply, useSaved,
 				{ "material.assign.undo", Wui::Tr("panel.material.assign.undo", "Undo Assign"),
 					Wui::Tr("panel.material.undo_assign_tip", "Undo this assignment while it is the latest scene command."),
@@ -1500,4 +1568,58 @@ std::string MaterialEditorPanel::FormatShaderDiagnostic(const ShaderDiagnostic& 
 		return text;
 	}
 
+}
+
+namespace World
+{
+	void MaterialEditorPanel::BindDocumentView(EditorViewState& view)
+	{
+		view.Init(m_ViewId, view.Id);
+		view.Text(m_ShaderBuffer);
+		view.Copy(m_ShaderDiagnosticExpanded, m_ShaderDiagnosticFirst, m_ShaderParamsOpen,
+			m_ShaderCodeColumnWidth, m_ShaderZoom, m_ShaderGroupOpen);
+		view.Fresh(m_PendingMaterialSave, m_PendingShaderSave, m_PendingShaderRevert,
+			m_PendingShaderFormat, m_ShaderZoomIndicatorUntil, m_ShaderParamTextBuffers,
+			m_ShaderPendingRevision, m_ShaderPendingParamName, m_ShaderPendingParamValue);
+		view.Copy(m_Search, m_ScrollY, m_SectionOpen, m_RefsOpen, m_FieldFilter,
+			m_UnfilteredScrollY, m_FieldChildExtent, m_FieldIssuesOpen, m_FieldIssueScroll);
+		view.Fresh(m_RevealField, m_RevealFrames, m_NameBuffer, m_NameBaseline, m_SyncNameBuffer,
+			m_FieldNamePending, m_FieldNumberPending, m_DiscardFieldDrafts, m_FieldLocale,
+			m_FieldJumpGroup, m_FieldPopup, m_FieldMenuKey, m_FieldMenuGroup, m_FieldMenuPanel,
+			m_FieldMenuPoint, m_FieldMenuRevision, m_FieldMenuTarget, m_FocusOwningRects,
+			m_HistoryDrag, m_HistoryDragSerial, m_TextureChoiceNote, m_NewPathBuffer, m_NewPathAttempted);
+		view.Fresh(m_SaveAsOpen, m_SaveAsOpenedFrame, m_SaveAsName, m_SaveAsFolders, m_SaveAsFolderIndex,
+			m_SaveAsFailure, m_SaveAsFailureFor, m_SaveAsSource, m_SaveAsSerial, m_SaveAsCopy, m_SaveAsScroll,
+			m_TemplateModalOpen, m_TemplateOpenedFrame, m_TemplateIndex, m_TemplateScroll, m_ReloadOpen,
+			m_AssetNavigationOpen, m_AssignPressedTarget, m_AssignPressedRevision, m_ExtractOpen,
+			m_ExtractName, m_ExtractError, m_ExtractSnapshot, m_ExtractParentBytes, m_ExtractSource,
+			m_ExtractParent, m_ExtractRevision, m_ExtractParentRevision);
+		view.Init(m_TemplatePreserveAppearance, true);
+
+		// Do not alias a submitted framebuffer or the in-flight model request. Each
+		// view owns both sides of its comparison and their texture registrations.
+		view.Copy(m_PreviewMesh, m_PreviewBackground, m_PreviewLighting, m_LightIntensity,
+			m_LightAzimuth, m_LightElevation, m_ShowWireframe, m_ShowNormals, m_ShowUvChecker,
+			m_BaseLight, m_PreviewDisplay, m_MaterialInspectorPage, m_MaterialLayout,
+			m_PreviewInlineSettings, m_PreviewLightExpanded, m_PreviewCameraExpanded,
+			m_PreviewSingleSide, m_ShaderNarrowPage, m_MaterialNarrowPage, m_ShaderPreviewWidth,
+			m_DockedParamsWidth, m_FloatingParamsWidth, m_OptionsScroll, m_ComparePreview, m_LinkViews);
+		PreviewView current, base;
+		current.Camera = m_CurrentView.Camera;
+		base.Camera = m_BaseView.Camera;
+		view.Init(m_CurrentView, std::move(current));
+		view.Init(m_BaseView, std::move(base));
+		view.Copy(m_PreviewModel, m_ModelRequest);
+		view.Fresh(m_ModelLoad,
+			m_IndependentBase, m_IndependentCurrent, m_ActivePreviewPopup, m_PreviewToolMask,
+			m_StudioKeyNavigation, m_StudioPointer, m_ResetReferenceInput, m_ResetLinkedInput,
+			m_ResetSubjectInput, m_Orbiting, m_BaseActive, m_PendingPreviewCapture,
+			m_PreviewCaptureFrame, m_PreviewCaptureWritten);
+		view.Init(m_PreviewDirty, true);
+		view.ReleasePreview = [this](bool defer) {
+			ReleaseGpuResources(m_CurrentView, defer);
+			ReleaseGpuResources(m_BaseView, defer);
+			Renderer3D::PurgeMeshGpu(m_PreviewModel.MeshAsset.get());
+		};
+	}
 }

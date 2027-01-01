@@ -214,7 +214,8 @@ namespace World
 		auto found = std::find(properties.begin(), properties.end(), s.Field);
 		int selected = found == properties.end() ? 0 : static_cast<int>(found - properties.begin());
 		const auto property = T("property", "Property");
-		if (Wui::SearchableCombo(ctx, id("prop"), field("prop", property, title.Tooltip, properties[selected]),
+		const auto propertyBox = Wui::SelectorRect(field("prop", property, title.Tooltip, properties[selected]), Wui::SelectorUse::Property);
+		if (Wui::SearchableCombo(ctx, id("prop"), propertyBox,
 			property, properties, selected, theme))
 		{
 			s.Key = 0;
@@ -240,7 +241,8 @@ namespace World
 			if (std::find(choices.begin(), choices.end(), value) == choices.end()) choices.push_back(value);
 			int index = static_cast<int>(std::find(choices.begin(), choices.end(), value) - choices.begin());
 			const auto label = T("curve", "Curve");
-			if (!Wui::Combo(ctx, id(prefix), field(prefix, label, title.Tooltip, value), label, choices, index, theme))
+			const auto curveBox = Wui::SelectorRect(field(prefix, label, title.Tooltip, value), Wui::SelectorUse::Property);
+			if (!Wui::Combo(ctx, id(prefix), curveBox, label, choices, index, theme))
 				return false;
 			value = choices.at(index);
 			return true;
@@ -324,7 +326,8 @@ namespace World
 		for (const auto& key : track.Keys) times.push_back(Scalar(key.TimeMs) + " ms");
 		s.Key = std::clamp(s.Key, 0, static_cast<int>(times.size()) - 1);
 		const auto keyLabel = T("key", "Keyframe");
-		if (Wui::Combo(ctx, id("key"), field("key", keyLabel, keyTip, times[s.Key]), keyLabel, times, s.Key, theme))
+		const auto keyBox = Wui::SelectorRect(field("key", keyLabel, keyTip, times[s.Key]), Wui::SelectorUse::Property);
+		if (Wui::Combo(ctx, id("key"), keyBox, keyLabel, times, s.Key, theme))
 		{
 			s.TimeMs = track.Keys.at(s.Key).TimeMs;
 			s.Preview = s.Expanded = m_ScreenDirty = true;
@@ -450,7 +453,8 @@ namespace World
 		int index = static_cast<int>(std::find(choices.begin(), choices.end(), s.Clip) - choices.begin());
 		const auto comboLabel = T("clip", "Animation");
 		const float transport = 4 * 32.f;
-		if (Wui::SearchableCombo(ctx, id("clips"), {x + 96, top, end - x - 96 - transport, 20},
+		const auto clipBox = Wui::SelectorRect({x + 96, top, end - x - 96 - transport, 20}, Wui::SelectorUse::Toolbar);
+		if (Wui::SearchableCombo(ctx, id("clips"), clipBox,
 			comboLabel, choices, index, theme) && index >= 0 && static_cast<size_t>(index) < choices.size())
 		{
 			s.Clip = choices[index];
@@ -467,7 +471,7 @@ namespace World
 		const bool loop = !lanes.empty() && lanes.front().Track.Loop;
 		auto transportButton = [&](int pos, const char* icon, const std::string& tip, bool enabled) {
 			return Wui::ButtonEx(ctx, id("transport" + std::to_string(pos)),
-				{end - transport + pos * 32, top, 28, 20}, icon, theme, enabled, false, tip);
+				{clipBox.X + clipBox.W + 4 + pos * 32, top, 28, 20}, icon, theme, enabled, false, tip);
 		};
 		const auto seek = [&](float time) {
 			s.TimeMs = std::clamp(time, 0.f, 3600000.f);

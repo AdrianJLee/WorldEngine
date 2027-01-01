@@ -15,6 +15,7 @@
 #include "World/Renderer/RenderSettings.h"
 #include "World/WUI/WuiRhiBackend.h"
 #include "World/RHI/Vulkan/VulkanSwapchain.h"
+#include "World/RHI/Vulkan/VulkanCommand.h"
 #include "World/RHI/Vulkan/VulkanResources.h"
 #include "World/RHI/Vulkan/VulkanDevice.h"
 
@@ -40,15 +41,12 @@ namespace World
 	struct PresentTarget
 	{
 		void* NativeWindow = nullptr;
-		bool IsMain = false;
 		uint32_t Width = 0, Height = 0;
 		bool Dirty = true;
 		Rhi::Handle<Rhi::Swapchain> Swapchain;
-		Rhi::Handle<Rhi::CommandQueue> Queue;
 		std::vector<Rhi::Handle<Rhi::Semaphore>> ImageReady;
 		std::vector<Rhi::Handle<Rhi::Semaphore>> FrameStart;
 		bool FrameStartPending = false;
-		bool AcquireConsumed = false;
 		std::vector<Rhi::Handle<Rhi::Semaphore>> PresentReady;
 		bool UiSubmitted = false;
 		uint64_t UiPresented = 0;
@@ -56,7 +54,6 @@ namespace World
 		Rhi::Handle<Rhi::Framebuffer> Framebuffer;
 		Rhi::Handle<Rhi::Texture> Image;
 		uint32_t ImageIndex = 0;
-		void* QueueDevice = nullptr;
 	};
 
 	namespace
@@ -79,9 +76,16 @@ namespace World
 
 		std::vector<std::unique_ptr<PresentTarget>> s_AuxPresent;
 
-		std::vector<std::pair<void*, std::function<void()>>>& DeviceReleaseHooks()
+		struct DeviceReleaseHook
 		{
-			static auto* hooks = new std::vector<std::pair<void*, std::function<void()>>>();
+			void* Owner;
+			GLFWwindow* Context;
+			std::function<void()> Release;
+		};
+
+		std::vector<DeviceReleaseHook>& DeviceReleaseHooks()
+		{
+			static auto* hooks = new std::vector<DeviceReleaseHook>();
 			return *hooks;
 		}
 
@@ -89,26 +93,46 @@ namespace World
 		uint64_t s_FrameNumber = 0;
 		Rhi::Handle<Rhi::Fence> s_FrameFences[kFramesInFlight];
 		bool s_FrameFenceSubmitted[kFramesInFlight] = {};
+		bool s_FrameOpen = false;
 		bool s_FrameHadSubmission = false;
-		Rhi::Handle<Rhi::CommandQueue> s_GlQueue;
-		std::vector<std::pair<uint64_t, std::function<void()>>> s_DeferredReleases;
+		bool s_ShuttingDown = false;
+		Rhi::Handle<Rhi::CommandQueue> s_GraphicsQueue;
+		using ReleaseBatch = std::vector<std::function<void()>>;
+		ReleaseBatch s_PendingReleases;
+		ReleaseBatch s_FrameReleases[kFramesInFlight];
 
-		void RunDeferredReleases(uint64_t frameNumber)
+		void RunReleases(ReleaseBatch& releases)
 		{
-			auto& releases = s_DeferredReleases;
-			for (auto it = releases.begin(); it != releases.end();)
+			// A release (including its captured owners' destructors) may queue
+			// more releases. Never invoke one while iterating the incoming list.
+			for (auto& release : releases)
+				if (release) release();
+			releases.clear();
+		}
+
+		void DrainReleasesAfterIdle()
+		{
+			for (auto& batch : s_FrameReleases)
+				RunReleases(batch);
+			ReleaseBatch batch;
+			while (!s_PendingReleases.empty())
 			{
-				if (it->first <= frameNumber)
-				{
-					if (it->second)
-						it->second();
-					it = releases.erase(it);
-				}
-				else
-				{
-					++it;
-				}
+				batch.swap(s_PendingReleases);
+				RunReleases(batch);
 			}
+		}
+
+		bool CanPresent(const PresentTarget& state)
+		{
+			// Explicit standalone tools can intentionally render into a hidden
+			// native surface. Workspace visibility belongs to the application.
+			if (!Application::HasInstance())
+				return &state == &s_MainPresent || (state.NativeWindow && state.Width && state.Height);
+			auto& app = Application::Get();
+			if (&state == &s_MainPresent)
+				return !app.IsMainWindowDormant() && !app.IsMinimized() && app.GetWindow().CanPresent();
+			const auto* window = HostPresentation::FindWindowOwner(state.NativeWindow);
+			return state.Width && state.Height && window && window->CanPresent();
 		}
 
 		bool PresentTraceEnabled()
@@ -236,19 +260,28 @@ namespace World
 				WLD_CORE_INFO(format, std::forward<decltype(args)>(args)...);
 		}
 
-		Rhi::Handle<Rhi::Semaphore> TakePresentWait(PresentTarget& state, uint32_t slot)
+		bool SubmitGraphics(const Rhi::SubmitInfo& submit)
 		{
-			if (state.FrameStartPending && !state.FrameStart.empty())
+			if (!s_GraphicsQueue || s_ShuttingDown) return false;
+			if (s_BackendName == "vulkan")
 			{
-				state.FrameStartPending = false;
-				return state.FrameStart[slot % state.FrameStart.size()];
+				const auto queue = std::static_pointer_cast<Rhi::Vulkan::VulkanCommandQueue>(s_GraphicsQueue);
+				if (!queue->TrySubmit(submit)) return false;
+				s_FrameHadSubmission = true;
+				TimingCountSubmit();
 			}
-			if (!state.AcquireConsumed && !state.ImageReady.empty())
-			{
-				state.AcquireConsumed = true;
-				return state.ImageReady[slot % state.ImageReady.size()];
-			}
-			return nullptr;
+			else s_GraphicsQueue->Submit(submit);
+			return true;
+		}
+
+		void ConsumeUnusedSignal(const Rhi::Handle<Rhi::Semaphore>& signal)
+		{
+			// No further operation uses this target before it is rebuilt. The
+			// queue wait retires a successful acquire even on an aborted frame.
+			if (!signal) return;
+			Rhi::SubmitInfo drain;
+			drain.WaitSemaphores = { signal };
+			SubmitGraphics(drain);
 		}
 
 		void ReleasePresentState(PresentTarget& state)
@@ -257,12 +290,10 @@ namespace World
 			state.Framebuffer = nullptr;
 			state.Image = nullptr;
 			state.Swapchain = nullptr;
-			state.Queue = nullptr;
 			state.ImageReady.clear();
 			state.FrameStart.clear();
 			state.PresentReady.clear();
 			state.FrameStartPending = false;
-			state.AcquireConsumed = false;
 			state.UiSubmitted = false;
 			state.Dirty = true;
 		}
@@ -295,12 +326,21 @@ namespace World
 
 		void PresentImage(PresentTarget& state, const Rhi::Handle<Rhi::Semaphore>& wait, uint64_t frame, bool deferred)
 		{
+			if (!CanPresent(state))
+			{
+				// The window may have been parked after acquire, or while a
+				// previous frame was waiting for the deferred present point.
+				ConsumeUnusedSignal(wait);
+				state.Dirty = true;
+				state.UiSubmitted = false;
+				return;
+			}
 			const double start = TimingNowMs();
 			state.Swapchain->Present(wait);
 			if (const auto vk = std::dynamic_pointer_cast<Rhi::Vulkan::VulkanSwapchain>(state.Swapchain))
 			{
 				const auto result = vk->LastPresentResult();
-				if (wait && (result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR)) ++state.UiPresented;
+				if (state.UiSubmitted && (result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR)) ++state.UiPresented;
 				if (result != VK_SUCCESS) state.Dirty = true;
 			}
 			const double end = TimingNowMs();
@@ -381,6 +421,8 @@ namespace World
 		RendererAPI::SetAPI(requestedBackend == Rhi::Backend::Vulkan && m_Device->GetCapabilities().BackendName == "Vulkan"
 			? RendererAPI::API::Vulkan : RendererAPI::API::OpenGL);
 		s_BackendName = RendererAPI::GetAPI() == RendererAPI::API::Vulkan ? "vulkan" : "opengl";
+		s_GraphicsQueue = m_Device->CreateQueue("Graphics");
+		WLD_CORE_ASSERT(s_GraphicsQueue, "Failed to create the device graphics queue");
 
 		RenderCommand::Init();
 		Renderer2D::Init();
@@ -400,45 +442,54 @@ namespace World
 	void Renderer::Shutdown()
 	{
 		WLD_TRACE_FUNCTION();
+		if (s_ShuttingDown) return;
 		PendingCaptures().clear();
 		HostPresentation::Drain();
 		s_Overlap = {};
-		RunDeferredReleases(std::numeric_limits<uint64_t>::max());
-		if (m_Device && !DeviceLost(m_Device))
-			m_Device->WaitIdle();
-		else if (m_Device)
-			WarnDeviceLostSkipOnce("Renderer::Shutdown (WaitIdle)");
+		s_ShuttingDown = true;
+		WaitForGpu();
+		DrainReleasesAfterIdle();
 		for (uint32_t i = 0; i < kFramesInFlight; ++i)
 		{
 			s_FrameFences[i] = nullptr;
 			s_FrameFenceSubmitted[i] = false;
 		}
-		s_GlQueue = nullptr;
+		s_FrameHadSubmission = false;
+		s_FrameOpen = false;
+		s_GraphicsQueue = nullptr;
 		{
-			auto hooks = DeviceReleaseHooks();
-			for (auto& [owner, hook] : hooks)
+			// Each GL backend owns context-local FBOs and VAOs. Run its
+			// hook on the context where it registered, including parked hosts.
+			auto& hooks = DeviceReleaseHooks();
+			const auto snapshot = hooks;
+			auto* original = m_Device && s_BackendName == "opengl" ? glfwGetCurrentContext() : nullptr;
+			for (const auto& hook : snapshot)
 			{
-				if (hook)
-					hook();
+				if (!hook.Release || std::none_of(hooks.begin(), hooks.end(), [&](const auto& live) {
+					return live.Owner == hook.Owner && live.Context == hook.Context;
+				})) continue;
+				if (auto* owner = HostPresentation::FindWindowOwner(hook.Context))
+					owner->MakeCurrent();
+				hook.Release();
+				if (auto* window = HostPresentation::FindWindowOwner(original))
+					window->MakeCurrent();
 			}
 		}
 		TerrainRenderer::Shutdown();
 		FoliageRenderer::Shutdown();
 		Renderer2D::Shutdown();
 		Renderer3D::Shutdown();
-		RunDeferredReleases(std::numeric_limits<uint64_t>::max());
+		DrainReleasesAfterIdle();
 		s_GlobalDescriptorSetLayout = nullptr;
-		s_PresentPass = nullptr;
 		ReleasePresentState(s_MainPresent);
-		s_MainPresent.Dirty = true;
 		for (const std::unique_ptr<PresentTarget>& target : s_AuxPresent)
-		{
 			ReleasePresentState(*target);
-			target->Dirty = true;
-		}
+		s_PresentPass = nullptr;
+		DrainReleasesAfterIdle();
 		s_ActivePresent = &s_MainPresent;
 		m_Device = nullptr;
 		s_BackendName = "opengl";
+		s_ShuttingDown = false;
 	}
 
 	bool Renderer::SetRequestedRenderer(const std::string& name)
@@ -450,6 +501,11 @@ namespace World
 	std::string Renderer::GetBackendName()
 	{
 		return s_BackendName;
+	}
+
+	bool Renderer::IsDeviceLost()
+	{
+		return s_BackendName == "vulkan" && DeviceLost(m_Device);
 	}
 
 	ShaderReloadResult Renderer::ReloadShaders()
@@ -521,6 +577,8 @@ namespace World
 		}
 		if (s_MainPresent.Swapchain)
 			s_MainPresent.Dirty = true;
+		for (const auto& target : s_AuxPresent)
+			if (target->Swapchain) target->Dirty = true;
 	}
 
 	bool Renderer::IsVsyncEnabled()
@@ -542,6 +600,7 @@ namespace World
 	{
 		if (!m_Device)
 			return;
+		s_FrameOpen = true;
 		if (s_BackendName == "vulkan")
 		{
 			if (const char* simulate = std::getenv("WLD_VK_SIMULATE_DEVICE_LOST"))
@@ -550,7 +609,11 @@ namespace World
 				if (targetFrame != 0 && s_FrameNumber == targetFrame)
 				{
 					if (const auto vulkanDevice = std::dynamic_pointer_cast<Rhi::Vulkan::VulkanDevice>(m_Device))
-						vulkanDevice->NotifyDeviceLost("simulated (WLD_VK_SIMULATE_DEVICE_LOST)");
+					{
+						// A simulated loss does not stop real work already queued.
+						WaitForGpu();
+						vulkanDevice->NotifyDeviceLost("simulated (WLD_VK_SIMULATE_DEVICE_LOST)", true);
+					}
 				}
 			}
 		}
@@ -566,14 +629,22 @@ namespace World
 			else
 			{
 				TimingScope fenceScope(Timing().Fence);
-				if (!s_FrameFences[slot])
-					s_FrameFences[slot] = m_Device->CreateFence(false);
-				s_FrameFences[slot]->Wait();
-				s_FrameFences[slot]->Reset();
+				const auto vk = std::static_pointer_cast<Rhi::Vulkan::VulkanDevice>(m_Device);
+				const auto fence = std::static_pointer_cast<Rhi::Vulkan::VulkanFence>(s_FrameFences[slot])->GetFence();
+				auto status = vkWaitForFences(vk->GetNativeDevice(), 1, &fence, VK_TRUE, UINT64_MAX);
+				if (status == VK_SUCCESS)
+					status = vkResetFences(vk->GetNativeDevice(), 1, &fence);
+				if (status != VK_SUCCESS)
+				{
+					// A failed blocking wait is not permission to reuse the slot.
+					if (status == VK_ERROR_DEVICE_LOST || vkDeviceWaitIdle(vk->GetNativeDevice()) != VK_SUCCESS)
+						vk->NotifyDeviceLost("frame fence wait");
+					s_FrameFences[slot] = nullptr;
+				}
 				s_FrameFenceSubmitted[slot] = false;
 			}
 		}
-		RunDeferredReleases(s_FrameNumber);
+		RunReleases(s_FrameReleases[slot]);
 	}
 
 	void Renderer::EndFrame()
@@ -583,7 +654,7 @@ namespace World
 		// absorb an extra frame at irregular intervals. Let a game opt into a
 		// bounded wait on its own submission, without waiting for device idle.
 		// Native multi-window editor contexts must keep independent timelines.
-		if (m_Device && s_GlQueue && s_BackendName == "opengl" && EngineEnvironment::IsPureGameRuntime())
+		if (m_Device && s_GraphicsQueue && s_BackendName == "opengl" && EngineEnvironment::IsPureGameRuntime())
 		{
 			const auto waitMs = std::min(RenderSettings::Get().OpenGLPresentWaitMs, Asset::RenderingSettings::MaxPresentWaitMs);
 			if (waitMs)
@@ -594,14 +665,14 @@ namespace World
 				{
 					Rhi::SubmitInfo marker;
 					marker.Fence = fence;
-					s_GlQueue->Submit(marker);
+					s_GraphicsQueue->Submit(marker);
 					fence->Wait(uint64_t(waitMs) * 1'000'000u);
 					fence->Reset();
 				}
 			}
 		}
-		if (s_FrameHadSubmission && !s_FrameFenceSubmitted[slot]
-			&& m_Device && s_BackendName == "vulkan" && s_ActivePresent && s_ActivePresent->Queue)
+		if ((s_FrameHadSubmission || !s_PendingReleases.empty()) && !s_FrameFenceSubmitted[slot]
+			&& m_Device && s_BackendName == "vulkan" && !DeviceLost(m_Device))
 		{
 			if (!s_FrameFences[slot])
 				s_FrameFences[slot] = m_Device->CreateFence(false);
@@ -609,10 +680,17 @@ namespace World
 			submit.Fence = s_FrameFences[slot];
 			{
 				TimingScope submitScope(Timing().FenceSubmit);
-				s_ActivePresent->Queue->Submit(submit);
-				TimingCountSubmit();
+				const auto fence = std::static_pointer_cast<Rhi::Vulkan::VulkanFence>(submit.Fence);
+				s_FrameFenceSubmitted[slot] = fence && fence->GetFence() && SubmitGraphics(submit);
+				if (!s_FrameFenceSubmitted[slot])
+				{
+					// Never block on a fence the driver did not accept. Even in
+					// this failure path buffers must finish before slot reuse.
+					WaitForGpu();
+					s_FrameFences[slot] = nullptr;
+				}
 			}
-			s_FrameFenceSubmitted[slot] = true;
+			s_FrameReleases[slot].swap(s_PendingReleases);
 			// The wait is advisory. Keep the fence alive and submitted until
 			// BeginFrame reclaims this slot, including after a timeout.
 			if (s_FrameFences[slot] && EngineEnvironment::IsPureGameRuntime() && !DeviceLost(m_Device))
@@ -623,6 +701,7 @@ namespace World
 			}
 		}
 		s_FrameHadSubmission = false;
+		s_FrameOpen = false;
 		++s_FrameNumber;
 		TimingEndFrame();
 	}
@@ -636,34 +715,56 @@ namespace World
 			release();
 			return;
 		}
-		s_DeferredReleases.emplace_back(s_FrameNumber + kFramesInFlight, std::move(release));
+		s_PendingReleases.emplace_back(std::move(release));
 	}
 
 	void Renderer::WaitForGpu()
 	{
 		HostPresentation::Drain();
-		if (!m_Device || s_BackendName != "vulkan")
+		if (!m_Device)
 			return;
 		if (DeviceLost(m_Device))
 		{
 			WarnDeviceLostSkipOnce("Renderer::WaitForGpu (WaitIdle)");
 			return;
 		}
-		m_Device->WaitIdle();
+		if (s_BackendName == "opengl")
+		{
+			auto* original = glfwGetCurrentContext();
+			for (const auto& target : s_AuxPresent)
+			{
+				if (target->NativeWindow == original) continue;
+				if (auto* window = HostPresentation::FindWindowOwner(target->NativeWindow))
+				{
+					window->MakeCurrent();
+					m_Device->WaitIdle();
+				}
+			}
+			if (auto* window = HostPresentation::FindWindowOwner(original))
+				window->MakeCurrent();
+			m_Device->WaitIdle();
+		}
+		else
+		{
+			const auto vk = std::static_pointer_cast<Rhi::Vulkan::VulkanDevice>(m_Device);
+			if (vkDeviceWaitIdle(vk->GetNativeDevice()) != VK_SUCCESS)
+				vk->NotifyDeviceLost("device idle");
+		}
 	}
 
 	void Renderer::RegisterDeviceReleaseHook(void* owner, std::function<void()> hook)
 	{
 		auto& hooks = DeviceReleaseHooks();
-		for (auto& [key, existing] : hooks)
+		auto* context = m_Device && s_BackendName == "opengl" ? glfwGetCurrentContext() : nullptr;
+		for (auto& existing : hooks)
 		{
-			if (key == owner)
+			if (existing.Owner == owner)
 			{
-				existing = std::move(hook);
+				existing = { owner, context, std::move(hook) };
 				return;
 			}
 		}
-		hooks.emplace_back(owner, std::move(hook));
+		hooks.push_back({ owner, context, std::move(hook) });
 	}
 
 	void Renderer::UnregisterDeviceReleaseHook(void* owner)
@@ -671,7 +772,7 @@ namespace World
 		auto& hooks = DeviceReleaseHooks();
 		for (auto it = hooks.begin(); it != hooks.end(); ++it)
 		{
-			if (it->first == owner)
+			if (it->Owner == owner)
 			{
 				hooks.erase(it);
 				return;
@@ -763,7 +864,7 @@ namespace World
 		pending.erase(std::remove_if(pending.begin(), pending.end(),
 			[target](const auto& request) { return request.Target == target; }), pending.end());
 		if (state->Swapchain && m_Device && !DeviceLost(m_Device))
-			m_Device->WaitIdle();
+			WaitForGpu();
 		ReleasePresentState(*state);
 		s_AuxPresent.erase(std::remove_if(s_AuxPresent.begin(), s_AuxPresent.end(),
 			[state](const std::unique_ptr<PresentTarget>& candidate) { return candidate.get() == state; }),
@@ -773,7 +874,7 @@ namespace World
 	void Renderer::ResizePresentTarget(PresentTarget* target, uint32_t width, uint32_t height)
 	{
 		PresentTarget* state = target ? static_cast<PresentTarget*>(target) : &s_MainPresent;
-		if (state->Swapchain && state->Width == width && state->Height == height)
+		if (state->Width == width && state->Height == height)
 			return;
 		state->Width = width;
 		state->Height = height;
@@ -796,196 +897,211 @@ namespace World
 
 	void HostPresentation::Begin()
 	{
-		if (s_BackendName == "opengl") s_MainPresent.UiSubmitted = false;
+		s_ActivePresent = &s_MainPresent;
 		s_Overlap.FlushEditorScene = s_BackendName == "opengl" && !EngineEnvironment::IsPureGameRuntime();
+		if (!CanPresent(s_MainPresent))
+		{
+			s_Overlap.AcquireOnUse = false;
+			Drain();
+			s_MainPresent.UiSubmitted = false;
+			return;
+		}
 		if (s_Overlap.Ready && !s_MainPresent.Dirty && s_AuxPresent.empty())
 		{
 			s_CanDrainHostImage = true;
-			s_ActivePresent = &s_MainPresent;
 			s_Overlap.AcquireOnUse = true;
 		}
 		else Renderer::BeginFramePresent();
 	}
 
+	static bool RebuildSwapchain(PresentTarget& state, const Rhi::Handle<Rhi::Device>& device)
+	{
+		const bool main = &state == &s_MainPresent;
+		void* nativeWindow = state.NativeWindow;
+		if (main && Application::HasInstance())
+			nativeWindow = Application::Get().GetWindow().GetNativeWindow();
+		if (!nativeWindow) return false;
+
+		if (main) s_Overlap.Blocking = 0;
+		TimingScope rebuildScope(Timing().Rebuild);
+		if (Timing().Enabled) ++Timing().Rebuilds;
+		// Only an existing chain can have references in flight. In
+		// particular, do not idle every other window on a failed create.
+		if (state.Swapchain)
+		{
+			Renderer::WaitForGpu();
+			ReleasePresentState(state);
+			if (DeviceLost(device)) return false;
+		}
+		Rhi::SwapchainDesc desc;
+		desc.NativeWindow = nativeWindow;
+		desc.Format = Rhi::Format::B8G8R8A8_UNORM;
+		desc.Present = main ? DesiredPresentMode()
+			: (DesiredVsync() ? Rhi::PresentMode::Mailbox : Rhi::PresentMode::Immediate);
+		desc.DebugName = main ? "MainSwapchain" : "AuxSwapchain";
+		auto swapchain = device->CreateSwapchain(desc);
+		if (!swapchain || !swapchain->GetImageCount()) return false;
+
+		const uint32_t imageCount = swapchain->GetImageCount();
+		auto allocate = [&](auto& semaphores, uint32_t count) {
+			semaphores.reserve(count);
+			for (uint32_t i = 0; i < count; ++i)
+			{
+				auto semaphore = std::static_pointer_cast<Rhi::Vulkan::VulkanSemaphore>(device->CreateSemaphore());
+				if (!semaphore || !semaphore->GetSemaphore()) return false;
+				semaphores.push_back(std::move(semaphore));
+			}
+			return true;
+		};
+		if (!allocate(state.ImageReady, Renderer::FramesInFlight) ||
+			!allocate(state.FrameStart, Renderer::FramesInFlight) || !allocate(state.PresentReady, imageCount))
+		{
+			ReleasePresentState(state);
+			return false;
+		}
+		state.Swapchain = std::move(swapchain);
+		state.Framebuffers.resize(imageCount);
+		state.Dirty = false;
+		return true;
+	}
+
+	static void AbandonImage(PresentTarget& state, const Rhi::Handle<Rhi::Semaphore>& signal)
+	{
+		ConsumeUnusedSignal(signal);
+		state.Image = nullptr;
+		state.Framebuffer = nullptr;
+		state.FrameStartPending = false;
+		state.UiSubmitted = false;
+		// The acquired image is retired with its swapchain after GPU idle.
+		state.Dirty = true;
+	}
+
 	bool Renderer::BeginFramePresent(PresentTarget* target)
 	{
-		PresentTarget& state = target ? *static_cast<PresentTarget*>(target) : s_MainPresent;
+		PresentTarget& state = target ? *target : s_MainPresent;
 		if (&state == &s_MainPresent)
 		{
 			s_Overlap.AcquireOnUse = false;
 			HostPresentation::Drain();
 		}
 		else AcquireMainIfNeeded();
-		s_ActivePresent = &state;
-		if (!m_Device || s_BackendName != "vulkan")
-			return true;
-		if (const auto vulkanDevice = std::dynamic_pointer_cast<Rhi::Vulkan::VulkanDevice>(m_Device);
-			vulkanDevice && vulkanDevice->IsDeviceLost())
+		s_ActivePresent = &s_MainPresent;
+		if (!m_Device || s_ShuttingDown || !CanPresent(state) || state.Image || DeviceLost(m_Device))
 			return false;
-		if (state.Dirty || !state.Swapchain)
+		state.UiSubmitted = false;
+		if (s_BackendName != "vulkan")
 		{
-			if (&state == &s_MainPresent) s_Overlap.Blocking = 0;
-			TimingScope rebuildScope(Timing().Rebuild);
-			if (Timing().Enabled)
-				++Timing().Rebuilds;
-			m_Device->WaitIdle();
-			ReleasePresentState(state);
-			state.Dirty = false;
-			void* nativeWindow = state.NativeWindow;
-			if (!nativeWindow && Application::HasInstance())
-				nativeWindow = Application::Get().GetWindow().GetNativeWindow();
-			if (!nativeWindow)
-				return false;
-			Rhi::SwapchainDesc swapDesc;
-			swapDesc.NativeWindow = nativeWindow;
-			swapDesc.Format = Rhi::Format::B8G8R8A8_UNORM;
-			swapDesc.Present = state.IsMain
-				? DesiredPresentMode()
-				: (DesiredVsync() ? Rhi::PresentMode::Mailbox : Rhi::PresentMode::Immediate);
-			swapDesc.DebugName = state.IsMain ? "MainSwapchain" : "AuxSwapchain";
-			state.Swapchain = m_Device->CreateSwapchain(swapDesc);
-			state.Queue = m_Device->CreateQueue("Present");
-			state.QueueDevice = m_Device.get();
-			const uint32_t imageCount = std::max(1u, state.Swapchain->GetImageCount());
-			state.ImageReady.clear();
-			state.PresentReady.clear();
-			state.ImageReady.reserve(kFramesInFlight);
-			state.PresentReady.reserve(imageCount);
-			state.FrameStart.reserve(kFramesInFlight);
-			for (uint32_t i = 0; i < kFramesInFlight; ++i)
-			{
-				state.ImageReady.push_back(m_Device->CreateSemaphore());
-				state.FrameStart.push_back(m_Device->CreateSemaphore());
-			}
-			for (uint32_t i = 0; i < imageCount; ++i)
-			{
-				state.PresentReady.push_back(m_Device->CreateSemaphore());
-			}
-			state.UiSubmitted = false;
+			s_ActivePresent = &state;
+			return true;
 		}
-		if (!state.Swapchain)
+		if ((state.Dirty || !state.Swapchain) && !RebuildSwapchain(state, m_Device))
 			return false;
+
+		const auto swapchain = std::static_pointer_cast<Rhi::Vulkan::VulkanSwapchain>(state.Swapchain);
+		const uint32_t slot = FrameSlot();
+		const auto& imageReady = state.ImageReady[slot];
 		Rhi::AcquireResult acquired;
 		{
+			// A busy monitor must not hold all other work windows behind it.
+			// Keep the synchronous single-window runtime and tools contract.
+			constexpr uint64_t workspaceWaitNs = 1'000'000;
+			const bool bounded = Application::HasInstance() && !s_AuxPresent.empty() &&
+				!EngineEnvironment::IsPureGameRuntime();
 			TimingScope acquireScope(Timing().Acquire);
-			acquired = state.Swapchain->AcquireNext(
-				state.ImageReady.empty() ? nullptr : state.ImageReady[FrameSlot() % state.ImageReady.size()]);
+			acquired = swapchain->AcquireNextWithTimeout(imageReady, bounded ? workspaceWaitNs : UINT64_MAX);
 		}
-		PresentTrace("[present] frame={0} acquire image={1} outOfDate={2} swapchain={3}",
-			s_FrameNumber, acquired.ImageIndex, acquired.OutOfDate ? 1 : 0,
-			static_cast<int>(state.Swapchain ? 1 : 0));
-		PresentTrace("[present] semaphore handles: imageReady={0} frameStart={1}",
-			state.ImageReady.empty() ? 0ull : std::static_pointer_cast<Rhi::Vulkan::VulkanSemaphore>(
-				state.ImageReady[FrameSlot() % state.ImageReady.size()])->DebugHandle(),
-			state.FrameStart.empty() ? 0ull : std::static_pointer_cast<Rhi::Vulkan::VulkanSemaphore>(
-				state.FrameStart[FrameSlot() % state.FrameStart.size()])->DebugHandle());
+		PresentTrace("[present] frame={0} acquire image={1} result={2} main={3}",
+			s_FrameNumber, acquired.ImageIndex, static_cast<int>(swapchain->LastAcquireResult()),
+			int(&state == &s_MainPresent));
 		if (acquired.Failed || acquired.OutOfDate)
 		{
-			state.FrameStartPending = false;
-			state.AcquireConsumed = true;
-			state.UiSubmitted = false;
-			state.Image = nullptr;
-			state.Framebuffer = nullptr;
-			state.Dirty = true;
+			const auto result = swapchain->LastAcquireResult();
+			if (result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR)
+				ConsumeUnusedSignal(imageReady);
+			state.Dirty = result != VK_TIMEOUT && result != VK_NOT_READY;
 			return false;
 		}
-		if (acquired.Suboptimal)
-			state.Dirty = true;
+		state.Dirty = acquired.Suboptimal;
 		state.Image = acquired.Image;
 		state.ImageIndex = acquired.ImageIndex;
-		state.FrameStartPending = false;
-		state.AcquireConsumed = false;
-		state.UiSubmitted = false;
-		const auto vulkanSwapchain = std::dynamic_pointer_cast<Rhi::Vulkan::VulkanSwapchain>(state.Swapchain);
-		if (vulkanSwapchain && state.Image)
+		if (!state.Image || state.ImageIndex >= state.Framebuffers.size())
 		{
-			const uint32_t startSlot = FrameSlot();
-			const Rhi::Handle<Rhi::Semaphore> acquireSemaphore = state.ImageReady.empty()
-				? nullptr : state.ImageReady[startSlot % state.ImageReady.size()];
-			const Rhi::Handle<Rhi::Semaphore> frameStartSemaphore = state.FrameStart.empty()
-				? nullptr : state.FrameStart[startSlot % state.FrameStart.size()];
+			AbandonImage(state, imageReady);
+			return false;
+		}
+		auto& framebuffer = state.Framebuffers[state.ImageIndex];
+		if (!framebuffer)
+		{
+			Rhi::FramebufferDesc desc;
+			desc.RenderPass = GetPresentRenderPass();
+			desc.Extent = state.Swapchain->GetExtent();
+			desc.Attachments = { state.Image };
+			desc.DebugName = "Present";
+			const auto pass = std::static_pointer_cast<Rhi::Vulkan::VulkanRenderPass>(desc.RenderPass);
+			if (pass && pass->GetRenderPass())
+				framebuffer = m_Device->CreateFramebuffer(desc);
+			if (!framebuffer || !std::static_pointer_cast<Rhi::Vulkan::VulkanFramebuffer>(framebuffer)->GetFramebuffer())
 			{
-				TimingScope transitionScope(Timing().TransitionIn);
-				state.FrameStartPending = vulkanSwapchain->TransitionImage(state.ImageIndex,
-					VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, frameStartSemaphore, acquireSemaphore);
-				if (state.FrameStartPending)
-					TimingCountSubmit();
-			}
-			PresentTrace("[present] transition submitted={0} acquireSem={1} frameStartSem={2}",
-				static_cast<int>(state.FrameStartPending),
-				acquireSemaphore ? static_cast<uint64_t>(std::static_pointer_cast<Rhi::Vulkan::VulkanSemaphore>(acquireSemaphore)->DebugHandle()) : 0ull,
-				frameStartSemaphore ? static_cast<uint64_t>(std::static_pointer_cast<Rhi::Vulkan::VulkanSemaphore>(frameStartSemaphore)->DebugHandle()) : 0ull);
-			state.AcquireConsumed = state.FrameStartPending;
-			if (!state.FrameStartPending)
-			{
-				state.Dirty = true;
-				state.Image = nullptr;
-				state.Framebuffer = nullptr;
+				AbandonImage(state, imageReady);
 				return false;
 			}
 		}
-		if (state.Image)
+		state.Framebuffer = framebuffer;
 		{
-			if (state.Framebuffers.size() <= state.ImageIndex)
-				state.Framebuffers.resize(state.ImageIndex + 1);
-			if (!state.Framebuffers[state.ImageIndex])
-			{
-				Rhi::FramebufferDesc framebufferDesc;
-				framebufferDesc.RenderPass = GetPresentRenderPass();
-				framebufferDesc.Extent = state.Swapchain->GetExtent();
-				framebufferDesc.Attachments = { state.Image };
-				framebufferDesc.DebugName = "Present";
-				state.Framebuffers[state.ImageIndex] = m_Device->CreateFramebuffer(framebufferDesc);
-			}
-			state.Framebuffer = state.Framebuffers[state.ImageIndex];
+			TimingScope transitionScope(Timing().TransitionIn);
+			state.FrameStartPending = swapchain->TransitionImage(state.ImageIndex,
+				VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, state.FrameStart[slot], imageReady);
 		}
+		if (!state.FrameStartPending)
+		{
+			AbandonImage(state, imageReady);
+			return false;
+		}
+		s_FrameHadSubmission = true;
+		TimingCountSubmit();
+		s_ActivePresent = &state;
 		return true;
 	}
 
 	static void EndPresentTarget(PresentTarget* target, bool hostFrame)
 	{
 		AcquireMainIfNeeded();
-		PresentTarget& state = target ? *static_cast<PresentTarget*>(target) : s_MainPresent;
-		if (state.FrameStartPending && !state.FrameStart.empty() && state.Queue && s_BackendName == "vulkan")
+		PresentTarget& state = target ? *target : s_MainPresent;
+		s_ActivePresent = &s_MainPresent;
+		if (!state.Image) return;
+		if (DeviceLost(Renderer::GetDevice()))
 		{
-			const uint32_t slot = Renderer::FrameSlot();
-			Rhi::SubmitInfo drain;
-			drain.WaitSemaphores = { state.FrameStart[slot % state.FrameStart.size()] };
+			AbandonImage(state, nullptr);
+			return;
+		}
+
+		const auto& presentReady = state.PresentReady[state.ImageIndex];
+		if (!state.UiSubmitted)
+		{
+			// Even a frame without UI owns an acquired image. Wait for
+			// transition-in, then signal presentation from transition-out.
+			const auto& start = state.FrameStart[Renderer::FrameSlot()];
+			const auto vk = std::static_pointer_cast<Rhi::Vulkan::VulkanSwapchain>(state.Swapchain);
+			TimingScope transitionScope(Timing().TransitionOut);
+			if (!state.FrameStartPending || !vk->TransitionImage(state.ImageIndex,
+				VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, presentReady, start))
 			{
-				TimingScope submitScope(Timing().TransitionOut);
-				state.Queue->Submit(drain);
-				TimingCountSubmit();
+				AbandonImage(state, state.FrameStartPending ? start : nullptr);
+				return;
 			}
 			state.FrameStartPending = false;
-			PresentTrace("[present] drained unused frame-start semaphore frame={0} slot={1}", s_FrameNumber, slot);
+			s_FrameHadSubmission = true;
+			TimingCountSubmit();
 		}
-		const size_t presentIndex = std::min<size_t>(state.ImageIndex,
-			state.PresentReady.empty() ? 0 : state.PresentReady.size() - 1);
-		if (state.Image && state.Swapchain && !state.PresentReady.empty() && state.PresentReady[presentIndex]
-			&& !DeviceLost(Renderer::GetDevice()))
+		if (hostFrame && state.UiSubmitted && s_Overlap.Blocking >= kBlockingPresents && !state.Dirty
+			&& s_AuxPresent.empty() && !RenderSettings::Get().VulkanPresentWaitMs && CanPresent(state))
 		{
-			const auto vulkanSwapchain = std::dynamic_pointer_cast<Rhi::Vulkan::VulkanSwapchain>(state.Swapchain);
-			if (vulkanSwapchain && state.Image && !state.UiSubmitted)
-			{
-				TimingScope transitionScope(Timing().TransitionOut);
-				if (vulkanSwapchain->TransitionImage(state.ImageIndex, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
-					nullptr, nullptr))
-					TimingCountSubmit();
-			}
-			const Rhi::Handle<Rhi::Semaphore> presentWait =
-				state.UiSubmitted ? state.PresentReady[presentIndex] : nullptr;
-			if (hostFrame && presentWait && s_Overlap.Blocking >= kBlockingPresents && !state.Dirty
-				&& s_AuxPresent.empty() && !RenderSettings::Get().VulkanPresentWaitMs)
-			{
-				s_Overlap.Frame = s_FrameNumber;
-				s_Overlap.Ready = presentWait;
-			}
-			else PresentImage(state, presentWait, s_FrameNumber, false);
+			s_Overlap.Frame = s_FrameNumber;
+			s_Overlap.Ready = presentReady;
 		}
+		else PresentImage(state, presentReady, s_FrameNumber, false);
 		state.Image = nullptr;
 		state.Framebuffer = nullptr;
-		if (target)
-			s_ActivePresent = &s_MainPresent;
 	}
 
 	uint64_t Renderer::PresentedUiCount(PresentTarget* target)
@@ -999,7 +1115,34 @@ namespace World
 		s_MainPresent.UiSubmitted = false;
 	}
 
-	void Renderer::EndFramePresent(PresentTarget* target) { EndPresentTarget(target, false); }
+	void Renderer::WindowSwapped(void* nativeWindow)
+	{
+		if (!nativeWindow) return;
+		if (Application::HasInstance() && Application::Get().GetWindow().GetNativeWindow() == nativeWindow)
+		{
+			MainWindowSwapped();
+			return;
+		}
+		for (auto& target : s_AuxPresent)
+			if (target->NativeWindow == nativeWindow)
+			{
+				if (target->UiSubmitted) ++target->UiPresented;
+				target->UiSubmitted = false;
+				return;
+			}
+	}
+
+	void Renderer::EndFramePresent(PresentTarget* target)
+	{
+		EndPresentTarget(target, false);
+		// Standalone tools can bracket an offscreen scene with only the
+		// explicit presentation calls. They have no frame slot to retire it.
+		if (!s_FrameOpen && !Application::HasInstance() && s_FrameHadSubmission)
+		{
+			WaitForGpu();
+			s_FrameHadSubmission = false;
+		}
+	}
 	void HostPresentation::End() { EndPresentTarget(nullptr, true); }
 
 	Rhi::Handle<Rhi::Framebuffer> Renderer::GetPresentFramebuffer()
@@ -1017,93 +1160,56 @@ namespace World
 	void Renderer::SubmitUi(const Rhi::Handle<Rhi::CommandBuffer>& commandBuffer)
 	{
 		AcquireMainIfNeeded();
-		if (!m_Device || !commandBuffer)
+		if (!m_Device || !commandBuffer || !s_ActivePresent)
 			return;
-		if (s_BackendName != "vulkan")
-		{
-			if (!s_GlQueue)
-				s_GlQueue = m_Device->CreateQueue("GL");
-			Rhi::SubmitInfo submit;
-			submit.CommandBuffers = { commandBuffer };
-			s_GlQueue->Submit(submit);
-			if (s_ActivePresent == &s_MainPresent) s_MainPresent.UiSubmitted = true;
-			return;
-		}
-		s_FrameHadSubmission = true;
-		PresentTarget& state = s_ActivePresent ? *s_ActivePresent : s_MainPresent;
-		if (!state.Queue || !state.Image)
-		{
-			PresentTrace("[present] skip UI submit frame={0} queue={1} image={2}",
-				s_FrameNumber, static_cast<int>(state.Queue ? 1 : 0), static_cast<int>(state.Image ? 1 : 0));
-			return;
-		}
+		PresentTarget& state = *s_ActivePresent;
+		if (!CanPresent(state)) return;
 		Rhi::SubmitInfo submit;
 		submit.CommandBuffers = { commandBuffer };
-		const uint32_t slot = FrameSlot();
-		if (const Rhi::Handle<Rhi::Semaphore> wait = TakePresentWait(state, slot))
-			submit.WaitSemaphores = { wait };
-		const size_t imageIndex = std::min<size_t>(state.ImageIndex,
-			state.PresentReady.empty() ? 0 : state.PresentReady.size() - 1);
-		if (!state.PresentReady.empty() && state.PresentReady[imageIndex])
+		if (s_BackendName != "vulkan")
 		{
-			submit.SignalSemaphores = { state.PresentReady[imageIndex] };
-			state.UiSubmitted = true;
+			state.UiSubmitted = SubmitGraphics(submit);
+			return;
 		}
+		// Exactly one UI submission consumes this window's acquire chain.
+		// A failed submission has not signalled PresentReady.
+		if (!state.Image || !state.FrameStartPending || state.UiSubmitted)
+			return;
+		const auto& start = state.FrameStart[FrameSlot()];
+		submit.WaitSemaphores = { start };
+		submit.SignalSemaphores = { state.PresentReady[state.ImageIndex] };
 		{
 			TimingScope submitScope(Timing().Ui);
-			state.Queue->Submit(submit);
-			TimingCountSubmit();
+			if (!SubmitGraphics(submit))
+			{
+				AbandonImage(state, start);
+				return;
+			}
 		}
+		state.FrameStartPending = false;
+		state.UiSubmitted = true;
 		PresentTrace("[present] UI submitted frame={0} slot={1} imageIndex={2} signalsPresentReady=1",
-			s_FrameNumber, slot, state.ImageIndex);
+			s_FrameNumber, FrameSlot(), state.ImageIndex);
 	}
 
 	void Renderer::SubmitScene(const Rhi::Handle<Rhi::CommandBuffer>& commandBuffer,
 		const Rhi::Handle<Rhi::Texture>& colorTexture)
 	{
-		AcquireMainIfNeeded();
-		if (!m_Device || !commandBuffer)
-			return;
-		if (s_BackendName != "vulkan")
-		{
-			if (!s_GlQueue)
-				s_GlQueue = m_Device->CreateQueue("GL");
-			Rhi::SubmitInfo submit;
-			submit.CommandBuffers = { commandBuffer };
-			s_GlQueue->Submit(submit);
-			// Start drawing the viewport while the CPU lays out the editor.
-			// Some drivers batch the whole scene until SwapBuffers otherwise.
-			// Flush once, without waiting or moving the window's swap point.
-			if (s_Overlap.FlushEditorScene && colorTexture)
-			{
-				glFlush();
-				s_Overlap.FlushEditorScene = false;
-			}
-			return;
-		}
-		s_FrameHadSubmission = true;
-		PresentTarget& state = s_ActivePresent ? *s_ActivePresent : s_MainPresent;
-		if (!state.Queue || state.QueueDevice != m_Device.get())
-		{
-			static int dropLogged = 0;
-			if (dropLogged < 3)
-			{
-				++dropLogged;
-				WLD_CORE_WARN("[scene] submission dropped: queue={0} deviceMatch={1}",
-					state.Queue ? 1 : 0, state.Queue && state.QueueDevice == m_Device.get() ? 1 : 0);
-			}
-			return;
-		}
+		if (!m_Device || !commandBuffer) return;
+		// Offscreen scene work never acquires or consumes a window image.
+		// Preserve the runtime's deferred-present cut before queue use.
+		if (s_Overlap.Ready) HostPresentation::Drain();
 		Rhi::SubmitInfo submit;
 		submit.CommandBuffers = { commandBuffer };
-		if (const Rhi::Handle<Rhi::Semaphore> wait = TakePresentWait(state, FrameSlot()))
-			submit.WaitSemaphores = { wait };
 		{
 			TimingScope submitScope(Timing().Scene);
-			state.Queue->Submit(submit);
-			TimingCountSubmit();
+			if (!SubmitGraphics(submit)) return;
 		}
-		(void)colorTexture;
+		if (s_Overlap.FlushEditorScene && colorTexture && s_BackendName == "opengl")
+		{
+			glFlush();
+			s_Overlap.FlushEditorScene = false;
+		}
 	}
 
 	void Renderer::Submit(const Ref<class Shader>& shader, const Ref<class VertexArray>& vertexArray, const  glm::mat4& transform)
@@ -1240,7 +1346,7 @@ namespace World
 					WLD_CORE_WARN("[capture] floating window resized before readback");
 				continue;
 			}
-			if (!active.Image || !active.Queue || active.QueueDevice != m_Device.get())
+			if (!active.Image || !active.UiSubmitted || !s_GraphicsQueue || DeviceLost(m_Device))
 			{
 				WLD_CORE_WARN("[capture] present target not ready for capture");
 				continue;
@@ -1261,7 +1367,7 @@ namespace World
 			if (!readback)
 				continue;
 			//
-			active.Queue->ExecuteImmediate([&](Rhi::CommandBuffer& cmd)
+			s_GraphicsQueue->ExecuteImmediate([&](Rhi::CommandBuffer& cmd)
 			{
 				Rhi::ResourceBarrier toCopy;
 				toCopy.Texture = active.Image;
@@ -1920,14 +2026,11 @@ namespace World
 			WLD_CORE_ERROR("[capture] failed to create readback buffer");
 			return false;
 		}
-		static Rhi::Handle<Rhi::CommandQueue> s_CaptureQueue;
-		if (!s_CaptureQueue)
-			s_CaptureQueue = m_Device->CreateQueue("Capture");
-		if (!s_CaptureQueue)
+		if (!s_GraphicsQueue || s_ShuttingDown)
 			return false;
 		m_Device->WaitIdle();
 
-		s_CaptureQueue->ExecuteImmediate([&](Rhi::CommandBuffer& cmd)
+		s_GraphicsQueue->ExecuteImmediate([&](Rhi::CommandBuffer& cmd)
 		{
 			Rhi::ResourceBarrier toCopy;
 			toCopy.Texture = texture;

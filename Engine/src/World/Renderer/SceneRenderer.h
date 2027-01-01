@@ -70,10 +70,21 @@ namespace World
 		void Shutdown();
 
 		void BeginScene(Scene* scene, const SceneRendererOptions& options);
+		// Render a second camera from the already extracted frame. It owns all
+		// its targets/history but cannot publish scene LOD, animation or GI state.
+		void BeginSecondaryScene(Scene* scene, const SceneRendererOptions& options, const SceneRenderer& source);
 		void EndScene();
 
 		void ExtractScene(Scene& scene, float deltaSeconds) override;
 		void OnExtractSceneDestroyed(Scene& scene) override;
+
+		void SetEditorDisplay(int lightingDebug, bool lodColors, bool cascades)
+		{
+			m_EditorDisplay = true;
+			m_LightingDebug = lightingDebug;
+			m_LodColors = lodColors;
+			m_CascadeDebug = cascades;
+		}
 
 		void SetDeltaSeconds(float deltaSeconds) { m_DeltaSeconds = deltaSeconds; }
 
@@ -236,6 +247,11 @@ namespace World
 		float m_DeltaSeconds = 0.0f;
 		Scene* m_ExtractSinkScene = nullptr;
 		Scene* m_ActiveScene = nullptr;
+		bool m_SecondaryView = false;
+		bool m_EditorDisplay = false, m_LodColors = false, m_CascadeDebug = false;
+		int m_LightingDebug = -1;
+		std::unordered_map<entt::entity, uint8_t> m_ViewLodHistory;
+		uint64_t m_GIBakeRevision = 0;
 		SceneRendererOptions m_Options;
 		Ref<Framebuffer> m_FramebufferView;
 		Ref<Mesh> m_DebugCube;

@@ -1,4 +1,4 @@
-"""Exercise WM_DROPFILES on a private hidden Editor, then reload imported files.
+"""Exercise native file drops, independent reloads and private secondary workspace routing.
 
 python -B tests/Ui/EditorImportBatchSmoke.py --build build/x64-Release --config Release --out build/import-smoke
 """
@@ -13,12 +13,13 @@ import re
 import shutil
 import struct
 import time
+from types import SimpleNamespace
 
 from AssetPreviewSmoke import ppm
-from ContentBrowserMenuSmoke import check, editor, wait
+from ContentBrowserMenuSmoke import check, editor, wait, widget
 from EditorAssetSafetySmoke import click_at, scene_json, write
 from EditorLocalizationSmoke import stage
-from EditorPanelInputSmoke import lookup, ui_node
+from EditorPanelInputSmoke import at, button, lookup, ui_node
 from EditorSceneInputSmoke import private_keyboard
 from GameUiSmoke import ROOT, project_copy
 
@@ -56,12 +57,11 @@ def sources(out, assets):
     return paths, bad
 
 
-def drop(send, paths, out):
-    """Post a Unicode DROPFILES list only to the hidden GLFW window owned by send.pid."""
+def post_drop(pid, paths, out, point, post):
+    """Post a Unicode DROPFILES list through a PID-checked private window callback."""
     check(all(p.resolve().is_relative_to(out / "incoming") and p.is_file() for p in paths), paths)
-    post = private_keyboard(send.pid)
     # DROPFILES is DWORD, POINT, BOOL, BOOL. A double NUL terminates the list.
-    payload = struct.pack("<IiiII", 20, 20, 128, 0, 1) + ("\0".join(map(str, paths)) + "\0\0").encode("utf-16-le")
+    payload = struct.pack("<IiiII", 20, *point, 0, 1) + ("\0".join(map(str, paths)) + "\0\0").encode("utf-16-le")
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel.GlobalAlloc.argtypes = [wintypes.UINT, ctypes.c_size_t]
     kernel.GlobalAlloc.restype = wintypes.HGLOBAL
@@ -79,19 +79,20 @@ def drop(send, paths, out):
             ctypes.memmove(ptr, payload, len(payload))
         finally:
             kernel.GlobalUnlock(handle)
-        send("ui.mouse.move", window="main", x=20, y=128, button="left")
-        time.sleep(.12)
         post(0x0233, wintypes.WPARAM(handle), 0)
     except BaseException:
         kernel.GlobalFree(handle)
         raise
     # Windows transfers ownership on a successful post. The receiver calls DragFinish.
-    print("WM_DROPFILES", send.pid, [p.as_posix() for p in paths], flush=True)
+    print("WM_DROPFILES", pid, point, [p.as_posix() for p in paths], flush=True)
 
 
 def preview(send, paths, targets, out, label):
     send("ui.activate", panel=BROWSER)
-    drop(send, paths, out)
+    point = at(ui_node(send, BROWSER, "browser.search"))
+    check(point[0] == "main", point)
+    button(send, "move", point)
+    post_drop(send.pid, paths, out, point[1:], private_keyboard(send.pid))
     wait("native import preview", lambda: lookup(send, BROWSER, "browser.import.confirm"), 10)
     details = [ui_node(send, BROWSER, f"browser.import.detail.{i}")["value"] for i in range(2 * len(paths))]
     write(out / (label + ".json"), dict(pid=send.pid, rows=details, tree=send("ui.tree")))
@@ -277,9 +278,13 @@ def exercise(exe, project, out):
             readback[logical] = dict(added=after - before, geometry=item["geometry"])
         for logical, item in proof["images"].items():
             send("asset.open", path=logical)
+            # Earlier conversions can still own the primary texture page.
+            # Only the newly activated document may satisfy the readback.
+            active = next(row["active"] for row in scene_json(send, "ui.windows") if row["window"] == "main")
+            check(active in ("texture_settings", "assetpage:texture_settings:" + logical), (active, logical))
             image = wait("decoded texture " + logical, lambda: n if
-                         (n := lookup(send, "texture_settings", "texture.preview.image"))
-                         and "source=" + logical in n["value"] else None, 20)
+                         (n := lookup(send, active, "texture.preview.image"))
+                         and "source=" + logical in n["value"].split(";") else None, 20)
             check("size=%dx%d;" % item["size"] in image["value"], image)
             readback[logical] = image["value"]
         write(out / "independent-readback.json", dict(pid=send.pid, items=readback))
@@ -288,17 +293,133 @@ def exercise(exe, project, out):
         print("PASS: independent model placement and decoded texture sizes", readback)
 
 
+def workspace_drops(exe, project, out):
+    from EditorMultiWindowSmoke import (capture, checked_window, editor as workspace_editor, focus,
+                                        private_desktop, user, visible, wait_frames, windows)
+
+    paths, _ = sources(out, project / "assets")
+    model, image = paths[:2]
+    args = SimpleNamespace(width=1700, height=1050, lang="en-US", validate_vulkan=False, backend="opengl")
+    rec = {}
+
+    def content():
+        files = [project / "project.we.yaml", image, model]
+        files.extend(p for p in (project / "assets").rglob("*") if p.is_file())
+        return {p.relative_to(out).as_posix(): digest(p) for p in files}
+
+    def run(send, desktop):
+        pid = rec["pid"]
+        main = wait("private main window", lambda: ws[0]["hwnd"] if len(ws := visible(desktop, pid)) == 1 else None)
+        send("ui.activate", panel=BROWSER)
+        check(wait_frames(send, BROWSER, "browser.search")["window"] == "main", "main browser not visible")
+        view = send("ui.workspace", op="new-window")
+        send("ui.resize", panel=view, width=1500, height=940)
+        window = wait_frames(send, view, "viewport.surface")["window"]
+        native = wait("secondary native window", lambda: ws if len(ws := visible(desktop, pid)) == 2 else None, 20)
+        hwnd, = [item["hwnd"] for item in native if item["hwnd"] != main]
+        rec.update(native=native, focus=focus(hwnd, pid), window=window, viewport=view)
+
+        def post(message, wparam, lparam):
+            check(user.PostMessageW(checked_window(hwnd, pid), message, wparam, wintypes.LPARAM(lparam)),
+                  ("PostMessageW", hwnd, message, ctypes.get_last_error()))
+
+        def key(panel, name):
+            return ("" if panel == BROWSER else panel + ".") + "browser." + name
+
+        def get(panel, name):
+            return ui_node(send, panel, key(panel, name))
+
+        target = send("ui.workspace", op="tool", panel=BROWSER, target=view)
+        check(target.startswith(BROWSER + "#") and get(target, "search")["window"] == window, target)
+        click_at(send, get(target, "tree.materials"))
+        wait("materials destination", lambda: get(target, "crumb.1")["label"] == "materials")
+        baseline = content()
+        write(out / "baseline.json", baseline)
+
+        def unchanged():
+            current = content()
+            check(current == baseline, ("drop changed files",
+                  sorted(k for k in current.keys() | baseline.keys() if current.get(k) != baseline.get(k))))
+
+        browsers = [BROWSER, target]
+
+        def previews():
+            ids = {widget(key(panel, "import.confirm")) for panel in browsers}
+            return [(n["window"], n["panel"]) for n in send("ui.tree") if n["visible"] and int(n["id"]) in ids]
+
+        def cancel_preview(label, dropped, expected, hover):
+            release = at(get(target, "search"))
+            check(release[0] == hover[0] == window, (release, hover))
+            # HDROP records the release position. By the time WUI samples
+            # the next frame, the pointer may already be over a sibling.
+            button(send, "move", hover)
+            post_drop(pid, dropped, out, release[1:], post)
+            post(0x0200, 0, (hover[1] & 0xffff) | ((hover[2] & 0xffff) << 16))
+            button(send, "move", hover)
+            owners = wait("targeted import preview", previews, 12)
+            rec[label] = dict(release=release, hover=hover, owners=owners, destination=target)
+            check(owners == [(window, target)], ("wrong drop recipient", rec[label]))
+            rows = [get(target, f"import.detail.{i}")["value"] for i in range(2 * len(dropped))]
+            rec[label]["rows"] = rows
+            check(rows[::2] == [p.as_posix() for p in dropped] and rows[1::2] == expected, rows)
+            capture(send, target, out, label, rec, key(target, "import.confirm"))
+            unchanged()
+            click_at(send, get(target, "import.cancel"))
+            wait("all previews closed", lambda: not previews())
+            wait_frames(send, target, key(target, "search"))
+            unchanged()
+            print("PASS: preview and cancel", rec[label], flush=True)
+
+        cancel_preview("secondary", [image], ["→ materials/Same.wtex"], at(get(target, "search")))
+        send("ui.activate", panel=view)
+        surface = wait_frames(send, view, "viewport.surface")
+        check(not lookup(send, target, key(target, "search")), "target still visible over viewport")
+        x, y, w, h = surface["rect"]
+        outside = (window, round(x + w / 2), round(y + h / 2))
+        rec["invalid"] = dict(view=surface, release=outside)
+        button(send, "move", outside)
+        post_drop(pid, [image], out, outside[1:], post)
+        wait_frames(send, view, "viewport.surface", 12)
+        check(not previews(), "viewport drop opened a browser preview")
+        send("ui.activate", panel=target)
+        button(send, "move", at(get(target, "search")))
+        wait_frames(send, target, key(target, "search"), 12)
+        check(not previews(), "old viewport drop replayed when the browser became active")
+        unchanged()
+        print("PASS: no stale drop after switching back to the browser", flush=True)
+
+        peer = send("ui.workspace", op="view-right", panel=target)
+        browsers.append(peer)
+        click_at(send, get(peer, "tree.audio"))
+        wait("audio destination", lambda: get(peer, "crumb.1")["label"] == "audio")
+        check(get(target, "crumb.1")["label"] == "materials", "browser directories leaked")
+        hover = at(get(peer, "search"))
+        check(hover[1] > at(get(target, "search"))[1], "browser panels did not split")
+        rec.update(windows=windows(send), peer=peer)
+        cancel_preview("split", [image, model], ["→ materials/Same.wtex", "→ materials/Same.wmodel"], hover)
+
+    try:
+        with private_desktop() as (desk, desktop):
+            with workspace_editor(exe, project, out, desk, rec, args, "workspace", ui_scale=1) as send:
+                run(send, desktop)
+    finally:
+        write(out / "workspace-result.json", rec)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--build", type=Path, required=True)
     parser.add_argument("--config", choices=("Debug", "Release"), default="Release")
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--workspace-only", action="store_true", help="Only verify routing on a private desktop")
     args = parser.parse_args()
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=False)
-    exe = stage(args.build.resolve(), out, args.config)
-    project = project_copy(out)
-    exercise(exe, project, out)
+    if not args.workspace_only:
+        exercise(stage(args.build.resolve(), out, args.config), project_copy(out), out)
+    workspace = out / "workspace"
+    workspace.mkdir()
+    workspace_drops(stage(args.build.resolve(), workspace, args.config), project_copy(workspace), workspace)
 
 
 if __name__ == "__main__":

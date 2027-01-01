@@ -547,7 +547,7 @@ bool MaterialEditorPanel::DrawTextureReference(Wui::WuiContext& ctx, PanelHost& 
 	Editor::AssetFieldOptions options;
 	options.Extensions = ".wtex|.png|.jpg|.jpeg|.tga|.bmp";
 	options.Enabled = !host.IsReadOnlyMode() && !HasPanelModal();
-	options.Owner = m_PanelId + "/" + (m_ShaderMode ? m_ShaderPath : m_Path) + "/"
+	options.Owner = ViewId() + "/" + (m_ShaderMode ? m_ShaderPath : m_Path) + "/"
 		+ std::to_string(m_ShaderMode ? m_ShaderBuffer.Revision() : m_Material->GetRevision());
 	options.Tooltip = tooltip;
 	std::string picked = current;
@@ -595,7 +595,7 @@ void MaterialEditorPanel::RegisterHeaderDrop(const Wui::WuiContext& ctx, PanelHo
 			return;
 		const float scale = Wui::UiScale() > 0.0f ? Wui::UiScale() : 1.0f;
 		Editor::AssetDropBridge::Target target;
-		target.Owner = m_PanelId;
+		target.Owner = ViewId();
 		target.Sink = "header";
 		target.PayloadPrefix = "file:";
 		target.X = originX + rect.X * scale;
@@ -609,7 +609,7 @@ void MaterialEditorPanel::RegisterHeaderDrop(const Wui::WuiContext& ctx, PanelHo
 
 bool MaterialEditorPanel::TakeHeaderDrop(Wui::WuiContext& ctx, PanelHost& host){
 		Editor::AssetDropBridge::Drop drop;
-		if (!Editor::AssetDropBridge::Get().TakeDrop(m_PanelId, "header", std::string(), &drop))
+		if (!Editor::AssetDropBridge::Get().TakeDrop(ViewId(), "header", std::string(), &drop))
 			return false;
 		std::string logical;
 		if (!PayloadToLogical(drop.Payload, &logical))

@@ -289,8 +289,9 @@ namespace World::Wui
 		struct Chip { std::string Text; float Width = 0.0f; const BadgeSpec* Spec = nullptr; };
 		std::vector<Chip> chips;
 		float chipsWidth = 0.0f;
-		const float boxReserve = options.AllowReveal ? kRevealWidth + kSlotGap : 0.0f;
-		const float badgeBudget = std::max(0.0f, rect.W - boxReserve - kMinComboWidth - kSlotGap);
+		const bool showReveal = options.AllowReveal && rect.W >= kRevealWidth + kSlotGap + 24.f;
+		const float revealReserve = showReveal ? kRevealWidth + kSlotGap : 0.0f;
+		const float badgeBudget = std::max(0.0f, rect.W - revealReserve - kMinComboWidth - kSlotGap);
 		for (const std::string& token : tokens)
 		{
 			if (chips.size() >= kMaxBadges)
@@ -308,10 +309,10 @@ namespace World::Wui
 			chips.push_back(std::move(chip));
 		}
 
-		const float revealReserve = options.AllowReveal ? kRevealWidth + kSlotGap : 0.0f;
 		const float badgeReserve = chips.empty() ? 0.0f : chipsWidth + kSlotGap;
-		const float comboWidth = std::max(24.0f, rect.W - revealReserve - badgeReserve);
-		const WuiRect comboRect { rect.X, rect.Y, std::min(rect.W, comboWidth), rect.H };
+		const WuiRect comboRect = SelectorRect({rect.X, rect.Y, rect.W - revealReserve - badgeReserve, rect.H},
+			SelectorUse::Reference);
+		const float groupWidth = comboRect.W + badgeReserve + revealReserve;
 
 		int& selected = ctx.Persist<int>(id ^ 0x5A1Du, 0);
 		{
@@ -391,9 +392,9 @@ namespace World::Wui
 			chipCursor += chip.Width + kBadgeGap;
 		}
 
-		if (options.AllowReveal)
+		if (showReveal)
 		{
-			const WuiRect revealRect { rect.X + rect.W - kRevealWidth, rect.Y, kRevealWidth, rect.H };
+			const WuiRect revealRect { rect.X + groupWidth - kRevealWidth, rect.Y, kRevealWidth, rect.H };
 			const std::string revealKey = options.IdPrefix.empty()
 				? std::string() : options.IdPrefix + ".locate";
 			const WuiId revealId = revealKey.empty() ? HashId("wui.texture-picker.locate")
@@ -428,7 +429,7 @@ namespace World::Wui
 				doc += WuiTexturePickerBadgeText(token);
 			}
 			node.Tooltip = doc;
-			node.Rect = rect;
+			node.Rect = { rect.X, rect.Y, groupWidth, rect.H };
 			node.Enabled = interactive;
 			node.Interactive = false;
 			node.Visible = true;

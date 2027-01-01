@@ -110,30 +110,48 @@ void DrawTooltip(WuiContext& ctx, const WuiTheme& theme){
 		const float fontSize = theme.FontSizeSmall;
 		const float padding = 8.0f;
 		const float lineHeight = fontSize + 6.0f;
-		const float maxTextWidth = 380.0f;
-		const std::vector<std::string> lines = WrapTooltipText(ctx, text, fontSize, maxTextWidth);
+		const float margin = 4.f;
+		const glm::vec2 viewport = ctx.ViewportSize();
 		const auto& preview = WindowSwatches(ctx);
-		const bool swatches = preview.Frame == ctx.Frame() && preview.Text == text && lines.size() >= 3;
+		const bool colorPreview = preview.Frame == ctx.Frame() && preview.Text == text;
 		const float sample = 12.0f;
-		const float inset = swatches ? sample + theme.PadSmall : 0.0f;
+		const float inset = colorPreview ? sample + theme.PadSmall : 0.0f;
+		// Wrap in this window's design coordinates before choosing the side of
+		// the pointer. Moving a 380-unit panel cannot fix a 290-unit client.
+		const float maxTextWidth = std::min(380.f, viewport.x - 2.f * (margin + padding) - inset);
+		const float maxTextHeight = viewport.y - 2.f * (margin + padding);
+		if (maxTextWidth < fontSize || maxTextHeight < lineHeight) return;
+		auto lines = WrapTooltipText(ctx, text, fontSize, maxTextWidth);
+		const size_t maxLines = static_cast<size_t>(maxTextHeight / lineHeight);
+		const bool truncated = lines.size() > maxLines;
+		if (truncated)
+		{
+			// Keep the final part of the filename when even a fully wrapped
+			// tooltip is taller than the entire client.
+			const auto tail = EllipsizeMiddleToWidth(ctx, "…" + lines.back(), maxTextWidth, fontSize);
+			lines.resize(maxLines);
+			lines.back() = tail;
+		}
+		const bool swatches = colorPreview && !truncated && lines.size() >= 3;
 		float textWidth = 0.0f;
 		for (const std::string& line : lines)
 			textWidth = std::max(textWidth, ctx.MeasureTextWidth(line, fontSize));
 		const float height = static_cast<float>(lines.size()) * lineHeight + padding * 2.0f;
-		const glm::vec2 viewport = ctx.ViewportSize();
 		glm::vec2 pos { ctx.Input().MousePos.x + 16.0f, ctx.Input().MousePos.y + 20.0f };
-		const float panelWidth = textWidth + padding * 2.0f + inset;
-		if (pos.x + panelWidth > viewport.x - 4.0f)
-			pos.x = std::max(4.0f, ctx.Input().MousePos.x - panelWidth - 12.0f);
-		if (pos.y + height > viewport.y - 4.0f)
-			pos.y = std::max(4.0f, ctx.Input().MousePos.y - height - 12.0f);
+		const float panelWidth = std::min(textWidth, maxTextWidth) + padding * 2.0f + inset;
+		if (pos.x + panelWidth > viewport.x - margin)
+			pos.x = ctx.Input().MousePos.x - panelWidth - 12.0f;
+		if (pos.y + height > viewport.y - margin)
+			pos.y = ctx.Input().MousePos.y - height - 12.0f;
 		if (keyboard)
 		{
-			pos.x = std::clamp(hint.Anchor.X, 4.f, std::max(4.f, viewport.x - panelWidth - 4.f));
+			pos.x = hint.Anchor.X;
 			pos.y = hint.Anchor.Y + hint.Anchor.H + theme.PadSmall;
-			if (pos.y + height > viewport.y - 4.f)
-				pos.y = std::max(4.f, hint.Anchor.Y - height - theme.PadSmall);
+			if (pos.y + height > viewport.y - margin)
+				pos.y = hint.Anchor.Y - height - theme.PadSmall;
 		}
+		pos.x = std::clamp(pos.x, margin, std::max(margin, viewport.x - panelWidth - margin));
+		pos.y = std::clamp(pos.y, margin, std::max(margin, viewport.y - height - margin));
 		const WuiRect panel { pos.x, pos.y, panelWidth, height };
 		ctx.PushOverlay();
 		DrawPanelSurface(ctx, panel, theme);

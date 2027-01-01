@@ -99,13 +99,43 @@ def scripts(session, root, out):
         wait("uncontested Ctrl+S", lambda: not dirty() and baseline_marker.encode() in path.read_bytes())
         baseline = path.read_bytes()
         check(baseline.replace(baseline_marker.encode(), b"", 1) == original, "Unrelated script bytes changed")
+        def at_first_line_end(data, suffix):
+            end = len(data.splitlines()[0])
+            return data[:end] + suffix + data[end:]
+
+        check(baseline == at_first_line_end(original, baseline_marker.encode()), "Unexpected local insertion point")
         evidence = []
+        # Independent changes must survive both the Save check and the disk poll.
+        # In each case only Save may write the combined version to the project.
+        for delayed in (False, True):
+            tag = "delayed" if delayed else "immediate"
+            marker = " LOCAL_MERGE_" + tag.upper()
+            shortcut = edit(marker)
+            check(path.read_bytes() == baseline and not compare(), "Premature save or conflict")
+            external = baseline + b"\n-- EXTERNAL_MERGE_" + tag.upper().encode() + b"\n"
+            expected = at_first_line_end(external, marker.encode())
+            started = time.monotonic()
+            path.write_bytes(external)
+            if delayed:
+                wait("poll merged independent script edits", lambda: "Merged independent changes" in status(), 10)
+                check(dirty() and not compare() and path.read_bytes() == external, "Poll wrote or lost the local edit")
+            submitted = time.monotonic() - started
+            send("ui.key", **shortcut, key="S", ctrl=1)
+            wait("saved both independent edits", lambda: not dirty() and path.read_bytes() == expected)
+            check(delayed or submitted < .5, ("Immediate merge exceeded the poll interval", submitted))
+            check(not compare(), "Disjoint edits opened the conflict pane")
+            evidence.append(dict(test="merge-" + tag, secondsToShortcut=submitted, external=sha(external),
+                                 final=sha(expected), status=status()))
+            baseline = expected
+
         for delayed in (False, True):
             tag = "delayed" if delayed else "immediate"
             marker = " LOCAL_" + tag.upper()
             shortcut = edit(marker)
             check(path.read_bytes() == baseline and not compare(), "Editing wrote or conflicted early")
-            external = baseline + b"\n-- EXTERNAL_REVIEW\n"
+            # The two authors insert at exactly the same position before the
+            # first line terminator. An automatic ordering would lose intent.
+            external = at_first_line_end(baseline, b" EXTERNAL_REVIEW")
             started = time.monotonic()
             path.write_bytes(external)
             if delayed:
@@ -481,8 +511,9 @@ def eqs(session, root, out):
     panel = "behaviortree"
     get = lambda key: ui_node(send, panel, "bt.eqs." + key)
 
-    def radius(side):
-        return float(re.search(r"[\d.]+", get("gen_" + side + "_r")["value"])[0])
+    def radius(side, view=panel):
+        node = ui_node(send, view, "bt.eqs.gen_" + side + "_r")
+        return float(re.search(r"[\d.]+", node["value"])[0])
 
     def drag(side, pixels):
         node = get("gen_" + side + "_r")
@@ -512,9 +543,27 @@ def eqs(session, root, out):
                 outer = drag("outer", 16)
                 check(0. < inner < outer and abs(inner - outer/4.) > .01, (inner, outer))
                 check(path.read_bytes() == source, "Editing wrote the query")
-                click_target(send, ui_node(send, panel, "bt.tb.save"))
+
+                # Loading another query must not replace the dirty generator or rules in either view.
+                other = "ai/DefaultTacticalCover.weqs"
+                untouched = (root / other).read_bytes()
+                clone = send("ui.workspace", op="new-view", panel=panel)
+                check((radius("inner", clone), radius("outer", clone)) == (inner, outer), "Missing shared EQS edits")
+                send("asset.open", path=other)
+                peer = "assetpage:" + panel + ":" + other
+                grid = ui_node(send, peer, "bt.eqs.gen_radius")
+                check(float(grid["value"]) == float(re.search(rb"(?m)^  Radius:\s*([\d.]+)", untouched)[1]), grid)
+                enter_panel(send, clone)
+                check((radius("inner", clone), radius("outer", clone)) == (inner, outer), "Query changed on tab switch")
+                check(path.read_bytes() == source, "Switching documents saved the draft")
+                click_target(send, ui_node(send, clone, "bt.tb.save"))
                 wait("saved independent radii", lambda: path.read_bytes() != source)
                 text = path.read_text(encoding="utf-8")
+                rules = r"(?m)^[ \t]*- Name: ([^\r\n]+)"
+                expected = re.findall(rules, source.decode("utf-8"))
+                check(expected and expected != re.findall(rules, untouched.decode("utf-8")), "Expected distinct rules")
+                check(re.findall(rules, text) == expected, "Saved a different EQS rule pipeline")
+                check((root / other).read_bytes() == untouched, "Saving the clone overwrote another query")
                 check("Type: Circle" in text and all(abs(float(re.search(k + r":\s*([\d.]+)", text)[1]) - v) < .001
                       for k, v in (("InnerRadius", inner), ("OuterRadius", outer))), text)
                 continue

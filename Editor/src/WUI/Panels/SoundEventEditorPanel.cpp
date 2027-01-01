@@ -1,4 +1,5 @@
 #include "wldpch.h"
+#include "WUI/Common/EditorViewState.h"
 #include <glm/vec2.hpp>
 #include "WUI/Panels/SoundEventEditorPanel.h"
 #include "WUI/Common/AssetReferenceField.h"
@@ -327,7 +328,20 @@ namespace World
 		auto& doc = it->second;
 		if (m_ViewMode == SoundEventViewMode::Code)
 		{
-			if (doc.Current != m_CodeBuffer.Text()) doc.Record(m_CodeBuffer.Text());
+			if (doc.Current != m_CodeBuffer.Text())
+			{
+				doc.Record(m_CodeBuffer.Text());
+				// A simultaneously visible inspector can only edit a projection
+				// of the current YAML. Keep invalid source as the active draft.
+				Audio::SoundEvent parsed;
+				m_CodeStatusIsError = !parsed.DeserializeYaml(doc.Current);
+				if (!m_CodeStatusIsError)
+				{
+					m_Event = std::move(parsed);
+					ReadInspector();
+					doc.Inspector = m_VisualState;
+				}
+			}
 		}
 		else
 		{
@@ -338,6 +352,7 @@ namespace World
 				m_VisualState = next;
 				doc.Inspector = next;
 				doc.Record(std::move(next), dragging);
+				m_CodeBuffer.ReplaceAll(doc.Current);
 			}
 			if (!dragging) doc.Dragging = false;
 		}
@@ -524,11 +539,16 @@ namespace World
 	void SoundEventEditorPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host)
 	{
 		m_ReadOnly = host.IsReadOnlyMode();
+		if (m_CodeStatusIsError && m_ViewMode != SoundEventViewMode::Code)
+		{
+			m_ViewMode = SoundEventViewMode::Code;
+			m_SelectedViewModeIndex = static_cast<int>(m_ViewMode);
+		}
 		m_PanelTitle = SoundTr("title", "Sound Event Editor");
 		const Wui::WuiTheme& theme = host.Theme();
 		Wui::PanelBackground(ctx, rect, theme.PanelBg);
 
-		if (!s_PendingOpenPath.empty())
+		if ((ctx.PanelId().empty() || ctx.PanelId() == Id()) && !s_PendingOpenPath.empty())
 		{
 			std::string p = s_PendingOpenPath;
 			s_PendingOpenPath.clear();
@@ -774,7 +794,7 @@ namespace World
 				std::max(0.0f, listRect.W - rail - 2.0f * theme.PadSmall), theme.ControlHeight };
 			if (Wui::ButtonEx(ctx, Wui::HashId(("se.side.item." + std::to_string(i)).c_str()), itemRect, stem, theme,
 					true, m_LoadedPath == path || m_Event.GetId() == stem, path))
-				LoadEvent(path);
+				host.OpenSoundEventEditor(path);
 		}
 		Wui::EndScrollArea(ctx);
 		if (rail > 0.0f)
@@ -1414,11 +1434,21 @@ namespace World
 		if (result.Changed)
 		{
 			Capture();
-			m_CodeStatusFeedback = WorkbenchDraft::Text("Changed — validate before auditioning.", "已修改，试听前将先校验。");
-			m_CodeStatusIsError = false;
+			m_CodeStatusFeedback = m_CodeStatusIsError ? SoundTr("code.status_invalid", "Invalid YAML. Check the syntax.")
+				: WorkbenchDraft::Text("Changed — validate before auditioning.", "已修改，试听前将先校验。");
 		}
 		if (result.SaveRequested && !host.IsReadOnlyMode()) SaveEvent();
 		if (ctx.Focus() == editorStateId && ctx.Input().Ctrl && ctx.WasKeyPressed(KeyCodes::Enter))
 			ApplyCodeToEvent();
+	}
+}
+
+namespace World
+{
+	void SoundEventEditorPanel::BindDocumentView(EditorViewState& view)
+	{
+		view.Text(m_CodeBuffer);
+		view.Copy(m_ViewMode, m_SelectedViewModeIndex, m_SidebarWidth, m_VisualScrollY, m_SearchFilter,
+			m_SelectedSlicePath, m_DefaultSlicePath, m_NewBranchName, m_NewBlendThreshold);
 	}
 }

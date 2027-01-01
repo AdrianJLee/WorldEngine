@@ -1,4 +1,5 @@
 #include "wldpch.h"
+#include "WUI/Common/EditorViewState.h"
 #include "MaterialEditorPanel_DraftIO.h"
 #include "WUI/Common/AdaptiveToolbar.h"
 #include "WUI/Common/PanelTargets.h"
@@ -447,7 +448,7 @@ namespace World
 		if (fields == 0) return;
 		m_ModelChanges |= fields;
 		if (m_IsWClipMode) m_ClipMetaDirty = true;
-		++m_EditRevision;
+		m_ViewRevision = ++m_EditRevision;
 	}
 
 	void ModelPreviewPanel::MapSkeleton()
@@ -738,7 +739,13 @@ namespace World
 			{
 				Asset::WModelData draft;
 				if (!Asset::WModelIO::Parse(AssetBytes(payload), payload.size(), draft, &error)) return false;
-				if (changes & Hierarchy) { m_Data.Nodes = std::move(draft.Nodes); m_Data.Skins = std::move(draft.Skins); }
+				if (changes & Hierarchy)
+				{
+					m_Data.Nodes = std::move(draft.Nodes);
+					m_Data.Skins = std::move(draft.Skins);
+					m_NodeKeys.clear();
+					++m_NodeLayout;
+				}
 				if (changes & Animations) m_Data.Animations = std::move(draft.Animations);
 				if (changes & Collision)
 				{
@@ -808,6 +815,9 @@ namespace World
 
 	void ModelPreviewPanel::Reload()
 	{
+		m_NodeKeys.clear();
+		m_ViewNodeLayout = ++m_NodeLayout;
+		m_SkeletonCollapsedNodes.clear();
 		m_AssetHistory.Clear();
 		m_EditedClipNodes.clear();
 		m_RenumberedNodes = false;
@@ -1166,7 +1176,6 @@ namespace World
 						{
 							m_SelectedNode = firstDriver;
 							const auto& selNode = m_Data.Nodes[static_cast<size_t>(firstDriver)];
-							m_SelectedNodeNameBuffer = selNode.Name;
 							m_SelectedNodeParent = selNode.Parent;
 							m_SelectedNodeTranslation = selNode.Translation;
 							m_SelectedNodeRotationEuler = glm::degrees(glm::eulerAngles(selNode.Rotation));
@@ -1681,7 +1690,6 @@ namespace World
 			{
 				m_SelectedNode = nodeIdx;
 				const auto& selNode = m_Data.Nodes[static_cast<size_t>(nodeIdx)];
-				m_SelectedNodeNameBuffer = selNode.Name;
 				m_SelectedNodeParent = selNode.Parent;
 				m_SelectedNodeTranslation = selNode.Translation;
 				m_SelectedNodeRotationEuler = glm::degrees(glm::eulerAngles(selNode.Rotation));
@@ -2161,7 +2169,7 @@ namespace World
 		Renderer3D::BindPipelineForCurrentPass();
 
 		const uint32_t slotBase = activeMesh ? Renderer3D::ReserveSlotBase(
-			static_cast<uint32_t>(Wui::HashId(m_PanelId.c_str()) ^ 0x5F17u),
+			static_cast<uint32_t>(Wui::HashId((m_ViewId.empty() ? m_PanelId : m_ViewId).c_str()) ^ 0x5F17u),
 			static_cast<uint32_t>(std::max<size_t>(1, activeMesh->GetSubmeshes().size()))) : 0;
 		const bool skinnedLayout = activeMesh && activeMesh->GetVertexLayoutId() == Mesh::kVertexLayoutSkinned;
 		const bool needPoseEval = m_DataValid && ((skinnedLayout && m_ShowMesh) || (m_ShowBones && !m_Data.Nodes.empty()) || m_IsWPsdMode);
@@ -2579,7 +2587,7 @@ namespace World
 			m_PreviewTextureHandle = m_PreviewColor.get();
 			m_UiTextureGeneration = registry.Generation();
 		}
-		if (m_PreviewTextureId != 0 && !m_LogicalPath.empty()
+		if (m_ViewId.empty() && m_PreviewTextureId != 0 && !m_LogicalPath.empty()
 			&& (m_RegisteredThumbnailTexId != m_PreviewTextureId
 				|| m_RegisteredThumbnailW != m_PreviewWidth
 				|| m_RegisteredThumbnailH != m_PreviewHeight
@@ -2627,6 +2635,27 @@ namespace World
 		PollAsyncModelLoad();
 		PollAsyncLODTasks(host);
 		PollAsyncSyncCheck();
+		if (m_ViewNodeLayout != m_NodeLayout)
+		{
+			m_ViewNodeLayout = m_NodeLayout;
+			m_SelectedNode = -1;
+			m_SkeletonCollapsedNodes.clear();
+			m_PreviewNodeEulerOffsets.clear();
+			m_HasPreviewPoseOffsetsCache = false;
+		}
+		if (m_ViewRevision != m_EditRevision)
+		{
+			m_ViewRevision = m_EditRevision;
+			if (m_SelectedNode >= static_cast<int>(m_Data.Nodes.size())) m_SelectedNode = -1;
+			if (m_SelectedNode >= 0)
+			{
+				const auto& selected = m_Data.Nodes[static_cast<size_t>(m_SelectedNode)];
+				m_SelectedNodeRotationEuler = glm::degrees(glm::eulerAngles(selected.Rotation));
+				m_SelectedNodeTranslation = selected.Translation;
+				m_SelectedNodeScale = selected.Scale;
+				m_SelectedNodeParent = selected.Parent;
+			}
+		}
 
 		const Wui::WuiTheme& theme = host.Theme();
 		Wui::PanelBackground(ctx, rect, theme.PanelBg);
@@ -3466,7 +3495,6 @@ namespace World
 					true, PanelTargets::Id(m_LogicalPath + "/" + node.Name), "tree-item");
 				if (!joint.Activated) continue;
 				m_SelectedNode = static_cast<int>(i);
-				m_SelectedNodeNameBuffer = node.Name;
 				m_SelectedNodeParent = node.Parent;
 				m_SelectedNodeTranslation = node.Translation;
 				m_SelectedNodeRotationEuler = glm::degrees(glm::eulerAngles(node.Rotation));
@@ -5584,7 +5612,6 @@ namespace World
 						{
 							m_SelectedNode = nextIdx;
 							const auto& selNode = m_Data.Nodes[static_cast<size_t>(nextIdx)];
-							m_SelectedNodeNameBuffer = selNode.Name;
 							m_SelectedNodeParent = selNode.Parent;
 							m_SelectedNodeTranslation = selNode.Translation;
 							m_SelectedNodeRotationEuler = glm::degrees(glm::eulerAngles(selNode.Rotation));
@@ -5913,6 +5940,9 @@ void ModelPreviewPanel::DrawNodeInspector(Wui::WuiContext& ctx, const Wui::WuiRe
 				"This node belongs to the preview mesh only."), theme.TextMuted, theme.FontSizeSmall);
 			return;
 		}
+		while (m_NodeKeys.size() < m_Data.Nodes.size()) m_NodeKeys.push_back(++m_LastNodeKey);
+		const uint64_t nodeKey = m_NodeKeys[static_cast<size_t>(m_SelectedNode)];
+		const auto previousBinding = ctx.SetEditBinding(Wui::HashId(m_LogicalPath.c_str()), nodeKey);
 		Asset::WModelNode& node = m_Data.Nodes[static_cast<size_t>(m_SelectedNode)];
 		const auto beforeEdit = node;
 		Wui::HighlightOutline(ctx, bounds, Alpha(theme.Accent, 0.70f), 4.0f, 1.0f);
@@ -6020,13 +6050,30 @@ void ModelPreviewPanel::DrawNodeInspector(Wui::WuiContext& ctx, const Wui::WuiRe
 		nameA11y.Label = nameA11y.Placeholder = Wui::Tr("panel.model.skeleton.name_field", "Node Name");
 		if (m_IsWClipMode)
 			Wui::LiteralLabel(ctx, { x + labelW + 10.0f, rowY, fieldW, 20.0f }, node.Name, theme.TextMuted, theme.FontSizeSmall);
-		else if (Wui::TextField(ctx, nameId, { x + labelW + 10.0f, rowY, fieldW, 20.0f }, m_SelectedNodeNameBuffer, theme, nullptr, &nameA11y))
+		else
 		{
-			node.Name = m_SelectedNodeNameBuffer;
-			for (auto& skin : m_Data.Skins)
-				for (size_t j = 0; j < skin.JointNodes.size(); ++j)
-					if (skin.JointNodes[j] == static_cast<uint32_t>(m_SelectedNode) && j < skin.JointNames.size())
-						skin.JointNames[j] = m_SelectedNodeNameBuffer;
+			auto& names = m_NodeNames[m_ViewId];
+			auto& edit = names.try_emplace(nodeKey, NameEdit{ node.Name, node.Name }).first->second;
+			bool cancel = false;
+			const bool submit = Wui::TextField(ctx, nameId, { x + labelW + 10.0f, rowY, fieldW, 20.0f },
+				edit.Text, theme, &cancel, &nameA11y);
+			if (submit && edit.Text != node.Name && edit.Baseline != node.Name)
+			{
+				m_Status = Wui::Tr("panel.model.skeleton.name_changed",
+					"Node name changed. Enter again to replace it, or Esc to keep it.") + "  " + node.Name;
+				m_StatusIsError = true;
+				edit.Baseline = node.Name;
+				ctx.SetFocus(nameId);
+			}
+			else if (submit && !cancel)
+			{
+				node.Name = edit.Text;
+				for (auto& skin : m_Data.Skins)
+					for (size_t j = 0; j < skin.JointNodes.size(); ++j)
+						if (skin.JointNodes[j] == static_cast<uint32_t>(m_SelectedNode) && j < skin.JointNames.size())
+							skin.JointNames[j] = node.Name;
+			}
+			if (cancel || edit.Text == node.Name) names.erase(nodeKey);
 		}
 		if (ctx.Focus() == nameId) ctx.SetTextInputActive(true);
 		rowY += 24.0f;
@@ -6100,10 +6147,11 @@ void ModelPreviewPanel::DrawNodeInspector(Wui::WuiContext& ctx, const Wui::WuiRe
 				socketNode.Name = stem + "_" + std::to_string(n);
 			socketNode.Translation = glm::vec3(0.0f); socketNode.Rotation = glm::quat(1.0f, 0.0f, 0.0f, 0.0f); socketNode.Scale = glm::vec3(1.0f);
 			m_Data.Nodes.push_back(socketNode);
+			m_NodeKeys.push_back(++m_LastNodeKey);
 			if (!m_NodeToBone.empty()) m_NodeToBone.push_back(-2);
 			ChangeModel(Hierarchy);
 			m_SelectedNode = static_cast<int>(m_Data.Nodes.size() - 1);
-			m_SelectedNodeNameBuffer = socketNode.Name; m_SelectedNodeTranslation = socketNode.Translation;
+			m_SelectedNodeTranslation = socketNode.Translation;
 			m_SelectedNodeRotationEuler = glm::vec3(0.0f); m_SelectedNodeScale = socketNode.Scale;
 			InvalidatePoseAndBoundsCache();
 		}
@@ -6119,7 +6167,16 @@ void ModelPreviewPanel::DrawNodeInspector(Wui::WuiContext& ctx, const Wui::WuiRe
 		const Wui::WuiRect delSocketRect { addSocketRect.X + actBtnW + 8.0f, rowY, actBtnW, 22.0f };
 		if (canDelete)
 		{
-			if (Wui::Button(ctx, Wui::HashId("model.node.delete"), delSocketRect, Wui::Tr("panel.model.skeleton.delete_socket", "Delete Socket"), theme))
+			const bool remove = Wui::Button(ctx, Wui::HashId("model.node.delete"), delSocketRect,
+				Wui::Tr("panel.model.skeleton.delete_socket", "Delete Socket"), theme);
+			if (remove && std::any_of(m_NodeNames.begin(), m_NodeNames.end(),
+				[nodeKey](const auto& view) { return view.second.count(nodeKey) != 0; }))
+			{
+				m_Status = Wui::Tr("panel.model.skeleton.name_pending",
+					"Finish or cancel the node name edit before deleting this socket.");
+				m_StatusIsError = true;
+			}
+			else if (remove)
 			{
 				const auto oldParent = m_Data.Nodes[static_cast<size_t>(m_SelectedNode)].Parent;
 				m_RenumberedNodes = m_NodeToBone.empty();
@@ -6147,6 +6204,8 @@ void ModelPreviewPanel::DrawNodeInspector(Wui::WuiContext& ctx, const Wui::WuiRe
 				}
 				ChangeModel(Hierarchy | Animations);
 				m_Data.Nodes.erase(m_Data.Nodes.begin() + m_SelectedNode);
+				m_NodeKeys.erase(m_NodeKeys.begin() + m_SelectedNode);
+				++m_NodeLayout;
 				m_SelectedNode = -1;
 				InvalidatePoseAndBoundsCache();
 			}
@@ -6159,6 +6218,7 @@ void ModelPreviewPanel::DrawNodeInspector(Wui::WuiContext& ctx, const Wui::WuiRe
 			const Wui::WuiRect barRect { bounds.X + bounds.W - 10.0f, bodyViewport.Y, 6.0f, bodyViewport.H };
 			Wui::ScrollBar(ctx, Wui::HashId("model.node.inspector_scrollbar"), barRect, kInspectorBodyH, bodyViewport.H, m_NodeInspectorScroll, theme, false);
 		}
+		ctx.SetEditBinding(previousBinding);
 	}
 
 	void ModelPreviewPanel::RecordKeyframeForNode(uint32_t nodeIndex, float time)
@@ -6455,7 +6515,6 @@ void ModelPreviewPanel::DrawNodeInspector(Wui::WuiContext& ctx, const Wui::WuiRe
 				if (select.Activated)
 				{
 					m_SelectedNode = static_cast<int>(index);
-					m_SelectedNodeNameBuffer = node.Name;
 					m_SelectedNodeParent = node.Parent;
 					m_SelectedNodeTranslation = node.Translation;
 					m_SelectedNodeRotationEuler = glm::degrees(glm::eulerAngles(node.Rotation));
@@ -7711,3 +7770,48 @@ float ModelPreviewPanel::DrawTabClips(Wui::WuiContext& ctx, const Wui::WuiRect& 
 	}
 }
 
+namespace World
+{
+	void ModelPreviewPanel::BindDocumentView(EditorViewState& view)
+	{
+		view.Init(m_ViewId, view.Id);
+		view.Fresh(m_ViewRevision);
+		view.Copy(m_ViewNodeLayout);
+		view.Copy(m_OrbitYaw, m_OrbitPitch, m_CameraDistance, m_MinDistance, m_MaxDistance, m_Focus,
+			m_ShowGrid, m_ShowWireframe, m_ShowMesh, m_ShowGizmo, m_ShowBounds, m_LastCameraView,
+			m_LastCameraProj, m_AnimPlaying, m_AnimLoop, m_AnimSpeed, m_AnimTime, m_AnimClipIndex,
+			m_TimelineShowFrames, m_ActiveTab, m_TabScroll, m_TabContentHeight, m_RightPanelWidth,
+			m_ActiveDomain, m_DomainSubTabs, m_SkeletonFilter, m_SkeletonCollapsed,
+			m_SkeletonCollapsedNodes, m_SkeletonTreeScroll, m_SkeletonTreeContentHeight,
+			m_NodeInspectorScroll, m_PreviewLODIndex, m_ShowBones, m_ShowBoneNames, m_ShowJointAxes,
+			m_OccludeBackBounds, m_ToolbarCollapsed, m_ShowAnimatedChannels, m_ShowCollisionWireframe,
+			m_PreviewRestPose, m_PreviewSkinningMode, m_PreviewMorphWeights, m_PreviewNodeEulerOffsets,
+			m_HasPreviewPoseOffsetsCache);
+		view.Init(m_SelectedNode, -1);
+		view.Init(m_SelectedPsdSample, -1);
+		view.Init(m_ClipRenameIndex, -1);
+		view.Fresh(m_SelectedNodeParent, m_SelectedNodeTranslation,
+			m_SelectedNodeRotationEuler, m_SelectedNodeScale, m_Orbiting, m_LastMouse, m_LastAnimClock,
+			m_AnimClockValid, m_Scrubbing, m_DisplayModesOpen, m_CameraMenuOpen, m_NewClipOpen,
+			m_SplitClipOpen, m_SplitStart, m_SplitEnd, m_ClipRenameBuffer, m_PendingPreviewCapture,
+			m_PreviewCaptureFrame, m_PreviewCaptureWritten);
+		view.Copy(m_NewClipNameBuffer, m_NewClipDurationBuffer, m_NewNotifyName,
+			m_NewNotifyPayload, m_NewMarkerName);
+		view.Fresh(m_PreviewWidth, m_PreviewHeight, m_PreviewTextureHandle, m_PreviewTextureId,
+			m_UiTextureGeneration, m_GpuDevice, m_PreviewPass, m_PreviewFramebuffer, m_PreviewColor,
+			m_PreviewEntityId, m_PreviewGBuffer, m_PreviewAlbedo, m_PreviewDepth, m_PreviewColorMsaa,
+			m_PreviewEntityMsaa, m_PreviewGBufferMsaa, m_PreviewAlbedoMsaa, m_PreviewDepthMsaa,
+			m_PreviewCommands, m_PreviewCameraBuffer, m_PreviewCameraSet, m_PreviewLineShader,
+			m_PreviewLinePipeline, m_PreviewLineBuffers, m_PreviewLineCapacities, m_PreviewGridUploadedGen,
+			m_PreviewGridUploadedVerts, m_CachedGridLines, m_GridCacheValid, m_CachedGridFocus,
+			m_CachedGridDist, m_CachedGridAxisX, m_CachedGridAxisZ, m_GridCacheGen);
+		view.ReleasePreview = [this](bool defer) {
+			if (defer) m_NodeNames.erase(m_ViewId);
+			auto& registry = Wui::WuiTextureRegistry::Get();
+			if (m_PreviewTextureId && m_UiTextureGeneration == registry.Generation())
+				registry.Update(m_PreviewTextureId, nullptr);
+			m_PreviewTextureId = 0;
+			ReleaseGpuResources(defer);
+		};
+	}
+}

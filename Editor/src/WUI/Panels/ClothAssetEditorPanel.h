@@ -9,6 +9,11 @@ namespace World
 {
 	class ClothAssetEditorPanel final : public EditorPanel
 	{
+		friend class EditorDocumentSession;
+		void BindDocumentView(class EditorViewState& view);
+		std::string DocumentAssetPath() const;
+		bool RelocateDocument(const std::string& path);
+
 	public:
 		explicit ClothAssetEditorPanel(const std::string& logical);
 		~ClothAssetEditorPanel() override;

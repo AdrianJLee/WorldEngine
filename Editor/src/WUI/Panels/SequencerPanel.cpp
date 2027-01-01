@@ -1,4 +1,5 @@
 #include "wldpch.h"
+#include "WUI/Common/EditorViewState.h"
 #include "WUI/Common/PanelTargets.h"
 #include "WUI/Common/AssetReferenceField.h"
 #include "WUI/Panels/SequencerPanel.h"
@@ -2623,7 +2624,7 @@ namespace World
 		const bool isReadOnly = host.IsReadOnlyMode();
 		m_HostReadOnly = isReadOnly;
 
-		if (!s_PendingOpenPath.empty())
+		if ((ctx.PanelId().empty() || ctx.PanelId() == Id()) && !s_PendingOpenPath.empty())
 		{
 			const std::string pending = s_PendingOpenPath;
 			s_PendingOpenPath.clear();
@@ -3829,5 +3830,21 @@ namespace World
 		DrawEditPopover(ctx, host, theme);
 		DrawTimelineContextMenu(ctx, host, theme);
 		Capture(ctx.Input().MouseDown[0]);
+	}
+}
+
+namespace World
+{
+	void SequencerPanel::BindDocumentView(EditorViewState& view)
+	{
+		// Playback drives the same scene and audio transport. Viewport, temporal
+		// range, selection and gesture capture are local to each timeline.
+		view.Copy(m_ViewStart, m_ViewEnd, m_OutlinerWidth, m_ScrollY, m_SelectedKind,
+			m_SelectedTrackIdx, m_SelectedKeyIdx, m_LastObservedSelectedEntity);
+		view.Fresh(m_ScrubbingRuler, m_PanningTimeline, m_PanStartMouseX, m_PanOrigViewStart,
+			m_PanOrigViewEnd, m_DraggingKey, m_DragKeyKind, m_DragKeyTrackIdx, m_DragKeyIdx,
+			m_ClipDragMode, m_DragClipIdx, m_ClipDragStartMouseTime, m_ClipDragOrigStart,
+			m_ClipDragOrigEnd, m_EditPopoverPos, m_ContextMenuPos, m_ContextKind, m_ContextTrackIdx,
+			m_ContextKeyIdx, m_ContextHasKey);
 	}
 }

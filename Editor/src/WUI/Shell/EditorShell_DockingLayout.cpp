@@ -40,6 +40,8 @@ void EditorShell::EndPanelDrag(Wui::WuiContext& ctx){
 
 
 const char* EditorShell::PanelStateLabel(const std::string& panel) const{
+		if (m_Layout.Contains(panel)) return "docked";
+		if (auto* host = FindFloatHost(panel); host && !host->IsHidden()) return "floating";
 		if (IsIndependentPanel(panel))
 		{
 			if (std::find(m_AttachedPanels.begin(), m_AttachedPanels.end(), panel) != m_AttachedPanels.end())
@@ -66,6 +68,16 @@ const char* EditorShell::PanelStateLabel(const std::string& panel) const{
 
 
 void EditorShell::TogglePanel(Wui::WuiContext& ctx, const std::string& panel){
+		if (const auto* host = FindFloatHost(panel); host && !host->IsHidden())
+		{
+			ActivateWorkspacePanel(panel);
+			return;
+		}
+		if (IsIndependentPanel(panel) && m_Layout.Contains(panel))
+		{
+			ActivateWorkspacePanel(panel);
+			return;
+		}
 		const std::string before = m_Layout.Serialize();
 		const auto attached = std::find(m_AttachedPanels.begin(), m_AttachedPanels.end(), panel);
 		if (attached != m_AttachedPanels.end())
@@ -170,6 +182,8 @@ void EditorShell::TogglePanel(Wui::WuiContext& ctx, const std::string& panel){
 
 
 bool EditorShell::DockPanelBackToTree(const std::string& panel){
+		if (auto* host = FindFloatHost(panel); host && !host->IsHidden()) return ActivateWorkspacePanel(panel);
+		if (Application::HasInstance() && Application::Get().IsMainWindowDormant()) return RouteWorkspaceOpen(panel);
 		if (IsIndependentPanel(panel))
 			return false;
 		bool changed = false;
@@ -216,6 +230,7 @@ void EditorShell::OpenIndependentPanel(const std::string& panel){
 
 
 void EditorShell::OpenPanelAttached(const std::string& panel){
+		if (RouteWorkspaceOpen(panel)) return;
 		if (std::find(m_AttachedPanels.begin(), m_AttachedPanels.end(), panel) != m_AttachedPanels.end())
 		{
 			m_ActiveWindowTag = panel;
@@ -254,7 +269,24 @@ void EditorShell::ResetLayout(Wui::WuiContext& ctx){
 	}
 
 
-void EditorShell::OnRender(Wui::WuiContext& ctx){
+void EditorShell::BeginWorkspaceFrame(Wui::WuiContext& ctx){
+		if (!m_DragView.empty())
+		{
+			auto* native = WorkspaceNativeWindow(m_DragOrigin);
+			auto* host = WorkspaceHost(m_DragOrigin);
+			if (!native || !native->CanPresent() || WorkspaceOf(m_DragView) != m_DragOrigin ||
+				(host && host->Generation() != m_DragSourceGeneration))
+			{
+				m_DragView.clear();
+				m_DragOrigin.clear();
+				m_DropWindow.clear();
+				m_DragStarted = false;
+				m_AttachTagDrag.clear();
+				m_AttachTagPress.clear();
+			}
+		}
+		m_PreviousDockHits = std::move(m_DockHits);
+		m_DockHits.clear();
 		PollMcpSetup();
 		{
 			GIBakeStatus giStatus;
@@ -287,9 +319,8 @@ void EditorShell::OnRender(Wui::WuiContext& ctx){
 		RecoverWindowPositions();
 		UpdateClothDocuments();
 		TickDrafts();
-		const glm::vec2 shellViewport = ctx.ViewportSize();
-		if (shellViewport.x <= 0.0f || shellViewport.y <= 0.0f)
-			return;
+		EnsureWorkspaceGroups();
+		if (!WorkspaceModalOpen()) m_ModalWindow.clear();
 		if (m_ThemeGeneration != Wui::ThemeGeneration())
 		{
 			m_Theme = Wui::CurrentTheme();
@@ -300,13 +331,23 @@ void EditorShell::OnRender(Wui::WuiContext& ctx){
 			std::vector<std::string> pending;
 			pending.swap(m_PendingScriptOpen);
 			for (const std::string& path : pending)
+			{
+				m_AssetOrigin = m_ScriptOrigins[path];
+				m_ScriptOrigins.erase(path);
 				OpenScriptEditorNow(path);
+				m_AssetOrigin.clear();
+			}
 		}
-		if (auto* browser = ContentBrowserPanelInstance())
-		{
-			if (browser->ConsumePendingLuaWizardRequest())
-				OpenNewLuaSystemModal(ctx);
-		}
+		if (!WorkspaceModalOpen())
+			for (const auto& [id, panel] : m_PanelRegistry)
+				if (auto* browser = dynamic_cast<ContentBrowserPanel*>(panel.get());
+					browser && browser->ConsumePendingLuaWizardRequest())
+				{
+					m_ModalWindow = WorkspaceOf(id);
+					auto* host = WorkspaceHost(m_ModalWindow);
+					OpenNewLuaSystemModal(host ? host->Context() : ctx);
+					break;
+				}
 		if (!m_PendingOpenDocument.empty())
 		{
 			const std::filesystem::path pending = m_PendingOpenDocument;
@@ -348,16 +389,29 @@ void EditorShell::OnRender(Wui::WuiContext& ctx){
 			Editor::TextureSettingsRequests::Kind textureKind = Editor::TextureSettingsRequests::Kind::Open;
 			while (Editor::TextureSettingsRequests::Get().Take(textureAsset, textureKind))
 			{
-				const auto found = m_PanelRegistry.find("texture_settings");
-				if (found == m_PanelRegistry.end() || !found->second)
-					continue;
-				static_cast<TextureSettingsPanel*>(found->second.get())->RequestOpenAsset(textureAsset,
+				RouteFileAsset("texture_settings", textureAsset,
 					textureKind == Editor::TextureSettingsRequests::Kind::ResetDefaults);
-				AiActivatePanel("texture_settings", nullptr);
 			}
 		}
-		Wui::WuiAccessibility::Get().BeginFrame("main", ctx.ViewportSize());
+		m_ViewportRenderedThisFrame = false;
 		Editor::AssetDropBridge::Get().BeginFrame(ctx.Frame());
+	}
+
+void EditorShell::RenderAuxiliaryWorkspaces(Wui::WuiContext& ctx){
+		BeginWorkspaceFrame(ctx);
+		RenderIndependentWindows(ctx);
+		RunWorkspaceActions();
+		ClosePluginPanelsNotInRegistry();
+		UpdateMaterialPreviews();
+		m_TextFocusLatched = Wui::WuiTextFocus::Get().Active();
+		m_ViewportRenderedLastFrame = m_ViewportRenderedThisFrame;
+		m_UiRenderedOnce = true;
+	}
+
+void EditorShell::OnRender(Wui::WuiContext& ctx){
+		BeginWorkspaceFrame(ctx);
+		if (m_LauncherMode) return;
+		Wui::WuiAccessibility::Get().BeginFrame("main", ctx.ViewportSize());
 		ctx.SetWindowKey("main");
 		m_ViewportRect = {};
 		m_ViewportRenderedThisFrame = false;
@@ -370,11 +424,11 @@ void EditorShell::OnRender(Wui::WuiContext& ctx){
 			!m_Editor.ShowUnsavedModal() && !m_Editor.ShowErrorModal() && !m_Editor.IsLoadingScene();
 		auto* settings = dynamic_cast<SettingsPanel*>(focusPanelAtFrameStart);
 		if (settings && settings->OwnsClothHistory() && keysAvailable) settings->HandleClothHistoryKeys(ctx);
-		const bool sceneUndoAllowed = keysAvailable && UsesSceneHistory(EditingPanelId());
+		const bool sceneUndoAllowed = keysAvailable && !IsReadOnlyMode() && UsesSceneHistory(EditingPanelId());
 		const bool undoKey = sceneUndoAllowed && ctx.Input().Ctrl && !ctx.Input().Shift
-			&& ctx.IsKeyPressed(KeyCodes::Z);
+			&& ctx.WasKeyPressed(KeyCodes::Z);
 		const bool redoKey = sceneUndoAllowed && ctx.Input().Ctrl
-			&& (ctx.IsKeyPressed(KeyCodes::Y) || (ctx.Input().Shift && ctx.IsKeyPressed(KeyCodes::Z)));
+			&& (ctx.WasKeyPressed(KeyCodes::Y) || (ctx.Input().Shift && ctx.WasKeyPressed(KeyCodes::Z)));
 		if (undoKey)
 		{
 			auto& cmdHistory = m_Editor.GetCommandHistory();
@@ -404,22 +458,13 @@ void EditorShell::OnRender(Wui::WuiContext& ctx){
 			}
 		}
 		const glm::vec2 viewport = ctx.ViewportSize();
-		if (!m_PendingFloatRestore.empty())
+		if (RestorePromptVisible())
 		{
 			const float statusBarHeight = 22.0f;
 			const Wui::WuiRect statusBarRect { 0, viewport.y - statusBarHeight, viewport.x, statusBarHeight };
 			ctx.PushHoverBlocker(RestorePromptRect(statusBarRect));
 		}
-		const bool shellModalOpen = DraftModalOpen() || m_Editor.ExternalConflictOpen() || m_WorkspaceDialog != WorkspaceDialog::None || !m_ThemePendingClose.empty() || m_ImportModalOpen || m_Editor.ShowUnsavedModal()
-			|| m_Editor.ShowErrorModal() || m_Editor.ShowCookingProgress()
-			|| m_Editor.IsLoadingScene()
-			|| m_PrefabPendingAction != PrefabPendingAction::None
-			|| m_NewCppScriptOpen
-			|| m_NewLuaSystemOpen
-			|| m_NewProjectOpen
-			|| m_NewPluginOpen
-			|| m_Editor.ShowProjectLauncher()
-			|| m_AssetPickerModal.IsOpen();
+		const bool shellModalOpen = WorkspaceModalOpen();
 		const bool panelModalOpen = !m_PanelModalOwner.empty();
 		if (shellModalOpen || panelModalOpen)
 			Wui::BeginModalInputBlock(ctx);
@@ -456,7 +501,7 @@ void EditorShell::OnRender(Wui::WuiContext& ctx){
 			}
 		}
 		for (const Wui::DockFloat& entry : m_Layout.Floating)
-			if (!IsIndependentPanel(entry.Panel) && entry.Panel != m_MovingFloat)
+			if (!IsIndependentPanel(entry.Panel) && !FindFloatHost(entry.Panel) && entry.Panel != m_MovingFloat)
 				ctx.PushHoverBlocker(entry.Rect);
 		if (!m_ActiveWindowTag.empty())
 		{
@@ -467,6 +512,7 @@ void EditorShell::OnRender(Wui::WuiContext& ctx){
 					!m_PanelModalOwner.empty() && m_PanelModalOwner == m_ActiveWindowTag;
 				if (ownsPanelModal)
 					Wui::EndModalInputBlock(ctx);
+				m_DockHits.push_back({"main", m_ActiveWindowTag, editorArea});
 				RenderPanelContent(ctx, m_ActiveWindowTag, editorArea);
 				if (ownsPanelModal)
 					Wui::BeginModalInputBlock(ctx);
@@ -631,7 +677,7 @@ void EditorShell::OnRender(Wui::WuiContext& ctx){
 
 		// Nothing from the previous layer may occlude a shell modal.
 		ctx.ClearHoverBlockers();
-		DrawModals(ctx);
+		DrawWorkspaceOverlay(ctx);
 		ctx.ClearHoverBlockers();
 
 		std::string dragPayload;
@@ -645,14 +691,6 @@ void EditorShell::OnRender(Wui::WuiContext& ctx){
 			ctx.PopOverlay();
 		}
 
-		for (const Wui::PanelId& panel : m_PendingPanelCloses)
-		{
-			if (InterceptDrafts({panel}, [this, panel] { AiClosePanel(panel); })) continue;
-			const std::string before = m_Layout.Serialize();
-			if (m_Layout.RemoveTab(panel))
-				RecordDockChange(ctx, "close", panel, before);
-		}
-		m_PendingPanelCloses.clear();
 		ClosePluginPanelsNotInRegistry();
 
 		if (!leftButtonDown && !m_AttachTagDrag.empty())
@@ -667,6 +705,7 @@ void EditorShell::OnRender(Wui::WuiContext& ctx){
 		Editor::FinishAssetFields(ctx);
 		Wui::DrawTooltip(ctx, m_Theme);
 		RenderIndependentWindows(ctx);
+		RunWorkspaceActions();
 		UpdateMaterialPreviews();
 		m_TextFocusLatched = Wui::WuiTextFocus::Get().Active();
 		m_ViewportRenderedLastFrame = m_ViewportRenderedThisFrame;
@@ -953,7 +992,7 @@ Wui::WuiRect EditorShell::RestorePromptRect(const Wui::WuiRect& statusBar) const
 
 
 void EditorShell::DrawRestorePrompt(Wui::WuiContext& ctx, const Wui::WuiRect& statusBar){
-		if (m_PendingFloatRestore.empty())
+		if (!RestorePromptVisible())
 			return;
 
 		const Wui::WuiRect panel = RestorePromptRect(statusBar);
@@ -964,7 +1003,7 @@ void EditorShell::DrawRestorePrompt(Wui::WuiContext& ctx, const Wui::WuiRect& st
 		const bool promptHovered = ctx.IsHovered(panel);
 		if (!m_RestorePromptTiming.Update(now, promptHovered, 15.0, 1.5, 0.3))
 		{
-			m_PendingFloatRestore.clear();
+			m_RestoreDismissed = true;
 			m_RestorePromptTiming = TimedNotice {};
 			PushNotice(Wui::Tr("notice.restore.skipped", "Skipped restoring last session's windows"));
 			WLD_CORE_INFO("[float] restore prompt timed out (windows kept in layout for next start)");
@@ -1060,14 +1099,15 @@ void EditorShell::DrawRestorePrompt(Wui::WuiContext& ctx, const Wui::WuiRect& st
 			if (noneClicked && m_RestoreAskRemember)
 			{
 				preferences.SetRestoreWindows(Editor::RestoreWindowsMode::None);
-				for (const auto& item : pending)
-					for (const auto& id : item.Panels)
-						if (!FindFloatHost(id) && std::find(m_AttachedPanels.begin(), m_AttachedPanels.end(), id) == m_AttachedPanels.end())
-							m_Layout.CloseFloating(id);
 				SaveLayout();
 			}
+			else
+			{
+				m_PendingFloatRestore = std::move(pending);
+				m_RestoreDismissed = true;
+			}
 			PushNotice(Wui::Tr("notice.restore.skipped", "Skipped restoring last session's windows"));
-			WLD_CORE_INFO("[float] restore declined ({0} windows kept in layout)", pending.size());
+			WLD_CORE_INFO("[float] restore declined ({0} windows kept in layout)", m_PendingFloatRestore.size());
 		}
 	}
 
@@ -1078,7 +1118,7 @@ void EditorShell::RenderSplit(Wui::WuiContext& ctx, Wui::DockNode& node, const W
 		if (count == 0)
 			return;
 		const float total = row ? area.W : area.H;
-		const bool collapsed = m_Layout.IsCollapsedSplit(node);
+		const bool collapsed = ctx.WindowKey() == "main" && m_Layout.IsCollapsedSplit(node);
 		const float firstSize = collapsed ? std::max(0.0f, total - 24.0f) : total * node.Ratio;
 		float cursor = 0;
 		for (size_t i = 0; i < count; ++i)
@@ -1134,12 +1174,23 @@ void EditorShell::RenderTabs(Wui::WuiContext& ctx, Wui::DockNode& node, const Wu
 		for (size_t i = 0; i < node.Panels.size(); ++i)
 			tabs.push_back({ Wui::HashId(("tab." + node.Panels[i]).c_str()), PanelTitle(node.Panels[i]), i == node.Active });
 		const Wui::DockTabBarResult tabResult = Wui::DockTabBar(ctx, { area.X, area.Y, area.W, tabH }, tabs, m_Theme);
+		const auto slot = tabs.empty() ? 0.f : std::min(150.f, std::max(1.f, (area.W - 8.f) / tabs.size()));
+		if (!tabResult.OverflowCount)
+			for (size_t i = 0; i < tabs.size(); ++i)
+				m_DockHits.push_back({ ctx.WindowKey(), node.Panels[i], { area.X + 4 + i * slot, area.Y + 2, slot, tabH - 2 } });
+		if (node.Active < node.Panels.size()) m_DockHits.push_back({ctx.WindowKey(), node.Panels[node.Active], area});
+		if (tabResult.Hovered >= 0 && ctx.Input().MouseClicked[1])
+			OpenWorkspaceMenu(ctx, node.Panels[tabResult.Hovered]);
+		if (ctx.Input().Shift && ctx.WasKeyPressed(KeyCodes::F10) && node.Active < node.Panels.size()
+			&& EditingPanelId() == node.Panels[node.Active] && !ctx.IsTextInputActive())
+			OpenWorkspaceMenu(ctx, node.Panels[node.Active]);
 
 		if (tabResult.Clicked >= 0 && static_cast<size_t>(tabResult.Clicked) < node.Panels.size())
 		{
 			const std::string clickedPanel = node.Panels[tabResult.Clicked];
-			m_Layout.Activate(clickedPanel);
-			m_LastEditingPanel = clickedPanel;
+			if (auto* host = WorkspaceHost(ctx.WindowKey())) host->ActivatePanel(clickedPanel);
+			else { m_Layout.Activate(clickedPanel); m_LastEditingPanel = clickedPanel; }
+			m_ViewUsage[clickedPanel] = ++m_UseSerial;
 			SaveLayout();
 			if (clickedPanel == "terrain_editor")
 				SetEditorToolMode(EditorToolMode::Landscape);
@@ -1153,13 +1204,7 @@ void EditorShell::RenderTabs(Wui::WuiContext& ctx, Wui::DockNode& node, const Wu
 		}
 		if (tabResult.DragStart >= 0 && static_cast<size_t>(tabResult.DragStart) < node.Panels.size())
 		{
-			const std::string& panel = node.Panels[tabResult.DragStart];
-			if (ctx.Input().MouseClicked[0])
-			{
-				ctx.BeginDrag(Wui::HashId(("tab." + panel).c_str()), "panel:" + panel);
-				if (m_TabDragPanel.empty())
-					m_TabDragPanel = panel;
-			}
+			BeginWorkspaceDrag(ctx, node.Panels[tabResult.DragStart], false);
 		}
 
 		const Wui::WuiRect content { area.X, area.Y + tabH, area.W, area.H - tabH };
@@ -1233,7 +1278,26 @@ void EditorShell::RenderPanelContent(Wui::WuiContext& ctx, const std::string& id
 				ctx.IsHovered(rect) && (ctx.Input().MouseClicked[0] || ctx.Input().MouseClicked[1]))
 				m_LastEditingPanel = id;
 			Wui::WuiPanelInputScope inputScope(ctx, rect);
-			instance->OnRender(ctx, rect, *this);
+			const auto previous = std::exchange(m_DrawingPanel, id);
+			const bool viewport = id == "view" || id.rfind("view#", 0) == 0;
+			if (ctx.IsHovered(rect) && (ctx.Input().MouseClicked[0] || ctx.Input().MouseClicked[1]))
+			{
+				m_ViewUsage[id] = ++m_UseSerial;
+				if (auto* host = WorkspaceHost(ctx.WindowKey())) host->ActivatePanel(id);
+				else m_LastEditingPanel = id;
+			}
+			if (viewport) m_Editor.BeginWorkspaceViewport(id, ctx);
+			const bool modalBefore = WorkspaceModalOpen();
+			try { instance->OnRender(ctx, rect, *this); }
+			catch (...)
+			{
+				if (viewport) m_Editor.EndWorkspaceViewport();
+				m_DrawingPanel = previous;
+				throw;
+			}
+			if (!modalBefore && WorkspaceModalOpen()) m_ModalWindow = ctx.WindowKey();
+			if (viewport) m_Editor.EndWorkspaceViewport();
+			m_DrawingPanel = previous;
 		}
 		else
 			Label(ctx, { rect.X + 8, rect.Y + 8 }, PanelTitle(id), m_Theme.TextMuted, 14.0f);
@@ -1291,7 +1355,7 @@ void EditorShell::DrawAttachBar(Wui::WuiContext& ctx){
 		}
 		if (control == Wui::WindowControl::Close)
 		{
-			m_Editor.CloseAction();
+			if (!CloseInitialWorkspace()) m_Editor.CloseAction();
 			return;
 		}
 
@@ -1422,6 +1486,7 @@ void EditorShell::DrawAttachBar(Wui::WuiContext& ctx){
 			const auto close = ctx.RouteActionTarget(Wui::HashId(("shell.close." + tabInfo.Panel).c_str()),
 				tag.CloseRect, "attach-close");
 			ctx.SetPanelId(previousPanel);
+			if (ctx.IsHovered(tab) && ctx.Input().MouseClicked[1]) OpenWorkspaceMenu(ctx, tabInfo.Panel);
 			if (close.Activated) closeRequest = tabInfo.Panel;
 			if (hit.Pressed && m_AttachTagDrag.empty())
 			{
@@ -1437,6 +1502,7 @@ void EditorShell::DrawAttachBar(Wui::WuiContext& ctx){
 				m_AttachTagDrag = tabInfo.Panel;
 			if (m_AttachTagDrag == tabInfo.Panel)
 			{
+				if (m_DragView.empty() && !ctx.IsHovered(bar)) BeginWorkspaceDrag(ctx, tabInfo.Panel, true);
 				Wui::HighlightOutline(ctx, tab, m_Theme.Accent, 2.0f, 2.0f);
 				const bool outside = !ctx.IsHovered(bar);
 				ctx.PushOverlay();
@@ -1564,27 +1630,7 @@ void EditorShell::DrawAttachBar(Wui::WuiContext& ctx){
 			}
 		}
 
-		if (!closeRequest.empty())
-		{
-			if (InterceptClothClose(closeRequest, true) || InterceptPrefabUnsaved(closeRequest, PrefabPendingAction::Close))
-				closeRequest.clear();
-		}
-		if (!closeRequest.empty())
-		{
-			std::vector<std::string> closingPanels;
-			if (FloatWindowHost* host = FindFloatHost(closeRequest))
-				closingPanels = host->Panels();
-			if (closingPanels.empty())
-				closingPanels.push_back(closeRequest);
-			CloseFloatWindow(closeRequest, true, &ctx);
-			for (const std::string& id : closingPanels)
-			{
-				m_AttachedPanels.erase(std::remove(m_AttachedPanels.begin(), m_AttachedPanels.end(), id),
-					m_AttachedPanels.end());
-				if (m_ActiveWindowTag == id)
-					m_ActiveWindowTag.clear();
-			}
-		}
+		if (!closeRequest.empty()) m_PendingPanelCloses.push_back(closeRequest);
 		if (!m_AttachTagDrag.empty() && ctx.Input().MouseReleased[0])
 		{
 			const std::string dragged = m_AttachTagDrag;
@@ -1610,32 +1656,7 @@ void EditorShell::DrawAttachBar(Wui::WuiContext& ctx){
 			}
 			else
 			{
-				FloatWindowHost* host = FindFloatHost(dragged);
-				if (!host)
-				{
-					OpenIndependentPanel(dragged);
-					host = FindFloatHost(dragged);
-				}
-				if (host)
-				{
-					const std::vector<std::string> hostPanels = host->Panels();
-					int mainX = 0, mainY = 0;
-					if (Application::HasInstance())
-						Application::Get().GetWindow().GetPosition(&mainX, &mainY);
-					host->SetScreenPosition(static_cast<float>(mainX) + ctx.Input().MousePos.x - 60.0f,
-						static_cast<float>(mainY) + ctx.Input().MousePos.y - 12.0f);
-					host->ActivatePanel(dragged);
-					host->SetHidden(false);
-					for (const std::string& id : hostPanels)
-					{
-						m_AttachedPanels.erase(std::remove(m_AttachedPanels.begin(), m_AttachedPanels.end(), id),
-							m_AttachedPanels.end());
-						if (m_ActiveWindowTag == id)
-							m_ActiveWindowTag.clear();
-					}
-					ctx.RecordOp("float", "detach", dragged, "");
-					SaveLayout();
-				}
+				if (m_DragView.empty()) BeginWorkspaceDrag(ctx, dragged, true);
 			}
 			m_AttachTagPress.clear();
 			m_AttachTagDrag.clear();
@@ -1665,7 +1686,7 @@ void EditorShell::RenderFloating(Wui::WuiContext& ctx){
 		for (size_t i = 0; i < m_Layout.Floating.size(); ++i)
 		{
 			const std::string panel = m_Layout.Floating[i].Panel;
-			if (IsIndependentPanel(panel))
+			if (IsIndependentPanel(panel) || FindFloatHost(panel))
 				continue;
 			bool closed = false;
 			RenderFloatWindow(ctx, m_Layout.Floating[i], &closed);
@@ -1687,71 +1708,38 @@ void EditorShell::RenderFloating(Wui::WuiContext& ctx){
 
 	//
 void EditorShell::RenderIndependentWindows(Wui::WuiContext& ctx){
-		std::vector<std::string> closeRequests;
-		std::vector<std::string> attachRequests;
-		for (const std::unique_ptr<FloatWindowHost>& candidate : m_FloatHosts)
+		const auto count = m_FloatHosts.size();
+		for (size_t i = 0; i < count && i < m_FloatHosts.size(); ++i)
 		{
-			if (const std::string drag = candidate->TakePendingTabDrag(); !drag.empty())
-			{
-				PerformIndependentWindowDrag(drag);
-				break;
-			}
-		}
-		for (size_t i = 0; i < m_FloatHosts.size(); )
-		{
-			FloatWindowHost& host = *m_FloatHosts[i];
-			if (host.IsHidden())
-			{
-				++i;
-				continue;
-			}
-			if (host.Panels().empty())
-			{
-				host.SetHidden(true);
-				++i;
-				continue;
-			}
+			auto& host = *m_FloatHosts[i];
+			if (host.IsHidden() || host.Empty()) continue;
+			const auto key = host.Key();
+			const auto generation = host.Generation();
 			bool alive = true;
-			try
-			{
-				alive = host.Render();
-			}
+			try { alive = host.Render(); }
 			catch (const std::exception& error)
 			{
-				WLD_CORE_ERROR("[float] render failed for '{0}': {1}", host.Panel(), error.what());
-				alive = false;
-			}
-			if (!alive)
-			{
-				const std::string panel = host.Panel();
-				CloseFloatWindow(panel, true, &ctx);
-				++i;
+				WLD_CORE_ERROR("[workspace] presentation failed for {0}: {1}", key, error.what());
+				if (Application::HasInstance()) Application::Get().GetWindow().MakeCurrent();
 				continue;
 			}
-			if (const std::string closing = host.TakeCloseRequest(); !closing.empty())
-				closeRequests.push_back(closing);
-			else if (const std::string attaching = host.TakeAttachRequest(); !attaching.empty())
-				attachRequests.push_back(attaching);
-
-			const Wui::WuiRect rect = host.ScreenRect();
-			for (const std::string& panel : host.Panels())
-				if (Wui::DockFloat* entry = m_Layout.FindFloat(panel))
-					entry->Rect = rect;
-
-			const std::string windowKey = host.Panels().front();
-			m_LastFloatScreenRects[windowKey] = rect;
-			++i;
+			if (!alive) m_WorkspaceActions.push_back([this, key, generation] {
+				if (auto* host = WorkspaceHost(key); host && host->Generation() == generation) RequestWorkspaceClose(key);
+			});
+			else if (auto closing = host.TakeCloseRequest(); !closing.empty())
+				m_PendingPanelCloses.push_back(closing);
+			else if (auto panel = host.TakeAttachRequest(); !panel.empty())
+				m_WorkspaceActions.push_back([this, panel] { MoveWorkspacePage(panel, "main", Wui::DropZone::Center); });
+			const auto rect = host.ScreenRect();
+			for (const auto& panel : host.Panels())
+				if (auto* entry = m_Layout.FindFloat(panel)) entry->Rect = rect;
+			m_LastFloatScreenRects[key] = rect;
 		}
-		for (const std::string& panel : closeRequests)
-			HideFloatPanel(panel, &ctx);
-		for (const auto& panel : attachRequests)
-			if (IsIndependentPanel(panel) && m_Layout.FindFloat(panel))
-				AttachIndependentWindowToSlot(panel);
-		//
-		if (Application::HasInstance())
-			Application::Get().GetWindow().MakeCurrent();
+		if (Application::HasInstance()) Application::Get().GetWindow().MakeCurrent();
+		for (const auto& panel : m_PendingPanelCloses)
+			m_WorkspaceActions.push_back([this, panel] { RequestWorkspaceClose(WorkspaceOf(panel), panel); });
+		m_PendingPanelCloses.clear();
 	}
-
 
 void EditorShell::RenderFloatWindow(Wui::WuiContext& ctx, Wui::DockFloat& window, bool* closed){
 		const float titleH = 24.0f;
@@ -1896,70 +1884,11 @@ void EditorShell::RenderFloatWindow(Wui::WuiContext& ctx, Wui::DockFloat& window
 
 
 	//
-void EditorShell::PerformIndependentWindowDrag(const std::string& panel){
-		FloatWindowHost* host = FindFloatHost(panel);
-		if (!host)
-			return;
-		Window* window = host->NativeWindow();
-		if (!window)
-			return;
-
-		const glm::vec2 grab = host->TakePendingTabDragGrab();
-		const Wui::WuiRect startRect = host->ScreenRect();
-		POINT cursor { 0, 0 };
-		GetCursorPos(&cursor);
-
-		int mainX = 0, mainY = 0;
-		float mainW = static_cast<float>(cursor.x + 1280);
-		if (Application::HasInstance())
-		{
-			Application::Get().GetWindow().GetPosition(&mainX, &mainY);
-			mainW = static_cast<float>(Application::Get().GetWindow().GetWidth());
-		}
-		const float barPixels = m_AttachBarHeight * Wui::UiScale();
-
-		window->SetPosition(static_cast<int>(static_cast<float>(cursor.x) - grab.x),
-			static_cast<int>(static_cast<float>(cursor.y) - grab.y));
-		window->SetSystemDragDropHint(
-			{ static_cast<float>(mainX), static_cast<float>(mainY), mainW, barPixels });
-		host->SetTabDragActive(true);
-		window->BeginSystemDrag();
-		window->SetSystemDragDropHint({ 0.0f, 0.0f, 0.0f, 0.0f });
-		host->SetTabDragActive(false);
-
-		if (GetAsyncKeyState(VK_ESCAPE) & 0x8000)
-		{
-			host->SetScreenPosition(startRect.X, startRect.Y);
-			WLD_CORE_INFO("[float] drag cancelled by Esc: {0}", panel);
-			return;
-		}
-
-		POINT released { 0, 0 };
-		GetCursorPos(&released);
-		const bool overAttachBar = IsIndependentPanel(panel)
-			&& m_AttachSlotScreenRect.W > 0.0f
-			&& static_cast<float>(released.x) >= m_AttachSlotScreenRect.X
-			&& static_cast<float>(released.x) <= m_AttachSlotScreenRect.X + m_AttachSlotScreenRect.W
-			&& static_cast<float>(released.y) >= m_AttachSlotScreenRect.Y
-			&& static_cast<float>(released.y) <= m_AttachSlotScreenRect.Y + m_AttachSlotScreenRect.H;
-		WLD_CORE_INFO("[float] drag end: panel={0} released=({1},{2}) slot=({3:.0f},{4:.0f},{5:.0f},{6:.0f}) attach={7}",
-			panel, released.x, released.y, m_AttachSlotScreenRect.X, m_AttachSlotScreenRect.Y,
-			m_AttachSlotScreenRect.W, m_AttachSlotScreenRect.H, overAttachBar ? 1 : 0);
-		if (overAttachBar)
-		{
-			AttachIndependentWindowToSlot(panel);
-			return;
-		}
-		if (m_Ctx)
-			m_Ctx->RecordOp("float", "move", panel, "");
-	}
-
-
-void EditorShell::AddFloatWindow(const std::string& panel, const Wui::WuiRect& screenRect, const char* origin, bool startHidden){
+void EditorShell::AddFloatWindow(const std::string& panel, const Wui::WuiRect& screenRect, const char* origin, bool startHidden, bool fresh){
 		const auto visibleRect = VisibleWindowRect(screenRect);
 		WLD_CORE_INFO("[float] AddFloatWindow panel={0} origin={1} rect=({2},{3},{4},{5})",
 			panel, origin, screenRect.X, screenRect.Y, screenRect.W, screenRect.H);
-		if (FloatWindowHost* existing = FindFloatHost(panel))
+		if (!fresh) if (FloatWindowHost* existing = FindFloatHost(panel))
 		{
 			existing->SetScreenPosition(visibleRect.X, visibleRect.Y);
 			if (existing->IsHidden())
@@ -1971,12 +1900,13 @@ void EditorShell::AddFloatWindow(const std::string& panel, const Wui::WuiRect& s
 		}
 		for (const std::unique_ptr<FloatWindowHost>& host : m_FloatHosts)
 		{
-			if (!host->IsHidden() || !host->Panels().empty())
+			if (!host->IsHidden() || !host->Panels().empty() || !host->NativeWindow())
 				continue;
 			host->SetScreenPosition(visibleRect.X, visibleRect.Y);
 			host->SetClientSize(static_cast<uint32_t>(visibleRect.W), static_cast<uint32_t>(visibleRect.H));
 			host->AddPanel(panel, true);
 			host->SetHidden(startHidden);
+			SetupWorkspaceHost(*host);
 			WLD_CORE_INFO("[float] reused hidden window for panel={0}", panel);
 			return;
 		}
@@ -1985,8 +1915,25 @@ void EditorShell::AddFloatWindow(const std::string& panel, const Wui::WuiRect& s
 		callbacks.Title = [this](const std::string& id) { return std::string(PanelTitle(id)); };
 		callbacks.Content = [this](Wui::WuiContext& ctx, const Wui::WuiRect& rect, const std::string& id)
 		{
+			m_DockHits.push_back({ ctx.WindowKey(), id, rect });
 			RenderPanelContent(ctx, id, rect);
 		};
+		callbacks.SplitContent = [this](Wui::WuiContext& ctx, const Wui::WuiRect& rect, Wui::DockLayout& layout) {
+			RenderNode(ctx, layout.Root, rect);
+		};
+		callbacks.Overlay = [this](Wui::WuiContext& ctx) {
+			if (auto* host = WorkspaceHost(ctx.WindowKey()))
+				if (const auto drag = host->TakePendingTabDrag(); !drag.empty()) BeginWorkspaceDrag(ctx, drag, true);
+			DrawWorkspaceOverlay(ctx);
+		};
+		callbacks.TabRect = [this](const auto& key, const auto& id, const auto& rect) {
+			m_DockHits.push_back({key, id, rect});
+		};
+		callbacks.TabMenu = [this](const std::string& id) {
+			if (auto* host = FindFloatHost(id)) OpenWorkspaceMenu(host->Context(), id);
+		};
+		callbacks.SuppressKeyboard = [this](const std::string& key) { return m_Editor.GameOwnsWorkspaceKeyboard(key); };
+		callbacks.BlockInput = [this] { return WorkspaceModalOpen(); };
 		callbacks.TabDragStart = [](const std::string& panel)
 		{
 			WLD_CORE_INFO("[float] tag drag started: {0}", panel);
@@ -1997,13 +1944,14 @@ void EditorShell::AddFloatWindow(const std::string& panel, const Wui::WuiRect& s
 		try
 		{
 			m_FloatHosts.push_back(std::make_unique<FloatWindowHost>(panel, PanelTitle(panel), visibleRect, std::move(callbacks)));
-			if (startHidden)
-				m_FloatHosts.back()->SetHidden(true);
+			if (!m_FloatHosts.back()->NativeWindow()) { m_FloatHosts.pop_back(); return; }
+			if (startHidden) m_FloatHosts.back()->SetHidden(true);
+			SetupWorkspaceHost(*m_FloatHosts.back());
 		}
 		catch (const std::exception& error)
 		{
 			WLD_CORE_ERROR("[float] create failed for '{0}': {1}", panel, error.what());
-			m_Layout.CloseFloating(panel);
+			if (!fresh) m_Layout.CloseFloating(panel);
 		}
 	}
 
@@ -2022,7 +1970,7 @@ void EditorShell::RestoreIndependentWindows(const std::vector<PendingFloatRestor
 					WLD_CORE_WARN("[float] unavailable panel skipped: {0}", panel);
 					continue;
 				}
-				if (std::find(m_AttachedPanels.begin(), m_AttachedPanels.end(), panel) != m_AttachedPanels.end() ||
+				if (m_Layout.Contains(panel) || std::find(m_AttachedPanels.begin(), m_AttachedPanels.end(), panel) != m_AttachedPanels.end() ||
 					FindFloatHost(panel)) continue;
 				available.push_back(panel);
 			}
@@ -2041,11 +1989,20 @@ void EditorShell::RestoreIndependentWindows(const std::vector<PendingFloatRestor
 			}
 			if (attach)
 			{
-				m_AttachedPanels.insert(m_AttachedPanels.end(), available.begin(), available.end());
-				if (std::find(available.begin(), available.end(), item.Active) != available.end())
+				for (const auto& id : available)
+				{
+					if (IsIndependentPanel(id)) m_AttachedPanels.push_back(id);
+					else
+					{
+						m_Layout.CloseFloating(id);
+						if (m_Layout.FirstPanel().empty()) m_Layout.Root.Panels.push_back(id);
+						else if (!m_Layout.Contains(id)) m_Layout.AddTab(id, m_Layout.FirstPanel(), Wui::DropZone::Center);
+					}
+				}
+				if (std::find(m_AttachedPanels.begin(), m_AttachedPanels.end(), item.Active) != m_AttachedPanels.end())
 					m_ActiveWindowTag = item.Active;
-				else if (forceTabs && m_ActiveWindowTag.empty())
-					m_ActiveWindowTag = available.front();
+				else if (forceTabs && m_ActiveWindowTag.empty() && !m_AttachedPanels.empty())
+					m_ActiveWindowTag = m_AttachedPanels.front();
 				++asTabs;
 			}
 			else
@@ -2058,6 +2015,14 @@ void EditorShell::RestoreIndependentWindows(const std::vector<PendingFloatRestor
 					continue;
 				}
 				for (size_t i = 1; i < available.size(); ++i) host->AddPanel(available[i], false);
+				if (!item.Key.empty() && !WorkspaceHost(item.Key)) host->SetKey(item.Key);
+				if (!item.Layout.FirstPanel().empty())
+				{
+					auto tree = item.Layout;
+					for (const auto& page : item.Panels)
+						if (std::find(available.begin(), available.end(), page) == available.end()) tree.RemoveTab(page);
+					host->SetLayout(std::move(tree));
+				}
 				if (!item.Active.empty()) host->ActivatePanel(item.Active);
 				host->ShowWithoutActivation();
 			}

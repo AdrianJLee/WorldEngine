@@ -18,6 +18,9 @@ namespace World
 	//
 	class ScriptEditorPanel final : public EditorPanel
 	{
+		friend class EditorDocumentSession;
+		void BindDocumentView(class EditorViewState& view);
+
 	public:
 		explicit ScriptEditorPanel(std::string logicalPath);
 
@@ -40,12 +43,14 @@ namespace World
 		bool RestoreDraft(PanelHost& host, const std::string& key, const std::string& bytes, std::string& error) override;
 		void LoadFromDisk();
 		void SyncLayoutPath();
+		bool RelocateSource(const std::string& logical);
 		static void RequestSourceLocation(const std::string& logicalPath, size_t byteOffset);
 
 	private:
 		float RenderScriptTree(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host, bool& showTreeButton);
 		void PollExternalChange();
 		void SyncLayoutSource();
+		void AdoptSourcePath(const std::filesystem::path& current, const std::string& logical);
 		void PublishLayoutSource();
 
 		UiDocumentSession::Ptr m_Layout;
@@ -63,6 +68,8 @@ namespace World
 		void SetStatus(std::string text, bool error);
 
 		std::string m_PanelId;
+		std::string m_ViewId;
+		const std::string& ViewId() const { return m_ViewId.empty() ? m_PanelId : m_ViewId; }
 		std::string m_PanelTitle;
 		std::string m_LogicalPath;
 		std::filesystem::path m_DiskPath;
@@ -80,6 +87,7 @@ namespace World
 		std::string m_DiskBaseline;
 		Wui::WuiTextBuffer m_DiskComparison;
 		bool m_Comparing = false;
+		uint64_t m_ComparedRevision = 0;
 		bool m_DiskUnreadable = false;
 		bool m_ExternalConflict = false;
 		double m_NextDiskCheck = 0.0;

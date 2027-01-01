@@ -81,7 +81,7 @@ namespace World::Rhi::Vulkan
 	{
 		if (m_Device)
 		{
-			vkDeviceWaitIdle(m_Device);
+			if (!m_DeviceLost) vkDeviceWaitIdle(m_Device);
 			m_UploadRing.reset();
 			for (OneShotSlot& slot : m_OneShotSlots)
 				if (slot.Fence)
@@ -327,17 +327,20 @@ namespace World::Rhi::Vulkan
 				WLD_CORE_WARN("[RHI-VK] WaitIdle skipped: device is lost");
 			return;
 		}
-		if (m_Device)
-			vkDeviceWaitIdle(m_Device);
+		if (m_Device && vkDeviceWaitIdle(m_Device) == VK_ERROR_DEVICE_LOST)
+			NotifyDeviceLost("vkDeviceWaitIdle");
 	}
 
-	void VulkanDevice::NotifyDeviceLost(const char* source)
+	void VulkanDevice::NotifyDeviceLost(const char* source, bool simulated)
 	{
 		if (m_DeviceLost)
 			return;
 		m_DeviceLost = true;
+		m_SimulatedLoss = simulated;
 		WLD_CORE_ERROR("[RHI-VK] device lost in {0}; GPU work stopped", source ? source : "unknown");
-		LogDeviceFault(source ? source : "device-lost");
+		// The simulated device was drained before injection. It is still
+		// valid, so release its children normally and do not query a fault.
+		if (!simulated) LogDeviceFault(source ? source : "device-lost");
 	}
 
 	namespace
@@ -414,9 +417,15 @@ namespace World::Rhi::Vulkan
 	bool VulkanDevice::SubmitOneShot(const std::function<void(VkCommandBuffer)>& record, bool wait,
 		VkSemaphore waitSemaphore, VkSemaphore signalSemaphore, const char* label)
 	{
-		if (!m_Device || !record)
+		if (!m_Device || !record || m_DeviceLost)
 			return false;
 		std::lock_guard<std::mutex> lock(m_OneShotMutex);
+		const auto check = [&](VkResult result, const char* source) {
+			if (result == VK_SUCCESS) return true;
+			if (result == VK_ERROR_DEVICE_LOST) NotifyDeviceLost(source);
+			else WLD_CORE_ERROR("[RHI-VK] {0} failed ({1})", source, static_cast<int>(result));
+			return false;
+		};
 
 		if (m_OneShotSlots.empty())
 		{
@@ -424,7 +433,7 @@ namespace World::Rhi::Vulkan
 			poolInfo.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
 			poolInfo.queueFamilyIndex = m_GraphicsFamily;
 			poolInfo.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT | VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
-			if (vkCreateCommandPool(m_Device, &poolInfo, nullptr, &m_TransientPool) != VK_SUCCESS)
+			if (!check(vkCreateCommandPool(m_Device, &poolInfo, nullptr, &m_TransientPool), "one-shot pool creation"))
 				return false;
 
 			m_OneShotSlots.resize(4);
@@ -434,23 +443,15 @@ namespace World::Rhi::Vulkan
 			allocInfo.commandPool = m_TransientPool;
 			allocInfo.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
 			allocInfo.commandBufferCount = static_cast<uint32_t>(buffers.size());
-			if (vkAllocateCommandBuffers(m_Device, &allocInfo, buffers.data()) != VK_SUCCESS)
+			if (!check(vkAllocateCommandBuffers(m_Device, &allocInfo, buffers.data()), "one-shot allocation"))
 			{
 				m_OneShotSlots.clear();
+				vkDestroyCommandPool(m_Device, m_TransientPool, nullptr);
+				m_TransientPool = VK_NULL_HANDLE;
 				return false;
 			}
 			for (size_t i = 0; i < m_OneShotSlots.size(); i++)
-			{
 				m_OneShotSlots[i].CommandBuffer = buffers[i];
-				VkFenceCreateInfo fenceInfo{};
-				fenceInfo.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
-				fenceInfo.flags = VK_FENCE_CREATE_SIGNALED_BIT;
-				if (vkCreateFence(m_Device, &fenceInfo, nullptr, &m_OneShotSlots[i].Fence) != VK_SUCCESS)
-				{
-					m_OneShotSlots.clear();
-					return false;
-				}
-			}
 		}
 
 		OneShotSlot* slot = nullptr;
@@ -458,29 +459,31 @@ namespace World::Rhi::Vulkan
 		for (size_t i = 0; i < count; i++)
 		{
 			OneShotSlot& candidate = m_OneShotSlots[(m_NextOneShot + i) % count];
-			if (vkGetFenceStatus(m_Device, candidate.Fence) == VK_SUCCESS)
-			{
-				slot = &candidate;
-				m_NextOneShot = (m_NextOneShot + i + 1) % count;
-				break;
-			}
+			const auto status = candidate.Fence ? vkGetFenceStatus(m_Device, candidate.Fence) : VK_SUCCESS;
+			if (status == VK_NOT_READY) continue;
+			if (!check(status, "one-shot fence status")) return false;
+			slot = &candidate;
+			m_NextOneShot = (m_NextOneShot + i + 1) % count;
+			break;
 		}
 		if (!slot)
 		{
 			slot = &m_OneShotSlots[m_NextOneShot];
-			vkWaitForFences(m_Device, 1, &slot->Fence, VK_TRUE, UINT64_MAX);
+			if (!check(vkWaitForFences(m_Device, 1, &slot->Fence, VK_TRUE, UINT64_MAX), "one-shot slot wait"))
+				return false;
 			m_NextOneShot = (m_NextOneShot + 1) % count;
 		}
 
-		vkResetFences(m_Device, 1, &slot->Fence);
-		vkResetCommandBuffer(slot->CommandBuffer, 0);
+		// Keep the previous fence signalled if recording fails. A null
+		// fence denotes a slot to which no submission is outstanding.
+		if (!check(vkResetCommandBuffer(slot->CommandBuffer, 0), "one-shot reset")) return false;
 		VkCommandBufferBeginInfo beginInfo{};
 		beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
 		beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-		if (vkBeginCommandBuffer(slot->CommandBuffer, &beginInfo) != VK_SUCCESS)
+		if (!check(vkBeginCommandBuffer(slot->CommandBuffer, &beginInfo), "one-shot begin"))
 			return false;
 		record(slot->CommandBuffer);
-		if (vkEndCommandBuffer(slot->CommandBuffer) != VK_SUCCESS)
+		if (!check(vkEndCommandBuffer(slot->CommandBuffer), "one-shot end"))
 			return false;
 
 		VkSubmitInfo submitInfo{};
@@ -499,6 +502,18 @@ namespace World::Rhi::Vulkan
 			submitInfo.signalSemaphoreCount = 1;
 			submitInfo.pSignalSemaphores = &signalSemaphore;
 		}
+		if (!slot->Fence)
+		{
+			VkFenceCreateInfo info {};
+			info.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+			if (!check(vkCreateFence(m_Device, &info, nullptr, &slot->Fence), "one-shot fence creation"))
+			{
+				slot->Fence = VK_NULL_HANDLE;
+				return false;
+			}
+		}
+		else if (!check(vkResetFences(m_Device, 1, &slot->Fence), "one-shot fence reset"))
+			return false;
 		const VkResult submitResult = vkQueueSubmit(m_GraphicsQueue, 1, &submitInfo, slot->Fence);
 		if (submitResult != VK_SUCCESS)
 		{
@@ -509,14 +524,18 @@ namespace World::Rhi::Vulkan
 				source += "'";
 				NotifyDeviceLost(source.c_str());
 			}
-			else if (!m_DeviceLost && std::getenv("WLD_VK_PRESENT_TRACE"))
+			else if (!m_DeviceLost)
+			{
+				// The driver did not take ownership of this fence. Leaving it
+				// unsignalled would deadlock the next wrap of the slot ring.
+				vkDestroyFence(m_Device, slot->Fence, nullptr);
+				slot->Fence = VK_NULL_HANDLE;
 				WLD_CORE_ERROR("[RHI-VK] SubmitOneShot vkQueueSubmit failed result={0}", static_cast<int>(submitResult));
+			}
 			return false;
 		}
 
-		if (wait)
-			vkWaitForFences(m_Device, 1, &slot->Fence, VK_TRUE, UINT64_MAX);
-		return true;
+		return !wait || check(vkWaitForFences(m_Device, 1, &slot->Fence, VK_TRUE, UINT64_MAX), "one-shot completion");
 	}
 
 #define NOT_IMPLEMENTED() do { if (Log::GetCoreLogger()) WLD_CORE_WARN("[RHI-VK] {0} not implemented yet", __func__); } while (0)

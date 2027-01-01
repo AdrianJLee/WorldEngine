@@ -246,7 +246,7 @@ namespace World
 			{
 				fs::path relative;
 				if (UI::UiDocumentLogicalPath(ContentRoot(), fs::u8path(source), relative, &state.Detail))
-					RequestOpenPath(relative.generic_u8string());
+					host.OpenAsset(relative.generic_u8string());
 				return;
 			}
 			if (button("detach", tr("detach", "Detach as editable copy"),

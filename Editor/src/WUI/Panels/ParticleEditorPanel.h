@@ -107,6 +107,9 @@ namespace World
 
 	class ParticleEditorPanel final : public EditorPanel
 	{
+		friend class EditorDocumentSession;
+		void BindDocumentView(class EditorViewState& view);
+
 	public:
 		ParticleEditorPanel();
 		~ParticleEditorPanel() override;
@@ -221,6 +224,7 @@ namespace World
 		std::string m_PendingPreviewCapture;
 		// Emitter indices can be reused after a load, reorder, undo or removal.
 		uint64_t m_AssetBindingRevision = 0;
+		uint64_t m_ViewRevision = 0;
 		size_t m_SelectedEmitterIndex = 0;
 
 		std::vector<ParticleAsset> m_UndoStack;

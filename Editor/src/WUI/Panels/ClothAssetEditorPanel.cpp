@@ -1,3 +1,4 @@
+#include "WUI/Common/EditorViewState.h"
 #include "WUI/Panels/ClothAssetEditorPanel.h"
 #include "WUI/Panels/ClothAssetPreview.h"
 #include "WUI/Common/EditorAssetCatalog.h"
@@ -97,6 +98,7 @@ namespace World
 		std::deque<Revision> Undo, Redo;
 		std::unique_ptr<ClothAssetPreview> Preview;
 		std::unique_ptr<ClothPattern> Pattern;
+		Draft PreviewDraft;
 		Completion Pending;
 		std::function<void()> Resume;
 		Prompt Dialog = Prompt::None;
@@ -164,6 +166,7 @@ namespace World
 			Pattern->Prepare(*Current);
 			SelectTab(AssetTab::Fabric);
 			Preview->Load(Current, true, Logical);
+			PreviewDraft = Current;
 		}
 
 		void Remember(const std::string& drag, bool qualityOnly)
@@ -188,6 +191,7 @@ namespace World
 			Remember(drag, false);
 			Current = std::move(next);
 			if (!fromStroke) Preview->Load(Current, false, Logical);
+			PreviewDraft = Current;
 		}
 
 		void MoveHistory(bool forward)
@@ -206,6 +210,7 @@ namespace World
 			Current = revision.Asset;
 			Error.clear();
 			Preview->Load(Current, false, Logical);
+			PreviewDraft = Current;
 		}
 
 		void FinishStroke()
@@ -266,6 +271,19 @@ namespace World
 	}
 
 	ClothAssetEditorPanel::~ClothAssetEditorPanel() = default;
+	std::string ClothAssetEditorPanel::DocumentAssetPath() const { return m_Document->Logical; }
+	bool ClothAssetEditorPanel::RelocateDocument(const std::string& path)
+	{
+		auto& doc = *m_Document;
+		if (doc.Destination == doc.Logical) doc.Destination = path;
+		doc.Logical = path;
+		doc.PanelId = "cloth:" + path;
+		doc.Title.clear();
+		doc.NextCheck = {};
+		// Keep the existing baseline, paint history and simulated cuts.
+		doc.SourceStatus(false);
+		return true;
+	}
 	const char* ClothAssetEditorPanel::Id() const { return m_Document->PanelId.c_str(); }
 	const char* ClothAssetEditorPanel::Title() const
 	{
@@ -325,11 +343,33 @@ namespace World
 			doc.ReloadPending = false;
 			doc.Read();
 		}
-		if (doc.Current) doc.SourceStatus(false);
+		if (doc.Current)
+		{
+			doc.SourceStatus(false);
+			if (doc.PreviewDraft != doc.Current)
+			{
+				const bool initial = !doc.Preview;
+				if (initial) doc.Preview = std::make_unique<ClothAssetPreview>();
+				if (!doc.Pattern) doc.Pattern = std::make_unique<ClothPattern>();
+				doc.Pattern->Prepare(*doc.Current);
+				doc.Preview->Load(doc.Current, initial, doc.Logical);
+				doc.PreviewDraft = doc.Current;
+			}
+		}
 		if (doc.Dialog == Document::Prompt::None) doc.Draw(ctx, area, host);
 		else doc.DrawPrompt(ctx, area, host);
 		doc.Editing = ctx.IsTextInputActive();
 	}
 
 #include "WUI/Panels/ClothAssetEditorPanel_View.inl"
+}
+
+namespace World
+{
+	void ClothAssetEditorPanel::BindDocumentView(EditorViewState& view)
+	{
+		auto& doc = *m_Document;
+		view.Copy(doc.Tab, doc.Scroll, doc.ContentHeight);
+		view.Fresh(doc.DragField, doc.Preview, doc.Pattern, doc.PreviewDraft, doc.Editing, doc.CompactFields);
+	}
 }

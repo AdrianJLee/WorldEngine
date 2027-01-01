@@ -250,12 +250,12 @@ namespace World
 		{
 			const float scale = Wui::UiScale() > 0 ? Wui::UiScale() : 1.0f;
 			const auto hit = ctx.ClippedRect(box);
-			bridge.Register(ctx.WindowKey(), { Id(), sink, key, "file:", originX + hit.X * scale, originY + hit.Y * scale,
+			bridge.Register(ctx.WindowKey(), { ctx.PanelId(), sink, key, "file:", originX + hit.X * scale, originY + hit.Y * scale,
 				hit.W * scale, hit.H * scale });
 		}
 		Editor::AssetDropBridge::Drop drop;
 		std::string payload;
-		if (bridge.TakeDrop(Id(), sink, key, &drop)) payload = std::move(drop.Payload);
+		if (bridge.TakeDrop(ctx.PanelId(), sink, key, &drop)) payload = std::move(drop.Payload);
 		else if (ctx.IsHovered(box))
 		{
 			std::string active;

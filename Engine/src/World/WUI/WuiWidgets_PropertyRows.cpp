@@ -933,6 +933,29 @@ namespace
 		return true;
 	}
 
+	std::string SelectorText(const WuiContext& ctx, const std::string& text, float width, float size)
+	{
+		if (width <= 0.f) return {};
+		auto shown = EllipsizeMiddleToWidth(ctx, text, width, size);
+		if (shown == "…" && ctx.MeasureTextWidth(shown, size) > width) return {};
+		return shown;
+	}
+
+	std::string SelectorAssetName(const WuiContext& ctx, const std::string& name, float width, float size)
+	{
+		// An import source is a secondary hint. Keep the asset extension
+		// visible before spending space on the parenthesized source name.
+		const auto asset = StripAssetDisplaySuffix(name);
+		if (asset.size() == name.size()) return SelectorText(ctx, name, width, size);
+		if (ctx.MeasureTextWidth(name, size) <= width) return name;
+		const std::string primary(asset);
+		const std::string collapsed = primary + " (…)";
+		if (ctx.MeasureTextWidth(collapsed, size) <= width) return collapsed;
+		const std::string marked = primary + "…";
+		if (ctx.MeasureTextWidth(marked, size) <= width) return marked;
+		return SelectorText(ctx, primary, width, size);
+	}
+
 	void DrawComboOptionText(WuiContext& ctx, const WuiRect& textRect, const std::string& rawOption,
 		const std::string& localizedOption, const WuiTheme& theme, bool isSelected)
 	{
@@ -941,7 +964,7 @@ namespace
 		{
 			ctx.Commands().push_back({ WuiDrawKind::Text, { textRect.X, textRect.Y + 3.0f, 0, 0 },
 				isSelected ? theme.TextBright : theme.Text, 0, 1.0f,
-				EllipsizeTailToWidth(ctx, localizedOption, textRect.W, 15.0f), 15.0f, isSelected });
+				SelectorText(ctx, localizedOption, textRect.W, 15.0f), 15.0f, isSelected });
 			return;
 		}
 		const float nameFont = 14.0f, dirFont = 12.0f;
@@ -950,7 +973,7 @@ namespace
 		{
 			ctx.Commands().push_back({ WuiDrawKind::Text, { textRect.X, textRect.Y + (textRect.H - nameFont) * 0.5f, 0, 0 },
 				isSelected ? theme.TextBright : theme.Text, 0, 1.0f,
-				EllipsizeTailToWidth(ctx, fileName, textRect.W, nameFont), nameFont, isSelected });
+				SelectorAssetName(ctx, fileName, textRect.W, nameFont), nameFont, isSelected });
 			return;
 		}
 		const float gap = 12.0f;
@@ -958,7 +981,7 @@ namespace
 		float nameBudget = (nameW + gap + 48.0f <= textRect.W)
 			? std::min(nameW, textRect.W - gap - std::min(dirW, std::max(48.0f, textRect.W * 0.45f)))
 			: std::max(60.0f, textRect.W * 0.62f);
-		const std::string drawnName = EllipsizeTailToWidth(ctx, fileName, nameBudget, nameFont);
+		const std::string drawnName = SelectorAssetName(ctx, fileName, nameBudget, nameFont);
 		const float actualNameW = ctx.MeasureTextWidth(drawnName, nameFont);
 		ctx.Commands().push_back({ WuiDrawKind::Text, { textRect.X, textRect.Y + (textRect.H - nameFont) * 0.5f, 0, 0 },
 			isSelected ? theme.TextBright : theme.Text, 0, 1.0f, drawnName, nameFont, isSelected });
@@ -973,10 +996,12 @@ namespace
 		}
 	}
 
-	float ComputeDropdownWidth(const WuiContext& ctx, const WuiRect& rect, const std::vector<std::string>& options,
-		bool renderAssetIcons, bool hasLocate, bool hasScrollbar)
+	float ComputeDropdownWidth(const WuiContext& ctx, const std::vector<std::string>& options,
+		bool renderAssetIcons, bool hasLocate, bool hasScrollbar, bool searchable)
 	{
-		float maxRowW = rect.W;
+		// A long form column must not stretch a two-item list. Conversely a
+		// compact trigger can still open a usable search field and path list.
+		float maxRowW = searchable ? 240.f : 160.f;
 		const size_t limit = std::min<size_t>(options.size(), 256);
 		for (size_t i = 0; i < limit; ++i)
 		{
@@ -994,8 +1019,7 @@ namespace
 			const float extra = (renderAssetIcons ? 28.0f : 14.0f) + (hasLocate ? 20.0f : 0.0f) + (hasScrollbar ? 10.0f : 0.0f) + 12.0f;
 			maxRowW = std::max(maxRowW, w + extra);
 		}
-		const float vpW = ctx.ViewportSize().x > 32.0f ? ctx.ViewportSize().x - 16.0f : 560.0f;
-		return std::clamp(maxRowW, rect.W, std::max(rect.W, std::min(560.0f, vpW)));
+		return std::min(maxRowW, 560.f);
 	}
 
 	struct ComboPopupLayout
@@ -1018,14 +1042,17 @@ namespace
 			if (!searchable) return std::max(28.0f, rows + 8.0f);
 			return 36.0f + rows + ((options.size() > capacity || options.empty()) ? 20.0f : 0.0f);
 		};
-		if (vp.y > 16.0f)
-			while (capacity > 1 && height() > std::max(above, below)) --capacity;
-		const float h = height();
-		float w = ComputeDropdownWidth(ctx, rect, options, icons, locate, options.size() > capacity);
-		if (vp.x > 16.0f) w = std::min(w, vp.x - 8.0f);
-		const float x = vp.x > 16.0f ? std::clamp(rect.X, 4.0f, std::max(4.0f, vp.x - w - 4.0f)) : rect.X;
+		while (capacity > 1 && height() > std::max(above, below)) --capacity;
+		const float h = std::min(height(), vp.y - 8.f);
+		const float w = std::min(vp.x - 8.f, ComputeDropdownWidth(ctx, options, icons, locate,
+			options.size() > capacity, searchable));
+		// The last resort is to overlap the trigger and omit the optional
+		// count. Never expose a cropped row as a selectable target.
+		const float minH = (searchable ? 36.f : 8.f) + (options.empty() ? 20.f : rowH);
+		if (w < 32.f || h < minH) return {};
+		const float x = std::clamp(rect.X, 4.0f, std::max(4.0f, vp.x - w - 4.0f));
 		float y = below < h && above > below ? rect.Y - h - 2.0f : rect.Y + rect.H + 2.0f;
-		if (vp.y > 16.0f) y = std::clamp(y, 4.0f, std::max(4.0f, vp.y - h - 4.0f));
+		y = std::clamp(y, 4.0f, std::max(4.0f, vp.y - h - 4.0f));
 		return { { x, y, w, h }, capacity };
 	}
 
@@ -1058,7 +1085,7 @@ namespace
 		const std::string_view strippedCurrent = StripAssetDisplaySuffix(current);
 		const bool currentLooksAsset = SplitAssetDisplayPath(strippedCurrent, cleanName, cleanDir)
 			|| GetAssetIconSpec(strippedCurrent, theme).Tag != nullptr;
-		const bool hasLocateBtn = (outRenderAssetIcons || outHasAssetPaths || currentLooksAsset) && !current.empty() && current != "(none)";
+		const bool hasLocateBtn = rect.W >= 72.f && rect.H >= 16.f && currentLooksAsset && !current.empty() && current != "(none)";
 		const float locateBtnW = hasLocateBtn ? 18.0f : 0.0f;
 		const float triggerW = hasLocateBtn ? std::max(0.0f, locateX - rect.X) : rect.W;
 		triggerPressed = ctx.RouteTarget(id, { rect.X, rect.Y, triggerW, rect.H },
@@ -1068,7 +1095,12 @@ namespace
 				{ locateX + 16.0f, rect.Y, rect.X + rect.W - locateX - 16.0f, rect.H },
 				"combo-arrow", WuiTargetIntent::Press).Pressed;
 		float textOffset = isSearchable ? 7.0f : 6.0f;
-		if (outRenderAssetIcons)
+		// The text takes priority over a decorative thumbnail. A narrow
+		// trigger must still leave room for both ends of an elided name.
+		constexpr float iconInset = 24.f;
+		const bool roomForIcon = outRenderAssetIcons && rect.H >= 16.f &&
+			rect.W - rightInset - locateBtnW - iconInset >= ctx.MeasureTextWidth("M…M", 15.f);
+		if (roomForIcon)
 		{
 			const std::string& iconPath = current.empty() ? rawTrigger : current;
 			const AssetIconSpec spec = GetAssetIconSpec(iconPath, theme);
@@ -1077,18 +1109,22 @@ namespace
 				constexpr float thumbSize = 16.0f;
 				DrawAssetMiniThumbnail(ctx, { rect.X + 4.0f, rect.Y + (rect.H - thumbSize) * 0.5f, thumbSize, thumbSize },
 					iconPath, spec, theme);
-				textOffset = thumbSize + 8.0f;
+				textOffset = iconInset;
 			}
 		}
-		const float valueBudget = std::max(10.0f, (rect.X + rect.W - rightInset - locateBtnW) - (rect.X + textOffset));
+		const float valueBudget = std::max(0.f, rect.W - rightInset - locateBtnW - textOffset);
 		std::string fName, fDir;
-		const std::string shownTrigger = SplitAssetDisplayPath(rawTrigger, fName, fDir)
-			? EllipsizeTailToWidth(ctx, fName, valueBudget, 15.0f)
-			: EllipsizeTailToWidth(ctx, triggerText, valueBudget, 15.0f);
-		ctx.Commands().push_back({ WuiDrawKind::Text, { rect.X + textOffset, rect.Y + (rect.H - 15.0f) * 0.5f, 0, 0 },
-			theme.Text, 0, 1.0f, shownTrigger, 15.0f, false });
+		const bool assetLabel = SplitAssetDisplayPath(rawTrigger, fName, fDir);
+		const std::string& shortName = assetLabel ? fName : triggerText;
+		const std::string shownTrigger = assetLabel ? SelectorAssetName(ctx, shortName, valueBudget, 15.f)
+			: SelectorText(ctx, shortName, valueBudget, 15.f);
+		if (valueBudget > 0.f && rect.H >= 15.f)
+			ctx.Commands().push_back({ WuiDrawKind::Text, { rect.X + textOffset, rect.Y + (rect.H - 15.0f) * 0.5f, 0, 0 },
+				theme.Text, 0, 1.0f, shownTrigger, 15.0f, false });
 
 		bool locateClicked = false;
+		if (!open && !triggerPressed && hovered && (currentLooksAsset || shortName != shownTrigger || !fDir.empty()))
+			Tooltip(ctx, rect, currentLooksAsset ? current : triggerText);
 		if (hasLocateBtn)
 		{
 			const WuiRect locateRect { locateX, rect.Y + (rect.H - 16.0f) * 0.5f, 16.0f, 16.0f };
@@ -1098,19 +1134,20 @@ namespace
 			const WuiColor iconCol = locHover ? theme.Accent : theme.TextMuted;
 			ctx.Commands().push_back({ WuiDrawKind::RectOutline, { lcx - lr, lcy - lr, lr * 2.0f, lr * 2.0f }, iconCol, lr, 1.2f });
 			LineSegment(ctx, { lcx + 2.2f, lcy + 2.2f }, { locateRect.X + 13.5f, locateRect.Y + 13.5f }, iconCol, 1.4f);
-			if (locHover) Tooltip(ctx, locateRect, LocalizeLiteral("Locate in Content Browser"));
-			const auto locate = ctx.RouteTarget(DerivedChildId(id, ".locate.", 0), locateRect,
+			const auto locateId = DerivedChildId(id, ".locate.", 0);
+			const auto locateTip = LocalizeLiteral("Locate in Content Browser");
+			RegisterAccessNode(locateId, "button", locateRect, locateTip, current, true, true, false, locateTip);
+			if (!open && locHover) Tooltip(ctx, locateRect, locateTip);
+			const auto locate = ctx.RouteTarget(locateId, locateRect,
 				"locate", WuiTargetIntent::Press, true, HashId(current.c_str()));
 			if (locate.Pressed) { locateClicked = true; LocateAssetWithHook(StripAssetDisplaySuffix(current)); ctx.ConsumePointerClick(); }
 		}
-		if (hovered && outHasAssetPaths && !current.empty())
-			Tooltip(ctx, rect, current);
-		if (isSearchable)
+		if (isSearchable && rect.W >= 20.f && rect.H >= 15.f)
 		{
 			ctx.Commands().push_back({ WuiDrawKind::Text, { rect.X + rect.W - 18.0f, rect.Y + (rect.H - 15.0f) * 0.5f, 0, 0 },
 				theme.TextMuted, 0, 1.0f, open ? "^" : "v", 14.0f, false });
 		}
-		else
+		else if (rect.W >= 14.f && rect.H >= 8.f)
 		{
 			const float cx = rect.X + rect.W - 12.0f, cy = rect.Y + rect.H * 0.5f - 3.0f;
 			ctx.Commands().push_back({ WuiDrawKind::Rect, { cx, cy, 7.0f, 1.5f }, theme.TextMuted, 1.0f });
@@ -1120,9 +1157,27 @@ namespace
 		return locateClicked;
 	}
 
+	// Keep the uncommitted keyboard choice separate from the bound selection.
+	// The search edit retains keyboard focus while the highlight moves.
+	int ComboCursor(WuiContext& ctx, WuiId id, bool reset, bool focused, int initial,
+		size_t count, size_t visible, float rowH, float& scroll)
+	{
+		auto& cursor = ctx.Persist<int>(id ^ 0x5A21u, -1);
+		if (reset || cursor >= static_cast<int>(count)) cursor = -1;
+		const int delta = focused ? int(ctx.WasKeyTriggered(KeyCodes::Down)) - int(ctx.WasKeyTriggered(KeyCodes::Up)) : 0;
+		if (!delta || !count || !visible) return cursor;
+		if (cursor < 0) cursor = initial;
+		if (cursor < 0 || cursor >= static_cast<int>(count))
+			cursor = delta > 0 ? 0 : static_cast<int>(count) - 1;
+		else cursor = std::clamp(cursor + delta, 0, static_cast<int>(count) - 1);
+		const float rowY = static_cast<float>(cursor) * rowH;
+		scroll = std::clamp(scroll, std::max(0.f, rowY - static_cast<float>(visible - 1) * rowH), rowY);
+		return cursor;
+	}
+
 	bool DrawComboPopupList(WuiContext& ctx, WuiId id, const WuiRect& panel, const WuiRect& listRect,
 		const std::vector<std::string>& options, const std::vector<int>& matches, int& selected,
-		float rowH, size_t visible, float& scroll, bool renderAssetIcons, bool hasAssetPaths,
+		float rowH, size_t visible, float& scroll, bool renderAssetIcons, int cursor,
 		bool registerItemA11y, const WuiTheme& theme)
 	{
 		bool changed = false;
@@ -1143,6 +1198,7 @@ namespace
 			const WuiRect item { listRect.X, listRect.Y + rowH * static_cast<float>(row), listRect.W, rowH };
 			const std::string localizedOption = LocalizeLiteral(options[optionIndex]);
 			const bool isSelected = (selected == optionIndex);
+			const bool highlighted = static_cast<int>(matchIndex) == cursor;
 			RegisterAccessNode(ComboOptionId(id, static_cast<size_t>(optionIndex)), "combo-option", item,
 				options[optionIndex], isSelected ? "true" : "false");
 			if (registerItemA11y)
@@ -1157,6 +1213,7 @@ namespace
 				WuiColor selCol = theme.Accent; selCol.A = 0.22f;
 				ctx.Commands().push_back({ WuiDrawKind::Rect, item, selCol, 2.0f });
 			}
+			if (highlighted) ctx.Commands().push_back({ WuiDrawKind::RectOutline, item, theme.FocusRing, 2.f, 1.f });
 			float itemTextOffset = 6.0f;
 			std::string optName, optDir;
 			const bool isAssetOpt = SplitAssetDisplayPath(options[optionIndex], optName, optDir);
@@ -1164,9 +1221,9 @@ namespace
 			const std::string_view strippedOpt = StripAssetDisplaySuffix(options[optionIndex]);
 			const bool optLooksAsset = isAssetOpt || SplitAssetDisplayPath(strippedOpt, cleanOptName, cleanOptDir)
 				|| GetAssetIconSpec(strippedOpt, theme).Tag != nullptr;
-			const bool itemCanLocate = (renderAssetIcons || optLooksAsset) && !options[optionIndex].empty() && options[optionIndex] != "(none)";
-			const float itemLocateW = (itemCanLocate && rowHover) ? 18.0f : 0.0f;
-			if (renderAssetIcons)
+			const bool itemCanLocate = item.W >= 72.f && optLooksAsset && !options[optionIndex].empty() && options[optionIndex] != "(none)";
+			const float itemLocateW = itemCanLocate ? 18.0f : 0.0f;
+			if (renderAssetIcons && item.W >= 64.f)
 			{
 				const AssetIconSpec spec = GetAssetIconSpec(options[optionIndex], theme);
 				if (spec.Tag)
@@ -1178,9 +1235,10 @@ namespace
 				}
 			}
 			const WuiRect textRect { item.X + itemTextOffset, item.Y,
-				std::max(10.0f, item.W - itemTextOffset - 6.0f - itemLocateW), item.H };
+				std::max(0.f, item.W - itemTextOffset - 6.0f - itemLocateW), item.H };
 			DrawComboOptionText(ctx, textRect, options[optionIndex], localizedOption, theme, isSelected);
-			if (rowHover && isAssetOpt) Tooltip(ctx, item, options[optionIndex]);
+			if (rowHover && (isAssetOpt || ctx.MeasureTextWidth(localizedOption, 15.f) > textRect.W))
+				Tooltip(ctx, item, isAssetOpt ? options[optionIndex] : localizedOption);
 			const auto option = ctx.RouteTarget(ComboOptionId(id, static_cast<size_t>(optionIndex)), item,
 				"combo-option", WuiTargetIntent::Activate, true, HashId(options[optionIndex].c_str()));
 			bool locHovered = false;
@@ -1223,6 +1281,19 @@ namespace
 }
 
 bool Combo(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::string& label, const std::vector<std::string>& options, int& selected, const WuiTheme& theme, const std::string& displayText, bool showAssetIcons){
+		return Combo(ctx, id, rect, label, options, selected, theme, displayText, showAssetIcons, SelectorUse::Property);
+	}
+
+bool Combo(WuiContext& ctx, WuiId id, const WuiRect& bounds, const std::string& label,
+	const std::vector<std::string>& options, int& selected, const WuiTheme& theme,
+	const std::string& displayText, bool showAssetIcons, SelectorUse use){
+		const WuiRect rect = SelectorRect(bounds, use);
+		if (rect.W <= 0.f || rect.H <= 0.f)
+		{
+			if (ctx.IsPopupOpen(id)) ctx.ClosePopup(id);
+			if (ctx.Focus() == id) ctx.SetFocus(0);
+			return false;
+		}
 		const bool focused = ctx.Focus() == id;
 		const std::string current = (selected >= 0 && selected < static_cast<int>(options.size())) ? options[selected] : std::string();
 		RegisterAccessNode(id, "combo", rect, label, current, true, true, focused);
@@ -1231,7 +1302,9 @@ bool Combo(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::string& la
 		bool triggerPressed = false;
 		const bool locateClicked = DrawComboTriggerCommon(ctx, id, rect, options, selected, theme, displayText, showAssetIcons, false, renderAssetIcons, hasAssetPaths, triggerPressed);
 
-		const bool keyToggle = focused && (ctx.WasKeyPressed(KeyCodes::Enter) || ctx.WasKeyPressed(KeyCodes::Space));
+		const bool open = ctx.IsPopupOpen(id);
+		const bool confirm = focused && open && ctx.WasKeyPressed(KeyCodes::Enter);
+		const bool keyToggle = focused && ((!open && ctx.WasKeyPressed(KeyCodes::Enter)) || ctx.WasKeyPressed(KeyCodes::Space));
 		if ((!locateClicked && triggerPressed) || keyToggle)
 		{
 			ctx.SetFocus(id);
@@ -1251,7 +1324,11 @@ bool Combo(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::string& la
 			const auto [panel, visible] = LayoutComboPopup(ctx, rect, options, rowH,
 				renderAssetIcons, renderAssetIcons || hasAssetPaths, false);
 			ctx.ClosePopupsOnOutsideClick({ id }, panel);
-			if (ctx.WasKeyPressed(KeyCodes::Escape)) ctx.ClosePopup(id);
+			if (panel.W <= 0.f || ctx.WasKeyPressed(KeyCodes::Escape))
+			{
+				ctx.ClosePopup(id);
+				ctx.SetFocus(id);
+			}
 			if (!ctx.IsPopupOpen(id)) return false;
 			std::vector<int> allMatches(options.size());
 			for (size_t i = 0; i < options.size(); ++i) allMatches[i] = static_cast<int>(i);
@@ -1259,9 +1336,18 @@ bool Combo(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::string& la
 			DrawPanelSurface(ctx, panel, theme);
 
 			float& scroll = ctx.Persist<float>(id ^ 0x5A1Du, 0.0f);
+			const int cursor = ComboCursor(ctx, id, !open, focused, selected, options.size(), visible, rowH, scroll);
+			if (confirm)
+			{
+				ctx.ClosePopup(id);
+				ctx.SetFocus(id);
+				if (cursor < 0 || selected == cursor) return false;
+				selected = cursor;
+				return true;
+			}
 			const WuiRect listRect { panel.X + 4.0f, panel.Y + 4.0f, panel.W - 8.0f - (scrollable ? 6.0f : 0.0f), rowH * static_cast<float>(visible) };
 			changed = DrawComboPopupList(ctx, id, panel, listRect, options, allMatches, selected, rowH, visible, scroll,
-				renderAssetIcons, hasAssetPaths, false, theme);
+				renderAssetIcons, cursor, false, theme);
 
 			if (ctx.IsPopupOpen(id)) { ctx.PushHoverBlocker(panel); ctx.RegisterOverlayRect(panel); }
 		}
@@ -1270,12 +1356,25 @@ bool Combo(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::string& la
 
 
 bool SearchableCombo(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::string& label, const std::vector<std::string>& options, int& selected, const WuiTheme& theme, const std::string& displayText, bool showAssetIcons){
+		return SearchableCombo(ctx, id, rect, label, options, selected, theme, displayText, showAssetIcons, SelectorUse::Property);
+	}
+
+bool SearchableCombo(WuiContext& ctx, WuiId id, const WuiRect& bounds, const std::string& label,
+	const std::vector<std::string>& options, int& selected, const WuiTheme& theme,
+	const std::string& displayText, bool showAssetIcons, SelectorUse use){
+		const WuiRect rect = SelectorRect(bounds, use);
+		const WuiId editId = id ^ 0x5A19u;
+		if (rect.W <= 0.f || rect.H <= 0.f)
+		{
+			if (ctx.IsPopupOpen(id)) ctx.ClosePopup(id);
+			if (ctx.Focus() == id || ctx.Focus() == editId) ctx.SetFocus(0);
+			return false;
+		}
 		const bool focused = ctx.Focus() == id;
 		const std::string current = (selected >= 0 && selected < static_cast<int>(options.size())) ? options[selected] : std::string();
 		RegisterAccessNode(id, "search-combo", rect, label, current, true, true, focused);
 		ctx.RegisterFocusable(id, rect);
 		const WuiId filterId = id ^ 0x5A17u;
-		const WuiId editId = id ^ 0x5A19u;
 		const bool open = ctx.IsPopupOpen(id);
 		bool renderAssetIcons = false, hasAssetPaths = false;
 		bool triggerPressed = false;
@@ -1307,7 +1406,11 @@ bool SearchableCombo(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::
 		const auto [panel, capacity] = LayoutComboPopup(ctx, rect, options, rowH,
 			renderAssetIcons, renderAssetIcons || hasAssetPaths, true);
 		ctx.ClosePopupsOnOutsideClick({ id }, panel);
-		if (ctx.WasKeyPressed(KeyCodes::Escape)) ctx.ClosePopup(id);
+		if (panel.W <= 0.f || ctx.WasKeyPressed(KeyCodes::Escape))
+		{
+			ctx.ClosePopup(id);
+			ctx.SetFocus(id);
+		}
 		if (!ctx.IsPopupOpen(id))
 		{
 			if (ctx.Focus() == editId) ctx.SetFocus(0);
@@ -1341,21 +1444,23 @@ bool SearchableCombo(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::
 			if (haystack.find(needle) != std::string::npos) matches.push_back(i);
 		}
 
+		const size_t visible = std::min(matches.size(), capacity);
+		const int cursor = ComboCursor(ctx, id, !open || previousFilter != filter, ctx.Focus() == editId,
+			0, matches.size(), visible, rowH, scroll);
 		if (submitted)
 		{
 			ctx.ClosePopup(id);
 			ctx.SetFocus(id);
 			if (matches.empty()) return false;
-			selected = matches.front();
+			selected = matches[static_cast<size_t>(std::max(0, cursor))];
 			return true;
 		}
-		const size_t visible = std::min(matches.size(), capacity);
 		const bool scrollable = matches.size() > visible;
 		const WuiRect listRect { panel.X + 4.0f, panel.Y + 30.0f, panel.W - 8.0f - (scrollable ? 6.0f : 0.0f), rowH * static_cast<float>(visible) };
 		const bool changed = DrawComboPopupList(ctx, id, panel, listRect, options, matches, selected, rowH, visible, scroll,
-			renderAssetIcons, hasAssetPaths, true, theme);
+			renderAssetIcons, cursor, true, theme);
 
-		if (visible < matches.size() && !changed)
+		if (visible < matches.size() && !changed && panel.H >= listRect.H + 56.f)
 		{
 			const std::string countMsg = TrFormat("wui.combo.showing_count",
 				"Showing {shown} / {total} (wheel or type to filter)",
@@ -1365,7 +1470,7 @@ bool SearchableCombo(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::
 		}
 		if (matches.empty())
 			ctx.Commands().push_back({ WuiDrawKind::Text, { panel.X + 6.0f, panel.Y + 34.0f, 0, 0 },
-				theme.TextMuted, 0, 1.0f, Tr("wui.combo.no_matches", "(no matches)"), 13.0f, false });
+				theme.TextMuted, 0, 1.0f, SelectorText(ctx, Tr("wui.combo.no_matches", "(no matches)"), panel.W - 12.f, 13.f), 13.0f, false });
 
 		if (ctx.IsPopupOpen(id)) { ctx.PushHoverBlocker(panel); ctx.RegisterOverlayRect(panel); }
 		return changed;

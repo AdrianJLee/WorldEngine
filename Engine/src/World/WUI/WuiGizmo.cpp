@@ -235,23 +235,27 @@ namespace World::Wui
 			}
 		}
 
-		static bool dragging = false;
+		struct DragState
+		{
+			bool dragging = false;
+			int activeAxis = -1;
+			glm::vec2 startMouse {};
+			glm::vec2 startAxisScreen[3] = {};
+			glm::vec2 startCenter {};
+			glm::vec3 startLocation {};
+			glm::vec3 startScale {};
+			glm::vec3 startEuler {};
+			float startPointerAngle = 0.0f;
+			glm::quat startRotationQuat { 1.0f, 0.0f, 0.0f, 0.0f };
+			glm::vec3 rotatePlaneReference { 1.0f, 0.0f, 0.0f };
+			float rotateSign = 1.0f;
+			glm::vec3 translatePlaneNormal { 0.0f, 1.0f, 0.0f };
+			glm::vec3 translateStartHit { 0.0f };
+		};
+		auto& drag = ctx.Persist<DragState>(HashId("gizmo.drag.transform"), {});
 		if (!allowManipulation || !ctx.Input().MouseDown[0] || ctx.Input().MouseClicked[0])
-			dragging = false;
+			drag.dragging = false;
 		if (!allowManipulation) return false;
-		static int activeAxis = -1;
-		static glm::vec2 startMouse {};
-		static glm::vec2 startAxisScreen[3] = {};
-		static glm::vec2 startCenter {};
-		static glm::vec3 startLocation {};
-		static glm::vec3 startScale {};
-		static glm::vec3 startEuler {};
-		static float startPointerAngle = 0.0f;
-		static glm::quat startRotationQuat { 1.0f, 0.0f, 0.0f, 0.0f };
-		static glm::vec3 rotatePlaneReference { 1.0f, 0.0f, 0.0f };
-		static float rotateSign = 1.0f;
-		static glm::vec3 translatePlaneNormal { 0.0f, 1.0f, 0.0f };
-		static glm::vec3 translateStartHit { 0.0f };
 
 		const auto screenRay = [&](const glm::vec2& screen, glm::vec3* origin, glm::vec3* direction)
 		{
@@ -277,7 +281,7 @@ namespace World::Wui
 			return true;
 		};
 
-		if (!dragging && ctx.Input().MouseClicked[0] && ctx.IsHovered(viewport))
+		if (!drag.dragging && ctx.Input().MouseClicked[0] && ctx.IsHovered(viewport))
 		{
 			int picked = hoveredAxis;
 			if (picked < 0 && operation == GizmoOperation::Rotate)
@@ -292,120 +296,120 @@ namespace World::Wui
 
 			if (picked != -1)
 			{
-				dragging = true;
-				activeAxis = picked;
-				startMouse = mouse;
-				startCenter = center;
+				drag.dragging = true;
+				drag.activeAxis = picked;
+				drag.startMouse = mouse;
+				drag.startCenter = center;
 				for (int i = 0; i < 3; ++i)
-					startAxisScreen[i] = axisScreen[i];
-				startLocation = transform.Location;
-				startScale = transform.Scale;
-				startEuler = transform.GetEulerAngles();
-				startPointerAngle = std::atan2(mouse.y - startCenter.y, mouse.x - startCenter.x);
-				rotateSign = (activeAxis >= 0 && activeAxis < 3
-					&& glm::dot(axisWorld[activeAxis], -camera.Forward) > 0.0f) ? -1.0f : 1.0f;
-				if (operation == GizmoOperation::Rotate && activeAxis >= 0 && activeAxis < 3)
+					drag.startAxisScreen[i] = axisScreen[i];
+				drag.startLocation = transform.Location;
+				drag.startScale = transform.Scale;
+				drag.startEuler = transform.GetEulerAngles();
+				drag.startPointerAngle = std::atan2(mouse.y - drag.startCenter.y, mouse.x - drag.startCenter.x);
+				drag.rotateSign = (drag.activeAxis >= 0 && drag.activeAxis < 3
+					&& glm::dot(axisWorld[drag.activeAxis], -camera.Forward) > 0.0f) ? -1.0f : 1.0f;
+				if (operation == GizmoOperation::Rotate && drag.activeAxis >= 0 && drag.activeAxis < 3)
 				{
-					startRotationQuat = transform.Rotation;
+					drag.startRotationQuat = transform.Rotation;
 					glm::vec3 rayOrigin {}, rayDirection {}, hit {};
 					if (screenRay(mouse, &rayOrigin, &rayDirection)
-						&& intersectPlane(rayOrigin, rayDirection, startLocation, axisWorld[activeAxis], &hit))
+						&& intersectPlane(rayOrigin, rayDirection, drag.startLocation, axisWorld[drag.activeAxis], &hit))
 					{
-						const glm::vec3 offset = hit - startLocation;
+						const glm::vec3 offset = hit - drag.startLocation;
 						if (glm::length(offset) > 1e-4f)
-							rotatePlaneReference = glm::normalize(offset);
+							drag.rotatePlaneReference = glm::normalize(offset);
 					}
 				}
-				else if (operation == GizmoOperation::Translate && activeAxis >= 0 && activeAxis < 3)
+				else if (operation == GizmoOperation::Translate && drag.activeAxis >= 0 && drag.activeAxis < 3)
 				{
-					glm::vec3 v = glm::cross(axisWorld[activeAxis], camera.Forward);
+					glm::vec3 v = glm::cross(axisWorld[drag.activeAxis], camera.Forward);
 					if (glm::dot(v, v) < 1e-5f)
-						v = glm::cross(axisWorld[activeAxis], camera.Up);
+						v = glm::cross(axisWorld[drag.activeAxis], camera.Up);
 					if (glm::dot(v, v) < 1e-5f)
-						v = glm::cross(axisWorld[activeAxis], camera.Right);
-					translatePlaneNormal = glm::normalize(glm::cross(v, axisWorld[activeAxis]));
+						v = glm::cross(axisWorld[drag.activeAxis], camera.Right);
+					drag.translatePlaneNormal = glm::normalize(glm::cross(v, axisWorld[drag.activeAxis]));
 
 					glm::vec3 rayOrigin {}, rayDirection {}, hit {};
 					if (screenRay(mouse, &rayOrigin, &rayDirection)
-						&& intersectPlane(rayOrigin, rayDirection, startLocation, translatePlaneNormal, &hit))
+						&& intersectPlane(rayOrigin, rayDirection, drag.startLocation, drag.translatePlaneNormal, &hit))
 					{
-						translateStartHit = hit;
+						drag.translateStartHit = hit;
 					}
 					else
 					{
-						translateStartHit = startLocation;
+						drag.translateStartHit = drag.startLocation;
 					}
 				}
 			}
 		}
 
-		if (dragging && ctx.Input().MouseDown[0])
+		if (drag.dragging && ctx.Input().MouseDown[0])
 		{
-			const glm::vec2 delta = mouse - startMouse;
+			const glm::vec2 delta = mouse - drag.startMouse;
 			const float worldPerPixel = WorldPerPixel(camera, viewport);
 
-			if (operation == GizmoOperation::Translate && activeAxis >= 0 && activeAxis < 3)
+			if (operation == GizmoOperation::Translate && drag.activeAxis >= 0 && drag.activeAxis < 3)
 			{
 				glm::vec3 rayOrigin {}, rayDirection {}, currentHit {};
 				if (screenRay(mouse, &rayOrigin, &rayDirection)
-					&& intersectPlane(rayOrigin, rayDirection, startLocation, translatePlaneNormal, &currentHit))
+					&& intersectPlane(rayOrigin, rayDirection, drag.startLocation, drag.translatePlaneNormal, &currentHit))
 				{
-					const float axisOffset = glm::dot(currentHit - translateStartHit, axisWorld[activeAxis]);
-					transform.Location = startLocation + axisWorld[activeAxis] * axisOffset;
+					const float axisOffset = glm::dot(currentHit - drag.translateStartHit, axisWorld[drag.activeAxis]);
+					transform.Location = drag.startLocation + axisWorld[drag.activeAxis] * axisOffset;
 				}
 				else
 				{
 					const float depth = camera.IsOrthographic
 						? std::max(0.0001f, camera.OrthographicSize)
-						: std::max(0.05f, glm::dot(startLocation - camera.Position, camera.Forward));
+						: std::max(0.05f, glm::dot(drag.startLocation - camera.Position, camera.Forward));
 					const float wpp = 2.0f * depth * std::tan(glm::radians(camera.FovDegrees) * 0.5f) / std::max(1.0f, viewport.H);
-					const float pixels = glm::dot(delta, startAxisScreen[activeAxis]);
-					transform.Location = startLocation + axisWorld[activeAxis] * (pixels * wpp);
+					const float pixels = glm::dot(delta, drag.startAxisScreen[drag.activeAxis]);
+					transform.Location = drag.startLocation + axisWorld[drag.activeAxis] * (pixels * wpp);
 				}
 			}
 			else if (operation == GizmoOperation::Scale)
 			{
 				float drive = 0.0f;
-				if (activeAxis >= 0 && activeAxis < 3)
+				if (drag.activeAxis >= 0 && drag.activeAxis < 3)
 				{
-					const glm::vec2 axisDirection = startAxisScreen[activeAxis];
+					const glm::vec2 axisDirection = drag.startAxisScreen[drag.activeAxis];
 					const float axisLength = glm::length(axisDirection);
 					if (axisLength > 0.3f)
 						drive = glm::dot(delta, axisDirection / axisLength);
 					else
-						drive = glm::length(mouse - startCenter) - glm::length(startMouse - startCenter);
+						drive = glm::length(mouse - drag.startCenter) - glm::length(drag.startMouse - drag.startCenter);
 				}
 				else
 				{
 					drive = delta.x - delta.y;
 				}
 				const float amount = 1.0f + drive * 0.006f;
-				if (activeAxis == 0)
-					transform.Scale.x = std::max(0.01f, startScale.x * amount);
-				else if (activeAxis == 1)
-					transform.Scale.y = std::max(0.01f, startScale.y * amount);
-				else if (activeAxis == 2)
-					transform.Scale.z = std::max(0.01f, startScale.z * amount);
+				if (drag.activeAxis == 0)
+					transform.Scale.x = std::max(0.01f, drag.startScale.x * amount);
+				else if (drag.activeAxis == 1)
+					transform.Scale.y = std::max(0.01f, drag.startScale.y * amount);
+				else if (drag.activeAxis == 2)
+					transform.Scale.z = std::max(0.01f, drag.startScale.z * amount);
 				else
-					transform.Scale = glm::max(startScale * amount, glm::vec3(0.01f));
+					transform.Scale = glm::max(drag.startScale * amount, glm::vec3(0.01f));
 			}
 			else if (operation == GizmoOperation::Rotate)
 			{
 				glm::vec3 rayOrigin {}, rayDirection {}, hit {};
-				if (activeAxis >= 0 && activeAxis < 3
+				if (drag.activeAxis >= 0 && drag.activeAxis < 3
 					&& screenRay(mouse, &rayOrigin, &rayDirection)
-					&& intersectPlane(rayOrigin, rayDirection, startLocation, axisWorld[activeAxis], &hit))
+					&& intersectPlane(rayOrigin, rayDirection, drag.startLocation, axisWorld[drag.activeAxis], &hit))
 				{
-					const glm::vec3 current = hit - startLocation;
+					const glm::vec3 current = hit - drag.startLocation;
 					if (glm::length(current) > 1e-4f)
 					{
 						const glm::vec3 currentNormalized = glm::normalize(current);
-						const glm::vec3 axis = axisWorld[activeAxis];
+						const glm::vec3 axis = axisWorld[drag.activeAxis];
 						const float angle = std::atan2(
-							glm::dot(glm::cross(rotatePlaneReference, currentNormalized), axis),
-							glm::dot(rotatePlaneReference, currentNormalized));
+							glm::dot(glm::cross(drag.rotatePlaneReference, currentNormalized), axis),
+							glm::dot(drag.rotatePlaneReference, currentNormalized));
 						const glm::quat delta = glm::angleAxis(angle, axis);
-						transform.SetRotationQuat(delta * startRotationQuat);
+						transform.SetRotationQuat(delta * drag.startRotationQuat);
 						transform.RecalculateTransform();
 					}
 				}
@@ -415,14 +419,14 @@ namespace World::Wui
 				transform.RecalculateTransform();
 		}
 
-		if (dragging && ctx.Input().MouseReleased[0])
-			dragging = false;
+		if (drag.dragging && ctx.Input().MouseReleased[0])
+			drag.dragging = false;
 
 		const bool hoveringHandle = hoveredAxis >= 0
 			|| hoveredRing >= 0
 			|| (operation == GizmoOperation::Scale && glm::length(mouse - center) <= kArrowSize)
 			|| (operation == GizmoOperation::Rotate && glm::length(mouse - center) <= kArrowSize);
-		return dragging || (hoveringHandle && ctx.IsHovered(viewport));
+		return drag.dragging || (hoveringHandle && ctx.IsHovered(viewport));
 	}
 
 	// =========================================================================
@@ -495,27 +499,31 @@ namespace World::Wui
 
 		PushBox(ctx, sPivot, (hovered == 8) ? theme.Accent : theme.Warning, 7.0f);
 
-		static bool s_RectDragging = false;
-		if (!allowManipulation || !ctx.Input().MouseDown[0] || ctx.Input().MouseClicked[0])
-			s_RectDragging = false;
-		if (!allowManipulation) return false;
-		static int s_RectActiveHandle = -1;
-		static glm::vec2 s_RectStartMouse {};
-		static glm::vec3 s_RectStartScale {};
-		static glm::vec2 s_RectStartPivot {};
-
-		if (!s_RectDragging && ctx.Input().MouseClicked[0] && ctx.IsHovered(viewport) && hovered >= 0)
+		struct DragState
 		{
-			s_RectDragging = true;
-			s_RectActiveHandle = hovered;
-			s_RectStartMouse = mouse;
-			s_RectStartScale = transform.Scale;
-			s_RectStartPivot = pivot;
+			bool rectDragging = false;
+			int rectActiveHandle = -1;
+			glm::vec2 rectStartMouse {};
+			glm::vec3 rectStartScale {};
+			glm::vec2 rectStartPivot {};
+		};
+		auto& drag = ctx.Persist<DragState>(HashId("gizmo.drag.rect"), {});
+		if (!allowManipulation || !ctx.Input().MouseDown[0] || ctx.Input().MouseClicked[0])
+			drag.rectDragging = false;
+		if (!allowManipulation) return false;
+
+		if (!drag.rectDragging && ctx.Input().MouseClicked[0] && ctx.IsHovered(viewport) && hovered >= 0)
+		{
+			drag.rectDragging = true;
+			drag.rectActiveHandle = hovered;
+			drag.rectStartMouse = mouse;
+			drag.rectStartScale = transform.Scale;
+			drag.rectStartPivot = pivot;
 		}
 
-		if (s_RectDragging && ctx.Input().MouseDown[0])
+		if (drag.rectDragging && ctx.Input().MouseDown[0])
 		{
-			const glm::vec2 mouseDelta = mouse - s_RectStartMouse;
+			const glm::vec2 mouseDelta = mouse - drag.rectStartMouse;
 			const float wpp = WorldPerPixel(camera, viewport);
 			const glm::vec3 worldMove = camera.Right * (mouseDelta.x * wpp) - camera.Up * (mouseDelta.y * wpp);
 			const glm::vec3 localAxisX = glm::normalize(rot * glm::vec3(1.0f, 0.0f, 0.0f));
@@ -523,10 +531,10 @@ namespace World::Wui
 			const float localDx = glm::dot(worldMove, localAxisX);
 			const float localDy = glm::dot(worldMove, localAxisY);
 
-			if (s_RectActiveHandle == 8)
+			if (drag.rectActiveHandle == 8)
 			{
-				float newPx = std::clamp(s_RectStartPivot.x + localDx / std::max(0.01f, size.x * transform.Scale.x), 0.0f, 1.0f);
-				float newPy = std::clamp(s_RectStartPivot.y + localDy / std::max(0.01f, size.y * transform.Scale.y), 0.0f, 1.0f);
+				float newPx = std::clamp(drag.rectStartPivot.x + localDx / std::max(0.01f, size.x * transform.Scale.x), 0.0f, 1.0f);
+				float newPy = std::clamp(drag.rectStartPivot.y + localDy / std::max(0.01f, size.y * transform.Scale.y), 0.0f, 1.0f);
 				if (ctx.Input().Ctrl)
 				{
 					auto snap = [](float v) {
@@ -544,53 +552,53 @@ namespace World::Wui
 				const float dx = localDx / std::max(0.01f, size.x);
 				const float dy = localDy / std::max(0.01f, size.y);
 
-				if (s_RectActiveHandle == 2) // TR
+				if (drag.rectActiveHandle == 2) // TR
 				{
-					transform.Scale.x = std::max(0.01f, s_RectStartScale.x + dx);
-					transform.Scale.y = std::max(0.01f, s_RectStartScale.y + dy);
+					transform.Scale.x = std::max(0.01f, drag.rectStartScale.x + dx);
+					transform.Scale.y = std::max(0.01f, drag.rectStartScale.y + dy);
 				}
-				else if (s_RectActiveHandle == 0) // BL
+				else if (drag.rectActiveHandle == 0) // BL
 				{
-					transform.Scale.x = std::max(0.01f, s_RectStartScale.x - dx);
-					transform.Scale.y = std::max(0.01f, s_RectStartScale.y - dy);
+					transform.Scale.x = std::max(0.01f, drag.rectStartScale.x - dx);
+					transform.Scale.y = std::max(0.01f, drag.rectStartScale.y - dy);
 				}
-				else if (s_RectActiveHandle == 1) // BR
+				else if (drag.rectActiveHandle == 1) // BR
 				{
-					transform.Scale.x = std::max(0.01f, s_RectStartScale.x + dx);
-					transform.Scale.y = std::max(0.01f, s_RectStartScale.y - dy);
+					transform.Scale.x = std::max(0.01f, drag.rectStartScale.x + dx);
+					transform.Scale.y = std::max(0.01f, drag.rectStartScale.y - dy);
 				}
-				else if (s_RectActiveHandle == 3) // TL
+				else if (drag.rectActiveHandle == 3) // TL
 				{
-					transform.Scale.x = std::max(0.01f, s_RectStartScale.x - dx);
-					transform.Scale.y = std::max(0.01f, s_RectStartScale.y + dy);
+					transform.Scale.x = std::max(0.01f, drag.rectStartScale.x - dx);
+					transform.Scale.y = std::max(0.01f, drag.rectStartScale.y + dy);
 				}
-				else if (s_RectActiveHandle == 5) // Right
+				else if (drag.rectActiveHandle == 5) // Right
 				{
-					transform.Scale.x = std::max(0.01f, s_RectStartScale.x + dx);
+					transform.Scale.x = std::max(0.01f, drag.rectStartScale.x + dx);
 				}
-				else if (s_RectActiveHandle == 4) // Left
+				else if (drag.rectActiveHandle == 4) // Left
 				{
-					transform.Scale.x = std::max(0.01f, s_RectStartScale.x - dx);
+					transform.Scale.x = std::max(0.01f, drag.rectStartScale.x - dx);
 				}
-				else if (s_RectActiveHandle == 7) // Top
+				else if (drag.rectActiveHandle == 7) // Top
 				{
-					transform.Scale.y = std::max(0.01f, s_RectStartScale.y + dy);
+					transform.Scale.y = std::max(0.01f, drag.rectStartScale.y + dy);
 				}
-				else if (s_RectActiveHandle == 6) // Bottom
+				else if (drag.rectActiveHandle == 6) // Bottom
 				{
-					transform.Scale.y = std::max(0.01f, s_RectStartScale.y - dy);
+					transform.Scale.y = std::max(0.01f, drag.rectStartScale.y - dy);
 				}
 				transform.RecalculateTransform();
 			}
 		}
 
-		if (s_RectDragging && ctx.Input().MouseReleased[0])
+		if (drag.rectDragging && ctx.Input().MouseReleased[0])
 		{
-			s_RectDragging = false;
-			s_RectActiveHandle = -1;
+			drag.rectDragging = false;
+			drag.rectActiveHandle = -1;
 		}
 
-		return s_RectDragging || (hovered >= 0 && ctx.IsHovered(viewport));
+		return drag.rectDragging || (hovered >= 0 && ctx.IsHovered(viewport));
 	}
 
 	// =========================================================================
@@ -645,62 +653,66 @@ namespace World::Wui
 			PushBox(ctx, handles[i], (hovered == i) ? theme.Accent : colGreen, 7.0f);
 		PushBox(ctx, sCenter, (hovered == 4) ? theme.Accent : theme.Warning, 6.0f);
 
-		static bool s_BoxDragging = false;
-		if (!allowManipulation || !ctx.Input().MouseDown[0] || ctx.Input().MouseClicked[0])
-			s_BoxDragging = false;
-		if (!allowManipulation) return false;
-		static int s_BoxActiveHandle = -1;
-		static glm::vec2 s_BoxStartMouse {};
-		static glm::vec2 s_BoxStartSize {};
-		static glm::vec2 s_BoxStartOffset {};
-
-		if (!s_BoxDragging && ctx.Input().MouseClicked[0] && ctx.IsHovered(viewport) && hovered >= 0)
+		struct DragState
 		{
-			s_BoxDragging = true;
-			s_BoxActiveHandle = hovered;
-			s_BoxStartMouse = mouse;
-			s_BoxStartSize = size;
-			s_BoxStartOffset = offset;
+			bool boxDragging = false;
+			int boxActiveHandle = -1;
+			glm::vec2 boxStartMouse {};
+			glm::vec2 boxStartSize {};
+			glm::vec2 boxStartOffset {};
+		};
+		auto& drag = ctx.Persist<DragState>(HashId("gizmo.drag.box"), {});
+		if (!allowManipulation || !ctx.Input().MouseDown[0] || ctx.Input().MouseClicked[0])
+			drag.boxDragging = false;
+		if (!allowManipulation) return false;
+
+		if (!drag.boxDragging && ctx.Input().MouseClicked[0] && ctx.IsHovered(viewport) && hovered >= 0)
+		{
+			drag.boxDragging = true;
+			drag.boxActiveHandle = hovered;
+			drag.boxStartMouse = mouse;
+			drag.boxStartSize = size;
+			drag.boxStartOffset = offset;
 		}
 
-		if (s_BoxDragging && ctx.Input().MouseDown[0])
+		if (drag.boxDragging && ctx.Input().MouseDown[0])
 		{
-			const glm::vec2 mouseDelta = mouse - s_BoxStartMouse;
+			const glm::vec2 mouseDelta = mouse - drag.boxStartMouse;
 			const float wpp = WorldPerPixel(camera, viewport);
 			const glm::vec2 worldDelta = mouseDelta * wpp;
 			const float sx = std::max(0.001f, std::abs(transform.Scale.x));
 			const float sy = std::max(0.001f, std::abs(transform.Scale.y));
 
-			if (s_BoxActiveHandle == 4)
+			if (drag.boxActiveHandle == 4)
 			{
-				offset.x = s_BoxStartOffset.x + worldDelta.x / sx;
-				offset.y = s_BoxStartOffset.y - worldDelta.y / sy;
+				offset.x = drag.boxStartOffset.x + worldDelta.x / sx;
+				offset.y = drag.boxStartOffset.y - worldDelta.y / sy;
 			}
-			else if (s_BoxActiveHandle == 1) // Right
+			else if (drag.boxActiveHandle == 1) // Right
 			{
-				size.x = std::max(0.05f, s_BoxStartSize.x + (worldDelta.x * 2.0f) / sx);
+				size.x = std::max(0.05f, drag.boxStartSize.x + (worldDelta.x * 2.0f) / sx);
 			}
-			else if (s_BoxActiveHandle == 0) // Left
+			else if (drag.boxActiveHandle == 0) // Left
 			{
-				size.x = std::max(0.05f, s_BoxStartSize.x - (worldDelta.x * 2.0f) / sx);
+				size.x = std::max(0.05f, drag.boxStartSize.x - (worldDelta.x * 2.0f) / sx);
 			}
-			else if (s_BoxActiveHandle == 3) // Top
+			else if (drag.boxActiveHandle == 3) // Top
 			{
-				size.y = std::max(0.05f, s_BoxStartSize.y - (worldDelta.y * 2.0f) / sy);
+				size.y = std::max(0.05f, drag.boxStartSize.y - (worldDelta.y * 2.0f) / sy);
 			}
-			else if (s_BoxActiveHandle == 2) // Bottom
+			else if (drag.boxActiveHandle == 2) // Bottom
 			{
-				size.y = std::max(0.05f, s_BoxStartSize.y + (worldDelta.y * 2.0f) / sy);
+				size.y = std::max(0.05f, drag.boxStartSize.y + (worldDelta.y * 2.0f) / sy);
 			}
 		}
 
-		if (s_BoxDragging && ctx.Input().MouseReleased[0])
+		if (drag.boxDragging && ctx.Input().MouseReleased[0])
 		{
-			s_BoxDragging = false;
-			s_BoxActiveHandle = -1;
+			drag.boxDragging = false;
+			drag.boxActiveHandle = -1;
 		}
 
-		return s_BoxDragging || (hovered >= 0 && ctx.IsHovered(viewport));
+		return drag.boxDragging || (hovered >= 0 && ctx.IsHovered(viewport));
 	}
 
 	// =========================================================================
@@ -754,61 +766,65 @@ namespace World::Wui
 			PushBox(ctx, handles[i], (hovered == i) ? theme.Accent : colGreen, 7.0f);
 		PushBox(ctx, sCenter, (hovered == 4) ? theme.Accent : theme.Warning, 6.0f);
 
-		static bool s_CircleDragging = false;
-		if (!allowManipulation || !ctx.Input().MouseDown[0] || ctx.Input().MouseClicked[0])
-			s_CircleDragging = false;
-		if (!allowManipulation) return false;
-		static int s_CircleActiveHandle = -1;
-		static glm::vec2 s_CircleStartMouse {};
-		static float s_CircleStartRadius = 0.5f;
-		static glm::vec2 s_CircleStartOffset {};
-
-		if (!s_CircleDragging && ctx.Input().MouseClicked[0] && ctx.IsHovered(viewport) && hovered >= 0)
+		struct DragState
 		{
-			s_CircleDragging = true;
-			s_CircleActiveHandle = hovered;
-			s_CircleStartMouse = mouse;
-			s_CircleStartRadius = radius;
-			s_CircleStartOffset = offset;
+			bool circleDragging = false;
+			int circleActiveHandle = -1;
+			glm::vec2 circleStartMouse {};
+			float circleStartRadius = 0.5f;
+			glm::vec2 circleStartOffset {};
+		};
+		auto& drag = ctx.Persist<DragState>(HashId("gizmo.drag.circle"), {});
+		if (!allowManipulation || !ctx.Input().MouseDown[0] || ctx.Input().MouseClicked[0])
+			drag.circleDragging = false;
+		if (!allowManipulation) return false;
+
+		if (!drag.circleDragging && ctx.Input().MouseClicked[0] && ctx.IsHovered(viewport) && hovered >= 0)
+		{
+			drag.circleDragging = true;
+			drag.circleActiveHandle = hovered;
+			drag.circleStartMouse = mouse;
+			drag.circleStartRadius = radius;
+			drag.circleStartOffset = offset;
 		}
 
-		if (s_CircleDragging && ctx.Input().MouseDown[0])
+		if (drag.circleDragging && ctx.Input().MouseDown[0])
 		{
-			const glm::vec2 mouseDelta = mouse - s_CircleStartMouse;
+			const glm::vec2 mouseDelta = mouse - drag.circleStartMouse;
 			const float wpp = WorldPerPixel(camera, viewport);
 			const glm::vec2 worldDelta = mouseDelta * wpp;
 			const float s = std::max(0.001f, std::max(std::abs(transform.Scale.x), std::abs(transform.Scale.y)));
 
-			if (s_CircleActiveHandle == 4)
+			if (drag.circleActiveHandle == 4)
 			{
-				offset.x = s_CircleStartOffset.x + worldDelta.x / s;
-				offset.y = s_CircleStartOffset.y - worldDelta.y / s;
+				offset.x = drag.circleStartOffset.x + worldDelta.x / s;
+				offset.y = drag.circleStartOffset.y - worldDelta.y / s;
 			}
-			else if (s_CircleActiveHandle == 0) // Right
+			else if (drag.circleActiveHandle == 0) // Right
 			{
-				radius = std::max(0.05f, s_CircleStartRadius + worldDelta.x / s);
+				radius = std::max(0.05f, drag.circleStartRadius + worldDelta.x / s);
 			}
-			else if (s_CircleActiveHandle == 1) // Top
+			else if (drag.circleActiveHandle == 1) // Top
 			{
-				radius = std::max(0.05f, s_CircleStartRadius - worldDelta.y / s);
+				radius = std::max(0.05f, drag.circleStartRadius - worldDelta.y / s);
 			}
-			else if (s_CircleActiveHandle == 2) // Left
+			else if (drag.circleActiveHandle == 2) // Left
 			{
-				radius = std::max(0.05f, s_CircleStartRadius - worldDelta.x / s);
+				radius = std::max(0.05f, drag.circleStartRadius - worldDelta.x / s);
 			}
-			else if (s_CircleActiveHandle == 3) // Bottom
+			else if (drag.circleActiveHandle == 3) // Bottom
 			{
-				radius = std::max(0.05f, s_CircleStartRadius + worldDelta.y / s);
+				radius = std::max(0.05f, drag.circleStartRadius + worldDelta.y / s);
 			}
 		}
 
-		if (s_CircleDragging && ctx.Input().MouseReleased[0])
+		if (drag.circleDragging && ctx.Input().MouseReleased[0])
 		{
-			s_CircleDragging = false;
-			s_CircleActiveHandle = -1;
+			drag.circleDragging = false;
+			drag.circleActiveHandle = -1;
 		}
 
-		return s_CircleDragging || (hovered >= 0 && ctx.IsHovered(viewport));
+		return drag.circleDragging || (hovered >= 0 && ctx.IsHovered(viewport));
 	}
 
 	// =========================================================================
@@ -892,72 +908,76 @@ namespace World::Wui
 			PushBox(ctx, handles[i], (hovered == i) ? theme.Accent : colGreen, 7.0f);
 		PushBox(ctx, sCenter, (hovered == 4) ? theme.Accent : theme.Warning, 6.0f);
 
-		static bool s_CapDragging = false;
-		if (!allowManipulation || !ctx.Input().MouseDown[0] || ctx.Input().MouseClicked[0])
-			s_CapDragging = false;
-		if (!allowManipulation) return false;
-		static int s_CapActiveHandle = -1;
-		static glm::vec2 s_CapStartMouse {};
-		static float s_CapStartLength = 1.0f;
-		static float s_CapStartRadius = 0.5f;
-		static glm::vec2 s_CapStartOffset {};
-
-		if (!s_CapDragging && ctx.Input().MouseClicked[0] && ctx.IsHovered(viewport) && hovered >= 0)
+		struct DragState
 		{
-			s_CapDragging = true;
-			s_CapActiveHandle = hovered;
-			s_CapStartMouse = mouse;
-			s_CapStartLength = length;
-			s_CapStartRadius = radius;
-			s_CapStartOffset = offset;
+			bool capDragging = false;
+			int capActiveHandle = -1;
+			glm::vec2 capStartMouse {};
+			float capStartLength = 1.0f;
+			float capStartRadius = 0.5f;
+			glm::vec2 capStartOffset {};
+		};
+		auto& drag = ctx.Persist<DragState>(HashId("gizmo.drag.capsule"), {});
+		if (!allowManipulation || !ctx.Input().MouseDown[0] || ctx.Input().MouseClicked[0])
+			drag.capDragging = false;
+		if (!allowManipulation) return false;
+
+		if (!drag.capDragging && ctx.Input().MouseClicked[0] && ctx.IsHovered(viewport) && hovered >= 0)
+		{
+			drag.capDragging = true;
+			drag.capActiveHandle = hovered;
+			drag.capStartMouse = mouse;
+			drag.capStartLength = length;
+			drag.capStartRadius = radius;
+			drag.capStartOffset = offset;
 		}
 
-		if (s_CapDragging && ctx.Input().MouseDown[0])
+		if (drag.capDragging && ctx.Input().MouseDown[0])
 		{
-			const glm::vec2 mouseDelta = mouse - s_CapStartMouse;
+			const glm::vec2 mouseDelta = mouse - drag.capStartMouse;
 			const float wpp = WorldPerPixel(camera, viewport);
 			const glm::vec2 worldDelta = mouseDelta * wpp;
 
-			if (s_CapActiveHandle == 4)
+			if (drag.capActiveHandle == 4)
 			{
-				offset.x = s_CapStartOffset.x + worldDelta.x / s;
-				offset.y = s_CapStartOffset.y - worldDelta.y / s;
+				offset.x = drag.capStartOffset.x + worldDelta.x / s;
+				offset.y = drag.capStartOffset.y - worldDelta.y / s;
 			}
-			else if (s_CapActiveHandle == 0 || s_CapActiveHandle == 1)
+			else if (drag.capActiveHandle == 0 || drag.capActiveHandle == 1)
 			{
 				if (direction == 0)
 				{
-					const float deltaL = (s_CapActiveHandle == 0) ? -worldDelta.y * 2.0f : worldDelta.y * 2.0f;
-					length = std::max(0.05f, s_CapStartLength + deltaL / s);
+					const float deltaL = (drag.capActiveHandle == 0) ? -worldDelta.y * 2.0f : worldDelta.y * 2.0f;
+					length = std::max(0.05f, drag.capStartLength + deltaL / s);
 				}
 				else
 				{
-					const float deltaL = (s_CapActiveHandle == 0) ? worldDelta.x * 2.0f : -worldDelta.x * 2.0f;
-					length = std::max(0.05f, s_CapStartLength + deltaL / s);
+					const float deltaL = (drag.capActiveHandle == 0) ? worldDelta.x * 2.0f : -worldDelta.x * 2.0f;
+					length = std::max(0.05f, drag.capStartLength + deltaL / s);
 				}
 			}
-			else if (s_CapActiveHandle == 2 || s_CapActiveHandle == 3)
+			else if (drag.capActiveHandle == 2 || drag.capActiveHandle == 3)
 			{
 				if (direction == 0)
 				{
-					const float deltaR = (s_CapActiveHandle == 2) ? worldDelta.x : -worldDelta.x;
-					radius = std::max(0.05f, s_CapStartRadius + deltaR / s);
+					const float deltaR = (drag.capActiveHandle == 2) ? worldDelta.x : -worldDelta.x;
+					radius = std::max(0.05f, drag.capStartRadius + deltaR / s);
 				}
 				else
 				{
-					const float deltaR = (s_CapActiveHandle == 2) ? -worldDelta.y : worldDelta.y;
-					radius = std::max(0.05f, s_CapStartRadius + deltaR / s);
+					const float deltaR = (drag.capActiveHandle == 2) ? -worldDelta.y : worldDelta.y;
+					radius = std::max(0.05f, drag.capStartRadius + deltaR / s);
 				}
 			}
 		}
 
-		if (s_CapDragging && ctx.Input().MouseReleased[0])
+		if (drag.capDragging && ctx.Input().MouseReleased[0])
 		{
-			s_CapDragging = false;
-			s_CapActiveHandle = -1;
+			drag.capDragging = false;
+			drag.capActiveHandle = -1;
 		}
 
-		return s_CapDragging || (hovered >= 0 && ctx.IsHovered(viewport));
+		return drag.capDragging || (hovered >= 0 && ctx.IsHovered(viewport));
 	}
 	// =========================================================================
 	// =========================================================================
@@ -1002,20 +1022,24 @@ namespace World::Wui
 		PushBox(ctx, sMinUp, (hovered == 2) ? theme.Warning : colMin, 7.0f);
 		PushBox(ctx, sMaxUp, (hovered == 3) ? theme.Warning : colMax, 7.0f);
 
-		static int s_ActiveHandle = -1;
+		struct DragState
+		{
+			int activeHandle = -1;
+		};
+		auto& drag = ctx.Persist<DragState>(HashId("gizmo.drag.audio"), {});
 		if (allowManipulation && ctx.Input().MouseDown[0])
 		{
-			if (s_ActiveHandle == -1 && hovered >= 0)
-				s_ActiveHandle = hovered;
+			if (ctx.Input().MouseClicked[0] && hovered >= 0)
+				drag.activeHandle = hovered;
 
-			if (s_ActiveHandle >= 0)
+			if (drag.activeHandle >= 0)
 			{
 				float distPx = glm::length(mouse - sCenter);
 				float scaleFactor = glm::length(sMaxRight - sCenter) / std::max(maxDistance, 0.001f);
 				if (scaleFactor > 1e-4f)
 				{
 					float newDist = std::max(0.1f, distPx / scaleFactor);
-					if (s_ActiveHandle == 0 || s_ActiveHandle == 2)
+					if (drag.activeHandle == 0 || drag.activeHandle == 2)
 					{
 						minDistance = std::min(newDist, maxDistance - 0.1f);
 					}
@@ -1029,7 +1053,7 @@ namespace World::Wui
 		}
 		else
 		{
-			s_ActiveHandle = -1;
+			drag.activeHandle = -1;
 		}
 
 		return false;

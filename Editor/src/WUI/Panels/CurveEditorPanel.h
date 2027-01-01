@@ -10,6 +10,9 @@ namespace World
 {
 	class CurveEditorPanel final : public EditorPanel
 	{
+		friend class EditorDocumentSession;
+		void BindDocumentView(class EditorViewState& view);
+
 	public:
 		CurveEditorPanel();
 		~CurveEditorPanel() override = default;

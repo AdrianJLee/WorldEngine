@@ -1,3 +1,4 @@
+#include "WUI/Common/EditorViewState.h"
 #include "WUI/Panels/AssetInfoPanel.h"
 #include "WUI/Common/AssetOpenService.h"
 #include "World/WUI/Widgets/WuiChrome.h"
@@ -130,5 +131,13 @@ namespace World
 			LiteralLabel(ctx, {x + 8, top, std::max(1.f, width - 32), 24}, m_Lines[i], theme.Text, theme.FontSizeSmall);
 		}
 		EndScrollArea(ctx);
+	}
+}
+
+namespace World
+{
+	void AssetInfoPanel::BindDocumentView(EditorViewState& view)
+	{
+		view.Copy(m_Scroll);
 	}
 }

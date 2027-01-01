@@ -1,0 +1,31 @@
+{
+  "$format": "wld-localization/1",
+  "$layer": "editor",
+  "$language": "zh-CN",
+  "$owns": [
+    "panel.workspace_tools."
+  ],
+  "panel.workspace_tools.pinned": "已固定的实体",
+  "panel.workspace_tools.selected": "当前选中的实体",
+  "panel.workspace_tools.pin": "固定",
+  "panel.workspace_tools.pin.tip": "切换选中对象后，这个属性面板仍显示当前实体。",
+  "panel.workspace_tools.pin.unavailable": "该实体没有稳定的标识。",
+  "panel.workspace_tools.unpin": "解除固定",
+  "panel.workspace_tools.unpin.tip": "让这个属性面板重新跟随当前选择。",
+  "panel.workspace_tools.missing": "已固定的实体不可用",
+  "panel.workspace_tools.missing.tip": "场景已切换或实体已移除。解除固定后可查看当前选中的实体。",
+  "panel.workspace_tools.edit_camera": "编辑相机属性",
+  "panel.workspace_tools.edit_property": "编辑实体属性",
+  "panel.workspace_tools.lod_changed": "已生成 LOD 文件。目标已变化，未修改其设置。",
+  "panel.workspace_tools.no_scene": "未打开场景",
+  "panel.workspace_tools.search_tree": "搜索层级",
+  "panel.workspace_tools.no_match": "没有匹配的实体",
+  "panel.workspace_tools.no_match.tip": "请修改或清除搜索内容。",
+  "panel.workspace_tools.log.filter": "筛选日志",
+  "panel.workspace_tools.log.pause": "暂停",
+  "panel.workspace_tools.log.pause.tip": "暂停刷新这个视图。后台仍会记录日志。",
+  "panel.workspace_tools.log.resume": "继续",
+  "panel.workspace_tools.log.resume.tip": "显示最新消息并自动跟随新日志。",
+  "panel.workspace_tools.log.empty": "暂无日志",
+  "panel.workspace_tools.log.no_match": "没有匹配的日志"
+}

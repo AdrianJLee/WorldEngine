@@ -32,6 +32,8 @@
 #include "WUI/Modals/AssetPickerModal.h"
 #include "WUI/Shell/PluginEditorHost.h"
 #include "WUI/Shell/FloatWindowHost.h"
+#include "WUI/Shell/WorkspaceDisplays.h"
+#include <map>
 #include "Project/ProjectLauncher.h"
 #include "Project/ProjectScaffolder.h"
 #include "Project/PluginScaffolder.h"
@@ -71,6 +73,16 @@ namespace World
 		bool SaveOpenScene() override;
 		void DrawCookConfirmation(Wui::WuiContext& ctx);
 		void OnRender(Wui::WuiContext& ctx);
+		Window* WorkspaceNativeWindow(const std::string& windowKey) const;
+		bool PeekWorkspaceInput(const std::string& windowKey, Wui::WuiInputState& out, glm::vec2 viewport, bool focused);
+		bool WorkspaceInputBlocked() const;
+		void RenderAuxiliaryWorkspaces(Wui::WuiContext& ctx);
+		bool CloseInitialWorkspace();
+		bool MatchesWindowGeneration(const std::string& key, const std::string& generation) const;
+		void SetWorkspaceAssetOrigin(const std::string& panel) { m_AssetOrigin = panel; }
+		void ReleaseWorkspacePresentation();
+		bool WorkspaceCommand(const std::string& op, const std::string& panel, const std::string& destination,
+			std::string* result = nullptr);
 		// Releases floating windows before shutdown; must be called before RHI destruction.
 		void ReleaseIndependentWindows();
 // ----------------------------------------------------------------------------
@@ -175,6 +187,8 @@ namespace World
 		void OpenPcgEditorForEntity(Entity entity, const std::string& logicalPath = "") override;
 		void OpenAssetPicker(std::string_view title, AssetCategory category, std::function<void(const std::string&)> onSelect) override;
 		void OpenAsset(const std::string& path) override;
+		void OpenTextureSettings(const std::string& path, bool reset) override
+		{ RouteFileAsset("texture_settings", path, reset); }
 		void OnUiAssetMoved(const std::filesystem::path& from, const std::filesystem::path& to);
 		bool InterceptClothExit(std::function<void()> resume = {});
 		bool RevealAssetInContentBrowser(const std::string& path) override { return RevealAsset(path); }
@@ -361,7 +375,7 @@ namespace World
 		void RenderFloatWindow(Wui::WuiContext& ctx, Wui::DockFloat& window, bool* closed);
 		void DrawAttachBar(Wui::WuiContext& ctx);
 		void AddFloatWindow(const std::string& panel, const Wui::WuiRect& screenRect, const char* origin,
-			bool startHidden = false);
+			bool startHidden = false, bool fresh = false);
 		void CloseFloatWindow(const std::string& panel, bool recordChange, Wui::WuiContext* ctx);
 		void HideFloatPanel(const std::string& panel, Wui::WuiContext* ctx);
 		bool InterceptClothClose(const std::string& panel, bool wholeWindow, const std::function<void()>& resume = {});
@@ -582,7 +596,63 @@ namespace World
 		bool m_LayoutWriteBlocked = false;
 		bool m_StartupRestorePending = false;
 		double m_NextPlacementCheck = 0.0;
-		std::vector<Wui::WuiRect> m_MonitorWorkAreas;
+		WorkspaceDisplays m_WorkspaceDisplays;
+		void CaptureDisplayPositions();
+		void RestoreDisplayPositions();
+		bool SaveWorkspaceSession(std::string& error);
+		bool RestoreWorkspaceSession();
+		bool m_RestoringSession = false, m_SessionReadOnly = false, m_WriteLegacyFixture = false;
+		uint64_t m_NextWorkspaceId = 1;
+		std::map<std::string, std::string> m_ViewSources, m_BrowserTargets;
+		std::map<std::string, uint64_t> m_ViewUsage;
+		uint64_t m_UseSerial = 0;
+		std::string m_DrawingPanel, m_AssetOrigin, m_ModalWindow, m_WorkspaceMenuPanel, m_WorkspaceMenuWindow;
+		glm::vec2 m_WorkspaceMenuPos {};
+		std::vector<std::function<void()>> m_WorkspaceActions;
+		struct DockHit {
+			std::string Window, Panel;
+			Wui::WuiRect Rect;
+		};
+		std::vector<DockHit> m_DockHits, m_PreviousDockHits;
+		std::string m_DropWindow;
+		Wui::WuiRect m_WorkspacePreview {};
+		int m_MenuPage = 0;
+		std::string m_DragView, m_DragOrigin;
+		glm::vec2 m_DragAnchor {};
+		bool m_DragStarted = false;
+		uint64_t m_DragSourceGeneration = 0;
+		void BeginWorkspaceDrag(Wui::WuiContext& ctx, const std::string& panel, bool started);
+		void UpdateWorkspaceDrag(Wui::WuiContext& ctx);
+		FloatWindowHost* WorkspaceHost(const std::string& key) const;
+		std::string WorkspaceOf(const std::string& panel) const;
+		std::string DocumentOf(const std::string& panel) const;
+		std::string NextWorkspaceId(const std::string& prefix);
+		bool EnsureWorkspaceTool(const std::string& id);
+		bool EnsureFilePage(const std::string& id);
+		bool RestorePanelDraft(std::string& panel, const std::string& key, const std::string& bytes, std::string& error);
+		bool RekeyFilePage(const std::string& oldId, const std::string& newId);
+		bool RouteFileAsset(const std::string& base, const std::string& logical, bool resetTexture = false);
+		bool ActivateWorkspacePanel(const std::string& panel);
+		bool RouteWorkspaceOpen(const std::string& panel);
+		void RemoveWorkspacePage(const std::string& panel);
+		bool MoveWorkspacePage(const std::string& panel, const std::string& destination,
+			Wui::DropZone zone, const Wui::WuiRect* position = nullptr);
+		bool MergeWorkspace(const std::string& source, const std::string& target);
+		void RequestWorkspaceClose(std::string key, std::string single = {});
+		void OpenWorkspaceMenu(Wui::WuiContext& ctx, const std::string& panel);
+		void DrawWorkspaceOverlay(Wui::WuiContext& ctx);
+		void RunWorkspaceActions();
+		void UpdateWorkspaceActivity();
+		bool WorkspaceModalOpen() const;
+		std::string DialogWindow() const;
+		void BeginWorkspaceFrame(Wui::WuiContext& ctx);
+		std::string m_MenuSource;
+		void EnsureWorkspaceGroups();
+		std::string FindGroupTarget(const std::string& group) const;
+		std::vector<std::string> LastDocumentViews(const std::vector<std::string>& closing) const;
+		void SetupWorkspaceHost(FloatWindowHost& host);
+		std::string m_CloseWindow, m_ClosePage, m_CloseError;
+		bool m_CloseApproved = false;
 		WorkspaceDialog m_WorkspaceDialog = WorkspaceDialog::None;
 		std::vector<std::string> m_WorkspaceNames;
 		std::string m_WorkspaceName;
@@ -624,6 +694,7 @@ namespace World
 		// Tab close requests: executed after traversal to prevent invalidating tree node references.
 		std::vector<Wui::PanelId> m_PendingPanelCloses;
 		std::vector<std::string> m_PendingScriptOpen;
+		std::map<std::string, std::string> m_ScriptOrigins;
 		// Attached floating window tracking ("" = main view).
 		std::vector<std::string> m_AttachedPanels;
 		std::string m_ActiveWindowTag;
@@ -634,7 +705,6 @@ namespace World
 		glm::vec2 m_AttachTagPressPos { 0, 0 };
 		int m_AttachCooldownFrames = 0; // Cooldown to prevent accidental detach after attaching
 		std::string m_TabDragPanel;     // Tab panel identifier where drag started
-		void PerformIndependentWindowDrag(const std::string& panel);
 // ----------------------------------------------------------------------------
 		struct PendingFloatRestore
 		{
@@ -642,9 +712,14 @@ namespace World
 			Wui::WuiRect Rect { 0, 0, 0, 0 };
 			bool Attached = false;
 			std::string Active;
+			std::string Key;
+			Wui::DockLayout Layout;
 		};
 		void RestoreIndependentWindows(const std::vector<PendingFloatRestore>& items, bool forceTabs);
+		void QueueWindowRestore(std::vector<PendingFloatRestore> items);
+		bool RestorePromptVisible() const { return !m_RestoreDismissed && !m_PendingFloatRestore.empty(); }
 		std::vector<PendingFloatRestore> m_PendingFloatRestore;
+		bool m_RestoreDismissed = false;
 		bool m_RestoreAskRemember = false;
 
 		struct TimedNotice

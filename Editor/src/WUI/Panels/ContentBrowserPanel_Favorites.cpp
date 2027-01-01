@@ -21,9 +21,6 @@ namespace World
 		constexpr float ScrollWidth = 12.0f;
 		constexpr auto GroupPayload = "favorite-group:";
 
-		WuiId FavoritePopup() { return HashId("browser.favorites.popup"); }
-		WuiId FavoriteModal() { return HashId("browser.favorites.modal"); }
-
 		size_t SpriteSeparator(const std::string& key)
 		{
 			const auto at = key.find('#');
@@ -187,7 +184,7 @@ namespace World
 		if (tree.Enabled())
 		{
 			WuiAccessNode node;
-			node.Id = PanelTargets::Id(std::string("browser.favorite-mark.") + source + "." + key);
+			node.Id = ControlId(std::string("browser.favorite-mark.") + source + "." + key);
 			node.Window = tree.CurrentWindow();
 			node.Panel = tree.CurrentPanel();
 			node.Kind = "badge";
@@ -293,7 +290,7 @@ namespace World
 			ui.Menu = page;
 			ui.Target = target;
 			ui.Origin = origin;
-			ctx.OpenPopup(FavoritePopup());
+			ctx.OpenPopup(ControlId("browser.favorites.popup"));
 		};
 		const bool menuKey = ctx.WasKeyPressed(KeyCodes::Menu) ||
 			(ctx.Input().Shift && ctx.WasKeyPressed(KeyCodes::F10));
@@ -303,7 +300,7 @@ namespace World
 		const WuiRect toggle { header.X, header.Y, header.W - 2 * RowHeight, header.H };
 		const auto title = Wui::Tr("panel.content_browser.favorites.title", "Favorites");
 		const auto count = std::to_string(service.Entries().size());
-		const auto toggleId = HashId("browser.favorites.toggle");
+		const auto toggleId = ControlId("browser.favorites.toggle");
 		PanelBackground(ctx, header, theme.PanelHeader);
 		const auto toggleInput = PanelTargets::Existing(ctx, toggleId, toggle, "button", theme);
 		PanelTargets::Access(toggleId, toggle, "button", title, true, (ui.Expanded ? "expanded " : "collapsed ") + count);
@@ -322,10 +319,10 @@ namespace World
 		const auto headerMenu = PanelTargets::ContextPress(ctx, toggleId, toggle);
 		if (headerMenu.Pressed || (ctx.Focus() == toggleId && menuKey))
 			menu(FavoriteMenu::Header, {}, headerMenu.Pressed ? headerMenu.PressPosition : glm::vec2(toggle.X, toggle.Y + toggle.H));
-		if (CollectionActionButton(ctx, HashId("browser.favorites.new"), create, "+",
+		if (CollectionActionButton(ctx, ControlId("browser.favorites.new"), create, "+",
 			Wui::Tr("panel.content_browser.favorites.new", "New group"), true, theme, false))
 			ShowFavoriteDialog(FavoriteDialog::NewGroup);
-		if (CollectionActionButton(ctx, HashId("browser.favorites.more"), more, "…",
+		if (CollectionActionButton(ctx, ControlId("browser.favorites.more"), more, "…",
 			Wui::Tr("panel.content_browser.favorites.manage", "Manage favorites"), true, theme, false))
 			menu(FavoriteMenu::Header, {}, { more.X, more.Y + more.H });
 
@@ -345,7 +342,7 @@ namespace World
 		const WuiRect search { sidebar.X + Pad, header.Y + HeaderHeight + Pad, sidebar.W - 2 * Pad - 52, RowHeight };
 		const WuiRect filter { search.X + search.W + Pad, search.Y, 48, RowHeight };
 		const std::string queryBefore = ui.Query;
-		const auto searchId = HashId("browser.favorites.search");
+		const auto searchId = ControlId("browser.favorites.search");
 		const auto prompt = Wui::Tr("panel.content_browser.favorites.search", "Search favorites");
 		const TextFieldA11y searchLabel { prompt, prompt };
 		TextField(ctx, searchId, search, ui.Query, theme, nullptr, &searchLabel);
@@ -363,8 +360,8 @@ namespace World
 		}
 		const bool filtered = ui.FolderFilter || ui.MissingFilter || ui.TypeMask;
 		const std::string filterText = Wui::Tr("panel.content_browser.favorites.type", "Type");
-		if (DropdownButton(ctx, HashId("browser.favorites.types"), filter, filterText, theme,
-			filtered || (ctx.IsPopupOpen(FavoritePopup()) && ui.Menu == FavoriteMenu::Types), theme.FontSizeCaption))
+		if (DropdownButton(ctx, ControlId("browser.favorites.types"), filter, filterText, theme,
+			filtered || (ctx.IsPopupOpen(ControlId("browser.favorites.popup")) && ui.Menu == FavoriteMenu::Types), theme.FontSizeCaption))
 			menu(FavoriteMenu::Types, {}, { filter.X, filter.Y + filter.H });
 		if (filtered) HighlightOutline(ctx, filter, theme.Accent, theme.Radius, 1);
 
@@ -383,7 +380,7 @@ namespace World
 		const auto& entries = service.Entries();
 		rows.reserve(entries.size() + service.Groups().size() + 2);
 		const auto all = Wui::Tr("panel.content_browser.favorites.all", "All favorites");
-		rows.push_back({ HashId("browser.favorites.all"), all, {}, nullptr, true });
+		rows.push_back({ ControlId("browser.favorites.all"), all, {}, nullptr, true });
 		std::map<std::string, std::vector<const FavoriteEntry*>> groups;
 		for (const auto& entry : entries)
 		{
@@ -399,14 +396,14 @@ namespace World
 			const auto& matches = groups[id];
 			if (!ui.Flat)
 			{
-				rows.push_back({ PanelTargets::Id("browser.favorites.group." + id),
+				rows.push_back({ ControlId("browser.favorites.group." + id),
 					name + "  " + std::to_string(matches.size()), id });
 				if (query.empty() && !filtered && ui.Folded.count(id)) return;
 			}
 			for (const auto* entry : matches)
 			{
 				visibleKeys.push_back(entry->Key);
-				rows.push_back({ PanelTargets::Id("browser.favorites.entry." + entry->Key),
+				rows.push_back({ ControlId("browser.favorites.entry." + entry->Key),
 					FavoriteName(entry->Key), id, entry });
 			}
 		};
@@ -453,7 +450,7 @@ namespace World
 				ui.Selected = std::set<std::string>(visibleKeys.begin(), visibleKeys.end());
 		}
 
-		BeginScrollArea(ctx, area, total, ui.Scroll, theme, HashId("browser.favorites.scroll"));
+		BeginScrollArea(ctx, area, total, ui.Scroll, theme, ControlId("browser.favorites.scroll"));
 		for (size_t i = 0; i < rows.size(); ++i)
 		{
 			const auto& row = rows[i];
@@ -552,7 +549,7 @@ namespace World
 			}
 			else if (input.DoubleClicked || (keyboard && focus && ctx.WasKeyPressed(KeyCodes::Enter)))
 			{
-				ctx.QueueCommand([this, key, folder = row.Entry->Folder] { ActivateFavorite(key, folder, false); });
+				QueueCommand(ctx, [this, key, folder = row.Entry->Folder] { ActivateFavorite(key, folder, false); });
 			}
 			else if (ctx.Input().Shift && !ui.Anchor.empty())
 			{
@@ -577,7 +574,7 @@ namespace World
 				: Wui::Tr("panel.content_browser.favorites.no_matches", "No matching favorites"), theme.TextMuted, theme.FontSizeSmall);
 		}
 		EndScrollArea(ctx);
-		ScrollThumb(ctx, HashId("browser.favorites.thumb"), area, total, ui.Scroll, theme);
+		ScrollThumb(ctx, ControlId("browser.favorites.thumb"), area, total, ui.Scroll, theme);
 		if (assetDrag) ui.Drops.insert(ui.Drops.begin(), { area, {}, {}, false });
 		if (!remove.empty()) FavoriteResult(service.RemoveMany(remove));
 		return height;
@@ -673,19 +670,19 @@ namespace World
 
 	void ContentBrowserPanel::RenderFavoriteMenu(WuiContext& ctx, const WuiTheme& theme)
 	{
-		if (!ctx.IsPopupOpen(FavoritePopup())) return;
+		if (!ctx.IsPopupOpen(ControlId("browser.favorites.popup"))) return;
 		auto& ui = m_Favorites;
 		auto& service = AssetFavoritesService::Get();
 		if ((ui.Menu == FavoriteMenu::Entry || ui.Menu == FavoriteMenu::Move)
 			&& (!ui.Expanded || !ui.Selected.count(ui.Target)))
 		{
-			ctx.ClosePopup(FavoritePopup());
+			ctx.ClosePopup(ControlId("browser.favorites.popup"));
 			return;
 		}
 		std::vector<BrowserCommand> items;
 		const auto action = [&](const std::string& tag, const std::string& label, const std::string& icon,
 			std::function<void()> fn, bool enabled = true, bool danger = false, const std::string& shortcut = {}) {
-			items.push_back({ PanelTargets::Id("browser.favorites.menu." + tag), label, icon, shortcut,
+			items.push_back({ ControlId("browser.favorites.menu." + tag), label, icon, shortcut,
 				enabled, danger, std::move(fn), {} });
 		};
 		const auto newGroup = [&] {
@@ -733,7 +730,7 @@ namespace World
 		{
 			const auto it = std::find_if(service.Entries().begin(), service.Entries().end(),
 				[&](const auto& entry) { return entry.Key == target; });
-			if (it == service.Entries().end()) { ctx.ClosePopup(FavoritePopup()); return; }
+			if (it == service.Entries().end()) { ctx.ClosePopup(ControlId("browser.favorites.popup")); return; }
 			const bool folder = it->Folder;
 			const bool missing = service.Missing(target);
 			const bool single = ui.Selected.size() == 1;
@@ -763,7 +760,7 @@ namespace World
 						ShowFavoriteDialog(FavoriteDialog::Relink, target, draft);
 					}, single);
 			action("move", Wui::Tr("panel.content_browser.favorites.move", "Move to group…"), "folder",
-				[&] { ui.Menu = FavoriteMenu::Move; ctx.OpenPopup(FavoritePopup()); });
+				[&] { ui.Menu = FavoriteMenu::Move; ctx.OpenPopup(ControlId("browser.favorites.popup")); });
 			action("remove", Wui::Tr("panel.content_browser.favorites.remove", "Remove from favorites"), "unstar",
 				[&] { FavoriteResult(service.RemoveMany(OrderedKeys(service, ui.Selected))); }, true, false, "Del");
 		}
@@ -776,7 +773,7 @@ namespace World
 			{
 				const auto it = std::find_if(service.Groups().begin(), service.Groups().end(),
 					[&](const auto& group) { return group.Id == target; });
-				if (it == service.Groups().end()) { ctx.ClosePopup(FavoritePopup()); return; }
+				if (it == service.Groups().end()) { ctx.ClosePopup(ControlId("browser.favorites.popup")); return; }
 				const auto index = static_cast<size_t>(it - service.Groups().begin());
 				action("rename", Wui::Tr("panel.content_browser.favorites.rename", "Rename group…"), "rename",
 					[this, target, name = it->Name] { ShowFavoriteDialog(FavoriteDialog::RenameGroup, target, name); });
@@ -789,7 +786,7 @@ namespace World
 			}
 			cleanup();
 		}
-		RenderBrowserMenu(ctx, FavoritePopup(), ui.Origin, items, theme, "browser-favorites");
+		RenderBrowserMenu(ctx, ControlId("browser.favorites.popup"), ui.Origin, items, theme, "browser-favorites");
 	}
 
 
@@ -798,7 +795,7 @@ namespace World
 		auto& ui = m_Favorites;
 		if (ui.Dialog == FavoriteDialog::None) return;
 		auto& service = AssetFavoritesService::Get();
-		const auto id = FavoriteModal();
+		const auto id = ControlId("browser.favorites.modal");
 		if (!ctx.Modal())
 		{
 			ctx.SetModal(id);
@@ -850,7 +847,7 @@ namespace World
 			}
 			else if (atlas)
 			{
-				const auto searchId = HashId("browser.favorites.sprite.search");
+				const auto searchId = ControlId("browser.favorites.sprite.search");
 				const auto queryBefore = ui.SpriteQuery;
 				const auto label = Wui::Tr("panel.content_browser.favorites.sprite_search", "Search sprites");
 				const TextFieldA11y a11y { label, label };
@@ -864,7 +861,7 @@ namespace World
 					if (needle.empty() || LowerAscii(slice.Name).find(needle) != std::string::npos) matches.push_back(&slice);
 				const WuiRect list { x, body.Y + 28, width, std::max(0.0f, body.H - 28) };
 				const float total = matches.size() * RowHeight;
-				BeginScrollArea(ctx, list, total, ui.SpriteScroll, theme, HashId("browser.favorites.sprite.list"));
+				BeginScrollArea(ctx, list, total, ui.SpriteScroll, theme, ControlId("browser.favorites.sprite.list"));
 				if (matches.empty())
 					LiteralLabel(ctx, list, index.Pending ? Wui::Tr("panel.content_browser.favorites.indexing", "Indexing assets…")
 						: Wui::Tr("panel.content_browser.favorites.no_sprites", "No matching sprites"), theme.TextMuted, theme.FontSizeBody);
@@ -877,14 +874,14 @@ namespace World
 					const bool starred = service.Contains(key);
 					const auto tip = starred ? Wui::Tr("panel.content_browser.favorites.remove", "Remove from favorites")
 						: Wui::Tr("panel.content_browser.favorites.add", "Add to favorites");
-					if (FavoriteButton(ctx, PanelTargets::Id("browser.star.sprite." + key),
+					if (FavoriteButton(ctx, ControlId("browser.star.sprite." + key),
 						{ x, top, RowHeight, RowHeight }, starred, theme, tip + "\n" + key))
 						FavoriteResult(service.Toggle(key, false));
 					LiteralLabel(ctx, { x + 32, top, width - 32 - ScrollWidth, RowHeight },
 						slice.Name, theme.Text, theme.FontSizeBody);
 				}
 				EndScrollArea(ctx);
-				ScrollThumb(ctx, HashId("browser.favorites.sprite.thumb"), list, total, ui.SpriteScroll, theme);
+				ScrollThumb(ctx, ControlId("browser.favorites.sprite.thumb"), list, total, ui.SpriteScroll, theme);
 			}
 			else
 			{
@@ -906,7 +903,7 @@ namespace World
 				}
 				ClipScope clip(ctx, body);
 				if (ui.Inspection)
-					ui.Inspection->Draw(ctx, HashId("browser.favorites.inspection"), body, theme);
+					ui.Inspection->Draw(ctx, ControlId("browser.favorites.inspection"), body, theme);
 				else
 				{
 					const float side = std::max(0.0f, std::min(width, body.H - RowHeight));
@@ -916,7 +913,7 @@ namespace World
 						FormatBytes(static_cast<size_t>(file->Size)), theme.TextMuted, theme.FontSizeSmall);
 				}
 			}
-			const ModalButtonDesc button { Wui::Tr("panel.content_browser.favorites.close", "Close"), HashId("browser.favorites.close") };
+			const ModalButtonDesc button { Wui::Tr("panel.content_browser.favorites.close", "Close"), ControlId("browser.favorites.close") };
 			close |= ModalButtons(ctx, panel, &button, 1, theme) == 0;
 		}
 		else
@@ -937,7 +934,7 @@ namespace World
 			{
 				const auto label = relink ? Wui::Tr("panel.content_browser.favorites.replacement", "Replacement logical path (optional #sprite)")
 					: Wui::Tr("panel.content_browser.favorites.group_name", "Group name");
-				const auto fieldId = HashId("browser.favorites.draft");
+				const auto fieldId = ControlId("browser.favorites.draft");
 				const TextFieldA11y a11y { label, label };
 				LiteralLabel(ctx, { x, y, width, RowHeight }, label, theme.Text, theme.FontSizeBody);
 				if (ui.FocusDraft)
@@ -957,7 +954,7 @@ namespace World
 			const bool canApply = cleanup ? !missing.empty() : ui.Draft.find_first_not_of(" \t\r\n") != std::string::npos;
 			const auto result = ModalFooter(ctx, panel, cleanup ? Wui::Tr("panel.content_browser.favorites.clean", "Remove")
 				: Wui::Tr("panel.content_browser.favorites.apply", "Apply"), Wui::Tr("panel.content_browser.favorites.cancel", "Cancel"),
-				HashId("browser.favorites.apply"), HashId("browser.favorites.cancel"), canApply, theme);
+				ControlId("browser.favorites.apply"), ControlId("browser.favorites.cancel"), canApply, theme);
 			if (result == ModalResult::Cancel) close = true;
 			else if (!close && canApply && (submitted || result == ModalResult::Confirm))
 			{

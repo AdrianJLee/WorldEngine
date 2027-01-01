@@ -50,6 +50,7 @@ namespace World
 		// Successful UI deliveries, scoped to one native surface.
 		static uint64_t PresentedUiCount(PresentTarget* target = nullptr);
 		static void MainWindowSwapped();
+		static void WindowSwapped(void* nativeWindow);
 		static Rhi::Handle<Rhi::RenderPass> GetPresentRenderPass();
 		static Rhi::Handle<Rhi::Framebuffer> GetPresentFramebuffer();
 		static Rhi::Handle<Rhi::Texture> GetPresentTarget();
@@ -65,6 +66,7 @@ namespace World
 
 		static bool SetRequestedRenderer(const std::string& name);
 		static std::string GetBackendName();
+		static bool IsDeviceLost();
 		static Rhi::Handle<Rhi::Device> GetDevice() { return m_Device; }
 		static void RegisterDeviceReleaseHook(void* owner, std::function<void()> hook);
 		static void UnregisterDeviceReleaseHook(void* owner);

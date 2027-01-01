@@ -51,7 +51,19 @@ namespace
 		uint64_t Revision = 0;
 		fs::path File;
 		bool Discard = false;
-		std::string Identity() const { return Panel + '\n' + Key; }
+		std::string StoredIdentity() const { return Panel + '\n' + Key; }
+		std::string Identity() const
+		{
+			// Promoting a parked document to its own tab must not retire its
+			// last good backup before a replacement is durably written.
+			constexpr std::string_view prefix = "assetpage:";
+			if (Panel.rfind(prefix, 0) == 0)
+			{
+				const auto end = Panel.find(':', prefix.size());
+				if (end != std::string::npos) return Panel.substr(prefix.size(), end - prefix.size()) + '\n' + Key;
+			}
+			return StoredIdentity();
+		}
 	};
 
 	// Local format, never included in the game's asset registry. Recovery has no
@@ -83,7 +95,7 @@ namespace
 			info.Panel.find('\0') != std::string::npos || info.Key.find('\0') != std::string::npos) return false;
 		if (!body) return true;
 		return read(*body, header[5]) &&
-			(ContentTag(*body) ^ ContentTag(info.Identity()) ^ info.Revision) == header[7];
+			(ContentTag(*body) ^ ContentTag(info.StoredIdentity()) ^ info.Revision) == header[7];
 	}
 
 	bool WriteCopy(const AssetCopy& info, const std::string& body)
@@ -92,14 +104,14 @@ namespace
 		const auto temp = fs::path(info.File).concat(L".tmp");
 		std::ofstream out(temp, std::ios::binary | std::ios::trunc);
 		const uint64_t header[] = { 0x0144464557ull, info.Panel.size(), info.Key.size(), info.Label.size(),
-			info.Date.size(), body.size(), info.Revision, ContentTag(body) ^ ContentTag(info.Identity()) ^ info.Revision };
+			info.Date.size(), body.size(), info.Revision, ContentTag(body) ^ ContentTag(info.StoredIdentity()) ^ info.Revision };
 		out.write(reinterpret_cast<const char*>(header), sizeof(header));
 		for (const auto* part : { &info.Panel, &info.Key, &info.Label, &info.Date, &body })
 			out.write(part->data(), static_cast<std::streamsize>(part->size()));
 		out.close();
 		AssetCopy check;
 		std::string contents;
-		if (out && ReadCopy(temp, check, &contents) && contents == body && check.Identity() == info.Identity() &&
+		if (out && ReadCopy(temp, check, &contents) && contents == body && check.StoredIdentity() == info.StoredIdentity() &&
 			MoveFileExW(temp.c_str(), info.File.c_str(), MOVEFILE_WRITE_THROUGH | MOVEFILE_REPLACE_EXISTING))
 			return true;
 		std::error_code ec;
@@ -460,7 +472,7 @@ void EditorShell::TickDrafts()
 		state.Update(*this, false);
 		state.Next = now + std::chrono::seconds(2);
 	}
-	if (state.AutoOffer && !m_StartupRestorePending && m_PendingFloatRestore.empty() && !m_Editor.ShowUnsavedModal()
+	if (state.AutoOffer && !m_StartupRestorePending && !RestorePromptVisible() && !m_Editor.ShowUnsavedModal()
 		&& !m_Editor.IsLoadingScene() && !m_Editor.ShowErrorModal() && m_PendingOpenDocument.empty()
 		&& m_Ctx && !m_Ctx->Modal() && state.Pending.empty()) ReviewRecovery();
 }
@@ -486,7 +498,7 @@ bool EditorShell::RequestPrefabPlacement(const std::string& path, uint64_t paren
 	state.PlacementParent = parentId;
 	state.PlacementScene = GetActiveScene();
 	state.Error.clear();
-	if (Application::HasInstance()) Application::Get().GetWindow().Focus();
+	if (auto* target = WorkspaceNativeWindow(DialogWindow())) target->Focus();
 	return true;
 }
 
@@ -525,7 +537,9 @@ bool EditorShell::InterceptDrafts(const std::vector<std::string>& panels, const 
 	}
 	if (!m_DraftController) return false;
 	auto& state = *m_DraftController;
-	for (auto& item : DraftController::Collect(*this, panels))
+	const auto documents = LastDocumentViews(panels);
+	if (!panels.empty() && documents.empty()) return false;
+	for (auto& item : DraftController::Collect(*this, documents))
 	{
 		// Closing a secondary view must not discard an active full-mode document.
 		auto* prefab = PrefabPanelById(item.Info.Panel);
@@ -536,7 +550,7 @@ bool EditorShell::InterceptDrafts(const std::vector<std::string>& panels, const 
 	state.Scroll = 0;
 	state.Error.clear();
 	state.Resume = resume;
-	if (Application::HasInstance()) Application::Get().GetWindow().Focus();
+	if (auto* target = WorkspaceNativeWindow(DialogWindow())) target->Focus();
 	return true;
 }
 
@@ -734,13 +748,13 @@ void EditorShell::DrawDraftModal(Wui::WuiContext& ctx)
 	state.Error.clear();
 	if (recovering)
 	{
-		const auto record = list.at(state.Selected);
+		auto record = list.at(state.Selected);
 		if (action == 0)
 		{
 			AssetCopy checked;
 			std::string data;
-			if (!ReadCopy(record.File, checked, &data) || checked.Identity() != record.Identity() ||
-				checked.Revision != record.Revision || (record.Panel != SlotPanel && !EnsurePanelInstance(record.Panel)))
+			if (!ReadCopy(record.File, checked, &data) || checked.StoredIdentity() != record.StoredIdentity() ||
+				checked.Revision != record.Revision)
 			{
 				state.Error = tr("无法读取此副本或找不到原编辑器。副本已保留。", "Unreadable copy or editor unavailable. The copy was kept.");
 				return;
@@ -760,8 +774,10 @@ void EditorShell::DrawDraftModal(Wui::WuiContext& ctx)
 					state.Error = tr("已有同名草稿。请先处理当前版本。", "This asset already has a draft. Resolve it first.");
 					return;
 				}
-				auto* panel = FindEditorPanel(record.Panel);
-				if (!panel || !panel->RestoreDraft(*this, record.Key, data, state.Error))
+				bool restored = false;
+				try { restored = RestorePanelDraft(record.Panel, record.Key, data, state.Error); }
+				catch (const std::exception& exception) { state.Error = exception.what(); }
+				if (!restored)
 				{
 					if (state.Error.empty()) state.Error = tr("无法恢复。请检查原文件与版本。", "Could not recover. Check source and version.");
 					return;

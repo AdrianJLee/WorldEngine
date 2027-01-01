@@ -1,6 +1,7 @@
 #pragma once
 
 #include "WUI/Common/EditorPanel.h"
+#include "WUI/Common/EQSPreviewState.h"
 #include "WUI/Common/GameplayDraft.h"
 #include <map>
 #include "World/Gameplay/Framework/BehaviorTreeAsset.h"
@@ -18,6 +19,9 @@ namespace World
 
 	class BehaviorTreeEditorPanel final : public EditorPanel
 	{
+		friend class EditorDocumentSession;
+		void BindDocumentView(class EditorViewState& view);
+
 	public:
 		enum class EditorMode
 		{
@@ -86,6 +90,7 @@ namespace World
 		void RenderLiveDebugger(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host);
 
 		static std::string s_PendingOpenPath;
+		std::string m_PendingLinkedAsset;
 
 		std::string m_LogicalPath;
 		std::string m_AssetName;
@@ -99,7 +104,7 @@ namespace World
 		};
 		GameplayDraft::Baseline m_Base;
 		std::map<std::string, Draft> m_Parked;
-		void MarkDirty() { m_Dirty = true; ++m_Revision; }
+		void MarkDirty();
 		Draft CaptureDraft() const;
 		bool ShowDraft(const std::string& path, const Draft& draft, bool dirty, std::string& error);
 		bool WriteDraft(const std::string& path, const Draft& draft, std::string& error);
@@ -111,6 +116,9 @@ namespace World
 		Gameplay::BehaviorTreeAsset m_Asset;
 		Gameplay::BlackboardAsset m_BlackboardAsset;
 		EQS::EQSAsset m_EQSAsset;
+		// The document owns the editable query. The viewport only receives snapshots.
+		EQSPreviewState m_EQSPreview;
+		void ResetQueryPreview();
 		std::string m_BoundBlackboardPath;
 
 		std::vector<BTNodeDesc> m_Nodes;

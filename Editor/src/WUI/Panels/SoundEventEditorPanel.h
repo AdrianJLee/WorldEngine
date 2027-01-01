@@ -21,6 +21,9 @@ namespace World
 
 	class SoundEventEditorPanel final : public EditorPanel
 	{
+		friend class EditorDocumentSession;
+		void BindDocumentView(class EditorViewState& view);
+
 	public:
 		const char* Id() const override { return "sound_event_editor"; }
 		const char* Title() const override { return m_PanelTitle.c_str(); }

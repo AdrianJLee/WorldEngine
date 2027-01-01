@@ -1,3 +1,4 @@
+#include "WUI/Common/EditorViewState.h"
 #include "World/WUI/WuiLocalization.h"
 #include "WUI/Common/PanelTargets.h"
 #include "wldpch.h"
@@ -517,10 +518,11 @@ namespace World
 			const float actionsW = saveW + revertW + undoW + redoW + frameW + snapW + 6 * gap;
 			const float titleW = std::floor(available - actionsW);
 			const bool ownRow = titleW < 144;
-			const float captionW = ownRow ? available : titleW;
+			const float room = ownRow ? available : titleW;
+			const float captionW = m_StatusFeedback.empty() ? Wui::SelectorWidth(Wui::SelectorUse::Reference, room) : room;
 			const bool showStatus = !m_StatusFeedback.empty() && captionW >= 320;
 			const float titleBudget = showStatus ? std::min(captionW * 0.6f, std::ceil(ctx.MeasureTextWidth(m_Title, theme.FontSizeTitle))) : captionW;
-			layout.Title = next(titleBudget);
+			layout.Title = next(Wui::SelectorWidth(Wui::SelectorUse::Reference, titleBudget));
 			if (showStatus) layout.Status = next(captionW - titleBudget - gap);
 			if (ownRow) newline();
 			layout.Save = next(saveW);
@@ -1303,5 +1305,20 @@ namespace World
 			Wui::EndContextMenu(ctx, contextMenuId, menuPanel, theme);
 		}
 		Capture(ctx.Input().MouseDown[0]);
+	}
+}
+
+namespace World
+{
+	void CurveEditorPanel::BindDocumentView(EditorViewState& view)
+	{
+		view.Copy(m_SelectedKeyframeIndex, m_PreviewT, m_EvaluatedValue, m_ViewMinTime, m_ViewMaxTime,
+			m_ViewMinValue, m_ViewMaxValue, m_SnapToGrid, m_SnapTimeStep, m_SnapValStep, m_IsPlaying, m_PlaySpeed);
+		view.Init(m_HoveredKeyframeIndex, -1);
+		view.Fresh(m_HoveredInHandle, m_HoveredOutHandle, m_IsPanning, m_PanStartMouse,
+			m_PanStartMinTime, m_PanStartMaxTime, m_PanStartMinValue, m_PanStartMaxValue,
+			m_IsDraggingKeyframe, m_IsDraggingInHandle, m_IsDraggingOutHandle, m_DragStartMouse,
+			m_DragKeyframeStartTime, m_DragKeyframeStartVal, m_ContextMenuPos, m_ContextMenuTime,
+			m_ContextMenuValue, m_ContextMenuOnKeyframe);
 	}
 }

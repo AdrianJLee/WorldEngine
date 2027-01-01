@@ -138,7 +138,7 @@ namespace World
 		ctx.CopyPointerEvents(pointer.Generation, input);
 		const bool inside = ctx.IsHovered(box) && ctx.IsHovered(rect) && !ctx.IsPointerClickConsumed();
 		const bool shown = sim.Mount == ctx.Mount() && sim.Presented != 0 && sim.Presented == ctx.PresentedFrame();
-		if (!shown || pointer.Cancelled || !host.PanelHasEditingFocus(Id()))
+		if (!shown || pointer.Cancelled || !host.PanelHasEditingFocus(ctx.PanelId().c_str()))
 		{
 			sim.Host.CancelInput();
 			sim.Keyboard = false;

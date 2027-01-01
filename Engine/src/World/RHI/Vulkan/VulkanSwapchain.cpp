@@ -15,7 +15,17 @@ namespace World::Rhi::Vulkan
 	VulkanSwapchain::VulkanSwapchain(VulkanDevice& device, const SwapchainDesc& desc)
 		: m_Device(device), m_Desc(desc)
 	{
-		const HWND hwnd = glfwGetWin32Window(static_cast<GLFWwindow*>(desc.NativeWindow));
+		if (device.IsDeviceLost() || !desc.NativeWindow)
+			return;
+		const auto check = [&](VkResult result, const char* source) {
+			if (result == VK_SUCCESS) return true;
+			if (result == VK_ERROR_DEVICE_LOST) device.NotifyDeviceLost(source);
+			if (Log::GetCoreLogger())
+				WLD_CORE_WARN("[RHI-VK] {0}: {1} failed ({2})", desc.DebugName, source, static_cast<int>(result));
+			return false;
+		};
+		const auto window = static_cast<GLFWwindow*>(desc.NativeWindow);
+		const HWND hwnd = glfwGetWin32Window(window);
 		if (!hwnd)
 		{
 			if (Log::GetCoreLogger())
@@ -26,23 +36,56 @@ namespace World::Rhi::Vulkan
 		surfaceInfo.sType = VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR;
 		surfaceInfo.hinstance = GetModuleHandleW(nullptr);
 		surfaceInfo.hwnd = hwnd;
-		if (vkCreateWin32SurfaceKHR(device.GetInstance(), &surfaceInfo, nullptr, &m_Surface) != VK_SUCCESS)
-		{
-			if (Log::GetCoreLogger())
-				WLD_CORE_ERROR("[RHI-VK] vkCreateWin32SurfaceKHR failed");
+		if (!check(vkCreateWin32SurfaceKHR(device.GetInstance(), &surfaceInfo, nullptr, &m_Surface),
+			"vkCreateWin32SurfaceKHR"))
 			return;
-		}
 
+		VkBool32 supported = VK_FALSE;
+		if (!check(vkGetPhysicalDeviceSurfaceSupportKHR(device.GetPhysicalDevice(), device.GetGraphicsQueueFamily(),
+			m_Surface, &supported), "vkGetPhysicalDeviceSurfaceSupportKHR") || !supported)
+			return;
 		VkSurfaceCapabilitiesKHR capabilities{};
-		vkGetPhysicalDeviceSurfaceCapabilitiesKHR(device.GetPhysicalDevice(), m_Surface, &capabilities);
+		if (!check(vkGetPhysicalDeviceSurfaceCapabilitiesKHR(device.GetPhysicalDevice(), m_Surface, &capabilities),
+			"vkGetPhysicalDeviceSurfaceCapabilitiesKHR") || !capabilities.maxImageExtent.width ||
+			!capabilities.maxImageExtent.height || !(capabilities.supportedUsageFlags & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT))
+			return;
 		m_Extent = { capabilities.currentExtent.width, capabilities.currentExtent.height };
+		if (m_Extent.Width == UINT32_MAX)
+		{
+			int width = 0, height = 0;
+			glfwGetFramebufferSize(window, &width, &height);
+			if (width <= 0 || height <= 0) return;
+			m_Extent.Width = std::clamp(static_cast<uint32_t>(width), capabilities.minImageExtent.width,
+				capabilities.maxImageExtent.width);
+			m_Extent.Height = std::clamp(static_cast<uint32_t>(height), capabilities.minImageExtent.height,
+				capabilities.maxImageExtent.height);
+		}
+		if (!m_Extent.Width || !m_Extent.Height) return;
 
 		VkSwapchainCreateInfoKHR info{};
 		info.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR;
 		info.surface = m_Surface;
-		info.minImageCount = desc.ImageCount ? desc.ImageCount : 3;
+		info.minImageCount = std::max(capabilities.minImageCount, desc.ImageCount ? desc.ImageCount : 3u);
+		if (capabilities.maxImageCount)
+			info.minImageCount = std::min(info.minImageCount, capabilities.maxImageCount);
 		info.imageFormat = VK_FORMAT_B8G8R8A8_UNORM;
 		info.imageColorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
+		uint32_t formatCount = 0;
+		if (!check(vkGetPhysicalDeviceSurfaceFormatsKHR(device.GetPhysicalDevice(), m_Surface, &formatCount, nullptr),
+			"vkGetPhysicalDeviceSurfaceFormatsKHR") || !formatCount)
+			return;
+		std::vector<VkSurfaceFormatKHR> formats(formatCount);
+		if (!check(vkGetPhysicalDeviceSurfaceFormatsKHR(device.GetPhysicalDevice(), m_Surface, &formatCount,
+			formats.data()), "vkGetPhysicalDeviceSurfaceFormatsKHR"))
+			return;
+		if (std::none_of(formats.begin(), formats.end(), [&](const auto& format) {
+			return (format.format == info.imageFormat || format.format == VK_FORMAT_UNDEFINED) &&
+				format.colorSpace == info.imageColorSpace;
+		}))
+		{
+			WLD_CORE_WARN("[RHI-VK] {0}: surface lacks the presentation render pass format", desc.DebugName);
+			return;
+		}
 		info.imageExtent = { m_Extent.Width, m_Extent.Height };
 		info.imageArrayLayers = 1;
 		info.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
@@ -50,12 +93,23 @@ namespace World::Rhi::Vulkan
 			info.imageUsage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
 		info.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
 		info.preTransform = capabilities.currentTransform;
-		info.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+		for (const auto alpha : { VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR, VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR,
+			VK_COMPOSITE_ALPHA_POST_MULTIPLIED_BIT_KHR, VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR })
+			if (capabilities.supportedCompositeAlpha & alpha)
+			{
+				info.compositeAlpha = alpha;
+				break;
+			}
+		if (!info.compositeAlpha) return;
 		uint32_t modeCount = 0;
-		vkGetPhysicalDeviceSurfacePresentModesKHR(device.GetPhysicalDevice(), m_Surface, &modeCount, nullptr);
+		if (!check(vkGetPhysicalDeviceSurfacePresentModesKHR(device.GetPhysicalDevice(), m_Surface, &modeCount, nullptr),
+			"vkGetPhysicalDeviceSurfacePresentModesKHR") || !modeCount)
+			return;
 		std::vector<VkPresentModeKHR> availableModes(modeCount);
-		if (modeCount > 0)
-			vkGetPhysicalDeviceSurfacePresentModesKHR(device.GetPhysicalDevice(), m_Surface, &modeCount, availableModes.data());
+		if (!check(vkGetPhysicalDeviceSurfacePresentModesKHR(device.GetPhysicalDevice(), m_Surface, &modeCount,
+			availableModes.data()), "vkGetPhysicalDeviceSurfacePresentModesKHR"))
+			return;
+		availableModes.resize(modeCount);
 		auto isModeSupported = [&](VkPresentModeKHR mode) {
 			for (auto m : availableModes)
 				if (m == mode) return true;
@@ -74,12 +128,19 @@ namespace World::Rhi::Vulkan
 		}
 		info.presentMode = chosenMode;
 		info.clipped = VK_TRUE;
-		vkCreateSwapchainKHR(device.GetNativeDevice(), &info, nullptr, &m_Swapchain);
+		if (!check(vkCreateSwapchainKHR(device.GetNativeDevice(), &info, nullptr, &m_Swapchain),
+			"vkCreateSwapchainKHR"))
+			return;
 
 		uint32_t count = 0;
-		vkGetSwapchainImagesKHR(device.GetNativeDevice(), m_Swapchain, &count, nullptr);
-		m_Images.resize(count);
-		vkGetSwapchainImagesKHR(device.GetNativeDevice(), m_Swapchain, &count, m_Images.data());
+		if (!check(vkGetSwapchainImagesKHR(device.GetNativeDevice(), m_Swapchain, &count, nullptr),
+			"vkGetSwapchainImagesKHR") || !count)
+			return;
+		std::vector<VkImage> images(count);
+		if (!check(vkGetSwapchainImagesKHR(device.GetNativeDevice(), m_Swapchain, &count, images.data()),
+			"vkGetSwapchainImagesKHR"))
+			return;
+		images.resize(count);
 
 		TextureDesc imageDesc;
 		imageDesc.Type = TextureType::Texture2D;
@@ -88,14 +149,22 @@ namespace World::Rhi::Vulkan
 		imageDesc.Usage = TextureUsageColorAttachment;
 		if (info.imageUsage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT)
 			imageDesc.Usage |= TextureUsageTransferSrc;
-		m_ImageTextures.clear();
-		m_ImageTextures.reserve(m_Images.size());
-		for (VkImage image : m_Images)
-			m_ImageTextures.push_back(CreateRef<VulkanTexture>(device, imageDesc, image));
+		m_ImageTextures.reserve(images.size());
+		for (VkImage image : images)
+		{
+			auto texture = CreateRef<VulkanTexture>(device, imageDesc, image);
+			if (!texture->GetView())
+			{
+				m_ImageTextures.clear();
+				return;
+			}
+			m_ImageTextures.push_back(std::move(texture));
+		}
 	}
 
 	VulkanSwapchain::~VulkanSwapchain()
 	{
+		m_ImageTextures.clear();
 		if (m_Device.SkipNativeDestroy())
 			return;
 		if (m_Swapchain) vkDestroySwapchainKHR(m_Device.GetNativeDevice(), m_Swapchain, nullptr);
@@ -104,18 +173,23 @@ namespace World::Rhi::Vulkan
 
 	AcquireResult VulkanSwapchain::AcquireNext(const Handle<Semaphore>& signalWhenReady)
 	{
+		return AcquireNextWithTimeout(signalWhenReady, UINT64_MAX);
+	}
+
+	AcquireResult VulkanSwapchain::AcquireNextWithTimeout(const Handle<Semaphore>& signalWhenReady, uint64_t timeoutNs)
+	{
 		AcquireResult result;
-		if (m_Device.IsDeviceLost())
+		m_LastAcquire = VK_ERROR_INITIALIZATION_FAILED;
+		const auto signal = std::dynamic_pointer_cast<VulkanSemaphore>(signalWhenReady);
+		if (m_Device.IsDeviceLost() || !m_Swapchain || m_ImageTextures.empty() || !signal || !signal->GetSemaphore())
 		{
 			result.Failed = true;
 			return result;
 		}
 		static const bool traceAcquire = std::getenv("WLD_VK_PRESENT_TRACE") != nullptr;
-		VkSemaphore semaphore = VK_NULL_HANDLE;
-		if (signalWhenReady)
-			semaphore = std::static_pointer_cast<VulkanSemaphore>(signalWhenReady)->GetSemaphore();
 		const VkResult status = vkAcquireNextImageKHR(m_Device.GetNativeDevice(), m_Swapchain,
-			UINT64_MAX, semaphore, VK_NULL_HANDLE, &result.ImageIndex);
+			timeoutNs, signal->GetSemaphore(), VK_NULL_HANDLE, &result.ImageIndex);
+		m_LastAcquire = status;
 		if (traceAcquire && status != VK_SUCCESS && status != VK_SUBOPTIMAL_KHR)
 			WLD_CORE_WARN("[swapchain] acquire failed status={0}", static_cast<int>(status));
 		if (status == VK_ERROR_OUT_OF_DATE_KHR)
@@ -145,7 +219,7 @@ namespace World::Rhi::Vulkan
 	void VulkanSwapchain::Present(const Handle<Semaphore>& waitBeforePresent)
 	{
 		m_LastPresent = VK_ERROR_DEVICE_LOST;
-		if (m_Device.IsDeviceLost())
+		if (m_Device.IsDeviceLost() || !m_Swapchain || m_CurrentImageIndex >= m_ImageTextures.size())
 			return;
 		VkSemaphore wait = VK_NULL_HANDLE;
 		if (waitBeforePresent)
@@ -218,6 +292,6 @@ namespace World::Rhi::Vulkan
 				static_cast<int>(needsBarrier));
 		if (needsBarrier && submitted)
 			texture->SetLayout(layout);
-		return submitted && signal != VK_NULL_HANDLE;
+		return submitted;
 	}
 }

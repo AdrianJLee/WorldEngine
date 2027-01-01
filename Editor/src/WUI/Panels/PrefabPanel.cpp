@@ -1,4 +1,5 @@
 #include "wldpch.h"
+#include "WUI/Common/EditorViewState.h"
 #include "WUI/Common/AdaptiveToolbar.h"
 #include "WUI/Common/PanelTargets.h"
 #include "World/Core/StringPool.h"
@@ -2371,5 +2372,27 @@ namespace World
 			Wui::Tr("panel.prefab.instances.none", "No instance of this prefab in the current scene"));
 		if (clicked >= 0)
 			SelectInstance(host, scene, m_Instances[static_cast<std::size_t>(clicked)].Handle);
+	}
+}
+
+namespace World
+{
+	void PrefabPanel::BindDocumentView(EditorViewState& view)
+	{
+		view.Copy(m_SelectedRow, m_SelectedAsset, m_SelectedInstance, m_TreeScroll, m_AssetsScroll,
+			m_InstancesScroll, m_DetailsScroll, m_PreviewTargetW, m_PreviewTargetH, m_PreviewRequestedW,
+			m_PreviewRequestedH, m_PreviewUiScale, m_PreviewRenderScale, m_PreviewFramed, m_OrbitYaw,
+			m_OrbitPitch, m_CameraDistance, m_MinDistance, m_MaxDistance, m_Focus);
+		view.Fresh(m_PreviewRenderer, m_PreviewGpuDevice, m_PreviewTextureId, m_PreviewTextureHandle,
+			m_UiTextureGeneration, m_Orbiting, m_LastMouse, m_ContinueDrag);
+		view.Init(m_DragEntity, entt::entity(entt::null));
+		view.Init(m_PreviewSizeDirty, true);
+		view.ReleasePreview = [this](bool) {
+			auto& registry = Wui::WuiTextureRegistry::Get();
+			if (m_PreviewTextureId && registry.Generation() == m_UiTextureGeneration)
+				registry.Update(m_PreviewTextureId, nullptr);
+			m_PreviewTextureId = 0;
+			ReleasePreviewResources();
+		};
 	}
 }

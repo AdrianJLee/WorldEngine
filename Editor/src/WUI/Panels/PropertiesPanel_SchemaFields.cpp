@@ -1,6 +1,7 @@
 #include "PropertiesPanel_Internal.h"
 #include "World/WUI/WuiResetField.h"
 #include "WUI/Common/AssetReferenceField.h"
+#include "WUI/Common/EntityDrop.h"
 #include "WUI/Common/AssetSearchIndex.h"
 #include "World/Physics/PhysicsMaterial.h"
 #include "World/Core/StringPool.h"
@@ -44,7 +45,7 @@ float PropertiesPanel::DrawSchemaFields(Wui::WuiContext& ctx, Wui::WuiId base, c
 		const bool sprite = schema.Id.Name == "World::SpriteComponent";
 		const auto captureAsset = [&] {
 			if (!componentSchema->Storage || !std::holds_alternative<std::monostate>(m_AssetBefore)) return;
-			Entity owner = m_Host.GetSelectedEntity();
+			Entity owner = m_Target;
 			if (owner.IsValid())
 				if (void* component = owner.GetComponent(componentSchema->Storage->ComponentId))
 					m_AssetBefore = Schema::ReadStructValue(*componentSchema, component);
@@ -183,7 +184,7 @@ float PropertiesPanel::DrawSchemaFields(Wui::WuiContext& ctx, Wui::WuiId base, c
 			{
 				if (!resetEnabled || !resetModified || !field.Set)
 					return;
-				if (assetField) captureAsset();
+				if (assetField || m_PinnedUuid) captureAsset();
 				field.Set(instance, declaration->Default);
 				Wui::DiscardResetDraft(ctx, fid);
 				Wui::DiscardResetDraft(ctx, rowNodeId); // Vector fields use the row ID.
@@ -518,6 +519,14 @@ float PropertiesPanel::DrawSchemaFields(Wui::WuiContext& ctx, Wui::WuiId base, c
 				resetRect = rowResult.ResetRect;
 				ctrl = rowResult.FieldRect;
 			}
+			const auto limitGroup = [&](Wui::SelectorUse use, float actions = 0.f) {
+				const float original = ctrl.W;
+				ctrl.W = Wui::SelectorWidth(use, original - actions) + actions;
+				if (hasPreset) resetRect.X -= original - ctrl.W;
+			};
+			if (assetField) limitGroup(Wui::SelectorUse::Reference);
+			else if (field.K == Schema::Kind::Enum || !field.Meta.Choices.empty())
+				limitGroup(Wui::SelectorUse::Property);
 			bool fieldChanged = false;
 			float rowAdvance = rowHeight;
 			if (valueUnavailable)
@@ -595,10 +604,7 @@ float PropertiesPanel::DrawSchemaFields(Wui::WuiContext& ctx, Wui::WuiId base, c
 						else if (const auto* i64 = std::get_if<int64_t>(&value)) currentUuid = *i64 >= 0 ? static_cast<uint64_t>(*i64) : 0ull;
 						else if (const auto* u32 = std::get_if<uint32_t>(&value)) currentUuid = static_cast<uint64_t>(*u32);
 						const Ref<Scene> activeScene = m_Host.GetActiveScene();
-						Entity selectedEntity = m_Host.GetSelectedEntity();
-						uint64_t selfUuid = 0;
-						if (selectedEntity.IsValid() && selectedEntity.HasComponent<UUIDComponent>())
-							selfUuid = static_cast<uint64_t>(selectedEntity.GetComponent<UUIDComponent>().ID);
+						const uint64_t selfUuid = m_TargetUuid;
 
 						struct EntityCandidate
 						{
@@ -672,12 +678,43 @@ float PropertiesPanel::DrawSchemaFields(Wui::WuiContext& ctx, Wui::WuiId base, c
 						const float kBtnGap = std::min(4.0f, ctrl.W * 0.05f);
 						const float kLocateW = std::min(24.0f, ctrl.W * 0.25f);
 						const float kClearW = kLocateW;
-						const float comboW = ctrl.W - kLocateW - kClearW - kBtnGap * 2.0f;
+						const float tools = kLocateW + kClearW + kBtnGap * 2.f;
+						limitGroup(Wui::SelectorUse::Reference, tools);
+						const float comboW = std::max(0.f, ctrl.W - tools);
 						const Wui::WuiRect comboRect { ctrl.X, ctrl.Y, comboW, ctrl.H };
 						const Wui::WuiRect locateRect { comboRect.X + comboRect.W + kBtnGap, ctrl.Y, kLocateW, ctrl.H };
 						const Wui::WuiRect clearRect { locateRect.X + locateRect.W + kBtnGap, ctrl.Y, kClearW, ctrl.H };
 
 						const int beforePick = selectedIdx;
+						if (activeScene && !m_ReadOnly && !field.Meta.ReadOnly && m_Target.IsValid()
+							&& m_Target.GetScene() == activeScene.get() && m_TargetUuid)
+						{
+							Editor::EntityDrop::Surface surface(ctx, m_Host, *activeScene);
+							Editor::AssetDropBridge::Drop drop;
+							const auto key = Editor::EntityDrop::Address(m_Target) + ":" + assetPath + ":"
+								+ std::to_string(fid) + ":" + std::to_string(currentUuid);
+							if (surface.Take(comboRect, "entity-field", key, "entity:", drop))
+							{
+								auto source = Editor::EntityDrop::Resolve(*activeScene, drop.Payload);
+								if (source.IsValid())
+								{
+									const uint64_t uuid = source.GetComponent<UUIDComponent>().ID;
+									const auto found = std::find(optionUuids.begin(), optionUuids.end(), uuid);
+									if (found != optionUuids.end() && uuid != currentUuid)
+									{
+										selectedIdx = static_cast<int>(found - optionUuids.begin());
+										currentUuid = uuid;
+										captureAsset();
+										value = uuid;
+										fieldChanged = true;
+									}
+								}
+							}
+							std::string payload;
+							if (ctx.IsHovered(comboRect) && ctx.IsDragActive(&payload)
+								&& Editor::EntityDrop::Resolve(*activeScene, payload).IsValid())
+								Wui::HighlightOutline(ctx, comboRect, theme.Accent, theme.Radius, 2.f);
+						}
 						if (Wui::SearchableCombo(ctx, fid, comboRect, "", options, selectedIdx, theme)
 							&& selectedIdx != beforePick
 							&& selectedIdx >= 0
@@ -870,11 +907,13 @@ float PropertiesPanel::DrawSchemaFields(Wui::WuiContext& ctx, Wui::WuiId base, c
 							value = options[static_cast<size_t>(selected)];
 							fieldChanged = true;
 						}
-						RegisterNode(Wui::HashId(idText.c_str()), "combo", ctrl, labelText, current,
+						RegisterNode(Wui::HashId(idText.c_str()), "combo", ctrl, labelText,
+							fieldChanged ? options[static_cast<size_t>(selected)] : current,
 							reachable(ctrl), fieldDoc);
 						break;
 					}
 					auto& state = ctx.Persist<SchemaTextState>(Wui::HashId("schema.text.state") ^ fid, {});
+					state.Bind(ctx);
 					if (!state.Editing)
 						state.Buffer = current;
 					bool cancelled = false;
@@ -945,7 +984,7 @@ float PropertiesPanel::DrawSchemaFields(Wui::WuiContext& ctx, Wui::WuiId base, c
 				applyItemReset();
 			else if (fieldChanged)
 			{
-				if (sprite && field.Name == "SubTextureName") captureAsset();
+				if (m_PinnedUuid || (sprite && field.Name == "SubTextureName")) captureAsset();
 				field.Set(instance, value);
 				changed = true;
 				if (changedFields)
@@ -973,6 +1012,7 @@ float PropertiesPanel::DrawSchemaFields(Wui::WuiContext& ctx, Wui::WuiId base, c
 			const Wui::WuiId keyFieldId = Wui::HashId((collectionRows->IdText + ".add.key").c_str());
 			SchemaTextState& keyState = ctx.Persist<SchemaTextState>(
 				Wui::HashId(("script.collection.add.state." + collectionRows->IdText).c_str()), {});
+			if (keyState.Bind(ctx)) adding = false;
 			const auto markContainerChanged = [&]()
 			{
 				changed = true;

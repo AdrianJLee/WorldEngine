@@ -1,4 +1,5 @@
 #include "wldpch.h"
+#include "WUI/Common/EditorViewState.h"
 #include "WUI/Panels/SpriteAssetSafety.h"
 #include "WUI/Panels/MaterialEditorPanel_DraftIO.h"
 #include "WUI/Panels/SpriteEditorLayout.h"
@@ -358,6 +359,13 @@ namespace World
 				SpriteFiles::Text("重试", "Retry"), theme)) Reload();
 			return;
 		}
+		if (m_ViewRevision != m_Revision)
+		{
+			m_ViewRevision = m_Revision;
+			if (m_SelectedFrameIndex >= static_cast<int>(m_Animation->GetFrameCount()))
+				m_SelectedFrameIndex = static_cast<int>(m_Animation->GetFrameCount()) - 1;
+			SyncFromSelectedFrame();
+		}
 		if (m_ConfirmImport)
 		{
 			const auto& frames = m_Animation->GetAllFrames();
@@ -569,7 +577,7 @@ namespace World
 		std::shared_ptr<TextureAtlas> validated;
 		Editor::AssetFieldOptions atlasOptions;
 		atlasOptions.Extensions = ".watlas";
-		atlasOptions.Owner = m_PanelId + "/atlas";
+		atlasOptions.Owner = ctx.PanelId() + "/atlas";
 		atlasOptions.Enabled = m_Animation != nullptr;
 		atlasOptions.Tooltip = Wui::Tr("panel.sprite_animation.atlas.tip", "The atlas must contain every sprite used by the animation.");
 		atlasOptions.ValidateCommit = [this, &validated](const std::string& path)
@@ -795,7 +803,7 @@ namespace World
 					return m_Atlas && m_Atlas->FindSubTexture(name) != nullptr;
 				};
 				const auto index = static_cast<size_t>(m_SelectedFrameIndex);
-				spriteOptions.Owner = m_PanelId + "/frame/" + std::to_string(index) + "/" + m_EditAtlasPath;
+				spriteOptions.Owner = ctx.PanelId() + "/frame/" + std::to_string(index) + "/" + m_EditAtlasPath;
 				const std::string before = m_EditFrameSub;
 				std::string picked = before;
 				if (Editor::AssetReferenceField(ctx, Wui::HashId(spriteOptions.Owner.c_str()), subRect, spriteLabel,
@@ -853,5 +861,16 @@ namespace World
 			const Wui::WuiRect statusRect { inspBox.X + 12.0f, inspBox.Y + inspBox.H - 22.0f, inspBox.W - 24.0f, 18.0f };
 			Wui::LiteralLabel(ctx, statusRect, m_StatusFeedback, theme.TextMuted, theme.FontSizeCaption);
 		}
+	}
+}
+
+namespace World
+{
+	void SpriteAnimationEditorPanel::BindDocumentView(EditorViewState& view)
+	{
+		view.Copy(m_BodyScroll, m_IsPlaying, m_PlayheadTime, m_SelectedFrameIndex, m_ActiveSampledFrame,
+			m_EditFrameSub, m_EditFrameDuration, m_EditFrameEvent, m_ListScrollY);
+		view.Fresh(m_ChooseVersion, m_ConfirmImport, m_ViewRevision);
+		view.Init(m_LastFrameTime, std::chrono::steady_clock::now());
 	}
 }
