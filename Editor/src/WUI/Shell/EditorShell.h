@@ -33,6 +33,7 @@
 #include "WUI/Shell/PluginEditorHost.h"
 #include "WUI/Shell/FloatWindowHost.h"
 #include "WUI/Shell/WorkspaceDisplays.h"
+#include "WUI/Shell/WorkspaceNativeDrag.h"
 #include <map>
 #include "Project/ProjectLauncher.h"
 #include "Project/ProjectScaffolder.h"
@@ -73,6 +74,8 @@ namespace World
 		bool SaveOpenScene() override;
 		void DrawCookConfirmation(Wui::WuiContext& ctx);
 		void OnRender(Wui::WuiContext& ctx);
+		// After the main backend consumed all recorded image references.
+		void FinishMainWorkspaceFrame();
 		Window* WorkspaceNativeWindow(const std::string& windowKey) const;
 		bool PeekWorkspaceInput(const std::string& windowKey, Wui::WuiInputState& out, glm::vec2 viewport, bool focused);
 		bool WorkspaceInputBlocked() const;
@@ -616,12 +619,41 @@ namespace World
 		std::vector<DockHit> m_DockHits, m_PreviousDockHits;
 		std::string m_DropWindow;
 		Wui::WuiRect m_WorkspacePreview {};
-		int m_MenuPage = 0;
+		uint64_t m_WorkspaceMenuGeneration = 0;
+		bool m_WorkspaceMenuKeyboard = false;
+		struct WorkspaceLanding
+		{
+			enum class Kind { None, Strip, Group, Desktop, Preserve } Type = Kind::None;
+			std::string Window, Anchor;
+			bool After = false, AtTab = false;
+			Wui::DropZone Zone = Wui::DropZone::Center;
+			Wui::WuiRect Bounds {};
+		};
+		std::map<std::string, WorkspaceNativeStrip> m_Strips, m_PresentedStrips;
+		void RegisterWorkspaceStrip(Wui::WuiContext& ctx, const Wui::WuiRect& rect,
+			const std::vector<std::pair<std::string, Wui::WuiRect>>& tabs);
+		void DragWorkspaceCaption(Wui::WuiContext& ctx, const glm::vec2& press);
+		void BeginStripFrame();
+		bool CanDuplicateWorkspacePage(const std::string& id) const;
+		bool TransferWorkspace(const std::string& source, const WorkspaceLanding& landing, bool whole,
+			bool copy = false, std::string* result = nullptr);
+		bool PlaceWorkspaceTab(const std::string& page, const std::string& key, const std::string& anchor,
+			bool after, bool copy, std::string* result = nullptr);
+		std::string WorkspaceStamp(const std::string& key) const;
+		void ResetWorkspaceDrag();
+		void DrawWorkspaceDrag(Wui::WuiContext& ctx);
+		std::string m_DragSourceStamp, m_DragHint;
+		bool m_DragCopy = false;
+		float m_DragScale = 1.0f;
+		uint64_t m_DragMount = 0, m_DragFrame = 0;
+		std::map<std::string, std::string> m_StripStamps, m_PresentedStamps;
+		std::map<std::string, std::string> m_DragWindowStamps;
+		Wui::WuiRect m_DetachButton {};
 		std::string m_DragView, m_DragOrigin;
 		glm::vec2 m_DragAnchor {};
 		bool m_DragStarted = false;
 		uint64_t m_DragSourceGeneration = 0;
-		void BeginWorkspaceDrag(Wui::WuiContext& ctx, const std::string& panel, bool started);
+		void BeginWorkspaceDrag(Wui::WuiContext& ctx, const std::string& panel, bool started, const glm::vec2& press);
 		void UpdateWorkspaceDrag(Wui::WuiContext& ctx);
 		FloatWindowHost* WorkspaceHost(const std::string& key) const;
 		std::string WorkspaceOf(const std::string& panel) const;
@@ -639,14 +671,14 @@ namespace World
 			Wui::DropZone zone, const Wui::WuiRect* position = nullptr);
 		bool MergeWorkspace(const std::string& source, const std::string& target);
 		void RequestWorkspaceClose(std::string key, std::string single = {});
-		void OpenWorkspaceMenu(Wui::WuiContext& ctx, const std::string& panel);
+		void OpenWorkspaceMenu(Wui::WuiContext& ctx, const std::string& panel, bool keyboard = false);
+		void DrawWorkspaceMenu(Wui::WuiContext& ctx);
 		void DrawWorkspaceOverlay(Wui::WuiContext& ctx);
 		void RunWorkspaceActions();
 		void UpdateWorkspaceActivity();
 		bool WorkspaceModalOpen() const;
 		std::string DialogWindow() const;
 		void BeginWorkspaceFrame(Wui::WuiContext& ctx);
-		std::string m_MenuSource;
 		void EnsureWorkspaceGroups();
 		std::string FindGroupTarget(const std::string& group) const;
 		std::vector<std::string> LastDocumentViews(const std::vector<std::string>& closing) const;
@@ -699,10 +731,6 @@ namespace World
 		std::vector<std::string> m_AttachedPanels;
 		std::string m_ActiveWindowTag;
 		bool m_TextFocusLatched = false;
-		// Attached tab drag state: pressed, dragging, and start position.
-		std::string m_AttachTagPress;
-		std::string m_AttachTagDrag;
-		glm::vec2 m_AttachTagPressPos { 0, 0 };
 		int m_AttachCooldownFrames = 0; // Cooldown to prevent accidental detach after attaching
 		std::string m_TabDragPanel;     // Tab panel identifier where drag started
 // ----------------------------------------------------------------------------

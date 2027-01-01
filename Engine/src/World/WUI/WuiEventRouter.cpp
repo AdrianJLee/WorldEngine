@@ -78,11 +78,21 @@ namespace World::Wui
 					ctx.RecordOp("input", "cancel", std::to_string(captured), "superseded-press");
 				}
 				const uint64_t owner = hit ? hit->Owner : frame.PanelAt(event.Position);
-				if (ctx.m_Focus && (ctx.m_FocusPanel != owner || (button == 0 && hit
-					&& (hit->Intent == WuiTargetIntent::Activate || hit->Intent == WuiTargetIntent::Text)
-					&& (ctx.m_Focus != hit->Id || ctx.m_FocusScope != hit->Scope || ctx.m_FocusBinding != hit->Edit))))
-					ctx.SetFocus(0);
-				ctx.m_KeyboardPanel = owner;
+				// A title drag may transfer the focused editor and its unfinished
+				// draft. Capture the pointer now, but leave keyboard ownership to
+				// the editor until the tab bar resolves a genuine click.
+				const bool dockPress = target && ((button == 0 && (hit->Kind == "attach-tag" ||
+					hit->Kind == "window-move" || hit->Kind == "attach-close" || hit->Kind == "tab-close" ||
+					(hit->Kind == "tab" && hit->Intent == WuiTargetIntent::Drag))) ||
+					(button == 2 && hit->Kind == "tab-close-middle"));
+				if (!dockPress)
+				{
+					if (ctx.m_Focus && (ctx.m_FocusPanel != owner || (button == 0 && hit
+						&& (hit->Intent == WuiTargetIntent::Activate || hit->Intent == WuiTargetIntent::Text)
+						&& (ctx.m_Focus != hit->Id || ctx.m_FocusScope != hit->Scope || ctx.m_FocusBinding != hit->Edit))))
+						ctx.SetFocus(0);
+					ctx.m_KeyboardPanel = owner;
+				}
 				m_HeldPanel[button] = owner;
 				m_CapturePanel[button] = target ? (owner ? owner : hit->Scope) : 0;
 				captured = target;

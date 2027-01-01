@@ -915,40 +915,9 @@ void EditorShell::DockBackIndependentWindow(const std::string& panel){
 
 
 void EditorShell::AttachIndependentWindowToSlot(const std::string& panel){
-		FloatWindowHost* host = FindFloatHost(panel);
-		if (!host)
-			return;
-		if (!IsIndependentPanel(panel))
-		{
-			WLD_CORE_INFO("[float] panel '{0}' is a docked panel; attach ignored", panel);
-			return;
-		}
-		const std::vector<std::string> panels = host->Panels();
-		const Wui::WuiRect rect = host->ScreenRect();
-		for (const std::string& id : panels)
-		{
-			m_LastFloatRects[id] = rect;
-			if (m_Ctx) MovePanelState(id, *m_Ctx);
-			if (auto* entry = m_Layout.FindFloat(id)) entry->Rect = rect;
-			if (std::find(m_AttachedPanels.begin(), m_AttachedPanels.end(), id) == m_AttachedPanels.end())
-				m_AttachedPanels.push_back(id);
-		}
-		for (auto it = panels.rbegin(); it != panels.rend(); ++it) host->RemovePanel(*it);
-		host->SetHidden(true);
-		m_ActiveWindowTag = panel;
-		WLD_CORE_INFO("Independent window attached as switch tab: {0} (still in dock tree: {1})",
-			panel, m_Layout.Contains(panel) ? "yes" : "no");
-
-		m_AttachSlotHighlight = false;
-		m_DragPanel.clear();
-		m_MovingFloat.clear();
-		m_TabDragPanel.clear();
-		m_LastDragPos = { 0, 0 };
-		m_AttachCooldownFrames = 45;
-		WLD_CORE_INFO("Independent window attached to slot: {0} ({1} panels)", panel, panels.size());
-		SaveLayout();
+		if (!PlaceWorkspaceTab(panel, "main", {}, false, false))
+			PushNotice(Wui::Tr("workspace.failed", "The workspace changed. Choose the destination again."));
 	}
-
 
 void EditorShell::HideFloatPanel(const std::string& panel, Wui::WuiContext* ctx){
 		if (InterceptClothClose(panel, false) || InterceptPrefabUnsaved(panel, PrefabPendingAction::Close))

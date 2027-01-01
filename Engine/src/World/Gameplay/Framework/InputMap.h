@@ -111,6 +111,9 @@ namespace World::Gameplay
 		void SetInputSource(std::shared_ptr<IInputSource> source);
 		IInputSource* GetInputSource() const { return m_InputSource.get(); }
 		void Poll(float dt, bool pointerCaptured = false);
+		// Drop the departing window's keyboard and mouse history before the
+		// next Poll. Does not advance the frame, injections or replay input.
+		void CancelWindowInput();
 
 		InputFrame CaptureFrame(uint32_t player, uint32_t frameIndex) const;
 		void ApplyFrame(const InputFrame& frame);

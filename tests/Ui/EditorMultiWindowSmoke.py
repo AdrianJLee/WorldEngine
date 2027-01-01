@@ -4,6 +4,7 @@ python -B tests/Ui/EditorMultiWindowSmoke.py --build build/x64-Release --config 
     --backend opengl --out build/multi-window-gl
 Repeat with --backend vulkan --validate-vulkan and another empty output directory.
 Optionally use --legacy-layout to replay a v2 snapshot with Chrome and Gold detached.
+Use --legacy-session for a real v3 snapshot of the closed-main multi-window run.
 """
 import argparse
 from contextlib import contextmanager
@@ -27,7 +28,7 @@ from ContentBrowserMenuSmoke import check, wait, widget
 from EditorImeSmoke import private_desktop, Startup, Process, user, kernel
 from EditorLocalizationSmoke import stage
 from EditorPanelInputSmoke import CHROME, GOLD, SLIDER, at, button, click, lookup, target, ui_node
-from EditorWindowLifecycleSmoke import state
+from EditorWindowLifecycleSmoke import state, top_pages
 from EditorWorkspaceSmoke import checkout_state, monitor_work_areas
 from GameUiSmoke import ROOT, project_copy
 from MaterialFloatingSmoke import visible, wait_frames
@@ -218,12 +219,13 @@ def windows(send):
 
 
 def snapshot(out):
-    data = json.loads((out / "layout.json.v3").read_text("utf-8"))
-    check(data["version"] == 3, data)
+    data = json.loads((out / "layout.json.v4").read_text("utf-8"))
+    check(data["version"] == 4, data)
     return data
 
 
 def groups(data):
+    """Map each view to one window and either a dock group or its top strip."""
     result = {}
     owners = set()
 
@@ -234,16 +236,28 @@ def groups(data):
                 visit(key, child)
             return
         group = node["group_id"]
-        check(group and group not in owners and node["panels"], (key, node))
+        check(node["type"] == "tabs" and group and group not in owners
+              and 0 <= node["active"] < len(node["panels"]), (key, node))
         owners.add(group)
         for panel in node["panels"]:
             check(panel not in result, ("duplicate panel", panel))
             result[panel] = (key, group)
 
+    def collect(key, layout):
+        top = top_pages(layout, key)
+        root = layout["root"]
+        if root["type"] == "tabs" and not root["panels"]:
+            check(top, ("empty workspace", key))
+        else:
+            visit(key, root)
+        for panel in top:
+            check(panel not in result, ("duplicate top page", key, panel))
+            result[panel] = (key, "top:" + key)
+
     if not data["main_closed"]:
-        visit("main", data["main"]["root"])
+        collect("main", data["main"])
     for window in data["windows"]:
-        visit(window["key"], window["layout"]["root"])
+        collect(window["key"], window["layout"])
     return result
 
 
@@ -654,15 +668,143 @@ def workspace(send, out, rec, clone, clone_key, gold_key):
     check(data["main_closed"] and data["sources"].get(clone) == PANEL and data["targets"].get(browser) == dest,
           data)
     check(set(ownership) == {clone, browser, left, OTHER} and ownership[clone][0] == clone_key, ownership)
-    rec.update(views=dict(clone=clone, browser=browser, viewport=left), windows=windows(send),
-               groups=ownership, generation=generation)
+    rec.update(views=dict(clone=clone, browser=browser, viewport=left), generation=generation)
+    write(out / "preserved-splits.json", data)
+    top_workspace(send, out, rec, key, clone_key, asset)
+
+
+def open_top_target(send, browser, asset, key):
+    """Use the browser tile, not asset.open, to check its persisted destination."""
+    send("ui.activate", panel=browser)
+    search = browser + ".browser.search"
+    field = wait_frames(send, browser, search)
+    check(field["window"] != key, ("browser needs an explicit cross-window target", field))
+    if field["value"] != Path(asset).stem:
+        click(send, field)
+        send("ui.key", **target(field), key="A", ctrl=1)
+        send("ui.type", **target(field), text=Path(asset).stem)
+        send("ui.key", **target(field), key="Enter")
+    tile = ui_node(send, browser, browser + ".browser.slice." + asset)
+    check(tile["value"] == asset, tile)
+    for _ in range(2):
+        click(send, tile)
+    page = "material:" + asset
+    node = wait_frames(send, page, SOURCE)
+    window = windows(send)[key]
+    check(node["window"] == key and window["active"] == page and window["top_tabs"].count(page) == 1, window)
+    send("ui.workspace", op="close", panel=page)
+    wait("closed routed document", lambda: page not in windows(send)[key]["top_tabs"])
+    send("ui.activate", panel=browser)
+    wait_frames(send, browser, search)
+    return window
+
+
+def top_workspace(send, out, rec, key, clone_key, asset):
+    """Exercise the command path after retiring main, independently of native drag tests."""
+    def op(action, panel, dest=""):
+        return send("ui.workspace", op=action, panel=panel, target=dest)
+
+    def item(data, name):
+        return next(w for w in data["windows"] if w["key"] == name)
+
+    clone, browser = rec["views"]["clone"], rec["views"]["browser"]
+    materials = out / "project/assets/materials"
+    before = {p.name: digest(p) for p in materials.glob("*.wmat")}
+    original = snapshot(out)
+    root = item(original, key)["layout"]["root"]
+    check(root["type"] == "split", root)
+    # A second editable view in the other window must reference the surviving
+    # draft even though its original page and the initial HWND are both gone.
+    sibling = op("copy-top", clone, key)
+    check(re.fullmatch(r"docview#\d+", sibling) and sibling != clone, sibling)
+    check(wait_frames(send, sibling, SLIDER)["window"] == key and windows(send)[key]["top_tabs"] == [sibling], sibling)
+    saved = rec["saved"]["draft"]["metallic"]
+    values(send, [clone, sibling], saved, False)
+    slider = ui_node(send, sibling, SLIDER)
+    button(send, "press", at(slider, .42))
+    button(send, "move", at(slider, .58))
+    button(send, "release", at(slider, .58))
+    changed = wait("copy-top draft edit", lambda: v if (v := send(
+        "material.get", path=CHROME, source="draft")["metallic"]) > saved else None)
+    rec["topEdit"] = values(send, [clone, sibling], changed, True)
+    click(send, ui_node(send, clone, "material.undo"))
+    rec["topUndo"] = values(send, [clone, sibling], saved, False)
+    op("top", sibling, clone_key)
+    op("top", clone, clone_key)
+    pure = windows(send)[clone_key]
+    check(pure["top_tabs"] == [sibling, clone] and not pure["groups"] and pure["active"] == clone, pure)
+    capture(send, clone, out, "11-top-only", rec)
+
+    # Build a source with a top page, a nested row/column and one inactive
+    # tab. Here 'top' targets a PAGE: it must retain its old split meaning.
+    first = op("view-window", OTHER)
+    # At 480x340 the inspector hides the preview behind a tab.
+    send("ui.resize", panel=first, width=1640, height=960)
+    source = wait_frames(send, first, SOURCE)["window"]
+    second = op("view-right", first)
+    inactive = op("new-view", second)
+    upper = op("new-view", first)
+    op("top", upper, second)
+    head = op("copy-top", clone, source)
+    send("ui.activate", panel=second)
+    send("ui.activate", panel=upper)
+    source_live = windows(send)[source]
+    check([g["pages"] for g in source_live["groups"]] == [[first], [upper], [second, inactive]]
+          and source_live["groups"][-1]["active"] == second and source_live["top_tabs"] == [head]
+          and source_live["active"] == upper, source_live)
+    # Open from a different, tool-only window. Falling back to the browser's
+    # own window cannot accidentally satisfy the routing check.
+    remote = op("view-window", browser)
+    send("ui.resize", panel=remote, width=1000, height=720)
+    remote_key = wait_frames(send, remote, remote + ".browser.search")["window"]
+    check(remote != browser and not windows(send)[remote_key]["top_tabs"], remote)
+    op("target", remote, source_live["groups"][-1]["id"])
+    previous = snapshot(out)
+    write(out / "before-merge-top.json", previous)
+    source_root = item(previous, source)["layout"]["root"]
+    check(source_root["direction"] == "row" and source_root["children"][1]["direction"] == "column", source_root)
+    op("merge-top", source, key)
+    wait("top merge retired only its source", lambda: set(windows(send)) == {key, clone_key, remote_key})
+    merged = windows(send)[key]
+    ordered = [head, first, upper, second, inactive]
+    check(merged["top_tabs"] == ordered and merged["active"] == upper and merged["generation"] == rec["generation"],
+          merged)
+    check(wait_frames(send, upper, SOURCE)["window"] == key, merged)
+    data = snapshot(out)
+    check(set(groups(data)) == set(groups(previous)) and item(data, key)["layout"]["root"] == root, data)
+    check(data["targets"][remote] == "top:" + key and data["targets"][browser] == original["targets"][browser],
+          data["targets"])
+    rec["mergeTop"] = dict(source=source_live, destination=merged, asset=asset, remote=remote)
+    capture(send, upper, out, "12-merged-top", rec)
+    # Replaying a retired source must not duplicate views or steal activation.
+    send("ui.workspace", op="merge-top", panel=source, target=key, reject=True)
+    compare_layout(data, snapshot(out))
+    rec["routedTop"] = open_top_target(send, remote, asset, key)
+    send("ui.activate", panel=browser)
+    wait_frames(send, browser, browser + ".browser.search")
+    # Activation alone is an in-memory change until the next layout save.
+    # After proving automatic remapping, also exercise explicit strip binding.
+    check(snapshot(out)["targets"][remote] == "top:" + key, remote)
+    op("target", remote, "top:" + key)
+    check(before == {p.name: digest(p) for p in materials.glob("*.wmat")}, "a view operation modified material assets")
+    data = snapshot(out)
+    rec.update(groups=groups(data), windows=windows(send))
+    check(data["main_closed"] and set(rec["windows"]) == {key, clone_key, remote_key}, data)
+    for name, pages in ((key, ordered), (clone_key, [sibling, clone])):
+        saved_window = item(data, name)
+        check(top_pages(saved_window["layout"], name) == rec["windows"][name]["top_tabs"] == pages
+              and saved_window["active"] == rec["windows"][name]["active"], saved_window)
+        for panel in pages:
+            check(rec["groups"][panel] == (name, "top:" + name)
+                  and data["sources"][panel] == (PANEL if panel in (clone, sibling, head) else OTHER), (panel, data))
     write(out / "before-quit.json", data)
 
 
 def compare_layout(original, current):
     def layout(data):
         return dict(mainClosed=data["main_closed"], views=groups(data), sources=data["sources"],
-                    targets=data["targets"], windows={w["key"]: w["layout"]["root"] for w in data["windows"]})
+                    targets=data["targets"], windows={w["key"]: (w["layout"]["root"], top_pages(w["layout"], w["key"]),
+                                                               w["active"]) for w in data["windows"]})
     check(layout(original) == layout(current), ("workspace changed after restart", layout(original), layout(current)))
 
 
@@ -673,7 +815,8 @@ def restart(send, desktop, out, project, rec, first, run):
     rec["native"] = wait("restored private HWNDs", lambda: native if len(
         native := visible(desktop, rec["pid"])) == len(expected) else None, 20)
     for key, window in live.items():
-        check(window["tabs"] == expected[key]["tabs"], (expected[key], window))
+        check(all(window[field] == expected[key][field] for field in ("tabs", "top_tabs", "groups", "active")),
+              (expected[key], window))
     clone, browser, viewport = [first["views"][key] for key in ("clone", "browser", "viewport")]
     for panel, key in ((clone, SLIDER), (browser, browser + ".browser.search"), (viewport, SURFACE), (OTHER, SOURCE)):
         node = wait_frames(send, panel, key)
@@ -689,7 +832,43 @@ def restart(send, desktop, out, project, rec, first, run):
     check(digest(project / "assets" / CHROME) == first["savedHash"], "restart rewrote the material")
     capture(send, clone, out, run + "-material", rec)
     capture(send, viewport, out, run + "-workspace", rec, SURFACE)
+    for name, window in expected.items():
+        for panel in window["top_tabs"]:
+            send("ui.activate", panel=panel)
+            check(wait_frames(send, panel, SOURCE)["window"] == name and windows(send)[name]["active"] == panel,
+                  (name, panel))
+        send("ui.activate", panel=window["active"])
+    route = first["mergeTop"]
+    rec["routedTop"] = open_top_target(send, route["remote"], route["asset"], first["groups"][browser][0])
+    send("ui.activate", panel=browser)
+    wait_frames(send, browser, browser + ".browser.search")
     send("ui.mouse.press", window="main", button="left", x=1, y=1, reject=True)
+
+
+def migrate_session(exe, project, out, desk, desktop, args, rec):
+    source = args.legacy_session.resolve()
+    data = json.loads(source.read_text("utf-8"))
+    check(data["version"] == 3 and data["main_closed"] and data["targets"] and data["sources"], source)
+    views = groups(data)
+    clone, = [p for p, owner in data["sources"].items() if owner == PANEL]
+    check(OTHER in views and clone in views and views[OTHER][0] != views[clone][0], views)
+    old = out / "legacy-session"
+    old.mkdir()
+    legacy = old / "layout.json.v3"
+    shutil.copy2(source, legacy)
+    rec.update(source=str(source), hash=digest(source))
+    with editor(exe, project, old, desk, rec, args, "v3-import") as send:
+        for panel in (clone, OTHER):
+            check(wait_frames(send, panel, SOURCE)["window"] == views[panel][0], panel)
+        live = rec["windows"] = windows(send)
+        check(set(live) == {w["key"] for w in data["windows"]} and "main" not in live
+              and len(visible(desktop, rec["pid"])) == len(live), live)
+        for browser, target_group in data["targets"].items():
+            node = wait_frames(send, browser, browser + ".browser.search")
+            check(node["window"] == views[browser][0] and target_group in {v[1] for v in views.values()}, node)
+    check(digest(legacy) == rec["hash"] == digest(source) and not (old / "layout.json.v3.bak").exists(),
+          "v3 import was overwritten")
+    compare_layout(data, snapshot(old))
 
 
 def main():
@@ -705,6 +884,7 @@ def main():
     parser.add_argument("--lang", default="zh-CN")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--legacy-layout", type=Path)
+    parser.add_argument("--legacy-session", type=Path)
     args = parser.parse_args()
     check(not args.validate_vulkan or args.backend == "vulkan", "--validate-vulkan requires Vulkan")
     out = args.out.resolve()
@@ -756,7 +936,11 @@ def main():
                     rec["windows"] = windows(send)
                     check(len(rec["windows"]) == len(visible(desktop, rec["pid"])) == 3, rec["windows"])
                 check(digest(legacy) == rec["hash"] == digest(source), "overwrote the v2 layout")
-                check({PANEL, OTHER}.issubset(groups(snapshot(old))), "v2 documents missing from v3")
+                check({PANEL, OTHER}.issubset(groups(snapshot(old))), "v2 documents missing from v4")
+                check(not (old / "layout.json.v3").exists(), "unexpected v3 session write after v2 import")
+            if args.legacy_session:
+                result["legacySession"] = {}
+                migrate_session(exe, project, out, desk, desktop, args, result["legacySession"])
         check(first["gpuPick"], ("no real GPU geometry picked in ScriptingShowcase", first["picks"]))
         check(gold == digest(project / "assets" / GOLD), "editing Chrome changed Gold")
         result["ok"] = True

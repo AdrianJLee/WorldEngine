@@ -83,6 +83,11 @@ namespace World::Wui
 		bool Active = false;
 	};
 
+	// Feed each routed tab or close button every frame. Dragged remains latched
+	// until release, even if the pointer returns to its original position.
+	enum class DockMotion { Still, Dragged, Cancelled };
+	WLD_API DockMotion TrackDockPress(WuiContext& ctx, const WuiTargetInput& target, int button = 0);
+
 	struct DockTabBarResult
 	{
 		int Clicked = -1;
@@ -91,7 +96,18 @@ namespace World::Wui
 		int Hovered = -1;
 		bool BarHovered = false;
 		int OverflowCount = 0;
+		// Indexed by the original tabs. Hidden tabs, including popup rows, have no slot.
+		std::vector<WuiRect> TabRects;
+		glm::vec2 PressPosition {}; // Original pointer down for DragStart, in design units.
+		WuiRect OverflowRect {};
 	};
+	static_assert(sizeof(DockTabBarResult) == 48 + sizeof(std::vector<WuiRect>)
+		&& offsetof(DockTabBarResult, Clicked) == 0 && offsetof(DockTabBarResult, Closed) == 4
+		&& offsetof(DockTabBarResult, DragStart) == 8 && offsetof(DockTabBarResult, Hovered) == 12
+		&& offsetof(DockTabBarResult, BarHovered) == 16 && offsetof(DockTabBarResult, OverflowCount) == 20
+		&& offsetof(DockTabBarResult, TabRects) == 24
+		&& offsetof(DockTabBarResult, PressPosition) == 24 + sizeof(std::vector<WuiRect>)
+		&& offsetof(DockTabBarResult, OverflowRect) == 32 + sizeof(std::vector<WuiRect>));
 
 	WLD_API DockTabBarResult DockTabBar(WuiContext& ctx, const WuiRect& area, const std::vector<DockTab>& tabs,
 		const WuiTheme& theme, float tabHeight = 24.0f, float maxTabWidth = 150.0f, float minTabWidth = 68.0f);

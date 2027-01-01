@@ -1311,6 +1311,53 @@ namespace World::Gameplay
 		}
 	}
 
+	void InputService::CancelWindowInput()
+	{
+		// DeviceInputSource polls the native window for player zero only.
+		// A replay or an injected input source has no departing window.
+		if (m_Players.empty() || !dynamic_cast<DeviceInputSource*>(m_InputSource.get())) return;
+		auto& player = m_Players.front();
+		EnsurePlayerCaches(player);
+		const auto& actions = m_Map.Actions();
+		for (std::size_t slot = 0; slot < actions.size(); ++slot)
+		{
+			const auto& action = actions[slot];
+			bool heldByWindow = false, heldByGamepad = false;
+			const auto cancel = [&](uint32_t context, std::size_t index, const InputBinding& binding)
+			{
+				if (binding.Device == InputDevice::Gamepad)
+					heldByGamepad |= RawBindingDown(player, binding);
+				if (binding.Device != InputDevice::Key && binding.Device != InputDevice::Mouse) return;
+				heldByWindow |= RawBindingDown(player, binding);
+				// In particular, a tap/release trigger must not interpret loss
+				// of the native surface as completion of a physical gesture.
+				player.TriggerStates.erase(MakeBindingTriggerKey(action.Id.Value, context, index, binding));
+			};
+			for (const auto& context : m_ContextStack)
+			{
+				const auto mappings = context.FindMappings(action.Id);
+				for (std::size_t i = 0; i < mappings.size(); ++i)
+					cancel(context.GetId().Value, i, mappings[i]->Binding);
+			}
+			const auto* overrides = InputRemapManager::Get().GetOverride(action.Id);
+			const auto& bindings = overrides && !overrides->empty() ? *overrides : action.Bindings;
+			for (std::size_t i = 0; i < bindings.size(); ++i)
+				cancel(0, i, bindings[i]);
+			if (heldByWindow && !heldByGamepad && !player.Injected.count(action.Id.Value))
+			{
+				player.PrevDown[slot] = player.PrevTriggered[slot] = 0;
+				player.Resolved[slot] = {};
+			}
+		}
+		for (auto* sample : { &player.Current, &player.Previous })
+		{
+			for (auto& keys : sample->Keys) keys = 0;
+			sample->MouseButtons = 0;
+			sample->MouseDelta = sample->ScrollDelta = sample->MousePosition = glm::vec2(0.0f);
+		}
+		InvalidateResolve();
+	}
+
 	ActionState InputService::EvaluateActionOnStack(const PlayerState& player, NameId action, float dt) const
 	{
 		if (const auto injected = player.Injected.find(action.Value); injected != player.Injected.end())

@@ -36,6 +36,77 @@ namespace
 	}
 #define CHECK(expression) Check(static_cast<bool>(expression), #expression, __LINE__)
 
+	void CheckWindowInputTransfer(const World::Gameplay::InputMap& project)
+	{
+		using namespace World::Gameplay;
+		InputService service;
+		service.SetMap(project);
+		const auto& map = service.GetMap();
+		const auto binding = [&](const char* name, InputDevice device)
+		{
+			const auto* action = map.FindAction(name);
+			CHECK(action);
+			for (const auto& item : action->Bindings)
+				if (item.Device == device) return item.Code;
+			throw std::runtime_error(std::string("missing project binding: ") + name);
+		};
+		const int right = binding("MoveRight", InputDevice::Key);
+		const int tap = binding("Interact", InputDevice::Key);
+		const int fire = binding("Fire", InputDevice::Mouse);
+		const int jump = binding("Jump", InputDevice::Gamepad);
+		CHECK(map.FindAction("Sprint"));
+		const auto sprint = map.FindAction("Sprint")->Id;
+		service.SetKeyState(0, InputDevice::Key, right, true);
+		service.SetKeyState(0, InputDevice::Key, tap, true);
+		service.SetKeyState(0, InputDevice::Mouse, fire, true);
+		service.SetKeyState(0, InputDevice::Gamepad, jump, true);
+		service.SetKeyState(1, InputDevice::Key, right, true);
+		service.InjectAction(0, sprint, 1.0f, 2);
+		service.BuildSnapshot();
+		const auto& input = service.GetSnapshot();
+		CHECK(input.GetAxis("Move") == 1.0f && input.IsDown("Fire"));
+		CHECK(input.IsDown("Interact") && !input.WasPressed("Interact"));
+		CHECK(input.WasPressed("Jump") && input.WasPressed(sprint));
+		CHECK(service.ActionPressed("MoveRight", 1));
+		const auto recorded = service.CaptureFrame(0, 0);
+		service.EndFrame();
+
+		// Moving a held gesture to another HWND is neither a release nor
+		// completion of the project's Walking/Interact tap trigger.
+		service.CancelWindowInput();
+		CHECK(service.GetEndFrameCount() == 1 && service.GetPlayerCount() == 2);
+		CHECK(service.HasContext(map.Contexts().front().GetId()));
+		service.BuildSnapshot();
+		CHECK(input.GetAxis("Move") == 0.0f);
+		for (const char* name : { "MoveRight", "Fire", "Interact" })
+			CHECK(!input.IsDown(name) && !input.WasReleased(name) && !input.WasPressed(name));
+		CHECK(input.IsDown("Jump") && !input.WasPressed("Jump"));
+		CHECK(input.IsDown(sprint) && !input.WasPressed(sprint));
+		CHECK(service.ActionDown("MoveRight", 1) && !service.ActionPressed("MoveRight", 1));
+		service.EndFrame();
+
+		// Normal input in the new window still has both edges. The
+		// two-frame injection expires exactly once on the third frame.
+		service.SetKeyState(0, InputDevice::Key, right, true);
+		service.SetKeyState(0, InputDevice::Key, tap, true);
+		service.SetKeyState(0, InputDevice::Mouse, fire, true);
+		service.BuildSnapshot();
+		CHECK(input.WasPressed("MoveRight") && input.WasPressed("Fire") && input.WasReleased(sprint));
+		service.EndFrame();
+		service.SetKeyState(0, InputDevice::Key, right, false);
+		service.SetKeyState(0, InputDevice::Key, tap, false);
+		service.SetKeyState(0, InputDevice::Mouse, fire, false);
+		service.BuildSnapshot();
+		CHECK(input.WasReleased("MoveRight") && input.WasReleased("Fire"));
+		CHECK(input.WasPressed("Interact") && !input.WasReleased(sprint));
+
+		auto replay = std::make_shared<ReplayInputSource>(std::vector<InputFrame>{ recorded });
+		service.SetInputSource(replay);
+		service.SetKeyState(0, InputDevice::Key, right, true);
+		service.CancelWindowInput();
+		CHECK(replay->GetCurrentFrame() == 0 && service.GetRawState()->IsKey(right));
+	}
+
 	class OneShotMouseDeltaSource final : public World::Gameplay::IInputSource
 	{
 	public:
@@ -69,6 +140,7 @@ int main()
 			std::string error, encoded;
 			CHECK(InputMap::Load("templates/project-example/assets/input.weinput", &project, &error));
 			CHECK(!project.Contexts().empty() && project.Contexts().front().IsAutoPush());
+			CheckWindowInputTransfer(project);
 			const auto mappings = project.Contexts().front().GetMappings().size();
 			CHECK(project.FindAction("Jump") != nullptr);
 			for (auto& action : project.Actions())

@@ -21,15 +21,6 @@ SCRIPT = "scripts/lib/showcase_input.luau"
 MARKER = " move-smoke"
 
 
-def mounted(layout):
-    result = groups(layout)
-    for page in layout["main"].get("floating", []):
-        if page.get("attached"):
-            check(page["panel"] not in result, ("duplicate attached page", page))
-            result[page["panel"]] = ("main", page["group"])
-    return result
-
-
 def edit_script(send, main, pid, panel):
     focus(main, pid)
     field = ui_node(send, panel, "script.editor")
@@ -118,13 +109,16 @@ def run_case(args, kind):
 
         fields = wait(label + " both views", ready, 15)
         layout = snapshot(out)
-        pages = mounted(layout)
-        check(layout["sources"] == {clone: owner} and pages[owner][0] == "main"
-              and pages[clone][0] == "float:" + clone, (label, pages, layout["sources"]))
+        pages = groups(layout)
+        check(layout["sources"] == {clone: owner} and pages[owner] == ("main", "top:main")
+              and pages[clone] == (clone_key, "top:" + clone_key), (label, pages, layout["sources"]))
         check(set(pages) == (initial_pages - {old_panel}) | {owner}, ("unexpected new page", pages))
         if path == destination:
             check(old_panel not in pages and not old.exists(), ("old source returned", label))
-        record = result[label] = dict(fields=fields, windows=windows(send), pages=pages, sources=layout["sources"])
+        live = windows(send)
+        check(live["main"]["top_tabs"] == [owner] and live[clone_key]["top_tabs"] == [clone]
+              and not live[clone_key]["groups"], live)
+        record = result[label] = dict(fields=fields, windows=live, pages=pages, sources=layout["sources"])
         if not script:
             draft = send("material.get", path=path, source="draft")
             check(draft["path"] == path and draft["dirty"] == dirty
@@ -143,9 +137,11 @@ def run_case(args, kind):
                 wait_frames(send, old_panel, key)
                 clone = send("ui.workspace", op="view-window", panel=old_panel)
                 check(re.fullmatch(r"docview#\d+", clone), clone)
+                clone_key = "float:" + clone
+                send("ui.workspace", op="top", panel=clone, target=clone_key)
                 send("ui.resize", panel=clone, width=1400, height=900)
                 wait_frames(send, clone, key)
-                initial_pages = set(mounted(snapshot(out)))
+                initial_pages = set(groups(snapshot(out)))
                 check(len(visible(desktop, rec["pid"])) == 2 and {old_panel, clone} <= initial_pages, initial_pages)
                 if not script:
                     metallic = send("material.get", path=source, source="draft")["metallic"]
@@ -164,10 +160,13 @@ def run_case(args, kind):
                 result["afterMove"] = dict(clone=wait_frames(send, clone, key), windows=windows(send))
                 write(out / "after-move-layout.json", snapshot(out))
                 write(out / "after-move-tree.json", send("ui.tree"))
-                # Hide the secondary document behind a tool so a double-click
+                # Hide the secondary document behind another top tab so a double-click
                 # must actually activate a view. Either existing view is valid.
-                tool = send("ui.workspace", op="tool", panel="workspace_log", target=clone)
-                wait("secondary tab hidden", lambda: windows(send)["float:" + clone]["active"] == tool)
+                cover = "script:ui/showcase_actions.ui.luau"
+                send("ui.attach", panel=cover)
+                send("ui.workspace", op="top", panel=cover, target=clone_key)
+                send("ui.activate", panel="content_browser")
+                wait("secondary tab hidden", lambda: windows(send)[clone_key]["active"] == cover)
                 focus(main, rec["pid"])
                 tile = ui.point("browser.slice." + destination)
                 ui.click_at(tile)
@@ -175,14 +174,15 @@ def run_case(args, kind):
 
                 def activated():
                     live = windows(send)
-                    if live["main"]["active"] == new_panel or live["float:" + clone]["active"] == clone:
+                    if live["main"]["active"] == new_panel or live[clone_key]["active"] == clone:
                         return live
 
                 live = result["doubleClick"] = wait("activate existing renamed document", activated, 15)
-                check(set(live) == {"main", "float:" + clone} and live["main"]["attached"] == [new_panel],
+                check(set(live) == {"main", clone_key} and live["main"]["attached"] == [new_panel]
+                      and live[clone_key]["top_tabs"] == [clone, cover],
                       ("rename forked the document", live))
                 check(result["afterMove"]["clone"]["value"] == destination, result["afterMove"])
-                send("ui.workspace", op="close", panel=tool)
+                send("ui.workspace", op="close", panel=cover)
                 send("ui.activate", panel=new_panel)
                 send("ui.activate", panel=clone)
                 inspect("renamed", new_panel, destination, True)
@@ -206,7 +206,7 @@ def run_case(args, kind):
             with editor(exe, project, out, desk, rec, args, "restart") as send:
                 wait_frames(send, clone, key)
                 check(len(visible(desktop, rec["pid"])) == 2, "lost the second native window on restart")
-                check(new_panel in mounted(snapshot(out)), "lost the original renamed view on restart")
+                check(new_panel in groups(snapshot(out)), "lost the original renamed view on restart")
                 send("ui.activate", panel=new_panel)
                 inspect("reloaded", new_panel, destination, False)
                 if not script:

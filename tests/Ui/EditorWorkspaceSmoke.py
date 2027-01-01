@@ -17,7 +17,7 @@ import time
 from ContentBrowserMenuSmoke import check, wait, widget
 from EditorDraftAudioSmoke import pointer, value
 from EditorPanelInputSmoke import ui_node
-from EditorWindowLifecycleSmoke import state
+from EditorWindowLifecycleSmoke import state, top_pages
 from GameUiSmoke import ROOT, project_copy, stage
 
 
@@ -186,7 +186,7 @@ def preset_dock(layout):
 
 def snapshot(path):
     data = read(path)
-    check(data["version"] == 3 and not data["main_closed"] and data["main"]["version"] == 2, data)
+    check(data["version"] == 4 and not data["main_closed"] and data["main"]["version"] == 2, data)
     return data
 
 
@@ -206,11 +206,14 @@ def check_groups(send, data):
         yield dict(id=group, pages=pages, active=pages[node["active"]])
 
     expected = {"main": list(groups(data["main"]["root"]))}
+    tops = {"main": top_pages(data["main"], "main")}
     for window in data["windows"]:
         check(window["key"] not in expected, window)
         expected[window["key"]] = list(groups(window["layout"]["root"]))
+        tops[window["key"]] = top_pages(window["layout"], window["key"])
     live = [w for w in send("ui.windows") if w["visible"]]
     check(len(live) == len(expected) and {w["window"]: w["groups"] for w in live} == expected, (live, expected))
+    check({w["window"]: w["top_tabs"] for w in live} == tops, (live, tops))
     return expected
 
 
@@ -262,7 +265,7 @@ def browser(send, case, edit):
 
 def private_layout(send, store, known):
     # Verify a real save by this Editor before ever enabling the personal preset path.
-    files = set((store / "projects").glob("*/layout.json.v3")) - known
+    files = set((store / "projects").glob("*/layout.json.v4")) - known
     check(len(files) == 1, ("No unique private project layout", files))
     path = files.pop()
     check(path.resolve() == path and (store / "personal").resolve() == store / "personal", path)
@@ -620,8 +623,9 @@ def main():
                     record.update(viewport=viewport(send), browser=browser(send, key, False))
                     check(all(abs(x - y) <= 2 for x, y in zip(original["viewport"], record["viewport"])), record)
             check_disk(paths[key], key, evidence[key])
-            check(set((store / "projects").glob("*/layout.json.v3")) == set(paths.values()), paths)
-            check(not list((store / "projects").glob("*/layout.json")), "Unexpected legacy project layout write")
+            check(set((store / "projects").glob("*/layout.json.v4")) == set(paths.values()), paths)
+            for legacy in ("layout.json", "layout.json.v3"):
+                check(not list((store / "projects").glob("*/" + legacy)), "Unexpected write to " + legacy)
             check(all(p.read_bytes() == data for p, data in protected.items()), "Unexpected change outside active project")
             if case == "A":
                 preset = store / "personal" / ("preset-" + PRESET + ".json")

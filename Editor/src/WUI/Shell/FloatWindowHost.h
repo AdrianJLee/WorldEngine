@@ -10,6 +10,7 @@
 #include <functional>
 #include <string>
 #include <vector>
+#include <utility>
 
 namespace World
 {
@@ -21,13 +22,16 @@ namespace World
 			Wui::WuiTheme Theme;
 			std::function<std::string(const std::string&)> Title;
 			std::function<void(Wui::WuiContext&, const Wui::WuiRect&, const std::string&)> Content;
-			std::function<void(const std::string& panel)> TabDragStart;
-			std::function<void(const std::string& panel)> DockToMain;
-			std::function<void(const std::string& panel)> CloseWindow;
+			std::function<void(Wui::WuiContext&, const std::string&, const glm::vec2&)> TabDragStart;
+			std::function<void(Wui::WuiContext&, const glm::vec2&)> DragCaption;
+			std::function<void(Wui::WuiContext&, const Wui::WuiRect&,
+				const std::vector<std::pair<std::string, Wui::WuiRect>>&)> Strip;
+			std::function<bool(const std::string& panel)> CanDuplicate;
+			std::function<void()> SelectionChanged;
 			std::function<bool(const std::string& panel)> CanAttach;
 			std::function<void(Wui::WuiContext&, const Wui::WuiRect&, Wui::DockLayout&)> SplitContent;
 			std::function<void(Wui::WuiContext&)> Overlay;
-			std::function<void(const std::string& panel)> TabMenu;
+			std::function<void(Wui::WuiContext&, const std::string&, bool)> TabMenu;
 			std::function<bool()> BlockInput;
 			std::function<bool(const std::string& windowKey)> SuppressKeyboard;
 			std::function<void(const std::string& key, const std::string& panel, const Wui::WuiRect& rect)> TabRect;
@@ -61,11 +65,6 @@ namespace World
 		bool MovePanelTo(const std::string& panel, size_t index);
 		bool ActivatePanel(const std::string& panel);
 		std::string TakeCloseRequest();
-		std::string TakeAttachRequest();
-		std::string TakePendingTabDrag();
-		glm::vec2 TakePendingTabDragGrab() const;
-		void SetTabDropHighlight(bool highlighted) { m_TabDropHighlight = highlighted; }
-		void SetTabDragActive(bool active) { m_TabDragActive = active; }
 		bool IsHidden() const { return m_Hidden; }
 		void SetHidden(bool hidden);
 		void ShowWithoutActivation();
@@ -92,14 +91,10 @@ namespace World
 		void ForgetPanel(const std::string& panel);
 		void OnEvent(Event& e);
 		void RenderTabBar(Wui::WuiContext& ctx, const Wui::WuiRect& area);
-		void RenderWindowMenu(Wui::WuiContext& ctx);
-		void DismissWindowMenu();
 		void CaptureScreenSequence(float width, float height);
 		int m_CaptureFrame = 0;
 		int m_CaptureWritten = 0;
 		std::string m_PendingCapture;
-		std::string m_MenuPanel;
-		glm::vec2 m_MenuPosition {};
 		std::string TitleOf(const std::string& panel) const;
 
 		std::string m_Key;
@@ -110,15 +105,8 @@ namespace World
 		std::vector<std::string> m_Panels;
 		size_t m_Active = 0;
 		std::string m_CloseRequest;
-		std::string m_AttachRequest;
-		std::string m_PendingTabDrag;
-		std::string m_PressedTab;
-		bool m_TabPressArmed = false;
-		glm::vec2 m_TabPressPos { 0, 0 };
-		glm::vec2 m_TabDragGrab { 0, 0 };
-		bool m_TabDropHighlight = false;
+		std::string m_LastRootPanel;
 		bool m_PressSeenInWindow = false;
-		bool m_TabDragActive = false;
 		bool m_Hidden = false;
 		bool m_Suspended = false;
 		bool m_CornerResizing = false;

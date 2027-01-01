@@ -320,6 +320,11 @@ namespace World::Wui
 
 		void ErasePersist(WuiId id) { StateForScope().erase(id); }
 		void ForgetBindingScope(uint64_t scope);
+		// Only nonzero panel scopes can migrate between distinct contexts.
+		// CanMove checks conflicts without changing either host. An empty
+		// source is valid, but Move returns true only if it moved state.
+		bool HasBindingScopeState(uint64_t scope) const;
+		bool CanMoveBindingScopeTo(uint64_t scope, const WuiContext& target) const;
 		bool MoveBindingScopeTo(uint64_t scope, WuiContext& target);
 
 		template <typename T>
@@ -483,6 +488,7 @@ namespace World::Wui
 		friend class WuiEventRouter;
 		template<class T> friend class WuiNumericSession;
 		void NotifyPresented(bool success) noexcept;
+		void RetirePresentedScope(uint64_t scope);
 		EditBinding m_EditBinding {}, m_FocusBinding {}, m_PreModalBinding {};
 		std::vector<std::function<void(bool)>> m_PresentCallbacks;
 		bool IsRoutedPointer(int button) const;
@@ -532,6 +538,7 @@ namespace World::Wui
 		std::vector<WuiRect> m_ClipStack;
 		bool m_TextInputActive = false;
 		bool m_TextInputReleaseOnTab = false;
+		bool m_FocusFromNextLayout = false;
 		std::string m_WindowKey;
 		std::string m_PanelId;
 		std::string m_Tooltip;

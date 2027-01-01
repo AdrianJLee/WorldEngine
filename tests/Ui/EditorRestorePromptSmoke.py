@@ -9,7 +9,7 @@ from ContentBrowserMenuSmoke import editor, wait, widget, check
 from EditorDraftAudioSmoke import pointer
 from EditorLocalizationSmoke import stage
 from EditorRecoverySmoke import visible
-from EditorWindowLifecycleSmoke import state
+from EditorWindowLifecycleSmoke import state, top_pages
 from GameUiSmoke import project_copy
 
 
@@ -26,8 +26,8 @@ def windows(send):
 
 
 def read_session(directory):
-    data = json.loads((directory / "open.layout.json.v3").read_bytes())
-    check(data["version"] == 3 and not data["main_closed"], data)
+    data = json.loads((directory / "open.layout.json.v4").read_bytes())
+    check(data["version"] == 4 and not data["main_closed"], data)
     return data
 
 
@@ -66,7 +66,7 @@ def exercise(exe, project, out, decision):
             pointer(send, visible(send, "restore.prompt." + decision))
         wait("restore prompt closed", lambda: not prompt(send))
     # The old file is an import fixture. The same label keeps the Editor's
-    # independently published .v3 session for the next process.
+    # independently published .v4 session for the next process.
     check(source.read_bytes() == saved.read_bytes(), "The v2 import was overwritten")
     shutil.copyfile(directory / "open.log", directory / "initial.log")
     mode = json.loads(preference.read_text(encoding="utf-8")).get("restore_windows", "ask") if preference.exists() else "ask"
@@ -96,7 +96,7 @@ def exercise(exe, project, out, decision):
 
 
 def seed_split(exe, project, out):
-    # Generate the v3 tree with real tool instances, documents and monitor
+    # Generate the split tree with real tool instances, documents and monitor
     # records. A clone browser and its destination are in different groups.
     directory = out / "seed"
     directory.mkdir()
@@ -110,7 +110,7 @@ def seed_split(exe, project, out):
         check(browser.startswith("content_browser#"), browser)
         send("ui.workspace", op="right", panel=browser, target=SCRIPT)
         main, floating = sorted(windows(send).values(), key=lambda w: w["window"] != "main")
-        check(main["attached"] == [ATTACHED], main)
+        check(main["attached"] == main["top_tabs"] == [ATTACHED] and not floating["top_tabs"], main)
         left, right = floating["groups"]
         check(left["pages"] == [SCRIPT] and right["pages"] == [browser], floating)
         send("ui.workspace", op="target", panel="content_browser", target=right["id"])
@@ -127,11 +127,19 @@ def deferred(exe, project, out, seed, decision):
     source, saved, floating = seed
     directory = out / decision
     directory.mkdir()
-    session = directory / "open.layout.json.v3"
-    shutil.copyfile(source.parent / session.name, session)
+    session = directory / "open.layout.json.v4"
+    legacy = directory / "open.layout.json.v3"
     window, = saved["windows"]
     key = window["key"]
     manual = decision == "manual"
+    if decision == "skip":
+        # This seed uses only the v3 subset: one main strip, a detached
+        # split with no strip, and two group (not top-bar) browser targets.
+        check(not top_pages(window["layout"], key) and window["layout"]["root"]["type"] == "split", window)
+        fixture = json.dumps(dict(saved, version=3), ensure_ascii=False).encode("utf-8")
+        legacy.write_bytes(fixture)
+    else:
+        shutil.copyfile(source.parent / session.name, session)
 
     def launch():
         return editor(exe, project, directory, "open", language="en", restore_layout=source,
@@ -139,7 +147,7 @@ def deferred(exe, project, out, seed, decision):
 
     with launch() as send:
         first = send.pid
-        wait("v3 restore offer", lambda: prompt(send), 12)
+        wait("restore offer", lambda: prompt(send), 12)
         if decision == "timeout":
             send("ui.mouse.move", window="main", x=2, y=2, button="left")
             started = time.monotonic()
@@ -150,7 +158,7 @@ def deferred(exe, project, out, seed, decision):
             pointer(send, visible(send, "restore.prompt.none"))
             wait("skip without changing preference", lambda: not prompt(send))
         live = windows(send)
-        check(list(live) == ["main"] and not live["main"]["attached"], live)
+        check(list(live) == ["main"] and not live["main"]["attached"] and not live["main"]["top_tabs"], live)
         if manual:
             send("ui.open", panel=SCRIPT)
             wait("manually opened skipped document", lambda: state(send, SCRIPT) == "attached")
@@ -171,18 +179,19 @@ def deferred(exe, project, out, seed, decision):
     remaining, = skipped["windows"]
     check(all(remaining[k] == window[k] for k in ("key", "active", "rect"))
           and remaining["layout"]["root"] == expected, skipped)
-    check([p["panel"] for p in skipped["main"]["floating"]] == [ATTACHED], skipped)
+    check(top_pages(skipped["main"], "main") == [ATTACHED], skipped)
     targets = {"content_browser": saved["targets"]["content_browser"]} if manual else saved["targets"]
     check(skipped["targets"] == targets, skipped)
     original = json.loads(saved["displays"])["windows"]
     previous, = [w for w in original if w["key"] == key]
     check(previous in json.loads(skipped["displays"])["windows"], skipped)
     with launch() as send:
-        wait("v3 restore offered again", lambda: prompt(send), 12)
+        wait("v4 restore offered again", lambda: prompt(send), 12)
         pointer(send, visible(send, "restore.prompt.layout"))
         wait("restore deferred workspace", lambda: key in windows(send), 15)
         restored = windows(send)
-        check(set(restored) == {"main", key} and restored["main"]["attached"] == [ATTACHED], restored)
+        check(set(restored) == {"main", key} and restored["main"]["attached"] ==
+              restored["main"]["top_tabs"] == [ATTACHED] and not restored[key]["top_tabs"], restored)
         groups = floating["groups"][1:] if manual else floating["groups"]
         check(restored[key]["groups"] == groups, restored)
         check(state(send, SCRIPT) == ("hidden" if manual else "floating"), restored)
@@ -194,6 +203,103 @@ def deferred(exe, project, out, seed, decision):
         print("PASS", decision, first, send.pid, key, groups, flush=True)
     final = read_session(directory)
     check(final["targets"] == targets and final["windows"][0]["layout"]["root"] == expected, final)
+    if decision == "skip":
+        check(legacy.read_bytes() == fixture and not legacy.with_suffix(".v3.bak").exists(),
+              "v3 import or its backup was written during migration")
+    else:
+        check(not legacy.exists(), "Unexpected v3 session write")
+
+
+def deferred_top(exe, project, out, source):
+    """A skipped window with no dock groups must still own both of its pages."""
+    directory = out / "top"
+    directory.mkdir()
+    with editor(exe, project, directory, "open", restore_layout=source, language="en") as send:
+        send("ui.detach", panel=SCRIPT)
+        key, = [key for key in windows(send) if key != "main"]
+        send("ui.attach", panel=ATTACHED)
+        for panel in (ATTACHED, SCRIPT):
+            send("ui.workspace", op="top", panel=panel, target=key)
+        send("ui.workspace", op="target", panel="content_browser", target="top:" + key)
+        send("ui.activate", panel=ATTACHED)
+        live = windows(send)[key]
+        check(live["top_tabs"] == [ATTACHED, SCRIPT] and live["active"] == ATTACHED and not live["groups"], live)
+    initial = read_session(directory)
+    window, = initial["windows"]
+    check(window["key"] == key and window["active"] == ATTACHED and
+          window["layout"]["root"]["panels"] == [] and top_pages(window["layout"], key) == [ATTACHED, SCRIPT], window)
+    check(initial["targets"] == {"content_browser": "top:" + key}, initial)
+
+    for action in ("none", "layout", "tabs"):
+        with editor(exe, project, directory, "open", restore_layout=source, language="en",
+                    use_saved_restore_mode=True) as send:
+            wait("top-only restore prompt", lambda: prompt(send), 12)
+            pointer(send, visible(send, "restore.prompt." + action))
+            wait("top-only restore decision", lambda: not prompt(send))
+            if action == "none":
+                check(list(windows(send)) == ["main"] and not windows(send)["main"]["top_tabs"], windows(send))
+                send("ui.close", panel="memory")
+            else:
+                owner = key if action == "layout" else "main"
+                restored = wait("top-only restore " + action, lambda: w if owner in (w := windows(send))
+                                and w[owner]["top_tabs"] == [ATTACHED, SCRIPT] else None, 15)
+                check(set(restored) == {"main", owner}, restored)
+                if action == "layout":
+                    check(not restored[key]["groups"] and restored[key]["active"] == ATTACHED, restored)
+                for page in (SCRIPT, ATTACHED):
+                    send("ui.activate", panel=page)
+                    wait("editor restored " + page, lambda: any(n["window"] == owner and n["panel"] == page
+                         and n["visible"] and n["interactive"] and n["kind"] == "editor"
+                         and n["value"] == page.split(":", 1)[1] for n in send("ui.tree")), 15)
+            print("PASS top-only", action, send.pid, key, flush=True)
+        saved = read_session(directory)
+        check("memory" not in saved["main"]["root"]["panels"], saved)
+        if action == "tabs":
+            check(not saved["windows"] and top_pages(saved["main"], "main") == [ATTACHED, SCRIPT], saved)
+        else:
+            item, = saved["windows"]
+            check(item["key"] == key and item["active"] == ATTACHED and item["layout"] == window["layout"]
+                  and saved["targets"] == initial["targets"], saved)
+        shutil.copyfile(directory / "open.layout.json.v4", directory / (action + ".json"))
+        shutil.copyfile(directory / "open.log", directory / (action + ".log"))
+
+
+def locked_session(exe, project, out):
+    """A Windows reader without FILE_SHARE_DELETE blocks atomic replacement."""
+    directory = out / "locked"
+    directory.mkdir()
+    path = directory / "open.layout.json.v4"
+    with editor(exe, project, directory, "open", language="en") as send:
+        send("ui.detach", panel=SCRIPT)
+        key, = [name for name in windows(send) if name != "main"]
+        send("ui.workspace", op="close-window", panel="main")
+        wait("initial window parked", lambda: list(windows(send)) == [key])
+        original = path.read_bytes()
+        check(json.loads(original)["main_closed"], original)
+        with path.open("rb") as reader:
+            send("ui.workspace", op="top", panel=SCRIPT, target=key)
+            check(windows(send)[key]["top_tabs"] == [SCRIPT], windows(send))
+            check(reader.read() == original == path.read_bytes(), "locked session was replaced")
+            notice = wait("unsaved layout on remaining window", lambda: next((
+                n for n in send("ui.tree") if n["window"] == key and n["kind"] == "notice"
+                and n["visible"] and "retry" in n["value"].lower()), None))
+            (directory / "notice.json").write_text(json.dumps(notice, ensure_ascii=False), encoding="utf-8")
+        # The next change retries the complete current workspace, including
+        # the earlier successful in-memory placement, without reopening main.
+        browser = send("ui.workspace", op="tool", panel="content_browser", target="top:" + key)
+        saved = json.loads(path.read_bytes())
+        window, = saved["windows"]
+        check(saved["main_closed"] and window["active"] == browser and
+              top_pages(window["layout"], key) == [SCRIPT], saved)
+    # The only remaining browser is a clone. Wait for the restored UI,
+    # not for the canonical content_browser panel in the retired window.
+    legacy = directory / "legacy.json"
+    shutil.copyfile(directory / "open.layout.json", legacy)
+    with editor(exe, project, directory, "open", language="en", restore_layout=legacy) as send:
+        restored, = windows(send).values()
+        check(restored["window"] == key and restored["active"] == browser and
+              restored["top_tabs"] == [SCRIPT], restored)
+    print("PASS locked layout, remaining-window notice, save retry and restart", flush=True)
 
 
 def main():
@@ -206,9 +312,11 @@ def main():
     out.mkdir(parents=True, exist_ok=False)
     exe = stage(args.build.resolve(), out, args.config)
     project = project_copy(out)
+    locked_session(exe, project, out)
     seed = seed_split(exe, project, out)
     for action in ("skip", "manual", "timeout"):
         deferred(exe, project, out, seed, action)
+    deferred_top(exe, project, out, seed[0])
     for action in ("escape", "dismiss", "tabs", "layout", "none"):
         exercise(exe, project, out, action)
 

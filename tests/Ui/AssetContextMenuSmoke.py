@@ -1,4 +1,4 @@
-"""Exercise the Ember sprite field menu and a detached title bar in a real Editor."""
+"""Exercise the Ember sprite field, tab-specific commands and native workspace menu."""
 import argparse
 from pathlib import Path
 
@@ -75,20 +75,77 @@ def exercise(send, project, out, original):
     panel = "ui_theme:engine/ui/themes/Ember.wuitheme"
     send("ui.detach", panel=panel)
     wait("independent window", lambda: state(send, panel) == "floating")
-    window = "float:" + panel
-    tab = need(widget("float.tab." + panel), window)
+
+    def floating_tab():
+        return wait("detached theme tab", lambda: next((n for n in tree() if n["window"] != "main"
+                    and n["kind"] == "tab" and n["id"] == widget("float.tab." + panel)), None))
+
+    def menu(owner):
+        return [n for n in tree() if n["window"] == window and n["panel"] == owner and n["kind"] == "menu-item"]
+
+    def key(node, name):
+        send("ui.key", key=name, **{k: node[k] for k in ("window", "panel", "kind", "id")})
+
+    def focused(item):
+        return wait("menu focus " + item, lambda: next((n for n in menu(window)
+                    if n["id"] == widget("workspace." + item) and n["focused"]), None))
+
+    tab = floating_tab()
+    window = tab["window"]
     click(tab, "right")
-    dock = need(widget("float.window.menu.dock"), window)
-    close = need(widget("float.window.menu.close"), window)
-    check(dock["panel"] == close["panel"] == panel, (dock, close))
-    write_json(out / "floating-menu.json", [tab, dock, close])
-    click(dock)
-    wait("title menu attached the window", lambda: state(send, panel) == "attached")
+    after = need(tab["id"], window)["frame"]
+    wait("right release presented", lambda: (n := find(tab["id"], window)) and n["frame"] >= after + 3)
+    unexpected = [n for n in tree() if n["window"] == window and n["kind"] == "menu-item"]
+    check(not unexpected, ("ordinary tab opened a redundant menu", unexpected))
+    caption = need(widget("float.window.move"), window)
+    click(caption, "right")
+    tools = need(widget("workspace.list.tools"), window)
+    actions = menu(window)
+    expected = {widget("workspace." + k) for k in ("list.tools", "new-window", "list.merge", "restore", "exit")}
+    check({a["id"] for a in actions} == expected and len(actions) == len(expected), actions)
+    key(tools, "Down")
+    key(focused("list.tools"), "Enter")
+    back = need(widget("workspace.back"), window)
+    choices = menu(window)
+    check({a["id"] for a in choices} == {back["id"]} | {widget("workspace.tool." + tool)
+          for tool in ("view", "content_browser", "properties", "hierarchy", "workspace_log")}, choices)
+    key(focused("tool.view"), "Left")
+    click(focused("list.tools"))
+    key(focused("tool.view"), "Down")
+    key(focused("tool.content_browser"), "Enter")
+    browser = wait("new browser in this window", lambda: next((n["panel"] for n in tree()
+                   if n["window"] == window and n["panel"].startswith("content_browser#")
+                   and n["kind"] == "text-field"), None))
+
+    def browser_targets():
+        browser_tab = need(widget("tab." + browser), window)
+        click(browser_tab, "right")
+        target = need(widget("workspace.list.target"), window)
+        specific = menu(browser)
+        check([n["id"] for n in specific] == [target["id"]], specific)
+        click(target)
+        return need(widget("workspace.target.top:main"), window)
+
+    target = browser_targets()
+    check(target["value"] == "unchecked", target)
+    click(target)
+    wait("browser menu closed", lambda: not menu(browser))
+    selected = browser_targets()
+    check(selected["value"] == "checked", selected)
+    key(selected, "Escape")
+    wait("Escape closed destinations", lambda: not menu(browser))
+    write_json(out / "floating-menu.json", dict(tab=tab, caption=caption, actions=actions, tools=choices,
+                                                 browser=browser, target=target, selected=selected))
+    send("ui.attach", panel=panel)
+    wait("theme attached independently of browser", lambda: state(send, panel) == "attached")
     send("ui.detach", panel=panel)
-    click(need(widget("float.tab." + panel), window), "right")
-    click(need(widget("float.window.menu.close"), window))
-    wait("title menu closed the window", lambda: state(send, panel) == "hidden")
-    print("PASS: detached tab menu, attach, detach and close", flush=True)
+    detached = floating_tab()
+    close = need(detached["id"] ^ widget("dock.tab.close"), detached["window"])
+    check(close["kind"] == "tab-close", close)
+    click(close)
+    wait("tab close button closed only the theme", lambda: state(send, panel) == "hidden")
+    check(any(n["panel"] == browser and n["window"] == window for n in tree()), browser)
+    print("PASS: window commands, per-browser destination and independent theme close", flush=True)
 
 
 def main():

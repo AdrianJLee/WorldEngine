@@ -30,10 +30,18 @@ def state(send, panel):
     return next((item["state"] for item in layout(send)["attach"] if item["panel"] == panel), "hidden")
 
 
+def top_pages(layout, key):
+    pages = layout.get("floating", [])
+    check(all(p.get("attached") and p["group"] == key for p in pages), (key, pages))
+    ids = [p["panel"] for p in pages]
+    check(len(set(ids)) == len(ids), (key, ids))
+    return ids
+
+
 def inspect(send, panel, mode, evidence):
     def read():
         nodes = [n for n in send("ui.tree") if n["panel"] == panel and n["visible"] and n["interactive"]
-                 and n["enabled"] and n["kind"] not in ("panel", "tab", "title")
+                 and n["enabled"] and n["kind"] not in ("panel", "tab", "tab-close", "title", "attach-tag", "attach-close")
                  and (n["window"] == "main") == (mode == "attached")]
         return nodes if nodes and state(send, panel) == mode else None
 
@@ -94,13 +102,14 @@ def main():
         # The shared fixture copies the read-only v2 input to the new label.
         # Transfer the actual saved session alongside it for the new process.
         check(legacy.read_bytes() == initial, "Editor overwrote the v2 fixture")
-        session = (out / "windows.layout.json.v3").read_bytes()
+        session = (out / "windows.layout.json.v4").read_bytes()
         saved = json.loads(session)
-        check(saved["version"] == 3 and not saved["main_closed"], saved)
-        check([p["panel"] for p in saved["main"]["floating"] if p.get("attached")] == list(PANELS[1:]), saved)
+        check(saved["version"] == 4 and not saved["main_closed"], saved)
+        check(top_pages(saved["main"], "main") == list(PANELS[1:]), saved)
         window, = saved["windows"]
         check(window["active"] == PANELS[0] and window["layout"]["root"]["panels"] == [PANELS[0]], window)
-        (out / "restart.layout.json.v3").write_bytes(session)
+        check(not top_pages(window["layout"], window["key"]), window)
+        (out / "restart.layout.json.v4").write_bytes(session)
         with editor(exe, project, out, "restart", restore_layout=legacy) as send:
             check("memory" not in layout(send)["docked"], "Inactive tab reopened after restart")
             for panel in PANELS:
@@ -109,6 +118,7 @@ def main():
                 send("ui.activate", panel=panel)
                 inspect(send, panel, expected, evidence)
         check((out / "restart.layout.json").read_bytes() == initial, "Restart overwrote the v2 fixture")
+        check(not list(out.glob("*.layout.json.v3")), "Unexpected v3 session write")
     finally:
         (out / "windows.json").write_text(json.dumps(evidence, ensure_ascii=False, indent=2), encoding="utf-8")
     print("PASS: dynamic windows, multiple assets, idempotent close, detach, attach and independent restart")

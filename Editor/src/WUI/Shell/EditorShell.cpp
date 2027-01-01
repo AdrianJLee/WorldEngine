@@ -203,8 +203,14 @@ EditorShell::EditorShell(EditorLayer& editor, bool launcherMode) : m_Editor(edit
 				dockedPanels.push_back(spec.Id);
 		}
 		const Wui::DockLayout fallback = Wui::DockLayout::Workspace(dockedPanels, Wui::WorkspacePreset::Scene);
-		if (m_LauncherMode)
+		auto hasSession = [&](const char* suffix) {
+			auto path = m_LayoutPath;
+			path += suffix;
+			return std::filesystem::exists(path, ec) || ec;
+		};
+		if (m_LauncherMode || hasSession(".v4") || hasSession(".v4.bak") || hasSession(".v3") || hasSession(".v3.bak"))
 		{
+			// RestoreWorkspaceSession owns versioned files, including damaged ones.
 			m_Layout = fallback;
 		}
 		else
@@ -1593,7 +1599,9 @@ void EditorShell::SaveLayout(){
 		if (m_LayoutWriteBlocked || !SaveWorkspaceSession(error))
 		{
 			WLD_CORE_WARN("Failed to save WUI layout: {0}", m_LayoutWriteBlocked ? "backup unavailable" : error);
-			PushNotice(Wui::Tr("panel.workspace.save_failed", "Could not save the workspace. Check the log for details."));
+			PushNotice(m_LayoutWriteBlocked || m_SessionReadOnly
+				? Wui::Tr("panel.workspace.save_failed", "Could not save the workspace. Check the log for details.")
+				: Wui::Tr("workspace.save_retry", "Layout not saved. The next layout change will retry."));
 		}
 	}
 

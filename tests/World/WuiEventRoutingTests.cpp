@@ -10,9 +10,16 @@
 #include "World/WUI/Widgets/WuiChrome.h"
 #include "World/WUI/Widgets/WuiModal.h"
 
+#include <array>
 #include <cmath>
 #include <cstdio>
+#include <initializer_list>
 #include <stdexcept>
+#include <utility>
+
+#ifdef WLD_PLATFORM_WINDOWS
+#include <Windows.h>
+#endif
 
 namespace World::Wui
 {
@@ -107,6 +114,38 @@ namespace
 		CHECK(!sample.MouseDown[0] && sample.Events.size() == 1 &&
 			sample.Events.back().Kind == WuiEventKind::PointerCancel);
 	}
+
+#ifdef WLD_PLATFORM_WINDOWS
+	void ActivationClickModifiers()
+	{
+		// Model the receiving thread's dequeued state when Ctrl was pressed
+		// in another window. No native keystrokes or pointer input are sent.
+		struct RestoreThreadKeys
+		{
+			std::array<BYTE, 256> Keys;
+			~RestoreThreadKeys() { ::SetKeyboardState(Keys.data()); }
+		};
+		std::array<BYTE, 256> keys {};
+		CHECK(::GetKeyboardState(keys.data()));
+		const RestoreThreadKeys restore { keys };
+		keys[VK_LBUTTON] = keys[VK_CONTROL] = keys[VK_LCONTROL] = 0x80;
+		CHECK(::SetKeyboardState(keys.data()));
+		WuiInputCollector collector;
+		const auto click = [&] {
+			collector.OnMouseButton(MouseButtonPressedEvent(0, b * UiScale()), true);
+			collector.OnMouseButton(MouseButtonReleasedEvent(0, b * UiScale()), false);
+			WuiInputState sample;
+			collector.BeginFrame(sample, { 640, 480 }, 60);
+			collector.EndFrame();
+			CHECK(sample.Events.size() == 2 && sample.Events.front().Kind == WuiEventKind::PointerDown);
+			CHECK(!sample.Ctrl && sample.KeyDown.empty() && sample.KeyPressed.empty());
+			return sample.Events.front().Ctrl;
+		};
+		CHECK(click());
+		const WuiScopedMouseInjection injection;
+		CHECK(!click());
+	}
+#endif
 
 	void PhysicalReleaseBetweenPumps()
 	{
@@ -875,7 +914,7 @@ namespace
 		};
 		paint({});
 		const auto press = paint(Pointer(b, true, false));
-		CHECK(press.DragStart == 1 && press.Clicked < 0 && press.Closed < 0);
+		CHECK(press.DragStart == 1 && press.PressPosition == b && press.Clicked < 0 && press.Closed < 0);
 		CHECK(paint(Pointer(b, false, true)).Clicked == 1);
 		CHECK(paint(Pointer(b, true, false)).Clicked < 0);
 		auto drag = Pointer(a, false, false);
@@ -888,6 +927,75 @@ namespace
 		const glm::vec2 pos { close->Rect.X + close->Rect.W / 2, close->Rect.Y + close->Rect.H / 2 };
 		CHECK(paint(Pointer(pos, true, false)).Closed < 0);
 		CHECK(paint(Pointer(pos, false, true)).Closed == 1);
+	}
+
+	void OrderedDockTabGestures()
+	{
+		WuiContext ctx;
+		Open(ctx, "float:dock-ordered");
+		const WuiRect area { 0, 0, 260, 24 };
+		const std::vector<DockTab> tabs { { first, "Inspector", true }, { second, "Browser", false } };
+		const auto paint = [&](WuiInputState input) {
+			ctx.BeginFrame(input);
+			const auto result = DockTabBar(ctx, area, tabs, theme);
+			End(ctx);
+			CHECK((result.Clicked >= 0) + (result.Closed >= 0) + (result.DragStart >= 0) <= 1);
+			return result;
+		};
+		const auto layout = paint({});
+		CHECK(layout.TabRects.size() == tabs.size() && !layout.OverflowCount && !layout.OverflowRect.W);
+		const auto center = [&](WuiId id) {
+			const auto* node = WuiAccessibility::Get().Find(id);
+			CHECK(node && node->Interactive && node->Visible);
+			const auto rect = node->HitRect;
+			return glm::vec2 { rect.X + rect.W * 0.5f, rect.Y + rect.H * 0.5f };
+		};
+		const auto origin = center(second), other = center(first), close = center(second ^ HashId("dock.tab.close"));
+		CHECK(layout.TabRects[1].Contains(origin) && layout.TabRects[1].Contains(close));
+		const auto down = WuiEventKind::PointerDown, move = WuiEventKind::PointerMove;
+		const auto up = WuiEventKind::PointerUp, cancel = WuiEventKind::PointerCancel;
+		const auto send = [&](int button, std::initializer_list<std::pair<WuiEventKind, glm::vec2>> edges) {
+			WuiInputState input;
+			for (const auto& [kind, position] : edges)
+			{
+				input.MousePos = position;
+				input.MouseClicked[button] |= kind == down;
+				input.MouseReleased[button] |= kind == up || kind == cancel;
+				if (kind != move) input.MouseDown[button] = kind == down;
+				input.Events.push_back({ ctx.Mount(), position, {}, UiScale(), kind == move ? 0u : static_cast<uint32_t>(button), kind });
+			}
+			return paint(input);
+		};
+		const auto threshold = origin + glm::vec2(4, 0);
+		const auto jitter = origin + glm::vec2(2, 2);
+		const auto flick = send(0, { { down, origin }, { move, other }, { up, other } });
+		CHECK(flick.DragStart == 1 && flick.PressPosition == origin);
+		const auto back = send(0, { { down, origin }, { move, threshold }, { move, origin }, { up, origin } });
+		CHECK(back.DragStart == 1 && back.PressPosition == origin);
+		CHECK(send(0, { { down, origin }, { up, threshold } }).DragStart == 1);
+		CHECK(send(0, { { move, other }, { down, origin }, { move, jitter }, { up, origin } }).Clicked == 1);
+		CHECK(send(0, { { down, origin }, { up, origin }, { move, threshold } }).Clicked == 1);
+		const auto aborted = send(0, { { down, origin }, { move, other }, { cancel, origin } });
+		CHECK(aborted.Clicked < 0 && aborted.DragStart < 0 && aborted.Closed < 0);
+		CHECK(send(0, { { down, origin }, { move, threshold } }).DragStart == 1);
+		CHECK(send(0, { { move, origin }, { up, origin } }).Clicked < 0);
+		CHECK(send(0, { { down, origin } }).DragStart == 1);
+		auto escape = Pointer(origin, false, false);
+		escape.MouseDown[0] = true;
+		escape.KeyPressed = { KeyCodes::Escape };
+		paint(escape);
+		CHECK(send(0, { { up, origin } }).Clicked < 0);
+		CHECK(send(0, { { down, origin }, { up, origin } }).Clicked == 1);
+		const auto escaped = send(0, { { down, close }, { move, other }, { up, close } });
+		CHECK(escaped.Clicked < 0 && escaped.Closed < 0 && escaped.DragStart < 0);
+		CHECK(send(0, { { down, close }, { up, close } }).Closed == 1);
+		CHECK(send(2, { { up, origin } }).Closed < 0);
+		CHECK(send(2, { { down, other }, { up, origin } }).Closed < 0);
+		CHECK(send(2, { { down, origin }, { move, other }, { up, origin } }).Closed < 0);
+		CHECK(send(2, { { down, origin }, { cancel, origin } }).Closed < 0);
+		CHECK(send(2, { { down, origin } }).Closed < 0);
+		CHECK(send(2, { { up, jitter } }).Closed == 1);
+		CHECK(send(2, { { down, origin }, { up, origin } }).Closed == 1);
 	}
 
 	void DockOverflowLifetime()
@@ -913,13 +1021,39 @@ namespace
 			CHECK(node && node->Interactive && node->Visible);
 			return glm::vec2 { node->HitRect.X + node->HitRect.W * 0.5f, node->HitRect.Y + node->HitRect.H * 0.5f };
 		};
+		const auto empty = [](WuiRect rect) { return !rect.X && !rect.Y && !rect.W && !rect.H; };
+		const auto matches = [&](WuiId id, WuiRect rect) {
+			const auto* node = access.Find(id);
+			CHECK(node && node->Interactive && node->Visible);
+			CHECK(rect.X == node->HitRect.X && rect.Y == node->HitRect.Y &&
+				rect.W == node->HitRect.W && rect.H == node->HitRect.H);
+		};
+		const auto overflowId = HashId("dock.tabbar.overflow") ^ tabs.front().Id;
+		const WuiRect tiny { 0, 0, 24, 24 };
+		const auto menuOnly = paint(&tiny);
+		CHECK(menuOnly.TabRects.size() == tabs.size() && menuOnly.OverflowCount == static_cast<int>(tabs.size()));
+		CHECK(std::all_of(menuOnly.TabRects.begin(), menuOnly.TabRects.end(), empty));
+		matches(overflowId, menuOnly.OverflowRect);
+		CHECK(menuOnly.OverflowRect.X >= tiny.X && menuOnly.OverflowRect.X + menuOnly.OverflowRect.W <= tiny.X + tiny.W);
+		tabs[0].Active = false;
+		tabs[2].Active = true;
+		const auto slots = paint(&narrow);
+		CHECK(slots.TabRects.size() == tabs.size() && slots.OverflowCount == 2);
+		CHECK(empty(slots.TabRects.front()) && empty(slots.TabRects.back()));
+		matches(tabs[1].Id, slots.TabRects[1]);
+		matches(tabs[2].Id, slots.TabRects[2]);
+		matches(overflowId, slots.OverflowRect);
+		CHECK(slots.TabRects[2].X + slots.TabRects[2].W < slots.OverflowRect.X);
+		tabs[0].Active = true;
+		tabs[2].Active = false;
 		const auto expand = [&] {
 			CHECK(paint(&narrow).OverflowCount > 0);
 			const auto id = HashId("dock.tabbar.overflow") ^ tabs.front().Id;
 			const auto point = center(id);
 			paint(&narrow, Pointer(point, true, false));
-			paint(&narrow, Pointer(point, false, true));
+			const auto popup = paint(&narrow, Pointer(point, false, true));
 			CHECK(ctx.IsPopupOpen(id));
+			CHECK(popup.TabRects.size() == tabs.size() && empty(popup.TabRects.back()));
 			return id;
 		};
 		const auto checkOrdinaryTab = [&] {
@@ -950,6 +1084,79 @@ namespace
 		CHECK(access.CanInvoke(*access.Find(sibling.front().Id), tools, 0));
 		paint(&wide);
 		checkOrdinaryTab();
+	}
+
+	void DockDragPreservesEditFocus()
+	{
+		WuiContext source, destination;
+		Open(source, "dock-edit");
+		Open(destination, "float:dock-edit");
+		const auto tabId = HashId("dock-edit.tab");
+		const std::vector<DockTab> tabs { { tabId, "Inspector", true } };
+		const WuiRect area { 0, 48, 260, 24 };
+		const WuiRect fixed { 0, 80, 100, 24 }, attached { 108, 80, 100, 24 }, caption { 216, 80, 100, 24 };
+		const auto center = [](WuiRect rect) { return glm::vec2 { rect.X + rect.W * 0.5f, rect.Y + rect.H * 0.5f }; };
+		int64_t value = 42;
+		const auto field = [&](WuiContext& ctx) {
+			Panel(ctx, 71, left, [&] { NumberFieldInt(ctx, first, left, value, -100, 100, theme); });
+		};
+		const auto draw = [&](const WuiInputState& input) {
+			source.BeginFrame(input);
+			const auto result = DockTabBar(source, area, tabs, theme);
+			TrackDockPress(source, source.RouteActionTarget(HashId("fixed"), fixed, "attach-tag"));
+			TrackDockPress(source, source.RouteDragTarget(HashId("attached"), attached, "attach-tag"));
+			source.RouteDragTarget(HashId("caption"), caption, "window-move");
+			// Ordinary, non-draggable tab controls still take focus on press.
+			source.RegisterFocusable(second, right);
+			source.RouteActionTarget(second, right, "tab");
+			field(source);
+			End(source);
+			return result;
+		};
+		const auto layout = draw({});
+		const auto tab = center(layout.TabRects.front());
+		const auto* closeNode = WuiAccessibility::Get().Find(tabId ^ HashId("dock.tab.close"));
+		CHECK(closeNode && closeNode->Visible);
+		const auto close = center(closeNode->HitRect);
+		draw(Pointer(a, true, true));
+		WuiInputState partial;
+		partial.TextInput = { '-' };
+		draw(partial);
+		const auto checkDraft = [&] {
+			CHECK(value == 42 && source.PendingNumericDrafts() == 1);
+			CHECK(source.KeyboardPanel() == 71 && source.IsTextInputActive());
+			CHECK(WuiTextFocus::Get().Window() == "dock-edit" && WuiTextFocus::Get().Id() == first);
+			const auto* node = WuiAccessibility::Get().Find(first);
+			CHECK(node && node->Focused && node->Value == "-");
+		};
+		checkDraft();
+		for (const auto point : { center(fixed), center(attached), center(caption), close, tab })
+		{
+			const auto press = draw(Pointer(point, true, false));
+			if (point == tab) CHECK(press.DragStart == 0);
+			checkDraft();
+			const auto release = draw(Pointer(b, false, true));
+			CHECK(release.Clicked < 0 && release.Closed < 0);
+			checkDraft();
+		}
+		CHECK(source.MoveBindingScopeTo(71, destination));
+		CHECK(!source.KeyboardPanel() && !source.PendingNumericDrafts() && destination.KeyboardPanel() == 71);
+		WuiInputState commit;
+		commit.TextInput = { '7' };
+		commit.KeyPressed = { KeyCodes::Enter };
+		destination.BeginFrame(commit);
+		field(destination);
+		End(destination);
+		CHECK(value == -7 && !destination.PendingNumericDrafts());
+		CHECK(draw(Pointer(tab, true, true)).Clicked == 0 && source.Focus() == tabId);
+		for (auto key : { KeyCodes::Enter, KeyCodes::Space })
+		{
+			WuiInputState keyboard;
+			keyboard.KeyPressed = { key };
+			CHECK(draw(keyboard).Clicked == 0);
+		}
+		draw(Pointer(b, true, false));
+		CHECK(source.Focus() == second);
 	}
 
 	void PanelTransferAndCapture()
@@ -1473,6 +1680,9 @@ int main()
 	{
 		WuiAccessibility::Get().SetEnabled(true);
 		IndependentPointerSources();
+#ifdef WLD_PLATFORM_WINDOWS
+		ActivationClickModifiers();
+#endif
 		PhysicalReleaseBetweenPumps();
 		RecycledAccessibilityRows();
 		PresentationAndOwnership();
@@ -1490,7 +1700,9 @@ int main()
 		MenuSlideAndOrderedRelease();
 		ChoiceAndFavoriteFeedback();
 		DockTabCapture();
+		OrderedDockTabGestures();
 		DockOverflowLifetime();
+		DockDragPreservesEditFocus();
 		PanelTransferAndCapture();
 		RoutedControls();
 		CustomTargetsAndReplay();

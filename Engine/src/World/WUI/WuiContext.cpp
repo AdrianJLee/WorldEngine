@@ -543,6 +543,7 @@ namespace World::Wui
 		}
 		if (m_TextInputActive && (id != m_Focus || m_FocusScope != m_BindingScope || m_FocusBinding != m_EditBinding))
 			SetTextInputActive(false);
+		m_FocusFromNextLayout = false;
 		m_Focus = id;
 		m_FocusScope = id ? m_BindingScope : 0;
 		m_FocusBinding = id ? m_EditBinding : EditBinding {};
@@ -608,6 +609,7 @@ namespace World::Wui
 		{
 			m_Focus = 0;
 			m_FocusScope = m_FocusPanel = 0;
+			m_FocusFromNextLayout = false;
 			SetTextInputActive(false);
 		}
 		if (m_KeyboardPanel == scope) m_KeyboardPanel = 0;
@@ -625,15 +627,29 @@ namespace World::Wui
 		if (!m_TextInputActive && !m_Modal && m_OpenPopups.empty())
 			WuiTextFocus::Get().TrackKeys(this, m_Input.KeyDown, false);
 		m_Router->Retire(scope);
-		for (auto& node : m_Tree->Presented.Nodes)
+		RetirePresentedScope(scope);
+		// The old layout may already have drawn the panel, but not presented
+		// it yet. Its receipt must not publish that mount's controls again.
+		if (m_Tree->Building || m_Tree->Ready)
+			OnFramePresented([this, scope](bool success) { if (success) RetirePresentedScope(scope); });
+	}
+
+	void WuiContext::RetirePresentedScope(uint64_t scope)
+	{
+		auto& frame = m_Tree->Presented;
+		for (auto& node : frame.Nodes)
 			if (node.Owner == scope || node.Scope == scope)
 				node.Enabled = false;
+		auto& entries = frame.Focusables;
+		entries.erase(std::remove_if(entries.begin(), entries.end(), [&](const WuiFocusable& entry) {
+			const auto owner = frame.FocusOwners.find(entry.Scope);
+			return entry.Scope == scope || (owner != frame.FocusOwners.end() && owner->second == scope);
+		}), entries.end());
 		// The old mount may remain idle after a tear-off. Its retired controls
 		// must not shadow the new window's published IDs during that interval.
 		auto& access = WuiAccessibility::Get();
 		if (m_DeferredPresentation && access.Enabled())
 		{
-			const auto& frame = m_Tree->Presented;
 			auto& nodes = access.m_Nodes;
 			const auto end = std::remove_if(nodes.begin(), nodes.end(), [&](const auto& entry) {
 				if (entry.Mount != Mount()) return false;
@@ -654,22 +670,50 @@ namespace World::Wui
 		}
 	}
 
+	bool WuiContext::HasBindingScopeState(uint64_t scope) const
+	{
+		if (!scope) return false;
+		if (m_ScopedState.count(scope) || (m_Focus && (m_FocusScope == scope || m_FocusPanel == scope))
+			|| (m_Modal && m_PreModalFocus && (m_PreModalScope == scope || m_PreModalPanel == scope)))
+			return true;
+		const auto& numbers = m_Tree->Numbers;
+		const auto it = numbers.lower_bound({ scope, {}, 0, 0 });
+		return it != numbers.end() && it->first.Scope == scope;
+	}
+
+	bool WuiContext::CanMoveBindingScopeTo(uint64_t scope, const WuiContext& target) const
+	{
+		if (!scope || this == &target || target.HasBindingScopeState(scope))
+			return false;
+		// A modal owns its return focus until it is closed. Neither its
+		// current field nor that suspended field can be safely detached.
+		if (m_Modal && (m_ModalPanel == scope || m_PreModalPanel == scope || m_PreModalScope == scope))
+			return false;
+		if (m_Focus && (m_FocusScope == scope || m_FocusPanel == scope))
+		{
+			if (target.m_TextInputActive || target.m_Modal || !target.m_OpenPopups.empty())
+				return false;
+#ifdef WLD_PLATFORM_WINDOWS
+			// IMM owns preedit text on the original HWND. Transferring the
+			// buffer or publishing a new caret would cancel that composition.
+			if (m_TextInputActive && Platform::WindowsIme::GetCurrentState().Active)
+				return false;
+#endif
+		}
+		return true;
+	}
+
 	bool WuiContext::MoveBindingScopeTo(uint64_t scope, WuiContext& target)
 	{
-		if (!scope || this == &target || target.m_ScopedState.count(scope))
+		if (!CanMoveBindingScopeTo(scope, target) || !HasBindingScopeState(scope))
 			return false;
 		auto& numbers = m_Tree->Numbers;
 		auto& destination = target.m_Tree->Numbers;
-		const auto inScope = [&](const auto& entry) { return entry.first.Scope == scope; };
-		if (std::any_of(destination.begin(), destination.end(), inScope)) return false;
 		auto state = m_ScopedState.extract(scope);
 		const bool focused = m_Focus && (m_FocusScope == scope || m_FocusPanel == scope);
-		if (state.empty() && !focused && std::none_of(numbers.begin(), numbers.end(), inScope))
-			return false;
 		if (!state.empty()) target.m_ScopedState.insert(std::move(state));
-		for (auto it = numbers.begin(); it != numbers.end();)
+		for (auto it = numbers.lower_bound({ scope, {}, 0, 0 }); it != numbers.end() && it->first.Scope == scope;)
 		{
-			if (it->first.Scope != scope) { ++it; continue; }
 			auto node = numbers.extract(it++);
 			node.mapped().Frame = target.m_Frame;
 			destination.insert(std::move(node));
@@ -682,6 +726,7 @@ namespace World::Wui
 			target.m_FocusScope = m_FocusScope;
 			target.m_FocusBinding = m_FocusBinding;
 			target.m_KeyboardPanel = target.m_FocusPanel = m_FocusPanel;
+			target.m_FocusFromNextLayout = target.m_Tree->Building || target.m_Tree->Ready;
 			if (movingText)
 			{
 				auto& focus = WuiTextFocus::Get();
@@ -721,6 +766,7 @@ namespace World::Wui
 			WuiTextFocus::Get().TrackKeys(this, {}, false);
 			SetTextInputActive(false);
 			m_Focus = m_Modal = m_PreModalFocus = 0;
+			m_FocusFromNextLayout = false;
 			m_FocusScope = m_PreModalScope = 0;
 			m_ActivePanel = m_KeyboardPanel = m_FocusPanel = m_ModalPanel = m_PreModalPanel = 0;
 			m_State.clear();
@@ -789,8 +835,10 @@ namespace World::Wui
 			};
 			for (const auto& previous : m_Tree->Candidate.Panels)
 				if (!visible(previous.Scope)) m_Router->Retire(previous.Scope);
-			if (!visible(m_KeyboardPanel)) m_KeyboardPanel = 0;
-			if (m_Focus)
+			// A transfer may commit after drawing and before the old frame's
+			// receipt. Only a frame drawn with the new layout can judge its focus.
+			if (!m_FocusFromNextLayout && !visible(m_KeyboardPanel)) m_KeyboardPanel = 0;
+			if (m_Focus && !m_FocusFromNextLayout)
 			{
 				const auto focused = [&](const WuiFocusable& entry)
 					{ return entry.Id == m_Focus && entry.Scope == m_FocusScope && entry.Edit == m_FocusBinding; };
@@ -856,6 +904,7 @@ namespace World::Wui
 			if (m_DeferredPresentation) WuiAccessibility::Get().EndCandidate(*this);
 			NotifyPresented(false);
 		}
+		m_FocusFromNextLayout = false;
 		m_Input = input;
 		m_ViewportSize = input.ViewportSize;
 		if ((m_Input.SourceMount && m_Input.SourceMount != Mount())
@@ -1196,13 +1245,16 @@ namespace World::Wui
 				RecordMenuPress(id, rect, button);
 				result.Activated |= IsMenuRelease(id, rect, button);
 			}
-			if (result.Pressed && button == 0 && intent == WuiTargetIntent::Activate)
+			// Workspace chrome resolves click versus drag before taking focus.
+			if (result.Pressed && button == 0 && intent == WuiTargetIntent::Activate &&
+				node.Kind != "attach-tag" && node.Kind != "attach-close" && node.Kind != "tab-close")
 				SetFocus(id);
 		}
 		const auto& presented = m_Tree->Presented;
 		const bool keyOwner = !presented.Popup || (m_ActivePanel == presented.PopupPanel &&
 			(m_OverlayDepth >= presented.PopupLayer || id == presented.Popup));
-		const bool key = keyOwner && intent == WuiTargetIntent::Activate && button == 0 && !m_KeyActivated &&
+		const bool keyboardAction = intent == WuiTargetIntent::Activate || (intent == WuiTargetIntent::Drag && node.Kind == "tab");
+		const bool key = keyOwner && keyboardAction && button == 0 && !m_KeyActivated &&
 			Focus() == id && !m_TextInputActive && (WasKeyPressed(KeyCodes::Enter) || WasKeyPressed(KeyCodes::Space));
 		m_KeyActivated |= key;
 		result.Activated |= key;
@@ -1422,7 +1474,7 @@ namespace World::Wui
 		m_Router->Commit(*this);
 		WuiTextFocus::Get().TrackKeys(this, m_Input.KeyDown, m_TextInputActive || m_Modal || !m_OpenPopups.empty());
 #ifdef WLD_PLATFORM_WINDOWS
-		if (m_TextInputActive && m_Focus)
+		if (m_TextInputActive && m_Focus && !m_FocusFromNextLayout)
 		{
 			const auto field = std::find_if(m_Focusables.begin(), m_Focusables.end(), [&](const WuiFocusable& item)
 				{ return item.Id == m_Focus && item.Scope == m_FocusScope && item.Edit == m_FocusBinding; });

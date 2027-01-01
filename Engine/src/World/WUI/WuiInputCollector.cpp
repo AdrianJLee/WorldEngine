@@ -150,7 +150,8 @@ namespace World::Wui
 			return;
 		if (down && m_PressSource[button] == PressSource::AwaitingRelease)
 			CancelButton(button);
-		if (down != m_MouseDown[button])
+		const bool changed = down != m_MouseDown[button];
+		if (changed)
 		{
 			Append(down ? WuiEventKind::PointerDown : WuiEventKind::PointerUp, button);
 			if (down) m_MouseClicked[button] = true;
@@ -163,6 +164,11 @@ namespace World::Wui
 			// asynchronous hardware query here can belong to a different window.
 			m_PressSource[button] = s_MouseInjectionDepth ? PressSource::Injected :
 				((GetKeyState(ButtonKey(button)) & 0x8000) ? PressSource::Physical : PressSource::Pending);
+			// Ctrl can already be held when this click activates the window. Use
+			// the dequeued message's key state only for the physical down edge.
+			// Do not invent a key-down in this collector or affect replay input.
+			if (changed && m_PressSource[button] == PressSource::Physical && (GetKeyState(VK_CONTROL) & 0x8000))
+				m_Events.back().Ctrl = true;
 			const double now = glfwGetTime();
 			m_PressTime[button] = now;
 			const glm::vec2 delta = m_MousePos - m_LastClickPos[button];

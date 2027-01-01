@@ -1286,6 +1286,7 @@ void EditorLayer::OnUiFrame(){
 			if (!m_WuiAwaitingPresent) m_WuiContext.PresentFrame(false);
 			CaptureScreenSequence();
 			Renderer::FlushPresentCaptures();
+			m_Shell.FinishMainWorkspaceFrame();
 			if (timingEnabled)
 			{
 				LayerTiming& timing = LayerTimingState();

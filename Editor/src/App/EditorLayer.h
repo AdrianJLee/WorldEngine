@@ -159,6 +159,9 @@ namespace World
 		bool IsPaused() const { return m_ScenePaused; }
 		void BeginWorkspaceViewport(const std::string& id, Wui::WuiContext& ctx);
 		void EndWorkspaceViewport();
+		// Call once for committed cross-window moves, before retiring the
+		// source hosts. The view IDs, renderers and Play session stay live.
+		void PrepareWorkspaceTransfer(const std::vector<std::string>& ids);
 		void ForgetWorkspaceViewport(const std::string& id);
 		bool IsPlayInputViewport(const std::string& id) const;
 		bool IsCurrentGameViewport() const;

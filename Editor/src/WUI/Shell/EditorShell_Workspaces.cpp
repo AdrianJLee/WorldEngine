@@ -119,7 +119,7 @@ namespace World
 	{
 		const double now = ShellNowSeconds();
 		if (m_LauncherMode || m_StartupRestorePending || m_RestoringSession || now < m_NextPlacementCheck) return;
-		if (!m_DragPanel.empty() || !m_AttachTagDrag.empty() || GetCapture() ||
+		if (!m_DragPanel.empty() || !m_DragView.empty() || GetCapture() ||
 			(GetAsyncKeyState(VK_LBUTTON) & 0x8000)) return;
 		m_NextPlacementCheck = now + 0.5;
 		if (m_WorkspaceDisplays.Sync(DisplayTargets(m_FloatHosts), WorkspaceDisplays::Mode::Recover))

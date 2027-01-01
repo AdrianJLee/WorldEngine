@@ -21,14 +21,25 @@ namespace World
 		using Bindings = std::map<std::string, std::string>;
 
 		constexpr size_t MaxBytes = 8 * 1024 * 1024;
-		constexpr int Version = 3;
+		constexpr int LegacyVersion = 3;
+		constexpr int Version = 4;
+
+		// The shell chooses the file, including whether to import a legacy
+		// layout. A backup is always interpreted using its primary's format.
+		int FileVersion(const fs::path& path)
+		{
+			const auto ext = path.extension();
+			if (ext == ".v3" || ext == ".V3") return LegacyVersion;
+			if (ext == ".v4" || ext == ".V4") return Version;
+			return 0;
+		}
 
 		void Require(bool condition, const char* message)
 		{
 			if (!condition) throw std::runtime_error(message);
 		}
 
-		// A future format must never be treated as a damaged v3 or replaced by
+		// A future format must never be treated as a damaged file or replaced by
 		// an automatic save, even if a readable older backup is present.
 		struct OtherVersion : std::runtime_error
 		{
@@ -205,14 +216,19 @@ namespace World
 		struct Identities
 		{
 			std::set<std::string> Windows { "main" }, Groups, Panels;
+			std::set<std::string> Targets;
 
-			void Visit(const Wui::DockNode& node)
+			void Visit(const Wui::DockNode& node, bool current)
 			{
 				if (!node.GroupId.empty())
+				{
+					Require(!current || node.GroupId.rfind("top:", 0) != 0, "Reserved workspace group ID");
 					Require(IsId(node.GroupId) && Groups.insert(node.GroupId).second, "Invalid or duplicate workspace group");
+					if (!node.Panels.empty()) Targets.insert(node.GroupId);
+				}
 				for (const auto& id : node.Panels)
 					Require(Panels.insert(id).second, "Duplicate workspace panel");
-				for (const auto& child : node.Children) Visit(child);
+				for (const auto& child : node.Children) Visit(child, current);
 			}
 		};
 
@@ -226,7 +242,8 @@ namespace World
 			return out.W > 0 && out.H > 0;
 		}
 
-		void ReadLayout(Json& data, Wui::DockLayout& layout, bool main, Identities& ids, bool& repaired)
+		void ReadLayout(Json& data, Wui::DockLayout& layout, const std::string& owner, bool current,
+			Identities& ids, bool& repaired)
 		{
 			if (const auto* version = data.Find("version"); version && version->AsNumber() != 2)
 				throw OtherVersion();
@@ -250,7 +267,16 @@ namespace World
 					return !panel || !IsId(panel->AsString());
 				}), entries.end());
 				repaired |= entries.size() != count;
-				if (list == data.Find("floating")) attached = entries.size();
+				if (list == data.Find("floating"))
+				{
+					attached = entries.size();
+					// The v2 reader silently ignores extra active flags. Mark the
+					// repair so Save cannot publish an ambiguous selection.
+					if (current && std::count_if(entries.begin(), entries.end(), [](const Json& entry) {
+						const auto* flag = entry.Find("group_active");
+						return flag && flag->AsBool();
+					}) > 1) repaired = true;
+				}
 				for (auto& entry : entries)
 				{
 					Wui::WuiRect rect;
@@ -264,22 +290,58 @@ namespace World
 			std::string error;
 			if (!Wui::DockLayout::Deserialize(data.Dump(), &layout, &error)) throw std::runtime_error(error);
 			// v2 tolerates duplicates in Floating by silently discarding them.
-			// A v3 snapshot has one owner per view across all trees and strips.
+			// A workspace has one owner per view across all trees and strips.
 			Require(layout.Floating.size() == attached, "Duplicate attached workspace panel");
-			ids.Visit(layout.Root);
+			ids.Visit(layout.Root, current);
 			for (const auto& page : layout.Floating)
 			{
-				Require(main && page.Attached, "Unexpected detached workspace panel");
+				Require(page.Attached && (current ? page.Group == owner : owner == "main"),
+					"Unexpected workspace page owner");
 				Require(ids.Panels.insert(page.Panel).second, "Duplicate workspace panel");
 			}
 		}
 
-		WorkspaceSnapshot Decode(const std::string& text, bool& repaired)
+		const std::string* FirstSelection(const Wui::DockNode& node)
+		{
+			if (node.IsTabs()) return node.Active < node.Panels.size() ? &node.Panels[node.Active] : nullptr;
+			for (const auto& child : node.Children)
+				if (const auto* panel = FirstSelection(child)) return panel;
+			return nullptr;
+		}
+
+		// Active is authoritative. If its page was damaged, prefer a surviving
+		// selected top page, then the tree's own selection, then the first page.
+		void RepairActive(Wui::DockLayout& layout, std::string& active, bool main, bool& repaired)
+		{
+			const auto* tree = FirstSelection(layout.Root);
+			const bool showingTree = main ? active.empty() && (tree || layout.Floating.empty())
+				: layout.Contains(active);
+			if (!showingTree && !layout.IsFloating(active))
+			{
+				repaired = true;
+				active.clear();
+				const auto marked = std::find_if(layout.Floating.begin(), layout.Floating.end(),
+					[](const auto& page) { return page.GroupActive; });
+				if (marked != layout.Floating.end()) active = marked->Panel;
+				else if (!tree && !layout.Floating.empty()) active = layout.Floating.front().Panel;
+				else if (!main && tree) active = *tree;
+			}
+			for (auto& page : layout.Floating)
+			{
+				const bool selected = page.Panel == active;
+				if (page.GroupActive != selected) repaired = true;
+				page.GroupActive = selected;
+			}
+		}
+
+		WorkspaceSnapshot Decode(const std::string& text, bool& repaired, int expected = Version)
 		{
 			auto root = Parse(text);
 			const auto* version = root.Find("version");
-			if (version && version->AsNumber() != Version) throw OtherVersion();
 			Require(version != nullptr, "Missing workspace version");
+			const bool current = version->AsNumber() == Version;
+			if ((!current && version->AsNumber() != LegacyVersion) ||
+				(expected && version->AsNumber() != expected)) throw OtherVersion();
 			CheckObjectKeys(root);
 			WorkspaceSnapshot result;
 			const auto& next = Field(root, "next_id", Json::Type::String).String;
@@ -295,8 +357,10 @@ namespace World
 			Identities ids;
 			auto* main = Edit(root, "main");
 			Require(main != nullptr, "Missing main workspace");
-			ReadLayout(*main, result.Main, true, ids, repaired);
-			if (!result.Active.empty() && !result.Main.IsFloating(result.Active))
+			ReadLayout(*main, result.Main, "main", current, ids, repaired);
+			if (!result.MainClosed) ids.Targets.insert("top:main");
+			if (current) RepairActive(result.Main, result.Active, true, repaired);
+			else if (!result.Active.empty() && !result.Main.IsFloating(result.Active))
 			{
 				result.Active.clear();
 				repaired = true;
@@ -312,9 +376,14 @@ namespace World
 				Require(ReadRect(item.Find("rect"), window.Rect), "Invalid workspace rectangle");
 				auto* layout = Edit(item, "layout");
 				Require(layout != nullptr, "Missing window layout");
-				ReadLayout(*layout, window.Layout, false, ids, repaired);
-				if (window.Layout.FirstPanel().empty()) { repaired = true; continue; }
-				if (!window.Active.empty() && !window.Layout.Contains(window.Active))
+				ReadLayout(*layout, window.Layout, window.Key, current, ids, repaired);
+				if (window.Layout.FirstPanel().empty() && window.Layout.Floating.empty()) { repaired = true; continue; }
+				if (current)
+				{
+					ids.Targets.insert("top:" + window.Key);
+					RepairActive(window.Layout, window.Active, false, repaired);
+				}
+				else if (!window.Active.empty() && !window.Layout.Contains(window.Active))
 				{
 					window.Active.clear();
 					repaired = true;
@@ -322,6 +391,14 @@ namespace World
 				result.Windows.push_back(std::move(window));
 			}
 			Require(!result.Windows.empty() || (!result.MainClosed && !ids.Panels.empty()), "No usable workspace windows");
+			// Resolve after all windows have been visited, including deferred
+			// ones. Losing a browser destination must not lose its window.
+			if (current)
+				for (auto it = result.Targets.begin(); it != result.Targets.end(); )
+				{
+					if (ids.Panels.count(it->first) && ids.Targets.count(it->second)) ++it;
+					else { it = result.Targets.erase(it); repaired = true; }
+				}
 			return result;
 		}
 
@@ -356,9 +433,10 @@ namespace World
 		{
 			Require(out && !path.empty(), "Missing workspace path or destination");
 			bool repaired = false;
+			const int expected = FileVersion(path);
 			try
 			{
-				*out = Decode(Read(path), repaired);
+				*out = Decode(Read(path), repaired, expected);
 				if (error && repaired) *error = "Recovered workspace with damaged panel entries";
 			}
 			catch (const OtherVersion&) { throw; }
@@ -366,7 +444,7 @@ namespace World
 			{
 				const auto backup = Backup(path);
 				if (!fs::exists(backup)) throw;
-				*out = Decode(Read(backup), repaired);
+				*out = Decode(Read(backup), repaired, expected);
 				if (error) *error = std::string("Recovered workspace from backup: ") + primary.what();
 			}
 			return true;
@@ -384,6 +462,7 @@ namespace World
 		try
 		{
 			Require(!path.empty(), "Missing workspace path");
+			if (FileVersion(path) == LegacyVersion) throw OtherVersion();
 			const auto text = Encode(snapshot);
 			bool repaired = false;
 			const auto check = Decode(text, repaired);
@@ -408,7 +487,7 @@ namespace World
 				else if (!Wui::WuiLayoutStore::SaveJson(backup, previous, error)) return false;
 			}
 			// SaveJson reads the same-directory temporary file back, compares
-			// every byte with the validated v3, parses it, then atomically moves it.
+			// every byte with the validated v4, parses it, then atomically moves it.
 			return Wui::WuiLayoutStore::SaveJson(path, text, error, !existed);
 		}
 		catch (const std::exception& ex)

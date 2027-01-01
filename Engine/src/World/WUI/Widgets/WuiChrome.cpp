@@ -309,20 +309,73 @@ namespace World::Wui
 			std::vector<WuiId> Members;
 		};
 
+		struct DockPress
+		{
+			uint64_t Generation = 0;
+			glm::vec2 Origin {};
+			DockMotion Motion = DockMotion::Still;
+		};
+
 		void WatchDockOverflow(WuiContext& ctx, WuiId id);
+	}
+
+	// One capture per button, shared by all bars in this context. Inspect
+	// only this target's ordered events: motion before down or after up must
+	// not turn a click into a drag. Once crossed, the threshold stays crossed.
+	DockMotion TrackDockPress(WuiContext& ctx, const WuiTargetInput& target, int button)
+	{
+		if (button < 0 || button >= 3) return DockMotion::Cancelled;
+		if (!target.Pressed && !target.Held && !target.Released && !target.Cancelled)
+			return DockMotion::Still; // Includes keyboard activation.
+		auto& press = ctx.Persist<DockPress>(HashId("dock.tab.press") ^ static_cast<WuiId>(button), {});
+		if (target.Pressed) press = { target.Generation, target.PressPosition };
+		if (press.Generation != target.Generation) return DockMotion::Cancelled;
+		const auto sample = [&](glm::vec2 position) {
+			const auto delta = position - press.Origin;
+			if (press.Motion == DockMotion::Still && glm::dot(delta, delta) >= 4.0f * 4.0f)
+				press.Motion = DockMotion::Dragged;
+		};
+		if (!ctx.Input().Events.empty())
+		{
+			WuiInputState routed;
+			ctx.CopyPointerEvents(target.Generation, routed);
+			bool held = !target.Pressed;
+			for (const auto& event : routed.Events)
+			{
+				if (event.Kind == WuiEventKind::PointerDown && event.Code == button)
+				{
+					press = { target.Generation, event.Position };
+					held = true;
+				}
+				else if (held && event.Kind == WuiEventKind::PointerMove)
+					sample(event.Position);
+				else if (event.Code == button && (event.Kind == WuiEventKind::PointerUp || event.Kind == WuiEventKind::PointerCancel))
+					held = false;
+			}
+		}
+		else if (target.Held)
+			sample(ctx.Input().MousePos);
+		if (target.Released && !target.Held) sample(target.ReleasePosition);
+		if (target.Cancelled || ctx.WasKeyPressed(KeyCodes::Escape))
+			press.Motion = DockMotion::Cancelled;
+		return press.Motion;
 	}
 
 	DockTabBarResult DockTabBar(WuiContext& ctx, const WuiRect& area, const std::vector<DockTab>& tabs,
 		const WuiTheme& theme, float tabHeight, float maxTabWidth, float minTabWidth)
 	{
 		DockTabBarResult result;
+		result.TabRects.resize(tabs.size());
 		ctx.Commands().push_back({ WuiDrawKind::Rect, { area.X, area.Y, area.W, tabHeight }, theme.PanelHeader, 0.0f });
 		result.BarHovered = ctx.IsHovered(area);
 		if (tabs.empty())
 			return result;
 
 		const float slot = std::max(1.0f, (area.W - 8.0f) / static_cast<float>(tabs.size()));
-		const bool overflowNeeded = tabs.size() > 1 && slot < minTabWidth && area.W > 0 && area.H > 0;
+		// The close button needs its own hit rectangle even when a host asks
+		// for a compressed tab. Collapse to the menu alone if it cannot fit.
+		const float minimum = std::max(24.0f, minTabWidth);
+		const bool overflowNeeded = slot < (tabs.size() > 1 ? minimum : 24.0f) && area.W > 0 && area.H > 0;
 		auto& owner = ctx.Persist<DockOverflowOwner>(HashId("dock.tabbar.overflow.owner"), {});
 		WuiId popupId = HashId("dock.tabbar.overflow") ^ (tabs.front().Id ? tabs.front().Id : 0x7A13u);
 		if (owner.Popup && !ctx.IsPopupOpen(owner.Popup)) owner = {};
@@ -353,8 +406,15 @@ namespace World::Wui
 			const bool hover = ctx.IsHovered(rect);
 			const bool closeHover = hover && ctx.IsHovered(close);
 			const char* kind = overflow ? "menu-item" : "tab";
-			const auto select = ctx.RouteActionTarget(tab.Id, rect, kind);
+			const auto select = overflow ? ctx.RouteActionTarget(tab.Id, rect, kind) : ctx.RouteDragTarget(tab.Id, rect, kind);
 			const auto dismiss = ctx.RouteActionTarget(closeId, close, "tab-close");
+			WuiTargetInput middle;
+			if (!overflow)
+			{
+				const auto visible = ctx.ClippedRect(rect);
+				if (visible.W > 0 && visible.H > 0) result.TabRects[static_cast<size_t>(index)] = visible;
+				middle = ctx.RouteActionTarget(tab.Id, rect, "tab-close-middle", true, 0, 2);
+			}
 			if (hover)
 			{
 				if (!overflow) result.Hovered = index;
@@ -370,21 +430,38 @@ namespace World::Wui
 			if (closeHover || dismiss.Held)
 				PanelBackground(ctx, close, dismiss.Held ? theme.Danger : theme.ButtonHover, theme.Radius);
 			PushText(ctx, { close.X + 4, close.Y }, "x", dismiss.Held ? theme.TextBright : theme.TextMuted, theme.FontSizeSmall);
+			const auto motion = overflow ? DockMotion::Still : TrackDockPress(ctx, select, 0);
+			const auto closeMotion = overflow ? DockMotion::Still : TrackDockPress(ctx, dismiss, 0);
+			const auto middleMotion = TrackDockPress(ctx, middle, 2);
+			// Synchronous snapshot hosts can supply a complete click pulse
+			// with neither a held state nor a separate release sample.
+			const bool pulse = ctx.Input().Events.empty() && !ctx.Input().MouseDown[0] && !ctx.Input().MouseReleased[0];
+			if (!overflow && select.Pressed && motion != DockMotion::Cancelled &&
+				(select.Held || (select.Released && motion == DockMotion::Dragged)))
+			{
+				result.DragStart = index;
+				result.PressPosition = select.PressPosition;
+				result.Clicked = result.Closed = -1;
+			}
+			else if (result.DragStart < 0 && ((closeMotion == DockMotion::Still && (dismiss.Activated || (pulse && dismiss.Pressed))) ||
+				(middleMotion == DockMotion::Still && middle.Activated && !ctx.Input().MouseDown[0] && !ctx.IsDragActive(nullptr))))
+			{
+				result.Closed = index;
+				result.Clicked = -1;
+				if (dismiss.Activated || (pulse && dismiss.Pressed)) ctx.SetFocus(closeId);
+			}
+			else if (result.DragStart < 0 && result.Closed < 0 && motion == DockMotion::Still &&
+				(select.Activated || (pulse && select.Pressed)))
+			{
+				result.Clicked = index;
+				if (!overflow) ctx.SetFocus(tab.Id);
+			}
 			ctx.RegisterFocusable(tab.Id, rect);
 			ctx.RegisterFocusable(closeId, close);
 			RegisterAccessNode(tab.Id, kind, rect, tab.Title, tab.Active ? "true" : "false", true, true, ctx.Focus() == tab.Id, {}, true);
 			RegisterAccessNode(closeId, "tab-close", close, tab.Title, {}, true, true, ctx.Focus() == closeId, {}, true);
 			if (ctx.Focus() == tab.Id) HighlightOutline(ctx, rect, theme.FocusRing, theme.Radius, 1);
 			if (ctx.Focus() == closeId) HighlightOutline(ctx, close, theme.FocusRing, theme.Radius, 1);
-			if (!overflow && select.Pressed && select.Held)
-				result.DragStart = index;
-			// Synchronous snapshot hosts can supply a complete click pulse
-			// with neither a held state nor a separate release sample.
-			const bool pulse = ctx.Input().Events.empty() && !ctx.Input().MouseDown[0] && !ctx.Input().MouseReleased[0];
-			if (dismiss.Activated || (pulse && dismiss.Pressed))
-				result.Closed = index;
-			else if (select.Activated || (pulse && select.Pressed))
-				result.Clicked = index;
 		};
 		if (!overflowNeeded)
 		{
@@ -395,10 +472,10 @@ namespace World::Wui
 		}
 
 		// Overflow handling
-		const float overflowBtnW = 24.0f;
-		const float availableForTabs = std::max(minTabWidth, area.W - 8.0f - overflowBtnW - 4.0f);
-		const int maxVisible = std::max(1, static_cast<int>(availableForTabs / minTabWidth));
-		const float width = std::min(maxTabWidth, availableForTabs / static_cast<float>(maxVisible));
+		const float overflowBtnW = std::min(24.0f, area.W);
+		const float availableForTabs = std::max(0.0f, area.W - 8.0f - overflowBtnW - 4.0f);
+		const int maxVisible = static_cast<int>(availableForTabs / minimum);
+		const float width = maxVisible ? std::min(maxTabWidth, availableForTabs / static_cast<float>(maxVisible)) : 0.0f;
 
 		int activeIdx = 0;
 		for (size_t i = 0; i < tabs.size(); ++i)
@@ -410,19 +487,7 @@ namespace World::Wui
 			}
 		}
 
-		int startIdx = 0;
-		if (activeIdx < maxVisible)
-		{
-			startIdx = 0;
-		}
-		else
-		{
-			startIdx = activeIdx - maxVisible + 1;
-			if (startIdx + maxVisible > static_cast<int>(tabs.size()))
-				startIdx = static_cast<int>(tabs.size()) - maxVisible;
-			if (startIdx < 0)
-				startIdx = 0;
-		}
+		const int startIdx = maxVisible ? std::max(0, activeIdx - maxVisible + 1) : 0;
 		const int endIdx = std::min(static_cast<int>(tabs.size()), startIdx + maxVisible);
 
 		std::vector<int> overflowIndices;
@@ -437,7 +502,8 @@ namespace World::Wui
 			paintTab(i, { area.X + 4 + static_cast<float>(i - startIdx) * width, area.Y + 2, width, tabHeight - 2 }, false);
 
 		// Overflow "..." button
-		const WuiRect overflowBtn { area.X + area.W - 4.0f - overflowBtnW, area.Y + 2.0f, overflowBtnW, tabHeight - 2.0f };
+		const WuiRect overflowBtn { area.X + std::max(0.0f, area.W - 4.0f - overflowBtnW), area.Y + 2.0f, overflowBtnW, tabHeight - 2.0f };
+		result.OverflowRect = ctx.ClippedRect(overflowBtn);
 		const bool popupOpen = ctx.IsPopupOpen(popupId);
 		const bool btnHovered = ctx.IsHovered(overflowBtn);
 

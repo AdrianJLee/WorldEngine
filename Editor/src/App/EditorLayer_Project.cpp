@@ -919,8 +919,11 @@ void EditorLayer::BeginWorkspaceViewport(const std::string& id, Wui::WuiContext&
 	if (m_ViewportWindow != ctx.WindowKey())
 	{
 		CancelViewportNavigation(*this);
-		if (IsPlayInputViewport(id)) ReleasePlayCapture();
+		if (!m_ViewportWindow.empty() && IsWorkspaceGameView(id)) ReleasePlayCapture();
 		m_ViewportWindow = ctx.WindowKey();
+		// A manually released game view still draws its HUD. It has no
+		// input target, so UpdatePlayInput cannot rebind this surface.
+		if (IsWorkspaceGameView(id)) m_UiHost.SetWindowKey(m_ViewportWindow);
 	}
 	const float scale = std::max(0.01f, Wui::UiScale());
 	if (m_ViewportScale != scale)
@@ -932,7 +935,9 @@ void EditorLayer::BeginWorkspaceViewport(const std::string& id, Wui::WuiContext&
 	if (m_PendingViewportFocus && id == m_GameViewport)
 	{
 		m_PendingViewportFocus = false;
-		ctx.SetFocus(Wui::HashId("viewport"));
+		if (!ctx.IsTextInputActive() && !ctx.Modal() && !ctx.HasOpenPopup() &&
+			!Wui::WuiTextFocus::Get().BlocksShortcuts() && !m_Shell.WorkspaceInputBlocked())
+			ctx.SetFocus(Wui::HashId("viewport"));
 	}
 	auto& controls = m_Shell.WorkspaceViewportControls();
 	controls = {};
@@ -1011,6 +1016,31 @@ void EditorLayer::EndWorkspaceViewport()
 	}
 	m_DrawingViewportContext = nullptr;
 	BindViewportState(m_CommandViewport);
+}
+
+void EditorLayer::PrepareWorkspaceTransfer(const std::vector<std::string>& ids)
+{
+	for (const auto& id : ids)
+	{
+		auto* state = FindViewportState(id);
+		if (!state || state->m_ViewportWindow.empty()) continue;
+		CancelViewportNavigation(*state);
+		if (IsWorkspaceGameView(id))
+		{
+			// Release while the old HWND is still addressable. Keep the
+			// explicit input grant (or its absence), never the old capture.
+			ReleasePlayCapture();
+			if (id == m_PlayInputViewport)
+				if (auto* app = Gameplay::GameApp::TryGet()) app->Input().CancelWindowInput();
+			m_PendingViewportFocus = id == m_PlayInputViewport && id == m_CommandViewport;
+		}
+		// Input's resolver also reads this key between the layout commit
+		// and the first draw in the new host. A hidden tab can stay here
+		// indefinitely and must not poll a retired or reused HWND.
+		state->m_ViewportWindow.clear();
+		state->m_ViewportVisible = state->m_ViewportFocused = state->m_ViewportHovered = false;
+		state->m_ViewportTextActive = state->m_ViewportPopupOpen = false;
+	}
 }
 
 void EditorLayer::ForgetWorkspaceViewport(const std::string& id)

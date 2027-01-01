@@ -201,6 +201,8 @@ bool EditorShell::RekeyFilePage(const std::string& oldId, const std::string& new
 		for (auto& item : m_PendingFloatRestore)
 		{
 			updateTree(updateTree, item.Layout.Root);
+			for (auto* list : { &item.Layout.Floating, &item.Layout.FloatMemory })
+				for (auto& entry : *list) update(entry.Panel);
 			for (auto& id : item.Panels) update(id);
 			update(item.Active);
 		}
@@ -214,7 +216,7 @@ bool EditorShell::RekeyFilePage(const std::string& oldId, const std::string& new
 			table->erase(newId);
 			table->insert(std::move(position));
 		}
-		for (auto* id : { &m_ActiveWindowTag, &m_PanelModalOwner, &m_AttachTagPress, &m_AttachTagDrag,
+		for (auto* id : { &m_ActiveWindowTag, &m_PanelModalOwner,
 			&m_TabDragPanel, &m_DragPanel, &m_MovingFloat, &m_FloatResize, &m_BringFloatFront, &m_DropTargetPanel })
 			update(*id);
 		update(m_MenuEditingPanel);
@@ -381,7 +383,7 @@ bool EditorShell::AiAttachPanel(const std::string& panel, std::string* message){
 		if (!EnsurePanelInstance(panel))
 			return fail("unavailable panel '" + panel + "'");
 		if (!WorkspaceNativeWindow("main")) return fail("initial workspace has closed");
-		if (!IsIndependentPanel(panel)) return MoveWorkspacePage(panel, "main", Wui::DropZone::Center);
+		if (!IsIndependentPanel(panel)) return PlaceWorkspaceTab(panel, "main", {}, false, false);
 
 		if (std::strcmp(PanelStateLabel(panel), "attached") == 0)
 		{
@@ -390,10 +392,8 @@ bool EditorShell::AiAttachPanel(const std::string& panel, std::string* message){
 			return true;
 		}
 		const std::string before = m_Layout.Serialize();
-		if (FindFloatHost(panel))
-			AttachIndependentWindowToSlot(panel);
-		else
-			OpenPanelAttached(panel);
+		if (!PlaceWorkspaceTab(panel, "main", {}, false, false))
+			return fail("cannot attach panel '" + panel + "'");
 		if (std::strcmp(PanelStateLabel(panel), "attached") != 0)
 			return fail("cannot attach panel '" + panel + "'");
 		if (m_Ctx)
@@ -489,6 +489,10 @@ std::string EditorShell::AiDescribeState() const{
 				<< "," << rect.W << "," << rect.H << "],\"tabCount\":" << host->Panels().size()
 				<< ",\"window\":" << JsonString(host->Key()) << ",\"generation\":" << host->Generation()
 				<< ",\"active\":" << JsonString(host->ActivePanel());
+			std::vector<std::string> top;
+			for (const auto& tab : host->Layout().Floating) top.push_back(tab.Panel);
+			out << ",\"top_group\":" << JsonString("top:" + host->Key()) << ",\"top_tabs\":";
+			WritePageIds(out, top);
 			WriteGroups(out, host->Layout());
 			out << '}';
 		}
@@ -559,6 +563,8 @@ std::string EditorShell::AiWindowRectsJson() const{
 				<< ",\"visible\":true,\"state\":\"main\",\"generation\":1,\"active\":" << JsonString(active)
 				<< ",\"tabs\":" << docked.size() + m_AttachedPanels.size() << ",\"attached\":";
 			WritePageIds(out, m_AttachedPanels);
+			out << ",\"top_group\":\"top:main\",\"top_tabs\":";
+			WritePageIds(out, m_AttachedPanels);
 			WriteGroups(out, m_Layout);
 			out << '}';
 			first = false;
@@ -575,6 +581,10 @@ std::string EditorShell::AiWindowRectsJson() const{
 				<< ",\"w\":" << rect.W << ",\"h\":" << rect.H
 				<< ",\"visible\":true,\"state\":\"" << PanelStateLabel(host->Panel())
 				<< "\",\"tabs\":" << host->Panels().size();
+			std::vector<std::string> top;
+			for (const auto& tab : host->Layout().Floating) top.push_back(tab.Panel);
+			out << ",\"top_group\":" << JsonString("top:" + host->Key()) << ",\"top_tabs\":";
+			WritePageIds(out, top);
 			WriteGroups(out, host->Layout());
 			out << '}';
 		}
