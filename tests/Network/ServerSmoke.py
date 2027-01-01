@@ -27,7 +27,9 @@ def require(value, message):
 
 
 def port():
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+    # PeerHub::Listen binds a TCP signaling socket. A free UDP port can
+    # already belong to another TCP listener on the same loopback address.
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         sock.bind(("127.0.0.1", 0))
         return sock.getsockname()[1]
 
